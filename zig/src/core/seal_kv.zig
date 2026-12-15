@@ -1,4 +1,4 @@
-//! SealKV block-mean KV compression (arXiv:2612.02036, Phase 1): a completed block stores one per-channel mean.
+//! SealKV block-mean KV compression (arXiv:2612.02036, Phase 1): f64 means, clamped scales, named refusals.
 const std = @import("std");
 const bf16_round = @import("bf16_round.zig");
 
@@ -7,9 +7,38 @@ pub const Config = struct {
     block: u32 = 64,
     sink: u32 = 4,
     window: u32 = 32,
-    bits: u5 = 4,
-    mean_bits: u5 = 8,
+    bits: u5 = 4, // record format: fixed 4-bit residual codes
+    mean_bits: u5 = 8, // record format: one 8-bit offset code per channel mean
 };
+
+/// Named refusals for bad geometry, unrepresentable data and malformed records.
+pub const Error = error{
+    ZeroDim,
+    DimTooLarge,
+    ZeroBlock,
+    BlockTooLarge,
+    UnsupportedBits,
+    UnsupportedMeanBits,
+    RowsLength,
+    OutputTooShort,
+    RecordTooShort,
+    NonfiniteInput,
+    NonfiniteRecord,
+};
+
+const max_dim = 4096;
+const max_block = 4096;
+const bf16_max = 3.3895313892515355e38; // largest finite bf16 (0x7F7F)
+
+/// Refuse configurations the record format or scratch bounds cannot represent.
+pub fn validate(cfg: Config) Error!void {
+    if (cfg.dim == 0) return error.ZeroDim;
+    if (cfg.dim > max_dim) return error.DimTooLarge;
+    if (cfg.block == 0) return error.ZeroBlock;
+    if (cfg.block > max_block) return error.BlockTooLarge;
+    if (cfg.bits != 4) return error.UnsupportedBits;
+    if (cfg.mean_bits != 8) return error.UnsupportedMeanBits;
+}
 
 /// A frame's regions for `pos` positions: sink and the open tail stay bf16; only completed middle blocks seal.
 pub const Plan = struct {
@@ -19,20 +48,20 @@ pub const Plan = struct {
     window: u32,
 };
 
-pub fn plan(cfg: Config, pos: u32) Plan {
-    const live = cfg.sink + cfg.window;
-    const sealed = if (pos <= live) 0 else (pos - live) / cfg.block * cfg.block;
+pub fn plan(cfg: Config, pos: u32) Error!Plan {
+    try validate(cfg);
+    const live: u64 = @as(u64, cfg.sink) + cfg.window;
+    const sealed: u32 = if (pos <= live) 0 else @intCast((@as(u64, pos) - live) / cfg.block * cfg.block);
     const sink = @min(pos, cfg.sink);
     const tail = pos - sink - sealed;
     const window = @min(tail, cfg.window);
     return .{ .sink = sink, .sealed = sealed, .open = tail - window, .window = window };
 }
 
-/// Bytes of one sealed block: a mean record then `block` per-token records.
+/// Bytes of one sealed block for a valid config: a mean record then `block` per-token records.
 pub fn blockBytes(cfg: Config) usize {
-    const codes = (cfg.dim + 1) / 2;
-    const mean_codes = @as(usize, cfg.dim) * cfg.mean_bits / 8;
-    return 2 + mean_codes + cfg.block * (2 + codes);
+    const codes = (@as(usize, cfg.dim) + 1) / 2;
+    return 2 + @as(usize, cfg.dim) * cfg.mean_bits / 8 + @as(usize, cfg.block) * (2 + codes);
 }
 
 const Header = struct { scale: u16, codes: usize };
@@ -43,35 +72,43 @@ fn putHeader(rec: []u8, scale: u16, dim: u32) Header {
 }
 
 /// Per-channel means of `rows` ([b][dim] bf16), then the sealed record into `out` ([block][dim] coded).
-pub fn sealBlock(cfg: Config, rows: []const u16, out: []u8) usize {
-    std.debug.assert(rows.len == cfg.block * cfg.dim);
-    std.debug.assert(out.len >= blockBytes(cfg));
-    var mu: [4096]f32 = undefined;
-    std.debug.assert(cfg.dim <= mu.len);
-    @memset(mu[0..cfg.dim], 0);
+pub fn sealBlock(cfg: Config, rows: []const u16, out: []u8) Error!usize {
+    try validate(cfg);
+    const cells = @as(usize, cfg.block) * cfg.dim;
+    if (rows.len != cells) return error.RowsLength;
+    if (out.len < blockBytes(cfg)) return error.OutputTooShort;
+    var mu64: [max_dim]f64 = undefined;
+    @memset(mu64[0..cfg.dim], 0);
     var t: usize = 0;
     while (t < cfg.block) : (t += 1) {
-        for (0..cfg.dim) |d| mu[d] += bf16_round.value(rows[t * cfg.dim + d]);
+        for (0..cfg.dim) |d| {
+            const v = bf16_round.value(rows[t * cfg.dim + d]);
+            if (!std.math.isFinite(v)) return error.NonfiniteInput;
+            mu64[d] += v;
+        }
     }
-    var absmax: f32 = 0;
+    var mu: [max_dim]f32 = undefined;
+    var absmax: f64 = 0;
     for (0..cfg.dim) |d| {
-        mu[d] /= @floatFromInt(cfg.block);
-        absmax = @max(absmax, @abs(mu[d]));
+        mu64[d] /= @floatFromInt(cfg.block);
+        absmax = @max(absmax, @abs(mu64[d]));
     }
-    const h = putHeader(out, bf16_round.bits(absmax), cfg.dim);
+    const h = putHeader(out, scaleBits(absmax), cfg.dim);
     const levels: f32 = @floatFromInt((@as(u32, 1) << cfg.mean_bits) - 1);
     const stored = bf16_round.value(h.scale);
     for (0..cfg.dim) |d| {
-        const u: u8 = if (stored == 0) @intCast((@as(u32, 1) << cfg.mean_bits) / 2) else @intFromFloat(@round((mu[d] / stored + 1) * 0.5 * levels));
+        const u: u8 = if (stored == 0) @intCast((@as(u32, 1) << cfg.mean_bits) / 2) else f64Code(mu64[d] / stored + 1, levels);
         out[2 + d] = u;
         mu[d] = stored * (@as(f32, @floatFromInt(u)) * 2 / levels - 1);
     }
     var at: usize = 2 + h.codes;
     t = 0;
     while (t < cfg.block) : (t += 1) {
-        var rmax: f32 = 0;
-        for (0..cfg.dim) |d| rmax = @max(rmax, @abs(bf16_round.value(rows[t * cfg.dim + d]) - mu[d]));
-        const sh = putHeader(out[at..], bf16_round.bits(rmax), 0);
+        var rmax: f64 = 0;
+        for (0..cfg.dim) |d| {
+            rmax = @max(rmax, @abs(@as(f64, bf16_round.value(rows[t * cfg.dim + d])) - mu[d]));
+        }
+        const sh = putHeader(out[at..], scaleBits(rmax), 0);
         const s = bf16_round.value(sh.scale);
         const half = @as(usize, cfg.dim) / 2;
         for (0..half) |d| {
@@ -85,29 +122,42 @@ pub fn sealBlock(cfg: Config, rows: []const u16, out: []u8) usize {
     return at;
 }
 
+/// bf16 bits of a scale clamped to the largest finite bf16, so finite data never stores Inf.
+fn scaleBits(v: f64) u16 {
+    return bf16_round.bits(@floatCast(@min(@max(v, 0), bf16_max)));
+}
+
+/// `(x * 0.5 * levels)` clamped into the code range before the integer cast.
+fn f64Code(x: f64, levels: f32) u8 {
+    return @intFromFloat(std.math.clamp(@round(x * 0.5 * @as(f64, levels)), 0, @as(f64, levels)));
+}
+
 fn nib(row: u16, mu: f32, s: f32) u8 {
     if (s == 0) return 8;
-    const q: i8 = @intFromFloat(@round((bf16_round.value(row) - mu) / s * 7));
-    return @bitCast(std.math.clamp(q, -7, 7) & 0xf);
+    const q = std.math.clamp(@round((bf16_round.value(row) - mu) / s * 7), -7, 7);
+    return @bitCast(@as(i8, @intFromFloat(q)) & 0xf);
 }
 
 fn codesBytes(dim: u32) usize {
-    return (dim + 1) / 2;
+    return (@as(usize, dim) + 1) / 2;
 }
 
 /// Inverse of `sealBlock`: the coded record back to [block][dim] bf16 rows.
-pub fn unsealBlock(cfg: Config, rec: []const u8, out_rows: []u16) void {
-    std.debug.assert(rec.len >= blockBytes(cfg));
-    std.debug.assert(out_rows.len == cfg.block * cfg.dim);
+pub fn unsealBlock(cfg: Config, rec: []const u8, out_rows: []u16) Error!void {
+    try validate(cfg);
+    const cells = @as(usize, cfg.block) * cfg.dim;
+    if (rec.len < blockBytes(cfg)) return error.RecordTooShort;
+    if (out_rows.len != cells) return error.RowsLength;
     const stored = bf16_round.value(std.mem.readInt(u16, rec[0..2], .little));
+    if (!std.math.isFinite(stored)) return error.NonfiniteRecord;
     const levels: f32 = @floatFromInt((@as(u32, 1) << cfg.mean_bits) - 1);
-    var mu: [4096]f32 = undefined;
-    std.debug.assert(cfg.dim <= mu.len);
+    var mu: [max_dim]f32 = undefined;
     for (0..cfg.dim) |d| mu[d] = stored * (@as(f32, @floatFromInt(rec[2 + d])) * 2 / levels - 1);
-    var at: usize = 2 + cfg.dim * cfg.mean_bits / 8;
+    var at: usize = 2 + @as(usize, cfg.dim) * cfg.mean_bits / 8;
     var t: usize = 0;
     while (t < cfg.block) : (t += 1) {
         const s = bf16_round.value(std.mem.readInt(u16, rec[at..][0..2], .little));
+        if (!std.math.isFinite(s)) return error.NonfiniteRecord;
         const half = @as(usize, cfg.dim) / 2;
         for (0..half) |d| {
             const byte = rec[at + 2 + d];
@@ -150,10 +200,10 @@ test "seal: offset-heavy block reconstructs far under plain per-token coding" {
         rows[t * 64 + d] = bf16_round.bits(offset[d] + r.floatNorm(f32) * 0.02);
     };
     var rec: [16 * 64]u8 = undefined;
-    const n = sealBlock(cfg, &rows, &rec);
+    const n = try sealBlock(cfg, &rows, &rec);
     try std.testing.expectEqual(blockBytes(cfg), n);
     var back: [16 * 64]u16 = undefined;
-    unsealBlock(cfg, rec[0..n], &back);
+    try unsealBlock(cfg, rec[0..n], &back);
     const sealed_err = froErr(&rows, &back);
     var plain: [16 * 64]u16 = undefined;
     for (0..16) |t| {
@@ -169,24 +219,105 @@ test "seal: offset-heavy block reconstructs far under plain per-token coding" {
     try std.testing.expect(sealed_err < 0.02);
 }
 
-test "seal: deterministic bytes and zero blocks" {
+test "seal: deterministic bytes, layout and zero blocks" {
     const cfg: Config = .{ .dim = 32, .block = 8 };
     var rows: [8 * 32]u16 = undefined;
     @memset(&rows, bf16_round.bits(0.25));
     var a: [8 * 32]u8 = undefined;
     var b: [8 * 32]u8 = undefined;
-    _ = sealBlock(cfg, &rows, &a);
-    _ = sealBlock(cfg, &rows, &b);
+    _ = try sealBlock(cfg, &rows, &a);
+    _ = try sealBlock(cfg, &rows, &b);
     try std.testing.expectEqualSlices(u8, a[0..blockBytes(cfg)], b[0..blockBytes(cfg)]);
+    // mean record: scale 0.25 (0x3E80 LE), one 0xFF offset code per channel
+    try std.testing.expectEqual(@as(u16, 0x3E80), std.mem.readInt(u16, a[0..2], .little));
+    for (a[2..34]) |u| try std.testing.expectEqual(@as(u8, 0xFF), u);
+    // token records: zero residual scale then 16 bytes of the 0x88 mid code
+    for (0..8) |t| {
+        const rec = a[34 + t * 18 ..][0..18];
+        try std.testing.expectEqual(@as(u16, 0), std.mem.readInt(u16, rec[0..2], .little));
+        for (rec[2..18]) |u| try std.testing.expectEqual(@as(u8, 0x88), u);
+    }
     var back: [8 * 32]u16 = undefined;
-    unsealBlock(cfg, &a, &back);
+    try unsealBlock(cfg, &a, &back);
     try std.testing.expect(froErr(&rows, &back) < 0.05);
+    @memset(&rows, 0);
+    _ = try sealBlock(cfg, &rows, &a);
+    try unsealBlock(cfg, &a, &back);
+    try std.testing.expectEqual(@as(f64, 0), froErr(&rows, &back));
+}
+
+test "seal: odd dimension round-trips" {
+    const cfg: Config = .{ .dim = 33, .block = 8 };
+    var rng = std.Random.DefaultPrng.init(0x0dd);
+    const r = rng.random();
+    var rows: [8 * 33]u16 = undefined;
+    for (&rows) |*x| x.* = bf16_round.bits(r.floatNorm(f32));
+    var rec: [8 * 33]u8 = undefined;
+    const n = try sealBlock(cfg, &rows, &rec);
+    try std.testing.expectEqual(blockBytes(cfg), n);
+    var back: [8 * 33]u16 = undefined;
+    try unsealBlock(cfg, rec[0..n], &back);
+    try std.testing.expect(froErr(&rows, &back) < 0.15);
+}
+
+test "config: named refusals for bad geometry and unsupported formats" {
+    const rows: [8]u16 = @splat(0);
+    var out: [64]u8 = undefined;
+    try std.testing.expectError(error.ZeroDim, sealBlock(.{ .dim = 0 }, &rows, &out));
+    try std.testing.expectError(error.DimTooLarge, sealBlock(.{ .dim = 4097 }, &rows, &out));
+    try std.testing.expectError(error.ZeroBlock, sealBlock(.{ .dim = 4, .block = 0 }, &rows, &out));
+    try std.testing.expectError(error.BlockTooLarge, sealBlock(.{ .dim = 4, .block = 4097 }, &rows, &out));
+    try std.testing.expectError(error.UnsupportedBits, sealBlock(.{ .dim = 4, .block = 2, .bits = 8 }, &rows, &out));
+    try std.testing.expectError(error.UnsupportedMeanBits, sealBlock(.{ .dim = 4, .block = 2, .mean_bits = 16 }, &rows, &out));
+    try std.testing.expectError(error.ZeroBlock, plan(.{ .dim = 4, .block = 0 }, 100));
+}
+
+test "seal: finite extremes saturate and nonfinite inputs refuse" {
+    const cfg: Config = .{ .dim = 4, .block = 8 };
+    var rows: [8 * 4]u16 = undefined;
+    @memset(&rows, 0x7F7F); // all-max finite bf16: f32 mean sums would overflow
+    var rec: [64]u8 = undefined;
+    const n = try sealBlock(cfg, &rows, &rec);
+    var back: [8 * 4]u16 = undefined;
+    try unsealBlock(cfg, rec[0..n], &back);
+    for (back) |b| try std.testing.expect(std.math.isFinite(bf16_round.value(b)));
+    for (0..8) |t| for (0..4) |d| {
+        rows[t * 4 + d] = if (t % 2 == 0) 0x7F7F else 0xFF7F; // residual range overflows f32
+    };
+    _ = try sealBlock(cfg, &rows, &rec);
+    rows[0] = 0x7FC0; // NaN payload
+    try std.testing.expectError(error.NonfiniteInput, sealBlock(cfg, &rows, &rec));
+    rows[0] = 0x7F80; // Inf
+    try std.testing.expectError(error.NonfiniteInput, sealBlock(cfg, &rows, &rec));
+}
+
+test "seal: short outputs and malformed records refuse" {
+    const cfg: Config = .{ .dim = 4, .block = 2 };
+    var rows: [2 * 4]u16 = undefined;
+    @memset(&rows, bf16_round.bits(0.5));
+    var rec: [64]u8 = undefined;
+    const n = try sealBlock(cfg, &rows, &rec);
+    var short: [4]u8 = undefined;
+    try std.testing.expectError(error.OutputTooShort, sealBlock(cfg, &rows, &short));
+    try std.testing.expectError(error.RowsLength, sealBlock(cfg, rows[0..4], &rec));
+    var back: [2 * 4]u16 = undefined;
+    try std.testing.expectError(error.RecordTooShort, unsealBlock(cfg, rec[0 .. n - 1], &back));
+    try std.testing.expectError(error.RowsLength, unsealBlock(cfg, rec[0..n], back[0..4]));
+    rec[0] = 0x80;
+    rec[1] = 0x7F; // mean scale Inf
+    try std.testing.expectError(error.NonfiniteRecord, unsealBlock(cfg, rec[0..n], &back));
+    rec[0] = 0;
+    rec[1] = 0;
+    const at = 2 + cfg.dim;
+    rec[at] = 0x80;
+    rec[at + 1] = 0x7F; // token scale Inf
+    try std.testing.expectError(error.NonfiniteRecord, unsealBlock(cfg, rec[0..n], &back));
 }
 
 test "plan: sink, sealed blocks, open tail and window" {
     const cfg: Config = .{ .dim = 128 };
-    try std.testing.expectEqual(Plan{ .sink = 4, .sealed = 0, .open = 0, .window = 24 }, plan(cfg, 28));
-    try std.testing.expectEqual(Plan{ .sink = 4, .sealed = 0, .open = 0, .window = 32 }, plan(cfg, 36));
-    try std.testing.expectEqual(Plan{ .sink = 4, .sealed = 64, .open = 0, .window = 32 }, plan(cfg, 100));
-    try std.testing.expectEqual(Plan{ .sink = 4, .sealed = 64, .open = 5, .window = 32 }, plan(cfg, 105));
+    try std.testing.expectEqual(Plan{ .sink = 4, .sealed = 0, .open = 0, .window = 24 }, try plan(cfg, 28));
+    try std.testing.expectEqual(Plan{ .sink = 4, .sealed = 0, .open = 0, .window = 32 }, try plan(cfg, 36));
+    try std.testing.expectEqual(Plan{ .sink = 4, .sealed = 64, .open = 0, .window = 32 }, try plan(cfg, 100));
+    try std.testing.expectEqual(Plan{ .sink = 4, .sealed = 64, .open = 5, .window = 32 }, try plan(cfg, 105));
 }
