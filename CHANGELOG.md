@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX engine WsRuns bounds/fast-exit and single-alloc chat formatting:** perf(mlx_tf): add O(1) WsRuns fast-exit/bounds and
+
 - **Vulkan engine speculative chain/tree bounds hardening:** fix(vulkan_tf): guard speculate verifier slice bounds, tree
 
 - **Vulkan engine device-memory bounds & overflow hardening:** vulkan_tf: guard device_memory alignment overflow, bounds,
