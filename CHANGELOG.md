@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: harden pack cache entry validation, duplicate-key ownership, and StreamFile close (#8218).
+
 - vulkan_tf: split GGUF modules (<=600L) and fix duplicate-key UAF and OOM leaks (#8215).
 
 - mlx_tf: refuse NULL C API paths/buffers and harden sampler edge cases (#8214).
