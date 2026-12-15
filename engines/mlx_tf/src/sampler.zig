@@ -3,6 +3,7 @@
 //! Uses the GPU-computed max logit (`argmax` peak) to skip >99.9% of the 248,320 vocab in
 //! a single linear pass over unified-memory bf16 logits (< 0.25 ms on Apple M5 CPU).
 const std = @import("std");
+const topk = @import("sampler_topk.zig");
 
 pub const SamplingParams = struct {
     temperature: f32 = 0.0,
@@ -37,10 +38,7 @@ pub const Rng = struct {
     }
 };
 
-pub const Cand = struct {
-    id: u32,
-    prob: f32,
-};
+pub const Cand = topk.Cand;
 
 inline fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
@@ -85,17 +83,7 @@ pub const SparseDist = struct {
             return dist;
         }
 
-        std.mem.sort(Cand, dist.cands.items, {}, struct {
-            fn lessThan(_: void, lhs: Cand, rhs: Cand) bool {
-                if (lhs.prob != rhs.prob) return lhs.prob > rhs.prob;
-                return lhs.id < rhs.id;
-            }
-        }.lessThan);
-
-        var keep_len = dist.cands.items.len;
-        if (params.top_k > 0 and keep_len > params.top_k) {
-            keep_len = params.top_k;
-        }
+        var keep_len = topk.sort(dist.cands.items, params.top_k);
         if (params.min_p > 0.0) {
             var cut_len: usize = 1;
             while (cut_len < keep_len and dist.cands.items[cut_len].prob >= params.min_p) : (cut_len += 1) {}
@@ -383,15 +371,7 @@ pub fn sampleLogitsWithPenalties(
     }
     if (dist.cands.items.len == 0) return adj_greedy;
 
-    std.mem.sort(Cand, dist.cands.items, {}, struct {
-        fn lessThan(_: void, lhs: Cand, rhs: Cand) bool {
-            if (lhs.prob != rhs.prob) return lhs.prob > rhs.prob;
-            return lhs.id < rhs.id;
-        }
-    }.lessThan);
-
-    var keep_len = dist.cands.items.len;
-    if (params.top_k > 0 and keep_len > params.top_k) keep_len = params.top_k;
+    var keep_len = topk.sort(dist.cands.items, params.top_k);
     if (params.min_p > 0.0) {
         var cut_len: usize = 1;
         while (cut_len < keep_len and dist.cands.items[cut_len].prob >= params.min_p) : (cut_len += 1) {}
