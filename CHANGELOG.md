@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM Metal queued-round completion fence:** Hardens queued-round completion fencing on Metal without changing default arithmetic or serving pins.
+
 - Add opt-in Qwen4 Metal row-parallel verifier QK-norm + RoPE with fused KV-ring staging (`TF_Q4_ROWPAR_QKN`, default off) and launch-record/numerical contracts.
 
 - **Parallel tool-result ordering fix across `/v1/chat/completions` and `/v1/responses`:** Prevents swapped tool results when parallel calls return out of order, verified with both null and nonempty tool lists.
