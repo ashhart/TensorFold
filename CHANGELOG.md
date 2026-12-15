@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Cohere ASR v2 Day-0 shape planner & admission:** Adds checked batch/buffer shape planning and `2^24` mel-frame boundary admission for `cohere_asr_v2` checkpoints.
+
 - **Standalone engine hardening:** mlx_tf: free the TFQ grid on allocation failure and escape.
 
 - **Standalone engine hardening:** vulkan_tf: refuse unknown-dtype tensors whose element count.
