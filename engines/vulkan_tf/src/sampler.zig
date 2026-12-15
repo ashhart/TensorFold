@@ -47,6 +47,18 @@ inline fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
 
+inline fn isGreedyTemp(temp: f32) bool {
+    return !std.math.isFinite(temp) or temp <= 1e-6;
+}
+
+inline fn sanitizeRepPenalty(rep: f32) f32 {
+    return if (std.math.isFinite(rep) and rep > 0.0) rep else 1.0;
+}
+
+inline fn sanitizeLinearPenalty(pen: f32) f32 {
+    return if (std.math.isFinite(pen)) pen else 0.0;
+}
+
 inline fn toF32(comptime T: type, raw: T) f32 {
     if (T == f32) return raw;
     if (T == u16) return bf16ToF32(raw);
@@ -92,7 +104,7 @@ fn filterAndNormalize(cands: *std.ArrayList(Cand), params: SamplingParams) bool 
     if (params.top_k > 0 and keep_len > params.top_k) {
         keep_len = params.top_k;
     }
-    if (params.min_p > 0.0) {
+    if (std.math.isFinite(params.min_p) and params.min_p > 0.0) {
         var cut_len: usize = 1;
         while (cut_len < keep_len and cands.items[cut_len].prob >= params.min_p) : (cut_len += 1) {}
         keep_len = cut_len;
@@ -101,7 +113,7 @@ fn filterAndNormalize(cands: *std.ArrayList(Cand), params: SamplingParams) bool 
 
     var sum: f32 = 0.0;
     for (cands.items) |c| sum += c.prob;
-    if (sum <= 0.0) {
+    if (!std.math.isFinite(sum) or sum <= 0.0) {
         cands.items.len = 1;
         cands.items[0].prob = 1.0;
         return true;
@@ -109,7 +121,7 @@ fn filterAndNormalize(cands: *std.ArrayList(Cand), params: SamplingParams) bool 
     const inv_sum = 1.0 / sum;
     for (cands.items) |*c| c.prob *= inv_sum;
 
-    if (params.top_p < 1.0 and params.top_p > 0.0) {
+    if (std.math.isFinite(params.top_p) and params.top_p < 1.0 and params.top_p > 0.0) {
         var cum: f32 = 0.0;
         var nuc_len: usize = 0;
         for (cands.items) |c| {
@@ -120,7 +132,7 @@ fn filterAndNormalize(cands: *std.ArrayList(Cand), params: SamplingParams) bool 
         cands.items.len = @max(1, nuc_len);
         sum = 0.0;
         for (cands.items) |c| sum += c.prob;
-        if (sum > 0.0) {
+        if (std.math.isFinite(sum) and sum > 0.0) {
             const renorm = 1.0 / sum;
             for (cands.items) |*c| c.prob *= renorm;
         } else {
@@ -165,14 +177,15 @@ pub const SparseDist = struct {
         var dist = SparseDist{};
         errdefer dist.deinit(a);
 
-        if (params.temperature <= 1e-6 or !std.math.isFinite(max_val)) {
+        if (isGreedyTemp(params.temperature) or !std.math.isFinite(max_val)) {
             try dist.cands.append(a, .{ .id = greedy_id, .prob = 1.0 });
             return dist;
         }
 
         const temp = params.temperature;
         const inv_temp = 1.0 / temp;
-        const eff_min_p = @max(params.min_p, 1e-5);
+        const clean_min_p = if (std.math.isFinite(params.min_p)) params.min_p else 0.0;
+        const eff_min_p = @max(clean_min_p, 1e-5);
         const cutoff = max_val + temp * @log(eff_min_p);
 
         try dist.cands.ensureTotalCapacity(a, 256);
@@ -180,7 +193,9 @@ pub const SparseDist = struct {
             const v = toF32(T, raw);
             if (v >= cutoff and std.math.isFinite(v)) {
                 const p = @exp((v - max_val) * inv_temp);
-                try dist.cands.append(a, .{ .id = @intCast(idx), .prob = p });
+                if (std.math.isFinite(p) and p > 0.0) {
+                    try dist.cands.append(a, .{ .id = @intCast(idx), .prob = p });
+                }
             }
         }
 
@@ -205,6 +220,7 @@ pub const SparseDist = struct {
     }
 
     pub fn sample(self: *const SparseDist, rng: *Rng) u32 {
+        if (self.cands.items.len == 0) return 0;
         const u = rng.nextF32();
         var acc: f32 = 0.0;
         for (self.cands.items) |c| {
@@ -217,12 +233,13 @@ pub const SparseDist = struct {
 
 // Residual resampling from norm(max(0, P(v) - Q(v))).
 pub fn sampleResidual(target: *const SparseDist, draft: *const SparseDist, rng: *Rng) u32 {
+    if (target.cands.items.len == 0) return 0;
     var total_res: f32 = 0.0;
     for (target.cands.items) |tc| {
         const diff = tc.prob - draft.probOf(tc.id);
         if (diff > 0.0) total_res += diff;
     }
-    if (total_res <= 1e-12) return target.sample(rng);
+    if (!std.math.isFinite(total_res) or total_res <= 1e-12) return target.sample(rng);
 
     const thresh = rng.nextF32() * total_res;
     var acc: f32 = 0.0;
@@ -279,12 +296,13 @@ fn sampleTypedWithPenalties(
 ) !u32 {
     if (logits.len == 0) return 0;
 
-    const has_pen = seen_counts != null and
-        ((params.repetition_penalty != 1.0 and params.repetition_penalty > 0.0) or
-            params.frequency_penalty != 0.0 or params.presence_penalty != 0.0);
+    const rep = sanitizeRepPenalty(params.repetition_penalty);
+    const freq_pen = sanitizeLinearPenalty(params.frequency_penalty);
+    const pres_pen = sanitizeLinearPenalty(params.presence_penalty);
+    const has_pen = seen_counts != null and (rep != 1.0 or freq_pen != 0.0 or pres_pen != 0.0);
 
     if (!has_pen) {
-        if (params.temperature <= 1e-6 or !std.math.isFinite(max_val)) {
+        if (isGreedyTemp(params.temperature) or !std.math.isFinite(max_val)) {
             return greedy_id;
         }
         var dist = try SparseDist.buildTyped(T, a, logits, greedy_id, max_val, params);
@@ -293,7 +311,6 @@ fn sampleTypedWithPenalties(
     }
 
     const counts = seen_counts.?;
-    const rep = if (params.repetition_penalty > 0.0) params.repetition_penalty else 1.0;
 
     var adj_max: f32 = -std.math.inf(f32);
     var adj_greedy: u32 = greedy_id;
@@ -305,16 +322,16 @@ fn sampleTypedWithPenalties(
                 if (rep != 1.0) {
                     v = if (v > 0.0) v / rep else v * rep;
                 }
-                v -= params.presence_penalty + params.frequency_penalty * @as(f32, @floatFromInt(cnt));
+                v -= pres_pen + freq_pen * @as(f32, @floatFromInt(cnt));
             }
         }
-        if (v > adj_max) {
+        if (std.math.isFinite(v) and v > adj_max) {
             adj_max = v;
             adj_greedy = @intCast(idx);
         }
     }
 
-    if (params.temperature <= 1e-6 or !std.math.isFinite(adj_max)) {
+    if (isGreedyTemp(params.temperature) or !std.math.isFinite(adj_max)) {
         return adj_greedy;
     }
 
@@ -322,7 +339,8 @@ fn sampleTypedWithPenalties(
     defer dist.deinit(a);
     const temp = params.temperature;
     const inv_temp = 1.0 / temp;
-    const eff_min_p = @max(params.min_p, 1e-5);
+    const clean_min_p = if (std.math.isFinite(params.min_p)) params.min_p else 0.0;
+    const eff_min_p = @max(clean_min_p, 1e-5);
     const cutoff = adj_max + temp * @log(eff_min_p);
 
     try dist.cands.ensureTotalCapacity(a, 256);
@@ -334,11 +352,14 @@ fn sampleTypedWithPenalties(
                 if (rep != 1.0) {
                     v = if (v > 0.0) v / rep else v * rep;
                 }
-                v -= params.presence_penalty + params.frequency_penalty * @as(f32, @floatFromInt(cnt));
+                v -= pres_pen + freq_pen * @as(f32, @floatFromInt(cnt));
             }
         }
-        if (v >= cutoff) {
-            try dist.cands.append(a, .{ .id = @intCast(idx), .prob = @exp((v - adj_max) * inv_temp) });
+        if (std.math.isFinite(v) and v >= cutoff) {
+            const p = @exp((v - adj_max) * inv_temp);
+            if (std.math.isFinite(p) and p > 0.0) {
+                try dist.cands.append(a, .{ .id = @intCast(idx), .prob = p });
+            }
         }
     }
     if (!filterAndNormalize(&dist.cands, params)) return adj_greedy;
@@ -353,7 +374,7 @@ pub fn sampleLogits(
     params: SamplingParams,
     rng: *Rng,
 ) !u32 {
-    if (params.temperature <= 1e-6 or !std.math.isFinite(max_val)) {
+    if (isGreedyTemp(params.temperature) or !std.math.isFinite(max_val)) {
         return greedy_id;
     }
     var dist = try SparseDist.build(a, logits, greedy_id, max_val, params);
@@ -381,9 +402,10 @@ pub fn sampleF32(
     seen_counts: ?*const std.AutoHashMap(u32, u32),
 ) !u32 {
     if (logits.len == 0) return 0;
-    const has_pen = seen_counts != null and
-        ((params.repetition_penalty != 1.0 and params.repetition_penalty > 0.0) or
-            params.frequency_penalty != 0.0 or params.presence_penalty != 0.0);
+    const rep = sanitizeRepPenalty(params.repetition_penalty);
+    const freq_pen = sanitizeLinearPenalty(params.frequency_penalty);
+    const pres_pen = sanitizeLinearPenalty(params.presence_penalty);
+    const has_pen = seen_counts != null and (rep != 1.0 or freq_pen != 0.0 or pres_pen != 0.0);
     if (has_pen) {
         return sampleTypedWithPenalties(f32, a, logits, 0, -std.math.inf(f32), params, rng, seen_counts);
     }
@@ -399,7 +421,7 @@ pub fn sampleLogitsBf16(
     params: SamplingParams,
     rng: *Rng,
 ) !u32 {
-    if (params.temperature <= 1e-6 or !std.math.isFinite(max_val)) {
+    if (isGreedyTemp(params.temperature) or !std.math.isFinite(max_val)) {
         return greedy_id;
     }
     var dist = try SparseDist.buildBf16(a, logits_bf16, greedy_id, max_val, params);
