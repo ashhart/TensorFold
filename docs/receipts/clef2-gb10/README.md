@@ -14,16 +14,31 @@ python3 -I -B docs/receipts/clef2-gb10/clef_replay.py
 
 The reference used the publisher's processor and BF16 model at `0fe0dd34`. Each pair has the same text and token IDs. Changing the pixels reverses the expected choice. The two-second clips show two black frames followed by two white frames at 2 fps, or the reverse. In mixed records a red square precedes the clip.
 
-| Inputs | Tokens per record | Expected choices in order | Largest absolute probability difference |
+| Inputs | Tokens per record | Expected choices in order | Absolute probability difference, rounded up |
 |---|---:|---|---:|
 | One 256 × 256 square | 196 | red, blue | 0.000085 |
 | Two squares in opposite orders | 263 | blue, red | 0.000212 |
 | One 64 × 64 WebM clip | 157 | white, black | 0.000155 |
 | Square and clip | 223 | white, black | 0.000223 |
 
-On a GB10, all eight visual choices and token counts matched. The text-only control took 129 tokens and differed by 0.003048 at most. Replays were identical after switching media and rejecting malformed input. The 96 text records and the five prefill boundaries reproduced the response hashes below with vision enabled. Separate checks covered JPEG and WebP, portrait and landscape layouts, left/right and top/bottom questions, and truncation to 8,192 tokens. These small synthetic controls do not establish general visual accuracy, quantized support or multi-rank parity.
+On a GB10, all eight visual choices and token counts matched. The largest visual probability shift was 0.000222474. The text-only control took 129 tokens and differed by 0.003048 at most. Replays were identical after switching media and rejecting malformed input. A record with a red image and 9,500 repetitions of ` event` retained the image and the question at 8,192 tokens. After disconnecting another such request, the original short image record reproduced its entire reply. Earlier exploratory checks also covered JPEG and WebP, portrait and landscape layouts, and left/right and top/bottom questions. These synthetic controls do not establish general visual accuracy, quantized support or multi-rank parity.
 
-The tested build used the source through `0c2a5a753` with one comment reworded after compilation. The running executable's SHA-256 was `2c1a560b09f171fb5927f69b0be0a3f6e9401bd750bbbd53d3a1a9191d4c1d0d`. Its mapped `libclef_cuda.so` had SHA-256 `08e2f1a3eadaf27346388d239d6d05634519e8138bc1f45444562551333fbe5f`.
+### Parent and candidate on one DGX Spark
+
+I built both revisions with Zig 0.17.0 and CUDA 13.0.88 on Linux aarch64. I used the BF16 settings below with `--context 8192`, running each configuration on its own. With the candidate smoke client, the parent and the default candidate both returned 400 for the same valid image. The candidate with `--vision` passed the image and video checks. All three configurations reproduced all three 32-record response hashes and the five-boundary prefill hash below. Across 281 questions and 722 options there were zero changed top choices, zero crossings at 0.5 and no unstable repeats.
+
+The table gives one end-to-end loopback measurement in seconds per length from `--prefill`. The route returns decisions directly, with zero generated tokens. These are observations from a warmed service, with no speedup claim.
+
+| Revision and mode | 2,048 | 2,049 | 2,050 | 2,051 | 8,192 |
+|---|---:|---:|---:|---:|---:|
+| `8f9a66a9d` default | 1.098 | 1.048 | 1.047 | 1.042 | 4.940 |
+| `4731241e7` default | 1.088 | 1.042 | 1.047 | 1.044 | 4.939 |
+| `4731241e7` with `--vision` | 1.118 | 1.044 | 1.054 | 1.039 | 4.924 |
+
+| Revision | Running executable SHA-256 | Mapped `libclef_cuda.so` SHA-256 |
+|---|---|---|
+| `8f9a66a9d` | `f0b14bd22cafa2446a7787419e158ac8ebad02e66bf1c0566c52d80ab30fa32c` | `55ec8a2ccc7a91c78577e367de992adc66ae92984e8be80f13ea7e12b586d421` |
+| `4731241e7` | `9272e75fa86036170e7f8a2298eacd22ec593a0df4177e51dff2d79abae85524` | `12c70b36a2c8105ab5af682742380cf5d7747491926dbf51ded364bb5526226b` |
 
 ## Reproduce the 96-record BF16 check
 
