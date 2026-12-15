@@ -11,6 +11,7 @@ const max_layers = config.max_layers;
 const max_eos = config.max_eos;
 const addEos = config.addEos;
 const gguf = @import("gguf.zig");
+const values = @import("config_values.zig");
 
 pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
     _ = a;
@@ -207,6 +208,8 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
         if (cfg.vocab_size > 106) addEos(&cfg, 106);
     }
 
+    // the checks config.json's loader runs: a rotary width past the head, a zero context, a bad epsilon or scale
+    values.validateParsedConfig(&cfg, 1.0) catch return error.InvalidMetadata;
     return cfg;
 }
 
@@ -274,5 +277,39 @@ test "GGUF config: key/value heads must divide the query heads, as config.json r
         var gf = try llamaMeta(a, kv);
         defer gf.close();
         try std.testing.expectError(error.InvalidMetadata, parse(a, &gf));
+    }
+}
+
+test "GGUF config: values config.json refuses are refused here too" {
+    const a = std.testing.allocator;
+    const nan = std.math.nan(f32);
+    const bad = [_]struct { []const u8, gguf.MetaValue }{
+        .{ "llama.rope.dimension_count", .{ .u64_val = 64 } },
+        .{ "llama.context_length", .{ .u64_val = 0 } },
+        .{ "llama.attention.layer_norm_rms_epsilon", .{ .f32_val = nan } },
+        .{ "llama.attention.layer_norm_rms_epsilon", .{ .f32_val = 0 } },
+        .{ "llama.attention.layer_norm_rms_epsilon", .{ .f32_val = -1e-5 } },
+        .{ "llama.rope.freq_base", .{ .f64_val = 0 } },
+        .{ "llama.rope.freq_base", .{ .f64_val = std.math.inf(f64) } },
+        .{ "llama.rope.scaling.factor", .{ .f32_val = 0 } },
+        .{ "llama.final_logit_softcapping", .{ .f32_val = nan } },
+        .{ "llama.attn_logit_softcapping", .{ .f32_val = -30 } },
+        .{ "llama.attention.query_pre_attn_scalar", .{ .f32_val = nan } },
+    };
+    for (bad) |kv| {
+        var gf = try llamaMeta(a, 8);
+        defer gf.close();
+        try putMeta(&gf, kv[0], kv[1]);
+        try std.testing.expectError(error.InvalidMetadata, parse(a, &gf));
+    }
+    // head_dim is 256 / 32 = 8: a partial or full rotary width and a real context length stay accepted
+    for ([_]u64{ 4, 8 }) |dims| {
+        var gf = try llamaMeta(a, 8);
+        defer gf.close();
+        try putMeta(&gf, "llama.rope.dimension_count", .{ .u64_val = dims });
+        try putMeta(&gf, "llama.context_length", .{ .u64_val = 4096 });
+        const cfg = try parse(a, &gf);
+        try std.testing.expectEqual(@as(usize, dims), cfg.rope_dims);
+        try std.testing.expectEqual(@as(usize, 4096), cfg.max_position);
     }
 }
