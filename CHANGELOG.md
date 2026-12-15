@@ -16,14 +16,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **MLX TF exact special-token index & empty-token loop fix:** Replaces linear special-token scanning with an exact descending-length hash index and excludes empty special tokens to prevent infinite loops.
 
-- **Nemotron Metal template consolidation (carries #8109, refs #6895):** Collapses Nemotron `xsum` and `sample` Metal kernel variants into shared parameterized templates with identical kernel symbols.
-
-- **Isolated Metal TB5 MCDMA SP planner & channel helpers:** Adds deterministic sequence-parallel planning, checked bounds, and fake-transport contract tests while keeping default serving untouched.
-
-- **DFlash selector parent-weight hoist (`qwen4-godmode` slice):** Hoists invariant `pred * proj` weights once per parent in `dflash/selector.zig` with bit-identical strict `f64` oracle and NaN-refusal host tests.
-
-- **Qwen27 Lens residual-stream probe data-plane scaffold (refs #6708):** Adds isolated BF16 residual-probe recording/read scaffold and `test-lens-host` (`10/10`) with zero default serving changes.
-
 - **MLX TF `VisionConfig.load` geometry hardening:** Rejects zero/non-square/overflowing Qwen-VL and Gemma3 SigLIP vision config geometries before loading while keeping valid models bit-exact.
 
 - **MLX TF vision position bounds hardening:** Validates vision position grid geometry cleanly before allocation or indexing while preserving exact valid outputs.
