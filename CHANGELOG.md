@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Clamped out-of-domain rotary factors within `head_dim` in `mlx_tf` config parsing.
+
 - Widened BMP palette offset arithmetic before adding the DIB header size in `vulkan_tf`.
 
 - Drained pending GPU work before reading `out_tok_buf` in `mlx_tf` `model_io`.
