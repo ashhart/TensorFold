@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Isolated Metal NAX FP8/W4A8/W8A8 prefill sources:** Adds Metal NAX prefill primitives and coverage registration while keeping default serving untouched.
+
 - **Vulkan TF (#8145):** collapse buildArgmaxF32 9-barrier tree to 1-barrier subgroup reduction.
 
 - **`vulkan_tf` vulkan-tf-nf52-b:** fix(vulkan_tf): guard empty SparseDist sampling and.
