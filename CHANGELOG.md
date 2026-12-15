@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`core/lanes` first-draw and late-draft hardening:** Guarantees once-only first-draw cleanup on error/forced paths in `open_first.zig` and prevents cross-stream slot overwrite in `late_draft.zig`.
+
 - **Streamed pre-head context refusal HTTP 400 JSON (Fixes #7279):** `/v1/chat/completions` and `/v1/completions` now return a proper HTTP 400 JSON error when a streamed request exceeds context before SSE headers are written.
 
 - **MLX Engine vision resize exactness:** Use round-half-to-even in `smartResizeQwen` (`engines/mlx_tf/src/image.zig`).
