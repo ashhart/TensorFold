@@ -17,6 +17,14 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     }) }));
     b.step("test-server-http-host", "Verify single-write HTTP sendJson coalescing and wire-byte parity without a GPU").dependOn(&server_http_test.step);
+
+    const tokenizer_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tokenizer_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = &.{"tokenizer safety:"} }));
+    b.step("test-tokenizer-safety-host", "Verify tokenizer.json id bounds, duplicate-id ownership, and OOM cleanup without a GPU").dependOn(&tokenizer_safety_test.step);
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
 
