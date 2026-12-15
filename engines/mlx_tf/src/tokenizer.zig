@@ -5,6 +5,7 @@
 pub const std = @import("std");
 pub const st = @import("safetensors.zig");
 const ws = @import("tokenizer_ws.zig");
+const bpe = @import("tokenizer_bpe.zig");
 
 pub const SpecialToken = struct {
     content: []const u8,
@@ -366,108 +367,101 @@ pub const Tokenizer = struct {
     pub fn encodeMetaspaceBpe(self: *const Tokenizer, a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(u32)) !void {
         if (text.len == 0) return;
         const meta = "\xE2\x96\x81";
+        var spaces: usize = 0;
+        for (text) |c| {
+            if (c == ' ') spaces += 1;
+        }
+        const add_prefix = self.add_prefix_space and text[0] != ' ';
+        const buf_cap = text.len + spaces * 2 + @as(usize, if (add_prefix) meta.len else 0);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(a);
-        if (self.add_prefix_space and text[0] != ' ') try buf.appendSlice(a, meta);
+        try buf.ensureTotalCapacity(a, buf_cap);
+        if (add_prefix) buf.appendSliceAssumeCapacity(meta);
         for (text) |c| {
             if (c == ' ') {
-                try buf.appendSlice(a, meta);
+                buf.appendSliceAssumeCapacity(meta);
             } else {
-                try buf.append(a, c);
+                buf.appendAssumeCapacity(c);
             }
         }
-        const Sym = struct { id: u32, start: usize, len: usize };
-        var syms: std.ArrayList(Sym) = .empty;
+        var syms: std.ArrayList(bpe.Sym) = .empty;
         defer syms.deinit(a);
+        try syms.ensureTotalCapacity(a, buf.items.len);
         var i: usize = 0;
         while (i < buf.items.len) {
             const clen = std.unicode.utf8ByteSequenceLength(buf.items[i]) catch 1;
             const slen = @min(clen, buf.items.len - i);
             const slice = buf.items[i .. i + slen];
             if (self.piece_to_id.get(slice)) |id| {
-                try syms.append(a, .{ .id = id, .start = i, .len = slen });
+                syms.appendAssumeCapacity(.{ .id = id, .start = i, .len = slen });
             } else {
                 for (0..slen) |bi| {
-                    try syms.append(a, .{ .id = self.byte_token_id[buf.items[i + bi]], .start = i + bi, .len = 1 });
+                    syms.appendAssumeCapacity(.{ .id = self.byte_token_id[buf.items[i + bi]], .start = i + bi, .len = 1 });
                 }
             }
             i += slen;
         }
-        while (syms.items.len >= 2) {
-            var best_rank: u32 = std.math.maxInt(u32);
-            var best_idx: usize = std.math.maxInt(usize);
-            for (0..syms.items.len - 1) |k| {
-                const key = (@as(u64, syms.items[k].id) << 32) | @as(u64, syms.items[k + 1].id);
-                if (self.merges.get(key)) |rank| {
-                    if (rank < best_rank) {
-                        best_rank = rank;
-                        best_idx = k;
-                    }
-                }
-            }
-            if (best_idx == std.math.maxInt(usize)) break;
-            const merged_start = syms.items[best_idx].start;
-            const merged_len = syms.items[best_idx].len + syms.items[best_idx + 1].len;
-            const merged_id = self.piece_to_id.get(buf.items[merged_start .. merged_start + merged_len]) orelse break;
-            syms.items[best_idx] = .{ .id = merged_id, .start = merged_start, .len = merged_len };
-            _ = syms.orderedRemove(best_idx + 1);
+        if (syms.items.len <= bpe.small_threshold) {
+            try bpe.mergeSmall(a, buf.items, syms.items, &self.merges, &self.piece_to_id, out);
+        } else {
+            try bpe.mergeHeap(a, buf.items, syms.items, &self.merges, &self.piece_to_id, out);
         }
-        for (syms.items) |s| try out.append(a, s.id);
     }
 
     pub fn encodeChunkBpe(self: *const Tokenizer, a: std.mem.Allocator, chunk: []const u8, out: *std.ArrayList(u32)) !void {
         if (chunk.len == 0) return;
 
-        // Fast path: check if entire ByteLevel chunk is already in vocab
-        var bl_buf: std.ArrayList(u8) = .empty;
-        defer bl_buf.deinit(a);
-        try bl_buf.ensureTotalCapacity(a, chunk.len * 2);
-        for (chunk) |b| {
-            try bl_buf.appendSlice(a, self.byte_to_u8[b][0..self.byte_to_len[b]]);
-        }
-        if (self.piece_to_id.get(bl_buf.items)) |whole_id| {
+        // Stack-encode ByteLevel UTF-8 for chunks <= 128 bytes to avoid per-chunk heap allocations.
+        var stack_bl: [256]u8 = undefined;
+        var heap_bl: ?[]u8 = null;
+        defer if (heap_bl) |hb| a.free(hb);
+
+        const bl_slice: []const u8 = if (chunk.len <= 128) blk: {
+            var bl_len: usize = 0;
+            for (chunk) |b| {
+                const l = self.byte_to_len[b];
+                @memcpy(stack_bl[bl_len .. bl_len + l], self.byte_to_u8[b][0..l]);
+                bl_len += l;
+            }
+            break :blk stack_bl[0..bl_len];
+        } else blk: {
+            const buf = try a.alloc(u8, chunk.len * 2);
+            heap_bl = buf;
+            var bl_len: usize = 0;
+            for (chunk) |b| {
+                const l = self.byte_to_len[b];
+                @memcpy(buf[bl_len .. bl_len + l], self.byte_to_u8[b][0..l]);
+                bl_len += l;
+            }
+            break :blk buf[0..bl_len];
+        };
+
+        if (self.piece_to_id.get(bl_slice)) |whole_id| {
             try out.append(a, whole_id);
             return;
         }
 
-        // Start from individual byte tokens and iteratively merge lowest-rank pair
-        const Sym = struct { id: u32, start: usize, len: usize };
-        var syms: std.ArrayList(Sym) = .empty;
-        defer syms.deinit(a);
-        try syms.ensureTotalCapacity(a, chunk.len);
+        if (chunk.len <= bpe.small_threshold) {
+            var stack_syms: [bpe.small_threshold]bpe.Sym = undefined;
+            var off: usize = 0;
+            for (chunk, 0..) |b, idx| {
+                const l = self.byte_to_len[b];
+                stack_syms[idx] = .{ .id = self.byte_token_id[b], .start = off, .len = l };
+                off += l;
+            }
+            try bpe.mergeSmall(a, bl_slice, stack_syms[0..chunk.len], &self.merges, &self.piece_to_id, out);
+            return;
+        }
 
+        const syms = try a.alloc(bpe.Sym, chunk.len);
+        defer a.free(syms);
         var off: usize = 0;
-        for (chunk) |b| {
+        for (chunk, 0..) |b, idx| {
             const l = self.byte_to_len[b];
-            try syms.append(a, .{ .id = self.byte_token_id[b], .start = off, .len = l });
+            syms[idx] = .{ .id = self.byte_token_id[b], .start = off, .len = l };
             off += l;
         }
-
-        while (syms.items.len >= 2) {
-            var best_rank: u32 = std.math.maxInt(u32);
-            var best_idx: usize = std.math.maxInt(usize);
-
-            for (0..syms.items.len - 1) |k| {
-                const key = (@as(u64, syms.items[k].id) << 32) | @as(u64, syms.items[k + 1].id);
-                if (self.merges.get(key)) |rank| {
-                    if (rank < best_rank) {
-                        best_rank = rank;
-                        best_idx = k;
-                    }
-                }
-            }
-            if (best_idx == std.math.maxInt(usize)) break;
-
-            const merged_start = syms.items[best_idx].start;
-            const merged_len = syms.items[best_idx].len + syms.items[best_idx + 1].len;
-            const merged_str = bl_buf.items[merged_start .. merged_start + merged_len];
-            const merged_id = self.piece_to_id.get(merged_str) orelse break;
-
-            syms.items[best_idx] = .{ .id = merged_id, .start = merged_start, .len = merged_len };
-            _ = syms.orderedRemove(best_idx + 1);
-        }
-
-        for (syms.items) |s| try out.append(a, s.id);
+        try bpe.mergeHeap(a, bl_slice, syms, &self.merges, &self.piece_to_id, out);
     }
 };
 
