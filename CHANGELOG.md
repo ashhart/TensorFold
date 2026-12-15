@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next cold-tier warning recovery guidance (carries #7961):** Adds concrete cause and recovery advice to Flash Next cold-tier disk warnings.
+
 - **ERNIE 5.5 `prompt_logprobs` with chunk-boundary vocab guard (carries #8168):** Scores ERNIE 5.5 prompt tokens through the head and MultiMax at rank 0 with explicit `TokenOutOfVocab` bounds checks at chunk edges.
 
 - **DeepSeek V4.1 CUDA opt-in Coal4 path (refs #7504):** Adds opt-in coalesced 4-column CUDA kernel path with bounded row-count guards while preserving exact defaults.
