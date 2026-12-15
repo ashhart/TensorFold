@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan TF single-write HTTP JSON responses:** Coalesces HTTP header and JSON body sends in standalone `engines/vulkan_tf` with exact wire-byte parity.
+
 - **MLX TF exact suffix-index epoch stamps:** Replaces repeated suffix-index clears in `engines/mlx_tf` with epoch stamping while preserving exact draft proposals.
 
 - **`vulkan_tf` `drafter_spv` exact single-subgroup fast path:** Eliminates LDS traffic and workgroup barriers when `sg_size >= wg_size` while keeping multi-subgroup default reduction order bit-identical.
