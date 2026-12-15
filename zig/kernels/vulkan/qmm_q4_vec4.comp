@@ -10,6 +10,10 @@
 // BF16 halves ride the low and high 16 bits of each weight-lane word.
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#ifdef SUBGROUP_FOLD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
 
 // Two packed BF16 activations per loaded word: low half, then high half.
 float bf16_pair(uint word, uint lane) {
@@ -74,12 +78,20 @@ layout(push_constant, std430) uniform Params {
   uint out_strides[4];
 } p;
 
+#ifndef SUBGROUP_FOLD
 shared float team_partials[256];
+#endif
 
 void main() {
   const uint team_lanes = 32u;
+#ifdef SUBGROUP_FOLD
+  uint local_idx = gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
+  uint output_index = gl_WorkGroupID.x * (256u / team_lanes) + (local_idx / team_lanes);
+  uint lane = gl_SubgroupInvocationID & 31u;
+#else
   uint output_index = gl_GlobalInvocationID.x / team_lanes;
   uint lane = gl_GlobalInvocationID.x % team_lanes;
+#endif
   uint m = output_index / p.matrix_n;
   uint n = output_index % p.matrix_n;
   uint words = p.matrix_k / 8u;
@@ -107,6 +119,20 @@ void main() {
       }
     }
   }
+#ifdef SUBGROUP_FOLD
+  uint team_base = gl_SubgroupInvocationID & ~31u;
+  float acc = 0.0;
+  for (uint i = 0u; i < team_lanes; ++i) {
+    float v = subgroupShuffle(part, team_base + i);
+    if (lane == 0u) {
+      acc += v;
+    }
+  }
+  if (lane != 0u || output_index >= p.count) {
+    return;
+  }
+  output_data.values[p.output_offset + m * p.matrix_n + n] = bf16_store(acc);
+#else
   team_partials[gl_LocalInvocationID.x] = part;
   barrier();
 
@@ -119,4 +145,5 @@ void main() {
     acc += team_partials[first + i];
   }
   output_data.values[p.output_offset + m * p.matrix_n + n] = bf16_store(acc);
+#endif
 }

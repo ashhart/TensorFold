@@ -124,21 +124,73 @@ pub fn main(init: std.process.Init) !u8 {
         fx.Control.init(init.gpa, &dev, &cmds, staging, &p_fp16, .fp16_accum),
     };
     defer for (&controls) |*control| control.deinit();
-    var kernels: [14]g.Kernel = undefined;
-    kernels[0] = fixture.kernel();
-    kernels[1] = vec4_fixture.kernel();
-    kernels[2] = tile_fixture.kernel();
-    kernels[3] = rows_fixture.kernel();
-    for (&controls, 4..) |*control, i| kernels[i] = control.kernel();
-    kernels[9] = writes_w.kernel();
-    kernels[10] = writes_b.kernel();
-    kernels[11] = skips_tail.kernel();
-    kernels[12] = tile_f32_fixture.kernel();
-    kernels[13] = f32_fixture.kernel();
+    var kernels_buf: [16]g.Kernel = undefined;
+    var kernel_count: usize = 14;
+    kernels_buf[0] = fixture.kernel();
+    kernels_buf[1] = vec4_fixture.kernel();
+    kernels_buf[2] = tile_fixture.kernel();
+    kernels_buf[3] = rows_fixture.kernel();
+    for (&controls, 4..) |*control, i| kernels_buf[i] = control.kernel();
+    kernels_buf[9] = writes_w.kernel();
+    kernels_buf[10] = writes_b.kernel();
+    kernels_buf[11] = skips_tail.kernel();
+    kernels_buf[12] = tile_f32_fixture.kernel();
+    kernels_buf[13] = f32_fixture.kernel();
+    const sg_admitted = vk.ops.Ops.vec4SubgroupAdmitted(&dev);
+    var vec4_sg_pipeline: ?vk.dispatch.Pipeline = null;
+    defer if (vec4_sg_pipeline) |*p| p.deinit();
+    var vec4_sg_corrupt_pipe: ?vk.dispatch.Pipeline = null;
+    defer if (vec4_sg_corrupt_pipe) |*p| p.deinit();
+    var vec4_sg_fixture: ?fx.Fixture = null;
+    defer if (vec4_sg_fixture) |*f| f.deinit();
+    var vec4_sg_corrupt: ?fx.Fixture = null;
+    defer if (vec4_sg_corrupt) |*f| f.deinit();
+    if (sg_admitted) {
+        vec4_sg_pipeline = try vk.dispatch.Pipeline.init(&dev, &shaders.qmm_q4_vec4_sg, layout);
+        if (!std.mem.eql(u32, &vec4_sg_pipeline.?.local, &.{ fx.local_size_x, 1, 1 })) return error.LocalSizeMismatch;
+        vec4_sg_fixture = fx.Fixture.init(init.gpa, &dev, &cmds, staging, &vec4_sg_pipeline.?);
+        vec4_sg_fixture.?.name = "vulkan qmm_q4_vec4_sg affine q4 g64 transposed subgroup fold";
+        vec4_sg_fixture.?.lanes_per_output = @intCast(vk.ops_q4.vec4_team_lanes);
+        vec4_sg_corrupt_pipe = try vk.dispatch.Pipeline.init(&dev, &shaders.qmm_q4_vec4_sg, layout);
+        vec4_sg_corrupt = fx.Fixture.init(init.gpa, &dev, &cmds, staging, &vec4_sg_corrupt_pipe.?);
+        vec4_sg_corrupt.?.name = "vulkan qmm_q4_vec4_sg planted weight write";
+        vec4_sg_corrupt.?.lanes_per_output = @intCast(vk.ops_q4.vec4_team_lanes);
+        vec4_sg_corrupt.?.corrupt = 1;
+        kernels_buf[kernel_count] = vec4_sg_fixture.?.kernel();
+        kernel_count += 1;
+        kernels_buf[kernel_count] = vec4_sg_corrupt.?.kernel();
+        kernel_count += 1;
+    } else std.debug.print("SKIP qmm_q4_vec4_sg: compute BASIC+SHUFFLE+lanes32 unavailable\n", .{});
     const start = std.Io.Clock.awake.now(init.io);
     tally.controls += gate5_controls;
     tally.caught += gate5_controls;
-    try g.runAll(init.gpa, &kernels, 0x766b, &tally);
+    try g.runAll(init.gpa, kernels_buf[0..kernel_count], 0x766b, &tally);
+    if (sg_admitted) {
+        const pair_shapes = [_]core.spec.Shape{
+            .{ .rows = 1, .n = 16, .k = 64 },
+            .{ .rows = 2, .n = 257, .k = 128 },
+            .{ .rows = 5, .n = 257, .k = 128 },
+            .{ .rows = 1, .n = 16, .k = 2048 },
+        };
+        var pair_failures: usize = 0;
+        for (pair_shapes, 0..) |shape, idx| {
+            for ([_]g.Fill{ .random, .stress, .nonfinite }, 0..) |fill, fi| {
+                const seed: u64 = 0x766b00 + idx * 4 + fi;
+                const ok_a = try vec4_fixture.prepare(shape, fill, seed);
+                const ok_b = try vec4_sg_fixture.?.prepare(shape, fill, seed);
+                if (!ok_a or !ok_b) continue;
+                try vec4_fixture.run();
+                try vec4_sg_fixture.?.run();
+                if (!std.mem.eql(u8, vec4_fixture.rig.outputBytes(), vec4_sg_fixture.?.rig.outputBytes())) {
+                    std.debug.print("FAIL vec4-sg-pair shape={d}x{d}x{d} fill={s}: output bytes differ\n", .{ shape.rows, shape.n, shape.k, @tagName(fill) });
+                    pair_failures += 1;
+                    problems += 1;
+                }
+            }
+        }
+        if (pair_failures == 0)
+            std.debug.print("PASS vec4-sg-pair: identical device output bytes across {d} paired shapes\n", .{pair_shapes.len});
+    }
     const elapsed = start.durationTo(std.Io.Clock.awake.now(init.io)).toMilliseconds();
     std.debug.print("SUMMARY {s} {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} caught, {d} missed; {d} limit failures; gates {d} ms\n", .{ name, tally.kernels, tally.passed, tally.failed, tally.known, tally.controls, tally.caught, tally.missed, problems, elapsed });
     if (tally.problems() != 0 or tally.missed != 0 or problems != 0) return 1;
