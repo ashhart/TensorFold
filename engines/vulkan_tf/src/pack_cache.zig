@@ -92,6 +92,8 @@ pub fn isDisabled() bool {
 pub const computeFingerprint = @import("pack_cache_fingerprint.zig").computeFingerprint;
 pub const computeGgufFingerprint = @import("pack_cache_fingerprint.zig").computeGgufFingerprint;
 pub const cacheFilePath = @import("pack_cache_fingerprint.zig").cacheFilePath;
+pub const packCachePath = @import("pack_cache_fingerprint.zig").packCachePath;
+pub const cacheFileIn = @import("pack_cache_fingerprint.zig").fileIn;
 pub fn validateMapped(bytes: []const u8, expected_fingerprint: ?u64) Error!struct {
     hdr: FileHeader,
     entries: []align(1) const TensorEntry,

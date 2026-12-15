@@ -14,6 +14,10 @@ const computeGgufFingerprint = owner.computeGgufFingerprint;
 const validateMapped = owner.validateMapped;
 const PackCache = owner.PackCache;
 const Writer = owner.Writer;
+const cacheFileIn = owner.cacheFileIn;
+const remove = struct {
+    extern "c" fn remove(path: [*:0]const u8) c_int;
+}.remove;
 
 test "vktf pack cache write and validate round-trip" {
     const a = std.testing.allocator;
@@ -186,4 +190,33 @@ test "shouldUseStreamingCache routes Intel UMA to streaming unless force_zero_co
     try std.testing.expect(!PackCache.shouldUseStreamingCache(true, true, amd_uma));
     try std.testing.expect(PackCache.shouldUseStreamingCache(false, false, discrete_amd));
     try std.testing.expect(PackCache.shouldUseStreamingCache(false, false, no_host_mem));
+}
+
+test "pack cache dir: a root that is a file refuses the path with DirUnavailable and leaks nothing" {
+    const a = std.testing.allocator;
+    const root = "/tmp/vktf_cache_dir_refusal";
+    try os.writeFile(a, root, "not a directory");
+    defer removeFile(a, root);
+    try std.testing.expectError(error.DirUnavailable, cacheFileIn(a, root, "", 0xab));
+    try std.testing.expectError(error.DirUnavailable, cacheFileIn(a, root, "dflash_", 0xab));
+    try std.testing.expectError(error.DirUnavailable, os.makeDirs(a, root ++ "/pack_cache/deeper"));
+}
+
+test "pack cache dir: missing directories are made, names keep 16 hex digits, and no failed allocation leaks" {
+    const a = std.testing.allocator;
+    const root = "/tmp/vktf_cache_dir_made/nested";
+    defer _ = remove("/tmp/vktf_cache_dir_made");
+    defer _ = remove(root);
+    defer _ = remove(root ++ "/pack_cache");
+    const path = try cacheFileIn(a, root, "dflash_", 0xab);
+    defer a.free(path);
+    try std.testing.expectEqualStrings(root ++ "/pack_cache/dflash_00000000000000ab.vktf", path);
+    try os.makeDirs(a, root ++ "/pack_cache");
+    try std.testing.checkAllAllocationFailures(a, madePath, .{root});
+}
+
+fn madePath(a: std.mem.Allocator, root: []const u8) !void {
+    const path = try cacheFileIn(a, root, "", std.math.maxInt(u64));
+    defer a.free(path);
+    try std.testing.expect(std.mem.endsWith(u8, path, "/pack_cache/ffffffffffffffff.vktf"));
 }
