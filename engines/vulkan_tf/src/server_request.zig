@@ -64,7 +64,7 @@ pub fn appendJsonEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []con
 pub fn getJsonUsize(obj: std.json.ObjectMap, key: []const u8, fallback: usize) usize {
     const v = obj.get(key) orelse return fallback;
     return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else fallback,
+        .integer => |i| if (i >= 0) (std.math.cast(usize, i) orelse std.math.maxInt(usize)) else fallback,
         else => fallback,
     };
 }
@@ -102,12 +102,19 @@ pub const ParsedToolCall = struct {
     }
 };
 
+const max_json_depth: usize = 64;
+
 fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.Value, sort_keys: bool) !void {
+    return appendCompactJsonDepth(a, out, v, sort_keys, 0);
+}
+
+fn appendCompactJsonDepth(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.Value, sort_keys: bool, depth: usize) !void {
+    if (depth > max_json_depth) return error.JsonTooDeep;
     switch (v) {
         .null => try out.appendSlice(a, "null"),
         .bool => |b| try out.appendSlice(a, if (b) "true" else "false"),
         .integer => |i| try out.print(a, "{d}", .{i}),
-        .float => |f| try out.print(a, "{d}", .{f}),
+        .float => |f| if (std.math.isFinite(f)) try out.print(a, "{d}", .{f}) else try out.appendSlice(a, "null"),
         .number_string => |ns| try out.appendSlice(a, ns),
         .string => |s| {
             try out.append(a, '"');
@@ -118,7 +125,7 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
             try out.append(a, '[');
             for (arr.items, 0..) |it, idx| {
                 if (idx > 0) try out.append(a, ',');
-                try appendCompactJson(a, out, it, sort_keys);
+                try appendCompactJsonDepth(a, out, it, sort_keys, depth + 1);
             }
             try out.append(a, ']');
         },
@@ -143,7 +150,7 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
                     try out.append(a, '"');
                     try appendJsonEscaped(a, out, k);
                     try out.appendSlice(a, "\":");
-                    try appendCompactJson(a, out, obj.get(k).?, sort_keys);
+                    try appendCompactJsonDepth(a, out, obj.get(k).?, sort_keys, depth + 1);
                 }
             } else {
                 var idx: usize = 0;
@@ -153,7 +160,7 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
                     try out.append(a, '"');
                     try appendJsonEscaped(a, out, e.key_ptr.*);
                     try out.appendSlice(a, "\":");
-                    try appendCompactJson(a, out, e.value_ptr.*, sort_keys);
+                    try appendCompactJsonDepth(a, out, e.value_ptr.*, sort_keys, depth + 1);
                     idx += 1;
                 }
             }
