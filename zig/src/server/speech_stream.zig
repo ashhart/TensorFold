@@ -126,7 +126,7 @@ pub fn settle(srv: *Server, c: *Conn, box: *Mailbox, engine_id: api.Id, sent: ?u
 }
 
 /// 200 with raw PCM16LE in HTTP/1.1 chunks, under the reference's sample-format headers.
-fn startStream(c: *Conn, sample_rate: u32, metadata: Metadata) error{Closed}!void {
+pub fn startStream(c: *Conn, sample_rate: u32, metadata: Metadata) error{Closed}!void {
     c.startResponse(200, null) catch return error.Closed;
     c.addHeader("Content-Type", Format.pcm.contentType()) catch return error.Closed;
     c.addHeader("Transfer-Encoding", "chunked") catch return error.Closed;
@@ -144,7 +144,7 @@ fn startStream(c: *Conn, sample_rate: u32, metadata: Metadata) error{Closed}!voi
     if (platform.windows) platform.posix.setsockopt(c.fd, platform.posix.IPPROTO.TCP, platform.posix.TCP.NODELAY, std.mem.asBytes(&one)) catch {} else _ = std.c.setsockopt(c.fd, std.posix.IPPROTO.TCP, std.posix.TCP.NODELAY, &one, @sizeOf(c_int));
     // a blocking write into a full socket returns after the stall limit, so writeAll's poll can end a stalled stream
     const stall: platform.posix.timeval = .{ .sec = @divTrunc(c.timeouts.write_ms, 1000), .usec = @rem(c.timeouts.write_ms, 1000) * 1000 };
-    platform.posix.setsockopt(c.fd, platform.posix.SOL.SOCKET, platform.posix.SO.SNDTIMEO, std.mem.asBytes(&stall)) catch {};
+    if (platform.windows) platform.posix.setsockopt(c.fd, platform.posix.SOL.SOCKET, platform.posix.SO.SNDTIMEO, std.mem.asBytes(&stall)) catch {} else _ = std.c.setsockopt(c.fd, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, &stall, @sizeOf(@TypeOf(stall)));
     try c.finish("");
     c.response_complete = false;
 }
