@@ -222,6 +222,13 @@ pub const Write = struct {
             const end = p0 + self.ch.len[s];
             for (0..self.nb()) |b| {
                 const closes = (b + 1) * B - 1 >= p0 and (b + 1) * B - 1 < end;
+                if (!closes) {
+                    for (0..D) |d| {
+                        const have = sums[(s * self.nb() + b) * D + d];
+                        if (have != 0xffff) return self.fail("stream {d} block {d} (call {d}..{d}): written, closed by no row", .{ s, b, p0, end });
+                    }
+                    continue;
+                }
                 var e: [D]f32 = undefined;
                 for (0..D) |d| {
                     var acc: f32 = 0;
@@ -234,9 +241,7 @@ pub const Write = struct {
                 fp4.roundRow(&e);
                 for (0..D) |d| {
                     const have = sums[(s * self.nb() + b) * D + d];
-                    if (!closes) {
-                        if (have != 0xffff) return self.fail("stream {d} block {d} (call {d}..{d}): written, closed by no row", .{ s, b, p0, end });
-                    } else if (!sameBits(bf(have), e[d])) return self.fail("stream {d} block {d} dim {d}: {e}, the host's {e}", .{ s, b, d, bf(have), e[d] });
+                    if (!sameBits(bf(have), e[d])) return self.fail("stream {d} block {d} dim {d}: {e}, the host's {e}", .{ s, b, d, bf(have), e[d] });
                 }
             }
             if (self.plant_ == .stale) continue; // the planted ring is off by construction: its summaries must show it
