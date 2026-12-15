@@ -20,15 +20,21 @@ pub fn checkAbsorbCount(count: usize) error{CountOverflow}!void {
 
 pub const Methods = struct {
     pub fn absorbRows(self: *Drafter, rows: []const u32) void {
+        if (self.target.taps_buf == null) return;
         const row_bytes: usize = @as(usize, hidden) * 2;
         const tap_stride: usize = @as(usize, tap_width) * 2;
         const dst_ring = self.ring_buf.ptr;
         for (rows) |r| {
+            var taps: [5][]const u16 = undefined;
+            for (0..5) |tp| {
+                const src_slice = self.target.tapRowBf16(tp, r) orelse return;
+                if (src_slice.len < hidden) return;
+                taps[tp] = src_slice;
+            }
             const slot: usize = @intCast(self.committed_end % window_size);
             const dst = dst_ring + slot * tap_stride;
             for (0..5) |tp| {
-                const src_slice = self.target.tapRowBf16(tp, r);
-                const src_bytes: [*]const u8 = @ptrCast(src_slice.ptr);
+                const src_bytes: [*]const u8 = @ptrCast(taps[tp].ptr);
                 @memcpy(dst[tp * row_bytes ..][0..row_bytes], src_bytes[0..row_bytes]);
             }
             self.committed_end += 1;
