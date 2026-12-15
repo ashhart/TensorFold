@@ -11,6 +11,7 @@ const getJsonBool = @import("server_request.zig").getJsonBool;
 const getJsonF32 = @import("server_request.zig").getJsonF32;
 const getJsonU32 = @import("server_request.zig").getJsonU32;
 const getJsonUsize = @import("server_request.zig").getJsonUsize;
+const image_mod = @import("image.zig");
 const model_mod = @import("model.zig");
 const net = @import("server_net.zig").net;
 const qwen4 = @import("server_qwen4.zig");
@@ -229,6 +230,10 @@ pub const Methods = struct {
         defer if (vis_prompt_ids) |vp| self.a.free(vp);
         var vis_img_tok_id: u32 = 0;
 
+        if (!image_mod.allInline(image_sources.items)) {
+            sendError(sock, 400, "invalid_request_error", "images must be data: URIs");
+            return;
+        }
         if (image_sources.items.len > 0) {
             const vis = self.vision orelse {
                 sendError(sock, 400, "invalid_request_error", "model does not include a vision encoder");

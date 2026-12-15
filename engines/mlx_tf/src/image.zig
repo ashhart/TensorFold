@@ -78,9 +78,14 @@ fn validateRgbBacking(rgb: RgbImage) !void {
     if (rgb.pixels.len < need_bytes) return error.InvalidImage;
 }
 
+/// Whether a source carries its own bytes: loadImageSource opens every other source as a local path.
+pub fn isInlineSource(source: []const u8) bool {
+    return std.mem.startsWith(u8, source, "data:");
+}
+
 /// Load raw image file bytes from a local path, `file://` URI, or `data:image/...;base64,...` URI.
 pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
-    if (std.mem.startsWith(u8, source, "data:")) {
+    if (isInlineSource(source)) {
         const comma = std.mem.indexOfScalar(u8, source, ',') orelse return error.InvalidDataUri;
         const b64 = source[comma + 1 ..];
         // Fast path: decode directly when payload has no ASCII whitespace (avoids full temp copy).
@@ -401,6 +406,12 @@ test "loadImageSource data URI avoids temp copy when clean and matches whitespac
     defer std.testing.allocator.free(wrapped);
     try std.testing.expectEqualStrings("Hello world!", wrapped);
     try std.testing.expectError(error.InvalidDataUri, loadImageSource(std.testing.allocator, "data:image/png;base64"));
+}
+
+test "security: only data: URIs are inline; every other source is a path the loader would open" {
+    try std.testing.expect(isInlineSource("data:image/png;base64,SGVsbG8="));
+    const paths = [_][]const u8{ "a.png", "/etc/hosts", "file:///etc/hosts", "\\\\host\\share\\x.png", "DATA:image/png;base64,SGVsbG8=", "" };
+    for (paths) |path| try std.testing.expect(!isInlineSource(path));
 }
 
 test "patch packing matches scalar bf16 normalization bit-for-bit across all 256 byte values" {

@@ -63,9 +63,20 @@ fn decodeBase64Payload(a: std.mem.Allocator, payload: []const u8, url_safe: bool
     return out;
 }
 
+// Whether a source carries its own bytes: loadImageSource opens every other source as a local path.
+pub fn isInlineSource(source: []const u8) bool {
+    return std.mem.startsWith(u8, source, "data:");
+}
+
+// Whether every image of a network request is inline: a server never opens a path its client names.
+pub fn allInline(sources: []const []const u8) bool {
+    for (sources) |source| if (!isInlineSource(source)) return false;
+    return true;
+}
+
 // Load raw image bytes from a local path, file:// URI, or data:image/...;base64,... URI.
 pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
-    if (std.mem.startsWith(u8, source, "data:")) {
+    if (isInlineSource(source)) {
         const comma = std.mem.indexOfScalar(u8, source, ',') orelse return error.InvalidDataUri;
         const b64 = source[comma + 1 ..];
         if (std.mem.indexOfAny(u8, b64, "\n\r \t") == null) {
