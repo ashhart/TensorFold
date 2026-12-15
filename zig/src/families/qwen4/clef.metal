@@ -2,15 +2,16 @@
 // checked when attaching the head. The ordinary Qwen4 graph retains BF16.
 #include <metal_stdlib>
 using namespace metal;
+#pragma clang fp contract(off)
 
 static inline float bf(float x) { return float(bfloat(x)); }
-static inline float sig(float x) { return 1.0f / (1.0f + precise::exp(-x)); }
+static inline float sig(float x) { return 1.0f / (1.0f + clef_expf(-x)); }
 static inline float sum32(float f) {
     for (ushort d = 16; d; d >>= 1) f += simd_shuffle_down(f, d);
     return simd_broadcast(f, 0u);
 }
 static inline float inv_rms(float4 sums) {
-    return precise::rsqrt(sum32(sums.x + sums.y + sums.z + sums.w) / 2048.0f + 1.0e-6f);
+    return clef_rsqrt(sum32(sums.x + sums.y + sums.z + sums.w) / 2048.0f + 1.0e-6f);
 }
 
 kernel void clef_expand(device const bfloat *h [[buffer(0)]], device float *res [[buffer(1)]],
@@ -88,7 +89,7 @@ kernel void clef_route(device const bfloat *logits [[buffer(0)]], device int *pi
     high = simd_max(high);
     float total = 0;
     for (uint j = 0; j < 8; ++j) {
-        p[j] = precise::exp(p[j] - high);
+        p[j] = clef_expf(p[j] - high);
         total += p[j];
     }
     for (ushort d = 16; d; d >>= 1) total += simd_shuffle_xor(total, d);
@@ -203,7 +204,7 @@ kernel void clef_ple_conv(device const bfloat *tail [[buffer(0)]], device const 
     }
     y = bf(y);
     uint i = p.y * 8192 + p.x;
-    res[i] += delta[i] + bf(y / (1.0f + precise::exp(-y)));
+    res[i] += delta[i] + bf(y / (1.0f + clef_expf(-y)));
     if (stride || p.y + 1 == n.y) for (uint j = 0; j < 9; ++j) {
         uint r = p.y + 1 + j;
         next[stride * p.y + j*8192 + p.x] = r < 9 ? tail[r*8192 + p.x] : normed[(r-9)*8192 + p.x];
