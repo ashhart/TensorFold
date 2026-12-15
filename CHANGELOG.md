@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
+
 - **SealKV Phase 2 trellis codec (refs #7928):** Add dormant trellis quantization host contract and exhaustive unit verification suite.
 
 - **Inkling 2 Mini `.tffp6` shard support (P0 HF#1):** Adds native TFQ6 (`.tffp6`) MoE shard loading, shard-set validation, and Metal/CUDA contracts so `Inkling-2-Mini-TFQ-4.50` loads cleanly without requiring `w13_weight`.
