@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` exact compute/buffer hardening (`FX112`):** mlx_tf: keep small Metaspace BPE scratch on the stack.
+
 - **`vulkan_tf` exact compute/buffer hardening (`FX112`):** vulkan_tf: keep short ByteLevel BPE scratch on the stack.
 
 - **Initial draw drain and Metal completion fence:** Drains replaced/failed initial draw handles cleanly in `core/lanes/open.zig` and adds an acquire memory fence after observed Metal command completion in GLM `finish_boundary.zig`.
