@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`engines/vulkan_tf` deterministic hardening:** vulkan_tf: validate drafter quantizer shapes before reading.
+
 - **`mlx_tf` deterministic edge-case & cleanup hardening:** mlx_tf: release chat text when ownership registration fails.
 
 - **Ling x86 AVX2 four-way multi-thread test coverage (refs #7616):** Adds `1/2/3/4/8`-thread byte-parity regression coverage for the opt-in Ling AVX2 expert projection pool.
