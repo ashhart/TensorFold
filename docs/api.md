@@ -717,8 +717,8 @@ steers generation. Absent, `null` or `{"readout_only": false}` is the default re
 unchanged. No backend taps hidden rows yet, so `readout_only: true` returns HTTP 400 naming the backend, as does any
 other shape, unknown key or out-of-range value; `/v1/messages` and `/v1/responses` pass the field on to the same check.
 
-Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine
-and on GLM-5.3-Flash's CUDA engine.
+Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine,
+on GLM-5.3-Flash's CUDA engine and on ERNIE 5.5's when it serves without `--drafter`.
 `choices[0].prompt_logprobs` has one entry per prompt token: `null` for the first, then an object keyed by token id
 (a string) whose first key is the prompt token itself, followed by the requested best tokens; each value has
 `logprob`, `rank` and `decoded_token`. The prompt token's `rank` counts every vocabulary token at or above it,
