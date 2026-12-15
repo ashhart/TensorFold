@@ -3,7 +3,7 @@ const std = @import("std");
 const wo = @import("core").weight_only;
 pub const Gate = enum(c_int) { silu, sigmoid };
 pub const Control = @import("gdn_control_source.zig").Control;
-pub const Params = struct { rows: usize, keys: usize, values: usize, eps: f32, gate: Gate = .silu, weight_flags: u4 = 3, row_stride: usize = 0 };
+pub const Params = struct { rows: usize, keys: usize, values: usize, eps: f32, gate: Gate = .silu, weight_flags: u4 = 3, row_stride: usize = 0, last_only: bool = false };
 /// Widened storage retains checkpoint dtypes at the convolution and norm rounding nodes.
 pub fn weightFlags(conv_bf16: bool, norm_bf16: bool) u4 {
     return @as(u4, if (norm_bf16) 3 else 7) | @as(u4, if (conv_bf16) 8 else 0);
@@ -32,18 +32,21 @@ pub fn sizes(p: Params) !Sizes {
 }
 pub fn extent(p: Params, bytes: usize) !usize {
     if (p.rows == 0) return error.Qwen4GdnShape;
+    if (p.last_only) return bytes; // every row writes the one kept frame; the last row's state stays
     return std.math.add(usize, try std.math.mul(usize, p.rows - 1, if (p.row_stride == 0) bytes else p.row_stride), bytes);
 }
-/// Save raw convolution inputs for every accepted prefix on the same inference queue.
+/// Save raw convolution inputs for every accepted prefix (last_only: the last row's) on the same inference queue.
 pub fn saveConv(backend: anytype, p: Params, dest: anytype, projection: anytype, prior: anytype) !void {
     const z = try sizes(p);
     const width = z.conv_state / 3;
     const input_stride = z.projection / p.rows;
     const stride = if (p.row_stride == 0) z.conv_state else p.row_stride;
     if (dest.len < try extent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
-    for (0..p.rows) |r| for (0..3) |tap| {
+    const first = if (p.last_only) p.rows - 1 else 0;
+    for (first..p.rows) |r| for (0..3) |tap| {
         const at = r + tap + 1;
-        if (at < 3) try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, prior.buffer, prior.offset + at * width, width) else try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, projection.buffer, projection.offset + (at - 3) * input_stride, width);
+        const to = dest.offset + (r - first) * stride + tap * width;
+        if (at < 3) try backend.copy(dest.buffer, to, prior.buffer, prior.offset + at * width, width) else try backend.copy(dest.buffer, to, projection.buffer, projection.offset + (at - 3) * input_stride, width);
     };
 }
 fn overlaps(a: wo.Range, b: wo.Range) bool {
@@ -113,7 +116,7 @@ pub fn Kernels(comptime cuda: type) type {
             args.add(@as(c_int, @intCast(p.values)));
             args.add(@as(c_int, @backingInt(p.gate)));
             args.add(@as(c_int, p.weight_flags));
-            args.add(@as(u64, @intCast((if (p.row_stride == 0) (try sizes(p)).state else p.row_stride) / 4)));
+            args.add(@as(u64, if (p.last_only) 0 else @intCast((if (p.row_stride == 0) (try sizes(p)).state else p.row_stride) / 4)));
             if (control != .production) args.add(@as(c_int, @intCast(repeat)));
             try cuda.launch.launch(function, .{ .grid = .{ .x = @intCast(p.values) }, .block = .{ .x = 1024 } }, stream, &args);
         }
