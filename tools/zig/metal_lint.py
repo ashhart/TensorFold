@@ -31,6 +31,7 @@ memcpy memset mem_flags
 """.split())
 STANDARD |= set("divide signbit ldexp atomic_thread_fence __metal_exp __metal_fabs get_destination_cooperative_tensor get_left_input_cooperative_tensor get_right_input_cooperative_tensor".split())
 MEMBERS = set("load store run slice get_extents get_rank get_dim_size get_shape thread_elements get_multidimensional_index read write sample get_width get_height".split())
+MEMBERS |= {"get_capacity", "is_valid_element"}
 STANDARD.add("ilogb")
 STANDARD.add("nextafter")
 STANDARD_TYPES = set("tensor tensor_view simdgroup_matrix simdgroup_float8x8 simdgroup_half8x8 simdgroup_bfloat8x8 vec array matmul2d_descriptor dextents extents atomic_uint atomic_int atomic_ulong atomic_long atomic_float atomic_bool vote_t".split())
@@ -240,9 +241,10 @@ def lint(text, metal_version=400):
             continue
         owner = owners[i]
         if word == "threadgroup":
+            view_argument = i >= 2 and tokens[i - 1] == "<" and tokens[i - 2] in ("tensor", "tensor_view")
             end = next((j for j in range(i + 1, n_tok) if tokens[j] in (";", "=")), n_tok)
             declaration = tokens[i + 1:end]
-            if (owner is None or not owner[5]) and not any(v in declaration for v in ("*", "&")):
+            if not view_argument and (owner is None or not owner[5]) and not any(v in declaration for v in ("*", "&")):
                 # Address-space parameters and aliases do not allocate threadgroup storage.
                 if owner is not None or not any(f[1] < i < f[2] for f in functions):
                     note(i, "threadgroup-scope", "threadgroup")
