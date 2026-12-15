@@ -23,6 +23,14 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     const ple_run = b.addRunArtifact(ple_path);
     environment_step.dependOn(&ple_run.step);
     b.step("test-vulkan-ple-host", "Vulkan PLE default image, opt-in capabilities and ordered-sum source without a driver").dependOn(&ple_run.step);
+    const argreduce_comp = b.addWriteFiles();
+    _ = argreduce_comp.addCopyFile(b.path("zig/kernels/vulkan/argreduce_chunk.comp"), "argreduce_chunk.comp");
+    _ = argreduce_comp.addCopyFile(b.path("zig/kernels/vulkan/argreduce_combine.comp"), "argreduce_combine.comp");
+    const argreduce_sources = b.createModule(.{ .root_source_file = argreduce_comp.add("comp_sources.zig", "pub const argreduce_chunk = @embedFile(\"argreduce_chunk.comp\");\npub const argreduce_combine = @embedFile(\"argreduce_combine.comp\");\n") });
+    const argreduce_sg = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/argreduce_sg.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "vulkan_comp_sources", .module = argreduce_sources }} }) });
+    const argreduce_run = b.addRunArtifact(argreduce_sg);
+    environment_step.dependOn(&argreduce_run.step);
+    b.step("test-vulkan-argreduce-sg-host", "Vulkan argreduce subgroup fold contract, tie/NaN parity and source checks without a driver").dependOn(&argreduce_run.step);
     const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });
     const matvec_step = b.step("test-bf16-matvec-host", "BF16 one-row multi-output count parsing and launch grids");
     matvec_step.dependOn(&b.addRunArtifact(matvec).step);
