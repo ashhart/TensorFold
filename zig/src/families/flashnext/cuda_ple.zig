@@ -13,6 +13,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const ple_reader = @import("cuda_ple_reader.zig").NS(S);
         const ple_fp8 = @import("cuda_ple_fp8.zig").NS(S);
         const ple_nf4 = @import("cuda_ple_nf4.zig").NS(S);
+        const ple_split = @import("cuda_ple_split.zig").NS(S);
+        const ple_scale = @import("cuda_ple_scale.zig").NS(S);
 
         const golden: u64 = 0x9E3779B97F4A7C15;
         const mix1: u64 = 0xBF58476D1CE4E5B9;
@@ -243,19 +245,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub fn readScale(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, wm: std.json.ObjectMap, name: []const u8, required: bool) !f32 {
-            const file = wm.get(name) orelse return if (required) error.MissingTensor else 1;
-            const path = try std.fs.path.join(gpa, &.{ dir, file.string });
-            defer gpa.free(path);
-            var opened = try Open.load(gpa, io, path);
-            defer opened.close(gpa);
-            const t = opened.file.get(name) orelse return error.MissingTensor;
-            if (t.numel() != 1) return error.UnexpectedTensor;
-            return switch (t.dtype) {
-                .f32 => @bitCast(std.mem.readInt(u32, t.bytes[0..4], .little)),
-                .f64 => @floatCast(@as(f64, @bitCast(std.mem.readInt(u64, t.bytes[0..8], .little)))),
-                .bf16 => @bitCast(@as(u32, std.mem.readInt(u16, t.bytes[0..2], .little)) << 16),
-                else => error.UnexpectedTensor,
-            };
+            return ple_scale.read(gpa, io, dir, wm, name, required);
         }
 
         fn jsonU64(v: std.json.Value) !u64 {
@@ -507,6 +497,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             _ = @import("cuda_ple_gather.zig");
             _ = ple_reader;
             _ = ple_fp8;
+            _ = ple_split;
             _ = @import("cuda_ple_ahead.zig").NS(S);
             _ = @import("cuda_ple_next.zig").NS(S);
         }
