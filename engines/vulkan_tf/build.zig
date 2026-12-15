@@ -69,6 +69,15 @@ pub fn build(b: *std.Build) void {
     vision_step.dependOn(&vision_tests.step);
     vision_step.dependOn(&vision_guards.step);
 
+    const vision_spv_mod = b.createModule(.{
+        .root_source_file = b.path("src/vision_spv_barrier_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const vision_spv_run = b.addRunArtifact(b.addTest(.{ .root_module = vision_spv_mod }));
+    b.step("test-vision-spv-barrier-host", "Verify vision_spirv barrier reduction, LDS bounds, and 0-ULP parity").dependOn(&vision_spv_run.step);
+
     const bounds_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5_shard.zig"),
         .target = b.graph.host,
