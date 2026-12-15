@@ -126,4 +126,15 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     _ = native.getEmittedBin();
     b.step("compile-inkling2-native-host", "Analyze the actual Inkling 2 Mini native opener without shaders or devices").dependOn(&native.step);
     test_step.dependOn(&native.step);
+    const wide_step = b.step("test-inkling2-prefill1024-host", "TF_INK2_PREFILL_1024 readiness: cut nesting, launch-shape classes, buffer bounds, auto-selection (Debug, ReleaseSafe)");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const owner = module(b, target, mode, "zig/src/tensorfold.zig");
+        owner.addImport("core", owner);
+        const root = b.createModule(.{ .root_source_file = b.path("zig/src/inkling2_prefill1024_host_test.zig"), .target = target, .optimize = mode, .link_libc = true });
+        root.addImport("tensorfold", owner);
+        wide_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"inkling2 prefill"} })).step);
+        const arithmetic = module(b, target, mode, "zig/src/inkling2_prefill1024_arithmetic_host_test.zig");
+        wide_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = arithmetic, .filters = &.{"inkling2 prefill"} })).step);
+    }
+    test_step.dependOn(wide_step);
 }
