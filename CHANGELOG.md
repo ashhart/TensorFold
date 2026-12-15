@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` FX108 vision config validation:** vulkan_tf: refuse unsafe Qwen vision geometry before loading.
+
 - **`mlx_tf` pack-cache span & disjointness hardening:** Rejects out-of-range QK/MoE descriptors, overlapping cache buffers, and unowned save references in standalone `engines/mlx_tf`.
 
 - **Inkling 2 (#8140):** avoid replaying native replies at streaming stop prefixes. Thanks to @Droptops.
