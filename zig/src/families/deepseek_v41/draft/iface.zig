@@ -15,6 +15,7 @@ pub const Segment = struct {
     masks: []const u32 = &.{}, // structured output: each row's allowed bits (rows x words, grammar.zig); empty: none
     logprobs: ?u8 = null,
     logrows: []lanes.logprob.Row = &.{},
+    sink_rejection: bool = false,
 };
 
 /// A slot's last rows' taps (bf16 [rows, 3 x hidden] at `address`); `map`: tree window row -> taps row (branches.zig).

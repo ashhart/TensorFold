@@ -71,6 +71,8 @@ A tag says what a setting writes, logs or loads. It does not say whether replies
 is off by default, and unset it leaves the default path and its tokens as they are. Set, its output is not qualified to
 equal the default path's, so replies and tokens can change. [Environment validation](environment.md) has each row.
 
+- `TF_DSV41_SINK_REJECTION` (`1`) lets the standalone DeepSeek V4.1 CUDA server replace a greedy candidate
+  when it detects an attention sink. This can change the rest of the reply.
 - `TF_ANE_COLUMNS` (a non-zero count): Qwen3.8-27B and Flash Next on Metal run that many prompt columns on the Neural
   Engine in fp16. On Flash Next these are whole 64-column groups of the prompt shared expert's gate and up columns.
   The load line reports `exact_output_qualified=false`.
@@ -569,6 +571,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_SESSION_SLOTS_TIERS` | tool | logs |
 | `TF_DSV41_SESSION_SLOTS_TURNS` | tool | other |
 | `TF_DSV41_SESSION_STAGING_MIB` | tool, test | other |
+| `TF_DSV41_SINK_REJECTION` | tool, test | other |
 | `TF_DSV41_SLOTS` | tool, test | other |
 | `TF_DSV41_SLOT_DRAFTS` | tool, test | other |
 | `TF_DSV41_SLOT_DRAFT_GROUP` | tool, test | other |

@@ -728,6 +728,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_HYBRID_CONTAINS` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_SPEC_DRAFT` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_SPEC_NUCLEUS` | 0, 1, on, off, true or false (any case) |
+| `TF_DSV41_SINK_REJECTION` | `0` (default) or `1`. In standalone CUDA serving, `1` enables an experimental check based on [Christopher Owen's sink rejection method](https://github.com/christopherowen/spark-ds41f/blob/main/experiments/2026-10-19-sink-rejection-v2/README.md). For a single greedy chain of backend-held drafts, it checks matched tokens and replays the first mismatch before accepting a substitute. Limited to prompts of at most 256 tokens and windows starting by draw 512. Skips constrained, sampled, forced and scored requests. The first token and the bonus after a full match are unchecked. After eight failed candidates the original choice stands. Replays can increase latency and results can depend on drafting and batching. |
 | `TF_DSV41_DEPTH` | cost or static (case-insensitive) |
 | `TF_DSV41_DRAFT_DEPTH` | 0..15; enabled Hybrid Spark: 0..max_rows-1 (up to 63) |
 | `TF_DSV41_DEPTH_JOINT` | 0 or off or false or 1 or on or true or 2 (case-insensitive) |

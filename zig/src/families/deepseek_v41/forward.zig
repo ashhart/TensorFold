@@ -107,6 +107,7 @@ pub const Forward = struct {
     phases: ?*ph.Phases = null,
     /// greedy's pinned logits / pairs staging and device pairs, kept across windows
     pick_host: ?cuda.HostBuffer = null,
+    sink_host: ?cuda.HostBuffer = null, // optional pre-norm column, one bf16 per verify row
     pick_dev: ?cuda.DeviceBuffer = null,
     greedy_gpu: ?bool = null, // TF_DSV41_GREEDY_GPU=1: each rank's best column on GPU, pairs copied back; null: unread
     greedy_dev: ?cuda.DeviceBuffer = null,
@@ -189,6 +190,7 @@ pub const Forward = struct {
         if (f.engram_rows) |x| x.close();
         if (f.branches != null) hooks.set.branches.?.close(f);
         if (f.pick_host) |*b| b.free();
+        if (f.sink_host) |*b| b.free();
         if (f.pick_dev) |*b| b.free();
         if (f.greedy_dev) |*b| b.free();
         if (f.pick_done) |*e| e.deinit();
