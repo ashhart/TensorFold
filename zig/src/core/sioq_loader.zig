@@ -22,47 +22,17 @@ const magic: u64 = 0x31303030514f4953; // "SIOQ0001", read little-endian
 const flags_known: u32 = (1 << 20) | (1 << 23) | (1 << 24);
 const flag_aux: u32 = 1 << 23;
 const flag_canonical: u32 = 1 << 24;
-pub const Refusal = error{
-    OutOfMemory,
-    IoFailure,
-    MapFailed,
-    MappingUnsupported,
-    MissingIndex,
-    MissingShard,
-    TooLarge,
-    Overflow,
-    BadIndex,
-    TruncatedIndex,
-    BadShardName,
-    AbsentShard,
-    IndexMismatch,
-    EmptyIndex,
-    EmptyShard,
-    InvalidName,
-    NameTooLong,
-    DuplicateName,
-    TruncatedHeader,
-    BadMagic,
-    UnsupportedMajor,
-    UnsupportedMinor,
-    BadHeader,
-    HeaderCrc,
-    UnsupportedProfile,
-    UnsupportedAbi,
-    UnsupportedFlags,
-    ShardMismatch,
-    BadTable,
-    TruncatedTable,
-    Misaligned,
-    OutOfBounds,
-    Overlap,
-    UnknownEncoding,
-    UnsupportedEncoding,
-    BadMetadata,
-    PayloadCrc,
-};
+const ErrRt = error{ OutOfMemory, IoFailure, MapFailed, MappingUnsupported, MissingIndex, MissingShard, TooLarge };
+const ErrDoc = error{ Overflow, BadIndex, TruncatedIndex, BadShardName, AbsentShard, IndexMismatch };
+const ErrIndex = error{ EmptyIndex, EmptyShard, InvalidName, NameTooLong, DuplicateName, TruncatedHeader };
+const ErrName = error{ BadMagic, UnsupportedMajor, UnsupportedMinor, BadHeader, HeaderCrc, UnsupportedProfile };
+const ErrShard = error{ UnsupportedAbi, UnsupportedFlags, ShardMismatch, BadTable, TruncatedTable, Misaligned };
+const ErrData = error{ OutOfBounds, Overlap, UnknownEncoding, UnsupportedEncoding, BadMetadata, PayloadCrc };
+pub const Refusal = ErrRt || ErrDoc || ErrIndex || ErrName || ErrShard || ErrData;
 pub const Why = struct { name: [127]u8 = @splat(0), len: u8 = 0, tier: ?u32 = null, shard: ?u32 = null };
+/// Borrowed from Reader until deinit; entry offsets are absolute file offsets, not header-relative.
 pub const Tensor = struct { name: []const u8, shard: u32, tier: u32, entry: st.Entry, bytes: []const u8 };
+/// Move-only by convention; deinit once. Owns its arena and decoded names, which borrow this Index.
 pub const Index = struct {
     arena: std.heap.ArenaAllocator,
     names: std.StringArrayHashMapUnmanaged(u32),
@@ -86,28 +56,33 @@ const Wire = struct {
     expect: usize,
 };
 const Rec = struct { name: []const u8, tier: u32, data: usize, len: usize, crc: u32 };
+/// Injection seam larger than the planned API; map and unmap are paired, and Reader.deinit uses the paired unmap.
 pub const Mapper = struct {
-    map: *const fn (size: usize, fd: std.posix.fd_t) Refusal!Map,
-    unmap: *const fn (m: Map) void,
-    pub const real: Mapper = .{ .map = mapReal, .unmap = unmapReal };
-    fn mapReal(size: usize, fd: std.posix.fd_t) Refusal!Map {
+    ctx: ?*anyopaque,
+    map: *const fn (ctx: ?*anyopaque, size: usize, fd: std.posix.fd_t) Refusal!Map,
+    unmap: *const fn (ctx: ?*anyopaque, m: Map) void,
+    pub const real: Mapper = .{ .ctx = null, .map = mapReal, .unmap = unmapReal };
+    fn mapReal(_: ?*anyopaque, size: usize, fd: std.posix.fd_t) Refusal!Map {
         return std.posix.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0) catch error.MapFailed;
     }
-    fn unmapReal(m: Map) void {
+    fn unmapReal(_: ?*anyopaque, m: Map) void {
         std.posix.munmap(@constCast(m));
     }
 };
+/// Move-only; deinit once. Owns index/maps/tensors; names/views borrow; keep files immutable (maps unstable on change).
 pub const Reader = struct {
     gpa: Allocator,
     index: Index,
     maps: [max_shards]?Map,
     tensors: []Tensor,
     mapper: Mapper,
+    /// Opens a wrapper directory; clears why on entry and copies refusal details for encoding and CRC errors.
     pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, why: ?*Why) Refusal!Reader {
         if (comptime supported) return openWith(gpa, io, dir, why, Mapper.real);
         if (why) |w| w.* = .{};
         return error.MappingUnsupported;
     }
+    /// Like open with an injected paired mapper; unsupported targets clear why and return MappingUnsupported.
     pub fn openWith(gpa: Allocator, io: Io, dir: Io.Dir, why: ?*Why, mapper: Mapper) Refusal!Reader {
         if (why) |w| w.* = .{};
         if (comptime !supported) return error.MappingUnsupported;
@@ -116,7 +91,7 @@ pub const Reader = struct {
         var tensors: ?[]Tensor = null;
         var seen: ?[]bool = null;
         errdefer {
-            for (maps) |m| if (m) |x| mapper.unmap(x);
+            for (maps) |m| if (m) |x| mapper.unmap(mapper.ctx, x);
             if (seen) |s| gpa.free(s);
             if (tensors) |t| gpa.free(t);
             index.deinit();
@@ -169,27 +144,41 @@ pub const Reader = struct {
         seen = null;
         return .{ .gpa = gpa, .index = index, .maps = maps, .tensors = rows, .mapper = mapper };
     }
+    /// Borrowed tensor slice in index insertion order; valid until deinit.
     pub fn all(self: *const Reader) []const Tensor {
         return self.tensors;
     }
+    /// Borrowed tensor for name or null; pointer and name bytes stay valid until deinit.
     pub fn find(self: *const Reader, name: []const u8) ?*const Tensor {
         return &self.tensors[self.index.names.getIndex(name) orelse return null];
     }
+    /// Borrowed bytes or null when absent; an empty tensor is a non-null empty slice, valid until deinit.
     pub fn view(self: *const Reader, name: []const u8) ?[]const u8 {
         return (self.find(name) orelse return null).bytes;
     }
+    /// Unmaps each backing map once and frees index and tensors; call exactly once.
     pub fn deinit(self: *Reader) void {
-        for (self.maps) |m| if (m) |x| self.mapper.unmap(x);
+        for (self.maps) |m| if (m) |x| self.mapper.unmap(self.mapper.ctx, x);
         self.index.deinit();
         if (self.tensors.len != 0) self.gpa.free(self.tensors);
         self.* = undefined;
     }
 };
-fn readIndex(gpa: Allocator, io: Io, dir: Io.Dir) Refusal![]u8 {
-    const file = dir.openFile(io, index_name, .{ .follow_symlinks = false }) catch |e|
-        return if (e == error.FileNotFound) error.MissingIndex else error.IoFailure;
-    defer file.close(io);
+fn openRegular(io: Io, dir: Io.Dir, name: []const u8, missing: Refusal) Refusal!Io.File {
+    if (comptime !supported) return error.MappingUnsupported;
+    var flags: std.posix.O = .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true };
+    if (@hasField(std.posix.O, "CLOEXEC")) flags.CLOEXEC = true;
+    if (@hasField(std.posix.O, "NOCTTY")) flags.NOCTTY = true;
+    const fd = std.posix.openat(dir.handle, name, flags, 0) catch |e|
+        return if (e == error.FileNotFound) missing else error.IoFailure;
+    const file: Io.File = .{ .handle = fd, .flags = .{ .nonblocking = true } };
+    errdefer file.close(io);
     if ((file.stat(io) catch return error.IoFailure).kind != .file) return error.IoFailure;
+    return file;
+}
+fn readIndex(gpa: Allocator, io: Io, dir: Io.Dir) Refusal![]u8 {
+    const file = try openRegular(io, dir, index_name, error.MissingIndex);
+    defer file.close(io);
     const size = std.math.cast(usize, file.length(io) catch return error.IoFailure) orelse return error.TooLarge;
     if (size > max_json_bytes) return error.TooLarge;
     const bytes = gpa.alloc(u8, size) catch return error.OutOfMemory;
@@ -201,13 +190,11 @@ fn openShard(io: Io, dir: Io.Dir, id: u32, mapper: Mapper) Refusal!Map {
     var name = "model-00000.sioq".*;
     name[10] = '0' + @as(u8, @intCast(id % 10));
     name[9] = '0' + @as(u8, @intCast(id / 10 % 10));
-    const file = dir.openFile(io, &name, .{ .follow_symlinks = false }) catch |e|
-        return if (e == error.FileNotFound) error.MissingShard else error.IoFailure;
+    const file = try openRegular(io, dir, &name, error.MissingShard);
     defer file.close(io);
-    if ((file.stat(io) catch return error.IoFailure).kind != .file) return error.IoFailure;
     const size = std.math.cast(usize, file.length(io) catch return error.IoFailure) orelse return error.TooLarge;
     if (size < header_bytes) return error.TruncatedHeader;
-    return mapper.map(size, file.handle);
+    return mapper.map(mapper.ctx, size, file.handle);
 }
 fn checkName(name: []const u8) Refusal!void {
     if (name.len == 0) return error.InvalidName;
@@ -294,27 +281,30 @@ fn record(win: []const u8, w: Wire, aux: bool, why: ?*Why) Refusal!Rec {
     if (!std.mem.allEqual(u8, win[name_end..128], 0)) return error.InvalidName;
     if (at(u32, win, 128) != w.id) return error.ShardMismatch;
     const tier = at(u32, win, 132);
-    if (at(u64, win, 188) != 0 or at(u64, win, 196) != 0 or
-        at(u64, win, 204) != 0 or at(u64, win, 212) != 0) return error.BadMetadata;
-    if (at(u32, win, 140) != 0 or at(u32, win, 144) != 0 or
-        at(u32, win, 148) != 0) return error.BadMetadata;
-    if (at(u16, win, 152) != 0 or at(u16, win, 154) != 0) return error.BadMetadata;
-    if (at(u64, win, 220) != 0 or at(u64, win, 228) != 0) return error.BadMetadata;
     const reserve = win[240..256];
     if (aux) {
         if (!std.mem.eql(u8, name, meta_name)) return error.BadMetadata;
         if (tier != aux_tier) return refuse(why, name, tier, w.id, error.UnsupportedEncoding);
-        if (reserve[8] == 0) return error.BadMetadata;
-        if (reserve[8] != 0x10) return refuse(why, name, tier, w.id, error.UnsupportedEncoding);
-        if (reserve[9] != 1 or reserve[10] != 0) return error.BadMetadata;
-        if (!std.mem.allEqual(u8, reserve[0..8], 0) or
-            !std.mem.allEqual(u8, reserve[11..16], 0)) return error.BadMetadata;
     } else {
         if (std.mem.eql(u8, name, meta_name)) return error.InvalidName;
         if (tier > 3) {
             const e: Refusal = if (tier <= aux_tier) error.UnsupportedEncoding else error.UnknownEncoding;
             return refuse(why, name, tier, w.id, e);
         }
+    }
+    if (at(u64, win, 188) != 0 or at(u64, win, 196) != 0 or
+        at(u64, win, 204) != 0 or at(u64, win, 212) != 0) return error.BadMetadata;
+    if (at(u32, win, 140) != 0 or at(u32, win, 144) != 0 or
+        at(u32, win, 148) != 0) return error.BadMetadata;
+    if (at(u16, win, 152) != 0 or at(u16, win, 154) != 0) return error.BadMetadata;
+    if (at(u64, win, 220) != 0 or at(u64, win, 228) != 0) return error.BadMetadata;
+    if (aux) {
+        if (reserve[8] == 0) return error.BadMetadata;
+        if (reserve[8] != 0x10) return refuse(why, name, tier, w.id, error.UnsupportedEncoding);
+        if (reserve[9] != 1 or reserve[10] != 0) return error.BadMetadata;
+        if (!std.mem.allEqual(u8, reserve[0..8], 0) or
+            !std.mem.allEqual(u8, reserve[11..16], 0)) return error.BadMetadata;
+    } else {
         if (at(u32, win, 136) != 1 or at(u32, win, 164) != 1 or
             at(u32, win, 168) != 1) return error.BadMetadata;
         if (!std.mem.allEqual(u8, reserve, 0)) return error.BadMetadata;
@@ -349,6 +339,7 @@ fn metaShape(bytes: []const u8, arena: Allocator) Refusal!void {
     var scan = std.json.Scanner.initCompleteInput(arena, bytes);
     var tok = scan.nextAllocMax(arena, .alloc_if_needed, max_json_bytes) catch |e| return shapeError(e);
     if (tok != .object_begin) return error.BadMetadata;
+    var ordinary: usize = 0;
     while (true) {
         tok = scan.nextAllocMax(arena, .alloc_if_needed, max_json_bytes) catch |e| return shapeError(e);
         if (tok == .object_end) break;
@@ -356,6 +347,9 @@ fn metaShape(bytes: []const u8, arena: Allocator) Refusal!void {
         if (std.mem.eql(u8, key, "__metadata__")) {
             const kind = scan.peekNextTokenType() catch return error.BadMetadata;
             if (kind != .object_begin) return error.BadMetadata;
+        } else {
+            if (ordinary >= max_names) return error.TooLarge;
+            ordinary += 1;
         }
         scan.skipValue() catch |e| return shapeError(e);
     }
@@ -467,6 +461,7 @@ fn uniqueValue(c: *Cursor, arena: Allocator, keys: *usize) Refusal!void {
         else => {},
     }
 }
+/// Separate metadata key budget counts format, version, opaque direct keys and every nested object key, not weight_map.
 fn metadata(c: *Cursor, out: *Index) Refusal!void {
     try c.next();
     if (c.tok != .object_begin) return error.BadIndex;
