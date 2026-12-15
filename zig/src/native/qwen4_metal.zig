@@ -126,6 +126,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (try @import("sys").dsv41_mxfp8_tc.refused(a, "metal", problem)) return null;
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
         return null;

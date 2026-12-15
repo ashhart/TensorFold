@@ -6,6 +6,7 @@ const block = @import("block.zig");
 const dk = @import("dsv41_kernels");
 const cuda = @import("cuda");
 const environment = @import("sys").environment;
+const mxfp8_tc_gate = @import("sys").dsv41_mxfp8_tc;
 const quiet = @import("builtin").is_test;
 
 /// The world a release checkpoint runs at: 72 GiB of weights a rank, so four GB10s (D§6).
@@ -24,13 +25,37 @@ pub fn problem(c: *const Config, world: u32, preview: bool) ?[]const u8 {
     return if (preview) null else release_preview_problem;
 }
 
-/// Gate format admission and boot release assets before opening the pack.
-pub fn admit(k: *dk.Kernels, ctx: *const cuda.Context, io: std.Io, c: *const Config, rank: u32, world: u32) !void {
+/// Gate TF_DSV41_MXFP8_TC strictly: malformed refuses, non-Blackwell refuses by SM, Blackwell refuses until live-wired.
+pub fn checkMxfp8Tc(sm: u32, raw: ?[]const u8) !void {
+    const on = try mxfp8_tc_gate.parseRaw(raw);
+    if (!on) return;
+    if (!mxfp8_tc_gate.isBlackwellSm(sm)) {
+        if (!quiet) std.log.err("DeepSeek V4.1 CUDA: TF_DSV41_MXFP8_TC=1 requires Blackwell (sm_100/sm_120/sm_121), got sm_{d}", .{sm});
+        return error.UnsupportedArchitecture;
+    }
+    if (!quiet) std.log.err("DeepSeek V4.1 CUDA: TF_DSV41_MXFP8_TC=1 is a host-verified contract not yet wired into live serving", .{});
+    return error.UnsupportedCheckpoint;
+}
+
+/// TF_DSV41_MXFP8_TC (`raw`) parsed first: unset or 0 returns before `ctx` is asked for its SM; on asks it once.
+pub fn gateMxfp8Tc(ctx: anytype, raw: ?[]const u8) !void {
+    if (!try mxfp8_tc_gate.parseRaw(raw)) return;
+    try checkMxfp8Tc(try ctx.capability(), raw);
+}
+
+/// Admission before boot, in order: the MXFP8 TC setting (off: no device query), then the format's own refusal.
+pub fn gate(ctx: anytype, raw: ?[]const u8, c: *const Config, world: u32) !void {
+    try gateMxfp8Tc(ctx, raw);
     const preview = try environment.read(bool, "TF_DSV41_RELEASE_PREVIEW", false);
     if (problem(c, world, preview)) |text| {
         if (!quiet) std.log.err("{s}", .{text});
         return error.UnsupportedCheckpoint;
     }
+}
+
+/// Gate format admission and boot release assets before opening the pack.
+pub fn admit(k: *dk.Kernels, ctx: *const cuda.Context, io: std.Io, c: *const Config, rank: u32, world: u32) !void {
+    try gate(ctx, environment.rawText("TF_DSV41_MXFP8_TC"), c, world);
     if (c.format == .release_fp8) try boot(k, ctx, io, c, rank, world);
 }
 

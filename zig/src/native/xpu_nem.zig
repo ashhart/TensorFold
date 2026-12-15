@@ -118,6 +118,7 @@ pub fn serves(model_type: []const u8) bool {
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (try @import("sys").dsv41_mxfp8_tc.refused(a, "xpu", problem)) return null;
     if (try o.slideRefusal(a, "XPU")) |why| {
         problem.* = why;
         return null;

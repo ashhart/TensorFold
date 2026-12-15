@@ -235,3 +235,8 @@ test "Metal capabilities: open refuses unsupported --variant, --drafter and --vi
     try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = "qwen4_exp", .recall = true }, &why)) == null);
     try std.testing.expectStringStartsWith(why, "--recall drafts from a record in the lane engine's rounds;");
 }
+
+test "openFlashNext refuses TF_DSV41_MXFP8_TC before checkpoint or device access on Metal" {
+    try @import("dsv41_mxfp8_open_test.zig").checkOpen(open, "nemotron_h");
+    try @import("dsv41_mxfp8_open_test.zig").checkOpen(openFlashNext, "qwen4_exp");
+}
