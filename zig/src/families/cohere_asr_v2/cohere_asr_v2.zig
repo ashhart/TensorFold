@@ -6,6 +6,7 @@ pub const ops = @import("ops.zig");
 pub const encoder = @import("encoder.zig");
 pub const decoder = @import("decoder.zig");
 pub const alignment = @import("alignment.zig");
+pub const shape = @import("shape.zig");
 
 pub const Config = config.Config;
 pub const Weights = weights.Weights;
@@ -19,7 +20,9 @@ test {
     _ = encoder;
     _ = decoder;
     _ = alignment;
+    _ = shape;
     _ = @import("config_test.zig");
     _ = @import("layout_test.zig");
     _ = @import("forward_test.zig");
+    _ = @import("shape_test.zig");
 }
