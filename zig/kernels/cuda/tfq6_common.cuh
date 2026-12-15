@@ -181,6 +181,19 @@ __device__ __forceinline__ void tfq6_decode_words_i8(uint32_t w0, uint32_t w1, u
     pk_hi = (u_hi + bias_swar) ^ 0x80808080u;
 }
 
+// The words of tfq6_decode_steps_i8_dyn, loaded apart so a caller can issue several steps' loads first.
+template <bool HIGH_RATE>
+__device__ __forceinline__ void tfq6_load_steps_dyn(
+    const uint32_t* __restrict__ tw, const Tfq6LaneDesc& d, uint32_t lane, uint32_t& w0, uint32_t& w1
+) {
+    uint32_t tw_n = d.p0 >> 24;
+    w0 = (HIGH_RATE || lane < tw_n) ? __ldg(tw + lane) : 0u;
+    w1 = 0u;
+    if constexpr (HIGH_RATE) {
+        if ((lane + 32u) < tw_n) w1 = __ldg(tw + 32u + lane);
+    }
+}
+
 // Warp-cooperative runtime-rate pure-ALU zero-LUT IH-4 SWAR decode (HIGH_RATE=false: 1-LDG for 1.5..4.0 bpw).
 template <bool HIGH_RATE>
 __device__ __forceinline__ void tfq6_decode_steps_i8_dyn(
@@ -216,6 +229,48 @@ __device__ __forceinline__ void tfq6_decode_steps_i8_dyn(
     } else {
         f_hi = (tfq6_shfl_w(w0, w1, fi_hi) >> f_sh) & d.f_mask;
         if (tw_n <= 40u) {
+            f_lo |= (((__shfl_sync(0xFFFFFFFFu, w0, fi_lo + 8u) >> f_sh) & 0x01010101u) << 1)
+                 |  (((tfq6_shfl_w(w0, w1, fi_lo + 16u) >> f_sh) & 0x01010101u) << 2);
+            f_hi |= (((__shfl_sync(0xFFFFFFFFu, w0, fi_hi + 8u) >> f_sh) & 0x01010101u) << 1)
+                 |  (((tfq6_shfl_w(w0, w1, fi_hi + 16u) >> f_sh) & 0x01010101u) << 2);
+        }
+    }
+    uint32_t u_lo = s4_lo * a_mul + f_lo * d.b2;
+    uint32_t u_hi = s4_hi * a_mul + f_hi * d.b2;
+    pk_lo = (u_lo + d.bias_swar) ^ 0x80808080u;
+    pk_hi = (u_hi + d.bias_swar) ^ 0x80808080u;
+}
+
+// tfq6_decode_steps_i8_dyn on words already loaded; a copy, so main's kernels keep their own code.
+template <bool HIGH_RATE>
+__device__ __forceinline__ void tfq6_decode_words_i8_dyn(
+    uint32_t w0, uint32_t w1, const Tfq6LaneDesc& d, uint32_t lane, uint32_t& pk_lo, uint32_t& pk_hi
+) {
+    uint32_t widx_lo = d.p0 & 0xFFu, widx_hi = (d.p0 >> 8) & 0xFFu, off = (d.p0 >> 16) & 0xFFu;
+    uint32_t t0_lo = __shfl_sync(0xFFFFFFFFu, w0, widx_lo - 1u);
+    if (widx_lo == 0u) t0_lo = TFQ6_SEED;
+    uint32_t t1_lo = __shfl_sync(0xFFFFFFFFu, w0, widx_lo);
+    uint32_t t0_hi = __shfl_sync(0xFFFFFFFFu, w0, widx_hi - 1u);
+    uint32_t t1_hi = __shfl_sync(0xFFFFFFFFu, w0, widx_hi);
+    uint32_t x_lo = __funnelshift_l(t1_lo, t0_lo, off) >> 14u;
+    uint32_t x_hi = __funnelshift_l(t1_hi, t0_hi, off) >> 14u;
+
+    uint32_t ph = lane & 3u, m0 = tfq6_m0_ph(ph), m1 = tfq6_m1_ph(ph);
+    uint32_t a_lo = x_lo * m0, b_lo_w = tfq6_ror18_7(x_lo) * m1;
+    uint32_t s4_lo = (a_lo & 0x0F0F0F0Fu) + ((a_lo >> 4) & 0x0F0F0F0Fu)
+                   + (b_lo_w & 0x0F0F0F0Fu) + ((b_lo_w >> 4) & 0x0F0F0F0Fu);
+    uint32_t a_hi = x_hi * m0, b_hi_w = tfq6_ror18_7(x_hi) * m1;
+    uint32_t s4_hi = (a_hi & 0x0F0F0F0Fu) + ((a_hi >> 4) & 0x0F0F0F0Fu)
+                   + (b_hi_w & 0x0F0F0F0Fu) + ((b_hi_w >> 4) & 0x0F0F0F0Fu);
+
+    uint32_t fi_lo = d.p1 & 0xFFu, fi_hi = (d.p1 >> 8) & 0xFFu, f_sh = (d.p1 >> 16) & 0xFFu, a_mul = d.p1 >> 24;
+    uint32_t f_lo = (__shfl_sync(0xFFFFFFFFu, w0, fi_lo) >> f_sh) & d.f_mask;
+    uint32_t f_hi;
+    if constexpr (!HIGH_RATE) {
+        f_hi = (__shfl_sync(0xFFFFFFFFu, w0, fi_hi) >> f_sh) & d.f_mask;
+    } else {
+        f_hi = (tfq6_shfl_w(w0, w1, fi_hi) >> f_sh) & d.f_mask;
+        if ((d.p0 >> 24) <= 40u) {
             f_lo |= (((__shfl_sync(0xFFFFFFFFu, w0, fi_lo + 8u) >> f_sh) & 0x01010101u) << 1)
                  |  (((tfq6_shfl_w(w0, w1, fi_lo + 16u) >> f_sh) & 0x01010101u) << 2);
             f_hi |= (((__shfl_sync(0xFFFFFFFFu, w0, fi_hi + 8u) >> f_sh) & 0x01010101u) << 1)
@@ -391,3 +446,10 @@ __device__ __forceinline__ float tfq6_relu2_bf16_f32(float v) {
     float r = (v > 0.0f) ? v : 0.0f;
     return __bfloat162float(__float2bfloat16_rn(r * r));
 }
+
+// A column block's words into L2 ahead of its loads, a 128-byte line a thread (256 threads cover any rate).
+__device__ __forceinline__ void tfq6m_prefetch_block(const uint32_t* __restrict__ blk_w, uint32_t blk_words, uint32_t tid) {
+    if (tid * 32u < blk_words) asm volatile("prefetch.global.L2 [%0];" ::"l"(blk_w + tid * 32u));
+}
+
+constexpr uint32_t TFQ6M_AHEAD = 2u; // column blocks prefetched ahead of the one being summed
