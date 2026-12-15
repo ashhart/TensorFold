@@ -10,8 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **mlx_tf (#8206):** Free trained centroids when TFQ3 conversion scratch allocation fails, via errdefer cleanup. Thanks to @ashhart.
 
-- **vulkan_tf: fix TFQ5 MoE overflow/sparse-alloc DoS and TFQ3 (#8196):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
-
 - **MLX TF draft-tree bounds and 8-slot hardening:** Validates draft-tree parent bounds, output capacity, and 8-slot exhaustion in standalone `engines/mlx_tf`.
 
 - **Opt-in Flash Next TP=2 adaptive host wait (`TF_FLASHNEXT_TP_NAP`, refs #7090):** Adds default-off bounded backoff for TP request/answer/step waits while keeping unset cadence and math unchanged.
