@@ -40,15 +40,14 @@ export async function createClusterNodeServer(options: NodeServerOptions): Promi
   const inferenceKey = (active: { id: string; commandId: string } | null) => active ? createHmac('sha256', Buffer.from(tokens.inference, 'hex')).update(active.id).update('\0').update(active.commandId).digest('hex') : tokens.inference
   const authenticate = async (request: IncomingMessage, management: boolean) => {
     if (request.headers.origin) throw new NodeHttpError(403, 'Browser-origin requests cannot invoke this management or inference service.')
+    const active = management ? null : (await runtime.state()).active
+    // Admit a valid credential first: callers behind loopback or a forward share one address.
+    if (authorized(request.headers.authorization, management ? tokens.management : inferenceKey(active))) return active ? { deploymentId: active.id, commandId: active.commandId } : null
     const key = request.socket.remoteAddress ?? 'unknown', now = options.now?.() ?? Date.now(), prior = authFailures.get(key)
     if (prior && now - prior.at < 60_000 && prior.failures >= 12) throw new NodeHttpError(429, 'Too many rejected authentication attempts; wait before retrying.')
-    const active = management ? null : (await runtime.state()).active
-    if (!authorized(request.headers.authorization, management ? tokens.management : inferenceKey(active))) {
-      if (authFailures.size >= 128 && !authFailures.has(key)) authFailures.delete(authFailures.keys().next().value!)
-      authFailures.set(key, { at: prior && now - prior.at < 60_000 ? prior.at : now, failures: prior && now - prior.at < 60_000 ? prior.failures + 1 : 1 })
-      throw new NodeHttpError(401, 'A valid service credential is required.')
-    }
-    return active ? { deploymentId: active.id, commandId: active.commandId } : null
+    if (authFailures.size >= 128 && !authFailures.has(key)) authFailures.delete(authFailures.keys().next().value!)
+    authFailures.set(key, { at: prior && now - prior.at < 60_000 ? prior.at : now, failures: prior && now - prior.at < 60_000 ? prior.failures + 1 : 1 })
+    throw new NodeHttpError(401, 'A valid service credential is required.')
   }
   const proxy = async (request: IncomingMessage, response: ServerResponse, route: '/v1/chat/completions' | '/v1/responses', binding: { deploymentId: string; commandId: string } | null) => {
     const body = await readJson(request, maxBody)
