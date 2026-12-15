@@ -4,6 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(nemotron): collapse 36 packed coop and up_relu2 kernels into three Metal templates and one AOT translation unit (Refs #6895, #7922)
 - Add exact Inkling 2 Mini Base variant support on Metal via the shared Inkling 2 Metal engine.
 
 - Add opt-in CUDA device-resident token feedback and 2-slot decode input ring scaffolding (`TF_X_DECODE_FEEDBACK`, default off, strict refusal while unwired).
@@ -31,25 +32,29 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - qwen4(metal): add opt-in chunk-invariant prefill mode (TF_QWEN4_PREFILL_INVARIANT, default off)
 
-qwen4(metal): add opt-in chunk-invariant prefill mode (TF_QWEN4_PREFILL_INVARIANT, default off)
 - inkling2 cuda: DFlash2 prices lone depths from a timed one-slot verify; shared rounds charge a fixed block's real hold (#7866). Thanks to @jschmied.
+
 - drama3: share forward schedule across CUDA and Metal bindings (#4860 D1) (#5941). Thanks to @lxman.
 
 - cache: enforce media-content-keyed audio prefix boundaries and literal placeholder shielding
 
-cache: enforce media-content-keyed audio prefix boundaries and literal placeholder shielding
 - Add Day-0 host architecture, weight binding, and Myelin admission support for Cohere ASR v2 (`cohere_asr_v2`).
+
 - Add bounded paged constant caching (`ConstPages`) and opt-in exact Metal encode caching in `engines/mlx_tf`.
+
 - Grow `engines/vulkan_tf` Inkling-2 global KV with OOM-fallback slack (+25%/1024-row steps, exact <32) and cache dispatch env reads at init.
+
 - Add `tensorfold verify` CLI command for sealed bit-exact token and logprob equivalence verification across runs.
+
 - Add opt-in exact prefill kernels (`qk_64_nosplit`, batched MoE SwiGLU) and shared scratch sizing to `engines/mlx_tf` (default off).
+
 - Add overflow-safe Metal sequence-parallel prefill planners (`sp_plan`, `mcdma_sp`) and qualification-gated DeepSeek v4.1 NAX FP8 MMA contract kernels (default SIMD path unchanged).
+
 - Add exact push/uniform caching, overlap barriers, and async DMA/reset lifetime safety to `engines/vulkan_tf` with unchanged shader arithmetic.
+
 - Enroll `TF_QWEN_MERGE_WIDE`, `TF_QWEN_MLP_SEG`, `TF_QWEN_STARTS_MERGE`, and `TF_QWEN4_FAST_PROJ` in `tune_catalog` with enrollment guard tests (defaults unchanged).
 
 - HIP TFQ6 A8 gathers use staged LDS loads while preserving the scalar reference and exact host contract records (#7884).
-HIP TFQ6 A8 gathers use staged LDS loads while preserving the scalar reference and exact host contract records (#7884).
-- metal(nemotron): collapse 36 packed coop and up_relu2 kernels into three Metal templates and one AOT translation unit (Refs #6895, #7922)
 
 - qwen3_5(cuda): load and serve dense FITQ checkpoints
 
