@@ -4,6 +4,8 @@ import argparse
 import base64
 import hashlib
 import json
+from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -117,10 +119,20 @@ def color_clip(reverse):
                 "! vp8enc deadline=1 threads=1 keyframe-max-dist=1 min-quantizer=0 max-quantizer=1 "
                 "! webmmux ! fdsink fd=1")
     # Seekable output lets the muxer write the duration and frame index.
-    with tempfile.TemporaryFile() as out:
-        subprocess.run(pipeline.split(), input=pixels, stdout=out, timeout=30, check=True)
-        out.seek(0)
-        clip = out.read()
+    if shutil.which("gst-launch-1.0"):
+        with tempfile.TemporaryFile() as out:
+            subprocess.run(pipeline.split(), input=pixels, stdout=out, timeout=30, check=True)
+            out.seek(0)
+            clip = out.read()
+    else:
+        # Use the same raw frames, time base and keyframe spacing on Macs with FFmpeg.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "clip.webm"
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+                            "-s", "64x64", "-r", "2", "-i", "pipe:0", "-c:v", "libvpx", "-g", "1",
+                            "-threads", "1", "-qmin", "0", "-qmax", "1", "-b:v", "1M", str(path)],
+                           input=pixels, timeout=30, check=True)
+            clip = path.read_bytes()
     return "data:video/webm;base64," + base64.b64encode(clip).decode("ascii")
 
 
@@ -241,6 +253,6 @@ if __name__ == "__main__":
     parser.add_argument("--check-vision", action="store_true",
                         help="check two synthetic images and a text control on a BF16 --vision service")
     parser.add_argument("--check-video", action="store_true",
-                        help="also test reversed and mixed clips using gst-launch-1.0, VP8 and WebM")
+                        help="also test reversed and mixed VP8 WebM clips using GStreamer or FFmpeg")
     args = parser.parse_args()
     raise SystemExit(run(args.url, args.check_reference, args.prefill, args.check_vision, args.check_video))
