@@ -74,6 +74,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/tokenizer_host.zig").steps(b);
     @import("zig/build/cluster_host.zig").steps(b);
     @import("zig/build/lane_halt_host.zig").steps(b);
+    @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
     @import("zig/build/cache_replay.zig").steps(b);
     @import("zig/build/dsv41_shared.zig").steps(b);
@@ -133,6 +134,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen4_loop4hc_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_loop4hc_metal.zig").steps(b);
     @import("zig/build/qwen4_hc_cascade_host.zig").steps(b, test_step);
+    @import("zig/build/qwen4_ssd_sparse_state_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_hc_cascade_metal.zig").steps(b);
     @import("zig/build/mlx_qwen4.zig").steps(b, optimize, test_step);
     @import("zig/build/fsr.zig").steps(b, test_step);
@@ -151,6 +153,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/glp_steer.zig").tests(b, test_step);
     @import("zig/build/glp_serve.zig").tests(b, test_step);
     @import("zig/build/steer.zig").tests(b, test_step);
+    @import("zig/build/lens_host.zig").tests(b, test_step);
     @import("zig/build/dsv41_metal.zig").hostSteps(b);
     @import("zig/build/exl3_prompt_host.zig").add(b);
     @import("zig/build/exl3_walk_host.zig").add(b);
@@ -362,6 +365,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(cuda_admit_step);
     }
     poolChecks(b, b.graph.host, test_step);
+    core_checks.naxHost(b);
     core_checks.tuneHostTests(b, b.graph.host, test_step);
     core_checks.verifyHostTests(b, b.graph.host, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
@@ -426,6 +430,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cuda_round_attribution_host.zig").wire(b, test_step);
     @import("zig/build/template_prefix.zig").add(b, test_step);
     @import("zig/build/cpu.zig").steps(b, target, optimize, build_options, cuda_options.strip, test_step);
+    @import("zig/build/peer_fabric.zig").steps(b);
     sys_build.wire(b);
     @import("zig/build/checkpoint_config.zig").tests(b);
     @import("zig/build/checkpoint_config.zig").wire(b);

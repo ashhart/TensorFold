@@ -73,6 +73,7 @@ const linux_deepseek = [_][]const u8{
     "test-dsv41-device-host",
     "test-dsv41-exl3-experts-host",
     "test-dsv41-forward",
+    "test-dsv41-metal-mv-host",
     "test-dsv41-wait-reasons-host",
     "test-sessions-writes-host",
 };
@@ -155,6 +156,7 @@ const linux_host = [_][]const u8{
     "test-dsv41-kv",
     "test-dsv41-serve-host",
     "test-dsv41-serve-line-host",
+    "test-dsv41-coal4-host",
     "test-dsv41-shared",
     "test-dsv41-sm-host",
     "test-dsv41-state",
@@ -333,6 +335,7 @@ const macos_deepseek = [_][]const u8{
     "test-dsv41-device-host",
     "test-dsv41-draft",
     "test-dsv41-forward",
+    "test-dsv41-metal-mv-host",
     "test-dsv41-wait-reasons-host",
     "test-sessions-writes-host",
 };

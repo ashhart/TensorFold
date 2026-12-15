@@ -16,10 +16,12 @@ from .machine import detect
 from .server_security import probes
 
 
-def install(app, cat, kept, s, used, eng):
+def install(app, cat, kept, s, used, eng, notice=None):
     @app.on_event("startup")
     async def _startup():
         kept.start()
+        if notice:
+            notice.kick()
 
     @app.on_event("shutdown")
     async def _shutdown():
@@ -44,8 +46,10 @@ def install(app, cat, kept, s, used, eng):
     def machine():
         m = detect()
         cap = capacity_of(m)
+        running = getattr(eng, "mock_version", None) or m.tensorfold_version
         return {**m.to_dict(), "studio_version": __version__,
                 **({"tensorfold_version": eng.mock_version} if getattr(eng, "mock_version", None) else {}),
+                "release": notice.view(running) if notice else None,
                 "budget": {"default_fraction": cap.fraction if cap else fit.DEFAULT_FRACTION,
                            "raised_fraction": cap.raised if cap else fit.RAISED_FRACTION,
                            "current_fraction": s.budget_fraction or (cap.fraction if cap else fit.DEFAULT_FRACTION),

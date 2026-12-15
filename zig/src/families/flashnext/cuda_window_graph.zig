@@ -35,6 +35,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Geometry = struct {
             chunks: u32,
             score_grid: u32,
+            /// Past the cluster select's complete blocks: with the key's rows, the select kernel a block launches.
+            long: u32 = 0,
 
             pub fn at(ends: usize, cap: usize) Geometry {
                 const ratio = wt.index_ratio;
@@ -43,6 +45,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return .{
                     .chunks = @intCast((@min(ends, wt.dense_keys) + 511) / 512),
                     .score_grid = if (scored) @intCast((@min(nb, (ends + ratio - 1) / ratio) + 63) / 64) else 0,
+                    .long = @intFromBool(ends / ratio >= @import("cuda_qsa_select.zig").NS(S).cluster_blocks),
                 };
             }
         };
@@ -64,9 +67,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             }
 
-            /// The length's host values: the score grid on or off launches kernels.
+            /// The length's host values: the score grid on or off, and the select's form, launch kernels.
             fn geometry(h: *Hash, g: Geometry) void {
-                h.values(&[_]u64{ g.chunks, g.score_grid });
+                h.values(&[_]u64{ g.chunks, g.score_grid, g.long });
             }
 
             fn keep(h: *Hash, k: ?*const parts.Keep) void {
@@ -394,6 +397,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test {
             _ = @import("cuda_window_graph_test.zig").NS(S);
+            _ = @import("cuda_long_context_test.zig").NS(S);
         }
     };
 }

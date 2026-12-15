@@ -423,7 +423,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         break :blk owner.value(r.first orelse return error.NoFirstToken);
                     };
                     if (r.position != l.seq.fed + 1) return error.PositionMismatch;
-                    const count = @min(@min(r.depth, cfg.draft_rows), l.seq.cap - l.seq.fed - 1);
+                    const count = @min(@min(r.depth, cfg.draft_rows), @import("cuda_lanes_draft.zig").NS(S).roomAfter(l.seq.cap, l.seq.fed));
                     try self.draft(owner.engine, owner.stream, dl, pending, r.position, count, &l.chain);
                 }
             }

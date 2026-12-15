@@ -63,6 +63,8 @@ test {
     _ = @import("embedding_service_test.zig");
     _ = @import("readout_service_test.zig");
     _ = @import("http_limits_test.zig");
+    _ = @import("http_deadline_test.zig");
+    _ = @import("speech_metadata_test.zig");
     _ = @import("env_defaults_test.zig");
     _ = @import("done_times_test.zig");
     _ = @import("unread_test.zig");
@@ -119,6 +121,8 @@ test {
     _ = @import("structural_tag.zig");
     _ = @import("cache_salt.zig");
     _ = @import("cache_salt_test.zig");
+    _ = @import("wsp_fields.zig");
+    _ = @import("wsp_route_test.zig");
     _ = @import("share_served_test.zig");
     _ = @import("pyrepr.zig");
     _ = @import("metrics.zig");
@@ -223,6 +227,7 @@ test {
     _ = @import("media_fetch.zig");
     _ = @import("videos.zig");
     _ = @import("stream_preflight_test.zig");
+    _ = @import("parallel_tool_order_test.zig");
     _ = @import("ids.zig");
     _ = @import("tool_call_ids_test.zig");
     _ = @import("tool_id_key.zig");

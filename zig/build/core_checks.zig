@@ -172,3 +172,22 @@ pub fn verifyHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_ste
     step.dependOn(&verify_tests.step);
     test_step.dependOn(step);
 }
+
+pub fn naxHost(b: *std.Build) void {
+    const metal = b.createModule(.{ .root_source_file = b.path("zig/nax_recording_metal.zig"), .target = b.graph.host });
+    const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
+    const root = b.createModule(.{ .root_source_file = b.path("zig/nax_prefill_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
+    const tests = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "W4A8 host:", "NAX host:" } }));
+    b.step("test-nax-prefill-host", "Actual FP8/W4A8 launch, checked packing, default gating and planted cleanup controls").dependOn(&tests.step);
+    const real_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
+    const w4 = b.createModule(.{ .root_source_file = b.path("zig/src/core/w4a8_nax.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = real_metal }, .{ .name = "kernel_sources", .module = sources } } });
+    const contract_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/w4a8_compile.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = real_metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, b.graph.host, .Debug) } } });
+    contract_root.addImport("w4a8_nax", w4);
+    const object = b.addObject(.{ .name = "w4a8-contract-body", .root_module = contract_root });
+    b.step("compile-w4a8-contract-host", "Compile the registered W4A8 Metal device contract without execution").dependOn(&object.step);
+}
+pub fn w4a8Nax(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module, _: *std.Build.Step) void {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/src/core/w4a8_nax.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
+    const tests = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    b.step("test-w4a8-nax", "Opt-in W4A8/W8A8 synthetic Metal reference check; not whole-model qualification").dependOn(&tests.step);
+}

@@ -13,9 +13,9 @@ const nowMs = c_api.nowMs;
 
 pub export fn mlxtf_generate_with_images(
     eng: ?*MlxTfEngine,
-    prompt_ptr: [*]const u8,
+    prompt_ptr: ?[*]const u8,
     prompt_len: usize,
-    image_paths: ?[*]const [*:0]const u8,
+    image_paths: ?[*]const ?[*:0]const u8,
     num_images: u32,
     opts_ptr: ?*const MlxTfGenOptions,
     cb: MlxTfTokenCb,
@@ -28,7 +28,7 @@ pub export fn mlxtf_generate_with_images(
     const e = eng orelse return -1;
     const ve = if (e.vision) |*v| v else return -10;
     const opts = if (opts_ptr) |p| p.* else MlxTfGenOptions{};
-    const raw_prompt = prompt_ptr[0..prompt_len];
+    const raw_prompt: []const u8 = if (prompt_len == 0) "" else (prompt_ptr orelse return -5)[0..prompt_len];
     const t_all0 = nowMs();
 
     var vis_embs: std.ArrayList(u16) = .empty;
@@ -38,7 +38,7 @@ pub export fn mlxtf_generate_with_images(
 
     const paths = image_paths.?[0..num_images];
     for (paths) |p_c| {
-        const enc = ve.encodeImage(e.a, std.mem.span(p_c)) catch return -11;
+        const enc = ve.encodeImage(e.a, std.mem.span(p_c orelse return -11)) catch return -11;
         defer enc.deinit(e.a);
         vis_embs.appendSlice(e.a, enc.embs) catch return -12;
         img_counts.append(e.a, enc.num_tokens) catch return -12;
@@ -83,6 +83,7 @@ pub export fn mlxtf_generate_with_images(
         }
     }
 
+    if (!e.ctx.canReset()) return -4;
     e.model.reset();
     const tp0 = nowMs();
     var next_tok = e.model.prefillWithEmbeddings(prompt_ids, vis_embs.items, ve.c.image_token_id, 128) catch return -4;
@@ -134,7 +135,7 @@ pub export fn mlxtf_generate_with_images(
 
 pub export fn mlxtf_generate(
     eng: ?*MlxTfEngine,
-    prompt_ptr: [*]const u8,
+    prompt_ptr: ?[*]const u8,
     prompt_len: usize,
     opts_ptr: ?*const MlxTfGenOptions,
     cb: MlxTfTokenCb,
@@ -143,7 +144,7 @@ pub export fn mlxtf_generate(
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
     const opts = if (opts_ptr) |p| p.* else MlxTfGenOptions{};
-    const raw_prompt = prompt_ptr[0..prompt_len];
+    const raw_prompt: []const u8 = if (prompt_len == 0) "" else (prompt_ptr orelse return -5)[0..prompt_len];
     const t_all0 = nowMs();
 
     const prompt_text = if (opts.use_chat_template != 0)
@@ -179,6 +180,7 @@ pub export fn mlxtf_generate(
     const has_penalties = (opts.repetition_penalty != 1.0 and opts.repetition_penalty > 0.0) or
         opts.frequency_penalty != 0.0 or opts.presence_penalty != 0.0;
 
+    if (!e.ctx.canReset()) return -4;
     if (opts.temperature <= 1e-6 and !has_penalties) {
         if (e.ergo_dspark_dec != null and max_toks > 1) {
             const tp0 = nowMs();
@@ -193,6 +195,7 @@ pub export fn mlxtf_generate(
             stats = e.cross_dec.?.generate(prompt_ids, max_toks, stop_eos, null, e.a, zig_cb, &bridge) catch return -4;
             prefill_ms = @max(0.0, (nowMs() - tp0) - stats.decode_ms);
         } else if (e.model.c.arch == .nemotron_h or e.model.c.arch == .ergo or prompt_ids.len < 96 or max_toks <= 1) {
+            if (!e.ctx.canReset()) return -4;
             e.model.reset();
             const tp0 = nowMs();
             var next_tok = e.model.prefill(prompt_ids, 128) catch return -4;
@@ -211,6 +214,7 @@ pub export fn mlxtf_generate(
             }
             stats.decode_ms = nowMs() - td0;
         } else {
+            if (!e.ctx.canReset()) return -4;
             e.model.reset();
             const tp0 = nowMs();
             stats = e.copy_dec.generate(&e.model, prompt_ids, max_toks, stop_eos, null, e.a, zig_cb, &bridge) catch return -4;
@@ -245,6 +249,7 @@ pub export fn mlxtf_generate(
                     gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
                 }
             }
+            if (!e.ctx.canReset()) return -4;
             e.model.reset();
             const tp0 = nowMs();
             _ = e.model.prefill(prompt_ids, 128) catch return -4;

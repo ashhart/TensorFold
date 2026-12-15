@@ -12,6 +12,76 @@ const ExtShard = weights.ExtShard;
 const LinearWeight = weights.LinearWeight;
 const align64 = weights.align64;
 
+test "FX119 cache dimensions wider than u32 refuse before allocation" {
+    const wide: usize = @as(usize, std.math.maxInt(u32)) + 1;
+    const cases = [_][2]usize{ .{ wide, 64 }, .{ 64, wide }, .{ std.math.maxInt(usize), 64 }, .{ 64, std.math.maxInt(usize) } };
+    for (cases) |dims| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+        var ctx: gpu.Context = undefined;
+        var pack = PackContext{
+            .a = failing.allocator(),
+            .ctx = &ctx,
+            .writer = pcache.Writer.init(failing.allocator()),
+            .writer_ok = true,
+            .writer_bytes = 7,
+        };
+        defer pack.writer.deinit();
+        pack.recordCacheBytes("w", dims[0], dims[1], &.{ 0x12, 0x34 });
+        try std.testing.expect(!pack.writer_ok);
+        try std.testing.expectEqual(@as(usize, 7), pack.writer_bytes);
+        try std.testing.expectEqual(@as(usize, 0), pack.writer.items.items.len);
+        try std.testing.expect(!failing.has_induced_failure);
+    }
+}
+
+test "FX119 valid cache dimensions retain exact descriptors payloads and prior records" {
+    var ctx: gpu.Context = undefined;
+    var pack = PackContext{
+        .a = std.testing.allocator,
+        .ctx = &ctx,
+        .writer = pcache.Writer.init(std.testing.allocator),
+        .writer_ok = true,
+    };
+    defer pack.writer.deinit();
+    const payload = [_]u8{ 0, 1, 127, 255 };
+    pack.recordCacheBytes("w", std.math.maxInt(u32), std.math.maxInt(u32), &payload);
+    pack.recordCacheBytes("empty", 0, 0, &.{});
+    try std.testing.expect(pack.writer_ok);
+    try std.testing.expectEqual(@as(usize, 4), pack.writer_bytes);
+    try std.testing.expectEqual(@as(usize, 2), pack.writer.items.items.len);
+    const entry = pack.writer.items.items[0];
+    try std.testing.expectEqualStrings("w", entry.name);
+    try std.testing.expectEqual(std.math.maxInt(u32), entry.n);
+    try std.testing.expectEqual(std.math.maxInt(u32), entry.k);
+    try std.testing.expectEqual(pcache.FORMAT_QK4_256, entry.format);
+    try std.testing.expectEqualSlices(u8, &payload, entry.data);
+    pack.recordCacheBytes("bad", @as(usize, std.math.maxInt(u32)) + 1, 64, &payload);
+    try std.testing.expect(!pack.writer_ok);
+    try std.testing.expectEqual(@as(usize, 2), pack.writer.items.items.len);
+    try std.testing.expectEqual(@as(usize, 4), pack.writer_bytes);
+    try std.testing.expectEqualSlices(u8, &payload, pack.writer.items.items[0].data);
+}
+
+test "FX119 cache writer allocation failures preserve accounting and release partial copies" {
+    for (0..3) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        var ctx: gpu.Context = undefined;
+        var pack = PackContext{
+            .a = failing.allocator(),
+            .ctx = &ctx,
+            .writer = pcache.Writer.init(failing.allocator()),
+            .writer_ok = true,
+            .writer_bytes = 7,
+        };
+        defer pack.writer.deinit();
+        pack.recordCacheBytes("w", 2, 64, &.{ 0x12, 0x34 });
+        try std.testing.expect(!pack.writer_ok);
+        try std.testing.expect(failing.has_induced_failure);
+        try std.testing.expectEqual(@as(usize, 7), pack.writer_bytes);
+        try std.testing.expectEqual(@as(usize, 0), pack.writer.items.items.len);
+    }
+}
+
 pub const PackContext = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,
@@ -100,7 +170,15 @@ pub const PackContext = struct {
     pub fn recordCacheBytes(self: *PackContext, canon_key: []const u8, n: usize, k: usize, buf: []const u8) void {
         const max_cache_writer_bytes: usize = 16 * 1024 * 1024 * 1024;
         if (self.writer_ok and canon_key.len > 0 and canon_key.len < pcache.max_name_len and buf.len <= max_cache_writer_bytes and self.writer_bytes <= max_cache_writer_bytes - buf.len) {
-            if (self.writer.addBytes(canon_key, @intCast(n), @intCast(k), pcache.FORMAT_QK4_256, buf)) {
+            const cache_n = std.math.cast(u32, n) orelse {
+                self.writer_ok = false;
+                return;
+            };
+            const cache_k = std.math.cast(u32, k) orelse {
+                self.writer_ok = false;
+                return;
+            };
+            if (self.writer.addBytes(canon_key, cache_n, cache_k, pcache.FORMAT_QK4_256, buf)) {
                 self.writer_bytes += buf.len;
             } else |_| {
                 self.writer_ok = false;

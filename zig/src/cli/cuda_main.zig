@@ -421,9 +421,9 @@ fn run(gpa: std.mem.Allocator, io: std.Io, e: *nemotron.Engine, o: Options) !u8 
     return 0;
 }
 
-/// Refused before the CUDA driver opens: malformed settings, then the dormant decode feedback ring by name.
+/// Refused before the CUDA driver opens: malformed settings and the unwired sink audit, then the decode feedback ring.
 fn startRefusal(a: std.mem.Allocator, environment: anytype, flags: @import("sys").environment.Flags) !?[]const u8 {
-    if (try @import("sys").environment.refusal(a, environment, flags)) |why| return why;
+    if (try @import("sys").verify_sink.startup(a, environment, flags)) |why| return why;
     return @import("native_engines").decode_feedback.refusal();
 }
 

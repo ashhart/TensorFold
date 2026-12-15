@@ -50,7 +50,8 @@ pub const Session = struct {
 
     /// Brings this rank up in place; `kernel_image` is mailbox.cu's fatbin, empty sends those backends to NCCL.
     pub fn open(s: *Session, d: *const cuda.Driver, requested: Config, kernel_image: []const u8) !void {
-        const cfg = requested.resolved();
+        var cfg = requested.resolved();
+        if (try cuda.peer_fabric_policy.forceHost()) cfg.backend = .nccl;
         var b = try Bootstrap.open(cfg);
         defer b.close();
         try b.agree(&cfg.digest(), "settings (TF_TP_WORLD, TF_COMM_BACKEND, TF_TP_MAILBOX_MAX_KB, TF_TP_ROCE_RELAY_MAX_KB, TF_TP_ROCE_CHUNKED_KB, TF_TP_FAILFAST, TF_TP_ROCE_WIRE / _FALLBACK, TF_GRAPH_CACHE)");
@@ -111,6 +112,7 @@ pub const Session = struct {
             return error.ChunkAbiMissing;
         }
         s.route = .{ .small = .{ .roce = r }, .nccl = &s.nccl, .max_bytes = cfg.mailbox_max_bytes, .chunked_bytes = cfg.roce_chunked_bytes };
+        try @import("peer_probe.zig").verify(s, d);
         const good = probe(s, d) catch false;
         var blobs: [bootstrap.max_ranks][]const u8 = undefined;
         var buf: [bootstrap.max_ranks]u8 = undefined;

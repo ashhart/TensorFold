@@ -79,7 +79,7 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
     var streams: usize = o.lanes;
     while (streams > 0) : (streams -= 1) {
         const rows = @min(@as(usize, 128), streams * 16);
-        const draw = try @import("metal_draw.zig").drawBytes(c.vocab, rows, streams);
+        const draw = try @import("metal_draw.zig").requestedBytes(c.vocab, rows, streams);
         if (draw > available - cache) {
             if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
             continue;

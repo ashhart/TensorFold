@@ -1,15 +1,16 @@
 # Replaying adaptive serving experiments
 
-These two implemented native controls default to off. Start with one change per experiment.
+These three native controls default to off. Start with one change per experiment.
 
 | Environment setting | What changes | Where to look |
 | --- | --- | --- |
 | `TF_EDIT_CACHE=1` | A previous change inside a long final user message can move its optional checkpoint earlier. The new position must already be a valid prefill boundary. | Compare cached tokens and time to first token on the third edit. |
 | `TF_SUFFIX_VOTE=1` | When a suffix falls short of the normal admission length, try 2 to 8 tokens supported by at least three and at least 75% of up to 16 recent matches. The target verifies every proposal. | Inspect the pattern task, prose and code for changes in acceptance, rounds and throughput. |
+| `TF_ADAPTIVE_DEPTH=1` | Each draft depth's acceptance estimate follows a slow and a fast forecast, leaning on whichever predicted recent rounds better, instead of one fixed-rate average. The estimates set how many drafts a round tries; the target verifies every draft. | Inspect `adjusted_estimates`, drafted and accepted tokens, rounds and throughput. |
 
 The cache still checks the full prefix and state identity on restore. Editing needs a final user message of at least 8,192 tokens and enough cache space. Voting applies to the shared lane host's suffix lookup. A switch can have no effect on a particular model or request.
 
-This export provides reply telemetry, offline paired-capture verification and bounded request-local replay through `draft_token_ids`. Replay proposes earlier answer IDs for ordinary target verification and falls back when a match is absent, ambiguous or exhausted. It is not a global predictor or auto-tuner. Adaptive depth is future work and unsupported here; its reserved telemetry fields remain false and zero.
+This export provides reply telemetry, offline paired-capture verification and bounded request-local replay through `draft_token_ids`. Replay proposes earlier answer IDs for ordinary target verification and falls back when a match is absent, ambiguous or exhausted. It is not a global predictor or auto-tuner. With `TF_ADAPTIVE_DEPTH=1`, `speculative.adaptive` reports `adaptive_depth: true` and `adjusted_estimates`, the depth estimates its forecasts moved during the reply; off, both stay false and zero.
 
 ## Check without a model
 
@@ -72,7 +73,7 @@ Each repetition has seven serial controls with drafting disabled, seven correspo
 
 Comparison requires the same rendered token IDs, inputs, output token and content digests, lengths and finish reasons across matching requests. It rejects missing evidence, unexpected cache hits, overlapping captures, nonoverlapping concurrent decodes and captures without an accepted draft. Cache candidates must reuse at least 2,048 tokens on each third revision. Reuse alone cannot establish an improvement over the control.
 
-A vote experiment needs a verified vote in each candidate capture. The comparison shows how many voted tokens the target checked and kept. Inactive candidates fail the check and retain their raw receipts. This recipe does not enable an adaptive-depth experiment.
+A vote experiment needs a verified vote in each candidate capture. The comparison shows how many voted tokens the target checked and kept. Inactive candidates fail the check and retain their raw receipts. A depth experiment sets `TF_ADAPTIVE_DEPTH=1` on both B runs and passes `--feature TF_ADAPTIVE_DEPTH`; each candidate capture needs at least one adjusted estimate.
 
 The client times first output from request submission. Decode rate divides generated tokens after the first by seconds from first to last output. Pair throughput divides both replies' total tokens by elapsed time from the earliest submission through the last completed response. The two pair rows share that rate. The comparator recalculates these rates from the saved clocks.
 

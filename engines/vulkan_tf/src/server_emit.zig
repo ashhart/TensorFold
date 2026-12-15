@@ -27,6 +27,7 @@ pub const Emitter = struct {
             ink2_phase: Ink2Phase = .idle,
             ink2_header: std.ArrayList(u8) = .empty,
             ink2_tool_buf: std.ArrayList(u8) = .empty,
+            sse: std.ArrayList(u8) = .empty,
             hit_stop: bool = false,
 
             pub fn deinit(s: *@This()) void {
@@ -37,28 +38,40 @@ pub const Emitter = struct {
                 s.tool_calls.deinit(s.a);
                 s.ink2_header.deinit(s.a);
                 s.ink2_tool_buf.deinit(s.a);
+                s.sse.deinit(s.a);
+            }
+
+            fn sendChunk(s: *@This()) void {
+                if (!net.sendAll(s.sock, s.sse.items)) s.hit_stop = true;
             }
 
             fn writeDeltaField(s: *@This(), field: []const u8, text: []const u8) void {
                 if (text.len == 0) return;
-                var buf: std.ArrayList(u8) = .empty;
-                defer buf.deinit(s.a);
+                s.sse.clearRetainingCapacity();
+                s.appendDeltaField(field, text) catch {
+                    s.hit_stop = true;
+                    return;
+                };
+                s.sendChunk();
+            }
+
+            fn appendDeltaField(s: *@This(), field: []const u8, text: []const u8) !void {
+                const buf = &s.sse;
                 if (s.is_chat) {
-                    buf.appendSlice(s.a, "data: {\"id\":\"vulkan_tf\",\"object\":\"chat.completion.chunk\",\"model\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, s.model_name) catch return;
-                    buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"delta\":{\"") catch return;
-                    buf.appendSlice(s.a, field) catch return;
-                    buf.appendSlice(s.a, "\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, text) catch return;
-                    buf.appendSlice(s.a, "\"},\"finish_reason\":null}]}\n\n") catch return;
+                    try buf.appendSlice(s.a, "data: {\"id\":\"vulkan_tf\",\"object\":\"chat.completion.chunk\",\"model\":\"");
+                    try appendJsonEscaped(s.a, buf, s.model_name);
+                    try buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"delta\":{\"");
+                    try buf.appendSlice(s.a, field);
+                    try buf.appendSlice(s.a, "\":\"");
+                    try appendJsonEscaped(s.a, buf, text);
+                    try buf.appendSlice(s.a, "\"},\"finish_reason\":null}]}\n\n");
                 } else {
-                    buf.appendSlice(s.a, "data: {\"id\":\"vulkan_tf\",\"object\":\"text_completion\",\"model\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, s.model_name) catch return;
-                    buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"text\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, text) catch return;
-                    buf.appendSlice(s.a, "\"},\"finish_reason\":null}]}\n\n") catch return;
+                    try buf.appendSlice(s.a, "data: {\"id\":\"vulkan_tf\",\"object\":\"text_completion\",\"model\":\"");
+                    try appendJsonEscaped(s.a, buf, s.model_name);
+                    try buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"text\":\"");
+                    try appendJsonEscaped(s.a, buf, text);
+                    try buf.appendSlice(s.a, "\",\"finish_reason\":null}]}\n\n");
                 }
-                if (!net.sendAll(s.sock, buf.items)) s.hit_stop = true;
             }
 
             fn writeDelta(s: *@This(), text: []const u8) void {
@@ -66,20 +79,27 @@ pub const Emitter = struct {
             }
 
             fn writeToolCallDelta(s: *@This(), idx: usize, tc: ParsedToolCall) void {
-                var buf: std.ArrayList(u8) = .empty;
-                defer buf.deinit(s.a);
-                buf.appendSlice(s.a, "data: {\"id\":\"vulkan_tf\",\"object\":\"chat.completion.chunk\",\"model\":\"") catch return;
-                appendJsonEscaped(s.a, &buf, s.model_name) catch return;
+                s.sse.clearRetainingCapacity();
+                s.appendToolCallDelta(idx, tc) catch {
+                    s.hit_stop = true;
+                    return;
+                };
+                s.sendChunk();
+            }
+
+            fn appendToolCallDelta(s: *@This(), idx: usize, tc: ParsedToolCall) !void {
+                const buf = &s.sse;
+                try buf.appendSlice(s.a, "data: {\"id\":\"vulkan_tf\",\"object\":\"chat.completion.chunk\",\"model\":\"");
+                try appendJsonEscaped(s.a, buf, s.model_name);
                 var id_hdr: [96]u8 = undefined;
-                const hdr = std.fmt.bufPrint(&id_hdr, "\",\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":{d},\"id\":\"", .{idx}) catch return;
-                buf.appendSlice(s.a, hdr) catch return;
-                appendJsonEscaped(s.a, &buf, tc.id) catch return;
-                buf.appendSlice(s.a, "\",\"type\":\"function\",\"function\":{\"name\":\"") catch return;
-                appendJsonEscaped(s.a, &buf, tc.name) catch return;
-                buf.appendSlice(s.a, "\",\"arguments\":\"") catch return;
-                appendJsonEscaped(s.a, &buf, tc.args_json) catch return;
-                buf.appendSlice(s.a, "\"}}]},\"finish_reason\":null}]}\n\n") catch return;
-                if (!net.sendAll(s.sock, buf.items)) s.hit_stop = true;
+                const hdr = try std.fmt.bufPrint(&id_hdr, "\",\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":{d},\"id\":\"", .{idx});
+                try buf.appendSlice(s.a, hdr);
+                try appendJsonEscaped(s.a, buf, tc.id);
+                try buf.appendSlice(s.a, "\",\"type\":\"function\",\"function\":{\"name\":\"");
+                try appendJsonEscaped(s.a, buf, tc.name);
+                try buf.appendSlice(s.a, "\",\"arguments\":\"");
+                try appendJsonEscaped(s.a, buf, tc.args_json);
+                try buf.appendSlice(s.a, "\"}}]},\"finish_reason\":null}]}\n\n");
             }
 
             fn emitContentText(s: *@This(), piece: []const u8) bool {

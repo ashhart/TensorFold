@@ -2,6 +2,8 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_CUDA_PEER_FORCE_HOST", .scope = .cuda, .kind = .flag, .blank_default = false, .trim = "", .forms = "0 or 1 (default 0; 1 disables NCCL P2P and CUDA IPC inboxes; integrity verification remains mandatory)" },
+    .{ .name = "TF_CUDA_PEER_TIMEOUT_MS", .scope = .cuda, .kind = .u64, .blank_default = false, .trim = "", .min = 1000, .max = 300000, .forms = "whole milliseconds from 1000 to 300000 (default 120000; peer integrity admission deadline)" },
     .{ .name = "TF_EXL3_METAL_SMALL_M", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (share EXL3 row-tile weights for 2 to 32 unrouted rows, default 0)" },
     .{ .name = "TF_GEMMA4_FORK_PREFILL", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (share one matched in-flight prompt checkpoint on Gemma Metal, default 0)" },
     .{ .name = "TF_GEMMA4_GRAMMAR_HISTORY", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (propose a stream's prior output inside shared Gemma grammar windows, default 0)" },
@@ -107,6 +109,9 @@ pub const rules = [_]Rule{
     .{ .name = "FZ_SETTLE_SYNC", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (set drops the cross-round fence; default unset)" },
     .{ .name = "TF_QWEN4_DFLASH_SHARED_2", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 drafts a Qwen4 DFlash2 round of exactly two readers in one shared pass of 8 rows, 4 a reader)" },
     .{ .name = "TF_QWEN4_PREFILL_INVARIANT", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Qwen4 Metal prompt chunks on the per-row kernels so any cut gives the same bits, and sizes wide prompt windows by chip tier)" },
+    .{ .name = "TF_QWEN4_SSD_SPARSE_STATE", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 persists Qwen4 sparse-index state in exact SSD prompt cache images)" },
+    .{ .name = "TF_Q4_ROWPAR_QKN", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Qwen4 Metal 3 QK RMSNorm, RoPE and KV cache staging in one row-parallel dispatch, the same bits)" },
+    .{ .name = "TF_QWEN4_METAL_GPU_SAMPLE_VERIFY", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables Qwen4 Metal GPU-resident keyed-noise coupled sampled verification for DFlash2)" },
     .{ .name = "TF_QWEN4_Q8_BACKBONE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables on-the-fly group-64 Q8 backbone and lm_head decode/verify projections on Metal; default 0)" },
     .{ .name = "TF_STEP5_VERIFY_SHARED", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 shares one Step-5 decode forward across windows totalling at most 16 rows, with a segment for each stream's cache; default 0)" },
     .{ .name = "TF_GLM_MTP_CHAIN", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; greedy TP=2 MTP IDs stay on device between drafts)" },
@@ -126,6 +131,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_LING_AVX2", .scope = .cpu, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1: approximate Ling CPU F32 GGUF dots on x86_64 Linux with AVX2/FMA and OS YMM state; selected at setup)" },
     .{ .name = "TF_VULKAN_FINITE_LOGITS_SG", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps the finite_logits tree scan; 1 lets a device with compute-stage subgroup basic and arithmetic ops run the subgroup fold)" },
     .{ .name = "TF_FLASHNEXT_HIP_EXL3", .scope = .hip, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 refuses unqualified EXL3 HIP serving)" },
+    .{ .name = "TF_VERIFY_SINK_AUDIT", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 fills each verify pool's sink with NaN canaries and hashes live pages around every verify step)" },
     .{ .name = "TF_DFLASH2_PRUNED_VOCAB", .scope = .metal, .kind = .u32, .blank_default = false, .zero_ok = true, .forms = "0 or a positive vocabulary cap (default 0 preserves the legacy draft head)" },
     .{ .name = "TF_X_DECODE_FEEDBACK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a CUDA family decodes through the token feedback ring)" },
 };

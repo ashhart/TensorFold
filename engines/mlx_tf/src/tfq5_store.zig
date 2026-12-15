@@ -173,16 +173,22 @@ pub const Store = struct {
             return null;
         }
 
-        const tbl_map = tbl_opt.?;
-        errdefer tbl_map.deinit();
-        try validatePwV5Tables(tbl_map.bytes);
+        var own_tbl_map: ?MappedFile = tbl_opt.?;
+        errdefer if (own_tbl_map) |m| m.deinit();
+        try validatePwV5Tables(own_tbl_map.?.bytes);
 
-        const tbl_buf = try ctx.allocBufferNoCopy(tbl_map.bytes.ptr, align16K(tables_bytes));
-        errdefer tbl_buf.deinit();
-        const dummy_buf = try ctx.allocBuffer(64);
-        errdefer dummy_buf.deinit();
-        @memset(dummy_buf.ptr[0..64], 0);
+        var own_tbl_buf: ?Buffer = try ctx.allocBufferNoCopy(own_tbl_map.?.bytes.ptr, align16K(tables_bytes));
+        errdefer if (own_tbl_buf) |b| b.deinit();
+        var own_dummy_buf: ?Buffer = try ctx.allocBuffer(64);
+        errdefer if (own_dummy_buf) |b| b.deinit();
+        @memset(own_dummy_buf.?.ptr[0..64], 0);
 
+        const tbl_map = own_tbl_map.?;
+        const tbl_buf = own_tbl_buf.?;
+        const dummy_buf = own_dummy_buf.?;
+        own_tbl_map = null;
+        own_tbl_buf = null;
+        own_dummy_buf = null;
         var store = Store{
             .a = a,
             .tables_map = tbl_map,
@@ -198,12 +204,14 @@ pub const Store = struct {
             const path = try std.fs.path.join(a, &.{ dir, fname });
             defer a.free(path);
             const mf = (try MappedFile.map(a, path)) orelse continue;
-            errdefer mf.deinit();
+            var own_mf: ?MappedFile = mf;
+            errdefer if (own_mf) |m| m.deinit();
 
             const hdr = try validateTfp5Header(mf.bytes);
             const meta_bytes = @as(usize, hdr.num_tensors) * @sizeOf(Tfp5TensorMeta);
             const metas = try a.alloc(Tfp5TensorMeta, hdr.num_tensors);
-            errdefer a.free(metas);
+            var own_metas: ?[]Tfp5TensorMeta = metas;
+            errdefer if (own_metas) |ms| a.free(ms);
             @memcpy(std.mem.sliceAsBytes(metas), mf.bytes[@intCast(hdr.off_meta)..][0..meta_bytes]);
 
             const sc_off: usize = @intCast(hdr.off_scales);
@@ -216,33 +224,51 @@ pub const Store = struct {
                 wt_off > mf.bytes.len or wt_len > mf.bytes.len - wt_off) return error.Tfq5BadBounds;
 
             const sc_buf = try ctx.allocBufferNoCopy(mf.bytes.ptr + sc_off, sc_len);
-            errdefer sc_buf.deinit();
+            var own_sc_buf: ?Buffer = sc_buf;
+            errdefer if (own_sc_buf) |b| b.deinit();
             const su_sv_buf = if (su_sv_raw_len >= page_size)
                 try ctx.allocBufferNoCopy(mf.bytes.ptr + su_sv_off, align16K(su_sv_raw_len))
             else
                 try ctx.allocBuffer(64);
-            errdefer su_sv_buf.deinit();
+            var own_su_sv_buf: ?Buffer = su_sv_buf;
+            errdefer if (own_su_sv_buf) |b| b.deinit();
             const wt_buf = try ctx.allocBufferNoCopy(mf.bytes.ptr + wt_off, wt_len);
-            errdefer wt_buf.deinit();
+            var own_wt_buf: ?Buffer = wt_buf;
+            errdefer if (own_wt_buf) |b| b.deinit();
 
             if (parseMoeLayerFilename(fname)) |layer_idx| {
                 var parsed = try parseMoeShardMetas(a, &hdr, mf.bytes, metas);
                 defer parsed.deinit(a);
                 a.free(metas);
+                own_metas = null;
 
                 const rb_r_buf = try allocOrCopySlice(ctx, u8, parsed.rb_rates);
-                errdefer rb_r_buf.deinit();
+                var own_rb_r: ?Buffer = rb_r_buf;
+                errdefer if (own_rb_r) |b| b.deinit();
                 const rb_w_buf = try allocOrCopySlice(ctx, u64, parsed.rb_woffs);
-                errdefer rb_w_buf.deinit();
+                var own_rb_w: ?Buffer = rb_w_buf;
+                errdefer if (own_rb_w) |b| b.deinit();
                 const up_d_buf = try allocOrCopySlice(ctx, ExpertDesc, parsed.up_descs);
-                errdefer up_d_buf.deinit();
+                var own_up_d: ?Buffer = up_d_buf;
+                errdefer if (own_up_d) |b| b.deinit();
                 const dn_d_buf = try allocOrCopySlice(ctx, ExpertDesc, parsed.down_descs);
-                errdefer dn_d_buf.deinit();
+                var own_dn_d: ?Buffer = dn_d_buf;
+                errdefer if (own_dn_d) |b| b.deinit();
                 const gt_d_buf: ?Buffer = if (parsed.gate_descs) |gd| try allocOrCopySlice(ctx, ExpertDesc, gd) else null;
-                errdefer if (gt_d_buf) |b| b.deinit();
+                var own_gt_d: ?Buffer = gt_d_buf;
+                errdefer if (own_gt_d) |b| b.deinit();
 
                 const gop = try store.moe_layers.getOrPut(a, layer_idx);
                 if (gop.found_existing) return error.Tfq5DuplicateLayer;
+                own_mf = null;
+                own_sc_buf = null;
+                own_su_sv_buf = null;
+                own_wt_buf = null;
+                own_rb_r = null;
+                own_rb_w = null;
+                own_up_d = null;
+                own_dn_d = null;
+                own_gt_d = null;
                 gop.value_ptr.* = .{
                     .layer_idx = layer_idx,
                     .num_experts = parsed.num_experts,
@@ -275,9 +301,10 @@ pub const Store = struct {
 
                 for (metas, 0..) |*m, mi| {
                     if (m.isPerRowblkRate()) {
+                        if (m.R == 0 or m.R % 128 != 0) return error.Tfq5BadTensorMeta;
                         const nbr: usize = m.R / 128;
-                        r_offs[mi] = @intCast(rb_rates.items.len);
-                        w_offs[mi] = @intCast(rb_woffs.items.len);
+                        r_offs[mi] = std.math.cast(u32, rb_rates.items.len) orelse return error.Tfq5BadBounds;
+                        w_offs[mi] = std.math.cast(u32, rb_woffs.items.len) orelse return error.Tfq5BadBounds;
                         try rb_rates.resize(a, rb_rates.items.len + nbr);
                         try rb_woffs.resize(a, rb_woffs.items.len + nbr + 1);
                         try validateTfp5TensorMeta(
@@ -295,9 +322,11 @@ pub const Store = struct {
                 }
 
                 const rb_r_buf = try allocOrCopySlice(ctx, u8, rb_rates.items);
-                errdefer rb_r_buf.deinit();
+                var own_rb_r: ?Buffer = rb_r_buf;
+                errdefer if (own_rb_r) |b| b.deinit();
                 const rb_w_buf = try allocOrCopySlice(ctx, u64, rb_woffs.items);
-                errdefer rb_w_buf.deinit();
+                var own_rb_w: ?Buffer = rb_w_buf;
+                errdefer if (own_rb_w) |b| b.deinit();
 
                 const si = store.shards.items.len;
                 try store.shards.append(a, .{
@@ -309,6 +338,13 @@ pub const Store = struct {
                     .rb_woffs_buf = rb_w_buf,
                     .metas = metas,
                 });
+                own_mf = null;
+                own_metas = null;
+                own_sc_buf = null;
+                own_su_sv_buf = null;
+                own_wt_buf = null;
+                own_rb_r = null;
+                own_rb_w = null;
                 store.total_bytes += mf.bytes.len;
 
                 for (store.shards.items[si].metas, 0..) |*m, mi| {

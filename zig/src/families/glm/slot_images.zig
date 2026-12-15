@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const vision_mod = @import("vision.zig");
 const Slots = @import("slots.zig").Slots;
 const Image = @import("lanes").stream.Image;
+const shape = @import("slot_images_shape.zig");
 
 /// Slot `i`'s images into the engine's image rows, one image a command buffer: the tower's host scratch is shared.
 pub fn encode(sl: *Slots, i: u32, imgs: []const Image) !void {
@@ -11,13 +12,12 @@ pub fn encode(sl: *Slots, i: u32, imgs: []const Image) !void {
     const v = e.vision orelse return error.NoVision;
     if (imgs.len > e.vision_limits.max_images) return error.TooManyImages;
     if (i >= sl.slots.len or !sl.slots[i].used) return error.SlotOutOfStep;
+    try shape.validate(imgs, sl.slots[i].prompt_len, e.vision_limits.image_tokens, e.vision_limits.max_images, v.max_patches, vision_mod);
     v.spans.clearRetainingCapacity();
     try sl.flush();
     try e.sync();
     var row: u32 = 0;
     for (imgs) |img| {
-        if (row + img.tokens > e.vision_limits.image_tokens or img.gh * img.gw != img.tokens * vision_mod.patches_per_token) return error.ImageTooLarge;
-        if (img.at + img.tokens > sl.slots[i].prompt_len) return error.ImageOutOfPrompt;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const b = e.begin();

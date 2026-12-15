@@ -12,7 +12,7 @@ const inkling2 = @import("inkling2.zig");
 const net = @import("server_net.zig").net;
 const qwen4 = @import("server_qwen4.zig");
 const os = @import("os.zig");
-const parseContentLength = @import("server_http.zig").parseContentLength;
+const http = @import("server_http.zig");
 pub const parseInkling2ToolPayload = @import("server_request.zig").parseInkling2ToolPayload;
 const pcache_mod = @import("prefix_cache.zig");
 const slots_mod = @import("server_slots.zig");
@@ -23,6 +23,27 @@ const sendJson = @import("server_http.zig").sendJson;
 pub const shouldSaveInk2Snapshot = @import("server_inkling.zig").shouldSaveInk2Snapshot;
 const std = @import("std");
 const vision_mod = @import("vision.zig");
+
+/// The serving receive/dispatch boundary, also driven by host transports without sockets or a GPU.
+pub fn receiveAndDispatch(a: std.mem.Allocator, source: anytype, comptime recvFn: anytype, max_bytes: usize, context: anytype, comptime dispatchFn: anytype) !void {
+    var request: std.ArrayList(u8) = .empty;
+    defer request.deinit(a);
+    var chunk: [8192]u8 = undefined;
+    while (true) {
+        const received = recvFn(source, &chunk);
+        if (received <= 0) {
+            if (request.items.len == 0) return;
+            return error.IncompleteRequest;
+        }
+        const n: usize = @intCast(received);
+        _ = try http.checkedTotalRequestBytes(request.items.len, n, max_bytes);
+        try request.appendSlice(a, chunk[0..n]);
+        const head = (try http.parseRequestHead(request.items, max_bytes)) orelse continue;
+        if (request.items.len < head.total_bytes) continue;
+        try dispatchFn(context, head, request.items[head.header_end..head.total_bytes]);
+        return;
+    }
+}
 
 pub const ServerOptions = struct {
     drafter: ?*drafter_mod.DFlashDrafter = null,
@@ -352,45 +373,26 @@ pub const ServerEngine = struct {
 
     fn handleClient(self: *ServerEngine, sock: net.Socket) !void {
         self.beginRequest();
-        var req_buf: std.ArrayList(u8) = .empty;
-        defer req_buf.deinit(self.a);
-
-        var chunk: [8192]u8 = undefined;
-        var header_end: ?usize = null;
-        var content_len: usize = 0;
-
-        while (true) {
-            const n = net.recvChunk(sock, &chunk);
-            if (n <= 0) break;
-            try req_buf.appendSlice(self.a, chunk[0..@intCast(n)]);
-            if (header_end == null) {
-                if (std.mem.indexOf(u8, req_buf.items, "\r\n\r\n")) |pos| {
-                    header_end = pos + 4;
-                    content_len = parseContentLength(req_buf.items[0..pos]);
-                }
+        const Client = struct {
+            engine: *ServerEngine,
+            socket: net.Socket,
+            fn dispatch(client: @This(), head: http.RequestHead, body: []const u8) !void {
+                return client.engine.dispatchRequest(client.socket, head, body);
             }
-            if (self.backend == .qwen4 and
-                (req_buf.items.len > qwen4.max_request_bytes or content_len > qwen4.max_request_bytes -| (header_end orelse 0)))
-            {
-                sendError(sock, 413, "invalid_request_error", "Qwen4 Ultra request exceeds 1 MiB");
-                return;
+        };
+        const max_bytes: usize = if (self.backend == .qwen4) qwen4.max_request_bytes else 32 * 1024 * 1024;
+        receiveAndDispatch(self.a, sock, net.recvChunk, max_bytes, Client{ .engine = self, .socket = sock }, Client.dispatch) catch |err| {
+            switch (err) {
+                error.RequestTooLarge => sendError(sock, 413, "invalid_request_error", "HTTP request exceeds size limit"),
+                error.InvalidRequestLine, error.InvalidHeader, error.ConflictingContentLength, error.TransferEncodingNotSupported, error.IncompleteRequest => sendError(sock, 400, "invalid_request_error", "invalid HTTP request framing"),
+                else => return err,
             }
-            if (header_end) |he| {
-                if (req_buf.items.len - he >= content_len) break;
-            }
-            if (req_buf.items.len > 32 * 1024 * 1024) return error.RequestTooLarge;
-        }
+        };
+    }
 
-        const he = header_end orelse return;
-        const header_text = req_buf.items[0..he];
-        const body = req_buf.items[he..][0..@min(req_buf.items.len - he, content_len)];
-
-        const line_end = std.mem.indexOf(u8, header_text, "\r\n") orelse return;
-        const first_line = header_text[0..line_end];
-        var parts = std.mem.splitScalar(u8, first_line, ' ');
-        const method = parts.next() orelse return;
-        const raw_path = parts.next() orelse return;
-        const path = if (std.mem.indexOfScalar(u8, raw_path, '?')) |q| raw_path[0..q] else raw_path;
+    fn dispatchRequest(self: *ServerEngine, sock: net.Socket, head: http.RequestHead, body: []const u8) !void {
+        const method = head.method;
+        const path = head.path;
 
         if (std.mem.eql(u8, method, "OPTIONS")) {
             _ = net.sendAll(sock, "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n");

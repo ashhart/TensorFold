@@ -88,14 +88,14 @@ pub const Methods = struct {
         if (c.kind == .qwen35_vl) {
             const pb = try self.ctx.allocBuffer(n_patches * vh * 2);
             pos_buf = pb;
-            self.computeQwenPosEmbed(pb.slice(u16, n_patches * vh), grid_h, grid_w);
+            try self.computeQwenPosEmbed(pb.slice(u16, n_patches * vh), grid_h, grid_w);
 
             const half_d = hd / 2;
             const cb = try self.ctx.allocBuffer(n_patches * half_d * 4);
             const sb = try self.ctx.allocBuffer(n_patches * half_d * 4);
             cos_buf = cb;
             sin_buf = sb;
-            self.computeQwenRopeTables(cb.slice(f32, n_patches * half_d), sb.slice(f32, n_patches * half_d), grid_h, grid_w);
+            try self.computeQwenRopeTables(cb.slice(f32, n_patches * half_d), sb.slice(f32, n_patches * half_d), grid_h, grid_w);
 
             const merged_dim = vh * c.spatial_merge_size * c.spatial_merge_size;
             merge_buf = try self.ctx.allocBuffer(out_tokens * merged_dim * 2);

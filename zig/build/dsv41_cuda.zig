@@ -77,6 +77,9 @@ pub fn steps(b: *std.Build) void {
     b.step("test-dsv41-sm-host", "Check SM refusal before image load with a fake driver and inert images").dependOn(&sm_run.step);
     const forms = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_prepare.zig"), .target = b.graph.host, .optimize = .Debug }) }));
     host_step.dependOn(&forms.step);
+    const coal4 = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/coal4_test.zig"), .target = b.graph.host, .optimize = .Debug }) }));
+    b.step("test-dsv41-coal4-host", "Coal4 opt-in MoE coalescing: off is byte-identical, free-ride rule, grouped scatter exactness").dependOn(&coal4.step);
+    host_step.dependOn(&coal4.step);
     const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
     const cross = b.addTest(.{ .root_module = module(b, target, "cuda_test.zig", true) });
     _ = cross.getEmittedBin();

@@ -266,6 +266,16 @@ class Reads(unittest.TestCase):
             shaped = env_names.spelled(tree(Path(d), {"zig/src/commented.zig": COMMENTED}))
         self.assertEqual(set(shaped), {"TF_SPELLED"})
 
+    def test_the_verify_sink_startup_helper_s_generic_read_is_found_outside_tests(self):
+        rel = "zig/src/platform/environment_verify_sink.zig"
+        with tempfile.TemporaryDirectory() as d:
+            found, problems = env_names.reads(tree(Path(d), {rel: (env_names.ROOT / rel).read_text(encoding="utf-8")}))
+        startup = [r for r in found if r.file == rel and r.function == "unwired"]
+        self.assertEqual([r.names for r in startup], [("TF_VERIFY_SINK_AUDIT",)])
+        self.assertEqual([p for p in problems if rel in p], [])
+        reached = {rel: {"release", "tool", "test"}}
+        self.assertEqual(env_names.scopes(startup, reached, [])["TF_VERIFY_SINK_AUDIT"], {"release", "tool", "test"})
+
 
 @mock.patch.object(env_names, "GATES", {("zig/src/server/main.zig", "hook"): "slide_test_hooks"})
 class Scopes(unittest.TestCase):

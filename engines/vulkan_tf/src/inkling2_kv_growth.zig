@@ -62,7 +62,7 @@ fn reserve(self: anytype, need_pos: u32, new_ring: u32, comptime C: type) !@Type
     return new_bufs;
 }
 
-/// Copies the committed rows into `new_bufs`, waits, then swaps them in; the caller frees `new_bufs` on error.
+/// Copies committed rows into `new_bufs`, waits, then swaps them in; on error a copy that may run keeps its operands.
 fn move(self: anytype, new_bufs: @TypeOf(self.global_kv_bufs), new_ring: u32, comptime C: type) !void {
     const g = globalVisits(C);
     const g_vis = g.idx;
@@ -71,6 +71,11 @@ fn move(self: anytype, new_bufs: @TypeOf(self.global_kv_bufs), new_ring: u32, co
         const old_head_stride: u64 = @as(u64, self.global_ring) * @as(u64, C.HEAD_DIM) * 2;
         const new_head_stride: u64 = @as(u64, new_ring) * @as(u64, C.HEAD_DIM) * 2;
         const copy_len: u64 = @as(u64, self.pos) * @as(u64, C.HEAD_DIM) * 2;
+        var operands: [32]@TypeOf(new_bufs.items[0]) = undefined;
+        for (0..n_g) |gi| {
+            operands[gi * 4 ..][0..4].* = .{ new_bufs.items[gi * 2], new_bufs.items[gi * 2 + 1], self.visit_k_buf[g_vis[gi]], self.visit_v_buf[g_vis[gi]] };
+        }
+        try self.ctx.reserveTransfer(operands[0 .. n_g * 4]);
         const cb = self.ctx.beginCommandBuffer();
         for (0..n_g) |gi| {
             const vi = g_vis[gi];
@@ -85,7 +90,11 @@ fn move(self: anytype, new_bufs: @TypeOf(self.global_kv_bufs), new_ring: u32, co
                 cb.copyBuffer(dst_v, new_off, src_v, old_off, copy_len);
             }
         }
-        try cb.commit();
+        cb.commit() catch |err| {
+            if (self.ctx.uncertain_submission) self.ctx.transferSubmitted(operands[0 .. n_g * 4]);
+            return err;
+        };
+        self.ctx.transferSubmitted(operands[0 .. n_g * 4]);
         try self.ctx.waitIdle();
     }
 
