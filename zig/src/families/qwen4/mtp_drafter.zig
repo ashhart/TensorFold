@@ -84,6 +84,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             for (lanes) |*l| {
                 var state = try State.open(a, e.backend, &d.c, e.o.capacity, rows, state_budget);
                 errdefer state.deinitDrained();
+                const lane_bytes = try std.math.add(u64, try B.allocationBytes(state.bytes), try B.allocationBytes(e.c.wide() * 2));
+                if (lane_bytes > state_budget) return error.Qwen4StateBudget; // every lane's state and last row, summed
+                state_budget -= lane_bytes;
                 const follow = try a.alloc(u32, if (rows > e.o.window) rows else 0);
                 errdefer a.free(follow);
                 l.* = .{ .state = state, .last = try e.backend.allocate(e.c.wide() * 2), .pend = .{ .follow = follow } };
