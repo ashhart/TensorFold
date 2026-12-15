@@ -218,6 +218,7 @@ pub const ReadStreamFile = struct {
     }
 
     pub fn seek(self: *ReadStreamFile, offset: u64) bool {
+        if (offset > std.math.maxInt(i64)) return false;
         if (comptime is_windows) {
             return win.SetFilePointerEx(self.win_h, @intCast(offset), null, win.FILE_BEGIN) != 0;
         } else {
@@ -251,3 +252,7 @@ pub const ReadStreamFile = struct {
         }
     }
 };
+
+test {
+    _ = @import("cache_seek_test.zig");
+}
