@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling 2 Mini CUDA FP8 KV layout & refusal contract (refs #7448):** Adds E4M3 FP8 KV geometry helpers and clean pre-open `--kv-cache fp8` refusal while keeping default BF16 serving untouched.
+
 - **SealKV Phase 1 per-channel offset subtraction (Fixes #7904, carries #7905):** Adds the deterministic host reference codec and unit tests for SealKV Phase 1.
 
 
