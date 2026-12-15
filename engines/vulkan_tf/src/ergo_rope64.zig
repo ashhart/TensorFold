@@ -51,10 +51,11 @@ pub const Host = struct {
     }
     pub fn round(_: Host, x: f64) f64 {
         const lo = @floor(x);
-        return if (x - lo == 0.5 and @mod(lo, 2) == 0) lo else @round(x);
+        if (x - lo == 0.5) return if (@mod(lo, 2) == 0) lo else lo + 1.0;
+        return @round(x);
     }
     pub fn quadrant(_: Host, n: f64) u32 {
-        return @as(u32, @intFromFloat(n)) & 3;
+        return @as(u32, @intFromFloat(@mod(n, 4.0))) & 3;
     }
     pub fn choose(_: Host, q: u32, a: f64, b: f64, c: f64, d: f64) f64 {
         return switch (q) {
@@ -120,3 +121,23 @@ pub const Shader = struct {
         return z.select(s.ty, z.iEqual(q, z.constU32(0)), a, z.select(s.ty, z.iEqual(q, z.constU32(1)), b, z.select(s.ty, z.iEqual(q, z.constU32(2)), c, d)));
     }
 };
+
+test "ergo_rope64 Host.round uses round-to-even for negative half-integers and Host.quadrant handles negative and wide n" {
+    const h = Host{};
+    try std.testing.expectEqual(@as(f64, 0.0), h.round(0.5));
+    try std.testing.expectEqual(@as(f64, 2.0), h.round(1.5));
+    try std.testing.expectEqual(@as(f64, 2.0), h.round(2.5));
+    try std.testing.expectEqual(@as(f64, 0.0), h.round(-0.5));
+    try std.testing.expectEqual(@as(f64, -2.0), h.round(-1.5));
+    try std.testing.expectEqual(@as(f64, -2.0), h.round(-2.5));
+
+    try std.testing.expectEqual(@as(u32, 3), h.quadrant(-1.0));
+    try std.testing.expectEqual(@as(u32, 2), h.quadrant(-2.0));
+    try std.testing.expectEqual(@as(u32, 1), h.quadrant(4294967297.0));
+
+    for ([_]f64{ -3.7, -1.6, -0.5, 0.0, 1.6, 1048575.0 }) |angle| {
+        const cs = trig(h, angle);
+        try std.testing.expectEqual(@as(f32, @floatCast(@cos(angle))), @as(f32, @floatCast(cs.cos)));
+        try std.testing.expectEqual(@as(f32, @floatCast(@sin(angle))), @as(f32, @floatCast(cs.sin)));
+    }
+}
