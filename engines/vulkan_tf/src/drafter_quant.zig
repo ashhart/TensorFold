@@ -10,6 +10,19 @@ const bf16ToF32 = drafter.bf16ToF32;
 const f32ToBf16 = drafter.f32ToBf16;
 const readTensorValF32 = drafter.readTensorValF32;
 
+fn validateTensor(t: st.Tensor, n: u32, k: u32, group: u32) !void {
+    if (n == 0 or k == 0 or k % group != 0 or t.rank != 2 or t.shape[0] != n or t.shape[1] != k)
+        return error.InvalidTensorShape;
+    const element_bytes: usize = switch (t.dtype) {
+        .f32 => 4,
+        .bf16, .f16 => 2,
+        else => return error.UnsupportedDType,
+    };
+    const elements = std.math.mul(usize, n, k) catch return error.InvalidTensorShape;
+    const bytes = std.math.mul(usize, elements, element_bytes) catch return error.InvalidTensorShape;
+    if (t.bytes.len != bytes) return error.InvalidTensorShape;
+}
+
 pub fn quantRowsRange(ctx: QuantWorkerCtx) void {
     const k = ctx.k;
     const groups = k / 64;
@@ -54,6 +67,7 @@ pub fn quantRowsRange(ctx: QuantWorkerCtx) void {
 }
 
 pub fn quantizeTensorToQ4G64(a: std.mem.Allocator, t: st.Tensor, n: u32, k: u32) !QuantQ4 {
+    try validateTensor(t, n, k, 64);
     const nu: usize = n;
     const ku: usize = k;
     const groups = ku / 64;
@@ -137,6 +151,7 @@ pub fn quantQk4RowsRange(ctx: Qk4WorkerCtx) void {
 }
 
 pub fn quantizeTensorToQk4(a: std.mem.Allocator, t: st.Tensor, n: u32, k: u32) ![]u8 {
+    try validateTensor(t, n, k, kpack.QK4_TILE_ELEMS);
     const nu: usize = n;
     const ku: usize = k;
     const dst = try a.alloc(u8, kpack.qk4ByteSize(nu, ku));
