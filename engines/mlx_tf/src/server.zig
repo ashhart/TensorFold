@@ -231,36 +231,28 @@ pub const ServerEngine = struct {
         var req_buf: std.ArrayList(u8) = .empty;
         defer req_buf.deinit(self.a);
 
-        var chunk: [8192]u8 = undefined;
-        var header_end: ?usize = null;
-        var content_len: usize = 0;
-
-        while (true) {
-            const n = read(fd, &chunk, chunk.len);
-            if (n <= 0) break;
-            try req_buf.appendSlice(self.a, chunk[0..@intCast(n)]);
-            if (header_end == null) {
-                if (std.mem.indexOf(u8, req_buf.items, "\r\n\r\n")) |pos| {
-                    header_end = pos + 4;
-                    content_len = http_frame.parseContentLength(req_buf.items[0..pos]);
-                }
+        const FdReader = struct {
+            fd: c_int,
+            pub fn readSome(r: @This(), dst: []u8) usize {
+                const n = read(r.fd, dst.ptr, dst.len);
+                return if (n <= 0) 0 else @intCast(n);
             }
-            if (header_end) |he| {
-                if (http_frame.hasCompleteBody(req_buf.items.len, he, content_len)) break;
+        };
+
+        const framed = (http_frame.readRequestWith(self.a, FdReader{ .fd = fd }, &req_buf, http_frame.max_request_bytes) catch |err| {
+            switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.PayloadTooLarge => sendError(fd, 413, "payload_too_large", "request body exceeds 16 MiB limit"),
+                error.RequestTooLarge => sendError(fd, 413, "payload_too_large", "request exceeds 16 MiB limit"),
+                error.UnsupportedTransferEncoding => sendError(fd, 400, "invalid_request_error", "Transfer-Encoding is not supported"),
+                else => sendError(fd, 400, "invalid_request_error", "malformed HTTP request head"),
             }
-            if (req_buf.items.len > 16 * 1024 * 1024) return error.RequestTooLarge;
-        }
+            return;
+        }) orelse return;
 
-        const he = header_end orelse return;
-        const header_text = req_buf.items[0..he];
-        const body = http_frame.sliceRequestBody(req_buf.items, he, content_len);
-
-        const line_end = std.mem.indexOf(u8, header_text, "\r\n") orelse return;
-        const first_line = header_text[0..line_end];
-        var parts = std.mem.splitScalar(u8, first_line, ' ');
-        const method = parts.next() orelse return;
-        const raw_path = parts.next() orelse return;
-        const path = if (std.mem.indexOfScalar(u8, raw_path, '?')) |q| raw_path[0..q] else raw_path;
+        const body = framed.body(req_buf.items);
+        const method = framed.method(req_buf.items);
+        const path = framed.path(req_buf.items);
 
         if (std.mem.eql(u8, method, "OPTIONS")) {
             _ = writeAll(fd, "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n");
@@ -338,8 +330,7 @@ pub fn writeAll(fd: c_int, data: []const u8) bool {
 
 pub fn sendError(fd: c_int, status: u16, err_type: []const u8, msg: []const u8) void {
     var buf: [512]u8 = undefined;
-    const body = std.fmt.bufPrint(&buf, "{{\"error\":{{\"message\":\"{s}\",\"type\":\"{s}\"}}}}", .{ msg, err_type }) catch
-        "{\"error\":{\"message\":\"request error\",\"type\":\"invalid_request_error\"}}";
+    const body = http_frame.formatErrorJson(&buf, err_type, msg);
     sendJson(fd, status, body);
 }
 
@@ -377,19 +368,12 @@ pub fn appendJsonEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []con
 
 pub fn getJsonUsize(obj: std.json.ObjectMap, key: []const u8, fallback: usize) usize {
     const v = obj.get(key) orelse return fallback;
-    return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else fallback,
-        else => fallback,
-    };
+    return http_frame.jsonSafeUsize(v, fallback);
 }
 
 pub fn getJsonF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) f32 {
     const v = obj.get(key) orelse return fallback;
-    return switch (v) {
-        .float => |f| @floatCast(f),
-        .integer => |i| @floatFromInt(i),
-        else => fallback,
-    };
+    return http_frame.jsonSafeF32(v, fallback);
 }
 
 pub fn getJsonBool(obj: std.json.ObjectMap, key: []const u8, fallback: bool) bool {
