@@ -20,8 +20,16 @@ pub fn sendError(sock: net.Socket, status: u16, err_type: []const u8, msg: []con
     sendJson(sock, status, body);
 }
 
-pub fn sendJson(sock: net.Socket, status: u16, body: []const u8) void {
-    var hdr_buf: [256]u8 = undefined;
+pub const stack_coalesce_cap: usize = 4096;
+
+pub fn sendJsonWith(
+    ctx: anytype,
+    comptime sendFn: fn (@TypeOf(ctx), []const u8) bool,
+    a: std.mem.Allocator,
+    status: u16,
+    body: []const u8,
+) void {
+    var stack_buf: [stack_coalesce_cap]u8 = undefined;
     const status_txt = switch (status) {
         200 => "OK",
         400 => "Bad Request",
@@ -30,9 +38,32 @@ pub fn sendJson(sock: net.Socket, status: u16, body: []const u8) void {
         503 => "Service Unavailable",
         else => "Internal Server Error",
     };
-    const hdr = std.fmt.bufPrint(&hdr_buf, "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", .{
+    const hdr = std.fmt.bufPrint(stack_buf[0..256], "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", .{
         status, status_txt, body.len,
     }) catch return;
-    _ = net.sendAll(sock, hdr);
-    _ = net.sendAll(sock, body);
+
+    // Fast path: coalesce header and small body into the stack buffer with zero heap allocation.
+    const total = std.math.add(usize, hdr.len, body.len) catch {
+        if (sendFn(ctx, hdr)) _ = sendFn(ctx, body);
+        return;
+    };
+    if (total <= stack_buf.len) {
+        @memcpy(stack_buf[hdr.len..total], body);
+        _ = sendFn(ctx, stack_buf[0..total]);
+        return;
+    }
+
+    // Large body fallback: coalesce into one heap buffer so TCP sends a single write.
+    const heap_buf = a.alloc(u8, total) catch {
+        if (sendFn(ctx, hdr)) _ = sendFn(ctx, body);
+        return;
+    };
+    defer a.free(heap_buf);
+    @memcpy(heap_buf[0..hdr.len], hdr);
+    @memcpy(heap_buf[hdr.len..total], body);
+    _ = sendFn(ctx, heap_buf);
+}
+
+pub fn sendJson(sock: net.Socket, status: u16, body: []const u8) void {
+    sendJsonWith(sock, net.sendAll, std.heap.c_allocator, status, body);
 }
