@@ -1,10 +1,11 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
+    const host_safe = b.option(bool, "host-release-safe", "Run dynamic and completion cleanup host checks in ReleaseSafe") orelse false;
     const dynamic_mod = b.createModule(.{
         .root_source_file = b.path("src/batch_dynamic_test.zig"),
         .target = b.graph.host,
-        .optimize = if (b.option(bool, "host-release-safe", "Run dynamic host checks in ReleaseSafe") orelse false) .ReleaseSafe else .Debug,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
         .link_libc = true,
     });
     const dynamic = b.addRunArtifact(b.addTest(.{ .root_module = dynamic_mod }));
@@ -199,6 +200,13 @@ pub fn build(b: *std.Build) void {
     b.step("prefill-exact-gpu", "Compare full logit/token traces against default prefill on an M5 with local model weights").dependOn(&prefill_gpu.step);
 
     const test_step = b.step("test", "Run unit tests");
+    const completion_cleanup = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/server_completion_cleanup_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+    }) }));
+    b.step("test-completion-cleanup-host", "Check chat text ownership at every allocation failure without Metal").dependOn(&completion_cleanup.step);
+    test_step.dependOn(&completion_cleanup.step);
     const codebook = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/tfq3_convert.zig"),
         .target = b.graph.host,

@@ -19,6 +19,22 @@ const shape = @import("server_request_shape.zig");
 
 pub const handleCompletion = Methods.handleCompletion;
 
+pub fn collectTextParts(a: std.mem.Allocator, strings: *std.ArrayList([]u8), parts: []const std.json.Value) ![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    errdefer text.deinit(a);
+    for (parts) |part| {
+        if (part == .object) {
+            if (part.object.get("text")) |value| {
+                if (value == .string) try text.appendSlice(a, value.string);
+            }
+        }
+    }
+    const owned = try text.toOwnedSlice(a);
+    errdefer a.free(owned);
+    try strings.append(a, owned);
+    return owned;
+}
+
 pub const Methods = struct {
     pub fn handleCompletion(self: *ServerEngine, fd: c_int, body: []const u8, is_chat: bool) !void {
         const parsed = std.json.parseFromSlice(std.json.Value, self.a, body, .{}) catch {
@@ -110,18 +126,7 @@ pub const Methods = struct {
                         if (cv == .string) {
                             content = cv.string;
                         } else if (cv == .array) {
-                            var txt_acc: std.ArrayList(u8) = .empty;
-                            errdefer txt_acc.deinit(self.a);
-                            for (cv.array.items) |part| {
-                                if (part == .object) {
-                                    if (part.object.get("text")) |tv| {
-                                        if (tv == .string) try txt_acc.appendSlice(self.a, tv.string);
-                                    }
-                                }
-                            }
-                            const owned = try txt_acc.toOwnedSlice(self.a);
-                            try tmp_strs.append(self.a, owned);
-                            content = owned;
+                            content = try collectTextParts(self.a, &tmp_strs, cv.array.items);
                         }
                     }
                     msgs[i] = .{ .role = role, .content = content };
@@ -308,7 +313,7 @@ pub const Methods = struct {
         var cached_tokens: usize = 0;
         var hit_stop_seq = false;
 
-        // Use token-by-token loop whenever images, stop sequences, penalties, Nemotron-H, or sampling without cross-draft are active
+        // Use direct decoding for images, stops, penalties, recurrent models, or sampling without cross-draft.
         const use_direct_loop = self.qwen4 == null and (has_images or (self.model.?.c.arch == .nemotron_h) or (self.model.?.c.arch == .ergo) or has_penalties or (stop_matcher.count > 0) or
             (sampling.temperature > 1e-6 and self.cross_dec == null));
 
