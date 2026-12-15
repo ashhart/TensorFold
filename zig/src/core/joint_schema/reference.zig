@@ -25,6 +25,18 @@ pub const Table = struct { bytes: []const u8, rows: usize };
 pub const Ctx = struct {
     a: Allocator,
     mode: Mode,
+    /// Optional serving projection. The default preserves the independent FP64 oracle.
+    projection: ?*const fn (Allocator, []const f64, usize, Tensor, ?Tensor, usize, usize) Allocator.Error![]f64 = null,
+    layer_scratch: ?*std.heap.FixedBufferAllocator = null,
+
+    /// Attention layers only retain their residuals, which live in the outer context.
+    fn layer(c: Ctx) Ctx {
+        const scratch = c.layer_scratch orelse return c;
+        scratch.reset();
+        var child = c;
+        child.a = scratch.allocator();
+        return child;
+    }
 
     /// A module output: rounded once to BF16 in bf16 mode, exact in fp64 mode.
     pub fn r(c: Ctx, x: f64) f64 {
@@ -44,6 +56,7 @@ pub fn at(t: Tensor, i: usize) f64 {
 pub fn linearRows(c: Ctx, x: []const f64, n: usize, w: Tensor, b: ?Tensor, first: usize, out: usize) ![]f64 {
     const in = w.dim(1);
     std.debug.assert(x.len == n * in);
+    if (c.projection) |run| return run(c.a, x, n, w, b, first, out);
     const wide = try c.a.alloc(f64, out * in);
     defer c.a.free(wide);
     for (wide, 0..) |*v, i| v.* = at(w, first * in + i);
@@ -173,7 +186,7 @@ pub fn logits(c: Ctx, w: *const tensors.Weights, hidden: []const f64, rec: Recor
     addInto(c, routed, try project(c, ev, T, w.option_lexical));
     addInto(c, routed, try project(c, qrep, T, w.option_question));
     // step 4: the options route over the memory
-    for (w.evidence) |*e| try attn.evidence(c, e, routed, T, memory, L, w.cfg.heads);
+    for (w.evidence) |*e| try attn.evidence(c.layer(), e, routed, T, memory, L, w.cfg.heads);
     // step 5: each question's field from its projection, its options' weighted summary, the last row and its type
     const fields = try project(c, qv, Q, w.question);
     const summary = try c.a.alloc(f64, Q * W);
@@ -200,7 +213,7 @@ pub fn logits(c: Ctx, w: *const tensors.Weights, hidden: []const f64, rec: Recor
         for (fields[k * W ..][0..W], 0..) |*x, i| x.* = c.r(x.* + at(w.type_embedding, t * W + i));
     }
     // step 6: the decoder layers over the fields, then the field norm
-    for (w.layers) |*d| try attn.decoder(c, d, fields, Q, memory, L, w.cfg.heads);
+    for (w.layers) |*d| try attn.decoder(c.layer(), d, fields, Q, memory, L, w.cfg.heads);
     const f = try layerNorm(c, fields, Q, w.field_norm);
     // step 7: a lexical prior against the question and record, plus the gated joint score
     const opts = try layerNorm(c, routed, T, w.option_norm);
@@ -210,27 +223,31 @@ pub fn logits(c: Ctx, w: *const tensors.Weights, hidden: []const f64, rec: Recor
     const anchor_in = try c.a.alloc(f64, H);
     const anchor = try c.a.alloc(f64, H);
     const lex = try c.a.alloc(f64, H);
-    const feat = try c.a.alloc(f64, 4 * W);
+    const features = try c.a.alloc(f64, T * 4 * W);
     const out = try c.a.alloc(f64, T);
     for (out, rec.option_question, 0..) |*logit, k, j| {
+        const feat = features[j * 4 * W ..][0 .. 4 * W];
         for (anchor_in, qv[k * H ..][0..H], g) |*x, q, gl| x.* = c.r(q + gl);
         normalize(c, anchor_in, anchor);
         normalize(c, ev[j * H ..][0..H], lex);
-        const prior = c.r(prior_scale * c.r(dot(lex, anchor)));
+        logit.* = c.r(prior_scale * c.r(dot(lex, anchor)));
         const fk = f[k * W ..][0..W];
         const oj = opts[j * W ..][0..W];
-        const cos = cosine(c, fk, oj);
         for (0..W) |i| {
             feat[i] = fk[i];
             feat[W + i] = oj[i];
             feat[2 * W + i] = c.r(fk[i] * oj[i]);
             feat[3 * W + i] = @abs(c.r(fk[i] - oj[i]));
         }
-        const hid = try linear(c, feat, 1, w.scorer_up);
-        gelu(c, hid);
-        const res = (try linear(c, hid, 1, w.scorer_down))[0];
+    }
+    // Project all option features together so the scorer weights widen once per record.
+    const hid = try linear(c, features, T, w.scorer_up);
+    gelu(c, hid);
+    const residual = try linear(c, hid, T, w.scorer_down);
+    for (out, rec.option_question, residual, 0..) |*logit, k, res, j| {
+        const cos = cosine(c, f[k * W ..][0..W], opts[j * W ..][0..W]);
         const joint = c.r(c.r(joint_scale * cos) + res);
-        logit.* = c.r(prior + c.r(gate * joint));
+        logit.* = c.r(logit.* + c.r(gate * joint));
     }
     return out;
 }
