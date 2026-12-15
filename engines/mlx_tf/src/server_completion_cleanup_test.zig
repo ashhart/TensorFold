@@ -45,3 +45,7 @@ test "chat text cleanup: empty and non-text arrays keep empty content" {
     try std.testing.expectEqualStrings("", try completion.collectTextParts(a, &strings, parsed.value.array.items));
     try std.testing.expectEqual(@as(usize, 2), strings.items.len);
 }
+
+test {
+    _ = @import("server_sse_test.zig");
+}
