@@ -148,6 +148,8 @@ pub fn main(init: std.process.Init) !u8 {
         errdefer r.deinit();
         try @import("contract").register(a, &rows_list, &kernels, r, r.kernel());
     }
+    const w4a8_suite = try @import("metal_w4a8_nax.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer w4a8_suite.destroy();
     var pair_suite = try pair_k.Suite.create(a, device, queue, &kernels, o.only);
     defer pair_suite.destroy();
     const bolt_suite = try @import("metal_bolt_main.zig").Suite.create(a, device, queue, &kernels, o.only);
