@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX TF draft-tree bounds and 8-slot hardening:** Validates draft-tree parent bounds, output capacity, and 8-slot exhaustion in standalone `engines/mlx_tf`.
+
 - **Opt-in Flash Next TP=2 adaptive host wait (`TF_FLASHNEXT_TP_NAP`, refs #7090):** Adds default-off bounded backoff for TP request/answer/step waits while keeping unset cadence and math unchanged.
 
 - **Vulkan TF perf (#8151):** Cut TFQ5 FWHT-128 and 256-sum LDS barrier stages up to 50% while preserving bit-exact FP32 outputs. Thanks to @ashhart.
