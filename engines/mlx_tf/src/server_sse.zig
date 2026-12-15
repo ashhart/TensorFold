@@ -49,17 +49,20 @@ pub fn SseCtx(comptime Tokenizer: type, comptime writeAll: fn (c_int, []const u8
         }
 
         pub fn emit(raw: ?*anyopaque, tok_id: u32) void {
-            const s: *@This() = @ptrCast(@alignCast(raw.?));
+            const ptr = raw orelse return;
+            const s: *@This() = @ptrCast(@alignCast(ptr));
             if (s.hit_stop) return;
             s.push(s.tok.decodeToken(tok_id));
         }
 
         pub fn push(s: *@This(), piece: []const u8) void {
+            if (s.hit_stop) return;
             if (s.stops.count == 0) {
                 s.writeDelta(piece);
                 return;
             }
             s.pending.appendSlice(s.a, piece) catch {
+                s.pending.clearRetainingCapacity();
                 s.hit_stop = true;
                 return;
             };
@@ -69,10 +72,14 @@ pub fn SseCtx(comptime Tokenizer: type, comptime writeAll: fn (c_int, []const u8
                 s.hit_stop = true;
                 return;
             }
-            const hold = s.stops.max_len - 1;
+            const hold = s.stops.max_len -| 1;
             if (s.pending.items.len > hold) {
                 const flush_n = s.pending.items.len - hold;
                 s.writeDelta(s.pending.items[0..flush_n]);
+                if (s.hit_stop) {
+                    s.pending.clearRetainingCapacity();
+                    return;
+                }
                 std.mem.copyForwards(u8, s.pending.items[0..hold], s.pending.items[flush_n..]);
                 s.pending.items.len = hold;
             }
