@@ -169,6 +169,9 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const salts = b.step("test-cache-salt-host", "Salted state, disk, Recall and per-key route isolation");
     salts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "salts:", "salts per key:", "two salts never", "a salted text prompt", "the routes:", "cache salt isolation:" } })).step);
     salts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.api, .filters = &.{ "one salt keeps", "the disk store keeps salted", "a salted request neither" } })).step);
+    const wsp = b.step("test-wsp-readout-host", "Opt-in readout_only probes: request contract, route refusal and default-off isolation, without devices");
+    wsp.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "wsp field:", "wsp routes:" } })).step);
+    wsp.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.lanes, .filters = &.{"WSP readout:"} })).step);
     b.step("test-ocr-host", "OCR route readers, shared page steps and dialects without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"ocr "} })).step);
     const stall = b.step("test-lane-stall-host", "--stall-seconds: blocked lane health, admission, recovery and exit, and SSE keepalives, without a device");
     stall.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "lane sentinel", "a silent engine" } })).step);
