@@ -19,6 +19,7 @@ test {
     _ = @import("gdn_chunk_test.zig");
     _ = @import("gpu.zig");
     _ = @import("gpu_dma_lifetime_test.zig");
+    _ = @import("device_memory_test.zig");
     _ = @import("pipeline_owner_test.zig");
     _ = @import("image.zig");
     _ = @import("image_safety_test.zig");
