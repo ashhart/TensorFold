@@ -44,6 +44,7 @@ pub fn Drafter(comptime L: type) type {
         /// Rows a reader in a round of exactly two drafting readers (0: off, every round keeps the stock block).
         pair_block: u32 = 0,
         pair_rounds: u64 = 0, // rounds drafted in one shared pass of 2 x `pair_block` rows
+        coupled_verify: bool = false,
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
 
@@ -114,13 +115,17 @@ pub fn Drafter(comptime L: type) type {
         fn select(d: *Self, e: *Entry, lattice: op.Lattice, pending: u32, position: u64, n: u32, sampling: ?L.Sampling) !void {
             const KeyedNoise = struct {
                 seed: u64,
+                coupled: bool,
                 fn draw(ptr: *anyopaque, pos: u64, tok: u32) anyerror!f64 {
                     const self: *const @This() = @ptrCast(@alignCast(ptr));
-                    const u: f64 = @as(f64, L.gpu_full.raceUniform(self.seed, @intCast(pos), tok));
+                    const u: f64 = if (self.coupled)
+                        @as(f64, @import("metal_coupled_verify.zig").uniform24(self.seed, 0, @intCast(pos), tok))
+                    else
+                        @as(f64, L.gpu_full.raceUniform(self.seed, @intCast(pos), tok));
                     return -@log(-@log(u));
                 }
             };
-            var noise_ctx: KeyedNoise = .{ .seed = 0 };
+            var noise_ctx: KeyedNoise = .{ .seed = 0, .coupled = d.coupled_verify };
             var opts: selector.Options = .{ .nodes = n, .children = 1 };
             if (sampling) |s| if (std.math.isFinite(s.temperature) and s.temperature > 0) {
                 noise_ctx.seed = s.seed;
