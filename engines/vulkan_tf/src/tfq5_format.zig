@@ -316,22 +316,29 @@ pub inline fn rowblkMetaBytes(nbr: u32) u64 {
 }
 
 pub fn writeRowblkMeta(rowblk_rates: []const u8, nbc: u32, dst: []u8) Error!u64 {
-    const nbr: u32 = @intCast(rowblk_rates.len);
+    const nbr = std.math.cast(u32, rowblk_rates.len) orelse return error.Tfq5BadRowblkMeta;
     if (nbr == 0 or nbc == 0) return error.Tfq5BadRowblkMeta;
-    const need: usize = @intCast(rowblkMetaBytes(nbr));
+    const need = std.math.cast(usize, rowblkMetaBytes(nbr)) orelse return error.Tfq5BadRowblkMeta;
     if (dst.len < need) return error.Tfq5BadRowblkMeta;
     const pad: usize = @intCast(rowblkMetaPadBytes(nbr));
     const offs_off: usize = rowblk_rates.len + pad;
+
+    // Validate every fallible condition before publishing destination bytes.
+    var total: u64 = 0;
+    for (rowblk_rates) |r| {
+        if (!validRateX2(r)) return error.Tfq5BadRate;
+        const step: u64 = @as(u64, nbc) * 256 * @as(u64, r);
+        total = std.math.add(u64, total, step) catch return error.Tfq5BadRowblkMeta;
+    }
 
     @memcpy(dst[0..rowblk_rates.len], rowblk_rates);
     if (pad > 0) @memset(dst[rowblk_rates.len .. rowblk_rates.len + pad], 0);
 
     var cur: u64 = 0;
     for (rowblk_rates, 0..) |r, br| {
-        if (!validRateX2(r)) return error.Tfq5BadRate;
         std.mem.writeInt(u64, dst[offs_off + br * 8 ..][0..8], cur, .little);
         const step: u64 = @as(u64, nbc) * 256 * @as(u64, r);
-        cur = std.math.add(u64, cur, step) catch return error.Tfq5BadRowblkMeta;
+        cur += step;
     }
     std.mem.writeInt(u64, dst[offs_off + rowblk_rates.len * 8 ..][0..8], cur, .little);
     return cur;
@@ -378,4 +385,53 @@ pub fn validateRowblkMeta(
         if (out_word_offs) |ow| ow[br + 1] = o_next;
     }
     if (cur != expected_word_count) return error.Tfq5BadRowblkMeta;
+}
+
+test "FX121 row-block metadata errors preserve destination bytes" {
+    for ([_]u8{ 0, 2, 11, 255 }) |bad_rate| {
+        for (0..3) |bad_index| {
+            var rates = [_]u8{ 3, 6, 10 };
+            rates[bad_index] = bad_rate;
+            var dst: [48]u8 = @splat(0xa5);
+            try std.testing.expectError(error.Tfq5BadRate, writeRowblkMeta(&rates, 4, &dst));
+            try std.testing.expect(std.mem.allEqual(u8, &dst, 0xa5));
+        }
+    }
+}
+
+test "FX121 row-block cumulative overflow preserves destination bytes" {
+    const a = std.testing.allocator;
+    const nbc = std.math.maxInt(u32);
+    const step: u64 = @as(u64, nbc) * 256 * 10;
+    const nbr: u32 = @intCast(std.math.maxInt(u64) / step + 1);
+    const rates = try a.alloc(u8, nbr);
+    defer a.free(rates);
+    @memset(rates, 10);
+    const dst = try a.alloc(u8, @intCast(rowblkMetaBytes(nbr)));
+    defer a.free(dst);
+    @memset(dst, 0xa5);
+    try std.testing.expectError(error.Tfq5BadRowblkMeta, writeRowblkMeta(rates, nbc, dst));
+    try std.testing.expect(std.mem.allEqual(u8, dst, 0xa5));
+}
+
+test "FX121 row-block metadata retains exact bytes and untouched tail" {
+    var dst: [64]u8 = @splat(0xa5);
+    const rates = [_]u8{ 3, 5, 6, 8, 10 };
+    try std.testing.expectEqual(@as(u64, 32768), try writeRowblkMeta(&rates, 4, &dst));
+    var expected: [64]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&expected, "030506080a000000" ++
+        "0000000000000000" ++ "000c000000000000" ++ "0020000000000000" ++
+        "0038000000000000" ++ "0058000000000000" ++ "0080000000000000" ++
+        "a5a5a5a5a5a5a5a5");
+    try std.testing.expectEqualSlices(u8, &expected, &dst);
+    try validateRowblkMeta(&dst, rates.len, 4, 32768, null, null);
+}
+
+test "FX121 row-block empty geometry and short output refuse without writes" {
+    const rates = [_]u8{ 3, 6, 10 };
+    var dst: [40]u8 = @splat(0xa5);
+    try std.testing.expectError(error.Tfq5BadRowblkMeta, writeRowblkMeta(&.{}, 4, &dst));
+    try std.testing.expectError(error.Tfq5BadRowblkMeta, writeRowblkMeta(&rates, 0, &dst));
+    try std.testing.expectError(error.Tfq5BadRowblkMeta, writeRowblkMeta(&rates, 4, dst[0..39]));
+    try std.testing.expect(std.mem.allEqual(u8, &dst, 0xa5));
 }
