@@ -137,7 +137,15 @@ fn draw(item: Item, out: []u8, rng: std.Random) void {
 }
 
 /// The layers' tensors under the release's names (an EXL3 pack's when `c` says so), drawn from `seed`, as one image.
-pub fn image(a: std.mem.Allocator, c: *const Config, seed: u64) ![]u8 {
+/// Optional uniform EXL3 quantization (dense + routed experts) matching production MCG/MUL1 NAX checkpoints.
+pub const Exl3Uniform = struct {
+    dense_halves: u16,
+    dense_book: x3fx.Book,
+    expert_halves: u16,
+    expert_book: x3fx.Book,
+};
+
+fn imageWith(a: std.mem.Allocator, c: *const Config, seed: u64, uniform: ?Exl3Uniform) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     var b: Builder = .{ .a = arena.allocator() };
@@ -162,10 +170,17 @@ pub fn image(a: std.mem.Allocator, c: *const Config, seed: u64) ![]u8 {
             try b.add(full, dtype, shape, gen, if (s.rank == 2) dims[1] else 1);
         }
         const kg = c.heads / c.o_groups * c.head_dim;
-        // an EXL3 pack holds every linear as a trellis group, its widths and codebooks cycled
+        // an EXL3 pack holds every linear as a trellis group, its widths and codebooks cycled (or uniform for NAX parity)
         if (c.format == .exl3) {
             var gs: std.ArrayList(x3fx.Group) = .empty;
             try x3fx.groups(b.a, c, block, l, &gs, &turn);
+            if (uniform) |u| {
+                for (gs.items) |*g| {
+                    const is_exp = std.mem.indexOf(u8, g.name, ".ffn.experts.") != null;
+                    g.halves = if (is_exp) u.expert_halves else u.dense_halves;
+                    g.book = if (is_exp) u.expert_book else u.dense_book;
+                }
+            }
             try x3Items(&b, gs.items);
             continue;
         }
@@ -204,6 +219,12 @@ pub fn image(a: std.mem.Allocator, c: *const Config, seed: u64) ![]u8 {
     if (c.format == .exl3) {
         var gs: std.ArrayList(x3fx.Group) = .empty;
         try x3fx.head(b.a, c, &gs, &turn);
+        if (uniform) |u| {
+            for (gs.items) |*g| {
+                g.halves = u.dense_halves;
+                g.book = u.dense_book;
+            }
+        }
         try x3Items(&b, gs.items);
     } else try b.add("head.weight", "BF16", &.{ c.vocab, c.hidden }, .unit_bf16, c.hidden);
     try b.add("norm.weight", "BF16", &.{c.hidden}, .norm, 1);
@@ -220,6 +241,11 @@ pub fn image(a: std.mem.Allocator, c: *const Config, seed: u64) ![]u8 {
         at += n;
     }
     return bytes;
+}
+
+/// The layers' tensors under the release's names (an EXL3 pack's when `c` says so), drawn from `seed`, as one image.
+pub fn image(a: std.mem.Allocator, c: *const Config, seed: u64) ![]u8 {
+    return imageWith(a, c, seed, null);
 }
 
 /// The device, kernels, weights, state and buffers of one test.
@@ -252,6 +278,10 @@ pub const Rig = struct {
     }
 
     pub fn initMode(a: std.mem.Allocator, io: std.Io, c: Config, limit: u32, seed: u64, mode: Mode) !*Rig {
+        return initModeExl3(a, io, c, limit, seed, mode, null);
+    }
+
+    pub fn initModeExl3(a: std.mem.Allocator, io: std.Io, c: Config, limit: u32, seed: u64, mode: Mode, uniform: ?Exl3Uniform) !*Rig {
         const r = try a.create(Rig);
         errdefer a.destroy(r);
         r.a = a;
@@ -263,7 +293,7 @@ pub const Rig = struct {
         r.p = try pkg.pipelines.Pipelines.load(a, r.device, &r.c);
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
-        const img = try image(a, &r.c, seed);
+        const img = try imageWith(a, &r.c, seed, uniform);
         defer a.free(img);
         switch (mode) {
             .copy => try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = img }),

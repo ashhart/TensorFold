@@ -3,8 +3,11 @@ const std = @import("std");
 const mtl = @import("metal");
 const pkg = @import("dsv41_metal");
 const fixture = @import("fixture.zig");
+const ff = @import("fixture_fwd.zig");
 
 const testing = std.testing;
+extern "c" fn setenv(key: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(key: [*:0]const u8) c_int;
 
 fn bf16ToF32(u: u16) f32 {
     return @bitCast(@as(u32, u) << 16);
@@ -586,4 +589,132 @@ test "dsv41 metal exl3 fast: prompt_layer deq+NAX prefill (rows=600) matches exa
     std.debug.print("PASS dsv41 metal exl3 fast prompt_layer deq+NAX (rows={d}): q rel={e:.2}, aout rel={e:.2}\n", .{ rows, err_q, err_out });
     try testing.expect(err_q < 2e-2);
     try testing.expect(err_out < 2e-2);
+}
+
+fn resetSlot(r: *fixture.Rig, to: *const pkg.kv.Slot, from: *const pkg.kv.Slot) !void {
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const cb = r.queue.commandBuffer();
+    to.copyFrom(cb, from);
+    cb.commit();
+    cb.wait();
+    if (cb.failure() != null) return error.CommandBufferFailed;
+}
+
+fn slotStateDiff(x: *const pkg.kv.Slot, y: *const pkg.kv.Slot) usize {
+    var n: usize = 0;
+    for (x.regions, y.regions) |p, q| {
+        const pairs = [_][2]?mtl.Buffer{ .{ p.window, q.window }, .{ p.pool, q.pool }, .{ p.keys, q.keys }, .{ p.carry, q.carry } };
+        for (pairs) |pr| if (pr[0]) |bx| {
+            const len = bx.length();
+            for (bx.contents()[0..len], pr[1].?.contents()[0..len]) |s, t| n += @intFromBool(s != t);
+        };
+    }
+    return n;
+}
+
+fn runForwardChunks(a: std.mem.Allocator, f: *ff.Fwd, p_use: *const pkg.pipelines.Pipelines, slot: *const pkg.kv.Slot, hist: []const u32, p0: u32, chunk: usize) !struct { logits: []f32, taps: []u16 } {
+    const look = 4;
+    const r = f.r;
+    const c = &r.c;
+    const n = hist.len - look;
+    const V: usize = c.vocab;
+    const TH = c.dspark_targets.len * c.hidden;
+    const logits = try a.alloc(f32, n * V);
+    errdefer a.free(logits);
+    const taps = try a.alloc(u16, n * TH);
+    errdefer a.free(taps);
+    var at: usize = 0;
+    while (at < n) : (at += chunk) {
+        const k = @min(chunk, n - at);
+        try pkg.forward.prepare(&f.b, c, hist[look + at ..][0..k], ff.lookbackAt(hist, look + at, look), f.lookup());
+        const p: u32 = p0 + @as(u32, @intCast(at));
+        try r.s.writeRows(c, p, @intCast(k));
+        const x: pkg.ctx.Ctx = .{ .c = c, .p = p_use, .s = &r.s, .slot = slot, .tables = &r.tables, .p0 = p, .rows = @intCast(k) };
+        const pass = fixture.Pass.begin(r.queue);
+        try pkg.forward.encode(&x, pass.e, f.model(), &f.b);
+        try pass.finish();
+        @memcpy(logits[at * V ..][0 .. k * V], f.b.logitsOf(c, k));
+        @memcpy(taps[at * TH ..][0 .. k * TH], slot.taps.?.slice(u16, k * TH));
+    }
+    return .{ .logits = logits, .taps = taps };
+}
+
+test "dsv41 metal exl3 fast: NAX + CSA2 SGMM 1..16 rows equal one row at a time (short & long context)" {
+    const a = testing.allocator;
+    defer _ = unsetenv("TF_DSV41_CSA2_SGMM");
+    _ = setenv("TF_DSV41_CSA2_SGMM", "1", 1);
+
+    const limit: u32 = 1536;
+    // Test both production MCG (4bpw experts / 6bpw dense) and MUL1 (3bpw experts / 6bpw dense) NAX checkpoints.
+    for ([_]struct { label: []const u8, seed: u64, u: fixture.Exl3Uniform }{
+        .{ .label = "mcg4/dense6", .seed = 89, .u = .{ .dense_halves = 12, .dense_book = .mcg, .expert_halves = 8, .expert_book = .mcg } },
+        .{ .label = "mul1_3/dense6", .seed = 97, .u = .{ .dense_halves = 12, .dense_book = .mul1, .expert_halves = 6, .expert_book = .mul1 } },
+    }) |prof| {
+        var c = fixture.forwardConfig();
+        c.format = .exl3;
+        const f = try ff.Fwd.initWithExl3(a, testing.io, c, limit, prof.seed, .copy, prof.u);
+        defer f.deinit();
+
+        var p_nax = try pkg.pipelines.Pipelines.loadWith(a, f.r.device, &f.r.c, .{ .exl3_fast = true });
+        defer p_nax.deinit();
+        try testing.expect(p_nax.attn.sgmm_pipes != null);
+        try testing.expect(p_nax.x3.?.fast != null);
+        if (p_nax.x3.?.nax == null) return; // Metal 4 NAX unavailable on pre-M5 GPUs
+
+        // Repack every dense matrix (matching boot.zig, including ix_wk, comp_wkv, comp_wgate, engram_wkv, head_x3).
+        var mats: std.ArrayList(pkg.exl3_lane.Matrix) = .empty;
+        defer mats.deinit(a);
+        for (f.r.layers) |l| {
+            const x = l.x3 orelse continue;
+            try testing.expect(x.expert_kind != null);
+            const d = x.m;
+            try mats.appendSlice(a, &.{ d.wq_a, d.wkv, d.wq_b, d.wo_b, d.shared[0], d.shared[1], d.shared[2] });
+            for (d.wo_a) |o| if (o) |mat| try mats.append(a, mat);
+            if (d.comp_wkv) |mat| try mats.append(a, mat);
+            if (d.comp_wgate) |mat| try mats.append(a, mat);
+            if (d.ix_wk) |mat| try mats.append(a, mat);
+            if (d.ix_wq_b) |mat| try mats.append(a, mat);
+            if (d.engram_wkv) |mat| try mats.append(a, mat);
+        }
+        if (f.r.top.?.head_x3) |mat| try mats.append(a, mat);
+        try p_nax.x3.?.prepareNaxMatrices(a, testing.io, f.r.device, f.r.queue, mats.items);
+        try testing.expectEqual(mats.items.len, p_nax.x3.?.nax_map.count());
+
+        var pristine = try pkg.kv.Slot.init(a, f.r.device, &f.r.c, limit);
+        defer pristine.deinit();
+        var one = try pkg.kv.Slot.init(a, f.r.device, &f.r.c, limit);
+        defer one.deinit();
+        var many = try pkg.kv.Slot.init(a, f.r.device, &f.r.c, limit);
+        defer many.deinit();
+
+        // p0=300 exercises compressed KV Split-K under short context; p0=1101 exercises ix_wk + topk512 (>512 keys).
+        for ([_]struct { p0: u32, rows: []const usize }{
+            .{ .p0 = 300, .rows = &.{ 2, 4, 8, 9, 12, 16 } },
+            .{ .p0 = 1101, .rows = &.{ 2, 4, 8, 9, 16 } },
+        }) |tc| {
+            fixture.fillPast(&f.r.c, &pristine, tc.p0, 91 + tc.p0);
+            for (tc.rows) |rows| {
+                try resetSlot(f.r, &one, &pristine);
+                try resetSlot(f.r, &many, &pristine);
+                const hist = try ff.ids(a, &f.r.c, 4 + rows, 300 + tc.p0 + rows);
+                defer a.free(hist);
+                const o1 = try runForwardChunks(a, f, &p_nax, &one, hist, tc.p0, 1);
+                defer a.free(o1.logits);
+                defer a.free(o1.taps);
+                const on = try runForwardChunks(a, f, &p_nax, &many, hist, tc.p0, rows);
+                defer a.free(on.logits);
+                defer a.free(on.taps);
+                var bad: usize = 0;
+                for (o1.logits, on.logits) |s, t| bad += @intFromBool(@as(u32, @bitCast(s)) != @as(u32, @bitCast(t)));
+                var tb: usize = 0;
+                for (o1.taps, on.taps) |s, t| tb += @intFromBool(s != t);
+                const st = slotStateDiff(&one, &many);
+                std.debug.print("{s} dsv41 metal exl3 fast NAX+SGMM {s} (p0={d}, {d} rows vs 1): {d} logits, {d} taps, {d} state bytes differ\n", .{
+                    if (bad + tb + st == 0) "PASS" else "FAIL", prof.label, tc.p0, rows, bad, tb, st,
+                });
+                try testing.expectEqual(@as(usize, 0), bad + tb + st);
+            }
+        }
+    }
 }

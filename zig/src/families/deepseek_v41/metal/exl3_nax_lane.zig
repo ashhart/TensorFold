@@ -303,7 +303,7 @@ pub const OverlappedMoe = struct {
     limit: f32,
 };
 
-/// Runs router, shared expert, and routed MoE (W=8 at rows=1, NAX at rows>=2) in 8 overlapped waves.
+/// Runs router, shared expert, and routed NAX MoE (uniform across 1..16 rows) in 7-8 overlapped waves.
 pub fn tryOverlappedMoeNax(
     fp: *const x3_fast.Pipelines,
     np: *const x3_nax.Pipelines,
@@ -353,7 +353,6 @@ pub fn tryOverlappedMoeNax(
     const dn_sums_off = try x3_fast.sumsOffset(o.expert_width, slots);
     const dn_sums = at(o.scratch, dn_sums_off);
     const mode = x3_nax_moe.modeFor(o.rows);
-    const use_m1_w8 = (o.rows == 1) and (o.kind == .mul1_5 or o.kind == .mul1_6 or o.kind == .mul1_8);
     const use_7wave = (o.route_exl3_pipe != null) and (o.hidden > o.expert_width) and (o.experts.count == o.num_experts);
 
     // Wave 1: router gate_fast + shared w1/w3 rotate_in concurrently.
@@ -381,9 +380,7 @@ pub fn tryOverlappedMoeNax(
 
     if (use_7wave) {
         // Merged Wave 3: routed indexed_rotate_in + NAX bucket + shared SwiGLU+w2_rotate_in (7 waves total).
-        if (!use_m1_w8) {
-            nm.encodeBucketNoBarrier(e, view(o.rt.picks), view(plan), @intCast(slots), o.experts.count, o.expert_width, o.hidden, mode);
-        }
+        nm.encodeBucketNoBarrier(e, view(o.rt.picks), view(plan), @intCast(slots), o.experts.count, o.expert_width, o.hidden, mode);
         try x3_fast.encode.encodeIndexedRotateInNoBarrier(fp, e, .{
             .descriptors = gate_desc,
             .count = @as(usize, o.experts.count) * 2,
@@ -433,15 +430,13 @@ pub fn tryOverlappedMoeNax(
         e.dispatchGroups(.{ .width = o.expert_width / 128, .height = o.rows }, .{ .width = 32 });
         e.barrier();
     } else {
-        // Wave 3: gateup_routes + optional NAX bucket + shared SwiGLU concurrently.
+        // Wave 3: gateup_routes + NAX bucket + shared SwiGLU concurrently.
         x3_fast.encode.encodeGateUpRoutesNoBarrier(fp, e, view(o.rt.picks), view(fused_ids), view(fused_sources), .{
             .rows = o.rows,
             .picks = o.topk,
             .experts = o.experts.count,
         });
-        if (!use_m1_w8) {
-            nm.encodeBucketNoBarrier(e, view(o.rt.picks), view(plan), @intCast(slots), o.experts.count, o.expert_width, o.hidden, mode);
-        }
+        nm.encodeBucketNoBarrier(e, view(o.rt.picks), view(plan), @intCast(slots), o.experts.count, o.expert_width, o.hidden, mode);
         e.setPipeline(gu_pipe);
         const sw_views = [_]x3.View{
             x3.sumsView(view(sh_g), ag),             x3.sumsView(view(sh_u), au),
@@ -475,21 +470,8 @@ pub fn tryOverlappedMoeNax(
         e.barrier();
     }
 
-    // Wave 5: routed gate+up matmul (W=8 at M=1, NAX at M>=2) + shared w2 NAX matmul concurrently.
-    if (use_m1_w8) {
-        try x3_fast.encode.encodeRoutedNarrowNoBarrier(fp, e, .{
-            .descriptors = gate_desc,
-            .count = @as(usize, o.experts.count) * 2,
-            .k = o.hidden,
-            .n = o.expert_width,
-        }, view(o.scratch), view(fused_ids), view(gu_sums_gate), .{
-            .count = gu_slots,
-            .x_stride = o.hidden,
-            .y_stride = o.expert_width,
-        });
-    } else {
-        nm.encodeMatmulNoBarrier(e, o.kind, view(o.scratch), gate_desc, view(plan), view(gu_sums_gate), @intCast(slots), o.hidden, o.expert_width, o.experts.count, mode, true);
-    }
+    // Wave 5: routed gate+up NAX matmul (uniform across 1..16 rows) + shared w2 NAX matmul concurrently.
+    nm.encodeMatmulNoBarrier(e, o.kind, view(o.scratch), gate_desc, view(plan), view(gu_sums_gate), @intCast(slots), o.hidden, o.expert_width, o.experts.count, mode, true);
     np.encodeMatmulNoBarrier(e, o.shared[1], ne2.kind, ne2.buf, ne2.off, view(sh_g), sh_w2_sums, o.rows);
     e.barrier();
 
@@ -519,22 +501,8 @@ pub fn tryOverlappedMoeNax(
     try x3_fast.encode.encodeDenseRotateOutNoBarrier(fp, e, o.shared[1], sh_w2_sums, view(o.sout), rs_w2);
     e.barrier();
 
-    // Wave 7: routed down matmul (W=8 at M=1, NAX at M>=2).
-    if (use_m1_w8) {
-        try x3_fast.encode.encodeRoutedNarrowNoBarrier(fp, e, .{
-            .descriptors = down_desc,
-            .count = o.experts.count,
-            .k = o.expert_width,
-            .n = o.hidden,
-        }, view(o.scratch), view(o.rt.picks), view(dn_sums), .{
-            .count = slots,
-            .x_stride = o.expert_width,
-            .y_stride = o.hidden,
-        });
-        e.barrier();
-    } else {
-        nm.encodeMatmul(e, o.kind, view(o.scratch), down_desc, view(plan), view(dn_sums), @intCast(slots), o.expert_width, o.hidden, o.experts.count, mode, false);
-    }
+    // Wave 7: routed down NAX matmul (uniform across 1..16 rows).
+    nm.encodeMatmul(e, o.kind, view(o.scratch), down_desc, view(plan), view(dn_sums), @intCast(slots), o.expert_width, o.hidden, o.experts.count, mode, false);
 
     // Wave 8: rot_combine (merges routed down + shared down -> mout, and optionally fuses mHC post-mix).
     const rc_args: x3_fast.RotCombine = .{

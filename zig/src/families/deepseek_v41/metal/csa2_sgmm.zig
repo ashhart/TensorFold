@@ -12,7 +12,7 @@ pub const threads: u32 = 128;
 pub const merge_threads: u32 = 32;
 pub const part_stride: u32 = 514;
 pub const max_splits: u32 = 8;
-pub const max_row_splits: u32 = 64;
+pub const max_row_splits: u32 = 128;
 pub const tg_memory: u32 = 10192;
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
@@ -99,12 +99,12 @@ pub fn scale() f32 {
     return 1.0 / @sqrt(@as(f32, head_dim));
 }
 
-/// Split-K count for decode launches: uniform across compressed layers (`max_keys > 0`) for 1..8 row parity.
+/// Split-K count for decode launches: uniform across compressed layers (`max_keys > 0`) for 1..16 row parity.
 pub fn splitsOf(rows: u32, max_keys: u32) u32 {
     if (max_keys == 0 or rows == 0 or rows > max_row_splits) return 1;
-    if (rows <= 8) return 8;
-    if (rows <= 16) return 4;
-    if (rows <= 32) return 2;
+    if (rows <= 16) return 8;
+    if (rows <= 32) return 4;
+    if (rows <= 64) return 2;
     return 1;
 }
 
@@ -187,14 +187,14 @@ fn encodeMerge(p: *const Pipelines, e: mtl.ComputeEncoder, parts: Ref, m: Ref, s
     e.dispatchGroups(mtl.Size.of(c.rows, c.heads, 4), mtl.Size.of(merge_threads, 1, 1));
 }
 
-/// Auto-dispatched decode: Split-K when `rows <= 8` and `max_keys > 128`, else single-pass.
+/// Auto-dispatched decode: Split-K via `splitsOf` (uniform 8 splits for rows 1..16 on compressed layers), else single-pass.
 pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, parts: Ref, c: Call, max_keys: u32) !void {
     const sp = splitsOf(c.rows, max_keys);
     if (sp > 1) return encodeSplit(p, e, b, parts, c, sp);
     return encodeSingle(p, e, b, c);
 }
 
-/// Auto-dispatched multi-slot decode: Split-K when `rows <= 8` and `max_keys > 128`, else single-pass.
+/// Auto-dispatched multi-slot decode: Split-K via `splitsOf` (uniform 8 splits for rows 1..16 on compressed layers), else single-pass.
 pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, parts: Ref, segs: Ref, slots: Ref, c: Call, max_keys: u32) !void {
     const sp = splitsOf(c.rows, max_keys);
     if (sp > 1) return encodeSplitSegs(p, e, b, parts, segs, slots, c, sp);
@@ -202,7 +202,7 @@ pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, par
 }
 
 test "csa2 sgmm split selection stays inside the decode partials budget" {
-    for ([_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 32, 33 }) |rows| {
+    for ([_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 17, 32, 33, 64, 65, 128, 129 }) |rows| {
         const sp = splitsOf(rows, 512);
         try std.testing.expect(sp >= 1 and sp <= max_splits);
         try std.testing.expect(rows * sp <= max_row_splits or sp == 1);
@@ -210,7 +210,7 @@ test "csa2 sgmm split selection stays inside the decode partials budget" {
         try std.testing.expectEqual(sp, splitsOf(rows, 1));
         try std.testing.expectEqual(sp, splitsOf(rows, window));
     }
-    for ([_]u32{ 2, 4, 5, 8 }) |rows| {
+    for ([_]u32{ 2, 4, 5, 8, 9, 12, 16 }) |rows| {
         try std.testing.expectEqual(splitsOf(1, 1), splitsOf(rows, 512));
     }
 }

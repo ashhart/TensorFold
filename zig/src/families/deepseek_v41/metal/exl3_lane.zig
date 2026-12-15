@@ -128,6 +128,7 @@ pub const Pipes = struct {
         var cur_off: usize = 0;
 
         for (matrices) |m| {
+            if (m.k % 128 != 0 or m.n % 32 != 0) continue;
             const kind = x3_nax.FastKind.from(m.codebook, m.width.halves) orelse continue;
             const bytes = std.mem.alignForward(usize, try m.storageBytes(), 256);
             if (cur_off > 0 and cur_off + bytes > max_chunk) {
@@ -278,11 +279,9 @@ fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
     return error.ScratchTooSmall;
 }
 
-fn lookupNax(p: *const Pipes, m: Matrix, rows: u32) ?NaxEntry {
+fn lookupNax(p: *const Pipes, m: Matrix) ?NaxEntry {
     if (p.nax == null) return null;
-    const entry = p.nax_map.get(trellisKey(m)) orelse return null;
-    if (rows > 8 or m.n >= 1024 or x3_fast.dispatch.fastHalvesIdx(m.width.halves) == null) return entry;
-    return null;
+    return p.nax_map.get(trellisKey(m));
 }
 
 /// x [rows][k] bf16 through `m` into y [rows][n] (bf16 or fp32); `scratch` holds one launch.
@@ -294,7 +293,7 @@ pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref
     }
     const ob: usize = if (f32_out) 4 else 2;
     const avail = scratch.buf.length() -| scratch.off;
-    const use_nax_wide = p.fast != null and lookupNax(p, m, rows) != null;
+    const use_nax_wide = p.fast != null and lookupNax(p, m) != null;
     const step = (if (use_nax_wide) nax_lane.naxProjChunkRows(m.k, m.n, rows, avail) else null) orelse try chunkRows(m.k, m.n, rows, avail);
     var r: u32 = 0;
     while (r < rows) : (r += step) {
@@ -304,7 +303,7 @@ pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref
         const yv = view(at(out, r * m.n * ob));
         const sv = view(scratch);
         if (p.fast) |*fp| {
-            if (lookupNax(p, m, n)) |ne| {
+            if (lookupNax(p, m)) |ne| {
                 const sums = view(at(scratch, try x3_fast.sumsOffset(m.k, n)));
                 try x3_fast.encode.encodeDenseRotateIn(fp, e, m, xv, sv, rs);
                 p.nax.?.encodeMatmul(e, m, ne.kind, ne.buf, ne.off, sv, sums, n);
@@ -344,7 +343,7 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
         }
     }
     const avail = scratch.buf.length() -| scratch.off;
-    const use_nax_wide = p.fast != null and lookupNax(p, w1, rows) != null and lookupNax(p, w3, rows) != null;
+    const use_nax_wide = p.fast != null and lookupNax(p, w1) != null and lookupNax(p, w3) != null;
     const step = (if (use_nax_wide) nax_lane.naxChunkRows(w1.k, w1.n, rows, max_rows, avail / 2) else null) orelse max_rows;
     var r: u32 = 0;
     while (r < rows) : (r += step) {
@@ -361,8 +360,8 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
             const yqv = view(at(yq, yo));
             const ag = try x3.matrixArgs(w1, xv, yv, sg, rs);
             const au = try x3.matrixArgs(w3, xv, yqv, su, rs);
-            const ne1 = lookupNax(p, w1, n);
-            const ne3 = lookupNax(p, w3, n);
+            const ne1 = lookupNax(p, w1);
+            const ne3 = lookupNax(p, w3);
             if (ne1 != null and ne3 != null) {
                 // Both w1 and w3 use disjoint scratch halves: batch rotate_in and NAX matmul concurrently.
                 try x3_fast.encode.encodeDenseRotateInNoBarrier(fp, e, w1, xv, sg, rs);

@@ -34,10 +34,14 @@ pub const Fwd = struct {
     }
 
     pub fn initWithMode(a: std.mem.Allocator, io: std.Io, cfg: host.config.Config, limit: u32, seed: u64, mode: fixture.Rig.Mode) !*Fwd {
+        return initWithExl3(a, io, cfg, limit, seed, mode, null);
+    }
+
+    pub fn initWithExl3(a: std.mem.Allocator, io: std.Io, cfg: host.config.Config, limit: u32, seed: u64, mode: fixture.Rig.Mode, uniform: ?fixture.Exl3Uniform) !*Fwd {
         const f = try a.create(Fwd);
         errdefer a.destroy(f);
         f.a = a;
-        f.r = try fixture.Rig.initMode(a, io, cfg, limit, seed, mode);
+        f.r = try fixture.Rig.initModeExl3(a, io, cfg, limit, seed, mode, uniform);
         errdefer f.r.deinit();
         const c = &f.r.c;
         f.b = try pkg.forward.Bufs.init(f.r.device, c);
