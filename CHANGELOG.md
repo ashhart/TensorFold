@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **vulkan_tf: render long JSON numbers in tool arguments without (#8180):** Standalone engines/vulkan_tf exact JSON/runtime optimization with host unit tests.
+
 - **Inkling 2 CUDA grammar masks & strict tools (fixes #8060):** Wires `first_masked` and constrained grammar masks across Inkling 2 CUDA verify/draft/sampled paths so strict tools, `tool_choice` required/named, and `json_schema` work without 400 refusals.
 
 - **vulkan_tf: render long JSON numbers in tool arguments without (#8180):** Standalone engines/vulkan_tf exact JSON/runtime optimization with host unit tests.
