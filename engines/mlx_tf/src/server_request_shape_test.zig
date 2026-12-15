@@ -92,3 +92,7 @@ test {
 test {
     _ = @import("server_wave_sse_test.zig");
 }
+
+test {
+    _ = @import("server_http_read_test.zig");
+}
