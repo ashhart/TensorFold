@@ -68,9 +68,16 @@ pub fn build(b: *std.Build) void {
     const vision_root = b.createModule(.{ .root_source_file = b.path("../../zig/engine_vision_config_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "vision_config", .module = vision_config }} });
     const vision_tests = b.addRunArtifact(b.addTest(.{ .root_module = vision_root }));
     const vision_guards = b.addRunArtifact(b.addTest(.{ .root_module = vision_config }));
+    const vision_geom = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/vision_config_geometry_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }) }));
     const vision_step = b.step("test-vision-config-host", "Published and refused vision config geometry without a GPU");
     vision_step.dependOn(&vision_tests.step);
     vision_step.dependOn(&vision_guards.step);
+    vision_step.dependOn(&vision_geom.step);
     const image_host_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/image.zig"),
         .target = b.graph.host,
