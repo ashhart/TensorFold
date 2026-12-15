@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA scratch wait-before-free & Metal image preflight:** Proves CUDA context completion before freeing old scratch buffers on growth and validates GLM Metal images before clearing spans.
+
 - **Flash Next Metal MTP 35B width derivation (Fixes #8225):** Derives Metal MTP tensor widths, strides, and grids from `Run.shape` instead of hardcoded 125B constants, fixing 35B Metal MTP acceptance while keeping 125B strides identical.
 
 - **CUDA `experts_pair` geometry bounds guard:** Refuses mismatched `b` stride/slots or unaligned `split` before kernel launch with host regression tests.
