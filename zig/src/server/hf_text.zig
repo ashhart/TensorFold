@@ -56,6 +56,8 @@ pub const HfText = struct {
     release_tokenizer_json: ?[]const u8 = null,
     native_deepseek: bool = false,
     native_inkling2: bool = false,
+    positional_without_tools: bool = false, // Flash Next's model_type (qwen4_moe is renamed to it): see model_text.Text
+    positional_with_tools: bool = false, // the same for a request that offers tools, judged on its own for an override
     schema_prompt: bool = true, // TF_DSV41_SCHEMA_PROMPT: response_format's schema as the encoder's ``## Response Format``
     overridden: bool = false, // the chat template is --chat-template's file
     unread_template: bool = false, // a native DeepSeek checkpoint's own Jinja, which its encoder replaces
@@ -121,6 +123,9 @@ pub const HfText = struct {
             // Inkling 2's model types (families/inkling2/config.zig): an override keeps the model's reply blocks
             t.native_inkling2 = kind == .string and
                 (std.mem.eql(u8, kind.string, "inkling2") or std.mem.eql(u8, kind.string, "inkling2_loop") or std.mem.eql(u8, kind.string, "inkling2_loop_text"));
+            const canonical = if (kind == .string) @import("checkpoint_config").canonicalModelType(kind.string) else "";
+            t.positional_without_tools = std.mem.eql(u8, canonical, "qwen4_exp");
+            t.positional_with_tools = t.positional_without_tools;
             t.native_deepseek = template_override == null and kind == .string and
                 (std.mem.eql(u8, kind.string, "deepseek_v4") or std.mem.eql(u8, kind.string, "deepseek_v41"));
             const glm = kind == .string and (std.mem.eql(u8, kind.string, "glm5_next") or std.mem.eql(u8, kind.string, "glm_moe_dsa"));
@@ -179,6 +184,12 @@ pub const HfText = struct {
             };
         }
         if (t.tool_source.len > 0) t.tool_compiled = template.compile(gpa, t.tool_source, null) catch null;
+        // an override rendering each result by its call ID keeps the client's order, per mode (tool_result_order.zig)
+        if (t.overridden and t.positional_without_tools) {
+            const modes = try @import("tool_result_order.zig").modes(gpa, t.text());
+            t.positional_without_tools = modes.without_tools;
+            t.positional_with_tools = modes.with_tools;
+        }
         return t;
     }
 
@@ -253,7 +264,7 @@ pub const HfText = struct {
 
     pub fn text(t: *HfText) model_text.Text {
         if (t.native_kimi) |kimi| return kimi.text();
-        return .{ .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
+        return .{ .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .positional_without_tools = t.positional_without_tools, .positional_with_tools = t.positional_with_tools, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
             .encode = encodeFn,
             .decode = decodeFn,
             .token_id = tokenIdFn,

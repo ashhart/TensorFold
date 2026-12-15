@@ -27,6 +27,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-pair-health-host", "Pair failure status, public health and follower owner shutdown without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair_server, .filters = &.{"pair failure:"} })).step);
     const server_json = @import("server.zig").addTo(b, server_tests, host, .debug);
     b.step("test-cache-why-host", "Cache miss metadata, metrics and unchanged replies with diagnostics off").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"cache why:"} })).step);
+    b.step("test-parallel-tool-order-host", "Flash Next's positional tool results in call order on every backend").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "parallel tool order:", "Flash Next positional tool results" } })).step);
     // the server tests compile the real server's module, build_options included, so a route's release analyzes too
     server_tests.addOptions("build_options", build_options);
     // the plan shape is pure host arithmetic: its own step, so it runs on Windows too (the native root is POSIX)
