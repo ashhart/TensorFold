@@ -193,6 +193,9 @@ such as 10 MiB + 1 byte):
   `/apply-template`, `/v1/imprint/*`, and `/v1/imprint/handover/*` scale only when `--vision` is active. Both OpenAI
   routes (`/v1/chat/completions` and `/v1/completions`) keep their 160 MiB baseline when audio is offered; other vision
   routes use a 32 MiB baseline.
+- **Clef-2 decisions** use the 32 MiB vision route baseline for `/v1/systemone` and scale with `info.vision`.
+  The [BF16 CUDA endpoint](api.md#system-one-on-a-clef-engine) accepts inline data URLs only, even with
+  `--vision-urls`. Video input requires `libtfvideo`. See the [GB10 checks](receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda).
 - **System One (`info.pictures`, e.g., LFM2/d1-3B):** `/v1/decisions` (`/v1/systemone`) scales its 32 MiB body limit
   only when `info.pictures` is active, without enlarging unrelated routes on a pictures-only server. LFM2 picture
   loading enforces the same 20 MiB default per-request encoded aggregate (10 MiB per picture by default, scaling with
