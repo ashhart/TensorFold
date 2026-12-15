@@ -2,7 +2,7 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
-## Unreleased
+## 1.4.4
 
 - **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.
 
@@ -24,8 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **CUDA bulk RoCE bounds validation:** Hardens bulk RoCE transfer shape and MoE combine parameter admission with host regression coverage.
 
-
-
 - **GLM-5.3 EXLR8 home manifest derivation (Fixes #7375):** Derives a verified EXLR8 home manifest from experts indexes when `exlr8-manifest-home.json` is absent, with named refusals for ambiguous or incomplete indexes.
 
 - **GLM CUDA scratch wait-before-free & Metal image preflight:** Proves CUDA context completion before freeing old scratch buffers on growth and validates GLM Metal images before clearing spans.
@@ -39,8 +37,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - **DeepSeek V4.1 Metal EXL3 `errdefer` cleanup:** Releases partially initialized EXL3 matrix-vector buffers on error paths without changing default math.
 
 - **DeepSeek V4.1 CUDA shadow-slot tree with segment geometry validation (carries #8021):** Adds shadow-slot tree verification and validates token/parent/draw slice lengths before allocation or indexing.
-
-
 
 - **Vulkan engine drafter cache overflow guard:** vulkan_tf: check drafter cache budget additions
 
@@ -92,8 +88,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **SealKV Phase 1 per-channel offset subtraction (Fixes #7904, carries #7905):** Adds the deterministic host reference codec and unit tests for SealKV Phase 1.
 
-
-
 - **MLX TF empty-rank-map BPE fast path:** Avoids node/heap scratch allocation when a BPE tokenizer has an empty merge rank map while preserving exact token IDs.
 
 - **Vulkan TF GGUF read geometry admission:** Rejects non-whole-block and mismatched-size GGUF tensors before output allocation or file access.
@@ -104,9 +98,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Flash Next CUDA long-context draft room & select-form graph keys (refs #8067):** Keys decode graphs by select-kernel form past 131k positions and bounds draft room with saturating arithmetic across batched, DFlash2, and per-stream draft paths.
 
-- **`mlx_tf` exact compute/buffer hardening (`FX112`):** mlx_tf: keep small Metaspace BPE scratch on the stack.
+- **`mlx_tf` exact compute/buffer hardening:** mlx_tf: keep small Metaspace BPE scratch on the stack.
 
-- **`vulkan_tf` exact compute/buffer hardening (`FX112`):** vulkan_tf: keep short ByteLevel BPE scratch on the stack.
+- **`vulkan_tf` exact compute/buffer hardening:** vulkan_tf: keep short ByteLevel BPE scratch on the stack.
 
 - **Initial draw drain and Metal completion fence:** Drains replaced/failed initial draw handles cleanly in `core/lanes/open.zig` and adds an acquire memory fence after observed Metal command completion in GLM `finish_boundary.zig`.
 
@@ -114,21 +108,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Opt-in `readout_only` request contract (refs #7698):** Adds strict validation and fail-closed HTTP 400 refusal for `readout_only` requests while keeping default requests byte-identical.
 
-- **Day-0 `minicpm5_moe` format, TFQ6 sidecar validator, and host reference:** Adds `MiniCPM5-15B-A2.5B-TFQ-4.50` config/sidecar validation, fit planning, host reference/oracle, and structured admission diagnostics.
+- **Day-0 `minicpm5_moe` format, TFQ sidecar validator, and host reference:** Adds `MiniCPM5-15B-A2.5B-TFQ-4.50` config/sidecar validation, fit planning, host reference/oracle, and structured admission diagnostics.
 
 - Add per-pool reserved verify sink rows and opt-in `TF_VERIFY_SINK_AUDIT` NaN/Inf canary and SHA-256 live-page audit with strict startup refusal while unwired.
-
-
-
-
-
-
 
 - **`mlx_tf` `/v1/stream-parallel` `WaveSseCtx` hardening:** Extracts the parallel-wave SSE emitter with clean `defer deinit` cleanup and broken-stream suppression in standalone `engines/mlx_tf`.
 
 - **`vulkan_tf` HTTP framing validation:** Rejects duplicate `Content-Length`, unsupported transfer encoding, and truncated/oversized bodies before dispatch in standalone `engines/vulkan_tf`.
-
-
 
 - **`vulkan_tf` config geometry & numeric hardening:** Validates finite config numbers, head/GQA/MLA geometry, and partial-rotary bounds before loading in standalone `engines/vulkan_tf`.
 
@@ -146,7 +132,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: require a completed response in the Codex CLI connection check (#8284). Thanks to @garvrao80.
 
-- **`vulkan_tf` FX108 vision config validation:** vulkan_tf: refuse unsafe Qwen vision geometry before loading.
+- **`vulkan_tf` vision config validation:** vulkan_tf: refuse unsafe Qwen vision geometry before loading.
 
 - **`mlx_tf` pack-cache span & disjointness hardening:** Rejects out-of-range QK/MoE descriptors, overlapping cache buffers, and unowned save references in standalone `engines/mlx_tf`.
 
@@ -154,17 +140,17 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Vulkan TF (#8145):** collapse buildArgmaxF32 9-barrier tree to 1-barrier subgroup reduction.
 
-- **`vulkan_tf` vulkan-tf-nf52-b:** fix(vulkan_tf): guard empty SparseDist sampling and.
+- **`vulkan_tf` hardening:** fix(vulkan_tf): guard empty SparseDist sampling and.
 
-- **`vulkan_tf` vulkan-tf-nf50-v2b:** fix(vulkan_tf): eliminate vision pipeline double-destroy and.
+- **`vulkan_tf` hardening:** fix(vulkan_tf): eliminate vision pipeline double-destroy and.
 
-- **`vulkan_tf` vulkan-tf-fx107-v2b:** vulkan_tf: validate sparse KV layout before resource.
+- **`vulkan_tf` hardening:** vulkan_tf: validate sparse KV layout before resource.
 
 - **`mlx_tf` P0 tree-bounds, const-page & reset hardening:** Bounds draft-tree verification and drafter absorption, hardens const-page ownership, and propagates `Model.reset` refusals cleanly.
 
 - **Metal 4 `metal_lint.py` cooperative-tensor & `tensor<threadgroup>` view support:** Recognizes `get_capacity`/`is_valid_element` and non-allocating `tensor<threadgroup ...>` helper views while preserving strict `threadgroup-scope` checks.
 
-- **`mlx_tf` FX108 ownership & safety hardening:** mlx_tf: release vision buffers when ownership tracking fails.
+- **`mlx_tf` ownership & safety hardening:** mlx_tf: release vision buffers when ownership tracking fails.
 
 - **Inkling 2 CUDA DSpark `Drafter.reserve` host coverage (refs #7156):** Adds caller-side host regression tests for DSpark stream reservation growth, cap refusal, and rollback.
 
@@ -192,7 +178,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: harden pack_validate and quant_geom bounds and overflow checks (#8208).
 
-- **mlx_tf (#8205):** Fix tokenizer OOM double-free and duplicate-ID ownership; allocate replacement bytes before freeing prior slots. Thanks to @ashhart.
+- **mlx_tf (#8205):** Fix tokenizer OOM double-free and duplicate-ID ownership; allocate replacement bytes before freeing prior slots.
 
 - **Standalone `engines/vulkan_tf` native-32 exact vision norm barrier reduction (#8191):** vulkan_tf: preserve native wave32 vision norm topology
 
@@ -204,7 +190,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: refuse NULL C API paths/buffers and harden sampler edge cases (#8214).
 
-- **mlx_tf: fix TFQ5/TFQ3 store double-frees, MoE max_eid (#8190):** Standalone engines/mlx_tf exactness, bounds, and allocation hardening with host regression tests.
+- **mlx_tf: fix TFQ/TFQ store double-frees, MoE max_eid (#8190):** Standalone engines/mlx_tf exactness, bounds, and allocation hardening with host regression tests.
 
 - **vulkan_tf: fix safetensors duplicate-key UAF/double-free and (#8189):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
 
@@ -220,7 +206,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **TFQ8R Hadamard-rotated int8 weight codec (Fixes #7931, carries #7932):** Adds the standalone `engines/mlx_tf` TFQ8R codec with subnormal refusal and unit test suite. Thanks to `@joshuaswarren`.
 
-- **MLX TF perf (#8147):** Replace per-vocab penalty hash lookups with an O(|seen|) bitset in the MLX sampler, keeping outputs bit-identical. Thanks to @ashhart.
+- **MLX TF perf (#8147):** Replace per-vocab penalty hash lookups with an O(|seen|) bitset in the MLX sampler, keeping outputs bit-identical.
 
 - vulkan_tf: make SuffixIndex.reset O(1) via epoch-stamped buckets (#8200).
 
@@ -234,25 +220,21 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: coalesce HTTP sendJson into single write and guard Content-Length overflow (#8201).
 
-
-
 - **mlx_tf: validate pack_cache descriptors/layer kinds and fix (#8197):** Standalone engines/mlx_tf exactness, bounds, and allocation hardening with host regression tests.
 
-- **vulkan_tf: fix TFQ5 MoE overflow/sparse-alloc DoS and TFQ3 (#8196):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
+- **vulkan_tf: fix TFQ MoE overflow/sparse-alloc DoS and TFQ (#8196):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
 
-- **mlx_tf (#8206):** Free trained centroids when TFQ3 conversion scratch allocation fails, via errdefer cleanup. Thanks to @ashhart.
+- **mlx_tf (#8206):** Free trained centroids when TFQ conversion scratch allocation fails, via errdefer cleanup.
 
 - **MLX TF draft-tree bounds and 8-slot hardening:** Validates draft-tree parent bounds, output capacity, and 8-slot exhaustion in standalone `engines/mlx_tf`.
 
 - **Opt-in Flash Next TP=2 adaptive host wait (`TF_FLASHNEXT_TP_NAP`, refs #7090):** Adds default-off bounded backoff for TP request/answer/step waits while keeping unset cadence and math unchanged.
 
-- **Vulkan TF perf (#8151):** Cut TFQ5 FWHT-128 and 256-sum LDS barrier stages up to 50% while preserving bit-exact FP32 outputs. Thanks to @ashhart.
+- **Vulkan TF perf (#8151):** Cut TFQ FWHT-128 and 256-sum LDS barrier stages up to 50% while preserving bit-exact FP32 outputs.
 
 - Add opt-in fail-closed CUDA peer-fabric round-trip verification scaffolding (`TF_CUDA_PEER_FABRIC_ROUNDTRIP_VERIFY`).
 
 - **Metal EXL3 partial pipeline unwind:** Releases already-built EXL3 matvec pipelines on mid-initialization failure instead of leaking Metal pipeline objects.
-
-
 
 - **Standalone `engines/mlx_tf` safetensors & quantization bounds hardening (#8182):** mlx_tf: fix safetensors key/mmap leaks and checked shape
 
@@ -265,8 +247,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - **Vulkan TF single-write HTTP JSON responses:** Coalesces HTTP header and JSON body sends in standalone `engines/vulkan_tf` with exact wire-byte parity.
 
 - **MLX TF exact suffix-index epoch stamps:** Replaces repeated suffix-index clears in `engines/mlx_tf` with epoch stamping while preserving exact draft proposals.
-
-
 
 - **tools/tests: pace the qualify live run past CPU-load stalls (#8179):** Stabilizes tools/tests/test_bench_profile_qualify.py LiveRunTests against host CPU-load timing jitter.
 
@@ -283,8 +263,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - **Parallel tool-result ordering fix across `/v1/chat/completions` and `/v1/responses`:** Prevents swapped tool results when parallel calls return out of order, verified with both null and nonempty tool lists.
 
 - **QTIP 3.25-bpw bitshift-trellis host reference (Fixes #7907):** Carries #7908 adding the bounded `qtip325` host reference codec and `test-qtip325-host` suite (thanks to @joshuaswarren).
-
-
 
 - Add opt-in Qwen4 sparse-index state framing (`TF_QWEN4_SSD_SPARSE_STATE`) for exact SSD prompt cache images with strict tag/CRC/SHA-256 validation.
 
@@ -312,19 +290,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Qwen4-35B-A3B CUDA Flash Next build docs (#8041):** Documents the Flash Next build recipe for Qwen4-35B-A3B on CUDA across the recipe guides.
 
-
-
 - **Unbounded concurrency for `engines/mlx_tf` & `engines/vulkan_tf`:** Admits prefix-forked parallel streams by available memory rather than hardcoded small caps, with pre-mutation checked `u32` wave-stat overflow refusal (`-7`).
 
 - **GLM Metal forced-close ring handle drain (fixes #8073):** Reads replaced queued draw handles when `thinking_budget` or `--loop-guard` injects a forced close token, preventing HTTP 500 `HandleOutOfStep` ~64 tokens after the cut.
-
-
 
 - **Flash Next CUDA contiguous KV cache pooling (#8066):** Packs per-layer KV, indexer-key, and pooled-key caches into a single 256-byte-aligned block managed by a best-fit `Parts.kvs` pool, eliminating repeated `cuMemAlloc`/`cuMemFree` overhead on warm lane reuse (verified bit-exact on GB10, +1.1%–1.8% decode at 16K).
 
 - core(lane_host): batch per-round decoded status delivery (#8062). Thanks to @jayleaton.
 
-- Add opt-in lazily-loaded CUDA TFQ3 grouped 64-row MoE prefill and fused SwiGLU kernel image while preserving all default shipped TFQ3 kernels byte-identically.
+- Add opt-in lazily-loaded CUDA TFQ grouped 64-row MoE prefill and fused SwiGLU kernel image while preserving all default shipped TFQ kernels byte-identically.
 
 - metal(nemotron): collapse 36 packed coop and up_relu2 kernels into three Metal templates and one AOT translation unit (Refs #6895, #7922)
 - Add exact Inkling 2 Mini Base variant support on Metal via the shared Inkling 2 Metal engine.
@@ -332,6 +306,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Add opt-in CUDA device-resident token feedback and 2-slot decode input ring scaffolding (`TF_X_DECODE_FEEDBACK`, default off, strict refusal while unwired).
 
 - Server: a tensor a pack or a checkpoint index does not hold, a projection with no scales and an MTP block with no base tensor are named in the log where the load fails with `MissingTensor`, instead of failing without saying which tensor. DeepSeek-V4.1's plan and projections and Living Weights' shard reads report them; the messages are unchanged.
+
 ## 1.4.3
 
 - **Inkling 2 Mini Metal EXL3 drafted startup (#8055, @jschmied):** Draft attached heads on lone rounds only when shared-round target timings are absent, restoring drafted startup across `--parallel` widths while preserving shared copy verification and the unpriced shared-draft guard (#8032).
