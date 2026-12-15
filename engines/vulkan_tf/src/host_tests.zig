@@ -40,6 +40,7 @@ test {
     _ = @import("pack_cache.zig");
     _ = @import("paged_kv.zig");
     _ = @import("prefix_cache.zig");
+    _ = @import("prefix_index.zig");
     _ = @import("safetensors.zig");
     _ = @import("server.zig");
     _ = @import("server_completion.zig");
