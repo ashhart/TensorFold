@@ -147,10 +147,8 @@ test "plan: Compact-sized 24 GiB refusal names the largest fitting cache and con
     try t.expectEqualStrings("", try plan.hint(&buf, &c, impossible, refused, available));
 }
 
-test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 or non-EXL3" {
-    var p: cfg.Problem = .{};
-    var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
-    defer c.deinit();
+/// A Qwen4-35B-A3B-shaped config: 256 experts, top 8, the 27B-style linear and indexed layers.
+fn moeShape(c: *cfg.Config) void {
     c.context = 32768;
     c.layers = 40;
     c.hidden = 2048;
@@ -170,6 +168,13 @@ test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 o
     c.experts = 256;
     c.top_k = 8;
     for (0..c.layers) |layer| c.kinds[layer] = if (layer % 4 == 3) .indexed_attention else .linear_attention;
+}
+
+test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 or non-EXL3" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    moeShape(&c);
     const available: u64 = @as(u64, 128) << 30;
     const base: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 };
     var m4 = base;
@@ -186,4 +191,29 @@ test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 o
     // EXL3 with Metal 4 on selects wide prefill_window when memory permits.
     const exl3_m4_fit = try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, m4, available, &p);
     try t.expectEqual(@as(usize, 8192), exl3_m4_fit.plan.rows);
+}
+
+test {
+    _ = @import("tfp6_prefill_rows.zig");
+}
+
+test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes, on Metal 4 alone; 0 keeps 16 rows" {
+    const a = t.allocator;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    moeShape(&c);
+    const available: u64 = @as(u64, 128) << 30;
+    const tfp6: plan.Inventory = .{ .weights = 20 << 30, .tfp6 = true };
+    for ([_]bool{ false, true }) |metal4| {
+        var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .metal4 = metal4 };
+        try t.expectEqual(@as(usize, 16), (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
+        for ([_]usize{ 32, 64, 128 }) |rows| {
+            o.tfp6_prefill_rows = rows;
+            try t.expectEqual(if (metal4) rows else 16, (try plan.fit(&c, tfp6, o, available, &p)).plan.rows); // 975-M1
+            // EXL3 and the other formats keep their own windows
+            try t.expectEqual(@as(usize, if (metal4) 8192 else 16), (try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, o, available, &p)).plan.rows);
+            try t.expectEqual(@as(usize, 16), (try plan.fit(&c, .{ .weights = 20 << 30 }, o, available, &p)).plan.rows);
+        }
+    }
 }
