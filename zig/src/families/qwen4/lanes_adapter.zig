@@ -151,7 +151,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 return error.Yielded;
             }
             if (lane.filled == s.prompt_len) return true;
-            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("native_admission.zig").prefillWindow(l.e.o)) else @import("native_admission.zig").prefillWindow(l.e.o);
+            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("prompt_rows.zig").rows(l.e)) else @import("prompt_rows.zig").rows(l.e);
             var end = @min(s.prompt_len, lane.filled + step_win);
             for (s.chunks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);
