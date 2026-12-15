@@ -41,6 +41,24 @@ pub const ResidencySet = struct {
     pub const share_percent = 70;
     /// Kept back inside that share for buffers that grow with long prompts.
     pub const margin: u64 = @import("sys").memory_policy.margin;
+    /// Kept below the GPU's recommended working set for what a submission binds beside a set attached to it.
+    pub const gpu_reserve: u64 = 8 << 30;
+
+    /// An attached set's `added` more beside `held`, the reserve and margin under `working` (null: no bound).
+    pub fn fitsWorking(held: u64, added: u64, working: ?u64) bool {
+        const cap = (working orelse return true) -| gpu_reserve;
+        return held <= cap and added <= cap - held and margin <= cap - held - added;
+    }
+
+    /// Why fitsWorking said no, logged for `name`: the bytes past the GPU's working set less the reserve.
+    pub fn refusedWorking(name: []const u8, held: u64, added: u64, working: u64) void {
+        const gib: f64 = 1 << 30;
+        const more = @as(f64, @floatFromInt(added)) / gib;
+        const most = @as(f64, @floatFromInt(working)) / gib;
+        if (held == 0) {
+            std.log.warn("{s}: no residency set: its {d:.1} GiB and a {d} GiB margin pass this GPU's {d:.1} GiB working set less {d} GiB for each submission's own buffers", .{ name, more, margin >> 30, most, gpu_reserve >> 30 });
+        } else std.log.info("{s}: {d:.1} GiB more would take its residency set past this GPU's {d:.1} GiB working set less {d} GiB: it stays out", .{ name, more, most, gpu_reserve >> 30 });
+    }
 
     /// Whether a set holding `held` bytes may take `added` more, the margin inside the share of `ram` (null: never).
     pub fn fits(held: u64, added: u64, ram: ?u64) bool {

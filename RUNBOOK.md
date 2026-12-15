@@ -471,6 +471,7 @@ On one Mac, GLM loads only when its weights and caches fit in 70% of RAM, 179.2 
 `GLM_LOAD_LIMIT_GB=N` sets that limit in GB, up to the GPU's recommended working set; a value that isn't a number above 0 stops the server.
 Past 70% of RAM the server warns at startup: a load that wires most of the RAM can stall macOS until its watchdog restarts the Mac, so run nothing else large beside it.
 GLM enables a shared residency set by default when its unique Metal buffers and a 2 GiB margin fit the load bound.
+GLM's set also stays 8 GiB and that margin under the GPU's recommended working set (`iogpu.wired_limit_mb`), since every submission requires attached parts beside its own buffers: a set past it is not built, and later buffers such as kept prompt states that would pass it stay out.
 `GLM_RESIDENCY=1` keeps that default, `GLM_RESIDENCY=0` disables it, and every other value stops loading before Metal allocations.
 Large models split the set into up to six parts, one per eighth of RAM the buffers fill.
 `GLM_RESIDENCY_REQUEST_ONLY` is an experiment for how those parts meet submissions; unset and `0` keep them attached, as before.
