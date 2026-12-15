@@ -84,6 +84,10 @@ pub fn mergeHeap(
         return;
     }
     if (n >= none_idx) return error.OutOfMemory;
+    if (merges.count() == 0) {
+        for (initial) |sym| try out.append(a, sym.id);
+        return;
+    }
 
     const nodes = try a.alloc(Node, n);
     defer a.free(nodes);
@@ -177,4 +181,8 @@ pub fn mergeHeap(
     while (cur != none_idx) : (cur = nodes[cur].next) {
         try out.append(a, nodes[cur].id);
     }
+}
+
+test {
+    _ = @import("bpe_empty_test.zig");
 }
