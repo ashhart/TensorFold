@@ -14,7 +14,7 @@ const images: native.Images = .{
     .gdn = .{ .prepare = &image.gdn_prepare, .recurrence = &image.gdn_recurrence, .output = &image.gdn_output },
     .qsa = .init(.{ .prepare = &image.qsa_prepare, .pool = &image.qsa_pool, .score = &image.qsa_score, .select = &image.qsa_select, .parts = &image.qsa_parts, .merge = &image.qsa_merge }),
     .experts = .{
-        .tfq6 = .{ .prepare_bf16 = &image.tfq6_prepare_bf16, .prepare_f32 = &image.tfq6_prepare_f32, .project_bf16 = &image.tfq6_project_bf16, .project_f32 = &image.tfq6_project_f32 },
+        .tfq6 = vk.tfq6_images.embedded(image),
         .route = &image.route,
         .mix = &image.mix,
         .act = &image.expert_act,

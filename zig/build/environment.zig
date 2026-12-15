@@ -31,6 +31,21 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     const argreduce_run = b.addRunArtifact(argreduce_sg);
     environment_step.dependOn(&argreduce_run.step);
     b.step("test-vulkan-argreduce-sg-host", "Vulkan argreduce subgroup fold contract, tie/NaN parity and source checks without a driver").dependOn(&argreduce_run.step);
+    const tfq6_comp = b.addWriteFiles();
+    _ = tfq6_comp.addCopyFile(b.path("zig/kernels/vulkan/tfq6_a8_prepare.comp"), "tfq6_a8_prepare.comp");
+    const tfq6_sources = b.createModule(.{ .root_source_file = tfq6_comp.add("comp_sources.zig", "pub const tfq6_a8_prepare = @embedFile(\"tfq6_a8_prepare.comp\");\n") });
+    const tfq6_sg = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/tfq6_prepare_sg.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "vulkan_comp_sources", .module = tfq6_sources }} }) });
+    const tfq6_run = b.addRunArtifact(tfq6_sg);
+    environment_step.dependOn(&tfq6_run.step);
+    b.step("test-vulkan-tfq6-prepare-sg-host", "Vulkan tfq6_a8_prepare subgroup max parity, NaN/subnormal controls and source checks without a driver").dependOn(&tfq6_run.step);
+    const tfq6_bundle = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/vulkan/tfq6_bundle_host.zig"), .target = b.graph.host, .imports = &.{
+        .{ .name = "tfq6_images", .module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/tfq6_images.zig"), .target = b.graph.host }) },
+        .{ .name = "tfq6_prepare_sg", .module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/tfq6_prepare_sg.zig"), .target = b.graph.host }) },
+    } }) }));
+    tfq6_bundle.has_side_effects = true;
+    tfq6_bundle.setCwd(b.path("."));
+    environment_step.dependOn(&tfq6_bundle.step);
+    b.step("test-vulkan-tfq6-bundle-host", "Actual TFP6 bundle constructor, subgroup prepare selection and served/probe wiring without SDK or driver").dependOn(&tfq6_bundle.step);
     const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });
     const matvec_step = b.step("test-bf16-matvec-host", "BF16 one-row multi-output count parsing and launch grids");
     matvec_step.dependOn(&b.addRunArtifact(matvec).step);

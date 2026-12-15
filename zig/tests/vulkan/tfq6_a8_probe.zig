@@ -15,14 +15,22 @@ pub fn main(init: std.process.Init) !u8 {
         return 2;
     }
     const dir = args[1];
-    const sh: op.Shaders = .{
+    const subgroup = try vk.tfq6_prepare_sg.fromProcess();
+    var sh: op.Shaders = .{
         .prepare_bf16 = try shader(a, init.io, dir, "prep-bf16.spv"),
         .prepare_f32 = try shader(a, init.io, dir, "prep-f32.spv"),
         .project_bf16 = try shader(a, init.io, dir, "project-bf16.spv"),
         .project_f32 = try shader(a, init.io, dir, "project-f32.spv"),
     };
+    if (subgroup) {
+        sh.prepare_bf16_sg = try shader(a, init.io, dir, "prep-bf16-sg.spv");
+        sh.prepare_f32_sg = try shader(a, init.io, dir, "prep-f32-sg.spv");
+    }
     var control_su = sh;
     control_su.prepare_bf16 = try shader(a, init.io, dir, "prep-control.spv");
+    // the omitted-su control exists only as a shared-tree image, so it must not be swapped for a subgroup prepare
+    control_su.prepare_bf16_sg = null;
+    control_su.prepare_f32_sg = null;
     var control_sv = sh;
     control_sv.project_f32 = try shader(a, init.io, dir, "project-control.spv");
     var rt = try vk.Runtime.open();
@@ -36,6 +44,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer staging.deinit();
     var kernels = try op.Ops.init(&d, sh);
     defer kernels.deinit();
+    if (subgroup and kernels.prep_path != .subgroup) return error.SubgroupPrepareNotSelected;
     var omit_su = try op.Ops.init(&d, control_su);
     defer omit_su.deinit();
     var omit_sv = try op.Ops.init(&d, control_sv);
@@ -47,7 +56,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     try fixture(init.gpa, &d, &cmd, staging, &omit_su, 9, .bf16, .f32, .omit_su);
     try fixture(init.gpa, &d, &cmd, staging, &omit_sv, 9, .bf16, .f32, .omit_sv);
-    std.debug.print("PASS AMD Vulkan TFP6 12/12 projection cells, exact A8 scales/bytes, both calibration controls and buffer guards\n", .{});
+    std.debug.print("PASS AMD Vulkan TFP6 12/12 projection cells ({s} prepare), exact A8 scales/bytes, both calibration controls and buffer guards\n", .{@tagName(kernels.prep_path)});
     return 0;
 }
 

@@ -43,6 +43,16 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         },
     }) });
     b.step("vulkan-tfq6-probe-build", "Build the model-free device probe for validated TFP6 SPIR-V assets").dependOn(&b.addInstallArtifact(tfq6_probe, .{}).step);
+    const tfq6_prepares = b.step("vulkan-tfq6-prepare-images", "Compile the four TFP6 prepare SPIR-V images, both subgroup variants included, into zig-out/tfq6-spirv");
+    for (@import("../src/vulkan/tfq6_images.zig").prepares) |p| {
+        const cmd = b.addSystemCommand(&.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-I." });
+        cmd.setCwd(ctx.kernel_dir);
+        cmd.addArgs(p.defines);
+        cmd.addArg("-o");
+        const spv = cmd.addOutputFileArg(p.file);
+        cmd.addFileArg(b.path("zig/kernels/vulkan/tfq6_a8_prepare.comp"));
+        tfq6_prepares.dependOn(&b.addInstallFileWithDir(spv, .{ .custom = "tfq6-spirv" }, p.file).step);
+    }
 
     vulkan_stages.probeSteps(&ctx);
     vulkan_stages.stage1(&ctx);
@@ -275,7 +285,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     m.addImport("stage1_params", b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/params.zig"), .target = target, .optimize = optimize }));
     // Host-test-only .comp sources: flag-pin tests match push flags against literal masks; shipped ELFs embed SPIR-V.
     const comp_files = b.addWriteFiles();
-    inline for (.{ "gated_delta_decode", "gated_delta_prefill_oracle", "fast_rope", "gdn_conv_decode", "gdn_split", "qwen4_hc", "qwen4_ple", "qwen4_bf16_projection", "argreduce_chunk", "argreduce_combine" }) |name|
+    inline for (.{ "gated_delta_decode", "gated_delta_prefill_oracle", "fast_rope", "gdn_conv_decode", "gdn_split", "qwen4_hc", "qwen4_ple", "qwen4_bf16_projection", "argreduce_chunk", "argreduce_combine", "tfq6_a8_prepare" }) |name|
         _ = comp_files.addCopyFile(b.path("zig/kernels/vulkan/" ++ name ++ ".comp"), name ++ ".comp");
     m.addImport("vulkan_comp_sources", b.createModule(.{ .root_source_file = comp_files.add("comp_sources.zig",
         \\pub const gated_delta_decode = @embedFile("gated_delta_decode.comp");
@@ -288,6 +298,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const qwen4_bf16_projection = @embedFile("qwen4_bf16_projection.comp");
         \\pub const argreduce_chunk = @embedFile("argreduce_chunk.comp");
         \\pub const argreduce_combine = @embedFile("argreduce_combine.comp");
+        \\pub const tfq6_a8_prepare = @embedFile("tfq6_a8_prepare.comp");
         \\
     ) }));
     return m;
@@ -301,7 +312,7 @@ fn qwen4Standalone(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
         "qsa_score",        "qsa_select", "qsa_parts",   "qsa_merge",      "tfq6_prepare_bf16", "tfq6_prepare_f32", "tfq6_project_bf16",
         "tfq6_project_f32", "route",      "mix",         "expert_act",     "finite_logits",     "argreduce_chunk",  "argreduce_combine",
         "ple_gate_shuffle",
-    };
+    } ++ .{ "tfq6_prepare_bf16_sg", "tfq6_prepare_f32_sg" };
     var declarations: []const u8 = "";
     inline for (names) |name| {
         const file = name ++ ".spv";

@@ -2,6 +2,10 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 #extension GL_GOOGLE_include_directive : require
+#ifdef SUBGROUP_FOLD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
 
 #include "tfq6_a8_common.glsl"
 
@@ -49,6 +53,28 @@ void main() {
 #endif
     tfq6_transform(lane, value);
 
+#ifdef SUBGROUP_FOLD
+    float mag = abs(tfq6_hadamard[lane]);
+    float sg_max = subgroupMax(mag);
+    if (subgroupElect()) magnitudes[gl_SubgroupID] = sg_max;
+    barrier();
+    if (gl_SubgroupID == 0u) {
+        float w_max = 0.0;
+        bool w_valid = false;
+        for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) {
+            float v = magnitudes[i];
+            w_max = w_valid ? max(w_max, v) : v;
+            w_valid = true;
+        }
+        float final_max = subgroupMax(w_valid ? w_max : uintBitsToFloat(0x7fc00000u));
+        if (subgroupElect()) {
+            float scale = tfq6_divide_rte(final_max, 127.0);
+            scales_data.values[p.scale_offset + row * (p.cols / 128u) + group_id] = scale;
+            inverse_scale = final_max > 0.0 ? tfq6_divide_rte(1.0, scale) : 0.0;
+        }
+    }
+    barrier();
+#else
     magnitudes[lane] = abs(tfq6_hadamard[lane]);
     barrier();
     for (uint step = 64u; step > 0u; step >>= 1u) {
@@ -61,6 +87,7 @@ void main() {
         inverse_scale = magnitudes[0] > 0.0 ? tfq6_divide_rte(1.0, scale) : 0.0;
     }
     barrier();
+#endif
 
     precise float scaled = tfq6_hadamard[lane] * inverse_scale;
     int q = isnan(scaled) ? -127 : int(clamp(roundEven(scaled), -127.0, 127.0));

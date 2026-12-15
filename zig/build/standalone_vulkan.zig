@@ -8,7 +8,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         "qsa_score",        "qsa_select", "qsa_parts",   "qsa_merge",      "tfq6_prepare_bf16", "tfq6_prepare_f32", "tfq6_project_bf16",
         "tfq6_project_f32", "route",      "mix",         "expert_act",     "finite_logits",     "argreduce_chunk",  "argreduce_combine",
         "ple_gate_shuffle",
-    };
+    } ++ .{ "tfq6_prepare_bf16_sg", "tfq6_prepare_f32_sg" };
     var declarations: []const u8 = "";
     inline for (names) |name| {
         const file = name ++ ".spv";

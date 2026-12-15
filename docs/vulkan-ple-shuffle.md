@@ -4,6 +4,8 @@ The PLE gate keeps its shared-memory tree by default. `TF_VULKAN_PLE_SHUFFLE=1` 
 
 Both `zig/build/vulkan.zig` and `zig/build/standalone_vulkan.zig` embed every named image when `-Dqwen4-ultra-shaders=DIR` is supplied. This contribution requires **29 images**, adding `ple_gate_shuffle.spv` to the former 28-image bundle. The extra image is a build input even with the runtime switch unset or `0`. An old 28-image directory must be rebuilt; capability fallback cannot repair a missing build input. Neither build route compiles these assets automatically.
 
+The TFP6 subgroup prepare pair raises the bundle to **31 images**: `tfq6_prepare_bf16_sg.spv` and `tfq6_prepare_f32_sg.spv`, compiled from `tfq6_a8_prepare.comp` with `-DSUBGROUP_FOLD` (the f32 one also with `-DACT_F32`). `zigb vulkan-tfq6-prepare-images -Dvulkan=true` compiles all four prepare images into `zig-out/tfq6-spirv` under the TFP6 probe's file names; copy the two subgroup images into the bundle directory under the names above. They are build inputs even with `TF_VULKAN_TFQ6_PREPARE_SG` unset or `0`, which keeps the default prepare images.
+
 With a qualifying GLSL compiler installed, compile the two gate images from this tree using both defines for the shuffle variant:
 
 ```sh
