@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling 2 Mini CUDA vision admission contract (refs #7448):** Adds checked CUDA vision tower shape, grid-ceiling, and byte-budget admission contracts with host regressions.
+
 - **CUDA:** Add opt-in Thor W4A16 gate/up prefill for dense Qwen3.8-27B NVFP4, expanding one packed weight matrix at a time and running the two BF16 GEMMs via cuBLASLt with FP32 accumulation. Thanks to @yguanrong.
 
 - **Ernie 5.5 CUDA (#8313):** Fit verify widths per stream opening depth. Thanks to @Bizuayeu.
