@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Drained pending GPU work before reading `out_tok_buf` in `mlx_tf` `model_io`.
+
 - Added explicit DFS stack bounds checking in `mlx_tf` `tree_steps`.
 
 - Fixed `Host.round` tie-to-even rounding for negative half-integers in `vulkan_tf`.
