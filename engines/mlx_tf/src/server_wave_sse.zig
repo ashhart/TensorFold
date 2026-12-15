@@ -16,13 +16,18 @@ pub fn WaveSse(comptime Tokenizer: type, comptime writeAll: fn (c_int, []const u
         }
 
         pub fn emit(raw: ?*anyopaque, sidx: usize, tok_id: u32) void {
-            const s: *@This() = @ptrCast(@alignCast(raw.?));
+            const ptr = raw orelse return;
+            const s: *@This() = @ptrCast(@alignCast(ptr));
             if (s.broken) return;
             s.push(sidx, s.tok.decodeToken(tok_id));
         }
 
         pub fn push(s: *@This(), sidx: usize, piece: []const u8) void {
             if (s.broken) return;
+            if (sidx >= s.labels.len) {
+                s.broken = true;
+                return;
+            }
             s.chunk.clearRetainingCapacity();
             s.append(sidx, piece) catch {
                 s.broken = true;
