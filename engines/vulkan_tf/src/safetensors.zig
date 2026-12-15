@@ -150,6 +150,9 @@ pub const Checkpoint = struct {
                 var need: usize = dt.byteSize();
                 for (t.shape[0..t.rank]) |d| need = std.math.mul(usize, need, d) catch return error.InvalidCheckpoint;
                 if (t.bytes.len != need) return error.InvalidCheckpoint;
+            } else {
+                // an unknown dtype has no width to check, but its element count must still fit usize for elemCount()
+                _ = try t.checkedElemCount();
             }
 
             if (self.tensors.getPtr(entry.key_ptr.*)) |existing| {
@@ -385,4 +388,47 @@ test "safetensors: duplicate keys avoid UAF/double-free/leaks, OOM and bad index
     const bad_rank = Tensor{ .bytes = &.{}, .dtype = .u32, .shape = .{ 2, 0, 0, 0, 0, 0 }, .rank = 7 };
     try std.testing.expectError(error.InvalidCheckpoint, bad_rank.checkedElemCount());
     try std.testing.expectEqual(@as(usize, 2), try got.checkedElemCount());
+}
+
+test "safetensors: unknown dtypes refuse shapes whose element count overflows" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const write = struct {
+        fn shard(al: std.mem.Allocator, w_io: std.Io, dir: std.Io.Dir, header: []const u8, data: []const u8) !void {
+            const bytes = try al.alloc(u8, 8 + header.len + data.len);
+            defer al.free(bytes);
+            std.mem.writeInt(u64, bytes[0..8], header.len, .little);
+            @memcpy(bytes[8..][0..header.len], header);
+            @memcpy(bytes[8 + header.len ..], data);
+            try dir.writeFile(w_io, .{ .sub_path = "shard.safetensors", .data = bytes });
+        }
+    }.shard;
+    const data: [16]u8 = @splat(0);
+    const good = "{\"f\":{\"dtype\":\"F64\",\"shape\":[2],\"data_offsets\":[0,16]}," ++
+        "\"q\":{\"dtype\":\"F4\",\"shape\":[2,8],\"data_offsets\":[0,8]}}";
+    try write(a, io, tmp.dir, good, &data);
+    const path = try tmp.dir.realPathFileAlloc(io, "shard.safetensors", a);
+    defer a.free(path);
+    var ck = Checkpoint{ .a = a };
+    defer ck.close();
+    try ck.addShard(path);
+    try std.testing.expectEqual(DType.other, (try ck.get("f")).dtype);
+    try std.testing.expectEqual(@as(usize, 2), (try ck.get("f")).elemCount());
+    try std.testing.expectEqual(@as(usize, 16), (try ck.get("q")).elemCount());
+    try std.testing.expectEqual(@as(usize, 8), (try ck.get("q")).bytes.len);
+
+    const bad = [_][]const u8{
+        "{\"w\":{\"dtype\":\"F64\",\"shape\":[4294967296,4294967297],\"data_offsets\":[0,0]}}",
+        "{\"w\":{\"dtype\":\"I64\",\"shape\":[4,9223372036854775807],\"data_offsets\":[0,16]}}",
+        "{\"w\":{\"dtype\":\"BOOL\",\"shape\":[65536,65536,65536,65536,2],\"data_offsets\":[0,1]}}",
+    };
+    for (bad) |hdr| {
+        try write(a, io, tmp.dir, hdr, &data);
+        var refused = Checkpoint{ .a = a };
+        defer refused.close();
+        try std.testing.expectError(error.InvalidCheckpoint, refused.addShard(path));
+        try std.testing.expect(refused.getOptional("w") == null);
+    }
 }
