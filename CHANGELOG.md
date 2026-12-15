@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan Engine Windows SPIR-V helper:** Fix Windows PID formatting and POSIX symlink test guards in `engines/vulkan_tf`.
+
 - **MLX Engine SSE safety:** Latch SSE stop/failure state and prevent zero-`max_len` underflow in `engines/mlx_tf`.
 
 - **MLX Engine dual-rewind validation:** Clamp non-finite rewind decays and validate rewind bounds in `engines/mlx_tf`.
