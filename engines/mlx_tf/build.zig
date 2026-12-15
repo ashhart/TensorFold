@@ -441,6 +441,14 @@ pub fn build(b: *std.Build) void {
     const affine_exact_run = b.addRunArtifact(affine_exact);
     test_step.dependOn(&affine_exact_run.step);
     b.step("test-affine-fast-host", "Check coalesced affine GEMV arithmetic without Metal").dependOn(&affine_exact_run.step);
+    const tok_ws_chat = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tokenizer_ws_chat_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"tokenizer ws/chat:"} }));
+    test_step.dependOn(&tok_ws_chat.step);
+    b.step("test-tokenizer-ws-chat-host", "Check WsRuns bounds, fast exit and legacy parity, and single-alloc chat formatting without Metal").dependOn(&tok_ws_chat.step);
     const pipes_ledger = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/model_pipelines_ledger_test.zig"),
         .target = b.graph.host,
