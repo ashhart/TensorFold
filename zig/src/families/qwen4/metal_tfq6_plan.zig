@@ -141,3 +141,8 @@ test "Qwen4 TFP6 block check: its snapshot is in the estimate only with both swi
     o.budget = main;
     try t.expectEqual(main, (try admission.Plan.make(&c, .metal, layers + switchScratch(c.hidden, c.intermediate, rows, false, true, false), o, &p)).device);
 }
+
+test {
+    _ = @import("metal_tfq6_slice2_plan.zig");
+    _ = @import("metal_tfq6_slice2_test.zig");
+}

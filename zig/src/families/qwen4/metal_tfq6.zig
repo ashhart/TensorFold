@@ -16,6 +16,8 @@ const block_names = [_][]const u8{ "tfq6_block_quant", "tfq6_block_dot", "tfq6_b
 const block_threads = [block_names.len]usize{ 32, 128, 32, 32 };
 const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, hidden: u32, inter: u32, stage: u32 = 0, tiles: u32 = 0 };
 const plan = @import("metal_tfq6_plan.zig");
+const slice2_plan = @import("metal_tfq6_slice2_plan.zig");
+const slice2 = @import("metal_tfq6_slice2.zig");
 const blockBytes = plan.blockBytes;
 const block_rows = plan.block_rows;
 /// TF_QWEN4_EXPERT_BLOCKS: 1 is on; unset, blank or 0 keeps the batched kernels and q4_route.
@@ -54,7 +56,8 @@ pub fn scratchBytes(rows: usize) usize {
 /// The block plan's work buffers before M5 and the check's snapshot: zero unless they will be allocated.
 pub fn blockScratch(hidden: usize, inter: usize, rows: usize, tensor_units: bool) !usize {
     const on = try blocksEnabled();
-    return plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled(), tensor_units);
+    return plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled(), tensor_units) +
+        try slice2_plan.admit(try slice2_plan.enabled(), on, tensor_units, hidden, inter);
 }
 
 pub fn hasFirst(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
@@ -100,7 +103,11 @@ pub fn Experts(comptime M: type) type {
         route_group: ?M.Pipeline = null,
         /// TF_QWEN4_EXPERT_BLOCKS_CHECK: both paths run and their 16-bit words are compared on the device.
         check: ?Check = null,
-        waiting: ?Waiting = null,
+        waiting: Pending = .none,
+        const Slice2 = slice2.State(M);
+        pub const FusedRouterWeights = Slice2.RouterWeights;
+        pub const MoeWbNorm = Slice2.WbNorm;
+        const Pending = union(enum) { none, shared: Waiting, slice2: *Slice2 };
         const Check = checks.Check(M);
         const Waiting = struct { layer: usize, acts: M.Buffer, acts_offset: usize, out: M.Buffer, out_offset: usize };
 
@@ -111,10 +118,13 @@ pub fn Experts(comptime M: type) type {
             const device = g.backend.device;
             const on = try blocksEnabled();
             const tight_tiles = try schedule.enabled();
+            const s2_on = try slice2_plan.enabled();
+            const s2_bytes = try slice2_plan.admit(s2_on, on, device.tensorUnits(), g.c.hidden, g.c.intermediate);
+            if (s2_on and g.c.layers > slice2_plan.max_layers) return error.Qwen4Slice2Unsupported;
             // One policy with tfp6Bytes: the block plan with the switch on before M5, its check with both on, any chip.
             const active = plan.runs(on, device.tensorUnits());
             const checking = on and try checks.enabled();
-            const scratch = scratchBytes(rows) + plan.switchScratch(g.c.hidden, g.c.intermediate, rows, on, checking, device.tensorUnits());
+            const scratch = scratchBytes(rows) + plan.switchScratch(g.c.hidden, g.c.intermediate, rows, on, checking, device.tensorUnits()) + s2_bytes;
             if (scratch > budget) return error.Qwen4PathDoesNotFit;
             var remaining = budget - scratch;
             const options = M.CompileOptions.mlx();
@@ -166,7 +176,14 @@ pub fn Experts(comptime M: type) type {
                 errdefer xsc.deinit();
                 work = .{ xq, xsc, try g.backend.allocate(sizes[2]) };
             }
-            return .{ .a = a, .io = io, .tiles = tiles, .slots = slots, .layers = layers, .pipes = pipes, .rows = @intCast(rows), .tight_tiles = tight_tiles and !on, .blocks = blocks, .work = work, .block_rows = few, .route_group = route_group, .check = check };
+            errdefer if (work) |w| for (w) |b| b.deinit();
+            var pending: Pending = .none;
+            if (s2_on) {
+                if (comptime @hasDecl(M.ComputeEncoder, "dispatchIndirect")) {
+                    pending = .{ .slice2 = try Slice2.create(a, g.backend) };
+                } else return error.Qwen4Slice2Unsupported;
+            }
+            return .{ .a = a, .io = io, .tiles = tiles, .slots = slots, .layers = layers, .pipes = pipes, .rows = @intCast(rows), .tight_tiles = tight_tiles and !on, .blocks = blocks, .work = work, .block_rows = few, .route_group = route_group, .check = check, .waiting = pending };
         }
 
         /// The block plan's pipelines from the Metal 3.1 library; a chip below a kernel's threadgroup is refused.
@@ -203,6 +220,7 @@ pub fn Experts(comptime M: type) type {
         }
 
         pub fn deinit(self: *Self) void {
+            if (self.waiting == .slice2) self.waiting.slice2.destroy(self.a);
             for (self.layers) |*layer| layer.deinit(self.io);
             self.a.free(self.layers);
             for (self.pipes) |pipe| pipe.deinit();
@@ -343,10 +361,24 @@ pub fn Experts(comptime M: type) type {
             _ = try checked(x, rows, hidden, .bf16);
             _ = try checked(acts, rows, inter, .bf16);
             _ = try checked(out, rows, hidden, .bf16);
-            self.waiting = null;
+            var restore: ?*Slice2 = null;
+            defer if (restore) |state| {
+                self.waiting = .{ .slice2 = state };
+            };
+            if (self.waiting == .slice2) {
+                const state = self.waiting.slice2;
+                if (slice2_plan.serves(rows)) {
+                    state.pending = .{ .layer = layer, .rows = rows, .out = out.buffer, .offset = out.offset, .x = x.buffer, .x_offset = x.offset };
+                    return;
+                }
+                state.pending = null;
+                self.waiting = .none;
+                restore = state;
+            }
+            self.waiting = .none;
             if (self.blocks != null and rows <= self.block_rows) {
                 // The routed pass of this layer runs the shared expert beside its picks (forward follows at once).
-                self.waiting = .{ .layer = layer, .acts = acts.buffer, .acts_offset = acts.offset, .out = out.buffer, .out_offset = out.offset };
+                self.waiting = .{ .shared = .{ .layer = layer, .acts = acts.buffer, .acts_offset = acts.offset, .out = out.buffer, .out_offset = out.offset } };
                 if (self.check == null) return;
             }
             const params: Bucket = .{ .rows = @intCast(rows), .top_k = 1, .experts = moe.experts + 1 };
@@ -361,6 +393,28 @@ pub fn Experts(comptime M: type) type {
         }
 
         pub fn forward(self: *Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared_out: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            _ = try self.forwardImpl(g, layer, null, null, x, logits, shared_gate, shared_out, picks, w, acts, expert_out, y, true);
+        }
+
+        pub fn canFuseRouter(self: *const Self, rows: usize) bool {
+            return self.waiting == .slice2 and slice2_plan.serves(rows) and rows <= self.rows;
+        }
+
+        pub fn forwardNoMix(self: *Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared_out: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            _ = try self.forwardImpl(g, layer, null, null, x, logits, shared_gate, shared_out, picks, w, acts, expert_out, y, false);
+        }
+
+        /// Opt-in fused router. Router weights are contiguous BF16 [256,2048] and [1,2048].
+        pub fn forwardWithRouter(self: *Self, g: anytype, layer: usize, rw: FusedRouterWeights, x: anytype, logits: anytype, shared_gate: anytype, shared_out: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype, run_mix: bool) !void {
+            _ = try self.forwardImpl(g, layer, rw, null, x, logits, shared_gate, shared_out, picks, w, acts, expert_out, y, run_mix);
+        }
+
+        /// Consumes cleared ss_cur counters; emits unscaled normalized output and clears 32 ss_next counters.
+        pub fn forwardWithRouterWbNorm(self: *Self, g: anytype, layer: usize, rw: FusedRouterWeights, x: anytype, logits: anytype, shared_gate: anytype, shared_out: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype, wb: MoeWbNorm) !bool {
+            return self.forwardImpl(g, layer, rw, if (x.rows <= 8) wb else null, x, logits, shared_gate, shared_out, picks, w, acts, expert_out, y, false);
+        }
+
+        fn forwardImpl(self: *Self, g: anytype, layer: usize, rw: ?FusedRouterWeights, wb: ?MoeWbNorm, x: anytype, logits: anytype, shared_gate: anytype, shared_out: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype, run_mix: bool) !bool {
             const rows = x.rows;
             const hidden = g.c.hidden;
             const inter = g.c.intermediate;
@@ -384,6 +438,25 @@ pub fn Experts(comptime M: type) type {
                 .gate = try checked(shared_gate, rows, 1, .bf16),
                 .out = try checked(y, rows, hidden, .bf16),
             };
+            var restore: ?*Slice2 = null;
+            defer if (restore) |state| {
+                self.waiting = .{ .slice2 = state };
+            };
+            if (self.waiting == .slice2) {
+                const state = self.waiting.slice2;
+                if (comptime @hasDecl(M.ComputeEncoder, "dispatchIndirect")) {
+                    if (slice2_plan.serves(rows)) {
+                        const fused = try state.run(g, layer, self.layers[layer], self.pipes[4], route, rw, wb, x, logits, shared_gate, shared_out, picks, w, expert_out);
+                        if (run_mix and !fused) self.mixed(try g.backend.commands.?.encoder(), mix, hidden, rows, expert_out, w, shared_out, shared_gate, y);
+                        return fused;
+                    }
+                }
+                if (rw != null or wb != null) return error.Qwen4Slice2Unsupported;
+                state.pending = null;
+                self.waiting = .none;
+                restore = state;
+            }
+            if (rw != null or wb != null) return error.Qwen4Slice2Unsupported;
             const enc = try g.backend.commands.?.encoder();
             var route_kept = false;
             if (self.check) |*v| if (layer == 0) v.report();
@@ -411,8 +484,11 @@ pub fn Experts(comptime M: type) type {
             }
 
             // A pass the shared expert was put off for must be this layer's, with the tensor it would have written.
-            const late: ?Waiting = if (self.waiting) |v| (if (v.layer == layer and rows <= self.block_rows and v.out_offset == shared_out.offset) v else return error.Qwen4RouterShape) else null;
-            self.waiting = null;
+            const late: ?Waiting = switch (self.waiting) {
+                .shared => |v| if (v.layer == layer and rows <= self.block_rows and v.out_offset == shared_out.offset) v else return error.Qwen4RouterShape,
+                else => null,
+            };
+            self.waiting = .none;
             const check = late != null and self.check != null;
             if (late == null or check or rows > 1) {
                 enc.setPipeline(self.pipes[0]);
@@ -434,7 +510,7 @@ pub fn Experts(comptime M: type) type {
                     f.keep(enc, y.buffer, y.offset, rows * hidden * 2, .mix);
             }
             if (late) |v| try self.blockPass(g, self.layers[layer], rows, hidden, inter, x, picks, acts, expert_out, v);
-            self.mixed(try g.backend.commands.?.encoder(), mix, hidden, rows, expert_out, w, shared_out, shared_gate, y);
+            if (run_mix) self.mixed(try g.backend.commands.?.encoder(), mix, hidden, rows, expert_out, w, shared_out, shared_gate, y);
             if (kept) {
                 const f = &self.check.?;
                 const e = try g.backend.commands.?.encoder();
@@ -442,6 +518,7 @@ pub fn Experts(comptime M: type) type {
                 f.compare(e, expert_out.buffer, expert_out.offset, rows * moe.top * hidden * 2, .routed);
                 f.compare(e, y.buffer, y.offset, rows * hidden * 2, .mix);
             }
+            return false;
         }
 
         fn mixed(self: *const Self, enc: M.ComputeEncoder, mix: route_contract.Mix, hidden: usize, rows: usize, expert_out: anytype, w: anytype, shared_out: anytype, shared_gate: anytype, y: anytype) void {
@@ -465,7 +542,17 @@ pub fn Experts(comptime M: type) type {
             _ = try checked(acts, rows, moe.top * inter, .bf16);
             _ = try checked(expert_out, rows, moe.top * hidden, .bf16);
             _ = try checked(y, rows, hidden, .bf16);
-            self.waiting = null;
+            var restore: ?*Slice2 = null;
+            defer if (restore) |state| {
+                self.waiting = .{ .slice2 = state };
+            };
+            if (self.waiting == .slice2) {
+                const state = self.waiting.slice2;
+                state.pending = null;
+                self.waiting = .none;
+                restore = state;
+            }
+            self.waiting = .none;
             const enc = try g.backend.commands.?.encoder();
             enc.setPipeline(self.pipes[0]);
             const bucket: Bucket = .{ .rows = @intCast(rows), .top_k = moe.top, .experts = moe.experts };
