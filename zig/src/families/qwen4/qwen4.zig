@@ -55,6 +55,7 @@ pub const device_fixture = @import("device_fixture.zig");
 pub const device_weights = @import("device_weights.zig");
 pub const cuda_storage = @import("cuda_storage.zig");
 pub const metal_storage = @import("metal_storage.zig");
+pub const metal4_kernels = @import("metal4_kernels.zig");
 pub const state_layout = @import("state_layout.zig");
 pub const state = @import("state.zig");
 pub const snapshot = @import("snapshot.zig");
@@ -164,6 +165,9 @@ test {
     _ = @import("lanes_adapter_test.zig");
     _ = @import("lane_snapshots_test.zig");
     _ = @import("native_host_test.zig");
+    _ = @import("metal4_kernels.zig");
+    _ = @import("mtp_budget_test.zig");
+    _ = @import("tfq_admission_test.zig");
     _ = @import("draw_inputs.zig");
     _ = @import("draw_recording_test.zig");
     _ = @import("metal_coupled_verify_test.zig");

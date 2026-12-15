@@ -233,6 +233,12 @@ Sampling defaults come from the checkpoint's `generation_config.json`, then serv
 The supported environment variables are listed in `capabilities --json`, including API keys, request logging and Hugging Face cache paths.
 `TF_Q27_PROFILE=N` makes a native Metal Qwen3.8-27B server log a per-class GPU-time breakdown every N decode rounds (`1` means 64) and add `gpu_seconds` to its replies; it is diagnostic only, and a profiled round runs slower.
 `TF_QWEN4_PROFILE=N` makes a native Metal or CUDA Qwen4 server log each layer part's GPU and host-encode time per decode token every N tokens (`1` means 64); it commits and waits at each part, so a profiled token runs slower, but the same kernels run in the same order.
+A Qwen4 pack's MTP head drafts by default, but on Metal it is admitted after the engine, from the memory the lanes and
+the prompt cache leave, with every lane's head state counted. Without `--parallel` the lanes take all the memory they
+can, so a head larger than one lane's state, as on a TFQ pack at `--context 32768`, is refused with
+`Qwen4: MTP drafting is off (...); copied drafts remain`. `--parallel 1` leaves the head its memory;
+`--prompt-cache-gib 0` alone turns the freed cache into more lanes, so it admits the head only once all eight lanes fit
+with the head's bytes to spare; `--no-thinking` changes no memory.
 
 ## Reading the request journal
 
