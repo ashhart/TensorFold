@@ -16,6 +16,9 @@ const HEADER_BUF_BYTES = owner.HEADER_BUF_BYTES;
 const MAX_META_ARRAY_LEN = owner.MAX_META_ARRAY_LEN;
 const MAX_META_ARRAY_DEPTH = owner.MAX_META_ARRAY_DEPTH;
 
+/// Smallest tensor-table entry: an empty name's u64 length, then u32 n_dims, u32 type and u64 offset.
+pub const min_tensor_entry_bytes: u64 = 8 + 4 + 4 + 8;
+
 pub const Methods = struct {
     pub fn open(a: std.mem.Allocator, path: []const u8) Error!GgufFile {
         var gf = GgufFile{
@@ -50,6 +53,8 @@ pub const Methods = struct {
             gf.alignment = al;
         }
 
+        // The table is allocated up front, so a count the remaining bytes cannot hold refuses before allocating.
+        if (tensor_count > reader.remainingFile() / min_tensor_entry_bytes) return error.UnexpectedEof;
         const tc_usize: usize = std.math.cast(usize, tensor_count) orelse return error.InvalidMetadata;
         const tc_u32: u32 = std.math.cast(u32, tc_usize) orelse return error.InvalidMetadata;
         var raw_tensors = try a.alloc(TensorInfo, tc_usize);
