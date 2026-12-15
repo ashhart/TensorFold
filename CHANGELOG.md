@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` FX108 ownership & safety hardening:** mlx_tf: release vision buffers when ownership tracking fails.
+
 - **Inkling 2 CUDA DSpark `Drafter.reserve` host coverage (refs #7156):** Adds caller-side host regression tests for DSpark stream reservation growth, cap refusal, and rollback.
 
 - **`engines/vulkan_tf` deterministic hardening:** vulkan_tf: validate drafter quantizer shapes before reading.
