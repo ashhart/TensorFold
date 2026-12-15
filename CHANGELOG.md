@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX TF batched drafter backlog flush:** Removes per-chunk `waitIdle` serialization during drafter context-backlog flushing in standalone `engines/mlx_tf`.
+
 - **MLX TF chunked `absorbContiguous` bounds hardening:** Chunks contiguous tap absorption in slices of `<=128` rows with exact offset order in standalone `engines/mlx_tf`.
 
 - **MLX TF exact BPE tokenizer optimization:** Accelerates BPE merging in standalone `engines/mlx_tf` with strict sentinel handling and exact token-ID parity.
