@@ -1,4 +1,5 @@
 //! drafter: absorbRows, absorbContiguous, dispatchQk in their own module.
+const std = @import("std");
 const owner_mod = @import("drafter.zig");
 const drafter_chunk = @import("drafter_chunk.zig");
 const BufferRef = owner_mod.BufferRef;
@@ -11,6 +12,11 @@ const mtl = owner_mod.mtl;
 const tap_width = owner_mod.tap_width;
 const window_size = owner_mod.window_size;
 const sums_stride = owner_mod.Drafter.sums_stride;
+
+/// Refuses a contiguous absorb whose row indices would not fit u32, before any row is written.
+pub fn checkAbsorbCount(count: usize) error{CountOverflow}!void {
+    if (count > std.math.maxInt(u32)) return error.CountOverflow;
+}
 
 pub const Methods = struct {
     pub fn absorbRows(self: *Drafter, rows: []const u32) void {
@@ -29,7 +35,8 @@ pub const Methods = struct {
         }
     }
 
-    pub fn absorbContiguous(self: *Drafter, count: usize) void {
+    pub fn absorbContiguous(self: *Drafter, count: usize) error{CountOverflow}!void {
+        try checkAbsorbCount(count);
         drafter_chunk.absorbContiguous(self, Methods.absorbRows, count);
     }
 

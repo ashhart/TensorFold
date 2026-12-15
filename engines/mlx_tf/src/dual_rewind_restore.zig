@@ -206,6 +206,7 @@ pub const Methods = struct {
         const cur_pos = m.pos;
         const pipe = m.p.gdn_rewind_dual orelse return error.MissingRewindPipeline;
         if (self.tape_len > self.max_tape) return error.TapeOverflow;
+        try @import("owner_lifecycle.zig").admitStaging(m);
 
         const t0 = nowMs();
         const total_heads = std.math.mul(usize, self.n_lin, self.nv) catch return error.InvalidRewindConfig;

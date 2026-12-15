@@ -185,18 +185,7 @@ pub export fn mlxtf_load_ex(
 
 pub export fn mlxtf_free(eng: ?*MlxTfEngine) callconv(.c) void {
     const e = eng orelse return;
-    if (e.vision) |*v| v.deinit();
-    if (e.fork_engine) |*fe| fe.deinit();
-    if (e.dflash_dec) |*dd| dd.deinit();
-    if (e.dflash) |*d| d.deinit();
-    if (e.ergo_dspark) |*ed| ed.deinit();
-    if (e.cross_dec) |*cd| cd.deinit();
-    if (e.cross_model) |*cm| cm.deinit();
-    e.copy_dec.deinit();
-    e.model.deinit();
-    e.tok.deinit();
-    e.ctx.deinit();
-    e.a.destroy(e);
+    _ = @import("owner_lifecycle.zig").deinitEngine(e, 30_000);
 }
 
 pub export fn mlxtf_device_name(eng: ?*MlxTfEngine) callconv(.c) [*:0]const u8 {

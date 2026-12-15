@@ -83,6 +83,7 @@ pub export fn mlxtf_generate_with_images(
         }
     }
 
+    if (!e.ctx.canReset()) return -4;
     e.model.reset();
     const tp0 = nowMs();
     var next_tok = e.model.prefillWithEmbeddings(prompt_ids, vis_embs.items, ve.c.image_token_id, 128) catch return -4;
@@ -179,6 +180,7 @@ pub export fn mlxtf_generate(
     const has_penalties = (opts.repetition_penalty != 1.0 and opts.repetition_penalty > 0.0) or
         opts.frequency_penalty != 0.0 or opts.presence_penalty != 0.0;
 
+    if (!e.ctx.canReset()) return -4;
     if (opts.temperature <= 1e-6 and !has_penalties) {
         if (e.ergo_dspark_dec != null and max_toks > 1) {
             const tp0 = nowMs();
@@ -193,6 +195,7 @@ pub export fn mlxtf_generate(
             stats = e.cross_dec.?.generate(prompt_ids, max_toks, stop_eos, null, e.a, zig_cb, &bridge) catch return -4;
             prefill_ms = @max(0.0, (nowMs() - tp0) - stats.decode_ms);
         } else if (e.model.c.arch == .nemotron_h or e.model.c.arch == .ergo or prompt_ids.len < 96 or max_toks <= 1) {
+            if (!e.ctx.canReset()) return -4;
             e.model.reset();
             const tp0 = nowMs();
             var next_tok = e.model.prefill(prompt_ids, 128) catch return -4;
@@ -211,6 +214,7 @@ pub export fn mlxtf_generate(
             }
             stats.decode_ms = nowMs() - td0;
         } else {
+            if (!e.ctx.canReset()) return -4;
             e.model.reset();
             const tp0 = nowMs();
             stats = e.copy_dec.generate(&e.model, prompt_ids, max_toks, stop_eos, null, e.a, zig_cb, &bridge) catch return -4;
@@ -245,6 +249,7 @@ pub export fn mlxtf_generate(
                     gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
                 }
             }
+            if (!e.ctx.canReset()) return -4;
             e.model.reset();
             const tp0 = nowMs();
             _ = e.model.prefill(prompt_ids, 128) catch return -4;
