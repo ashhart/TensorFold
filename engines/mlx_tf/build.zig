@@ -236,6 +236,19 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) })).step);
     test_step.dependOn(backlog_step);
+    const drafter_samples_safety_step = b.step(
+        "test-drafter-samples-safety-host",
+        "Check drafter_backlog geometry bounds and model_samples tapRowBf16 null/OOB safety without Metal",
+    );
+    const drafter_samples_safety_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/drafter_samples_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }), .filters = &.{"drafter samples safety:"} }));
+    drafter_samples_safety_step.dependOn(&drafter_samples_safety_run.step);
+    test_step.dependOn(drafter_samples_safety_step);
     test_step.dependOn(vision_step);
     test_step.dependOn(config_parse_step);
     test_step.dependOn(request_shape_step);
