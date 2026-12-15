@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` exact bounded-heap top-k sampling:** Replaces full vocabulary sorting for small `top_k` in standalone `engines/vulkan_tf` with an exact worst-first heap preserving identical order and draws.
+
 - **Inkling 2 Mini CUDA vision admission contract (refs #7448):** Adds checked CUDA vision tower shape, grid-ceiling, and byte-budget admission contracts with host regressions.
 
 - **Ernie 5.5 CUDA (#8313):** Fit verify widths per stream opening depth. Thanks to @Bizuayeu.
