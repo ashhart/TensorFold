@@ -47,6 +47,7 @@ fn deepseek(s: *Set) !void {
     try s.raw("deepseek-v41", "mv_mma", ks.dsv41.mv_mma);
     try s.raw("deepseek-v41", "vision", ks.dsv41.vision);
     try s.rawFrom("deepseek-v41", "experts_exl3", &.{ ks.core_exl3_projection, ks.dsv41.experts_exl3 }, @import("../src/families/deepseek_v41/metal/experts_exl3.zig").text);
+    try s.rawFrom("deepseek-v41", "experts_exl3_lean", &.{ ks.core_exl3_projection, ks.dsv41.experts_exl3, ks.dsv41.experts_exl3_lean }, @import("../src/families/deepseek_v41/metal/experts_exl3.zig").lean_text);
     try s.rawFrom("deepseek-v41", "early", &.{ ks.dsv41.keyed, ks.dsv41.early }, ks.dsv41.keyed ++ ks.dsv41.early);
     try s.rawFrom("deepseek-v41", "markov", &.{ ks.dsv41.keyed, ks.dsv41.markov }, ks.dsv41.keyed ++ ks.dsv41.markov);
     try s.rawFrom("deepseek-v41", "early_filtered", &.{ ks.dsv41.keyed, ks.dsv41.early_filtered }, ks.dsv41.keyed ++ ks.dsv41.early_filtered);
