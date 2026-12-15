@@ -23,6 +23,8 @@ pub const experts_kimi = @embedFile("experts_kimi.metal");
 pub const experts = @embedFile("experts.metal");
 /// DeepSeek V4.1's routed experts over EXL3 trellises: the slots' dots and the gate/up epilogue (after core EXL3).
 pub const experts_exl3 = @embedFile("experts_exl3.metal");
+/// DeepSeek V4.1's opt-in register-lean EXL3 slots (TF_DSV41_EXL3_REGLEAN), appended after experts_exl3.
+pub const experts_exl3_lean = @embedFile("experts_exl3_lean.metal");
 pub const xmma = @embedFile("experts_mma.metal");
 /// DeepSeek V4.1's prompt experts on M5 tensor units, appended to xmma: exact groups there, the rest by decode fmas.
 pub const xunits = @embedFile("experts_units.metal");
