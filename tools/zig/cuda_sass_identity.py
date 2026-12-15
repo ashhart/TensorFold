@@ -5,6 +5,7 @@ import platform
 import re
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 SMS = (80, 86, 89, 120, 121)
 NVCC = os.environ.get("NVCC", "/usr/local/cuda/bin/nvcc")
@@ -41,8 +42,43 @@ def export(repo, rev, dest):
     subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
 
 
+class Image(NamedTuple):
+    """One catalog image as zig/build/cuda_kernels.zig's Kernel holds it; max_sm 0 sets no upper bound."""
+    unit: str
+    flags: list
+    arch_specific: bool
+    min_sm: int
+    max_sm: int = 0
+    arch_specific_min_sm: int = 120
+
+
+def targets(img, sms):
+    """(sm token, number, added "a") per SM the build embeds: cuda_kernels.zig's profile, cuda_fatbin.zig's suffix."""
+    img = Image(*img)
+    out = []
+    for raw in (str(s).strip() for s in sms):
+        digits = re.match(r"\d+", raw)
+        if not digits:
+            raise ValueError(f"invalid CUDA SM target {raw!r}")
+        n, suffix = int(digits[0]), raw[digits.end():]
+        if n < img.min_sm or (img.max_sm and n > img.max_sm):
+            continue
+        out.append((raw, n, "a" if img.arch_specific and n >= img.arch_specific_min_sm and not suffix else ""))
+    return out
+
+
+def gencodes(img, sms):
+    """The build's -gencode arguments for `sms`; none means it embeds an inert empty image."""
+    return [f"-gencode=arch=compute_{raw}{a},code=sm_{raw}{a}" for raw, _, a in targets(img, sms)]
+
+
+def warnings(img, sms):
+    """The flag cuda_fatbin.zig adds right after -fatbin when it builds an sm_70 target."""
+    return ["-Wno-deprecated-gpu-targets"] if any(n == 70 for _, n, _ in targets(img, sms)) else []
+
+
 def catalog(tree):
-    """Image name -> (unit, flags, arch_specific, min_sm): the catalog, then images other build files name (h3, ...)."""
+    """Image name -> Image: the catalog, then images other build files name (h3, ...)."""
     text = (tree / "zig/build/cuda_kernels.zig").read_text()
     consts = {m[1]: re.findall(r'"([^"]+)"', m[2]) for m in re.finditer(r"const (\w+) = &\[_\]\[\]const u8\{([^}]*)\}", text)}
     torch = re.findall(r'"([^"]+)"', re.search(r"torch_flags = \[_\]\[\]const u8\{([^}]*)\}", text)[1])
@@ -61,8 +97,9 @@ def catalog(tree):
             if fl[1] not in owned and not fl[1].startswith("&."):
                 raise ValueError(f"unparsed CUDA compiler flags for {name}: {fl[1]}")
             flags = owned[fl[1]] if fl[1] in owned else re.findall(r'"([^"]+)"', fl[1])
-            ms = re.search(r"\.min_sm = (\d+)", rest)
-            images[name] = (unit, flags, ".arch_specific = true" in rest, int(ms[1]) if ms else 0)
+            bound = {k: re.search(rf"\.{k} = (\d+)", rest) for k in ("min_sm", "max_sm", "arch_specific_min_sm")}
+            given = {k: int(m[1]) for k, m in bound.items() if m}
+            images[name] = Image(unit, flags, ".arch_specific = true" in rest, given.pop("min_sm", 0), **given)
     return torch, images
 
 
@@ -82,13 +119,13 @@ def includes(tree, unit):
 
 def build(tree, torch, img, out):
     """nvcc -fatbin as zig/build/cuda_fatbin.zig runs it, then cuobjdump -sass; returns the dump or an error line."""
-    unit, flags, arch, min_sm = img
-    gens = [f"-gencode=arch=compute_{s}{'a' if arch and s >= 120 else ''},code=sm_{s}{'a' if arch and s >= 120 else ''}"
-            for s in SMS if s >= min_sm]
+    img = Image(*img)
+    gens = gencodes(img, SMS)
     if not gens:
         return ""
     out.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["nice", "-n", "19", *FIXED, NVCC, "-fatbin", *torch, *flags, f"-I{tree}/zig/kernels/cuda", *gens, "-o", str(out), f"{tree}/zig/kernels/cuda/{unit}.cu"]
+    cmd = ["nice", "-n", "19", *FIXED, NVCC, "-fatbin", *warnings(img, SMS), *torch, *img.flags,
+           f"-I{tree}/zig/kernels/cuda", *gens, "-o", str(out), f"{tree}/zig/kernels/cuda/{img.unit}.cu"]
     out.with_suffix(".command.json").write_text(__import__("json").dumps(cmd, indent=2) + "\n")
     r = subprocess.run(cmd, capture_output=True, text=True)
     out.with_suffix(".nvcc.log").write_text(r.stdout + r.stderr)
