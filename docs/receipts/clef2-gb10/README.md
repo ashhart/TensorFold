@@ -1,5 +1,30 @@
 # Clef-2 decisions on GB10
 
+## Images and video with BF16 CUDA
+
+Use the pinned checkpoint, tokenizer and single-lane serve command below with `--vision` added. Send `images` and `videos` as optional arrays of inline data URLs alongside `state` and `questions` at `/v1/systemone`. The processor places all images first, then the clips in order, then the state. Only the state can be truncated. Media and the question schema must fit the 8,192-token record. The default image budget is 4,096 tokens shared across up to four images. Remote URLs are refused.
+
+The image check uses Python's standard library and PNG. The video check also runs the image checks and uses GStreamer's `gst-launch-1.0` with VP8 and WebM on the client and TensorFold's `libtfvideo` on the server.
+
+```sh
+python3 -I -B tools/clef2_smoke.py --check-vision
+python3 -I -B tools/clef2_smoke.py --check-video --check-reference --prefill
+python3 -I -B docs/receipts/clef2-gb10/clef_replay.py
+```
+
+The reference used the publisher's processor and BF16 model at `0fe0dd34`. Each pair has the same text and token IDs. Changing the pixels reverses the expected choice. The two-second clips show two black frames followed by two white frames at 2 fps, or the reverse. In mixed records a red square precedes the clip.
+
+| Inputs | Tokens per record | Expected choices in order | Largest absolute probability difference |
+|---|---:|---|---:|
+| One 256 × 256 square | 196 | red, blue | 0.000085 |
+| Two squares in opposite orders | 263 | blue, red | 0.000212 |
+| One 64 × 64 WebM clip | 157 | white, black | 0.000155 |
+| Square and clip | 223 | white, black | 0.000223 |
+
+On a GB10, all eight visual choices and token counts matched. The text-only control took 129 tokens and differed by 0.003048 at most. Replays were identical after switching media and rejecting malformed input. The 96 text records and the five prefill boundaries reproduced the response hashes below with vision enabled. Separate checks covered JPEG and WebP, portrait and landscape layouts, left/right and top/bottom questions, and truncation to 8,192 tokens. These small synthetic controls do not establish general visual accuracy, quantized support or multi-rank parity.
+
+The tested build used the source through `0c2a5a753` with one comment reworded after compilation. The running executable's SHA-256 was `2c1a560b09f171fb5927f69b0be0a3f6e9401bd750bbbd53d3a1a9191d4c1d0d`. Its mapped `libclef_cuda.so` had SHA-256 `08e2f1a3eadaf27346388d239d6d05634519e8138bc1f45444562551333fbe5f`.
+
 ## Reproduce the 96-record BF16 check
 
 Run the server as shown below with the pinned BF16 checkpoint and the library from the same build. In another shell, run the following command from the repository root with Python 3.10 or later.
