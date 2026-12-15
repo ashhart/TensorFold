@@ -60,11 +60,13 @@ pub const moe_exl3 = @import("moe_exl3.zig");
 pub const exl3_fixture = @import("exl3_fixture.zig");
 pub const tail_input = @import("tail_input.zig");
 pub const tail_target = @import("tail_target.zig");
+pub const shared_nax_funnel = @import("shared_nax_funnel.zig");
 
 test {
     _ = fsr;
     _ = @import("ssd_macro_test.zig");
     _ = @import("published_admission_test.zig");
+    _ = @import("shared_nax_funnel_test.zig");
     _ = tail_input;
     std.testing.refAllDecls(@This());
     _ = ctx;
