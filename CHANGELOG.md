@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling 2 Metal EXL3 partial-init leak fix:** Unwinds initialized pipeline prefixes cleanly when `Pipelines.loadSource` fails mid-load, with 24-slot host failure tests.
+
 - **Day-0 Cohere ASR v2 contract:** Add dormant `cohere_asr_v2` detection, front-end contract, weight-map index, recipe doc, and host tests.
 
 - **Core execution graph IR contract:** Add dormant graph IR, full-payload cache digest, and exact multi-row/head interpreter with host tests.
