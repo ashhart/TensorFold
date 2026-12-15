@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling 2 Mini `.tffp6` shard support (P0 HF#1):** Adds native TFQ6 (`.tffp6`) MoE shard loading, shard-set validation, and Metal/CUDA contracts so `Inkling-2-Mini-TFQ-4.50` loads cleanly without requiring `w13_weight`.
+
 - **Standalone engine hardening:** mlx_tf: free the TFQ grid on allocation failure and escape.
 
 - **Standalone engine hardening:** vulkan_tf: refuse unknown-dtype tensors whose element count.
