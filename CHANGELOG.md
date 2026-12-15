@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **vulkan_tf HTTP error/header safety:** Reject embedded NUL bytes in HTTP header values and JSON-escape error response payloads.
+
 - **mlx_tf wave SSE bounds:** Guard null emit context and out-of-range stream indices in wave SSE streaming.
 
 - Add opt-in CUDA VMM sleep/wake region scaffolding with fail-closed recovery and startup guards (`TF_CUDA_VMM_SLEEP_WAKE`).
