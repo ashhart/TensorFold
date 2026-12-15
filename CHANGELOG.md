@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` tokenizer added-token bounds & duplicate-ID ownership hardening:** Bounds added-token IDs before decode-table allocation, fixes duplicate-ID/OOM ownership on failure, and adds `test-tokenizer-safety-host` coverage.
+
 - **`mlx_tf` prefill layout ceiling group-count & shared-expert scratch sizing:** Rounds prefill group counts upward and accounts for loaded shared-expert widths before allocating prefill scratch, with 4 host regression tests.
 
 - **`mlx_tf` `batch_wave.runWave` overflow leak fix:** Validates `checkedCachedTokens` before allocating `per_stream_tokens` so overflow refusals never leak memory, with host regression coverage.
