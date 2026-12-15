@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **SealKV Phase 2 trellis host codec (Fixes #7928):** Adds the SealKV Phase 2 bitshift-trellis host reference codec and host test coverage while keeping default serving unchanged.
+
 - fix(vulkan_tf): reject fractional packed bit widths in MLA affineLayout.
 
 - fix(vulkan_tf): handle empty symbol slice in mergeByScore.
