@@ -111,6 +111,11 @@
     "TF_Q27_METAL4",
     "TF_Q27_MTP_GPU_PICK",
     "TF_Q27_PASS_PROFILE",
+    "TF_Q27_PATH_AUDIT",
+    "TF_Q27_PATH_B",
+    "TF_Q27_PATH_BOUND",
+    "TF_Q27_PATH_ROWS",
+    "TF_Q27_PATH_SHARE",
     "TF_Q27_PHASE_TRACE",
     "TF_Q27_POCKET_DECOUPLE",
     "TF_Q27_POCKET_OFF",
@@ -183,6 +188,7 @@
     "TF_SLIDE_POCKET_KEY",
     "TF_STAGE_RANK",
     "TF_TIMING",
+    "TF_X_DECODE_FEEDBACK",
     "TF_X_DRAFT_ATTN_KV",
     "TF_X_DRAFT_CACHE",
     "TF_X_DRAFT_CACHE_DIR",
@@ -1947,6 +1953,111 @@
       "family": "qwen35"
     },
     {
+      "name": "TF_Q27_PATH_AUDIT",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: digests of live Metal buffers, logged at each round and release; it also keeps rounds off the async queue",
+      "selector": "zig/src/native/path_b_setup.zig:31",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_PATH_B",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: bit 0 reuses block 0's Metal projections; host covers bit 1's history proposer and shared admission",
+      "selector": "zig/src/native/path_b_setup.zig:28",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "2",
+          "expect": "equal"
+        },
+        {
+          "value": "3",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_PATH_BOUND",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host sampling_row_topk drawBounded equals draw (token, null and error) and bf16_bound skip tests",
+      "selector": "zig/src/native/path_b_setup.zig:10",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_PATH_ROWS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: compact and constant-group tf_qk pipelines compile and run on Metal; host checks only their source and cache",
+      "selector": "zig/src/native/path_b_setup.zig:7",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "2",
+          "expect": "equal"
+        },
+        {
+          "value": "3",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_PATH_SHARE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host shared_copy admit keeps a minority copy only at the startup match; path_b_history widths and pauses",
+      "selector": "zig/src/native/path_b_setup.zig:39",
+      "alternatives": [
+        {
+          "value": "8",
+          "expect": "equal"
+        },
+        {
+          "value": "64",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
       "name": "TF_Q27_QK",
       "kind": "environment",
       "backends": [
@@ -3477,6 +3588,12 @@
       "name": "TF_TIMING",
       "kind": "environment",
       "reason": "Wall-clock timing and logging only; no execution-path or model semantics selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_X_DECODE_FEEDBACK",
+      "kind": "environment",
+      "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path.",
       "family": "qwen35"
     },
     {

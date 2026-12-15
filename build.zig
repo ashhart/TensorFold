@@ -212,6 +212,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/molmo3_host.zig").steps(b, test_step);
     @import("zig/build/qwen3_asr_host.zig").steps(b, test_step);
     @import("zig/build/parakeet_tdt_host.zig").steps(b, test_step);
+    @import("zig/build/cohere_asr_v2_host.zig").steps(b, test_step);
     if (b.graph.host.result.os.tag == .macos) {
         const budget_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const budget_empty = b.addWriteFiles().add("budget-compile-only.metallib", "");
@@ -346,6 +347,7 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag != .macos) @import("zig/build/qwen3_cuda.zig").steps(b, target, optimize, cuda_options, test_step);
     xpu_build.hostTests(b, test_step);
     @import("zig/build/inkling2_xpu.zig").hostTests(b, test_step);
+    @import("zig/build/inkling2_mini_base.zig").steps(b, test_step);
     if (target.result.os.tag == .linux or target.result.os.tag == .windows) {
         // the engine seam's tests (lane_host.zig and its siblings), which the macOS branch runs from its own api module
         const lanes_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .debug, .link_libc = true });
@@ -361,6 +363,7 @@ pub fn build(b: *std.Build) void {
     }
     poolChecks(b, b.graph.host, test_step);
     core_checks.tuneHostTests(b, b.graph.host, test_step);
+    core_checks.verifyHostTests(b, b.graph.host, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b); // declared on every target (#1165), used only with -Dhip=true
     hip_build.loaderTests(b, test_step);

@@ -13,6 +13,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | LightOnOCR-3 | [Native HIP OCR, BF16, 0.8B, 1B and 4B; native CUDA, 0.8B and 4B](lighton-ocr.md) |
 | Cosmos3 | [Host operator groundwork: typed geometry and FP64 spatial projector](cosmos3.md) |
 | GigaChat 4 | [Host admission only: config, weight map, layer plan](gigachat4.md) |
+| Cohere Transcribe 2.0 | [Host only: config and tensor admission, the BF16 forward at torch's rounding points](cohere-asr-v2.md) |
 | Kimi K3 / K3.1 | [Native Metal bring-up, synthetic only, resident budget refusal](kimi-k3-metal.md) |
 | Nemotron 3.5 Lightning | [MLX](nemotron-3.5.md), [Intel Arc, experimental](xpu-arc.md) |
 | Nemotron 3.5 Parse | [Native HIP OCR, validation and qualification limits](nemotron-parse.md) |

@@ -33,6 +33,7 @@ pub const cublaslt = @import("cublaslt.zig");
 pub const one_row = @import("one_row.zig");
 pub const nccl = @import("nccl.zig");
 pub const roce = @import("roce.zig");
+pub const roce_bulk = @import("roce_bulk.zig");
 pub const roce_pair_rule = @import("roce_pair_rule.zig");
 pub const host_wait = @import("host_wait.zig");
 pub const triton = @import("triton.zig");
@@ -163,6 +164,7 @@ test {
     _ = int4;
     _ = @import("sample.zig");
     _ = @import("roce.zig");
+    _ = @import("roce_bulk.zig");
     _ = @import("roce_nap.zig");
     _ = @import("roce_layout.zig");
     _ = @import("roce_pairs.zig");

@@ -159,6 +159,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
     }
 };
 pub const refusals = @import("cuda_refusal.zig");
+pub const decode_feedback = @import("cuda_decode_feedback_refusal.zig"); // the direct CLI refuses by the same name
 pub const metal_spill = @import("metal_spill.zig");
 const open_family = @import("cuda_open.zig");
 pub const isSpecial = open_family.isSpecial;
@@ -528,6 +529,8 @@ test "Flash Next takes --vision at family admission" {
     try @import("cuda_flashnext_refusal_test.zig").vision();
 }
 test {
+    _ = @import("cuda_decode_feedback_refusal.zig");
+    _ = @import("cuda_decode_feedback_test.zig");
     _ = @import("cuda_health_test.zig");
     _ = @import("uocr_cuda.zig"); // test-uocr-cuda's "Unlimited-OCR-2 on CUDA" open tests
     _ = @import("cuda_ceiling_test.zig");
@@ -567,6 +570,7 @@ test {
     _ = @import("copy_drafts_cuda_test.zig");
     _ = @import("glm_mtp_depth_cuda_test.zig");
     _ = cuda_families;
+    _ = lfm2;
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
 }

@@ -99,6 +99,7 @@ pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
     _ = @import("frames_constructor_test.zig");
+    _ = @import("metal_stages_test.zig");
     _ = @import("cuda_exl3_lane.zig");
     _ = @import("moe_quant.zig");
     _ = @import("metal_tfq6_plan.zig");
@@ -182,12 +183,15 @@ test {
     _ = @import("../../../tests/qwen4/hc_contract_test.zig");
     _ = @import("../../../tests/qwen4/hc_native_contract_test.zig");
     _ = @import("../../../tests/qwen4/gdn_native_contract_test.zig");
+    _ = @import("../../../tests/qwen4/gdn_fast_cut_test.zig");
+    _ = @import("prefill_invariant.zig");
     _ = @import("gdn_copy_test.zig");
     _ = @import("qsa_scores_contract.zig");
     _ = @import("qsa_paged_layout.zig");
     _ = @import("qsa_select_contract.zig");
     _ = @import("../../../tests/qwen4/qsa_select_contract_test.zig");
     _ = @import("../../../tests/qwen4/qsa_attn_contract_test.zig");
+    _ = @import("../../../tests/qwen4/qsa_attn_cut_test.zig");
     _ = @import("../../../tests/qwen4/qsa_scores_contract_test.zig");
     _ = @import("../../../tests/qwen4/qsa_scores_paged_test.zig");
     _ = @import("../../../tests/qwen4/qsa_norm_contract_test.zig");

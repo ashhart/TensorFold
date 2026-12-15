@@ -2,6 +2,7 @@
 
 const Launcher = @import("../launches.zig").Launcher;
 const util = @import("util.zig");
+const planes = @import("planes.zig");
 const S = util.S;
 const Args = util.Args;
 const Error = util.Error;
@@ -474,16 +475,25 @@ pub fn planKeep(l: *const Launcher, p: PlanRef, k: Keep, s: S) Error!void {
 /// The kept slots' DeltaNet states run through their kept rows, every linear layer in one launch.
 pub fn planGdnReplay(l: *const Launcher, keep: u64, p: PlanRef, key_heads: usize, value_heads: usize, dk: usize, dv: usize, layers: usize, s: S) Error!void {
     if ((dk != 16 and dk != 128) or @rem(dv, 8) != 0 or key_heads < 1 or @rem(value_heads, key_heads) != 0) return invalid("planned replay");
-    var a: Args = .{};
-    try a.add(keep);
-    try a.add(@as(c_int, @intCast(p.rows)));
-    try a.add(@as(c_int, @intCast(key_heads)));
-    try a.add(@as(c_int, @intCast(value_heads)));
-    try a.add(@as(c_int, @intCast(dv)));
-    try a.add(p.args);
-    try a.add(@as(c_int, @intCast(p.slots)));
     const wide: usize = if (dk == 128) 0 else 1;
-    try l.go(l.plan.gdn_replay[wide], dim(@divExact(dv, 8), value_heads, p.slots * layers), dim(32, 8, 1), 0, s, &a);
+    // Past the z limit, launch all layers per slot run with per-slot arrays shifted by first slot.
+    const slots = planes.runs(p.slots, layers) orelse return invalid("planned replay: layers past grid z");
+    for (0..slots.count()) |i| {
+        const run = slots.at(i);
+        var args = p.args;
+        args.first = planes.shift(args.first, run.first * @sizeOf(c_int));
+        args.count = planes.shift(args.count, run.first * @sizeOf(c_int));
+        args.desc = planes.shift(args.desc, run.first * @sizeOf(u64));
+        var a: Args = .{};
+        try a.add(planes.shift(keep, run.first * @sizeOf(c_int)));
+        try a.add(@as(c_int, @intCast(p.rows)));
+        try a.add(@as(c_int, @intCast(key_heads)));
+        try a.add(@as(c_int, @intCast(value_heads)));
+        try a.add(@as(c_int, @intCast(dv)));
+        try a.add(args);
+        try a.add(@as(c_int, @intCast(run.len)));
+        try l.go(l.plan.gdn_replay[wide], dim(@divExact(dv, 8), value_heads, run.len * layers), dim(32, 8, 1), 0, s, &a);
+    }
 }
 
 test "a slot's rows share the score's key loads only past one row, at d 256 on long spans with q fp32" {

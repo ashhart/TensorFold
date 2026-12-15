@@ -62,6 +62,7 @@ pub const AudioOffer = vision_types.AudioOffer;
 pub const VisionOpen = vision_types.VisionOpen;
 pub const ImageShare = vision_types.ImageShare;
 pub const Size = vision_types.Size;
+pub const PictureLimits = vision_types.PictureLimits;
 pub const visionGate = vision_types.gate;
 pub const visionDeclared = vision_types.declared;
 pub const visionWords = vision_types.words;

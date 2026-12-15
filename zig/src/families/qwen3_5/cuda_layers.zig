@@ -16,19 +16,21 @@ pub const Proj = union(enum) {
     tfq3: cuda.tfq3.DenseWeight,
     /// TFQ5 1.5..5.0 bpw Weyl-Golden-Angle Gaussian Trellis projection (uniform or mixed-rowblk).
     tfq5: cuda.tfq5.DenseWeight,
+    /// FITQ 1.0 packed or plain8 projection on cuda.fitq's dense kit (bf16 in and out); only in a FITQ model's engine.
+    fq: @import("cuda_fitq_weights.zig").Weight,
     /// A small unquantized bf16 matrix [n][k] (the GDN in_proj_a / in_proj_b), cuda_bf16.zig's denseRows.
     bf: Bf16,
 
     pub fn outputs(p: Proj) usize {
         return switch (p) {
-            inline .a4, .an, .x3, .x8, .tfq3, .tfq5, .bf => |q| q.n,
+            inline .a4, .an, .x3, .x8, .tfq3, .tfq5, .fq, .bf => |q| q.n,
             .ql => |w| w.outputs(),
         };
     }
 
     pub fn inputs(p: Proj) usize {
         return switch (p) {
-            inline .a4, .an, .x3, .x8, .tfq3, .tfq5, .bf => |q| q.k,
+            inline .a4, .an, .x3, .x8, .tfq3, .tfq5, .fq, .bf => |q| q.k,
             .ql => |w| w.inputs(),
         };
     }

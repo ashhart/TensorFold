@@ -96,6 +96,11 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_Q27_KV_GROW` | `0` | metal | host kv_grow.parse, rows Held and pages capacity arithmetic | `16` (equal); `256` (equal) | `zig/src/families/qwen27/kv_grow.zig:6` |
 | qwen35 | `TF_Q27_METAL4` | `0` | metal | host flag; real verify queue on Metal when set | `1` (equal) | `zig/src/families/qwen27/model.zig:288` |
 | qwen35 | `TF_Q27_MTP_GPU_PICK` | `0` | metal | host strict flag plus production mtp_pick.fused recording and chance decision | `1` (equal) | `zig/src/families/qwen27/mtp_pick.zig:1` |
+| qwen35 | `TF_Q27_PATH_AUDIT` | `0` | metal | device-only: digests of live Metal buffers, logged at each round and release; it also keeps rounds off the async queue | `1` (equal) | `zig/src/native/path_b_setup.zig:31` |
+| qwen35 | `TF_Q27_PATH_B` | `0` | metal | device-only: bit 0 reuses block 0's Metal projections; host covers bit 1's history proposer and shared admission | `1` (equal); `2` (equal); `3` (equal) | `zig/src/native/path_b_setup.zig:28` |
+| qwen35 | `TF_Q27_PATH_BOUND` | `0` | metal | host sampling_row_topk drawBounded equals draw (token, null and error) and bf16_bound skip tests | `1` (equal) | `zig/src/native/path_b_setup.zig:10` |
+| qwen35 | `TF_Q27_PATH_ROWS` | `0` | metal | device-only: compact and constant-group tf_qk pipelines compile and run on Metal; host checks only their source and cache | `1` (equal); `2` (equal); `3` (equal) | `zig/src/native/path_b_setup.zig:7` |
+| qwen35 | `TF_Q27_PATH_SHARE` | `0` | metal | host shared_copy admit keeps a minority copy only at the startup match; path_b_history widths and pauses | `8` (equal); `64` (equal) | `zig/src/native/path_b_setup.zig:39` |
 | qwen35 | `TF_Q27_QK` | unset | metal | device-only: runtime Metal shader compilation chooses qk versus tf_lane_reg; no portable compiler/recording entrypoint | `0` (equal); `1` (equal) | `zig/src/families/qwen27/gpu_weights.zig:450` |
 | qwen35 | `TF_Q27_STACK_ROWS` | `0` | metal | device-only: batches mixed-stack prompt rows on Metal | `1` (equal) | `zig/src/families/qwen27/model.zig:207` |
 | qwen35 | `TF_Q35_ACTIVE_TABLES` | `0` | cuda | device-only: uploads only active recorded-verify table spans on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:13` |
@@ -253,4 +258,5 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_SLIDE_POCKET_KEY` | Learning/pocket identity key, not a serving execution selector. |
 | qwen35 | `TF_STAGE_RANK` | Starts this process as one rank of a stage ring (RFC #2005); the ring's tokens equal one engine's, and unset keeps one engine as before. |
 | qwen35 | `TF_TIMING` | Wall-clock timing and logging only; no execution-path or model semantics selector. |
+| qwen35 | `TF_X_DECODE_FEEDBACK` | CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path. |
 | qwen35 | `TF_X_DRAFT_CACHE_DIR` | Optional directory override for the CUDA drafter quant cache, not an execution-path selector. |

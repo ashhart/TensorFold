@@ -47,8 +47,13 @@ pub fn gateRefusal(srv: *const Server) ?[]const u8 {
     return null;
 }
 
-fn pixelLimit(reader: api.ocr.Ocr) u64 {
-    return if (reader.geometry == .none) max_page_pixels else picture.max_pixels;
+fn defaultPageLimits(reader: api.ocr.Ocr) picture.Limits {
+    return .{ .side = picture.max_side, .pixels = if (reader.geometry == .none) max_page_pixels else picture.max_pixels };
+}
+
+/// Decoded side and pixel limits for one OCR page: explicit server overrides over the reader's default.
+pub fn pageLimits(srv: *const Server, reader: api.ocr.Ocr) picture.Limits {
+    return srv.config.vision_limits.resolvePictureLimits(defaultPageLimits(reader));
 }
 
 /// Refuses as bad input unless the engine has an OCR reader and the server reads images.
@@ -127,21 +132,24 @@ fn plan(srv: *const Server, a: Allocator, sources: []const Source, fault: *Fault
 
 /// An image's pixel count from its header, else from one decode within the page limit (freed at once).
 fn imagePixels(srv: *const Server, a: Allocator, bytes: []const u8, fault: *Fault) Step!u64 {
-    const limit = pixelLimit(srv.info.ocr.?);
+    const limits = pageLimits(srv, srv.info.ocr.?);
     // An over-limit header fails here, before page rendering or generation.
     if (size.of(bytes)) |wh| {
-        const pixels = @as(u64, wh[0]) * wh[1];
-        if (pixels > limit) return fault.fail(a, .bad_input, "{s}", .{picture.problem(error.Oversized)});
-        return pixels;
+        limits.fits(wh[0], wh[1]) catch |e| return decodeFault(srv, a, fault, limits, e);
+        return @as(u64, wh[0]) * wh[1];
     }
-    var rgb = picture.decodeWithLimits(srv.io, srv.gpa, bytes, .{ .pixels = limit }) catch |e| return decodeFault(a, fault, e);
+    var rgb = picture.decodeWithLimits(srv.io, srv.gpa, bytes, limits) catch |e| return decodeFault(srv, a, fault, limits, e);
     defer rgb.deinit(srv.gpa);
     return @as(u64, rgb.width) * rgb.height;
 }
 
-fn decodeFault(a: Allocator, fault: *Fault, e: picture.Error) Step {
+fn decodeFault(srv: *const Server, a: Allocator, fault: *Fault, limits: picture.Limits, e: picture.Error) Step {
     return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
+        error.Oversized => if (srv.config.vision_limits.sideExplicit() or srv.config.vision_limits.pixelsExplicit())
+            fault.fail(a, .bad_input, "image exceeds the limits: {d} pixels a side, {s}", .{ limits.side, try @import("../vision_limits_cli.zig").formatPixels(a, limits.pixels) })
+        else
+            fault.fail(a, .bad_input, "{s}", .{picture.problem(e)}),
         else => fault.fail(a, .bad_input, "{s}", .{picture.problem(e)}),
     };
 }
@@ -181,14 +189,14 @@ fn onePage(srv: *Server, a: Allocator, reader: api.ocr.Ocr, id: []const u8, p: P
         .image => |b| b,
         .pdf => |doc| try renderOne(a, pa, doc.bytes, p.index, doc.width, doc.height, fault, gone),
     };
-    const limit = pixelLimit(reader);
-    const rgb = picture.decodeWithLimits(srv.io, pa, bytes, .{ .pixels = limit }) catch |e| return decodeFault(a, fault, e);
+    const limits = pageLimits(srv, reader);
+    const rgb = picture.decodeWithLimits(srv.io, pa, bytes, limits) catch |e| return decodeFault(srv, a, fault, limits, e);
     const w: u32 = @intCast(rgb.width);
     const h: u32 = @intCast(rgb.height);
     // the budget was planned from the header; pixels that disagree (an EXIF turn keeps the product) fail the request
-    if (@min(@as(u64, w) * h, limit) != p.pixels) return fault.fail(a, .bad_input, "page {d}: the image's header and its pixels disagree", .{p.index});
+    if (@min(@as(u64, w) * h, limits.pixels) != p.pixels) return fault.fail(a, .bad_input, "page {d}: the image's header and its pixels disagree", .{p.index});
     var pcx: Cx = .{ .a = pa, .cache_salt = salt };
-    const got = try generate(srv, &pcx, a, reader, id, p, bytes, fault, gone);
+    const got = try generate(srv, &pcx, a, reader, id, p, bytes, limits, fault, gone);
     const parsed = reader.parse(pa, got.content, .{ .width = w, .height = h }, got.frame) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         if (e != error.Unreadable) return fault.fail(a, .internal, "page {d}: the OCR reader failed ({s})", .{ p.index, @errorName(e) });
@@ -210,7 +218,7 @@ fn onePage(srv: *Server, a: Allocator, reader: api.ocr.Ocr, id: []const u8, p: P
 const Generated = struct { content: []const u8, frame: api.Size };
 
 /// The page as one user turn (image, then the reader's prompt) through chat.prepare and chat.generate, greedy.
-fn generate(srv: *Server, pcx: *Cx, a: Allocator, reader: api.ocr.Ocr, id: []const u8, p: Planned, bytes: []const u8, fault: *Fault, gone: anytype) Step!Generated {
+fn generate(srv: *Server, pcx: *Cx, a: Allocator, reader: api.ocr.Ocr, id: []const u8, p: Planned, bytes: []const u8, limits: picture.Limits, fault: *Fault, gone: anytype) Step!Generated {
     const pa = pcx.a;
     const mime: []const u8 = switch (images.sniff(bytes)) {
         .png => "image/png",
@@ -223,7 +231,7 @@ fn generate(srv: *Server, pcx: *Cx, a: Allocator, reader: api.ocr.Ocr, id: []con
     const fields = try json.newObject(pa);
     try fields.put(pa, "enable_thinking", .{ .bool = false });
     try fields.put(pa, "temperature", .{ .float = 0 });
-    const input: chat.Input = .{ .messages = normalized, .fields = .{ .object = fields }, .temperature = 0, .fill_room = true, .image_bytes = .{ .each = http_body.limit, .total = http_body.limit }, .id = id };
+    const input: chat.Input = .{ .messages = normalized, .fields = .{ .object = fields }, .temperature = 0, .fill_room = true, .image_bytes = .{ .each = http_body.limit, .total = http_body.limit }, .image_picture = limits, .id = id };
     const prepared = chat.prepare(srv, pcx, input, gone) catch |e| return chatFault(a, pcx, fault, e);
     const frame = (if (prepared.frames.len > 0) prepared.frames[0] else null) orelse {
         srv.release(prepared.preparing, prepared.request); // generate owns the request only once it is called

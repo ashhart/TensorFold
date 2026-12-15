@@ -1,0 +1,1 @@
+Test source and generated digest records across a device-number change, retaining APFS volume and file-change isolation (#7475, #7476).

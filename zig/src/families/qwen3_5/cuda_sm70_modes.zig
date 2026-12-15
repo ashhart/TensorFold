@@ -9,7 +9,7 @@ pub const current = sm110.current;
 
 /// Dense MLX affine 4-bit/group-64 Qwen3.5 geometry qualified on sm_70.
 pub fn admitsGeometry(g: geometry.Geometry) bool {
-    if (g.moe() or g.exl3 or g.tfq3 or g.tfq5 or g.bf16 or g.kinds.modelopt or g.kinds.ct) return false;
+    if (g.moe() or g.exl3 or g.tfq3 or g.tfq5 or g.fitq or g.bf16 or g.kinds.modelopt or g.kinds.ct) return false;
     if (g.rope != .plain or g.pocket != 0 or g.loop != null) return false;
     return !g.bits.mixed(g.layers);
 }

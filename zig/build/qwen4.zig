@@ -38,6 +38,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     m.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_wide_host.cpp"), .flags = flags });
     @import("qwen4_hc_host.zig").wire(b, m);
     @import("qwen4_gdn_host.zig").wire(b, m);
+    @import("qwen4_gdn_fast_host.zig").wire(b, m);
     @import("qwen4_gdn_cuda_host.zig").wire(b, m);
     @import("qwen4_ple_host.zig").wire(b, m);
     @import("qwen4_ple_cuda_host.zig").wire(b, m);
@@ -67,6 +68,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const metal_draft = b.step("test-qwen4-dflash2-metal-host", "Actual scalar Metal bodies against the serial host kernels");
     metal_draft.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 Metal"} })).step);
     b.step("test-qwen4-dflash2-rope-host", "Exact DFlash2 host trig tables and translated Metal/CUDA RoPE").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 RoPE"} })).step);
+    const startup_run = b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 DFlash2 startup:"} }));
+    b.step("test-qwen4-dflash2-unpriced-startup-host", "Actual Qwen4 lane startup with lone-only DFlash2").dependOn(&startup_run.step);
     const draft = b.step("test-qwen4-dflash2-host", "DFlash2 binding, kernels and exact synthetic lanes without a GPU");
     _ = @import("shard_helper.zig").attach(b, draft, b.addTest(.{ .root_module = m, .filters = &.{"DFlash2"} }), 4);
     // the shared qwen27 DFlash files' own tests, which ran inside the family module before it imported them by name
@@ -127,6 +130,14 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const readahead = b.step("test-qwen4-ple-readahead-host", "Mapped PLE page advice, unchanged staged rows and row lookup bounds without a GPU");
     readahead.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4.zig"), b.path("zig/src/core/mapped_rows.zig"), b.path("zig/src/core/safetensors.zig"), b.path("zig/src/families/qwen4/cuda_gpu.zig"), b.path("zig/src/families/qwen4/device_weights.zig"), b.path("zig/src/families/qwen4/device_weights_test.zig"), b.path("zig/src/families/qwen4/gpu_ops.zig"), b.path("zig/src/families/qwen4/metal_gpu.zig"), b.path("zig/src/families/qwen4/ple_rows.zig"), b.path("zig/src/families/qwen4/ple_rows_test.zig"), b.path("zig/src/families/qwen4/qwen4.zig"), b.path("zig/src/native/qwen4_cuda.zig"), b.path("zig/src/native/qwen4_metal.zig"), b.path("zig/src/platform/environment.zig"), b.path("zig/src/platform/environment_valid_cases.zig") }, .check = true }).step);
     readahead.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 PLE read-ahead:", "Qwen4 placement: rowBytes" } })).step);
+    const invariant = b.step("test-qwen4-prefill-invariant-host", "Chunk-invariant prompt kernels: actual DeltaNet and QSA bodies at every cut, tiers");
+    invariant.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 prefill invariant:"} })).step);
+    invariant.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4_gdn_fast_host.zig"), b.path("zig/src/families/qwen4/prefill_invariant.zig"), b.path("zig/tests/qwen4/gdn_fast_cut_test.zig"), b.path("zig/tests/qwen4/qsa_attn_cut_test.zig") }, .check = true }).step);
+    const invariant_long = b.step("test-qwen4-prefill-invariant-long-host", "Actual DeltaNet prompt steps: 4K/8K/16K chunks of a 32K prompt against one pass");
+    invariant_long.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 prefill invariant long:"} })).step);
+    const stages = b.step("test-qwen4-metal-stages-host", "Metal upload stages reused only after their blit completed, under any completion order");
+    stages.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal stages:"} })).step);
+    stages.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/src/families/qwen4/metal_stages.zig"), b.path("zig/src/families/qwen4/metal_stages_test.zig") }, .check = true }).step);
     const ple_step = b.step("test-qwen4-ple-host", "Generated native lexical bodies against binary64 nodes");
     ple_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 PLE native contract"} })).step);
     const qsa_step = b.step("test-qwen4-qsa-host", "Generated native QSA bodies against independent scalar references");

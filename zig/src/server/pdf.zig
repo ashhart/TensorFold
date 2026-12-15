@@ -103,25 +103,27 @@ pub fn isPdfImagePart(part: Value) bool {
     return std.ascii.startsWithIgnoreCase(url, "data:application/pdf");
 }
 
+pub const ByteLimits = images.ByteLimits;
+
 /// Accounts for a non-PDF image_url part in the request-wide budget so mixed PDF + image requests enforce one cap.
-pub fn noteImagePart(cx: *Cx, part: Value, max_images: u32, budget: *Budget) errors.Refused!void {
+pub fn noteImagePart(cx: *Cx, part: Value, max_images: u32, byte_limits: ByteLimits, budget: *Budget) errors.Refused!void {
     budget.images_used += 1;
     if (max_images > 0 and budget.images_used > max_images)
         return cx.refuse(try std.fmt.allocPrint(cx.a, "a request may hold at most {d} images (--vision-max-images); it has {d}", .{ max_images, budget.images_used }));
     const iu = part.get("image_url") orelse return;
     const url = if (iu == .string) iu.string else if (iu == .object) (iu.strField("url") orelse return) else return;
-    if (!std.ascii.startsWithIgnoreCase(url, "data:")) return;
-    var scratch: Cx = .{ .a = cx.a };
-    const bytes = images.dataBytes(&scratch, url) catch return;
-    if (budget.pdf_pages_used > 0 and budget.encoded_bytes + bytes.len > images.max_request_bytes)
-        return cx.refuse("the request's images exceed 20 MB encoded");
-    budget.encoded_bytes +|= bytes.len;
+    const len = images.dataUrlByteLen(url, byte_limits.each) orelse return;
+    if (budget.pdf_pages_used > 0 and budget.encoded_bytes +| len > byte_limits.total) {
+        if (byte_limits.isChat()) return cx.refuse("the request's images exceed 20 MB encoded");
+        return cx.fail(.request, "the request's images exceed {s} encoded", .{try images.formatBytes(cx.a, byte_limits.total)});
+    }
+    budget.encoded_bytes +|= len;
 }
 
 /// Expands a `file`, `input_file` or PDF `image_url` content part into one or more `image_url` parts.
-pub fn expandPart(cx: *Cx, part: Value, image_type: []const u8, max_images: u32, budget: *Budget, parts: *std.ArrayList(Value)) errors.Refused!void {
+pub fn expandPart(cx: *Cx, part: Value, image_type: []const u8, max_images: u32, byte_limits: ByteLimits, budget: *Budget, parts: *std.ArrayList(Value)) errors.Refused!void {
     const pdf_bytes = try extractPartBytes(cx, part);
-    try expandBytes(cx, pdf_bytes, image_type, max_images, maxPagesLimit(max_images), budget, parts);
+    try expandBytesWithLimits(cx, pdf_bytes, image_type, max_images, maxPagesLimit(max_images), byte_limits, budget, parts);
 }
 
 fn extractPartBytes(cx: *Cx, part: Value) errors.Refused![]const u8 {
@@ -209,7 +211,12 @@ pub const max_dpi: u32 = 144;
 
 /// Chat caps: 32 MP, 20 MB encoded, 10 MB a page and `max_images` images (0: no cap); a renderer failure is a 400.
 pub fn chatCaps(max_images: u32) Caps {
-    return .{ .request_pixels = max_request_pixels, .request_bytes = images.max_request_bytes, .page_bytes = images.max_image_bytes, .max_images = max_images, .infra = .request };
+    return chatCapsWithBytes(max_images, images.max_request_bytes);
+}
+
+/// Chat caps with a custom request-wide encoded-byte ceiling; PDF-only render bounds stay independent.
+pub fn chatCapsWithBytes(max_images: u32, request_bytes: usize) Caps {
+    return .{ .request_pixels = max_request_pixels, .request_bytes = request_bytes, .page_bytes = images.max_image_bytes, .max_images = max_images, .infra = .request };
 }
 
 /// An OCR call's caps for `pages` pages: 2048 px a side and 10 MB each, no image cap; a renderer failure is a 500.
@@ -219,8 +226,12 @@ pub fn ocrCaps(pages: u32) Caps {
 
 /// Renders all pages of `pdf_bytes` within the request-wide `budget` into `image_url` parts appended to `parts`.
 pub fn expandBytes(cx: *Cx, pdf_bytes: []const u8, image_type: []const u8, max_images: u32, max_pages: u32, budget: *Budget, parts: *std.ArrayList(Value)) errors.Refused!void {
+    return expandBytesWithLimits(cx, pdf_bytes, image_type, max_images, max_pages, .{}, budget, parts);
+}
+
+pub fn expandBytesWithLimits(cx: *Cx, pdf_bytes: []const u8, image_type: []const u8, max_images: u32, max_pages: u32, byte_limits: ByteLimits, budget: *Budget, parts: *std.ArrayList(Value)) errors.Refused!void {
     const sel: Selection = .{ .all_within = @max(@as(u32, 1), max_pages) -| budget.pdf_pages_used };
-    const r = try renderPages(cx, pdf_bytes, sel, chatCaps(max_images), budget, null);
+    const r = try renderPages(cx, pdf_bytes, sel, chatCapsWithBytes(max_images, byte_limits.total), budget, null);
     for (r.pages) |p| try appendImageUrlPart(cx.a, parts, image_type, try makeDataUrl(cx.a, "image/jpeg", p.jpeg));
 }
 
@@ -282,7 +293,7 @@ pub fn pageAt(sel: Selection, k: u32) u32 {
 pub fn checkPage(cx: *Cx, caps: Caps, budget: *const Budget, px: u64, len: usize) errors.Refused!void {
     if (budget.pixels_used +| px > caps.request_pixels) return cx.fail(.request, "the request's images exceed the {d}-megapixel limit", .{caps.request_pixels >> 20});
     if (len > caps.page_bytes) return cx.fail(.request, "rendered PDF page exceeds the {d} MB image byte limit", .{caps.page_bytes >> 20});
-    if (budget.encoded_bytes +| @max(len, 1) > caps.request_bytes) return cx.fail(.request, "the request's images exceed {d} MB encoded", .{caps.request_bytes >> 20});
+    if (budget.encoded_bytes +| @max(len, 1) > caps.request_bytes) return cx.fail(.request, "the request's images exceed {s} encoded", .{try images.formatBytes(cx.a, caps.request_bytes)});
 }
 
 const PauseState = struct {

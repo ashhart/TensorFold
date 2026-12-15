@@ -38,6 +38,7 @@ test {
     _ = @import("inkling2_chat_test.zig");
     _ = @import("inkling2_call_ids_test.zig");
     _ = @import("inkling2_template_override_test.zig");
+    _ = @import("inkling2_tool_only_test.zig");
     _ = @import("inkling2_reply_test.zig");
     _ = @import("inkling2_boundary_test.zig");
     _ = @import("inkling2_utf8_test.zig");
@@ -52,6 +53,9 @@ test {
     _ = @import("responses_count_test.zig");
     _ = @import("admission_cli.zig");
     _ = @import("connection_cli.zig");
+    _ = @import("vision_limits_cli.zig");
+    _ = @import("images_limits_test.zig");
+    _ = @import("images_limits_routes_test.zig");
     _ = @import("request_admission_test.zig");
     _ = @import("request_admission_http_test.zig");
     _ = @import("vision_markers_test.zig");
