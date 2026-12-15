@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal TFQ prefill:** Add opt-in wider TFQ prompt passes with host plan and runtime coverage.
+
 - **Inkling 2 Metal 1024-row prefill readiness:** Add differential prompt chunking and 1024-row readiness contract with host tests.
 
 - **Inkling 2 Metal 8-bit global KV contract:** Add dormant E4M3 global-layer KV cache layout and fail-closed admission tests.
