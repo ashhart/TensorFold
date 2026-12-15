@@ -273,8 +273,9 @@ pub const glm_index_nax = @embedFile("glm_index_nax.metal");
 pub const glm_select = @embedFile("glm_select.metal");
 /// A prompt chunk's MLA absorb on the tensor units (nax.h inlined at load).
 pub const glm_absorb_nax = @embedFile("glm_absorb_nax.metal");
-/// GLM-5.3-Flash Living Weights shared-expert SwiGLU pocket kernels (#1567).
-pub const glm_pocket = @embedFile("glm_pocket.metal");
+/// GLM-5.3-Flash Living Weights shared-expert SwiGLU pocket kernels (#1567), named over core/pocket.metal.
+pub const glm_pocket = "#define TF_POCKET_IN tf_glm_pocket_in\n#define TF_POCKET_OUT tf_glm_pocket_out\n" ++
+    @embedFile("core/pocket.metal");
 /// A MoE layer's route in two launches (core/moe_route.zig): router logits, then the top-k and the expert groups.
 pub const core_moe_route = @embedFile("core/moe_route.metal");
 pub const core_tree_round = @embedFile("core/tree_round.metal");
@@ -314,8 +315,17 @@ pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFil
 pub const core_sensenova_mhc = @embedFile("core/sensenova_mhc.metal");
 /// SenseNova-Loop BF16 row matvec and nax.h prefill GEMM kernels.
 pub const qwen27_bf16_linear = @embedFile("qwen27/bf16_linear.metal");
-/// Qwen3.6-35B-A3B (qwen3_5_moe) Living Weights gated shared-expert pocket kernels (#1802).
-pub const qwen3_5_moe_pocket = @embedFile("qwen3_5/moe_pocket.metal");
+/// Qwen3.6-35B-A3B (qwen3_5_moe) Living Weights gated pocket input (#1802), then core/pocket.metal's output kernel.
+pub const qwen3_5_moe_pocket = @embedFile("qwen3_5/moe_pocket.metal") ++
+    "\n#define TF_POCKET_OUT tf_q35_moe_pocket_out\n" ++ pocketBody(@embedFile("core/pocket.metal"));
+
+/// A pocket source after its stdlib prelude, for appending to a translation unit that already opened with it.
+fn pocketBody(comptime text: []const u8) []const u8 {
+    const prelude = "#include <metal_stdlib>\nusing namespace metal;\n";
+    if (!std.mem.startsWith(u8, text, prelude)) @compileError("pocket source lacks the metal_stdlib prelude");
+    return text[prelude.len..];
+}
+
 /// SenseNova-Loop AWQ W4A16 g128 lossless FP32-metadata M5 and M3 kernels.
 pub const qwen27_awq_w4a16 = @embedFile("qwen27/awq_w4a16.metal") ++ "\n" ++ @embedFile("qwen27/awq_m5_fast.metal");
 /// 4-bit projections on simdgroup-matrix tiles before the M5 (core/simd_qmm.zig).

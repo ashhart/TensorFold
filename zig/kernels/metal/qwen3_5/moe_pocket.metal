@@ -39,23 +39,3 @@ kernel void tf_q35_moe_pocket_in(
         z[size_t(r) * used + q] = rs * g_shared * act;
     }
 }
-
-// Exact per-row FP32 pocket output add into gated shared expert y [rows, hidden] bf16; grid (hidden, rows).
-kernel void tf_q35_moe_pocket_out(
-    const device float* z [[buffer(0)]],
-    const device float* down [[buffer(1)]],
-    device bfloat* y [[buffer(2)]],
-    constant uint4& dims [[buffer(3)]],
-    uint2 pos [[thread_position_in_grid]]
-) {
-    const uint rows = dims.x, hidden = dims.y, used = dims.z;
-    const uint j = pos.x, r = pos.y;
-    if (j >= hidden || r >= rows) return;
-    float acc = 0.0f;
-    const device float* zr = z + size_t(r) * used;
-    for (uint q = 0; q < used; q++) {
-        acc += zr[q] * down[size_t(q) * hidden + j];
-    }
-    const size_t at = size_t(r) * hidden + j;
-    y[at] = bfloat(float(y[at]) + acc);
-}

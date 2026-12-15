@@ -1,8 +1,10 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Exact per-row FP32 SwiGLU pocket input beside DeepSeek V4.1 shared expert (#1569); one simdgroup per (q, r).
-kernel void tf_dsv41_pocket_in(
+// Living Weights shared-expert FP32 pocket kernels; each family #defines the entry-point names it serves.
+#ifdef TF_POCKET_IN
+// Exact per-row FP32 SwiGLU pocket input beside the shared expert (#1567, #1569); one simdgroup per (q, r).
+kernel void TF_POCKET_IN(
     const device bfloat* x [[buffer(0)]],
     const device float* gate [[buffer(1)]],
     const device float* up [[buffer(2)]],
@@ -37,9 +39,10 @@ kernel void tf_dsv41_pocket_in(
         z[size_t(r) * used + q] = rs * act;
     }
 }
+#endif
 
-// Exact per-row FP32 pocket output add into s.sout [rows, hidden] bf16 before mHC join; grid (hidden, rows).
-kernel void tf_dsv41_pocket_out(
+// Exact per-row FP32 pocket output add into the shared expert's y [rows, hidden] bf16; grid (hidden, rows).
+kernel void TF_POCKET_OUT(
     const device float* z [[buffer(0)]],
     const device float* down [[buffer(1)]],
     device bfloat* y [[buffer(2)]],
@@ -57,3 +60,6 @@ kernel void tf_dsv41_pocket_out(
     const size_t at = size_t(r) * hidden + j;
     y[at] = bfloat(float(y[at]) + acc);
 }
+
+#undef TF_POCKET_IN
+#undef TF_POCKET_OUT
