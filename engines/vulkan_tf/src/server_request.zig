@@ -34,7 +34,9 @@ pub const StopMatcher = struct {
 
     pub fn findEarliest(self: StopMatcher, text: []const u8) ?usize {
         var best: ?usize = null;
-        for (self.stops[0..self.count]) |s| {
+        const n = @min(self.count, self.stops.len);
+        for (self.stops[0..n]) |s| {
+            if (s.len == 0) continue;
             if (std.mem.indexOf(u8, text, s)) |pos| {
                 if (best == null or pos < best.?) best = pos;
             }
@@ -75,11 +77,12 @@ pub fn getJsonU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) u32 {
 
 pub fn getJsonF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) f32 {
     const v = obj.get(key) orelse return fallback;
-    return switch (v) {
+    const out: f32 = switch (v) {
         .float => |f| @floatCast(f),
         .integer => |i| @floatFromInt(i),
-        else => fallback,
+        else => return fallback,
     };
+    return if (std.math.isFinite(out)) out else fallback;
 }
 
 pub fn getJsonBool(obj: std.json.ObjectMap, key: []const u8, fallback: bool) bool {
@@ -470,4 +473,29 @@ test "request JSON numbers wider than u32 clamp instead of panicking" {
         }
     }
     try std.testing.expectEqual(@as(usize, 2), kept);
+}
+
+test "getJsonF32 falls back on non-finite floats and StopMatcher guards count and empty stops" {
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(
+        std.json.Value,
+        a,
+        "{\"temperature\":1e300,\"presence_penalty\":-1e300,\"top_p\":0.9,\"min_p\":1}",
+        .{},
+    );
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try std.testing.expectEqual(@as(f32, 0.7), getJsonF32(obj, "temperature", 0.7));
+    try std.testing.expectEqual(@as(f32, 0.0), getJsonF32(obj, "presence_penalty", 0.0));
+    try std.testing.expectEqual(@as(f32, 0.9), getJsonF32(obj, "top_p", 1.0));
+    try std.testing.expectEqual(@as(f32, 1.0), getJsonF32(obj, "min_p", 0.0));
+
+    var empty_stop: StopMatcher = .{ .count = 1, .max_len = 1 };
+    empty_stop.stops[0] = "";
+    try std.testing.expectEqual(@as(?usize, null), empty_stop.findEarliest("hello"));
+
+    var wide_count: StopMatcher = .{ .count = 12, .max_len = 3 };
+    for (&wide_count.stops) |*slot| slot.* = "";
+    wide_count.stops[0] = "END";
+    try std.testing.expectEqual(@as(?usize, 3), wide_count.findEarliest("abcEND"));
 }
