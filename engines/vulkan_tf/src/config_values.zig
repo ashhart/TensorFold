@@ -118,7 +118,8 @@ pub fn validateParsedConfig(cfg: *const ModelConfig, partial_rotary: f64) error{
         }
     }
     if (cfg.use_mla) {
-        if (cfg.qk_nope_head_dim + cfg.qk_rope_head_dim == 0 or cfg.v_head_dim == 0 or cfg.kv_lora_rank == 0) {
+        const qk_head_dim = std.math.add(usize, cfg.qk_nope_head_dim, cfg.qk_rope_head_dim) catch return error.InvalidConfig;
+        if (qk_head_dim == 0 or cfg.v_head_dim == 0 or cfg.kv_lora_rank == 0) {
             return error.InvalidConfig;
         }
         if (!std.math.isFinite(cfg.mla_attn_scale) or cfg.mla_attn_scale <= 0.0) return error.InvalidConfig;
@@ -169,4 +170,57 @@ pub fn validateParsedConfig(cfg: *const ModelConfig, partial_rotary: f64) error{
     if (!std.math.isFinite(cfg.dt_min) or std.math.isNan(cfg.dt_max) or cfg.dt_min > cfg.dt_max) {
         return error.InvalidConfig;
     }
+}
+
+fn mlaValidationFixture() ModelConfig {
+    return .{
+        .arch = .qwen2_dense,
+        .hidden_size = 1024,
+        .intermediate_size = 2048,
+        .num_layers = 2,
+        .vocab_size = 32000,
+        .num_heads = 8,
+        .num_kv_heads = 8,
+        .head_dim = 192,
+        .rms_eps = 1e-6,
+        .rope_dims = 64,
+        .rope_theta = 10000,
+        .use_mla = true,
+        .qk_nope_head_dim = 128,
+        .qk_rope_head_dim = 64,
+        .v_head_dim = 128,
+        .kv_lora_rank = 512,
+        .mla_attn_scale = 0.125,
+    };
+}
+
+test "FX116R MLA validation refuses overflowing component sums" {
+    const max = std.math.maxInt(usize);
+    const pairs = [_][2]usize{ .{ max, 1 }, .{ 1, max }, .{ max, max }, .{ max / 2 + 1, max / 2 + 1 } };
+    for (pairs) |pair| {
+        var cfg = mlaValidationFixture();
+        cfg.qk_nope_head_dim = pair[0];
+        cfg.qk_rope_head_dim = pair[1];
+        try std.testing.expectError(error.InvalidConfig, validateParsedConfig(&cfg, 1));
+    }
+}
+
+test "FX116R MLA validation preserves representable geometry and exact fields" {
+    const max = std.math.maxInt(usize);
+    const pairs = [_][2]usize{ .{ 128, 64 }, .{ 0, 64 }, .{ 128, 0 }, .{ max - 1, 1 }, .{ max, 0 }, .{ 0, max } };
+    for (pairs) |pair| {
+        var cfg = mlaValidationFixture();
+        cfg.qk_nope_head_dim = pair[0];
+        cfg.qk_rope_head_dim = pair[1];
+        const before = cfg;
+        try validateParsedConfig(&cfg, 1);
+        try std.testing.expectEqualDeep(before, cfg);
+        try std.testing.expectEqual(@as(u32, 0x3e000000), @as(u32, @bitCast(cfg.mla_attn_scale)));
+    }
+    var zero = mlaValidationFixture();
+    zero.qk_nope_head_dim = 0;
+    zero.qk_rope_head_dim = 0;
+    try std.testing.expectError(error.InvalidConfig, validateParsedConfig(&zero, 1));
+    zero.use_mla = false;
+    try validateParsedConfig(&zero, 1);
 }
