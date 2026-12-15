@@ -88,6 +88,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const checkpoint_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     cli.addImport("checkpoint_cli", checkpoint_cli);
     cli.addImport("server_start", @import("server.zig").startModule(b, host, .debug, checkpoint_cli, native_modules.api, mods.core, @import("server.zig").json(b, host, .debug)));
+    @import("cuda_ep_overlap_host.zig").steps(b, cuda, native, cli);
     const memory_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     memory_cli.root_source_file = b.path("zig/src/cli/tests.zig");
     const hub_revisions = b.step("test-hub-revisions-host", "CLI info and server cache revisions without devices or downloads");
