@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: make SuffixIndex.reset O(1) via epoch-stamped buckets (#8200).
+
 - **vulkan_tf: keep KV growth copy buffers past unconfirmed (#8188):** Hardens standalone engines/vulkan_tf KV growth copy operand lifetime, SPIR-V temp cleanup, DMA collect pinning, and shared-path fixture ownership (closes 845-S-T1).
 
 - **GLM Metal queued-round completion fence:** Hardens queued-round completion fencing on Metal without changing default arithmetic or serving pins.
