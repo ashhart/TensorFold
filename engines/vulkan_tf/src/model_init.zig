@@ -3,6 +3,7 @@ const model = @import("model.zig");
 const gguf = @import("gguf.zig");
 const gpu = @import("gpu.zig");
 const os = @import("os.zig");
+const owner = @import("pipeline_owner.zig");
 const std = @import("std");
 const Model = model.Model;
 const ModelConfig = model.ModelConfig;
@@ -52,8 +53,9 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, opts
         } else |_| {}
     } else |_| {}
 
-    var p = try Pipelines.compile(a, ctx, c, &w, opts.force_simd, opts.tap_layers.len > 0);
-    errdefer p.deinit();
+    var p_owner = owner.Transfer(Pipelines).init(try Pipelines.compile(a, ctx, c, &w, opts.force_simd, opts.tap_layers.len > 0));
+    errdefer p_owner.deinitIfOwned();
+    const p = p_owner.ptr();
     if (cache_path_opt) |cp| ctx.savePipelineCacheFile(cp);
 
     const max_context: u32 = if (opts.max_context == 0) 8192 else opts.max_context;
@@ -74,14 +76,17 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, opts
         .ctx = ctx,
         .c = c,
         .w = w,
-        .p = p,
+        .p = p_owner.move(),
         .max_context = max_context,
         .max_rows = max_rows,
         .use_wmma = has_any_wmma,
         .use_m16_v4 = use_m16_v4,
         .use_dense128_v4 = use_dense128_v4,
     };
-    errdefer m.freeScratch();
+    errdefer {
+        m.freeScratch();
+        m.p.deinit();
+    }
 
     const mr: usize = max_rows;
     const h: usize = c.hidden_size;

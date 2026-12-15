@@ -13,7 +13,9 @@ test {
     _ = @import("exact_accel_dispatch_test.zig");
     _ = @import("exact_accel_reset_test.zig");
     _ = @import("gguf.zig");
+    _ = @import("gdn_chunk_test.zig");
     _ = @import("gpu.zig");
+    _ = @import("pipeline_owner_test.zig");
     _ = @import("image.zig");
     _ = @import("inkling2.zig");
     _ = @import("inkling2_memory_test.zig");

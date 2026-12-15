@@ -1,6 +1,7 @@
 //! Gated DeltaNet kernels as SPIR-V: the causal conv with SiLU, the recurrence and the gated norm.
 const kernels_ops = @import("kernels_ops.zig");
 const std = @import("std");
+const gdn_row = @import("kernels_gdn_row.zig");
 const Builder = kernels_ops.Builder;
 const GDN_FLAG_NORM_PLUS_ONE = kernels_ops.GDN_FLAG_NORM_PLUS_ONE;
 const GDN_FLAG_SKIP_L2_NORM = kernels_ops.GDN_FLAG_SKIP_L2_NORM;
@@ -188,29 +189,7 @@ pub fn buildGdnRecurrence(a: std.mem.Allocator) ![]u32 {
         b.ifEnd(if_d);
     }
 
-    const if_l2 = b.ifBegin(do_l2);
-    const q0 = b.loadVar(q_vars[0], tf32);
-    const q1 = b.loadVar(q_vars[1], tf32);
-    const q2 = b.loadVar(q_vars[2], tf32);
-    const q3 = b.loadVar(q_vars[3], tf32);
-    const sq_q = emitWgSum32(&b, b.fma(q0, q0, b.fma(q1, q1, b.fma(q2, q2, b.fmul(q3, q3)))), shared_red);
-    const scale_q = b.fmul(b.inverseSqrt(b.fadd(b.fdiv(sq_q, dk_f), b.constF32(1e-6))), inv_dk);
-    b.storeVar(q_vars[0], b.fmul(q0, scale_q));
-    b.storeVar(q_vars[1], b.fmul(q1, scale_q));
-    b.storeVar(q_vars[2], b.fmul(q2, scale_q));
-    b.storeVar(q_vars[3], b.fmul(q3, scale_q));
-
-    const k0 = b.loadVar(k_vars[0], tf32);
-    const k1 = b.loadVar(k_vars[1], tf32);
-    const k2 = b.loadVar(k_vars[2], tf32);
-    const k3 = b.loadVar(k_vars[3], tf32);
-    const sq_k = emitWgSum32(&b, b.fma(k0, k0, b.fma(k1, k1, b.fma(k2, k2, b.fmul(k3, k3)))), shared_red);
-    const scale_k = b.fmul(b.inverseSqrt(b.fadd(b.fdiv(sq_k, dk_f), b.constF32(1e-6))), rsqrt_dk);
-    b.storeVar(k_vars[0], b.fmul(k0, scale_k));
-    b.storeVar(k_vars[1], b.fmul(k1, scale_k));
-    b.storeVar(k_vars[2], b.fmul(k2, scale_k));
-    b.storeVar(k_vars[3], b.fmul(k3, scale_k));
-    b.ifEnd(if_l2);
+    gdn_row.emitQkNormalize(&b, q_vars, k_vars, do_l2, dk_f, inv_dk, rsqrt_dk, shared_red);
 
     const qv = [4]u32{
         b.loadVar(q_vars[0], tf32),
@@ -227,10 +206,7 @@ pub fn buildGdnRecurrence(a: std.mem.Allocator) ![]u32 {
 
     const av = b.loadF32(b.addr2D(a_in, r, a_stride, vhead, 2));
     const bv = b.loadF32(b.addr2D(b_in, r, b_stride, vhead, 2));
-    const shifted = b.fadd(av, dt_bias_val);
-    const sp = b.fadd(b.fMax(shifted, b.constF32(0.0)), b.log(b.fadd(b.constF32(1.0), b.exp(b.fneg(b.fAbs(shifted))))));
-    const forget = b.exp(b.fneg(b.fmul(exp_a_log, sp)));
-    const mix = emitSigmoid(&b, bv);
+    const gates = gdn_row.emitGates(&b, av, bv, dt_bias_val, exp_a_log);
 
     const out_cell = b.uadd(b.umul(r, nv), vhead);
     const out_row_ptr = b.addU64(out_addr, b.shlU64(b.mulU64(b.u32ToU64(out_cell), b.u32ToU64(dv)), 2));
@@ -240,27 +216,7 @@ pub fn buildGdnRecurrence(a: std.mem.Allocator) ![]u32 {
         const if_col = b.ifBegin(b.uLt(col, dv));
         const v_val = b.loadF32(b.addrF32(v_row_ptr, col));
 
-        const t0 = b.fmul(b.loadVar(s_vars[ci][0], tf32), forget);
-        const t1 = b.fmul(b.loadVar(s_vars[ci][1], tf32), forget);
-        const t2 = b.fmul(b.loadVar(s_vars[ci][2], tf32), forget);
-        const t3 = b.fmul(b.loadVar(s_vars[ci][3], tf32), forget);
-
-        const dot_tk = b.fma(t0, kv[0], b.fma(t1, kv[1], b.fma(t2, kv[2], b.fmul(t3, kv[3]))));
-        const remembered = emitWgSum32(&b, dot_tk, shared_red);
-        const corr = b.fmul(b.fsub(v_val, remembered), mix);
-
-        const nt0 = b.fma(kv[0], corr, t0);
-        const nt1 = b.fma(kv[1], corr, t1);
-        const nt2 = b.fma(kv[2], corr, t2);
-        const nt3 = b.fma(kv[3], corr, t3);
-
-        b.storeVar(s_vars[ci][0], nt0);
-        b.storeVar(s_vars[ci][1], nt1);
-        b.storeVar(s_vars[ci][2], nt2);
-        b.storeVar(s_vars[ci][3], nt3);
-
-        const dot_tq = b.fma(nt0, qv[0], b.fma(nt1, qv[1], b.fma(nt2, qv[2], b.fmul(nt3, qv[3]))));
-        const res = emitWgSum32(&b, dot_tq, shared_red);
+        const res = gdn_row.emitColumnUpdate(&b, s_vars[ci], kv, qv, gates, v_val, shared_red);
         const if_w = b.ifBegin(is_lane0);
         b.storeF32(b.addrF32(out_row_ptr, col), res);
         b.ifEnd(if_w);
