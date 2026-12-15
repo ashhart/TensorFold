@@ -135,4 +135,6 @@ pub const rules = [_]Rule{
     .{ .name = "TF_VERIFY_SINK_AUDIT", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 fills each verify pool's sink with NaN canaries and hashes live pages around every verify step)" },
     .{ .name = "TF_DFLASH2_PRUNED_VOCAB", .scope = .metal, .kind = .u32, .blank_default = false, .zero_ok = true, .forms = "0 or a positive vocabulary cap (default 0 preserves the legacy draft head)" },
     .{ .name = "TF_X_DECODE_FEEDBACK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a CUDA family decodes through the token feedback ring)" },
+    .{ .name = "TF_INKLING2_RANK", .scope = .inkling2, .kind = .u32, .max = 1, .forms = "0 or 1, set with TF_INKLING2_WORLD=2 (both unset means one rank, which CUDA refuses)" },
+    .{ .name = "TF_INKLING2_WORLD", .scope = .inkling2, .kind = .u32, .min = 2, .max = 2, .forms = "2, the only rank count it takes, set with TF_INKLING2_RANK (both unset means one rank, which CUDA refuses)" },
 };
