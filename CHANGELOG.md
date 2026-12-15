@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan TF (#8145):** collapse buildArgmaxF32 9-barrier tree to 1-barrier subgroup reduction.
+
 - **`vulkan_tf` vulkan-tf-nf52-b:** fix(vulkan_tf): guard empty SparseDist sampling and.
 
 - **`vulkan_tf` vulkan-tf-nf50-v2b:** fix(vulkan_tf): eliminate vision pipeline double-destroy and.
