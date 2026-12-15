@@ -203,7 +203,7 @@ pub fn Experts(comptime M: type) type {
             errdefer g.backend.release(r1_cnt);
 
             const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
-            const metal4 = if (has_m4) g.backend.queue.isMetal4() else false;
+            const metal4 = if (has_m4) g.backend.metal4_kernels else false;
             var out: Self = .{
                 .a = a,
                 .route = route,

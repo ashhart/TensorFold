@@ -6,7 +6,7 @@ const Bf16Mod = @import("metal_bf16.zig");
 fn enabled(g: anytype) bool {
     const M = @TypeOf(g.*).Metal;
     const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits");
-    return if (has_m4) g.backend.queue.isMetal4() and g.backend.device.tensorUnits() else false;
+    return if (has_m4) g.backend.metal4_kernels and g.backend.device.tensorUnits() else false;
 }
 
 pub fn projectPair(g: anytype, w0: anytype, w1: anytype, x: anytype, y0: anytype, y1: anytype) !bool {

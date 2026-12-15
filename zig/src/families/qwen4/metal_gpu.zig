@@ -74,7 +74,7 @@ pub fn Gpu(comptime M: type) type {
         profile: ?@import("profile.zig").Profile = null,
         fn isMetal4(b: *const B) bool {
             const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits");
-            return if (has_m4) b.queue.isMetal4() and b.device.tensorUnits() else false;
+            return if (has_m4) b.metal4_kernels and b.device.tensorUnits() else false;
         }
         pub fn supportsLastStateOnly(g: *const Self) bool {
             if (!isMetal4(g.backend)) return false;

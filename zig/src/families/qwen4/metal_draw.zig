@@ -134,8 +134,8 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
                 defer lib.deinit();
                 out.pipes[i] = try M.Pipeline.init(b.device, lib, name, false);
                 if (out.pipes[i].?.maxThreads() < @as(usize, if (i < 2) 1024 else 256) or out.pipes[i].?.simdWidth() != 32) return error.Qwen4DrawThreads;
-                const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits") and @hasField(B, "queue");
-                const metal4 = if (has_m4) b.queue.isMetal4() and b.device.tensorUnits() else false;
+                const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits") and @hasField(B, "metal4_kernels");
+                const metal4 = if (has_m4) b.metal4_kernels and b.device.tensorUnits() else false;
                 if (i == 1 and metal4) {
                     if (M.Pipeline.init(b.device, lib, "qwen4_argmax_p1", false)) |p1| {
                         if (p1.maxThreads() >= 256) {
