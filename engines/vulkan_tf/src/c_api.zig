@@ -376,8 +376,8 @@ pub export fn vktf_stream_parallel(
     shared_ptr: ?[*]const u8,
     shared_len: usize,
     n_streams: u32,
-    deltas_ptrs: [*]const [*]const u8,
-    delta_lens: [*]const usize,
+    deltas_ptrs: ?[*]const ?[*]const u8, // NULL lists and NULL entries refuse with -5
+    delta_lens: ?[*]const usize,
     max_tokens_arr: ?[*]const u32,
     temps_arr: ?[*]const f32,
     cb: VkTfWaveTokenCb,
