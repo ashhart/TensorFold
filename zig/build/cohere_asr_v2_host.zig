@@ -14,6 +14,7 @@ pub fn steps(b: *std.Build, test_step: *std.Build.Step) void {
     family.addImport("config_fields", b.createModule(.{ .root_source_file = b.path("zig/src/core/config_fields.zig"), .target = host }));
     family.addImport("safetensors", b.createModule(.{ .root_source_file = b.path("zig/src/core/safetensors.zig"), .target = host, .link_libc = true }));
     family.addImport("bf16_round", bf16_round);
+    family.addImport("mel", b.createModule(.{ .root_source_file = b.path("zig/src/core/mel.zig"), .target = host }));
     family.addImport("act_ref", act_ref);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = family }));
     const checks = b.step("test-cohere-asr-v2-host", "Cohere ASR v2 host: config and tensor admission, the BF16 forward against its oracle");
