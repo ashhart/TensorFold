@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next cold-tier warning recovery guidance (carries #7961):** Adds concrete cause and recovery advice to Flash Next cold-tier disk warnings.
+
 - **Ernie 5.5 CUDA (#8313):** Fit verify widths per stream opening depth. Thanks to @Bizuayeu.
 
 - **Verbatim-copy draft skipping (Fixes #8045, carries #8046):** Skips redundant draft work on verbatim copies with guarded anchor loops and tightened skip regression tests.
