@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM Metal QMV template consolidation (carries #7930):** Collapses 15 BF16/F32 QMV specializations into a shared typed Metal template with exact symbol and registry preservation.
+
 ## 1.4.4
 
 - **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.
