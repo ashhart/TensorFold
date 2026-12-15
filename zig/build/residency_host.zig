@@ -2,6 +2,7 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
+    @import("inkling2_safety_host.zig").steps(b);
     const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) metal.linkSystemLibrary("objc", .{});
     const run = b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{ "residency", "a set is built", "buffers made later", "a join whose", "an operator load ceiling", "parts:" } }));
