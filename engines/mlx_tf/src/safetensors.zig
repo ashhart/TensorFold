@@ -243,7 +243,7 @@ pub fn checkPackedEmbed(ew: Tensor, es: Tensor, eb: Tensor, vocab: usize, hidden
     if (row_bits % hidden != 0) return error.InvalidCheckpoint;
     const bits_raw = row_bits / hidden;
     if (bits_raw == 0 or bits_raw > 31) return error.InvalidCheckpoint;
-    if (es.rank == 0) return error.InvalidCheckpoint;
+    if (es.rank == 0 or es.rank > es.shape.len or eb.rank > eb.shape.len) return error.InvalidCheckpoint;
     if (es.dtype != .bf16 and es.dtype != .f16 and es.dtype != .f32) return error.InvalidCheckpoint;
     // The loader reads biases with the scales' dtype and grouping.
     if (eb.dtype != es.dtype or eb.rank != es.rank) return error.InvalidCheckpoint;
@@ -591,4 +591,8 @@ test "safetensors: duplicate keys, OOM, bad index, and extra offsets refuse clea
     const pbad = try tmp.dir.realPathFileAlloc(io, "bad.safetensors", a);
     defer a.free(pbad);
     try std.testing.expectError(error.InvalidCheckpoint, Checkpoint.openFile(a, pbad));
+}
+
+test {
+    _ = @import("packed_embed_rank_test.zig");
 }
