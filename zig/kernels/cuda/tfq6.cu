@@ -2,6 +2,7 @@
 #include "tfq6_dense.cuh"
 #include "tfq6_moe_staged.cuh"
 #include "tfq6_moe_prefill.cuh"
+#include "tfq6_moe_group.cuh"
 
 #define DEFINE_TFQ6_RATE_KERNELS(R) \
 extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_decode_a16_r##R( \
