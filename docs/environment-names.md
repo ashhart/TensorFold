@@ -10,8 +10,7 @@ padded and word values are refused. Its joint-round scope is described in [Envir
 ## How the list stays complete
 
 `python3 tools/zig/env_names.py` rebuilds the list from the source and fails when this page disagrees with it. It finds
-reads by the lookup call, not by the name's spelling, in the non-test sources under `zig/src` (test files, `test`
-blocks and comments skipped):
+reads by the lookup call, not by the name's spelling, in the non-test sources under `zig/src` (test files, `test` blocks and comments skipped):
 
 - `getenv` under any receiver (the C library's, `sys.getenv`, a family's own), the test runner's `testing.environ`,
   and `get` on an environment map (a value typed `Environ.Map` or `environment.Process`, or one unwrapped from it);
@@ -41,12 +40,6 @@ archives), so every host sees the same three release servers. It configures a se
 
 | Scope | Meaning |
 | --- | --- |
-| `TF_CUDA_HOST_WFE` | release, tool, test | other |
-| `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
-| `TF_VULKAN_BF16_ADD_FIX` | test | other |
-| `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
-| `TF_XPU_FAST_Q4` | tool, test | other |
-| `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `release` | A `tensorfold-native` server the `dist` archives ship: macOS arm64 and both Linux CUDA builds. |
 | `tool` | Another executable: the `tf-*` developer programs and runners, and any server no archive ships. |
 | `test` | Only test builds: test steps, the test runner's environment, or a function only a test build option calls (`forgetFail`, behind `-Dslide-test-hooks`). |
@@ -760,6 +753,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_SHARED` | release, tool, test | other |
 | `TF_GLM_SHARED_EXPERT` | release, tool, test | other |
 | `TF_GLM_STARTUP_WARMUP` | release, tool, test | other |
+| `TF_GLM_TFQ3_GROUPED_MOE` | release, tool, test | other |
 | `TF_GLM_VISION_FUSED` | release, tool, test | other |
 | `TF_GLM_VISION_HOST` | release, tool, test | other |
 | `TF_GLM_WIDE_EXPERT_TILE` | release, tool, test | other |
@@ -1080,6 +1074,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_TP_WORLD` | release, tool, test | other |
 | `TF_UOCR_GROUPED_PROMPT` | release, tool, test | other |
 | `TF_VULKAN_BF16_ADD_FIX` | tool, test | other |
+| `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_VULKAN_FINITE_LOGITS_SG` | tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
@@ -1087,6 +1082,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_LFM3_KV_GROW` | tool, test | other |
+| `TF_X_DECODE_FEEDBACK` | release, tool, test | other |
 | `TF_X_DRAFT_ATTN_KV` | release, tool, test | other |
 | `TF_X_DRAFT_CACHE` | release, tool, test | writes, loads |
 | `TF_X_DRAFT_CACHE_DIR` | release, tool, test | writes, loads |

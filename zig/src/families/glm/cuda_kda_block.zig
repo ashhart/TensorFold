@@ -131,7 +131,14 @@ pub fn project(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
         .tfq3_split => |sp| {
             const tk = set.tfq3 orelse return error.FormatNotLoaded;
             const one = rows == 1;
-            if (set.prompt and rows > 16) {
+            if (set.tfq3_grouped) {
+                const outs = [_]cuda.tfq3.DenseOut{
+                    .{ .w = sp.q, .out = s.p, .ldo = w },
+                    .{ .w = sp.k, .out = s.p + n * 2, .ldo = w },
+                    .{ .w = sp.v, .out = s.p + 2 * n * 2, .ldo = w },
+                };
+                if (set.prompt and rows > 16) try tk.densePromptMany(stream, &outs, x, x_stride, rows) else try tk.denseMany(stream, &outs, x, x_stride, rows);
+            } else if (set.prompt and rows > 16) {
                 try tk.densePrompt(stream, sp.q, x, x_stride, s.p, w, rows, false);
                 try tk.densePrompt(stream, sp.k, x, x_stride, s.p + n * 2, w, rows, false);
                 try tk.densePrompt(stream, sp.v, x, x_stride, s.p + 2 * n * 2, w, rows, false);

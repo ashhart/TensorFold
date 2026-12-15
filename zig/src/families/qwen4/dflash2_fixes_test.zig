@@ -373,3 +373,7 @@ test "Qwen4 DFlash2 drafter: sampled hold wires keyed-Gumbel noise while greedy 
     }
     try t.expect(differed);
 }
+
+comptime {
+    _ = @import("dflash2_startup_test.zig");
+}

@@ -78,7 +78,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
                 const side = try shared.fork(self, native, n);
                 const sl: u32 = @intCast(s.slots);
-                if (self.k.forms.tfq3Mma(tl.layer.has_tfq4)) {
+                if (n >= 64 and native.world == 1 and tk.opt != null and self.k.forms.tfq3Mma(tl.layer.has_tfq4)) {
+                    try tk.moeGrouped(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, 1, true, .{
+                        .router = &self.k.router,
+                        .plan = plan,
+                        .act_rot = s.moe_act,
+                        .act_rot_elems = pairs * tl.layer.inter,
+                        .route_experts = tl.layer.experts + 1,
+                    });
+                } else if (self.k.forms.tfq3Mma(tl.layer.has_tfq4)) {
                     const mma = self.k.tfq3_mma orelse return error.UnsupportedQuantization;
                     const e = owned.count + 1;
                     const skip: i32 = @intCast(owned.count);

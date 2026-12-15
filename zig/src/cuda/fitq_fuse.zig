@@ -97,6 +97,7 @@ pub const Fused = struct {
         const threads = host.rotThreads(d, e);
         const shared = host.rotShared(d, rot_in, e);
         const b = std.math.log2_int(u32, rot_in);
+        if (b >= rot_blocks) return null;
         return switch (site) {
             .norm => if (d % 256 != 0 or d > norm_widest or threads > norm_threads or shared + f.norm_static_max > f.smem_optin) null else f.norm_fns[b][slot(e)],
             .act => if (d % 64 != 0 or threads > 1024 or shared + f.act_static_max > f.smem_optin) null else f.act_fns[b][slot(e)],
@@ -182,6 +183,15 @@ pub const Fused = struct {
         try launch.launch(fun, cfg, s, &a);
     }
 };
+
+test "fitq fuse: a standalone 8192-point rotation cannot use the fused activation tables" {
+    var f: Fused = undefined;
+    f.smem_optin = 48 * 1024;
+    f.act_static_max = 0;
+    try std.testing.expectEqual(16, try host.rotValues(8192, 8192));
+    try std.testing.expect(f.function(.act, 8192, 8192) == null);
+    try std.testing.expect(f.moeFunction(8192, 8192) == null);
+}
 
 test "fitq fuse: norm instances match every producer choice fitting 256 threads" {
     var d: u32 = 256;

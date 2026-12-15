@@ -454,3 +454,25 @@ test "DFlash checkedColumnId: valid spans keep token ids and sentinels are refus
     try t.expectError(error.ProposalNonfinite, frame.checkedColumnId(98592));
     try t.expectError(error.ProposalNonfinite, frame.checkedColumnId(0xFFFF_FFFF));
 }
+
+test "DFlash head pruning: frame staging bounds a tree's depth by the drafter's node budget, not the environment" {
+    const t = std.testing;
+    const c: draft.Config = .{ .hidden = 64, .intermediate = 64, .layers = 1, .vocab = 1000, .heads = 1, .kv_heads = 1, .head_dim = 64, .block = 16, .mask = 999, .window = 16, .group = 64, .rank = 4, .topk = 4, .eps = 1e-6, .theta = 1e4, .taps = @splat(0), .n_taps = 0 };
+    const st = try t.allocator.alignedAlloc(u8, .@"8", stagedLen(c.rank));
+    defer t.allocator.free(st);
+    var ctx: draft.Ctx = .{ .ring = .{ .d = undefined, .ptr = 0x1000, .len = 64 }, .begin = 0, .end = 9 };
+    const contexts = [_]*draft.Ctx{&ctx};
+    for ([_]struct { nodes: usize, depth: u32, ok: bool }{
+        .{ .nodes = 40, .depth = 40, .ok = true }, .{ .nodes = 40, .depth = 41, .ok = false },
+        .{ .nodes = 0, .depth = 15, .ok = true },  .{ .nodes = 0, .depth = 16, .ok = false },
+    }) |case| {
+        const items = [_]dr.Hold{.{ .stream = undefined, .pending = 7, .position = 10, .depth = case.depth }};
+        if (case.ok) {
+            try frame.stage(c, case.nodes, &items, &contexts, st);
+            const ids = std.mem.bytesAsSlice(u32, st[0 .. c.block * 4]);
+            try t.expectEqual(@as(u32, 7), ids[0]);
+            for (ids[1..]) |id| try t.expectEqual(c.mask, id);
+            try t.expectEqual(@as(u64, 0x1000), frame.segments(st)[0].ring);
+        } else try t.expectError(error.BadDraftFrame, frame.stage(c, case.nodes, &items, &contexts, st));
+    }
+}

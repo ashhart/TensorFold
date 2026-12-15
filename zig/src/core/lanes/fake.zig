@@ -83,6 +83,7 @@ pub const Fake = struct {
     ring: std.ArrayList(Slot) = .empty, // the ring's slots (the draw each holds)
     ring_at: usize = 0, // the slot the next draw takes
     fail_read: ?u64 = null, // this handle's read fails with error.GpuFailed, as a failed buffer's does
+    fail_queue: ?u64 = null, // a queue at this position fails with error.GpuFailed before it feeds or draws
     last_rows: usize = 0, // the last verify's rows, for test clocks
     last_sampled: bool = false, // and whether one of its streams drew keyed samples
     pieces_run: usize = 0, // prompt pieces run (`pieceBackend`)
@@ -433,6 +434,7 @@ pub const Fake = struct {
 
     fn queue(ptr: *anyopaque, s: *Stream, feed: be.Feed, position: u64) anyerror!u64 {
         const x = self(ptr);
+        if (x.fail_queue == position) return error.GpuFailed;
         const l = x.lane(s);
         try l.history.append(x.gpa, x.value(feed));
         if (x.gpu_charge) |g| s.chargeGpu(g);
