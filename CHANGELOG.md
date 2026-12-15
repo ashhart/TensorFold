@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
+
 - **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
 
 - **Vulkan greedy negative-control subgroup fold:** Adds a capability-gated 1-barrier subgroup reduction variant for `contract_controls_greedy.comp` while keeping production finite scanning unchanged.
