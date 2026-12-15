@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal 4 NAX Q8 HC & fused `o_proj` foundation:** Adds standalone strict opt-in Metal 4 NAX Q8 HC and fused `o_proj` kernels with N32 pack-to-consumer host coverage while keeping default serving unchanged.
+
 - Prevented splitting multi-byte UTF-8 characters across SSE streaming chunks in `mlx_tf`.
 
 - Fixed shared-memory variance sum race in `vulkan_tf` vision LayerNorm.
