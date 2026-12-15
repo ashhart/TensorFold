@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in Vulkan argreduce subgroup fold (`TF_VULKAN_ARGREDUCE_SG`):** Reduces `argreduce_chunk` and `argreduce_combine` barriers from 9 to 1 under explicit opt-in and subgroup capability checks while preserving tie-breaking.
+
 - **mlx_tf: fix TFQ5/TFQ3 store double-frees, MoE max_eid (#8190):** Standalone engines/mlx_tf exactness, bounds, and allocation hardening with host regression tests.
 
 - **vulkan_tf: fix safetensors duplicate-key UAF/double-free and (#8189):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
