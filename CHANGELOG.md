@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM Metal working-set residency bound (fixes #7159):** Caps GLM's Metal residency set and later joins against the GPU's recommended working set with an 8 GiB submission reserve so large checkpoints do not stall submissions under default residency.
+
 - **Flash Next CUDA contiguous KV cache pooling (#8066):** Packs per-layer KV, indexer-key, and pooled-key caches into a single 256-byte-aligned block managed by a best-fit `Parts.kvs` pool, eliminating repeated `cuMemAlloc`/`cuMemFree` overhead on warm lane reuse (verified bit-exact on GB10, +1.1%–1.8% decode at 16K).
 
 - core(lane_host): batch per-round decoded status delivery (#8062). Thanks to @jayleaton.
