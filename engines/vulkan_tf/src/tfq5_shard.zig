@@ -172,9 +172,9 @@ pub fn writeTfp5ShardBytes(
             m.block_meta_off = 0;
         }
         if (m.weight_xxh64 == 0 and m.word_count > 0) {
-            const ws: usize = @intCast(m.word_off);
-            const wc: usize = @intCast(m.word_count);
-            if (ws + wc > words.len) return error.Tfq5BadBounds;
+            const ws = std.math.cast(usize, m.word_off) orelse return error.Tfq5BadBounds;
+            const wc = std.math.cast(usize, m.word_count) orelse return error.Tfq5BadBounds;
+            if (ws > words.len or wc > words.len - ws) return error.Tfq5BadBounds;
             m.weight_xxh64 = xxh64(std.mem.sliceAsBytes(words[ws .. ws + wc]));
         }
     }
@@ -255,7 +255,9 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
     }
     if (max_eid == null or !any_up or !any_down) return error.Tfq5InvalidMoeLayout;
 
-    const num_experts: u32 = max_eid.? + 1;
+    const num_experts = std.math.add(u32, max_eid.?, 1) catch return error.Tfq5InvalidMoeLayout;
+    const min_tensors = std.math.mul(usize, @as(usize, num_experts), if (any_gate) @as(usize, 3) else @as(usize, 2)) catch return error.Tfq5InvalidMoeLayout;
+    if (parsed.metas.len < min_tensors) return error.Tfq5InvalidMoeLayout;
     const metas = try a.alloc(Tfq5ExpertMeta, num_experts);
     errdefer a.free(metas);
     for (metas) |*em| em.* = .{ .flags = if (any_gate) expert_flag_has_gate else 0 };

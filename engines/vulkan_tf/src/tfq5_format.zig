@@ -330,7 +330,8 @@ pub fn writeRowblkMeta(rowblk_rates: []const u8, nbc: u32, dst: []u8) Error!u64 
     for (rowblk_rates, 0..) |r, br| {
         if (!validRateX2(r)) return error.Tfq5BadRate;
         std.mem.writeInt(u64, dst[offs_off + br * 8 ..][0..8], cur, .little);
-        cur += @as(u64, nbc) * 256 * @as(u64, r);
+        const step: u64 = @as(u64, nbc) * 256 * @as(u64, r);
+        cur = std.math.add(u64, cur, step) catch return error.Tfq5BadRowblkMeta;
     }
     std.mem.writeInt(u64, dst[offs_off + rowblk_rates.len * 8 ..][0..8], cur, .little);
     return cur;
