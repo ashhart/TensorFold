@@ -1,0 +1,194 @@
+//! Clef-2 precision boundaries for the single-lane BF16 Metal backbone.
+//! The tile workspace is charged once at decision admission. Carry rows
+//! live across layers and the lexical tail lives in the regular lane state.
+const std = @import("std");
+const Config = @import("config.zig").Config;
+const Kind = @import("arena.zig").Kind;
+const Gdn = @import("metal_clef_gdn.zig");
+
+pub const tile_rows: usize = 64;
+pub const tile_scratch = Gdn.scratch_bytes;
+pub const tiled = Gdn.enabled;
+
+pub fn check(c: *const Config) !void {
+    if (c.layers != 40 or c.hidden != 2048 or c.streams != 4 or c.lowrank != 256 or
+        c.top_k != 8 or c.experts != 256 or c.intermediate != 512 or c.quant.mode != .bf16 or
+        c.ple_count != 1 or !c.ple[1] or c.ple_dim != 2048 or c.ple_conv != 4 or c.ngram != 3 or
+        c.eps != 1e-6) return error.Clef2IncompatibleBackbone;
+    if (Gdn.enabled and (c.conv != 4 or c.key_heads != 16 or c.value_heads != 32 or
+        c.key_dim != 128 or c.value_dim != 128 or c.gate != .sigmoid)) return error.Clef2IncompatibleBackbone;
+}
+
+pub fn Kernels(comptime M: type) type {
+    return struct {
+        const Self = @This();
+        const Op = enum { expand, norm, combine, inject, route, experts, ple_gate, ple_conv };
+        pipes: [std.enums.values(Op).len]M.Pipeline = undefined,
+        count: usize = 0,
+        delta: ?Gdn.Kernels(M) = null,
+        record_rows: usize = 0,
+
+        pub fn load(device: M.Device) !Self {
+            var opts = M.CompileOptions.mlx();
+            opts.math_functions = .precise;
+            const lib = try M.Library.fromSource(device, @embedFile("clef.metal"), opts);
+            defer lib.deinit();
+            var k = Self{};
+            errdefer k.deinit();
+            inline for (std.enums.values(Op)) |field| {
+                const pipe = try M.Pipeline.init(device, lib, "clef_" ++ @tagName(field), false);
+                k.pipes[k.count] = pipe;
+                k.count += 1;
+                if (pipe.maxThreads() < 128 or pipe.simdWidth() != 32) return error.Clef2MetalThreads;
+            }
+            if (Gdn.enabled) k.delta = try Gdn.Kernels(M).load(device);
+            return k;
+        }
+
+        pub fn deinit(k: *Self) void {
+            if (k.delta) |*d| d.deinit();
+            for (k.pipes[0..k.count]) |pipe| pipe.deinit();
+            k.* = undefined;
+        }
+
+        fn shape(t: anytype, rows: usize, width: usize, kind: Kind) !void {
+            if (t.kind != kind or rows == 0 or rows > 8192 or t.rows != rows or t.width != width) return error.Clef2MetalShape;
+            _ = try t.allocatedElements(t.buffer.length());
+        }
+
+        fn bind(k: *const Self, enc: M.ComputeEncoder, op: Op, views: anytype) void {
+            enc.setPipeline(k.pipes[@backingInt(op)]);
+            inline for (views, 0..) |t, i| {
+                if (@TypeOf(t) == M.Buffer) enc.setBuffer(t, 0, i) else enc.setBuffer(t.buffer, t.offset, i);
+            }
+        }
+
+        fn run(enc: M.ComputeEncoder, n: usize) void {
+            enc.dispatchThreads(.{ .width = n }, .{ .width = 128 });
+            enc.barrier();
+        }
+
+        pub fn expand(k: *const Self, enc: M.ComputeEncoder, embed: anytype, res: anytype) !void {
+            try shape(embed, embed.rows, 8192, .bf16);
+            try shape(res, embed.rows, 8192, .f32);
+            k.bind(enc, .expand, .{ embed, res });
+            run(enc, embed.rows * 8192);
+        }
+
+        pub fn norm(k: *const Self, enc: M.ComputeEncoder, h: anytype, scale: anytype, normalized: anytype, projected: anytype, first: bool) !void {
+            try shape(h, h.rows, 8192, .f32);
+            try shape(normalized, h.rows, 8192, .f32);
+            try shape(projected, h.rows, 8192, .bf16);
+            if (!scale.prepared or scale.buffer.length() < 8192 * 4) return error.Qwen4NormNotPrepared;
+            k.bind(enc, .norm, .{ h, scale.buffer, normalized, projected });
+            const head: u32 = @intFromBool(first);
+            enc.setBytes(std.mem.asBytes(&head), 4);
+            enc.dispatchGroups(.{ .width = h.rows * 4 }, .{ .width = 32 });
+            enc.barrier();
+        }
+
+        pub fn combine(k: *const Self, enc: M.ComputeEncoder, high: anytype, normalized: anytype, mixed: anytype, first: bool) !void {
+            try shape(high, high.rows, 8192, .bf16);
+            try shape(normalized, high.rows, 8192, .f32);
+            try shape(mixed, high.rows, 2048, .bf16);
+            k.bind(enc, .combine, .{ high, normalized, mixed });
+            const head: u32 = @intFromBool(first);
+            enc.setBytes(std.mem.asBytes(&head), 3);
+            run(enc, high.rows * 2048);
+        }
+
+        pub fn inject(k: *const Self, enc: M.ComputeEncoder, h: anytype, branch: anytype, injection: anytype, first: bool) !void {
+            try shape(h, h.rows, 8192, .f32);
+            if (branch.kind == .i32) return error.Clef2MetalShape;
+            try shape(branch, h.rows, 2048, branch.kind);
+            try shape(injection, h.rows, 4, .bf16);
+            k.bind(enc, .inject, .{ h, branch, injection });
+            const mode = [_]u32{ @intFromBool(first), @intFromBool(branch.kind == .f32) };
+            enc.setBytes(std.mem.asBytes(&mode), 3);
+            run(enc, h.rows * 8192);
+        }
+
+        pub fn routePipeline(k: *const Self) M.Pipeline {
+            return k.pipes[@backingInt(Op.route)];
+        }
+
+        pub fn experts(k: *const Self, enc: M.ComputeEncoder, routed: anytype, weights: anytype, shared: anytype, gate: anytype, y: anytype) !void {
+            try shape(routed, y.rows, 8 * 2048, .bf16);
+            try shape(weights, y.rows, 8, .bf16);
+            try shape(shared, y.rows, 2048, .bf16);
+            try shape(gate, y.rows, 1, .bf16);
+            try shape(y, y.rows, 2048, .f32);
+            k.bind(enc, .experts, .{ routed, weights, shared, gate, y });
+            run(enc, y.rows * 2048);
+        }
+
+        pub fn ple(k: *const Self, enc: M.ComputeEncoder, w: anytype, state: anytype, layer: usize, kv: anytype, h: anytype, delta: anytype, normalized: anytype, last: bool) !void {
+            try shape(kv, h.rows, 10240, .bf16);
+            try shape(h, h.rows, 8192, .f32);
+            try shape(delta, h.rows, 8192, .f32);
+            try shape(normalized, h.rows, 8192, .bf16);
+            const slot = state.layout.layers[layer].ple;
+            const tail = try state.current(slot);
+            const next = try state.rowSpan(slot);
+            const stride: u64 = if (last) 0 else state.layout.state_bytes / 2;
+            if (tail.len < 9 * 8192 * 2 or next.len < 9 * 8192 * 2 + (h.rows - 1) * stride * 2 or
+                w.key_norm.buffer.length() < 8192 * 4 or w.query_norm.buffer.length() < 8192 * 4 or
+                w.conv_norm.buffer.length() < 8192 * 4 or w.conv.length() < 4 * 8192 * 4) return error.Qwen4PleBuffer;
+            k.bind(enc, .ple_gate, .{ kv, h, w.key_norm.buffer, w.query_norm.buffer, w.conv_norm.buffer, delta, normalized });
+            enc.dispatchGroups(.{ .width = h.rows * 4 }, .{ .width = 32 });
+            enc.barrier();
+            k.bind(enc, .ple_conv, .{ tail, normalized, w.conv, delta, h, next });
+            enc.setBytes(std.mem.asBytes(&stride), 6);
+            enc.dispatchThreads(.{ .width = 8192, .height = h.rows }, .{ .width = 128 });
+            enc.barrier();
+        }
+    };
+}
+
+test "Clef-2 Metal locks carry kernels to the expected hidden, lexical and expert shapes" {
+    const cfg = @import("config.zig");
+    var problem = cfg.Problem{};
+    var c = try cfg.parse(std.testing.allocator, @embedFile("fixtures/ultra-pinned.json"), &problem);
+    defer c.deinit();
+    try check(&c);
+    c.hidden = 4096;
+    try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
+    c.hidden = 2048;
+    c.ple[1] = false;
+    try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
+    c.ple[1] = true;
+    c.top_k = 4;
+    try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
+    c.top_k = 8;
+    c.quant.mode = .exl3;
+    try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
+}
+
+test "Clef-2 Metal commits a 64-row tile and a one-row tail using one recurrent frame" {
+    const cfg = @import("config.zig");
+    const fixture = @import("state_test.zig");
+    const t = std.testing;
+    var problem = cfg.Problem{};
+    var c = try cfg.parse(t.allocator, @embedFile("fixtures/tiny-dense.json"), &problem);
+    defer c.deinit();
+    c.context = tile_rows + 1;
+    var backend = fixture.Backend{};
+    var state = try @import("state.zig").State(fixture.Backend).open(t.allocator, &backend, &c, c.context, 16, std.math.maxInt(u64));
+    defer state.close() catch unreachable;
+    try state.reset();
+    const ids: [tile_rows + 1]u32 = @splat(1);
+    try t.expectError(error.Qwen4StateCapacity, state.begin(tile_rows));
+    const layer = state.layout.layers[0];
+    for ([_][]const u32{ ids[0..tile_rows], ids[tile_rows..] }) |piece| {
+        try state.beginMode(piece.len, true);
+        for ([_]@import("state_layout.zig").Range{ layer.conv, layer.recurrent, layer.ple }) |slot| {
+            try t.expectEqual(slot.bytes, (try state.rowSpan(slot)).len);
+        }
+        try fixture.complete(&state, piece);
+        if (piece.len == tile_rows) try t.expectError(error.Qwen4StatePhase, state.keep(16));
+        try state.keep(piece.len);
+        const frame = try state.current(layer.recurrent);
+        try t.expectEqual(@as(u8, @intCast(16 + piece.len)), frame.buffer[frame.offset]);
+    }
+    try t.expectEqualSlices(u32, &ids, state.history());
+}
