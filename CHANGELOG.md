@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **QTIP 3.25-bpw bitshift-trellis host reference (Fixes #7907):** Carries #7908 adding the bounded `qtip325` host reference codec and `test-qtip325-host` suite (thanks to @joshuaswarren).
 
+
+
 - Add opt-in Qwen4 sparse-index state framing (`TF_QWEN4_SSD_SPARSE_STATE`) for exact SSD prompt cache images with strict tag/CRC/SHA-256 validation.
 
 - **CUDA EXL3 decode (#8050):** Add Hopper+ L2 eviction hints to EXL3 decode GEMM/GEMV loads so single-use trellis weight streams do not pollute L2 while reused activations stay resident. Thanks to @micachi.
