@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Initial draw drain and Metal completion fence:** Drains replaced/failed initial draw handles cleanly in `core/lanes/open.zig` and adds an acquire memory fence after observed Metal command completion in GLM `finish_boundary.zig`.
+
 - **`vulkan_tf` exact compute/buffer hardening (`FX112`):** vulkan_tf: keep short ByteLevel BPE scratch on the stack.
 
 - Add opt-in Qwen4 Metal GPU-resident keyed-noise coupled sampled verification (`TF_QWEN4_COUPLED_VERIFY`, default off) with kernel contracts and opt-in admission accounting.
@@ -13,6 +15,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - **Day-0 `minicpm5_moe` format, TFQ6 sidecar validator, and host reference:** Adds `MiniCPM5-15B-A2.5B-TFQ-4.50` config/sidecar validation, fit planning, host reference/oracle, and structured admission diagnostics.
 
 - Add per-pool reserved verify sink rows and opt-in `TF_VERIFY_SINK_AUDIT` NaN/Inf canary and SHA-256 live-page audit with strict startup refusal while unwired.
+
+
 
 
 
