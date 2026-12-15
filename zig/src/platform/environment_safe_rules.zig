@@ -2,6 +2,7 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_QWEN4_GODMODE_S2", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; experimental M5 TFP6 multi-row int8 NAX experts and optional fused router/writeback; not device-qualified exact)" },
     .{ .name = "TF_CUDA_PEER_FORCE_HOST", .scope = .cuda, .kind = .flag, .blank_default = false, .trim = "", .forms = "0 or 1 (default 0; 1 disables NCCL P2P and CUDA IPC inboxes; integrity verification remains mandatory)" },
     .{ .name = "TF_CUDA_PEER_TIMEOUT_MS", .scope = .cuda, .kind = .u64, .blank_default = false, .trim = "", .min = 1000, .max = 300000, .forms = "whole milliseconds from 1000 to 300000 (default 120000; peer integrity admission deadline)" },
     .{ .name = "TF_EXL3_METAL_SMALL_M", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (share EXL3 row-tile weights for 2 to 32 unrouted rows, default 0)" },

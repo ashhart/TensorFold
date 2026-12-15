@@ -11,3 +11,18 @@ pub const source = @embedFile(sources ++ "tfq6.metal") ++
 pub const block_source = source ++ @embedFile("metal_tfq6_blocks.metal");
 /// q4_route and q4_mix with the one-threadgroup router and the check kernels, under MLX's language.
 pub const group_source = @import("limits_sources.zig").moe_source ++ @embedFile("moe_route_group.metal");
+
+/// Experimental Slice 2 routing, isolated from the default library.
+pub const slice2_group_source = group_source ++
+    @embedFile("moe_route_group_s2_1.metal") ++
+    @embedFile("moe_route_group_s2_2.metal") ++
+    @embedFile("moe_route_group_s2_3.metal") ++
+    @embedFile("moe_route_group_s2_4.metal") ++
+    @embedFile("moe_route_group_s2_5.metal") ++
+    @embedFile("moe_route_group_s2_bucket.metal");
+/// The reference NAX int8 path and Wave 11B fused reduction, under Metal 4 only.
+pub const slice2_source = source ++
+    @embedFile("metal_tfq6_nax_mr.metal") ++
+    @embedFile("metal_tfq6_nax_mr_gu.metal") ++
+    @embedFile("metal_tfq6_nax_mr_down.metal") ++
+    @embedFile("metal_tfq6_nax_mr_mix.metal");

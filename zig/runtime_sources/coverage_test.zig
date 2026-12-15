@@ -285,3 +285,7 @@ test "Metal runtime source coverage: simulated macOS 26 and 27 gate tensor-unit 
 test "Metal runtime source emitter argument contracts" {
     _ = inventory.emit_args;
 }
+
+test "Metal runtime source coverage: Qwen4 Slice 2 manifest contracts" {
+    _ = @import("qwen4_slice2_test.zig");
+}
