@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added explicit DFS stack bounds checking in `mlx_tf` `tree_steps`.
+
 - Fixed `Host.round` tie-to-even rounding for negative half-integers in `vulkan_tf`.
 
 - **Vulkan greedy negative-control subgroup fold:** Adds a capability-gated 1-barrier subgroup reduction variant for `contract_controls_greedy.comp` while keeping production finite scanning unchanged.
