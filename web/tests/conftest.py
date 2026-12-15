@@ -30,3 +30,12 @@ else:
         """FastAPI's test client is a local caller named testserver."""
 
         monkeypatch.setattr(server, "LOOPBACK_NAMES", server.LOOPBACK_NAMES | {"testserver"})
+
+    @pytest.fixture(autouse=True)
+    def _no_discrete_card(monkeypatch):
+        """The memory panel's card row and AMD detection read the real machine; tests see neither unless they set it."""
+
+        from tensorfold_web import machine
+
+        monkeypatch.setattr(machine, "card_memory", lambda _m: None)
+        monkeypatch.setattr(machine, "SYSFS", machine.Path("/nonexistent-sysfs"))
