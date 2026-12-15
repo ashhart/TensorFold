@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA scratch wait-before-free & Metal image preflight:** Proves CUDA context completion before freeing old scratch buffers on growth and validates GLM Metal images before clearing spans.
+
 - **Vulkan TF (#8145):** collapse buildArgmaxF32 9-barrier tree to 1-barrier subgroup reduction.
 
 - **`vulkan_tf` vulkan-tf-nf52-b:** fix(vulkan_tf): guard empty SparseDist sampling and.
