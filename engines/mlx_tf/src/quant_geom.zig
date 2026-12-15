@@ -41,7 +41,8 @@ fn sbElemBytes(dt: st.DType) ?usize {
 }
 
 fn checkSpan(t: st.Tensor, elem_bytes: usize) st.Error!void {
-    const need = std.math.mul(usize, t.elemCount(), elem_bytes) catch return error.InvalidCheckpoint;
+    const count = try t.checkedElemCount();
+    const need = std.math.mul(usize, count, elem_bytes) catch return error.InvalidCheckpoint;
     if (t.bytes.len != need) return error.InvalidCheckpoint;
 }
 
@@ -54,11 +55,11 @@ pub fn checkQuantWeight(w: st.Tensor, sc: st.Tensor, bi: st.Tensor) st.Error!Geo
     if (rows == 0 or packed_cols == 0) return error.InvalidCheckpoint;
     try checkSpan(w, 4);
 
-    if (sc.rank == 0 or bi.rank == 0) return error.InvalidCheckpoint;
+    if (sc.rank == 0 or bi.rank == 0 or sc.rank > sc.shape.len or bi.rank > bi.shape.len) return error.InvalidCheckpoint;
     const groups = sc.shape[sc.rank - 1];
     if (groups == 0 or bi.shape[bi.rank - 1] != groups) return error.InvalidCheckpoint;
     const need_sb = std.math.mul(usize, rows, groups) catch return error.InvalidCheckpoint;
-    if (sc.elemCount() < need_sb or bi.elemCount() < need_sb) return error.InvalidCheckpoint;
+    if ((try sc.checkedElemCount()) < need_sb or (try bi.checkedElemCount()) < need_sb) return error.InvalidCheckpoint;
     try checkSpan(sc, sbElemBytes(sc.dtype) orelse return error.InvalidCheckpoint);
     try checkSpan(bi, sbElemBytes(bi.dtype) orelse return error.InvalidCheckpoint);
 
@@ -248,4 +249,23 @@ test "published quantized vision checkpoint triples recover real geometry" {
         try std.testing.expectEqual(p.sb_shape[1] * 64, g.k_dim);
         try std.testing.expectEqual(p.w_shape[0] * p.sb_shape[1] * 64, g.out_len);
     }
+}
+
+test "checkQuantWeight refuses overflowing shapes and out-of-range rank" {
+    const max = std.math.maxInt(usize);
+    var w_buf: [2 * 8 * 4]u8 = @splat(0);
+    var sb_buf: [2 * 1 * 2]u8 = @splat(0);
+    const ok_w = tOf(.u32, &.{ 2, 8 }, &w_buf);
+    const ok_sb = tOf(.bf16, &.{ 2, 1 }, &sb_buf);
+
+    const ovf_w = tOf(.u32, &.{ max, 2 }, &w_buf);
+    try std.testing.expectError(error.InvalidCheckpoint, checkQuantWeight(ovf_w, ok_sb, ok_sb));
+
+    const ovf_sb = tOf(.bf16, &.{ max, 2, 1 }, &sb_buf);
+    try std.testing.expectError(error.InvalidCheckpoint, checkQuantWeight(ok_w, ovf_sb, ok_sb));
+    try std.testing.expectError(error.InvalidCheckpoint, checkQuantWeight(ok_w, ok_sb, ovf_sb));
+
+    const bad_rank_sb = st.Tensor{ .bytes = &sb_buf, .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 7 };
+    try std.testing.expectError(error.InvalidCheckpoint, checkQuantWeight(ok_w, bad_rank_sb, ok_sb));
+    try std.testing.expectError(error.InvalidCheckpoint, checkQuantWeight(ok_w, ok_sb, bad_rank_sb));
 }
