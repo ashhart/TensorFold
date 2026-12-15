@@ -84,6 +84,10 @@ pub const DFlashConfig = struct {
         }
         parseTargetLayers(root, &cfg);
         cfg.trained_block = @min(getU32(root, "trained_block_size", cfg.block_size), cfg.block_size);
+        // The tap ring takes `% window_size` and `win - 1`: a zero window divides by zero or underflows.
+        if (cfg.window_size == 0) return error.InvalidConfig;
+        // A block is the pending token and `block_size - 1` masks: a zero block underflows that count.
+        if (cfg.block_size == 0) return error.InvalidConfig;
         return cfg;
     }
 };
@@ -161,4 +165,37 @@ test "drafter config out-of-range numeric fields fall back instead of panicking"
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"hidden_size\":5000000000,\"target_layer_ids\":[5000000000]}" });
     const loaded = try DFlashConfig.load(a, dir);
     try std.testing.expectEqual((DFlashConfig{}).hidden_size, loaded.hidden_size);
+}
+
+test "drafter config refuses a zero ring window or block size before the drafter divides or underflows by it" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    // Each body sets one zero size that `% window_size`, `win - 1` or `block_size - 1` would trip on.
+    const bad = [_][]const u8{
+        "{\"sliding_window\":0}",
+        "{\"window_size\":0}",
+        "{\"block_size\":0}",
+        "{\"dflash_config\":{\"block_size\":0}}",
+        "{\"sliding_window\":0.5,\"block_size\":16}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expectError(error.InvalidConfig, DFlashConfig.load(a, dir));
+    }
+
+    // Positive sizes, and a null window that keeps the default, load as before.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"sliding_window\":1,\"block_size\":1}" });
+    const tiny = try DFlashConfig.load(a, dir);
+    try std.testing.expectEqual(@as(u32, 1), tiny.window_size);
+    try std.testing.expectEqual(@as(u32, 1), tiny.block_size);
+    try std.testing.expectEqual(@as(u32, 1), tiny.trained_block);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"sliding_window\":null,\"dflash_config\":{\"block_size\":16}}" });
+    const usual = try DFlashConfig.load(a, dir);
+    try std.testing.expectEqual((DFlashConfig{}).window_size, usual.window_size);
+    try std.testing.expectEqual(@as(u32, 16), usual.block_size);
 }
