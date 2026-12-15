@@ -235,3 +235,12 @@ test "Metal capabilities: open refuses unsupported --variant, --drafter and --vi
     try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = "qwen4_exp", .recall = true }, &why)) == null);
     try std.testing.expectStringStartsWith(why, "--recall drafts from a record in the lane engine's rounds;");
 }
+
+test "d512 osplit startup: the Metal open refuses TF_CUDA_PREFILL_D512_OSPLIT before checkpoint or device work" {
+    try @import("d512_osplit_open_test.zig").check(open, .{ .dir = "missing-d512-osplit", .model_type = "lfm2_moe", .slide = true }, @import("sys").d512_osplit.unwired("Metal"), "--slide: lfm2_moe");
+    try @import("d512_osplit_open_test.zig").check(openFlashNext, .{ .dir = "missing-d512-osplit", .model_type = "qwen4_exp", .slide = true }, @import("sys").d512_osplit.unwired("Metal"), "--slide");
+}
+
+test "d512 osplit startup: ordinary Flash Next open refuses before its missing checkpoint" {
+    try @import("d512_osplit_open_test.zig").check(openFlashNext, .{ .dir = "missing-d512-osplit", .model_type = "qwen4_exp" }, @import("sys").d512_osplit.unwired("Metal"), "the native Flash Next engine cannot admit");
+}

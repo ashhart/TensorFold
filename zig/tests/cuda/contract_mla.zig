@@ -214,6 +214,8 @@ pub const Group = struct {
     rows: [entries.len]Rows = undefined,
     projs: [proj_k.entries.len]proj_k.Proj = undefined,
     chunks: [chunks_k.forms.len]chunks_k.Chunks = undefined,
+    osplit: [4]chunks_k.Chunks = undefined,
+    osplit_count: usize = 0,
 
     /// `merge`: glm_glue's tf_glm_merge, which turns the chunk partials into the rows the reference checks.
     pub fn create(a: std.mem.Allocator, gpu: check.Gpu, s: cuda.Stream, merge: cuda.Function, kernels: *std.ArrayList(g.Kernel)) !*Group {
@@ -232,14 +234,27 @@ pub const Group = struct {
             try mod.function("tf_mla_merge_sink"),
         };
         for (fs[4..6]) |f| try f.allowDynamicShared(cuda.mla.chunksSmem(cuda.mla.heads_tile));
+        const sm = try gpu.ctx.capability();
+        const osplit_fn: ?cuda.Function = if (sm == 120 or sm == 121) try mod.function(cuda.mla.osplit.symbol) else null;
+        if (osplit_fn) |f| try f.allowDynamicShared(cuda.mla.osplit.smem());
+        const before = kernels.items.len;
+        errdefer kernels.shrinkRetainingCapacity(before);
         const self = try a.create(Group);
+        errdefer a.destroy(self);
         self.* = .{ .a = a, .mod = mod };
         for (&self.rows, entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = fs[@intFromBool(e.kind == .rope)] };
         for (&self.projs, proj_k.entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = fs[if (e.kind == .expand) (if (e.dv == 256) 8 else 3) else if (e.nope == 192) 7 else 2] };
         for (&self.chunks, chunks_k.forms) |*x, form| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .f = fs[4], .merge = merge, .fault = form.fault, .split = if (form.split) .{ fs[5], fs[6] } else null, .sink = if (form.sink) fs[9] else null };
+        if (osplit_fn) |f| {
+            for (&self.osplit, [_]chunks_k.Fault{ .none, .zero_nonfinite, .write_input, .scale }) |*x, fault| {
+                x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .f = fs[4], .osplit_fn = f, .merge = merge, .fault = fault };
+            }
+            self.osplit_count = self.osplit.len;
+        }
         for (&self.rows) |*x| try kernels.append(a, x.kernel());
         for (&self.projs) |*x| try kernels.append(a, x.kernel());
         for (&self.chunks) |*x| try kernels.append(a, x.kernel());
+        for (self.osplit[0..self.osplit_count]) |*x| try kernels.append(a, x.kernel());
         return self;
     }
 
@@ -247,6 +262,7 @@ pub const Group = struct {
         for (&self.rows) |*x| x.deinit();
         for (&self.projs) |*x| x.deinit();
         for (&self.chunks) |*x| x.deinit();
+        for (self.osplit[0..self.osplit_count]) |*x| x.deinit();
         self.mod.unload();
         self.a.destroy(self);
     }

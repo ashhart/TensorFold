@@ -314,6 +314,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CUDA_HOST_WFE` | release, tool, test | other |
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |
+| `TF_CUDA_PREFILL_D512_OSPLIT` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
 | `TF_CUDA_QWEN_PROMPT_STAGES2` | release, tool, test | other |
 | `TF_CUDA_ROUND_CONDITIONS` | release, tool, test | logs-content |

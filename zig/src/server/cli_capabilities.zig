@@ -195,3 +195,11 @@ test "TFQ3 row signs: capabilities describe ABSOLUTE and the unmarked row limit"
     try std.testing.expectEqual(@as(i64, 1), decl.object.get("absolute").?.integer);
     try std.testing.expectEqual(@as(i64, 16384), decl.object.get("glm_nonmoe_unmarked_max_rows").?.integer);
 }
+
+test "capability audit: common D512 setting is declared once on every target" {
+    var count: usize = 0;
+    for (cli.env) |name| if (std.mem.eql(u8, name, "TF_CUDA_PREFILL_D512_OSPLIT")) {
+        count += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 1), count);
+}

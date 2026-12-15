@@ -184,6 +184,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | --- | --- | --- |
 | inkling2 | `INKLING2_LOAD_LIMIT_GB` | Operational residency and context memory cap in native/inkling2.zig; changes admission and budgets, never kernel arithmetic |
 | inkling2 | `TENSORFOLD_CUDA_KERNELS` | Global CUDA kernel-source override rejected by the Inkling native engine, not an Inkling family path selector |
+| inkling2 | `TF_CUDA_PREFILL_D512_OSPLIT` | Selects ERNIE 5.5's and full GLM-5.3's 32-head MLA prompt tiles only; this family's open refuses it at startup. |
 | inkling2 | `TF_EXL3_DISP` | Logs EXL3 dispatch and barrier totals; execution path unchanged. |
 | inkling2 | `TF_EXPLAIN` | Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged. |
 | inkling2 | `TF_INK2_PROF` | Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path. |
@@ -214,6 +215,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_COST_KEY_TRACE` | Cost-key component logging only. |
 | qwen35 | `TF_CUDA_DEVICE` | Physical CUDA device ordinal, not an alternative kernel implementation. |
 | qwen35 | `TF_CUDA_POOL_AFTER_WARMUP` | Idle DFlash pool resize/rollback resource lifecycle, not an arithmetic path selector. |
+| qwen35 | `TF_CUDA_PREFILL_D512_OSPLIT` | Selects ERNIE 5.5's and full GLM-5.3's 32-head MLA prompt tiles only; this family's CUDA open refuses it at startup. |
 | qwen35 | `TF_CUDA_PREFILL_TRACE` | Prompt-stage ledger recording only; does not select a different kernel. |
 | qwen35 | `TF_CUDA_SCHED` | Host-thread GPU wait policy only; no model kernel arithmetic is selected. |
 | qwen35 | `TF_EXPLAIN` | Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged. |

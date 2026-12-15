@@ -176,6 +176,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     @import("flashnext_reach.zig").wire(b, b.graph.host, body_tests, coreModule(b, b.graph.host));
     b.step("check-hip-kernel-tests-host", "Compile actual gfx942 model-free test bodies with inert images, without GPU execution").dependOn(&b.addTest(.{ .root_module = body_tests }).step);
 
+    @import("mla_osplit_host.zig").step(b).dependOn(&b.addRunArtifact(b.addTest(.{ .name = "d512-osplit-hip", .root_module = host.native, .filters = &.{"d512 osplit startup:"} })).step);
     b.step("test-environment-hip-host", "Named HIP budget refusals without GPU work").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.hip, .filters = &.{ "HIP environment:", "a carve-out needs the card" } })).step);
     b.step("test-slide-hip-host", "Unsupported HIP learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{"slide admission:"} })).step);
     const blas_host = b.addRunArtifact(b.addTest(.{ .root_module = host.hip, .filters = &.{ "HIP BLAS:", "HIP fixed BLAS:", "HIP convolution:", "HIP AOTriton:" } }));

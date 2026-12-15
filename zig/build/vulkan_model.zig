@@ -72,6 +72,7 @@ pub fn steps(
         },
     }) });
     all.dependOn(&b.addRunArtifact(native_tests).step);
+    @import("mla_osplit_host.zig").step(b).dependOn(&b.addRunArtifact(b.addTest(.{ .name = "d512-osplit-vulkan", .root_module = native_tests.root_module, .filters = &.{"d512 osplit startup:"} })).step);
     // A file-local root discovers tests; a separate imported module does not.
     const family_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/qwen3_5/vulkan_test.zig"),

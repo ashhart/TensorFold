@@ -459,6 +459,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "qwen-mt2-paged")) return @import("contract_qwen_mt2_paged.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "qwen-prompt-split")) return @import("contract_qwen_prompt_split.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "qwen-prompt-coop")) return @import("contract_qwen_prompt_coop.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "mla-osplit")) return @import("contract_mla_osplit.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "qwen-merge-wide")) return @import("contract_qwen_merge_wide.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "qwen-shared-prefix")) return @import("contract_qwen_shared_prefix.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "qwen-norm-shift")) return @import("qwen_norm_shift_tests.zig").run(gpu);

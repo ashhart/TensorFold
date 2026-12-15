@@ -10,6 +10,8 @@ const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
 const Args = launch_.Args;
+/// TF_CUDA_PREFILL_D512_OSPLIT's 32-head chunk tiles and their planner.
+pub const osplit = @import("mla_osplit.zig");
 
 /// The widths the kernels are built for: the latent, the nope and value heads, the roped columns.
 pub const latent_width = 512;
@@ -77,6 +79,8 @@ pub const Mla = struct {
     gate_fn: Function,
     expand_v_256_fn: Function,
     merge_sink_fn: Function,
+    /// tf_mla_chunks_osplit_r32, only when TF_CUDA_PREFILL_D512_OSPLIT=1 (the opener refused it off sm_120/121).
+    osplit_fn: ?Function = null,
 
     pub fn load(d: *const Driver) !Mla {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -94,9 +98,11 @@ pub const Mla = struct {
             .gate_fn = try mod.function("tf_mla_gate"),
             .expand_v_256_fn = try mod.function("tf_mla_expand_v_256"),
             .merge_sink_fn = try mod.function("tf_mla_merge_sink"),
+            .osplit_fn = if (try @import("sys").environment.read(bool, "TF_CUDA_PREFILL_D512_OSPLIT", false)) try mod.function(osplit.symbol) else null,
         };
         try m.chunks_fn.allowDynamicShared(chunksSmem(heads_tile));
         try m.chunks_split_fn.allowDynamicShared(chunksSmem(heads_tile));
+        if (m.osplit_fn) |f| try f.allowDynamicShared(osplit.smem());
         return m;
     }
 
@@ -154,7 +160,10 @@ pub const Mla = struct {
         if (rows == 0 or nch == 0) return;
         var a: Args = .{};
         inline for (.{ qa, cache, pos, on.tokens, on.counts, p.po, p.pm, p.pl, i64of(rows), i64of(heads), i64of(on.w), scale, @as(c_int, @intFromBool(on.sparse)), on.pt, i64of(on.ps) }) |v| a.add(v);
-        try launch_.launch(m.chunks_fn, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) }, .block = .{ .x = 256 }, .shared = chunksSmem(heads_tile) }, s, &a);
+        const form = osplit.plan(m.osplit_fn != null, rows, heads);
+        const g = osplit.grid(form, rows, heads, nch);
+        const f, const shared = if (form == .osplit) .{ m.osplit_fn.?, osplit.smem() } else .{ m.chunks_fn, chunksSmem(heads_tile) };
+        try launch_.launch(f, .{ .grid = .{ .x = g[0], .y = g[1], .z = g[2] }, .block = .{ .x = 256 }, .shared = shared }, s, &a);
     }
 
     /// The chunk tiles over a split cache: this rank's `nch` chunks (chunk z * world + rank of the positions) into `p`.
@@ -199,6 +208,12 @@ test "mla: the roped chunk tiles fit the 99 KiB a GB10 block may take, and other
         try geometry(x[0], x[1], x[2], x[3]);
     for ([_][4]usize{ .{ 256, 128, 128, 64 }, .{ 512, 160, 128, 64 }, .{ 512, 128, 192, 64 }, .{ 512, 128, 512, 64 }, .{ 512, 128, 128, 32 } }) |x|
         try std.testing.expectError(error.MlaGeometry, geometry(x[0], x[1], x[2], x[3]));
+}
+
+test "d512 osplit plan: the default chunk launch keeps r16's grid and bytes; the 32-head form halves the head tiles" {
+    try std.testing.expectEqual(osplit.grid(.r16, 9, 128, 3), [3]u32{ 9, cdiv(128, heads_tile), 3 });
+    try std.testing.expectEqual(osplit.Form.r16, osplit.plan(false, 9, 128));
+    try std.testing.expect(osplit.smem() <= 99 * 1024);
 }
 
 test "mla: ropeFreqs is theta^(-2i / 64) within an fp32 ulp at i = 1 and 31, against float64's exp and log" {

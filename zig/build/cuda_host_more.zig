@@ -115,6 +115,10 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const cli_run = b.addRunArtifact(b.addTest(.{ .root_module = cli }));
     const cli_feedback = b.addRunArtifact(b.addTest(.{ .root_module = cli, .filters = &.{"the decode feedback switch"} }));
     if (b.top_level_steps.get("test-cuda-decode-feedback-host")) |feedback| feedback.step.dependOn(&cli_feedback.step);
+    @import("mla_osplit_host.zig").step(b).dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cli, .filters = &.{"d512 osplit startup:"} })).step);
+    const osplit_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_mla_chunks.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } });
+    @import("mla_osplit_host.zig").step(b).dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = osplit_contract, .filters = &.{"d512 osplit contract:"} })).step);
+
     const models_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     models_cli.root_source_file = b.path("zig/src/cli/models.zig");
     const models_run = b.addRunArtifact(b.addTest(.{ .root_module = models_cli }));

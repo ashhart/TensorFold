@@ -481,6 +481,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
         b.step("test-lfm3-xpu-refusal-host", "The XPU open refuses LFM3's ModelOpt NVFP4 and block FP8 exports by name, without devices").dependOn(&lfm3_refusal.step);
         step.dependOn(&lfm3_refusal.step);
         const fn_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"flashnext drafter refusal:"} }));
+        @import("mla_osplit_host.zig").step(b).dependOn(&b.addRunArtifact(b.addTest(.{ .name = "d512-osplit-xpu", .root_module = sources, .filters = &.{"d512 osplit startup:"} })).step);
         b.step("test-flashnext-xpu-drafter-refusal-host", "The XPU open refuses an external drafter for Flash Next before checkpoint or device access").dependOn(&fn_refusal.step);
         step.dependOn(&fn_refusal.step);
         b.step("test-slide-xpu-host", "Unsupported XPU learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"slide admission:"} })).step);

@@ -86,3 +86,7 @@ test "draft sources: HIP Flash Next checkpoint head and explicit zero" {
     try check(b.facts(), null, true, false);
     try expectKv(null, b.facts().draft_kv);
 }
+
+test "d512 osplit startup: the HIP open refuses TF_CUDA_PREFILL_D512_OSPLIT before checkpoint or device work" {
+    try @import("d512_osplit_open_test.zig").check(@import("hip.zig").open, .{ .dir = "missing-d512-osplit", .model_type = "qwen3_5", .slide = true }, @import("sys").d512_osplit.unwired("HIP"), "--slide: qwen3_5");
+}

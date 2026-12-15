@@ -2246,6 +2246,11 @@
       "name": "TF_X_DECODE_FEEDBACK",
       "kind": "environment",
       "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path."
+    },
+    {
+      "name": "TF_CUDA_PREFILL_D512_OSPLIT",
+      "kind": "environment",
+      "reason": "Selects ERNIE 5.5's and full GLM-5.3's 32-head MLA prompt tiles only; this family's CUDA open refuses it at startup."
     }
   ]
 }

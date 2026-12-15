@@ -206,8 +206,23 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("{s}\n", .{why});
         return 2;
     }
-    const device = try deviceOrdinal(opts.device, init.environ_map.get("TF_CUDA_DEVICE"));
-    var driver = try cuda.Driver.open();
+    const DeviceStart = struct {
+        flag: ?u32,
+        env: ?[]const u8,
+        device: u32 = 0,
+        driver: cuda.Driver = undefined,
+        pub fn run(start: *@This()) !void {
+            start.device = try deviceOrdinal(start.flag, start.env);
+            start.driver = try cuda.Driver.open();
+        }
+    };
+    var start: DeviceStart = .{ .flag = opts.device, .env = init.environ_map.get("TF_CUDA_DEVICE") };
+    if (try @import("cuda_d512_start.zig").admit(init.arena.allocator(), init.environ_map, &start)) |why| {
+        std.debug.print("{s}\n", .{why});
+        return 2;
+    }
+    const device = start.device;
+    var driver = start.driver;
     defer driver.close();
     var ctx = try cuda.Context.init(&driver, @intCast(device));
     defer ctx.deinit();
@@ -455,4 +470,8 @@ test "the device ordinal comes from --device, then TF_CUDA_DEVICE, else 0" {
     try std.testing.expectEqual(@as(u32, 0), try deviceOrdinal(null, null));
     try std.testing.expectEqual(@as(u32, 0), try deviceOrdinal(null, ""));
     try std.testing.expectError(error.InvalidEnvironment, @import("sys").environment.parse("TF_CUDA_DEVICE", "4294967296"));
+}
+
+test {
+    _ = @import("cuda_d512_start.zig");
 }

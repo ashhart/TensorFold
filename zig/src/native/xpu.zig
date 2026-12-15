@@ -226,6 +226,7 @@ fn biasCorrEnvEnabled() bool {
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (try @import("sys").d512_osplit.refused(a, "XPU", problem)) return null;
     const settings = @import("sys").environment;
     if (try settings.refusal(a, settings.Process{}, .{ .xpu = true })) |why| {
         problem.* = why;

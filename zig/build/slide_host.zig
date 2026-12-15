@@ -21,6 +21,7 @@ pub fn metal(b: *std.Build, m: anytype) void {
     native.addImport("drama3", drama);
     native.addImport("core", core);
     native.addImport("tokenizer", tokenizer);
+    @import("mla_osplit_host.zig").step(b).dependOn(&b.addRunArtifact(b.addTest(.{ .name = "d512-osplit-metal", .root_module = native, .filters = &.{"d512 osplit startup:"} })).step);
     b.step("test-slide-metal-host", "Metal learning admission and registration without shaders or devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{ "slide admission:", "Metal learner:" } })).step);
     b.step("test-dory-metal-refusal-host", "Dory Metal option refusals and single model release, without shaders or devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"dory Metal refusal"} })).step);
     const fixtures = b.createModule(.{ .root_source_file = b.path("zig/nemotron_living_host.zig"), .target = target, .link_libc = true, .imports = &.{.{ .name = "living", .module = m.living }} });
