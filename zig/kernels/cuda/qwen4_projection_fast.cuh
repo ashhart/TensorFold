@@ -232,6 +232,66 @@ __device__ __forceinline__ void tf_wo_c_spec_rows_run(
     }
 }
 
+// MLX8 rows: one 32-bit load per lane per 128 bytes, shuffled so each lane still owns k = first + lane + 32 * j.
+template<int RM, int CONTROL>
+__device__ __forceinline__ void tf_wo_c_mlx8_rows_run(
+    const unsigned short* x, const unsigned char* w, const unsigned char* s, const unsigned char* b,
+    unsigned short* out, TfWeightOnly p, int repetition) {
+    const int lane = int(threadIdx.x & 31u);
+    const int sg = int(threadIdx.x >> 5);
+    const int warps = int(blockDim.x >> 5);
+    const int col = int(blockIdx.x) * warps + sg;
+    const int row0 = int(blockIdx.y) * RM;
+    if (col >= p.n || row0 >= p.rows) return;
+    const unsigned char* w_col = w + (TF_INDEX)col * (TF_INDEX)p.k;
+    if ((p.k & 3) != 0 || (p.group & 31) != 0 || (reinterpret_cast<unsigned long long>(w_col) & 3ull) != 0) {
+        tf_wo_c_spec_rows_run<2, RM, CONTROL>(x, w, s, b, out, p, repetition);
+        return;
+    }
+    float total[RM];
+#pragma unroll
+    for (int r = 0; r < RM; ++r) total[r] = 0.0f;
+    const int step_g = p.group;
+    for (int first = 0; first < p.k; first += step_g) {
+        const int end = first + step_g < p.k ? first + step_g : p.k;
+        const TF_INDEX grp = (TF_INDEX)col * (TF_INDEX)(p.k / step_g) + (TF_INDEX)(first / step_g);
+        const float sc = tf_wo_meta(s, grp, p.scale_kind);
+        const float bi = tf_wo_meta(b, grp, p.scale_kind);
+        float sum[RM];
+#pragma unroll
+        for (int r = 0; r < RM; ++r) sum[r] = 0.0f;
+        for (int base = first; base < end; base += 128) {
+            const int at = base + 4 * lane;
+            const unsigned int word = at < end ? *reinterpret_cast<const unsigned int*>(w_col + at) : 0u;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const unsigned int held = __shfl_sync(0xffffffffu, word, 8 * j + (lane >> 2));
+                const int k = base + 32 * j + lane;
+                if (k >= end || (CONTROL == 3 && k == p.k - 1)) continue;
+                const float weight = TF_FMA(float((held >> (8 * (lane & 3))) & 0xffu), sc, bi);
+#pragma unroll
+                for (int r = 0; r < RM; ++r) {
+                    const int rr = (row0 + r < p.rows) ? (row0 + r) : (p.rows - 1);
+                    const float a = tf_wo_bf(x[(TF_INDEX)rr * (TF_INDEX)p.k + (TF_INDEX)k]);
+                    sum[r] = __fmaf_rn(a, weight, sum[r]);
+                    if (CONTROL == 4) sum[r] = tf_wo_bf(tf_wo_round(sum[r]));
+                }
+            }
+        }
+#pragma unroll
+        for (int r = 0; r < RM; ++r) {
+            const float partial = tf_wo_c_reduce32<CONTROL>(sum[r]);
+            if (lane == 0) total[r] = tf_wo_c_add_group<CONTROL>(total[r], partial);
+        }
+    }
+    if (lane == 0) {
+#pragma unroll
+        for (int r = 0; r < RM; ++r) {
+            if (row0 + r < p.rows) out[(TF_INDEX)(row0 + r) * (TF_INDEX)p.n + (TF_INDEX)col] = tf_wo_c_epilogue<CONTROL>(total[r], repetition);
+        }
+    }
+}
+
 #define TF_WO_CU_BF16_M1_N2(NAME, CONTROL) \
 extern "C" __global__ void __launch_bounds__(128) NAME(const unsigned short* x, const unsigned char* w, \
 const unsigned char* s, const unsigned char* b, unsigned short* out, TfWeightOnly p, int repetition) { \
@@ -259,6 +319,12 @@ const unsigned char* s, const unsigned char* b, unsigned short* out, TfWeightOnl
     tf_wo_c_spec_rows_run<FORMAT, RM, CONTROL>(x, w, s, b, out, p, repetition); \
 }
 
+#define TF_WO_CU_MLX8(NAME, RM, CONTROL) \
+extern "C" __global__ void __launch_bounds__(128) NAME(const unsigned short* x, const unsigned char* w, \
+const unsigned char* s, const unsigned char* b, unsigned short* out, TfWeightOnly p, int repetition) { \
+    tf_wo_c_mlx8_rows_run<RM, CONTROL>(x, w, s, b, out, p, repetition); \
+}
+
 #define TF_WO_CU_FAST_SET(SUFFIX, CONTROL) \
 TF_WO_CU_BF16_M1_N2(tf_qwen4_fast_bf16_k512_m1_n2##SUFFIX, CONTROL) \
 TF_WO_CU_BF16_K512(tf_qwen4_fast_bf16_k512_m1##SUFFIX, 1, CONTROL) \
@@ -280,7 +346,7 @@ TF_WO_CU_SPEC(tf_qwen4_fast_nvfp4_m4##SUFFIX, 4, 4, CONTROL) \
 TF_WO_CU_SPEC(tf_qwen4_fast_mlx4_m1##SUFFIX, 1, 1, CONTROL) \
 TF_WO_CU_SPEC(tf_qwen4_fast_mlx4_m4##SUFFIX, 1, 4, CONTROL) \
 TF_WO_CU_SPEC(tf_qwen4_fast_mlx8_m1##SUFFIX, 2, 1, CONTROL) \
-TF_WO_CU_SPEC(tf_qwen4_fast_mlx8_m4##SUFFIX, 2, 4, CONTROL)
+TF_WO_CU_MLX8(tf_qwen4_fast_mlx8_m4##SUFFIX, 4, CONTROL)
 
 TF_WO_CU_FAST_SET(, 0)
 TF_WO_CU_FAST_SET(_bad_nan, 1)
