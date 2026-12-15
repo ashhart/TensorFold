@@ -71,6 +71,16 @@ pub fn build(b: *std.Build) void {
     const bounds_step = b.step("test-tfq5-bounds-host", "Run TFQ header and shard bounds tests without a GPU");
     bounds_step.dependOn(&b.addRunArtifact(bounds_test).step);
 
+    const tfq5_barrier_mod = b.createModule(.{
+        .root_source_file = b.path("src/tfq5_barrier_spv_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const tfq5_barrier_run = b.addRunArtifact(b.addTest(.{ .root_module = tfq5_barrier_mod }));
+    const tfq5_barrier_step = b.step("test-tfq5-barrier-spv-host", "Verify TFQ5 FWHT-128 and 256-sum barrier reductions and 0-ULP parity");
+    tfq5_barrier_step.dependOn(&tfq5_barrier_run.step);
+
     const mla_fixture = b.createModule(.{ .root_source_file = b.path("../../zig/mla_published_fixture.zig") });
     const mla_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/weights_mla_test.zig"),

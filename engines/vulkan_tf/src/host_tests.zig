@@ -43,6 +43,7 @@ test {
     _ = @import("tfq3.zig");
     _ = @import("tfq3_convert.zig");
     _ = @import("tfq5.zig");
+    _ = @import("tfq5_barrier_spv_test.zig");
     _ = @import("tokenizer.zig");
     _ = @import("vision.zig");
     _ = @import("vk.zig");
