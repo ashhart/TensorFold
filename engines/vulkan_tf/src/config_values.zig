@@ -1,6 +1,8 @@
 //! Numeric JSON and rotary configuration readers shared by the JSON loader.
 const std = @import("std");
-const RopeType = @import("config.zig").RopeType;
+const config = @import("config.zig");
+const ModelConfig = config.ModelConfig;
+const RopeType = config.RopeType;
 
 pub fn parseRopeScaling(
     ro: std.json.ObjectMap,
@@ -13,7 +15,7 @@ pub fn parseRopeScaling(
     beta_slow: *f64,
     mscale: *f64,
     mscale_all_dim: *f64,
-) void {
+) error{InvalidConfig}!void {
     const rt_val = ro.get("rope_type") orelse ro.get("type");
     if (rt_val) |rv| {
         if (rv == .string) {
@@ -27,28 +29,28 @@ pub fn parseRopeScaling(
         }
     }
     if (ro.get("factor")) |v| if (v != .null) {
-        factor.* = asF64(v);
+        factor.* = try asFiniteF64(v);
     };
     if (ro.get("low_freq_factor")) |v| if (v != .null) {
-        low_f.* = asF64(v);
+        low_f.* = try asFiniteF64(v);
     };
     if (ro.get("high_freq_factor")) |v| if (v != .null) {
-        high_f.* = asF64(v);
+        high_f.* = try asFiniteF64(v);
     };
     if (ro.get("original_max_position_embeddings")) |v| if (v != .null) {
-        orig_max.* = asF64(v);
+        orig_max.* = try asFiniteF64(v);
     };
     if (ro.get("beta_fast")) |v| if (v != .null) {
-        beta_fast.* = asF64(v);
+        beta_fast.* = try asFiniteF64(v);
     };
     if (ro.get("beta_slow")) |v| if (v != .null) {
-        beta_slow.* = asF64(v);
+        beta_slow.* = try asFiniteF64(v);
     };
     if (ro.get("mscale")) |v| if (v != .null) {
-        mscale.* = asF64(v);
+        mscale.* = try asFiniteF64(v);
     };
     if (ro.get("mscale_all_dim")) |v| if (v != .null) {
-        mscale_all_dim.* = asF64(v);
+        mscale_all_dim.* = try asFiniteF64(v);
     };
 }
 
@@ -70,4 +72,101 @@ pub fn asF64(v: std.json.Value) f64 {
         .integer => |i| @floatFromInt(i),
         else => 0,
     };
+}
+
+pub fn asFiniteF64(v: std.json.Value) error{InvalidConfig}!f64 {
+    const f: f64 = switch (v) {
+        .float => |x| x,
+        .integer => |i| @floatFromInt(i),
+        else => return error.InvalidConfig,
+    };
+    if (!std.math.isFinite(f)) return error.InvalidConfig;
+    return f;
+}
+
+pub fn asFiniteF32(v: std.json.Value) error{InvalidConfig}!f32 {
+    const f: f32 = @floatCast(try asFiniteF64(v));
+    if (!std.math.isFinite(f)) return error.InvalidConfig;
+    return f;
+}
+
+pub fn optFiniteF64(obj: std.json.ObjectMap, key: []const u8, fallback: f64) error{InvalidConfig}!f64 {
+    const v = obj.get(key) orelse return fallback;
+    if (v == .null) return fallback;
+    return asFiniteF64(v);
+}
+
+pub fn optFiniteF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) error{InvalidConfig}!f32 {
+    const v = obj.get(key) orelse return fallback;
+    if (v == .null) return fallback;
+    return asFiniteF32(v);
+}
+
+pub fn validateParsedConfig(cfg: *const ModelConfig, partial_rotary: f64) error{InvalidConfig}!void {
+    if (cfg.head_dim == 0) return error.InvalidConfig;
+    if (cfg.num_kv_heads == 0 or cfg.num_kv_heads > cfg.num_heads or cfg.num_heads % cfg.num_kv_heads != 0) {
+        return error.InvalidConfig;
+    }
+    if (cfg.is_gemma4) {
+        if (cfg.global_head_dim == 0 or cfg.global_kv_heads == 0 or
+            cfg.global_kv_heads > cfg.num_heads or cfg.num_heads % cfg.global_kv_heads != 0)
+        {
+            return error.InvalidConfig;
+        }
+        if (!std.math.isFinite(cfg.global_partial_rotary) or cfg.global_partial_rotary < 0.0 or cfg.global_partial_rotary > 1.0) {
+            return error.InvalidConfig;
+        }
+    }
+    if (cfg.use_mla) {
+        if (cfg.qk_nope_head_dim + cfg.qk_rope_head_dim == 0 or cfg.v_head_dim == 0 or cfg.kv_lora_rank == 0) {
+            return error.InvalidConfig;
+        }
+        if (!std.math.isFinite(cfg.mla_attn_scale) or cfg.mla_attn_scale <= 0.0) return error.InvalidConfig;
+        if (!std.math.isFinite(cfg.rope_mscale) or cfg.rope_mscale <= 0.0) return error.InvalidConfig;
+    }
+    if (!cfg.is_ergo) {
+        if (!std.math.isFinite(cfg.rms_eps) or cfg.rms_eps <= 0.0) return error.InvalidConfig;
+        if (!std.math.isFinite(cfg.rope_theta) or cfg.rope_theta <= 0.0) return error.InvalidConfig;
+    }
+    if (cfg.has_dual_rope and (!std.math.isFinite(cfg.rope_local_theta) or cfg.rope_local_theta <= 0.0)) {
+        return error.InvalidConfig;
+    }
+    if (!std.math.isFinite(cfg.rope_factor) or cfg.rope_factor <= 0.0) return error.InvalidConfig;
+    if ((cfg.rope_type == .llama3 or cfg.rope_type == .yarn) and
+        (!std.math.isFinite(cfg.rope_orig_max_pos) or cfg.rope_orig_max_pos <= 0.0))
+    {
+        return error.InvalidConfig;
+    }
+    if (!std.math.isFinite(partial_rotary) or partial_rotary < 0.0) return error.InvalidConfig;
+    if (cfg.rope_dims > cfg.head_dim) return error.InvalidConfig;
+    if (!std.math.isFinite(cfg.global_attention_scale) or !std.math.isFinite(cfg.routed_scaling_factor)) {
+        return error.InvalidConfig;
+    }
+    if (!std.math.isFinite(cfg.query_pre_attn_scalar) or cfg.query_pre_attn_scalar < 0.0) return error.InvalidConfig;
+    if (!std.math.isFinite(cfg.attn_softcap) or cfg.attn_softcap < 0.0) return error.InvalidConfig;
+    if (!std.math.isFinite(cfg.final_logit_softcap) or cfg.final_logit_softcap < 0.0) return error.InvalidConfig;
+    if (cfg.has_quant_config and (cfg.bits == 0 or cfg.group_size == 0)) return error.InvalidConfig;
+    if (cfg.max_position == 0) return error.InvalidConfig;
+    if (cfg.n_routed_experts > 0 and cfg.n_group > 0) {
+        if (cfg.topk_group == 0 or cfg.topk_group > cfg.n_group or cfg.n_routed_experts % cfg.n_group != 0) {
+            return error.InvalidConfig;
+        }
+    }
+    if (cfg.arch == .qwen35_hybrid) {
+        if (cfg.gdn_k_heads == 0 or cfg.gdn_v_heads == 0 or cfg.gdn_k_dim == 0 or cfg.gdn_v_dim == 0 or
+            cfg.gdn_v_heads % cfg.gdn_k_heads != 0 or cfg.conv_kernel == 0)
+        {
+            return error.InvalidConfig;
+        }
+    }
+    if (cfg.arch == .nemotron_h) {
+        if (cfg.mamba_num_heads == 0 or cfg.mamba_head_dim == 0 or cfg.ssm_state_size == 0 or
+            cfg.mamba_n_groups == 0 or cfg.mamba_num_heads % cfg.mamba_n_groups != 0 or cfg.conv_kernel == 0)
+        {
+            return error.InvalidConfig;
+        }
+    }
+    if (!std.math.isFinite(cfg.dt_min) or std.math.isNan(cfg.dt_max) or cfg.dt_min > cfg.dt_max) {
+        return error.InvalidConfig;
+    }
 }

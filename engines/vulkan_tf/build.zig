@@ -182,6 +182,14 @@ pub fn build(b: *std.Build) void {
     }), .filters = &.{"sparse KV shape:"} }));
     b.step("test-sparse-kv-shape-host", "Refuse invalid sparse KV geometry before allocation or Vulkan calls").dependOn(&sparse_shape.step);
     test_step.dependOn(&sparse_shape.step);
+    const config_json_safety = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/config_json_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }) }));
+    b.step("test-config-json-safety-host", "Verify config.json head, GQA, MLA, float finiteness, and family geometry guards without a GPU").dependOn(&config_json_safety.step);
+    test_step.dependOn(&config_json_safety.step);
     test_step.dependOn(&dynamic.step);
     test_step.dependOn(&sampler_safety_test.step);
     test_step.dependOn(&weights_moe_safety_run.step);
