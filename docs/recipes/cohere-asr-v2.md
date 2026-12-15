@@ -35,6 +35,13 @@ cross-attention over the encoder and a tied head. Two fp32 alignment heads give 
 - `oracle.zig` is a second transliteration in the reference's own layouts, without a cache. The tests require the
   two to agree byte for byte on two synthetic checkpoints (the release's flags, and every flag flipped), padded and
   not, and require cached greedy decoding to equal a full rerun at every step.
+- `shape.zig` admits one batch request (each item's mel frames, the prompt length, the tokens to generate, and
+  whether the alignment heads run) under caller limits and returns every buffer's element count: mel input, encoder
+  hidden state and attention scores, cross- and self-attention keys and values, logits and the alignment heads'
+  outputs. It refuses by name an empty batch or prompt, an item too short to leave an encoder frame, a batch, item
+  or position count past its limit or `max_position_embeddings`, a product past 64 bits and a plan past the element
+  budget. Each item's encoder frame count is the encoder's own mask length; a prompt must open with
+  `decoder_start_token_id` and stay inside the vocabulary.
 
 ```sh
 zig build test-cohere-asr-v2-host
