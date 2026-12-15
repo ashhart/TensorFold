@@ -55,7 +55,9 @@ const Held = struct { drafted: lanes.drafted.Drafted, ctx: *anyopaque, close: *c
 
 /// `loaded`'s backend, wrapped with the drafter `o.drafter` names when it does; null with `problem` set on refusal.
 pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: anytype, o: api.Open, problem: *[]const u8) !?Served {
-    var s: Served = .{ .backend = loaded.backend, .facts = loaded.facts, .target = loaded.facts, .stream_bytes = loaded.stream_bytes };
+    // #8072: untimed shared MTP holds for one rank and multiple lanes (loader's one_stream is lanes 1)
+    const target = loaded.facts.servedBy(o.tp, o.lanes);
+    var s: Served = .{ .backend = loaded.backend, .facts = target, .target = target, .stream_bytes = loaded.stream_bytes };
     defer if (@hasDecl(F, "finishDrafterOpen")) F.finishDrafterOpen(loaded.ctx);
     if (@hasField(@TypeOf(loaded), "draft_kind")) if (loaded.draft_kind) |kind| {
         s.source = .{ .kind = kind, .name = o.drafter_name orelse o.drafter orelse "" };
@@ -99,7 +101,7 @@ pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: 
     if (@hasField(@TypeOf(opened), "first_rows")) h.drafted.first_rows = opened.first_rows; // drafted rounds keep the target's logprob rows
     s.source = .{ .kind = opened.drafter.kind, .name = o.drafter_name orelse dir };
     s.backend = h.drafted.backend();
-    s.facts = h.drafted.facts(loaded.facts);
+    s.facts = h.drafted.facts(target);
     s.stream_bytes = try h.drafted.streamBytes(loaded.stream_bytes);
     s.held = h;
     transferred = true;
