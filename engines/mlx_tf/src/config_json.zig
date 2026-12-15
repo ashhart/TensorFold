@@ -134,6 +134,8 @@ pub const Methods = struct {
             if (tc.get("rope_theta")) |t| rope_theta = asF64(t);
             if (tc.get("partial_rotary_factor")) |p| partial_rotary = asF64(p);
         }
+        // past 0..1 falls back to full rotation, as rope_dims does; model_init casts gdim * this / 2 to a pair count
+        if (!(global_partial_rotary >= 0 and global_partial_rotary <= 1)) global_partial_rotary = 1.0;
         if (tc.get("rope_scaling")) |rs| {
             if (rs == .object) {
                 parseRopeScaling(rs.object, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
@@ -337,7 +339,7 @@ pub const Methods = struct {
             .rms_eps = rms_eps,
             .rope_dims = if (is_mla) qk_rope_head_dim else blk: {
                 const rd = @as(f64, @floatFromInt(head_dim)) * partial_rotary;
-                break :blk if (rd >= 0.0 and rd < 1.8446744073709552e19) @intFromFloat(@round(rd)) else head_dim;
+                break :blk if (rd >= 0.0 and rd <= @as(f64, @floatFromInt(head_dim))) @intFromFloat(@round(rd)) else head_dim;
             },
             .rope_theta = rope_theta,
             .use_rope = !is_nemotron,
