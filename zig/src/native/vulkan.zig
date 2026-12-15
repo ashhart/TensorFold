@@ -81,6 +81,7 @@ fn bundle() fam.engine.ShaderBundle {
         .ops = .{
             .qmm_bf16 = &sh.qmm_bf16,
             .qmm_q4_vec4 = &sh.qmm_q4_vec4,
+            .qmm_q4_vec4_sg = vk_api.qmm_vec4_sg.bundle(&sh.qmm_q4_vec4_sg, vk_api.qmm_vec4_sg.fromProcess()),
             .qmm_f32 = &sh.qmm_f32,
             .qmm_q4_tile = &sh.qmm_q4_tile,
             .qmm_q4_tile_rows = &sh.qmm_q4_tile_rows,

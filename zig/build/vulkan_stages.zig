@@ -516,6 +516,7 @@ pub fn kernelContract(ctx: *Context) void {
         .{ "qmm_bf16", "zig/kernels/vulkan/qmm.comp", &[_][]const u8{"-DUSE_BF16=1"} },
         .{ "qmm_f32", "zig/kernels/vulkan/qmm.comp", &[_][]const u8{ "-DUSE_BF16=1", "-DACT_F32=1" } },
         .{ "qmm_q4_vec4", "zig/kernels/vulkan/qmm_q4_vec4.comp", &[_][]const u8{} },
+        .{ "qmm_q4_vec4_sg", "zig/kernels/vulkan/qmm_q4_vec4.comp", &[_][]const u8{"-DSUBGROUP_FOLD=1"} },
         .{ "qmm_q4_tile", "zig/kernels/vulkan/qmm_q4_tile.comp", &[_][]const u8{} },
         .{ "qmm_q4_tile_rows", "zig/kernels/vulkan/qmm_q4_tile_rows.comp", &[_][]const u8{} },
         .{ "qmm_q4_tile_f32", "zig/kernels/vulkan/qmm_q4_tile.comp", &[_][]const u8{"-DACT_F32=1"} },
@@ -545,6 +546,7 @@ pub fn kernelContract(ctx: *Context) void {
     const contract_shaders = b.createModule(.{ .root_source_file = contract_files.add("vulkan_contract_shaders.zig", "pub const qmm_bf16 align(4) = @embedFile(\"qmm_bf16.spv\").*;\n" ++
         "pub const qmm_f32 align(4) = @embedFile(\"qmm_f32.spv\").*;\n" ++
         "pub const qmm_q4_vec4 align(4) = @embedFile(\"qmm_q4_vec4.spv\").*;\n" ++
+        "pub const qmm_q4_vec4_sg align(4) = @embedFile(\"qmm_q4_vec4_sg.spv\").*;\n" ++
         "pub const qmm_q4_tile align(4) = @embedFile(\"qmm_q4_tile.spv\").*;\n" ++
         "pub const qmm_q4_tile_rows align(4) = @embedFile(\"qmm_q4_tile_rows.spv\").*;\n" ++
         "pub const qmm_q4_tile_f32 align(4) = @embedFile(\"qmm_q4_tile_f32.spv\").*;\n" ++

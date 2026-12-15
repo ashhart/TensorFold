@@ -23,6 +23,13 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     const ple_run = b.addRunArtifact(ple_path);
     environment_step.dependOn(&ple_run.step);
     b.step("test-vulkan-ple-host", "Vulkan PLE default image, opt-in capabilities and ordered-sum source without a driver").dependOn(&ple_run.step);
+    const qmm_comp = b.addWriteFiles();
+    _ = qmm_comp.addCopyFile(b.path("zig/kernels/vulkan/qmm_q4_vec4.comp"), "qmm_q4_vec4.comp");
+    const qmm_sources = b.createModule(.{ .root_source_file = qmm_comp.add("comp_sources.zig", "pub const qmm_q4_vec4 = @embedFile(\"qmm_q4_vec4.comp\");\n") });
+    const qmm_sg = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/qmm_vec4_sg.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "vulkan_comp_sources", .module = qmm_sources }} }) });
+    const qmm_run = b.addRunArtifact(qmm_sg);
+    environment_step.dependOn(&qmm_run.step);
+    b.step("test-vulkan-qmm-vec4-sg-host", "Vulkan qmm_q4_vec4 ordered subgroup shuffle bit-identity, controls and source checks without a driver").dependOn(&qmm_run.step);
     const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });
     const matvec_step = b.step("test-bf16-matvec-host", "BF16 one-row multi-output count parsing and launch grids");
     matvec_step.dependOn(&b.addRunArtifact(matvec).step);

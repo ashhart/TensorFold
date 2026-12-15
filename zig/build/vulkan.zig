@@ -75,6 +75,7 @@ const ShaderVariant = struct { name: []const u8, src: []const u8, defines: []con
 pub const shader_variants = [_]ShaderVariant{
     .{ .name = "qmm_bf16", .src = "zig/kernels/vulkan/qmm.comp", .defines = &.{"-DUSE_BF16"} },
     .{ .name = "qmm_q4_vec4", .src = "zig/kernels/vulkan/qmm_q4_vec4.comp", .defines = &.{} },
+    .{ .name = "qmm_q4_vec4_sg", .src = "zig/kernels/vulkan/qmm_q4_vec4.comp", .defines = &.{"-DSUBGROUP_FOLD"} },
     .{ .name = "qmm_q4_tile", .src = "zig/kernels/vulkan/qmm_q4_tile.comp", .defines = &.{} },
     .{ .name = "qmm_q4_tile_rows", .src = "zig/kernels/vulkan/qmm_q4_tile_rows.comp", .defines = &.{} },
     .{ .name = "qmm_q4_tile_f32", .src = "zig/kernels/vulkan/qmm_q4_tile.comp", .defines = &.{"-DACT_F32"} },
@@ -92,6 +93,7 @@ pub const shader_variants = [_]ShaderVariant{
 pub const stage1_shaders_src =
     \\pub const qmm_bf16 align(4) = @embedFile("qmm_bf16.spv").*;
     \\pub const qmm_q4_vec4 align(4) = @embedFile("qmm_q4_vec4.spv").*;
+    \\pub const qmm_q4_vec4_sg align(4) = @embedFile("qmm_q4_vec4_sg.spv").*;
     \\pub const qmm_q4_tile align(4) = @embedFile("qmm_q4_tile.spv").*;
     \\pub const qmm_q4_tile_rows align(4) = @embedFile("qmm_q4_tile_rows.spv").*;
     \\pub const qmm_q4_tile_f32 align(4) = @embedFile("qmm_q4_tile_f32.spv").*;
@@ -271,7 +273,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     m.addImport("stage1_params", b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/params.zig"), .target = target, .optimize = optimize }));
     // Host-test-only .comp sources: flag-pin tests match push flags against literal masks; shipped ELFs embed SPIR-V.
     const comp_files = b.addWriteFiles();
-    inline for (.{ "gated_delta_decode", "gated_delta_prefill_oracle", "fast_rope", "gdn_conv_decode", "gdn_split", "qwen4_hc", "qwen4_ple", "qwen4_bf16_projection" }) |name|
+    inline for (.{ "gated_delta_decode", "gated_delta_prefill_oracle", "fast_rope", "gdn_conv_decode", "gdn_split", "qwen4_hc", "qwen4_ple", "qwen4_bf16_projection", "qmm_q4_vec4" }) |name|
         _ = comp_files.addCopyFile(b.path("zig/kernels/vulkan/" ++ name ++ ".comp"), name ++ ".comp");
     m.addImport("vulkan_comp_sources", b.createModule(.{ .root_source_file = comp_files.add("comp_sources.zig",
         \\pub const gated_delta_decode = @embedFile("gated_delta_decode.comp");
@@ -282,6 +284,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const qwen4_hc = @embedFile("qwen4_hc.comp");
         \\pub const qwen4_ple = @embedFile("qwen4_ple.comp");
         \\pub const qwen4_bf16_projection = @embedFile("qwen4_bf16_projection.comp");
+        \\pub const qmm_q4_vec4 = @embedFile("qmm_q4_vec4.comp");
         \\
     ) }));
     return m;

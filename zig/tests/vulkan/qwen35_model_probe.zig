@@ -204,6 +204,7 @@ fn bundle(opt_in: bool) engine_mod.ShaderBundle {
         .ops = .{
             .qmm_bf16 = &q35s.qmm_bf16,
             .qmm_q4_vec4 = &q35s.qmm_q4_vec4,
+            .qmm_q4_vec4_sg = vk_api.qmm_vec4_sg.bundle(&q35s.qmm_q4_vec4_sg, vk_api.qmm_vec4_sg.fromProcess()),
             .qmm_f32 = &q35s.qmm_f32,
             .qmm_q4_tile = &q35s.qmm_q4_tile,
             .qmm_q4_tile_rows = &q35s.qmm_q4_tile_rows,

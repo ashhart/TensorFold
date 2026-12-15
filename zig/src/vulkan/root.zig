@@ -23,6 +23,7 @@ pub const orExit = commands.orExit;
 pub const dispatch = @import("dispatch.zig");
 pub const subgroup = @import("subgroup.zig");
 pub const ple_path = @import("ple_path.zig");
+pub const qmm_vec4_sg = @import("qmm_vec4_sg.zig");
 pub const params = @import("stage1_params");
 pub const tensor = @import("tensor.zig");
 pub const arena = @import("arena.zig");
@@ -52,4 +53,5 @@ test {
     _ = @import("dispatch_cache.zig");
     _ = @import("subgroup.zig");
     _ = @import("ple_path.zig");
+    _ = @import("qmm_vec4_sg.zig");
 }
