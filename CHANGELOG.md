@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: harden image bounds/OOM guards and wire test-image-host into default test (#8222).
+
 - vulkan_tf: harden pack cache entry validation, duplicate-key ownership, and StreamFile close (#8218).
 
 - vulkan_tf: split GGUF modules (<=600L) and fix duplicate-key UAF and OOM leaks (#8215).
