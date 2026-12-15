@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan engine cache ABI dimension checks:** vulkan_tf: check cache record dimensions before narrowing
+
 - **Vulkan engine VRAM reserve overflow guard:** vulkan_tf: saturate overflowing memory reserve conversions
 
 - **MLX engine WsRuns bounds/fast-exit and single-alloc chat formatting:** perf(mlx_tf): add O(1) WsRuns fast-exit/bounds and
