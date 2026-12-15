@@ -136,21 +136,44 @@ fn align16KChecked(n: usize) !usize {
 const TfpnSpans = struct { sc_off: usize, sc_len: usize, wt_off: usize, wt_len: usize };
 
 fn tfpnShardSpans(hdr: *const TfpnHeader, file_len: usize) !TfpnSpans {
-    const meta_bytes = @as(usize, hdr.num_tensors) * @sizeOf(TfpnTensorMeta);
-    const meta_off_file: usize = @intCast(hdr.off_meta);
-    const sc_off_file: usize = @intCast(hdr.off_scales);
-    const sc_bytes = std.math.mul(usize, @as(usize, @intCast(hdr.total_scale_halfs)), 2) catch return error.Tfq3BadBounds;
+    const meta_bytes = std.math.mul(usize, @as(usize, hdr.num_tensors), @sizeOf(TfpnTensorMeta)) catch return error.Tfq3BadBounds;
+    const meta_off_file = std.math.cast(usize, hdr.off_meta) orelse return error.Tfq3BadBounds;
+    const sc_off_file = std.math.cast(usize, hdr.off_scales) orelse return error.Tfq3BadBounds;
+    const sc_halfs = std.math.cast(usize, hdr.total_scale_halfs) orelse return error.Tfq3BadBounds;
+    const sc_bytes = std.math.mul(usize, sc_halfs, 2) catch return error.Tfq3BadBounds;
     const sc_map_len = try align16KChecked(@max(sc_bytes, page_size));
-    const wt_off_file: usize = @intCast(hdr.off_weights);
-    const wt_bytes = std.math.mul(usize, @as(usize, @intCast(hdr.total_weight_words)), 4) catch return error.Tfq3BadBounds;
+    const wt_off_file = std.math.cast(usize, hdr.off_weights) orelse return error.Tfq3BadBounds;
+    const wt_words = std.math.cast(usize, hdr.total_weight_words) orelse return error.Tfq3BadBounds;
+    const wt_bytes = std.math.mul(usize, wt_words, 4) catch return error.Tfq3BadBounds;
     const wt_map_len = try align16KChecked(@max(wt_bytes, page_size));
-    if (meta_off_file > sc_off_file or meta_bytes > sc_off_file - meta_off_file or
+    if (meta_off_file < @sizeOf(TfpnHeader) or
+        sc_off_file % page_size != 0 or wt_off_file % page_size != 0 or
+        meta_off_file > sc_off_file or meta_bytes > sc_off_file - meta_off_file or
         sc_off_file > wt_off_file or sc_map_len > wt_off_file - sc_off_file or
         wt_off_file > file_len or wt_map_len > file_len - wt_off_file)
     {
         return error.Tfq3BadBounds;
     }
     return .{ .sc_off = sc_off_file, .sc_len = sc_map_len, .wt_off = wt_off_file, .wt_len = wt_map_len };
+}
+
+fn validateTensorMeta(hdr: *const TfpnHeader, m: *const TfpnTensorMeta) !void {
+    if (canonicalModule(m.nameSlice()).len == 0) return error.Tfq3BadTensorMeta;
+    if ((m.b_bits != 3 and m.b_bits != 4 and m.b_bits != 5) or
+        m.R == 0 or m.C == 0 or m.R % 128 != 0 or m.C % 128 != 0)
+    {
+        return error.Tfq3BadTensorMeta;
+    }
+    const expected_sc = std.math.mul(u64, @as(u64, m.R / 128), @as(u64, m.C / 128)) catch return error.Tfq3BadTensorMeta;
+    const row_tiles = std.math.mul(u64, @as(u64, m.R / 16), @as(u64, m.C / 128)) catch return error.Tfq3BadTensorMeta;
+    const expected_wd = std.math.mul(u64, row_tiles, @as(u64, m.b_bits) * 64) catch return error.Tfq3BadTensorMeta;
+    if (m.word_count != expected_wd) return error.Tfq3BadTensorMeta;
+    if (m.sc_off > hdr.total_scale_halfs or expected_sc > hdr.total_scale_halfs - m.sc_off) return error.Tfq3BadBounds;
+    if (m.word_off > hdr.total_weight_words or m.word_count > hdr.total_weight_words - m.word_off) return error.Tfq3BadBounds;
+    const sc_off_usize = std.math.cast(usize, m.sc_off) orelse return error.Tfq3BadBounds;
+    _ = std.math.mul(usize, sc_off_usize, 2) catch return error.Tfq3BadBounds;
+    const wt_off_usize = std.math.cast(usize, m.word_off) orelse return error.Tfq3BadBounds;
+    _ = std.math.mul(usize, wt_off_usize, 4) catch return error.Tfq3BadBounds;
 }
 
 /// Normalize module names across `language_model.model.`, `model.language_model.`, `language_model.`, `model.`, `backbone.`.
@@ -219,9 +242,15 @@ pub const Found = struct {
 pub fn canFusePair(a: Found, b: Found) bool {
     if (a.shard_idx != b.shard_idx) return false;
     if (a.tfq3.k != b.tfq3.k or a.tfq3.bits != b.tfq3.bits) return false;
-    const expected_sc: u64 = @as(u64, a.sc_off) + @as(u64, a.tfq3.n / 128) * @as(u64, a.tfq3.k / 128);
+    if (a.tfq3.bits != 3 and a.tfq3.bits != 4 and a.tfq3.bits != 5) return false;
+    if (a.tfq3.n == 0 or b.tfq3.n == 0 or a.tfq3.k == 0) return false;
+    if (a.tfq3.n % 128 != 0 or b.tfq3.n % 128 != 0 or a.tfq3.k % 128 != 0) return false;
+    _ = std.math.add(u32, a.tfq3.n, b.tfq3.n) catch return false;
+    const a_blocks = std.math.mul(u64, @as(u64, a.tfq3.n / 128), @as(u64, a.tfq3.k / 128)) catch return false;
+    const expected_sc = std.math.add(u64, @as(u64, a.sc_off), a_blocks) catch return false;
     if (@as(u64, b.sc_off) != expected_sc) return false;
-    return b.word_off == a.word_off + a.word_count;
+    const next_word_off = std.math.add(u64, a.word_off, a.word_count) catch return false;
+    return b.word_off == next_word_off;
 }
 
 pub fn fusePair(a: Found, b: Found) Tfq3Matrix {
@@ -237,11 +266,15 @@ pub fn fusePair(a: Found, b: Found) Tfq3Matrix {
 }
 
 fn validateTables(bytes: []const u8) !void {
-    if (bytes.len < 10816) return error.Tfq3InvalidTables;
-    const tbl: *const PwV3TablesFile = @ptrCast(@alignCast(bytes.ptr));
-    if (tbl.magic != magic_pwv3 or tbl.version != format_version) return error.Tfq3InvalidTables;
-    const scalars = [_]f32{ tbl.a3, tbl.b3, tbl.a4, tbl.b4, tbl.a5, tbl.b5 };
-    for (scalars) |s| if (!std.math.isFinite(s)) return error.Tfq3InvalidTables;
+    if (bytes.len < tables_bytes) return error.Tfq3InvalidTables;
+    const magic = std.mem.readInt(u32, bytes[0..4], .little);
+    const version = std.mem.readInt(u32, bytes[4..8], .little);
+    if (magic != magic_pwv3 or version != format_version) return error.Tfq3InvalidTables;
+    for (0..6) |i| {
+        const off = 8 + i * 4;
+        const s: f32 = @bitCast(std.mem.readInt(u32, bytes[off..][0..4], .little));
+        if (!std.math.isFinite(s)) return error.Tfq3InvalidTables;
+    }
 }
 
 fn listTffpwFiles(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
@@ -281,8 +314,9 @@ pub const Store = struct {
     pub fn open(a: std.mem.Allocator, ctx: *mtl.Context, dir: []const u8) !?Store {
         const tbl_path = try std.fs.path.join(a, &.{ dir, tables_filename });
         defer a.free(tbl_path);
-        const tbl_opt = try MappedFile.map(a, tbl_path);
-        if (tbl_opt == null) return null;
+        const tbl_map = (try MappedFile.map(a, tbl_path)) orelse return null;
+        var own_tbl_map: ?MappedFile = tbl_map;
+        errdefer if (own_tbl_map) |m| m.deinit();
 
         const names = try listTffpwFiles(a, dir);
         defer {
@@ -290,12 +324,11 @@ pub const Store = struct {
             a.free(names);
         }
         if (names.len == 0) {
-            tbl_opt.?.deinit();
+            own_tbl_map = null;
+            tbl_map.deinit();
             return null;
         }
 
-        const tbl_map = tbl_opt.?;
-        errdefer tbl_map.deinit();
         try validateTables(tbl_map.bytes);
         if (tbl_map.bytes.len % page_size != 0) return error.Tfq3UnalignedTables;
         const tbl_buf = try ctx.allocBufferNoCopy(tbl_map.bytes.ptr, tbl_map.bytes.len);
@@ -330,8 +363,8 @@ pub const Store = struct {
             if (hdr.off_scales % page_size != 0 or hdr.off_weights % page_size != 0) return error.Tfq3Unaligned;
             if (hdr.off_meta < @sizeOf(TfpnHeader)) return error.Tfq3BadBounds;
 
-            const meta_bytes = @as(usize, hdr.num_tensors) * @sizeOf(TfpnTensorMeta);
             const spans = try tfpnShardSpans(hdr, mf.bytes.len);
+            const meta_bytes = @as(usize, hdr.num_tensors) * @sizeOf(TfpnTensorMeta);
             const sc_off_file = spans.sc_off;
             const sc_map_len = spans.sc_len;
             const wt_off_file = spans.wt_off;
@@ -342,18 +375,7 @@ pub const Store = struct {
             errdefer if (own_metas) |ms| a.free(ms);
             @memcpy(std.mem.sliceAsBytes(metas), mf.bytes[@intCast(hdr.off_meta)..][0..meta_bytes]);
 
-            for (metas) |*m| {
-                if ((m.b_bits != 3 and m.b_bits != 4 and m.b_bits != 5) or
-                    m.R == 0 or m.C == 0 or m.R % 128 != 0 or m.C % 128 != 0)
-                {
-                    return error.Tfq3BadTensorMeta;
-                }
-                const expected_sc: u64 = @as(u64, m.R / 128) * @as(u64, m.C / 128);
-                const expected_wd: u64 = @as(u64, m.R / 16) * @as(u64, m.C / 128) * @as(u64, m.b_bits * 2) * 32;
-                if (m.word_count != expected_wd) return error.Tfq3BadTensorMeta;
-                if (m.sc_off > hdr.total_scale_halfs or expected_sc > hdr.total_scale_halfs - m.sc_off) return error.Tfq3BadBounds;
-                if (m.word_off > hdr.total_weight_words or m.word_count > hdr.total_weight_words - m.word_off) return error.Tfq3BadBounds;
-            }
+            for (metas) |*m| try validateTensorMeta(hdr, m);
 
             const sc_buf = try ctx.allocBufferNoCopy(mf.bytes.ptr + sc_off_file, sc_map_len);
             var own_sc_buf: ?Buffer = sc_buf;
@@ -470,4 +492,107 @@ test "tfpnShardSpans refuses wrapped header counts and offsets" {
     hdr.total_weight_words = 512;
     hdr.off_scales = std.math.maxInt(u64) - 8192;
     try std.testing.expectError(error.Tfq3BadBounds, tfpnShardSpans(hdr, storage.len));
+}
+
+test "tfpnShardSpans refuses header-overlapping metadata and unaligned section offsets" {
+    var hdr = TfpnHeader{
+        .magic = magic_tfpn,
+        .version = format_version,
+        .num_tensors = 1,
+        .pad0 = 0,
+        .off_meta = 0,
+        .off_scales = 16384,
+        .off_weights = 32768,
+        .total_scale_halfs = 256,
+        .total_weight_words = 512,
+        .pad1 = 0,
+    };
+    try std.testing.expectError(error.Tfq3BadBounds, tfpnShardSpans(&hdr, 65536));
+
+    hdr.off_meta = @sizeOf(TfpnHeader);
+    hdr.off_scales = 16384 + 64;
+    try std.testing.expectError(error.Tfq3BadBounds, tfpnShardSpans(&hdr, 65536));
+
+    hdr.off_scales = 16384;
+    hdr.off_weights = 32768 + 64;
+    try std.testing.expectError(error.Tfq3BadBounds, tfpnShardSpans(&hdr, 65536));
+}
+
+test "tfpnShardSpans refuses truncated or unaligned tables and overflowing pair fusion" {
+    const a = std.testing.allocator;
+    const raw = try a.alloc(u8, tables_bytes + 1);
+    defer a.free(raw);
+    @memset(raw, 0);
+    std.mem.writeInt(u32, raw[0..4], magic_pwv3, .little);
+    std.mem.writeInt(u32, raw[4..8], format_version, .little);
+
+    // Truncated 10816-byte tables buffer must refuse instead of overreading PwV3TablesFile.
+    try std.testing.expectError(error.Tfq3InvalidTables, validateTables(raw[0..10816]));
+
+    // Unaligned full-size tables slice must validate cleanly without @alignCast panic.
+    std.mem.writeInt(u32, raw[1..5], magic_pwv3, .little);
+    std.mem.writeInt(u32, raw[5..9], format_version, .little);
+    try validateTables(raw[1 .. 1 + tables_bytes]);
+}
+
+test "tfpnShardSpans refuses overflowing or unaligned canFusePair inputs" {
+    const dummy_ref = BufferRef{ .buf_id = @ptrFromInt(1), .offset = 0, .gpu_addr = 0, .ptr = @ptrFromInt(1) };
+    const mk = struct {
+        fn f(n: u32, k: u32, bits: u8, sc: u32, woff: u64, wcnt: u64) Found {
+            return .{
+                .tfq3 = .{ .words = dummy_ref, .scales = dummy_ref, .tables = dummy_ref, .n = n, .k = k, .bits = bits, .sr_split = 0 },
+                .shard_idx = 0,
+                .word_off = woff,
+                .word_count = wcnt,
+                .sc_off = sc,
+            };
+        }
+    }.f;
+
+    try std.testing.expect(!canFusePair(mk(128, 128, 3, 0, std.math.maxInt(u64), 1), mk(128, 128, 3, 1, 0, 1)));
+    try std.testing.expect(!canFusePair(mk(0, 128, 3, 0, 0, 0), mk(128, 128, 3, 0, 0, 1)));
+    try std.testing.expect(!canFusePair(mk(64, 128, 3, 0, 0, 0), mk(64, 128, 3, 0, 0, 0)));
+    try std.testing.expect(!canFusePair(mk(128, 128, 7, 0, 0, 1), mk(128, 128, 7, 1, 1, 1)));
+    try std.testing.expect(!canFusePair(mk(std.math.maxInt(u32) - 127, 128, 3, 0, 0, 1), mk(128, 128, 3, 0, 1, 1)));
+    const a_ok = mk(128, 256, 4, 5, 100, 200);
+    const b_ok = mk(256, 256, 4, 7, 300, 400);
+    try std.testing.expect(canFusePair(a_ok, b_ok));
+    const fused = fusePair(a_ok, b_ok);
+    try std.testing.expectEqual(@as(u32, 384), fused.n);
+    try std.testing.expectEqual(@as(u32, 128), fused.sr_split);
+}
+
+test "tfpnShardSpans refuses malformed tensor metadata and non-finite tables" {
+    const a = std.testing.allocator;
+    const raw = try a.alloc(u8, tables_bytes);
+    defer a.free(raw);
+    @memset(raw, 0);
+    std.mem.writeInt(u32, raw[0..4], magic_pwv3, .little);
+    std.mem.writeInt(u32, raw[4..8], format_version, .little);
+    std.mem.writeInt(u32, raw[8..12], @bitCast(std.math.nan(f32)), .little);
+    try std.testing.expectError(error.Tfq3InvalidTables, validateTables(raw));
+
+    const hdr = TfpnHeader{
+        .magic = magic_tfpn,
+        .version = format_version,
+        .num_tensors = 1,
+        .pad0 = 0,
+        .off_meta = @sizeOf(TfpnHeader),
+        .off_scales = 16384,
+        .off_weights = 32768,
+        .total_scale_halfs = 2,
+        .total_weight_words = 1536,
+        .pad1 = 0,
+    };
+    var meta = std.mem.zeroes(TfpnTensorMeta);
+    meta.R = 128;
+    meta.C = 128;
+    meta.b_bits = 3;
+    meta.word_count = 1536;
+    try std.testing.expectError(error.Tfq3BadTensorMeta, validateTensorMeta(&hdr, &meta));
+
+    @memcpy(meta.name[0..8], "layers.0");
+    try validateTensorMeta(&hdr, &meta);
+    meta.sc_off = 2;
+    try std.testing.expectError(error.Tfq3BadBounds, validateTensorMeta(&hdr, &meta));
 }
