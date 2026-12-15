@@ -1329,6 +1329,12 @@ carries OpenAI's `context_length_exceeded` code, the field it is about in `param
 `prompt` for a completion), and a message that starts "This server's maximum context length is N tokens", so clients
 that compact a conversation on that error do so. An image prompt that expands past the window is refused the same
 way, and so are GLM-5.3's own context refusals on CUDA.
+A streamed `/v1/chat/completions` or `/v1/completions` request refused this way before its stream opens gets the
+same HTTP 400 JSON body, with no event-stream head, so clients that compact on that error see it. Messages, Responses
+and `/api/*` streams, and `--cortheon` turns, report it as an error event after the head. `TF_CONTEXT_LENGTH_HTTP=1`
+gives the HTTP 400 to a streamed route that refuses before its head; `/api/*` streams have already sent their HTTP
+200 NDJSON head, so they keep the error line under any setting. `TF_CONTEXT_LENGTH_HTTP=0` gives every route the error
+event.
 When the request omits the reply limit, the server still caps its configured default to the remaining context.
 CUDA returns HTTP 400 before generation when the chat template rejects the request or
 `chat_template_kwargs` is neither an object nor null. A generation error returns HTTP 500 for a

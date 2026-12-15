@@ -30,8 +30,9 @@ request limits: images 4 per request, videos none; context 32768 tokens; reply a
 `--check-request FILE` loads the model, checks the request body in `FILE`, prints the verdict and exits; no socket
 opens and nothing is generated. A body with `messages` is checked as `/v1/chat/completions`, any other as
 `/v1/completions`. A refusal prints its HTTP status and, on the next line, the error body exactly as a live request
-gets it; a context-window refusal on a streamed request is named as the stream's error event. The exit status is 0
-when the request would be admitted, and 1 otherwise.
+gets it. A streamed request's context-window refusal is HTTP 400 too, unless `TF_CONTEXT_LENGTH_HTTP=0` makes it the
+stream's error event, which the verdict then names. The exit status is 0 when the request would be admitted, and 1
+otherwise.
 
 The dry run renders the prompt and runs every check that comes before generation. It does not check:
 - API keys and per-key scopes;
