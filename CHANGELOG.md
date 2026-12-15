@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM Metal forced-close ring handle drain (fixes #8073):** Reads replaced queued draw handles when `thinking_budget` or `--loop-guard` injects a forced close token, preventing HTTP 500 `HandleOutOfStep` ~64 tokens after the cut.
+
 - Add exact Inkling 2 Mini Base variant support on Metal via the shared Inkling 2 Metal engine.
 
 - Add opt-in CUDA device-resident token feedback and 2-slot decode input ring scaffolding (`TF_X_DECODE_FEEDBACK`, default off, strict refusal while unwired).
