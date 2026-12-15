@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Day-0 `minicpm5_moe` format, TFQ6 sidecar validator, and host reference:** Adds `MiniCPM5-15B-A2.5B-TFQ-4.50` config/sidecar validation, fit planning, host reference/oracle, and structured admission diagnostics.
+
 - **`vulkan_tf` request float parsing:** Fall back safely on non-finite `getJsonF32` values in `server_request.zig`.
 
 - **`mlx_tf` server stop bounds:** Clamp active stop count and guard zero-span tail subtraction in non-streamed completion stop matching.
