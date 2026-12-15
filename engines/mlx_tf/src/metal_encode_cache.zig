@@ -42,7 +42,8 @@ pub fn ConstPages(comptime Buffer: type) type {
         /// `len` fresh bytes, moving to the next page instead of wrapping; null when all pages hold live bytes.
         pub fn reserve(self: *Self, len: usize, owner: anytype) ?Slot {
             const first = self.pages[0] orelse return null;
-            if (len > first.len) return null;
+            const aligned = (std.math.add(usize, len, 63) catch return null) & ~@as(usize, 63);
+            if (len > first.len or self.page >= max_const_pages) return null;
             while (true) {
                 const p = self.pages[self.page] orelse blk: {
                     const made = owner.allocBuffer(first.len) catch return null;
@@ -51,12 +52,13 @@ pub fn ConstPages(comptime Buffer: type) type {
                     self.pages[self.page] = made;
                     break :blk made;
                 };
-                if (self.bump + len <= p.len) {
+                if (self.bump <= p.len and len <= p.len - self.bump) {
                     const off = self.bump;
-                    self.bump += (len + 63) & ~@as(usize, 63);
+                    const rem = p.len - self.bump;
+                    self.bump = if (aligned <= rem) self.bump + aligned else p.len;
                     return .{ .ptr = p.ptr + off, .addr = p.gpu_addr + off };
                 }
-                if (self.page + 1 == max_const_pages) return null;
+                if (self.bump == 0 or self.page + 1 >= max_const_pages) return null;
                 self.page += 1;
                 self.bump = 0;
             }
@@ -67,6 +69,9 @@ pub fn ConstPages(comptime Buffer: type) type {
                 b.deinit();
                 p.* = null;
             };
+            self.page = 0;
+            self.bump = 0;
+            self.generation +%= 1;
         }
     };
 }
