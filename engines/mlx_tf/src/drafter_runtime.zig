@@ -1,5 +1,6 @@
 //! drafter: absorbRows, absorbContiguous, dispatchQk in their own module.
 const owner_mod = @import("drafter.zig");
+const drafter_chunk = @import("drafter_chunk.zig");
 const BufferRef = owner_mod.BufferRef;
 const Drafter = owner_mod.Drafter;
 const Pipeline = owner_mod.Pipeline;
@@ -29,9 +30,7 @@ pub const Methods = struct {
     }
 
     pub fn absorbContiguous(self: *Drafter, count: usize) void {
-        var rows: [128]u32 = undefined;
-        for (0..count) |i| rows[i] = @intCast(i);
-        self.absorbRows(rows[0..count]);
+        drafter_chunk.absorbContiguous(self, Methods.absorbRows, count);
     }
 
     pub fn dispatchQk(self: *const Drafter, enc: *mtl.Encoder, x: BufferRef, w: QkMatrix, sums: BufferRef, y: BufferRef, rows: u32) void {
