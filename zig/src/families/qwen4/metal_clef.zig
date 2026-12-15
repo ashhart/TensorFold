@@ -15,6 +15,9 @@ pub fn check(c: *const Config) !void {
         c.top_k != 8 or c.experts != 256 or c.intermediate != 512 or c.quant.mode != .bf16 or
         c.ple_count != 1 or !c.ple[1] or c.ple_dim != 2048 or c.ple_conv != 4 or c.ngram != 3 or
         c.eps != 1e-6) return error.Clef2IncompatibleBackbone;
+    for (c.kinds[0..c.layers], 0..) |kind, i| {
+        if ((kind == .indexed_attention) != (i % 4 == 3)) return error.Clef2IncompatibleBackbone;
+    }
     if (Gdn.enabled and (c.conv != 4 or c.key_heads != 16 or c.value_heads != 32 or
         c.key_dim != 128 or c.value_dim != 128 or c.gate != .sigmoid)) return error.Clef2IncompatibleBackbone;
 }
@@ -22,16 +25,22 @@ pub fn check(c: *const Config) !void {
 pub fn Kernels(comptime M: type) type {
     return struct {
         const Self = @This();
-        const Op = enum { expand, norm, combine, inject, route, experts, ple_gate, ple_conv };
+        const Op = enum { expand, norm, combine, inject, route, experts, ple_gate, ple_conv, linear, act, ranks, expert_gate, expert_down, head };
         pipes: [std.enums.values(Op).len]M.Pipeline = undefined,
         count: usize = 0,
         delta: ?Gdn.Kernels(M) = null,
         record_rows: usize = 0,
+        start: u32 = 0,
+        // A failed drain retains ownership until the engine can close safely.
+        retained: ?M.Buffer = null,
 
         pub fn load(device: M.Device) !Self {
             var opts = M.CompileOptions.mlx();
             opts.math_functions = .precise;
-            const lib = try M.Library.fromSource(device, @embedFile("clef.metal"), opts);
+            if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
+            const source = @import("core").joint_schema.exp.metal ++ "\n" ++ @embedFile("clef_rsqrt.metal") ++ "\n" ++
+                @embedFile("clef_mma.metal") ++ @embedFile("clef_projection.metal") ++ @embedFile("clef.metal");
+            const lib = try M.Library.fromSource(device, source, opts);
             defer lib.deinit();
             var k = Self{};
             errdefer k.deinit();
@@ -46,6 +55,7 @@ pub fn Kernels(comptime M: type) type {
         }
 
         pub fn deinit(k: *Self) void {
+            if (k.retained) |buffer| buffer.deinit();
             if (k.delta) |*d| d.deinit();
             for (k.pipes[0..k.count]) |pipe| pipe.deinit();
             k.* = undefined;
@@ -66,6 +76,78 @@ pub fn Kernels(comptime M: type) type {
         fn run(enc: M.ComputeEncoder, n: usize) void {
             enc.dispatchThreads(.{ .width = n }, .{ .width = 128 });
             enc.barrier();
+        }
+
+        pub fn headProduct(k: *const Self, enc: M.ComputeEncoder, x: anytype, w: anytype, bias: anytype, out: anytype, rows: usize, start_row: usize) !void {
+            const n = out.width;
+            if (x.width % 64 != 0 or start_row + x.rows > rows) return error.Clef2MetalShape;
+            try shape(x, x.rows, x.width, .bf16);
+            try shape(out, x.rows, n, .bf16);
+            try shape(w, n, x.width, .bf16);
+            try shape(bias, 1, n, .bf16);
+            const split = @import("clef_split.zig").head(rows, n, x.width);
+            const args = [_]u32{ @intCast(x.width), @intCast(n), @intCast(start_row), if (split[0] == 0) @intCast(x.width) else split[0], split[1] };
+            k.bind(enc, .head, .{ x, w, bias, out });
+            enc.setBytes(std.mem.asBytes(&args), 4);
+            enc.dispatchThreads(.{ .width = n, .height = x.rows }, .{ .width = @min(n, 128) });
+            enc.barrier();
+        }
+        pub fn linear(k: *const Self, enc: M.ComputeEncoder, w: anytype, x: anytype, out: anytype, col: usize) !void {
+            const n: usize = @intCast(w.params.n);
+            if (w.params.format != .bf16 or x.width != w.params.k or x.width % 64 != 0 or
+                col + n > out.width or w.weight.length() < n * x.width * 2 or x.rows + k.start > k.record_rows) return error.Clef2MetalShape;
+            try shape(x, x.rows, x.width, .bf16);
+            try shape(out, x.rows, out.width, .bf16);
+            const split = @import("clef_split.zig").split(k.record_rows, n, x.width);
+            const args = [_]u32{ @intCast(x.width), @intCast(out.width), @intCast(col), if (split[0] == 0) @intCast(x.width) else split[0], split[1], k.start };
+            k.bind(enc, .linear, .{ x, w.weight, out });
+            enc.setBytes(std.mem.asBytes(&args), 3);
+            enc.dispatchThreads(.{ .width = n, .height = x.rows }, .{ .width = @min(n, 128) });
+            enc.barrier();
+        }
+
+        pub fn activate(k: *const Self, enc: M.ComputeEncoder, x: anytype, up: anytype, out: anytype, mode: u32) !void {
+            try shape(x, x.rows, x.width, .bf16);
+            try shape(up, x.rows, x.width, .bf16);
+            try shape(out, x.rows, x.width, .bf16);
+            k.bind(enc, .act, .{ x, up, out });
+            enc.setBytes(std.mem.asBytes(&mode), 3);
+            run(enc, x.rows * x.width);
+        }
+
+        pub fn route(k: *const Self, enc: M.ComputeEncoder, logits: anytype, picks: anytype, weights: anytype) !void {
+            try shape(logits, k.record_rows, 256, .bf16);
+            try shape(picks, k.record_rows, 8, .i32);
+            try shape(weights, k.record_rows, 8, .bf16);
+            const n: u32 = @intCast(k.record_rows);
+            const args = [_]u32{ 256, 8, n, n * 256, n * 8, n * 8 };
+            k.bind(enc, .route, .{ logits, picks, weights });
+            enc.setBytes(std.mem.asBytes(&args), 3);
+            enc.dispatchGroups(.{ .width = n }, .{ .width = 32 });
+            enc.barrier();
+        }
+
+        pub fn ranks(k: *const Self, enc: M.ComputeEncoder, picks: anytype, counts: M.Buffer) !void {
+            try shape(picks, k.record_rows, 8, .i32);
+            if (counts.length() < (256 + k.record_rows * 8) * 4) return error.Clef2MetalShape;
+            const n: u32 = @intCast(k.record_rows);
+            k.bind(enc, .ranks, .{ picks, counts });
+            enc.setBytes(std.mem.asBytes(&n), 2);
+            run(enc, 256);
+        }
+
+        pub fn routedProducts(k: *const Self, enc: M.ComputeEncoder, w: anytype, x: anytype, picks: anytype, counts: M.Buffer, acts: anytype, routed_out: anytype) !void {
+            try shape(x, x.rows, 2048, .bf16);
+            try shape(acts, x.rows, 4096, .bf16);
+            try shape(routed_out, x.rows, 16384, .bf16);
+            try shape(picks, k.record_rows, 8, .i32);
+            if (k.start + x.rows > k.record_rows or counts.length() < (256 + 8 * k.record_rows) * 4 or w.gate_up.length() < 256 * 1024 * 2048 * 2 or w.down.length() < 256 * 2048 * 512 * 2) return error.Clef2MetalShape;
+            inline for (.{ Op.expert_gate, Op.expert_down }, .{ x, acts }, .{ w.gate_up, w.down }, .{ acts, routed_out }, .{ 512, 2048 }) |op, input, mat, output, cols| {
+                k.bind(enc, op, .{ input, mat, output, picks, counts });
+                enc.setBytes(std.mem.asBytes(&k.start), 5);
+                enc.dispatchThreads(.{ .width = cols, .height = x.rows * 8 }, .{ .width = 128 });
+                enc.barrier();
+            }
         }
 
         pub fn expand(k: *const Self, enc: M.ComputeEncoder, embed: anytype, res: anytype) !void {
@@ -146,11 +228,15 @@ pub fn Kernels(comptime M: type) type {
 }
 
 test "Clef-2 Metal locks carry kernels to the expected hidden, lexical and expert shapes" {
+    _ = @import("clef_split.zig");
     const cfg = @import("config.zig");
     var problem = cfg.Problem{};
     var c = try cfg.parse(std.testing.allocator, @embedFile("fixtures/ultra-pinned.json"), &problem);
     defer c.deinit();
     try check(&c);
+    c.kinds[0] = .indexed_attention;
+    try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
+    c.kinds[0] = .linear_attention;
     c.hidden = 4096;
     try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
     c.hidden = 2048;
