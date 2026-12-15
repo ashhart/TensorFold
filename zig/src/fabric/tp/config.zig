@@ -235,8 +235,7 @@ pub const Config = struct {
         return out;
     }
 
-    /// Resolves `roce_cpu` to a concrete CPU ordinal: an explicit CPU, or `auto`'s highest cpu_capacity
-    /// (avoiding an explicit `plan_pin`, and returning null on non-Linux or homogeneous hosts).
+    /// Resolves `roce_cpu` to an explicit CPU or `auto`'s highest cpu_capacity (avoiding explicit `plan_pin`).
     pub fn resolvedRoceCpu(c: Config) ?u32 {
         const want = c.roce_cpu orelse return null;
         return switch (want) {

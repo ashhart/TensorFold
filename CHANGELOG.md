@@ -2491,6 +2491,7 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 - **Standalone engine hardening:** vulkan_tf: refuse GGUF tensor counts the file cannot hold.
 
 ## 1.4.4
+- **TP RoCE proxy `TF_TP_ROCE_CPU=auto` hybrid P-core selection (#8395):** Supports `auto`, `off`, and `-1` in `TF_TP_ROCE_CPU`, selecting the highest `cpu_capacity` core on hybrid Linux hosts (e.g. GB10) while avoiding collisions with `TF_TP_PLAN_PIN`.
 
 - **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.
 
