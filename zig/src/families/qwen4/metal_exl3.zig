@@ -4,6 +4,7 @@ const cfg = @import("config.zig");
 const Reader = @import("reader.zig").Reader;
 const shape = @import("exl3_checkpoint.zig");
 const routing = @import("metal_experts.zig");
+const X = @import("metal4_exact.zig");
 
 pub fn Weights(comptime M: type, comptime Ex: type) type {
     return struct {
@@ -103,7 +104,8 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             const memory = try layout(c, rows);
             const work = try g.backend.allocate(memory.bytes);
             errdefer work.deinit();
-            const use_nax = (comptime NaxMoe != void and @hasDecl(M.Queue, "isMetal4")) and g.backend.queue.isMetal4() and c.experts > 0;
+            const metal4 = (comptime NaxMoe != void and @hasDecl(M.Queue, "isMetal4")) and g.backend.queue.isMetal4();
+            const use_nax = metal4 and try X.inexact() and c.experts > 0;
             if (use_nax) {
                 const nax_moe = try NaxMoe.load(a, r, g, rows, p);
                 return .{ .a = a, .projections = projections, .layers = &.{}, .work = work, .plane = memory.plane, .scratch_offset = memory.scratch_offset, .nax_moe = nax_moe };
