@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan TF DMA lifetime safety:** Holds deferred-free DMA buffers across uncertain queue submissions, skips `VK_NULL_HANDLE`, and preserves full buffer ownership metadata.
+
 - **Vulkan TF exact O(N log N) BPE heap merge & short-chunk stack scratch:** Replaces quadratic BPE scans with a rank/left-index heap and zero-alloc no-merge fast exit over #8316's ByteLevel scratch.
 
 - **`engines/mlx_tf` (mlx_tf: check non-streamed stop sequences on the new tail):** Hardens standalone `engines/mlx_tf` validation/indexing while preserving exact valid outputs.
