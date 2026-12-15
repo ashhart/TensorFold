@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: require a completed response in the Codex CLI connection check (#8284). Thanks to @garvrao80.
+
 - **`vulkan_tf` FX108 vision config validation:** vulkan_tf: refuse unsafe Qwen vision geometry before loading.
 
 - **`mlx_tf` pack-cache span & disjointness hardening:** Rejects out-of-range QK/MoE descriptors, overlapping cache buffers, and unowned save references in standalone `engines/mlx_tf`.
