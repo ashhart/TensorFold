@@ -127,6 +127,28 @@ test "shared re-probe: off (reprobe_after 0) asks none and refuses none" {
     try t.expectEqual(@as(u64, 0), s.requested());
 }
 
+/// A family row policy that verifies no draft of any window, as DSpark's joint pricing may for as long as it likes.
+const ZeroTrim = struct {
+    fn choose(_: *anyopaque, windows: []const lanes.trim.Window, _: bool, _: std.mem.Allocator, out: []lanes.trim.Choice) anyerror!void {
+        for (windows, out) |_, *c| c.* = .{ .count = 0 };
+    }
+    fn commit(_: *anyopaque, _: lanes.trim.Commit) anyerror!void {}
+    const vtable: lanes.trim.Trim.VTable = .{ .choose = choose, .commit = commit };
+};
+
+test "shared re-probe: a family row policy verifying zero drafts for thousands of shared rounds is left alone" {
+    var s: Setup = .{};
+    defer s.deinit();
+    try s.init(16);
+    try frozen(&s);
+    s.target.head_accepts = 0;
+    var owner: u8 = 0;
+    s.e.trim = .{ .ptr = &owner, .vtable = &ZeroTrim.vtable };
+    const asked = s.requested(); // re-probes the warm-up asked before the policy took the rows
+    try s.steps(2000); // without the gate: SharedFeedbackLost after cap + cap * peers rounds
+    try t.expectEqual(asked, s.requested());
+}
+
 test "shared re-probe: a concurrency drop mid-wait keeps the bound of the wider run" {
     var s: Setup = .{};
     defer s.deinit();
