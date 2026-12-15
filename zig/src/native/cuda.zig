@@ -536,6 +536,8 @@ test "Flash Next takes --vision at family admission" {
 test {
     _ = @import("cuda_decode_feedback_refusal.zig");
     _ = @import("cuda_decode_feedback_test.zig");
+    _ = @import("cuda_inkling2_kv_refusal.zig");
+    _ = @import("cuda_inkling2_kv_test.zig");
     _ = @import("cuda_health_test.zig");
     _ = @import("uocr_cuda.zig"); // test-uocr-cuda's "Unlimited-OCR-2 on CUDA" open tests
     _ = @import("cuda_ceiling_test.zig");

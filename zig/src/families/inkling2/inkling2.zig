@@ -17,6 +17,7 @@ pub const cuda_dflash2_config = @import("cuda_dflash2_config.zig");
 pub const cuda_dflash2_weights = @import("cuda_dflash2_weights.zig");
 pub const cuda_dflash2_ops = @import("cuda_dflash2_ops.zig");
 pub const cuda_dflash2 = @import("cuda_dflash2.zig");
+pub const cuda_kv_contract = @import("cuda_kv_contract.zig");
 
 /// config.json's name in the release.
 pub const model_type = "inkling2";
@@ -39,6 +40,7 @@ test {
     _ = cuda_dflash2_weights;
     _ = cuda_dflash2_ops;
     _ = cuda_dflash2;
+    _ = cuda_kv_contract;
     _ = @import("cuda_disk.zig");
     _ = @import("shared_kernels_test.zig");
     _ = @import("loop_round.zig");

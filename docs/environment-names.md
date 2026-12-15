@@ -794,6 +794,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_IMPRINT_MIN_TOKENS` | release, tool, test | other |
 | `TF_IMPRINT_MIN_TURNS` | release, tool, test | other |
 | `TF_IMPRINT_VERIFY` | release, tool, test | other |
+| `TF_INK2_CUDA_KV` | release, tool, test | other |
 | `TF_INK2_GPU_TOKENS` | release, tool, test | other |
 | `TF_INK2_PREFILL_1024` | release, tool, test | other |
 | `TF_INK2_PROF` | release, tool, test | logs |

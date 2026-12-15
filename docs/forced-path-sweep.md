@@ -186,6 +186,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | inkling2 | `TENSORFOLD_CUDA_KERNELS` | Global CUDA kernel-source override rejected by the Inkling native engine, not an Inkling family path selector |
 | inkling2 | `TF_EXL3_DISP` | Logs EXL3 dispatch and barrier totals; execution path unchanged. |
 | inkling2 | `TF_EXPLAIN` | Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged. |
+| inkling2 | `TF_INK2_CUDA_KV` | Strict CUDA startup switch: unset or bf16 keeps the BF16 KV path, and fp8 or mixed are refused by name before any open, so no path is selected. |
 | inkling2 | `TF_INK2_PROF` | Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path. |
 | inkling2 | `TF_INKLING2_CKPT` | Real checkpoint manifest fixture path used to exercise single-directory and split Small layouts, not kernel dispatch |
 | inkling2 | `TF_INKLING2_DIR` | Real Small reference model directory used by model and forward tests, not a production arithmetic selector |

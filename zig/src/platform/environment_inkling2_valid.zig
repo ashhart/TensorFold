@@ -1,4 +1,4 @@
-//! Valid parse cases for Inkling 2 Mini Metal EXL3 rules.
+//! Valid parse cases for Inkling 2 Mini rules.
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
     return Cases(Case).all;
 }
@@ -8,6 +8,9 @@ fn Cases(comptime Case: type) type {
         const all = [_]Case{
             .{ .name = "TF_EXL3_DISP", .raw = "0", .n = 0 },
             .{ .name = "TF_EXL3_DISP", .raw = "1", .n = 1 },
+            .{ .name = "TF_INK2_CUDA_KV", .raw = "bf16", .n = 0 },
+            .{ .name = "TF_INK2_CUDA_KV", .raw = "fp8", .n = 1 },
+            .{ .name = "TF_INK2_CUDA_KV", .raw = "mixed", .n = 2 },
             .{ .name = "TF_INK_AUTO_DRAFTER", .raw = "0", .n = 0 },
             .{ .name = "TF_INK_AUTO_DRAFTER", .raw = "1", .n = 1 },
             .{ .name = "TF_INK_DF2_CHANCES", .raw = "0", .n = 0 },
