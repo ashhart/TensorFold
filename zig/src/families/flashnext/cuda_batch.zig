@@ -194,6 +194,116 @@ fn streamIsCapturing(s: cuda.Stream) bool {
     return f(s.handle, &status) == 0 and status != 0;
 }
 
+/// V16.6-B2: Multimodal M-RoPE LUT + vectorized NVFP4 KV / direct HK-major KV / FP8 Q prep
+/// (`tf_thor_rope_lut_media` + `tf_thor_kv4_prep_lut[_paged]`, default OFF = exact V16.5 behavior).
+pub const v166_media_kv4_lut_env = "TF_THOR_V166_MEDIA_KV4_LUT";
+pub const v166_rope_lut_media_symbol = "tf_thor_rope_lut_media";
+
+pub fn v166FlagEnabledFor(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
+fn mediaKv4LutEnabled() bool {
+    const raw = if (std.c.getenv(v166_media_kv4_lut_env)) |v| std.mem.span(v) else null;
+    return v166FlagEnabledFor(raw);
+}
+
+/// Pure host mirror of interleaved 3-axis M-RoPE `[11, 11, 10]` position lookup (`thor_kv4::media_pos` / `tf_thor_rope_lut_media`).
+pub fn mediaMRopePos(pos: i32, freq_idx: usize, rope3: ?[]const i32, n: usize, delta: i32) i32 {
+    const r3 = rope3 orelse return pos;
+    if (pos >= 0 and @as(usize, @intCast(pos)) < n) {
+        const axis = freq_idx % 3;
+        return r3[axis * n + @as(usize, @intCast(pos))];
+    }
+    return pos + delta;
+}
+
+/// Pure host-testable dispatch predicate for `prepKv4Lut` media M-RoPE fast path.
+pub fn shouldUseMediaKv4Lut(
+    flag_on: bool,
+    kv_nvfp4: bool,
+    has_media: bool,
+    lanes_len: usize,
+    full_heads: bool,
+    can_use_lut: bool,
+    has_paged_fn_if_needed: bool,
+) bool {
+    return flag_on and kv_nvfp4 and has_media and lanes_len == 0 and full_heads and can_use_lut and has_paged_fn_if_needed;
+}
+
+/// V16.6-B4: Multimodal-only W4A4 MoE row threshold (`TF_THOR_V166_MEDIA_W4A4_MIN_M`, e.g. `256`; default OFF).
+/// Lowers the W4A16 -> W4A4 MoE threshold from 1024 down to `min_m` strictly when `self.seq.media != null`
+/// and `self.lanes.len == 0`, eliminating the ~55 ms W4A16 cliff on 1f-4f video/image prompts while leaving
+/// all text-only decode & prefill (`media == null`) 100% untouched.
+pub const v166_media_w4a4_min_m_env = "TF_THOR_V166_MEDIA_W4A4_MIN_M";
+pub const v166_media_w4a4_default_m: usize = 256;
+
+pub fn mediaW4a4MinMFor(raw: ?[]const u8) ?usize {
+    const s = raw orelse return null;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) return null;
+    if (std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on")) return v166_media_w4a4_default_m;
+    const parsed = std.fmt.parseInt(usize, t, 10) catch return null;
+    if (parsed < 64 or parsed >= cuda.thor_experts.Thor.w4a4_min_rows) return null;
+    return parsed;
+}
+
+fn mediaW4a4MinM() ?usize {
+    const raw = if (std.c.getenv(v166_media_w4a4_min_m_env)) |v| std.mem.span(v) else null;
+    return mediaW4a4MinMFor(raw);
+}
+
+pub fn shouldUseMediaW4A4(has_media: bool, lanes_len: usize, world: usize, min_m_opt: ?usize, n: usize) bool {
+    if (!has_media or lanes_len != 0 or world != 1) return false;
+    const min_m = min_m_opt orelse return false;
+    return n >= min_m and n < cuda.thor_experts.Thor.w4a4_min_rows;
+}
+
+const MediaRopeLutCache = struct {
+    mod_handle: u64 = 0,
+    func: ?cuda.Function = null,
+};
+var media_rope_lut_cache: MediaRopeLutCache = .{};
+
+fn resolveMediaRopeLut(mod: cuda.Module) ?cuda.Function {
+    const h: u64 = if (mod.handle) |p| @intFromPtr(p) else 0;
+    if (h == 0) return null;
+    if (media_rope_lut_cache.mod_handle == h) return media_rope_lut_cache.func;
+    const f = mod.function(v166_rope_lut_media_symbol) catch {
+        media_rope_lut_cache = .{ .mod_handle = h, .func = null };
+        return null;
+    };
+    media_rope_lut_cache = .{ .mod_handle = h, .func = f };
+    return f;
+}
+
+fn ensureMediaRopeBufs(st: anytype, rows: usize) bool {
+    if (st.rope_oom) return false;
+    if (st.rope_cos != null and st.rope_sin != null and st.alloc_rope_rows >= rows) return true;
+    if (st.rope_cos) |*b| b.free();
+    if (st.rope_sin) |*b| b.free();
+    st.rope_cos = null;
+    st.rope_sin = null;
+    st.rope_valid = false;
+    const alloc_r = @max(rows, @as(usize, 1024));
+    const bytes = alloc_r * wt.half * 4;
+    var rc = cuda.DeviceBuffer.alloc(st.d, bytes) catch {
+        st.rope_oom = true;
+        return false;
+    };
+    const rs = cuda.DeviceBuffer.alloc(st.d, bytes) catch {
+        rc.free();
+        st.rope_oom = true;
+        return false;
+    };
+    st.rope_cos = rc;
+    st.rope_sin = rs;
+    st.alloc_rope_rows = alloc_r;
+    return true;
+}
+
 const Route20CtaCache = struct {
     mod_handle: u64 = 0,
     func: ?cuda.Function = null,
@@ -282,6 +392,8 @@ pub fn Pass(comptime Tri: type) type {
         attn_rlane_off: usize = 0,
         shared_direct: bool = false,
         y16: bool = false,
+        /// V16.6-B2: true while `thor_attn.kv_state.rope_cos/sin` holds this chunk's M-RoPE LUT (always cleared on chunk exit).
+        media_rope_ready: bool = false,
         split: enum { full, pre_ple, post_ple } = .full,
         /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
@@ -725,6 +837,90 @@ pub fn Pass(comptime Tri: type) type {
                         }
                     }
                 }
+            } else if (self.seq.media) |m| {
+                // V16.6-B2: chunk-shared 3-axis M-RoPE LUT + vectorized NVFP4 KV / direct HK-major KV / FP8 Q emission.
+                // Text-only (`media == null`) never enters this branch and stays 100% untouched.
+                if (self.k.thor_attn) |ta| {
+                    if (shouldUseMediaKv4Lut(
+                        mediaKv4LutEnabled(),
+                        self.seq.kv_nvfp4,
+                        true,
+                        self.lanes.len,
+                        h.eql(.full),
+                        ta.canUseRopeLut(n),
+                        pg.pt == 0 or ta.prep_lut_paged_fn != null,
+                    )) {
+                        if (ta.lane_mod) |lmod| if (resolveMediaRopeLut(lmod)) |f_mlut| if (ta.kv_state) |st| {
+                            if (ensureMediaRopeBufs(st, n)) {
+                                const cos_ptr = st.rope_cos.?.ptr;
+                                const sin_ptr = st.rope_sin.?.ptr;
+                                const persist_chunk = self.m.layers.len > 1;
+                                const need_lut = !self.media_rope_ready or !st.rope_valid or st.rope_pos0 != self.pos0 or st.rope_rows < n or st.rope_inv != s.inv;
+                                if (need_lut) {
+                                    // Clear valid first so any launch failure never leaves stale LUT state.
+                                    st.rope_valid = false;
+                                    const total = n * wt.half;
+                                    var ra: cuda.Args = .{};
+                                    for ([_]u64{ at.pos, s.inv, cos_ptr, sin_ptr }) |p| ra.add(p);
+                                    ra.add(cint(n));
+                                    ra.add(cint(wt.half));
+                                    ra.add(m.image.rope);
+                                    ra.add(cint(m.image.n));
+                                    ra.add(m.image.delta);
+                                    try cuda.launch.launch(f_mlut, .{
+                                        .grid = .{ .x = @intCast((total + 255) / 256), .y = 1, .z = 1 },
+                                        .block = .{ .x = 256 },
+                                    }, self.stream, &ra);
+                                    st.rope_valid = true;
+                                    st.rope_pos0 = self.pos0;
+                                    st.rope_rows = n;
+                                    st.rope_inv = s.inv;
+                                    if (persist_chunk) self.media_rope_ready = true;
+                                }
+                                // Standalone single-layer calls (e.g. MTP head outside `chunk()`) always invalidate immediately.
+                                defer if (!persist_chunk) {
+                                    st.rope_valid = false;
+                                };
+                                errdefer {
+                                    st.rope_valid = false;
+                                    self.media_rope_ready = false;
+                                }
+                                const tail_rem = n % group;
+                                const all_tc = fused and (tail_rem == 0 or tail_rem >= thor_attn_mod.tc_min_rows) and
+                                    thor_attn_mod.keyLimit(self.pos0 + n, self.seq.cap) <= ta.bf16_kv_max_keys;
+                                if (try ta.prepKv4Lut(
+                                    self.stream,
+                                    pa,
+                                    at.pos,
+                                    self.pos0,
+                                    lw.q_scale.ptr,
+                                    lw.k_scale.ptr,
+                                    lw.i_scale.ptr,
+                                    s.inv,
+                                    at.q,
+                                    kc,
+                                    vc,
+                                    at.iq,
+                                    ikc,
+                                    eps,
+                                    n,
+                                    h,
+                                    self.seq.cap,
+                                    pg,
+                                    fused,
+                                    fused,
+                                    all_tc,
+                                )) {
+                                    try m.pooled(self.stream, ikc, pooled, at.pos, lw.ik_scale.ptr, s.inv, eps, n, pg);
+                                    prep_done = true;
+                                } else {
+                                    st.rope_valid = false;
+                                    self.media_rope_ready = false;
+                                }
+                            }
+                        };
+                    }
+                }
             }
             if (!prep_done) try self.attnRowsCache(lw, ai, pa, n, at);
 
@@ -821,10 +1017,14 @@ pub fn Pass(comptime Tri: type) type {
             var planned_moe = false;
             const e = experts_n + 1;
             const plan: cuda.grouped.Plan = .{ .members = s.members, .items = s.items, .counts = s.counts, .rank = s.rank, .hist = s.hist };
+            const media_w4 = s.moe_act != 0 and if (lw.native_experts) |*ne| blk: {
+                const th = if (self.k.thor) |*t| t else break :blk false;
+                break :blk self.takesMediaW4A4(th, ne, n);
+            } else false;
             const want_route_quant = s.moe_act != 0 and if (lw.native_experts) |*ne| blk: {
                 if (ne.exl3 != null or ne.tfq5 != null or ne.tfq3 != null or ne.experts.format != .nvfp4) break :blk false;
                 const th = if (self.k.thor) |*t| t else break :blk false;
-                break :blk th.hasW4A4V12() and th.takesW4A4(ne.experts.view(), n, s.slots);
+                break :blk th.hasW4A4V12() and (th.takesW4A4(ne.experts.view(), n, s.slots) or media_w4);
             } else false;
             const want_route_plan = want_route_quant and if (lw.native_experts) |*ne| blk: {
                 if (ne.world != 1) break :blk false;
@@ -878,7 +1078,10 @@ pub fn Pass(comptime Tri: type) type {
             }
             try self.copy(keep.moe_ids, s.picks, pairs * 4);
             try self.copy(keep.moe_wts, s.wts, pairs * 4);
-            if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan, prequantized_moe, planned_moe);
+            if (lw.native_experts) |*native| {
+                if (media_w4) return self.runMediaW4A4(native, n, pairs, plan, prequantized_moe, planned_moe);
+                return moe_native.run(self, native, n, pairs, plan, prequantized_moe, planned_moe);
+            }
             if (n >= 64) {
                 // prompt rows on 64-pair factored tiles, expert_rows' bits
                 try self.k.router.route(self.stream, s.picks, pairs, e, tk.fexp_tile, plan);
@@ -891,6 +1094,79 @@ pub fn Pass(comptime Tri: type) type {
             const items = cdiv(pairs, rows_tile) + e;
             try self.k.moe.run(self.stream, true, s.mixed, dims, s.slots, lw.experts_up.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items);
             try self.k.moe.run(self.stream, false, s.moe_act, moe_w, 0, lw.experts_down.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items);
+        }
+
+        /// V16.6-B4: Check whether a solo multimodal pass (`media != null`) in `[min_m, 1024)` qualifies for
+        /// native Thor tcgen05 W4A4 MoE (exact same shape & scratch guards as `Thor.takesW4A4`, lowered cutoff).
+        fn takesMediaW4A4(self: *const Self, th: *const cuda.thor_experts.Thor, ne: anytype, n: usize) bool {
+            if (!shouldUseMediaW4A4(self.seq.media != null, self.lanes.len, ne.world, mediaW4a4MinM(), n)) return false;
+            if (ne.exl3 != null or ne.tfq5 != null or ne.tfq3 != null or ne.experts.format != .nvfp4) return false;
+            if (comptime @hasDecl(cuda, "thor_qtip")) {
+                if (ne.qtip != null and n <= cuda.thor_qtip.maxNFromEnv()) return false;
+            }
+            const view = ne.experts.view();
+            if (th.w4a4 == null or th.rows_map == null or !cuda.thor_experts.Thor.takes(view, .up)) return false;
+            if (view.dims > 2048 or view.width > 512 or view.dims % 256 != 0 or view.width % 256 != 0) return false;
+            return cuda.thor_experts.Thor.w4ScratchBytes(n, n * self.s.slots, view.dims, view.width) <= n * self.s.slots * view.width * 2;
+        }
+
+        /// V16.6-B4: Execute native Thor W4A4 MoE for solo multimodal passes in `[min_m, 1024)` (world == 1, NVFP4),
+        /// mirroring `cuda_moe_native.run`'s W4A4 path without touching `cuda_moe_native.zig` or text-only runs.
+        fn runMediaW4A4(
+            self: *Self,
+            native: *const @import("cuda_mixed_experts.zig").Owned,
+            n: usize,
+            pairs: usize,
+            plan: cuda.grouped.Plan,
+            prequantized: bool,
+            planned: bool,
+        ) !void {
+            const s = self.s;
+            const shared = @import("cuda_batch_side.zig");
+            const exchange = @import("cuda_moe_exchange.zig");
+            const owned = &native.experts;
+            const e = owned.count + 1;
+            const skip: i32 = @intCast(owned.count);
+            const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
+            if (zs.clearsY(native.world, native.rank)) {
+                try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
+            }
+            const side = try shared.fork(self, native, n);
+            const view = owned.view();
+            const th = &self.k.thor.?;
+            const pt = th.w4_tile;
+            if (!planned) try self.k.router.route(self.stream, s.picks, pairs, e, pt, plan);
+            const items = cuda.grouped.maxItems(pairs, e, pt);
+            const use_v13 = th.hasW4A4V13();
+            const use_v12 = th.hasW4A4V12();
+            const fused_sum = th.hasW4A4Sum() and thor_pass.wantsMoeFusedSum(self, native.world, n, pt, view);
+            if (fused_sum) {
+                const moe_bf16 = use_v12 and thor_pass.wantsMoeFusedSumBf16For(self, n);
+                const skip_memset = use_v12 and thor_pass.skipsMoeFusedSumMemset(self, n);
+                if (!skip_memset) {
+                    const clear_bytes = n * dims * (if (moe_bf16) @as(usize, 2) else 4);
+                    try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.moe_f32, 0, clear_bytes, self.stream.handle), "cuMemsetD8Async");
+                }
+                if (use_v12) {
+                    try th.runW4A4SumV12Mode(self.stream, s.mixed, view, plan, s.moe_act, s.wts, s.moe_f32, n, s.slots, items, skip, prequantized, moe_bf16);
+                } else {
+                    try th.runW4A4Sum(self.stream, s.mixed, view, plan, s.moe_act, s.wts, s.moe_f32, n, s.slots, items, skip);
+                }
+                self.pending_f32 = true;
+                self.pending_moe_bf16 = moe_bf16;
+                self.y16 = false;
+            } else {
+                const y16 = thor_pass.wantsY16(self, native.world, n, pt, view);
+                if (use_v13 and y16) {
+                    try th.runW4A4Y16V13(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, prequantized);
+                } else if (use_v12 and y16 and th.hasW4A4Y16V12()) {
+                    try th.runW4A4Y16V12(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, prequantized);
+                } else {
+                    try th.runW4A4(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, y16);
+                }
+                if (y16) self.y16 = true;
+            }
+            if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").run(self, native, n);
         }
 
         /// Stage grouped 64-lane NVFP4 attention metadata (`LP` + group-local `META` in `lanes_tab`,
@@ -1157,6 +1433,13 @@ pub fn Pass(comptime Tri: type) type {
             self.pending_moe_bf16 = false;
             self.shared_direct = false;
             self.y16 = false;
+            self.media_rope_ready = false;
+            defer if (self.media_rope_ready) {
+                if (self.k.thor_attn) |ta| if (ta.kv_state) |st| {
+                    st.rope_valid = false;
+                };
+                self.media_rope_ready = false;
+            };
             if (!self.prepared and !self.staged) try s.ready();
             const emb = s.hostEmb(n);
             const xs = s.hostXs(n);
@@ -1471,4 +1754,84 @@ test "V16.2 grouped attn64 planning and lanes_dev layout for C32 (32x45=1440) an
     try t.expectEqual(@as(usize, 0), rlane64 % 16);
     try t.expect(rlane64 >= ple64.end_off);
     try t.expect(rlane64 + 2880 * @sizeOf(i32) <= parts.lanes_dev_bytes);
+}
+
+test "V16.6-B2 media KV4 M-RoPE LUT env gating, [11, 11, 10] axis mapping, and text invariance" {
+    const t = std.testing;
+    try t.expect(!v166FlagEnabledFor(null));
+    try t.expect(!v166FlagEnabledFor("0"));
+    try t.expect(!v166FlagEnabledFor("false"));
+    try t.expect(v166FlagEnabledFor("1"));
+    try t.expect(v166FlagEnabledFor("true"));
+    try t.expect(v166FlagEnabledFor("ON"));
+
+    // Dispatch gate: strictly media!=null, solo (lanes==0), nvfp4, full heads, flag ON.
+    try t.expect(!shouldUseMediaKv4Lut(false, true, true, 0, true, true, true)); // default OFF = V16.5 parity
+    try t.expect(!shouldUseMediaKv4Lut(true, true, false, 0, true, true, true)); // text-only never uses media branch
+    try t.expect(!shouldUseMediaKv4Lut(true, false, true, 0, true, true, true)); // requires kv_nvfp4
+    try t.expect(!shouldUseMediaKv4Lut(true, true, true, 2, true, true, true)); // requires lanes==0
+    try t.expect(!shouldUseMediaKv4Lut(true, true, true, 0, false, true, true)); // requires full heads
+    try t.expect(!shouldUseMediaKv4Lut(true, true, true, 0, true, false, true)); // requires canUseRopeLut
+    try t.expect(!shouldUseMediaKv4Lut(true, true, true, 0, true, true, false)); // requires paged fn when paged
+    try t.expect(shouldUseMediaKv4Lut(true, true, true, 0, true, true, true));
+
+    // Verify exact interleaved 3-axis M-RoPE [11, 11, 10] layout across HALF=32 frequencies (parity with media_pos).
+    var counts = [_]usize{ 0, 0, 0 };
+    const n: usize = 4;
+    // 3 axes x 4 tokens: axis 0 = [100..103], axis 1 = [200..203], axis 2 = [300..303]
+    const rope3 = [_]i32{
+        100, 101, 102, 103,
+        200, 201, 202, 203,
+        300, 301, 302, 303,
+    };
+    for (0..32) |i| {
+        const ax = i % 3;
+        counts[ax] += 1;
+        // Inside visual/prompt prefix (pos < n): reads rope3[axis * n + pos]
+        const expected: i32 = @intCast((ax + 1) * 100 + 2);
+        try t.expectEqual(expected, mediaMRopePos(2, i, &rope3, n, 17));
+        // Past prompt prefix (pos >= n): falls back to pos + delta
+        try t.expectEqual(@as(i32, 5 + 17), mediaMRopePos(5, i, &rope3, n, 17));
+        // Null rope3: exact 1D identity pos
+        try t.expectEqual(@as(i32, 9), mediaMRopePos(9, i, null, n, 17));
+    }
+    try t.expectEqual([3]usize{ 11, 11, 10 }, counts);
+}
+
+test "V16.6-B4 media-only W4A4 MoE threshold env gating, scratch fit at n=256..1023, and text invariance" {
+    const t = std.testing;
+    // Default OFF & invalid/disabled values
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor(null));
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("0"));
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("false"));
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("off"));
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("32")); // below 64 floor
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("1024")); // >= default w4a4_min_rows
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("abc"));
+
+    // Valid activations
+    try t.expectEqual(@as(?usize, 256), mediaW4a4MinMFor("256"));
+    try t.expectEqual(@as(?usize, 256), mediaW4a4MinMFor("1"));
+    try t.expectEqual(@as(?usize, 256), mediaW4a4MinMFor("true"));
+    try t.expectEqual(@as(?usize, 128), mediaW4a4MinMFor("128"));
+    try t.expectEqual(@as(?usize, 512), mediaW4a4MinMFor("512"));
+
+    // Multimodal 1f-4f window [256, 1024): active ONLY when has_media=true, lanes=0, world=1, flag set.
+    try t.expect(shouldUseMediaW4A4(true, 0, 1, 256, 256));
+    try t.expect(shouldUseMediaW4A4(true, 0, 1, 256, 258)); // jpg_1f_640
+    try t.expect(shouldUseMediaW4A4(true, 0, 1, 256, 984)); // 4f_640
+    try t.expect(!shouldUseMediaW4A4(true, 0, 1, 256, 255)); // below threshold
+    try t.expect(!shouldUseMediaW4A4(true, 0, 1, 256, 1024)); // >= 1024 uses standard moe_native W4A4
+    try t.expect(!shouldUseMediaW4A4(true, 0, 1, null, 258)); // default OFF = V16.5 parity
+    try t.expect(!shouldUseMediaW4A4(false, 0, 1, 256, 258)); // NEVER touch text-only (media == null)!
+    try t.expect(!shouldUseMediaW4A4(true, 2, 1, 256, 258)); // never touch shared multi-lane decode
+    try t.expect(!shouldUseMediaW4A4(true, 0, 2, 256, 258)); // single-rank only
+
+    // Verify W4A4 scratch buffer fits cleanly inside s.moe_act across 1f..4f (n = 256, 258, 512, 984)
+    for ([_]usize{ 64, 256, 258, 512, 984, 1023 }) |rows_n| {
+        const pairs = rows_n * wt.slots;
+        const need = cuda.thor_experts.Thor.w4ScratchBytes(rows_n, pairs, wt.dims, wt.moe_w);
+        const avail = pairs * wt.moe_w * 2;
+        try t.expect(need <= avail);
+    }
 }

@@ -277,6 +277,7 @@ pub fn nameOf(image: []const u8) ?[]const u8 {
         .{ .name = "qwen4_ple", .blob = qwen4_ple },
         .{ .name = "qwen4_gdn", .blob = qwen4_gdn },
         .{ .name = "qmmf", .blob = qmmf },
+        .{ .name = "qwen_vision", .blob = qwen_vision },
     };
     for (entries) |e| {
         if (e.blob.len == image.len and e.blob.ptr == image.ptr) return e.name;

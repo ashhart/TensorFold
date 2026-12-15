@@ -1848,3 +1848,7 @@ test "V16.2 PREFILL_MANY eliminates 4.05s wants_hc4 rejection on C32 (32x45=1440
     try t.expect(resolveSharedHc4(sh_last, 60, 1, row_bytes) == null);
     try t.expect(resolveSharedHc4(.{}, 15, 45, row_bytes) == null);
 }
+
+test {
+    _ = @import("cuda_lanes_snap.zig");
+}

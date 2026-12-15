@@ -555,6 +555,13 @@ fn flashnextChecks(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     score35_check.addImport("flashnext", engines_build.flashnext35bModule(b, target, optimize, cuda, core, lanes, qwen_vision, api));
     const score35_install = b.addInstallArtifact(b.addExecutable(.{ .name = "flashnext-score-35b", .root_module = score35_check }), .{});
     b.step("flashnext-score-35b", "TEST-ONLY: teacher-forced reply scores on the Qwen4-35B-A3B Flash Next prompt engine").dependOn(&score35_install.step);
+    const vision_yard = b.createModule(.{ .root_source_file = b.path("zig/src/vision/thor_vision_yardstick.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    vision_yard.addImport("cuda", cuda);
+    vision_yard.addImport("core", core);
+    vision_yard.addImport("lanes", lanes);
+    vision_yard.addImport("qwen_vision", qwen_vision);
+    const vision_yard_install = b.addInstallArtifact(b.addExecutable(.{ .name = "thor-vision-yardstick", .root_module = vision_yard }), .{});
+    b.step("thor-vision-yardstick", "Standalone Qwen-VL vision tower yardstick + golden accuracy checker").dependOn(&vision_yard_install.step);
     // not installed: the native block selection against Triton's lists (capture_sparse.sh's fixtures)
     const select_check = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_select_main.zig"), .target = target, .optimize = optimize, .link_libc = true });
     select_check.addImport("cuda", cuda);

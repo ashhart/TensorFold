@@ -17,6 +17,171 @@ pub const max_image_bytes = 10 << 20;
 pub const max_request_bytes = 20 << 20;
 const low_detail_tokens = 256;
 
+fn fastExpandEnabled() bool {
+    const raw = std.c.getenv("TF_THOR_V166_MP4_FAST_EXPAND") orelse return false;
+    const s = std.mem.span(raw);
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+// ---------------------------------------------------------------------------
+// V16.6 Persistent Zero-Idle-CPU Expand Worker Pool (replaces per-request thread spawns)
+// ---------------------------------------------------------------------------
+
+var pool_io: std.Io.Threaded = .init_single_threaded;
+
+const ExpandPool = struct {
+    const max_bg_workers: usize = 7; // + caller thread = 8 parallel workers
+
+    busy: std.atomic.Mutex = .unlocked,
+    mu: std.Io.Mutex = .init,
+    work_cv: std.Io.Condition = .init,
+    done_cv: std.Io.Condition = .init,
+    spawned: bool = false,
+    worker_count: usize = 0,
+    gen: u64 = 0,
+    ctx: ?*anyopaque = null,
+    task_fn: ?*const fn (*anyopaque, usize) void = null,
+    count: usize = 0,
+    next: std.atomic.Value(usize) = .init(0),
+    done: std.atomic.Value(usize) = .init(0),
+
+    fn ensureSpawned(self: *ExpandPool) void {
+        self.mu.lockUncancelable(pool_io.io());
+        defer self.mu.unlock(pool_io.io());
+        if (self.spawned) return;
+        self.spawned = true;
+        for (0..max_bg_workers) |_| {
+            const th = std.Thread.spawn(.{}, workerLoop, .{self}) catch break;
+            th.detach();
+            self.worker_count += 1;
+        }
+    }
+
+    fn workerLoop(self: *ExpandPool) void {
+        var seen_gen: u64 = 0;
+        while (true) {
+            self.mu.lockUncancelable(pool_io.io());
+            while (self.gen == seen_gen) {
+                self.work_cv.waitUncancelable(pool_io.io(), &self.mu);
+            }
+            seen_gen = self.gen;
+            const ctx = self.ctx.?;
+            const func = self.task_fn.?;
+            const total = self.count;
+            self.mu.unlock(pool_io.io());
+
+            var finished_here: usize = 0;
+            while (true) {
+                const idx = self.next.fetchAdd(1, .monotonic);
+                if (idx >= total) break;
+                func(ctx, idx);
+                finished_here += 1;
+            }
+            if (finished_here > 0) {
+                const prev = self.done.fetchAdd(finished_here, .release);
+                if (prev + finished_here == total) {
+                    self.mu.lockUncancelable(pool_io.io());
+                    self.done_cv.signal(pool_io.io());
+                    self.mu.unlock(pool_io.io());
+                }
+            }
+        }
+    }
+
+    fn parallelFor(self: *ExpandPool, total: usize, ctx: *anyopaque, task_fn: *const fn (*anyopaque, usize) void) void {
+        if (total == 0) return;
+        if (total == 1) {
+            task_fn(ctx, 0);
+            return;
+        }
+        // If another concurrent HTTP request owns the pool, run inline without blocking or deadlocking.
+        if (!self.busy.tryLock()) {
+            for (0..total) |i| task_fn(ctx, i);
+            return;
+        }
+        defer self.busy.unlock();
+        self.ensureSpawned();
+        if (self.worker_count == 0) {
+            for (0..total) |i| task_fn(ctx, i);
+            return;
+        }
+
+        self.mu.lockUncancelable(pool_io.io());
+        self.ctx = ctx;
+        self.task_fn = task_fn;
+        self.count = total;
+        self.next.store(0, .monotonic);
+        self.done.store(0, .monotonic);
+        self.gen +%= 1;
+        self.work_cv.broadcast(pool_io.io());
+        self.mu.unlock(pool_io.io());
+
+        var finished_here: usize = 0;
+        while (true) {
+            const idx = self.next.fetchAdd(1, .monotonic);
+            if (idx >= total) break;
+            task_fn(ctx, idx);
+            finished_here += 1;
+        }
+        if (finished_here > 0) {
+            _ = self.done.fetchAdd(finished_here, .release);
+        }
+
+        if (self.done.load(.acquire) < total) {
+            self.mu.lockUncancelable(pool_io.io());
+            while (self.done.load(.acquire) < total) {
+                self.done_cv.waitUncancelable(pool_io.io(), &self.mu);
+            }
+            self.mu.unlock(pool_io.io());
+        }
+    }
+};
+
+var global_expand_pool: ExpandPool = .{};
+
+/// Parallel chunked standard base64 decode for large payloads (bit-exact with `std.base64.standard.Decoder.decode`).
+fn decodeBase64Parallel(out: []u8, payload: []const u8) error{ InvalidCharacter, InvalidPadding, NoSpaceLeft }!void {
+    const d = std.base64.standard.Decoder;
+    // Keep last 4-char quantum (may contain '=' padding) on caller thread; parallelize all earlier 4-char quads.
+    const full_quads = (payload.len / 4) -| 1;
+    if (full_quads < 16384) {
+        return d.decode(out, payload);
+    }
+    const n_chunks: usize = @min(@as(usize, 8), (full_quads + 4095) / 4096);
+    const quads_per_chunk = (full_quads + n_chunks - 1) / n_chunks;
+    const B64Ctx = struct {
+        out: []u8,
+        payload: []const u8,
+        full_quads: usize,
+        quads_per_chunk: usize,
+        failed: std.atomic.Value(u8) = .init(0),
+
+        fn run(ptr: *anyopaque, ci: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const q0 = ci * self.quads_per_chunk;
+            const q1 = @min(self.full_quads, q0 + self.quads_per_chunk);
+            if (q0 >= q1) return;
+            std.base64.standard.Decoder.decode(
+                self.out[q0 * 3 .. q1 * 3],
+                self.payload[q0 * 4 .. q1 * 4],
+            ) catch {
+                self.failed.store(1, .release);
+            };
+        }
+    };
+    var bctx: B64Ctx = .{
+        .out = out,
+        .payload = payload,
+        .full_quads = full_quads,
+        .quads_per_chunk = quads_per_chunk,
+    };
+    global_expand_pool.parallelFor(n_chunks, &bctx, B64Ctx.run);
+    if (bctx.failed.load(.acquire) != 0) return error.InvalidCharacter;
+    const tail_in = payload[full_quads * 4 ..];
+    const tail_out = out[full_quads * 3 ..];
+    try d.decode(tail_out, tail_in);
+}
+
 /// A request's encoded image bytes: each image's and all of them together; the defaults are chat's.
 pub const ByteLimits = struct {
     each: usize = max_image_bytes,
@@ -132,7 +297,11 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
         const d = std.base64.standard.Decoder;
         const n = d.calcSizeForSlice(payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
         const out = try cx.a.alloc(u8, n);
-        d.decode(out, payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
+        if (fastExpandEnabled() and payload.len >= 256 * 1024) {
+            decodeBase64Parallel(out, payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
+        } else {
+            d.decode(out, payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
+        }
         if (out.len == 0 or out.len > max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
         return out;
     }
@@ -215,6 +384,10 @@ const LockedAllocator = struct {
 
 const ImgJob = struct {
     bytes: []const u8,
+    b64_payload: ?[]const u8 = null,
+    b64_out: ?[]u8 = null,
+    b64_err: bool = false,
+    bad_format: bool = false,
     cap: u32,
     out: api.PreparedImage = undefined,
     err: ?anyerror = null,
@@ -227,6 +400,22 @@ fn prepareImageRange(v: api.Vision, alloc: std.mem.Allocator, jobs: []ImgJob, st
             continue;
         };
     }
+}
+
+/// Parse a base64 `data:` image URL header & decoded length without decoding the body (returns null if non-base64/invalid).
+fn tryParseBase64DataUrl(url: []const u8) ?struct { payload: []const u8, decoded_len: usize } {
+    if (!std.ascii.startsWithIgnoreCase(url, "data:")) return null;
+    const comma = std.mem.indexOfScalar(u8, url, ',') orelse return null;
+    const header = url[5..comma];
+    const payload = url[comma + 1 ..];
+    if (header.len > 256) return null;
+    var it = std.mem.splitScalar(u8, header, ';');
+    _ = it.next();
+    const enc = it.next() orelse return null;
+    if (it.next() != null or !std.ascii.eqlIgnoreCase(enc, "base64")) return null;
+    const n = std.base64.standard.Decoder.calcSizeForSlice(payload) catch return null;
+    if (n == 0) return null;
+    return .{ .payload = payload, .decoded_len = n };
 }
 
 /// `expand` with the request's own encoded-byte limits in place of chat's.
@@ -268,41 +457,124 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
     const deadline: std.Io.Timestamp = if (fetch) |f| std.Io.Clock.awake.now(f.io).addDuration(.fromSeconds(media_fetch.total_s)) else .{ .nanoseconds = 0 };
     var video_budget: videos.Budget = .{ .deadline = if (fetch) |f| std.Io.Clock.awake.now(f.io).addDuration(.fromSeconds(videos.total_s)) else .{ .nanoseconds = 0 } };
     if (n_images >= 2 and n_videos == 0) {
-        // Sequential byte fetch & format validation keeps exact byte-limit/order refusals; decode/resize/patchify in parallel!
         const jobs = try cx.a.alloc(ImgJob, n_images);
-        var ii: usize = 0;
-        for (ps) |p| {
-            const i = ii;
-            ii += 1;
-            const bytes = try sourceBytes(cx, fetch, p.url, limits, bytes_total, deadline);
-            bytes_total += bytes.len;
-            switch (sniff(bytes)) {
-                .png, .jpeg, .webp => {},
-                .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
+        const fast_expand = fastExpandEnabled();
+        // Fast path: if all parts are valid-header base64 data URLs within limits, run base64 decode + sniff + prepare
+        // in parallel on the persistent worker pool while keeping exact sequential error/limit ordering!
+        var all_b64_fast = fast_expand;
+        if (all_b64_fast) {
+            var probe_total: usize = 0;
+            for (ps, 0..) |p, i| {
+                const parsed = tryParseBase64DataUrl(p.url) orelse {
+                    all_b64_fast = false;
+                    break;
+                };
+                const limit = @min(limits.each, limits.total -| probe_total);
+                if (parsed.decoded_len > limit or parsed.payload.len > 4 * ((limit + 2) / 3)) {
+                    all_b64_fast = false;
+                    break;
+                }
+                probe_total += parsed.decoded_len;
+                const out_buf = try cx.a.alloc(u8, parsed.decoded_len);
+                jobs[i] = .{
+                    .bytes = out_buf,
+                    .b64_payload = parsed.payload,
+                    .b64_out = out_buf,
+                    .cap = if (p.low) @min(budget, low_detail_tokens) else budget,
+                };
             }
-            jobs[i] = .{ .bytes = bytes, .cap = if (p.low) @min(budget, low_detail_tokens) else budget };
+            if (all_b64_fast) bytes_total = probe_total;
         }
-        var locked: LockedAllocator = .{ .child = cx.a };
-        const alloc = locked.allocator();
-        const nw: usize = @min(@as(usize, 8), n_images);
-        var threads: [7]?std.Thread = @splat(null);
-        const chunk = (n_images + nw - 1) / nw;
-        for (1..nw) |wi| {
-            const start = wi * chunk;
-            const end = @min(n_images, start + chunk);
-            if (start >= end) continue;
-            threads[wi - 1] = std.Thread.spawn(.{}, prepareImageRange, .{ v, alloc, jobs, start, end }) catch blk: {
-                prepareImageRange(v, alloc, jobs, start, end);
-                break :blk null;
+        if (all_b64_fast) {
+            var locked: LockedAllocator = .{ .child = cx.a };
+            const alloc = locked.allocator();
+            const PoolCtx = struct {
+                v: api.Vision,
+                alloc: std.mem.Allocator,
+                jobs: []ImgJob,
+                fn run(ptr: *anyopaque, idx: usize) void {
+                    const self: *@This() = @ptrCast(@alignCast(ptr));
+                    const j = &self.jobs[idx];
+                    std.base64.standard.Decoder.decode(j.b64_out.?, j.b64_payload.?) catch {
+                        j.b64_err = true;
+                        return;
+                    };
+                    switch (sniff(j.bytes)) {
+                        .png, .jpeg, .webp => {},
+                        .gif, .other => {
+                            j.bad_format = true;
+                            return;
+                        },
+                    }
+                    j.out = self.v.prepare(self.v.ctx, self.alloc, j.bytes, j.cap) catch |e| {
+                        j.err = e;
+                        return;
+                    };
+                }
             };
-        }
-        prepareImageRange(v, alloc, jobs, 0, @min(n_images, chunk));
-        for (threads) |th| if (th) |x| x.join();
-        for (jobs, 0..) |j, i| {
-            if (j.err) |e| return refusal(cx, v, i, limits.each, e);
-            prepared[i] = j.out;
-            if (prepared[i].tokens == 0 or prepared[i].tokens > j.cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
-            frames[i] = prepared[i].frame;
+            var pctx: PoolCtx = .{ .v = v, .alloc = alloc, .jobs = jobs };
+            global_expand_pool.parallelFor(n_images, &pctx, PoolCtx.run);
+            for (jobs, 0..) |j, i| {
+                if (j.b64_err) return cx.refuse("invalid image data URL encoding");
+                if (j.bad_format) return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1}));
+                if (j.err) |e| return refusal(cx, v, i, limits.each, e);
+                prepared[i] = j.out;
+                if (prepared[i].tokens == 0 or prepared[i].tokens > j.cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
+                frames[i] = prepared[i].frame;
+            }
+        } else {
+            // Sequential byte fetch & format validation keeps exact byte-limit/order refusals; decode/resize/patchify in parallel!
+            var ii: usize = 0;
+            for (ps) |p| {
+                const i = ii;
+                ii += 1;
+                const bytes = try sourceBytes(cx, fetch, p.url, limits, bytes_total, deadline);
+                bytes_total += bytes.len;
+                switch (sniff(bytes)) {
+                    .png, .jpeg, .webp => {},
+                    .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
+                }
+                jobs[i] = .{ .bytes = bytes, .cap = if (p.low) @min(budget, low_detail_tokens) else budget };
+            }
+            var locked: LockedAllocator = .{ .child = cx.a };
+            const alloc = locked.allocator();
+            if (fast_expand) {
+                const PoolCtx = struct {
+                    v: api.Vision,
+                    alloc: std.mem.Allocator,
+                    jobs: []ImgJob,
+                    fn run(ptr: *anyopaque, idx: usize) void {
+                        const self: *@This() = @ptrCast(@alignCast(ptr));
+                        self.jobs[idx].out = self.v.prepare(self.v.ctx, self.alloc, self.jobs[idx].bytes, self.jobs[idx].cap) catch |e| {
+                            self.jobs[idx].err = e;
+                            return;
+                        };
+                    }
+                };
+                var pctx: PoolCtx = .{ .v = v, .alloc = alloc, .jobs = jobs };
+                global_expand_pool.parallelFor(n_images, &pctx, PoolCtx.run);
+            } else {
+                const nw: usize = @min(@as(usize, 8), n_images);
+                var threads: [7]?std.Thread = @splat(null);
+                const chunk = (n_images + nw - 1) / nw;
+                for (1..nw) |wi| {
+                    const start = wi * chunk;
+                    const end = @min(n_images, start + chunk);
+                    if (start >= end) continue;
+                    threads[wi - 1] = std.Thread.spawn(.{}, prepareImageRange, .{ v, alloc, jobs, start, end }) catch blk: {
+                        prepareImageRange(v, alloc, jobs, start, end);
+                        break :blk null;
+                    };
+                }
+                prepareImageRange(v, alloc, jobs, 0, @min(n_images, chunk));
+                for (threads) |th| if (th) |x| x.join();
+            }
+            for (jobs, 0..) |j, i| {
+                if (j.err) |e| return refusal(cx, v, i, limits.each, e);
+                prepared[i] = j.out;
+                if (prepared[i].tokens == 0 or prepared[i].tokens > j.cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
+                frames[i] = prepared[i].frame;
+            }
         }
     } else {
         var ii: usize = 0;
@@ -640,4 +912,24 @@ test "video parts: counted from the request, refused past two, and the template'
     // a template that wrote fewer video placeholders than the request has parts is the server's fault
     try std.testing.expectError(error.Refused, expand(v, null, MarkText.text(), &cx, three, &[_]u32{8}, 0));
     try std.testing.expectEqual(errors.Kind.server, cx.kind);
+}
+
+test "V16.6 parallel base64 decode and persistent ExpandPool match std.base64 bit-for-bit across edge lengths" {
+    const a = std.testing.allocator;
+    for ([_]usize{ 1, 3, 4, 256 * 1024 + 1, 300 * 1024 + 2, 512 * 1024 }) |raw_len| {
+        const raw = try a.alloc(u8, raw_len);
+        defer a.free(raw);
+        for (raw, 0..) |*b, i| b.* = @truncate(i *% 37 +% 13);
+        const enc = try a.alloc(u8, std.base64.standard.Encoder.calcSize(raw_len));
+        defer a.free(enc);
+        _ = std.base64.standard.Encoder.encode(enc, raw);
+        const dec = try a.alloc(u8, raw_len);
+        defer a.free(dec);
+        try decodeBase64Parallel(dec, enc);
+        try std.testing.expectEqualSlices(u8, raw, dec);
+        if (enc.len >= 300 * 1024) {
+            enc[100_000] = '*'; // corrupt character in an interior worker chunk
+            try std.testing.expectError(error.InvalidCharacter, decodeBase64Parallel(dec, enc));
+        }
+    }
 }

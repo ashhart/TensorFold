@@ -1246,6 +1246,32 @@ extern "C" __global__ void __launch_bounds__(256)
     SIN_LUT[idx] = sv;
 }
 
+// V16.6-B2: Multimodal interleaved 3-axis M-RoPE [11, 11, 10] chunk LUT (`TF_THOR_V166_MEDIA_KV4_LUT=1`).
+// Bit-exact with `thor_kv4::media_pos` + `thor_kv4::rope`; feeds unmodified `tf_thor_kv4_prep_lut[_paged]`.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_rope_lut_media(const int* __restrict__ POS0, const float* __restrict__ INV, float* __restrict__ COS_LUT,
+                           float* __restrict__ SIN_LUT, int R, int HALF, const int* __restrict__ rope3, int n,
+                           int delta) {
+    const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const long long total = static_cast<long long>(R) * HALF;
+    if (idx >= total) return;
+    const int r = (HALF == 32) ? static_cast<int>(idx >> 5) : static_cast<int>(idx / HALF);
+    const int i = (HALF == 32) ? static_cast<int>(idx & 31) : static_cast<int>(idx % HALF);
+    const int pos = __ldg(POS0) + r;
+    int mpos = pos;
+    if (rope3) {
+        const int axis = static_cast<int>(static_cast<unsigned int>(i) % 3u);
+        mpos = (pos < n) ? __ldg(rope3 + static_cast<long long>(axis) * n + pos) : (pos + delta);
+    }
+    const double ang = static_cast<double>(__fmul_rn(static_cast<float>(mpos), __ldg(INV + i)));
+    const double q = rint(ang * 0.15915494309189533577);
+    const float rem = static_cast<float>(fma(-q, 6.2831853071795864769, ang));
+    float sv, cv;
+    __sincosf(rem, &sv, &cv);
+    COS_LUT[idx] = cv;
+    SIN_LUT[idx] = sv;
+}
+
 extern "C" __global__ void __launch_bounds__(128)
     tf_thor_kv4_prep_lut(const __nv_bfloat16* __restrict__ P, const int* __restrict__ POS0,
                          const float* __restrict__ QW, const float* __restrict__ KW, const float* __restrict__ IW,

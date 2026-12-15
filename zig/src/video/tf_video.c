@@ -1,7 +1,15 @@
 // libtfvideo: a video's stream facts and RGB frames as transformers' read_video_pyav reads them, over FFmpeg 9.0.2.
-// Combines 12-thread CPU frame/slice decoding (lowest latency on short <=1080p clips) with cached-context NVIDIA
+// Combines multi-core CPU frame/slice decoding (lowest latency on short <=1080p clips) with cached-context NVIDIA
 // Blackwell hardware NVDEC (*_cuvid via dynamic ffnvcodec + AV_PIX_FMT_CUDA zero-copy skip for unwanted frames)
 // for 4K/long clips or TF_THOR_NVDEC=1, with clean fallback to CPU decoding everywhere.
+//
+// V16.6 (`TF_THOR_V166_MP4_FAST_EXPAND=1`, opt-in; unset/0 keeps Step-0 baseline):
+// - Skips redundant `avformat_find_stream_info` when `avformat_open_input` already parsed complete container facts
+//   (MP4/MOV `moov` header: width, height, nb_frames, avg_frame_rate, codec_id, H.264/HEVC extradata) -> saves 20-40ms!
+// - Skips redundant initial `av_seek_frame` when the demuxer is still at byte 0.
+// - Reuses one L2-hot contiguous RGB24 buffer + cached `SwsContext` (`sws_scale`) across all frames (zero per-frame
+//   `av_frame_get_buffer` / `av_frame_copy_props` churn, zero 18-thread oversubscription, 100% bit-exact RGB24).
+// - Uses up to 14 frame/slice decode threads on Thor's 14 Neoverse-V3AE cores (overlapping H.264 decode behind inline sws).
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/cpu.h>
@@ -37,6 +45,7 @@ enum {
 
 // Frame threads for multi-core CPU decoding (Neoverse-V3AE 14-core / x86).
 #define TF_FRAME_THREADS 12
+#define TF_FAST_FRAME_THREADS 14
 
 typedef struct { const uint8_t* data; size_t len, pos; } mem_t;
 
@@ -46,7 +55,21 @@ typedef struct tf_video {
     AVIOContext* io;
     int stream;
     int64_t frames;
+    int at_start; // 1 when no packets have been read since avformat_open_input
 } tf_video;
+
+static int fast_expand_enabled(void) {
+    const char* env = getenv("TF_THOR_V166_MP4_FAST_EXPAND");
+    if (!env || env[0] == '\0') return 0;
+    if (env[0] == '1' && env[1] == '\0') return 1;
+    if ((env[0] == 't' || env[0] == 'T') &&
+        (env[1] == 'r' || env[1] == 'R') &&
+        (env[2] == 'u' || env[2] == 'U') &&
+        (env[3] == 'e' || env[3] == 'E') && env[4] == '\0') return 1;
+    if ((env[0] == 'o' || env[0] == 'O') &&
+        (env[1] == 'n' || env[1] == 'N') && env[2] == '\0') return 1;
+    return 0;
+}
 
 static pthread_mutex_t g_hw_mu = PTHREAD_MUTEX_INITIALIZER;
 static AVBufferRef* g_hw_ctx = NULL;
@@ -101,6 +124,32 @@ static void set_colorspace(AVFrame* f, int cs) {
     else if (cs == SWS_CS_BT2020) f->colorspace = AVCOL_SPC_BT2020_NCL;
 }
 
+static int map_sws_cs(int cs) {
+    if (cs == AVCOL_SPC_BT709) return SWS_CS_ITU709;
+    if (cs == AVCOL_SPC_FCC) return SWS_CS_FCC;
+    if (cs == AVCOL_SPC_SMPTE240M) return SWS_CS_SMPTE240M;
+    if (cs == AVCOL_SPC_BT2020_NCL) return SWS_CS_BT2020;
+    return SWS_CS_ITU601;
+}
+
+static int is_fast_yuv_fmt(int fmt) {
+    return fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P ||
+           fmt == AV_PIX_FMT_NV12 || fmt == AV_PIX_FMT_YUV422P || fmt == AV_PIX_FMT_YUV444P;
+}
+
+typedef struct {
+    struct SwsContext* sws;
+    uint8_t* buf;
+    size_t cap;
+    int w, h, fmt, cs, range;
+} fast_sws_t;
+
+static void fast_sws_free(fast_sws_t* fs) {
+    if (fs->sws) sws_freeContext(fs->sws);
+    free(fs->buf);
+    memset(fs, 0, sizeof(*fs));
+}
+
 const char* tf_video_version(void) { return FFMPEG_VERSION; }
 
 void tf_video_close(tf_video* v) {
@@ -108,6 +157,24 @@ void tf_video_close(tf_video* v) {
     if (v->fmt) avformat_close_input(&v->fmt);
     if (v->io) { av_freep(&v->io->buffer); avio_context_free(&v->io); }
     free(v);
+}
+
+static int find_first_video_stream(const AVFormatContext* fmt) {
+    for (unsigned i = 0; i < fmt->nb_streams; ++i)
+        if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) return (int)i;
+    return -1;
+}
+
+static int stream_facts_complete(const AVStream* st) {
+    if (!st || !st->codecpar) return 0;
+    const AVCodecParameters* par = st->codecpar;
+    if (par->codec_id == AV_CODEC_ID_NONE) return 0;
+    if (par->width <= 0 || par->height <= 0) return 0;
+    if (st->nb_frames <= 0) return 0;
+    if (st->avg_frame_rate.num <= 0 || st->avg_frame_rate.den <= 0) return 0;
+    if ((par->codec_id == AV_CODEC_ID_H264 || par->codec_id == AV_CODEC_ID_HEVC) && par->extradata_size <= 0)
+        return 0;
+    return 1;
 }
 
 // The container in `data` (which must outlive the handle) and its first video stream's facts.
@@ -126,10 +193,20 @@ int tf_video_open(const uint8_t* data, size_t len, tf_video** out, tf_video_info
     if (!v->fmt) { tf_video_close(v); return TF_MEMORY; }
     v->fmt->pb = v->io;
     if (avformat_open_input(&v->fmt, NULL, NULL, NULL) < 0) { v->fmt = NULL; tf_video_close(v); return TF_INVALID; }
-    if (avformat_find_stream_info(v->fmt, NULL) < 0) { tf_video_close(v); return TF_INVALID; }
-    v->stream = -1;   // PyAV's streams.video[0]: the first video stream
-    for (unsigned i = 0; i < v->fmt->nb_streams; ++i)
-        if (v->fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { v->stream = (int)i; break; }
+
+    int skipped_find = 0;
+    if (fast_expand_enabled()) {
+        int sidx = find_first_video_stream(v->fmt);
+        if (sidx >= 0 && stream_facts_complete(v->fmt->streams[sidx])) {
+            skipped_find = 1;
+            v->stream = sidx;
+            v->at_start = 1;
+        }
+    }
+    if (!skipped_find) {
+        if (avformat_find_stream_info(v->fmt, NULL) < 0) { tf_video_close(v); return TF_INVALID; }
+        v->stream = find_first_video_stream(v->fmt);
+    }
     if (v->stream < 0) { tf_video_close(v); return TF_NO_STREAM; }
     AVStream* st = v->fmt->streams[v->stream];
     info->frames = st->nb_frames;
@@ -139,6 +216,7 @@ int tf_video_open(const uint8_t* data, size_t len, tf_video** out, tf_video_info
     info->height = st->codecpar->height;
     if (!avcodec_find_decoder(st->codecpar->codec_id)) { tf_video_close(v); return TF_NO_DECODER; }
     if (info->frames <= 0) {   // Matroska and WebM keep no count: the stream's packets, one a shown frame, then back
+        v->at_start = 0;
         AVPacket* pkt = av_packet_alloc();
         if (!pkt) { tf_video_close(v); return TF_MEMORY; }
         int64_t n = 0;
@@ -178,6 +256,43 @@ static int put(struct SwsContext* sws, AVFrame* rgb, AVFrame* frame, tf_frame_fn
     return fn(ctx, k, at, rgb->data[0], rgb->width, rgb->height, rgb->linesize[0]) != 0 ? TF_STOPPED : 0;
 }
 
+// V16.6 fast zero-churn bit-exact RGB24 conversion: reuses one L2-hot contiguous buffer + cached SwsContext.
+static int put_fast(fast_sws_t* fs, struct SwsContext* fallback_sws, AVFrame* fallback_rgb, AVFrame* frame,
+                    tf_frame_fn fn, void* ctx, int k, int at) {
+    if (!is_fast_yuv_fmt(frame->format)) {
+        return put(fallback_sws, fallback_rgb, frame, fn, ctx, k, at);
+    }
+    const int w = frame->width;
+    const int h = frame->height;
+    const size_t row_bytes = (size_t)w * 3u;
+    const size_t need = (size_t)h * row_bytes;
+    if (need > fs->cap) {
+        uint8_t* grown = (uint8_t*)realloc(fs->buf, need);
+        if (!grown) return TF_MEMORY;
+        fs->buf = grown;
+        fs->cap = need;
+    }
+    const int src_range = (frame->color_range == AVCOL_RANGE_JPEG || frame->format == AV_PIX_FMT_YUVJ420P) ? 1 : 0;
+    const int cs = map_sws_cs((int)frame->colorspace);
+    const int base_fmt = (frame->format == AV_PIX_FMT_YUVJ420P) ? AV_PIX_FMT_YUV420P : frame->format;
+    if (!fs->sws || fs->w != w || fs->h != h || fs->fmt != base_fmt || fs->cs != cs || fs->range != src_range) {
+        if (fs->sws) sws_freeContext(fs->sws);
+        fs->sws = sws_getContext(w, h, base_fmt, w, h, AV_PIX_FMT_RGB24, SWS_BILINEAR, NULL, NULL, NULL);
+        if (!fs->sws) return TF_DECODE;
+        sws_setColorspaceDetails(fs->sws, sws_getCoefficients(cs), src_range, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
+        fs->w = w;
+        fs->h = h;
+        fs->fmt = base_fmt;
+        fs->cs = cs;
+        fs->range = src_range;
+    }
+    uint8_t* dstp[4] = { fs->buf, NULL, NULL, NULL };
+    int dstl[4] = { (int)row_bytes, 0, 0, 0 };
+    if (sws_scale(fs->sws, (const uint8_t* const*)frame->data, frame->linesize, 0, h, dstp, dstl) != h)
+        return TF_DECODE;
+    return fn(ctx, k, at, fs->buf, w, h, (int)row_bytes) != 0 ? TF_STOPPED : 0;
+}
+
 static const char* cuvid_name(enum AVCodecID id) {
     switch (id) {
         case AV_CODEC_ID_H264: return "h264_cuvid";
@@ -189,7 +304,7 @@ static const char* cuvid_name(enum AVCodecID id) {
 }
 
 // Cached-context Blackwell / CUDA hardware NVDEC path with AV_PIX_FMT_CUDA zero-copy skip on unwanted frames.
-static int decode_nvdec(tf_video* v, const int* indices, int n, int* next, tf_frame_fn fn, void* ctx) {
+static int decode_nvdec(tf_video* v, const int* indices, int n, int* next, tf_frame_fn fn, void* ctx, int fast) {
     AVStream* st = v->fmt->streams[v->stream];
     const char* name = cuvid_name(st->codecpar->codec_id);
     if (!name) return TF_DECODE;
@@ -205,14 +320,18 @@ static int decode_nvdec(tf_video* v, const int* indices, int n, int* next, tf_fr
     AVFrame* sw = av_frame_alloc();
     AVFrame* rgb = av_frame_alloc();
     struct SwsContext* sws = sws_alloc_context();
+    fast_sws_t fsws = {0};
     if (!dec || !pkt || !frame || !sw || !rgb || !sws) { rc = TF_MEMORY; goto done; }
     if (avcodec_parameters_to_context(dec, st->codecpar) < 0) goto done;
     dec->pkt_timebase = st->time_base;
     dec->hw_device_ctx = av_buffer_ref(hw_ctx);
     dec->get_format = get_cuda_fmt;
     if (avcodec_open2(dec, codec, NULL) < 0) goto done;
-    if (av_seek_frame(v->fmt, v->stream, 0, AVSEEK_FLAG_BACKWARD) < 0)
-        avformat_seek_file(v->fmt, -1, INT64_MIN, 0, 0, 0);
+    if (!v->at_start) {
+        if (av_seek_frame(v->fmt, v->stream, 0, AVSEEK_FLAG_BACKWARD) < 0)
+            avformat_seek_file(v->fmt, -1, INT64_MIN, 0, 0, 0);
+    }
+    v->at_start = 0;
     sws->threads = 0;
     sws->flags = SWS_BILINEAR;
 
@@ -256,7 +375,8 @@ static int decode_nvdec(tf_video* v, const int* indices, int n, int* next, tf_fr
                     av_frame_copy_props(sw, frame);
                     src = sw;
                 }
-                int r = put(sws, rgb, src, fn, ctx, *next, at);
+                int r = fast ? put_fast(&fsws, sws, rgb, src, fn, ctx, *next, at)
+                             : put(sws, rgb, src, fn, ctx, *next, at);
                 if (r) { rc = r; goto done; }
                 ++*next;
             }
@@ -268,6 +388,7 @@ static int decode_nvdec(tf_video* v, const int* indices, int n, int* next, tf_fr
     if (has_pkt) av_packet_unref(pkt);
     rc = *next;
 done:
+    fast_sws_free(&fsws);
     sws_freeContext(sws);
     av_frame_free(&rgb);
     av_frame_free(&sw);
@@ -279,7 +400,7 @@ done:
 }
 
 // Multi-threaded CPU frame+slice decode (H.264, HEVC, VP8, VP9, MPEG-4) with clean fallback to slice-only decode.
-static int decode_cpu(tf_video* v, int threads, const int* indices, int n, int* next, tf_frame_fn fn, void* ctx) {
+static int decode_cpu(tf_video* v, int threads, const int* indices, int n, int* next, tf_frame_fn fn, void* ctx, int fast) {
     int rc = TF_DECODE;
     AVStream* st = v->fmt->streams[v->stream];
     const AVCodec* codec = avcodec_find_decoder(st->codecpar->codec_id);
@@ -288,14 +409,18 @@ static int decode_cpu(tf_video* v, int threads, const int* indices, int n, int* 
     AVFrame* frame = av_frame_alloc();
     AVFrame* rgb = av_frame_alloc();
     struct SwsContext* sws = sws_alloc_context();
+    fast_sws_t fsws = {0};
     if (!dec || !pkt || !frame || !rgb || !sws) { rc = TF_MEMORY; goto done; }
     if (avcodec_parameters_to_context(dec, st->codecpar) < 0) goto done;
     dec->pkt_timebase = st->time_base;
     dec->thread_count = threads;
     dec->thread_type = threads ? (FF_THREAD_FRAME | FF_THREAD_SLICE) : FF_THREAD_SLICE;
     if (avcodec_open2(dec, codec, NULL) < 0) goto done;
-    if (av_seek_frame(v->fmt, v->stream, 0, AVSEEK_FLAG_BACKWARD) < 0)
-        avformat_seek_file(v->fmt, -1, INT64_MIN, 0, 0, 0);
+    if (!v->at_start) {
+        if (av_seek_frame(v->fmt, v->stream, 0, AVSEEK_FLAG_BACKWARD) < 0)
+            avformat_seek_file(v->fmt, -1, INT64_MIN, 0, 0, 0);
+    }
+    v->at_start = 0;
     sws->threads = 0;
     sws->flags = SWS_BILINEAR;
 
@@ -331,7 +456,8 @@ static int decode_cpu(tf_video* v, int threads, const int* indices, int n, int* 
             if (e == AVERROR_EOF) { rc = (*next == n) ? *next : TF_SHORT; goto done; }
             if (e < 0) goto done;
             if (at == indices[*next]) {
-                int r = put(sws, rgb, frame, fn, ctx, *next, at);
+                int r = fast ? put_fast(&fsws, sws, rgb, frame, fn, ctx, *next, at)
+                             : put(sws, rgb, frame, fn, ctx, *next, at);
                 if (r) { rc = r; goto done; }
                 ++*next;
             }
@@ -343,6 +469,7 @@ static int decode_cpu(tf_video* v, int threads, const int* indices, int n, int* 
     if (has_pkt) av_packet_unref(pkt);
     rc = *next;
 done:
+    fast_sws_free(&fsws);
     sws_freeContext(sws);
     av_frame_free(&rgb);
     av_frame_free(&frame);
@@ -358,19 +485,22 @@ int tf_video_frames(tf_video* v, const int* indices, int n, tf_frame_fn fn, void
     const char* env = getenv("TF_THOR_NVDEC");
     int force_nvdec = (env && env[0] == '1' && env[1] == '\0');
     int disable_nvdec = (env && env[0] == '0' && env[1] == '\0');
-    // Auto policy: NVDEC wins on 4K or long clips (>=600 frames); 12-core NEON frame-threads beat NVDEC's ~38ms
+    // Auto policy: NVDEC wins on 4K or long clips (>=600 frames); multi-core NEON frame-threads beat NVDEC's ~38ms
     // session open latency on short <=1080p clips (78ms vs 165ms H.264, 187ms vs 242ms HEVC).
     int prefer_nvdec = force_nvdec || (!disable_nvdec && (par->width >= 2560 || par->height >= 1440 || v->frames >= 600));
+    int fast = fast_expand_enabled();
     int next = 0, cpus = av_cpu_count(), rc = TF_DECODE;
     if (prefer_nvdec) {
-        rc = decode_nvdec(v, indices, n, &next, fn, ctx);
+        rc = decode_nvdec(v, indices, n, &next, fn, ctx, fast);
     }
     if (rc < 0 && rc != TF_SHORT && rc != TF_STOPPED && rc != TF_MEMORY && cpus > 1) {
-        int want = cpus < TF_FRAME_THREADS ? cpus : TF_FRAME_THREADS;
-        rc = decode_cpu(v, want, indices, n, &next, fn, ctx);
+        int cap_t = fast ? TF_FAST_FRAME_THREADS : TF_FRAME_THREADS;
+        int want = cpus < cap_t ? cpus : cap_t;
+        rc = decode_cpu(v, want, indices, n, &next, fn, ctx, fast);
     }
     if (rc < 0 && rc != TF_SHORT && rc != TF_STOPPED && rc != TF_MEMORY) {
-        rc = decode_cpu(v, 0, indices, n, &next, fn, ctx);
+        next = 0;
+        rc = decode_cpu(v, 0, indices, n, &next, fn, ctx, fast);
     }
     return rc;
 }

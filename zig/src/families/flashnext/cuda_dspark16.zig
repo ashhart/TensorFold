@@ -726,6 +726,45 @@ pub fn parseV165Flag(raw: ?[]const u8) bool {
     return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
 }
 
+// ---- V16.6-B3 Multimodal DSpark-16 Prefill Fast Path (Default OFF = Exact V16.5 Behavior) ------
+//   (a) Single-token multimodal requests (`images.len > 0` and `max_new <= 1`): skip DSpark-16 KV init &
+//       prefill absorb completely (zero speculative rounds can run -> 100% exact, 0 B alloc, 0 launches).
+//   (b) Multi-token multimodal requests (`images.len > 0` and `max_new > 1`): route solo prefill absorb
+//       (`effective_rows > absorb_tile`) through `absorbBatch` (`tile=512`, MXFP8 tcgen05 when loaded)
+//       instead of serial `absorbOne` (`tile=24`, ~595 `m24` launches), keeping full 2048-tok SWA & Plain==Spec.
+//   All text-only requests (`images.len == 0`) remain 100% untouched / bit-identical.
+pub const v166_dspark_media_fast_env = "TF_THOR_V166_DSPARK_MEDIA_FAST";
+
+pub fn dsparkMediaFastEnabledFor(raw: ?[]const u8) bool {
+    return parseV165Flag(raw);
+}
+
+fn dsparkMediaFastEnabled() bool {
+    const raw = if (std.c.getenv(v166_dspark_media_fast_env)) |v| std.mem.span(v) else null;
+    return dsparkMediaFastEnabledFor(raw);
+}
+
+pub fn shouldSkipMediaSingleTokenAbsorb(fast_on: bool, is_prompt: bool, has_images: bool, max_new: u32) bool {
+    return fast_on and is_prompt and has_images and max_new <= 1;
+}
+
+pub fn effectiveAbsorbRows(total: usize, has_explicit_rows: bool) usize {
+    if (total == 0) return 0;
+    const skip: usize = if (!has_explicit_rows and total > ring_cap) total - ring_cap else 0;
+    return total - skip;
+}
+
+pub fn shouldUseMediaBatchAbsorb(
+    fast_on: bool,
+    has_bk: bool,
+    is_prompt: bool,
+    has_images: bool,
+    max_new: u32,
+    effective_rows: usize,
+) bool {
+    return fast_on and has_bk and is_prompt and has_images and max_new > 1 and effective_rows > absorb_tile;
+}
+
 // ---- V15-C3 DSpark-16 MXFP8 tcgen05 Batch Config, Layout & Pure Helpers ------------------------
 
 pub const default_v15_mx8_min_m: usize = 64;
@@ -3650,6 +3689,12 @@ pub const DSpark16 = struct {
         const self = of(p);
         const gop = try self.streams.getOrPut(self.gpa, s);
         if (gop.found_existing) self.freeStreamState(gop.value_ptr, true);
+        if (shouldSkipMediaSingleTokenAbsorb(dsparkMediaFastEnabled(), true, s.images.len != 0, s.max_new)) {
+            gop.value_ptr.* = .{
+                .kv_ring = .{ .d = self.d, .ptr = 0, .len = 0, .borrowed = true },
+            };
+            return;
+        }
         gop.value_ptr.* = .{
             .kv_ring = try self.acquireKvRing(),
         };
@@ -3665,8 +3710,30 @@ pub const DSpark16 = struct {
 
     fn absorbFn(p: *anyopaque, items: []const lanes.drafter.Absorb) anyerror!void {
         const self = of(p);
-        var all_prompt = items.len > 0;
-        for (items) |it| {
+        const media_fast = dsparkMediaFastEnabled();
+        var filtered_buf: [batch_max_lanes]lanes.drafter.Absorb = undefined;
+        var active: []const lanes.drafter.Absorb = items;
+        if (media_fast and items.len > 0) {
+            var skip_count: usize = 0;
+            for (items) |it| {
+                if (shouldSkipMediaSingleTokenAbsorb(true, it.prompt, it.stream.images.len != 0, it.stream.max_new)) {
+                    skip_count += 1;
+                }
+            }
+            if (skip_count == items.len) return;
+            if (skip_count > 0 and items.len <= batch_max_lanes) {
+                var kept_n: usize = 0;
+                for (items) |it| {
+                    if (!shouldSkipMediaSingleTokenAbsorb(true, it.prompt, it.stream.images.len != 0, it.stream.max_new)) {
+                        filtered_buf[kept_n] = it;
+                        kept_n += 1;
+                    }
+                }
+                active = filtered_buf[0..kept_n];
+            }
+        }
+        var all_prompt = active.len > 0;
+        for (active) |it| {
             if (!it.prompt) {
                 all_prompt = false;
                 if (self.stats.last.fetchRemove(it.stream)) |asked| {
@@ -3676,18 +3743,26 @@ pub const DSpark16 = struct {
                 }
             }
         }
-        const dispatch = planAbsorbDispatch(
+        var dispatch = planAbsorbDispatch(
             prefillManyEnabled(),
             self.mode,
             self.bk != null,
             self.mtp_head != null and self.mtp_glue != null,
             taps.skipMinLanes(),
-            items.len,
+            active.len,
             all_prompt,
         );
+        if (dispatch == .serial and active.len == 1) {
+            const it0 = active[0];
+            const total0: usize = if (it0.rows) |r| r.len else it0.features.rows;
+            const eff0 = effectiveAbsorbRows(total0, it0.rows != null);
+            if (shouldUseMediaBatchAbsorb(media_fast, self.bk != null, it0.prompt, it0.stream.images.len != 0, it0.stream.max_new, eff0)) {
+                dispatch = .batched_dspark;
+            }
+        }
         switch (dispatch) {
             .serial => {
-                for (items) |it| {
+                for (active) |it| {
                     try self.absorbOne(it);
                     if (it.prompt and self.mtp_head != null and self.mtp_glue != null) {
                         if (self.streams.getPtr(it.stream)) |st| {
@@ -3719,7 +3794,7 @@ pub const DSpark16 = struct {
                 return;
             },
             .batched_dspark => {
-                try self.absorbBatch(self.bk.?, items);
+                try self.absorbBatch(self.bk.?, active);
             },
             .skip_dspark_mtp_only => {},
         }
@@ -3728,7 +3803,7 @@ pub const DSpark16 = struct {
             var m_nexts: [mtp_ops.max_lanes][]const u32 = undefined;
             var m_rows: [mtp_ops.max_lanes]u64 = undefined;
             var nm: usize = 0;
-            for (items) |it| {
+            for (active) |it| {
                 if (!it.prompt) continue;
                 const st = self.streams.getPtr(it.stream) orelse continue;
                 const norm = it.features.normalized orelse continue;
@@ -5057,4 +5132,135 @@ test "V16.5 DSpark16 env flags and bounded FIFO kv_ring_pool zero-free lifecycle
     fake_ds.flushKvRingPool();
     try t.expectEqual(@as(usize, 0), fake_ds.kv_ring_pool.items.len);
     try t.expectEqual(@as(usize, 2), Mock.frees);
+}
+
+test "V16.6-B3 DSpark16 media fast path: skip max_new<=1 (0 alloc/launch), batch max_new>1, text 100% invariant" {
+    const t = std.testing;
+    const env = @import("sys").env;
+
+    try t.expect(!dsparkMediaFastEnabledFor(null));
+    try t.expect(!dsparkMediaFastEnabledFor("0"));
+    try t.expect(!dsparkMediaFastEnabledFor("false"));
+    try t.expect(dsparkMediaFastEnabledFor("1"));
+    try t.expect(dsparkMediaFastEnabledFor("true"));
+    try t.expect(dsparkMediaFastEnabledFor("ON"));
+
+    // (a) Single-token skip: ONLY active when fast_on + prompt + has_images + max_new <= 1.
+    try t.expect(shouldSkipMediaSingleTokenAbsorb(true, true, true, 1));
+    try t.expect(shouldSkipMediaSingleTokenAbsorb(true, true, true, 0));
+    try t.expect(!shouldSkipMediaSingleTokenAbsorb(false, true, true, 1)); // default OFF = V16.5 parity
+    try t.expect(!shouldSkipMediaSingleTokenAbsorb(true, false, true, 1)); // never skip non-prompt
+    try t.expect(!shouldSkipMediaSingleTokenAbsorb(true, true, false, 1)); // NEVER touch text-only
+    try t.expect(!shouldSkipMediaSingleTokenAbsorb(true, true, true, 64)); // multi-token captioning must absorb
+
+    // (b) Multi-token batched absorb: ONLY active when fast_on + has_bk + prompt + has_images + max_new > 1 + effective > 24.
+    try t.expectEqual(@as(usize, 2048), effectiveAbsorbRows(3589, false));
+    try t.expectEqual(@as(usize, 258), effectiveAbsorbRows(258, false));
+    try t.expectEqual(@as(usize, 24), effectiveAbsorbRows(24, false));
+    try t.expect(shouldUseMediaBatchAbsorb(true, true, true, true, 64, 2048));
+    try t.expect(shouldUseMediaBatchAbsorb(true, true, true, true, 64, 258));
+    try t.expect(!shouldUseMediaBatchAbsorb(true, true, true, true, 64, 24)); // <= absorb_tile stays serial
+    try t.expect(!shouldUseMediaBatchAbsorb(false, true, true, true, 64, 2048)); // default OFF = V16.5 parity
+    try t.expect(!shouldUseMediaBatchAbsorb(true, false, true, true, 64, 2048)); // no batch kernels -> serial fallback
+    try t.expect(!shouldUseMediaBatchAbsorb(true, true, false, true, 64, 2048)); // decode verify untouched
+    try t.expect(!shouldUseMediaBatchAbsorb(true, true, true, false, 64, 2048)); // NEVER touch text-only
+    try t.expect(!shouldUseMediaBatchAbsorb(true, true, true, true, 1, 2048)); // single-token handled by skip
+
+    // End-to-end mock openStreamFn + absorbFn + releaseFn verification for single-token media skip: 0 alloc, 0 memset, 0 frees!
+    const Mock = struct {
+        var allocs: usize = 0;
+        var frees: usize = 0;
+        var memsets: usize = 0;
+        fn allocFn(out: *u64, _: usize) callconv(.c) c_int {
+            allocs += 1;
+            out.* = 0x5000_0000 + @as(u64, allocs) * 0x100_0000;
+            return 0;
+        }
+        fn freeFn(_: u64) callconv(.c) c_int {
+            frees += 1;
+            return 0;
+        }
+        fn memsetFn(_: u64, _: u8, _: usize, _: cuda.abi.Stream) callconv(.c) c_int {
+            memsets += 1;
+            return 0;
+        }
+        fn reset() void {
+            allocs = 0;
+            frees = 0;
+            memsets = 0;
+        }
+    };
+    var drv: cuda.Driver = undefined;
+    drv.api.cuMemAlloc_v2 = &Mock.allocFn;
+    drv.api.cuMemFree_v2 = &Mock.freeFn;
+    drv.api.cuMemsetD8Async = &Mock.memsetFn;
+
+    var fake_ds: DSpark16 = undefined;
+    fake_ds.gpa = t.allocator;
+    fake_ds.d = &drv;
+    fake_ds.stream = .{ .d = &drv, .handle = null };
+    fake_ds.cfg = .{};
+    fake_ds.streams = .{};
+    fake_ds.kv_ring_pool = .empty;
+    fake_ds.kv_pool_enabled = true;
+    fake_ds.mtp_head = null;
+    fake_ds.mtp_glue = null;
+    fake_ds.bk = null;
+    fake_ds.mode = .batched_dspark;
+    fake_ds.stats = .{};
+    defer {
+        fake_ds.flushKvRingPool();
+        fake_ds.kv_ring_pool.deinit(t.allocator);
+        fake_ds.streams.deinit(t.allocator);
+        fake_ds.stats.last.deinit(t.allocator);
+    }
+
+    var prev_buf: [64:0]u8 = undefined;
+    var has_prev = false;
+    if (std.c.getenv(v166_dspark_media_fast_env)) |v| {
+        const span = std.mem.span(v);
+        if (span.len < prev_buf.len) {
+            @memcpy(prev_buf[0..span.len], span);
+            prev_buf[span.len] = 0;
+            has_prev = true;
+        }
+    }
+    defer {
+        if (has_prev) {
+            _ = env.setenv(v166_dspark_media_fast_env, &prev_buf, 1);
+        } else {
+            _ = env.unsetenv(v166_dspark_media_fast_env);
+        }
+    }
+
+    const dummy_img = [_]lanes.stream.Image{.{ .pixels = &.{ 1.0, 2.0, 3.0 }, .gh = 2, .gw = 2, .at = 1, .tokens = 1 }};
+    var s_media_1 = try lanes.Stream.init(t.allocator, .{ .id = "m1", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 1, .images = &dummy_img });
+    defer s_media_1.deinit(t.allocator);
+    var s_text_1 = try lanes.Stream.init(t.allocator, .{ .id = "t1", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 1 });
+    defer s_text_1.deinit(t.allocator);
+
+    try t.expectEqual(@as(c_int, 0), env.setenv(v166_dspark_media_fast_env, "1", 1));
+    Mock.reset();
+    try DSpark16.openStreamFn(&fake_ds, &s_media_1);
+    try DSpark16.absorbFn(&fake_ds, &.{.{
+        .stream = &s_media_1,
+        .features = .{ .buffer = 0x1000, .row_bytes = 5 * 2048 * 2, .rows = 3589, .space = .device, .dtype = .bf16 },
+        .start = 0,
+        .follow = &.{ 2, 3, 4 },
+        .prompt = true,
+    }});
+    DSpark16.releaseFn(&fake_ds, &s_media_1);
+    // Single-token media stream: 0 device allocs, 0 memsets, 0 frees, 0 kernel launches!
+    try t.expectEqual(@as(usize, 0), Mock.allocs);
+    try t.expectEqual(@as(usize, 0), Mock.memsets);
+    try t.expectEqual(@as(usize, 0), Mock.frees);
+    try t.expectEqual(@as(usize, 0), fake_ds.kv_ring_pool.items.len);
+
+    // Text-only stream with max_new=1 stays 100% untouched (still allocates & zeroes KV ring normally).
+    Mock.reset();
+    try DSpark16.openStreamFn(&fake_ds, &s_text_1);
+    try t.expectEqual(@as(usize, 1), Mock.allocs);
+    try t.expectEqual(@as(usize, 1), Mock.memsets);
+    DSpark16.releaseFn(&fake_ds, &s_text_1);
+    try t.expectEqual(@as(usize, 1), fake_ds.kv_ring_pool.items.len);
 }
