@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan TF bounded image decode & zlib-bomb output cap:** Caps decoded image area at `2^26` pixels before allocation and bounds `inflateZlib` output to the exact expected scanline size.
+
 - **MLX TF safetensors packed-embedding rank bounds:** Bounds `scales` and `biases` ranks against fixed shape arrays before slicing or indexing.
 
 - **Vulkan TF GGUF reader declared-EOF preflight guard:** Rejects reads exceeding remaining declared file bytes before mutating destination buffer or reader state.
