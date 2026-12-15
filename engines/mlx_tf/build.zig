@@ -145,6 +145,15 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
     }) }));
     prefill.dependOn(&prefill_test.step);
+    const prefill_layout_safety = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/prefill_layout_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }), .filters = &.{"prefill layout:"} }));
+    b.step("test-prefill-layout-safety-host", "Verify prefill MoE scratch group-sum ceiling and inferred shared-expert sizing without Metal").dependOn(&prefill_layout_safety.step);
+    prefill.dependOn(&prefill_layout_safety.step);
     const prefill_object = b.addObject(.{ .name = "prefill_compile", .root_module = b.createModule(.{
         .root_source_file = b.path("src/c_api.zig"),
         .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
@@ -199,6 +208,7 @@ pub fn build(b: *std.Build) void {
     }), .filters = &.{"TFQ codebook training"} }));
     b.step("test-tfq3-codebook-host", "Check codebook training allocation ownership without Metal").dependOn(&codebook.step);
     test_step.dependOn(&codebook.step);
+    test_step.dependOn(&prefill_layout_safety.step);
     test_step.dependOn(&dynamic.step);
     const backlog_step = b.step("test-drafter-backlog-host", "Batched drafter context backlog against the per-chunk loop, without Metal");
     backlog_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
