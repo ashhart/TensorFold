@@ -206,6 +206,10 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("{s}\n", .{why});
         return 2;
     }
+    if (@import("sys").cuda_ep_overlap.refusal(init.environ_map.get("TF_CUDA_EP_SHARED_OVERLAP"))) |why| {
+        std.debug.print("{s}\n", .{why});
+        return 2;
+    }
     if (try core.cuda_vmm_sleep.refusal(init.arena.allocator(), init.environ_map)) |why| {
         std.debug.print("{s}\n", .{why});
         return 2;
@@ -459,4 +463,30 @@ test "the device ordinal comes from --device, then TF_CUDA_DEVICE, else 0" {
     try std.testing.expectEqual(@as(u32, 0), try deviceOrdinal(null, null));
     try std.testing.expectEqual(@as(u32, 0), try deviceOrdinal(null, ""));
     try std.testing.expectError(error.InvalidEnvironment, @import("sys").environment.parse("TF_CUDA_DEVICE", "4294967296"));
+}
+
+test "EP shared overlap entry: the CLI refuses 1 by name straight after the registry's refusals" {
+    const settings = @import("sys").environment;
+    const name = "TF_CUDA_EP_SHARED_OVERLAP";
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    for ([_][]const u8{ "yes", "", "2" }) |raw| {
+        try env.put(name, raw);
+        try std.testing.expect(std.mem.indexOf(u8, (try settings.refusal(a, &env, .{ .cuda = true })).?, name) != null);
+    }
+    try env.put(name, "1");
+    try std.testing.expect(try settings.refusal(a, &env, .{ .cuda = true }) == null);
+    try std.testing.expectEqualStrings(@import("sys").cuda_ep_overlap.unwired, @import("sys").cuda_ep_overlap.refusal(env.get(name)).?);
+    try env.put(name, "0");
+    try std.testing.expect(@import("sys").cuda_ep_overlap.refusal(env.get(name)) == null);
+    try std.testing.expect(@import("sys").cuda_ep_overlap.refusal(null) == null);
+    const src = @embedFile("cuda_main.zig");
+    // joined at comptime so this file holds the startRefusal call text once, as the VMM sleep test requires
+    const block = std.mem.indexOf(u8, src, "if (try startRefusal(" ++ "init.arena.allocator(), init.environ_map,") orelse return error.TestUnexpectedResult;
+    const end = "        return 2;\n    }\n";
+    const close = (std.mem.indexOfPos(u8, src, block, end) orelse return error.TestUnexpectedResult) + end.len;
+    try std.testing.expect(std.mem.startsWith(u8, src[close..], "    if (@import(\"sys\").cuda_ep_overlap.refusal(init.environ_map.get(\"" ++ name ++ "\"))) |why| {"));
+    try std.testing.expect(close < (std.mem.indexOf(u8, src, "cuda.Driver.open()") orelse return error.TestUnexpectedResult));
 }

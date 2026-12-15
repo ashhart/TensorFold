@@ -213,6 +213,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TENSORFOLD_UNIFIED_HOST_COUNTS` | Unified-memory accounting input, not a model kernel path. |
 | qwen35 | `TF_COST_KEY_TRACE` | Cost-key component logging only. |
 | qwen35 | `TF_CUDA_DEVICE` | Physical CUDA device ordinal, not an alternative kernel implementation. |
+| qwen35 | `TF_CUDA_EP_SHARED_OVERLAP` | Startup gate only: unset or 0 keeps the default path, and both CUDA entry points refuse 1 by name until its wiring is qualified. |
 | qwen35 | `TF_CUDA_POOL_AFTER_WARMUP` | Idle DFlash pool resize/rollback resource lifecycle, not an arithmetic path selector. |
 | qwen35 | `TF_CUDA_PREFILL_TRACE` | Prompt-stage ledger recording only; does not select a different kernel. |
 | qwen35 | `TF_CUDA_SCHED` | Host-thread GPU wait policy only; no model kernel arithmetic is selected. |
