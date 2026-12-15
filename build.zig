@@ -137,8 +137,16 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/multi_stream_spec_host.zig").steps(b, optimize, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
     @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
-    const sioq_host = b.step("test-sioq-host", "SiOQ 9.0 indexed wrapper reader: wire refusals, zero-copy views and CRC on the host");
-    const sioq_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/sioq_loader_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    const sioq_host = b.step(
+        "test-sioq-host",
+        "SiOQ 9.0 indexed wrapper reader: wire refusals, zero-copy views and CRC on the host",
+    );
+    const sioq_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/sioq_loader_test.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+    });
     sioq_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sioq_mod, .filters = &.{"SiOQ"} })).step);
     test_step.dependOn(sioq_host);
     @import("zig/build/glm_ocr.zig").hostTests(b, test_step);
