@@ -6,6 +6,30 @@ const cuda_pdl = @import("cuda_pdl.zig");
 const mm_mod = @import("cuda_mm.zig");
 const index_mod = @import("cuda_index.zig");
 
+/// The MLA launch choices read once at load: TF_GLM_OVN_MLA_FUSEMERGE's fused chunk and merge, default off.
+pub const Mla = struct {
+    fuse_rows: usize = 0, // attention launches of this many rows or more, 32-head blocks: chunks and merge in one
+    skip: bool = false, // chunk launches stop at the chunk's last live key tile
+
+    /// TF_GLM_OVN_MLA_FUSEMERGE: unset or 0 off; 1 to prompt_rows fuses from the prompt rows, a larger N from N rows.
+    pub fn read() !Mla {
+        return from(try @import("sys").environment.read(u64, fuse_switch, 0));
+    }
+
+    /// The choices for one setting: `fuse_rows` is the row count a launch fuses from, as dispatch sees it.
+    pub fn from(fuse: u64) Mla {
+        return .{ .fuse_rows = if (fuse == 0) 0 else @intCast(@max(fuse, @import("cuda_latent.zig").prompt_rows)), .skip = fuse != 0 };
+    }
+
+    /// Whether a knob whose kernels sit in glm_glue is set (MLA_FUSEMERGE).
+    pub fn wanted() bool {
+        return ((@import("sys").environment.read(u64, fuse_switch, 0) catch 0) != 0);
+    }
+};
+
+/// TF_GLM_OVN_MLA_FUSEMERGE, read once at load: 0 keeps today's chunk programs and merge.
+pub const fuse_switch: [:0]const u8 = "TF_GLM_OVN_MLA_FUSEMERGE";
+
 /// What the forward's kernels launch from: our glue's, glm_mm's when tiled, qlinear's lane for FP8 kinds, copy_rows.
 pub const Set = struct {
     glue: *const Kernels,
@@ -22,6 +46,8 @@ pub const Set = struct {
     dscore: ?*const index_mod.Kernels = null,
     /// Full GLM-5.3's roped latent rows (576): cuda.mla's absorb, rope and 16-head chunk tiles; GLM-5.3-Flash: none.
     mla: ?*const cuda.mla.Mla = null,
+    /// The MLA launch choices read at load (TF_GLM_OVN_MLA_FUSEMERGE; default off keeps today's chunks and merge).
+    mla_ovn: Mla = .{},
     /// TFQ3 (3/4/5-bit 2D-FWHT) dense matmul kernels when loaded for a TFQ3 checkpoint.
     tfq3: ?*const cuda.tfq3.Kernels = null,
     /// Opt-in TFQ3 grouped MoE and fused dense SwiGLU prefill kernels (TF_GLM_TFQ3_GROUPED_MOE, default off).
@@ -93,10 +119,28 @@ pub const Kernels = struct {
     chunks_32_fp8_paged: cuda.Function,
     merge: cuda.Function,
     scores: cuda.Function,
+    // TF_GLM_OVN_MLA_FUSEMERGE's forms (glm_glue_attn_ovn.cuh), looked up only with the knob on, else null handles.
+    chunks_16_skip: cuda.Function,
+    chunks_32_skip: cuda.Function,
+    chunks_16_fp8_skip: cuda.Function,
+    chunks_32_fp8_skip: cuda.Function,
+    chunks_32_fused: cuda.Function,
+    chunks_32_fp8_fused: cuda.Function,
+    chunks_16_fp8_paged_skip: cuda.Function,
+    chunks_32_fp8_paged_skip: cuda.Function,
+    chunks_32_fp8_paged_fused: cuda.Function,
 
     pub fn load(m: cuda.Module) !Kernels {
+        return loadOvn(m, Mla.wanted());
+    }
+
+    /// As load; the TF_GLM_OVN forms (chunks_16_skip on) looked up only with `ovn`, else null handles (none loads).
+    pub fn loadOvn(m: cuda.Module, ovn: bool) !Kernels {
+        const from = comptime std.meta.fieldIndex(Kernels, "chunks_16_skip").?;
         var k: Kernels = undefined;
-        inline for (@typeInfo(Kernels).@"struct".field_names) |name| @field(k, name) = try m.function("tf_glm_" ++ name);
+        inline for (@typeInfo(Kernels).@"struct".field_names, 0..) |name, i| {
+            if (@FieldType(Kernels, name) == cuda.Function) @field(k, name) = if (i < from or ovn) try m.function("tf_glm_" ++ name) else .{ .d = m.d, .handle = null };
+        }
         if (try @import("cuda_index_nan.zig").enabled()) k.scores = try m.function("tf_glm_scores_nan");
         try k.bmm_tile.allowDynamicShared(bmm_tile_smem);
         try k.bmm_tile1.allowDynamicShared(bmm_tile1_smem[1]);
@@ -106,6 +150,16 @@ pub const Kernels = struct {
         try k.chunks_32_fp8.allowDynamicShared(chunksSmem(32));
         try k.chunks_16_fp8_paged.allowDynamicShared(chunksSmem(16));
         try k.chunks_32_fp8_paged.allowDynamicShared(chunksSmem(32));
+        if (!ovn) return k;
+        try k.chunks_16_skip.allowDynamicShared(chunksSmem(16));
+        try k.chunks_32_skip.allowDynamicShared(chunksSmem(32));
+        try k.chunks_16_fp8_skip.allowDynamicShared(chunksSmem(16));
+        try k.chunks_32_fp8_skip.allowDynamicShared(chunksSmem(32));
+        try k.chunks_32_fused.allowDynamicShared(chunksSmem(32));
+        try k.chunks_32_fp8_fused.allowDynamicShared(chunksSmem(32));
+        try k.chunks_16_fp8_paged_skip.allowDynamicShared(chunksSmem(16));
+        try k.chunks_32_fp8_paged_skip.allowDynamicShared(chunksSmem(32));
+        try k.chunks_32_fp8_paged_fused.allowDynamicShared(chunksSmem(32));
         return k;
     }
 };

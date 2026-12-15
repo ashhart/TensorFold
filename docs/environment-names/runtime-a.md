@@ -211,6 +211,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_GLM_MTP_CHAIN` | release, tool, test | other |
 | `TF_GLM_MULTI_FILL` | release, tool, test | other |
 | `TF_GLM_OVERLAP_PIECES` | release, tool, test | other |
+| `TF_GLM_OVN_MLA_FUSEMERGE` | release, tool, test | other |
 | `TF_GLM_PAIR_EXPERTS` | release, tool, test | other |
 | `TF_GLM_PDL` | release, tool, test | other |
 | `TF_GLM_PREFILL_OVERLAP` | release, tool, test | other |
