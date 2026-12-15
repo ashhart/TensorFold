@@ -104,66 +104,34 @@ pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
         return out;
     }
     const path = if (std.mem.startsWith(u8, source, "file://")) source["file://".len..] else source;
+    if (path.len == 0) return error.InvalidImage;
     const mapped = try st.mapFile(a, path);
     defer st.unmapFile(mapped);
     return try a.dupe(u8, mapped);
 }
 
-/// Query original (width, height) of encoded PNG/JPEG/WebP/HEIC bytes without full resize.
-pub fn probeImageSize(bytes: []const u8) ![2]u32 {
-    const cf_data = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return error.ImageDecodeFailed;
-    defer CFRelease(cf_data);
-    const src = CGImageSourceCreateWithData(cf_data, null) orelse return error.ImageDecodeFailed;
-    defer CFRelease(src);
-    const img = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.ImageDecodeFailed;
-    defer CGImageRelease(img);
-    const w: u32 = @intCast(CGImageGetWidth(img));
-    const h: u32 = @intCast(CGImageGetHeight(img));
+pub const RgbaLayout = struct {
+    pixels: usize,
+    bytes_per_row: usize,
+    rgba_len: usize,
+    rgb_len: usize,
+};
+
+pub fn checkedRgbaLayout(w: u32, h: u32) !RgbaLayout {
     if (w == 0 or h == 0) return error.ImageDecodeFailed;
-    return .{ w, h };
+    const pixels = std.math.mul(usize, @as(usize, w), @as(usize, h)) catch return error.ImageDecodeFailed;
+    const bytes_per_row = std.math.mul(usize, @as(usize, w), 4) catch return error.ImageDecodeFailed;
+    const rgba_len = std.math.mul(usize, pixels, 4) catch return error.ImageDecodeFailed;
+    const rgb_len = std.math.mul(usize, pixels, 3) catch return error.ImageDecodeFailed;
+    return .{ .pixels = pixels, .bytes_per_row = bytes_per_row, .rgba_len = rgba_len, .rgb_len = rgb_len };
 }
 
-/// Decode encoded image bytes into an RGB u8 buffer resized to (target_w, target_h) (0 = keep original).
-pub fn decodeAndResize(a: std.mem.Allocator, bytes: []const u8, target_w: u32, target_h: u32) !RgbImage {
-    const cf_data = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return error.ImageDecodeFailed;
-    defer CFRelease(cf_data);
-    const src = CGImageSourceCreateWithData(cf_data, null) orelse return error.ImageDecodeFailed;
-    defer CFRelease(src);
-    const img = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.ImageDecodeFailed;
-    defer CGImageRelease(img);
-
-    const ow: u32 = @intCast(CGImageGetWidth(img));
-    const oh: u32 = @intCast(CGImageGetHeight(img));
-    const w: u32 = if (target_w > 0) target_w else ow;
-    const h: u32 = if (target_h > 0) target_h else oh;
-    if (w == 0 or h == 0) return error.ImageDecodeFailed;
-
-    const rgba_len = std.math.mul(usize, @as(usize, w) * h, 4) catch return error.ImageDecodeFailed;
-    const rgba = try a.alloc(u8, rgba_len);
-    defer a.free(rgba);
-    @memset(rgba, 255);
-
-    const cs = CGColorSpaceCreateDeviceRGB() orelse return error.ImageDecodeFailed;
-    defer CGColorSpaceRelease(cs);
-
-    const ctx = CGBitmapContextCreate(
-        rgba.ptr,
-        w,
-        h,
-        8,
-        @as(usize, w) * 4,
-        cs,
-        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
-    ) orelse return error.ImageDecodeFailed;
-    defer CGContextRelease(ctx);
-
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-    CGContextDrawImage(ctx, .{ .x = 0, .y = 0, .w = @floatFromInt(w), .h = @floatFromInt(h) }, img);
-
-    // Un-premultiply alpha (onto white if transparent) and strip to packed RGB u8
-    const rgb_len = std.math.mul(usize, @as(usize, w) * h, 3) catch return error.ImageDecodeFailed;
-    const rgb = try a.alloc(u8, rgb_len);
-    for (0..@as(usize, w) * h) |i| {
+pub fn unpremultiplyRgbaToRgb(rgba: []const u8, rgb: []u8) !void {
+    if (rgba.len % 4 != 0) return error.InvalidImage;
+    const pixels = rgba.len / 4;
+    const expected_rgb = std.math.mul(usize, pixels, 3) catch return error.InvalidImage;
+    if (rgb.len != expected_rgb) return error.InvalidImage;
+    for (0..pixels) |i| {
         const a_val = rgba[i * 4 + 3];
         if (a_val == 255) {
             rgb[i * 3 + 0] = rgba[i * 4 + 0];
@@ -180,12 +148,72 @@ pub fn decodeAndResize(a: std.mem.Allocator, bytes: []const u8, target_w: u32, t
             rgb[i * 3 + 2] = @intFromFloat(@min(255.0, @as(f32, @floatFromInt(rgba[i * 4 + 2])) * inv_a));
         }
     }
+}
+
+/// Query original (width, height) of encoded PNG/JPEG/WebP/HEIC bytes without full resize.
+pub fn probeImageSize(bytes: []const u8) ![2]u32 {
+    if (bytes.len == 0) return error.ImageDecodeFailed;
+    const cf_len = std.math.cast(isize, bytes.len) orelse return error.ImageDecodeFailed;
+    const cf_data = CFDataCreate(null, bytes.ptr, cf_len) orelse return error.ImageDecodeFailed;
+    defer CFRelease(cf_data);
+    const src = CGImageSourceCreateWithData(cf_data, null) orelse return error.ImageDecodeFailed;
+    defer CFRelease(src);
+    const img = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.ImageDecodeFailed;
+    defer CGImageRelease(img);
+    const w = std.math.cast(u32, CGImageGetWidth(img)) orelse return error.ImageDecodeFailed;
+    const h = std.math.cast(u32, CGImageGetHeight(img)) orelse return error.ImageDecodeFailed;
+    if (w == 0 or h == 0) return error.ImageDecodeFailed;
+    return .{ w, h };
+}
+
+/// Decode encoded image bytes into an RGB u8 buffer resized to (target_w, target_h) (0 = keep original).
+pub fn decodeAndResize(a: std.mem.Allocator, bytes: []const u8, target_w: u32, target_h: u32) !RgbImage {
+    if (bytes.len == 0) return error.ImageDecodeFailed;
+    const cf_len = std.math.cast(isize, bytes.len) orelse return error.ImageDecodeFailed;
+    const cf_data = CFDataCreate(null, bytes.ptr, cf_len) orelse return error.ImageDecodeFailed;
+    defer CFRelease(cf_data);
+    const src = CGImageSourceCreateWithData(cf_data, null) orelse return error.ImageDecodeFailed;
+    defer CFRelease(src);
+    const img = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.ImageDecodeFailed;
+    defer CGImageRelease(img);
+
+    const ow = std.math.cast(u32, CGImageGetWidth(img)) orelse return error.ImageDecodeFailed;
+    const oh = std.math.cast(u32, CGImageGetHeight(img)) orelse return error.ImageDecodeFailed;
+    const w: u32 = if (target_w > 0) target_w else ow;
+    const h: u32 = if (target_h > 0) target_h else oh;
+    const layout = try checkedRgbaLayout(w, h);
+
+    const rgba = try a.alloc(u8, layout.rgba_len);
+    defer a.free(rgba);
+    @memset(rgba, 255);
+
+    const cs = CGColorSpaceCreateDeviceRGB() orelse return error.ImageDecodeFailed;
+    defer CGColorSpaceRelease(cs);
+
+    const ctx = CGBitmapContextCreate(
+        rgba.ptr,
+        w,
+        h,
+        8,
+        layout.bytes_per_row,
+        cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
+    ) orelse return error.ImageDecodeFailed;
+    defer CGContextRelease(ctx);
+
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, .{ .x = 0, .y = 0, .w = @floatFromInt(w), .h = @floatFromInt(h) }, img);
+
+    const rgb = try a.alloc(u8, layout.rgb_len);
+    errdefer a.free(rgb);
+    try unpremultiplyRgbaToRgb(rgba, rgb);
     return .{ .width = w, .height = h, .pixels = rgb };
 }
 
 /// Qwen2VL / Qwen3.5-VL aspect-ratio-preserving smart resize to multiples of `factor` (= patch_size * merge_size).
 pub fn smartResizeQwen(orig_h: u32, orig_w: u32, factor: u32, min_pixels: u64, max_pixels: u64) [2]u32 {
     if (factor == 0 or orig_h == 0 or orig_w == 0) return .{ 0, 0 };
+    if (max_pixels == 0) return .{ factor, factor };
     const f_f: f64 = @floatFromInt(factor);
     var h_bar: f64 = @round(@as(f64, @floatFromInt(orig_h)) / f_f) * f_f;
     var w_bar: f64 = @round(@as(f64, @floatFromInt(orig_w)) / f_f) * f_f;
@@ -421,4 +449,8 @@ test "patch packing matches scalar bf16 normalization bit-for-bit across all 256
             }
         }
     }
+}
+
+test {
+    _ = @import("image_bounds_test.zig");
 }
