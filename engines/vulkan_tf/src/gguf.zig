@@ -332,4 +332,5 @@ test {
     _ = @import("gguf_v3_test.zig");
     _ = @import("gguf_meta_test.zig");
     _ = @import("gguf_bounds_test.zig");
+    _ = @import("gguf_count_test.zig");
 }

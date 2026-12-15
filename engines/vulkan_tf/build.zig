@@ -34,6 +34,13 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     }), .filters = &.{"image safety:"} }));
     b.step("test-image-safety-host", "Verify image pixel caps and bounded zlib inflate against oversized headers and bombs").dependOn(&image_safety_test.step);
+    const gguf_count_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/gguf_count_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    }), .filters = &.{"GGUF count:"} }));
+    b.step("test-gguf-count-host", "Verify GGUF tensor counts the file cannot hold refuse before the table is allocated").dependOn(&gguf_count_test.step);
 
     const tokenizer_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/tokenizer_safety_test.zig"),
