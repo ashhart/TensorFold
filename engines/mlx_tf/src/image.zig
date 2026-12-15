@@ -210,13 +210,20 @@ pub fn decodeAndResize(a: std.mem.Allocator, bytes: []const u8, target_w: u32, t
     return .{ .width = w, .height = h, .pixels = rgb };
 }
 
+/// Python's `round`, which transformers' `smart_resize` uses: a half goes to the even neighbour, unlike `@round`.
+fn roundHalfEven(x: f64) f64 {
+    const lower = @floor(x);
+    const tail = x - lower;
+    return lower + @as(f64, if (tail > 0.5 or (tail == 0.5 and @mod(lower, 2) != 0)) 1 else 0);
+}
+
 /// Qwen2VL / Qwen3.5-VL aspect-ratio-preserving smart resize to multiples of `factor` (= patch_size * merge_size).
 pub fn smartResizeQwen(orig_h: u32, orig_w: u32, factor: u32, min_pixels: u64, max_pixels: u64) [2]u32 {
     if (factor == 0 or orig_h == 0 or orig_w == 0) return .{ 0, 0 };
     if (max_pixels == 0) return .{ factor, factor };
     const f_f: f64 = @floatFromInt(factor);
-    var h_bar: f64 = @round(@as(f64, @floatFromInt(orig_h)) / f_f) * f_f;
-    var w_bar: f64 = @round(@as(f64, @floatFromInt(orig_w)) / f_f) * f_f;
+    var h_bar: f64 = roundHalfEven(@as(f64, @floatFromInt(orig_h)) / f_f) * f_f;
+    var w_bar: f64 = roundHalfEven(@as(f64, @floatFromInt(orig_w)) / f_f) * f_f;
     if (h_bar < f_f) h_bar = f_f;
     if (w_bar < f_f) w_bar = f_f;
 
@@ -449,6 +456,15 @@ test "patch packing matches scalar bf16 normalization bit-for-bit across all 256
             }
         }
     }
+}
+
+test "smartResizeQwen rounds a half to even like transformers' smart_resize, not away from zero" {
+    // Python's round(12.5) is 12: a 400x400 image at factor 32 is 384x384, and 1280x720 (22.5 rows) is 704x1280.
+    try std.testing.expectEqual([2]u32{ 384, 384 }, smartResizeQwen(400, 400, 32, 65536, 16_777_216));
+    try std.testing.expectEqual([2]u32{ 704, 1280 }, smartResizeQwen(720, 1280, 32, 65536, 16_777_216));
+    try std.testing.expectEqual([2]u32{ 64, 1600 }, smartResizeQwen(80, 1600, 32, 65536, 16_777_216));
+    // An odd half still rounds up (3.5 to 4), and a non-tie keeps rounding to nearest (18.75 to 19).
+    try std.testing.expectEqual([2]u32{ 128, 608 }, smartResizeQwen(112, 600, 32, 65536, 16_777_216));
 }
 
 test {
