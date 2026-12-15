@@ -27,6 +27,15 @@ pub const Route = struct { experts: usize, topk: usize, shared: bool, normalize:
 /// Groups a group-limited route holds at most (a warp's lanes).
 pub const most_groups = 32;
 
+/// Rows the group-limited score form takes a block a row at most (decode windows).
+pub const row_form_rows = 8;
+
+/// The row form's shape: an expert a thread, each group whole warps.
+fn rowForm(r: Route, rows: usize) bool {
+    const whole = r.experts % r.groups == 0 and (r.experts / r.groups) % 32 == 0;
+    return rows <= row_form_rows and r.experts <= 512 and whole;
+}
+
 pub const MoeGlue = struct {
     mod: Module,
     topk_fn: Function,
@@ -34,13 +43,14 @@ pub const MoeGlue = struct {
     topk_score_fn: Function,
     topk_score128_fn: Function, // the score form up to 128 experts
     topk_groups_fn: Function, // the score form, group-limited
+    topk_groups_row_fn: Function, // the same, a block a row, for decode windows
     combine_fn: Function,
 
     pub fn load(d: *const Driver) !MoeGlue {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.moe_glue);
         errdefer mod.unload();
-        return .{ .mod = mod, .topk_fn = try mod.function("tf_moe_topk_sigmoid"), .topk_warp_fn = try mod.function("tf_moe_topk_sigmoid_warp"), .topk_score_fn = try mod.function("tf_moe_topk_sigmoid_score_warp"), .topk_score128_fn = try mod.function("tf_moe_topk_sigmoid_score_warp_128"), .topk_groups_fn = try mod.function("tf_moe_topk_sigmoid_score_groups"), .combine_fn = try mod.function("tf_moe_combine") };
+        return .{ .mod = mod, .topk_fn = try mod.function("tf_moe_topk_sigmoid"), .topk_warp_fn = try mod.function("tf_moe_topk_sigmoid_warp"), .topk_score_fn = try mod.function("tf_moe_topk_sigmoid_score_warp"), .topk_score128_fn = try mod.function("tf_moe_topk_sigmoid_score_warp_128"), .topk_groups_fn = try mod.function("tf_moe_topk_sigmoid_score_groups"), .topk_groups_row_fn = try mod.function("tf_moe_topk_sigmoid_score_groups_row"), .combine_fn = try mod.function("tf_moe_combine") };
     }
 
     pub fn unload(g: *MoeGlue) void {
@@ -72,6 +82,8 @@ pub const MoeGlue = struct {
         if (r.groups > 1) {
             a.add(@as(i32, @intCast(r.groups)));
             a.add(@as(i32, @intCast(r.keep)));
+            const one: launch_.Config = .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 512 } };
+            if (rowForm(r, rows)) return launch_.launch(g.topk_groups_row_fn, one, s, &a);
             return launch_.launch(g.topk_groups_fn, .{ .grid = .{ .x = @intCast((rows + 7) / 8), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
         }
         if (warp) return launch_.launch(if (!r.score) g.topk_warp_fn else if (r.experts <= 128) g.topk_score128_fn else g.topk_score_fn, .{ .grid = .{ .x = @intCast((rows + 7) / 8), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
