@@ -152,6 +152,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/glp_steer.zig").tests(b, test_step);
     @import("zig/build/glp_serve.zig").tests(b, test_step);
     @import("zig/build/steer.zig").tests(b, test_step);
+    @import("zig/build/lens_host.zig").tests(b, test_step);
     @import("zig/build/dsv41_metal.zig").hostSteps(b);
     @import("zig/build/exl3_prompt_host.zig").add(b);
     @import("zig/build/exl3_walk_host.zig").add(b);
