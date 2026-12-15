@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **ERNIE 5.5 `prompt_logprobs` with chunk-boundary vocab guard (carries #8168):** Scores ERNIE 5.5 prompt tokens through the head and MultiMax at rank 0 with explicit `TokenOutOfVocab` bounds checks at chunk edges.
+
 - **Standalone engine hardening:** mlx_tf: free the TFQ grid on allocation failure and escape.
 
 - **Standalone engine hardening:** vulkan_tf: refuse unknown-dtype tensors whose element count.
