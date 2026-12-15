@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA NVFP4 rounding safety fix:** cuda: check nvfp4_round kv's grid and cache arguments before.
+
 - **CUDA keyed_graph (#8071):** Synchronize the active CUDA stream before cuGraphExecDestroy in clear, refresh, and failed first-launch teardown, failing closed when synchronization fails. Thanks to @jayleaton.
 
 - **Flash Next CUDA MXFP8 lm_head contract (refs #7383):** Add dormant MXFP8 lm_head encoding contract and host regression tests.
