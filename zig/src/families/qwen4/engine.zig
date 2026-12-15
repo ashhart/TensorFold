@@ -2,6 +2,7 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 const admission = @import("native_admission.zig");
+const cuda_prefill = @import("cuda_prefill.zig");
 const graph = @import("graph.zig");
 const loop_cfg = @import("loop4hc_config.zig");
 const loop_w = @import("loop4hc_weights.zig");
@@ -59,6 +60,8 @@ pub fn Engine(comptime G: type) type {
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
             try b.drain();
+            const populate = @import("cuda_ple_populate.zig");
+            const warm_ple = if (comptime G.kind == .cuda and @hasField(G, "prompt_rows")) try populate.requested(p) else false;
             const e = try a.create(Self);
             e.* = .{ .a = a, .backend = b, .o = o };
             errdefer {
@@ -223,6 +226,10 @@ pub fn Engine(comptime G: type) type {
                     try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
                 } else return error.Qwen4RoutedLayer;
             }
+            if (G.kind == .cuda and o.prefill_window != 0) {
+                if (comptime @hasDecl(G, "loadPrompt")) try e.gpu.loadPrompt();
+                try cuda_prefill.require(&e.gpu, use_safetensors_moe, p);
+            }
             if (loop_plan) |lp| {
                 if (comptime !@hasDecl(G, "loadLoop4Hc")) unreachable;
                 try e.gpu.loadLoop4Hc(a);
@@ -252,6 +259,12 @@ pub fn Engine(comptime G: type) type {
                 };
                 slot.* = .{ .state = state, .last = last };
                 e.created += 1;
+            }
+            if (comptime G.kind == .cuda and @hasField(G, "prompt_rows")) {
+                if (warm_ple) {
+                    const room = o.budget -| e.plan.device -| (if (o.shared_pool) e.plan.embedding.pinned else 0);
+                    populate.warm(a, io, &e.model, o.prefill_window != 0, e.gpu.ple_readahead, room);
+                }
             }
             return e;
         }
@@ -350,8 +363,9 @@ pub fn Engine(comptime G: type) type {
         }
         fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
-            const can_last_only = if (comptime @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
-            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and (e.hc_cascade == null or (is_prefill and e.hc_cascade.?.phase_gated)) and can_last_only;
+            const can_last_only = if (comptime G.kind == .metal and @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
+            const cuda_prompt = G.kind == .cuda and try cuda_prefill.lastOnly(e, items, selection, is_prefill, p);
+            const last_only = cuda_prompt or ((selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and (e.hc_cascade == null or (is_prefill and e.hc_cascade.?.phase_gated)) and can_last_only);
             var batch: Batch = .{ .items = items, .last_only = last_only };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
@@ -364,8 +378,9 @@ pub fn Engine(comptime G: type) type {
             }
             var local: @import("verifier_plan.zig").Plan = .{};
             const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
-            const tokens = try verifier.gather(e.a, items, count);
-            defer verifier.release(e.a, tokens);
+            const gathered: ?[]u32 = if (cuda_prompt) null else try verifier.gather(e.a, items, count);
+            defer if (gathered) |ids| verifier.release(e.a, ids);
+            const tokens = gathered orelse items[0].tokens;
             const geometry = try verifier.geometry(&e.c);
             const profile = e.profiled(count);
             e.gpu.begin() catch |err| {
@@ -380,6 +395,12 @@ pub fn Engine(comptime G: type) type {
                 e.gpu.discard();
             }
             try e.scratch.rewind(0);
+            const prompt = @import("cuda_prompt_rows.zig");
+            const early: ?*prompt.Work = if (comptime @hasField(G, "prompt_rows")) blk: {
+                if (!prompt.eligible(cuda_prompt, e.gpu.ple_readahead, items[0].state.vision != null, tokens.len)) break :blk null;
+                break :blk try prompt.start(e.a, &e.gpu.prompt_rows, &e.model, items[0].state.history(), tokens, p);
+            } else null;
+            defer if (early) |work| work.release();
             try batch.begin();
             const Ops = @import("gpu_ops.zig").Ops(G);
             var patches: [64]Ops.EmbedPatch = undefined;
@@ -402,6 +423,7 @@ pub fn Engine(comptime G: type) type {
                 patch_off += item.tokens.len;
             }
             var ops: Ops = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .embed_patches = patches[0..patch_count] };
+            ops.prompt_rows = early;
             if (comptime @hasField(G, "last_state_only")) e.gpu.last_state_only = last_only;
             defer if (comptime @hasField(G, "last_state_only")) {
                 e.gpu.last_state_only = false;
