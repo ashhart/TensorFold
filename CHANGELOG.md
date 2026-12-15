@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan engine drafter cache overflow guard:** vulkan_tf: check drafter cache budget additions
+
 - **MLX engine exactness & bounds hardening:** mlx_tf: check every safetensors dtype's shape against its
 
 - **MLX TF Metal 4 staging drain & QK64 drafter dispatch:** Gates Metal 4 lifecycle drains on persistent capability, hardens splice-buffer staging checks, and aligns 49–64-row drafter QK dispatch.
