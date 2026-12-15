@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek V4.1 Metal EXL3 fast decode (#7958):** Add opt-in compensated-TwoSum fast decode (`TF_EXL3_FAST_DECODE=1`) for 1-8 row EXL3 with bit-identical greedy outputs. Thanks to @EugeneClaw.
+
 - **MCP tune tools:** Add `tune_catalog`, `tune_show`, `tune_verify`, and `tune_reset` MCP server tools with host tests.
 
 - **vulkan_tf C API image bounds:** Cap per-request image embeddings and fix encoder cleanup on error paths.
