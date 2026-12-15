@@ -38,7 +38,10 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
             };
             const cdest = try state.rowSpan(l.conv);
             if (!prompt and !last_only and x.rows == 1 and try gd.encodeM1Save(g.backend.stream, p, ranges, try g.range(cdest.buffer, cdest.offset, cdest.len))) {} else {
-                try gd.encodeStrip(g.backend.stream, p, ranges, last_only, if (strip) |s| try g.range(s.buffer, s.offset, try s.bytes()) else null);
+                const tmp = if (strip) |s| try g.range(s.buffer, s.offset, try s.bytes()) else null;
+                const wide = if (prompt) g.prompt.?.wide_gdn else null;
+                if (!(if (wide != null and tmp != null) try wide.?.encode(g.backend.stream, p, ranges, tmp.?) else false))
+                    try gd.encodeStrip(g.backend.stream, p, ranges, last_only, tmp);
                 if (last_only) try @import("cuda_gdn.zig").saveConvMode(g.backend, p, cdest, .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs, last_only) else try g.saveConv(p, cdest, .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
             }
             if (g.trace != null) for (0..x.rows) |r| {
