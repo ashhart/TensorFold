@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Standalone engine hardening/speedup:** vulkan_tf: publish optional transfer resources after.
+
 - **Standalone engine hardening:** mlx_tf: free the TFQ grid on allocation failure and escape.
 
 - **Standalone engine hardening:** vulkan_tf: refuse unknown-dtype tensors whose element count.
