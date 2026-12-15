@@ -130,7 +130,13 @@ pub const Boot = struct {
         const prefill_tensorops = try environment.read(bool, "TF_EXL3_PREFILL_TENSOROPS", false);
         b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops });
         errdefer b.p.deinit();
-        b.w = try model_weights.Model.loadRange(a, io, b.device, b.queue, &pack, c, first_layer, null);
+        const res_limit: ?u64 = blk: {
+            const ws = b.device.maxWorkingSet();
+            const ram = mtl.ResidencySet.totalRam() orelse break :blk null;
+            const def = ram / 100 * mtl.ResidencySet.share_percent;
+            break :blk if (ws > def) @min(ws, ram) else null;
+        };
+        b.w = try model_weights.Model.loadRange(a, io, b.device, b.queue, &pack, c, first_layer, res_limit);
         errdefer b.w.deinit();
         if (b.p.x3) |*x3p| try prepareExl3Nax(a, io, b.device, b.queue, x3p, b.w);
         if (ps) |x| try fits(b.device, c, x, slots);
