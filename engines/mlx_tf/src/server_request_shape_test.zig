@@ -88,3 +88,7 @@ test "numbers wider than u32 clamp; wrong types, negatives and absence fall back
 test {
     _ = @import("server_http_frame.zig");
 }
+
+test {
+    _ = @import("server_wave_sse_test.zig");
+}
