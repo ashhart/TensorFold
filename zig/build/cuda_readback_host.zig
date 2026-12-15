@@ -3,6 +3,9 @@ const std = @import("std");
 const cases = @import("cuda_readback_sites.zig");
 
 pub fn tests(b: *std.Build, cuda: *std.Build.Module, all: *std.Build.Step) void {
+    const round = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"NVFP4 round kv:"} }));
+    b.step("test-cuda-nvfp4-round-host", "NVFP4 round kv's width, grid and cache checks before any launch").dependOn(&round.step);
+    all.dependOn(&round.step);
     var code: std.ArrayList(u8) = .empty;
     code.appendSlice(b.allocator,
         \\const std = @import("std");
