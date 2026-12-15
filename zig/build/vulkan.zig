@@ -165,11 +165,13 @@ pub const stage4_variants = [_]ShaderVariant{
     .{ .name = "conv_dw1d_bf16", .src = "zig/kernels/vulkan/conv_dw1d.comp", .defines = &.{"-DUSE_BF16"} },
     .{ .name = "gdn_conv_decode_bf16", .src = "zig/kernels/vulkan/gdn_conv_decode.comp", .defines = &.{"-DUSE_BF16"} },
     .{ .name = "gdn_split_bf16", .src = "zig/kernels/vulkan/gdn_split.comp", .defines = &.{"-DUSE_BF16"} },
+    .{ .name = "gdn_split_bf16_sg", .src = "zig/kernels/vulkan/gdn_split.comp", .defines = &.{ "-DUSE_BF16", "-DSUBGROUP_FOLD" } },
     .{ .name = "prefill_recur_bf16", .src = "zig/kernels/vulkan/gated_delta_prefill_oracle.comp", .defines = &.{"-DUSE_BF16"} },
     .{ .name = "gated_delta_decode_bf16", .src = "zig/kernels/vulkan/gated_delta_decode.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35" } },
     .{ .name = "fast_norm_gated_bf16", .src = "zig/kernels/vulkan/fast_norm_gated.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35" } },
     .{ .name = "conv_dw1d_f32", .src = "zig/kernels/vulkan/conv_dw1d.comp", .defines = &.{ "-DUSE_BF16", "-DACT_F32" } },
     .{ .name = "gdn_split_f32", .src = "zig/kernels/vulkan/gdn_split.comp", .defines = &.{"-DACT_F32"} },
+    .{ .name = "gdn_split_f32_sg", .src = "zig/kernels/vulkan/gdn_split.comp", .defines = &.{ "-DACT_F32", "-DSUBGROUP_FOLD" } },
     .{ .name = "prefill_recur_f32", .src = "zig/kernels/vulkan/gated_delta_prefill_oracle.comp", .defines = &.{"-DACT_F32"} },
     .{ .name = "fast_norm_gated_f32", .src = "zig/kernels/vulkan/fast_norm_gated.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_F32" } },
     .{ .name = "gdn_cast_bf16_f32", .src = "zig/kernels/vulkan/cast.comp", .defines = &.{"-DSOURCE_BF16"} },
@@ -182,11 +184,13 @@ pub const stage4_shaders_src =
     \\pub const conv_dw1d_bf16 align(4) = @embedFile("conv_dw1d_bf16.spv").*;
     \\pub const gdn_conv_decode_bf16 align(4) = @embedFile("gdn_conv_decode_bf16.spv").*;
     \\pub const gdn_split_bf16 align(4) = @embedFile("gdn_split_bf16.spv").*;
+    \\pub const gdn_split_bf16_sg align(4) = @embedFile("gdn_split_bf16_sg.spv").*;
     \\pub const prefill_recur_bf16 align(4) = @embedFile("prefill_recur_bf16.spv").*;
     \\pub const gated_delta_decode_bf16 align(4) = @embedFile("gated_delta_decode_bf16.spv").*;
     \\pub const fast_norm_gated_bf16 align(4) = @embedFile("fast_norm_gated_bf16.spv").*;
     \\pub const conv_dw1d_f32 align(4) = @embedFile("conv_dw1d_f32.spv").*;
     \\pub const gdn_split_f32 align(4) = @embedFile("gdn_split_f32.spv").*;
+    \\pub const gdn_split_f32_sg align(4) = @embedFile("gdn_split_f32_sg.spv").*;
     \\pub const prefill_recur_f32 align(4) = @embedFile("prefill_recur_f32.spv").*;
     \\pub const fast_norm_gated_f32 align(4) = @embedFile("fast_norm_gated_f32.spv").*;
     \\pub const gdn_cast_bf16_f32 align(4) = @embedFile("gdn_cast_bf16_f32.spv").*;
