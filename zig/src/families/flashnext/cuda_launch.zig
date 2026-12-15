@@ -514,6 +514,8 @@ test {
     _ = @import("cuda_mtp_check.zig").NS(served);
     _ = @import("cuda_draft_affine.zig");
     _ = @import("cuda_head.zig");
+    _ = @import("head_mxfp8.zig");
+    _ = @import("head_mxfp8_test.zig");
     _ = @import("cuda_heads.zig").NS(served);
     _ = @import("cuda_batch_kernels.zig").NS(served);
     _ = @import("cuda_mtp_draft.zig").NS(served);

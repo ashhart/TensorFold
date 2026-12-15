@@ -33,13 +33,13 @@ fn check(name: []const u8, raw: []const u8, valid: bool) !void {
     try t.expect(std.mem.endsWith(u8, why.?, e.rule(name).forms));
 }
 
-test "Flash Next strict env: the table holds all 68 settings: 46 switches, 12 integers, 3 reals, 7 structured" {
+test "Flash Next strict env: the table holds all 69 settings: 47 switches, 12 integers, 3 reals, 7 structured" {
     var counts: [4]usize = @splat(0);
     for (e.rules) |r| if (r.scope == .flashnext) {
         try t.expect(std.mem.startsWith(u8, r.name, "TF_FLASHNEXT_") or std.mem.startsWith(u8, r.name, "FZ_") or std.mem.eql(u8, r.name, "TENSORFOLD_CHECKPOINT_SHA256"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 46, 12, 3, 7 }, counts);
+    try t.expectEqual([4]usize{ 47, 12, 3, 7 }, counts);
 }
 
 test "Flash Next strict env: FACT_ROWS takes exactly 0, 64 or 128 and refuses any other row count by name" {
@@ -87,6 +87,7 @@ test "Flash Next strict env: the dense split, head shard and fused read-out swit
     for ([_]Switch{
         .{ .name = "TF_FLASHNEXT_SPLIT_DENSE", .default = true },
         .{ .name = "TF_FLASHNEXT_SHARD_HEAD", .default = false },
+        .{ .name = "TF_FLASHNEXT_HEAD_MXFP8", .default = false },
         .{ .name = "TF_FLASHNEXT_READOUT_FUSED", .default = true },
         .{ .name = "TF_FLASHNEXT_HIP_TAIL_GRAPH", .default = false },
         .{ .name = "TF_FLASHNEXT_PDL", .default = false },
@@ -197,7 +198,7 @@ test "Flash Next strict env: a refusal names the setting, quotes its text, and e
 }
 
 test "Flash Next strict env: the scope refuses only its own settings" {
-    for ([_][:0]const u8{ "TF_FLASHNEXT_GPU_TOPK", "TF_FLASHNEXT_SPLIT_DENSE", "TF_FLASHNEXT_SHARD_HEAD" }) |name| {
+    for ([_][:0]const u8{ "TF_FLASHNEXT_GPU_TOPK", "TF_FLASHNEXT_SPLIT_DENSE", "TF_FLASHNEXT_SHARD_HEAD", "TF_FLASHNEXT_HEAD_MXFP8" }) |name| {
         const fx: Fixture = .{ .name = name, .raw = "yes" };
         const why = try e.refusal(t.allocator, fx, .{ .flashnext = false });
         defer if (why) |w| t.allocator.free(w);
@@ -227,6 +228,7 @@ const moved = [_]Moved{
     .{ .name = "TF_FLASHNEXT_PROMPT_EXPERT_TILE", .good = "2", .bad = "3" },
     .{ .name = "TF_FLASHNEXT_SPLIT_DENSE", .good = "0", .bad = "2" },
     .{ .name = "TF_FLASHNEXT_SHARD_HEAD", .good = "1", .bad = "2" },
+    .{ .name = "TF_FLASHNEXT_HEAD_MXFP8", .good = "1", .bad = "2" },
     .{ .name = "TF_FLASHNEXT_LOAD_THREADS", .good = "32", .bad = "33" },
     .{ .name = "TF_FLASHNEXT_TEMPERATURE", .good = "0.8", .bad = "nan" },
     .{ .name = "TF_FLASHNEXT_TOP_P", .good = "0.9", .bad = "inf" },
