@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` exact compute/buffer hardening (`FX112`):** mlx_tf: keep small Metaspace BPE scratch on the stack.
+
 - **`vulkan_tf` exact compute/buffer hardening (`FX112`):** vulkan_tf: keep short ByteLevel BPE scratch on the stack.
 
 - **`mlx_tf` reusable-buffer SSE chunk writer:** Reuses a per-request chunk buffer in standalone `engines/mlx_tf` streaming completions with exact wire parity and clean failure stop handling.
