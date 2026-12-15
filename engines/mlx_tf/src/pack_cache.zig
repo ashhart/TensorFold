@@ -54,6 +54,9 @@ comptime {
     if (@backingInt(cfg_mod.LayerKind.full) != 1) @compileError("LayerKind.full ABI mismatch");
     if (@backingInt(cfg_mod.LayerKind.mamba) != 2) @compileError("LayerKind.mamba ABI mismatch");
     if (@backingInt(cfg_mod.LayerKind.moe) != 3) @compileError("LayerKind.moe ABI mismatch");
+    if (pcv.qk_nt != w_mod.qk_nt or pcv.qk_gs != w_mod.qk_gs or pcv.qk_block_bytes != w_mod.qk_block_bytes) {
+        @compileError("QkMatrix tile geometry mismatch between weights.zig and pack_cache_validate.zig");
+    }
 }
 
 fn fnvUpdate(h: *u64, bytes: []const u8) void {
@@ -147,18 +150,25 @@ fn writeAllFd(fd: c_int, bytes: []const u8) !void {
     }
 }
 
-fn refToDesc(bufs: []const mtl.Buffer, ref: BufferRef) RefDesc {
+fn refToDesc(bufs: []const mtl.Buffer, ref: BufferRef) error{InvalidCache}!RefDesc {
     for (bufs, 0..) |b, i| {
         if (b.id == ref.buf_id) {
-            return .{ .buf_idx = @intCast(i), .off = @intCast(ref.offset) };
+            if (ref.offset >= b.len) return error.InvalidCache;
+            const idx = std.math.cast(u32, i) orelse return error.InvalidCache;
+            return .{ .buf_idx = idx, .off = @intCast(ref.offset) };
         }
     }
-    return .{};
+    return error.InvalidCache;
 }
 
-fn qkToDesc(bufs: []const mtl.Buffer, lw: LinearWeight) QkDesc {
+fn qkToDesc(bufs: []const mtl.Buffer, lw: LinearWeight) error{InvalidCache}!QkDesc {
     const q = lw.qk4;
-    return .{ .ref = refToDesc(bufs, q.ref), .n = q.n, .k = q.k };
+    const need = try pcv.qkByteSizeChecked(q.n, q.k);
+    const rd = try refToDesc(bufs, q.ref);
+    const blen = bufs[rd.buf_idx].len;
+    const off: usize = @intCast(rd.off);
+    if (need > blen - off) return error.InvalidCache;
+    return .{ .ref = rd, .n = q.n, .k = q.k };
 }
 
 fn descToRef(bufs: []const mtl.Buffer, d: RefDesc) BufferRef {
@@ -329,21 +339,22 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
 
     const bufs = w.buffers.items;
     const n_bufs = bufs.len;
-    const raw_hdr_bytes = @sizeOf(FileHeader) + n_bufs * @sizeOf(BufDesc) + c.num_layers * @sizeOf(LayerDesc);
-    const hdr_aligned = align16K(raw_hdr_bytes);
+    const buf_lens = try a.alloc(usize, n_bufs);
+    defer a.free(buf_lens);
+    for (bufs, 0..) |b, i| buf_lens[i] = b.len;
+    const layout = try pcv.computeSaveLayout(buf_lens, c.num_layers);
+    const hdr_aligned = layout.hdr_aligned;
 
     const hdr_buf = try a.alloc(u8, hdr_aligned);
     defer a.free(hdr_buf);
     @memset(hdr_buf, 0);
 
-    var total_aligned: usize = 0;
     const buf_descs: [*]BufDesc = @ptrCast(@alignCast(hdr_buf.ptr + @sizeOf(FileHeader)));
     var cur_off: usize = hdr_aligned;
     for (bufs, 0..) |b, i| {
-        const blen = align16K(b.len);
+        const blen = try pcv.align16KChecked(b.len);
         buf_descs[i] = .{ .file_off = @intCast(cur_off), .byte_len = @intCast(blen) };
         cur_off += blen;
-        total_aligned += blen;
     }
 
     const hdr: *FileHeader = @ptrCast(@alignCast(hdr_buf.ptr));
@@ -352,12 +363,12 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
         .num_buffers = @intCast(n_bufs),
         .num_layers = @intCast(c.num_layers),
         .config_hash = hash,
-        .total_bytes = @intCast(total_aligned),
-        .embed_codes = refToDesc(bufs, w.embed.codes),
-        .embed_scales = refToDesc(bufs, w.embed.scales),
-        .embed_biases = refToDesc(bufs, w.embed.biases),
-        .final_norm = refToDesc(bufs, w.final_norm),
-        .lm_head = qkToDesc(bufs, w.lm_head),
+        .total_bytes = @intCast(layout.total_bytes),
+        .embed_codes = try refToDesc(bufs, w.embed.codes),
+        .embed_scales = try refToDesc(bufs, w.embed.scales),
+        .embed_biases = try refToDesc(bufs, w.embed.biases),
+        .final_norm = try refToDesc(bufs, w.final_norm),
+        .lm_head = try qkToDesc(bufs, w.lm_head),
     };
 
     const layer_descs: [*]LayerDesc = @ptrCast(@alignCast(hdr_buf.ptr + @sizeOf(FileHeader) + n_bufs * @sizeOf(BufDesc)));
@@ -365,49 +376,49 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
         const lw = w.layers[li];
         var ld = LayerDesc{
             .kind = @backingInt(lw.kind),
-            .input_norm = refToDesc(bufs, lw.input_norm),
-            .post_attn_norm = refToDesc(bufs, lw.post_attn_norm),
+            .input_norm = try refToDesc(bufs, lw.input_norm),
+            .post_attn_norm = try refToDesc(bufs, lw.post_attn_norm),
         };
         if (c.arch != .nemotron_h) {
-            ld.gate_up = qkToDesc(bufs, lw.gate_up);
-            ld.down_proj = qkToDesc(bufs, lw.down_proj);
+            ld.gate_up = try qkToDesc(bufs, lw.gate_up);
+            ld.down_proj = try qkToDesc(bufs, lw.down_proj);
         }
         switch (lw.kind) {
             .linear => {
-                ld.lin_in_proj = qkToDesc(bufs, lw.linear.in_proj_all);
-                ld.lin_out_proj = qkToDesc(bufs, lw.linear.out_proj);
-                ld.lin_conv_w = refToDesc(bufs, lw.linear.conv_weight);
-                ld.lin_a_log = refToDesc(bufs, lw.linear.a_log);
-                ld.lin_dt_bias = refToDesc(bufs, lw.linear.dt_bias);
-                ld.lin_gdn_norm = refToDesc(bufs, lw.linear.gdn_norm);
+                ld.lin_in_proj = try qkToDesc(bufs, lw.linear.in_proj_all);
+                ld.lin_out_proj = try qkToDesc(bufs, lw.linear.out_proj);
+                ld.lin_conv_w = try refToDesc(bufs, lw.linear.conv_weight);
+                ld.lin_a_log = try refToDesc(bufs, lw.linear.a_log);
+                ld.lin_dt_bias = try refToDesc(bufs, lw.linear.dt_bias);
+                ld.lin_gdn_norm = try refToDesc(bufs, lw.linear.gdn_norm);
             },
             .full => {
-                ld.full_qkv = qkToDesc(bufs, lw.full.qkv_proj);
-                ld.full_o = qkToDesc(bufs, lw.full.o_proj);
-                ld.full_q_norm = refToDesc(bufs, lw.full.q_norm);
-                ld.full_k_norm = refToDesc(bufs, lw.full.k_norm);
+                ld.full_qkv = try qkToDesc(bufs, lw.full.qkv_proj);
+                ld.full_o = try qkToDesc(bufs, lw.full.o_proj);
+                ld.full_q_norm = try refToDesc(bufs, lw.full.q_norm);
+                ld.full_k_norm = try refToDesc(bufs, lw.full.k_norm);
                 if (lw.full.qkv_bias) |qb| {
                     ld.has_qkv_bias = 1;
-                    ld.full_qkv_bias = refToDesc(bufs, qb);
+                    ld.full_qkv_bias = try refToDesc(bufs, qb);
                 }
             },
             .mamba => {
-                ld.mamba_in_proj = qkToDesc(bufs, lw.mamba.in_proj);
-                ld.mamba_out_proj = qkToDesc(bufs, lw.mamba.out_proj);
-                ld.mamba_conv_w = refToDesc(bufs, lw.mamba.conv_weight);
-                ld.mamba_conv_b = refToDesc(bufs, lw.mamba.conv_bias);
-                ld.mamba_a_log = refToDesc(bufs, lw.mamba.a_log);
-                ld.mamba_dt_bias = refToDesc(bufs, lw.mamba.dt_bias);
-                ld.mamba_d_skip = refToDesc(bufs, lw.mamba.d_skip);
-                ld.mamba_norm = refToDesc(bufs, lw.mamba.mamba_norm);
+                ld.mamba_in_proj = try qkToDesc(bufs, lw.mamba.in_proj);
+                ld.mamba_out_proj = try qkToDesc(bufs, lw.mamba.out_proj);
+                ld.mamba_conv_w = try refToDesc(bufs, lw.mamba.conv_weight);
+                ld.mamba_conv_b = try refToDesc(bufs, lw.mamba.conv_bias);
+                ld.mamba_a_log = try refToDesc(bufs, lw.mamba.a_log);
+                ld.mamba_dt_bias = try refToDesc(bufs, lw.mamba.dt_bias);
+                ld.mamba_d_skip = try refToDesc(bufs, lw.mamba.d_skip);
+                ld.mamba_norm = try refToDesc(bufs, lw.mamba.mamba_norm);
             },
             .moe => {
-                ld.moe_gate_w = refToDesc(bufs, lw.moe.gate_weight);
-                ld.moe_gate_b = refToDesc(bufs, lw.moe.gate_bias);
-                ld.moe_shared_up = qkToDesc(bufs, lw.moe.shared_up);
-                ld.moe_shared_down = qkToDesc(bufs, lw.moe.shared_down);
-                ld.moe_fc1_experts = refToDesc(bufs, lw.moe.fc1_experts);
-                ld.moe_fc2_experts = refToDesc(bufs, lw.moe.fc2_experts);
+                ld.moe_gate_w = try refToDesc(bufs, lw.moe.gate_weight);
+                ld.moe_gate_b = try refToDesc(bufs, lw.moe.gate_bias);
+                ld.moe_shared_up = try qkToDesc(bufs, lw.moe.shared_up);
+                ld.moe_shared_down = try qkToDesc(bufs, lw.moe.shared_down);
+                ld.moe_fc1_experts = try refToDesc(bufs, lw.moe.fc1_experts);
+                ld.moe_fc2_experts = try refToDesc(bufs, lw.moe.fc2_experts);
                 ld.moe_fc1_stride = @intCast(lw.moe.fc1_expert_stride);
                 ld.moe_fc2_stride = @intCast(lw.moe.fc2_expert_stride);
             },

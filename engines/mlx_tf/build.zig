@@ -248,6 +248,15 @@ pub fn build(b: *std.Build) void {
     }) }));
     quant_geom_step.dependOn(&quant_geom_run.step);
     test_step.dependOn(quant_geom_step);
+    const pack_cache_safety_step = b.step("test-pack-cache-safety-host", "Verify .mlxtf pack cache QkDesc, buffer overlap, total_bytes, and save-layout bounds without Metal");
+    const pack_cache_safety_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/pack_cache_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }) }));
+    pack_cache_safety_step.dependOn(&pack_cache_safety_run.step);
+    test_step.dependOn(pack_cache_safety_step);
     test_step.dependOn(config_malformed_step);
     const ergo_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/ergo_ref_test.zig"),

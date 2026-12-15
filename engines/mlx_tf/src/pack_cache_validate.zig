@@ -4,6 +4,9 @@ const std = @import("std");
 pub const page_size: usize = 16384;
 pub const cache_magic: [8]u8 = "MLXTF001".*;
 pub const cache_version: u32 = 1;
+pub const qk_nt: usize = 32;
+pub const qk_gs: usize = 64;
+pub const qk_block_bytes: usize = 1152;
 
 pub const CacheLayerKind = enum(u32) {
     linear = 0,
@@ -86,6 +89,16 @@ pub const ValidatedCache = struct {
     layer_descs: []align(1) const LayerDesc,
 };
 
+pub const SaveLayout = struct {
+    hdr_aligned: usize,
+    total_bytes: usize,
+};
+
+pub const BufferSpan = struct {
+    id: usize,
+    len: usize,
+};
+
 pub fn align16K(n: usize) usize {
     return (n + page_size - 1) & ~(page_size - 1);
 }
@@ -93,6 +106,48 @@ pub fn align16K(n: usize) usize {
 pub fn align16KChecked(n: usize) error{InvalidCache}!usize {
     if (n > std.math.maxInt(usize) - (page_size - 1)) return error.InvalidCache;
     return align16K(n);
+}
+
+pub fn qkByteSizeChecked(n: u32, k: u32) error{InvalidCache}!usize {
+    const n_u: usize = n;
+    const k_u: usize = k;
+    if (n_u == 0 or k_u == 0 or n_u % qk_nt != 0 or k_u % qk_gs != 0) return error.InvalidCache;
+    const tiles_n = n_u / qk_nt;
+    const groups = k_u / qk_gs;
+    const prod = std.math.mul(usize, tiles_n, groups) catch return error.InvalidCache;
+    const blocks = std.math.add(usize, prod, 1) catch return error.InvalidCache;
+    return std.math.mul(usize, blocks, qk_block_bytes) catch return error.InvalidCache;
+}
+
+pub fn computeSaveLayout(buf_lens: []const usize, num_layers: usize) error{InvalidCache}!SaveLayout {
+    if (buf_lens.len == 0 or num_layers == 0) return error.InvalidCache;
+    if (buf_lens.len > std.math.maxInt(u32) or num_layers > std.math.maxInt(u32)) return error.InvalidCache;
+    const buf_bytes = std.math.mul(usize, buf_lens.len, @sizeOf(BufDesc)) catch return error.InvalidCache;
+    const hdr_plus_bufs = std.math.add(usize, @sizeOf(FileHeader), buf_bytes) catch return error.InvalidCache;
+    const layer_bytes = std.math.mul(usize, num_layers, @sizeOf(LayerDesc)) catch return error.InvalidCache;
+    const raw_hdr = std.math.add(usize, hdr_plus_bufs, layer_bytes) catch return error.InvalidCache;
+    const hdr_aligned = try align16KChecked(raw_hdr);
+
+    var cur_off = hdr_aligned;
+    var total: usize = 0;
+    for (buf_lens) |len| {
+        if (len == 0) return error.InvalidCache;
+        const blen = try align16KChecked(len);
+        cur_off = std.math.add(usize, cur_off, blen) catch return error.InvalidCache;
+        total = std.math.add(usize, total, blen) catch return error.InvalidCache;
+    }
+    return .{ .hdr_aligned = hdr_aligned, .total_bytes = total };
+}
+
+pub fn resolveRefDesc(spans: []const BufferSpan, buf_id: usize, offset: usize) error{InvalidCache}!RefDesc {
+    for (spans, 0..) |span, i| {
+        if (span.id == buf_id) {
+            if (offset >= span.len) return error.InvalidCache;
+            const idx = std.math.cast(u32, i) orelse return error.InvalidCache;
+            return .{ .buf_idx = idx, .off = @intCast(offset) };
+        }
+    }
+    return error.InvalidCache;
 }
 
 pub fn parseLayerKind(raw: u32) ?CacheLayerKind {
@@ -109,7 +164,19 @@ fn checkRef(buf_descs: []align(1) const BufDesc, d: RefDesc) error{InvalidCache}
     if (d.buf_idx >= buf_descs.len) return error.InvalidCache;
     const off = std.math.cast(usize, d.off) orelse return error.InvalidCache;
     const blen: usize = @intCast(buf_descs[d.buf_idx].byte_len);
-    if (off > blen) return error.InvalidCache;
+    if (off >= blen) return error.InvalidCache;
+}
+
+fn checkRefSpan(buf_descs: []align(1) const BufDesc, d: RefDesc, min_bytes: usize) error{InvalidCache}!void {
+    if (min_bytes == 0 or d.buf_idx >= buf_descs.len) return error.InvalidCache;
+    const off = std.math.cast(usize, d.off) orelse return error.InvalidCache;
+    const blen: usize = @intCast(buf_descs[d.buf_idx].byte_len);
+    if (off >= blen or min_bytes > blen - off) return error.InvalidCache;
+}
+
+fn checkQk(buf_descs: []align(1) const BufDesc, qk: QkDesc) error{InvalidCache}!void {
+    const need = try qkByteSizeChecked(qk.n, qk.k);
+    try checkRefSpan(buf_descs, qk.ref, need);
 }
 
 /// Validate a mapped `.mlxtf` file before allocating Metal buffers or indexing descriptors.
@@ -144,48 +211,54 @@ pub fn validateMappedCache(
     const buf_descs = std.mem.bytesAsSlice(BufDesc, bytes[buf_descs_off..][0..buf_descs_bytes]);
     const layer_descs = std.mem.bytesAsSlice(LayerDesc, bytes[layer_descs_off..][0..layer_descs_bytes]);
 
+    var prev_end: usize = hdr_aligned;
+    var sum_bytes: usize = 0;
     for (buf_descs) |bd| {
         const foff = std.math.cast(usize, bd.file_off) orelse return error.InvalidCache;
         const blen = std.math.cast(usize, bd.byte_len) orelse return error.InvalidCache;
-        if (blen == 0 or foff < hdr_aligned or foff % page_size != 0 or blen % page_size != 0) {
+        if (blen == 0 or foff < prev_end or foff % page_size != 0 or blen % page_size != 0) {
             return error.InvalidCache;
         }
         if (foff > bytes.len or blen > bytes.len - foff) return error.InvalidCache;
+        prev_end = foff + blen;
+        sum_bytes = std.math.add(usize, sum_bytes, blen) catch return error.InvalidCache;
     }
+    const hdr_total = std.math.cast(usize, hdr.total_bytes) orelse return error.InvalidCache;
+    if (hdr_total != sum_bytes) return error.InvalidCache;
 
     try checkRef(buf_descs, hdr.embed_codes);
     try checkRef(buf_descs, hdr.embed_scales);
     try checkRef(buf_descs, hdr.embed_biases);
     try checkRef(buf_descs, hdr.final_norm);
-    try checkRef(buf_descs, hdr.lm_head.ref);
+    try checkQk(buf_descs, hdr.lm_head);
 
     for (layer_descs) |ld| {
         const kind = parseLayerKind(ld.kind) orelse return error.InvalidCache;
         try checkRef(buf_descs, ld.input_norm);
         try checkRef(buf_descs, ld.post_attn_norm);
         if (!is_nemotron) {
-            try checkRef(buf_descs, ld.gate_up.ref);
-            try checkRef(buf_descs, ld.down_proj.ref);
+            try checkQk(buf_descs, ld.gate_up);
+            try checkQk(buf_descs, ld.down_proj);
         }
         switch (kind) {
             .linear => {
-                try checkRef(buf_descs, ld.lin_in_proj.ref);
-                try checkRef(buf_descs, ld.lin_out_proj.ref);
+                try checkQk(buf_descs, ld.lin_in_proj);
+                try checkQk(buf_descs, ld.lin_out_proj);
                 try checkRef(buf_descs, ld.lin_conv_w);
                 try checkRef(buf_descs, ld.lin_a_log);
                 try checkRef(buf_descs, ld.lin_dt_bias);
                 try checkRef(buf_descs, ld.lin_gdn_norm);
             },
             .full => {
-                try checkRef(buf_descs, ld.full_qkv.ref);
-                try checkRef(buf_descs, ld.full_o.ref);
+                try checkQk(buf_descs, ld.full_qkv);
+                try checkQk(buf_descs, ld.full_o);
                 try checkRef(buf_descs, ld.full_q_norm);
                 try checkRef(buf_descs, ld.full_k_norm);
                 if (ld.has_qkv_bias != 0) try checkRef(buf_descs, ld.full_qkv_bias);
             },
             .mamba => {
-                try checkRef(buf_descs, ld.mamba_in_proj.ref);
-                try checkRef(buf_descs, ld.mamba_out_proj.ref);
+                try checkQk(buf_descs, ld.mamba_in_proj);
+                try checkQk(buf_descs, ld.mamba_out_proj);
                 try checkRef(buf_descs, ld.mamba_conv_w);
                 try checkRef(buf_descs, ld.mamba_conv_b);
                 try checkRef(buf_descs, ld.mamba_a_log);
@@ -196,10 +269,12 @@ pub fn validateMappedCache(
             .moe => {
                 try checkRef(buf_descs, ld.moe_gate_w);
                 try checkRef(buf_descs, ld.moe_gate_b);
-                try checkRef(buf_descs, ld.moe_shared_up.ref);
-                try checkRef(buf_descs, ld.moe_shared_down.ref);
-                try checkRef(buf_descs, ld.moe_fc1_experts);
-                try checkRef(buf_descs, ld.moe_fc2_experts);
+                try checkQk(buf_descs, ld.moe_shared_up);
+                try checkQk(buf_descs, ld.moe_shared_down);
+                const fc1_stride = std.math.cast(usize, ld.moe_fc1_stride) orelse return error.InvalidCache;
+                const fc2_stride = std.math.cast(usize, ld.moe_fc2_stride) orelse return error.InvalidCache;
+                try checkRefSpan(buf_descs, ld.moe_fc1_experts, fc1_stride);
+                try checkRefSpan(buf_descs, ld.moe_fc2_experts, fc2_stride);
             },
         }
     }
@@ -234,12 +309,29 @@ test "pack_cache_validate accepts valid descriptors and refuses OOB/corrupt fiel
         .final_norm = .{ .buf_idx = 0, .off = 256 },
         .lm_head = .{ .ref = .{ .buf_idx = 0, .off = 512 }, .n = 64, .k = 64 },
     };
+    const base_qk: QkDesc = .{ .ref = .{ .buf_idx = 0, .off = 512 }, .n = 32, .k = 64 };
     const base_bufs = [_]BufDesc{.{ .file_off = page_size, .byte_len = page_size }};
     const base_layers = [_]LayerDesc{
-        .{ .kind = 0 },
-        .{ .kind = 1, .has_qkv_bias = 1, .full_qkv_bias = .{ .buf_idx = 0, .off = 1024 } },
-        .{ .kind = 2 },
-        .{ .kind = 3 },
+        .{ .kind = 0, .gate_up = base_qk, .down_proj = base_qk, .lin_in_proj = base_qk, .lin_out_proj = base_qk },
+        .{
+            .kind = 1,
+            .has_qkv_bias = 1,
+            .gate_up = base_qk,
+            .down_proj = base_qk,
+            .full_qkv = base_qk,
+            .full_o = base_qk,
+            .full_qkv_bias = .{ .buf_idx = 0, .off = 1024 },
+        },
+        .{ .kind = 2, .gate_up = base_qk, .down_proj = base_qk, .mamba_in_proj = base_qk, .mamba_out_proj = base_qk },
+        .{
+            .kind = 3,
+            .gate_up = base_qk,
+            .down_proj = base_qk,
+            .moe_shared_up = base_qk,
+            .moe_shared_down = base_qk,
+            .moe_fc1_stride = 2304,
+            .moe_fc2_stride = 2304,
+        },
     };
 
     const good = try buildTestCache(a, base_hdr, &base_bufs, &base_layers, 2 * page_size);
