@@ -75,6 +75,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const file = wm.get(name) orelse return error.MissingTensor;
             const path = try std.fs.path.join(gpa, &.{ dir, file.string });
             defer gpa.free(path);
+            return formatAt(gpa, io, path, name);
+        }
+
+        /// `format` for a shard 0 whose file is already known.
+        pub fn formatAt(gpa: std.mem.Allocator, io: std.Io, path: []const u8, name: []const u8) !ple.Format {
             var opened = try ple.Open.load(gpa, io, path);
             defer opened.close(gpa);
             const t = opened.file.get(name) orelse return error.MissingTensor;

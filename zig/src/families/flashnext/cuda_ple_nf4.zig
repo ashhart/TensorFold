@@ -8,6 +8,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const ple = @import("cuda_ple.zig").NS(S);
         const ple_fp8 = @import("cuda_ple_fp8.zig").NS(S);
         const ple_reader = @import("cuda_ple_reader.zig").NS(S);
+        const ple_split = @import("cuda_ple_split.zig").NS(S);
+        const ple_scale = @import("cuda_ple_scale.zig").NS(S);
         const quant = core.quant;
         const Io = std.Io;
 
@@ -346,8 +348,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer parsed.deinit();
             const wm = try core.safetensors.index.weightMap(parsed.value);
             const first = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight";
-            const modelopt = wm.contains(first);
-            g.format = if (modelopt) try ple_fp8.format(gpa, io, model_dir, wm, first) else .mlx;
+            var loc = try ple_split.locate(gpa, io, model_dir, wm, g.hash.shards);
+            defer loc.deinit();
+            const modelopt = if (loc.source == .index) wm.contains(first) else loc.pathOf(first) != null;
+            g.format = if (!modelopt) .mlx else if (loc.source == .index) try ple_fp8.format(gpa, io, model_dir, wm, first) else try ple_fp8.formatAt(gpa, io, loc.pathOf(first).?, first);
             var nf4_dir: ?Dir = null;
             defer if (nf4_dir) |d| gpa.free(d.path);
             var nf4_root: ?[]u8 = null;
@@ -355,7 +359,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var nf4_lock: ?Io.File = null;
             defer if (nf4_lock) |*f| f.close(io);
             var lut8: ?ple_fp8.Lut = null;
-            if (nf4_on and g.format == .fp8) {
+            if (nf4_on and g.format == .fp8 and loc.source == .index) {
                 const root = cache_root orelse blk: {
                     const home = if (@import("sys").c.getenv("HOME")) |v| std.mem.span(v) else "";
                     nf4_root = try defaultRoot(gpa, home);
@@ -378,9 +382,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             g.warm_ahead = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_AHEAD", false);
             g.warm_async = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_ASYNC", true);
             g.scale = switch (g.format) {
-                .mlx => try ple.tableScale(gpa, io, model_dir, wm),
-                .nvfp4 => try ple.readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale_2", true),
-                .fp8, .nf4 => try ple.readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale", true),
+                .mlx => try ple_scale.from(gpa, io, model_dir, wm, &loc, "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale", false),
+                .nvfp4 => try ple_scale.from(gpa, io, model_dir, wm, &loc, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale_2", true),
+                .fp8, .nf4 => try ple_scale.from(gpa, io, model_dir, wm, &loc, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale", true),
             };
             const dh = g.hash.dh;
             var key: [180]u8 = undefined;
@@ -394,15 +398,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         continue;
                     }
                 }
-                var nested = false;
-                const mapped = if (wm.get(try ple.partNameFor(&key, shard, false, "weight", modelopt))) |v|
-                    v.string
-                else blk: {
-                    nested = true;
-                    break :blk (wm.get(try ple.partNameFor(&key, shard, true, "weight", modelopt)) orelse return error.MissingTensor).string;
-                };
-                const path = try std.fs.path.join(gpa, &.{ model_dir, mapped });
-                defer gpa.free(path);
+                const found = try ple_split.shardPath(&loc, gpa, model_dir, wm, shard, modelopt);
+                defer gpa.free(found.path);
+                const nested = found.nested;
+                const path = found.path;
                 const file = ple.findOpen(g.files.items, path) orelse file: {
                     var o = try ple.Open.load(gpa, io, path);
                     errdefer o.close(gpa);
@@ -415,7 +414,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .nvfp4 => .u8,
                     .fp8, .nf4 => .f8_e4m3,
                 };
-                const w = try file.tensor(try ple.partNameFor(&key, shard, nested, "weight", modelopt), dtype);
+                const weight_name = try ple.partNameFor(&key, shard, nested, "weight", modelopt);
+                if (loc.source == .split) {
+                    const t = file.file.get(weight_name) orelse return error.MissingTensor;
+                    try ple_split.admit(path, weight_name, t, dtype, expected_rows, if (g.format == .fp8) dh else null);
+                }
+                const w = try file.tensor(weight_name, dtype);
                 if (w.rank != 2 or w.dim(0) != expected_rows) return error.UnexpectedTensor;
                 if (modelopt) {
                     if (g.format == .nf4) {
