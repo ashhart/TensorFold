@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Qwen4-35B-A3B CUDA Flash Next build docs (#8041):** Documents the Flash Next build recipe for Qwen4-35B-A3B on CUDA across the recipe guides.
 
+
+
 - **Unbounded concurrency for `engines/mlx_tf` & `engines/vulkan_tf`:** Admits prefix-forked parallel streams by available memory rather than hardcoded small caps, with pre-mutation checked `u32` wave-stat overflow refusal (`-7`).
 
 - **GLM Metal forced-close ring handle drain (fixes #8073):** Reads replaced queued draw handles when `thinking_budget` or `--loop-guard` injects a forced close token, preventing HTTP 500 `HandleOutOfStep` ~64 tokens after the cut.
