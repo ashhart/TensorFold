@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in paged KV schedule guard & fuzzer (`TF_KV_SCHED_FUZZ_GUARD`):** Adds a real `kv_pool`/slot invariant guard, seeded 24×10k-step schedule fuzzer, and fail-closed startup guards behind `TF_KV_SCHED_FUZZ_GUARD=1` (default off).
+
 - **SealKV Phase 2 trellis codec (refs #7928):** Add dormant trellis quantization host contract and exhaustive unit verification suite.
 
 - **Streamed pre-head context refusal HTTP 400 JSON (Fixes #7279):** `/v1/chat/completions` and `/v1/completions` now return a proper HTTP 400 JSON error when a streamed request exceeds context before SSE headers are written.
