@@ -8,6 +8,7 @@ test {
     _ = @import("dflash2_ink2.zig");
     _ = @import("drafter.zig");
     _ = @import("drafter_test.zig");
+    _ = @import("drafter_topk_spv_test.zig");
     _ = @import("dspark.zig");
     _ = @import("exact_accel_gpu_test.zig");
     _ = @import("exact_accel_dispatch_test.zig");
