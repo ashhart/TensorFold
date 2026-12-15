@@ -145,12 +145,11 @@ pub const Listener = struct {
                         log.line("refused a Unix socket connection from another user", .{});
                         continue;
                     }
-                    const one: c_int = 1;
-                    posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.NODELAY, std.mem.asBytes(&one)) catch |err| {
+                    // macOS hands over a stream its peer already reset, with no address or refusing options: dropped.
+                    if (len == 0 or !noDelay(fd)) {
                         _ = posix.system.close(fd);
-                        log.line("could not configure accepted TCP connection: {s}", .{@errorName(err)});
                         continue;
-                    };
+                    }
                     nofile_logged.store(false, .release);
                     return .{ .fd = fd, .peer = Threaded.addressFromPosix(&storage) };
                 },
@@ -228,6 +227,16 @@ fn peerPid(fd: posix.socket_t) ?i32 {
     return if (std.c.getsockopt(fd, 0, 2, &pid, &len) == 0) pid else null; // SOL_LOCAL, LOCAL_PEERPID
 }
 extern "c" fn getpeereid(fd: c_int, uid: *std.c.uid_t, gid: *std.c.gid_t) c_int;
+
+/// Sets TCP_NODELAY by the raw call off Windows: after a reset macOS answers EINVAL, which std.posix calls unreachable.
+fn noDelay(fd: posix.socket_t) bool {
+    const one: c_int = 1;
+    if (comptime platform.windows) {
+        posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.NODELAY, std.mem.asBytes(&one)) catch return false;
+        return true;
+    }
+    return posix.errno(posix.system.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.NODELAY, std.mem.asBytes(&one).ptr, @sizeOf(c_int))) == .SUCCESS;
+}
 
 /// Whether this failure is the burst's first descriptor exhaustion (EMFILE, ENFILE): one log line per burst.
 fn firstNofile(e: posix.E) bool {
@@ -309,6 +318,46 @@ test "accepted IPv4 and IPv6 TCP streams disable Nagle for incremental responses
             try std.testing.expect(value != 0);
         }
     }
+}
+
+test "security: a TCP stream its peer reset before accept is dropped, and the next client is served" {
+    if (platform.windows) return error.SkipZigTest; // sys wraps no SO_LINGER on Windows
+    for ([_]net.IpAddress{ .{ .ip4 = .loopback(0) }, .{ .ip6 = .loopback(0) } }) |address| {
+        const listener = try Listener.open(address);
+        defer listener.close();
+        const gone = try connectTo(listener, address);
+        const reset: posix.linger = .{ .onoff = 1, .linger = 0 }; // close then sends a reset, not an orderly end
+        if (posix.errno(posix.system.setsockopt(gone, posix.SOL.SOCKET, posix.SO.LINGER, std.mem.asBytes(&reset).ptr, @sizeOf(posix.linger))) != .SUCCESS) return error.SocketFailed;
+        _ = posix.system.close(gone);
+        std.Io.sleep(log.io(), .fromMilliseconds(20), .awake) catch {};
+        const client = try connectTo(listener, address);
+        defer _ = posix.system.close(client);
+        var local: Threaded.PosixAddress = undefined;
+        var size: posix.socklen_t = @sizeOf(Threaded.PosixAddress);
+        if (posix.errno(posix.system.getsockname(client, &local.any, &size)) != .SUCCESS) return error.SocketFailed;
+        const port = Threaded.addressFromPosix(&local).getPort();
+        // macOS hands the reset stream to accept and refuses its options; Linux serves it until its first read
+        var accepted = acceptWithin(listener, 2000) orelse return error.AcceptFailed;
+        if (accepted.peer.getPort() != port) {
+            _ = posix.system.close(accepted.fd);
+            accepted = acceptWithin(listener, 2000) orelse return error.AcceptFailed;
+        }
+        defer _ = posix.system.close(accepted.fd);
+        try std.testing.expectEqual(port, accepted.peer.getPort());
+    }
+}
+
+/// A client stream connected to a loopback listener of `address`'s family.
+fn connectTo(listener: Listener, address: net.IpAddress) !posix.socket_t {
+    const rc = posix.system.socket(if (address == .ip4) posix.AF.INET else posix.AF.INET6, posix.SOCK.STREAM, 0);
+    if (posix.errno(rc) != .SUCCESS) return error.SocketFailed;
+    const fd: posix.socket_t = @intCast(rc);
+    errdefer _ = posix.system.close(fd);
+    const peer: net.IpAddress = if (address == .ip4) .{ .ip4 = .loopback(listener.port()) } else .{ .ip6 = .loopback(listener.port()) };
+    var storage: Threaded.PosixAddress = undefined;
+    const len = Threaded.addressToPosix(&peer, &storage);
+    if (posix.errno(posix.system.connect(fd, &storage.any, len)) != .SUCCESS) return error.ConnectFailed;
+    return fd;
 }
 
 fn acceptWithin(listener: Listener, timeout_ms: u32) ?Listener.Accepted {
