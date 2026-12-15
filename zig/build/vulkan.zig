@@ -279,7 +279,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     m.addImport("stage1_params", b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/params.zig"), .target = target, .optimize = optimize }));
     // Host-test-only .comp sources: flag-pin tests match push flags against literal masks; shipped ELFs embed SPIR-V.
     const comp_files = b.addWriteFiles();
-    inline for (.{ "gated_delta_decode", "gated_delta_prefill_oracle", "fast_rope", "gdn_conv_decode", "gdn_split", "qwen4_hc", "qwen4_ple", "qwen4_bf16_projection", "argreduce_chunk", "argreduce_combine" }) |name|
+    inline for (.{ "gated_delta_decode", "gated_delta_prefill_oracle", "fast_rope", "gdn_conv_decode", "gdn_split", "qwen4_hc", "qwen4_ple", "qwen4_bf16_projection", "argreduce_chunk", "argreduce_combine", "finite_logits", "contract_controls_greedy" }) |name|
         _ = comp_files.addCopyFile(b.path("zig/kernels/vulkan/" ++ name ++ ".comp"), name ++ ".comp");
     m.addImport("vulkan_comp_sources", b.createModule(.{ .root_source_file = comp_files.add("comp_sources.zig",
         \\pub const gated_delta_decode = @embedFile("gated_delta_decode.comp");
@@ -292,6 +292,8 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const qwen4_bf16_projection = @embedFile("qwen4_bf16_projection.comp");
         \\pub const argreduce_chunk = @embedFile("argreduce_chunk.comp");
         \\pub const argreduce_combine = @embedFile("argreduce_combine.comp");
+        \\pub const finite_logits = @embedFile("finite_logits.comp");
+        \\pub const contract_controls_greedy = @embedFile("contract_controls_greedy.comp");
         \\
     ) }));
     return m;
