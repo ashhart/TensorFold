@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Standalone engine hardening:** vulkan_tf: guard drafter quantizer finite weights, span.
+
 - **Standalone engine hardening:** vulkan_tf: refuse GGUF tensor counts the file cannot hold.
 
 ## 1.4.4
