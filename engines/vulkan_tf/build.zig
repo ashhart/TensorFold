@@ -20,6 +20,16 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
 
+    const weights_moe_safety_mod = b.createModule(.{
+        .root_source_file = b.path("src/weights_moe_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    linkPlatformLibs(weights_moe_safety_mod, b.graph.host.result.os.tag);
+    const weights_moe_safety_run = b.addRunArtifact(b.addTest(.{ .root_module = weights_moe_safety_mod }));
+    b.step("test-weights-moe-safety-host", "Verify quantized weight geometry, MoE loaders, shard map ownership, and scratch layout without a GPU").dependOn(&weights_moe_safety_run.step);
+
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -122,6 +132,7 @@ pub fn build(b: *std.Build) void {
     bounds_step.dependOn(&b.addRunArtifact(shard_bounds).step);
     const test_step = b.step("test", "Run host tests without creating a Vulkan device");
     test_step.dependOn(&dynamic.step);
+    test_step.dependOn(&weights_moe_safety_run.step);
     test_step.dependOn(&tests.step);
     test_step.dependOn(vision_step);
     const round_mod = b.createModule(.{ .root_source_file = b.path("src/ergo_round_test.zig"), .target = target, .optimize = optimize, .link_libc = true });

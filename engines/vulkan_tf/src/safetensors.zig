@@ -175,6 +175,12 @@ pub const Checkpoint = struct {
         return self.tensors.get(name);
     }
 
+    pub fn takeMaps(self: *Checkpoint) std.ArrayList([]const u8) {
+        const out = self.maps;
+        self.maps = .empty;
+        return out;
+    }
+
     pub fn close(self: *Checkpoint) void {
         var it = self.tensors.keyIterator();
         while (it.next()) |k| self.a.free(k.*);

@@ -53,6 +53,7 @@ test {
     _ = @import("vk.zig");
     _ = @import("weights.zig");
     _ = @import("weights_test.zig");
+    _ = @import("weights_moe_safety_test.zig");
     _ = @import("xdna_npu.zig");
     _ = @import("think_budget.zig");
 }

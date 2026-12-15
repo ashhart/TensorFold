@@ -207,7 +207,7 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
                 enc.setBuffer(self.moe_ids_buf, 0, 6);
                 enc.setBuffer(self.moe_act_buf, 0, 7);
                 enc.setValue(mp, 8);
-                enc.dispatchGroups(ml.moe_inter / 128, top_k, rows);
+                enc.dispatchGroups(ceilDiv(ml.moe_inter, 128), top_k, rows);
 
                 const sd_used_f16 = self.dispatchLinear(enc, self.mlp_up_buf.view(0), sd, self.moe_shared_out_buf.view(0), rows, false);
                 if (!sd_used_f16) enc.barrier();
@@ -222,7 +222,7 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
                 enc.setBuffer(self.moe_ids_buf, 0, 6);
                 enc.setBuffer(self.moe_out_buf, 0, 7);
                 enc.setValue(mp, 8);
-                enc.dispatchGroups(ml.hidden_size / 128, top_k, rows);
+                enc.dispatchGroups(ceilDiv(ml.hidden_size, 128), top_k, rows);
                 enc.barrier();
             } else {
                 self.dispatchMoeExpert(enc, self.normed_buf.view(0), mw.fc1_or_gate, self.moe_ids_buf.view(0), self.moe_gate_buf.view(0), rows, top_k, 0);
