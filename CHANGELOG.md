@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` HTTP framing validation:** Rejects duplicate `Content-Length`, unsupported transfer encoding, and truncated/oversized bodies before dispatch in standalone `engines/vulkan_tf`.
+
 - **`vulkan_tf` config geometry & numeric hardening:** Validates finite config numbers, head/GQA/MLA geometry, and partial-rotary bounds before loading in standalone `engines/vulkan_tf`.
 
 - **`mlx_tf` reusable-buffer SSE chunk writer:** Reuses a per-request chunk buffer in standalone `engines/mlx_tf` streaming completions with exact wire parity and clean failure stop handling.
