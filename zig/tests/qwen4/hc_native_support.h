@@ -34,7 +34,8 @@ inline bool isnan(float x) { uint32_t u; memcpy(&u, &x, 4); return (u & 0x7fffff
 inline bool isfinite(float x) { uint32_t u; memcpy(&u, &x, 4); return (u & 0x7f800000u) != 0x7f800000u; }
 struct uint2 { uint x, y; };
 struct uint3 { uint x, y, z; };
-using ulong = unsigned long;
+// Metal's ulong is 64 bits; unsigned long is 32 on Windows, which shifts every later field of an argument struct.
+using ulong = uint64_t;
 using half = _Float16;
 using atomic_uint = unsigned;
 constexpr int memory_order_relaxed=0;
