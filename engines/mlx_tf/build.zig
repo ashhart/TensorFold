@@ -370,6 +370,17 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     }) }));
     test_step.dependOn(&st_ref.step);
+    const shard_admission = b.step("test-tfq5-shard-admission-host", "TFP5 per-rowblock metas are validated before R sizes their tables");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("src/tfq5_shard_admission_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+        }), .filters = &.{"TFP5 shard admission:"} }));
+        shard_admission.dependOn(&run.step);
+    }
+    test_step.dependOn(shard_admission);
     b.step("test-safetensors-host", "Safetensors header and packed-embedding checks, without Metal").dependOn(&st_ref.step);
     const st_dtype = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/safetensors_dtype_test.zig"),
