@@ -176,6 +176,19 @@ pub fn testImports(b: *std.Build, m: *std.Build.Module, target: std.Build.Resolv
     };
 }
 
+/// Ling 3.2's chat tests in a module of their own: they compile without the rest of the server's tests.
+fn lingChat(b: *std.Build, server: *std.Build.Module) *std.Build.Module {
+    const m = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/ling_reply_test.zig"),
+        .target = server.resolved_target,
+        .optimize = server.optimize,
+        .link_libc = true,
+    });
+    var it = server.import_table.iterator();
+    while (it.next()) |e| m.addImport(e.key_ptr.*, e.value_ptr.*);
+    return m;
+}
+
 /// Tool parsing and actual chat visibility checks share the aggregate's real modules.
 pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Build.Module, all: *std.Build.Step) void {
     const media = b.step("test-media-prefix-host", "Full media cache identities and literal template markers without devices");
@@ -211,6 +224,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-keepalive-host", "Silent-stream keepalives: comments, pings and the opt-in empty content delta").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"keepalive"} })).step);
     b.step("test-token-stream-host", "Native token streams, semantic anchors and cancellation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"token stream:"} })).step);
     b.step("test-thinking-tail-host", "Finished calls before a think close, whole and streamed without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"thinking tail:"} })).step);
+    const ling_chat = b.addTest(.{ .root_module = lingChat(b, server), .filters = &.{"Ling chat:"} });
+    b.step("test-ling-chat-host", "Ling 3.2 reasoning and tool calls through the chat route, no devices")
+        .dependOn(&b.addRunArtifact(ling_chat).step);
     b.step("test-ernie5_5-chat-host", "ERNIE 5.5's built-in chat template against the release's encoder, no devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"ERNIE 5.5 chat:"} })).step);
     const background = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"background Responses:"} }));
     b.step("test-responses-background-host", "Background response completion, cancellation and ownership without sockets").dependOn(&background.step);
