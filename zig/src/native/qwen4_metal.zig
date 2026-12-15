@@ -27,12 +27,14 @@ const P = struct {
     }
     a: std.mem.Allocator,
     commands: M.CommandSession,
+    wants_vision: bool,
     storage: B,
     pub fn open(a: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
         if (o.device != null and o.device.? != 0) return error.Qwen4Device;
         const p = try a.create(Self);
         errdefer a.destroy(p);
         p.a = a;
+        p.wants_vision = o.vision != null;
         const device = try M.Device.init();
         errdefer device.deinit();
         const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", device.tensorUnits());
@@ -52,6 +54,12 @@ const P = struct {
         if (c.experts > 0 and G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
         return c.context;
     }
+    const Clef = @import("clef_metal.zig").Decision(Engine, L);
+    pub const decisionBytes = Clef.admission;
+    pub fn attachDecision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype, uses_tfp6: bool) !void {
+        try Clef.attach(a, io, dir, e, adapter, uses_tfp6, p.wants_vision);
+    }
+
     pub fn room(p: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
         // Stay within the GPU recommendation, with the same fixed driver/staging reserve as other native engines.
         const ceiling = p.storage.device.maxWorkingSet();
