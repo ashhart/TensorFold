@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next CUDA long-context draft room & select-form graph keys (refs #8067):** Keys decode graphs by select-kernel form past 131k positions and bounds draft room with saturating arithmetic across batched, DFlash2, and per-stream draft paths.
+
 - **Opt-in guarded async PLE staging ring (`zig/src/core/fsr/ple_stage.zig`):** Adds a default-off, unwired two-slot async PLE staging ring with generation tickets, single-borrower wakeup guards, public capability parity, and pre-open refusal.
 
 - **Adaptive-depth telemetry reporting (fixes #8034):** Reports effective `TF_ADAPTIVE_DEPTH` state in `speculative.adaptive` telemetry and updates adaptive-serving documentation with host regression coverage.
