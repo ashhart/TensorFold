@@ -4,6 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add exact Inkling 2 Mini Base variant support on Metal via the shared Inkling 2 Metal engine.
+
+- Add opt-in CUDA device-resident token feedback and 2-slot decode input ring scaffolding (`TF_X_DECODE_FEEDBACK`, default off, strict refusal while unwired).
+
+
+
+- Server: a tensor a pack or a checkpoint index does not hold, a projection with no scales and an MTP block with no base tensor are named in the log where the load fails with `MissingTensor`, instead of failing without saying which tensor. DeepSeek-V4.1's plan and projections and Living Weights' shard reads report them; the messages are unchanged.
 ## 1.4.3
 
 - **Inkling 2 Mini Metal EXL3 drafted startup (#8055, @jschmied):** Draft attached heads on lone rounds only when shared-round target timings are absent, restoring drafted startup across `--parallel` widths while preserving shared copy verification and the unpriced shared-draft guard (#8032).

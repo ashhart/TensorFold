@@ -38,6 +38,7 @@ test {
     _ = @import("inkling2_chat_test.zig");
     _ = @import("inkling2_call_ids_test.zig");
     _ = @import("inkling2_template_override_test.zig");
+    _ = @import("inkling2_tool_only_test.zig");
     _ = @import("inkling2_reply_test.zig");
     _ = @import("inkling2_boundary_test.zig");
     _ = @import("inkling2_utf8_test.zig");
