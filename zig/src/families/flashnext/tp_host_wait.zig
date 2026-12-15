@@ -31,16 +31,28 @@ pub const State = struct {
     }
 };
 
+const Real = struct {
+    pub const now = words.checkedNowNs;
+    pub const pause = words.pause;
+};
+
 pub fn wait(word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
-    return waitWith(struct {
-        pub const now = words.checkedNowNs;
-        pub const pause = words.pause;
-    }, word, value, state, timeout_ns);
+    return waitFrom(Real, word, value, state, timeout_ns, .{});
+}
+
+/// As wait, from `first`'s spin and sleeps (TF_FLASHNEXT_TP_HOST_NAP's idle request wait).
+pub fn waitBacked(word: *const u64, value: u64, state: State, timeout_ns: u64, first: poll.Backoff) !void {
+    return waitFrom(Real, word, value, state, timeout_ns, first);
 }
 
 pub fn waitWith(comptime Clock: type, word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
+    return waitFrom(Clock, word, value, state, timeout_ns, .{});
+}
+
+/// Sleeps longer than sleep_ns reach the poll count's bound after the clock's timeout, so the timeout still decides.
+pub fn waitFrom(comptime Clock: type, word: *const u64, value: u64, state: State, timeout_ns: u64, first: poll.Backoff) !void {
     const began = try Clock.now();
-    var backoff: poll.Backoff = .{};
+    var backoff = first;
     var gate: failure.Gate = .{};
     var polls: u64 = 0;
     while (polls <= timeout_ns / poll.sleep_ns + poll.spin_polls + 1) : (polls += 1) {
