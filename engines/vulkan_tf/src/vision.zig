@@ -20,8 +20,9 @@ pub const buildVitApplyRopeQk = @import("vision_spirv.zig").buildVitApplyRopeQk;
 pub const buildVitBidirAttn = @import("vision_spirv.zig").buildVitBidirAttn;
 pub const buildVitGemma3PoolRmsNorm = @import("vision_spirv.zig").buildVitGemma3PoolRmsNorm;
 pub const buildVitGemma3PoolRmsNormWave32 = @import("vision_spirv.zig").buildVitGemma3PoolRmsNormWave32;
-pub const computeQwenPosEmbed = @import("vision_load.zig").computeQwenPosEmbed;
-pub const computeQwenRopeTables = @import("vision_load.zig").computeQwenRopeTables;
+const vision_load = @import("vision_load.zig");
+pub const computeQwenPosEmbed = vision_load.computeQwenPosEmbed;
+pub const computeQwenRopeTables = vision_load.computeQwenRopeTables;
 pub const buildMultimodalPrompt = @import("vision_prompt.zig").buildMultimodalPrompt;
 
 test {
@@ -217,41 +218,25 @@ pub const VisionEncoder = struct {
         else
             "model.multi_modal_projector";
 
-        const lin_spv = try buildVitLinearAct(a);
-        defer a.free(lin_spv);
-        const add_spv = try buildVitAddBf16(a);
-        defer a.free(add_spv);
-        const rope_spv = try buildVitApplyRopeQk(a);
-        defer a.free(rope_spv);
-        const attn_spv = try buildVitBidirAttn(a);
-        defer a.free(attn_spv);
+        var pipes = try vision_load.createPipelines(a, ctx);
+        var pipes_owned = true;
+        errdefer if (pipes_owned) pipes.destroy(ctx);
 
-        const p_ln = try createVisionNormPipeline(a, ctx, buildVitLayerNormWave32, buildVitLayerNorm, "vit_layer_norm");
-        errdefer ctx.destroyPipeline(p_ln);
-        const p_lin = try ctx.createPipeline(lin_spv, "vit_linear_act", true);
-        errdefer ctx.destroyPipeline(p_lin);
-        const p_add = try ctx.createPipeline(add_spv, "vit_add_bf16", false);
-        errdefer ctx.destroyPipeline(p_add);
-        const p_rope = try ctx.createPipeline(rope_spv, "vit_apply_rope_qk", false);
-        errdefer ctx.destroyPipeline(p_rope);
-        const p_attn = try ctx.createPipeline(attn_spv, "vit_bidir_attn", true);
-        errdefer ctx.destroyPipeline(p_attn);
-        const p_pool = try createVisionNormPipeline(a, ctx, buildVitGemma3PoolRmsNormWave32, buildVitGemma3PoolRmsNorm, "vit_gemma3_pool_rmsnorm");
-        errdefer ctx.destroyPipeline(p_pool);
-
+        const blocks = try a.alloc(VitBlockWeights, vc.depth);
         var enc = VisionEncoder{
             .a = a,
             .ctx = ctx,
             .c = vc,
-            .p_ln = p_ln,
-            .p_lin = p_lin,
-            .p_add = p_add,
-            .p_rope = p_rope,
-            .p_attn = p_attn,
-            .p_pool_norm = p_pool,
-            .blocks = try a.alloc(VitBlockWeights, vc.depth),
+            .p_ln = pipes.ln,
+            .p_lin = pipes.lin,
+            .p_add = pipes.add,
+            .p_rope = pipes.rope,
+            .p_attn = pipes.attn,
+            .p_pool_norm = pipes.pool_norm,
+            .blocks = blocks,
             .patch_k = 3 * vc.patch_size * vc.patch_size,
         };
+        pipes_owned = false;
         errdefer enc.deinit();
 
         if (vc.kind == .qwen35_vl) {
