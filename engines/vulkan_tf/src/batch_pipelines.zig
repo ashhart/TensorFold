@@ -64,7 +64,7 @@ pub const BatchPipelines = struct {
         defer a.free(embed_spv);
         const mlp_spv = if (c.use_geglu) try kops.buildGeGlu(a) else try kops.buildSwiGlu(a);
         defer a.free(mlp_spv);
-        const argmax_spv = try kops.buildArgmaxF32(a);
+        const argmax_spv = try @import("kernels_head.zig").buildArgmaxF32ForCaps(a, ctx.caps);
         defer a.free(argmax_spv);
 
         var p = BatchPipelines{ .ctx = ctx };
