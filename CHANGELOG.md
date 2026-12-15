@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in lazily-loaded CUDA TFQ3 grouped 64-row MoE prefill and fused SwiGLU kernel image while preserving all default shipped TFQ3 kernels byte-identically.
+
 - Add exact Inkling 2 Mini Base variant support on Metal via the shared Inkling 2 Metal engine.
 
 - Add opt-in CUDA device-resident token feedback and 2-slot decode input ring scaffolding (`TF_X_DECODE_FEEDBACK`, default off, strict refusal while unwired).
