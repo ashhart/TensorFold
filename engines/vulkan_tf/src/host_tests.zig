@@ -21,6 +21,7 @@ test {
     _ = @import("gpu_dma_lifetime_test.zig");
     _ = @import("pipeline_owner_test.zig");
     _ = @import("image.zig");
+    _ = @import("image_safety_test.zig");
     _ = @import("inkling2.zig");
     _ = @import("inkling2_memory_test.zig");
     _ = @import("kernels_dspark.zig");

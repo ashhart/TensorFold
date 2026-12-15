@@ -27,6 +27,14 @@ pub fn build(b: *std.Build) void {
     }), .filters = &.{"sampler safety:"} }));
     b.step("test-sampler-safety-host", "Verify sampler empty-distribution and non-finite parameter safety without a GPU").dependOn(&sampler_safety_test.step);
 
+    const image_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/image_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = &.{"image safety:"} }));
+    b.step("test-image-safety-host", "Verify image pixel caps and bounded zlib inflate against oversized headers and bombs").dependOn(&image_safety_test.step);
+
     const tokenizer_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/tokenizer_safety_test.zig"),
         .target = b.graph.host,

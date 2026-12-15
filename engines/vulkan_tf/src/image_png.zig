@@ -1,4 +1,4 @@
-//! Operations moved from image.zig; bodies are unchanged.
+//! PNG decoding: chunks, bounded zlib inflate, scanline filters and Adam7 interlace.
 const owner = @import("image.zig");
 const std = @import("std");
 const Error = owner.Error;
@@ -153,7 +153,22 @@ fn isValidPngBitDepth(color_type: u8, bit_depth: u8) bool {
     };
 }
 
-const max_inflate_hint_bytes: usize = 16 * 1024 * 1024;
+const adam7_x0 = [7]u32{ 0, 4, 0, 2, 0, 1, 0 };
+const adam7_y0 = [7]u32{ 0, 0, 4, 0, 2, 0, 1 };
+const adam7_xs = [7]u32{ 8, 8, 4, 4, 2, 2, 1 };
+const adam7_ys = [7]u32{ 8, 8, 8, 4, 4, 2, 2 };
+
+/// Filtered bytes of an Adam7 image: each pass's rows, a filter byte each; called within the pixel cap only.
+fn adam7Bytes(w: u32, h: u32, bits_per_pix: usize) usize {
+    var total: usize = 0;
+    for (0..7) |pass| {
+        if (adam7_x0[pass] >= w or adam7_y0[pass] >= h) continue;
+        const pw: usize = (w - adam7_x0[pass] + adam7_xs[pass] - 1) / adam7_xs[pass];
+        const ph: usize = (h - adam7_y0[pass] + adam7_ys[pass] - 1) / adam7_ys[pass];
+        total += ph * (1 + (pw * bits_per_pix + 7) / 8);
+    }
+    return total;
+}
 
 pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     if (!isPng(bytes)) return error.InvalidPng;
@@ -209,6 +224,7 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         6 => 4,
         else => return error.InvalidPng,
     };
+    const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidPng;
     const bits_per_pix = channels * bit_depth;
     const filter_bpp: usize = @max(@as(usize, 1), (bits_per_pix + 7) / 8);
     const w_bits = std.math.mul(usize, @as(usize, w), bits_per_pix) catch return error.InvalidPng;
@@ -216,12 +232,11 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     const full_stride: usize = w_bits_pad / 8;
     const row_bytes = std.math.add(usize, full_stride, 1) catch return error.InvalidPng;
     const expected_raw = std.math.mul(usize, row_bytes, @as(usize, h)) catch return error.InvalidPng;
-    const npix = std.math.mul(usize, @as(usize, w), @as(usize, h)) catch return error.InvalidPng;
-    const rgb_len = std.math.mul(usize, npix, 3) catch return error.InvalidPng;
-
-    const raw = try inflateZlib(a, idat.items, @min(expected_raw, max_inflate_hint_bytes));
+    // Inflate only the bytes the image reads: a stream holding more stops there instead of growing without bound.
+    const needed = if (interlace == 0) expected_raw else adam7Bytes(w, h, bits_per_pix);
+    const raw = try inflateZlib(a, idat.items, needed);
     defer a.free(raw);
-    if (interlace == 0 and raw.len < expected_raw) return error.InvalidPng;
+    if (raw.len < needed) return error.InvalidPng;
 
     const rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(rgb);
@@ -245,11 +260,6 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         }
         return .{ .width = w, .height = h, .pixels = rgb };
     }
-
-    const adam7_x0 = [7]u32{ 0, 4, 0, 2, 0, 1, 0 };
-    const adam7_y0 = [7]u32{ 0, 0, 4, 0, 2, 0, 1 };
-    const adam7_xs = [7]u32{ 8, 8, 4, 4, 2, 2, 1 };
-    const adam7_ys = [7]u32{ 8, 8, 8, 4, 4, 2, 2 };
 
     const cur = try a.alloc(u8, full_stride);
     defer a.free(cur);

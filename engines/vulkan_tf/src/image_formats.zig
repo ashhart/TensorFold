@@ -37,8 +37,8 @@ pub fn decodePnm(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     const maxval = try parsePnmUint(bytes, &pos);
     if (w == 0 or h == 0 or maxval == 0 or maxval > 65535) return error.InvalidPnm;
 
-    const npix: usize = @as(usize, w) * h;
-    const rgb_len = std.math.mul(usize, npix, 3) catch return error.InvalidPnm;
+    const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidPnm;
+    const npix: usize = rgb_len / 3;
     const rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(rgb);
 
@@ -106,13 +106,12 @@ pub fn decodeBmp(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     const w: u32 = @intCast(w_i);
     const top_down = (h_i < 0);
     const h: u32 = @intCast(if (top_down) -@as(i64, h_i) else @as(i64, h_i));
+    const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidBmp;
     const w_bits = std.math.mul(usize, @as(usize, w), bpp) catch return error.InvalidBmp;
     const w_pad = std.math.add(usize, w_bits, 31) catch return error.InvalidBmp;
     const row_bytes: usize = (w_pad / 32) * 4;
     const need_bytes = std.math.mul(usize, row_bytes, @as(usize, h)) catch return error.InvalidBmp;
     if (need_bytes > bytes.len - @as(usize, data_off)) return error.InvalidBmp;
-    const npix = std.math.mul(usize, @as(usize, w), @as(usize, h)) catch return error.InvalidBmp;
-    const rgb_len = std.math.mul(usize, npix, 3) catch return error.InvalidBmp;
     const rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(rgb);
 
@@ -229,8 +228,8 @@ pub fn decodeTga(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     if (data_start > bytes.len) return error.InvalidTga;
     const cmap = bytes[cmap_start..data_start];
 
-    const npix = std.math.mul(usize, @as(usize, w), @as(usize, h)) catch return error.InvalidTga;
-    const rgb_len = std.math.mul(usize, npix, 3) catch return error.InvalidTga;
+    const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidTga;
+    const npix: usize = rgb_len / 3;
     const is_rle = (img_type >= 9);
     if (!is_rle) {
         const raw_need = std.math.mul(usize, npix, pix_bytes) catch return error.InvalidTga;
