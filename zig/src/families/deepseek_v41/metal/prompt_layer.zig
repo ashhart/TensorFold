@@ -76,11 +76,13 @@ pub const Px = struct {
         try pipelines.exl3.proj(p, e, m, in, out, rows, f32_out, x.s.x3);
     }
 
-    /// A bf16-weight prompt matvec: MMA tiles at >= 16 rows and K >= 32 (bit-equal to glue.mv), else glue.mv.
-    fn mv(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: Ref, out: Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
+    /// A bf16-weight prompt matvec: NAX for EXL3 prefill when `fast`, else MMA tiles bit-equal to glue.mv.
+    fn mv(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: Ref, out: Ref, rows: u32, k: u32, n: u32, f32_out: bool, fast: bool) !void {
         if (rows == 0) return;
         if (rows >= 16 and k >= 32) {
-            return mv_mma.encode(&x.p.mv_mma, e, cv(mv_mma.Ref, in), cv(mv_mma.Ref, w), cv(mv_mma.Ref, out), .{ .k = k, .n = n, .rows = rows, .out = if (f32_out) .f32 else .bf16 });
+            const call: mv_mma.Call = .{ .k = k, .n = n, .rows = rows, .out = if (f32_out) .f32 else .bf16 };
+            if (fast) return mv_mma.encodeFast(&x.p.mv_mma, e, cv(mv_mma.Ref, in), cv(mv_mma.Ref, w), cv(mv_mma.Ref, out), call);
+            return mv_mma.encode(&x.p.mv_mma, e, cv(mv_mma.Ref, in), cv(mv_mma.Ref, w), cv(mv_mma.Ref, out), call);
         }
         return g.mv(&x.p.glue, e, in, w, out, rows, k, n, f32_out);
     }
@@ -110,7 +112,7 @@ fn attnInput(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: I
     const H = c.hidden;
     const n = x.b - from;
     const mix = [3]Ref{ x.at(s.mix_a[0], from, 16), x.at(s.mix_a[1], from, 16), x.at(s.mix_a[2], from, 64) };
-    cl.hcmix(x.p, e, x.at(io.x, from, 8 * H), w.hc_attn, mix, n, hc(c));
+    if (w.x3 != null) cl.hcmixFast(x.p, e, x.at(io.x, from, 8 * H), w.hc_attn, mix, n, hc(c)) else cl.hcmix(x.p, e, x.at(io.x, from, 8 * H), w.hc_attn, mix, n, hc(c));
     if (H >= 256 and H <= pipelines.fold.max_dim and H % 32 == 0) {
         const fo = pipelines.fold;
         try fo.prenorm(&x.p.fold, e, cv(fo.Ref, x.at(io.x, from, 8 * H)), cv(fo.Ref, x.at(io.pre, from, 16)), cv(fo.Ref, w.attn_norm), cv(fo.Ref, x.at(s.h, from, 2 * H)), cv(fo.Ref, x.at(s.hn, from, 2 * H)), cv(fo.Ref, x.at(s.hq, from, 2 * H)), n, H, c.eps);
@@ -138,12 +140,12 @@ pub fn encode(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: 
     const mix = [3]Ref{ x.at(io.pre_out, o, 16), x.at(s.mix_f[1], o, 16), x.at(s.mix_f[2], o, 64) };
     var hq2_done = post_done;
     if (post_done) {
-        cl.hcmix(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c));
+        if (w.x3 != null) cl.hcmixFast(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c)) else cl.hcmix(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c));
     } else if (H >= 256 and H <= pipelines.fold.max_dim and H % 32 == 0) {
         const fo = pipelines.fold;
         const post: fo.Post = .{ .branch = cv(fo.Ref, x.at(s.aout, o, 2 * H)), .post = cv(fo.Ref, x.at(s.mix_a[1], o, 16)), .comb = cv(fo.Ref, x.at(s.mix_a[2], o, 64)), .x1 = cv(fo.Ref, x.at(s.x1, o, 8 * H)) };
         try fo.prenormPost(&x.p.fold, e, cv(fo.Ref, x.at(io.x, o, 8 * H)), cv(fo.Ref, x.at(s.mix_a[0], o, 16)), cv(fo.Ref, w.ffn_norm), cv(fo.Ref, x.at(s.h2, o, 2 * H)), cv(fo.Ref, x.at(s.hn2, o, 2 * H)), cv(fo.Ref, x.at(s.hq2, o, 2 * H)), post, n, H, c.eps);
-        cl.hcmix(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c));
+        if (w.x3 != null) cl.hcmixFast(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c)) else cl.hcmix(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c));
         hq2_done = true;
     } else {
         cl.hcpost(x.p, e, x.at(s.aout, o, 2 * H), x.at(io.x, o, 8 * H), x.at(s.mix_a[1], o, 16), x.at(s.mix_a[2], o, 64), x.at(s.x1, o, 8 * H), n, H);
@@ -234,7 +236,7 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
 /// The release's bf16 linear `f` (comp_wkv, comp_wgate, ix_wk) of `rows` rows, or an EXL3 pack's trellis group of it.
 fn half(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: *const weights.Layer, comptime f: []const u8, out: Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
     if (w.x3) |*m| return x.x3Proj(e, @field(m.m, f) orelse return error.MissingProjection, in, out, rows, f32_out);
-    return x.mv(e, in, @field(w, f) orelse return error.MissingProjection, out, rows, k, n, f32_out);
+    return x.mv(e, in, @field(w, f) orelse return error.MissingProjection, out, rows, k, n, f32_out, false);
 }
 
 /// The KV source's compressor over rows [from, b): pooled latents, the index keys and the FP4 pool rows.
@@ -288,13 +290,19 @@ fn indexer(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: 
         try g.rope(gp, e, x.at(s.ixq, o, 2 * IX), x.at(s.ixqr, o, 2 * IX), x.rec(s.rec.pos, o), x.table(w.layer), n, c.index_heads, c.index_dim, @intCast(x.tables.positions));
     }
     cp.fp4pack(&x.p.compress, e, x.at(s.ixqr, o, 2 * IX), x.at(s.ixqc, o, IX / 2), x.at(s.ixqs, o, IX / 32), n, .{ .blocks = IX / 32, .in_stride = IX, .code_row = IX / 2, .scale_row = IX / 32 });
-    try x.mv(e, x.at(s.hn, o, 2 * c.hidden), w.ix_wp.?, x.at(s.ixw, o, 2 * c.index_heads), n, c.hidden, c.index_heads, false);
+    try x.mv(e, x.at(s.hn, o, 2 * c.hidden), w.ix_wp.?, x.at(s.ixw, o, 2 * c.index_heads), n, c.hidden, c.index_heads, false, w.x3 != null);
     const src = x.slot.source(c, w.layer).?;
     const masked = c.usesCandidates(w.layer);
     try cut(x, .ix_proj);
+    const cap_floats: usize = @as(usize, s.ix_rows) * s.keys;
+    const max_keys: usize = @max(@as(usize, x.b) / ratio, 1);
+    const ix_step: u32 = if (c.isCandidateSource(w.layer)) s.ix_rows else blk: {
+        const fit: u32 = @intCast(@min(@as(usize, x.b - o), @min(@as(usize, ix.max_rows), cap_floats / max_keys)));
+        break :blk @max(s.ix_rows, fit & ~@as(u32, ix.nax_rows_group - 1));
+    };
     var t = o;
-    while (t < x.b) : (t += s.ix_rows) {
-        const rows = @min(s.ix_rows, x.b - t);
+    while (t < x.b) : (t += ix_step) {
+        const rows = @min(ix_step, x.b - t);
         const keys = (t + rows) / ratio;
         if (keys > s.keys) return error.PastLimit;
         const vis = x.byRatio(s.rec.vis, ratio, t);
@@ -328,6 +336,13 @@ fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, 
     if (w.x3) |*m| {
         if (x.p.x3) |*xp| {
             if (xp.fast != null and xp.nax != null) {
+                if (R >= 512 and G * @as(usize, ol) * kg * 2 <= (s.x3.buf.length() -| s.x3.off) and @as(usize, H) * G * ol * 2 <= (s.x3.buf.length() -| s.x3.off)) {
+                    try cl.actq(x.p, e, x.at(s.o, o, 2 * QH), s.oq, .{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = QH, .ta = R * kg, .tb = kg });
+                    if (try pipelines.exl3.tryOutputDeqNax(&xp.nax.?, e, s.oq, m.m.wo_a[0..G], m.m.wo_b, s.ob, x.at(s.aout, o, 2 * H), R, s.x3)) {
+                        try cut(x, .out);
+                        return false;
+                    }
+                }
                 const avail = s.x3.buf.length() -| s.x3.off;
                 const per_row = @as(usize, G) * (@as(usize, kg) * 2 + @as(usize, ol) * 4) + (@as(usize, G) * ol * 2 + @as(usize, H) * 4);
                 const raw = if (per_row > 0 and avail > 4096) @min(@as(usize, R), (avail - 4096) / per_row) else 0;
@@ -396,7 +411,7 @@ fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, hq2
     const W = c.expert_width;
     const K = c.topk;
     const hn2 = x.at(s.hn2, o, 2 * H);
-    try x.mv(e, hn2, w.gate_w, x.at(s.logits, o, 4 * c.experts), R, H, c.experts, true);
+    try x.mv(e, hn2, w.gate_w, x.at(s.logits, o, 4 * c.experts), R, H, c.experts, true, w.x3 != null);
     g.route(x.p.route, e, .{ .logits = x.at(s.logits, o, 4 * c.experts), .bias = w.gate_b, .bias_vl = w.gate_bvl orelse w.gate_b, .image = x.at(s.image, o, 1), .picks = x.at(s.picks, o, 4 * K), .weights = x.at(s.wts, o, 4 * K) }, R, K, c.routed_scale);
     try cut(x, .route);
     ex.use(e, w.backing());
@@ -445,6 +460,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32, hq
                 if (pipelines.exl3.canNaxExpertsChunked(m.experts, H, W, K, R, scratch_len, eout_len)) {
                     try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
                     try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
+                    try cut(x, .xe_plan);
                     try pipelines.exl3.expertsNaxChunked(fp, nm, kind, e, x.at(s.hq2, o, 2 * H), m.experts, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), x.at(s.sout, o, 2 * H), s.eout, x.at(s.mout, o, 2 * H), s.x3, R, H, W, K, c.swiglu_limit, true);
                     try cut(x, .shared);
                     return;

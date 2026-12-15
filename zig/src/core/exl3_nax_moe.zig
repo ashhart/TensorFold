@@ -43,8 +43,10 @@ pub const KindPipes = struct {
     gu_m8: mtl.Pipeline,
     dn_m8: mtl.Pipeline,
     p32: mtl.Pipeline,
+    p32_rot: mtl.Pipeline,
 
     pub fn deinit(self: *KindPipes) void {
+        self.p32_rot.deinit();
         self.p32.deinit();
         self.dn_m8.deinit();
         self.gu_m8.deinit();
@@ -75,10 +77,33 @@ pub const MoeArgs = extern struct {
 pub const max_buckets: usize = 1024;
 /// Maximum bucket entries for chunked 4096-row prefill (up to 512 experts and 32768 slots, bmax=32).
 pub const max_all_buckets: usize = 1536;
-/// Buckets processed per indirect chunked prefill slice (96 * 32 = 3072 slots max).
-pub const slice_buckets_step: u32 = 96;
+/// Buckets processed per indirect chunked prefill slice (128 * 32 = 4096 slots max).
+pub const slice_buckets_step: u32 = 128;
 /// Maximum slots processed per indirect chunked prefill slice.
 pub const slice_cap_slots: u32 = slice_buckets_step * 32;
+
+pub const RotInArgs = extern struct {
+    cap_slots: u32,
+    hidden: u32,
+    num_experts: u32,
+    pad0: u32 = 0,
+};
+
+pub const SwigluArgs = extern struct {
+    cap_slots: u32,
+    expert_width: u32,
+    num_experts: u32,
+    limit: f32,
+};
+
+pub const P32RotArgs = extern struct {
+    slots: u32,
+    k: u32,
+    n: u32,
+    num_experts: u32,
+    scatter_out: u32,
+    pad0: u32 = 0,
+};
 
 pub const SliceArgs = extern struct {
     slice_idx: u32,
@@ -120,6 +145,8 @@ pub const Pipelines = struct {
     bucket: mtl.Pipeline,
     bucket_all: mtl.Pipeline,
     slice_prep: mtl.Pipeline,
+    rot_in_gu: mtl.Pipeline,
+    swiglu_prerot_bf: mtl.Pipeline,
     eout_combine: mtl.Pipeline,
     kinds: [std.enums.values(MoeKind).len]KindPipes,
 
@@ -134,6 +161,10 @@ pub const Pipelines = struct {
         errdefer bucket_all.deinit();
         const slice_prep = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_slice_prep", false);
         errdefer slice_prep.deinit();
+        const rot_in_gu = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_rot_in_gu", false);
+        errdefer rot_in_gu.deinit();
+        const swiglu_prerot_bf = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_swiglu_prerot_bf", false);
+        errdefer swiglu_prerot_bf.deinit();
         const eout_combine = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_eout_combine", false);
         errdefer eout_combine.deinit();
 
@@ -148,6 +179,7 @@ pub const Pipelines = struct {
             var b2: [64]u8 = undefined;
             var b3: [64]u8 = undefined;
             var b4: [64]u8 = undefined;
+            var b5: [64]u8 = undefined;
             const gu4 = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrintSentinel(&b0, "tf_exl3_nax_moe_{s}_gu_m4", .{@tagName(k)}, 0), false);
             errdefer gu4.deinit();
             const dn4 = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrintSentinel(&b1, "tf_exl3_nax_moe_{s}_dn_m4", .{@tagName(k)}, 0), false);
@@ -157,15 +189,27 @@ pub const Pipelines = struct {
             const dn8 = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrintSentinel(&b3, "tf_exl3_nax_moe_{s}_dn_m8", .{@tagName(k)}, 0), false);
             errdefer dn8.deinit();
             const p32 = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrintSentinel(&b4, "tf_exl3_nax_moe_{s}_p32", .{@tagName(k)}, 0), false);
-            kinds[i] = .{ .gu_m4 = gu4, .dn_m4 = dn4, .gu_m8 = gu8, .dn_m8 = dn8, .p32 = p32 };
+            errdefer p32.deinit();
+            const p32_rot = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrintSentinel(&b5, "tf_exl3_nax_moe_{s}_p32_rot", .{@tagName(k)}, 0), false);
+            kinds[i] = .{ .gu_m4 = gu4, .dn_m4 = dn4, .gu_m8 = gu8, .dn_m8 = dn8, .p32 = p32, .p32_rot = p32_rot };
             built += 1;
         }
-        return .{ .bucket = bucket, .bucket_all = bucket_all, .slice_prep = slice_prep, .eout_combine = eout_combine, .kinds = kinds };
+        return .{
+            .bucket = bucket,
+            .bucket_all = bucket_all,
+            .slice_prep = slice_prep,
+            .rot_in_gu = rot_in_gu,
+            .swiglu_prerot_bf = swiglu_prerot_bf,
+            .eout_combine = eout_combine,
+            .kinds = kinds,
+        };
     }
 
     pub fn deinit(self: *Pipelines) void {
         for (&self.kinds) |*kp| kp.deinit();
         self.eout_combine.deinit();
+        self.swiglu_prerot_bf.deinit();
+        self.rot_in_gu.deinit();
         self.slice_prep.deinit();
         self.bucket_all.deinit();
         self.bucket.deinit();
@@ -289,7 +333,7 @@ pub const Pipelines = struct {
         e.barrier();
     }
 
-    /// Prepares slice `args.slice_idx` (<=96 buckets) + 5 indirect dispatch args; emits barrier.
+    /// Prepares slice `args.slice_idx` (<=128 buckets) + 4 indirect dispatch args; emits barrier.
     pub fn encodeSlicePrep(
         self: *const Pipelines,
         e: mtl.ComputeEncoder,
@@ -298,12 +342,10 @@ pub const Pipelines = struct {
         total_buckets: exl3.View,
         all_wts: exl3.View,
         slice_buckets: exl3.View,
-        slice_bucket_pairs: exl3.View,
         local_pairs: exl3.View,
         slice_picks: exl3.View,
         slice_wts: exl3.View,
-        slice_fused_ids: exl3.View,
-        slice_fused_sources: exl3.View,
+        slice_rows: exl3.View,
         ind: exl3.View,
         args: SliceArgs,
     ) void {
@@ -313,42 +355,86 @@ pub const Pipelines = struct {
         e.setBuffer(total_buckets.buffer, total_buckets.offset, 2);
         e.setBuffer(all_wts.buffer, all_wts.offset, 3);
         e.setBuffer(slice_buckets.buffer, slice_buckets.offset, 4);
-        e.setBuffer(slice_bucket_pairs.buffer, slice_bucket_pairs.offset, 5);
-        e.setBuffer(local_pairs.buffer, local_pairs.offset, 6);
-        e.setBuffer(slice_picks.buffer, slice_picks.offset, 7);
-        e.setBuffer(slice_wts.buffer, slice_wts.offset, 8);
-        e.setBuffer(slice_fused_ids.buffer, slice_fused_ids.offset, 9);
-        e.setBuffer(slice_fused_sources.buffer, slice_fused_sources.offset, 10);
-        e.setBuffer(ind.buffer, ind.offset, 11);
-        e.setValue(args, 12);
+        e.setBuffer(local_pairs.buffer, local_pairs.offset, 5);
+        e.setBuffer(slice_picks.buffer, slice_picks.offset, 6);
+        e.setBuffer(slice_wts.buffer, slice_wts.offset, 7);
+        e.setBuffer(slice_rows.buffer, slice_rows.offset, 8);
+        e.setBuffer(ind.buffer, ind.offset, 9);
+        e.setValue(args, 10);
         e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
         e.barrier();
     }
 
-    /// Indirect p32 matmul over explicit slice buffers + indirect arg view; emits barrier.
-    pub fn encodeP32Slice(
+    /// Indirect fused gate+up rotate_in (reads each input row once); emits barrier.
+    pub fn encodeRotInGu(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        x: exl3.View,
+        gate_desc: exl3.View,
+        slice_rows: exl3.View,
+        slice_picks: exl3.View,
+        x_rot_gate: exl3.View,
+        x_rot_up: exl3.View,
+        ind: exl3.View,
+        args: RotInArgs,
+    ) void {
+        e.setPipeline(self.rot_in_gu);
+        e.setBuffer(x.buffer, x.offset, 0);
+        e.setBuffer(gate_desc.buffer, gate_desc.offset, 1);
+        e.setBuffer(slice_rows.buffer, slice_rows.offset, 2);
+        e.setBuffer(slice_picks.buffer, slice_picks.offset, 3);
+        e.setBuffer(x_rot_gate.buffer, x_rot_gate.offset, 4);
+        e.setBuffer(x_rot_up.buffer, x_rot_up.offset, 5);
+        e.setValue(args, 6);
+        e.dispatchIndirect(ind.buffer, ind.offset, mtl.Size.of(128, 1, 1));
+        e.barrier();
+    }
+
+    /// Indirect SwiGLU + weight + act_quant + down rotate_in from rotated BF16 gate/up; emits barrier.
+    pub fn encodeSwigluPrerotBf(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        gate_out: exl3.View,
+        up_out: exl3.View,
+        slice_wts: exl3.View,
+        slice_picks: exl3.View,
+        down_desc: exl3.View,
+        x_rot_down: exl3.View,
+        ind: exl3.View,
+        args: SwigluArgs,
+    ) void {
+        e.setPipeline(self.swiglu_prerot_bf);
+        e.setBuffer(gate_out.buffer, gate_out.offset, 0);
+        e.setBuffer(up_out.buffer, up_out.offset, 1);
+        e.setBuffer(slice_wts.buffer, slice_wts.offset, 2);
+        e.setBuffer(slice_picks.buffer, slice_picks.offset, 3);
+        e.setBuffer(down_desc.buffer, down_desc.offset, 4);
+        e.setBuffer(x_rot_down.buffer, x_rot_down.offset, 5);
+        e.setValue(args, 6);
+        e.dispatchIndirect(ind.buffer, ind.offset, mtl.Size.of(128, 1, 1));
+        e.barrier();
+    }
+
+    /// Indirect BN=128 SK=1 p32_rot matmul with fused Hadamard128*sv+bias -> BF16; emits barrier.
+    pub fn encodeP32RotSlice(
         self: *const Pipelines,
         e: mtl.ComputeEncoder,
         kind: MoeKind,
         x_rot: exl3.View,
         desc: exl3.View,
         slice_buckets: exl3.View,
-        slice_bucket_pairs: exl3.View,
-        sums: exl3.View,
+        local_pairs: exl3.View,
+        y_out: exl3.View,
         ind: exl3.View,
-        cap_slots: u32,
-        k: u32,
-        n: u32,
-        num_experts: u32,
+        args: P32RotArgs,
     ) void {
         const kp = &self.kinds[@backingInt(kind)];
-        const args = MoeArgs{ .slots = cap_slots, .k = k, .n = n, .num_experts = num_experts };
-        e.setPipeline(kp.p32);
+        e.setPipeline(kp.p32_rot);
         e.setBuffer(x_rot.buffer, x_rot.offset, 0);
         e.setBuffer(desc.buffer, desc.offset, 1);
         e.setBuffer(slice_buckets.buffer, slice_buckets.offset, 2);
-        e.setBuffer(slice_bucket_pairs.buffer, slice_bucket_pairs.offset, 3);
-        e.setBuffer(sums.buffer, sums.offset, 4);
+        e.setBuffer(local_pairs.buffer, local_pairs.offset, 3);
+        e.setBuffer(y_out.buffer, y_out.offset, 4);
         e.setValue(args, 5);
         e.dispatchIndirect(ind.buffer, ind.offset, mtl.Size.of(128, 1, 1));
         e.barrier();

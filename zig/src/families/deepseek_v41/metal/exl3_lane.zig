@@ -25,6 +25,7 @@ pub const expertsNax = nax_lane.expertsNax;
 pub const naxMoeChunkedScratchBytes = nax_prefill.naxMoeChunkedScratchBytes;
 pub const canNaxExpertsChunked = nax_prefill.canNaxExpertsChunked;
 pub const expertsNaxChunked = nax_prefill.expertsNaxChunked;
+pub const tryOutputDeqNax = nax_prefill.tryOutputDeqNax;
 pub const OverlappedMoe = nax_lane.OverlappedMoe;
 pub const PostNorm = nax_lane.PostNorm;
 pub const NormqPlan = nax_lane.NormqPlan;
@@ -287,6 +288,7 @@ fn lookupNax(p: *const Pipes, m: Matrix, rows: u32) ?NaxEntry {
 /// x [rows][k] bf16 through `m` into y [rows][n] (bf16 or fp32); `scratch` holds one launch.
 pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
+    if (p.fast != null) if (p.nax) |*np| if (try nax_prefill.tryProjDeqNax(np, e, m, in, out, rows, f32_out, scratch)) return;
     if (p.tensorops) |*to| {
         if (try x3_to.encodeDense(to, e, m, view(in), view(out), .{ .count = rows, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 })) return;
     }
@@ -329,6 +331,7 @@ pub fn projWave(p: *const Pipes, e: mtl.ComputeEncoder, items: []const WaveItem,
 
 /// The shared expert's w1 and w3 on x [rows][k], its clamped SwiGLU into y and that SwiGLU's act_quant into yq.
 pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: Ref, y: Ref, yq: Ref, rows: u32, limit: f32, scratch: Ref) !void {
+    if (p.fast != null) if (p.nax) |*np| if (try nax_prefill.tryGateUpDeqNax(np, e, w1, w3, in, y, yq, rows, limit, scratch)) return;
     if (p.tensorops) |*to| {
         if (p.tensorops_moe) |*moe| {
             const rs: x3.Rows = .{ .count = rows, .x_stride = w1.k, .y_stride = w1.n };

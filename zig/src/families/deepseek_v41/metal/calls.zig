@@ -26,6 +26,12 @@ pub fn hcmix(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: [3]Ref, out:
     hcm.mix(&p.hc, e, cv(hcm.Ref, x), refs3(w, hcm.Ref), refs3(out, hcm.Ref), rows, h);
 }
 
+/// Fast SGMM hc_mix for EXL3 prefill chunks (falls back to `hcmix` below 64 rows).
+pub fn hcmixFast(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: [3]Ref, out: [3]Ref, rows: u32, h: Hc) void {
+    if (rows == 0) return;
+    hcm.mixFast(&p.hc, e, cv(hcm.Ref, x), refs3(w, hcm.Ref), refs3(out, hcm.Ref), rows, h);
+}
+
 /// hc_pre: x [rows][4][dim] collapsed by the previous sublayer's pre mix into y [rows][dim].
 pub fn hcpre(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, pre: Ref, y: Ref, rows: u32, dim: u32) void {
     if (rows == 0) return;

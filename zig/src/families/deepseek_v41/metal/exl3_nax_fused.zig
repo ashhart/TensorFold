@@ -222,8 +222,19 @@ pub fn tryProjRopeNax(
     scratch: Ref,
 ) !bool {
     if (rows == 0 or head_dim < 128 or head_dim % 128 != 0 or m.n % head_dim != 0) return false;
-    const ne = map.get(nax_lane.trellisKey(m)) orelse return false;
     const avail = scratch.buf.length() -| scratch.off;
+    if (rows >= 512 and m.k % 128 == 0 and m.n % 128 == 0) {
+        if (x3_nax.FastKind.from(m.codebook, m.width.halves)) |kind| {
+            const need = std.math.mul(usize, m.n, m.k * 2) catch 0;
+            if (need > 0 and need <= avail) {
+                try np.encodeDeqNoBarrier(e, m, kind, view(scratch));
+                e.barrier();
+                np.encodeBfGemmRope(e, m, view(in), view(scratch), view(out), view(pos), view(table), rows, head_dim, positions);
+                return true;
+            }
+        }
+    }
+    const ne = map.get(nax_lane.trellisKey(m)) orelse return false;
     const per_row = m.k * 2 + m.n * 4;
     if (per_row == 0 or avail <= 512) return false;
     const raw = @min(@as(usize, rows), (avail - 512) / per_row);

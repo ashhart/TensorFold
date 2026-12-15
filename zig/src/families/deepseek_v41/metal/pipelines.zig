@@ -135,7 +135,7 @@ pub const Pipelines = struct {
         errdefer if (p.gate_plan_dspark_256) |gp| gp.deinit();
         p.gate_plan_256 = if (c.experts <= 512) try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan_256") else null;
         errdefer if (p.gate_plan_256) |r| r.deinit();
-        p.topk512 = try one(device, sources.dsv41.topk512, "tf_topk512");
+        p.topk512 = try one(device, sources.dsv41.topk512, "tf_topk512_fast");
         errdefer p.topk512.deinit();
         p.cand = try cand.load(device);
         errdefer p.cand.deinit();

@@ -144,6 +144,237 @@ struct TfHcMixArgs {
 #endif
 }
 
+// 0-ULP bit-exact tiled hc_mix (8 rows/TG, 3 passes x 8 outputs): 8x less FN traffic with exact O1/O2/O3 order.
+[[kernel, max_total_threads_per_threadgroup(TF_HC_TG)]] void tf_dsv41_hc_mix_tiled(
+    const device bfloat* X [[buffer(0)]], const device float* FN [[buffer(1)]], const device float* SCALE [[buffer(2)]],
+    const device float* BASE [[buffer(3)]], device float* PRE [[buffer(4)]], device float* POST [[buffer(5)]],
+    device float* COMB [[buffer(6)]], constant TfHcMixArgs& a [[buffer(7)]], uint tg [[threadgroup_position_in_grid]],
+    uint t [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
+  constexpr uint TR = 8u;
+  constexpr uint MB = 8u;
+  const uint r0 = tg * TR;
+  if (r0 >= a.rows) return;
+  const uint nr = min(TR, a.rows - r0);
+  threadgroup float ss_part[TR * TF_HC_SG];
+  threadgroup float part[TR * TF_HC_SG * MB];
+  threadgroup float mix_tot[TR * TF_HC_MIX];
+  threadgroup float inv_tg[TR];
+
+  const device bfloat* xr[TR];
+  #pragma clang loop unroll(full)
+  for (uint k = 0u; k < TR; ++k) xr[k] = X + ulong(k < nr ? (r0 + k) : r0) * a.dim;
+
+  for (uint blk = 0u; blk < 3u; ++blk) {
+    const uint m0 = blk * MB;
+    float ss[TR];
+    float acc[TR][MB];
+    #pragma clang loop unroll(full)
+    for (uint k = 0u; k < TR; ++k) {
+      ss[k] = 0.0f;
+      #pragma clang loop unroll(full)
+      for (uint mb = 0u; mb < MB; ++mb) acc[k][mb] = 0.0f;
+    }
+    for (uint i = t; i < a.dim; i += TF_HC_TG) {
+      float vx[TR];
+      #pragma clang loop unroll(full)
+      for (uint k = 0u; k < TR; ++k) {
+        vx[k] = (k < nr) ? float(xr[k][i]) : 0.0f;
+        if (blk == 0u) ss[k] = ss[k] + vx[k] * vx[k];
+      }
+      #pragma clang loop unroll(full)
+      for (uint mb = 0u; mb < MB; ++mb) {
+        const float fw = FN[ulong(m0 + mb) * a.dim + i];
+        #pragma clang loop unroll(full)
+        for (uint k = 0u; k < TR; ++k) acc[k][mb] = fma(fw, vx[k], acc[k][mb]);
+      }
+    }
+    if (blk == 0u) {
+      #pragma clang loop unroll(full)
+      for (uint k = 0u; k < TR; ++k) {
+        const float sst = tf_hc_tree(ss[k]);
+        if (lane == 0u) ss_part[k * TF_HC_SG + sg] = sst;
+      }
+    }
+    #pragma clang loop unroll(full)
+    for (uint k = 0u; k < TR; ++k) {
+      #pragma clang loop unroll(full)
+      for (uint mb = 0u; mb < MB; ++mb) {
+        const float tot = tf_hc_tree(acc[k][mb]);
+        if (lane == 0u) part[(k * MB + mb) * TF_HC_SG + sg] = tot;
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (blk == 0u && t < nr) {
+      float tot = ss_part[t * TF_HC_SG];
+      for (uint s = 1u; s < TF_HC_SG; ++s) tot += ss_part[t * TF_HC_SG + s];
+      inv_tg[t] = precise::rsqrt(tot / float(a.dim) + a.eps);
+    }
+    if (t < nr * MB) {
+      const uint k = t / MB, mb = t % MB;
+      const uint base = (k * MB + mb) * TF_HC_SG;
+      float dot = part[base];
+      for (uint s = 1u; s < TF_HC_SG; ++s) dot += part[base + s];
+      mix_tot[k * TF_HC_MIX + m0 + mb] = dot;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+
+  if (t >= nr) return;
+  const uint r = r0 + t;
+  const float inv = inv_tg[t];
+  float mix[TF_HC_MIX];
+  for (uint m = 0u; m < TF_HC_MIX; ++m) mix[m] = mix_tot[t * TF_HC_MIX + m] * inv;
+  float c[TF_HC_MULT][TF_HC_MULT];
+  for (uint j = 0u; j < TF_HC_MULT; ++j) {
+    PRE[r * TF_HC_MULT + j] = precise::divide(1.0f, 1.0f + precise::exp(-(mix[j] * SCALE[0] + BASE[j]))) + a.hc_eps;
+    POST[r * TF_HC_MULT + j] = a.alpha * precise::divide(1.0f, 1.0f + precise::exp(-(mix[4u + j] * SCALE[1] + BASE[4u + j])));
+    for (uint k = 0u; k < TF_HC_MULT; ++k) c[j][k] = mix[8u + 4u * j + k] * SCALE[2] + BASE[8u + 4u * j + k];
+  }
+  for (uint j = 0u; j < TF_HC_MULT; ++j) {
+    const float mx = max(max(c[j][0], c[j][1]), max(c[j][2], c[j][3]));
+    float s = 0.0f;
+    for (uint k = 0u; k < TF_HC_MULT; ++k) c[j][k] = precise::exp(c[j][k] - mx), s += c[j][k];
+    for (uint k = 0u; k < TF_HC_MULT; ++k) c[j][k] = precise::divide(c[j][k], s) + a.hc_eps;
+  }
+  for (uint it = 0u; it < a.iters; ++it) {
+    if (it > 0u) {
+      for (uint j = 0u; j < TF_HC_MULT; ++j) {
+        const float s = ((c[j][0] + c[j][1]) + c[j][2]) + c[j][3];
+        for (uint k = 0u; k < TF_HC_MULT; ++k) c[j][k] = precise::divide(c[j][k], s + a.hc_eps);
+      }
+    }
+    for (uint k = 0u; k < TF_HC_MULT; ++k) {
+      const float s = ((c[0][k] + c[1][k]) + c[2][k]) + c[3][k];
+      for (uint j = 0u; j < TF_HC_MULT; ++j) c[j][k] = precise::divide(c[j][k], s + a.hc_eps);
+    }
+  }
+  for (uint j = 0u; j < TF_HC_MULT; ++j)
+    for (uint k = 0u; k < TF_HC_MULT; ++k) COMB[r * 16u + 4u * j + k] = c[j][k];
+}
+
+// FP32 simdgroup_matrix hc_mix (16 rows x 24 cols, BK=64, SK=2): 256 TGs for 4K rows + 4x fewer barriers.
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_hc_mix_sgmm(
+    const device bfloat* X [[buffer(0)]], const device float* FN [[buffer(1)]], const device float* SCALE [[buffer(2)]],
+    const device float* BASE [[buffer(3)]], device float* PRE [[buffer(4)]], device float* POST [[buffer(5)]],
+    device float* COMB [[buffer(6)]], constant TfHcMixArgs& a [[buffer(7)]], uint tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]]) {
+  constexpr uint BM = 16u, BK = 64u, LDX = 68u, LDF = 28u;
+  const uint r0 = tg * BM;
+  if (r0 >= a.rows) return;
+  const uint nr = min(BM, a.rows - r0);
+  threadgroup float tx[BM * LDX];
+  threadgroup float tf[BK * LDF];
+  threadgroup float inv_tg[BM];
+
+  simdgroup_matrix<float, 8, 8> acc[3];
+  acc[0] = simdgroup_matrix<float, 8, 8>(0.0f);
+  acc[1] = simdgroup_matrix<float, 8, 8>(0.0f);
+  acc[2] = simdgroup_matrix<float, 8, 8>(0.0f);
+
+  const uint sg_m = sg >> 1u, sg_k = sg & 1u;
+  const uint rx = tid >> 3u;
+  const uint kx = (tid & 7u) * 8u;
+  const bool rx_ok = rx < nr;
+  const device bfloat* x_row = X + ulong(rx_ok ? (r0 + rx) : r0) * a.dim;
+  const uint mf = lane;
+  const uint kf = sg * 16u;
+  const bool mf_ok = mf < TF_HC_MIX;
+  const device float* fn_row = FN + ulong(mf_ok ? mf : 0u) * a.dim;
+  float ss = 0.0f;
+
+  for (uint k0 = 0u; k0 < a.dim; k0 += BK) {
+    const bool full = (k0 + BK) <= a.dim;
+    if (rx_ok && full) {
+      const bfloat4 v0 = *(const device bfloat4*)(x_row + k0 + kx);
+      const bfloat4 v1 = *(const device bfloat4*)(x_row + k0 + kx + 4u);
+      const float4 f0 = float4(float(v0.x), float(v0.y), float(v0.z), float(v0.w));
+      const float4 f1 = float4(float(v1.x), float(v1.y), float(v1.z), float(v1.w));
+      ss = fma(f0.x, f0.x, fma(f0.y, f0.y, fma(f0.z, f0.z, fma(f0.w, f0.w, ss))));
+      ss = fma(f1.x, f1.x, fma(f1.y, f1.y, fma(f1.z, f1.z, fma(f1.w, f1.w, ss))));
+      *(threadgroup float4*)(tx + rx * LDX + kx) = f0;
+      *(threadgroup float4*)(tx + rx * LDX + kx + 4u) = f1;
+    } else {
+      for (uint j = 0u; j < 8u; ++j) {
+        const uint col = k0 + kx + j;
+        const float v = (rx_ok && col < a.dim) ? float(x_row[col]) : 0.0f;
+        ss = fma(v, v, ss);
+        tx[rx * LDX + kx + j] = v;
+      }
+    }
+    if (mf_ok) {
+      if (full) {
+        #pragma clang loop unroll(full)
+        for (uint q = 0u; q < 4u; ++q) {
+          const float4 wv = *(const device float4*)(fn_row + k0 + kf + q * 4u);
+          tf[(kf + q * 4u + 0u) * LDF + mf] = wv.x;
+          tf[(kf + q * 4u + 1u) * LDF + mf] = wv.y;
+          tf[(kf + q * 4u + 2u) * LDF + mf] = wv.z;
+          tf[(kf + q * 4u + 3u) * LDF + mf] = wv.w;
+        }
+      } else {
+        for (uint j = 0u; j < 16u; ++j) {
+          const uint col = k0 + kf + j;
+          tf[(kf + j) * LDF + mf] = (col < a.dim) ? fn_row[col] : 0.0f;
+        }
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint k_base = sg_k * 32u;
+    #pragma clang loop unroll(full)
+    for (uint kk = 0u; kk < 32u; kk += 8u) {
+      simdgroup_matrix<float, 8, 8> ma, mb;
+      simdgroup_load(ma, tx + (sg_m * 8u) * LDX + k_base + kk, LDX);
+      #pragma clang loop unroll(full)
+      for (uint nb = 0u; nb < 3u; ++nb) {
+        simdgroup_load(mb, tf + (k_base + kk) * LDF + nb * 8u, LDF);
+        simdgroup_multiply_accumulate(acc[nb], ma, mb, acc[nb]);
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+
+  ss += simd_shuffle_xor(ss, 1u);
+  ss += simd_shuffle_xor(ss, 2u);
+  ss += simd_shuffle_xor(ss, 4u);
+  if ((tid & 7u) == 0u && rx_ok) inv_tg[rx] = precise::rsqrt(ss / float(a.dim) + a.eps);
+  #pragma clang loop unroll(full)
+  for (uint nb = 0u; nb < 3u; ++nb) simdgroup_store(acc[nb], tx + (sg_m * 8u) * LDX + sg_k * 24u + nb * 8u, LDX);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  if (tid >= nr) return;
+  const uint r = r0 + tid;
+  const float inv = inv_tg[tid];
+  float mix[TF_HC_MIX];
+  for (uint m = 0u; m < TF_HC_MIX; ++m) mix[m] = (tx[tid * LDX + m] + tx[tid * LDX + 24u + m]) * inv;
+  float c[TF_HC_MULT][TF_HC_MULT];
+  for (uint j = 0u; j < TF_HC_MULT; ++j) {
+    PRE[r * TF_HC_MULT + j] = precise::divide(1.0f, 1.0f + precise::exp(-(mix[j] * SCALE[0] + BASE[j]))) + a.hc_eps;
+    POST[r * TF_HC_MULT + j] = a.alpha * precise::divide(1.0f, 1.0f + precise::exp(-(mix[4u + j] * SCALE[1] + BASE[4u + j])));
+    for (uint k = 0u; k < TF_HC_MULT; ++k) c[j][k] = mix[8u + 4u * j + k] * SCALE[2] + BASE[8u + 4u * j + k];
+  }
+  for (uint j = 0u; j < TF_HC_MULT; ++j) {
+    const float mx = max(max(c[j][0], c[j][1]), max(c[j][2], c[j][3]));
+    float s = 0.0f;
+    for (uint k = 0u; k < TF_HC_MULT; ++k) c[j][k] = precise::exp(c[j][k] - mx), s += c[j][k];
+    for (uint k = 0u; k < TF_HC_MULT; ++k) c[j][k] = precise::divide(c[j][k], s) + a.hc_eps;
+  }
+  for (uint it = 0u; it < a.iters; ++it) {
+    if (it > 0u) {
+      for (uint j = 0u; j < TF_HC_MULT; ++j) {
+        const float s = ((c[j][0] + c[j][1]) + c[j][2]) + c[j][3];
+        for (uint k = 0u; k < TF_HC_MULT; ++k) c[j][k] = precise::divide(c[j][k], s + a.hc_eps);
+      }
+    }
+    for (uint k = 0u; k < TF_HC_MULT; ++k) {
+      const float s = ((c[0][k] + c[1][k]) + c[2][k]) + c[3][k];
+      for (uint j = 0u; j < TF_HC_MULT; ++j) c[j][k] = precise::divide(c[j][k], s + a.hc_eps);
+    }
+  }
+  for (uint j = 0u; j < TF_HC_MULT; ++j)
+    for (uint k = 0u; k < TF_HC_MULT; ++k) COMB[r * 16u + 4u * j + k] = c[j][k];
+}
+
 struct TfHcArgs2 {
   uint dim, rows;
 };

@@ -1,5 +1,9 @@
 // DeepSeek V4.1 prompt matvecs on simdgroup MMA: bit-equal to mv.metal (32 K%32 chains, then 5-step tree).
 #include <metal_stdlib>
+#if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+#endif
 using namespace metal;
 #pragma clang fp contract(off)
 
@@ -178,3 +182,37 @@ template <typename T>
 
 template [[host_name("tf_dsv41_mv_mma_f32")]] [[kernel]] decltype(tf_dsv41_mv_mma<float>) tf_dsv41_mv_mma<float>;
 template [[host_name("tf_dsv41_mv_mma_bf16")]] [[kernel]] decltype(tf_dsv41_mv_mma<bfloat>) tf_dsv41_mv_mma<bfloat>;
+
+#if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
+// Metal 4 NAX dynamic-K matmul2d(64, 64) for EXL3 prefill BF16 matvecs (router gate_w and indexer ix_wp).
+template <typename T>
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_mv_nax(
+    const device bfloat* X [[buffer(0)]], const device bfloat* Wt [[buffer(1)]], device T* Y [[buffer(2)]],
+    constant TfDsv41MvMmaArgs& a [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]]) {
+  constexpr int BM = 64, BN = 64;
+  const uint n0 = tg.x * uint(BN), m0 = tg.y * uint(BM);
+  if (m0 >= a.rows || n0 >= a.n) return;
+  using namespace mpp::tensor_ops;
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tA(
+      const_cast<device bfloat*>(X), dextents<int32_t, 2>(int(a.k), int(a.rows)));
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tB(
+      const_cast<device bfloat*>(Wt), dextents<int32_t, 2>(int(a.k), int(a.n)));
+  constexpr auto desc = matmul2d_descriptor(
+      BM, BN, dynamic_length_v<int>, false, true, true, matmul2d_descriptor::mode::multiply);
+  matmul2d<desc, execution_simdgroups<4>> op;
+  auto sA = tA.slice(0, int(m0));
+  auto sB = tB.slice(0, int(n0));
+  auto acc = op.template get_destination_cooperative_tensor<decltype(sA), decltype(sB), float>();
+  op.run(sA, sB, acc);
+  for (ushort i = 0; i < acc.get_capacity(); ++i) {
+    if (acc.is_valid_element(i)) {
+      const auto idx = acc.get_multidimensional_index(i);
+      const uint r = m0 + uint(idx[1]), c = n0 + uint(idx[0]);
+      if (r < a.rows && c < a.n) Y[ulong(r) * a.n + c] = T(acc[i]);
+    }
+  }
+}
+
+template [[host_name("tf_dsv41_mv_nax_f32")]] [[kernel]] decltype(tf_dsv41_mv_nax<float>) tf_dsv41_mv_nax<float>;
+template [[host_name("tf_dsv41_mv_nax_bf16")]] [[kernel]] decltype(tf_dsv41_mv_nax<bfloat>) tf_dsv41_mv_nax<bfloat>;
+#endif

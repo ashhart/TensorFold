@@ -54,6 +54,14 @@ inline half tf_exl3_nax_mcg_half(uint s) {
   return p.x + p.y;
 }
 
+// 0-ULP exact paired mcg codebook using a single half2 SIMD addition.
+inline half2 tf_exl3_nax_mcg_h2(uint s0, uint s1) {
+  const uint x0 = ((s0 * 0xCBAC1FEDu) & 0x8FFF8FFFu) ^ 0x3B603B60u;
+  const uint x1 = ((s1 * 0xCBAC1FEDu) & 0x8FFF8FFFu) ^ 0x3B603B60u;
+  const half2 p0 = as_type<half2>(x0), p1 = as_type<half2>(x1);
+  return half2(p0.x, p1.x) + half2(p0.y, p1.y);
+}
+
 // 0-ULP exact paired mul1 codebook via ushort2 byte-sum and FP16 exponent bit-trick (0x6400 + sum).
 inline half2 tf_exl3_nax_mul1_h2(uint s0, uint s1) {
   const uint x0 = s0 * 0x83DCD12Du, x1 = s1 * 0x83DCD12Du;
@@ -91,7 +99,7 @@ inline void tf_exl3_nax_decode(const threadgroup uint* st, uint w32, uint s0, ui
   }
   constexpr uint H = HALVES, O1 = (H + 1u) >> 1;
   auto pair = [&](uint sa, uint sb) -> half2 {
-    if constexpr (IS_MCG) return half2(tf_exl3_nax_mcg_half(sa), tf_exl3_nax_mcg_half(sb));
+    if constexpr (IS_MCG) return tf_exl3_nax_mcg_h2(sa, sb);
     else return tf_exl3_nax_mul1_h2(sa, sb);
   };
   half2 p;

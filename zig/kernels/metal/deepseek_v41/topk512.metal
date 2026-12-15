@@ -118,3 +118,153 @@ inline uint2 tf_topk512_pick(threadgroup atomic_uint* bins, uint k, threadgroup 
   }
   for (uint i = keep + tid; i < TF_K; i += TF_TG) out[i] = -1;
 }
+
+// 0-ULP bit-exact 2-scan topk512: compacts pass-0 survivors (<=2048) into TG-SRAM to skip DRAM passes 1..3.
+[[max_total_threads_per_threadgroup(TF_TG)]] kernel void tf_topk512_fast(
+    constant TfTopk512Args& args [[buffer(0)]],
+    device const uint* scores [[buffer(1)]],
+    device const int* visible [[buffer(2)]],
+    device int* selected [[buffer(3)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint simd [[simdgroup_index_in_threadgroup]]) {
+  constexpr uint TF_CAND_CAP = 2048u;
+  threadgroup atomic_uint bins[TF_BINS];
+  threadgroup uint cand_idx[TF_CAND_CAP];
+  threadgroup uint cand_key[TF_CAND_CAP];
+  threadgroup uint sc[34], part[64];
+  const uint n = min(uint(max(visible[row], 0)), args.width);
+  device const uint* s = scores + ulong(row) * args.width;
+  device int* out = selected + ulong(row) * TF_K;
+  if (n <= TF_K) {
+    if (tid < TF_K) out[tid] = tid < n ? int(tid) : -1;
+    return;
+  }
+  const uint m = n;
+  for (uint i = tid; i < TF_BINS; i += TF_TG) atomic_store_explicit(bins + i, 0u, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  uint b3 = 0u;
+  for (uint i = tid; i < m; i += TF_TG) {
+    const uint bin = tf_topk512_key(s[i]) >> 21u;
+    if (bin == 3u) ++b3;
+    else atomic_fetch_add_explicit(bins + bin, 1u, memory_order_relaxed);
+  }
+  const uint sb3 = simd_sum(b3);
+  if (lane == 0u && sb3 != 0u) atomic_fetch_add_explicit(bins + 3u, sb3, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint2 r0 = tf_topk512_pick(bins, TF_K, sc, tid, lane, simd);
+  const uint p0 = r0.x;
+  const uint above0 = r0.y;
+  const uint bin_cnt0 = atomic_load_explicit(bins + p0, memory_order_relaxed);
+  const uint total_cand = above0 + bin_cnt0;
+
+  if (total_cand <= TF_CAND_CAP) {
+    uint run = 0u;
+    for (uint base = 0u; base < m && run < total_cand; base += TF_TG) {
+      const uint i = base + tid;
+      const uint key = i < m ? tf_topk512_key(s[i]) : 0u;
+      const uint take = (i < m && (key >> 21u) >= p0) ? 1u : 0u;
+      const uint ex = simd_prefix_exclusive_sum(take);
+      threadgroup uint* p = part + 32u * ((base / TF_TG) & 1u);
+      if (lane == 31u) p[simd] = ex + take;
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      uint before = ex, tot = 0u;
+      for (uint q = 0u; q < 32u; ++q) {
+        const uint v = p[q];
+        before += q < simd ? v : 0u;
+        tot += v;
+      }
+      if (take != 0u) {
+        cand_idx[run + before] = i;
+        cand_key[run + before] = key;
+      }
+      run += tot;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint prefix = p0, k = TF_K - above0, above = above0;
+    for (uint pass = 1u; pass < 3u; ++pass) {
+      const uint shift = pass == 1u ? 10u : 0u;
+      const uint mask = pass == 2u ? 0x3ffu : 0x7ffu;
+      const uint up = pass == 1u ? 21u : 10u;
+      for (uint i = tid; i < TF_BINS; i += TF_TG) atomic_store_explicit(bins + i, 0u, memory_order_relaxed);
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      for (uint j = tid; j < total_cand; j += TF_TG) {
+        const uint key = cand_key[j];
+        if ((key >> up) == prefix) atomic_fetch_add_explicit(bins + ((key >> shift) & mask), 1u, memory_order_relaxed);
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      const uint2 r = tf_topk512_pick(bins, k, sc, tid, lane, simd);
+      prefix = (prefix << (pass == 2u ? 10u : 11u)) | r.x;
+      k -= r.y;
+      above += r.y;
+    }
+    const uint threshold = prefix;
+    const uint wanted = TF_K - above;
+    uint gt_run = 0u, eq_run = 0u;
+    for (uint base = 0u; base < total_cand && gt_run + min(eq_run, wanted) < TF_K; base += TF_TG) {
+      const uint j = base + tid;
+      const uint key = j < total_cand ? cand_key[j] : 0u;
+      const uint gt = (j < total_cand && key > threshold) ? 1u : 0u;
+      const uint eq = (j < total_cand && key == threshold) ? 1u : 0u;
+      const uint packed = gt | (eq << 16u);
+      const uint ex = simd_prefix_exclusive_sum(packed);
+      threadgroup uint* p = part + 32u * ((base / TF_TG) & 1u);
+      if (lane == 31u) p[simd] = ex + packed;
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      uint before = ex, total = 0u;
+      for (uint q = 0u; q < 32u; ++q) {
+        const uint v = p[q];
+        before += q < simd ? v : 0u;
+        total += v;
+      }
+      const uint gt_x = gt_run + (before & 0xffffu), eq_x = eq_run + (before >> 16u);
+      if (gt != 0u || (eq != 0u && eq_x < wanted)) out[gt_x + min(eq_x, wanted)] = int(cand_idx[j]);
+      gt_run += total & 0xffffu;
+      eq_run += total >> 16u;
+    }
+    return;
+  }
+
+  uint prefix = p0, k = TF_K - above0, above = above0;
+  for (uint pass = 1u; pass < 3u; ++pass) {
+    const uint shift = pass == 1u ? 10u : 0u;
+    const uint mask = pass == 2u ? 0x3ffu : 0x7ffu;
+    const uint up = pass == 1u ? 21u : 10u;
+    for (uint i = tid; i < TF_BINS; i += TF_TG) atomic_store_explicit(bins + i, 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = tid; i < m; i += TF_TG) {
+      const uint key = tf_topk512_key(s[i]);
+      if ((key >> up) == prefix) atomic_fetch_add_explicit(bins + ((key >> shift) & mask), 1u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint2 r = tf_topk512_pick(bins, k, sc, tid, lane, simd);
+    prefix = (prefix << (pass == 2u ? 10u : 11u)) | r.x;
+    k -= r.y;
+    above += r.y;
+  }
+  const uint threshold = prefix;
+  const uint wanted = TF_K - above;
+  uint gt_run = 0u, eq_run = 0u;
+  for (uint base = 0u; base < m && gt_run + min(eq_run, wanted) < TF_K; base += TF_TG) {
+    const uint i = base + tid;
+    const uint key = i < m ? tf_topk512_key(s[i]) : 0u;
+    const uint gt = (i < m && key > threshold) ? 1u : 0u;
+    const uint eq = (i < m && key == threshold) ? 1u : 0u;
+    const uint packed = gt | (eq << 16u);
+    const uint ex = simd_prefix_exclusive_sum(packed);
+    threadgroup uint* p = part + 32u * ((base / TF_TG) & 1u);
+    if (lane == 31u) p[simd] = ex + packed;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint before = ex, total = 0u;
+    for (uint q = 0u; q < 32u; ++q) {
+      const uint v = p[q];
+      before += q < simd ? v : 0u;
+      total += v;
+    }
+    const uint gt_x = gt_run + (before & 0xffffu), eq_x = eq_run + (before >> 16u);
+    if (gt != 0u || (eq != 0u && eq_x < wanted)) out[gt_x + min(eq_x, wanted)] = int(i);
+    gt_run += total & 0xffffu;
+    eq_run += total >> 16u;
+  }
+}

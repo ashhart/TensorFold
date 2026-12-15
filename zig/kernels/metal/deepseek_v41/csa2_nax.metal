@@ -30,7 +30,7 @@ struct TfAttnNaxMeta {
 };
 
 struct TfAttnNaxScratch {
-  float spart[3][TF_NAX_GRP * TF_NAX_BLK];
+  float spart[4][TF_NAX_GRP * TF_NAX_BLK];
   bfloat ps_hi[TF_NAX_GRP * TF_NAX_LD_P];
   bfloat ps_lo[TF_NAX_GRP * TF_NAX_LD_P];
   ulong kptr[TF_NAX_BLK];
@@ -167,8 +167,8 @@ inline void tf_attn_nax_row(const device bfloat* Q, const device bfloat* W, cons
       op_qk.run(lq, rk, s_acc);
     }
 
-    if (sg > 0u) {
-      threadgroup float* sp = sh.spart[sg - 1u];
+    {
+      threadgroup float* sp = sh.spart[sg];
       #pragma clang loop unroll(full)
       for (short e = 0; e < 4; ++e) {
         sp[hy * 32u + hx + uint(e)] = s_acc[e];
@@ -179,73 +179,39 @@ inline void tf_attn_nax_row(const device bfloat* Q, const device bfloat* W, cons
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // 3. Online fp32 softmax on sg == 0 (all 16 heads x 32 keys in 2 shuffles, NaN-preserving).
-    if (sg == 0u) {
-      float sl0[4], sl1[4], sh0[4], sh1[4];
-      bool ok_a[4], ok_b[4];
-      float mx0 = -INFINITY, mx1 = -INFINITY;
+    // 3. Parallel online fp32 softmax across all 4 simdgroups (4 heads/SG x 32 keys, NaN-preserving).
+    {
+      const bool ok = sh.kptr[lane] != 0ul;
       #pragma clang loop unroll(full)
-      for (short e = 0; e < 4; ++e) {
-        const uint ka_idx = hx + uint(e), kb_idx = 16u + ka_idx;
-        ok_a[e] = sh.kptr[ka_idx] != 0ul;
-        ok_b[e] = sh.kptr[kb_idx] != 0ul;
-        const uint ia0 = hy * 32u + ka_idx, ib0 = hy * 32u + kb_idx;
-        const uint ia1 = (hy + 8u) * 32u + ka_idx, ib1 = (hy + 8u) * 32u + kb_idx;
-        const float va0 = (s_acc[e] + sh.spart[0][ia0]) + (sh.spart[1][ia0] + sh.spart[2][ia0]);
-        const float vb0 = (s_acc[8 + e] + sh.spart[0][ib0]) + (sh.spart[1][ib0] + sh.spart[2][ib0]);
-        const float va1 = (s_acc[4 + e] + sh.spart[0][ia1]) + (sh.spart[1][ia1] + sh.spart[2][ia1]);
-        const float vb1 = (s_acc[12 + e] + sh.spart[0][ib1]) + (sh.spart[1][ib1] + sh.spart[2][ib1]);
-        sl0[e] = ok_a[e] ? (va0 * a.scale) : -INFINITY;
-        sl1[e] = ok_b[e] ? (vb0 * a.scale) : -INFINITY;
-        sh0[e] = ok_a[e] ? (va1 * a.scale) : -INFINITY;
-        sh1[e] = ok_b[e] ? (vb1 * a.scale) : -INFINITY;
-        mx0 = tf_nax_max(mx0, tf_nax_max(sl0[e], sl1[e]));
-        mx1 = tf_nax_max(mx1, tf_nax_max(sh0[e], sh1[e]));
-      }
-      mx0 = tf_nax_max(mx0, simd_shuffle_xor(mx0, ushort(1)));
-      mx0 = tf_nax_max(mx0, simd_shuffle_xor(mx0, ushort(8)));
-      mx1 = tf_nax_max(mx1, simd_shuffle_xor(mx1, ushort(1)));
-      mx1 = tf_nax_max(mx1, simd_shuffle_xor(mx1, ushort(8)));
-
-      const float old_m0 = sh.m[hy], old_m1 = sh.m[hy + 8u];
-      const float mn0 = tf_nax_max(old_m0, mx0), mn1 = tf_nax_max(old_m1, mx1);
-      const float c0 = isnan(mn0) ? NAN : (mn0 > old_m0 ? precise::exp(old_m0 - mn0) : 1.0f);
-      const float c1 = isnan(mn1) ? NAN : (mn1 > old_m1 ? precise::exp(old_m1 - mn1) : 1.0f);
-
-      float sum0 = 0.0f, sum1 = 0.0f;
-      bfloat4 p0a, p0b, p1a, p1b, q0a, q0b, q1a, q1b;
-      #pragma clang loop unroll(full)
-      for (short e = 0; e < 4; ++e) {
-        const float ea0 = ok_a[e] ? precise::exp(sl0[e] - mn0) : 0.0f;
-        const float eb0 = ok_b[e] ? precise::exp(sl1[e] - mn0) : 0.0f;
-        const float ea1 = ok_a[e] ? precise::exp(sh0[e] - mn1) : 0.0f;
-        const float eb1 = ok_b[e] ? precise::exp(sh1[e] - mn1) : 0.0f;
-        sum0 += ea0 + eb0;
-        sum1 += ea1 + eb1;
-        p0a[e] = bfloat(ea0); q0a[e] = bfloat(ea0 - float(p0a[e]));
-        p0b[e] = bfloat(eb0); q0b[e] = bfloat(eb0 - float(p0b[e]));
-        p1a[e] = bfloat(ea1); q1a[e] = bfloat(ea1 - float(p1a[e]));
-        p1b[e] = bfloat(eb1); q1b[e] = bfloat(eb1 - float(p1b[e]));
-      }
-      sum0 += simd_shuffle_xor(sum0, ushort(1));
-      sum0 += simd_shuffle_xor(sum0, ushort(8));
-      sum1 += simd_shuffle_xor(sum1, ushort(1));
-      sum1 += simd_shuffle_xor(sum1, ushort(8));
-      *(threadgroup bfloat4*)(sh.ps_hi + hy * TF_NAX_LD_P + hx) = p0a;
-      *(threadgroup bfloat4*)(sh.ps_hi + hy * TF_NAX_LD_P + 16u + hx) = p0b;
-      *(threadgroup bfloat4*)(sh.ps_hi + (hy + 8u) * TF_NAX_LD_P + hx) = p1a;
-      *(threadgroup bfloat4*)(sh.ps_hi + (hy + 8u) * TF_NAX_LD_P + 16u + hx) = p1b;
-      *(threadgroup bfloat4*)(sh.ps_lo + hy * TF_NAX_LD_P + hx) = q0a;
-      *(threadgroup bfloat4*)(sh.ps_lo + hy * TF_NAX_LD_P + 16u + hx) = q0b;
-      *(threadgroup bfloat4*)(sh.ps_lo + (hy + 8u) * TF_NAX_LD_P + hx) = q1a;
-      *(threadgroup bfloat4*)(sh.ps_lo + (hy + 8u) * TF_NAX_LD_P + 16u + hx) = q1b;
-      if (hx == 0u) {
-        sh.m[hy] = mn0;
-        sh.m[hy + 8u] = mn1;
-        sh.l[hy] = sh.l[hy] * c0 + sum0;
-        sh.l[hy + 8u] = sh.l[hy + 8u] * c1 + sum1;
-        sh.alpha[hy] = c0;
-        sh.alpha[hy + 8u] = c1;
+      for (uint lh = 0u; lh < 4u; ++lh) {
+        const uint h = sg * 4u + lh;
+        const uint idx = h * 32u + lane;
+        const float va = (sh.spart[0][idx] + sh.spart[1][idx]) + (sh.spart[2][idx] + sh.spart[3][idx]);
+        const float sc = ok ? (va * a.scale) : -INFINITY;
+        float mx = sc;
+        mx = tf_nax_max(mx, simd_shuffle_xor(mx, ushort(1)));
+        mx = tf_nax_max(mx, simd_shuffle_xor(mx, ushort(2)));
+        mx = tf_nax_max(mx, simd_shuffle_xor(mx, ushort(4)));
+        mx = tf_nax_max(mx, simd_shuffle_xor(mx, ushort(8)));
+        mx = tf_nax_max(mx, simd_shuffle_xor(mx, ushort(16)));
+        const float old_m = sh.m[h];
+        const float mn = tf_nax_max(old_m, mx);
+        const float c = isnan(mn) ? NAN : (mn > old_m ? precise::exp(old_m - mn) : 1.0f);
+        const float ea = ok ? precise::exp(sc - mn) : 0.0f;
+        float sum = ea;
+        sum += simd_shuffle_xor(sum, ushort(1));
+        sum += simd_shuffle_xor(sum, ushort(2));
+        sum += simd_shuffle_xor(sum, ushort(4));
+        sum += simd_shuffle_xor(sum, ushort(8));
+        sum += simd_shuffle_xor(sum, ushort(16));
+        const bfloat ph = bfloat(ea);
+        sh.ps_hi[h * TF_NAX_LD_P + lane] = ph;
+        sh.ps_lo[h * TF_NAX_LD_P + lane] = bfloat(ea - float(ph));
+        if (lane == 0u) {
+          sh.m[h] = mn;
+          sh.l[h] = sh.l[h] * c + sum;
+          sh.alpha[h] = c;
+        }
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);

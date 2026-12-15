@@ -126,10 +126,11 @@ inline short2 tf_moe_nax_frag_home(ushort l) {
   return short2(short((l & 8) + ((l & 1) << 2)), short(((l & 16) >> 2) | ((l >> 1) & 3)));
 }
 
-inline half tf_moe_nax_mcg_half(uint s) {
-  const uint x = ((s * 0xCBAC1FEDu) & 0x8FFF8FFFu) ^ 0x3B603B60u;
-  const half2 p = as_type<half2>(x);
-  return p.x + p.y;
+inline half2 tf_moe_nax_mcg_h2(uint s0, uint s1) {
+  const uint x0 = ((s0 * 0xCBAC1FEDu) & 0x8FFF8FFFu) ^ 0x3B603B60u;
+  const uint x1 = ((s1 * 0xCBAC1FEDu) & 0x8FFF8FFFu) ^ 0x3B603B60u;
+  const half2 p0 = as_type<half2>(x0), p1 = as_type<half2>(x1);
+  return half2(p0.x, p1.x) + half2(p0.y, p1.y);
 }
 
 // 0-ULP exact paired mul1 codebook via packed ushort2 add + OR 0x6400 FP16 exponent bit-trick.
@@ -162,7 +163,7 @@ template <uint HALVES, bool IS_MCG, typename R>
 inline void tf_moe_nax_emit(uint w0a, uint w1a, uint w2a, uint w0b, uint w1b, uint w2b, thread R& right) {
   constexpr uint H = HALVES, O1 = (H + 1u) >> 1;
   auto pair = [&](uint sa, uint sb) -> half2 {
-    if constexpr (IS_MCG) return half2(tf_moe_nax_mcg_half(sa), tf_moe_nax_mcg_half(sb));
+    if constexpr (IS_MCG) return tf_moe_nax_mcg_h2(sa, sb);
     else return tf_moe_nax_mul1_h2(sa, sb);
   };
   half2 p;
