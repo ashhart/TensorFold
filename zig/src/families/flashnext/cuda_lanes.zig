@@ -156,8 +156,9 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             filled: ?usize = 0,
             /// Where its caches came from: the pool's lanes, or its own (the one a pool leaves beside it).
             from: kvl.From = .none,
-            /// Its sequence's and draft's fixed-size buffers' blocks (Parts), given back when it drops.
+            /// Its sequence's, KV's and draft's buffers' blocks (Parts), given back when it drops.
             part_seq: ?cuda.DeviceBuffer = null,
+            part_kv: ?cuda.DeviceBuffer = null,
             part_draft: ?cuda.DeviceBuffer = null,
             /// Kept states its current prompt chunk fills on the way, until the cache takes them
             prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null },
@@ -302,15 +303,14 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 // a window's rows past the reply's last token (its drafts) still need cache slots
                 const cap = @min(ids.len + s.max_new + (if (drafting) mtp.bufferRows() else 0), prompt.max_tokens);
                 const from = self.kv.choose();
-                // a contiguous lane's fixed-size buffers from the parts kept from an earlier stream
+                // a contiguous lane's fixed-size and KV buffers from the parts kept from earlier streams
                 var part_seq: ?cuda.DeviceBuffer = null;
-                if (self.parts.on and self.ranks == null and from != .pool) part_seq = Parts.take(&self.parts.seqs, self.engine.driver, seq_parts.seqPartsBytes(self.engine.heads)) catch null;
+                var part_kv: ?cuda.DeviceBuffer = null;
                 if (from == .pool) begun.handed(); // the open below holds the adopted pages from here
-                gop.value_ptr.* = .{ .seq = (if (self.ranks) |r| r.create(cap) else if (from == .pool) self.kv.pool.?.openWith(cap, begun.pages()) else if (part_seq) |b| seq_parts.newSeqIn(self.engine, cap, b) else self.engine.newSeq(cap)) catch |err| {
-                    if (part_seq) |b| Parts.give(&self.parts.seqs, self.gpa, b);
+                gop.value_ptr.* = .{ .seq = (if (self.ranks) |r| r.create(cap) else if (from == .pool) self.kv.pool.?.openWith(cap, begun.pages()) else seq_parts.openPooled(self.engine, self.gpa, &self.parts, cap, &part_seq, &part_kv)) catch |err| {
                     self.lanes.removeByPtr(gop.key_ptr);
                     return err;
-                }, .from = from, .part_seq = part_seq };
+                }, .from = from, .part_seq = part_seq, .part_kv = part_kv };
                 self.kv.opened(from);
                 const l = gop.value_ptr;
                 l.shared = begun.take();
@@ -409,10 +409,9 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             if (l.draft) |*d| d.deinit();
             if (self.ranks) |r| r.drop(&l.seq) else if (!self.kv.close(l.from, &l.seq)) l.seq.deinit(self.gpa);
             // the blocks after both: a state / spare swap may have left views of each in the other
-            if (l.part_draft) |b| Parts.give(&self.parts.drafts, self.gpa, b);
-            if (l.part_seq) |b| Parts.give(&self.parts.seqs, self.gpa, b);
-            l.part_draft = null;
-            l.part_seq = null;
+            Parts.giveOpt(&self.parts.drafts, self.gpa, &l.part_draft);
+            Parts.giveOpt(&self.parts.kvs, self.gpa, &l.part_kv);
+            Parts.giveOpt(&self.parts.seqs, self.gpa, &l.part_seq);
         }
 
         fn of(ptr: *anyopaque) *Cuda {

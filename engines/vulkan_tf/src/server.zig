@@ -119,9 +119,6 @@ pub const ServerEngine = struct {
         };
         const heap = gpu.deviceLocalHeapBytes(&ctx.mem_props);
         const per_slot = slots_mod.slotContextBytes(m);
-        // On the paged path every slot's global KV is backed lazily from the
-        // same pool, so each slot can grow to a full private context. On the
-        // plain path the live context is already allocated once.
         const live_allocated: u64 = if (m.global_pages == null) 1 else 0;
         const required = ctx.device_bytes_allocated + per_slot * (count - live_allocated);
         if (required > heap) {
@@ -295,6 +292,10 @@ pub const ServerEngine = struct {
                         var reply: [1024]u8 = undefined;
                         _ = net.sendAll(client, @import("memory_status.zig").response(details, self.stream_started, &reply));
                     } else sendError(client, 503, "out_of_memory", "device memory exhausted; allocation details unavailable");
+                } else if (err == error.OutOfMemory or err == error.StreamMemoryBudgetExceeded) {
+                    sendError(client, 503, "stream_memory_budget_exceeded", "stream memory/KV admission failed");
+                } else if (err == error.StreamKvBudgetExceeded) {
+                    sendError(client, 400, "stream_kv_budget_exceeded", "stream delta exceeds suffix KV capacity");
                 } else sendError(client, 500, "internal_error", "internal server error");
             };
             net.closeSock(client);
@@ -323,7 +324,7 @@ pub const ServerEngine = struct {
         return &self.dflash_runner.?;
     }
 
-    pub fn ensureWaveRunner(self: *ServerEngine) ?*batch_mod.WaveRunner {
+    pub fn ensureWaveRunner(self: *ServerEngine, n: usize) !?*batch_mod.WaveRunner {
         const m = switch (self.backend) {
             .standard => |sm| sm,
             .inkling2, .qwen4 => return null,
@@ -331,11 +332,13 @@ pub const ServerEngine = struct {
         if (self.wave_unsupported) return null;
         if (self.wave_runner == null) {
             const ms: u32 = @min(m.max_context, 2048);
-            self.wave_runner = batch_mod.WaveRunner.init(self.a, m, batch_mod.max_streams, ms) catch {
+            self.wave_runner = batch_mod.WaveRunner.init(self.a, m, n, ms) catch |err| {
+                if (err != error.Unsupported) return err;
                 self.wave_unsupported = true;
                 return null;
             };
         }
+        try self.wave_runner.?.ensureCapacity(n);
         return &self.wave_runner.?;
     }
 

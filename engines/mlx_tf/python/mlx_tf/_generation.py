@@ -219,7 +219,7 @@ def stream_parallel(
     max_tokens: int | Sequence[int] = 128,
     temp: float | Sequence[float] = 0.0,
 ) -> ParallelWaveResult:
-    """Zero-copy prefix-forked lockstep multi-stream wave (up to 16 streams in 1 tensor tile)."""
+    """Prefix-forked streams admitted by memory, decoded in bounded tensor tiles."""
     n = len(delta_prompts)
     if n == 0:
         return ParallelWaveResult([], [], 0, 0, 0, 0.0, 0.0, 0.0)

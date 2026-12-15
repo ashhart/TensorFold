@@ -4,10 +4,65 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` `drafter_spv` exact single-subgroup fast path:** Eliminates LDS traffic and workgroup barriers when `sg_size >= wg_size` while keeping multi-subgroup default reduction order bit-identical.
+
+- **Parallel tool-result ordering fix across `/v1/chat/completions` and `/v1/responses`:** Prevents swapped tool results when parallel calls return out of order, verified with both null and nonempty tool lists.
+
+- **QTIP 3.25-bpw bitshift-trellis host reference (Fixes #7907):** Carries #7908 adding the bounded `qtip325` host reference codec and `test-qtip325-host` suite (thanks to @joshuaswarren).
+
+
+
+- Add opt-in Qwen4 sparse-index state framing (`TF_QWEN4_SSD_SPARSE_STATE`) for exact SSD prompt cache images with strict tag/CRC/SHA-256 validation.
+
+- **CUDA EXL3 decode (#8050):** Add Hopper+ L2 eviction hints to EXL3 decode GEMM/GEMV loads so single-use trellis weight streams do not pollute L2 while reused activations stay resident. Thanks to @micachi.
+
+- **DFlash2 draft-tree crash hardening (addresses #7688):** Guards `draft_tree.zig` against NaN/-Inf/extreme log-chances and short output slices so non-finite scores cannot trigger undefined casts or out-of-bounds writes, preserving exact finite math.
+
+- **Qwen4 Metal residency (#8065):** Replace O(N) slot ownership scans, repeated gpuAddress queries, and O(N^2) per-layer resource dedup with O(1) slot validation, cached GPU addresses, and generation-tagged per-encoder tracking. Thanks to @jayleaton.
+
+- **`mlx_tf` prefix-cache state hardening:** Hardens prefix-cache state ownership, lifecycle cleanup, and exact matching in standalone `engines/mlx_tf`.
+
+- **`vulkan_tf` DFlash2 Top-K16 1-barrier subgroup reduction:** Cuts dynamic workgroup barriers per DFlash2 drafting step from 321 to 65 (-79.8%) in `drafter_attn_kernels.zig` while preserving bit-exact tie and signed-zero semantics.
+
+- **Opt-in bit-exact `vulkan_tf` chunked GDN scan (`VULKAN_TF_GDN_CHUNK_SCAN`):** Adds default-off chunked GDN scan parity and single-owner Vulkan pipeline teardown cleanup.
+
+- **Vulkan Qwen4 BF16 projection ordered slice reduction (Fixes #7253):** Eliminates redundant barriers in `qwen4_bf16_projection.comp` while preserving exact ordered accumulation.
+
+- web: opt-in notice when a newer TensorFold release exists (#7878). Thanks to @router0mail.
+
+- **GLM Metal working-set residency bound (fixes #7159):** Caps GLM's Metal residency set and later joins against the GPU's recommended working set with an 8 GiB submission reserve so large checkpoints do not stall submissions under default residency.
+
+- **Tmpfs/ramfs guard for default disk spill (fixes #7447):** Probes the default spill directory's Linux filesystem type and disables implicit disk spill on `tmpfs`/`ramfs` so servers with RAM-backed `$HOME` do not OOM, while keeping explicit overrides working.
+
+- vulkan: name required and found API versions on device refusal (#8064). Thanks to @Haki0x.
+
+- **Qwen4-35B-A3B CUDA Flash Next build docs (#8041):** Documents the Flash Next build recipe for Qwen4-35B-A3B on CUDA across the recipe guides.
+
+
+
+- **Unbounded concurrency for `engines/mlx_tf` & `engines/vulkan_tf`:** Admits prefix-forked parallel streams by available memory rather than hardcoded small caps, with pre-mutation checked `u32` wave-stat overflow refusal (`-7`).
+
+- **GLM Metal forced-close ring handle drain (fixes #8073):** Reads replaced queued draw handles when `thinking_budget` or `--loop-guard` injects a forced close token, preventing HTTP 500 `HandleOutOfStep` ~64 tokens after the cut.
+
+
+
+- **Flash Next CUDA contiguous KV cache pooling (#8066):** Packs per-layer KV, indexer-key, and pooled-key caches into a single 256-byte-aligned block managed by a best-fit `Parts.kvs` pool, eliminating repeated `cuMemAlloc`/`cuMemFree` overhead on warm lane reuse (verified bit-exact on GB10, +1.1%–1.8% decode at 16K).
+
+- core(lane_host): batch per-round decoded status delivery (#8062). Thanks to @jayleaton.
+
+- Add opt-in lazily-loaded CUDA TFQ3 grouped 64-row MoE prefill and fused SwiGLU kernel image while preserving all default shipped TFQ3 kernels byte-identically.
+
+- metal(nemotron): collapse 36 packed coop and up_relu2 kernels into three Metal templates and one AOT translation unit (Refs #6895, #7922)
+- Add exact Inkling 2 Mini Base variant support on Metal via the shared Inkling 2 Metal engine.
+
+- Add opt-in CUDA device-resident token feedback and 2-slot decode input ring scaffolding (`TF_X_DECODE_FEEDBACK`, default off, strict refusal while unwired).
+
+- Server: a tensor a pack or a checkpoint index does not hold, a projection with no scales and an MTP block with no base tensor are named in the log where the load fails with `MissingTensor`, instead of failing without saying which tensor. DeepSeek-V4.1's plan and projections and Living Weights' shard reads report them; the messages are unchanged.
 ## 1.4.3
 
 - **Inkling 2 Mini Metal EXL3 drafted startup (#8055, @jschmied):** Draft attached heads on lone rounds only when shared-round target timings are absent, restoring drafted startup across `--parallel` widths while preserving shared copy verification and the unpriced shared-draft guard (#8032).
 - **Qwen4 DFlash2 & Inkling 2 CUDA DSpark startup:** Keep unpriced Qwen4 Metal/CUDA DFlash2 and Inkling 2 CUDA DSpark drafters in lone rounds by default while preserving `TF_QWEN4_DFLASH_SHARED_2=1`, shared copy rounds, and explicit `--mtp-drafts` startup refusal.
+
 - cuda tfq6: the batched A8 MoE kernels quantize X once a projection and read the next block's words ahead (#7965). Thanks to @Bizuayeu.
 
 - Add Flash Next CUDA TP=4 world, collective, and per-rank follower MTP memory accounting support (TP=1/TP=2 defaults unchanged).

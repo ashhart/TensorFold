@@ -505,6 +505,10 @@ pub fn startup(a: std.mem.Allocator, o: api.Open, problem: *[]const u8) !bool {
         problem.* = why;
         return true;
     }
+    if (try @import("cuda_decode_feedback_refusal.zig").refusal()) |why| {
+        problem.* = why;
+        return true;
+    }
     return false;
 }
 

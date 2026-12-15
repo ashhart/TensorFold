@@ -960,6 +960,11 @@ render a later system message, the server renders it as a user message. Text con
 in order. Caller messages are not mutated.
 Changing earlier rendered tokens can reduce prefix reuse.
 
+Flash Next's template renders tool results by position, without call IDs, so on every backend the server puts
+the results that answer one assistant turn in the order of its calls, on `/v1/chat/completions` and `/v1/responses`.
+Other templates keep the order the client sent, and so does a `--chat-template` file whose output ties each result
+to its call: the server renders a probe with two results' `tool_call_id` swapped, and only a changed render counts.
+
 On both backends, Qwen XML tool parameters use the offered schema's explicit type for arrays, objects, booleans,
 integers, numbers and nulls, streamed or not. Strings preserve text and whitespace. Malformed or mismatched values
 remain strings for the client to validate. Union types and schema references are not resolved by this conversion.

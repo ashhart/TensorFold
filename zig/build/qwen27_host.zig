@@ -44,6 +44,9 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Buil
     const flight_fallback = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/flight_fallback.zig"), .target = b.graph.host }) }));
     b.step("test-qwen27-flight-fallback-host", "A queued decode flight that cannot stage takes the sync step, without a GPU").dependOn(&flight_fallback.step);
     test_step.dependOn(&flight_fallback.step);
+    const qtip = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/qtip325.zig"), .target = b.graph.host }) }));
+    b.step("test-qtip325-host", "QTIP bitshift-trellis 3.25-bit window decode and Viterbi encode on the host").dependOn(&qtip.step);
+    test_step.dependOn(&qtip.step);
     // the pair's start-up order on a fake kit: every failed step releases what it made, once (no Metal, no link)
     const pair_start = b.createModule(.{ .root_source_file = b.path("zig/src/pair_rows_start_test.zig"), .target = b.graph.host, .optimize = .debug });
     const pair_start_run = b.addRunArtifact(b.addTest(.{ .root_module = pair_start, .filters = &.{"pair start:"} }));

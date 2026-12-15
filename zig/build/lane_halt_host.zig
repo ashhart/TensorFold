@@ -37,6 +37,7 @@ pub fn steps(b: *std.Build) void {
     explore.addOptions("explore_options", seeds);
     b.step("test-lane-explore-host", "Lane host invariants under seeded arrivals, cancels, room and pressure, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = explore, .filters = &.{"explore:"} })).step);
     b.step("test-lanes-sampler-launch-host", "A Metal sampler launch of many rows binds each row's one-row bytes, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"sampler launch:"} })).step);
+    b.step("test-forced-drain-host", "Forced think and loop closes read the queued draws they replace, past a 64-draw ring, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"forced drain:"} })).step);
     b.step("test-lanes-stage-host", "Pipelined shared rounds on a fake two-stage target: k = 1 today's rounds, drains first").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"stage rounds:"} })).step);
     b.step("test-shared-reprobe-host", "Zero-grant shared streams re-probe with backoff, keep the floor, and fail by name").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"shared re-probe:"} })).step);
     b.step("test-lane-slot-reuse-host", "Drafted replies equal plain ones as streams join, end, cancel and reuse slots").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"slot reuse:"} })).step);

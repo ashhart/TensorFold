@@ -2,6 +2,13 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
+    const dynamic = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/batch_dynamic_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    b.step("test-dynamic-streams-host", "Dynamic scheduler and stream admission without a GPU").dependOn(&dynamic.step);
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
 
@@ -87,6 +94,7 @@ pub fn build(b: *std.Build) void {
     const shard_bounds = b.addTest(.{ .root_module = tests_mod, .filters = &.{ "TFPN shard bounds", "TFP5 shard bounds" } });
     bounds_step.dependOn(&b.addRunArtifact(shard_bounds).step);
     const test_step = b.step("test", "Run host tests without creating a Vulkan device");
+    test_step.dependOn(&dynamic.step);
     test_step.dependOn(&tests.step);
     test_step.dependOn(vision_step);
     const round_mod = b.createModule(.{ .root_source_file = b.path("src/ergo_round_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -137,6 +145,18 @@ pub fn build(b: *std.Build) void {
         previous_compile = &compiled.step;
         test_step.dependOn(&b.addRunArtifact(compiled).step);
     }
+    const gdn_mod = b.createModule(.{ .root_source_file = b.path("src/gdn_chunk_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const gdn_run = b.addRunArtifact(b.addTest(.{ .root_module = gdn_mod }));
+    b.step("test-gdn-chunk-host", "Chunked Gated DeltaNet scan: 0-ULP host parity, planted faults and shared SPIR-V arithmetic").dependOn(&gdn_run.step);
+    const owner_mod = b.createModule(.{ .root_source_file = b.path("src/pipeline_owner_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const owner_run = b.addRunArtifact(b.addTest(.{ .root_module = owner_mod }));
+    b.step("test-pipeline-owner-host", "Single-owner pipeline cleanup and transfer fault-injection tests without a device").dependOn(&owner_run.step);
+    const drafter_topk_mod = b.createModule(.{ .root_source_file = b.path("src/drafter_topk_spv_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const drafter_topk_run = b.addRunArtifact(b.addTest(.{ .root_module = drafter_topk_mod }));
+    b.step("test-drafter-topk-spv-host", "DFlash2 top-k16 SPIR-V subgroup reduction structural and exactness checks without a device").dependOn(&drafter_topk_run.step);
+    const drafter_spv_mod = b.createModule(.{ .root_source_file = b.path("src/drafter_spv_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const drafter_spv_run = b.addRunArtifact(b.addTest(.{ .root_module = drafter_spv_mod }));
+    b.step("test-drafter-spv-host", "Drafter SPIR-V workgroup sum fast-path and exactness checks without a device").dependOn(&drafter_spv_run.step);
     const regression_mod = b.createModule(.{ .root_source_file = b.path("src/inkling2_request_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
     linkPlatformLibs(regression_mod, target.result.os.tag);
     const regression = b.addRunArtifact(b.addTest(.{ .root_module = regression_mod, .filters = &.{"Inkling memory:"} }));

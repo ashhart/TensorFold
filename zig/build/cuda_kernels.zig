@@ -261,6 +261,8 @@ pub const kernels = [_]Kernel{
     .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ3 routed MoE 3/4/5-bit HeatAlloc kernels.
     .{ .name = "tfq3_moe", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    // Opt-in TFQ3 grouped MoE, fused dense SwiGLU and PDL prefill copies (TF_GLM_TFQ3_GROUPED_MOE=1 loads it).
+    .{ .name = "tfq3_grouped", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ4 dense 2/2.25-bit 8D E8P and hybrid 2/2.25/3/4/5-bit TFPW MoE kernels.
     .{ .name = "tfq4", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ5 1.5..5.0 bpw Weyl-Golden-Angle Gaussian Trellis Split-K decode and FP16/FP8 MMA prefill kernels.

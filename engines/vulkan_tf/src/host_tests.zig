@@ -8,12 +8,16 @@ test {
     _ = @import("dflash2_ink2.zig");
     _ = @import("drafter.zig");
     _ = @import("drafter_test.zig");
+    _ = @import("drafter_topk_spv_test.zig");
+    _ = @import("drafter_spv_test.zig");
     _ = @import("dspark.zig");
     _ = @import("exact_accel_gpu_test.zig");
     _ = @import("exact_accel_dispatch_test.zig");
     _ = @import("exact_accel_reset_test.zig");
     _ = @import("gguf.zig");
+    _ = @import("gdn_chunk_test.zig");
     _ = @import("gpu.zig");
+    _ = @import("pipeline_owner_test.zig");
     _ = @import("image.zig");
     _ = @import("inkling2.zig");
     _ = @import("inkling2_memory_test.zig");

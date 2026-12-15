@@ -122,7 +122,8 @@ pub fn released(a: Allocator, io: std.Io, dir: []const u8, model_type: []const u
             if (!special) {
                 switch (spill.shape(native.refusals, native.registry, o)) {
                     .none => {},
-                    .conversations, .spilled => |s| if (api.prompt_cache.rows.spillRoot(a) catch null) |root| spill.flags(&o, root, s),
+                    .conversations, .spilled => |s| if (api.prompt_cache.rows.spillRoot(a) catch null) |root|
+                        if (spill.take(&o, root, s, spill.volume.of(root))) |line| std.log.warn("{s}", .{line}),
                 }
             }
         }

@@ -18,6 +18,7 @@ const open = @import("open.zig");
 const handover = @import("handover.zig");
 const trim = @import("trim.zig");
 const stage_rounds = @import("stage_rounds.zig");
+const land = @import("land.zig").land;
 const Stream = sm.Stream;
 const Feed = be.Feed;
 const LogRow = @import("logprob.zig").Row;
@@ -501,17 +502,8 @@ pub const Engine = struct {
             try trail.pipe(e, s, before, result.got);
             return result;
         }
-        var current: Feed = .{ .handle = s.inflight.? };
-        s.inflight = null;
-        if (try e.forcedNext(s)) |t| current = .{ .value = t };
-        var token: u32 = undefined;
-        if (mode == .drain) {
-            token = try e.readFeed(current); // the last queued step: no new one
-            s.mode = .verify;
-        } else {
-            try e.queueNext(s, current); // the GPU starts the next step first
-            token = try e.readFeed(current);
-        }
+        const token = try land(e, s, mode != .drain); // the GPU starts the next step first; a drain queues none
+        if (mode == .drain) s.mode = .verify;
         s.rounds += 1;
         const landed = try s.commit(e.gpa, &.{token}, &.{});
         s.pending = token;
@@ -527,10 +519,7 @@ pub const Engine = struct {
 
     /// Land the queued token without queuing another (a shared round is synchronous).
     pub fn landInflight(e: *Engine, s: *Stream) !void {
-        var current: Feed = .{ .handle = s.inflight.? };
-        s.inflight = null;
-        if (try e.forcedNext(s)) |t| current = .{ .value = t };
-        const token = try e.readFeed(current);
+        const token = try land(e, s, false);
         s.rounds += 1;
         const landed = try s.commit(e.gpa, &.{token}, &.{});
         s.pending = token;
