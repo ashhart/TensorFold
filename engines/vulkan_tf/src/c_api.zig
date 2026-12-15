@@ -360,7 +360,7 @@ pub export fn vktf_generate(
 }
 pub export fn vktf_generate_with_images(
     eng: ?*VkTfEngine,
-    prompt_ptr: [*]const u8,
+    prompt_ptr: ?[*]const u8,
     prompt_len: usize,
     image_paths: ?[*]const [*:0]const u8,
     num_images: u32,
