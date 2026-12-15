@@ -81,7 +81,9 @@ pub const StopMatcher = struct {
     /// Return earliest index where any stop sequence occurs in `text`, or null.
     pub fn findEarliest(self: StopMatcher, text: []const u8) ?usize {
         var best: ?usize = null;
-        for (self.stops[0..self.count]) |st| {
+        const n = @min(self.count, self.stops.len);
+        for (self.stops[0..n]) |st| {
+            if (st.len == 0) continue;
             if (std.mem.indexOf(u8, text, st)) |pos| {
                 if (best == null or pos < best.?) best = pos;
             }
@@ -91,8 +93,14 @@ pub const StopMatcher = struct {
 
     /// Whether a stop sequence ends past `old_len`, given none occurs in `text[0..old_len]`; scans only that tail.
     pub fn endsAfter(self: StopMatcher, text: []const u8, old_len: usize) bool {
-        if (self.count == 0) return false;
-        return self.findEarliest(text[@min(old_len, text.len) -| (self.max_len - 1)..]) != null;
+        const n = @min(self.count, self.stops.len);
+        if (n == 0) return false;
+        var span = self.max_len;
+        if (span == 0) {
+            for (self.stops[0..n]) |st| span = @max(span, st.len);
+            if (span == 0) return false;
+        }
+        return self.findEarliest(text[@min(old_len, text.len) -| (span - 1)..]) != null;
     }
 };
 
