@@ -114,6 +114,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     mapped_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 mapped admission:", "Qwen4 mapped engine:" } })).step);
     const inventory = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_inventory_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = inventory })).step);
+    const fused = b.createModule(.{ .root_source_file = b.path("zig/qwen4_hc_mtp_sources_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const fused_filters: []const []const u8 = &.{ "Qwen4 fused HC/MTP", "Qwen4 Metal inventory: the fused HC/MTP" };
+    b.step("test-qwen4-hc-mtp-sources-host", "Fused HC/MTP Metal library digest, entrypoints, argument layouts and launch admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fused, .filters = fused_filters })).step);
     b.step("test-qwen4-ane-host", "Qwen4 ANE default-off logits and explicit sharing policy without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "ANE policy:", "ANE share default-off:" } })).step);
     const state = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/state_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
     b.step("test-qwen4-frames-record-host", "Main backend frame call and byte oracle").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames: unset replay"} })).step);

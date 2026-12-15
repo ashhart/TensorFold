@@ -1,6 +1,7 @@
 //! The source compiler check covers every runtime library and all generated operator controls.
 const std = @import("std");
 const cfg = @import("config.zig");
+const fused = @import("metal_hc_mtp_sources.zig");
 /// `std` is the language a runtime library compiles under when it is not MLX's (the build's default).
 pub const Entry = struct { name: []const u8, text: []const u8, std: ?[]const u8 = null };
 fn add(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text: []const u8) !void {
@@ -94,6 +95,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try add(a, &list, "qsa-flash-nax", @import("metal_attention.zig").flash_nax_source);
     try add(a, &list, "moe-exl3", @import("metal_exl3_nax.zig").source);
     try add(a, &list, "moe-exl3-nax", @import("metal_exl3_nax.zig").nax_source);
+    try add(a, &list, fused.name, fused.source);
     return list.toOwnedSlice(a);
 }
 
@@ -119,4 +121,17 @@ test "Qwen4 Metal inventory: every block and grouped-router control keeps its co
         }
         try std.testing.expect(found);
     }
+}
+
+test "Qwen4 Metal inventory: the fused HC/MTP library is registered once under its pinned bytes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var found: usize = 0;
+    for (try generate(arena.allocator())) |entry| {
+        if (!std.mem.eql(u8, entry.name, fused.name)) continue;
+        found += 1;
+        try std.testing.expect(entry.std == null);
+        try std.testing.expectEqualSlices(u8, fused.source, entry.text);
+    }
+    try std.testing.expectEqual(@as(usize, 1), found);
 }

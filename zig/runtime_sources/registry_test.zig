@@ -105,3 +105,24 @@ test "Metal runtime source registry: Dory prompt attention has a sliding ring fo
         for (st.prompt_row_tiers) |rows| try expectEvery(set, try dm.attentionSource(device, a, c, st.slidingRing(c.window, rows), true));
     }
 }
+
+test "Metal runtime source registry: the fused Qwen4 HC/MTP library is emitted once per device mode" {
+    const fused = @import("../src/families/qwen4/metal_hc_mtp_sources.zig");
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(fused.source, &sum, .{});
+    try t.expectEqualStrings(fused.digest, &std.fmt.bytesToHex(sum, .lower));
+    for ([_]struct { bool, u32 }{ .{ false, 13 }, .{ true, 17 } }) |mode| {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const set = try inventory.generate(arena.allocator(), mode[0], mode[1]);
+        var found: usize = 0;
+        for (set.entries.items) |entry| {
+            if (!std.mem.eql(u8, entry.name, fused.name)) continue;
+            found += 1;
+            try t.expectEqualStrings("qwen4", entry.family);
+            try t.expect(std.meta.eql(entry.options, mtl.mlx()));
+            try t.expectEqualSlices(u8, fused.source, entry.text);
+        }
+        try t.expectEqual(@as(usize, 1), found);
+    }
+}
