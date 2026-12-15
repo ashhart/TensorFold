@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX engine Ergo router and RoPE runtime bounds:** mlx_tf: bound Ergo reference router selection and RoPE table
+
 - **MLX engine exact affine bit-width divisibility:** mlx_tf: reject fractional affine row bit widths
 
 - **Vulkan engine cache ABI dimension checks:** vulkan_tf: check cache record dimensions before narrowing
