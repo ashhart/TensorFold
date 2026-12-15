@@ -33,13 +33,13 @@ fn check(name: []const u8, raw: []const u8, valid: bool) !void {
     try t.expect(std.mem.endsWith(u8, why.?, e.rule(name).forms));
 }
 
-test "Flash Next strict env: the table holds all 68 settings: 46 switches, 12 integers, 3 reals, 7 structured" {
+test "Flash Next strict env: the table holds all 69 settings: 47 switches, 12 integers, 3 reals, 7 structured" {
     var counts: [4]usize = @splat(0);
     for (e.rules) |r| if (r.scope == .flashnext) {
         try t.expect(std.mem.startsWith(u8, r.name, "TF_FLASHNEXT_") or std.mem.startsWith(u8, r.name, "FZ_") or std.mem.eql(u8, r.name, "TENSORFOLD_CHECKPOINT_SHA256"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 46, 12, 3, 7 }, counts);
+    try t.expectEqual([4]usize{ 47, 12, 3, 7 }, counts);
 }
 
 test "Flash Next strict env: FACT_ROWS takes exactly 0, 64 or 128 and refuses any other row count by name" {
