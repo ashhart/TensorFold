@@ -29,6 +29,13 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const schedule_run = b.addRunArtifact(b.addTest(.{ .root_module = tfp6_schedule, .filters = &.{"Qwen4 TFP6 scheduling:"} }));
     schedule_run.has_side_effects = true;
     b.step("test-qwen4-tfp6-schedule-host", "Exact TFP6 padded-grid scheduling through the real production emitter").dependOn(&schedule_run.step);
+    const nvfp4_mma = module(b, b.graph.host, .ReleaseSafe, core);
+    nvfp4_mma.root_source_file = b.path("zig/qwen4_nvfp4_mma_host.zig");
+    @import("qwen4_nvfp4_mma_host.zig").wire(b, nvfp4_mma);
+    nvfp4_mma.addImport("cuda", @import("cuda_runtime.zig").runtime(b, b.graph.host, .ReleaseSafe, &.{}));
+    const nvfp4_mma_run = b.addRunArtifact(b.addTest(.{ .root_module = nvfp4_mma, .filters = &.{"Qwen4 NVFP4 mma:"} }));
+    b.step("test-qwen4-nvfp4-mma-host", "Opt-in Qwen4 NVFP4 mma: switch, admission, swizzle and packed fragments on the CPU").dependOn(&nvfp4_mma_run.step);
+    parent.dependOn(&nvfp4_mma_run.step);
     const q8_move = b.createModule(.{ .root_source_file = b.path("zig/qwen4_enable_q8_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = family.import_table.get("hybrid_graph").? }, .{ .name = "hybrid_ngram", .module = family.import_table.get("hybrid_ngram").? }, .{ .name = "qwen27_dflash", .module = family.import_table.get("qwen27_dflash").? } } });
     const q8_run = b.addRunArtifact(b.addTest(.{ .root_module = q8_move, .filters = &.{"Qwen4 Q8 move:"} }));
     q8_run.has_side_effects = true;
