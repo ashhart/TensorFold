@@ -20,7 +20,8 @@
     "zig/src/cuda/experts.zig",
     "zig/src/cuda/qmmf_half.zig",
     "zig/src/cuda/sm120_test_override.zig",
-    "zig/src/cuda/nvfp4_prefill.zig"
+    "zig/src/cuda/nvfp4_prefill.zig",
+    "zig/src/cuda/nvfp4_thor.zig"
   ],
   "switches": [
     {
@@ -1873,6 +1874,29 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_QWEN35_CUDA_THOR_W4A16",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host strict flag and shape admission; Thor device contract compares Plan.projectPair and the MLP activation",
+      "selector": "zig/src/cuda/nvfp4_thor.zig:requested/projectPair",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail"
+      }
     },
     {
       "name": "TF_DFLASH2_PRUNED_VOCAB",
