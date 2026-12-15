@@ -306,6 +306,13 @@ pub fn Gpu(comptime C: type) type {
             const ov: Projection.View = .{ .buffer = &ob, .offset = out_offset, .len = out_bytes };
             try g.projection.?.encodeArgmax(g.backend.stream, p, xv, wv, try view(Projection.View, &parts), ov);
         }
+        pub fn canPromptBranchNorm(g: *const Self) bool {
+            return g.last_state_only and g.c.hidden == 2048 and g.c.streams == 4 and
+                g.prompt != null and g.prompt.?.hc_norm != null;
+        }
+        pub fn promptBranchNorm(g: *Self, h: Tensor, branch: Tensor, injection: Tensor, n: Model.Norm, out: Tensor, eps: f32) !void {
+            try WideHc.branchNorm(g, g.prompt.?.hc_norm.?, h, branch, injection, n, out, eps);
+        }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (g.last_state_only) return WideHc.hcNorm(g, n, x, sums, y, eps);
             if (!n.prepared) return error.Qwen4NormNotPrepared;

@@ -15,6 +15,7 @@ pub fn Kernels(comptime C: type) type {
         scalar: C.Function,
         experts: C.Module,
         gdn: Gdn,
+        hc_norm: ?C.Function = null,
         wide_gdn: ?@import("cuda_gdn_wide.zig").Kernels(C) = null,
 
         pub fn load(g: anytype) !Self {
@@ -39,6 +40,8 @@ pub fn Kernels(comptime C: type) type {
             if (try project.occupancy(256, 0) == 0) return error.Qwen4PromptResources;
             const gb10 = try ctx.attribute(.compute_capability_major) == 12 and
                 try ctx.attribute(.compute_capability_minor) == 1;
+            const hc_norm = if (gb10) try dense.function("tf_q4wide_hc_norm") else null;
+            if (hc_norm) |f| if (try f.occupancy(256, 0) == 0) return error.Qwen4PromptResources;
             const tiles: @FieldType(Self, "tiles") = if (gb10) .{
                 .wide = try dense.function("tf_q4wide_bf16_64"),
                 .narrow = try dense.function("tf_q4wide_bf16_32"),
@@ -62,7 +65,7 @@ pub fn Kernels(comptime C: type) type {
                 fp.resident[1][@backingInt(epi)] = active * sms;
             }
             moe.kernels.fp8g = fp;
-            return .{ .dense = dense, .project = project, .tiles = tiles, .single = single, .scalar = projection.fns[0], .experts = experts, .gdn = gdn, .wide_gdn = wide_gdn };
+            return .{ .dense = dense, .project = project, .tiles = tiles, .single = single, .scalar = projection.fns[0], .experts = experts, .gdn = gdn, .wide_gdn = wide_gdn, .hc_norm = hc_norm };
         }
 
         pub fn unload(k: *Self) void {

@@ -38,6 +38,7 @@ pub fn Ops(comptime G: type) type {
         taps: ?Taps = null,
         finished: usize = 0,
         pre_normed: bool = false,
+        mlp_norm: ?Tensor = null,
         fused_argmax: ?FusedArgmax = null,
         pub const Taps = struct { readout: bool = false, ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
@@ -175,6 +176,11 @@ pub fn Ops(comptime G: type) type {
             };
             try o.at(o.part);
             o.boundary = b;
+            if (o.mlp_norm) |ready| {
+                std.debug.assert(b == .mlp and o.trace == null);
+                o.mlp_norm = null;
+                return ready;
+            }
             const sums = try o.scratch.take(h.rows, h.width / 256, .f32);
             const out = try o.take(h.rows, h.width);
             try o.gpu.hcNorm(o.hc(layer, b).norm, h, sums, out, eps);
@@ -289,6 +295,16 @@ pub fn Ops(comptime G: type) type {
             return h;
         }
         pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
+            // The MLP consumes this view immediately. Never carry it through PLE or finishLayer's rewind.
+            if (comptime @hasDecl(G, "promptBranchNorm")) {
+                if (next_b == .mlp and o.trace == null and o.gpu.canPromptBranchNorm()) {
+                    try o.at(o.part);
+                    const out = try o.take(h.rows, h.width);
+                    try o.gpu.promptBranchNorm(h, branch, injection, o.hc(next_layer, .mlp).norm, out, o.model.c.eps);
+                    o.mlp_norm = out;
+                    return h;
+                }
+            }
             if (comptime @hasDecl(G, "hcWritebackNorm")) {
                 if (o.trace == null) {
                     try o.at(o.part);
