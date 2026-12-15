@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`engines/mlx_tf` (mlx_tf: invalidate prefix metadata on generation bookkeeping):** Hardens standalone `engines/mlx_tf` validation/indexing while preserving exact valid outputs.
+
 - **`engines/vulkan_tf` (vulkan_tf: check MLA dimension sums during validation):** Hardens standalone `engines/vulkan_tf` validation/indexing while preserving exact valid outputs.
 
 - **`engines/mlx_tf` (mlx_tf: invalidate prefix metadata on generation bookkeeping):** Hardens standalone `engines/mlx_tf` validation/indexing while preserving exact valid outputs.
