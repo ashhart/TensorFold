@@ -188,8 +188,12 @@ pub fn read(g: anytype, ids: []const u32, finished: bool) Allocator.Error!native
         const raw = s.raw.items;
         const decoded = try s.decoded.view(g.a, raw, finished);
         const text = decoded.text.items;
-        const stop = firstStop(g.stops.strings, text);
-        if (stop orelse (if (finished) null else held(g.stops.strings, text))) |found| if (found < text.len) {
+        // Only the previously held suffix and the new bytes can start a stop.
+        const from = s.stop_scanned;
+        const stop = if (firstStop(g.stops.strings, text[from..])) |i| from + i else null;
+        const pending = if (!finished and stop == null) held(g.stops.strings, text) else null;
+        if (!finished and stop == null) s.stop_scanned = pending orelse text.len;
+        if (stop orelse pending) |found| if (found < text.len and !s.hideTail(&result, text.len - found)) {
             var part = (try cut(g, ids, decoded.exact(raw.len, found))).?;
             // usage counts every generated id: a stop cuts what is shown, never what was made
             const tokens = result.reasoning_tokens;
