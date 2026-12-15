@@ -115,7 +115,7 @@ pub fn decodeBmp(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     const rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(rgb);
 
-    const pal_off: usize = 14 + dib_size;
+    const pal_off: usize = 14 + @as(usize, dib_size); // widened first: a header DIB size near 2^32 must not wrap u32
     for (0..h) |y| {
         const src_y = if (top_down) y else (h - 1 - y);
         const row = bytes[@as(usize, data_off) + src_y * row_bytes ..][0..row_bytes];
@@ -315,3 +315,26 @@ test "colormapped TGA reads 15-bit palette entries at their 2-byte stride as 5-5
 }
 
 // Pure-Zig RFC 1950 zlib + RFC 1951 DEFLATE inflate engine for PNG IDAT streams.
+
+test "image safety: a BMP whose DIB size is near 2^32 decodes without overflowing the palette offset" {
+    const a = std.testing.allocator;
+    var bmp: [58]u8 = @splat(0);
+    bmp[0] = 'B';
+    bmp[1] = 'M';
+    std.mem.writeInt(u32, bmp[10..14], 54, .little);
+    std.mem.writeInt(u32, bmp[14..18], 0xFFFF_FFFF, .little);
+    std.mem.writeInt(i32, bmp[18..22], 1, .little);
+    std.mem.writeInt(i32, bmp[22..26], 1, .little);
+    std.mem.writeInt(u16, bmp[26..28], 1, .little);
+    for ([_]u16{ 24, 8 }) |bpp| {
+        std.mem.writeInt(u16, bmp[28..30], bpp, .little);
+        bmp[54] = 7;
+        bmp[55] = 2;
+        bmp[56] = 3;
+        const img = try decodeBmp(a, &bmp);
+        defer a.free(img.pixels);
+        // 24-bit reads BGR; 8-bit index 7 has no palette inside the file, so it reads as gray 7
+        const want: [3]u8 = if (bpp == 24) .{ 3, 2, 7 } else .{ 7, 7, 7 };
+        try std.testing.expectEqualSlices(u8, &want, img.pixels);
+    }
+}
