@@ -59,7 +59,7 @@ pub const Tokenizer = struct {
             if (at == .array) {
                 for (at.array.items) |item| {
                     const iobj = jsonObj(item) orelse return error.InvalidTokenizer;
-                    const id = jsonUint(iobj.get("id"), usize) orelse return error.InvalidTokenizer;
+                    const id = jsonUint(iobj.get("id"), u32) orelse return error.InvalidTokenizer;
                     const next = std.math.add(usize, id, 1) catch return error.InvalidTokenizer;
                     if (next > max_id) max_id = next;
                 }
@@ -79,20 +79,26 @@ pub const Tokenizer = struct {
 
         tok.initByteTables();
 
-        try tok.piece_to_id.ensureTotalCapacity(a, @intCast(max_id));
+        try tok.piece_to_id.ensureTotalCapacity(a, std.math.cast(u32, vocab_obj.count()) orelse return error.InvalidTokenizer);
 
         // 1. Load vocab
         var vit = vocab_obj.iterator();
         while (vit.next()) |entry| {
             const piece = entry.key_ptr.*;
             const id: u32 = jsonUint(entry.value_ptr.*, u32) orelse return error.InvalidTokenizer;
-            const piece_copy = try a.dupe(u8, piece);
-            try tok.piece_to_id.put(a, piece_copy, id);
+            if (tok.piece_to_id.getPtr(piece)) |existing| {
+                existing.* = id;
+            } else {
+                const piece_copy = try a.dupe(u8, piece);
+                tok.piece_to_id.putNoClobber(a, piece_copy, id) catch |err| {
+                    a.free(piece_copy);
+                    return err;
+                };
+            }
             if (id < max_id) {
-                tok.id_to_bytes[id] = if (tok.is_metaspace)
-                    try tok.decodeMetaspace(piece)
-                else
-                    try tok.decodeByteLevel(piece);
+                const decoded = if (tok.is_metaspace) try tok.decodeMetaspace(piece) else try tok.decodeByteLevel(piece);
+                if (tok.id_to_bytes[id].len > 0) a.free(tok.id_to_bytes[id]);
+                tok.id_to_bytes[id] = decoded;
             }
         }
 
@@ -124,7 +130,10 @@ pub const Tokenizer = struct {
                     const iobj = jsonObj(item) orelse return error.InvalidTokenizer;
                     const id: u32 = jsonUint(iobj.get("id"), u32) orelse return error.InvalidTokenizer;
                     const content = try a.dupe(u8, jsonStr(iobj.get("content")) orelse return error.InvalidTokenizer);
-                    try tok.specials.append(a, .{ .content = content, .id = id });
+                    tok.specials.append(a, .{ .content = content, .id = id }) catch |err| {
+                        a.free(content);
+                        return err;
+                    };
                     const special = if (iobj.get("special")) |v| (v == .bool and v.bool) else false;
                     const normalized = if (iobj.get("normalized")) |v| (v == .bool and v.bool) else !special;
                     const ws_layout = tok.is_metaspace and !tok.add_prefix_space;
@@ -141,8 +150,9 @@ pub const Tokenizer = struct {
                         tok.bos_id = id;
                     }
                     if (id < max_id) {
+                        const decoded = if (ws_layout and !special) try tok.decodeMetaspace(content) else try a.dupe(u8, content);
                         if (tok.id_to_bytes[id].len > 0) a.free(tok.id_to_bytes[id]);
-                        tok.id_to_bytes[id] = if (ws_layout and !special) try tok.decodeMetaspace(content) else try a.dupe(u8, content);
+                        tok.id_to_bytes[id] = decoded;
                     }
                 }
                 // Sort longest special token first for greedy matching
@@ -156,7 +166,7 @@ pub const Tokenizer = struct {
 
         // 3. Load merges
         if (jsonArr(model.get("merges"))) |merges_arr| {
-            try tok.merges.ensureTotalCapacity(a, @intCast(merges_arr.len));
+            try tok.merges.ensureTotalCapacity(a, std.math.cast(u32, merges_arr.len) orelse return error.InvalidTokenizer);
             for (merges_arr, 0..) |item, rank| {
                 var left_s: []const u8 = undefined;
                 var right_s: []const u8 = undefined;
