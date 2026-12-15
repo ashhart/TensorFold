@@ -20,3 +20,7 @@ pub const small_dspark_kernels = @import("small_dspark_kernels.zig");
 pub const small_dspark_weights = @import("small_dspark_weights.zig");
 pub const small_dspark_state = @import("small_dspark_state.zig");
 pub const small_dspark = @import("small_dspark.zig");
+
+pub const tfq6_shards = @import("../tfp6_shards.zig");
+pub const tfq6_fixture = @import("../tfp6_fixture.zig");
+pub const tfq6_reference = @import("../tfq6_contract_ref.zig");

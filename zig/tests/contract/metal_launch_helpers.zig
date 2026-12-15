@@ -8,7 +8,7 @@ const rig_ = @import("rig.zig");
 const limits = contract.limits;
 
 /// A registered pipeline's declaration, function, source here, pre-M5 source (empty: none) and non-MLX language.
-pub const Launch = struct { decl: limits.MetalLaunch, function: []const u8, here: []const u8, pre_m5: []const u8, language: ?[2]u32 = null };
+pub const Launch = struct { decl: limits.MetalLaunch, function: []const u8, here: []const u8, pre_m5: []const u8, language: ?[2]u32 = null, pre_language: ?[2]u32 = null };
 
 /// The pipeline under the language its loader compiles with.
 fn pipeline(device: mtl.Device, l: Launch) !mtl.Pipeline {

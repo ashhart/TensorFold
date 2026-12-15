@@ -223,3 +223,21 @@ class SweepTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Tfq6ReferenceTest(unittest.TestCase):
+    def test_cuda_tfq6_matches_its_checkpoint_reference_without_altering_metal(self):
+        table = Path(__file__).resolve().parents[2] / "zig/tests/fixtures/forced-path-sweep.json"
+        results = {}
+        for backend in ("cuda", "metal"):
+            switches = sweep.selected_switches(table, "inkling2", backend, True)
+            switch = next(row for row in switches if row["name"] == "INKLING2_EXPERT_PRECISION")
+            case = next(row for row in switch["alternatives"] if row["value"] == "tfq6")
+            results[backend] = case
+        self.assertEqual(results["cuda"]["expect"], "equal")
+        self.assertEqual(results["cuda"]["baseline"], {"value": "tfq6", "reference": True})
+        self.assertEqual(results["metal"]["expect"], "different")
+        switch = {"family": "inkling2", "backend": "cuda", "name": "INKLING2_EXPERT_PRECISION"}
+        good = {**reply([4, 7]), "witness": "abc"}
+        self.assertTrue(sweep.result_line(switch, results["cuda"], good, good)[1])
+        self.assertFalse(sweep.result_line(switch, results["cuda"], good, {**good, "witness": "bad"})[1])
