@@ -147,8 +147,8 @@ extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_moe_gu_swiglu(
                 const uint32_t* rw = words + woff + static_cast<uint64_t>(br) * nbc * (256ull * r2);
                 const uint16_t* rsc = scales + scoff + static_cast<uint64_t>(br) * nbc;
                 float lo[1] = { (pass == 0u) ? glo[0] : ulo[0] }, hi[1] = { (pass == 0u) ? ghi[0] : uhi[0] };
-                if (r2 <= 8u) tfq6m_small_chunk_step<1u, false>(rw, rsc, bc_base, clen, d, sm.x, warp, lane, lo, hi);
-                else tfq6m_small_chunk_step<1u, true>(rw, rsc, bc_base, clen, d, sm.x, warp, lane, lo, hi);
+                if (r2 <= 8u) tfq6m_small_chunk_step<1u, false, 4u, true>(rw, rsc, bc_base, clen, d, sm.x, warp, lane, lo, hi, nbc);
+                else tfq6m_small_chunk_step<1u, true>(rw, rsc, bc_base, clen, d, sm.x, warp, lane, lo, hi, nbc);
                 if (pass == 0u) { glo[0] = lo[0]; ghi[0] = hi[0]; } else { ulo[0] = lo[0]; uhi[0] = hi[0]; }
             }
             if (bc_base + 8u < nbc) __syncthreads();
@@ -176,8 +176,8 @@ extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_moe_gu_swiglu(
                 }
                 __syncthreads();
                 uint32_t clen = min(8u, nbc - bc_base);
-                if (r2 <= 8u) tfq6m_small_chunk_step<1u, false>(rw, rsc, bc_base, clen, d, sm.x, warp, lane, lo, hi);
-                else tfq6m_small_chunk_step<1u, true>(rw, rsc, bc_base, clen, d, sm.x, warp, lane, lo, hi);
+                if (r2 <= 8u) tfq6m_small_chunk_step<1u, false, 4u, true>(rw, rsc, bc_base, clen, d, sm.x, warp, lane, lo, hi, nbc);
+                else tfq6m_small_chunk_step<1u, true>(rw, rsc, bc_base, clen, d, sm.x, warp, lane, lo, hi, nbc);
                 __syncthreads();
             }
             if (pass == 0u) { glo[0] = lo[0]; ghi[0] = hi[0]; } else { ulo[0] = lo[0]; uhi[0] = hi[0]; }
@@ -273,8 +273,8 @@ extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_moe_down(
         }
         __syncthreads();
         uint32_t clen = min(8u, nbc - bc_base);
-        if (em.down_rate_x2 <= 8u) tfq6m_small_chunk_step<1u, false>(d_rw, d_sc, bc_base, clen, dd, sm.x, warp, lane, lo, hi);
-        else tfq6m_small_chunk_step<1u, true>(d_rw, d_sc, bc_base, clen, dd, sm.x, warp, lane, lo, hi);
+        if (em.down_rate_x2 <= 8u) tfq6m_small_chunk_step<1u, false, 4u, true>(d_rw, d_sc, bc_base, clen, dd, sm.x, warp, lane, lo, hi, nbc);
+        else tfq6m_small_chunk_step<1u, true>(d_rw, d_sc, bc_base, clen, dd, sm.x, warp, lane, lo, hi, nbc);
         if (bc_base + 8u < nbc) __syncthreads();
     }
     if ((flags & 16u) == 0u) {
@@ -328,8 +328,8 @@ extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_moe_ergo_up_relu2(
         }
         __syncthreads();
         uint32_t clen = min(8u, nbc - bc_base);
-        if (em.up_rate_x2 <= 8u) tfq6m_small_chunk_step<1u, false>(u_rw, u_sc, bc_base, clen, du, sm.x, warp, lane, lo, hi);
-        else tfq6m_small_chunk_step<1u, true>(u_rw, u_sc, bc_base, clen, du, sm.x, warp, lane, lo, hi);
+        if (em.up_rate_x2 <= 8u) tfq6m_small_chunk_step<1u, false, 4u, true>(u_rw, u_sc, bc_base, clen, du, sm.x, warp, lane, lo, hi, nbc);
+        else tfq6m_small_chunk_step<1u, true>(u_rw, u_sc, bc_base, clen, du, sm.x, warp, lane, lo, hi, nbc);
         if (bc_base + 8u < nbc) __syncthreads();
     }
     lo[0] += __shfl_xor_sync(0xFFFFFFFFu, lo[0], 1); lo[0] += __shfl_xor_sync(0xFFFFFFFFu, lo[0], 2);

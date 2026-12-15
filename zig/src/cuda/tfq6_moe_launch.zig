@@ -119,7 +119,8 @@ pub fn launchMoe(
     if (act.ptr == 0) return error.Tfq6ScratchNotReserved;
     const cap_rows = act.elements / (try std.math.mul(usize, top_k, l.inter));
     if (cap_rows == 0) return error.Tfq6ScratchNotReserved;
-    const can_batch = (l.prefers_a8 or rows >= 2) and l.experts <= max_batch_experts and k.moe_batch != null and k.moe_batch_slots >= top_k;
+    const many = rows >= 2 and !l.solo;
+    const can_batch = (l.prefers_a8 or many) and l.experts <= max_batch_experts and k.moe_batch != null and k.moe_batch_slots >= top_k;
     if (l.prefers_a8 and !can_batch) return error.Tfq6ScratchNotReserved;
     const step_cap: usize = if (can_batch) @min(cap_rows, k.moe_batch_slots / top_k) else cap_rows;
     // x moves four elements at a time from each chunk's base (y's rows are whole multiples of 128)
@@ -385,7 +386,14 @@ pub fn launchMoe(
             }
         } else {
             const slots: u32 = @intCast(take * top_k);
-            {
+            // narrow experts fill few SMs: gate and up in their own blocks, the same sums (no change to any bit)
+            const act_elem: usize = if (act.fp32) 4 else 2;
+            const pre_off = std.mem.alignForward(usize, @as(usize, slots) * l.inter * act_elem, 256);
+            const narrow = (l.inter >> 7) * slots < 96 or (l.solo and l.split_gu);
+            const half = narrow and pre_off + @as(usize, slots) * 2 * l.inter * 4 <= act.elements * act_elem;
+            if (half) {
+                try launchGuHalf(k, stream, l, x_off, p_off, act.ptr, act.ptr + pre_off, slots, top_k, pick_stride, x_stride, mode, param0, param1, flags);
+            } else {
                 var a: launch_.Args = .{};
                 a.add(l.words);
                 a.add(l.scales);
@@ -427,6 +435,23 @@ pub fn launchMoe(
         }
         done += take;
     }
+}
+
+/// One-row gate and up as two blocks a row block (tf_tfq6_moe_gu_half), then the activation (tf_tfq6_moe_gu_finish).
+fn launchGuHalf(k: *const base.Kernels, stream: Stream, l: MoeLayer, x: u64, picks: u64, act: u64, pre: u64, slots: u32, top_k: u32, pick_stride: u32, x_stride: usize, mode: tfq6.MoeActMode, param0: f32, param1: f32, flags: u32) !void {
+    {
+        var a: launch_.Args = .{};
+        inline for (.{ l.words, l.scales, l.su_sv, l.metas, x, picks, pre }) |v| a.add(v);
+        inline for (.{ l.dims, l.inter, l.experts, top_k, pick_stride, @as(u32, @intCast(x_stride)), flags }) |v| a.add(v);
+        try launch_.launch(k.moe_gu_half, .{ .grid = .{ .x = l.inter >> 7, .y = slots, .z = 2 }, .block = .{ .x = 256 } }, stream, &a);
+    }
+    var a: launch_.Args = .{};
+    inline for (.{ l.su_sv, l.metas, picks, pre, act }) |v| a.add(v);
+    inline for (.{ l.inter, l.experts, top_k, pick_stride, @backingInt(mode) }) |v| a.add(v);
+    a.add(param0);
+    a.add(param1);
+    a.add(flags);
+    try launch_.launch(k.moe_gu_finish, .{ .grid = .{ .x = l.inter >> 7, .y = slots }, .block = .{ .x = 32 } }, stream, &a);
 }
 
 pub fn launchMoeErgo(

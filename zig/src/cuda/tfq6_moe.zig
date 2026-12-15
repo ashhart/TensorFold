@@ -32,6 +32,8 @@ pub const MoeLayer = struct {
     total_experts: u32 = 0,
     has_gate: bool = true,
     prefers_a8: bool = false,
+    solo: bool = false, // A16: every row on the one-row kernels, one launch (each row's bytes its own one-row call's)
+    split_gu: bool = false, // solo: gate and up in their own blocks at any row count, to fill the SMs (same sums)
 };
 
 /// Owning GPU allocation for one TFQ routed MoE layer (full or rank-sliced for EP-in-TP).
@@ -529,6 +531,7 @@ pub const planMoeDispatch = @import("tfq6_moe_plan.zig").planMoeDispatch;
 
 /// Launches 3-projection TFQ SwiGLU MoE (`solo M=1`, `mid-M TILE_BM=8`, `prefill TILE_BM=16`, or `A8 mma.sync.s8`).
 pub const launchMoe = @import("tfq6_moe_launch.zig").launchMoe;
+pub const ActivationWorkspace = @import("tfq6_moe_launch.zig").ActivationWorkspace;
 
 /// Launches 2-projection Ergo TFQ MoE (`up_relu2` -> `down` -> per-expert RMSNorm + FP32 weighted top-k sum).
 pub const launchMoeErgo = @import("tfq6_moe_launch.zig").launchMoeErgo;
