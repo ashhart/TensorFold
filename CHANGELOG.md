@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek V4.1 Metal 4x1M KV pool admission & Engram cleanup (carries #8063):** Harden 4x1M KV pool admission, weight residency limits, and Engram table cleanup while preserving fixed `--parallel` precedence over `TF_DSV41_SLOTS`. Thanks to @EugeneClaw.
+
 - **CUDA unit SASS `max_sm` build parity (carries #8246):** Aligns `cuda_unit_sass.py` and `cuda_sass_identity.py` with `cuda_fatbin.zig`'s `[min_sm, max_sm]`, `sm_70` flag, and empty-image rules.
 
 - **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
