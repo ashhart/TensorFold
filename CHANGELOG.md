@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in fail-closed CUDA peer-fabric round-trip verification scaffolding (`TF_CUDA_PEER_FABRIC_ROUNDTRIP_VERIFY`).
+
 - **Metal EXL3 partial pipeline unwind:** Releases already-built EXL3 matvec pipelines on mid-initialization failure instead of leaking Metal pipeline objects.
 
 
