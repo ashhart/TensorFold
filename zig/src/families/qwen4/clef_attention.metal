@@ -8,8 +8,27 @@ struct Args {
 };
 inline float bf(float x) { return float(bfloat(x)); }
 
+// Match the CUDA sinf/cosf range reduction and polynomials for Clef-2's
+// bounded rotary angles. A one-ULP change can cross the BF16 midpoint.
+inline float2 rotary_pair(float angle) {
+    float q = rint(angle * as_type<float>(0x3f22f983u));
+    float x = fma(q, as_type<float>(0xbfc90fdau), angle);
+    x = fma(q, as_type<float>(0xb3a22168u), x);
+    x = fma(q, as_type<float>(0xa7c234c5u), x);
+    float z = x*x;
+    float s = fma(as_type<float>(0xb94d4153u), z, as_type<float>(0x3c0885e4u));
+    s = fma(s, z, as_type<float>(0xbe2aaaa8u));
+    s = fma(s, z*x, x);
+    float c = fma(as_type<float>(0x37cbac00u), z, as_type<float>(0xbab607edu));
+    c = fma(c, z, as_type<float>(0x3d2aaabbu));
+    c = fma(c, z, as_type<float>(0xbeffffffu));
+    c = fma(c, z, 1.0f);
+    float2 cs = (int(q) & 1) ? float2(-s, c) : float2(c, s);
+    return (int(q) & 2) ? -cs : cs;
+}
+
 // Each SIMD lane handles four adjacent components, plus their second half for Q and K.
-template<uint D>
+template<uint D, bool key = false>
 inline bfloat norm_rope(float x, float gamma, uint d, uint row, uint position,
                         constant int *pos3, constant float *rope, constant Args &a,
                         threadgroup float *tmp) {
@@ -18,12 +37,14 @@ inline bfloat norm_rope(float x, float gamma, uint d, uint row, uint position,
     if (d < 32) {
         uint j = 4*d;
         float t = tmp[j] + tmp[j+1] + tmp[j+2] + tmp[j+3];
-        if (D == 256) {
+        if (key && a.record_rows < 8) {
+            t += tmp[j+128] + tmp[j+129] + tmp[j+130] + tmp[j+131];
+        } else if (D == 256) {
             t = (tmp[j]+tmp[j+128]) + (tmp[j+1]+tmp[j+129])
               + (tmp[j+2]+tmp[j+130]) + (tmp[j+3]+tmp[j+131]);
         }
         for (ushort step = 16; step; step >>= 1) t += simd_shuffle_down(t, step);
-        if (d == 0) tmp[D] = precise::rsqrt(t / float(D) + 1.0e-6f);
+        if (d == 0) tmp[D] = clef_rsqrt(t / float(D) + 1.0e-6f);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float n = bf((x * tmp[D]) * gamma);
@@ -32,9 +53,9 @@ inline bfloat norm_rope(float x, float gamma, uint d, uint row, uint position,
     if (d >= 64) return bfloat(n);
     uint i = d % 32;
     float pos = a.vision ? float(pos3[row*3 + i%3]) : float(position);
-    float angle = pos * rope[3+i];
+    float2 cs = rotary_pair(pos * rope[3+i]);
     float other = d < 32 ? -tmp[d^32] : tmp[d^32];
-    return bfloat(bf(n * bf(precise::cos(angle))) + bf(other * bf(precise::sin(angle))));
+    return bfloat(bf(n * bf(cs.x)) + bf(other * bf(cs.y)));
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]]
@@ -52,7 +73,7 @@ void clef_qsa_prep(device const bfloat *proj [[buffer(0)]], device const float *
         q[(r*16+head)*256+d] = norm_rope<256>(float(p[head*512+d]), qw[d], d, r, pos, pos3, rope, a, tmp);
     } else if (head < 18) {
         uint j = (head-16)*256+d;
-        k[pos*512+j] = norm_rope<256>(float(p[8192+j]), kw[d], d, r, pos, pos3, rope, a, tmp);
+        k[pos*512+j] = norm_rope<256, true>(float(p[8192+j]), kw[d], d, r, pos, pos3, rope, a, tmp);
         v[pos*512+j] = p[8704+j];
     } else {
         // All 256 lanes participate in the barriers even for 128-wide index vectors.
@@ -80,18 +101,25 @@ void clef_qsa_pool(device const bfloat *ik [[buffer(0)]], device const float *kw
 [[kernel, max_total_threads_per_threadgroup(256)]]
 void clef_qsa_scores(device const bfloat *q [[buffer(0)]], device const bfloat *pool [[buffer(1)]],
                      device float *scores [[buffer(2)]], constant Args &a [[buffer(3)]],
-                     uint2 group [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
-                     uint lane [[thread_index_in_simdgroup]]) {
-    uint r = group.y, block = group.x*8 + sg, complete = (a.start + r + 1) / 4;
+                     uint2 pos [[thread_position_in_grid]]) {
+    uint r = pos.y, block = pos.x, complete = (a.start + r + 1) / 4;
     if (complete <= 512 || block >= complete) return;
-    uint off = lane*4;
-    float4 k = float4(*(device const bfloat4*)(pool + block*128 + off));
     float sum = 0;
     for (uint h = 0; h < 4; ++h) {
-        float4 x = float4(*(device const bfloat4*)(q + r*512 + h*128 + off));
-        sum += max(0.0f, bf(simd_sum(dot(x,k))));
+        device const ushort *x = (device const ushort *)(q + r*512 + h*128);
+        device const ushort *k = (device const ushort *)(pool + block*128);
+        float dot_product = 0;
+        for (uint i = 0; i < 128; i += 16) {
+            ushort left[16], right[16];
+            for (uint t = 0; t < 16; ++t) {
+                left[t] = x[i+t];
+                right[t] = k[i+t];
+            }
+            dot_product = mma<16>(dot_product, left, right);
+        }
+        sum += max(0.0f, bf(dot_product));
     }
-    if (!lane) scores[r*a.score_stride+block] = sum * 0.08838834764831844f;
+    scores[r*a.score_stride+block] = sum * 0.08838834764831844f;
 }
 
 // Use absolute 128-key tiles, retaining the running max and denominator in FP32.
@@ -113,20 +141,31 @@ void clef_qsa_sdpa(device const bfloat *q [[buffer(0)]], device const bfloat *ke
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     uint base = (r*16+h)*256;
-    float4 q0 = float4(*(device const bfloat4*)(q+base+lane*8));
-    float4 q1 = float4(*(device const bfloat4*)(q+base+lane*8+4));
-    threadgroup float score[128], prob[128], denom_part[4], high;
+    // Both dot products in the CUDA attention tile use m16n8k8. Keep
+    // successive groups of eight in order, including across tile boundaries.
+    threadgroup ushort query[256], prob[128];
+    query[d] = as_type<ushort>(q[base+d]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup float score[128], denom_part[4], high;
     float top = -INFINITY, total = 0, running = 0;
     for (uint start = 0; start < end; start += 128) {
-        for (uint i = sg; i < 128; i += 8) {
-            uint j = start+i;
+        if (d < 128) {
+            uint j = start+d;
             float s = -INFINITY;
             if (j < end && (complete <= 512 || j/4 >= complete || selected[j/4])) {
-                device const bfloat *k = keys + j*512 + kv + lane*8;
-                float4 k0 = float4(*(device const bfloat4*)k), k1 = float4(*(device const bfloat4*)(k+4));
-                s = simd_sum(dot(q0,k0)+dot(q1,k1)) * (0.0625f * 1.4426950408889634f);
+                device const bfloat *k = keys + j*512 + kv;
+                float acc = 0;
+                for (uint i = 0; i < 256; i += 8) {
+                    ushort x[8], y[8];
+                    for (uint t = 0; t < 8; ++t) {
+                        x[t] = query[i+t];
+                        y[t] = as_type<ushort>(k[i+t]);
+                    }
+                    acc = mma<8>(acc, x, y);
+                }
+                s = acc * (0.0625f * 1.4426950408889634f);
             }
-            if (!lane) score[i] = s;
+            score[d] = s;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (!sg) {
@@ -137,22 +176,28 @@ void clef_qsa_sdpa(device const bfloat *q [[buffer(0)]], device const bfloat *ke
             float part = 0;
             for (uint j=0; j<8; ++j) {
                 uint i = first+(j/2)*8+j%2;
-                float e = precise::exp2(score[i] - (next == -INFINITY ? 0.0f : next));
+                float e = clef_ex2(score[i] - (next == -INFINITY ? 0.0f : next));
                 part += e;
-                if (lane < 16) prob[i]=bf(e);
+                if (lane < 16) prob[i] = as_type<ushort>(bfloat(e));
             }
             part += simd_shuffle_xor(part, 1);
             part += simd_shuffle_xor(part, 2);
             if (lane < 16 && !(lane%4)) denom_part[lane/4]=part;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        float rescale = high > top ? precise::exp2(top-high) : 1.0f;
+        float rescale = high > top ? clef_ex2(top-high) : 1.0f;
         total *= rescale;
         for (uint k=0; k<4; ++k) total += denom_part[k];
         top = high;
         float tile = 0;
-        for (uint i=0; i<min(128u, end-start); ++i) {
-            if (prob[i] != 0.0f) tile = fma(prob[i], float(values[(start+i)*512+kv+d]), tile);
+        for (uint i = 0; i < min(128u, end-start); i += 8) {
+            ushort x[8], y[8];
+            for (uint t = 0; t < 8; ++t) {
+                uint j = start+i+t;
+                x[t] = prob[i+t];
+                y[t] = j < end ? as_type<ushort>(values[j*512+kv+d]) : 0;
+            }
+            tile = mma<8>(tile, x, y);
         }
         // A causal prefix can finish before the final tile of the record.
         // Later masked tiles contribute zero, with the reciprocal applied only at the end.
@@ -167,7 +212,7 @@ void clef_qsa_sdpa(device const bfloat *q [[buffer(0)]], device const bfloat *ke
     float y = bf(running);
     if (a.gated) {
         float g = float(proj[r*9856+h*512+256+d]);
-        y *= bf(1.0f / (1.0f + precise::exp(-g)));
+        y *= bf(1.0f / (1.0f + clef_expf(-g)));
     }
     out[base+d] = bfloat(y);
 }

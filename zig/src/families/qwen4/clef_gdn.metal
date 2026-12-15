@@ -1,6 +1,7 @@
 // Clef-2's chunked Gated DeltaNet. One command sequence processes one tile.
 // Work is head-major except the packed projections and returned activations.
 #include <metal_stdlib>
+#pragma clang fp contract(off)
 using namespace metal;
 
 constant constexpr uint rows = 64, heads = 32, dim = 128, channels = 8192, stride = 12352;
@@ -16,7 +17,8 @@ struct Tile {
 static_assert(sizeof(Tile) <= 6 * 1024 * 1024, "delta scratch exceeds admission");
 
 inline float bf(float x) { return float(bfloat(x)); }
-inline float sig(float x) { return 1.0f / (1.0f + precise::exp(-x)); }
+inline ushort bits16(float x) { return as_type<ushort>(bfloat(x)); }
+inline float sig(float x) { return 1.0f / (1.0f + clef_expf(-x)); }
 inline float sum32(float s) {
     for (ushort d = 16; d; d >>= 1) s += simd_shuffle_down(s, d);
     return simd_broadcast(s, 0u);
@@ -26,9 +28,23 @@ inline float squares(float4 v) {
     for (uint i = 0; i < 4; ++i) s = fma(v[i], v[i], s);
     return sum32(s);
 }
+// Positive log1p for the softplus in Clef's decay. Match the CUDA
+// range reduction at powers of two (round the initial addition down).
 inline float plus_log(float x) {
     float u = 1.0f + x;
-    return u == 1.0f ? x : x * (precise::log(u) / (u - 1.0f));
+    float err = x >= 1.0f ? (u-x)-1.0f : (u-1.0f)-x;
+    uint bits = as_type<uint>(u) - uint(err > 0.0f);
+    uint shift = (bits - 0x3f400000u) & 0xff800000u;
+    float r = fma(as_type<float>(0x40800000u-shift),0.25f,-1.0f) + as_type<float>(as_type<uint>(x)-shift);
+    float p = fma(r,as_type<float>(0xbd39bf78u),as_type<float>(0x3dd80012u));
+    p = fma(p,r,as_type<float>(0xbe0778e0u));
+    p = fma(p,r,as_type<float>(0x3e146475u));
+    p = fma(p,r,as_type<float>(0xbe2a68ddu));
+    p = fma(p,r,as_type<float>(0x3e4caf9eu));
+    p = fma(p,r,as_type<float>(0xbe800042u));
+    p = fma(p,r,as_type<float>(0x3eaaaae6u));
+    p = fma(p,r,-0.5f);
+    return fma(float(shift >> 23),as_type<float>(0x3f317218u),fma(r*p,r,r));
 }
 
 // args.x = actual rows in this tile. args.y = total rows in the request.
@@ -41,7 +57,7 @@ kernel void clef_gdn_decay(device Tile &t [[buffer(0)]], constant uint2 &args [[
     float decay = 0.0f;
     if (i < args.x) {
         const float x = float(p[i * stride + 12320 + h]) + dt[h];
-        decay = -precise::exp(rate[h]) * (x > 20.0f ? x : plus_log(precise::exp(x)));
+        decay = -clef_expf(rate[h]) * (x > 20.0f ? x : plus_log(clef_expf(x)));
         t.beta[h * rows + i] = bf(sig(float(p[i * stride + 12288 + h])));
     }
     g[i] = decay;
@@ -65,7 +81,7 @@ inline float conv(device const bfloat *p, device const bfloat *tail, device cons
     float s = 0;
     for (uint j = 0; j < 4; ++j) s = fma(history(p, tail, i + j, c), cw[4 * c + j], s);
     const float u = bf(s);
-    return bf(u / (1.0f + precise::exp(-u)));
+    return bf(u / (1.0f + clef_expf(-u)));
 }
 
 kernel void clef_gdn_prepare(device Tile &t [[buffer(0)]], constant uint2 &args [[buffer(1)]],
@@ -89,7 +105,7 @@ kernel void clef_gdn_prepare(device Tile &t [[buffer(0)]], constant uint2 &args 
             }
         }
     }
-    const float iq = precise::rsqrt(squares(q) + 1e-6f), ik = precise::rsqrt(squares(k) + 1e-6f);
+    const float iq = clef_rsqrt(squares(q) + 1e-6f), ik = clef_rsqrt(squares(k) + 1e-6f);
     for (uint j = 0; j < 4; ++j) {
         const uint at = r * dim + lane * 4 + j;
         t.q[at] = q[j] * iq * 0.08838834764831845f;
@@ -100,25 +116,25 @@ kernel void clef_gdn_prepare(device Tile &t [[buffer(0)]], constant uint2 &args 
 
 // The first product rounds beta*K before contraction. Both round before decay.
 kernel void clef_gdn_pairs(device Tile &t [[buffer(0)]], constant uint2 &args [[buffer(1)]],
-                          uint tid [[thread_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-    const uint pair = tid / 32, col = pair % args.x, row = pair / args.x;
+                          uint pair [[thread_position_in_grid]]) {
+    const uint col = pair % args.x, row = pair / args.x;
     const uint h = row / args.x, i = row % args.x;
-    if (col > i) return;
+    if (h >= heads || col > i) return;
     const uint r = h * rows + i, c = h * rows + col;
     float gram = 0.0f, local = 0.0f;
-    for (uint j = 0; j < 4; ++j) {
-        const uint d = lane * 4 + j;
-        const float key = bf(t.k[c * dim + d]);
-        gram = fma(bf(t.k[r * dim + d] * t.beta[r]), key, gram);
-        local = fma(bf(t.q[r * dim + d]), key, local);
+    for (uint d = 0; d < dim; d += 16) {
+        ushort kb[16], key[16], query[16];
+        for (uint j = 0; j < 16; ++j) {
+            key[j] = bits16(t.k[c * dim + d + j]);
+            kb[j] = bits16(t.k[r * dim + d + j] * t.beta[r]);
+            query[j] = bits16(t.q[r * dim + d + j]);
+        }
+        gram = mma16(gram, kb, key);
+        local = mma16(local, query, key);
     }
-    gram = sum32(gram);
-    local = sum32(local);
-    if (!lane) {
-        const float scale = precise::exp(t.cum[r] - t.cum[c]);
-        t.system[r * rows + col] = bf(gram) * scale;
-        t.local[r * rows + col] = bfloat(bf(local) * scale);
-    }
+    const float scale = clef_expf(t.cum[r] - t.cum[c]);
+    t.system[r * rows + col] = bf(gram) * scale;
+    t.local[r * rows + col] = bfloat(bf(local) * scale);
 }
 
 // Forward substitution on both FP32 right-hand sides of the same unit-lower matrix.
@@ -130,9 +146,17 @@ kernel void clef_gdn_solve(device Tile &t [[buffer(0)]], constant uint2 &args [[
     float2 solved[rows];
     for (uint i = 0; i < args.x; ++i) {
         const uint r = base + i, at = r * dim + d;
-        const float left = precise::exp(t.cum[r]), right = precise::exp(end - t.cum[r]);
+        const float left = clef_expf(t.cum[r]), right = clef_expf(end - t.cum[r]);
         float2 rhs(t.u[at], t.k[at] * t.beta[r] * left);
-        for (uint j = 0; j < i; ++j) rhs = fma(float2(-t.system[r * rows + j]), solved[j], rhs);
+        // cuBLAS StrsmBatched subtracts each completed 8-row product once, then solves the diagonal block.
+        const uint diagonal = i & ~7u;
+        for (uint base_col = 0; base_col < diagonal; base_col += 8) {
+            float2 product(0.0f);
+            for (uint j = base_col; j < base_col + 8; ++j)
+                product = fma(float2(t.system[r * rows + j]), solved[j], product);
+            rhs -= product;
+        }
+        for (uint j = diagonal; j < i; ++j) rhs = fma(float2(-t.system[r * rows + j]), solved[j], rhs);
         solved[i] = rhs;
         t.u[at] = rhs.x;
         t.read[at] = bf(rhs.y);
@@ -144,23 +168,23 @@ kernel void clef_gdn_solve(device Tile &t [[buffer(0)]], constant uint2 &args [[
 // The carried FP32 state is [head, value, key]. Both reads see the same BF16 snapshot.
 kernel void clef_gdn_correct(device Tile &t [[buffer(0)]], constant uint2 &args [[buffer(1)]],
                             device const float *s [[buffer(2)]],
-                            uint tid [[thread_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-    const uint idx = tid / 32, v = idx % dim, row = idx / dim;
+                            uint idx [[thread_position_in_grid]]) {
+    const uint v = idx % dim, row = idx / dim;
     const uint h = row / args.x, r = h * rows + row % args.x;
     float past = 0.0f, change = 0.0f;
-    for (uint j = 0; j < 4; ++j) {
-        const uint d = lane * 4 + j;
-        const float state = bf(s[(h * dim + v) * dim + d]);
-        change = fma(t.read[r * dim + d], state, change);
-        past = fma(t.q[r * dim + d], state, past);
+    for (uint d = 0; d < dim; d += 16) {
+        ushort read[16], query[16], state[16];
+        for (uint j = 0; j < 16; ++j) {
+            state[j] = bits16(s[(h * dim + v) * dim + d + j]);
+            read[j] = bits16(t.read[r * dim + d + j]);
+            query[j] = bits16(t.q[r * dim + d + j]);
+        }
+        change = mma16(change, read, state);
+        past = mma16(past, query, state);
     }
-    change = sum32(change);
-    past = sum32(past);
-    if (!lane) {
-        const uint at = r * dim + v;
-        t.past[at] = bfloat(past);
-        t.u[at] = bf(t.u[at] - bf(change));
-    }
+    const uint at = r * dim + v;
+    t.past[at] = bfloat(past);
+    t.u[at] = bf(t.u[at] - bf(change));
 }
 
 kernel void clef_gdn_finish(device Tile &t [[buffer(0)]], constant uint2 &args [[buffer(1)]],
@@ -169,12 +193,20 @@ kernel void clef_gdn_finish(device Tile &t [[buffer(0)]], constant uint2 &args [
                            uint lane [[thread_index_in_simdgroup]]) {
     const uint h = group / args.x, i = group % args.x, r = h * rows + i;
     float4 y(0.0f);
-    for (uint j = 0; j <= i; ++j) {
-        const float a = float(t.local[r * rows + j]);
-        for (uint k = 0; k < 4; ++k) y[k] = fma(a, t.u[(h * rows + j) * dim + lane * 4 + k], y[k]);
+    for (uint j = 0; j <= i; j += 16) {
+        ushort a[16], b[16];
+        for (uint p = 0; p < 16; ++p) {
+            a[p] = j + p <= i ? as_type<ushort>(t.local[r * rows + j + p]) : 0;
+        }
+        for (uint k = 0; k < 4; ++k) {
+            for (uint p = 0; p < 16; ++p) {
+                b[p] = j + p <= i ? bits16(t.u[(h * rows + j + p) * dim + lane * 4 + k]) : 0;
+            }
+            y[k] = mma16(y[k], a, b);
+        }
     }
     for (uint k = 0; k < 4; ++k) y[k] = bf(float(t.past[r * dim + lane * 4 + k]) + bf(y[k]));
-    const float inv = precise::rsqrt(squares(y) / float(dim) + 1e-6f);
+    const float inv = clef_rsqrt(squares(y) / float(dim) + 1e-6f);
     for (uint k = 0; k < 4; ++k) {
         const uint d = lane * 4 + k, col = h * dim + d;
         const float weighted = bf(gamma[d] * bf(y[k] * inv));
@@ -188,10 +220,15 @@ kernel void clef_gdn_carry(device Tile &t [[buffer(0)]], constant uint2 &args [[
     const uint h = group / dim, d = group % dim;
     const uint at = (h * dim + v) * dim + d;
     float change = 0;
-    for (uint i = 0; i < args.x; ++i) {
-        const uint r = (h * rows + i) * dim;
-        change = fma(t.k[r + d], t.u[r + v], change);
+    for (uint i = 0; i < args.x; i += 16) {
+        ushort a[16], b[16];
+        for (uint j = 0; j < 16; ++j) {
+            const uint r = (h * rows + i + j) * dim;
+            a[j] = i + j < args.x ? bits16(t.k[r + d]) : 0;
+            b[j] = i + j < args.x ? bits16(t.u[r + v]) : 0;
+        }
+        change = mma16(change, a, b);
     }
-    const float faded = s[at] * precise::exp(t.cum[(h + 1) * rows - 1]);
+    const float faded = s[at] * clef_expf(t.cum[(h + 1) * rows - 1]);
     next[at] = faded + bf(change);
 }

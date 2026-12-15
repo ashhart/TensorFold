@@ -279,6 +279,7 @@ pub fn Gpu(comptime M: type) type {
             return .{ .buffer = b, .len = b.length() };
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
+            if (comptime has_clef) if (g.clef) |*k| return k.linear(try g.encoder(), w, x, y, 0);
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
@@ -305,6 +306,15 @@ pub fn Gpu(comptime M: type) type {
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;
         }
         pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
+            if (comptime has_clef) if (g.clef) |*k| {
+                var col: usize = 0;
+                for (matrices) |w| {
+                    try k.linear(try g.encoder(), w, x, out, col);
+                    col += @intCast(w.params.n);
+                }
+                if (col != out.width) return error.Clef2MetalShape;
+                return true;
+            };
             return if (comptime Bf16 != void) fast_ops.projectPacked(g, matrices, x, out) else false;
         }
         pub fn hcFused(g: *Self, hc: Model.Hc, h: Tensor, normed: Tensor, low: Tensor, mixed: Tensor, inject_out: ?Tensor, eps: f32) !bool {
@@ -357,6 +367,7 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub fn hcActivation(g: *Self, x: Tensor, y: Tensor, streams: usize, injection: bool) !void {
+            if (comptime has_clef) if (g.clef) |*k| return k.activate(try g.encoder(), x, x, y, @intFromBool(injection));
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const n = @min(@as(usize, 128), x.rows - from);
@@ -383,6 +394,7 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub fn swiglu(g: *Self, gate: Tensor, up: Tensor, y: Tensor) !void {
+            if (comptime has_clef) if (g.clef) |*k| return k.activate(try g.encoder(), gate, up, y, 2);
             var from: usize = 0;
             while (from < gate.rows) : (from += 128) {
                 const n = @min(@as(usize, 128), gate.rows - from);

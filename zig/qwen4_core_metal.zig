@@ -4,6 +4,7 @@ const owner = @import("owner");
 pub const checkpoint = owner.checkpoint_host;
 pub const Checkpoint = checkpoint.Checkpoint;
 pub const safetensors = owner.safetensors;
+pub const joint_schema = owner.joint_schema;
 pub const quant = owner.quant;
 pub const exl3_format = owner.exl3_format;
 pub const exl3_load = owner.exl3_load;
