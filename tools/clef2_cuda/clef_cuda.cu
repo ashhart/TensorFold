@@ -35,6 +35,60 @@ __global__ void cast(const float* x,B* y){
 }
 
 }
+// A tower result borrowed for this forward only. Its rows are contiguous BF16 on the current device.
+struct Vision {
+    const B* rows;
+    int count;
+    const int32_t* pos3;
+    int end, delta;
+    static bool pad(uint32_t id){return id==248056 || id==248057;}
+
+    void check(const uint32_t* ids,int n) const {
+        if(!rows || !pos3 || count<=0 || count>n || end<=0 || end>=n || delta>0 || delta<=-end)
+            throw std::runtime_error("Invalid Clef vision frame");
+        int matched=0,last=0;
+        for(int i=0;i<n;i++){
+            if(!pad(ids[i]))continue;
+            if(i==0 || i+1>=n || (ids[i-1]!=ids[i] && ids[i-1]!=248053) ||
+                (ids[i+1]!=ids[i] && ids[i+1]!=248054))throw std::runtime_error("Unframed image pad");
+            matched++;
+            last=i+1;
+        }
+        if(matched!=count || last!=end)throw std::runtime_error("Unmatched image rows");
+        for(int i=0;i<3*end;i++)
+            if(pos3[i]<0 || pos3[i]>=end+delta)throw std::runtime_error("Invalid Clef position");
+    }
+
+    // Permute the registered kernel's BF16 pairs once per record, reusing the embedding staging area.
+    B* positions(Ctx& c,B* staging,int n) const {
+        auto* cs=c.alloc<B>(n*64);
+        full_attn::rotary<<<(n+7)/8,256>>>(cs,n);
+        CUDA_TRY(cudaGetLastError());
+        CUDA_TRY(cudaMemcpy(staging,cs,n*64*sizeof(B),cudaMemcpyDeviceToHost));
+        B* mapped=staging+n*64;
+        for(int i=0;i<n;i++){
+            // Interleaved M-RoPE has 11 temporal, 11 height and 10 width frequencies.
+            for(int j=0;j<32;j++){
+                const int pos=i<end?pos3[i*3+j%3]:i+delta;
+                std::memcpy(mapped+i*64+j*2,staging+pos*64+j*2,2*sizeof(B));
+            }
+        }
+        CUDA_TRY(cudaMemcpy(cs,mapped,n*64*sizeof(B),cudaMemcpyHostToDevice));
+        return cs;
+    }
+
+    void inject(const uint32_t* ids,B* x) const {
+        int row=0;
+        for(int i=0;i<end;){
+            if(!pad(ids[i])){i++;continue;}
+            const int begin=i;
+            while(i<end && pad(ids[i]))i++;
+            CUDA_TRY(cudaMemcpy(x+begin*2048,rows+row*2048,(i-begin)*4096,cudaMemcpyDeviceToDevice));
+            row+=i-begin;
+        }
+    }
+};
+
 struct Model {
     Table table;
     Ctx c;
@@ -46,8 +100,9 @@ struct Model {
         c.rewind(0);
         busy=false;
     }
-    B* forward(const uint32_t* ids,int n,Trace trace){
+    B* forward(const uint32_t* ids,int n,Trace trace,const Vision* vision){
         if(!ids || n<=0 || n>8192 || busy)throw std::runtime_error("Invalid Clef-2 record");
+        if(vision)vision->check(ids,n);
         c.reserve((64ull<<20)+size_t(n)*(192ull<<10));
         busy=true;
         auto* result=c.alloc<B>(n*2048);
@@ -56,7 +111,6 @@ struct Model {
         auto* x=c.alloc<B>(n*2048);
         auto* b=c.alloc<B>(n*2048);
         auto* coeff=c.alloc<B>(n*4);
-        const auto start=c.mark();
         auto show=[&](int layer,const char* stage,void* p,int width,bool fp32){
             if(trace)trace(layer,stage,p,int64_t(n)*width,fp32);
         };
@@ -64,13 +118,18 @@ struct Model {
         const auto& words=root.get("embed_tokens.weight");
         if(words.dtype!=0 || words.count!=248320ull*2048)throw std::runtime_error("Invalid embedding");
         std::vector<B> staging(n*2048);
+        const B* cs=vision ? vision->positions(c,staging.data(),n) : nullptr;
+        const auto start=c.mark();
         for(int i=0;i<n;i++){
             if(ids[i]>=248320)throw std::runtime_error("Token out of range");
+            if(vision && Vision::pad(ids[i]))continue;
             const auto* row=static_cast<const B*>(words.ptr)+size_t(ids[i])*2048;
             if(words.location==0)std::memcpy(staging.data()+i*2048,row,4096);
             else CUDA_TRY(cudaMemcpy(staging.data()+i*2048,row,4096,cudaMemcpyDefault));
         }
         CUDA_TRY(cudaMemcpy(x,staging.data(),n*4096,cudaMemcpyHostToDevice));
+        // Only the input embeddings change. Layer 1's PLE still consumes the original placeholder ids.
+        if(vision)vision->inject(ids,x);
         residual::embed<<<n*32,256>>>(x,h);
         for(int layer=0;layer<40;layer++){
             const Weights w{table,"layers."+std::to_string(layer)+"."};
@@ -95,7 +154,7 @@ struct Model {
                 c.rewind(start);
             };
             project("attn_hyper_connection.","a");
-            if(layer%4==3)attention(c,w,x,b,n);
+            if(layer%4==3)attention(c,w,x,b,n,cs);
             else delta(c,w,x,b,n);
             c.rewind(start);
             show(layer,"b",b,2048,false);
@@ -210,12 +269,12 @@ extern "C" int clef_bind(Model* m,const char* key,int64_t length,void* ptr,
             throw std::runtime_error("Duplicate parameter");
     });
 }
-extern "C" int clef_forward(Model* m,const uint32_t* ids,int64_t n,void** out,Trace trace) noexcept{
+static int run(Model* m,const uint32_t* ids,int64_t n,void** out,Trace trace,const Vision* vision) noexcept{
     return protect([&]{
         if(!m||!out||!ids||n<1||n>8192||m->busy)throw std::runtime_error("Invalid record");
         *out=nullptr;
         try{
-            *out=m->forward(ids,int(n),trace);
+            *out=m->forward(ids,int(n),trace,vision);
         }catch(...){
             // Drain the default stream on failure before Zig releases scratch or borrowed weights.
             if(m->busy && cudaStreamSynchronize(nullptr)!=cudaSuccess){
@@ -228,5 +287,13 @@ extern "C" int clef_forward(Model* m,const uint32_t* ids,int64_t n,void** out,Tr
             throw;
         }
     });
+}
+extern "C" int clef_forward(Model* m,const uint32_t* ids,int64_t n,void** out,Trace trace) noexcept{
+    return run(m,ids,n,out,trace,nullptr);
+}
+extern "C" int clef_forward_vision_v1(Model* m,const uint32_t* ids,int64_t n,void** out,Trace trace,
+        const B* rows,int count,const int32_t* pos3,int end,int delta) noexcept{
+    const Vision vision{rows,count,pos3,end,delta};
+    return run(m,ids,n,out,trace,&vision);
 }
 }
