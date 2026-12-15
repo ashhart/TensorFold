@@ -47,7 +47,8 @@ pub fn costElemBytes(width: params.Width) usize {
 }
 
 pub fn sramExactIndex(halves: u16) ?usize {
-    return if (halves >= 8 and halves <= 16 and (halves & 1) == 0) (halves - 8) / 2 else null;
+    if (halves == 4) return 0;
+    return if (halves >= 8 and halves <= 16 and (halves & 1) == 0) 1 + (halves - 8) / 2 else null;
 }
 
 pub fn encodeFwhtRows(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, src: mtl.Buffer, dst: mtl.Buffer, scale_buf: mtl.Buffer, k: usize, n: usize, mode: u32) void {
@@ -121,7 +122,7 @@ pub fn dispatchViterbi(
         enc.setBuffer(trellis, 0, 2);
         enc.setBuffer(pred_buf, 0, 3);
         enc.setValue(args, 4);
-        enc.dispatchGroups(.{ .width = args.batch_tiles }, .{ .width = 256 });
+        enc.dispatchGroups(.{ .width = args.batch_tiles }, .{ .width = if (args.halves == 4) 1024 else 256 });
         return;
     }
     enc.setPipeline(if (args.halves > 8) pipes.viterbi_tiles_f32 else pipes.viterbi_tiles);

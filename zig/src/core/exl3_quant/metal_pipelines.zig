@@ -9,7 +9,7 @@ pub const Pipelines = struct {
     fwht_cols: mtl.Pipeline,
     viterbi_tiles: mtl.Pipeline,
     viterbi_tiles_f32: mtl.Pipeline,
-    viterbi_sram: [5]mtl.Pipeline,
+    viterbi_sram: [6]mtl.Pipeline,
     viterbi_fast: mtl.Pipeline,
     viterbi_beam: [7]mtl.Pipeline,
     viterbi_fast_ge4: mtl.Pipeline,
@@ -36,10 +36,10 @@ pub const Pipelines = struct {
         const viterbi_tiles_f32 = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_tiles_f32", false);
         errdefer viterbi_tiles_f32.deinit();
         const sram_names = [_][:0]const u8{
-            "tf_exl3q_viterbi_sram_k4", "tf_exl3q_viterbi_sram_k5", "tf_exl3q_viterbi_sram_k6",
-            "tf_exl3q_viterbi_sram_k7", "tf_exl3q_viterbi_sram_k8",
+            "tf_exl3q_viterbi_sram_k2", "tf_exl3q_viterbi_sram_k4", "tf_exl3q_viterbi_sram_k5",
+            "tf_exl3q_viterbi_sram_k6", "tf_exl3q_viterbi_sram_k7", "tf_exl3q_viterbi_sram_k8",
         };
-        var viterbi_sram: [5]mtl.Pipeline = undefined;
+        var viterbi_sram: [6]mtl.Pipeline = undefined;
         var built_sram: usize = 0;
         errdefer for (viterbi_sram[0..built_sram]) |p| p.deinit();
         for (sram_names, 0..) |nm, i| {
