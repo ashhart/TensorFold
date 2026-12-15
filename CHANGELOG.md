@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **SealKV Phase 2 trellis codec (refs #7928):** Add dormant trellis quantization host contract and exhaustive unit verification suite.
+
 - **Streamed pre-head context refusal HTTP 400 JSON (Fixes #7279):** `/v1/chat/completions` and `/v1/completions` now return a proper HTTP 400 JSON error when a streamed request exceeds context before SSE headers are written.
 
 - **DeepSeek-V4.1 MLA chunk-split keys contract:** Add additive bit-exact chunk-split keys contract and host parity suite.
