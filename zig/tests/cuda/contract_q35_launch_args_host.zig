@@ -409,15 +409,13 @@ test "Qwen3.5 prompt tiles predicate padded rows against the actual forward tota
     defer a.free(common);
     const qwen = try std.Io.Dir.cwd().readFileAlloc(io, "zig/kernels/cuda/qwen35.cu", a, .limited(8 << 20));
     defer a.free(qwen);
-    const gdn = try std.Io.Dir.cwd().readFileAlloc(io, "zig/kernels/cuda/qwen35_gdn.cuh", a, .limited(1 << 20));
-    defer a.free(gdn);
     const int8 = try std.Io.Dir.cwd().readFileAlloc(io, "zig/kernels/cuda/w4a8_prefill.cu", a, .limited(4 << 20));
     defer a.free(int8);
 
     // Qwen3.5 row kernels return when their block's row reaches P[2] (the forward's total).
     try std.testing.expect(std.mem.indexOf(u8, common, "return P != nullptr && m >= P[2];") != null);
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.x)) return;") != null);
-    try std.testing.expect(std.mem.indexOf(u8, gdn, "if (past_rows(P, w)) return;") != null); // gdn_pre
+    try std.testing.expect(try @import("q35_gdn_definitions.zig").has(io, a, "if (past_rows(P, w)) return;")); // gdn_pre
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.z)) return;") != null);
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.x / heads)) return;") != null);
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.y)) return;") != null);
@@ -472,37 +470,13 @@ const PdlGuard = struct {
     }
 };
 
-/// `src` with each `#if TF_Q35_TABLE` block's branch for `table` kept and the other dropped.
-fn tableBranch(a: std.mem.Allocator, src: []const u8, table: bool) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var keep = true;
-    var lines = std.mem.splitScalar(u8, src, '\n');
-    while (lines.next()) |line| {
-        const l = std.mem.trim(u8, line, " \t");
-        if (std.mem.eql(u8, l, "#if TF_Q35_TABLE")) keep = table else if (std.mem.eql(u8, l, "#else")) keep = !keep else if (std.mem.eql(u8, l, "#endif")) keep = true else if (keep) {
-            try out.appendSlice(a, line);
-            try out.append(a, '\n');
-        }
-    }
-    return out.items;
-}
-
 fn qwenDefinitions(a: std.mem.Allocator) ![]kernel.Definition {
     var table: std.ArrayList(kernel.Definition) = .empty;
     for ([_][]const u8{ "zig/kernels/cuda/qwen35.cu", "zig/kernels/cuda/qwen35_kv8.cu" }) |path| {
         const src = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(8 << 20));
         try kernel.definitions(a, src, &table);
     }
-    // qwen35.cu includes qwen35_gdn.cuh twice: main's kernels and their _table copies (TF_Q35_K adds the suffix)
-    const gdn = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/kernels/cuda/qwen35_gdn.cuh", a, .limited(8 << 20));
-    for ([_][]const u8{ "", "_table" }) |suffix| {
-        var src = try tableBranch(a, gdn, suffix.len > 0);
-        while (std.mem.indexOf(u8, src, "TF_Q35_K(")) |i| {
-            const end = i + std.mem.indexOfScalar(u8, src[i..], ')').?;
-            src = try std.mem.concat(a, u8, &.{ src[0..i], src[i + "TF_Q35_K(".len .. end], suffix, src[end + 1 ..] });
-        }
-        try kernel.definitions(a, src, &table);
-    }
+    try @import("q35_gdn_definitions.zig").add(a, &table);
     return table.items;
 }
 
