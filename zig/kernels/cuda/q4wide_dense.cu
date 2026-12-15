@@ -349,3 +349,7 @@ TF_Q4WIDE_ENTRY(tf_q4wide_bf16_tiny, 128) {
 }
 #undef TF_Q4WIDE_ENTRY
 #endif
+
+#ifndef TF_Q4WIDE_HOST_TEST
+#include "q4wide_hc.cuh"
+#endif
