@@ -156,6 +156,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const invariant = b.step("test-qwen4-prefill-invariant-host", "Chunk-invariant prompt kernels: actual DeltaNet and QSA bodies at every cut, tiers");
     invariant.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 prefill invariant:"} })).step);
     invariant.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4_gdn_fast_host.zig"), b.path("zig/src/families/qwen4/prefill_invariant.zig"), b.path("zig/tests/qwen4/gdn_fast_cut_test.zig"), b.path("zig/tests/qwen4/qsa_attn_cut_test.zig") }, .check = true }).step);
+    const exact = b.step("test-qwen4-metal4-exact-host", "TF_METAL4 alone keeps Qwen4 on Metal 3 arithmetic: released kernels, opt-in and wiring");
+    exact.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal 4 exactness:"} })).step);
+    exact.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4.zig"), b.path("zig/src/families/qwen4/metal4_exact.zig"), b.path("zig/src/families/qwen4/metal4_exact_test.zig"), b.path("zig/src/families/qwen4/metal_exl3.zig"), b.path("zig/src/families/qwen4/native_host.zig"), b.path("zig/src/native/qwen4_metal.zig") }, .check = true }).step);
     const invariant_long = b.step("test-qwen4-prefill-invariant-long-host", "Actual DeltaNet prompt steps: 4K/8K/16K chunks of a 32K prompt against one pass");
     invariant_long.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 prefill invariant long:"} })).step);
     const stages = b.step("test-qwen4-metal-stages-host", "Metal upload stages reused only after their blit completed, under any completion order");

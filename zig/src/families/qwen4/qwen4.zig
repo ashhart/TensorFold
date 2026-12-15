@@ -13,6 +13,7 @@ pub const mapped_admission = @import("mapped_admission.zig");
 pub const native_admission = @import("native_admission.zig");
 pub const limits_sources = @import("limits_sources.zig");
 pub const native_host = @import("native_host.zig");
+pub const metal4_exact = @import("metal4_exact.zig");
 pub const serve_context = @import("serve_context.zig");
 pub const lane_snapshots = @import("lane_snapshots.zig");
 pub const lanes_adapter = @import("lanes_adapter.zig");
@@ -195,6 +196,7 @@ test {
     _ = @import("../../../tests/qwen4/gdn_native_contract_test.zig");
     _ = @import("../../../tests/qwen4/gdn_fast_cut_test.zig");
     _ = @import("prefill_invariant.zig");
+    _ = @import("metal4_exact_test.zig");
     _ = @import("gdn_copy_test.zig");
     _ = @import("qsa_scores_contract.zig");
     _ = @import("qsa_paged_layout.zig");

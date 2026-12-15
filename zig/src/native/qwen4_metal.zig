@@ -6,6 +6,7 @@ const L = @import("tensorfold").lanes;
 const F = @import("qwen4").family;
 const G = F.metal_gpu.Gpu(M);
 const B = G.Storage;
+const X = F.metal4_exact;
 const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
@@ -16,20 +17,24 @@ const P = struct {
         return F.metal_dflash2_kernels.device_bytes;
     }
     pub fn draftExtraBytes(p: *const Self, vocab: usize, hidden: usize) usize {
-        if (!p.storage.queue.isMetal4()) return 0;
+        if (!p.metal4Inexact()) return 0;
         return F.metal_dflash2_nax.headBudgetBytes(vocab, hidden, p.storage.device.tensorUnits());
     }
     pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
-        return DraftKernels.load(a, &p.storage);
+        const k = try DraftKernels.load(a, &p.storage);
+        if (!p.inexact) X.exactDraft(k);
+        return k;
     }
     a: std.mem.Allocator,
     commands: M.CommandSession,
     storage: B,
+    inexact: bool,
     pub fn open(a: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
         if (o.device != null and o.device.? != 0) return error.Qwen4Device;
         const p = try a.create(Self);
         errdefer a.destroy(p);
         p.a = a;
+        p.inexact = try X.inexact();
         const device = try M.Device.init();
         errdefer device.deinit();
         const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", false);
@@ -61,7 +66,9 @@ const P = struct {
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
             const want_q8 = try @import("sys").environment.read(bool, "TF_QWEN4_Q8_BACKBONE", false);
+            const inexact = try X.inexact();
             var g = try G.load(a, b, c, problem, .hf);
+            if (!inexact) X.exact(&g);
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
             if (want_q8) g.enableQ8(a);
@@ -75,6 +82,7 @@ const P = struct {
     pub fn drawer(p: *Self, a: std.mem.Allocator, vocab: usize, rows: usize, streams: usize) !Drawer {
         var d = try Drawer.load(a, &p.storage, vocab, rows, streams);
         errdefer d.deinitDrained();
+        if (!p.inexact) X.exactDraw(&d);
         if (try @import("sys").environment.read(bool, F.metal_coupled_verify.switch_name, false)) {
             try d.enableCoupledVerify();
         }
@@ -91,6 +99,10 @@ const P = struct {
     }
     pub fn isMetal4(p: *const Self) bool {
         return p.storage.queue.isMetal4();
+    }
+    /// A Metal 4 queue under TF_QWEN4_METAL4_INEXACT=1: only then may Qwen4 take kernels that sum in another order.
+    pub fn metal4Inexact(p: *const Self) bool {
+        return X.allowed(p.isMetal4(), p.inexact);
     }
     pub fn close(p: *Self) !void {
         try p.commands.deinit();
