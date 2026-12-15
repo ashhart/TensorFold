@@ -1,19 +1,32 @@
 # Qwen4 CUDA hyper-connection projections
 
+## Decode on the updated branch
+
+Compared `b6aea67e` with `8be65fda` on one GB10 using TFQ Ultra at `4671d4bc`, one lane and 1,048,576 tokens of context capacity. Each ABBA run used the same projection setting on both builds. The launcher pinned the loopback port to 8888.
+
+| Mode | Main tok/s | Candidate tok/s | Change | Baseline variation | Speed check |
+|---|---:|---:|---:|---:|---|
+| [Default](default-receipt.json) | 23.146 | 23.294 | +0.64% | 0.24% | Pass |
+| [TF_QWEN4_FAST_PROJ=1](perf-receipt.json) | 36.611 | 39.138 | +6.90% | 0.05% | Pass |
+
+The default gain cleared the speed check in this run but was within noise in earlier tests. Both runs matched all four supported prompt pairs and the plain versus drafted check. The different-seed control diverged. Both builds skipped the unsupported logprob case.
+
+## Earlier qualification
+
 Tested `366d8928` against `8f65199e` on GB10 with TFQ Ultra. The seven source commits put the helper extraction first, with 587, 600, 600, 600, 598, 598 and 598 lines in gpu_ops.zig. The final integration keeps the shared DFlash checks, Vulkan environment rule, blank-switch refusal and updated raw hash. The reviewed authors are preserved.
 
-## Decode
+### Decode
 
 The same setting was applied to base and candidate in each ABBA comparison. No comparison across settings is used to attribute a speedup to the PR.
 
 | Mode | Main tok/s | Candidate tok/s | Change | Baseline variation | Speed check |
 |---|---:|---:|---:|---:|---|
-| [Default](default-receipt.json) | 23.020 | 23.279 | +1.13% | 1.35% | Within noise |
-| [TF_QWEN4_FAST_PROJ=1](perf-receipt.json) | 36.642 | 39.040 | +6.54% | 0.39% | Pass |
+| [Default](original-default.json) | 23.020 | 23.279 | +1.13% | 1.35% | Within noise |
+| [TF_QWEN4_FAST_PROJ=1](original-fast.json) | 36.642 | 39.040 | +6.54% | 0.39% | Pass |
 
 The four supported prompt pairs matched exactly, as did the plain and drafted check. The altered seed diverged. Both arms skipped the unsupported logprob case. Local verification used no private golden map or signing key. A historical hash match is not independent model-fidelity evidence.
 
-## Device checks
+### Device checks
 
 All 256 scalar comparisons matched, including output guards. All 24 selected kernels passed and all 23 negative controls failed as planted, with zero limit problems. These were selected kernel checks, not an all-family CUDA sweep. The test runner was built in a diagnostic copy with an install-only target. Native server builds used unmodified sources.
 
@@ -21,7 +34,7 @@ All 60 requests across the two modes, two revisions and one- and two-lane settin
 
 The targeted host suite passed 1,118 tests. The full Mac suite had the same five failing build steps as its base. The frozen server tests passed in both. See the [paired suite summaries](host-comparison.json).
 
-## Longer prompts and concurrency
+### Longer prompts and concurrency
 
 The extended comparisons used the same native binaries on a second GB10. The local Ultra snapshot `0af8c582` matched the published `4671d4bc` in all 62 weight files, model configuration, tokenizer and template. Its README, export metadata and .gitattributes differed. Both arms of every comparison used one device and the same files. All rates are tok/s unless indicated.
 
@@ -54,7 +67,7 @@ From the repository root, verify the fast run and the default control separately
 
 ```sh
 python3 tools/perf_receipt.py verify docs/receipts/qwen4-cuda-hcn/perf-receipt.json
-python3 tools/perf_receipt.py verify docs/receipts/qwen4-cuda-hcn/default-receipt.json --allow-no-speedup
+python3 tools/perf_receipt.py verify docs/receipts/qwen4-cuda-hcn/default-receipt.json
 ```
 
 For each source revision, build with `zig build -Dgpu=spark -Dnvcc="$CUDA_HOME/bin/nvcc"`.
