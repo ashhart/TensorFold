@@ -138,4 +138,7 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const mv_run = b.addRunArtifact(b.addTest(.{ .root_module = mv_root }));
     b.step("test-inkling2-exl3-mv-host", "EXL3 mv pipeline loading releases what it made when a later pipeline fails").dependOn(&mv_run.step);
     test_step.dependOn(&mv_run.step);
+    const wide_step = b.step("test-inkling2-prefill1024-host", "TF_INK2_PREFILL_1024 readiness: cut nesting, launch-shape classes, buffer bounds, auto-selection (Debug, ReleaseSafe)");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| wide_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, mode, "zig/src/inkling2_prefill1024_host_test.zig") })).step);
+    test_step.dependOn(wide_step);
 }
