@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in Vulkan argreduce subgroup fold (`TF_VULKAN_ARGREDUCE_SG`):** Reduces `argreduce_chunk` and `argreduce_combine` barriers from 9 to 1 under explicit opt-in and subgroup capability checks while preserving tie-breaking.
+
 - **`vulkan_tf` standalone bounds & dispatch hardening:** vulkan_tf: fix shard map UAF, affine quant unpacking/bounds,.
 
 - **DeepSeek V4.1 Metal `prompt_logprobs` (carries #8123):** Enables `prompt_logprobs` on DeepSeek V4.1 lane host and Metal target with exact token ranking and combined-field scoring. Thanks to `@EugeneClaw`.
