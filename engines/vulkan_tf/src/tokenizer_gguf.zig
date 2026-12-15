@@ -2,7 +2,6 @@
 const owner = @import("tokenizer.zig");
 const std = @import("std");
 const gguf = @import("gguf.zig");
-const SpecialToken = owner.SpecialToken;
 const packPair = owner.packPair;
 const isExplicitInkling2Special = owner.isExplicitInkling2Special;
 const Tokenizer = owner.Tokenizer;
@@ -193,11 +192,7 @@ pub const Methods = struct {
         else
             !(tok.chat_style == .gemma or tok.chat_style == .gemma4);
 
-        std.mem.sort(SpecialToken, tok.specials.items, {}, struct {
-            fn lessThan(_: void, lhs: SpecialToken, rhs: SpecialToken) bool {
-                return lhs.content.len > rhs.content.len;
-            }
-        }.lessThan);
+        try tok.indexSpecials();
 
         const arch = gf.getString("general.architecture") orelse "";
         if (tok.chat_style == .inkling2 or
