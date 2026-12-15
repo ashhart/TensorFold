@@ -118,6 +118,22 @@ pub fn verifyProfile(profile: Profile, require_exact: bool) VerifyError!void {
     for (profile.overrides) |ov| try tune_catalog.validateOverride(ov.name, ov.value, !require_exact);
 }
 
+/// A profile file's check: `detail` is "ok" or the error's name, as `tensorfold tune --verify-profile` reports it.
+pub const Verdict = struct { valid: bool, detail: []const u8 };
+
+/// Loads `path` and checks it as an exact-verified profile; every failure, allocation included, is a verdict.
+pub fn verifyAtPath(a: Allocator, io: std.Io, path: []const u8) Verdict {
+    var prof = loadFromPath(a, io, path) catch |e| return .{ .valid = false, .detail = @errorName(e) };
+    defer prof.deinit(a);
+    verifyProfile(prof, true) catch |e| return .{ .valid = false, .detail = @errorName(e) };
+    return .{ .valid = true, .detail = "ok" };
+}
+
+/// `--verify-profile --json`'s document, shared with the MCP tune_verify tool.
+pub fn verdictJson(a: Allocator, v: Verdict, path: []const u8) ![]u8 {
+    return std.json.Stringify.valueAlloc(a, .{ .valid = v.valid, .detail = v.detail, .path = path }, .{});
+}
+
 pub fn formatJson(a: Allocator, profile: Profile) ![]u8 {
     try validateStructure(profile);
     return std.json.Stringify.valueAlloc(a, profile, .{ .whitespace = .indent_2 });
