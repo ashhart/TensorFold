@@ -51,12 +51,17 @@ pub const Tokenizer = struct {
     cp_to_byte: [512]u8 = @splat(0),
     cp_valid: [512]bool = @splat(false),
 
+    pub const max_vocab_size: usize = 16 * 1024 * 1024;
+
     pub fn load(a: std.mem.Allocator, model_dir: []const u8) !Tokenizer {
         const path = try std.fs.path.join(a, &.{ model_dir, "tokenizer.json" });
         defer a.free(path);
         const raw = try os.mapFile(a, path);
         defer os.unmapFile(raw);
+        return loadFromSlice(a, raw);
+    }
 
+    pub fn loadFromSlice(a: std.mem.Allocator, raw: []const u8) !Tokenizer {
         const parsed = try std.json.parseFromSlice(std.json.Value, a, raw, .{});
         defer parsed.deinit();
 
@@ -70,12 +75,14 @@ pub const Tokenizer = struct {
             if (at == .array) {
                 for (at.array.items) |item| {
                     const iobj = jsonObj(item) orelse return error.InvalidTokenizer;
-                    const id = jsonUint(iobj.get("id"), usize) orelse return error.InvalidTokenizer;
+                    const id = jsonUint(iobj.get("id"), u32) orelse return error.InvalidTokenizer;
                     const next = std.math.add(usize, id, 1) catch return error.InvalidTokenizer;
+                    if (next > max_vocab_size) return error.InvalidTokenizer;
                     if (next > max_id) max_id = next;
                 }
             }
         }
+        if (max_id > max_vocab_size) return error.InvalidTokenizer;
 
         const has_meta_marker = std.mem.indexOf(u8, raw, "\"Metaspace\"") != null;
         const has_sp_space = std.mem.indexOf(u8, raw, "\xE2\x96\x81") != null;
@@ -92,20 +99,30 @@ pub const Tokenizer = struct {
         errdefer tok.deinit();
 
         tok.initByteTables();
-        try tok.piece_to_id.ensureTotalCapacity(a, @intCast(max_id));
+        const vocab_cap = std.math.cast(u32, vocab_obj.count()) orelse return error.InvalidTokenizer;
+        try tok.piece_to_id.ensureTotalCapacity(a, vocab_cap);
 
         // Load vocab entries and precompute raw UTF-8 decoding table
         var vit = vocab_obj.iterator();
         while (vit.next()) |entry| {
             const piece = entry.key_ptr.*;
             const id: u32 = jsonUint(entry.value_ptr.*, u32) orelse return error.InvalidTokenizer;
-            const piece_copy = try a.dupe(u8, piece);
-            try tok.piece_to_id.put(a, piece_copy, id);
+            if (tok.piece_to_id.getPtr(piece)) |existing| {
+                existing.* = id;
+            } else {
+                const piece_copy = try a.dupe(u8, piece);
+                tok.piece_to_id.putNoClobber(a, piece_copy, id) catch |err| {
+                    a.free(piece_copy);
+                    return err;
+                };
+            }
             if (id < max_id) {
-                tok.id_to_bytes[id] = if (tok.is_metaspace)
+                const decoded = if (tok.is_metaspace)
                     try tok.decodeMetaspace(piece)
                 else
                     try tok.decodeByteLevel(piece);
+                if (tok.id_to_bytes[id].len > 0) a.free(tok.id_to_bytes[id]);
+                tok.id_to_bytes[id] = decoded;
             }
         }
 
@@ -170,7 +187,8 @@ pub const Tokenizer = struct {
         if (model.get("merges")) |mv| {
             if (mv == .array) {
                 const merges_arr = mv.array.items;
-                try tok.merges.ensureTotalCapacity(a, @intCast(merges_arr.len));
+                const merges_cap = std.math.cast(u32, merges_arr.len) orelse return error.InvalidTokenizer;
+                try tok.merges.ensureTotalCapacity(a, merges_cap);
                 for (merges_arr, 0..) |item, rank| {
                     var left_s: []const u8 = undefined;
                     var right_s: []const u8 = undefined;
