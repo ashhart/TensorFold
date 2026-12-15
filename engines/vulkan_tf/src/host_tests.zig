@@ -50,6 +50,7 @@ test {
     _ = @import("tokenizer.zig");
     _ = @import("tokenizer_safety_test.zig");
     _ = @import("vision.zig");
+    _ = @import("vision_safety_test.zig");
     _ = @import("vision_spv_barrier_test.zig");
     _ = @import("vk.zig");
     _ = @import("weights.zig");

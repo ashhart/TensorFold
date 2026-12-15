@@ -97,6 +97,16 @@ pub fn build(b: *std.Build) void {
     const vision_spv_run = b.addRunArtifact(b.addTest(.{ .root_module = vision_spv_mod }));
     b.step("test-vision-spv-barrier-host", "Verify vision_spirv barrier reduction, LDS bounds, and 0-ULP parity").dependOn(&vision_spv_run.step);
 
+    const vision_safety_mod = b.createModule(.{
+        .root_source_file = b.path("src/vision_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    linkPlatformLibs(vision_safety_mod, b.graph.host.result.os.tag);
+    const vision_safety_run = b.addRunArtifact(b.addTest(.{ .root_module = vision_safety_mod, .filters = &.{"vision safety:"} }));
+    b.step("test-vision-safety-host", "Verify vision encoder pipeline ownership, quantized weight bounds, and patch/RoPE safety without a GPU").dependOn(&vision_safety_run.step);
+
     const bounds_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5_shard.zig"),
         .target = b.graph.host,
