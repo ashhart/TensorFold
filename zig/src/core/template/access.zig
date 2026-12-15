@@ -192,7 +192,10 @@ pub fn sliceIndices(rt: *Rt, n: usize, start_: Value, stop_: Value, step_: Value
     const start, const stop, const step = try sliceBounds(rt, n, start_, stop_, step_);
     var out: std.ArrayList(usize) = .empty;
     var i = start;
-    while (if (step > 0) i < stop else i > stop) : (i += step) try out.append(rt.a, @intCast(i));
+    while (if (step > 0) i < stop else i > stop) {
+        try out.append(rt.a, @intCast(i));
+        i = std.math.add(@TypeOf(i), i, step) catch break;
+    }
     return out.items;
 }
 
