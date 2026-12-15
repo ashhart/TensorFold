@@ -96,7 +96,7 @@ pub fn runPrepared(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame
     var body = Body{ .m = m, .k = k, .f = f, .head0 = head0, .heads = heads, .record = record };
     const key = graphs.keyOf(f.parts[0..f.streams], head0, heads, record, m.s.taps != 0, m.taps != 0);
     const fp = cuda.graph_cache.fingerprintOf(&.{ m.caches.ptr, m.s.ids, m.s.partial_a, m.s.taps, m.taps, @intFromPtr(k), @intFromPtr(m.w) });
-    const supported = k.tfq3 == null and k.tfq5 == null;
+    const supported = k.tfq3 == null and k.tfq5 == null and k.tfq6 == null;
     try m.graphs.run(m.gpa, m.d, s, if (supported) key else null, fp, .{ .ctx = &body, .run = Body.run });
 }
 
@@ -338,7 +338,12 @@ pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, h
         }
         try rowdots(k, s, spans, m.s.normalized, lw.router, m.s.route_scores, c.experts, h, false, true);
         try ops.topk(&k.glue, s, m.s.route_scores, lw.router_bias, m.s.route_pick, m.s.route_weights, rows, c.experts, c.topk, c.route_scale);
-        if (lw.tfq5_experts) |tl| {
+        if (lw.tfq6_experts) |tl| {
+            const tk = if (k.tfq6) |*t| t else return error.Tfq6NotLoaded;
+            const b = modelopt.layout(m.s.moe_scratch, rows, c.topk, h, c.expert_inter);
+            try tk.moeSoftcap(s, tl, m.s.normalized, h, m.s.route_pick, c.topk, b.down, c.topk, rows, c.topk, c.gate_cap, c.up_cap, false, false, false);
+            try modelopt.combine(&k.moe, s, m.s.route_pick, m.s.route_weights, b.down, m.s.moe_out, rows, h, c.topk, c.experts);
+        } else if (lw.tfq5_experts) |tl| {
             const tk = if (k.tfq5) |*t| t else return error.Tfq5NotLoaded;
             const b = modelopt.layout(m.s.moe_scratch, rows, c.topk, h, c.expert_inter);
             try tk.moeSoftcap(s, tl, m.s.normalized, h, m.s.route_pick, c.topk, b.down, c.topk, rows, c.topk, c.gate_cap, c.up_cap, false, false);

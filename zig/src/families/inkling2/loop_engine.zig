@@ -11,6 +11,7 @@ const loop_math = @import("loop_math_cuda.zig");
 const round = @import("loop_round.zig");
 const dspark = @import("dspark.zig");
 const kept_state = @import("kept_state.zig");
+const tfq_kernels = @import("loop_tfq_kernels.zig");
 
 /// An attention call's rows at most: a prompt pass's attention runs in calls cut on this grid (loop_round.zig).
 pub const prompt_rows: usize = 2048;
@@ -29,11 +30,12 @@ pub const Kernels = struct {
     grammar_mask: cuda.Function,
     tfq3: ?cuda.tfq3.Kernels = null,
     tfq5: ?cuda.tfq5.Kernels = null,
+    tfq6: ?cuda.tfq6.Kernels = null,
     draft: ?dspark.Kernels = null,
     pub fn load(ctx: *const cuda.Context) !Kernels {
-        return loadWith(ctx, false, false, 0, 0, 0);
+        return loadWith(ctx, .{}, 0, 0, 0);
     }
-    pub fn loadWith(ctx: *const cuda.Context, has_tfq3: bool, has_tfq5: bool, hidden: usize, topk: usize, expert_inter: usize) !Kernels {
+    pub fn loadWith(ctx: *const cuda.Context, held: tfq_kernels.Held, hidden: usize, topk: usize, expert_inter: usize) !Kernels {
         const d = ctx.d;
         var glue = try ops.Kernels.load(d);
         errdefer glue.unload();
@@ -46,22 +48,8 @@ pub const Kernels = struct {
         errdefer lm.unload();
         var sample_mod = try cuda.Module.load(d, cuda.kernels.sample);
         errdefer sample_mod.unload();
-        var tfq3: ?cuda.tfq3.Kernels = null;
-        errdefer if (tfq3) |*tk| tk.unload();
-        if (has_tfq3) {
-            var tk = try cuda.tfq3.Kernels.load(d);
-            errdefer tk.unload();
-            try tk.reserve(256 * hidden, 0, 256 * topk * expert_inter);
-            tfq3 = tk;
-        }
-        var tfq5: ?cuda.tfq5.Kernels = null;
-        errdefer if (tfq5) |*tk| tk.unload();
-        if (has_tfq5) {
-            var tk = try cuda.tfq5.Kernels.load(d);
-            errdefer tk.unload();
-            try tk.reserveMoe(256 * topk * expert_inter);
-            tfq5 = tk;
-        }
+        var tfq = try tfq_kernels.load(d, held, hidden, topk, expert_inter);
+        errdefer tfq.unload();
         return .{
             .glue = glue,
             .attn = attn,
@@ -70,11 +58,13 @@ pub const Kernels = struct {
             .sample_mod = sample_mod,
             .draws = try cuda.sample.Draws.resolve(sample_mod),
             .grammar_mask = try sample_mod.function("tf_grammar_mask"),
-            .tfq3 = tfq3,
-            .tfq5 = tfq5,
+            .tfq3 = tfq.tfq3,
+            .tfq5 = tfq.tfq5,
+            .tfq6 = tfq.tfq6,
         };
     }
     pub fn deinit(k: *Kernels) void {
+        if (k.tfq6) |*tk| tk.unload();
         if (k.tfq5) |*tk| tk.unload();
         if (k.tfq3) |*tk| tk.unload();
         k.sample_mod.unload();

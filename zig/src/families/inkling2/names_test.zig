@@ -82,7 +82,7 @@ fn load(a: std.mem.Allocator) !config.Config {
     return config.parse(a, config_test.tiny, &why);
 }
 
-fn loadMini(a: std.mem.Allocator) !config.Config {
+pub fn loadMini(a: std.mem.Allocator) !config.Config {
     var why: config.Why = .{};
     return config.parse(a, config_test.mini, &why);
 }

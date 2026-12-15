@@ -12,7 +12,7 @@ const dspark = @import("dspark.zig");
 const cuda_dspark = @import("cuda_dspark.zig");
 
 pub const model_type = "inkling2_loop";
-pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3", "tfq5" };
+pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3", "tfq5", "tfq6" };
 pub const kept_view = @import("cuda_disk.zig").View(Owned);
 pub const default_context: i64 = 1_048_576;
 pub const max_segments: u32 = 1;
@@ -124,7 +124,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     errdefer w.deinit();
     if (ck.unused() != 0) return error.UnusedCheckpointTensor;
     ck.release();
-    var k = try engine.Kernels.loadWith(ctx, w.hasTfq3(), w.hasTfq5(), c.text.hidden, c.text.topk, c.text.expert_inter);
+    var k = try engine.Kernels.loadWith(ctx, .{ .tfq3 = w.hasTfq3(), .tfq5 = w.hasTfq5(), .tfq6 = w.hasTfq6() }, c.text.hidden, c.text.topk, c.text.expert_inter);
     errdefer k.deinit();
     var stream = try cuda.Stream.init(ctx.d, true);
     errdefer stream.deinit();
@@ -205,7 +205,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
         error.Inkling2LoopOneRankOnly => "Inkling 2 Mini runs at one CUDA rank with one segment; TP and multi-segment modes are refused",
         error.Inkling2LoopTextOnly => "Inkling 2 Mini is text-only on CUDA: images and --vision are refused",
-        error.UnsupportedQuant => "Inkling 2 Mini EXL3 checkpoints are served on Metal only; CUDA runs ModelOpt NVFP4/MXFP8 and TFQ3/TFQ5 checkpoints",
+        error.UnsupportedQuant => "Inkling 2 Mini EXL3 checkpoints are served on Metal only; CUDA runs ModelOpt NVFP4/MXFP8 and TFQ3/TFQ5/TFQ6 checkpoints",
         error.UnsupportedInkling2Taps => "the DSpark checkpoint needs Mini's four visit taps in checkpoint order",
         error.Inkling2CapturedKernels => "Inkling 2 Mini runs the engine's own kernels: unset TENSORFOLD_CUDA_KERNELS",
         error.Inkling2TooManyStreams => "Inkling 2 Mini on CUDA holds at most 16 streams: lower --parallel",
