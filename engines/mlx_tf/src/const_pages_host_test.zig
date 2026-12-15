@@ -101,3 +101,44 @@ test "constant pages refuse, never rewrite, when every page holds live bytes or 
     try std.testing.expect(one.reserve(64, &dry) == null);
     try std.testing.expectEqual(@as(usize, 0), dry.commits);
 }
+
+test "EncoderCache invalidates constant entries across ConstPages recycle so recycled bytes cannot be clobbered" {
+    var owner: FakeOwner = .{};
+    var pages = try pagesOf(&owner, 256);
+    defer pages.deinit();
+    var enc = EncoderCache{};
+
+    const a_bytes = [_]u8{ 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
+    const b_bytes = [_]u8{ 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x12, 0x34 };
+    const c_bytes = [_]u8{ 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22 };
+
+    const first_a = enc.stageConstant(&pages, &owner, &a_bytes);
+    const first_b = enc.stageConstant(&pages, &owner, &b_bytes);
+    try std.testing.expect(!first_a.hit and !first_b.hit);
+    try std.testing.expectEqual(@as(usize, 128), pages.bump);
+
+    pages.recycle();
+
+    // After recycle, page 0 still holds a_bytes in RAM; a stale hit would leave bump == 0 so c_bytes overwrites it.
+    const next_a = enc.stageConstant(&pages, &owner, &a_bytes);
+    try std.testing.expect(!next_a.hit);
+    try std.testing.expectEqual(@as(usize, 64), pages.bump);
+
+    const next_c = enc.stageConstant(&pages, &owner, &c_bytes);
+    try std.testing.expect(!next_c.hit);
+    try std.testing.expect(next_c.addr != next_a.addr);
+    try std.testing.expectEqualSlices(u8, &a_bytes, readAt(&pages, next_a.addr, a_bytes.len));
+    try std.testing.expectEqualSlices(u8, &c_bytes, readAt(&pages, next_c.addr, c_bytes.len));
+
+    // Same-generation deduplication still hits after re-staging in the new generation.
+    const next_a_dup = enc.stageConstant(&pages, &owner, &a_bytes);
+    try std.testing.expect(next_a_dup.hit);
+    try std.testing.expectEqual(next_a.addr, next_a_dup.addr);
+    try std.testing.expectEqual(@as(usize, 128), pages.bump);
+
+    // Explicit invalidation forces a fresh reservation even within the same generation.
+    enc.invalidateConstants();
+    const fresh_a = enc.stageConstant(&pages, &owner, &a_bytes);
+    try std.testing.expect(!fresh_a.hit);
+    try std.testing.expectEqual(@as(usize, 192), pages.bump);
+}
