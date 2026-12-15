@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Standalone engine hardening:** vulkan_tf: validate row-block metadata before writing.
+
 - **Standalone engine hardening:** mlx_tf: guard prefix cache eviction tie-break, restore.
 
 - **Standalone engine hardening:** vulkan_tf: guard drafter quantizer finite weights, span.
