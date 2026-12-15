@@ -190,6 +190,7 @@ test "parseRequestHead and checkedTotalRequestBytes reject overflow and malforme
     try std.testing.expectError(error.InvalidRequestLine, http.parseRequestHead("POST /a /b HTTP/1.1\r\n\r\n", max_bytes));
     try std.testing.expectError(error.InvalidRequestLine, http.parseRequestHead("POST /a HTTP/2.0\r\n\r\n", max_bytes));
     try std.testing.expectError(error.InvalidHeader, http.parseRequestHead("POST /a HTTP/1.1\r\nHost: x\nContent-Length: 5\r\n\r\n", max_bytes));
+    try std.testing.expectError(error.InvalidHeader, http.parseRequestHead("POST /a HTTP/1.1\r\nHost: x\x00y\r\n\r\n", max_bytes));
     try std.testing.expectError(error.InvalidHeader, http.parseRequestHead("POST /a HTTP/1.1\r\nBadHeaderNoColon\r\n\r\n", max_bytes));
     try std.testing.expectError(error.RequestTooLarge, http.parseRequestHead("POST /a HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\n", max_bytes));
 }
@@ -209,4 +210,31 @@ test "server_request bounds JSON recursion depth and sanitizes non-finite floats
     defer parsed.deinit();
     const obj = parsed.value.object;
     try std.testing.expectError(error.JsonTooDeep, req.formatInkling2ChatRequest(a, obj, obj.get("messages").?.array.items));
+}
+
+test "formatErrorBody escapes quotes, backslashes, and control bytes into valid JSON" {
+    const a = std.testing.allocator;
+    var buf: [512]u8 = undefined;
+
+    const plain = http.formatErrorBody(&buf, "invalid_request_error", "missing messages");
+    try std.testing.expectEqualStrings(
+        "{\"error\":{\"message\":\"missing messages\",\"type\":\"invalid_request_error\"}}",
+        plain,
+    );
+
+    const tricky_msg = "bad \"key\" \\ line1\nline2\r\t\x00\x1f";
+    const tricky_type = "err\"type\\x";
+    const escaped = http.formatErrorBody(&buf, tricky_type, tricky_msg);
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, escaped, .{});
+    defer parsed.deinit();
+    const err_obj = parsed.value.object.get("error").?.object;
+    try std.testing.expectEqualStrings(tricky_msg, err_obj.get("message").?.string);
+    try std.testing.expectEqualStrings(tricky_type, err_obj.get("type").?.string);
+
+    var tiny: [32]u8 = undefined;
+    const fb = http.formatErrorBody(&tiny, "invalid_request_error", "too long for tiny buffer");
+    try std.testing.expectEqualStrings(
+        "{\"error\":{\"message\":\"request error\",\"type\":\"invalid_request_error\"}}",
+        fb,
+    );
 }
