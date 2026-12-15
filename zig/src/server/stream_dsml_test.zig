@@ -270,7 +270,7 @@ test "DeepSeek-V4.1's spaced DSML call is the reply's tool call, whole and strea
     };
 }
 
-test "a DSML call max_tokens cuts gives the same reply whole and streamed in either spelling" {
+test "a DSML call max_tokens cuts gives the stream's reply whole, less the cut call that does not parse, in either spelling" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -285,8 +285,11 @@ test "a DSML call max_tokens cuts gives the same reply whole and streamed in eit
             const whole = try sendWith(backend.engine(), .chat, try std.mem.concat(a, u8, &.{ body, ",\"stream\":false}" }), .{});
             const streamed = try sendWith(backend.engine(), .chat, try std.mem.concat(a, u8, &.{ body, ",\"stream\":true}" }), .{});
             try std.testing.expectEqual(@as(?u16, 200), whole.status);
-            try std.testing.expectEqual(whole.calls, streamed.calls);
-            try std.testing.expectEqualStrings(whole.arguments[0..whole.arguments_len], streamed.arguments[0..streamed.arguments_len]);
+            // the whole reply withholds the cut (last) call when its streamed arguments do not parse
+            const last = streamed.arguments[streamed.last_at..streamed.arguments_len];
+            const withheld = streamed.calls > 0 and !try std.json.validate(a, last);
+            try std.testing.expectEqual(whole.calls + @intFromBool(withheld), streamed.calls);
+            try std.testing.expectEqualStrings(whole.arguments[0..whole.arguments_len], streamed.arguments[0 .. streamed.arguments_len - if (withheld) last.len else 0]);
             try std.testing.expectEqualStrings(whole.content(), streamed.content());
             try std.testing.expectEqual(.length, whole.finish.?);
             try std.testing.expectEqual(.length, streamed.finish.?);
