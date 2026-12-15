@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan GDN split subgroup reduction (Fixes #8082):** Fold `gdn_split`'s row-norm tree per subgroup and remove the 11-barrier shared tree. Thanks to @joshuaswarren.
+
 - **`vulkan_tf` request float parsing:** Fall back safely on non-finite `getJsonF32` values in `server_request.zig`.
 
 - **`mlx_tf` server stop bounds:** Clamp active stop count and guard zero-span tail subtraction in non-streamed completion stop matching.
