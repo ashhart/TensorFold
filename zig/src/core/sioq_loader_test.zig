@@ -122,12 +122,14 @@ const Files = struct {
         return f;
     }
     fn setIndex(self: *Files, a: Allocator, text: []const u8) !void {
+        const copy = try a.dupe(u8, text);
         a.free(self.idx);
-        self.idx = try a.dupe(u8, text);
+        self.idx = copy;
     }
     fn rebuild(self: *Files, a: Allocator, s: Shard) !void {
+        const img = try image(a, s);
         a.free(self.s0.?);
-        self.s0 = try image(a, s);
+        self.s0 = img;
     }
     fn cut(self: *Files, a: Allocator, id: u32, to: usize) !void {
         const old = if (id == 0) self.s0.? else self.s1.?;
@@ -141,60 +143,22 @@ const Files = struct {
         try dir.writeFile(io, .{ .sub_path = sioq.index_name, .data = self.idx });
     }
 };
-const Mutation = enum {
-    magic,
-    major,
-    minor,
-    short_file,
-    header_size,
-    source_hash,
-    profile,
-    abi,
-    flags,
-    table_offset,
-    table_cut,
-    count_zero,
-    count_one,
-    align64,
-    payload_shift,
-    data_shift,
-    data_past,
-    cut_byte,
-    data_overflow,
-    payload_overflow,
-    meta_overflow,
-    data_in_meta,
-    payload_crc,
-    meta_crc,
-    stored_crc,
-    dup_descriptor,
-    empty_name,
-    bad_utf8,
-    name_padding,
-    name_no_nul,
-    missing_shard,
-    absent_gap,
-    shard_count,
-    header_id,
-    meta_id,
-    desc_id,
-    tier_hint,
-    aux_subtype,
-    missing_marker,
-    meta_object,
-    meta_deep,
-    json_alias,
-    meta_alias,
-    shape,
-    json_offset,
-    swap_routes,
-    absent_key,
-    extra_key,
-    unknown_abi,
-    prequant,
-    total_size,
-    zero_align,
+const mut_text =
+    "magic major minor short_file header_size source_hash profile abi flags table_offset table_cut count_zero " ++
+    "count_one align64 payload_shift data_shift data_past cut_byte data_overflow payload_overflow " ++
+    "meta_overflow data_in_meta payload_crc meta_crc stored_crc dup_descriptor empty_name bad_utf8 " ++
+    "name_padding name_no_nul missing_shard absent_gap shard_count count_high count_low header_id meta_id " ++
+    "desc_id tier_hint aux_subtype missing_marker meta_object meta_deep json_alias json_overlap meta_alias " ++
+    "shape json_offset swap_routes absent_key extra_key unknown_abi prequant total_size zero_align";
+const mut_names = blk: {
+    @setEvalBranchQuota(10000);
+    var out: [std.mem.count(u8, mut_text, " ") + 1][]const u8 = undefined;
+    var it = std.mem.tokenizeScalar(u8, mut_text, ' ');
+    var i: usize = 0;
+    while (it.next()) |n| : (i += 1) out[i] = n;
+    break :blk out;
 };
+const Mutation = @Enum(u8, .exhaustive, &mut_names, &std.simd.iota(u8, mut_names.len));
 fn md(comptime extra: []const u8) []const u8 {
     return "{\"format\":\"sioq\",\"version\":\"0.9.0\"" ++ extra ++ "}";
 }
@@ -263,6 +227,8 @@ fn mutate(f: *Files, a: Allocator, m: Mutation) !void {
             try f.setIndex(a, head ++ "{\"a\":\"model-00000.sioq\",\"b\":\"model-00002.sioq\"}}");
         },
         .shard_count => fixField(u32, f.s1.?, 24, 3),
+        .count_high => fixField(u32, s0, 24, 3),
+        .count_low => fixField(u32, s0, 24, 1),
         .header_id => fixField(u32, s0, 20, 1),
         .meta_id => put(u32, s0, 256 + 128, 1),
         .desc_id => put(u32, s0, 512 + 128, 1),
@@ -273,6 +239,8 @@ fn mutate(f: *Files, a: Allocator, m: Mutation) !void {
         .meta_deep => setJson(s0, "{\"__metadata__\":{\"x\":[[[[[[[[1]]]]]]]]},\"a\":" ++ a_json ++ "}"),
         .json_alias => setJson(s0, "{\"__metadata__\":{\"format\":\"sioq\"},\"a\":" ++ a_json ++
             ",\"\\u0061\":" ++ a_json ++ "}"),
+        .json_overlap => setJson(s0, "{\"__metadata__\":{\"format\":\"sioq\"},\"a\":" ++ a_json ++
+            ",\"z\":" ++ a_json ++ "}"),
         .meta_alias => setJson(s0, "{\"\\u005f_metadata__\":null,\"a\":" ++ a_json ++ "}"),
         .shape => try oneShard(f, a, .{ .name = "a", .elems = 4, .bytes = item_a.bytes }),
         .json_offset => try oneShard(f, a, .{ .name = "a", .bytes = item_a.bytes, .json_shift = 1 }),
@@ -289,8 +257,9 @@ fn mutate(f: *Files, a: Allocator, m: Mutation) !void {
         .total_size => try setDoc(f, a, meta2 ++ "\"total_size\":9}", map2),
         .zero_align => {
             try f.rebuild(a, .{ .id = 0, .shards = 2, .abi = 3, .align_bytes = 16384, .items = &one_a });
+            const img = try image(a, .{ .id = 1, .shards = 2, .abi = 3, .align_bytes = 16384, .items = &one_b });
             a.free(f.s1.?);
-            f.s1 = try image(a, .{ .id = 1, .shards = 2, .abi = 3, .align_bytes = 16384, .items = &one_b });
+            f.s1 = img;
             try setDoc(f, a, meta2 ++ "\"layout_abi\":3,\"payload_align_bytes\":0}", map2);
         },
     }
@@ -314,7 +283,7 @@ const Fixture = struct {
         return sioq.Reader.open(T.allocator, T.io, self.tmp.dir, why);
     }
 };
-const Case = struct { m: Mutation, e: anyerror };
+const Case = @Tuple(&.{ Mutation, anyerror });
 test "SiOQ: two shards, reversed weight_map, byte-exact zero-copy views" {
     var x = try Fixture.init();
     defer x.deinit();
@@ -393,7 +362,9 @@ fn countingUnmap(m: []align(std.heap.page_size_min) const u8) void {
 test "SiOQ: map failures, injected cleanup, handles and unreadable shards" {
     var x = try Fixture.init();
     defer x.deinit();
+    const base_fd = try fdCount(T.io);
     try T.expectError(error.MissingIndex, x.open(null));
+    try T.expectEqual(base_fd, try fdCount(T.io));
     try x.write();
     const mapper = sioq.Mapper{ .map = countingMap, .unmap = countingUnmap };
     ctr.m = 0;
@@ -403,6 +374,7 @@ test "SiOQ: map failures, injected cleanup, handles and unreadable shards" {
     try T.expectError(error.MapFailed, sioq.Reader.openWith(T.allocator, T.io, x.tmp.dir, null, mapper));
     try T.expectEqual(@as(usize, 2), ctr.m);
     try T.expectEqual(@as(usize, 1), ctr.u);
+    try T.expectEqual(base_fd, try fdCount(T.io));
     ctr.f = 0;
     ctr.m = 0;
     ctr.u = 0;
@@ -410,6 +382,7 @@ test "SiOQ: map failures, injected cleanup, handles and unreadable shards" {
     ok.deinit();
     try T.expectEqual(@as(usize, 2), ctr.m);
     try T.expectEqual(@as(usize, 2), ctr.u);
+    try T.expectEqual(base_fd, try fdCount(T.io));
     var missing = try Fixture.init();
     defer missing.deinit();
     try mutate(&missing.f, T.allocator, .missing_shard);
@@ -421,13 +394,24 @@ test "SiOQ: map failures, injected cleanup, handles and unreadable shards" {
     try T.expectEqual(@as(usize, 1), ctr.m);
     try T.expectEqual(@as(usize, 1), ctr.u);
     try T.expectEqual(before, try fdCount(T.io));
+    try mutate(&missing.f, T.allocator, .payload_crc);
+    try missing.write();
+    try T.expectError(error.PayloadCrc, missing.open(null));
+    try T.expectEqual(before, try fdCount(T.io));
+    try missing.tmp.dir.deleteFile(T.io, "model-00000.sioq");
+    try T.expectError(error.MissingShard, missing.open(null));
+    try T.expectEqual(before, try fdCount(T.io));
     try x.tmp.dir.deleteFile(T.io, "model-00001.sioq");
     try x.tmp.dir.symLink(T.io, "model-00000.sioq", "model-00001.sioq", .{});
+    const sym_fd = try fdCount(T.io);
     try T.expectError(error.IoFailure, x.open(null));
+    try T.expectEqual(sym_fd, try fdCount(T.io));
     const file = try x.tmp.dir.createFile(T.io, sioq.index_name, .{});
     defer file.close(T.io);
     try file.setLength(T.io, sioq.max_json_bytes + 1);
+    const held_fd = try fdCount(T.io);
     try T.expectError(error.TooLarge, x.open(null));
+    try T.expectEqual(held_fd, try fdCount(T.io));
     var list: std.ArrayList(u8) = .empty;
     defer list.deinit(T.allocator);
     try list.appendSlice(T.allocator, "{\"metadata\":{\"format\":\"sioq\",\"version\":\"0.9.0\"},\"weight_map\":{");
@@ -462,54 +446,56 @@ fn fdCount(io: Io) !usize {
 }
 test "SiOQ: shard and record refusals come from one mutation table" {
     const cases = [_]Case{
-        .{ .m = .magic, .e = error.BadMagic },                .{ .m = .major, .e = error.UnsupportedMajor },
-        .{ .m = .minor, .e = error.UnsupportedMinor },        .{ .m = .short_file, .e = error.TruncatedHeader },
-        .{ .m = .header_size, .e = error.BadHeader },         .{ .m = .source_hash, .e = error.HeaderCrc },
-        .{ .m = .profile, .e = error.UnsupportedProfile },    .{ .m = .abi, .e = error.UnsupportedAbi },
-        .{ .m = .flags, .e = error.UnsupportedFlags },        .{ .m = .table_offset, .e = error.BadTable },
-        .{ .m = .table_cut, .e = error.TruncatedTable },      .{ .m = .count_zero, .e = error.EmptyShard },
-        .{ .m = .count_one, .e = error.EmptyShard },          .{ .m = .align64, .e = error.Misaligned },
-        .{ .m = .payload_shift, .e = error.Misaligned },      .{ .m = .data_shift, .e = error.Misaligned },
-        .{ .m = .data_past, .e = error.OutOfBounds },         .{ .m = .cut_byte, .e = error.OutOfBounds },
-        .{ .m = .data_overflow, .e = error.Overflow },        .{ .m = .payload_overflow, .e = error.Overflow },
-        .{ .m = .meta_overflow, .e = error.Overflow },        .{ .m = .data_in_meta, .e = error.Overlap },
-        .{ .m = .payload_crc, .e = error.PayloadCrc },        .{ .m = .meta_crc, .e = error.PayloadCrc },
-        .{ .m = .stored_crc, .e = error.PayloadCrc },         .{ .m = .dup_descriptor, .e = error.DuplicateName },
-        .{ .m = .empty_name, .e = error.InvalidName },        .{ .m = .bad_utf8, .e = error.InvalidName },
-        .{ .m = .name_padding, .e = error.InvalidName },      .{ .m = .name_no_nul, .e = error.NameTooLong },
-        .{ .m = .missing_shard, .e = error.MissingShard },    .{ .m = .absent_gap, .e = error.AbsentShard },
-        .{ .m = .shard_count, .e = error.ShardMismatch },     .{ .m = .header_id, .e = error.ShardMismatch },
-        .{ .m = .meta_id, .e = error.ShardMismatch },         .{ .m = .desc_id, .e = error.ShardMismatch },
-        .{ .m = .tier_hint, .e = error.UnsupportedEncoding }, .{ .m = .aux_subtype, .e = error.UnsupportedEncoding },
-        .{ .m = .missing_marker, .e = error.BadMetadata },    .{ .m = .meta_object, .e = error.BadMetadata },
-        .{ .m = .meta_deep, .e = error.BadMetadata },         .{ .m = .json_alias, .e = error.DuplicateName },
-        .{ .m = .meta_alias, .e = error.BadMetadata },        .{ .m = .shape, .e = error.BadMetadata },
-        .{ .m = .json_offset, .e = error.BadMetadata },       .{ .m = .swap_routes, .e = error.IndexMismatch },
-        .{ .m = .absent_key, .e = error.IndexMismatch },      .{ .m = .extra_key, .e = error.IndexMismatch },
-        .{ .m = .unknown_abi, .e = error.UnsupportedAbi },    .{ .m = .prequant, .e = error.UnsupportedEncoding },
-        .{ .m = .total_size, .e = error.IndexMismatch },      .{ .m = .zero_align, .e = error.IndexMismatch },
+        .{ .magic, error.BadMagic },                .{ .major, error.UnsupportedMajor },
+        .{ .minor, error.UnsupportedMinor },        .{ .short_file, error.TruncatedHeader },
+        .{ .header_size, error.BadHeader },         .{ .source_hash, error.HeaderCrc },
+        .{ .profile, error.UnsupportedProfile },    .{ .abi, error.UnsupportedAbi },
+        .{ .flags, error.UnsupportedFlags },        .{ .table_offset, error.BadTable },
+        .{ .table_cut, error.TruncatedTable },      .{ .count_zero, error.EmptyShard },
+        .{ .count_one, error.EmptyShard },          .{ .align64, error.Misaligned },
+        .{ .payload_shift, error.Misaligned },      .{ .data_shift, error.Misaligned },
+        .{ .data_past, error.OutOfBounds },         .{ .cut_byte, error.OutOfBounds },
+        .{ .data_overflow, error.Overflow },        .{ .payload_overflow, error.Overflow },
+        .{ .meta_overflow, error.Overflow },        .{ .data_in_meta, error.Overlap },
+        .{ .payload_crc, error.PayloadCrc },        .{ .meta_crc, error.PayloadCrc },
+        .{ .stored_crc, error.PayloadCrc },         .{ .dup_descriptor, error.DuplicateName },
+        .{ .empty_name, error.InvalidName },        .{ .bad_utf8, error.InvalidName },
+        .{ .name_padding, error.InvalidName },      .{ .name_no_nul, error.NameTooLong },
+        .{ .missing_shard, error.MissingShard },    .{ .absent_gap, error.AbsentShard },
+        .{ .shard_count, error.ShardMismatch },     .{ .count_high, error.AbsentShard },
+        .{ .count_low, error.AbsentShard },         .{ .header_id, error.ShardMismatch },
+        .{ .meta_id, error.ShardMismatch },         .{ .desc_id, error.ShardMismatch },
+        .{ .tier_hint, error.UnsupportedEncoding }, .{ .aux_subtype, error.UnsupportedEncoding },
+        .{ .missing_marker, error.BadMetadata },    .{ .meta_object, error.BadMetadata },
+        .{ .meta_deep, error.BadMetadata },         .{ .json_alias, error.DuplicateName },
+        .{ .json_overlap, error.Overlap },          .{ .meta_alias, error.BadMetadata },
+        .{ .shape, error.BadMetadata },             .{ .json_offset, error.BadMetadata },
+        .{ .swap_routes, error.IndexMismatch },     .{ .absent_key, error.IndexMismatch },
+        .{ .extra_key, error.IndexMismatch },       .{ .unknown_abi, error.UnsupportedAbi },
+        .{ .prequant, error.UnsupportedEncoding },  .{ .total_size, error.IndexMismatch },
+        .{ .zero_align, error.IndexMismatch },
     };
     for (cases) |c| {
         var x = try Fixture.init();
         defer x.deinit();
-        try mutate(&x.f, T.allocator, c.m);
+        try mutate(&x.f, T.allocator, c[0]);
         try x.write();
         if (x.open(null)) |r| {
             var opened = r;
             opened.deinit();
             return error.UnexpectedOpen;
         } else |e| {
-            if (e != c.e) {
+            if (e != c[1]) {
                 std.debug.print(
                     "case {s}: wanted {s}, got {s}\n",
-                    .{ @tagName(c.m), @errorName(c.e), @errorName(e) },
+                    .{ @tagName(c[0]), @errorName(c[1]), @errorName(e) },
                 );
                 return error.WrongRefusal;
             }
         }
     }
 }
-const Idx = struct { j: []const u8, m: []const u8, w: anyerror };
+const Idx = @Tuple(&.{ []const u8, []const u8, anyerror });
 fn longKey(a: Allocator, len: usize) ![]u8 {
     var long: [160]u8 = @splat('x');
     return std.mem.concat(a, u8, &.{
@@ -524,58 +510,61 @@ test "SiOQ: index-only refusals" {
     const good = gm ++ "}";
     const dup_meta = md(",\"form\\u0061t\":\"sioq\"");
     const dup_map = "{\"a\":\"model-00000.sioq\",\"\\u0061\":\"model-00001.sioq\"}";
-    const raw = [_]struct { t: []const u8, w: anyerror }{
-        .{ .t = good[0 .. good.len - 1], .w = error.TruncatedIndex },
-        .{ .t = "", .w = error.TruncatedIndex },
-        .{ .t = good ++ "{}", .w = error.BadIndex },
-        .{ .t = "[]", .w = error.BadIndex },
-        .{ .t = "{\"weight_map\":{\"a\":\"model-00000.sioq\"}}", .w = error.BadIndex },
-        .{ .t = gm ++ ",\"extra\":1}", .w = error.BadIndex },
-        .{ .t = gm ++ ",}", .w = error.BadIndex },
-        .{ .t = "{\"metadata\":" ++ default_meta ++ ",\"met\\u0061data\":" ++ default_meta ++
-            ",\"weight_map\":" ++ m ++ "}", .w = error.BadIndex },
+    const raw = [_]@Tuple(&.{ []const u8, anyerror }){
+        .{ good[0 .. good.len - 1], error.TruncatedIndex },
+        .{ "", error.TruncatedIndex },
+        .{ good ++ "{}", error.BadIndex },
+        .{ "[]", error.BadIndex },
+        .{ "{\"weight_map\":{\"a\":\"model-00000.sioq\"}}", error.BadIndex },
+        .{ gm ++ ",\"extra\":1}", error.BadIndex },
+        .{ gm ++ ",}", error.BadIndex },
+        .{ "{\"metadata\":" ++ default_meta ++ ",\"met\\u0061data\":" ++ default_meta ++
+            ",\"weight_map\":" ++ m ++ "}", error.BadIndex },
     };
-    for (raw) |c| try T.expectError(c.w, sioq.parseIndex(a, c.t));
+    for (raw) |c| try T.expectError(c[1], sioq.parseIndex(a, c[0]));
     const cases = [_]Idx{
-        .{ .j = default_meta, .m = "{}", .w = error.EmptyIndex },
-        .{ .j = "{\"format\":\"sioq2\",\"version\":\"0.9.0\"}", .m = m, .w = error.BadIndex },
-        .{ .j = "{\"format\":\"sioq\",\"version\":\"0.9.1\"}", .m = m, .w = error.BadIndex },
-        .{ .j = "{\"version\":\"0.9.0\"}", .m = m, .w = error.BadIndex },
-        .{ .j = "{\"format\":\"sioq\"}", .m = m, .w = error.BadIndex },
-        .{ .j = dup_meta, .m = m, .w = error.BadIndex },
-        .{ .j = default_meta, .m = dup_map, .w = error.DuplicateName },
-        .{ .j = default_meta, .m = "5", .w = error.BadIndex },
-        .{ .j = default_meta, .m = "{\"a\":\"../model-00000.sioq\"}", .w = error.BadShardName },
-        .{ .j = default_meta, .m = "{\"a\":\"model-000a0.sioq\"}", .w = error.BadShardName },
-        .{ .j = default_meta, .m = "{\"a\":\"model-00064.sioq\"}", .w = error.AbsentShard },
-        .{ .j = md(",\"layout_abi\":13"), .m = m, .w = error.UnsupportedAbi },
-        .{ .j = md(",\"payload_align_bytes\":64"), .m = m, .w = error.Misaligned },
-        .{ .j = md(",\"layout_abi\":1,\"payload_align_bytes\":4096"), .m = m, .w = error.Misaligned },
-        .{ .j = md(",\"total_size\":\"8\""), .m = m, .w = error.BadIndex },
-        .{ .j = md(",\"total_size\":-1"), .m = m, .w = error.BadIndex },
-        .{ .j = md(",\"total_size\":-0"), .m = m, .w = error.BadIndex },
-        .{ .j = md(",\"total_size\":1.0"), .m = m, .w = error.BadIndex },
-        .{ .j = md(",\"total_size\":1e2"), .m = m, .w = error.BadIndex },
-        .{ .j = md(",\"layout_abi\":-0"), .m = m, .w = error.BadIndex },
-        .{ .j = md(",\"prequant_e2m3\":true"), .m = m, .w = error.UnsupportedEncoding },
-        .{ .j = md(",\"deep\":[[[[[[[[[[1]]]]]]]]]]"), .m = m, .w = error.BadIndex },
-        .{ .j = default_meta, .m = "{\"\":\"model-00000.sioq\"}", .w = error.InvalidName },
-        .{ .j = default_meta, .m = "{\"__metadata__\":\"model-00000.sioq\"}", .w = error.InvalidName },
-        .{ .j = default_meta, .m = "{\"__sioq_tensor_meta__\":\"model-00000.sioq\"}", .w = error.InvalidName },
+        .{ default_meta, "{}", error.EmptyIndex },
+        .{ "{\"format\":\"sioq2\",\"version\":\"0.9.0\"}", m, error.BadIndex },
+        .{ "{\"format\":\"sioq\",\"version\":\"0.9.1\"}", m, error.BadIndex },
+        .{ "{\"version\":\"0.9.0\"}", m, error.BadIndex },
+        .{ "{\"format\":\"sioq\"}", m, error.BadIndex },
+        .{ dup_meta, m, error.BadIndex },
+        .{ default_meta, dup_map, error.DuplicateName },
+        .{ default_meta, "5", error.BadIndex },
+        .{ default_meta, "{\"a\":\"../model-00000.sioq\"}", error.BadShardName },
+        .{ default_meta, "{\"a\":\"model-000a0.sioq\"}", error.BadShardName },
+        .{ default_meta, "{\"a\":\"model-00064.sioq\"}", error.AbsentShard },
+        .{ md(",\"layout_abi\":13"), m, error.UnsupportedAbi },
+        .{ md(",\"payload_align_bytes\":64"), m, error.Misaligned },
+        .{ md(",\"layout_abi\":1,\"payload_align_bytes\":4096"), m, error.Misaligned },
+        .{ md(",\"total_size\":\"8\""), m, error.BadIndex },
+        .{ md(",\"total_size\":-1"), m, error.BadIndex },
+        .{ md(",\"total_size\":-0"), m, error.BadIndex },
+        .{ md(",\"total_size\":1.0"), m, error.BadIndex },
+        .{ md(",\"total_size\":1e2"), m, error.BadIndex },
+        .{ md(",\"layout_abi\":-0"), m, error.BadIndex },
+        .{ md(",\"prequant_e2m3\":true"), m, error.UnsupportedEncoding },
+        .{ md(",\"deep\":[[[[[[[[[[1]]]]]]]]]]"), m, error.BadIndex },
+        .{ md(",\"opaque\":{\"x\":1,\"x\":2}"), m, error.BadIndex },
+        .{ md(",\"opaque\":[{\"x\":1,\"\\u0078\":2}]"), m, error.BadIndex },
+        .{ default_meta, "{\"\":\"model-00000.sioq\"}", error.InvalidName },
+        .{ default_meta, "{\"__metadata__\":\"model-00000.sioq\"}", error.InvalidName },
+        .{ default_meta, "{\"__sioq_tensor_meta__\":\"model-00000.sioq\"}", error.InvalidName },
     };
     for (cases) |c| {
-        const text = try std.fmt.allocPrint(a, "{{\"metadata\":{s},\"weight_map\":{s}}}", .{ c.j, c.m });
+        const text = try std.fmt.allocPrint(a, "{{\"metadata\":{s},\"weight_map\":{s}}}", .{ c[0], c[1] });
         defer a.free(text);
-        try T.expectError(c.w, sioq.parseIndex(a, text));
+        try T.expectError(c[2], sioq.parseIndex(a, text));
     }
-    const esc = try std.fmt.allocPrint(
-        a,
-        "{{\"metadata\":{{\"format\":\"si\\u006fq\",\"version\":\"0.9.\\u0030\"}},\"weight_map\":{s}}}",
-        .{m},
-    );
-    defer a.free(esc);
-    var ok = try sioq.parseIndex(a, esc);
-    ok.deinit();
+    const good_metas = [_][]const u8{
+        "{\"format\":\"si\\u006fq\",\"version\":\"0.9.\\u0030\"}", md(",\"opaque\":[{\"x\":1},{\"x\":2}]"),
+    };
+    for (good_metas) |j| {
+        const text = try std.fmt.allocPrint(a, "{{\"metadata\":{s},\"weight_map\":{s}}}", .{ j, m });
+        defer a.free(text);
+        var ok = try sioq.parseIndex(a, text);
+        ok.deinit();
+    }
     const k128 = try longKey(a, 128);
     defer a.free(k128);
     try T.expectError(error.NameTooLong, sioq.parseIndex(a, k128));

@@ -6,7 +6,6 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const crc32c = std.hash.crc.@"CRC-32/ISCSI";
 pub const index_name = "model.sioq.index.json";
-/// The most ordinary names one index may list, and the largest index or metadata blob read.
 pub const max_names: usize = 1_000_000;
 pub const max_json_bytes: usize = 100_000_000;
 pub const supported = builtin.os.tag == .macos or builtin.os.tag == .linux;
@@ -23,7 +22,6 @@ const magic: u64 = 0x31303030514f4953; // "SIOQ0001", read little-endian
 const flags_known: u32 = (1 << 20) | (1 << 23) | (1 << 24);
 const flag_aux: u32 = 1 << 23;
 const flag_canonical: u32 = 1 << 24;
-/// Every way this reader refuses an index, a shard or a record.
 pub const Refusal = error{
     OutOfMemory,
     IoFailure,
@@ -65,7 +63,6 @@ pub const Refusal = error{
 };
 pub const Why = struct { name: [127]u8 = @splat(0), len: u8 = 0, tier: ?u32 = null, shard: ?u32 = null };
 pub const Tensor = struct { name: []const u8, shard: u32, tier: u32, entry: st.Entry, bytes: []const u8 };
-/// A decoded index: owned names in insertion order, each mapped to the shard the weight_map names.
 pub const Index = struct {
     arena: std.heap.ArenaAllocator,
     names: std.StringArrayHashMapUnmanaged(u32),
@@ -100,20 +97,17 @@ pub const Mapper = struct {
         std.posix.munmap(@constCast(m));
     }
 };
-/// A directory's indexed SiOQ wrapper: the index, one immutable map per referenced shard and its records.
 pub const Reader = struct {
     gpa: Allocator,
     index: Index,
     maps: [max_shards]?Map,
     tensors: []Tensor,
     mapper: Mapper,
-    /// Reads `model.sioq.index.json` from `dir` and every shard it references; a refusal sets `why`.
     pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, why: ?*Why) Refusal!Reader {
         if (comptime supported) return openWith(gpa, io, dir, why, Mapper.real);
         if (why) |w| w.* = .{};
         return error.MappingUnsupported;
     }
-    /// `open` through an injected mapper: the seam that counts mappings and injects a failure.
     pub fn openWith(gpa: Allocator, io: Io, dir: Io.Dir, why: ?*Why, mapper: Mapper) Refusal!Reader {
         if (why) |w| w.* = .{};
         if (comptime !supported) return error.MappingUnsupported;
@@ -181,7 +175,6 @@ pub const Reader = struct {
     pub fn find(self: *const Reader, name: []const u8) ?*const Tensor {
         return &self.tensors[self.index.names.getIndex(name) orelse return null];
     }
-    /// `name`'s bytes, borrowed from the shard's map until `deinit`; an empty tensor is a non-null empty slice.
     pub fn view(self: *const Reader, name: []const u8) ?[]const u8 {
         return (self.find(name) orelse return null).bytes;
     }
@@ -193,10 +186,8 @@ pub const Reader = struct {
     }
 };
 fn readIndex(gpa: Allocator, io: Io, dir: Io.Dir) Refusal![]u8 {
-    const file = dir.openFile(io, index_name, .{ .follow_symlinks = false }) catch |e| return switch (e) {
-        error.FileNotFound => error.MissingIndex,
-        else => error.IoFailure,
-    };
+    const file = dir.openFile(io, index_name, .{ .follow_symlinks = false }) catch |e|
+        return if (e == error.FileNotFound) error.MissingIndex else error.IoFailure;
     defer file.close(io);
     if ((file.stat(io) catch return error.IoFailure).kind != .file) return error.IoFailure;
     const size = std.math.cast(usize, file.length(io) catch return error.IoFailure) orelse return error.TooLarge;
@@ -210,21 +201,13 @@ fn openShard(io: Io, dir: Io.Dir, id: u32, mapper: Mapper) Refusal!Map {
     var name = "model-00000.sioq".*;
     name[10] = '0' + @as(u8, @intCast(id % 10));
     name[9] = '0' + @as(u8, @intCast(id / 10 % 10));
-    const file = dir.openFile(io, &name, .{ .follow_symlinks = false }) catch |e| return switch (e) {
-        error.FileNotFound => error.MissingShard,
-        else => error.IoFailure,
-    };
+    const file = dir.openFile(io, &name, .{ .follow_symlinks = false }) catch |e|
+        return if (e == error.FileNotFound) error.MissingShard else error.IoFailure;
     defer file.close(io);
     if ((file.stat(io) catch return error.IoFailure).kind != .file) return error.IoFailure;
     const size = std.math.cast(usize, file.length(io) catch return error.IoFailure) orelse return error.TooLarge;
     if (size < header_bytes) return error.TruncatedHeader;
     return mapper.map(size, file.handle);
-}
-fn wireName(field: []const u8) Refusal![]const u8 {
-    const end = std.mem.indexOfScalar(u8, field, 0) orelse return error.NameTooLong;
-    try checkName(field[0..end]);
-    if (!std.mem.allEqual(u8, field[end..], 0)) return error.InvalidName;
-    return field[0..end];
 }
 fn checkName(name: []const u8) Refusal!void {
     if (name.len == 0) return error.InvalidName;
@@ -237,11 +220,8 @@ fn at(comptime T: type, b: []const u8, off: usize) T {
     return std.mem.readInt(T, b[off..][0..@sizeOf(T)], .little);
 }
 fn alignDefault(abi: u32) ?u64 {
-    return switch (abi) {
-        0, 1, 2 => 16384,
-        3...12, 16 => 4096,
-        else => null,
-    };
+    if (abi <= 2) return 16384;
+    return if (abi <= 12 or abi == 16) 4096 else null;
 }
 fn refuse(why: ?*Why, name: []const u8, tier: ?u32, shard: u32, e: Refusal) Refusal {
     if (why) |w| {
@@ -269,8 +249,7 @@ fn wire(map: Map, id: u32) Refusal!Wire {
     const fallback = alignDefault(abi) orelse return error.UnsupportedAbi;
     const raw = at(u32, map, 172);
     const page: u64 = if (raw == 0) fallback else raw;
-    if (page != 4096 and page != 16384) return error.Misaligned;
-    if (page < fallback) return error.Misaligned;
+    if ((page != 4096 and page != 16384) or page < fallback) return error.Misaligned;
     const flags = at(u32, map, 64);
     if (flags & ~flags_known != 0 or flags & flag_aux == 0) return error.UnsupportedFlags;
     if (flags & flag_canonical != 0 and abi != 16) return error.UnsupportedFlags;
@@ -289,8 +268,7 @@ fn wire(map: Map, id: u32) Refusal!Wire {
     const table_end = std.math.add(u64, header_bytes, rows) catch return error.Overflow;
     if (table_end > size) return error.TruncatedTable;
     const payload = at(u64, map, 48);
-    const payload_bytes = at(u64, map, 56);
-    const payload_end = std.math.add(u64, payload, payload_bytes) catch return error.Overflow;
+    const payload_end = std.math.add(u64, payload, at(u64, map, 56)) catch return error.Overflow;
     if (payload_end > size) return error.OutOfBounds;
     const slack = (page - table_end % page) % page;
     if (payload != std.math.add(u64, table_end, slack) catch return error.Overflow)
@@ -310,7 +288,10 @@ fn wire(map: Map, id: u32) Refusal!Wire {
     };
 }
 fn record(win: []const u8, w: Wire, aux: bool, why: ?*Why) Refusal!Rec {
-    const name = try wireName(win[0..128]);
+    const name_end = std.mem.indexOfScalar(u8, win[0..128], 0) orelse return error.NameTooLong;
+    const name = win[0..name_end];
+    try checkName(name);
+    if (!std.mem.allEqual(u8, win[name_end..128], 0)) return error.InvalidName;
     if (at(u32, win, 128) != w.id) return error.ShardMismatch;
     const tier = at(u32, win, 132);
     if (at(u64, win, 188) != 0 or at(u64, win, 196) != 0 or
@@ -349,13 +330,9 @@ fn record(win: []const u8, w: Wire, aux: bool, why: ?*Why) Refusal!Rec {
     if (data % w.align_bytes != 0) return error.Misaligned;
     if (data < w.payload) return error.OutOfBounds;
     if (end > @as(u64, w.size)) return error.OutOfBounds;
-    return .{
-        .name = name,
-        .tier = tier,
-        .data = std.math.cast(usize, data) orelse return error.OutOfBounds,
-        .len = std.math.cast(usize, len) orelse return error.OutOfBounds,
-        .crc = at(u32, win, 236),
-    };
+    const data_idx = std.math.cast(usize, data) orelse return error.OutOfBounds;
+    const len_idx = std.math.cast(usize, len) orelse return error.OutOfBounds;
+    return .{ .name = name, .tier = tier, .data = data_idx, .len = len_idx, .crc = at(u32, win, 236) };
 }
 fn shapeError(e: anyerror) Refusal {
     return if (e == error.OutOfMemory) error.OutOfMemory else error.BadMetadata;
@@ -431,18 +408,13 @@ fn fillShard(a: Allocator, m: Map, w: Wire, idx: *const Index, seen: []bool, row
             return refuse(why, rec.name, rec.tier, w.id, error.PayloadCrc);
         seen[slot] = true;
         routed += 1;
-        rows[slot] = .{
-            .name = idx.names.keys()[slot],
-            .shard = w.id,
-            .tier = rec.tier,
-            .entry = entry,
-            .bytes = if (rec.len == 0) &.{} else m[rec.data..][0..rec.len],
-        };
+        const key = idx.names.keys()[slot];
+        const bytes = if (rec.len == 0) &.{} else m[rec.data..][0..rec.len];
+        rows[slot] = .{ .name = key, .shard = w.id, .tier = rec.tier, .entry = entry, .bytes = bytes };
     }
     if (routed != w.expect) return error.IndexMismatch;
     if (header.count() != routed) return error.BadMetadata;
 }
-/// The index document: `metadata` and `weight_map` only, both required, one complete trailing object.
 fn document(c: *Cursor, out: *Index) Refusal!void {
     try c.next();
     if (c.tok != .object_begin) return error.BadIndex;
@@ -467,19 +439,49 @@ fn document(c: *Cursor, out: *Index) Refusal!void {
     if (c.tok != .end_of_document) return error.BadIndex;
     if (out.names.count() == 0) return error.EmptyIndex;
 }
-/// The packer's metadata: format and version required, the optional hints checked, unknown keys opaque.
+fn uniqueValue(c: *Cursor, arena: Allocator, keys: *usize) Refusal!void {
+    switch (c.tok) {
+        .object_begin => {
+            var seen: std.StringHashMapUnmanaged(void) = .empty;
+            defer seen.deinit(arena);
+            while (true) {
+                try c.next();
+                if (c.tok == .object_end) break;
+                const key = text(c.tok) orelse return error.BadIndex;
+                if (keys.* >= max_names) return error.TooLarge;
+                keys.* += 1;
+                const gop = seen.getOrPut(arena, key) catch return error.OutOfMemory;
+                if (gop.found_existing) return error.BadIndex;
+                try c.next();
+                try uniqueValue(c, arena, keys);
+            }
+        },
+        .array_begin => {
+            while (true) {
+                try c.next();
+                if (c.tok == .array_end) break;
+                try uniqueValue(c, arena, keys);
+            }
+        },
+        .object_end, .array_end, .end_of_document => return error.BadIndex,
+        else => {},
+    }
+}
 fn metadata(c: *Cursor, out: *Index) Refusal!void {
     try c.next();
     if (c.tok != .object_begin) return error.BadIndex;
     const arena = out.arena.allocator();
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     defer seen.deinit(arena);
+    var keys: usize = 0;
     var have_format = false;
     var have_version = false;
     while (true) {
         try c.next();
         if (c.tok == .object_end) break;
         const key = text(c.tok) orelse return error.BadIndex;
+        if (keys >= max_names) return error.TooLarge;
+        keys += 1;
         const gop = seen.getOrPut(arena, key) catch return error.OutOfMemory;
         if (gop.found_existing) return error.BadIndex;
         if (std.mem.eql(u8, key, "format") or std.mem.eql(u8, key, "version")) {
@@ -507,14 +509,16 @@ fn metadata(c: *Cursor, out: *Index) Refusal!void {
         } else if (std.mem.eql(u8, key, "abi_name") or std.mem.eql(u8, key, "weights_sha256")) {
             try c.next();
             if (text(c.tok) == null) return error.BadIndex;
-        } else try c.skip();
+        } else {
+            try c.next();
+            try uniqueValue(c, arena, &keys);
+        }
     }
     if (!have_format or !have_version) return error.BadIndex;
     if (out.layout_abi) |abi| if (out.payload_align_bytes) |raw| {
         if (raw != 0 and raw < alignDefault(abi).?) return error.Misaligned;
     };
 }
-/// The weight_map: name -> `model-00000.sioq`, decoded keys unique, insertion order kept.
 fn weightMap(c: *Cursor, out: *Index) Refusal!void {
     try c.next();
     if (c.tok != .object_begin) return error.BadIndex;
@@ -552,7 +556,6 @@ fn text(tok: std.json.Token) ?[]const u8 {
         else => null,
     };
 }
-/// A JSON token cursor over the whole index: escaped keys arrive decoded, nesting is capped at 8.
 const Cursor = struct {
     scan: std.json.Scanner,
     tok: std.json.Token = .null,
@@ -560,9 +563,6 @@ const Cursor = struct {
     fn next(self: *Cursor) Refusal!void {
         self.tok = self.scan.nextAllocMax(self.arena, .alloc_if_needed, max_json_bytes) catch |e|
             return jsonError(e);
-    }
-    fn skip(self: *Cursor) Refusal!void {
-        self.scan.skipValue() catch |e| return jsonError(e);
     }
 };
 fn nesting(bytes: []const u8, arena: Allocator) Refusal!void {
@@ -584,7 +584,6 @@ fn nesting(bytes: []const u8, arena: Allocator) Refusal!void {
         }
     }
 }
-/// `bytes` as the wrapper's index; every key is copied into the returned arena, none borrows `bytes`.
 pub fn parseIndex(gpa: Allocator, bytes: []const u8) Refusal!Index {
     if (bytes.len > max_json_bytes) return error.TooLarge;
     var out: Index = .{ .arena = .init(gpa), .names = .empty };
