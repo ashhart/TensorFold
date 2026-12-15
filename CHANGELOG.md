@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **SealKV Phase 2 trellis host codec (Fixes #7928):** Adds the SealKV Phase 2 bitshift-trellis host reference codec and host test coverage while keeping default serving unchanged.
+
 - **Opt-in Blackwell MXFP8/NVFP4 SwiGLU, L2/PDL & W4A8 prefill scaffolding:** Adds default-off Blackwell CUDA prefill primitives with exact BF16 fallback parity and host contract tests.
 
 - **Day-0 `minicpm5_moe` format, TFQ6 sidecar validator, and host reference:** Adds `MiniCPM5-15B-A2.5B-TFQ-4.50` config/sidecar validation, fit planning, host reference/oracle, and structured admission diagnostics.
