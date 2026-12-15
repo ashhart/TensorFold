@@ -163,6 +163,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     qsa_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 QSA native contract", "Qwen4 QSA scores", "Qwen4 QSA selection" } })).step);
     const rowpar = b.step("test-qwen4-rowpar-qkn-host", "TF_Q4_ROWPAR_QKN staged prep from its MSL against the prep, its blits and one-row decode");
     rowpar.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 rowpar QK-norm:"} })).step);
+    const nax_q8 = b.step("test-qwen4-nax-q8-host", "Opt-in NAX u8 HC pair and fused o_proj: lossless packing, MSL bindings and load cleanup");
+    nax_q8.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 NAX q8:"} })).step);
+    parent.dependOn(nax_q8);
     const backward = b.step("test-qwen4-qsa-backward-host", "Fixed-selection QSA adjoints against independent binary64 finite differences");
     backward.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 QSA backward:"} })).step);
     const device_host = b.step("test-qwen4-device-host", "The full native device gate under numeric host instruments and refusal controls");
