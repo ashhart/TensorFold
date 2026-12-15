@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` vulkan-tf-nf52-b:** fix(vulkan_tf): guard empty SparseDist sampling and.
+
 - **`vulkan_tf` vulkan-tf-nf50-v2b:** fix(vulkan_tf): eliminate vision pipeline double-destroy and.
 
 - **`vulkan_tf` vulkan-tf-fx107-v2b:** vulkan_tf: validate sparse KV layout before resource.
