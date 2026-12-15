@@ -478,6 +478,16 @@ fn qwenDefinitions(a: std.mem.Allocator) ![]kernel.Definition {
         const src = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(8 << 20));
         try kernel.definitions(a, src, &table);
     }
+    // qwen35.cu includes qwen35_gdn.cuh twice: main's kernels and their _table copies (TF_Q35_K adds the suffix)
+    const gdn = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/kernels/cuda/qwen35_gdn.cuh", a, .limited(8 << 20));
+    for ([_][]const u8{ "", "_table" }) |suffix| {
+        var src = gdn;
+        while (std.mem.indexOf(u8, src, "TF_Q35_K(")) |i| {
+            const end = i + std.mem.indexOfScalar(u8, src[i..], ')').?;
+            src = try std.mem.concat(a, u8, &.{ src[0..i], src[i + "TF_Q35_K(".len .. end], suffix, src[end + 1 ..] });
+        }
+        try kernel.definitions(a, src, &table);
+    }
     return table.items;
 }
 
