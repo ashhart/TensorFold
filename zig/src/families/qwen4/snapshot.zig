@@ -6,6 +6,7 @@ pub fn Snapshot(comptime B: type) type {
     return struct {
         const Self = @This();
         const State = state_.State(B);
+        pub const Head = @import("mtp_snapshot.zig").Part(B);
         a: std.mem.Allocator,
         backend: *B,
         c: *const cfg.Config,
@@ -19,6 +20,8 @@ pub fn Snapshot(comptime B: type) type {
         ready: bool = false,
         last_valid: bool = false,
         retained_next: ?*Self = null,
+        /// The MTP head's rows up to `at`, when the drafter could keep them (charged with this state).
+        head: ?Head = null,
         pub fn deviceBytes(s: *const State) !usize {
             return std.math.add(usize, (try s.layout.savedBytes(s.c, s.pos)) - s.layout.history_bytes, try std.math.mul(usize, s.c.vocab, 2));
         }
@@ -40,9 +43,16 @@ pub fn Snapshot(comptime B: type) type {
             s.deinitDrained();
         }
         pub fn deinitDrained(s: *Self) void {
+            if (s.head) |*h| h.deinitDrained();
             s.backend.release(s.buffer);
             s.a.free(s.tokens);
             s.* = undefined;
+        }
+        /// Takes `part` (the head's rows ending at this state's `at`) with its charge.
+        pub fn attachHead(s: *Self, part: Head) !void {
+            if (s.head != null or !s.ready or part.shift + part.tokens.len != s.at) return error.Qwen4MtpSnapshotPhase;
+            s.charged = try std.math.add(u64, s.charged, part.charged);
+            s.head = part;
         }
         fn valid(s: *const Self, state: *const State, key: [32]u8) !void {
             if (s.backend != state.backend or s.c != state.c or !std.mem.eql(u8, &s.key, &key)) return error.Qwen4SnapshotIdentity;
