@@ -5,6 +5,7 @@ pub const Problem = config.Problem;
 pub const tensors = @import("tensors.zig");
 pub const load = @import("load.zig");
 pub const reference = @import("reference.zig");
+pub const accelerate = @import("accelerate.zig");
 pub const tiny = @import("tiny.zig");
 pub const plan = @import("plan.zig");
 pub const device = @import("device.zig");
