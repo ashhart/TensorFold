@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA bulk RoCE bounds validation:** Hardens bulk RoCE transfer shape and MoE combine parameter admission with host regression coverage.
+
 - **Flash Next Metal MTP 35B width derivation (Fixes #8225):** Derives Metal MTP tensor widths, strides, and grids from `Run.shape` instead of hardcoded 125B constants, fixing 35B Metal MTP acceptance while keeping 125B strides identical.
 
 - **CUDA `experts_pair` geometry bounds guard:** Refuses mismatched `b` stride/slots or unaligned `split` before kernel launch with host regression tests.
