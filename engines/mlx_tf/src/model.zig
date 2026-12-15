@@ -426,6 +426,7 @@ pub const Model = struct {
 /// GDN scan schedule (`steps[i] = row | (restore_slot << 16) | (save_slot << 24)`).
 /// Returns the maximum number of concurrent threadgroup state slots needed (1..8).
 pub const compileTreeSteps = @import("tree_steps.zig").compileTreeSteps;
+pub const checkTreeParents = @import("tree_steps.zig").checkParents;
 
 pub fn align256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);

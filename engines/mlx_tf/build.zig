@@ -208,6 +208,13 @@ pub fn build(b: *std.Build) void {
     }) }));
     test_step.dependOn(&suffix_idx_run.step);
     b.step("test-suffix-index-host", "Check O(1) epoch-stamped SuffixIndex reset and parity without Metal").dependOn(&suffix_idx_run.step);
+    const tree_steps = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tree_steps_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }));
+    test_step.dependOn(&tree_steps.step);
+    b.step("test-tree-steps-host", "Tree verify schedule bounds and base-exact schedules, without Metal").dependOn(&tree_steps.step);
 
     const exact_accel = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/exact_accel_host_test.zig"),
