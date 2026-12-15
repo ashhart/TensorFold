@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in bit-exact `vulkan_tf` chunked GDN scan (`VULKAN_TF_GDN_CHUNK_SCAN`):** Adds default-off chunked GDN scan parity and single-owner Vulkan pipeline teardown cleanup.
+
 - web: opt-in notice when a newer TensorFold release exists (#7878). Thanks to @router0mail.
 
 - **GLM Metal working-set residency bound (fixes #7159):** Caps GLM's Metal residency set and later joins against the GPU's recommended working set with an 8 GiB submission reserve so large checkpoints do not stall submissions under default residency.
