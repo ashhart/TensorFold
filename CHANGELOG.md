@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 Metal SSD macro-prefill contract:** Add opt-in layer-major SSD prompt planner and bit-exact host oracle.
+
 - **DeepSeek-V4.1 MLA chunk-split keys contract:** Add additive bit-exact chunk-split keys contract and host parity suite.
 
 - **CUDA unit SASS tool:** Build units in `cuda_unit_sass` matching `zig/build/cuda_fatbin.zig` with guarded `max_sm`. Thanks to @Bizuayeu.
