@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal 4 GDN deferred-replay foundation (`TF_QWEN4_GDN_DEFER`):** Adds checked Metal 4 GDN deferred-replay kernel sources, state bookkeeping, and registry/host test coverage while keeping default GDN serving byte-identical.
+
 - **Vulkan engine VRAM reserve overflow guard:** vulkan_tf: saturate overflowing memory reserve conversions
 
 - **MLX engine WsRuns bounds/fast-exit and single-alloc chat formatting:** perf(mlx_tf): add O(1) WsRuns fast-exit/bounds and
