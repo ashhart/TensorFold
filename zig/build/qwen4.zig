@@ -64,6 +64,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     expert_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 EXLR8 experts:"} })).step);
     @import("qwen4_dflash2_cuda_host.zig").wire(b, m);
     @import("qwen4_dflash2_metal_host.zig").wire(b, m);
+    @import("qwen4_coupled_metal_host.zig").wire(b, m);
+    const coupled_filters: []const []const u8 = &.{ "Qwen4 coupled verify", "Qwen4 drawer recording", "Qwen4 mapped" };
+    const coupled_step = b.step("test-qwen4-coupled-verify-host", "Coupled-verify Metal kernels as host threadgroups");
+    coupled_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = coupled_filters })).step);
     b.step("test-qwen4-dflash2-gather-host", "Draft tap bytes, deferred frames and unchanged proposal lattices")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "DFlash2 Metal gather:", "DFlash2 gather:" } })).step);
     const metal_draft = b.step("test-qwen4-dflash2-metal-host", "Actual scalar Metal bodies against the serial host kernels");

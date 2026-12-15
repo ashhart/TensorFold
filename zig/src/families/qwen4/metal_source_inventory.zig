@@ -35,6 +35,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     }
     for (0..3) |i| try add(a, &list, try std.fmt.allocPrint(a, "draw-{d}", .{i}), try @import("metal_draw.zig").source(a, i, @import("../flashnext/replay_glue_source.zig").text));
     try add(a, &list, "draw-penalty", @import("metal_draw.zig").penalty_source);
+    try add(a, &list, "draw-coupled-verify", @import("metal_coupled_verify.zig").source);
     // TFP6 experts: NAX (MLX's language), the batched and block libraries under Metal 3.1, and both routers.
     const tfq6 = @import("metal_tfq6_sources.zig");
     try add(a, &list, "tfq6-nax", tfq6.source);
