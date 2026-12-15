@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan greedy negative-control subgroup fold:** Adds a capability-gated 1-barrier subgroup reduction variant for `contract_controls_greedy.comp` while keeping production finite scanning unchanged.
+
+- **DeepSeek V4.1 Metal EXL3 fast decode (#7958):** Add opt-in compensated-TwoSum fast decode (`TF_EXL3_FAST_DECODE=1`) for 1-8 row EXL3 with bit-identical greedy outputs. Thanks to @EugeneClaw.
+
 - **SealKV Phase 2 trellis codec (refs #7928):** Add dormant trellis quantization host contract and exhaustive unit verification suite.
 
 - **Streamed pre-head context refusal HTTP 400 JSON (Fixes #7279):** `/v1/chat/completions` and `/v1/completions` now return a proper HTTP 400 JSON error when a streamed request exceeds context before SSE headers are written.
