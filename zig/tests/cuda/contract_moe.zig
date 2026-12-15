@@ -24,7 +24,11 @@ pub const Route = struct { name: []const u8, shared: bool, normalize: bool = fal
 
 const nemotron: []const c.Shape = &.{ .{ .rows = 16, .n = 128, .k = 6 }, .{ .rows = 300, .n = 128, .k = 6 } };
 const bolt: []const c.Shape = &.{ .{ .rows = 16, .n = 496, .k = 9 }, .{ .rows = 300, .n = 496, .k = 9 } };
-const ling: []const c.Shape = &.{ .{ .rows = 16, .n = 512, .k = 8 }, .{ .rows = 300, .n = 512, .k = 8 } };
+/// Ling: 1 and 8 rows take the row form (moe_glue.row_form_rows), 16 and 300 the warp form.
+const ling: []const c.Shape = &.{
+    .{ .rows = 1, .n = 512, .k = 8 },  .{ .rows = 8, .n = 512, .k = 8 },
+    .{ .rows = 16, .n = 512, .k = 8 }, .{ .rows = 300, .n = 512, .k = 8 },
+};
 const groups256: []const c.Shape = &.{ .{ .rows = 16, .n = 256, .k = 8 }, .{ .rows = 300, .n = 256, .k = 8 } };
 
 pub const routes = [_]Route{
@@ -34,7 +38,7 @@ pub const routes = [_]Route{
     .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_warp_128 (Nemotron: 128 experts, top 6 normalized x2.5 + 2 shared)", .shared = true, .shared_slots = 2, .normalize = true, .scale = 2.5, .warp = true, .score = true },
     .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_warp (Bolt: 496 experts, top 9 normalized x2.5)", .shared = false, .normalize = true, .scale = 2.5, .warp = true, .score = true },
     .{ .name = "control: score top-k ranking logit + bias (tf_moe_topk_sigmoid_warp)", .shared = false, .normalize = true, .scale = 2.5, .warp = true, .score = true, .plant = true },
-    .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_groups (Ling-3.1: 512 experts, 4 of 8 groups, top 8 normalized x2.5 + shared)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .groups = 8, .keep = 4, .experts = 512 },
+    .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_groups, and _row up to 8 rows (512 experts, 4 of 8 groups, top 8 x2.5 + shared)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .groups = 8, .keep = 4, .experts = 512 },
     .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_groups (256 experts, 4 of 8 groups, top 8 normalized x2.5 + shared)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .groups = 8, .keep = 4, .experts = 256 },
     .{ .name = "control: group-limited top-k ranking every group (tf_moe_topk_sigmoid_score_warp)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .plant = true, .groups = 8, .keep = 4, .experts = 512 },
     .{ .name = "control: group-limited top-k keeping the highest of equal groups (tf_ctl_moe_topk_score_groups_high)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .groups = 8, .keep = 4, .experts = 512, .high = true },
@@ -100,6 +104,7 @@ pub const TopK = struct {
         if (self.route.high and self.ctl == null) {
             var m = self.g.*;
             m.topk_groups_fn = try self.g.mod.function("tf_ctl_moe_topk_score_groups_high");
+            m.topk_groups_row_fn = try self.g.mod.function("tf_ctl_moe_topk_score_groups_row_high");
             self.ctl = m;
         }
         const ne = shape.n;
