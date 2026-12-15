@@ -50,6 +50,7 @@ test {
     _ = @import("tfq3.zig");
     _ = @import("tfq3_convert.zig");
     _ = @import("tfq5.zig");
+    _ = @import("tfq5_load_cleanup_test.zig");
     _ = @import("tfq5_barrier_spv_test.zig");
     _ = @import("tokenizer.zig");
     _ = @import("tokenizer_safety_test.zig");
