@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX Engine SSE safety:** Latch SSE stop/failure state and prevent zero-`max_len` underflow in `engines/mlx_tf`.
+
 - **MLX Engine dual-rewind validation:** Clamp non-finite rewind decays and validate rewind bounds in `engines/mlx_tf`.
 
 - **Vulkan Engine O(N log N) Metaspace tokenizer:** Speed up score-ranked Metaspace symbol merges in `engines/vulkan_tf` with bit-exact host tests.
