@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 Metal SSD macro-prefill contract:** Add opt-in layer-major SSD prompt planner and bit-exact host oracle.
+
 - Hardened `mlx_tf` and `vulkan_tf` HTTP servers to refuse non-`data:` chat image sources.
 
 - **Qwen4 Metal 4 NAX Q8 HC & fused `o_proj` foundation:** Adds standalone strict opt-in Metal 4 NAX Q8 HC and fused `o_proj` kernels with N32 pack-to-consumer host coverage while keeping default serving unchanged.
