@@ -300,6 +300,11 @@ pub const Context = struct {
 
     pub const allocDeviceBuffer = @import("gpu_memory.zig").Methods.allocDeviceBuffer;
 
+    /// A copy's operands outlive a submit that may have run: reserve before queue work, record after it.
+    pub const reserveTransfer = @import("gpu_dma_lifetime.zig").reserve;
+
+    pub const transferSubmitted = @import("gpu_dma_lifetime.zig").submitted;
+
     pub const allocBuffer = @import("gpu_memory.zig").Methods.allocBuffer;
 
     pub const tryImportHostHandle = @import("gpu_host_memory.zig").Methods.tryImportHostHandle;
