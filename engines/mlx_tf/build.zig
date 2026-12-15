@@ -179,6 +179,15 @@ pub fn build(b: *std.Build) void {
     b.step("prefill-exact-gpu", "Compare full logit/token traces against default prefill on an M5 with local model weights").dependOn(&prefill_gpu.step);
 
     const test_step = b.step("test", "Run unit tests");
+    const codebook = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tfq3_convert.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }), .filters = &.{"TFQ codebook training"} }));
+    b.step("test-tfq3-codebook-host", "Check codebook training allocation ownership without Metal").dependOn(&codebook.step);
+    test_step.dependOn(&codebook.step);
     test_step.dependOn(&dynamic.step);
     test_step.dependOn(vision_step);
     test_step.dependOn(config_parse_step);
