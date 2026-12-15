@@ -1,8 +1,8 @@
-// Spark2.5's and Llama's prompt attention on the tensor units (gemma4's prompt kernel over a [slot, KVH, DH] cache).
+// Prompt attention on the tensor units (gemma4's prompt kernel over a [slot, KVH, DH] cache).
 #include "../nax.h"
 using namespace tfp;
 
-// Defines: TF_PROMPT_ATTENTION (its name), DH, NQ, G (query heads a key head), KVH, WINDOW (0: full), RING, SCALE.
+// Defines: TF_PROMPT_ATTENTION, DH, NQ, G, KVH, SCALE; WINDOW/RING unless TF_RUNTIME_WINDOW; optional TF_SINKS.
 
 constant constexpr int LD = KVH * DH;
 constant constexpr float kMasked = -3.402823466e+38f;
@@ -69,14 +69,25 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
 #endif
 }
 
-// Q [R, NQ, DH] at positions p0..; K, V the layer's cache; O [R, NQ, DH]. P: rows, p0. A tile is RT rows of a head.
+// Q [R, NQ, DH] at positions p0..; K, V the layer's cache; O [R, NQ, DH]. A tile is RT rows of a head.
 [[max_total_threads_per_threadgroup(256)]]
 [[kernel]] void TF_PROMPT_ATTENTION(const device bfloat* Q [[buffer(0)]], const device bfloat* K [[buffer(1)]],
                                     const device bfloat* V [[buffer(2)]], device bfloat* O [[buffer(3)]],
+#ifdef TF_RUNTIME_WINDOW
+                                    constant int4& P [[buffer(4)]],
+#else
                                     constant int2& P [[buffer(4)]],
+#endif
+#ifdef TF_SINKS
+                                    const device bfloat* SINKS [[buffer(5)]],
+#endif
                                     uint sg [[simdgroup_index_in_threadgroup]],
                                     uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) {
+#ifdef TF_RUNTIME_WINDOW
+  const int R = P.x, p0 = P.y, window = P.z, ring = P.w;
+#else
   const int R = P.x, p0 = P.y;
+#endif
   const int qh = int(tg.y), kv = qh / G;
   const int r0 = int(tg.x) * RT;
   const int q_rows = min(RT, R - r0);
@@ -92,11 +103,17 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
   for (short i = 0; i < 8; i++) acc[i] = frag<float>(0);
   float top[4] = {kMasked, kMasked, kMasked, kMasked}, total[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   const int first_pos = p0 + r0, last_pos = p0 + r0 + q_rows - 1; // the tile's last key
+#ifdef TF_RUNTIME_WINDOW
+  for (int kb = max(0, first_pos - (window - 1)) / BKT; kb <= last_pos / BKT; kb++) {
+    const int kpos = kb * BKT + int(sg) * KS;
+    const device bfloat* kblk = kc + long(kpos % ring) * LD;
+#else
   const int lo = WINDOW ? max(0, first_pos - WINDOW + 1) : 0;
   for (int kb = lo / BKT; kb <= last_pos / BKT; kb++) {
     const int kpos = kb * BKT + int(sg) * KS;
     const int slot = RING ? kpos % RING : kpos;
     const device bfloat* kblk = kc + long(slot) * LD;
+#endif
     frag<float> s[4];
     TF_UNROLL
     for (short i = 0; i < 4; i++) s[i] = frag<float>(0);
@@ -115,8 +132,12 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
       for (short e = 0; e < 8; e++) {
         const int local = 16 * (i >> 1) + home.y + (e >> 2) * 8, row = first_pos + local;
         const int col = kpos + 16 * (i & 1) + home.x + TF_COL(e);
+#ifdef TF_RUNTIME_WINDOW
+        s[i][e] = col > row || col < row - (window - 1) ? kMasked : s[i][e] * (SCALE * kLog2e);
+#else
         const bool out = col > row || (WINDOW && col < row - WINDOW + 1);
         s[i][e] = out ? kMasked : s[i][e] * (SCALE * kLog2e);
+#endif
       }
     }
     float top_new[4] = {top[0], top[1], top[2], top[3]};
@@ -163,7 +184,11 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
         const int kp = kb * BKT + ph * PH + 16 * kk;
         if (kp > last_pos) break; // keys past the tile's rows: masked, and their cache rows may hold anything
         const int valid = min(16, last_pos + 1 - kp); // a value row never written would poison the tile as 0 x NaN
+#ifdef TF_RUNTIME_WINDOW
+        const device bfloat* vblk = vc + long(kp % ring) * LD;
+#else
         const device bfloat* vblk = vc + long(RING ? kp % RING : kp) * LD;
+#endif
         frag<bfloat> v0, v1;
         TF_UNROLL
         for (short d = 0; d < 4; d += 2) {
@@ -190,10 +215,17 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
     for (short j = 0; j < 4; j++) rowmax[sg][home.y + 8 * j] = total[j];
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
+#ifdef TF_SINKS
+  const float sink = float(SINKS[qh]) * kLog2e;
+#endif
   float inv[4];
   TF_UNROLL
   for (short j = 0; j < 4; j++) {
+#ifdef TF_SINKS
+    float t = fast::exp2(sink - top[j]);
+#else
     float t = 0.0f;
+#endif
     for (int u = 0; u < NS; u++) t += rowmax[u][home.y + 8 * j];
     inv[j] = 1.0f / t;
   }
