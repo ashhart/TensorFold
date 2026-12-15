@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **vulkan_tf C API image bounds:** Cap per-request image embeddings and fix encoder cleanup on error paths.
+
 - **vulkan_tf HTTP error/header safety:** Reject embedded NUL bytes in HTTP header values and JSON-escape error response payloads.
 
 - **mlx_tf wave SSE bounds:** Guard null emit context and out-of-range stream indices in wave SSE streaming.
