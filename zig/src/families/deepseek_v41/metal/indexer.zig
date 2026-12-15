@@ -48,7 +48,8 @@ pub fn select(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
                 e.barrier();
             }
         }
-        g.topk512(x.p.topk512, e, scores, vis, px.row(s.sel, attn_max * 4), px.rows, @max(keys, 1));
+        const width = @max(keys, 1);
+        ix.encodeTopk512Parallel(&x.p.index, x.p.topk512, e, cv(ix.Ref, scores), cv(ix.Ref, vis), cv(ix.Ref, px.row(s.sel, attn_max * 4)), cv(ix.Ref, px.row(s.bscore, s.blocks * 4)), px.rows, width, s.blocks * 4);
     }
     e.barrier();
 }
@@ -73,6 +74,6 @@ fn selectAll(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rati
             e.barrier();
         }
     }
-    g.topk512(x.p.topk512, e, s.scores, vis, s.sel, x.rows, s.keys);
+    ix.encodeTopk512Parallel(&x.p.index, x.p.topk512, e, cv(ix.Ref, s.scores), cv(ix.Ref, vis), cv(ix.Ref, s.sel), cv(ix.Ref, s.bscore), x.rows, s.keys, s.blocks * 4);
     e.barrier();
 }

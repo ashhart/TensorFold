@@ -24,11 +24,13 @@ struct TfDsv41IxArgs {
   float w_scale; // softmax_scale * n_heads^-0.5 (model.py:556, 513): scales each bf16 weight once, in fp32
 };
 
-// One E2M1 code by its bit fields: 0, 0.5, 1, 1.5, 2, 3, 4, 6 and their negatives (the format has no NaN or infinity).
+// One E2M1 code's fp32 value, bit-exact with its bit-field decode over all 16 codes; no ldexp per key.
+constant constexpr float tf_ix_flut[16] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
+                                          -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f};
+
+// Kept for the contract's baseline slot kernel, which appends its renamed body to this source.
 static inline float tf_ix_e2m1(const uint c) {
-  const uint e = (c >> 1) & 3u, m = c & 1u;
-  const float v = (e == 0u) ? float(m) * 0.5f : ldexp(float(m) + 2.0f, int(e) - 2);
-  return (c & 8u) ? -v : v;
+  return tf_ix_flut[c & 0xFu];
 }
 
 // One e8m0 scale: 2^(c-127) from its exponent bits; code 255 is that dtype's NaN, code 0 the subnormal 2^-127.
@@ -189,7 +191,8 @@ static inline void tf_ix_scores_run(
 
 // A query row's head h, dim d: the nibble's value times its group's power of two (both exact in fp32).
 static inline float tf_ix_q(const device uchar* Q, const device uchar* QS, const size_t at, const uint h, const uint d) {
-  return tf_ix_e2m1((Q[at + h * (ID / 2u) + (d >> 1)] >> (4u * (d & 1u))) & 0xFu) * tf_ix_e8m0(QS[at / QROW * QSROW + h * 4u + (d >> 5)]);
+  return tf_ix_flut[(Q[at + h * (ID / 2u) + (d >> 1)] >> (4u * (d & 1u))) & 0xFu] *
+         tf_ix_e8m0(QS[at / QROW * QSROW + h * 4u + (d >> 5)]);
 }
 
 // A decode row's query, decoded once for the whole chunk (16 KiB), and its head weights.
@@ -229,15 +232,36 @@ inline void tf_ix_dec_row(const device uchar* Q, const device uchar* QS, const d
     }
     const device uchar* ik = IK + size_t(key) * a.ik_stride;
     const device uchar* ks = ik + ID / 2u; // a key's row: 64 FP4 bytes then its 4 e8m0 scales
+    const bool aligned = (ulong(ik) & 3u) == 0u;
     float p[4];
     for (uint q = 0; q < 4u; ++q) {
 #if TF_CTL == 3 // gate 4's control: the group sums accumulated in half
       half h = 0.0h;
-      for (uint i = 32u * q; i < 32u * q + 32u; ++i) h += half(qh[i]) * half(tf_ix_e2m1((ik[i >> 1] >> (4u * (i & 1u))) & 0xFu));
+      if (aligned) {
+        const device uint* ikw = (const device uint*)(ik + 16u * q);
+        for (uint j = 0; j < 4u; ++j) {
+          const uint w = ikw[j];
+          UNR for (uint k = 0; k < 8u; ++k)
+            h += half(qh[32u * q + 8u * j + k]) * half(tf_ix_flut[(w >> (4u * k)) & 0xFu]);
+        }
+      } else {
+        for (uint i = 32u * q; i < 32u * q + 32u; ++i)
+          h += half(qh[i]) * half(tf_ix_flut[(ik[i >> 1] >> (4u * (i & 1u))) & 0xFu]);
+      }
       p[q] = float(h);
 #else
       float acc = 0.0f;
-      for (uint i = 32u * q; i < 32u * q + 32u; ++i) acc += qh[i] * tf_ix_e2m1((ik[i >> 1] >> (4u * (i & 1u))) & 0xFu);
+      if (aligned) {
+        const device uint* ikw = (const device uint*)(ik + 16u * q);
+        for (uint j = 0; j < 4u; ++j) {
+          const uint w = ikw[j];
+          UNR for (uint k = 0; k < 8u; ++k)
+            acc += qh[32u * q + 8u * j + k] * tf_ix_flut[(w >> (4u * k)) & 0xFu];
+        }
+      } else {
+        for (uint i = 32u * q; i < 32u * q + 32u; ++i)
+          acc += qh[i] * tf_ix_flut[(ik[i >> 1] >> (4u * (i & 1u))) & 0xFu];
+      }
       p[q] = acc;
 #endif
     }
