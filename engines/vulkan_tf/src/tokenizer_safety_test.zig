@@ -95,3 +95,7 @@ test "tokenizer safety: valid byte-level tokenizer round-trips bit-identically v
     try std.testing.expectEqualStrings("ab<|im_end|>", dec_file);
     try std.testing.expectEqualStrings(dec_file, dec_slice);
 }
+
+test {
+    _ = @import("tokenizer_added_test.zig");
+}

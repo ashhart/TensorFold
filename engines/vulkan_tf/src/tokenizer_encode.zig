@@ -14,15 +14,7 @@ pub const Methods = struct {
         var pos: usize = 0;
         var plain_start: usize = 0;
         while (pos < text.len) {
-            var matched: ?SpecialToken = null;
-            if (text[pos] == '<' or text[pos] == '[') {
-                for (self.specials.items) |sp| {
-                    if (std.mem.startsWith(u8, text[pos..], sp.content)) {
-                        matched = sp;
-                        break;
-                    }
-                }
-            }
+            const matched = if (text[pos] == '<' or text[pos] == '[') self.added_index.match(text[pos..]) else null;
             if (matched) |sp| {
                 if (pos > plain_start) {
                     try self.encodePlain(a, text[plain_start..pos], &ids);

@@ -2,6 +2,7 @@
 pub const std = @import("std");
 pub const os = @import("os.zig");
 pub const gguf = @import("gguf.zig");
+const added = @import("tokenizer_added.zig");
 
 pub const SpecialToken = struct {
     content: []const u8,
@@ -45,6 +46,7 @@ pub const Tokenizer = struct {
     piece_to_id: std.StringHashMapUnmanaged(u32) = .empty,
     merges: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     specials: std.ArrayList(SpecialToken) = .empty,
+    added_index: added.AddedIndex = .{},
     byte_to_u8: [256][2]u8 = undefined,
     byte_to_len: [256]u8 = undefined,
     byte_token_id: [256]u32 = @splat(0),
@@ -175,11 +177,7 @@ pub const Tokenizer = struct {
                         tok.id_to_bytes[id] = decoded;
                     }
                 }
-                std.mem.sort(SpecialToken, tok.specials.items, {}, struct {
-                    fn lessThan(_: void, lhs: SpecialToken, rhs: SpecialToken) bool {
-                        return lhs.content.len > rhs.content.len;
-                    }
-                }.lessThan);
+                try tok.indexSpecials();
             }
         }
 
@@ -227,12 +225,25 @@ pub const Tokenizer = struct {
     }
 
     pub const loadFromGguf = @import("tokenizer_gguf.zig").Methods.loadFromGguf;
+
+    /// Orders added tokens longest first (stable, so equal lengths keep load order) and indexes them for encode.
+    pub fn indexSpecials(self: *Tokenizer) !void {
+        std.mem.sort(SpecialToken, self.specials.items, {}, struct {
+            fn lessThan(_: void, lhs: SpecialToken, rhs: SpecialToken) bool {
+                return lhs.content.len > rhs.content.len;
+            }
+        }.lessThan);
+        self.added_index.deinit(self.a);
+        self.added_index = .{};
+        self.added_index = try added.AddedIndex.build(self.a, self.specials.items);
+    }
     pub fn deinit(self: *Tokenizer) void {
         var it = self.piece_to_id.keyIterator();
         while (it.next()) |k| self.a.free(k.*);
         self.piece_to_id.deinit(self.a);
         self.merges.deinit(self.a);
         for (self.specials.items) |s| self.a.free(s.content);
+        self.added_index.deinit(self.a);
         self.specials.deinit(self.a);
         for (self.id_to_bytes) |b| if (b.len > 0) self.a.free(b);
         self.a.free(self.id_to_bytes);
