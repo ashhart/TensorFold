@@ -67,7 +67,7 @@ test "constant pages keep every queued dispatch's bytes through page pressure an
             var payload: [48]u8 = undefined;
             const seed = if (i % 5 == 4) i - 1 else i;
             for (&payload, 0..) |*b, k| b.* = @truncate(cb *% 131 +% seed *% 7 +% k);
-            const st = enc.stageConstant(&pages, &owner, &payload);
+            const st = try enc.stageConstant(&pages, &owner, &payload);
             try readers.append(std.testing.allocator, .{ .addr = st.addr, .want = payload });
         }
     }
@@ -112,33 +112,33 @@ test "EncoderCache invalidates constant entries across ConstPages recycle so rec
     const b_bytes = [_]u8{ 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x12, 0x34 };
     const c_bytes = [_]u8{ 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22 };
 
-    const first_a = enc.stageConstant(&pages, &owner, &a_bytes);
-    const first_b = enc.stageConstant(&pages, &owner, &b_bytes);
+    const first_a = try enc.stageConstant(&pages, &owner, &a_bytes);
+    const first_b = try enc.stageConstant(&pages, &owner, &b_bytes);
     try std.testing.expect(!first_a.hit and !first_b.hit);
     try std.testing.expectEqual(@as(usize, 128), pages.bump);
 
     pages.recycle();
 
     // After recycle, page 0 still holds a_bytes in RAM; a stale hit would leave bump == 0 so c_bytes overwrites it.
-    const next_a = enc.stageConstant(&pages, &owner, &a_bytes);
+    const next_a = try enc.stageConstant(&pages, &owner, &a_bytes);
     try std.testing.expect(!next_a.hit);
     try std.testing.expectEqual(@as(usize, 64), pages.bump);
 
-    const next_c = enc.stageConstant(&pages, &owner, &c_bytes);
+    const next_c = try enc.stageConstant(&pages, &owner, &c_bytes);
     try std.testing.expect(!next_c.hit);
     try std.testing.expect(next_c.addr != next_a.addr);
     try std.testing.expectEqualSlices(u8, &a_bytes, readAt(&pages, next_a.addr, a_bytes.len));
     try std.testing.expectEqualSlices(u8, &c_bytes, readAt(&pages, next_c.addr, c_bytes.len));
 
     // Same-generation deduplication still hits after re-staging in the new generation.
-    const next_a_dup = enc.stageConstant(&pages, &owner, &a_bytes);
+    const next_a_dup = try enc.stageConstant(&pages, &owner, &a_bytes);
     try std.testing.expect(next_a_dup.hit);
     try std.testing.expectEqual(next_a.addr, next_a_dup.addr);
     try std.testing.expectEqual(@as(usize, 128), pages.bump);
 
     // Explicit invalidation forces a fresh reservation even within the same generation.
     enc.invalidateConstants();
-    const fresh_a = enc.stageConstant(&pages, &owner, &a_bytes);
+    const fresh_a = try enc.stageConstant(&pages, &owner, &a_bytes);
     try std.testing.expect(!fresh_a.hit);
     try std.testing.expectEqual(@as(usize, 192), pages.bump);
 }

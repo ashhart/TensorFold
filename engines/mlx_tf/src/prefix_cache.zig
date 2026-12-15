@@ -122,6 +122,7 @@ pub const HybridPrefixCache = struct {
     pub fn prefillCached(self: *HybridPrefixCache, prompt: []const u32, chunk_size: u32, need_logits_buf: bool) !PrefillResult {
         const plan = try self.state.planPrefill(prompt, need_logits_buf);
         const m = self.m;
+        try @import("owner_lifecycle.zig").admitStaging(m);
 
         const t_rest0 = nowMs();
         if (plan.hit_idx) |hi| {
@@ -132,7 +133,7 @@ pub const HybridPrefixCache = struct {
             m.pos = self.state.applyRestore(hi);
         } else {
             _ = self.state.applyRestore(null);
-            m.reset();
+            try m.resetChecked();
         }
         const restore_ms = nowMs() - t_rest0;
 
