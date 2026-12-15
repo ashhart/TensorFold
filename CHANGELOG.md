@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` bounded tokenizer vocab/added-token validation:** Enforces checked vocab and added-token ID bounds during tokenizer initialization in standalone `engines/mlx_tf`.
+
 - **`vulkan_tf` reusable SSE emitter & JSON finish fix:** Reuses a per-request chunk buffer, places `finish_reason` cleanly inside the choice object, and fixes Windows socket-type compatibility in `server_emit_test.zig`.
 
 - **Flash Next CUDA long-context draft room & select-form graph keys (refs #8067):** Keys decode graphs by select-kernel form past 131k positions and bounds draft room with saturating arithmetic across batched, DFlash2, and per-stream draft paths.
