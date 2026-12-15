@@ -52,6 +52,7 @@ test {
     _ = @import("tfq5_barrier_spv_test.zig");
     _ = @import("tokenizer.zig");
     _ = @import("tokenizer_safety_test.zig");
+    _ = @import("tokenizer_bpe_test.zig");
     _ = @import("vision.zig");
     _ = @import("vision_safety_test.zig");
     _ = @import("vision_spv_barrier_test.zig");
