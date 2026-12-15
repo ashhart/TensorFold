@@ -22,12 +22,29 @@ pub const Record = struct {
 /// The output-embedding table (`lm_head.weight`): `rows` rows of hidden-size BF16 values, little-endian.
 pub const Table = struct { bytes: []const u8, rows: usize };
 
+/// Optional FP32 device reductions. The reference keeps its own FP64 calculations.
+pub const DeviceMath = struct {
+    layer_norm: *const fn ([]const f64, tensors.Norm, []f64) void,
+    gelu: *const fn ([]f64) void,
+    attention: *const fn ([]const f64, []const f64, []const f64, usize, usize, []f64, []f64) void,
+    summary: *const fn ([]const f64, []const f64, []f64, []f64) void,
+    prior: *const fn ([]const f64, []const f64, []const f64, f32) f32,
+    cosine: *const fn ([]const f64, []const f64) f32,
+};
+
+pub const Projector = struct {
+    ptr: *anyopaque,
+    apply: *const fn (*anyopaque, Allocator, []const f64, usize, Tensor, ?Tensor, usize, usize) anyerror![]f64,
+};
+
 pub const Ctx = struct {
+    projector: ?Projector = null,
     a: Allocator,
     mode: Mode,
     /// Optional serving projection. The default preserves the independent FP64 oracle.
     projection: ?*const fn (Allocator, []const f64, usize, Tensor, ?Tensor, usize, usize) Allocator.Error![]f64 = null,
     layer_scratch: ?*std.heap.FixedBufferAllocator = null,
+    device_math: ?*const DeviceMath = null,
 
     /// Attention layers only retain their residuals, which live in the outer context.
     fn layer(c: Ctx) Ctx {
@@ -40,7 +57,14 @@ pub const Ctx = struct {
 
     /// A module output: rounded once to BF16 in bf16 mode, exact in fp64 mode.
     pub fn r(c: Ctx, x: f64) f64 {
+        if (c.device_math != null) return bf16_round.round32(@floatCast(x));
         return if (c.mode == .bf16) bf16_round.bf16(x) else x;
+    }
+
+    // Hidden and lexical span sums both visit the tokens in prompt order.
+    fn spanAdd(c: Ctx, x: f64, y: f64) f64 {
+        if (c.device_math != null) return @as(f32, @floatCast(x + y));
+        return x + y;
     }
 };
 
@@ -56,6 +80,7 @@ pub fn at(t: Tensor, i: usize) f64 {
 pub fn linearRows(c: Ctx, x: []const f64, n: usize, w: Tensor, b: ?Tensor, first: usize, out: usize) ![]f64 {
     const in = w.dim(1);
     std.debug.assert(x.len == n * in);
+    if (c.projector) |op| return op.apply(op.ptr, c.a, x, n, w, b, first, out);
     if (c.projection) |run| return run(c.a, x, n, w, b, first, out);
     const wide = try c.a.alloc(f64, out * in);
     defer c.a.free(wide);
@@ -81,6 +106,10 @@ fn project(c: Ctx, x: []const f64, n: usize, w: Tensor) ![]f64 {
 pub fn layerNorm(c: Ctx, x: []const f64, n: usize, norm: tensors.Norm) ![]f64 {
     const d = norm.weight.dim(0);
     const y = try c.a.alloc(f64, n * d);
+    if (c.device_math) |ops| {
+        ops.layer_norm(x, norm, y);
+        return y;
+    }
     for (0..n) |row| {
         const v = x[row * d ..][0..d];
         var mean: f64 = 0;
@@ -96,6 +125,7 @@ pub fn layerNorm(c: Ctx, x: []const f64, n: usize, norm: tensors.Norm) ![]f64 {
 
 /// Exact (erf) GELU in place.
 pub fn gelu(c: Ctx, x: []f64) void {
+    if (c.device_math) |ops| return ops.gelu(x);
     for (x) |*v| v.* = c.r(0.5 * v.* * (1 + act_ref.erf(v.* / std.math.sqrt2)));
 }
 
@@ -126,7 +156,7 @@ fn dot(x: []const f64, y: []const f64) f64 {
 fn meanRows(c: Ctx, x: []const f64, d: usize, span: [2]u32, out: []f64) void {
     @memset(out, 0);
     for (span[0]..span[1]) |row| for (out, x[row * d ..][0..d]) |*o, v| {
-        o.* += v;
+        o.* = c.spanAdd(o.*, v);
     };
     const n: f64 = @floatFromInt(span[1] - span[0]);
     for (out) |*o| o.* = c.r(o.* / n);
@@ -140,6 +170,7 @@ pub fn normalize(c: Ctx, x: []const f64, out: []f64) void {
 
 /// `F.cosine_similarity(f, o, dim=-1)`: sum((f / max(‖f‖, eps)) ⊙ (o / max(‖o‖, eps))), roundings per element.
 pub fn cosine(c: Ctx, f: []const f64, o: []const f64) f64 {
+    if (c.device_math) |ops| return ops.cosine(f, o);
     const nf = c.r(@max(c.r(@sqrt(dot(f, f))), cosine_eps));
     const no = c.r(@max(c.r(@sqrt(dot(o, o))), cosine_eps));
     var s: f64 = 0;
@@ -169,22 +200,23 @@ pub fn logits(c: Ctx, w: *const tensors.Weights, hidden: []const f64, rec: Recor
     for (rec.question_spans, 0..) |s, k| meanRows(c, h, H, s, qv[k * H ..][0..H]);
     const cv = try c.a.alloc(f64, T * H);
     const ev = try c.a.alloc(f64, T * H);
-    const qrep = try c.a.alloc(f64, T * H);
-    for (rec.option_spans, rec.option_question, 0..) |s, k, j| {
+    for (rec.option_spans, 0..) |s, j| {
         meanRows(c, h, H, s, cv[j * H ..][0..H]);
         const e = ev[j * H ..][0..H];
         @memset(e, 0);
         for (rec.ids[s[0]..s[1]]) |id| {
             if (id >= table.rows) return error.BadToken;
-            for (e, 0..) |*x, i| x.* += bf16_round.value(std.mem.readInt(u16, table.bytes[(id * H + i) * 2 ..][0..2], .little));
+            for (e, 0..) |*x, i| x.* = c.spanAdd(x.*, bf16_round.value(std.mem.readInt(u16, table.bytes[(id * H + i) * 2 ..][0..2], .little)));
         }
         for (e) |*x| x.* = c.r(x.* / @as(f64, @floatFromInt(s[1] - s[0])));
-        @memcpy(qrep[j * H ..][0..H], qv[k * H ..][0..H]);
     }
     // step 3: each option's query, summed in the head's order
     const routed = try project(c, cv, T, w.option_context);
     addInto(c, routed, try project(c, ev, T, w.option_lexical));
-    addInto(c, routed, try project(c, qrep, T, w.option_question));
+    // Project Q question rows once. Expanding to T before the product
+    // would select a different reduction for a single-question record.
+    const oq = try project(c, qv, Q, w.option_question);
+    for (rec.option_question, 0..) |k, j| addInto(c, routed[j * W ..][0..W], oq[k * W ..][0..W]);
     // step 4: the options route over the memory
     for (w.evidence) |*e| try attn.evidence(c.layer(), e, routed, T, memory, L, w.cfg.heads);
     // step 5: each question's field from its projection, its options' weighted summary, the last row and its type
@@ -195,6 +227,11 @@ pub fn logits(c: Ctx, w: *const tensors.Weights, hidden: []const f64, rec: Recor
         var end = first;
         while (end < T and rec.option_question[end] == k) end += 1;
         const wts = try c.a.alloc(f64, end - first);
+        if (c.device_math) |ops| {
+            ops.summary(routed[first * W .. end * W], fields[k * W ..][0..W], wts, summary[k * W ..][0..W]);
+            first = end;
+            continue;
+        }
         for (wts, first..) |*x, j| x.* = c.r(c.r(dot(routed[j * W ..][0..W], fields[k * W ..][0..W])) / @sqrt(@as(f64, @floatFromInt(W))));
         softmax(wts);
         const s = summary[k * W ..][0..W];
@@ -217,9 +254,10 @@ pub fn logits(c: Ctx, w: *const tensors.Weights, hidden: []const f64, rec: Recor
     const f = try layerNorm(c, fields, Q, w.field_norm);
     // step 7: a lexical prior against the question and record, plus the gated joint score
     const opts = try layerNorm(c, routed, T, w.option_norm);
-    const prior_scale = cappedExp(c, at(w.prior_logit_scale, 0));
-    const joint_scale = cappedExp(c, at(w.joint_logit_scale, 0));
-    const gate = c.r(1 / (1 + @exp(-at(w.residual_gate, 0))));
+    const scales = if (c.device_math != null) @import("device.zig").scalars(w) else null;
+    const prior_scale: f64 = if (scales) |s| s.prior_scale else cappedExp(c, at(w.prior_logit_scale, 0));
+    const joint_scale: f64 = if (scales) |s| s.joint_scale else cappedExp(c, at(w.joint_logit_scale, 0));
+    const gate: f64 = if (scales) |s| s.gate else c.r(1 / (1 + @exp(-at(w.residual_gate, 0))));
     const anchor_in = try c.a.alloc(f64, H);
     const anchor = try c.a.alloc(f64, H);
     const lex = try c.a.alloc(f64, H);
@@ -227,10 +265,14 @@ pub fn logits(c: Ctx, w: *const tensors.Weights, hidden: []const f64, rec: Recor
     const out = try c.a.alloc(f64, T);
     for (out, rec.option_question, 0..) |*logit, k, j| {
         const feat = features[j * 4 * W ..][0 .. 4 * W];
-        for (anchor_in, qv[k * H ..][0..H], g) |*x, q, gl| x.* = c.r(q + gl);
-        normalize(c, anchor_in, anchor);
-        normalize(c, ev[j * H ..][0..H], lex);
-        logit.* = c.r(prior_scale * c.r(dot(lex, anchor)));
+        if (c.device_math) |ops| {
+            logit.* = ops.prior(qv[k * H ..][0..H], g, ev[j * H ..][0..H], @floatCast(prior_scale));
+        } else {
+            for (anchor_in, qv[k * H ..][0..H], g) |*x, q, gl| x.* = c.r(q + gl);
+            normalize(c, anchor_in, anchor);
+            normalize(c, ev[j * H ..][0..H], lex);
+            logit.* = c.r(prior_scale * c.r(dot(lex, anchor)));
+        }
         const fk = f[k * W ..][0..W];
         const oj = opts[j * W ..][0..W];
         for (0..W) |i| {
