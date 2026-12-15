@@ -147,6 +147,24 @@ test "dynamic streams: zero rows and capacity excess refuse before model mutatio
     try std.testing.expectEqual(@as(u64, 99), values[0]);
 }
 
+test "dynamic streams: an unrepresentable cached-token total refuses without allocating or touching the model" {
+    var model: FakeModel = .{};
+    var values: [3]u64 = @splat(99);
+    var fake = Fake{ .a = std.testing.allocator, .m = &model, .capacity_streams = 3, .values = &values };
+    const specs: [3]batch.StreamSpec = @splat(.{ .delta_tokens = &.{23} });
+    // Only the length is read; a dynamic length avoids an impossible fixed-array size in debug metadata.
+    var prefix_len: usize = std.math.maxInt(usize) / 2 + 1;
+    std.mem.doNotOptimizeAway(&prefix_len);
+    const prefix = @as([*]const u32, @ptrFromInt(@alignOf(u32)))[0..prefix_len];
+    try std.testing.expectError(error.WaveStatsOverflow, wave.runWave(&fake, prefix, &specs, null, std.testing.allocator, null, null));
+    try std.testing.expectEqual(@as(usize, 0), model.resets);
+    for (values) |v| try std.testing.expectEqual(@as(u64, 99), v);
+    var no_alloc = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    fake.a = no_alloc.allocator();
+    try std.testing.expectError(error.WaveStatsOverflow, wave.runWave(&fake, prefix, &specs, null, std.testing.allocator, null, null));
+    try std.testing.expectEqual(@as(usize, 0), model.resets);
+}
+
 fn admissionFailure(a: std.mem.Allocator) !void {
     var model: FakeModel = .{};
     var values: [32]u64 = @splat(99);

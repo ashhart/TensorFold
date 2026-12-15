@@ -4,7 +4,7 @@ pub fn build(b: *std.Build) void {
     const dynamic_mod = b.createModule(.{
         .root_source_file = b.path("src/batch_dynamic_test.zig"),
         .target = b.graph.host,
-        .optimize = .Debug,
+        .optimize = if (b.option(bool, "host-release-safe", "Run dynamic host checks in ReleaseSafe") orelse false) .ReleaseSafe else .Debug,
         .link_libc = true,
     });
     const dynamic = b.addRunArtifact(b.addTest(.{ .root_module = dynamic_mod }));
