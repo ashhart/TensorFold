@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Standalone Vulkan engine hardening:** Release TFQ shard mappings and enumerated names cleanly on load failure.
+
 - **Standalone MLX engine hardening:** Guard empty sampler draws and non-finite probability normalization.
 
 - **Standalone Vulkan engine hardening:** Guard paged_kv bind overflow, snapshot deinit cleanup, and index bounds.
