@@ -232,6 +232,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             mixed: u64 = 0,
             xsm: u64 = 0,
             proj: u64 = 0,
+            /// The BF16 tail output of a block-FP8 stitched projection: cap x tail_rows bf16; 0: none held.
+            tail: u64 = 0,
+            tail_rows: usize = 0,
             part: u64 = 0,
             rank_input: u64 = 0,
             rank_gather: u64 = 0,
@@ -371,6 +374,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096;
                 n += (cap + sizes.extraMoeRows(z.tp)) * dims * 4 + cap * pocket_stride * 4;
                 n += cap * out_k * 4 + cap * dims * 6;
+                n += cap * z.tail * 2;
                 return n;
             }
 
@@ -402,6 +406,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.mixed = try s.add(gpa, d, cap * dims * 2);
                 s.xsm = try s.add(gpa, d, cap * (dims / 32) * 4);
                 s.proj = try s.add(gpa, d, cap * proj_row * 2);
+                if (z.tail != 0) {
+                    s.tail = try s.add(gpa, d, cap * z.tail * 2);
+                    s.tail_rows = z.tail;
+                }
                 s.rank_input = try s.add(gpa, d, cap * out_k * 2);
                 s.rank_gather = try s.add(gpa, d, cap * out_k * 2);
                 s.rank_output = try s.add(gpa, d, cap * dims * 2);
