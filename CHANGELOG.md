@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan TF perf (#8151):** Cut TFQ5 FWHT-128 and 256-sum LDS barrier stages up to 50% while preserving bit-exact FP32 outputs. Thanks to @ashhart.
+
 - **Opt-in Vulkan `gdn_split` subgroup fold (Fixes #8082):** Adds a capability-gated subgroup row-norm fold removing 11 workgroup barriers while keeping default `gdn_split` shader execution byte-identical. Thanks to @joshuaswarren.
 
 - **MLX TF perf (#8147):** Replace per-vocab penalty hash lookups with an O(|seen|) bitset in the MLX sampler, keeping outputs bit-identical. Thanks to @ashhart.
