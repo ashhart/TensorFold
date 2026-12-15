@@ -44,6 +44,7 @@ test "Flash Next constraint: temporary packed MTP scratch releases only its own 
     run.load_limit = 0;
     run.held = .empty;
     run.follow = null;
+    run.shape = @import("flashnext_memory").shape.flashnext_125b; // the chain's stream rows
     const original = try run.buffer(128);
     const drafts = @import("batch_draft.zig");
     var state: drafts.State = .{};
