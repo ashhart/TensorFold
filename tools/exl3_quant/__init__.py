@@ -1,4 +1,4 @@
-"""Native Metal EXL3 quantization Python bridge, calibration runner, budget planner, and converter."""
+"""Native Metal/CUDA EXL3 quantization Python bridge, calibration runner, budget planner, and converter."""
 from __future__ import annotations
 
 from .bridge import (
@@ -47,6 +47,16 @@ from .convert import (
     emit_exl3_layer,
 )
 
+from .cuda_stream import (
+    CudaHessianAccumulator,
+    CudaQepAccumulator,
+    PinnedLayerStreamer,
+    VramPolicy,
+    calibrate_torch_cuda,
+    select_vram_policy,
+)
+Exl3Quantizer = Exl3MetalQuantizer
+
 __all__ = [
     "BitBudgetPlanner",
     "CODEBOOKS",
@@ -54,13 +64,17 @@ __all__ = [
     "CalibrationBackend",
     "CalibrationConfig",
     "CalibrationRunner",
+    "CudaHessianAccumulator",
+    "CudaQepAccumulator",
     "Exl3MetalQuantizer",
+    "Exl3Quantizer",
     "HessianAccumulator",
     "HessianCache",
     "INTEGER_BPW",
     "LayerSpec",
     "MlxCalibrationBackend",
     "NoOpCalibrationBackend",
+    "PinnedLayerStreamer",
     "QuantStats",
     "QuantizedTensor",
     "SafetensorsReader",
@@ -69,9 +83,11 @@ __all__ = [
     "TfExl3Result",
     "TorchCalibrationBackend",
     "VALID_BPW",
+    "VramPolicy",
     "bit_histogram",
     "bits_to_halves",
     "build_quantization_config",
+    "calibrate_torch_cuda",
     "classify_layer",
     "convert_model",
     "detect_backend",
@@ -83,6 +99,7 @@ __all__ = [
     "is_stacked_expert_tensor",
     "load_calibration_tokens",
     "parse_rule_spec",
+    "select_vram_policy",
     "unpack_stacked_expert_specs",
     "valid_bpw_for_codebook",
 ]

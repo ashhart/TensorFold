@@ -211,6 +211,15 @@ pub fn Ops(comptime G: type) type {
             try o.gpu.hcnDownAct(down, normed, low);
             return low;
         }
+        pub fn hcDownInject(o: *Self, layer: usize, b: graph.Boundary, normed: Tensor, streams: usize) !?struct { low: Tensor, injection: Tensor } {
+            if (!@hasDecl(G, "hcnDownInject") or o.trace != null or o.model.c.hidden != 2048) return null;
+            const h = o.hc(layer, b);
+            const inj_w = h.inject orelse return null;
+            if (!o.gpu.canHcnDownInject(h.down, inj_w, normed, streams)) return null;
+            const low, const inj = .{ try o.take(normed.rows, 256), try o.take(normed.rows, streams) };
+            try o.gpu.hcnDownInject(h.down, inj_w, normed, low, inj);
+            return .{ .low = low, .injection = inj };
+        }
         pub fn hcUpMix(o: *Self, layer: usize, b: graph.Boundary, low: Tensor, normed: Tensor, streams: usize) !?Tensor {
             if (!@hasDecl(G, "hcnUpMix") or o.trace != null or o.model.c.hidden != 2048) return null;
             const up = o.hc(layer, b).up;

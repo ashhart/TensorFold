@@ -420,38 +420,37 @@ class TorchCalibrationBackend(CalibrationBackend):
 
         device = config.device
         if device == "auto":
-            device = "mps" if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() else "cpu"
-        dtype = torch.float16 if device == "mps" else torch.float32
-        tokenizer = None
+            if torch.cuda.is_available():
+                device = "cuda:0"
+            elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+                device = "mps"
+            else:
+                device = "cpu"
+        dtype = torch.bfloat16 if device.startswith("cuda") else (torch.float16 if device == "mps" else torch.float32)
         try:
             tokenizer = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True)
         except Exception:
             tokenizer = None
-        model = AutoModelForCausalLM.from_pretrained(
-            str(model_dir), torch_dtype=dtype, local_files_only=True, low_cpu_mem_usage=True
-        )
+        model = AutoModelForCausalLM.from_pretrained(str(model_dir), torch_dtype=dtype, local_files_only=True, low_cpu_mem_usage=True)
         model.eval()
         vocab_size = int(getattr(model.config, "vocab_size", 32000))
-        seqs = load_calibration_tokens(
-            config.calib_file, config.num_samples, config.seq_len, vocab_size, tokenizer, config.seed
-        )
+        seqs = load_calibration_tokens(config.calib_file, config.num_samples, config.seq_len, vocab_size, tokenizer, config.seed)
         prefix, layers = _find_decoder_layers(model)
+        if device.startswith("cuda"):
+            from .cuda_stream import calibrate_torch_cuda
+            return calibrate_torch_cuda(model, layers, prefix, seqs, cache, device=device, overwrite=config.overwrite, target_layers=target_layers)
         # Capture hidden inputs entering decoder layer 0 via an early-exit hook.
         captured_in: List[Tuple[Tuple[Any, ...], Dict[str, Any]]] = []
-
         class _CatchExit(Exception):
             pass
-
         def _catcher(mod: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> None:
             captured_in.append((tuple(a.detach().cpu() if hasattr(a, "detach") else a for a in args), dict(kwargs)))
             raise _CatchExit()
-
         handle0 = layers[0].register_forward_pre_hook(_catcher, with_kwargs=True)
         with torch.no_grad():
             for seq in seqs:
-                inp = torch.tensor([seq], dtype=torch.long)
                 try:
-                    model(inp, use_cache=False)
+                    model(torch.tensor([seq], dtype=torch.long), use_cache=False)
                 except _CatchExit:
                     pass
         handle0.remove()
@@ -471,14 +470,8 @@ class TorchCalibrationBackend(CalibrationBackend):
                     continue
                 acc = HessianAccumulator(int(sub_mod.in_features))
                 accs[full_name] = acc
-
                 def _make_hook(a: HessianAccumulator) -> Callable[..., None]:
-                    def _hook(_m: Any, inp_t: Tuple[Any, ...], _out: Any) -> None:
-                        if inp_t:
-                            a.update(inp_t[0])
-
-                    return _hook
-
+                    return lambda _m, inp_t, _out: a.update(inp_t[0]) if inp_t else None
                 hooks.append(sub_mod.register_forward_hook(_make_hook(acc)))
             layer.to(device)
             next_in: List[Tuple[Tuple[Any, ...], Dict[str, Any]]] = []
@@ -518,6 +511,13 @@ class MlxCalibrationBackend(CalibrationBackend):
             config.calib_file, config.num_samples, config.seq_len, vocab_size, tokenizer, config.seed
         )
         prefix, layers = _find_decoder_layers(model)
+        if device.startswith("cuda"):
+            from .cuda_stream import calibrate_torch_cuda
+
+            return calibrate_torch_cuda(
+                model, layers, prefix, seqs, cache,
+                device=device, overwrite=config.overwrite, target_layers=target_layers,
+            )
         embed = getattr(getattr(model, "model", model), "embed_tokens", None)
         if embed is None:
             raise RuntimeError("MLX model does not expose embed_tokens for layer streaming")

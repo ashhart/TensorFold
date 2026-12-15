@@ -45,7 +45,7 @@ pub fn trySolveBlockLdlF32Direct(
     return buildFeedbackUF32Into(wf, u_out[0..total], k);
 }
 
-fn symmetrizeF32(src: []const f32, dst: []f32, k: usize) ?f64 {
+pub fn symmetrizeF32(src: []const f32, dst: []f32, k: usize) ?f64 {
     const nb = k / 32;
     const cpus = if (builtin.single_threaded) 1 else (std.Thread.getCpuCount() catch 1);
     const nt = @min(@min(cpus, 8), nb);
@@ -247,7 +247,7 @@ fn symmetrizeToF32(src: []const f64, dst: []f32, k: usize) ?f64 {
     return total_diag / @as(f64, @floatFromInt(k));
 }
 
-fn buildFeedbackUF32Into(r_mat: []const f32, u_f32: []f32, k: usize) bool {
+pub fn buildFeedbackUF32Into(r_mat: []const f32, u_f32: []f32, k: usize) bool {
     const num_blocks = k / block_size;
     const cpus = if (builtin.single_threaded) 1 else (std.Thread.getCpuCount() catch 1);
     const nt = @min(@min(cpus, 16), num_blocks);

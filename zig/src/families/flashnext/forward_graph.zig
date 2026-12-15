@@ -61,6 +61,12 @@ fn hyper(o: anytype, g: Geometry, layer: usize, boundary: Boundary, h: anytype, 
         if (try o.hyper(layer, boundary, h, inject)) |done| return .{ .mixed = done.mixed, .injection = done.injection };
     }
     const normed = try o.hcNorm(layer, boundary, h, g.hidden, g.eps);
+    if (inject and @hasDecl(@TypeOf(o.*), "hcDownInject")) {
+        if (try o.hcDownInject(layer, boundary, normed, g.streams)) |fused| {
+            const mixed = try upMix(o, layer, boundary, fused.low, normed, g.streams);
+            return .{ .mixed = mixed, .injection = fused.injection };
+        }
+    }
     const low = try downAct(o, layer, boundary, normed, g.streams);
     const mixed = try upMix(o, layer, boundary, low, normed, g.streams);
     const injection = if (inject) try o.hcInjection(try o.hcProject(layer, boundary, .inject, normed), g.streams) else null;

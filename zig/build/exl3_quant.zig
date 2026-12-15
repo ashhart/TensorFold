@@ -153,3 +153,72 @@ pub fn engineModule(
         },
     });
 }
+
+/// Registers CUDA EXL3 quantizer library (`exl3-quant-lib`), GPU tests (`test-exl3-quant-gpu`), and compile check.
+pub fn cudaTargets(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    cuda: *std.Build.Module,
+    image: ?std.Build.LazyPath,
+) void {
+    const exl3_core = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const exl3_fmt = exl3FormatShim(b, target, optimize, exl3_core);
+    const dummy = b.addWriteFiles().add("exl3-quant-compile-only.fatbin", "");
+
+    const compile_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_quant/c_api.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = cuda },
+            .{ .name = "exl3_format", .module = exl3_fmt },
+        },
+    });
+    compile_mod.addAnonymousImport("fatbin_exl3_quant", .{ .root_source_file = dummy });
+    const compile_lib = b.addLibrary(.{ .name = "tf_exl3_quant_compile_only", .linkage = .dynamic, .root_module = compile_mod });
+    b.step("compile-exl3-quant-cuda", "Compile libtf_exl3_quant for CUDA without nvcc or GPU execution")
+        .dependOn(&b.addInstallArtifact(compile_lib, .{ .dest_dir = .{ .override = .{ .custom = "host-checks" } } }).step);
+
+    const lib_step = b.step("exl3-quant-lib", "Build libtf_exl3_quant.so CUDA EXL3 quantizer shared library (needs -Dnvcc)");
+    const fatbin = image orelse {
+        lib_step.dependOn(&b.addFail("exl3-quant-lib on CUDA needs -Dnvcc").step);
+        return;
+    };
+
+    const lib_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_quant/c_api.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = cuda },
+            .{ .name = "exl3_format", .module = exl3_fmt },
+        },
+    });
+    lib_mod.addAnonymousImport("fatbin_exl3_quant", .{ .root_source_file = fatbin });
+    const lib = b.addLibrary(.{ .name = "tf_exl3_quant", .linkage = .dynamic, .root_module = lib_mod });
+    lib_step.dependOn(&b.addInstallArtifact(lib, .{}).step);
+
+    const gpu_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_quant/cuda_gpu_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = cuda },
+            .{ .name = "exl3_format", .module = exl3_fmt },
+        },
+    });
+    gpu_mod.addAnonymousImport("fatbin_exl3_quant", .{ .root_source_file = fatbin });
+    const gpu_run = b.addRunArtifact(b.addTest(.{ .root_module = gpu_mod }));
+    gpu_run.setCwd(b.path("."));
+    b.step("test-exl3-quant-gpu", "EXL3 CUDA quantizer GPU tests (FWHT, Viterbi, LDLQ, cuBLAS X^T X, C-ABI)")
+        .dependOn(&gpu_run.step);
+}

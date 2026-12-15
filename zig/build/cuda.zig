@@ -98,6 +98,13 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         fatbin(b, tool, version.?, catalog.standalone[1], sms),
         fatbin(b, tool, version.?, catalog.standalone[2], sms),
     } else .{ null, null };
+    const exl3_quant_image = if (nvcc) |tool| fatbin(b, tool, version orelse blk: {
+        const run = b.addSystemCommand(&.{ tool, "--version" });
+        run.has_side_effects = true;
+        break :blk run.captureStdOut(.{});
+    }, catalog.standalone[3], sms) else null;
+    const exl3_cuda = @import("cuda_runtime.zig").runtime(b, target, optimize, &.{});
+    @import("exl3_quant.zig").cudaTargets(b, target, optimize, exl3_cuda, exl3_quant_image);
     const cuda = @import("cuda_runtime.zig").runtimeWithTargets(b, target, optimize, if (nvcc != null or prebuilt != null) &images else &.{}, null, if (nvcc != null and prebuilt == null) sms else "");
     const mods = family(b, target, optimize, cuda, draft_ids);
     @import("ergo_contract.zig").targets(b, target, optimize, cuda, mods.core);
