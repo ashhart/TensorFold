@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal PLE explicit BF16 rounding (fixes #7371):** Replaces implicit `bfloat(...)` casts in Qwen4 Metal PLE shaders with an explicit nearest-even `q4_bf16` helper to prevent A20 Pro GPU divergence while preserving exact M-series rounding.
+
 - **`engines/mlx_tf` (mlx_tf: check non-streamed stop sequences on the new tail):** Hardens standalone `engines/mlx_tf` validation/indexing while preserving exact valid outputs.
 
 - **`engines/mlx_tf` (mlx_tf: invalidate prefix metadata on generation bookkeeping):** Hardens standalone `engines/mlx_tf` validation/indexing while preserving exact valid outputs.
