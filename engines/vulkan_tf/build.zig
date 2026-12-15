@@ -2,7 +2,7 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const host_safe = b.option(bool, "host-release-safe", "Run drafter and sparse KV shape host checks in ReleaseSafe") orelse false;
+    const host_safe = b.option(bool, "host-release-safe", "Run drafter, sparse KV and vision shape host checks in ReleaseSafe") orelse false;
     const dynamic = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/batch_dynamic_test.zig"),
         .target = b.graph.host,
@@ -158,6 +158,14 @@ pub fn build(b: *std.Build) void {
     const shard_bounds = b.addTest(.{ .root_module = tests_mod, .filters = &.{ "TFPN shard bounds", "TFP5 shard bounds" } });
     bounds_step.dependOn(&b.addRunArtifact(shard_bounds).step);
     const test_step = b.step("test", "Run host tests without creating a Vulkan device");
+    const vision_shape = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/vision_config_shape_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"vision geometry:"} }));
+    b.step("test-vision-shape-host", "Refuse unsafe Qwen vision divisors and position grids before loading weights").dependOn(&vision_shape.step);
+    test_step.dependOn(&vision_shape.step);
     const drafter_shape = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/drafter_quant_shape_test.zig"),
         .target = b.graph.host,
