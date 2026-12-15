@@ -38,13 +38,22 @@ fn upRelu2(comptime name: []const u8, comptime args: []const u8) []const u8 {
     return packedSource(@embedFile("up_relu2.metal"), "nemotron_lane_up_relu2", name, args);
 }
 
+fn xsum(comptime name: []const u8, comptime k: []const u8) []const u8 {
+    return packedSource(@embedFile("xsum.metal"), "nemotron_lane_qmm_xsum", name, "<" ++ k ++ ">");
+}
+
+fn sample(comptime name: []const u8, comptime ids: bool) []const u8 {
+    const mode = if (ids) "#define TF_SAMPLE_IDS 1\n" else "";
+    return "#define TF_SAMPLE_FN " ++ name ++ "\n" ++ mode ++ @embedFile("sample.metal");
+}
+
 pub const Kernel = struct { key: []const u8, function: [:0]const u8, source: []const u8 };
 
 pub const all = [_]Kernel{
-    .{ .key = "xsum_2688", .function = "custom_kernel_lane_qmm_xsum_8e840c6f3ffb9838_bfloat16_t_int32_t_float", .source = @embedFile("xsum_2688.metal") },
-    .{ .key = "xsum_4096", .function = "custom_kernel_lane_qmm_xsum_6902641c761b7636_bfloat16_t_int32_t_float", .source = @embedFile("xsum_4096.metal") },
-    .{ .key = "xsum_3712", .function = "custom_kernel_lane_qmm_xsum_b74f870c45676ff1_bfloat16_t_int32_t_float", .source = @embedFile("xsum_3712.metal") },
-    .{ .key = "xsum_5376", .function = "custom_kernel_lane_qmm_xsum_28dbe6341ee44cdb_bfloat16_t_int32_t_float", .source = @embedFile("xsum_5376.metal") },
+    .{ .key = "xsum_2688", .function = "custom_kernel_lane_qmm_xsum_8e840c6f3ffb9838_bfloat16_t_int32_t_float", .source = xsum("custom_kernel_lane_qmm_xsum_8e840c6f3ffb9838_bfloat16_t_int32_t_float", "2688") },
+    .{ .key = "xsum_4096", .function = "custom_kernel_lane_qmm_xsum_6902641c761b7636_bfloat16_t_int32_t_float", .source = xsum("custom_kernel_lane_qmm_xsum_6902641c761b7636_bfloat16_t_int32_t_float", "4096") },
+    .{ .key = "xsum_3712", .function = "custom_kernel_lane_qmm_xsum_b74f870c45676ff1_bfloat16_t_int32_t_float", .source = xsum("custom_kernel_lane_qmm_xsum_b74f870c45676ff1_bfloat16_t_int32_t_float", "3712") },
+    .{ .key = "xsum_5376", .function = "custom_kernel_lane_qmm_xsum_28dbe6341ee44cdb_bfloat16_t_int32_t_float", .source = xsum("custom_kernel_lane_qmm_xsum_28dbe6341ee44cdb_bfloat16_t_int32_t_float", "5376") },
     .{ .key = "coop_in_1_0", .function = "custom_kernel_lane_qmm_coop_be5ed53207180aa6_bfloat16_t_float_uint32_t_bfloat16_t_int32_t_bfloat16_t", .source = coop("custom_kernel_lane_qmm_coop_be5ed53207180aa6_bfloat16_t_float_uint32_t_bfloat16_t_int32_t_bfloat16_t", "<1, 10304, 2688, 4, 64, 0>") },
     .{ .key = "coop_in_1_0_sk", .function = "custom_kernel_lane_qmm_coop_sk_0dfca98dc3af6502_bfloat16_t_float_uint32_t_bfloat16_t_int32_t_float", .source = coopSk("custom_kernel_lane_qmm_coop_sk_0dfca98dc3af6502_bfloat16_t_float_uint32_t_bfloat16_t_int32_t_float", "<1, 10304, 2688, 4, 64, 0>") },
     .{ .key = "coop_in_2_0", .function = "custom_kernel_lane_qmm_coop_abb1874db28ad0f1_bfloat16_t_float_uint32_t_bfloat16_t_int32_t_bfloat16_t", .source = coop("custom_kernel_lane_qmm_coop_abb1874db28ad0f1_bfloat16_t_float_uint32_t_bfloat16_t_int32_t_bfloat16_t", "<2, 10304, 2688, 4, 64, 0>") },
@@ -108,8 +117,8 @@ pub const all = [_]Kernel{
     .{ .key = "expert_up", .function = "custom_kernel_nemotron_rows_expert_up_3c904b6b27dccc2b__2688_1856_64_4_2_6_bfloat16_t_uint32_t_int32_t_int32_t_int32_t_int32_tc_uint32_t_bfloat16_t_bfloat16_t_bfloat16_t", .source = @embedFile("expert_up.metal") },
     .{ .key = "expert_down", .function = "custom_kernel_nemotron_rows_expert_down_7cd919f2cf068abd__1856_2688_64_4_2_bfloat16_t_uint32_t_int32_t_int32_t_int32_t_int32_tc_uint32_t_bfloat16_t_bfloat16_t_bfloat16_t", .source = @embedFile("expert_down.metal") },
     .{ .key = "route_group", .function = "custom_kernel_nemotron_rows_route_group_128_6_4fa7b8da8d929d0d_bfloat16_t_float_floatc_int32_tc_uint32_t_float_uint32_t_int32_t_int32_t_int32_t_int32_t", .source = @embedFile("route_group.metal") },
-    .{ .key = "sample", .function = "custom_kernel_tf_gpu_sample_8c4c58e786a0306b_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t", .source = @embedFile("sample.metal") },
-    .{ .key = "sample_ids", .function = "custom_kernel_tf_gpu_sample_ids_73b577bd038b04ad_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t_uint32_t", .source = @embedFile("sample_ids.metal") },
+    .{ .key = "sample", .function = "custom_kernel_tf_gpu_sample_8c4c58e786a0306b_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t", .source = sample("custom_kernel_tf_gpu_sample_8c4c58e786a0306b_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t", false) },
+    .{ .key = "sample_ids", .function = "custom_kernel_tf_gpu_sample_ids_73b577bd038b04ad_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t_uint32_t", .source = sample("custom_kernel_tf_gpu_sample_ids_73b577bd038b04ad_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t_uint32_t", true) },
     .{ .key = "attn_partial_1", .function = "custom_kernel_lane_attention_partial_direct_128_6cccc478a7f93fb5__16_128_1_512_64_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_tc_float_float_float", .source = partial("custom_kernel_lane_attention_partial_direct_128_6cccc478a7f93fb5__16_128_1_512_64_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_tc_float_float_float", 1) },
     .{ .key = "attn_partial_2", .function = "custom_kernel_lane_attention_partial_direct_128_6cccc478a7f93fb5__16_128_2_512_64_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_tc_float_float_float", .source = partial("custom_kernel_lane_attention_partial_direct_128_6cccc478a7f93fb5__16_128_2_512_64_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_tc_float_float_float", 2) },
     .{ .key = "attn_partial_3", .function = "custom_kernel_lane_attention_partial_direct_128_6cccc478a7f93fb5__16_128_3_512_64_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_tc_float_float_float", .source = partial("custom_kernel_lane_attention_partial_direct_128_6cccc478a7f93fb5__16_128_3_512_64_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_tc_float_float_float", 3) },
