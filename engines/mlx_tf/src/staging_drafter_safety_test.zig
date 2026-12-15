@@ -211,3 +211,7 @@ test "drafter_runtime contract: dispatchQk uses planQkDispatch with qk_64 suppor
         try t.expect((p.m_tiles - 1) * p.tile_rows < p.active_rows);
     }
 }
+
+test {
+    _ = @import("model_io.zig");
+}
