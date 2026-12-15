@@ -2,6 +2,7 @@
 const std = @import("std");
 const spv = @import("spv.zig");
 const module_owner = @import("kernels_inkling2.zig");
+const argmaxWave32 = @import("kernels_inkling2_argmax_wave32.zig").argmaxWave32;
 const ARGMAX_STAGE0_GROUPS = module_owner.ARGMAX_STAGE0_GROUPS;
 const ATTN_PREFILL_BM64 = module_owner.ATTN_PREFILL_BM64;
 const ATTN_PREFILL_OUT_F16_BIT = module_owner.ATTN_PREFILL_OUT_F16_BIT;
@@ -477,12 +478,21 @@ pub fn buildInk2AttnPrefillWmmaBm64(a: std.mem.Allocator) ![]u32 {
 }
 
 pub fn buildInk2ArgmaxStage0(a: std.mem.Allocator) ![]u32 {
+    return argmaxStage0(a, false);
+}
+
+pub fn buildInk2ArgmaxStage0Wave32(a: std.mem.Allocator) ![]u32 {
+    return argmaxStage0(a, true);
+}
+
+fn argmaxStage0(a: std.mem.Allocator, comptime wave32: bool) ![]u32 {
     var b = Builder.init(a, VEC_WG_SIZE, 1, 1);
     defer b.deinit();
     const tu32 = b.typeU32();
     const tf32 = b.typeF32();
-    const shared_val = b.declareWorkgroupArray(tf32, VEC_WG_SIZE);
-    const shared_idx = b.declareWorkgroupArray(tu32, VEC_WG_SIZE);
+    const lds_rows = if (wave32) VEC_WG_SIZE / 32 else VEC_WG_SIZE;
+    const shared_val = b.declareWorkgroupArray(tf32, lds_rows);
+    const shared_idx = b.declareWorkgroupArray(tu32, lds_rows);
     const logits_base = b.loadSlot(0);
     const stage_vals_base = b.loadSlot(1);
     const stage_idxs_base = b.loadSlot(2);
@@ -517,6 +527,15 @@ pub fn buildInk2ArgmaxStage0(a: std.mem.Allocator) ![]u32 {
     b.loopContinue(lp);
     b.storeVar(idx_v, b.uadd(b.loadVar(idx_v, tu32), stride_all));
     b.loopEnd(lp);
+    if (wave32) {
+        const best = argmaxWave32(&b, b.loadVar(best_v, tf32), b.loadVar(best_i, tu32), lds_rows, shared_val, shared_idx);
+        const if_lid0 = b.ifBegin(b.iEqual(lid, b.constU32(0)));
+        const out_off = b.shlU64(b.addU64(b.shlU64(b.u32ToU64(row), 6), b.u32ToU64(wg_x)), 2);
+        b.storeF32(b.addrOff(stage_vals_base, out_off), best.v);
+        b.storeU32(b.addrOff(stage_idxs_base, out_off), best.i);
+        b.ifEnd(if_lid0);
+        return try b.finish();
+    }
     b.storeWorkgroup(shared_val, lid, b.loadVar(best_v, tf32));
     b.storeWorkgroup(shared_idx, lid, b.loadVar(best_i, tu32));
     b.workgroupBarrier();

@@ -221,6 +221,17 @@ pub const Pipelines = struct {
         return ctx.createPipeline(spv_words, name, wave32) catch null;
     }
 
+    /// The butterfly argmax where the device runs full 32-lane subgroups, else the tree; both pick the same token.
+    fn argmax(a: std.mem.Allocator, ctx: *gpu.Context, comptime butterfly: anytype, comptime tree: anytype, name: []const u8) !Pipeline {
+        if (ctx.has_full_subgroups) {
+            if (tryCreate(a, ctx, try butterfly(a), name, true)) |pipe| {
+                if (pipe.wave32) return pipe;
+                ctx.destroyPipeline(pipe);
+            }
+        }
+        return create(a, ctx, try tree(a), name, false);
+    }
+
     pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, want_wmma: bool, use_tfq3: bool) !Pipelines {
         var p = Pipelines{ .ctx = ctx };
         errdefer p.deinit();
@@ -255,8 +266,8 @@ pub const Pipelines = struct {
         p.rms_norm_wave = tryCreate(a, ctx, try kops.buildRmsNormWave(a, .f32), "ink2_rms_norm_wave", false);
         p.rms_norm_f16_inout = tryCreate(a, ctx, try kink2.buildInk2RmsNormF16InOut(a), "ink2_rms_norm_f16_inout", true);
         p.f32_to_f16 = try create(a, ctx, try kops.buildF32ToF16(a), "f32_to_f16", false);
-        p.argmax_stage0 = try create(a, ctx, try kink2.buildInk2ArgmaxStage0(a), "ink2_argmax_stage0", false);
-        p.argmax_stage1 = try create(a, ctx, try kink2.buildInk2ArgmaxStage1(a), "ink2_argmax_stage1", false);
+        p.argmax_stage0 = try argmax(a, ctx, kink2.buildInk2ArgmaxStage0Wave32, kink2.buildInk2ArgmaxStage0, "ink2_argmax_stage0");
+        p.argmax_stage1 = try argmax(a, ctx, kink2.buildInk2ArgmaxStage1Wave32, kink2.buildInk2ArgmaxStage1, "ink2_argmax_stage1");
         p.copy_rows_f32 = try create(a, ctx, try buildCopyRowsF32(a), "ink2_copy_rows", false);
         p.zero_u32 = try create(a, ctx, try buildZeroU32(a), "ink2_zero_u32", false);
 
