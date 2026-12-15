@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Initial draw drain and Metal completion fence:** Drains replaced/failed initial draw handles cleanly in `core/lanes/open.zig` and adds an acquire memory fence after observed Metal command completion in GLM `finish_boundary.zig`.
+
 - **Flash Next CUDA long-context draft room & select-form graph keys (refs #8067):** Keys decode graphs by select-kernel form past 131k positions and bounds draft room with saturating arithmetic across batched, DFlash2, and per-stream draft paths.
 
 - **Opt-in guarded async PLE staging ring (`zig/src/core/fsr/ple_stage.zig`):** Adds a default-off, unwired two-slot async PLE staging ring with generation tickets, single-borrower wakeup guards, public capability parity, and pre-open refusal.
