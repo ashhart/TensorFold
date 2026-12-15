@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX TF vision position bounds hardening:** Validates vision position grid geometry cleanly before allocation or indexing while preserving exact valid outputs.
+
 - **Vulkan TF bounded image decode & zlib-bomb output cap:** Caps decoded image area at `2^26` pixels before allocation and bounds `inflateZlib` output to the exact expected scanline size.
 
 - **MLX TF safetensors packed-embedding rank bounds:** Bounds `scales` and `biases` ranks against fixed shape arrays before slicing or indexing.
