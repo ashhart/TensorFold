@@ -16,8 +16,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- Add per-pool reserved verify sink rows and opt-in `TF_VERIFY_SINK_AUDIT` NaN/Inf canary and SHA-256 live-page audit with strict startup refusal while unwired.
-
 - **`vulkan_tf` config geometry & numeric hardening:** Validates finite config numbers, head/GQA/MLA geometry, and partial-rotary bounds before loading in standalone `engines/vulkan_tf`.
 
 - **`mlx_tf` reusable-buffer SSE chunk writer:** Reuses a per-request chunk buffer in standalone `engines/mlx_tf` streaming completions with exact wire parity and clean failure stop handling.
