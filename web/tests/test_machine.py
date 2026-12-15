@@ -44,3 +44,60 @@ def test_a_stalled_nvidia_smi_is_asked_again_rather_than_remembered_as_no_gpu(mo
         assert machine._detect().backend == "cuda" and len(asked) == 3      # a good answer is kept
     finally:
         machine._reset()
+
+
+def _fake_sysfs(root, cards):
+    """A sysfs tree with AMD cards: (pci address, VRAM GiB, used GiB, gfx_target_version or 0)."""
+
+    for addr, total, used, gfx in cards:
+        dev = root / "bus/pci/devices" / addr
+        dev.mkdir(parents=True)
+        (dev / "vendor").write_text("0x1002\n")
+        (dev / "mem_info_vram_total").write_text(str(total * 1024**3))
+        (dev / "mem_info_vram_used").write_text(str(used * 1024**3))
+        (dev / "product_name").write_text(f"Radeon {total} GB\n")
+        if gfx:
+            node = root / "class/kfd/kfd/topology/nodes" / addr[5:7]
+            node.mkdir(parents=True)
+            loc = (int(addr[5:7], 16) << 8) | (int(addr[8:10], 16) << 3) | int(addr[11], 16)
+            (node / "properties").write_text(f"cpu_cores_count 0\ngfx_target_version {gfx}\nlocation_id {loc}\n")
+
+
+def _linux(monkeypatch, nvidia: str | None):
+    monkeypatch.setattr(machine.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(machine.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(machine.shutil, "which", lambda name: "/usr/bin/" + name if nvidia else None)
+    monkeypatch.setattr(machine, "_query", lambda cmd: (nvidia or "", None))
+    monkeypatch.setattr(machine, "_product_name", lambda: None)
+    monkeypatch.setattr(machine, "_tensorfold_version", lambda: None)
+
+
+def test_a_discrete_amd_card_is_a_hip_machine_with_its_vram_and_gfx_target(tmp_path, monkeypatch):
+    from tensorfold_web import catalog, fit
+
+    monkeypatch.undo()                                       # the real card_memory, not conftest's stand-in
+    monkeypatch.setattr(machine, "SYSFS", tmp_path)
+    _fake_sysfs(tmp_path, [("0000:0c:00.0", 1, 0, 0), ("0000:03:00.0", 32, 5, 120001)])   # an iGPU and an R9700
+    _linux(monkeypatch, None)
+    machine._reset()
+    try:
+        m = machine._detect()
+    finally:
+        machine._reset()
+    assert m.backend == "hip" and m.chip == "Radeon 32 GB" and len(m.gpus) == 1
+    assert m.gpus[0].memory_bytes == 32 * 1024**3 and m.gpus[0].compute_capability == "gfx1201"
+    assert catalog.capacity_of(m) == fit.cuda_capacity(32 * 1024**3, unified=False)
+    assert machine.card_memory(m) == {"name": "Radeon 32 GB", "total": 32 * 1024**3, "used": 5 * 1024**3}
+
+
+def test_with_both_vendors_nvidia_stays_the_default_and_the_variable_picks_amd(tmp_path, monkeypatch):
+    monkeypatch.setattr(machine, "SYSFS", tmp_path)
+    _fake_sysfs(tmp_path, [("0000:03:00.0", 32, 5, 120001)])
+    _linux(monkeypatch, "NVIDIA GeForce RTX 3090 Ti, 24564, 8.6\n")
+    for wanted, backend in (("", "cuda"), ("amd", "hip")):
+        monkeypatch.setenv("TENSORFOLD_WEB_GPU", wanted)
+        machine._reset()
+        try:
+            assert machine._detect().backend == backend
+        finally:
+            machine._reset()

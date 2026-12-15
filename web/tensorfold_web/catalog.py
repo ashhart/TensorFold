@@ -128,6 +128,8 @@ def capacity_of(machine: Machine) -> fit.Capacity | None:
         if machine.gpus and machine.gpus[0].memory_bytes:
             return fit.cuda_capacity(int(machine.gpus[0].memory_bytes), unified=False)
         return None                                # a card whose memory is not known: no verdict rather than the RAM's
+    if machine.backend == "hip" and machine.gpus and machine.gpus[0].memory_bytes:
+        return fit.cuda_capacity(int(machine.gpus[0].memory_bytes), unified=False)   # a discrete card, as with CUDA
     return None
 
 
