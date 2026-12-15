@@ -1513,3 +1513,9 @@ TFQ6's A16 decode rows (`tfq6_rows.cuh`, `tf_tfq6_decode_a16_rows_r3` to `_r12`)
 Each row must equal its own one-row `tf_tfq6_decode_a16` launch byte for byte: `tf-cuda-test tfq6-rows-contract` runs
 gates 1-4 at rates 8 and 10, with main's row-count split as the planted control, red at `shapes`.
 `tfq6_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc 13.3 compiles the same registers and shared bytes.
+
+Group-limited routing for a few rows (`moe_glue.cu`, `tf_moe_topk_sigmoid_score_groups_row`) gives each row a block,
+an expert a thread, where the warp form gives a row one warp. `cuda.moe_glue` takes it up to 8 rows when each group is
+whole warps and there are at most 512 experts. `tf-cuda-test` checks it in the moe contract at 512 experts, 4 of 8
+groups kept, at 1 and 8 rows (the 16- and 300-row shapes still take the warp form), with its own planted control that
+keeps the highest of equal groups.
