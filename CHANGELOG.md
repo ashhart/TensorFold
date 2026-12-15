@@ -4,6 +4,12 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in `readout_only` request contract (refs #7698):** Adds strict validation and fail-closed HTTP 400 refusal for `readout_only` requests while keeping default requests byte-identical.
+
+- **Day-0 `minicpm5_moe` format, TFQ6 sidecar validator, and host reference:** Adds `MiniCPM5-15B-A2.5B-TFQ-4.50` config/sidecar validation, fit planning, host reference/oracle, and structured admission diagnostics.
+
+- Add per-pool reserved verify sink rows and opt-in `TF_VERIFY_SINK_AUDIT` NaN/Inf canary and SHA-256 live-page audit with strict startup refusal while unwired.
+
 - **`mlx_tf` `/v1/stream-parallel` `WaveSseCtx` hardening:** Extracts the parallel-wave SSE emitter with clean `defer deinit` cleanup and broken-stream suppression in standalone `engines/mlx_tf`.
 
 - **`vulkan_tf` HTTP framing validation:** Rejects duplicate `Content-Length`, unsupported transfer encoding, and truncated/oversized bodies before dispatch in standalone `engines/vulkan_tf`.
