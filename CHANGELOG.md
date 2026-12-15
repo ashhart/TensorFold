@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` vision position geometry guards:** Refuse malformed merge/grid/head dimensions and clamp interpolation indices before writing position or RoPE tables.
+
 - **`mlx_tf` SSE UTF-8 framing:** Buffer trailing incomplete UTF-8 byte sequences across SSE chunk boundaries without breaking stop-window matching or write-error latching.
 
 - **MCP tune tools:** Add `tune_catalog`, `tune_show`, `tune_verify`, and `tune_reset` MCP server tools with host tests.
