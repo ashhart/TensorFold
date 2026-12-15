@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek V4.1 CUDA shadow-slot tree with segment geometry validation (carries #8021):** Adds shadow-slot tree verification and validates token/parent/draw slice lengths before allocation or indexing.
+
 - **Isolated Metal NAX FP8/W4A8/W8A8 prefill sources:** Adds Metal NAX prefill primitives and coverage registration while keeping default serving untouched.
 
 - **Inkling 2 Mini CUDA FP8 KV layout & refusal contract (refs #7448):** Adds E4M3 FP8 KV geometry helpers and clean pre-open `--kv-cache fp8` refusal while keeping default BF16 serving untouched.
