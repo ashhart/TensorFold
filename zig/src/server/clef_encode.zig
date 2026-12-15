@@ -41,6 +41,7 @@ pub const Question = struct {
 pub const Record = struct {
     ids: []const u32,
     questions: []const Question,
+    media_offset: u32 = 0,
     state_rows: u32, // the state's rows kept after truncation
 };
 
@@ -153,6 +154,12 @@ fn add(a: Allocator, text: model_text.Text, ids: *std.ArrayList(u32), piece: []c
 
 /// The prompt and spans of a validated record: each piece tokenized alone, special-token text as its token.
 pub fn encode(a: Allocator, text: model_text.Text, state: Value, record: []const Field, max_length: u32) Error!Record {
+    return encodeWithMedia(a, text, state, record, max_length, &.{});
+}
+
+/// The processor expands media markers before the state. Only state text may be truncated.
+pub fn encodeWithMedia(a: Allocator, text: model_text.Text, state: Value, record: []const Field, max_length: u32, media_ids: []const u32) Error!Record {
+    if (media_ids.len > max_length) return error.SchemaTooLong;
     var schema: std.ArrayList(u32) = .empty;
     try add(a, text, &schema, "\n\nSCHEMA FIELDS:\n");
     const questions = try a.alloc(Question, record.len);
@@ -184,6 +191,11 @@ pub fn encode(a: Allocator, text: model_text.Text, state: Value, record: []const
     }
     var prefix: std.ArrayList(u32) = .empty;
     try add(a, text, &prefix, prefix_text);
+    const media_offset = prefix.items.len;
+    if (media_ids.len > 0) {
+        try prefix.appendSlice(a, media_ids);
+        try add(a, text, &prefix, "\n");
+    }
     var suffix: std.ArrayList(u32) = .empty;
     try add(a, text, &suffix, suffix_text);
     var state_ids: std.ArrayList(u32) = .empty;
@@ -199,5 +211,5 @@ pub fn encode(a: Allocator, text: model_text.Text, state: Value, record: []const
         q.options = moved;
     }
     const ids = try std.mem.concat(a, u32, &.{ prefix.items, state_ids.items[0..keep], schema.items, suffix.items });
-    return .{ .ids = ids, .questions = questions, .state_rows = @intCast(keep) };
+    return .{ .ids = ids, .questions = questions, .media_offset = @intCast(media_offset), .state_rows = @intCast(keep) };
 }

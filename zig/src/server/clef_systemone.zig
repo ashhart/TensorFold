@@ -93,10 +93,14 @@ fn refusal(a: Allocator, status: u16, comptime fmt: []const u8, args: anytype) !
     return .{ .status = status, .body = try openai.wrapError(a, try openai.errorBody(a, &cx, null)) };
 }
 
-/// 400's checks on a well-shaped request: known types, non-empty criteria, the engine's bounds, no media.
+/// 400's checks on a well-shaped request: known types, non-empty criteria, the engine's bounds and media support.
 fn values(a: Allocator, srv: *const Server, body: Value) !?Reply {
-    for ([_][]const u8{ "images", "videos" }) |k| if (body.get(k)) |v| if (v.truthy())
-        return try refusal(a, 400, "{s}: this engine reads text records only", .{k});
+    for ([_][]const u8{ "images", "videos" }) |k| if (body.get(k)) |v| {
+        if (v == .null or (v == .array and v.array.len == 0)) continue;
+        if (!srv.info.readouts.?.vision or srv.info.vision == null)
+            return try refusal(a, 400, "{s}: this engine reads text records only", .{k});
+        if (v != .array) return try refusal(a, 400, "{s} must be a list of data URLs", .{k});
+    };
     const cap = srv.info.readouts.?;
     const qs = body.get("questions").?.object;
     if (qs.count() == 0) return try refusal(a, 400, "at least one question is required", .{});
@@ -128,11 +132,25 @@ pub fn reply(srv: *Server, a: Allocator, body: Value, gone: anytype) !?Reply {
     if (try values(a, srv, body)) |r| return r;
     const window: u32 = @intCast(@min(max_length, srv.info.context_window, srv.info.readouts.?.max_rows));
     const fields = enc.fields(a, body.get("questions").?) catch |e| return if (e == error.OutOfMemory) e else try refusal(a, 400, "the questions cannot be encoded", .{});
-    const rec = enc.encode(a, srv.text, body.get("state").?, fields, window) catch |e| return switch (e) {
+    var cx: errors.Cx = .{ .a = a };
+    const media = @import("clef_media.zig").prepare(srv, &cx, body) catch |e| return switch (e) {
+        error.OutOfMemory => e,
+        error.Refused => .{ .status = cx.status(), .body = try openai.wrapError(a, try openai.errorBody(a, &cx, null)) },
+    };
+    const rec = enc.encodeWithMedia(a, srv.text, body.get("state").?, fields, window, if (media) |m| m.ids else &.{}) catch |e| return switch (e) {
         error.OutOfMemory => e,
         error.SchemaTooLong => try refusal(a, 400, "the schema needs more than {d} tokens before the state", .{window}),
         error.Template => try refusal(a, 400, "the record cannot be tokenized", .{}),
     };
+    if (media) |m| {
+        // The tokenizer recognizes special tokens in user text, but only the processor may supply media pads.
+        const vision = srv.info.vision.?;
+        const video_token = if (vision.video) |v| v.video_token else 248057; // Clef reserves this even without a decoder.
+        for (rec.ids[rec.media_offset + m.ids.len ..]) |id| {
+            if (id == vision.image_token or id == video_token)
+                return try refusal(a, 400, "media placeholders are reserved in the state and questions", .{});
+        }
+    }
     var spans: std.ArrayList([2]u32) = .empty;
     var owner: std.ArrayList(u16) = .empty;
     const qspans = try a.alloc([2]u32, rec.questions.len);
@@ -145,7 +163,8 @@ pub fn reply(srv: *Server, a: Allocator, body: Value, gone: anytype) !?Reply {
     }
     const logits = try a.alloc(u16, spans.items.len);
     const spec: readout.Spec = .{ .question_spans = qspans, .question_types = types, .option_spans = spans.items, .option_question = owner.items, .logits = logits };
-    const ask: api.Request = .{ .prompt = rec.ids, .max_tokens = 0, .drafts = false, .untaught = true, .readout = &spec };
+    const images = try @import("clef_media.zig").shift(a, media, rec.media_offset);
+    const ask: api.Request = .{ .prompt = rec.ids, .images = images, .max_tokens = 0, .drafts = false, .untaught = true, .readout = &spec };
     const id = srv.next_id.fetchAdd(1, .monotonic);
     if (gone.check()) return null;
     const ended = @import("prompt_only_wait.zig").run(srv.engine, srv.io, id, &ask, gone) catch |err| return switch (err) {
@@ -168,7 +187,7 @@ pub fn reply(srv: *Server, a: Allocator, body: Value, gone: anytype) !?Reply {
 
 pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     var cx: errors.Cx = .{ .a = a };
-    const raw = http_body.readJson(conn, &cx) catch {
+    const raw = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(http_body.limit)) catch {
         const err = openai.errorBody(a, &cx, null) catch return;
         return routes.sendValue(conn, a, cx.status(), openai.wrapError(a, err) catch return);
     };

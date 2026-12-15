@@ -254,3 +254,34 @@ test "Clef: fields keeps request order and refuses criteria of the wrong shape" 
         "{\"q\":{\"type\":1}}",
     }) |bad| try expectError(error.Invalid, enc.fields(a, (try json.parseText(a, bad)).ok));
 }
+
+test "Clef media occupies fixed rows before state and shifts every question and option" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body =
+        \\{"state":"abcd","questions":{"a":{"type":"noul"},"b":{"type":"choice","criteria":{"x":"yes","y":"no"}}}}
+    ;
+    const v = (try json.parseText(a, body)).ok;
+    const fields = try enc.fields(a, v.get("questions").?);
+    const base = try encodeBody(a, body, 4096);
+    const media = [_]u32{ 248053, 248056, 248056, 248054, 248053, 248057, 248054 };
+    const mixed = try enc.encodeWithMedia(a, Tiny.text(), v.get("state").?, fields, 4096, &media);
+    const start = mixed.media_offset;
+    try std.testing.expectEqualSlices(u32, base.ids[0..start], mixed.ids[0..start]);
+    try std.testing.expectEqualSlices(u32, &media, mixed.ids[start..][0..media.len]);
+    try expectEqual(@as(u32, '\n'), mixed.ids[start + media.len]);
+    const shift: u32 = media.len + 1;
+    try std.testing.expectEqualSlices(u32, base.ids[start..], mixed.ids[start + shift ..]);
+    for (base.questions, mixed.questions) |before, after| {
+        try expectEqual(before.span[0] + shift, after.span[0]);
+        try expectEqual(before.span[1] + shift, after.span[1]);
+        for (before.options, after.options) |b, m| try expectEqual([2]u32{ b[0] + shift, b[1] + shift }, m);
+    }
+    const fixed: u32 = @intCast(mixed.ids.len - mixed.state_rows);
+    const shortened = try enc.encodeWithMedia(a, Tiny.text(), v.get("state").?, fields, fixed, &media);
+    try expectEqual(@as(u32, 0), shortened.state_rows);
+    try expectEqualStrings("a", try instruction(a, shortened, 0));
+    try std.testing.expectEqualSlices(u32, mixed.ids[0 .. start + shift], shortened.ids[0 .. start + shift]);
+    try expectError(error.SchemaTooLong, enc.encodeWithMedia(a, Tiny.text(), v.get("state").?, fields, fixed - 1, &media));
+}
