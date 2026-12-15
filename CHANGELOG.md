@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` `batch_wave.runWave` overflow leak fix:** Validates `checkedCachedTokens` before allocating `per_stream_tokens` so overflow refusals never leak memory, with host regression coverage.
+
 - **Opt-in Vulkan argreduce subgroup fold (`TF_VULKAN_ARGREDUCE_SG`):** Reduces `argreduce_chunk` and `argreduce_combine` barriers from 9 to 1 under explicit opt-in and subgroup capability checks while preserving tie-breaking.
 
 - **`vulkan_tf` standalone bounds & dispatch hardening:** vulkan_tf: fix shard map UAF, affine quant unpacking/bounds,.
