@@ -208,3 +208,76 @@ test "piece fast-path scans plain prose with zero decode calls and still trigger
     try std.testing.expectEqual(@as(usize, 1), pc.decode_calls);
     try std.testing.expectEqualSlices(u32, &.{ 'r', 'u', 'n', '(' }, got);
 }
+
+test "parseNumberedLine accepts tab, arrow, colon-space, pipe and rejects markdown lists" {
+    const t = json_copy.parseNumberedLine("   12\tdef foo():").?;
+    try std.testing.expectEqual(@as(u32, 12), t.num);
+    try std.testing.expectEqualStrings("def foo():", t.body);
+
+    const a = json_copy.parseNumberedLine("  42\xe2\x86\x92    return x + 1").?;
+    try std.testing.expectEqual(@as(u32, 42), a.num);
+    try std.testing.expectEqualStrings("    return x + 1", a.body);
+
+    const c = json_copy.parseNumberedLine("7: const y = 3;").?;
+    try std.testing.expectEqual(@as(u32, 7), c.num);
+    try std.testing.expectEqualStrings("const y = 3;", c.body);
+
+    const p = json_copy.parseNumberedLine(" 3| alpha").?;
+    try std.testing.expectEqual(@as(u32, 3), p.num);
+    try std.testing.expectEqualStrings("alpha", p.body);
+
+    try std.testing.expect(json_copy.parseNumberedLine("1. markdown list") == null);
+    try std.testing.expect(json_copy.parseNumberedLine("plain code line") == null);
+    try std.testing.expect(json_copy.parseNumberedLine("10:00:00 timestamp") == null);
+}
+
+test "json shadow copy strips consecutive numbered tool outputs across arrow and tab runs" {
+    const gpa = std.testing.allocator;
+    const prompt_text =
+        "Tool Read output:\n" ++
+        "  10\xe2\x86\x92def calc(x):\n" ++
+        "  11\xe2\x86\x92    total = x * 2\n" ++
+        "  12\xe2\x86\x92    return total + 1\n" ++
+        "End.\n";
+    const prompt_ids = try SplitCodec.encodeRaw(gpa, prompt_text);
+    defer gpa.free(prompt_ids);
+    const reply_prefix = try SplitCodec.encodeRaw(gpa, "{\"old_str\":\"def calc(x):\\n    total = ");
+    defer gpa.free(reply_prefix);
+    const expected = try SplitCodec.encodeRaw(gpa, "x * 2\\n    return");
+    defer gpa.free(expected);
+    const history = try std.mem.concat(gpa, u32, &.{ prompt_ids, reply_prefix });
+    defer gpa.free(history);
+
+    var sc: SplitCodec = .{};
+    var dual = try SuffixLookup.init(gpa, .{ .ngram = 3, .min_match = 6, .codec = sc.codec(), .prompt_len = prompt_ids.len });
+    defer dual.deinit();
+    const got = try dual.propose(history, @intCast(expected.len));
+    try std.testing.expectEqualSlices(u32, expected, got);
+    try std.testing.expectEqual(@as(usize, 2), sc.encode_calls);
+}
+
+test "json shadow copy ignores short or non-consecutive numbered lines and never crosses segment breaks" {
+    const gpa = std.testing.allocator;
+    const prompt_text =
+        "1. first bullet\n2. second bullet\n3. third bullet\n" ++
+        "  1\tonly two\n  2\tlines here\n" ++
+        "  10\talpha_line()\n  11\tbeta_line()\n  12\tgamma_end()\n" ++
+        "gap\n" ++
+        "  1\tdelta_start()\n  2\tepsilon_mid()\n  3\tzeta_end()\n";
+    const prompt_ids = try SplitCodec.encodeRaw(gpa, prompt_text);
+    defer gpa.free(prompt_ids);
+    const reply_prefix = try SplitCodec.encodeRaw(gpa, "{\"s\":\"alpha_line()\\nbeta_line()\\ngamma_");
+    defer gpa.free(reply_prefix);
+    const expected = try SplitCodec.encodeRaw(gpa, "end()\\n");
+    defer gpa.free(expected);
+    const history = try std.mem.concat(gpa, u32, &.{ prompt_ids, reply_prefix });
+    defer gpa.free(history);
+
+    var sc: SplitCodec = .{};
+    var dual = try SuffixLookup.init(gpa, .{ .ngram = 3, .min_match = 6, .codec = sc.codec(), .prompt_len = prompt_ids.len });
+    defer dual.deinit();
+    const got = try dual.propose(history, 24);
+    try std.testing.expectEqualSlices(u32, expected, got);
+    for (got) |tok| try std.testing.expect(tok != 0xFFFF_FFFE);
+    try std.testing.expectEqual(@as(usize, 3), sc.encode_calls);
+}

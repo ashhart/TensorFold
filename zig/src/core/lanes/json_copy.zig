@@ -5,6 +5,16 @@ const proposer = @import("proposer.zig");
 const Key = [proposer.max_ngram]u32;
 
 const max_prompt_tokens: usize = 16384;
+const source_break: u32 = 0xFFFF_FFFE;
+const min_numbered_run: usize = 3;
+
+const LineDelim = enum { tab, arrow, colon_space, pipe };
+
+const NumberedLine = struct {
+    num: u32,
+    delim: LineDelim,
+    body: []const u8,
+};
 
 pub const Match = struct {
     len: i64 = 0,
@@ -100,23 +110,107 @@ pub const JsonCopy = struct {
             prompt_src;
         const decoded = codec.decode(codec.ctx, j.gpa, slice) catch return;
         defer j.gpa.free(decoded);
+        var tok_buf: std.ArrayList(u32) = .empty;
+        defer tok_buf.deinit(j.gpa);
         const escaped = jsonEscape(j.gpa, decoded) catch return;
         defer j.gpa.free(escaped);
-        if (escaped.len == decoded.len) return;
-        const ids = codec.encode(codec.ctx, j.gpa, escaped) catch return;
-        if (ids.len < ngram + 1) {
-            j.gpa.free(ids);
-            return;
+        if (escaped.len != decoded.len) {
+            j.appendEncoded(codec, escaped, ngram, &tok_buf);
         }
-        j.tokens = ids;
-        var pos: usize = ngram - 1;
-        while (pos < ids.len) : (pos += 1) {
+        j.appendNumberedRuns(codec, decoded, ngram, &tok_buf);
+        if (tok_buf.items.len < ngram + 1) return;
+        j.tokens = tok_buf.toOwnedSlice(j.gpa) catch return;
+        j.indexTokens(ngram);
+    }
+
+    fn appendEncoded(j: *JsonCopy, codec: proposer.TextCodec, text: []const u8, ngram: usize, out: *std.ArrayList(u32)) void {
+        const ids = codec.encode(codec.ctx, j.gpa, text) catch return;
+        defer j.gpa.free(ids);
+        if (ids.len < ngram + 1) return;
+        if (out.items.len > 0) out.append(j.gpa, source_break) catch return;
+        out.appendSlice(j.gpa, ids) catch return;
+    }
+
+    fn appendNumberedRuns(j: *JsonCopy, codec: proposer.TextCodec, decoded: []const u8, ngram: usize, out: *std.ArrayList(u32)) void {
+        var stripped: std.ArrayList(u8) = .empty;
+        defer stripped.deinit(j.gpa);
+        var run_start: usize = 0;
+        var run_count: usize = 0;
+        var run_delim: LineDelim = .tab;
+        var prev_num: u32 = 0;
+        var pos: usize = 0;
+        while (pos < decoded.len) {
+            const nl = std.mem.indexOfScalarPos(u8, decoded, pos, '\n');
+            const line_end = nl orelse decoded.len;
+            const next_pos = if (nl) |k| k + 1 else decoded.len;
+            const line = decoded[pos..line_end];
+            if (parseNumberedLine(line)) |parsed| {
+                if (run_count == 0) {
+                    run_start = pos;
+                    run_delim = parsed.delim;
+                    prev_num = parsed.num;
+                    run_count = 1;
+                } else if (parsed.delim == run_delim and parsed.num == prev_num + 1) {
+                    prev_num = parsed.num;
+                    run_count += 1;
+                } else {
+                    if (run_count >= min_numbered_run) j.emitRun(codec, decoded[run_start..pos], ngram, &stripped, out);
+                    run_start = pos;
+                    run_delim = parsed.delim;
+                    prev_num = parsed.num;
+                    run_count = 1;
+                }
+            } else {
+                if (run_count >= min_numbered_run) j.emitRun(codec, decoded[run_start..pos], ngram, &stripped, out);
+                run_count = 0;
+            }
+            pos = next_pos;
+        }
+        if (run_count >= min_numbered_run) j.emitRun(codec, decoded[run_start..], ngram, &stripped, out);
+    }
+
+    fn emitRun(j: *JsonCopy, codec: proposer.TextCodec, raw_run: []const u8, ngram: usize, scratch: *std.ArrayList(u8), out: *std.ArrayList(u32)) void {
+        scratch.clearRetainingCapacity();
+        var pos: usize = 0;
+        while (pos < raw_run.len) {
+            const nl = std.mem.indexOfScalarPos(u8, raw_run, pos, '\n');
+            const line_end = nl orelse raw_run.len;
+            const line = raw_run[pos..line_end];
+            const parsed = parseNumberedLine(line) orelse break;
+            scratch.appendSlice(j.gpa, parsed.body) catch return;
+            if (nl != null) scratch.append(j.gpa, '\n') catch return;
+            pos = if (nl) |k| k + 1 else raw_run.len;
+        }
+        if (scratch.items.len == 0) return;
+        const escaped = jsonEscape(j.gpa, scratch.items) catch return;
+        defer j.gpa.free(escaped);
+        j.appendEncoded(codec, escaped, ngram, out);
+    }
+
+    fn indexTokens(j: *JsonCopy, ngram: usize) void {
+        var run_len: usize = 0;
+        for (j.tokens, 0..) |tok, pos| {
+            if (tok == source_break) {
+                run_len = 0;
+                continue;
+            }
+            run_len += 1;
+            if (run_len < ngram) continue;
             var k: Key = @splat(0xFFFF_FFFF);
-            @memcpy(k[0..ngram], ids[pos + 1 - ngram .. pos + 1]);
+            @memcpy(k[0..ngram], j.tokens[pos + 1 - ngram .. pos + 1]);
             const got = j.index.getOrPut(j.gpa, k) catch return;
             if (!got.found_existing) got.value_ptr.* = .empty;
             got.value_ptr.append(j.gpa, @intCast(pos)) catch return;
         }
+    }
+
+    /// Returns up to `limit` continuation tokens starting at `end`, stopping before any segment break.
+    pub fn continuation(j: *const JsonCopy, end: usize, limit: usize) []const u32 {
+        if (end >= j.tokens.len) return &.{};
+        const max_len = @min(j.tokens.len - end, limit);
+        var n: usize = 0;
+        while (n < max_len and j.tokens[end + n] != source_break) : (n += 1) {}
+        return j.tokens[end..][0..n];
     }
 
     pub fn match(j: *JsonCopy, history: []const u32, tail: []const u32, ngram: usize, min_match: i64, max_extension: i64) Match {
@@ -136,9 +230,10 @@ pub const JsonCopy = struct {
         while (i > 0) {
             i -= 1;
             const end: usize = positions[i] + 1;
-            if (end >= j.tokens.len) continue;
+            if (end >= j.tokens.len or j.tokens[end] == source_break) continue;
             var length: i64 = 0;
             while (length < max_extension and length < end and length < total and
+                j.tokens[end - 1 - @as(usize, @intCast(length))] != source_break and
                 j.tokens[end - 1 - @as(usize, @intCast(length))] == joined(history, tail, total - 1 - @as(usize, @intCast(length))))
             {
                 length += 1;
@@ -186,4 +281,28 @@ pub fn jsonEscape(gpa: Allocator, input: []const u8) ![]u8 {
         }
     }
     return out.toOwnedSlice(gpa);
+}
+
+/// Parses a single tool-numbered line (`  12\t`, `  12→`, `12: `, or `12|`) into its line number and unnumbered body.
+pub fn parseNumberedLine(line: []const u8) ?NumberedLine {
+    var i: usize = 0;
+    while (i < line.len and line[i] == ' ') : (i += 1) {}
+    const num_start = i;
+    while (i < line.len and line[i] >= '0' and line[i] <= '9' and i - num_start < 7) : (i += 1) {}
+    if (i == num_start or i >= line.len) return null;
+    const num = std.fmt.parseInt(u32, line[num_start..i], 10) catch return null;
+    if (line[i] == '\t') return .{ .num = num, .delim = .tab, .body = line[i + 1 ..] };
+    if (i + 3 <= line.len and std.mem.eql(u8, line[i .. i + 3], "\xe2\x86\x92")) {
+        return .{ .num = num, .delim = .arrow, .body = line[i + 3 ..] };
+    }
+    if (line[i] == ':') {
+        if (i + 1 == line.len or line[i + 1] == '\r') return .{ .num = num, .delim = .colon_space, .body = line[i + 1 ..] };
+        if (line[i + 1] == ' ') return .{ .num = num, .delim = .colon_space, .body = line[i + 2 ..] };
+        return null;
+    }
+    if (line[i] == '|') {
+        const body_start = if (i + 1 < line.len and line[i + 1] == ' ') i + 2 else i + 1;
+        return .{ .num = num, .delim = .pipe, .body = line[body_start..] };
+    }
+    return null;
 }
