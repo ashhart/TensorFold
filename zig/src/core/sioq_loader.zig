@@ -56,7 +56,7 @@ const Wire = struct {
     expect: usize,
 };
 const Rec = struct { name: []const u8, tier: u32, data: usize, len: usize, crc: u32 };
-/// Injection seam larger than the planned API; map and unmap are paired, and Reader.deinit uses the paired unmap.
+/// Injection seam larger than planned API; map/unmap paired; ctx must outlive Reader.deinit (cleanup reads it).
 pub const Mapper = struct {
     ctx: ?*anyopaque,
     map: *const fn (ctx: ?*anyopaque, size: usize, fd: std.posix.fd_t) Refusal!Map,
@@ -75,6 +75,7 @@ pub const Reader = struct {
     index: Index,
     maps: [max_shards]?Map,
     tensors: []Tensor,
+    /// Injected Mapper.ctx must remain alive until Reader.deinit because cleanup reads it.
     mapper: Mapper,
     /// Opens a wrapper directory; clears why on entry and copies refusal details for encoding and CRC errors.
     pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, why: ?*Why) Refusal!Reader {
