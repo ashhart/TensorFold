@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek V4.1 Metal (#8063):** Harden 4x1M KV pool admission, weight residency on 256 GB Apple Silicon, and Engram table cleanup, preserving fixed --parallel precedence over TF_DSV41_SLOTS. Thanks to @EugeneClaw.
+
 - **Inkling 2 (#8140):** avoid replaying native replies at streaming stop prefixes. Thanks to @Droptops.
 
 - **Vulkan TF (#8145):** collapse buildArgmaxF32 9-barrier tree to 1-barrier subgroup reduction.
