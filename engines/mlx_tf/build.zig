@@ -1,7 +1,7 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const host_safe = b.option(bool, "host-release-safe", "Run dynamic and completion cleanup host checks in ReleaseSafe") orelse false;
+    const host_safe = b.option(bool, "host-release-safe", "Run dynamic and cleanup host checks in ReleaseSafe") orelse false;
     const dynamic_mod = b.createModule(.{
         .root_source_file = b.path("src/batch_dynamic_test.zig"),
         .target = b.graph.host,
@@ -175,6 +175,10 @@ pub fn build(b: *std.Build) void {
     _ = dynamic_cli.getEmittedBin();
     b.step("check-dynamic-macos", "Compile standalone CLI, server and C ABI without frameworks").dependOn(&dynamic_cli.step);
     b.top_level_steps.get("check-dynamic-macos").?.step.dependOn(&prefill_object.step);
+    const exe_check = b.step("check-exe", "Compile the executable; emit a macOS object when building off macOS");
+    exe_check.dependOn(if (b.graph.host.result.os.tag == .macos) &exe.step else &dynamic_cli.step);
+    const lib_check = b.step("check-lib", "Compile the C library; emit a macOS object when building off macOS");
+    lib_check.dependOn(if (b.graph.host.result.os.tag == .macos) &lib.step else &prefill_object.step);
     const prefill_gpu_source = b.path("src/prefill_exact_gpu.zig");
     const prefill_gpu_object = b.addObject(.{ .name = "prefill_gpu_compile", .root_module = b.createModule(.{
         .root_source_file = prefill_gpu_source,
@@ -207,6 +211,13 @@ pub fn build(b: *std.Build) void {
     }) }));
     b.step("test-completion-cleanup-host", "Check chat text ownership at every allocation failure without Metal").dependOn(&completion_cleanup.step);
     test_step.dependOn(&completion_cleanup.step);
+    const vision_cleanup = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/vision_buffer_cleanup_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+    }), .filters = &.{"vision cleanup:"} }));
+    b.step("test-vision-cleanup-host", "Check vision upload and zero-buffer ownership under allocation failure").dependOn(&vision_cleanup.step);
+    test_step.dependOn(&vision_cleanup.step);
     const codebook = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/tfq3_convert.zig"),
         .target = b.graph.host,
