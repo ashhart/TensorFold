@@ -110,6 +110,8 @@ test "dsv41 metal exl3 fast: NAX m8 & p32 routed MoE (mul1_6, mul1_7, mul1_8) ma
     const K: u32 = 2;
 
     for ([_]struct { halves: u16, book: pkg.weights_exl3.Book, kind: pkg.exl3_lane.x3_nax_moe.MoeKind }{
+        .{ .halves = 4, .book = .mul1, .kind = .mul1_4 },
+        .{ .halves = 4, .book = .mcg, .kind = .mcg_4 },
         .{ .halves = 5, .book = .mul1, .kind = .mul1_5 },
         .{ .halves = 5, .book = .mcg, .kind = .mcg_5 },
         .{ .halves = 6, .book = .mul1, .kind = .mul1_6 },
@@ -220,7 +222,7 @@ test "dsv41 metal exl3 fast: NAX m8 & p32 routed MoE (mul1_6, mul1_7, mul1_8) ma
             try testing.expect(err < 1e-2);
         }
 
-        if (cfg.kind == .mcg_5) {
+        if (cfg.kind == .mcg_4 or cfg.kind == .mcg_5) {
             const rows: u32 = 600;
             const slots = rows * K;
             const in_buf = try r.device.buffer(rows * H * 2, mtl.ResourceOptions.shared);
@@ -269,7 +271,7 @@ test "dsv41 metal exl3 fast: NAX m8 & p32 routed MoE (mul1_6, mul1_7, mul1_8) ma
                 }
             }
             const err = maxRelBf16(out_chk.slice(u16, rows * H), out_ref.slice(u16, rows * H));
-            std.debug.print("PASS dsv41 metal exl3 fast NAX MoE chunked (mcg_5, rows={d}): rel={e:.2}\n", .{ rows, err });
+            std.debug.print("PASS dsv41 metal exl3 fast NAX MoE chunked ({s}, rows={d}): rel={e:.2}\n", .{ @tagName(cfg.kind), rows, err });
             try testing.expect(err < 2e-3);
         }
     }

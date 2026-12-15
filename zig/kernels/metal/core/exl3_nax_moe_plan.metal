@@ -420,6 +420,8 @@ inline void tf_exl3_nax_moe_p32_rot_impl(
     tf_exl3_nax_moe_p32_rot_impl<(H),(MCG)>(X, d, b, lp, y, a, tg, sg, ln, u.rot, u.sm); \
   }
 
+TF_EXL3_NAX_MOE_P32_ROT(mul1_4, 4u, false)
+TF_EXL3_NAX_MOE_P32_ROT(mcg_4,  4u, true)
 TF_EXL3_NAX_MOE_P32_ROT(mul1_5, 5u, false)
 TF_EXL3_NAX_MOE_P32_ROT(mcg_5,  5u, true)
 TF_EXL3_NAX_MOE_P32_ROT(mul1_6, 6u, false)

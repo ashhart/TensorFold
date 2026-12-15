@@ -1,4 +1,4 @@
-// Metal 4 NAX 2-ahead TG-SRAM bucketed EXL3 routed MoE kernels (2.5..4.0 bpw; mul1 & mcg, any 4B alignment).
+// Metal 4 NAX 2-ahead TG-SRAM bucketed EXL3 routed MoE kernels (2.0..4.0 bpw; mul1 & mcg, any 4B alignment).
 #include <metal_stdlib>
 #pragma METAL fp contract(off)
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
@@ -488,6 +488,8 @@ inline void tf_exl3_nax_moe_p32_impl(
   [[kernel, max_total_threads_per_threadgroup(128)]] void tf_exl3_nax_moe_##NAME##_dn_m8(const device half* X [[buffer(0)]], const device TfExl3NaxMoeExpert* d [[buffer(1)]], const device TfExl3NaxMoeBucket* b [[buffer(2)]], const device uint* bp [[buffer(3)]], device float* s [[buffer(4)]], constant TfExl3NaxMoeArgs& a [[buffer(5)]], uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort ln [[thread_index_in_simdgroup]]) { threadgroup union { float pt[4u*8u*32u]; uint sm[4u*16u*(H)]; } u; tf_exl3_nax_moe_small_impl<(H),(MCG),4u,8u>(X,d,b,bp,s,a,tg,sg,ln,u.pt,u.sm); } \
   [[kernel, max_total_threads_per_threadgroup(128)]] void tf_exl3_nax_moe_##NAME##_p32(const device half* X [[buffer(0)]], const device TfExl3NaxMoeExpert* d [[buffer(1)]], const device TfExl3NaxMoeBucket* b [[buffer(2)]], const device uint* bp [[buffer(3)]], device float* s [[buffer(4)]], constant TfExl3NaxMoeArgs& a [[buffer(5)]], uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort ln [[thread_index_in_simdgroup]]) { threadgroup union { float pt[4u*8u*32u]; uint sm[4u*16u*(H)]; } u; tf_exl3_nax_moe_p32_impl<(H),(MCG)>(X,d,b,bp,s,a,tg,sg,ln,u.pt,u.sm); }
 
+TF_EXL3_NAX_MOE_SET(mul1_4, 4u, false)
+TF_EXL3_NAX_MOE_SET(mcg_4,  4u, true)
 TF_EXL3_NAX_MOE_SET(mul1_5, 5u, false)
 TF_EXL3_NAX_MOE_SET(mcg_5,  5u, true)
 TF_EXL3_NAX_MOE_SET(mul1_6, 6u, false)

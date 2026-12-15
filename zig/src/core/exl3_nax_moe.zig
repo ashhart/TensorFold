@@ -1,10 +1,12 @@
-//! Metal 4 NAX direct-L1 bucketed EXL3 routed MoE pipelines (2.5, 3.0, 3.5, 4.0 bpw; decode & prefill).
+//! Metal 4 NAX direct-L1 bucketed EXL3 routed MoE pipelines (2.0..4.0 bpw; decode & prefill).
 const std = @import("std");
 const mtl = @import("metal");
 const ks = @import("kernel_sources");
 const exl3 = @import("exl3_projection.zig");
 
 pub const MoeKind = enum {
+    mul1_4,
+    mcg_4,
     mul1_5,
     mcg_5,
     mul1_6,
@@ -17,6 +19,7 @@ pub const MoeKind = enum {
     pub fn from(cb: exl3.format.Codebook, halves: u16) ?MoeKind {
         return switch (cb) {
             .mul1 => switch (halves) {
+                4 => .mul1_4,
                 5 => .mul1_5,
                 6 => .mul1_6,
                 7 => .mul1_7,
@@ -24,6 +27,7 @@ pub const MoeKind = enum {
                 else => null,
             },
             .mcg => switch (halves) {
+                4 => .mcg_4,
                 5 => .mcg_5,
                 6 => .mcg_6,
                 7 => .mcg_7,
