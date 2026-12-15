@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in CUDA VMM sleep/wake region scaffolding with fail-closed recovery and startup guards (`TF_CUDA_VMM_SLEEP_WAKE`).
+
 - Add opt-in lazily-loaded CUDA TFQ3 grouped 64-row MoE prefill and fused SwiGLU kernel image while preserving all default shipped TFQ3 kernels byte-identically.
 
 - metal(nemotron): collapse 36 packed coop and up_relu2 kernels into three Metal templates and one AOT translation unit (Refs #6895, #7922)
