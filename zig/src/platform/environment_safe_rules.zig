@@ -113,6 +113,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_Q4_ROWPAR_QKN", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Qwen4 Metal 3 QK RMSNorm, RoPE and KV cache staging in one row-parallel dispatch, the same bits)" },
     .{ .name = "TF_QWEN4_METAL_GPU_SAMPLE_VERIFY", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables Qwen4 Metal GPU-resident keyed-noise coupled sampled verification for DFlash2)" },
     .{ .name = "TF_QWEN4_Q8_BACKBONE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables on-the-fly group-64 Q8 backbone and lm_head decode/verify projections on Metal; default 0)" },
+    .{ .name = "TF_QWEN4_GDN_DEFER", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused when Qwen4 Metal loads, until verify defers DeltaNet state writes to a kept-row replay)" },
     .{ .name = "TF_STEP5_VERIFY_SHARED", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 shares one Step-5 decode forward across windows totalling at most 16 rows, with a segment for each stream's cache; default 0)" },
     .{ .name = "TF_GLM_MTP_CHAIN", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; greedy TP=2 MTP IDs stay on device between drafts)" },
     .{ .name = "TF_Q27_INLINE_SUMS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0, the default, keeps the separate sums pass)" },

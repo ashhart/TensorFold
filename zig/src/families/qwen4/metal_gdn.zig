@@ -3,6 +3,8 @@ const std = @import("std");
 const gdn = @import("cuda_gdn.zig");
 const wo = @import("core").weight_only;
 pub const Control = @import("gdn_control_source.zig").Control;
+/// Opt-in deferred verify and replay of kept rows (TF_QWEN4_GDN_DEFER); no default path encodes through it.
+pub const replay = @import("metal_gdn_replay.zig");
 pub fn source(a: std.mem.Allocator, keys: usize, values: usize, gate: gdn.Gate) ![]u8 {
     return @import("../flashnext/hybrid_sources.zig").Gdn.metal(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), keys, values, gate == .sigmoid);
 }
@@ -107,6 +109,7 @@ pub fn Kernels(comptime metal: type) type {
             return loadInner(a, device, text, keys, values, gate, control, false);
         }
         fn loadInner(a: std.mem.Allocator, device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate, control: Control, metal4: bool) !Self {
+            if (control == .production) try replay.refuseUnwired();
             _ = try gdn.sizes(.{ .rows = 1, .keys = keys, .values = values, .eps = 1e-6 });
             if (values > std.math.maxInt(i32) / (16 * 514)) return error.Qwen4GdnShape;
             const controlled = try @import("gdn_control_source.zig").metal(a, text, control);
