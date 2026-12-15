@@ -322,8 +322,9 @@ pub const Methods = struct {
                     break;
                 }
                 if (!stream and stop_matcher.count > 0) {
+                    const old_len = running_text.items.len;
                     try running_text.appendSlice(self.a, self.tok.decodeToken(next_tok));
-                    if (stop_matcher.findEarliest(running_text.items) != null) {
+                    if (stop_matcher.endsAfter(running_text.items, old_len)) {
                         hit_stop_seq = true;
                         break;
                     }
