@@ -70,6 +70,14 @@ pub fn build(b: *std.Build) void {
     const vision_step = b.step("test-vision-config-host", "Published and refused vision config geometry without a GPU");
     vision_step.dependOn(&vision_tests.step);
     vision_step.dependOn(&vision_guards.step);
+    const image_host_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/image.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    b.step("test-image-host", "Vision image resize, base64 decode, and patch packing bounds without Metal").dependOn(&image_host_run.step);
+    vision_step.dependOn(&image_host_run.step);
 
     const bounds_mod = b.createModule(.{
         .root_source_file = b.path("src/ergo_bounds_test.zig"),
