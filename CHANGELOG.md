@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` request float parsing:** Fall back safely on non-finite `getJsonF32` values in `server_request.zig`.
+
 - **`mlx_tf` server stop bounds:** Clamp active stop count and guard zero-span tail subtraction in non-streamed completion stop matching.
 
 - **`mlx_tf` vision position geometry guards:** Refuse malformed merge/grid/head dimensions and clamp interpolation indices before writing position or RoPE tables.
