@@ -99,18 +99,21 @@ pub fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) !TensorSpec {
 /// Null when the source has no affine metadata; present but malformed metadata refuses instead of falling back.
 pub fn affineSpecOf(rq: RawQuant, k: usize) !?AffineSpec {
     if (rq.tfq5 != null or rq.tfq3 != null or rq.s == null or rq.b == null) return null;
-    const w_t = rq.w.?;
+    const w_t = rq.w orelse return error.InvalidCheckpoint;
     const s = rq.s.?;
-    if (s.rank == 0) return error.InvalidCheckpoint;
+    const b = rq.b.?;
+    if (rq.n == 0 or s.rank == 0 or s.rank > s.shape.len or b.rank == 0 or b.rank > b.shape.len) return error.InvalidCheckpoint;
     const groups = s.shape[s.rank - 1];
     if (groups == 0 or groups > k) return error.InvalidCheckpoint;
     const gs_raw = k / groups;
     if (gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
-    const w_words = w_t.bytes.len / (rq.n * 4);
-    const bits_raw = (w_words * 32) / k;
+    const row_bytes = std.math.mul(usize, rq.n, 4) catch return error.InvalidCheckpoint;
+    const w_words = w_t.bytes.len / row_bytes;
+    const row_bits = std.math.mul(usize, w_words, 32) catch return error.InvalidCheckpoint;
+    const bits_raw = row_bits / k;
     if (bits_raw == 0 or bits_raw > 31) return error.InvalidCheckpoint;
     const need_sb = std.math.mul(usize, rq.n, groups) catch return error.InvalidCheckpoint;
-    if (s.elemCount() < need_sb or rq.b.?.elemCount() < need_sb) return error.InvalidCheckpoint;
+    if ((try s.checkedElemCount()) < need_sb or (try b.checkedElemCount()) < need_sb) return error.InvalidCheckpoint;
     return .{ .bits = @intCast(bits_raw), .gs = @intCast(gs_raw), .sb_dtype = SbDType.fromSt(s.dtype) };
 }
 
