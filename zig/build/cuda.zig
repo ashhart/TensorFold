@@ -112,6 +112,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const cli_exe = b.addExecutable(.{ .name = "tensorfold", .root_module = cli });
     b.installArtifact(cli_exe);
     b.step("compile-cuda-cli", "Compile the CUDA tensorfold CLI without executing a GPU").dependOn(&cli_exe.step);
+    @import("cuda_moe_batch_invariant.zig").cli(b, cli_exe);
     const runner = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/main.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip });
     const dump_options = b.addOptions();
     dump_options.addOption(bool, "enabled", opts.test_dump);
@@ -289,6 +290,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     if (b.top_level_steps.get("test-qwen-prompt-stages2-refusal-host")) |refusal| step.dependOn(&refusal.step);
     @import("release_version.zig").tests(b, step);
     @import("environment.zig").tests(b, step);
+    @import("cuda_moe_batch_invariant.zig").steps(b, step);
     @import("machine.zig").tests(b, step);
     const flags = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/build/cuda_release_flags.zig"),

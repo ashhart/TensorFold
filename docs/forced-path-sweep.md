@@ -212,6 +212,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TENSORFOLD_PREFILL_SHARE` | Shared cross-family lane scheduler share rather than a Qwen-specific kernel/backend selector; scheduling equality is covered by core lane-host tests. |
 | qwen35 | `TENSORFOLD_UNIFIED_HOST_COUNTS` | Unified-memory accounting input, not a model kernel path. |
 | qwen35 | `TF_COST_KEY_TRACE` | Cost-key component logging only. |
+| qwen35 | `TF_CUDA_BATCH_INVARIANT_MOE` | Dormant host MoE planner/reference pending CUDA kernel integration; every CUDA inference path refuses 1 at startup, not a Qwen3.5 execution selector. |
 | qwen35 | `TF_CUDA_DEVICE` | Physical CUDA device ordinal, not an alternative kernel implementation. |
 | qwen35 | `TF_CUDA_POOL_AFTER_WARMUP` | Idle DFlash pool resize/rollback resource lifecycle, not an arithmetic path selector. |
 | qwen35 | `TF_CUDA_PREFILL_TRACE` | Prompt-stage ledger recording only; does not select a different kernel. |

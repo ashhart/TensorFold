@@ -501,6 +501,10 @@ pub fn startup(a: std.mem.Allocator, o: api.Open, problem: *[]const u8) !bool {
         problem.* = why;
         return true;
     }
+    if (@import("cuda_moe_batch_invariant_refusal.zig").refusal(try settings.read(bool, "TF_CUDA_BATCH_INVARIANT_MOE", false))) |why| {
+        problem.* = why;
+        return true;
+    }
     if (o.fsrRefusal("cuda")) |why| {
         problem.* = why;
         return true;

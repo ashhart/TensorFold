@@ -206,6 +206,10 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("{s}\n", .{why});
         return 2;
     }
+    if (@import("sys").cuda_moe_admission.refusal(try settings.value(bool, "TF_CUDA_BATCH_INVARIANT_MOE", init.environ_map.get("TF_CUDA_BATCH_INVARIANT_MOE"), false))) |why| {
+        std.debug.print("{s}\n", .{why});
+        return 2;
+    }
     const device = try deviceOrdinal(opts.device, init.environ_map.get("TF_CUDA_DEVICE"));
     var driver = try cuda.Driver.open();
     defer driver.close();

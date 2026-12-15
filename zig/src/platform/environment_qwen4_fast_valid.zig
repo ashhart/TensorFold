@@ -15,5 +15,7 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_QWEN4_TFP6_TIGHT_TILES", .raw = "1", .n = 1 },
         .{ .name = "TF_X_DECODE_FEEDBACK", .raw = "0", .n = 0 },
         .{ .name = "TF_X_DECODE_FEEDBACK", .raw = "1", .n = 1 },
+        .{ .name = "TF_CUDA_BATCH_INVARIANT_MOE", .raw = "0", .n = 0 },
+        .{ .name = "TF_CUDA_BATCH_INVARIANT_MOE", .raw = "1", .n = 1 },
     };
 }

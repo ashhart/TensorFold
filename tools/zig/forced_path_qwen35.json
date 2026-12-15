@@ -2246,6 +2246,11 @@
       "name": "TF_X_DECODE_FEEDBACK",
       "kind": "environment",
       "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path."
+    },
+    {
+      "name": "TF_CUDA_BATCH_INVARIANT_MOE",
+      "kind": "environment",
+      "reason": "Dormant host MoE planner/reference pending CUDA kernel integration; every CUDA inference path refuses 1 at startup, not a Qwen3.5 execution selector."
     }
   ]
 }
