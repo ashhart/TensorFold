@@ -1,4 +1,4 @@
-//! SealKV block-mean KV compression (arXiv:2612.02036, Phase 1): f64 means, clamped scales, named refusals.
+//! SealKV block-mean KV compression (arXiv:2612.02036): finite bf16 in, f64 means, clamped scales, named refusals.
 const std = @import("std");
 const bf16_round = @import("bf16_round.zig");
 
@@ -7,8 +7,9 @@ pub const Config = struct {
     block: u32 = 64,
     sink: u32 = 4,
     window: u32 = 32,
-    bits: u5 = 4, // record format: fixed 4-bit residual codes
+    bits: u5 = 4, // scalar path: fixed 4-bit nibbles; trellis path: payload bits per value
     mean_bits: u5 = 8, // record format: one 8-bit offset code per channel mean
+    trellis_window: u5 = 10, // trellis path: L, the code-window width
 };
 
 /// Named refusals for bad geometry, unrepresentable data and malformed records.
@@ -19,6 +20,8 @@ pub const Error = error{
     BlockTooLarge,
     UnsupportedBits,
     UnsupportedMeanBits,
+    UnsupportedTrellisWindow,
+    TrellisTooShort,
     RowsLength,
     OutputTooShort,
     RecordTooShort,
@@ -26,18 +29,33 @@ pub const Error = error{
     NonfiniteRecord,
 };
 
-const max_dim = 4096;
+pub const max_dim = 4096;
 const max_block = 4096;
 const bf16_max = 3.3895313892515355e38; // largest finite bf16 (0x7F7F)
 
-/// Refuse configurations the record format or scratch bounds cannot represent.
-pub fn validate(cfg: Config) Error!void {
+fn geometry(cfg: Config) Error!void {
     if (cfg.dim == 0) return error.ZeroDim;
     if (cfg.dim > max_dim) return error.DimTooLarge;
     if (cfg.block == 0) return error.ZeroBlock;
     if (cfg.block > max_block) return error.BlockTooLarge;
-    if (cfg.bits != 4) return error.UnsupportedBits;
     if (cfg.mean_bits != 8) return error.UnsupportedMeanBits;
+}
+
+/// Refuse configurations the record format or scratch bounds cannot represent.
+pub fn validate(cfg: Config) Error!void {
+    try geometry(cfg);
+    if (cfg.bits != 4) return error.UnsupportedBits;
+}
+
+/// The trellis path runs the reference payload widths and refuses a window wider than the table.
+pub fn validateTrellis(cfg: Config) Error!void {
+    try geometry(cfg);
+    switch (cfg.bits) {
+        2, 3, 4, 6 => {},
+        else => return error.UnsupportedBits,
+    }
+    if (cfg.trellis_window <= cfg.bits or cfg.trellis_window > 10) return error.UnsupportedTrellisWindow;
+    if (@as(usize, cfg.bits) * cfg.dim < cfg.trellis_window) return error.TrellisTooShort;
 }
 
 /// A frame's regions for `pos` positions: sink and the open tail stay bf16; only completed middle blocks seal.
@@ -49,7 +67,7 @@ pub const Plan = struct {
 };
 
 pub fn plan(cfg: Config, pos: u32) Error!Plan {
-    try validate(cfg);
+    try geometry(cfg);
     const live: u64 = @as(u64, cfg.sink) + cfg.window;
     const sealed: u32 = if (pos <= live) 0 else @intCast((@as(u64, pos) - live) / cfg.block * cfg.block);
     const sink = @min(pos, cfg.sink);
@@ -58,9 +76,9 @@ pub fn plan(cfg: Config, pos: u32) Error!Plan {
     return .{ .sink = sink, .sealed = sealed, .open = tail - window, .window = window };
 }
 
-/// Bytes of one sealed block for a valid config: a mean record then `block` per-token records.
+/// Bytes of one sealed block: a mean record then `block` records of a bf16 scale plus `bits*dim` code bits.
 pub fn blockBytes(cfg: Config) usize {
-    const codes = (@as(usize, cfg.dim) + 1) / 2;
+    const codes = (@as(usize, cfg.dim) * cfg.bits + 7) / 8;
     return 2 + @as(usize, cfg.dim) * cfg.mean_bits / 8 + @as(usize, cfg.block) * (2 + codes);
 }
 
@@ -71,12 +89,8 @@ fn putHeader(rec: []u8, scale: u16, dim: u32) Header {
     return .{ .scale = scale, .codes = @as(usize, dim) };
 }
 
-/// Per-channel means of `rows` ([b][dim] bf16), then the sealed record into `out` ([block][dim] coded).
-pub fn sealBlock(cfg: Config, rows: []const u16, out: []u8) Error!usize {
-    try validate(cfg);
-    const cells = @as(usize, cfg.block) * cfg.dim;
-    if (rows.len != cells) return error.RowsLength;
-    if (out.len < blockBytes(cfg)) return error.OutputTooShort;
+/// Write the shared mean record into `out` and the stored means into `mu`; returns the record offset.
+pub fn putMeanRecord(cfg: Config, rows: []const u16, out: []u8, mu: *[max_dim]f32) Error!usize {
     var mu64: [max_dim]f64 = undefined;
     @memset(mu64[0..cfg.dim], 0);
     var t: usize = 0;
@@ -87,7 +101,6 @@ pub fn sealBlock(cfg: Config, rows: []const u16, out: []u8) Error!usize {
             mu64[d] += v;
         }
     }
-    var mu: [max_dim]f32 = undefined;
     var absmax: f64 = 0;
     for (0..cfg.dim) |d| {
         mu64[d] /= @floatFromInt(cfg.block);
@@ -101,8 +114,27 @@ pub fn sealBlock(cfg: Config, rows: []const u16, out: []u8) Error!usize {
         out[2 + d] = u;
         mu[d] = stored * (@as(f32, @floatFromInt(u)) * 2 / levels - 1);
     }
-    var at: usize = 2 + h.codes;
-    t = 0;
+    return 2 + h.codes;
+}
+
+/// Read the shared mean record from `rec` into `mu`; returns `at`, the offset where per-token records start.
+pub fn getMeanRecord(cfg: Config, rec: []const u8, mu: *[max_dim]f32) Error!usize {
+    const stored = bf16_round.value(std.mem.readInt(u16, rec[0..2], .little));
+    if (!std.math.isFinite(stored)) return error.NonfiniteRecord;
+    const levels: f32 = @floatFromInt((@as(u32, 1) << cfg.mean_bits) - 1);
+    for (0..cfg.dim) |d| mu[d] = stored * (@as(f32, @floatFromInt(rec[2 + d])) * 2 / levels - 1);
+    return 2 + @as(usize, cfg.dim) * cfg.mean_bits / 8;
+}
+
+/// Per-channel means of `rows` ([b][dim] bf16), then the sealed record into `out` ([block][dim] coded).
+pub fn sealBlock(cfg: Config, rows: []const u16, out: []u8) Error!usize {
+    try validate(cfg);
+    const cells = @as(usize, cfg.block) * cfg.dim;
+    if (rows.len != cells) return error.RowsLength;
+    if (out.len < blockBytes(cfg)) return error.OutputTooShort;
+    var mu: [max_dim]f32 = undefined;
+    var at = try putMeanRecord(cfg, rows, out, &mu);
+    var t: usize = 0;
     while (t < cfg.block) : (t += 1) {
         var rmax: f64 = 0;
         for (0..cfg.dim) |d| {
@@ -123,7 +155,7 @@ pub fn sealBlock(cfg: Config, rows: []const u16, out: []u8) Error!usize {
 }
 
 /// bf16 bits of a scale clamped to the largest finite bf16, so finite data never stores Inf.
-fn scaleBits(v: f64) u16 {
+pub fn scaleBits(v: f64) u16 {
     return bf16_round.bits(@floatCast(@min(@max(v, 0), bf16_max)));
 }
 
@@ -148,12 +180,8 @@ pub fn unsealBlock(cfg: Config, rec: []const u8, out_rows: []u16) Error!void {
     const cells = @as(usize, cfg.block) * cfg.dim;
     if (rec.len < blockBytes(cfg)) return error.RecordTooShort;
     if (out_rows.len != cells) return error.RowsLength;
-    const stored = bf16_round.value(std.mem.readInt(u16, rec[0..2], .little));
-    if (!std.math.isFinite(stored)) return error.NonfiniteRecord;
-    const levels: f32 = @floatFromInt((@as(u32, 1) << cfg.mean_bits) - 1);
     var mu: [max_dim]f32 = undefined;
-    for (0..cfg.dim) |d| mu[d] = stored * (@as(f32, @floatFromInt(rec[2 + d])) * 2 / levels - 1);
-    var at: usize = 2 + @as(usize, cfg.dim) * cfg.mean_bits / 8;
+    var at = try getMeanRecord(cfg, rec, &mu);
     var t: usize = 0;
     while (t < cfg.block) : (t += 1) {
         const s = bf16_round.value(std.mem.readInt(u16, rec[at..][0..2], .little));
@@ -176,7 +204,17 @@ pub fn unsealBlock(cfg: Config, rec: []const u8, out_rows: []u16) Error!void {
     }
 }
 
-/// Frobenius reconstruction error of `got` against `want`, both [n] bf16.
+// Phase 2 trellis-coded residuals (arXiv:2612.02036 sections 2.1, 3.2): same record shape, circular bitstream.
+pub const Table = @import("seal_kv_trellis.zig").Table;
+pub const code_std = @import("seal_kv_trellis.zig").code_std;
+pub const fitTable = @import("seal_kv_trellis.zig").fitTable;
+pub const sealBlockTrellis = @import("seal_kv_trellis.zig").sealBlockTrellis;
+pub const unsealBlockTrellis = @import("seal_kv_trellis.zig").unsealBlockTrellis;
+
+test {
+    _ = @import("seal_kv_trellis.zig");
+}
+
 pub fn froErr(want: []const u16, got: []const u16) f64 {
     var num: f64 = 0;
     var den: f64 = 0;
