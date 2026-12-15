@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **vulkan_tf GGUF head geometry:** Reject GGUF key/value head counts that exceed or do not divide query heads.
+
 - **Qwen4 CUDA multi-row verify `fast_proj`/`fused_argmax` optimization (refs #8040):** Vectorizes `mlx8` multi-row loads and improves multi-row BF16 fused-argmax column parallelism with exact arithmetic order preserved.
 
 - **Standalone Vulkan engine hardening:** Release TFQ shard mappings and enumerated names cleanly on load failure.
