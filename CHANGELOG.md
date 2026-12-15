@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` owned request-head lifetime hardening:** Eliminates borrowed `RequestHead` lifetime risk and hardens request handling in standalone `engines/mlx_tf`.
+
 - **`mlx_tf` exact bounded-heap top-k sampling:** Replaces full vocabulary sorting for small `top_k` in standalone `engines/mlx_tf` with an exact worst-first heap preserving identical order and draws.
 
 - **`mlx_tf` drafter backlog and sample-path hardening:** Tightens bounds and state cleanup in standalone `engines/mlx_tf` drafter backlog and model sample helpers.
