@@ -7,7 +7,7 @@ const C = struct {
     pub const Module = struct { d: *const Driver };
     pub const DeviceBuffer = struct { d: *const Driver, ptr: u64, len: usize };
     pub const Stream = struct { d: *const Driver, log: *Log };
-    pub const Function = enum { sum, norm, mix, act, activation, pointwise, dense, wide, narrow, tiny, bf16_m1, fp8_m1, scalar, prepare, recur, finish };
+    pub const Function = enum { sum, norm, mix, act, activation, pointwise, dense, wide, narrow, tiny, bf16_m1, fp8_m1, scalar, prepare, recur, finish, branch_norm };
     const Grid = struct { x: u32, y: u32 = 1, z: u32 = 1 };
     pub const Config = struct { grid: Grid, block: Grid };
     pub const Args = struct {
@@ -48,6 +48,10 @@ const C = struct {
             } else if (f == .wide or f == .narrow or f == .tiny) {
                 try t.expectEqual(@as(u32, if (f == .wide) 256 else 128), conf.block.x);
                 try t.expectEqual(7, a.n);
+            } else if (f == .branch_norm) {
+                try t.expectEqual(256, conf.block.x);
+                try t.expectEqual(4, conf.grid.y);
+                try t.expectEqual(7, a.n);
             } else if (f == .dense) {
                 try t.expectEqual(256, conf.block.x);
                 try t.expectEqual(7, a.n);
@@ -71,6 +75,7 @@ const G = struct {
     c: *const @import("config.zig").Config,
     backend: *Backend,
     last_state_only: bool = true,
+    prompt_active: bool = true,
     rounding: core.hc_pointwise.Rounding = .hf,
     hc: ?@import("cuda_hc.zig").Kernels(C),
     activation: ?core.hc_activation_cuda_adapter(core.hc_activation, C).Kernels,
@@ -301,4 +306,50 @@ test "Qwen4 lanes: CUDA prompt GDN reuses checked scratch across complete and pa
     p.final_only = false;
     try t.expect(!try f.encode(stream, p, a, tmp));
     try t.expectEqual(0, log.n);
+}
+
+test "Qwen4 lanes: CUDA prompt branch and MLP norm share one launch with full span checks" {
+    const driver: C.Driver = .{};
+    var log: C.Log = .{};
+    var b: Backend = .{ .stream = .{ .d = &driver, .log = &log } };
+    var p: @import("config.zig").Problem = .{};
+    var c = try @import("config.zig").parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    c.hidden = 2048;
+    c.streams = 4;
+    var g: G = .{ .c = &c, .backend = &b, .hc = null, .activation = null, .pointwise = null };
+    const base = 1 << 20;
+    var a: @import("arena.zig").Arena(Backend) = .{ .backend = &b, .buffer = .{ .d = &driver, .ptr = base, .len = 1 << 30 }, .capacity = 1 << 30, .used = 16 };
+    var norm: struct { prepared: bool, buffer: C.DeviceBuffer } = .{ .prepared = true, .buffer = .{ .d = &driver, .ptr = 4096, .len = 8192 * 4 } };
+    for ([_]usize{ 1, 127, 128, 129, 2048 }) |n| {
+        try a.rewind(16);
+        const h = try a.take(n, 8192, .bf16);
+        const branch = try a.take(n, 2048, .bf16);
+        const inj = try a.take(n, 4, .bf16);
+        const out = try a.take(n, 8192, .bf16);
+        for ([_]core.hc_pointwise.Rounding{ .native, .hf }) |mode| {
+            g.rounding = mode;
+            log.n = 0;
+            try Hc.branchNorm(&g, .branch_norm, h, branch, inj, norm, out, c.eps);
+            try t.expectEqual(1, log.n);
+            try t.expectEqual(n, log.grid_x);
+            try t.expectEqual(C.Function.branch_norm, log.last);
+            const expected = [_]u64{ base + h.offset, base + branch.offset, base + inj.offset, norm.buffer.ptr, base + out.offset, @as(u32, @bitCast(c.eps)), @intCast(@backingInt(mode)) };
+            try t.expectEqualSlices(u64, &expected, log.args[0].values[0..7]);
+        }
+        var shifted = out;
+        shifted.offset = h.offset + try h.bytes() - 2;
+        try t.expectError(error.Qwen4HcAlias, Hc.branchNorm(&g, .branch_norm, h, branch, inj, norm, shifted, c.eps));
+        var short = inj;
+        short.allocation_bytes -= 2;
+        try t.expectError(error.Qwen4HcBuffer, Hc.branchNorm(&g, .branch_norm, h, branch, short, norm, out, c.eps));
+        norm.buffer.len -= 1;
+        try t.expectError(error.Qwen4HcBuffer, Hc.branchNorm(&g, .branch_norm, h, branch, inj, norm, out, c.eps));
+        norm.buffer.len += 1;
+        // A default last-only prefill has last_state_only but no prompt kernels; only prompt_active admits.
+        g.prompt_active = false;
+        try t.expectError(error.Qwen4HcShape, Hc.branchNorm(&g, .branch_norm, h, branch, inj, norm, out, c.eps));
+        g.prompt_active = true;
+        try t.expectEqual(1, log.n);
+    }
 }

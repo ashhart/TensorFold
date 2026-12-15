@@ -145,6 +145,7 @@ test {
     _ = @import("contract_q4wide.zig");
     _ = @import("contract_q4wide_dense.zig");
     _ = @import("contract_qwen4_gdn_wide.zig");
+    _ = @import("contract_q4wide_hc.zig");
     _ = @import("contract_exl3_grouped_ref.zig");
     _ = @import("contract_nvfp4_tile.zig");
     _ = @import("contract_nvfp4_waves_test.zig");

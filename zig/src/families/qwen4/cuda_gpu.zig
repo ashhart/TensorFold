@@ -442,6 +442,14 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             };
             for (0..y.rows) |r| try g.backend.copy(out.buffer, out.offset + (r * out.width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
         }
+        /// One launch for the prompt residual writeback and next MLP norm, gated like WideHc on prompt_active.
+        pub fn canPromptBranchNorm(g: *const Self) bool {
+            return g.prompt_active and g.c.hidden == 2048 and g.c.streams == 4 and
+                g.prompt != null and g.prompt.?.hc_norm != null;
+        }
+        pub fn promptBranchNorm(g: *Self, h: Tensor, branch: Tensor, injection: Tensor, n: Model.Norm, out: Tensor, eps: f32) !void {
+            try WideHc.branchNorm(g, g.prompt.?.hc_norm.?, h, branch, injection, n, out, eps);
+        }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (g.prompt_active) return WideHc.hcNorm(g, n, x, sums, y, eps);
             if (!n.prepared) return error.Qwen4NormNotPrepared;

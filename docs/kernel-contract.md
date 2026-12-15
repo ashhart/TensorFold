@@ -1610,7 +1610,8 @@ Three shape controls omit the last row, swap two BF16 inputs across lanes, or sp
 into pairs of 64 with duplicated metadata. The latter two turn an exact zero into one on the cancellation row.
 
 Gate 5 records the nvcc 13.0.88 sm_121 compile for `q4wide_dense` (`zig build fatbins -Dsm=121`, fatbin SHA-256
-`c0407ad950221e133728898b17c2ae6fbb2e09d201540dd0fb4490f4b9fcd540`, with the BF16 entries below).
+`012c1128a79b6431e3693802331a2d38d60950e38812bbfade0969eb07061ea4`, with the BF16 entries below
+and `tf_q4wide_hc_norm`).
 The launch and bound are 256 threads, with 255 registers per thread, 49,152 B static shared memory
 (two 24,576 B panels) and zero dynamic shared memory. The raw `cuobjdump` count of 50,176 B includes
 the block's reserved 1,024 B, which [the cubin reader](../zig/src/core/contract/cubin.zig) subtracts.
@@ -1641,6 +1642,19 @@ requested rows and the repeat check compares the entire result.
 
 [Gate 5 measurements and reproduction](receipts/cuda-gate5-sm121/README.md#bf16-prompt-projections)
 cover nvcc 13.0.88 only. All three specializations have zero stack and spill bytes.
+
+## Qwen4 CUDA prompt HC writeback and norm on sm_121
+
+`tf_q4wide_hc_norm` (`zig/kernels/cuda/q4wide_hc.cuh`, in the `q4wide_dense` image) writes a prompt's attention
+residual and the next MLP's HC norm in one launch, one block per row and stream. It replaces `qwen4_hc_pointwise`
+(branch), `fn_hc_writeback0` and `fn_hc_normalize_cols`, which the prompt path runs in 128-row tiles. The suite
+(`zig/tests/cuda/contract_q4wide_hc.zig`) loads it only on sm_121 and compares the written residual and the
+normalized rows byte for byte with those launches over 17 to 2,048 rows, in both mid-rounding modes, with planted
+non-finite rows. Its controls use eps 1e-2 or skip the last row; both are red at shapes.
+
+The Gate 5 record is 256 threads, 38 registers and 260 B static shared memory (an 8 by 8 `float` array of warp sums and
+one scale), with zero stack and spill bytes ([receipt](receipts/cuda-gate5-sm121/README.md#bf16-prompt-projections),
+nvcc 13.0.88 only).
 
 ## Qwen4 CUDA final-only prompt GDN
 

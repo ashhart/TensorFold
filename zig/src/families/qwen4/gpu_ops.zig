@@ -35,6 +35,7 @@ pub fn Ops(comptime G: type) type {
         taps: ?Taps = null,
         finished: usize = 0,
         pre_normed: bool = false,
+        prompt_normed: ?Tensor = null,
         fused_argmax: ?FusedArgmax = null,
         pub const Taps = struct { readout: bool = false, ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
@@ -137,6 +138,10 @@ pub fn Ops(comptime G: type) type {
                 if (comptime @hasDecl(G, "takePreNormed")) {
                     o.trace_layer = if (b == .readout) null else layer;
                     o.trace_scope = @import("node_trace.zig").hcScope(b);
+                    if (o.prompt_normed) |ready| {
+                        o.prompt_normed = null;
+                        return ready;
+                    }
                     return o.gpu.takePreNormed(h.rows);
                 }
             }
@@ -262,6 +267,7 @@ pub fn Ops(comptime G: type) type {
             // The residual is the only live input after its boundary, so this is the declared exact in-place view.
             try o.at(o.part);
             o.pre_normed = false;
+            o.prompt_normed = null;
             if (comptime has_clef) if (o.gpu.clef) |*k| {
                 try k.inject(try o.gpu.encoder(), h, branch, injection, o.finished == 0);
                 return h;
@@ -270,6 +276,9 @@ pub fn Ops(comptime G: type) type {
             try o.note(o.trace_layer, o.trace_scope, "residual", h);
             if (comptime G.kind == .cuda) try o.scratch.rewind(o.layer_mark);
             return h;
+        }
+        fn apart(a: Tensor, b: Tensor) bool {
+            return a.offset + a.allocation_bytes <= b.offset or b.offset + b.allocation_bytes <= a.offset;
         }
         pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
             if (comptime has_clef) if (o.gpu.clef != null) return o.writeback(h, branch, injection);
@@ -281,6 +290,17 @@ pub fn Ops(comptime G: type) type {
                         if (comptime G.kind == .cuda) try o.scratch.rewind(o.layer_mark);
                         return h;
                     }
+                    // The slot is the unfused hcNorm output's; one overlapping a live input keeps two launches.
+                    if (comptime @hasDecl(G, "promptBranchNorm")) if (next_b == .mlp and o.gpu.canPromptBranchNorm()) {
+                        try o.scratch.rewind(o.layer_mark);
+                        const out = try o.take(h.rows, h.width);
+                        if (apart(out, branch) and apart(out, injection)) {
+                            try o.gpu.promptBranchNorm(h, branch, injection, o.hc(next_layer, .mlp).norm, out, o.model.c.eps);
+                            o.pre_normed = true;
+                            o.prompt_normed = out;
+                            return h;
+                        }
+                    };
                 }
             }
             return o.writeback(h, branch, injection);
