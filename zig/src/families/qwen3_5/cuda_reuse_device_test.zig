@@ -76,6 +76,7 @@ test "a device save pins nothing: it copies on the device both ways, and its dro
     cache.paged = null;
     cache.kv = .{ .d = &d, .ptr = 0x10000, .len = 0 };
     cache.state = .{ .d = &d, .ptr = 0x20000, .len = 0 };
+    cache.pieces = null; // one block: the walk reads it too
     const l: Layout = .{ .g = e.g, .format = .bf16, .cap = 64, .at = 10 };
     const copy = try saveCache(&e, &cache, 10, &.{}, true, null);
     try std.testing.expectEqual(@as(usize, 1), DeviceFake.allocs);
