@@ -167,9 +167,15 @@ pub const StreamFile = struct {
 
     pub fn close(self: *StreamFile) void {
         if (comptime is_windows) {
-            _ = win.CloseHandle(self.win_h);
+            if (@intFromPtr(self.win_h) != win.INVALID_HANDLE_VALUE) {
+                _ = win.CloseHandle(self.win_h);
+                self.win_h = @ptrFromInt(win.INVALID_HANDLE_VALUE);
+            }
         } else {
-            _ = posix.close(self.fd);
+            if (self.fd >= 0) {
+                _ = posix.close(self.fd);
+                self.fd = -1;
+            }
         }
     }
 };
