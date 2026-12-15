@@ -268,6 +268,7 @@ test "HIP optional family offers: image metadata comes from the loaded owner's o
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (try @import("sys").dsv41_mxfp8_tc.refused(a, "hip", problem)) return null;
     if (try o.slideRefusal(a, "HIP")) |why| {
         problem.* = why;
         return null;
@@ -282,7 +283,6 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     problem.* = try std.fmt.allocPrint(a, "the native HIP engine has no backend for {s} checkpoints yet; serve with --engine python", .{o.model_type});
     return null;
 }
-
 fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     if (flagRefused(F, o)) |why| {
         problem.* = why;
@@ -350,11 +350,11 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.O
     served = true;
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }
-
 /// A rank above 0: holds its share and runs rank 0's steps until rank 0 stops; false with `problem` if it cannot start.
 pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !bool {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (try @import("sys").dsv41_mxfp8_tc.refused(a, "hip", problem)) return false;
     if (try o.slideRefusal(a, "HIP")) |why| {
         problem.* = why;
         return false;
@@ -576,6 +576,7 @@ test "slide admission: hip refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").check(open, "HIP", &.{ "qwen3_5", "qwen3_5_moe", "qwen4_exp", "nemotron_h" });
 }
 test "slide admission: HIP followers refuse before joining ranks" {
+    try @import("dsv41_mxfp8_open_test.zig").checkFollow(follow, families[0].model_type);
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

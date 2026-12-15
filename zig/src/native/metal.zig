@@ -99,6 +99,7 @@ fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (try platform.dsv41_mxfp8_tc.refused(a, "metal", problem)) return null;
     if (fsr_options.refuse(o, problem)) return null;
     if (o.remote_prefill.on() and !std.mem.eql(u8, o.model_type, "qwen3_5")) {
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
@@ -372,6 +373,7 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
 
 /// Flash Next uses the dump named by TF_FLASHNEXT_DUMP, or the checked-in kernels when that variable is unset.
 pub fn openFlashNext(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (try platform.dsv41_mxfp8_tc.refused(a, "metal", problem)) return null;
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
         return null;
@@ -586,11 +588,9 @@ test "--slide is accepted by Nemotron and Qwen3.5/Qwen3.8 and refused by unsuppo
 test "qwen27 rope policy: --rope-yarn and resolved ceiling refusals" {
     try @import("slide_open_test.zig").qwen27RopeChecks(open);
 }
-
 test "--loops is refused by non-Qwen4 Metal families before any load" {
     try @import("loops_open_test.zig").check(refusal, open);
 }
-
 test "--hc-cascade and --hc-cascade-mode are refused by non-Qwen4 Metal families before any load" {
     try @import("loops_open_test.zig").checkHcCascade(refusal, open);
 }

@@ -226,6 +226,7 @@ fn biasCorrEnvEnabled() bool {
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (try @import("sys").dsv41_mxfp8_tc.refused(a, "xpu", problem)) return null;
     if (try @import("sys").verify_sink.startup(a, @import("sys").environment.Process{}, .{ .xpu = true })) |why| {
         problem.* = why;
         return null;

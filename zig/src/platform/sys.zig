@@ -13,6 +13,7 @@ pub const env = if (windows) @import("win_c.zig") else struct {
 };
 pub const environment = @import("environment.zig");
 pub const verify_sink = @import("environment_verify_sink.zig");
+pub const dsv41_mxfp8_tc = @import("dsv41_mxfp8_tc.zig");
 pub const tune_catalog = @import("tune_catalog.zig");
 pub const atomic_file = @import("atomic_file.zig");
 pub const folder_lock = @import("folder_lock.zig");

@@ -47,6 +47,7 @@ pub fn chip(_: Allocator) ?[]const u8 {
 
 /// The engine for `o.dir`, or null with `problem` set (the native_engines contract).
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (try @import("sys").dsv41_mxfp8_tc.refused(a, "dsv41_cuda", problem)) return null;
     if (try o.slideRefusal(a, "CUDA")) |why| {
         problem.* = why;
         return null;
@@ -511,4 +512,35 @@ test "token recorder: a refused submission releases its prompt and live entry" {
     for ([_]api.Id{ 41, 42 }) |id| try std.testing.expectError(error.Closed, engine_.submit(id, &request, sink));
     try std.testing.expectEqual(@as(usize, 2), f.calls);
     try std.testing.expectEqual(@as(usize, 0), r.live.count());
+}
+
+test "dsv41 serve_engine: TF_DSV41_MXFP8_TC refuses enabled and malformed values before assets or device work" {
+    const sys = @import("sys");
+    const prev = sys.environment.rawText("TF_DSV41_MXFP8_TC");
+    var prev_buf: [256]u8 = undefined;
+    const saved: ?[:0]const u8 = if (prev) |p| blk: {
+        @memcpy(prev_buf[0..p.len], p);
+        prev_buf[p.len] = 0;
+        break :blk prev_buf[0..p.len :0];
+    } else null;
+    defer {
+        if (saved) |s| {
+            _ = sys.env.setenv("TF_DSV41_MXFP8_TC", s.ptr, 1);
+        } else {
+            _ = sys.env.unsetenv("TF_DSV41_MXFP8_TC");
+        }
+    }
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][:0]const u8{ "1", "", " ", "true", "2", "01" }) |val| {
+        try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv("TF_DSV41_MXFP8_TC", val.ptr, 1));
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, std.testing.io, .{ .dir = "missing", .model_type = "deepseek_v41" }, &why)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, why, "TF_DSV41_MXFP8_TC") != null);
+    }
+    try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv("TF_DSV41_MXFP8_TC", "0", 1));
+    var why: []const u8 = "";
+    try std.testing.expect((try open(a, std.testing.allocator, std.testing.io, .{ .dir = "missing", .model_type = "other" }, &why)) == null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "TF_DSV41_MXFP8_TC") == null);
 }

@@ -63,6 +63,7 @@ pub fn refusal(a: Allocator, o: api.Open) !?[]const u8 {
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (try @import("sys").dsv41_mxfp8_tc.refused(a, "cpu", problem)) return null;
     if (try refusal(a, o)) |why| {
         problem.* = why;
         return null;
@@ -117,4 +118,8 @@ test "the CPU engine refuses device-only flags before reading a checkpoint" {
     var cascade_off = base;
     cascade_off.hc_cascade = " off ";
     try std.testing.expectEqual(@as(?[]const u8, null), try refusal(a, cascade_off));
+}
+
+test "TF_DSV41_MXFP8_TC: CPU opener refuses enabled and malformed values before checkpoint access" {
+    try @import("dsv41_mxfp8_open_test.zig").checkOpen(open, "qwen3_5");
 }

@@ -91,6 +91,7 @@ const P = struct {
 };
 pub const Native = F.native_host.Host(P, Api, L);
 pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Open, problem: *[]const u8) !?Api.Opened {
+    if (try @import("sys").dsv41_mxfp8_tc.refused(a, "cuda", problem)) return null;
     const settings = @import("sys").environment;
     if (try settings.refusal(a, settings.Process{}, .{ .cuda = true, .slide = o.slide, .device = o.device, .segments = o.segments })) |why| {
         problem.* = why;

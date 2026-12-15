@@ -25,6 +25,7 @@ pub fn omni(comptime open: anytype) !void {
 const api = @import("engine_api");
 
 pub fn check(comptime open: anytype, backend: []const u8, models: []const []const u8) !void {
+    if (models.len > 0) try @import("dsv41_mxfp8_open_test.zig").checkOpen(open, models[0]);
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

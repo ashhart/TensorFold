@@ -48,6 +48,7 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
         .imports = &.{.{ .name = "verbs", .module = tp.import_table.get("verbs").? }},
     }));
     m.addImport("kv", @import("dsv41_state.zig").kvModuleAt(b, target, optimize, cuda, tp));
+    m.addAnonymousImport("mxfp8_tc_proj_src", .{ .root_source_file = b.path("zig/kernels/cuda/deepseek_v41/mxfp8_tc_proj.cu") });
     @import("dsv41_draft.zig").addImportsAt(b, m, target, optimize);
     return m;
 }
@@ -71,6 +72,19 @@ pub fn steps(b: *std.Build) void {
     host_step.dependOn(&host.step);
     host_step.dependOn(&binding_tests.step);
     host_step.dependOn(&common_tests.step);
+    const mxfp8_step = b.step("test-dsv41-mxfp8-tc-host", "DeepSeek Blackwell MXFP8 TC layout, bit-exact oracle, kernel contract, and env gate without devices");
+    const mxfp8_mod = module(b, b.graph.host, "mxfp8_tc_test.zig", false);
+    mxfp8_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mxfp8_mod })).step);
+    const mxfp8_gate = b.createModule(.{ .root_source_file = b.path("zig/src/platform/dsv41_mxfp8_tc.zig"), .target = b.graph.host, .link_libc = true });
+    mxfp8_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mxfp8_gate })).step);
+    const serve_mxfp8 = module(b, b.graph.host, "serve_engine.zig", false);
+    serve_mxfp8.addImport("engine_api", b.createModule(.{
+        .root_source_file = b.path("zig/src/core/engine_api.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+        .imports = &.{.{ .name = "lanes", .module = serve_mxfp8.import_table.get("lanes").? }},
+    }));
+    mxfp8_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = serve_mxfp8, .filters = &.{"dsv41 serve_engine: TF_DSV41_MXFP8_TC"} })).step);
     const sm_module = module(b, b.graph.host, "cuda_test.zig", true).import_table.get("dsv41_kernels").?;
     const sm_test = b.addTest(.{ .root_module = sm_module, .filters = &.{ "DeepSeek refuses pre-cluster GPUs", "DeepSeek release kernels refuse" } });
     const sm_run = b.addRunArtifact(sm_test);
