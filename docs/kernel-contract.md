@@ -1430,3 +1430,8 @@ per-block FP32 FMA order. `hip_records_tfq6.zig` records Gate 5 usage across all
 
 `TF_GLM_INDEX_NAN=1` selects NaN-preserving GLM-Flash score kernels and removes that known
 nonfinite finding for the Flash score contract. Full GLM keeps its separate finding.
+
+TFQ6's A16 decode rows (`tfq6_rows.cuh`, `tf_tfq6_decode_a16_rows_r3` to `_r12`) read a matrix once for 2-8 rows.
+Each row must equal its own one-row `tf_tfq6_decode_a16` launch byte for byte: `tf-cuda-test tfq6-rows-contract` runs
+gates 1-4 at rates 8 and 10, with main's row-count split as the planted control, red at `shapes`.
+`tfq6_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc 13.3 compiles the same registers and shared bytes.
