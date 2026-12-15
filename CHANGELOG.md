@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Standalone engine hardening:** vulkan_tf: refuse GGUF tensor counts the file cannot hold.
+
 ## 1.4.4
 
 - **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.
