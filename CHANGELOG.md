@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MCP tune tools:** Add `tune_catalog`, `tune_show`, `tune_verify`, and `tune_reset` MCP server tools with host tests.
+
 - **vulkan_tf C API image bounds:** Cap per-request image embeddings and fix encoder cleanup on error paths.
 
 - **vulkan_tf HTTP error/header safety:** Reject embedded NUL bytes in HTTP header values and JSON-escape error response payloads.
