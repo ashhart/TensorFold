@@ -1,6 +1,7 @@
 #version 460
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 
 // Qwen4's weight-only contract: 32 lanes per output, two FP32 FMAs in each
 // 64-input slice, reductions 16..1, then slices accumulated in their order.
@@ -18,9 +19,7 @@ layout(push_constant, std430) uniform Params {
     uint output_offset;
 } p;
 
-// Eight slices share each barrier pass: one shared tree covers a batch,
-// so the workgroup pays 7 barriers per 512 inputs, not per 64.
-shared float sums[8][128];
+// Eight slices fold in registers; each 512-input round pays one barrier instead of seven.
 
 float widen(uint16_t value) {
     return uintBitsToFloat(uint(value) << 16u);
@@ -55,21 +54,13 @@ void main() {
                     part = fma(a, w, part);
                 }
             }
-            sums[t][lid] = part;
-        }
-        barrier();
-        for (uint stride = 16u; stride > 0u; stride >>= 1u) {
-            if (lane < stride) {
-                for (uint t = 0u; t < batch; ++t) {
-                    precise float lower = sums[t][lid];
-                    precise float upper = sums[t][lid + stride];
-                    sums[t][lid] = lower + upper;
-                }
+            // The xor butterfly preserves the tree's ordered lane-zero root.
+            precise float partial = part;
+            for (uint stride = 16u; stride > 0u; stride >>= 1u) {
+                precise float pair = partial + subgroupShuffleXor(partial, stride);
+                partial = pair;
             }
-            barrier();
-        }
-        if (lane == 0u) {
-            for (uint t = 0u; t < batch; ++t) total += sums[t][lid];
+            if (lane == 0u) total += partial;
         }
         barrier();
     }
