@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Standalone engine hardening:** vulkan_tf: refuse unknown-dtype tensors whose element count.
+
 - **Standalone engine hardening:** mlx_tf: reject zero-layer mapped caches.
 
 - **Standalone engine hardening:** vulkan_tf: validate row-block metadata before writing.
