@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **MLX TF perf (#8147):** Replace per-vocab penalty hash lookups with an O(|seen|) bitset in the MLX sampler, keeping outputs bit-identical. Thanks to @ashhart.
 
+
+
 - **mlx_tf: validate pack_cache descriptors/layer kinds and fix (#8197):** Standalone engines/mlx_tf exactness, bounds, and allocation hardening with host regression tests.
 
 - **vulkan_tf: fix TFQ5 MoE overflow/sparse-alloc DoS and TFQ3 (#8196):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
