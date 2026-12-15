@@ -16,6 +16,16 @@ __device__ __forceinline__ float bf(float v) { return __bfloat162float(__float2b
 // v < 0 ? 0 : v, not fmaxf, which would make a NaN 0.
 __device__ __forceinline__ float relu(float v) { return v < 0.0f ? 0.0f : v; }
 
+// SwiGLU with optional clamp when limit > 0, matching experts.cuh rounding.
+__device__ __forceinline__ float swiglu(float g, float u, float limit) {
+    float gv = bf(g), uv = bf(u);
+    if (limit > 0.0f) {
+        gv = fminf(gv, limit);
+        uv = fminf(fmaxf(uv, -limit), limit);
+    }
+    return bf(gv / (1.0f + expf(-gv))) * uv;
+}
+
 // The larger, or a NaN when either is (fmaxf drops it): a block holding a NaN gets a NaN scale.
 __device__ __forceinline__ float max_nan(float a, float b) { return (a > b || a != a) ? a : b; }
 
@@ -180,8 +190,8 @@ struct PromptStage {
     uint32_t sb[2][64];
 };
 
-// fp32 sums; relu^2 rows quantized as tf_ck_quant4 does; or an item's shares summed as tf_super_combine sums them.
-enum PromptEpi : int { F32 = 0, RELU2_NVFP4 = 1, SHARE_SUM = 2 };
+// fp32 sums; relu^2 or SwiGLU rows quantized to NVFP4; or share sums matching tf_super_combine.
+enum PromptEpi : int { F32 = 0, RELU2_NVFP4 = 1, SHARE_SUM = 2, SWIGLU_NVFP4 = 3 };
 
 }  // namespace tf_ck4
 
@@ -192,18 +202,22 @@ __device__ __forceinline__ void grouped_prompt(const uint8_t* __restrict__ codes
                                                const uint8_t* __restrict__ ws, const float* __restrict__ alpha, int K,
                                                int N, const int* __restrict__ items, const int* __restrict__ counts,
                                                const int* __restrict__ members, void* __restrict__ out,
-                                               uint8_t* __restrict__ out_scales, float g_out, int shares, int experts) {
+                                               uint8_t* __restrict__ out_scales, float g_out, int shares, int experts,
+                                               float limit = 0.0f) {
     using namespace tf_ck4;
     __shared__ __align__(128) PromptStage st[PSTAGES];
-    __shared__ __align__(16) uint2 row_codes[PM][PN / 16];  // RELU2_NVFP4: the tile's rows, written out whole
+    __shared__ __align__(16) uint2 row_codes[PM][PN / 16];  // RELU2/SWIGLU_NVFP4: the tile's rows, written out whole
     __shared__ uint8_t row_scales[PM][PN / 16];
     const uint64_t l2_act = tf_common::l2_evict_last_policy();
     const uint64_t l2_w_stream = tf_common::l2_evict_first_policy();
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, t = lane & 3;
     const int wm = warp >> 2, wn = warp & 3;
+    const int NB = (EPI == SWIGLU_NVFP4) ? (2 * (N / 64)) : (N / 64);
+    const int NT = (EPI == SWIGLU_NVFP4) ? (N / 64) : ((NB + 1) / 2);
+    const int KG = K / 64, steps = shares * KG;
     tf_common::pdl_wait();
     const int n_items = __ldg(counts) / shares;
-    const int NB = N / 64, NT = (NB + 1) / 2, KG = K / 64, steps = shares * KG, units = n_items * NT;
+    const int units = n_items * NT;
     const size_t share_w = static_cast<size_t>(experts) * NB * KG;  // share s: pair + s, expert s * experts + e
     // loader roles: A row tid / 2 (16-byte half tid % 2) and its scales; weight tile tid / 128, 16 bytes tid % 128
     const int arow = tid >> 1, half = tid & 1, bt = tid >> 7, bq = tid & 127;
@@ -245,20 +259,23 @@ __device__ __forceinline__ void grouped_prompt(const uint8_t* __restrict__ codes
     if (blockIdx.x < units) stage_unit(blockIdx.x);
     for (int unit = blockIdx.x; unit < units; unit += gridDim.x) {
         const int e = u_e, first = u_first, cnt = u_cnt, ct = u_ct;
-        const bool cols = ct * PN + wn * 32 < N;  // a warp's 32 columns are all in or all past N
+        const bool cols = (EPI == SWIGLU_NVFP4) ? (ct * 64 + wn * 16 < N) : (ct * PN + wn * 32 < N);
         float acc[4][4][4] = {}, sum[4][4][4];
         auto fold = [&](int s) {  // share s's sums times its expert's alpha, added in share order
-            const float al = __ldg(alpha + s * experts + e);
+            const float al0 = (EPI == SWIGLU_NVFP4) ? __ldg(alpha + 2 * e) : __ldg(alpha + s * experts + e);
+            const float al1 = (EPI == SWIGLU_NVFP4) ? __ldg(alpha + 2 * e + 1) : al0;
 #pragma unroll
             for (int i = 0; i < 4; ++i)
 #pragma unroll
-                for (int j = 0; j < 4; ++j)
+                for (int j = 0; j < 4; ++j) {
+                    const float al = (EPI == SWIGLU_NVFP4 && j >= 2) ? al1 : al0;
 #pragma unroll
                     for (int c = 0; c < 4; ++c) {
                         const float v = acc[i][j][c] * al;
                         sum[i][j][c] = s ? __fadd_rn(sum[i][j][c], v) : v;
                         acc[i][j][c] = 0.0f;
                     }
+                }
         };
         for (int step = 0; step < steps; ++step) {
             qmm_frag::wait<PSTAGES - 2>();
@@ -272,9 +289,10 @@ __device__ __forceinline__ void grouped_prompt(const uint8_t* __restrict__ codes
             uint32_t sb[4];
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
-                const int nt = (wn & 1) * 4 + j;
-                b[j] = p.b[wn >> 1][nt * 32 + lane];
-                sb[j] = p.sb[wn >> 1][nt * 8 + g];
+                const int btile = (EPI == SWIGLU_NVFP4) ? (j >> 1) : (wn >> 1);
+                const int nt = (EPI == SWIGLU_NVFP4) ? (wn * 2 + (j & 1)) : ((wn & 1) * 4 + j);
+                b[j] = p.b[btile][nt * 32 + lane];
+                sb[j] = p.sb[btile][nt * 8 + g];
             }
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
@@ -338,6 +356,48 @@ __device__ __forceinline__ void grouped_prompt(const uint8_t* __restrict__ codes
             if (part)
                 for (int b = 0; b < min(PN, N - ct * PN) / 16; ++b)
                     out_scales[row * (N / 16) + ct * (PN / 16) + b] = row_scales[r][b];
+        } else if constexpr (EPI == SWIGLU_NVFP4) {
+            if (cols) {  // warp wn owns 16 output columns (one NVFP4 block): gate in j 0..1, up in j 2..3
+#pragma unroll
+                for (int i = 0; i < 4; ++i)
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        float f[4], amax = 0.0f;
+#pragma unroll
+                        for (int c = 0; c < 4; ++c) {
+                            const float gv = sum[i][c / 2][2 * h + c % 2];
+                            const float uv = sum[i][2 + c / 2][2 * h + c % 2];
+                            f[c] = tf_ck4::bf(tf_ck4::swiglu(gv, uv, limit));
+                            amax = tf_ck4::max_nan(amax, fabsf(f[c]));
+                        }
+                        amax = tf_ck4::max_nan(amax, __shfl_xor_sync(0xffffffffu, amax, 1));
+                        amax = tf_ck4::max_nan(amax, __shfl_xor_sync(0xffffffffu, amax, 2));
+                        const nvfp4q::Scale sc = nvfp4q::block_scale(amax, g_out);
+                        uint32_t lo = (nvfp4q::e2m1(f[0] * sc.mul) | nvfp4q::e2m1(f[1] * sc.mul) << 4) << (8 * t);
+                        uint32_t hi = (nvfp4q::e2m1(f[2] * sc.mul) | nvfp4q::e2m1(f[3] * sc.mul) << 4) << (8 * t);
+#pragma unroll
+                        for (int o = 1; o < 4; o <<= 1) {
+                            lo |= __shfl_xor_sync(0xffffffffu, lo, o);
+                            hi |= __shfl_xor_sync(0xffffffffu, hi, o);
+                        }
+                        const int r = wm * 64 + i * 16 + g + h * 8;
+                        if (t == 0) {
+                            row_codes[r][wn] = make_uint2(lo, hi);
+                            row_scales[r][wn] = static_cast<uint8_t>(sc.sf8);
+                        }
+                    }
+            }
+            __syncthreads();
+            const int r = tid >> 1, part = tid & 1;  // two threads a row: 16 code bytes each (64 outputs), odd scales
+            if (r >= cnt) continue;
+            const size_t row = __ldg(members + first + r);
+            uint4* to = reinterpret_cast<uint4*>(static_cast<uint8_t*>(out) + row * (N / 2) + ct * 32);
+            const uint4* from = reinterpret_cast<const uint4*>(row_codes[r]);
+            tf_common::st_global_l2(to + part, from[part], l2_act);
+            if (part) {
+#pragma unroll
+                for (int b = 0; b < 4; ++b) out_scales[row * (N / 16) + ct * 4 + b] = row_scales[r][b];
+            }
         } else {
             if (!cols) continue;
 #pragma unroll
@@ -375,6 +435,17 @@ extern "C" __global__ void __launch_bounds__(256)
                                         g, 1, 0);
 }
 
+// Prompt up (SwiGLU): interleaved gate/up [2*N] weights -> clamped silu(gate)*up quantized directly to NVFP4 rows.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ck4_up_swiglu_nvfp4_prompt(const uint8_t* __restrict__ codes, const uint8_t* __restrict__ xs, int slots,
+                                  const uint32_t* __restrict__ w, const uint8_t* __restrict__ ws,
+                                  const float* __restrict__ alpha, int K, int N, const int* __restrict__ items,
+                                  const int* __restrict__ counts, const int* __restrict__ members,
+                                  uint8_t* __restrict__ out, uint8_t* __restrict__ out_scales, float g, float limit) {
+    grouped_prompt<tf_ck4::SWIGLU_NVFP4>(codes, xs, slots, w, ws, alpha, K, N, items, counts, members, out, out_scales,
+                                         g, 1, 0, limit);
+}
+
 extern "C" __global__ void __launch_bounds__(256)
     tf_ck4_down_f32_prompt(const uint8_t* __restrict__ codes, const uint8_t* __restrict__ xs, int slots,
                            const uint32_t* __restrict__ w, const uint8_t* __restrict__ ws,
@@ -394,3 +465,6 @@ extern "C" __global__ void __launch_bounds__(256)
     grouped_prompt<tf_ck4::SHARE_SUM>(codes, xs, slots, w, ws, alpha, K, N, items, counts, members, out, nullptr, 0.0f,
                                       shares, experts);
 }
+
+#include "ck_experts_mxf8.cuh"
+#include "ck_lane_mxf8.cuh"

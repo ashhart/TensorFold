@@ -2,8 +2,10 @@
 #include <cuda_bf16.h>
 #include <stdint.h>
 
+#include "common/l2_policy.cuh"
 #include "common/qmm_frag.cuh"
 #include "w4a8_quantize.cuh"
+#include "w4a8_bf16_prompt.cuh"
 #include "w4a8_store.cuh"
 
 namespace tf_w4a8 {
@@ -183,3 +185,22 @@ TF_W4A8_TILE(tf_w4a8_prefill_m64, 64, 128, 2, 4)
 TF_W4A8_TILE(tf_w4a8_prefill_m32, 32, 128, 1, 8)
 TF_W4A8_TILE(tf_w4a8_prefill_m16, 16, 64, 1, 4)
 #undef TF_W4A8_TILE
+
+static_assert(tf_w4a8_bf16::Tile<64, 128, 128, 2, 4, 2>::SMEM <= tf_w4a8::Tile8<128, 128, 2, 4, 4>::SMEM,
+              "a flagged chunk's BF16 tile fits the predicated launch's shared bytes");
+
+// Device-predicated W4A8 prefill: int8 mma when *flag == 0, else the BF16 prompt tile (or exits when x == nullptr).
+extern "C" __global__ void __launch_bounds__(256) tf_w4a8_prefill_pred(const __nv_bfloat16* __restrict__ x,
+        const uint8_t* __restrict__ xq, const float* __restrict__ xa, const float* __restrict__ xs,
+        const uint32_t* __restrict__ w, const __nv_bfloat16* __restrict__ scales,
+        const __nv_bfloat16* __restrict__ biases, __nv_bfloat16* __restrict__ out, int M, int N, int K, int npad,
+        int group, const uint32_t* __restrict__ flag) {
+    tf_common::pdl_wait();
+    if (__ldg(flag) != 0u) {
+        if (x != nullptr) tf_w4a8_bf16::prompt_tile(x, w, scales, biases, out, M, N, K, npad, K, group);
+        tf_common::pdl_launch();
+        return;
+    }
+    tf_w4a8::prefill8_body<128, 128, 2, 4, 4>(xq, xa, xs, w, scales, biases, out, M, N, K, npad, group);
+    tf_common::pdl_launch();
+}

@@ -1430,3 +1430,20 @@ per-block FP32 FMA order. `hip_records_tfq6.zig` records Gate 5 usage across all
 
 `TF_GLM_INDEX_NAN=1` selects NaN-preserving GLM-Flash score kernels and removes that known
 nonfinite finding for the Flash score contract. Full GLM keeps its separate finding.
+
+## Opt-in Blackwell MXFP8 prompt kernels and the predicated W4A8 prefill
+
+`tf-cuda-test ck-mxf8-contract` (also a suite of the full run) registers the six `cuda/ck_mxf8.zig` entries and
+`tf_w4a8_prefill_pred`; no default path resolves or launches any of them. `ck_mxf8_pending.zig` holds their launch
+geometry for gate 5, with compiled usage pending per-SM nvcc measurement.
+- `tf_ck_mxf8_quant` must equal its host mirror (`ck_mxf8_ref.zig`) byte for byte: an E4M3 rounding checked against
+  every code and core's nearest-even reference, and NaN or infinite blocks at scale 255 with NaN codes.
+- `tf_ck_mxf8_128` (one fp32 segment, three bf16 segments), `tf_ck_mxf8_down_prompt` (fp32, and bf16 from column 64)
+  and `tf_ck_mxf8_down_fused_prompt` meet the float64 bound and gate 4's exact fp32 sums.
+- `tf_ck_mxf8_up_swiglu_prompt` and `tf_ck4_up_swiglu_nvfp4_prompt` take their gate and up sums from the down kernel
+  of their format on the same interleaved weights; the requantized rows must decode within half a code step and one
+  bf16 silu step of SwiGLU on those sums, with every nonfinite block poisoned as the epilogue states.
+- `tf_w4a8_prefill_pred` equals `tf_w4a8_prefill` when the quantizer's flag stays clear, qmm_prefill's two-stage
+  BF16 tile when it rises, and leaves the output untouched without a fallback input.
+Controls: a guard write, a scale one power high, a doubled alpha, bf16 sums, dropped routing weights, exchanged gate
+and up alphas, and the flag forced either way. The ck_experts registrations run on sm_120 and sm_121 only.
