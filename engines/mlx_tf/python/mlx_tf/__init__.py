@@ -1,14 +1,4 @@
-"""TensorFold `mlx_tf` — Universal Bare-Metal Apple Silicon LLM & VLM Engine (Zero Apple MLX).
-
-Drop-in replacement for `mlx_lm` backed directly by `libmlxtf.dylib` (Zig + handwritten Metal):
-  - Zero Apple MLX imported or required
-  - Universal Apple Silicon M1 through M5 (auto-selects M5 tensor ops or M1-M4 simdgroup GEMM)
-  - Supports Native TFQ (3/3.5/4/5-bit + built-in Metal GPU quantizer), MLX Affine (2..8-bit, g32/64/128,
-    mixed precision), and Lossless BF16/FP16
-  - Supports Qwen3.5/3.8 (Dense & MoE), Qwen2/2.5/3 (Dense & MoE), Llama 3/3.1/3.2/3.3, Mistral/Mixtral,
-    Gemma 2/3/4, DeepSeek-V2/V3/R1/V3.2 (MLA), GLM-4/4.5/4.7/5, LiquidAI LFM2/LFM2.5/LFM2-MoE,
-    NVIDIA Nemotron-H/3.5, plus VLM Vision Encoders (Qwen3.5-VL & Gemma 3-VL SigLIP)
-"""
+"""Python bindings for the standalone mlx_tf native library."""
 from __future__ import annotations
 
 import ctypes
@@ -409,10 +399,12 @@ class MlxTfModel:
         draft_dir: Optional[str] = None,
         cross_draft_dir: Optional[str] = None,
         max_context: int = 8192,
-        max_streams: int = 16,
+        max_streams: int = 0,
         force_simd: bool = False,
         keep_bf16: bool = True,
     ):
+        if not isinstance(max_streams, int) or not 0 <= max_streams <= 0xFFFFFFFF:
+            raise ValueError("max_streams must be 0 (auto) or a positive uint32")
         self._lib = _load_dylib()
         self.model_dir = model_dir
         self.draft_dir = draft_dir
@@ -450,7 +442,7 @@ class MlxTfModel:
         self.close()
 
     def encode_image(self, image_path_or_uri: str, max_elems: int = 4096 * 4096) -> tuple[list[float], int, int]:
-        """Encode an image (path, file://, or data: URI) with the Metal vision tower -> (flat_f32, num_tokens, hidden_size)."""
+        """Encode an image URI into flattened features, token count and hidden size."""
         if not self.has_vision:
             raise RuntimeError(f"Model '{self.model_dir}' has no vision encoder.")
         buf = (ctypes.c_float * max_elems)()
@@ -475,7 +467,7 @@ def load(
     draft_model: Optional[str] = None,
     cross_draft_model: Optional[str] = None,
     max_context: int = 8192,
-    max_streams: int = 16,
+    max_streams: int = 0,
     force_simd: bool = False,
     keep_bf16: bool = True,
     allow_download: bool = True,
@@ -509,7 +501,7 @@ def convert(
     head_bits: int = 0,
     quantize_head: bool = True,
 ) -> str:
-    """Quantize a raw HuggingFace BF16/FP16/F32 checkpoint to MLX affine (2..8-bit) or Native TFQ (3/3.5/4/5-bit) on disk (zero Apple MLX)."""
+    """Quantize an on-disk BF16/FP16/F32 checkpoint to affine or native TFQ weights."""
     lib = _load_dylib()
     src = resolve_model_path(hf_path)
     dst = os.path.abspath(os.path.expanduser(mlx_path))

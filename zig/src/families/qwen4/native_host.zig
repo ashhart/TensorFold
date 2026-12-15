@@ -39,6 +39,12 @@ pub fn mtpLoneOnly(mtp_drafts: ?u32, kind: @import("native_admission.zig").Backe
     return mtp_drafts == null;
 }
 
+pub fn configureDflash(drafter: anytype, target: anytype, shared_two: bool) void {
+    const priced = target.shared_costs.len > 0 or (!target.window_costs_lone and target.window_costs.len > 0);
+    drafter.lone_only = !shared_two and !priced;
+    drafter.pair_block = if (shared_two) @import("dflash2_drafter.zig").pair_rows else 0;
+}
+
 pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const E = P.Engine;
     const D = P.Drawer;
@@ -214,14 +220,15 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var facts = h.adapter.facts();
             facts.copy_drafts = o.drafts;
             var backend = h.adapter.backend();
-            // DFlash2 drafts lone and batched shared rounds; cap Metal MoE shared drafts at 2 for expert bandwidth.
+            // Unpriced DFlash2 heads draft lone rounds; explicit shared heads retain the startup price guard.
             if (has_draft and o.drafts) if (h.bound) |*b| {
                 h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
+                const shared_two = try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false);
+                configureDflash(&h.dflash.?.drafter, facts, shared_two);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
-                if (try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false)) {
-                    h.dflash.?.drafter.pair_block = @import("dflash2_drafter.zig").pair_rows;
+                if (shared_two) {
                     facts.pair_drafts = @import("dflash2_drafter.zig").pair_rows - 1;
                 }
                 if (comptime E.Gpu.kind == .metal) {

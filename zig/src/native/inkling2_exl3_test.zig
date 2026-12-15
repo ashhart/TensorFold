@@ -220,3 +220,40 @@ test "Inkling native longest context accounts target, streams and shared draft s
     const shared = dspark.Drafter.scoreBytes(1) - dspark.Drafter.scoreBytes(0);
     try std.testing.expectEqual(@as(usize, 262144), longest(36 << 30, 262144, 8, fixed, token, shared));
 }
+
+fn startDrafted(streams: u32) !void {
+    const lanes = @import("lanes");
+    const Metal = @import("../families/inkling2/metal_exl3/backend.zig").Metal;
+    const t = std.testing;
+    var metal: Metal = undefined;
+    metal.options = .{ .capacity = 4096, .streams = streams, .budget = 0 };
+    metal.timed = st.window_rows;
+    for (&metal.costs, 1..) |*cost, width| cost.* = .{ .width = @intCast(width), .ms = @floatFromInt(width) };
+    const m = try lanes.shared_head_cost_check.attached(metal.facts(), .{ .depth = 7, .step_ms = 1, .batched = true });
+    var cfg = try lanes.Config.init(t.allocator, m, st.window_rows, st.window_rows - 1);
+    defer cfg.deinit(t.allocator);
+    var fake: lanes.fake.Fake = .{ .gpa = t.allocator };
+    defer fake.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(t.allocator, &cfg, fake.backend(), clock.clock());
+    defer core.deinit();
+    var host = api.LaneHost.init(t.allocator, t.io, &core, .{ .lanes = streams });
+    defer host.stop();
+    try host.start();
+    try t.expect(cfg.family_mtp and cfg.most_drafts == 7 and !cfg.family_costs.empty());
+    try t.expectEqual(streams > 1, cfg.family_streams);
+    try t.expect(cfg.shared_costs.empty() and !cfg.shared_heads);
+    if (streams > 1) {
+        var unpriced = cfg;
+        unpriced.shared_heads = true;
+        try t.expectError(error.UnpricedSharedDrafts, unpriced.checkSharedPrices());
+    }
+}
+
+test "Inkling EXL3 startup: a single admitted lane keeps its drafter" {
+    try startDrafted(1);
+}
+
+test "Inkling EXL3 startup: four lanes share verification but only a lone stream drafts" {
+    try startDrafted(4);
+}
