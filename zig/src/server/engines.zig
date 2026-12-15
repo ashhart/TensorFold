@@ -21,7 +21,9 @@ pub fn environment(a: Allocator, args: cli.Args) !?[]const u8 {
         if (std.mem.eql(u8, backend, "xpu")) flags.xpu = true;
         if (std.mem.eql(u8, backend, "cpu")) flags.cpu = true;
     }
-    return @import("sys").verify_sink.startup(a, settings.Process{}, flags);
+    if (try @import("sys").verify_sink.startup(a, settings.Process{}, flags)) |why| return why;
+    const at: @import("sys").metal_idle_hold.Boundary = if (flags.metal) .metal_serving else .non_metal;
+    return @import("sys").metal_idle_hold.refusal(settings.rawText("TF_METAL_IDLE_RESIDENCY_HOLD"), at);
 }
 
 /// The serve flags past the common ones the backend lists (tensor parallelism, MTP, kept entries, policy).

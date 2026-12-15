@@ -450,6 +450,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     b.step("test-nemotron-scorer-leak-host", "The host-scorer's repeated-hold leak discipline without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.nemotron, .filters = &.{"score holds up under repeated holds"} })).step);
     @import("rows_host.zig").tests(b, native_modules.api, step);
     const native = native_modules.engines;
+    b.step("test-metal-idle-residency-cuda-host", "Native CUDA injected idle hold and verify-sink startup refusals without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{ "metal idle hold startup:", "verify sink startup:" } })).step);
     b.step("test-cuda-product-dispatch-host", "CUDA pipeline and selected product refusals without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"cuda pipeline dispatch:"} })).step);
     b.step("test-inkling2-cuda-capabilities-host", "Inkling grammar offer through the native host and server engine info").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Inkling grammar capability:"} })).step);
     const inkling_dflash2 = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{ "Inkling 2 Mini admits", "CUDA DFlash2 target compatibility" } }));

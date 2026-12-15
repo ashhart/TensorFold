@@ -2246,6 +2246,11 @@
       "name": "TF_X_DECODE_FEEDBACK",
       "kind": "environment",
       "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path."
+    },
+    {
+      "name": "TF_METAL_IDLE_RESIDENCY_HOLD",
+      "kind": "environment",
+      "reason": "Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse a nonzero hold window by name until live Metal serving is wired; residency never changes weight bytes or tokens."
     }
   ]
 }

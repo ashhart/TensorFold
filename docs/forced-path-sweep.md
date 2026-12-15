@@ -231,6 +231,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_GLM_RANK` | GLM distributed-rank configuration, not a Qwen path. |
 | qwen35 | `TF_GLM_WORLD` | GLM distributed-world configuration, not a Qwen path. |
 | qwen35 | `TF_LOAD_DIRECT` | Shared checkpoint I/O prefetch policy/performance setting, not a Qwen execution selector. |
+| qwen35 | `TF_METAL_IDLE_RESIDENCY_HOLD` | Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse a nonzero hold window by name until live Metal serving is wired; residency never changes weight bytes or tokens. |
 | qwen35 | `TF_MINIMAX_RANK` | MiniMax distributed-rank configuration, not a Qwen path. |
 | qwen35 | `TF_MINIMAX_WORLD` | MiniMax distributed-world configuration, not a Qwen path. |
 | qwen35 | `TF_NEMOTRON_WORLD` | Nemotron distributed-world configuration, not a Qwen path. |

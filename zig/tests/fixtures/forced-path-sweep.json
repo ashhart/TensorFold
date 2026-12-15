@@ -85,6 +85,7 @@
     "TF_KV_SHARE",
     "TF_LOAD_DIRECT",
     "TF_METAL4",
+    "TF_METAL_IDLE_RESIDENCY_HOLD",
     "TF_MINIMAX_RANK",
     "TF_MINIMAX_WORLD",
     "TF_MTP_BATCH",
@@ -3426,6 +3427,12 @@
       "name": "TF_LOAD_DIRECT",
       "kind": "lenient",
       "reason": "Shared checkpoint I/O prefetch policy/performance setting, not a Qwen execution selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_METAL_IDLE_RESIDENCY_HOLD",
+      "kind": "environment",
+      "reason": "Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse a nonzero hold window by name until live Metal serving is wired; residency never changes weight bytes or tokens.",
       "family": "qwen35"
     },
     {
