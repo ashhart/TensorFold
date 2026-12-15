@@ -118,6 +118,7 @@ pub const ForkBatchEngine = struct {
     /// Clone Model's primary GDN state & conv history into stream slots `0..n_streams` in ONE command buffer.
     pub fn forkGdnState(self: *ForkBatchEngine, n_streams: usize) !void {
         const m = self.m;
+        try @import("owner_lifecycle.zig").admitStaging(m);
         const n_lin = m.c.numLinearLayers();
         const state_u4: u32 = @intCast(m.gdn_state_stride / 16);
         const hist_u4: u32 = @intCast(m.gdn_hist_stride / 16);
@@ -159,6 +160,7 @@ pub const ForkBatchEngine = struct {
         rng: *samp_mod.Rng,
     ) !u32 {
         const m = self.m;
+        try @import("owner_lifecycle.zig").admitStaging(m);
         const cap = m.max_rows;
         var offset: usize = 0;
         var suffix_pos: u32 = 0;

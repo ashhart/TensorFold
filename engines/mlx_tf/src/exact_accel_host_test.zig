@@ -69,50 +69,50 @@ test "EncoderCache stages and deduplicates constants with an exact byte check, a
     const p1 = FakeNormParams{ .rows = 1, .hidden = 4096, .sums_stride = 16, .eps = 1e-6 };
     const p2 = FakeGateParams{ .rows = 1, .hidden = 4096, .n_experts = 256 };
 
-    const s1 = c.stageConstant(&pages, &owner, std.mem.asBytes(&p1));
+    const s1 = try c.stageConstant(&pages, &owner, std.mem.asBytes(&p1));
     try std.testing.expect(!s1.hit);
     try std.testing.expectEqual(base_addr, s1.addr);
     try std.testing.expectEqual(@as(usize, 64), pages.bump);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&p1), readAt(&pages, s1.addr, @sizeOf(FakeNormParams)));
 
     // an identical payload hits without taking bytes
-    const s1_dup = c.stageConstant(&pages, &owner, std.mem.asBytes(&p1));
+    const s1_dup = try c.stageConstant(&pages, &owner, std.mem.asBytes(&p1));
     try std.testing.expect(s1_dup.hit);
     try std.testing.expectEqual(s1.addr, s1_dup.addr);
     try std.testing.expectEqual(@as(usize, 64), pages.bump);
 
-    const s2 = c.stageConstant(&pages, &owner, std.mem.asBytes(&p2));
+    const s2 = try c.stageConstant(&pages, &owner, std.mem.asBytes(&p2));
     try std.testing.expect(!s2.hit);
     try std.testing.expectEqual(base_addr + 64, s2.addr);
 
     // a planted hash collision at entry 0 is rejected by the byte check
     const p3 = FakeNormParams{ .rows = 2, .hidden = 4096, .sums_stride = 16, .eps = 1e-6 };
     c.const_entries[0].hash = cache_mod.hashBytes(std.mem.asBytes(&p3));
-    const s3 = c.stageConstant(&pages, &owner, std.mem.asBytes(&p3));
+    const s3 = try c.stageConstant(&pages, &owner, std.mem.asBytes(&p3));
     try std.testing.expect(!s3.hit);
     try std.testing.expectEqual(base_addr + 128, s3.addr);
 
     const p4 = FakeNormParams{ .rows = 4, .hidden = 4096, .sums_stride = 16, .eps = 1e-6 };
-    const s4 = c.stageConstant(&pages, &owner, std.mem.asBytes(&p4));
+    const s4 = try c.stageConstant(&pages, &owner, std.mem.asBytes(&p4));
     try std.testing.expectEqual(base_addr + 192, s4.addr);
     try std.testing.expectEqual(@as(usize, 1), owner.made);
 
     // the first page is full: the next payload takes a new resident page and page 0 keeps its bytes
     const p5 = FakeNormParams{ .rows = 8, .hidden = 4096, .sums_stride = 16, .eps = 1e-6 };
-    const s5 = c.stageConstant(&pages, &owner, std.mem.asBytes(&p5));
+    const s5 = try c.stageConstant(&pages, &owner, std.mem.asBytes(&p5));
     try std.testing.expect(!s5.hit);
     try std.testing.expectEqual(pages.pages[1].?.gpu_addr, s5.addr);
     try std.testing.expectEqual(@as(usize, 2), owner.made);
     try std.testing.expectEqual(@as(usize, 1), owner.commits);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&p1), readAt(&pages, s1.addr, @sizeOf(FakeNormParams)));
-    const s2_again = c.stageConstant(&pages, &owner, std.mem.asBytes(&p2));
+    const s2_again = try c.stageConstant(&pages, &owner, std.mem.asBytes(&p2));
     try std.testing.expect(s2_again.hit);
     try std.testing.expectEqual(s2.addr, s2_again.addr);
 
     // after an idle point a new encoder writes from the start of page 0 again, with no new page
     pages.recycle();
     var next = EncoderCache{};
-    const s6 = next.stageConstant(&pages, &owner, std.mem.asBytes(&p4));
+    const s6 = try next.stageConstant(&pages, &owner, std.mem.asBytes(&p4));
     try std.testing.expectEqual(base_addr, s6.addr);
     try std.testing.expectEqual(@as(usize, 2), owner.made);
 }
@@ -163,7 +163,7 @@ test "EncoderCache 64-layer simulation matches uncached state bit-for-bit with l
         hw_slots_plain[1] = w_addr;
         plain_addr_calls += 1;
 
-        const ca = c.stageConstant(&pages, &owner, std.mem.asBytes(&p_norm));
+        const ca = try c.stageConstant(&pages, &owner, std.mem.asBytes(&p_norm));
         if (c.shouldBindAddr(2, ca.addr)) {
             hw_slots_cached[2] = ca.addr;
             cached_addr_calls += 1;
@@ -185,7 +185,7 @@ test "EncoderCache 64-layer simulation matches uncached state bit-for-bit with l
         );
 
         // Dispatch B: same normed_buf at slot 0, p_gate at slot 3
-        const cg = c.stageConstant(&pages, &owner, std.mem.asBytes(&p_gate));
+        const cg = try c.stageConstant(&pages, &owner, std.mem.asBytes(&p_gate));
         if (c.shouldBindAddr(3, cg.addr)) {
             hw_slots_cached[3] = cg.addr;
             cached_addr_calls += 1;

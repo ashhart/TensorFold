@@ -165,6 +165,7 @@ pub const HybridPrefixCache = struct {
     pub fn prefillCached(self: *HybridPrefixCache, prompt: []const u32, chunk_size: u32, need_logits_buf: bool) !PrefillResult {
         if (prompt.len == 0) return error.EmptyPrompt;
         const m = self.m;
+        try @import("owner_lifecycle.zig").admitStaging(m);
 
         // 1. Compute longest common prefix with live KV buffer
         var lcp: usize = 0;
@@ -195,7 +196,7 @@ pub const HybridPrefixCache = struct {
         } else {
             // Complete miss: reset KV/GDN and invalidate all checkpoints
             self.invalidate();
-            m.reset();
+            try m.resetChecked();
             hit_len = 0;
         }
         const restore_ms = nowMs() - t_rest0;

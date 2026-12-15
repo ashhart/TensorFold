@@ -210,6 +210,25 @@ pub fn build(b: *std.Build) void {
     const exact_accel_step = b.step("test-exact-accel-host", "Encoder cache, Ergo RoPE, overlap exactness, no Metal");
     exact_accel_step.dependOn(&exact_accel.step);
 
+    const p0_safety = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/p0_safety_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    test_step.dependOn(&p0_safety.step);
+    const p0_step = b.step("test-p0-safety-host", "Tree bounds, TG slot exhaustion, drafter absorb chunking, and const-page exhaustion without Metal");
+    p0_step.dependOn(&p0_safety.step);
+    const reset_admission = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/reset_admission_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    test_step.dependOn(&reset_admission.step);
+    p0_step.dependOn(&reset_admission.step);
+    b.step("test-reset-admission-host", "Refused resets and unproven GPU completion block staging writes, without Metal").dependOn(&reset_admission.step);
+
     const st_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/safetensors.zig"),
         .target = b.graph.host,

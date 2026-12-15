@@ -112,11 +112,11 @@ pub const EncoderCache = struct {
         }
     }
 
+    pub const StageError = error{ConstantPagesExhausted};
+    pub const StagedConstant = struct { addr: u64, hit: bool };
+
     /// The GPU address holding `bytes`: an identical payload this encoder staged, byte-checked, or fresh page bytes.
-    pub fn stageConstant(self: *EncoderCache, pages: anytype, owner: anytype, bytes: []const u8) struct {
-        addr: u64,
-        hit: bool,
-    } {
+    pub fn stageConstant(self: *EncoderCache, pages: anytype, owner: anytype, bytes: []const u8) StageError!StagedConstant {
         const can_cache = bytes.len <= std.math.maxInt(u16);
         const h = if (can_cache) hashBytes(bytes) else 0;
         if (can_cache) {
@@ -126,8 +126,8 @@ pub const EncoderCache = struct {
                 }
             }
         }
-        // overwriting bytes a queued dispatch still reads would change its inputs, so running out stops here
-        const slot = pages.reserve(bytes.len, owner) orelse @panic("Metal constant pages full before an idle GPU");
+        // Fail closed when all constant pages hold live bytes instead of overwriting or panicking.
+        const slot = pages.reserve(bytes.len, owner) orelse return error.ConstantPagesExhausted;
         @memcpy(slot.ptr[0..bytes.len], bytes);
         if (can_cache) {
             const entry: ConstEntry = .{ .ptr = slot.ptr, .addr = slot.addr, .len = @intCast(bytes.len), .hash = h };

@@ -67,7 +67,7 @@ test "constant pages keep every queued dispatch's bytes through page pressure an
             var payload: [48]u8 = undefined;
             const seed = if (i % 5 == 4) i - 1 else i;
             for (&payload, 0..) |*b, k| b.* = @truncate(cb *% 131 +% seed *% 7 +% k);
-            const st = enc.stageConstant(&pages, &owner, &payload);
+            const st = try enc.stageConstant(&pages, &owner, &payload);
             try readers.append(std.testing.allocator, .{ .addr = st.addr, .want = payload });
         }
     }

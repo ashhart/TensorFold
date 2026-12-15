@@ -18,6 +18,7 @@ pub const Methods = struct {
         const cur_pos = m.pos;
         const delta = cur_pos - target_pos;
         std.debug.assert(target_pos > 0 and target_pos < cur_pos and cur_pos <= self.tape_len);
+        try @import("owner_lifecycle.zig").admitStaging(m);
 
         const t0 = nowMs();
         var rep = RewindReport{ .heads_total = self.n_lin * self.nv };

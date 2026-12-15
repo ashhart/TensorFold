@@ -1,4 +1,5 @@
 //! drafter: absorbRows, absorbContiguous, dispatchQk in their own module.
+const std = @import("std");
 const owner_mod = @import("drafter.zig");
 const BufferRef = owner_mod.BufferRef;
 const Drafter = owner_mod.Drafter;
@@ -10,6 +11,21 @@ const mtl = owner_mod.mtl;
 const tap_width = owner_mod.tap_width;
 const window_size = owner_mod.window_size;
 const sums_stride = owner_mod.Drafter.sums_stride;
+
+pub const max_absorb_chunk: usize = 128;
+
+/// Emit contiguous row indices [0..count) in bounded 128-row chunks; fails closed above u32 max.
+pub fn forEachContiguousChunk(count: usize, ctx: anytype, comptime sink: fn (@TypeOf(ctx), []const u32) void) error{CountOverflow}!void {
+    if (count > std.math.maxInt(u32)) return error.CountOverflow;
+    var rows: [max_absorb_chunk]u32 = undefined;
+    var base: usize = 0;
+    while (base < count) {
+        const take = @min(max_absorb_chunk, count - base);
+        for (0..take) |i| rows[i] = @intCast(base + i);
+        sink(ctx, rows[0..take]);
+        base += take;
+    }
+}
 
 pub const Methods = struct {
     pub fn absorbRows(self: *Drafter, rows: []const u32) void {
@@ -28,10 +44,12 @@ pub const Methods = struct {
         }
     }
 
-    pub fn absorbContiguous(self: *Drafter, count: usize) void {
-        var rows: [128]u32 = undefined;
-        for (0..count) |i| rows[i] = @intCast(i);
-        self.absorbRows(rows[0..count]);
+    fn absorbChunk(self: *Drafter, rows: []const u32) void {
+        self.absorbRows(rows);
+    }
+
+    pub fn absorbContiguous(self: *Drafter, count: usize) error{CountOverflow}!void {
+        try forEachContiguousChunk(count, self, absorbChunk);
     }
 
     pub fn dispatchQk(self: *const Drafter, enc: *mtl.Encoder, x: BufferRef, w: QkMatrix, sums: BufferRef, y: BufferRef, rows: u32) void {

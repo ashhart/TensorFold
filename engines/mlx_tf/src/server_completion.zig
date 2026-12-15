@@ -328,7 +328,7 @@ pub const Methods = struct {
                 stats = try self.copy_dec.generateFromPrefilled(self.model.?, prompt_ids, pr.next_tok, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
                 try pc.commitGenerated(out_ids.items, 0);
             } else {
-                self.model.?.reset();
+                try self.model.?.resetChecked();
                 stats = try self.copy_dec.generate(self.model.?, prompt_ids, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
             }
         } else if (!use_direct_loop and self.cross_dec != null) {
@@ -350,14 +350,14 @@ pub const Methods = struct {
             var next_tok: u32 = 0;
             if (has_images) {
                 if (self.prefix_cache) |*pc| pc.invalidate();
-                self.model.?.reset();
+                try self.model.?.resetChecked();
                 next_tok = try self.model.?.prefillWithEmbeddings(prompt_ids, all_vis_embs.items, self.vision.?.c.image_token_id, 128);
             } else if (self.prefix_cache) |*pc| {
                 const pr = try pc.prefillCached(prompt_ids, 128, need_logits);
                 cached_tokens = pr.cached_tokens;
                 next_tok = pr.next_tok;
             } else {
-                self.model.?.reset();
+                try self.model.?.resetChecked();
                 next_tok = try self.model.?.prefill(prompt_ids, if (self.model.?.c.arch == .nemotron_h or self.model.?.c.arch == .ergo) 64 else 128);
             }
             if (need_logits) {

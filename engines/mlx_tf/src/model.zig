@@ -292,6 +292,7 @@ pub const Model = struct {
     mamba_state_stride: usize,
     mamba_hist_stride: usize,
     pos: u32 = 0,
+    reset_owed: bool = false,
     tape_capture: bool = false,
     auto_api: bool = true,
     last_timing: PassTiming = .{},
@@ -306,10 +307,7 @@ pub const Model = struct {
     pub const init = @import("model_init.zig").Methods.init;
 
     pub fn deinit(self: *Model) void {
-        self.freeScratch();
-        self.fence.deinit();
-        self.p.deinit();
-        self.w.deinit();
+        _ = @import("owner_lifecycle.zig").deinitModel(self, 30_000);
     }
 
     pub fn allocScratch(self: *Model, len: usize) !Buffer {
@@ -328,6 +326,7 @@ pub const Model = struct {
     }
 
     pub const reset = @import("model_io.zig").Methods.reset;
+    pub const resetChecked = @import("model_io.zig").Methods.resetChecked;
 
     /// Prefill prompt tokens in chunks up to `chunk_size` (<= max_rows).
     /// Returns the greedy next token ID predicted from the final prompt position (and populates `logits_buf`).
