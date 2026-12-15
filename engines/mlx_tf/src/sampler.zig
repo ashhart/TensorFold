@@ -439,3 +439,7 @@ pub fn sampleLogits(
     defer dist.deinit(a);
     return dist.sample(rng);
 }
+
+test {
+    _ = @import("sampler_edge_test.zig");
+}
