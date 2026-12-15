@@ -122,6 +122,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .fixed_draft_block = true,
                     .draft_prior = &draft_prior,
                     .window_costs = self.window_costs[0..self.timed_windows],
+                    .shared_heads = self.timed_windows > 0, // short contexts skip warm
                     .mtp_step_ms = self.step_ms,
                     .drafts = cfg.draft_rows,
                     .draft_probabilities = false,
