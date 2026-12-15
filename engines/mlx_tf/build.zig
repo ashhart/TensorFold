@@ -337,6 +337,15 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&host_pcache_run.step);
     b.step("test-prefix-cache-host", "Check HybridPrefixCache exact-hit, rollback, and eviction invariants without Metal").dependOn(&host_pcache_run.step);
 
+    const host_drafter_chunk = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/drafter_chunk_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) });
+    const host_drafter_chunk_run = b.addRunArtifact(host_drafter_chunk);
+    test_step.dependOn(&host_drafter_chunk_run.step);
+    b.step("test-drafter-chunk-host", "Check chunked >128 absorbContiguous bounds safety without Metal").dependOn(&host_drafter_chunk_run.step);
+
     const test_tfq5_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5.zig"),
         .target = target,
