@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` owned request-head lifetime hardening:** Eliminates borrowed `RequestHead` lifetime risk and hardens request handling in standalone `engines/mlx_tf`.
+
 - web: require a completed response in the Codex CLI connection check (#8284). Thanks to @garvrao80.
 
 - **`vulkan_tf` FX108 vision config validation:** vulkan_tf: refuse unsafe Qwen vision geometry before loading.
