@@ -6,6 +6,7 @@ pub const std = @import("std");
 pub const st = @import("safetensors.zig");
 const ws = @import("tokenizer_ws.zig");
 const bpe = @import("tokenizer_bpe.zig");
+const special_idx = @import("tokenizer_special.zig");
 
 pub const SpecialToken = struct {
     content: []const u8,
@@ -31,6 +32,7 @@ pub const Tokenizer = struct {
     // (left_id << 32) | right_id -> merge rank (lower = higher priority)
     merges: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     specials: std.ArrayList(SpecialToken) = .empty,
+    special_index: special_idx.SpecialIndex = .{},
     ws_runs: ws.WsRuns = .{},
     // Byte (0..255) -> UTF-8 bytes of its ByteLevel unicode char (1 or 2 bytes)
     byte_to_u8: [256][2]u8 = undefined,
@@ -172,6 +174,7 @@ pub const Tokenizer = struct {
                         return lhs.content.len > rhs.content.len;
                     }
                 }.lessThan);
+                tok.special_index = try special_idx.SpecialIndex.build(a, tok.specials.items);
             }
         }
 
@@ -213,6 +216,7 @@ pub const Tokenizer = struct {
         self.piece_to_id.deinit(self.a);
         self.merges.deinit(self.a);
         for (self.specials.items) |s| self.a.free(s.content);
+        self.special_index.deinit(self.a);
         self.specials.deinit(self.a);
         for (self.id_to_bytes) |b| if (b.len > 0) self.a.free(b);
         self.a.free(self.id_to_bytes);
@@ -343,15 +347,7 @@ pub const Tokenizer = struct {
         var pos: usize = 0;
         var plain_start: usize = 0;
         while (pos < text.len) {
-            var matched: ?SpecialToken = null;
-            if (text[pos] == '<' or text[pos] == '[') {
-                for (self.specials.items) |sp| {
-                    if (sp.content.len > 0 and std.mem.startsWith(u8, text[pos..], sp.content)) {
-                        matched = sp;
-                        break;
-                    }
-                }
-            }
+            const matched = if (text[pos] == '<' or text[pos] == '[') self.special_index.match(text[pos..]) else null;
             if (matched) |sp| {
                 if (pos > plain_start) {
                     try self.encodePlain(a, text[plain_start..pos], &ids);
