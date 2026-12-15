@@ -30,7 +30,7 @@ export default function SettingsScreen({ machine, engine, settings, saveSettings
   if (!settings || !machine) return <section><div className="head"><div><h1>Settings</h1></div></div></section>
   const engineVersion = displayEngineVersion(machine.tensorfold_version, flags?.version)
   const cap = machine.budget.capacity_bytes ?? machine.ram_bytes          // what the engine's backend can draw on
-  const memoryName = machine.backend === 'cuda' && !machine.unified_memory ? "the card's memory" : machine.unified_memory ? 'unified memory' : 'RAM'
+  const memoryName = (machine.backend === 'cuda' || machine.backend === 'hip') && !machine.unified_memory ? "the card's memory" : machine.unified_memory ? 'unified memory' : 'RAM'
   const limitVar = machine.backend === 'cuda' ? 'TENSORFOLD_CUDA_MEMORY_LIMIT_GB' : 'TENSORFOLD_MEMORY_LIMIT_GB'
   const fraction = settings.budget_fraction ?? machine.budget.default_fraction
   // Offer a budget slider only when the backend admits an adjustable range.
