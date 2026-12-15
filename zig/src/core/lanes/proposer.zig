@@ -348,15 +348,15 @@ pub const SuffixLookup = struct {
             if (s.json.built) {
                 const jm = s.json.match(history, tail, n, s.params.min_match, s.params.max_extension);
                 if (jm.len >= s.params.min_match and (raw.voted or raw.count == 0 or jm.len > raw.len)) {
-                    const count = @min(s.json.tokens.len - jm.end, want_len);
-                    if (count > 0) {
-                        try s.out.appendSlice(s.gpa, s.json.tokens[jm.end..][0..count]);
+                    const cont = s.json.continuation(jm.end, want_len);
+                    if (cont.len > 0) {
+                        try s.out.appendSlice(s.gpa, cont);
                         s.last_source = .json;
                         s.last_match = jm.len;
                         s.last_confident = jm.len >= s.params.confident_match;
                         s.last_end = @min(jm.end, prompt_end);
                         s.proposals += 1;
-                        s.proposed_tokens += @intCast(count);
+                        s.proposed_tokens += @intCast(cont.len);
                         return s.out.items;
                     }
                 }
