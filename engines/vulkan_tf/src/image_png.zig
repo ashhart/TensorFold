@@ -9,6 +9,7 @@ const inflateZlib = owner.inflateZlib;
 const paethPredictor = owner.paethPredictor;
 
 pub fn unfilterPngScanline(filter: u8, cur: []u8, prev: ?[]const u8, bpp: usize) Error!void {
+    if (bpp == 0 or bpp > cur.len) return error.InvalidPng;
     switch (filter) {
         0 => {},
         1 => {
@@ -143,6 +144,17 @@ pub fn writePngRowToRgb(
     }
 }
 
+fn isValidPngBitDepth(color_type: u8, bit_depth: u8) bool {
+    return switch (color_type) {
+        0 => bit_depth == 1 or bit_depth == 2 or bit_depth == 4 or bit_depth == 8 or bit_depth == 16,
+        2, 4, 6 => bit_depth == 8 or bit_depth == 16,
+        3 => bit_depth == 1 or bit_depth == 2 or bit_depth == 4 or bit_depth == 8,
+        else => false,
+    };
+}
+
+const max_inflate_hint_bytes: usize = 16 * 1024 * 1024;
+
 pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     if (!isPng(bytes)) return error.InvalidPng;
 
@@ -162,8 +174,9 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         const len = std.mem.readInt(u32, bytes[pos..][0..4], .big);
         const ctype = bytes[pos + 4 ..][0..4];
         const data_start = pos + 8;
-        const data_end = data_start + len;
-        if (data_end + 4 > bytes.len) return error.InvalidPng;
+        const len_usize: usize = len;
+        if (bytes.len - data_start < 4 or len_usize > bytes.len - data_start - 4) return error.InvalidPng;
+        const data_end = data_start + len_usize;
         const cdata = bytes[data_start..data_end];
         pos = data_end + 4;
 
@@ -187,6 +200,8 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     }
 
     if (w == 0 or h == 0 or idat.items.len == 0) return error.InvalidPng;
+    if (!isValidPngBitDepth(color_type, bit_depth)) return error.InvalidPng;
+    if (interlace != 0 and interlace != 1) return error.InvalidPng;
     const channels: usize = switch (color_type) {
         0, 3 => 1,
         2 => 3,
@@ -196,17 +211,23 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     };
     const bits_per_pix = channels * bit_depth;
     const filter_bpp: usize = @max(@as(usize, 1), (bits_per_pix + 7) / 8);
-    const full_stride: usize = (@as(usize, w) * bits_per_pix + 7) / 8;
+    const w_bits = std.math.mul(usize, @as(usize, w), bits_per_pix) catch return error.InvalidPng;
+    const w_bits_pad = std.math.add(usize, w_bits, 7) catch return error.InvalidPng;
+    const full_stride: usize = w_bits_pad / 8;
+    const row_bytes = std.math.add(usize, full_stride, 1) catch return error.InvalidPng;
+    const expected_raw = std.math.mul(usize, row_bytes, @as(usize, h)) catch return error.InvalidPng;
+    const npix = std.math.mul(usize, @as(usize, w), @as(usize, h)) catch return error.InvalidPng;
+    const rgb_len = std.math.mul(usize, npix, 3) catch return error.InvalidPng;
 
-    const raw = try inflateZlib(a, idat.items, (full_stride + 1) * h);
+    const raw = try inflateZlib(a, idat.items, @min(expected_raw, max_inflate_hint_bytes));
     defer a.free(raw);
+    if (interlace == 0 and raw.len < expected_raw) return error.InvalidPng;
 
-    const rgb = try a.alloc(u8, @as(usize, w) * h * 3);
+    const rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(rgb);
     @memset(rgb, 255);
 
     if (interlace == 0) {
-        if (raw.len < (full_stride + 1) * h) return error.InvalidPng;
         const cur = try a.alloc(u8, full_stride);
         defer a.free(cur);
         const prev = try a.alloc(u8, full_stride);
@@ -225,7 +246,6 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         return .{ .width = w, .height = h, .pixels = rgb };
     }
 
-    if (interlace != 1) return error.InvalidPng;
     const adam7_x0 = [7]u32{ 0, 4, 0, 2, 0, 1, 0 };
     const adam7_y0 = [7]u32{ 0, 0, 4, 0, 2, 0, 1 };
     const adam7_xs = [7]u32{ 8, 8, 4, 4, 2, 2, 1 };
