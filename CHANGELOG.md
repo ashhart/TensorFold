@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **mlx_tf hardening:** mlx_tf: refuse commitKeep rows the last verify cannot hold.
+
 - **mlx_tf TFQ loader hardening:** Guard fusion arithmetic overflows, table bounds/alignment, shard spans, and OOM mmap cleanup.
 
 - **vulkan_tf server slots hardening:** Guard `SlotTable` OOM bind, LRU eviction, prefix rollback, and invalid slot bounds.
