@@ -229,6 +229,16 @@ pub fn build(b: *std.Build) void {
     }) }));
     test_step.dependOn(&st_ref.step);
     b.step("test-safetensors-host", "Safetensors header and packed-embedding checks, without Metal").dependOn(&st_ref.step);
+
+    const host_tok_bpe = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tokenizer_bpe_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) });
+    const host_tok_bpe_run = b.addRunArtifact(host_tok_bpe);
+    test_step.dependOn(&host_tok_bpe_run.step);
+    b.step("test-tokenizer-bpe-host", "Check O(N log N) BPE merge parity and zero-alloc short chunks without Metal").dependOn(&host_tok_bpe_run.step);
     const pack_test = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/pack_validate.zig"),
         .link_libc = true,
