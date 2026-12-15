@@ -134,6 +134,15 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-tfq3-mma-contract-host", "TFQ3 MMA MoE contract decode, plans, intervals and stress sums without a GPU").dependOn(&tfq3_mma.step);
     step.dependOn(&tfq3_mma.step);
     step.dependOn(@import("tfq3_grouped_cuda_host.zig").step(b, host, cuda, mods.core));
+    const ck_mxf8 = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/ck_mxf8_ref.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+    }) }));
+    b.step("test-ck-mxf8-contract-host", "MXFP8 contract mirrors: E4M3 rounding, rows, weight packs, plans (no GPU)").dependOn(&ck_mxf8.step);
+    step.dependOn(&ck_mxf8.step);
     const reference_step = b.step("test-cuda-reference", "CUDA's FP64 comparison with CPU-only readback (no GPU)");
     const projection_step = b.step("test-cuda-projection-fixture", "Projection fixture dispatch controls with CPU-only CUDA calls");
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
