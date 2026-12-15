@@ -183,6 +183,13 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&dynamic.step);
+    const backlog_step = b.step("test-drafter-backlog-host", "Batched drafter context backlog against the per-chunk loop, without Metal");
+    backlog_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/drafter_backlog_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) })).step);
+    test_step.dependOn(backlog_step);
     test_step.dependOn(vision_step);
     test_step.dependOn(config_parse_step);
     test_step.dependOn(request_shape_step);
