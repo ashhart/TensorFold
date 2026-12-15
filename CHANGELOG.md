@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: keep added-token ownership valid on allocation failure (#8202).
+
 - mlx_tf: coalesce HTTP sendJson into single write and guard Content-Length overflow (#8201).
 
 - **Vulkan TF perf (#8151):** Cut TFQ5 FWHT-128 and 256-sum LDS barrier stages up to 50% while preserving bit-exact FP32 outputs. Thanks to @ashhart.
