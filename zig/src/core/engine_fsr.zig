@@ -1,6 +1,9 @@
-//! Flash Next SSD residency and HIP qwen3_5_moe route-trace flag checks before a device or checkpoint opens.
+//! SSD residency and route-trace admission before a device or checkpoint opens.
 const std = @import("std");
 const Open = @import("engine_api.zig").Open;
+
+/// The model types the native Metal dispatcher serves as Qwen4, text-only aliases included.
+pub const native_qwen4_types = [_][]const u8{ "qwen4", "qwen4_text", "qwen4_moe", "qwen4_moe_text" };
 
 pub fn refusal(o: Open, backend: []const u8) ?[]const u8 {
     if (o.ssd_experts_gib == null and !o.ple_on_ssd and o.fsr_trace == null) return null;
@@ -10,6 +13,15 @@ pub fn refusal(o: Open, backend: []const u8) ?[]const u8 {
         if (!std.mem.eql(u8, o.model_type, "qwen3_5_moe"))
             return "--fsr-route-trace on HIP requires a qwen3_5_moe checkpoint";
         if (o.tp > 1) return "--fsr-route-trace on HIP requires one rank (--tp 1)";
+        return null;
+    }
+    const native_qwen4 = for (native_qwen4_types) |t| {
+        if (std.mem.eql(u8, o.model_type, t)) break true;
+    } else false;
+    if (std.mem.eql(u8, backend, "metal") and native_qwen4 and o.ple_on_ssd) {
+        if (o.ssd_experts_gib != null or o.fsr_trace != null)
+            return "--ssd-experts and --fsr-route-trace require Flash Next (qwen4_exp) on Metal";
+        if (o.speed_up != null) return "--ple-on-ssd requires one Metal device; --speed-up is unsupported";
         return null;
     }
     if (!std.mem.eql(u8, backend, "metal") or !std.mem.eql(u8, o.model_type, "qwen4_exp"))

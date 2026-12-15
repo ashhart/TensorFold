@@ -16,7 +16,7 @@ const P = struct {
         return F.metal_dflash2_kernels.device_bytes;
     }
     pub fn draftExtraBytes(p: *const Self, vocab: usize, hidden: usize) usize {
-        if (!p.storage.queue.isMetal4()) return 0;
+        if (!p.storage.metal4Kernels()) return 0;
         return F.metal_dflash2_nax.headBudgetBytes(vocab, hidden, p.storage.device.tensorUnits());
     }
     pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
@@ -33,6 +33,7 @@ const P = struct {
         const device = try M.Device.init();
         errdefer device.deinit();
         const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", false);
+        const metal4_kernels = try @import("sys").environment.read(bool, F.metal4_kernels.env_name, false);
         const queue = if (want_m4) blk: {
             if (device.queue4()) |q| {
                 std.log.info("qwen4 metal: Metal 4 command queue", .{});
@@ -42,6 +43,7 @@ const P = struct {
         } else try device.queue();
         p.commands = M.CommandSession.init(a, queue);
         p.storage = .{ .device = device, .queue = queue, .commands = &p.commands };
+        p.storage.metal4_kernels = metal4_kernels;
         return p;
     }
     /// TFQ-expert packs start at the CUDA window without --context; the trained window costs a 26 GB stream state.
@@ -86,6 +88,10 @@ const P = struct {
     }
     pub fn isMetal4(p: *const Self) bool {
         return p.storage.queue.isMetal4();
+    }
+    /// Metal 4 and TF_QWEN4_METAL4_KERNELS: the tensor-unit kernels and the wide prompt windows they pace.
+    pub fn metal4Kernels(p: *const Self) bool {
+        return p.storage.metal4Kernels();
     }
     pub fn close(p: *Self) !void {
         try p.commands.deinit();
