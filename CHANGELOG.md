@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Streamed pre-head context refusal HTTP 400 JSON (Fixes #7279):** `/v1/chat/completions` and `/v1/completions` now return a proper HTTP 400 JSON error when a streamed request exceeds context before SSE headers are written.
+
 - **DeepSeek-V4.1 MLA chunk-split keys contract:** Add additive bit-exact chunk-split keys contract and host parity suite.
 
 - **CUDA unit SASS tool:** Build units in `cuda_unit_sass` matching `zig/build/cuda_fatbin.zig` with guarded `max_sm`. Thanks to @Bizuayeu.
