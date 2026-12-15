@@ -1,6 +1,8 @@
 // Cross-platform Vulkan SPIR-V Vision Encoders for Qwen3.5-VL and Gemma 3 SigLIP.
 const std = @import("std");
 const gpu = @import("gpu.zig");
+const gpu_pipeline = @import("gpu_pipeline.zig");
+const vk = @import("vk.zig");
 const spv = @import("spv.zig");
 const st = @import("safetensors.zig");
 const img = @import("image.zig");
@@ -11,11 +13,13 @@ const ceilDiv = kops.ceilDiv;
 pub const VisionKind = @import("vision_config.zig").VisionKind;
 pub const VisionConfig = @import("vision_config.zig").VisionConfig;
 pub const buildVitLayerNorm = @import("vision_spirv.zig").buildVitLayerNorm;
+pub const buildVitLayerNormWave32 = @import("vision_spirv.zig").buildVitLayerNormWave32;
 pub const buildVitLinearAct = @import("vision_spirv.zig").buildVitLinearAct;
 pub const buildVitAddBf16 = @import("vision_spirv.zig").buildVitAddBf16;
 pub const buildVitApplyRopeQk = @import("vision_spirv.zig").buildVitApplyRopeQk;
 pub const buildVitBidirAttn = @import("vision_spirv.zig").buildVitBidirAttn;
 pub const buildVitGemma3PoolRmsNorm = @import("vision_spirv.zig").buildVitGemma3PoolRmsNorm;
+pub const buildVitGemma3PoolRmsNormWave32 = @import("vision_spirv.zig").buildVitGemma3PoolRmsNormWave32;
 pub const computeQwenPosEmbed = @import("vision_load.zig").computeQwenPosEmbed;
 pub const computeQwenRopeTables = @import("vision_load.zig").computeQwenRopeTables;
 pub const buildMultimodalPrompt = @import("vision_prompt.zig").buildMultimodalPrompt;
@@ -100,6 +104,59 @@ pub const EncodedImage = struct {
     }
 };
 
+// Preserve the baseline's native-32 reduction topology and require full 32-lane subgroups.
+pub fn canAdmitFullWave32(caps: gpu.DeviceCaps, has_full_subgroups: bool) bool {
+    if (!has_full_subgroups) return false;
+    if (caps.subgroup_size != 32 or caps.min_subgroup_size != 32 or caps.max_subgroup_size != 32) return false;
+    const cfg = gpu_pipeline.computeStageSubgroupConfig(caps, has_full_subgroups, true);
+    return cfg.attach_required_wave32 and
+        (cfg.flags & vk.VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT) != 0;
+}
+
+// Admit the 1-barrier wave32 shader only under full-wave32 Vulkan guarantees; fall back to legacy otherwise.
+pub fn createVisionNormPipelineWith(
+    a: std.mem.Allocator,
+    ctx: anytype,
+    comptime create_fn: anytype,
+    comptime destroy_fn: anytype,
+    caps: gpu.DeviceCaps,
+    has_full_subgroups: bool,
+    comptime build_wave32: fn (std.mem.Allocator) anyerror![]u32,
+    comptime build_legacy: fn (std.mem.Allocator) anyerror![]u32,
+    name: []const u8,
+) !Pipeline {
+    if (canAdmitFullWave32(caps, has_full_subgroups)) {
+        const spv_w32 = try build_wave32(a);
+        defer a.free(spv_w32);
+        const p = try create_fn(ctx, spv_w32, name, true);
+        if (p.wave32) return p;
+        destroy_fn(ctx, p);
+    }
+    const spv_legacy = try build_legacy(a);
+    defer a.free(spv_legacy);
+    return try create_fn(ctx, spv_legacy, name, false);
+}
+
+fn createVisionNormPipeline(
+    a: std.mem.Allocator,
+    ctx: *gpu.Context,
+    comptime build_wave32: fn (std.mem.Allocator) anyerror![]u32,
+    comptime build_legacy: fn (std.mem.Allocator) anyerror![]u32,
+    name: []const u8,
+) !Pipeline {
+    return createVisionNormPipelineWith(
+        a,
+        ctx,
+        gpu.Context.createPipeline,
+        gpu.Context.destroyPipeline,
+        ctx.caps,
+        ctx.has_full_subgroups,
+        build_wave32,
+        build_legacy,
+        name,
+    );
+}
+
 pub const VisionEncoder = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,
@@ -160,8 +217,6 @@ pub const VisionEncoder = struct {
         else
             "model.multi_modal_projector";
 
-        const ln_spv = try buildVitLayerNorm(a);
-        defer a.free(ln_spv);
         const lin_spv = try buildVitLinearAct(a);
         defer a.free(lin_spv);
         const add_spv = try buildVitAddBf16(a);
@@ -170,10 +225,8 @@ pub const VisionEncoder = struct {
         defer a.free(rope_spv);
         const attn_spv = try buildVitBidirAttn(a);
         defer a.free(attn_spv);
-        const pool_spv = try buildVitGemma3PoolRmsNorm(a);
-        defer a.free(pool_spv);
 
-        const p_ln = try ctx.createPipeline(ln_spv, "vit_layer_norm", false);
+        const p_ln = try createVisionNormPipeline(a, ctx, buildVitLayerNormWave32, buildVitLayerNorm, "vit_layer_norm");
         errdefer ctx.destroyPipeline(p_ln);
         const p_lin = try ctx.createPipeline(lin_spv, "vit_linear_act", true);
         errdefer ctx.destroyPipeline(p_lin);
@@ -183,7 +236,7 @@ pub const VisionEncoder = struct {
         errdefer ctx.destroyPipeline(p_rope);
         const p_attn = try ctx.createPipeline(attn_spv, "vit_bidir_attn", true);
         errdefer ctx.destroyPipeline(p_attn);
-        const p_pool = try ctx.createPipeline(pool_spv, "vit_gemma3_pool_rmsnorm", false);
+        const p_pool = try createVisionNormPipeline(a, ctx, buildVitGemma3PoolRmsNormWave32, buildVitGemma3PoolRmsNorm, "vit_gemma3_pool_rmsnorm");
         errdefer ctx.destroyPipeline(p_pool);
 
         var enc = VisionEncoder{
