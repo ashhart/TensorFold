@@ -361,6 +361,17 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&host_drafter_chunk_run.step);
     b.step("test-drafter-chunk-host", "Check chunked >128 absorbContiguous bounds safety without Metal").dependOn(&host_drafter_chunk_run.step);
 
+    const host_dual_rewind = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/dual_rewind_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    const host_dual_rewind_run = b.addRunArtifact(host_dual_rewind);
+    test_step.dependOn(&host_dual_rewind_run.step);
+    b.step("test-dual-rewind-host", "Check dual_rewind layout, planning bounds, conv1d restore, and accuracy without Metal").dependOn(&host_dual_rewind_run.step);
+
     const test_tfq5_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5.zig"),
         .target = target,
