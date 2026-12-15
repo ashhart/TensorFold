@@ -31,6 +31,8 @@ pub const Bufs = pb.Bufs;
 pub const Tail = pb.Tail;
 pub const Scratch = ps.Scratch;
 
+pub const score_rows: u32 = 128;
+
 pub const Opts = struct {
     /// rows a chunk carries (encoder and decoder passes alike)
     chunk: u32 = 4096,
@@ -115,7 +117,7 @@ pub const Prompt = struct {
         if (c.layers > 64) return error.TooManyLayers;
         var s = try Scratch.init(device, c, o.chunk, o.ix_rows, limit);
         errdefer s.deinit();
-        var b = try Bufs.init(device, c, o.chunk, o.head_rows, o.taps_rows);
+        var b = try Bufs.init(device, c, o.chunk, @max(o.head_rows, score_rows), o.taps_rows);
         errdefer b.deinit();
         const ix = try std.heap.page_allocator.alloc(i64, 3 * @as(usize, o.chunk) * c.engram_layers.len * c.hashCols());
         return .{ .o = o, .d = d, .s = s, .b = b, .ix = ix };

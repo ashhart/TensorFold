@@ -358,7 +358,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
         }
         pipelines.exl3.noteMoeFallback();
     }
-    if (p.fast) |*fp| {
+    if (!x.expert_loop) if (p.fast) |*fp| {
         const chunk_cap = pipelines.exl3.fastMaxRows(K);
         if (pipelines.exl3.canFastExperts(m.experts, H, W, K, @min(chunk_cap, R))) {
             try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
@@ -371,7 +371,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
             try cut(x, .shared);
             return;
         }
-    }
+    };
     try exactExpertCalls(ExactExpert{ .x = x, .e = e, .m = m }, o, x.b, .{ .rows = 0, .k = H, .n = W, .experts = c.experts, .topk = K });
     try cut(x, .experts);
     try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);

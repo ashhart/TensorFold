@@ -13,9 +13,7 @@ const costs_mod = @import("costs.zig");
 const Policy = @import("policy.zig").Policy;
 const spec_mod = @import("spec.zig");
 const first_mask = @import("lanes_first.zig");
-
 pub const max_block = 16;
-
 pub const Options = struct {
     shape: dspark.Shape,
     depth: depth.Settings = .{},
@@ -53,7 +51,6 @@ pub const St = struct {
     shown_set: bool = false,
     ring_end: ?u64 = null, // the drafter holds the committed rows before this position (null: none yet)
     conf_ema: ?f64 = null, // running EMA of mean draft confidence for TF_DSV41_DRAFT_TEMP_ADAPT
-
     /// Node i of the held tree: the main chain's drafts, then each sibling's rows.
     pub fn nodes(st: *const St) u32 {
         var n = st.n;
@@ -61,7 +58,6 @@ pub const St = struct {
         return n;
     }
 };
-
 pub const Lanes = struct {
     gpa: Allocator,
     target: iface.Target,
@@ -87,19 +83,17 @@ pub const Lanes = struct {
     release_requested: [16]bool = @splat(false),
     pub const init = @import("lane_owner.zig").init;
     pub const deinit = @import("lane_owner.zig").deinit;
-
     pub fn drop(x: *Lanes, st: *St) void {
         st.shown.deinit(x.gpa);
         st.first_bits.deinit(x.gpa);
         x.gpa.destroy(st);
     }
-
     pub fn backend(x: *Lanes) be.Backend {
         const pieces = x.target.pieces();
         if (pieces and x.opts.steps) return .{ .ptr = x, .vtable = &vtable_steps, .chunk_invariant = true };
+        if (x.target.vtable.prompt_rows != null) return .{ .ptr = x, .vtable = if (pieces) &vtable_pieces_rows else &vtable_rows };
         return .{ .ptr = x, .vtable = if (pieces) &vtable_pieces else &vtable };
     }
-
     const vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .probabilities = probabilities, .tree = heldTree, .held = heldChain, .release = release, .first_masked = firstMasked, .first_row = firstRow };
     /// a target that runs prompts in pieces (iface.Target begin / piece / finish): the round planner may use them
     const vtable_pieces: be.Backend.VTable = blk: {
@@ -119,14 +113,19 @@ pub const Lanes = struct {
         v.reports_fill = true;
         break :blk v;
     };
-
+    const vtable_rows: be.Backend.VTable = withRows(vtable);
+    const vtable_pieces_rows: be.Backend.VTable = withRows(vtable_pieces);
+    fn withRows(v: be.Backend.VTable) be.Backend.VTable {
+        var out = v;
+        out.prompt_rows = true;
+        return out;
+    }
     /// The speculative pass's counts on stderr when it is on (the gates' and the server's line).
     pub fn reportSpec(x: *const Lanes) void {
         const sp = x.spec orelse return;
         var buf: [256]u8 = undefined;
         std.debug.print("dsv41 spec: {s}\n", .{sp.describe(&buf)});
     }
-
     /// Put the DSpark depth in charge of the engine's rows, unless the core's measured allocator is opted in.
     pub fn attach(x: *Lanes, e: *lanes.Engine) void {
         if (!x.opts.lane_alloc) e.trim = x.policy.rows();
@@ -143,12 +142,10 @@ pub const Lanes = struct {
         const alloc = x.opts.lane_alloc;
         return .{ .fixed_draft_block = alloc, .learn_row_costs = alloc, .allocate_shared_drafts = alloc, .root_copies = alloc, .own_copy_rates = alloc, .lone_cost_tile = if (alloc) 4 else 0, .plain_guard = alloc, .exact_width = @intCast(max_r), .mtp = true, .speculate = true, .speculate_early = false, .drafts = if (x.policy.depth.set.hybrid.enabled) @intCast(max_r - 1) else x.opts.shape.block, .window_costs = window, .mtp_step_ms = 0.0, .hidden_rows = true, .batch_rows = batch_rows, .max_streams = x.opts.slots, .shared_costs = shared, .draft_probabilities = true, .draft_streams = true, .plain_streams = @intCast(x.opts.depth.plain_streams), .join_tail = x.target.vtable.tail != null and try envOn("TF_DSV41_TAIL_JOIN"), .piece_runs = try envOn("TF_DSV41_PIECE_RUNS"), .join_drafts = try envOn("TF_DSV41_JOIN_DRAFTS"), .replay_runs = try envOn("TF_DSV41_REPLAY_RUNS") };
     }
-
     /// TF_DSV41_PIECE_RUNS=1: a round's prompt pieces of several slots in one forward (default off).
     fn envOn(name: [:0]const u8) !bool {
         return @import("sys").environment.read(bool, name, false);
     }
-
     pub fn state(x: *Lanes, s: *Stream) ?*St {
         return x.streams.get(s);
     }
@@ -190,7 +187,10 @@ pub const Lanes = struct {
         x.target.admit(slot, s.max_new);
         if (s.images.len > 0) try x.target.setImages(slot, s.images);
         try x.target.firstMask(slot, try first_mask.take(x, st, s));
-        st.first = if (s.logprobs) |k| try x.target.scoredPrompt(slot, ids, s.sampling, ids.len, k, &st.first_row, false) else try x.target.prefill(slot, ids, s.sampling, ids.len);
+        if (s.prompt_logprobs) |k| {
+            try s.prompt_rows.ensureTotalCapacity(x.gpa, ids.len -| 1);
+            st.first = try x.target.promptRows(slot, ids, s.sampling, ids.len, k, &s.prompt_rows);
+        } else st.first = if (s.logprobs) |k| try x.target.scoredPrompt(slot, ids, s.sampling, ids.len, k, &st.first_row, false) else try x.target.prefill(slot, ids, s.sampling, ids.len);
         s.cached = @intCast(x.target.resumedRows(slot));
         if (x.target.lastMiss(slot)) |m| s.cache_why = iface.Target.missWhy(m);
         st.len = ids.len;
@@ -419,7 +419,7 @@ pub const Lanes = struct {
             nucleus = nucleus or spec_mod.isNucleus(w.stream.sampling);
         }
         if (!sp.roundAllowed(tree_round, nucleus)) return sp.clear();
-        if (x.plainRound(windows)) return sp.clear(); // the plain switch: this round drafted none, the next will not want the drafts
+        if (x.plainRound(windows)) return sp.clear(); // the plain switch: this round drafted none, the next won't
         const cands = try a.alloc(spec_mod.Candidate, windows.len);
         var n: usize = 0;
         for (windows, segs, choices) |w, g, c| {
