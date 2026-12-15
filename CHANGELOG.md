@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` DFlash2 Top-K16 1-barrier subgroup reduction:** Cuts dynamic workgroup barriers per DFlash2 drafting step from 321 to 65 (-79.8%) in `drafter_attn_kernels.zig` while preserving bit-exact tie and signed-zero semantics.
+
 - **Opt-in bit-exact `vulkan_tf` chunked GDN scan (`VULKAN_TF_GDN_CHUNK_SCAN`):** Adds default-off chunked GDN scan parity and single-owner Vulkan pipeline teardown cleanup.
 
 - **Vulkan Qwen4 BF16 projection ordered slice reduction (Fixes #7253):** Eliminates redundant barriers in `qwen4_bf16_projection.comp` while preserving exact ordered accumulation.
