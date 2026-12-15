@@ -7,7 +7,7 @@ const C = struct {
     pub const Module = struct { d: *const Driver };
     pub const DeviceBuffer = struct { d: *const Driver, ptr: u64, len: usize };
     pub const Stream = struct { d: *const Driver, log: *Log };
-    pub const Function = enum { sum, norm, mix, act, activation, pointwise, dense };
+    pub const Function = enum { sum, norm, mix, act, activation, pointwise, dense, bf16_m1, fp8_m1, scalar };
     const Grid = struct { x: u32, y: u32 = 1, z: u32 = 1 };
     pub const Config = struct { grid: Grid, block: Grid };
     pub const Args = struct {
@@ -21,13 +21,26 @@ const C = struct {
     const Log = struct {
         n: usize = 0,
         args: [128]Args = undefined,
+        last: Function = undefined,
+        grid_x: u32 = 0,
         pub fn launch(f: Function, conf: Config, s: Stream, a: *Args) !void {
-            try t.expectEqual(256, conf.block.x);
-            if (f == .dense) {
+            s.log.last = f;
+            s.log.grid_x = conf.grid.x;
+            if (f == .bf16_m1 or f == .fp8_m1 or f == .scalar) {
+                try t.expectEqual(128, conf.block.x);
+                try t.expectEqual(1, conf.grid.y);
+                try t.expectEqual(7, a.n);
+                try t.expectEqual(1, a.values[5]);
+                try t.expectEqual(0, a.values[6]);
+            } else if (f == .dense) {
+                try t.expectEqual(256, conf.block.x);
                 try t.expectEqual(7, a.n);
                 try t.expectEqual(17, conf.grid.x);
                 try t.expectEqual((a.values[5] + 127) / 128, conf.grid.y);
-            } else if (f != .activation and f != .pointwise) try t.expect(conf.grid.x <= 128);
+            } else {
+                try t.expectEqual(256, conf.block.x);
+                if (f != .activation and f != .pointwise) try t.expect(conf.grid.x <= 128);
+            }
             s.log.args[s.log.n] = a.*;
             s.log.n += 1;
         }
@@ -135,8 +148,10 @@ test "Qwen4 lanes: CUDA prompt writes packed projections in one launch through t
     const backend = .{ .driver = &d, .stream = C.Stream{ .d = &d, .log = &log } };
     var kernel: @import("cuda_prompt.zig").Kernels(C) = undefined;
     kernel.project = .dense;
+    kernel.single = .{ .bf16_m1, .bf16_m1, .bf16_m1, .bf16_m1, .fp8_m1 };
+    kernel.scalar = .scalar;
     const none: C.DeviceBuffer = .{ .d = &d, .len = 0, .ptr = 0 };
-    const w = .{
+    const w: @import("model.zig").Model(Backend).Matrix = .{
         .params = core.weight_only.Params{ .rows = 1, .n = 513, .k = 2048, .group = 64, .format = .bf16, .scale_kind = .bf16 },
         .weight = C.DeviceBuffer{ .d = &d, .ptr = 1 << 28, .len = 513 * 2048 * 2 },
         .scales = none,
@@ -144,7 +159,7 @@ test "Qwen4 lanes: CUDA prompt writes packed projections in one launch through t
         .exl3_halves = 0,
     };
     const Tensor = @import("arena.zig").Arena(Backend).Tensor;
-    for ([_]usize{ 1, 15, 16, 17, 127, 128, 129, 512, 1024, 2048, 4096, 8192 }) |n| {
+    for ([_]usize{ 1, 2, 15, 16, 17, 127, 128, 129, 512, 1024, 2048, 4096, 8192 }) |n| {
         const x: Tensor = .{ .rows = n, .kind = .bf16, .width = 2048, .offset = 0, .buffer = .{ .d = &d, .ptr = 4096, .len = n * 4096 } };
         var y: Tensor = .{ .rows = n, .kind = .bf16, .width = 769, .offset = 16, .buffer = .{ .d = &d, .ptr = 1 << 27, .len = n * 1538 + 16 } };
         log.n = 0;
@@ -152,7 +167,9 @@ test "Qwen4 lanes: CUDA prompt writes packed projections in one launch through t
         try t.expectEqual(1, log.n);
         try t.expectEqual(y.buffer.ptr + 16 + 512, log.args[0].values[4]);
         try t.expectEqual(n, log.args[0].values[5]);
-        try t.expectEqual(769, log.args[0].values[6]);
+        try t.expectEqual(if (n == 1) C.Function.bf16_m1 else C.Function.dense, log.last);
+        try t.expectEqual(@as(u32, if (n == 1) 65 else 17), log.grid_x);
+        try t.expectEqual(@as(u64, if (n == 1) 0 else 769), log.args[0].values[6]);
         try t.expectError(error.Qwen4ProjectionShape, kernel.encode(backend, w, x, y, 257));
         y.allocation_bytes = n * 1538 - 1;
         try t.expectError(error.WeightOnlyBuffer, kernel.encode(backend, w, x, y, 256));
@@ -160,5 +177,21 @@ test "Qwen4 lanes: CUDA prompt writes packed projections in one launch through t
         y.buffer.ptr = x.buffer.ptr;
         try t.expectError(error.WeightOnlyAlias, kernel.encode(backend, w, x, y, 256));
         try t.expectEqual(1, log.n);
+    }
+    // Final head over just the last hidden row, including a nonzero input offset.
+    const x: Tensor = .{ .rows = 1, .kind = .bf16, .width = 2048, .offset = 2047 * 4096, .buffer = .{ .d = &d, .ptr = 4096, .len = 2048 * 4096 } };
+    const y: Tensor = .{ .rows = 1, .kind = .bf16, .width = 248320, .offset = 0, .buffer = .{ .d = &d, .ptr = 1 << 27, .len = 248320 * 2 } };
+    var head = w;
+    head.params.n = 248320;
+    inline for (.{ .bf16, .fp8, .f16 }, .{ C.Function.bf16_m1, C.Function.fp8_m1, C.Function.scalar }) |format, expected| {
+        head.params.format = format;
+        head.weight.len = 248320 * 2048 * (if (format == .fp8) 1 else 2);
+        log.n = 0;
+        try kernel.encode(backend, head, x, y, 0);
+        try t.expectEqual(1, log.n);
+        try t.expectEqual(expected, log.last);
+        try t.expectEqual(if (format == .bf16) 31040 else 62080, log.grid_x);
+        try t.expectEqual(x.buffer.ptr + x.offset, log.args[0].values[0]);
+        try t.expectEqual(y.buffer.ptr, log.args[0].values[4]);
     }
 }
