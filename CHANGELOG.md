@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next CUDA contiguous KV cache pooling (#8066):** Packs per-layer KV, indexer-key, and pooled-key caches into a single 256-byte-aligned block managed by a best-fit `Parts.kvs` pool, eliminating repeated `cuMemAlloc`/`cuMemFree` overhead on warm lane reuse (verified bit-exact on GB10, +1.1%–1.8% decode at 16K).
+
 - core(lane_host): batch per-round decoded status delivery (#8062). Thanks to @jayleaton.
 
 - Add opt-in lazily-loaded CUDA TFQ3 grouped 64-row MoE prefill and fused SwiGLU kernel image while preserving all default shipped TFQ3 kernels byte-identically.
