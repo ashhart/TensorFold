@@ -48,4 +48,5 @@ test "chat text cleanup: empty and non-text arrays keep empty content" {
 
 test {
     _ = @import("server_sse_test.zig");
+    _ = @import("server_stop_test.zig");
 }
