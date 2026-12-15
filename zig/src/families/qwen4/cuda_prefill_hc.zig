@@ -54,6 +54,40 @@ pub fn Adapter(comptime C: type) type {
             }
         };
 
+        pub fn branchNorm(g: anytype, f: C.Function, h: anytype, branch: @TypeOf(h), inj: @TypeOf(h), n: anytype, out: @TypeOf(h), eps: f32) !void {
+            if (!g.prompt_active or g.c.hidden != 2048 or g.c.streams != 4 or
+                !std.math.isFinite(eps) or eps <= 0) return error.Qwen4HcShape;
+            if (!n.prepared) return error.Qwen4NormNotPrepared;
+            var r = try Rows.init(g, h.rows);
+            r.count = h.rows;
+            try r.check(h, 8192, .bf16);
+            try r.check(branch, 2048, .bf16);
+            try r.check(inj, 4, .bf16);
+            try r.check(out, 8192, .bf16);
+            const views = [_]H{
+                try r.view(H, &h),                         try r.view(H, &branch), try r.view(H, &inj),
+                .{ .buffer = &n.buffer, .len = 8192 * 4 }, try r.view(H, &out),
+            };
+            var ptrs: [5]u64 = undefined;
+            var args: C.Args = .{};
+            for (views, 0..) |v, i| {
+                if (v.buffer.d != g.backend.stream.d) return error.Qwen4HcContext;
+                if (v.offset > v.buffer.len or v.len > v.buffer.len - v.offset) return error.Qwen4HcBuffer;
+                const ptr = try std.math.add(u64, v.buffer.ptr, v.offset);
+                if (ptr == 0 or ptr % @as(u64, if (i == 3) 4 else 2) != 0) return error.Qwen4HcAlignment;
+                const end = try std.math.add(u64, ptr, v.len);
+                for (0..i) |j| {
+                    if (j != 0 and i != 4) continue;
+                    if (ptr < ptrs[j] + views[j].len and ptrs[j] < end) return error.Qwen4HcAlias;
+                }
+                ptrs[i] = ptr;
+                args.add(ptr);
+            }
+            args.add(eps);
+            args.add(@as(c_int, @backingInt(g.rounding)));
+            try C.launch.launch(f, .{ .grid = .{ .x = @intCast(h.rows), .y = 4 }, .block = .{ .x = 256 } }, g.backend.stream, &args);
+        }
+
         pub fn hcNorm(g: anytype, n: anytype, x: anytype, sums: @TypeOf(x), y: @TypeOf(x), eps: f32) !void {
             if (!n.prepared) return error.Qwen4NormNotPrepared;
             var r = try Rows.init(g, x.rows);
