@@ -223,6 +223,7 @@ test {
     _ = @import("media_fetch.zig");
     _ = @import("videos.zig");
     _ = @import("stream_preflight_test.zig");
+    _ = @import("parallel_tool_order_test.zig");
     _ = @import("ids.zig");
     _ = @import("tool_call_ids_test.zig");
     _ = @import("tool_id_key.zig");

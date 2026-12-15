@@ -73,13 +73,14 @@ test "Flash Next positional tool results follow call IDs across arrival orders" 
         .sub_path = "chat_template.jinja",
         .data = "{% for m in messages %}{% if m.role == 'tool' %}<tool_response>{{ m.content }}</tool_response>{% endif %}{% endfor %}",
     });
+    try fixture.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_exp\"}" });
     var problem: []const u8 = "";
     const hf = try HfText.load(a, std.testing.io, fixture.path, null, a, &problem);
     defer hf.deinit();
     var script: Script = .{};
     const srv = try Server.init(a, std.testing.io, script.engine(), hf.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, null);
     defer srv.deinit();
-    srv.info.name = "flashnext-zig";
+    try std.testing.expectEqualStrings("lanes", srv.info.name); // the checkpoint, not the backend, decides
     var cx: errors.Cx = .{ .a = a };
     const prefix =
         \\[{"role":"user","content":"Read both files."},{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"read_file","arguments":{"path":"defaults.toml"}}},{"id":"b","type":"function","function":{"name":"read_file","arguments":{"path":"production.toml"}}}]},
