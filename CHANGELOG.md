@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **vulkan_tf TGA palette stride:** Read 15-bit TGA color-map entries at their exact 2-byte stride.
+
 - **Flash Next CUDA TP=2 verify:** Add opt-in shared draws across TP=2 verify groups with host tests.
 
 - **MLX Engine vision resize exactness:** Use round-half-to-even in `smartResizeQwen` (`engines/mlx_tf/src/image.zig`).
