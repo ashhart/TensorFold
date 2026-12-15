@@ -23,6 +23,14 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     const ple_run = b.addRunArtifact(ple_path);
     environment_step.dependOn(&ple_run.step);
     b.step("test-vulkan-ple-host", "Vulkan PLE default image, opt-in capabilities and ordered-sum source without a driver").dependOn(&ple_run.step);
+    const fl_comp = b.addWriteFiles();
+    _ = fl_comp.addCopyFile(b.path("zig/kernels/vulkan/finite_logits.comp"), "finite_logits.comp");
+    _ = fl_comp.addCopyFile(b.path("zig/kernels/vulkan/contract_controls_greedy.comp"), "contract_controls_greedy.comp");
+    const fl_sources = b.createModule(.{ .root_source_file = fl_comp.add("comp_sources.zig", "pub const finite_logits = @embedFile(\"finite_logits.comp\");\npub const contract_controls_greedy = @embedFile(\"contract_controls_greedy.comp\");\n") });
+    const fl_sg = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/finite_control_sg.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "vulkan_comp_sources", .module = fl_sources }} }) });
+    const fl_run = b.addRunArtifact(fl_sg);
+    environment_step.dependOn(&fl_run.step);
+    b.step("test-vulkan-finite-logits-sg-host", "Vulkan finite_logits and greedy control subgroup fold parity and source checks without a driver").dependOn(&fl_run.step);
     const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });
     const matvec_step = b.step("test-bf16-matvec-host", "BF16 one-row multi-output count parsing and launch grids");
     matvec_step.dependOn(&b.addRunArtifact(matvec).step);

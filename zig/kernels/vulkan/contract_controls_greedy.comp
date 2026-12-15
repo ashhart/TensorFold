@@ -3,6 +3,10 @@
 
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#ifdef SUBGROUP_FOLD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
 
 layout(local_size_x = 256) in;
 
@@ -25,6 +29,18 @@ void main() {
   float m = uintBitsToFloat(0xff800000u); // -inf
   for (uint i = thread; i < params.count; i += 256u)
     m = max(m, uintBitsToFloat(uint(input_data.values[row * params.count + i]) << 16u));
+#ifdef SUBGROUP_FOLD
+  float sg_m = subgroupMax(m);
+  if (subgroupElect()) block_max[gl_SubgroupID] = sg_m;
+  barrier();
+  if (gl_SubgroupID == 0u) {
+    float acc = uintBitsToFloat(0xff800000u);
+    for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize)
+      acc = max(acc, block_max[i]);
+    float total = subgroupMax(acc);
+    if (subgroupElect()) maxima_data.values[row] = total;
+  }
+#else
   block_max[thread] = m;
   barrier();
   for (uint stride = 128u; stride > 0u; stride >>= 1u) {
@@ -34,4 +50,5 @@ void main() {
   }
   if (thread == 0u)
     maxima_data.values[row] = block_max[0];
+#endif
 }
