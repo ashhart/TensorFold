@@ -33,6 +33,36 @@ pub const VisionConfig = struct {
         return self.hidden_size / self.num_heads;
     }
 
+    /// Refuses zero denominators, non-square grids, misaligned pooling, and u32/patch-size overflows.
+    pub fn hasValidGeometry(self: VisionConfig) bool {
+        if (self.kind == .none) return false;
+        if (self.hidden_size == 0 or self.intermediate_size == 0 or self.out_hidden_size == 0 or self.depth == 0) return false;
+        if (self.num_heads == 0 or self.patch_size == 0 or self.headDim() == 0) return false;
+        if (!std.math.isFinite(self.layer_norm_eps) or self.layer_norm_eps < 0.0) return false;
+        if (std.math.cast(u32, self.patch_size) == null) return false;
+        const p2 = std.math.mul(usize, self.patch_size, self.patch_size) catch return false;
+        _ = std.math.mul(usize, 3, p2) catch return false;
+
+        return switch (self.kind) {
+            .qwen35_vl => blk: {
+                if (self.temporal_patch_size == 0 or self.spatial_merge_size == 0) break :blk false;
+                const factor = std.math.mul(usize, self.patch_size, self.spatial_merge_size) catch break :blk false;
+                if (std.math.cast(u32, factor) == null) break :blk false;
+                const side = exactSquareRoot(self.num_position_embeddings) orelse break :blk false;
+                break :blk side > 0;
+            },
+            .gemma3_siglip => blk: {
+                if (self.image_size == 0 or std.math.cast(u32, self.image_size) == null) break :blk false;
+                if (self.image_size < self.patch_size or self.image_size % self.patch_size != 0) break :blk false;
+                const in_grid = self.image_size / self.patch_size;
+                const out_grid = exactSquareRoot(self.mm_tokens_per_image) orelse break :blk false;
+                if (out_grid == 0 or out_grid > in_grid or in_grid % out_grid != 0) break :blk false;
+                break :blk true;
+            },
+            .none => false,
+        };
+    }
+
     pub fn load(a: std.mem.Allocator, model_dir: []const u8) !?VisionConfig {
         const cfg_path = try std.fs.path.join(a, &.{ model_dir, "config.json" });
         defer a.free(cfg_path);
@@ -114,11 +144,18 @@ pub const VisionConfig = struct {
             if (std.math.cast(u32, getUsize(root, "eoi_token_index", out.vision_end_token_id))) |id| out.vision_end_token_id = id;
         }
 
-        if (out.num_heads == 0 or out.patch_size == 0) return null;
+        if (!out.hasValidGeometry()) return null;
 
         return out;
     }
 };
+
+fn exactSquareRoot(n: usize) ?usize {
+    if (n == 0) return null;
+    const s = std.math.sqrt(n);
+    const sq = std.math.mul(usize, s, s) catch return null;
+    return if (sq == n) s else null;
+}
 
 fn getUsize(obj: std.json.ObjectMap, key: []const u8, default: usize) usize {
     const v = obj.get(key) orelse return default;
