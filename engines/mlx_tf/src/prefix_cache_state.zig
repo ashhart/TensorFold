@@ -103,12 +103,17 @@ pub const PrefixCacheState = struct {
     /// Applies restore bookkeeping: truncates live_tokens to hit_len and drops deeper checkpoints.
     pub fn applyRestore(self: *PrefixCacheState, hit_idx: ?usize) u32 {
         if (hit_idx) |hi| {
-            const hit_len = self.checkpoints[hi].prefix_len;
-            for (self.checkpoints) |*cp| {
-                if (cp.valid and cp.prefix_len > hit_len) cp.valid = false;
+            if (hi < self.checkpoints.len) {
+                const cp = self.checkpoints[hi];
+                if (cp.valid and cp.prefix_len > 0 and cp.prefix_len <= self.live_tokens.items.len) {
+                    const hit_len = cp.prefix_len;
+                    for (self.checkpoints) |*slot| {
+                        if (slot.valid and slot.prefix_len > hit_len) slot.valid = false;
+                    }
+                    self.live_tokens.items.len = hit_len;
+                    return hit_len;
+                }
             }
-            self.live_tokens.items.len = @min(self.live_tokens.items.len, hit_len);
-            return hit_len;
         }
         self.invalidate();
         return 0;
@@ -117,12 +122,13 @@ pub const PrefixCacheState = struct {
     /// Appends tokens only after GPU prefill has actually populated their KV slots.
     pub fn commitPrefilled(self: *PrefixCacheState, tokens: []const u32) !void {
         if (tokens.len == 0) return;
+        errdefer self.invalidate();
         try self.live_tokens.appendSlice(self.a, tokens);
     }
 
     /// Selects save slot: matching prefix_len, empty slot, or shallowest slot other than global shortest.
     pub fn chooseSaveSlot(self: *const PrefixCacheState, prefix_len: u32) ?usize {
-        if (prefix_len == 0) return null;
+        if (prefix_len == 0 or self.checkpoints.len == 0) return null;
         for (self.checkpoints, 0..) |cp, i| {
             if (cp.valid and cp.prefix_len == prefix_len) return i;
         }
@@ -139,10 +145,10 @@ pub const PrefixCacheState = struct {
             }
         }
         var evict_idx: ?usize = null;
-        var evict_len: u32 = std.math.maxInt(u32);
+        var evict_len: u32 = 0;
         for (0..self.checkpoints.len) |i| {
             if (i == min_idx) continue;
-            if (self.checkpoints[i].prefix_len < evict_len) {
+            if (evict_idx == null or self.checkpoints[i].prefix_len < evict_len) {
                 evict_len = self.checkpoints[i].prefix_len;
                 evict_idx = i;
             }
@@ -151,6 +157,11 @@ pub const PrefixCacheState = struct {
     }
 
     pub fn recordCheckpoint(self: *PrefixCacheState, slot: usize, prefix_len: u32, next_tok: u32, has_next_tok: bool) void {
+        if (slot >= self.checkpoints.len) return;
+        if (prefix_len == 0) {
+            self.checkpoints[slot] = .{};
+            return;
+        }
         self.checkpoints[slot] = .{
             .valid = true,
             .prefix_len = prefix_len,
@@ -437,4 +448,74 @@ test "FX116R zero-step generation keeps exact cached state without allocating" {
     try testing.expectEqualSlices(u32, &prompt, st.live_tokens.items);
     const plan = try st.planPrefill(&prompt, false);
     try testing.expectEqual(@as(?u32, 42), plan.exact_next_tok);
+}
+
+test "prefix_cache_state: eviction preserves shortest slot even when non-shortest slots hold max u32" {
+    var st = try PrefixCacheState.init(testing.allocator, 3, 999);
+    defer st.deinit();
+
+    st.recordCheckpoint(0, 128, 11, true);
+    st.recordCheckpoint(1, std.math.maxInt(u32), 22, true);
+    st.recordCheckpoint(2, std.math.maxInt(u32), 33, true);
+
+    const victim = st.chooseSaveSlot(256).?;
+    try testing.expectEqual(@as(usize, 1), victim);
+    try testing.expect(st.checkpoints[0].valid and st.checkpoints[0].prefix_len == 128);
+}
+
+test "prefix_cache_state: applyRestore invalidates on out-of-bounds, invalid, or stale-length slots" {
+    var st = try PrefixCacheState.init(testing.allocator, 3, 999);
+    defer st.deinit();
+
+    try st.commitPrefilled(&.{ 1, 2, 3, 4 });
+    st.recordCheckpoint(0, 4, 99, true);
+    try testing.expectEqual(@as(u32, 0), st.applyRestore(99));
+    try testing.expectEqual(@as(usize, 0), st.live_tokens.items.len);
+    for (st.checkpoints) |cp| try testing.expect(!cp.valid);
+
+    try st.commitPrefilled(&.{ 1, 2, 3, 4 });
+    st.checkpoints[1] = .{ .valid = false, .prefix_len = 4, .next_tok = 7, .has_next_tok = true };
+    try testing.expectEqual(@as(u32, 0), st.applyRestore(1));
+    try testing.expectEqual(@as(usize, 0), st.live_tokens.items.len);
+
+    try st.commitPrefilled(&.{ 1, 2 });
+    st.recordCheckpoint(0, 5, 12, true);
+    try testing.expectEqual(@as(u32, 0), st.applyRestore(0));
+    try testing.expectEqual(@as(usize, 0), st.live_tokens.items.len);
+    for (st.checkpoints) |cp| try testing.expect(!cp.valid);
+}
+
+test "prefix_cache_state: recordCheckpoint ignores out-of-bounds slots and clears zero-length slots" {
+    var st = try PrefixCacheState.init(testing.allocator, 3, 999);
+    defer st.deinit();
+
+    st.recordCheckpoint(99, 128, 1, true);
+    st.recordCheckpoint(0, 0, 2, true);
+    st.recordCheckpoint(1, 128, 3, true);
+    st.recordCheckpoint(2, 512, 4, true);
+
+    try testing.expect(!st.checkpoints[0].valid);
+    try testing.expectEqual(@as(?usize, 0), st.chooseSaveSlot(1024));
+    try testing.expect(st.checkpoints[1].valid and st.checkpoints[1].prefix_len == 128);
+}
+
+test "prefix_cache_state: failed commitPrefilled invalidates stale cache state" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    var st = try PrefixCacheState.init(failing.allocator(), 2, 999);
+    defer st.deinit();
+
+    const p1 = [_]u32{ 10, 20, 30 };
+    try st.commitPrefilled(&p1);
+    st.recordCheckpoint(0, 3, 40, true);
+
+    const extra = try testing.allocator.alloc(u32, st.live_tokens.capacity + 1);
+    defer testing.allocator.free(extra);
+    @memset(extra, 55);
+    failing.fail_index = failing.alloc_index;
+    failing.resize_fail_index = failing.resize_index;
+
+    try testing.expectError(error.OutOfMemory, st.commitPrefilled(extra));
+    try testing.expect(failing.has_induced_failure);
+    try testing.expectEqual(@as(usize, 0), st.live_tokens.items.len);
+    for (st.checkpoints) |cp| try testing.expect(!cp.valid);
 }
