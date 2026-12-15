@@ -42,7 +42,8 @@ test "MTP on a pool lane: admission includes the target tap ring exactly once, p
     const run_with_tap = Cache.runBytes(&e, l.ringBytes());
     try t.expectEqual(run_without_tap + tap_bytes, run_with_tap);
     const paged = native.pagedLayout(&l, d.stream_bytes).?;
-    const table_bytes = ((d.capacity + native.window_rows + 255) / 256) * 4;
+    // the page table and (#2620) the lane's state table
+    const table_bytes = ((d.capacity + native.window_rows + 255) / 256) * 4 + @import("cuda_cache.zig").States.bytes(e.g);
     try t.expectEqual(table_bytes, paged.fixed_bytes);
     try t.expectEqual(run_with_tap, paged.run_bytes);
 }
