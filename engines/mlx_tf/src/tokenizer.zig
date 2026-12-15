@@ -383,9 +383,11 @@ pub const Tokenizer = struct {
         }
         const add_prefix = self.add_prefix_space and text[0] != ' ';
         const buf_cap = text.len + spaces * 2 + @as(usize, if (add_prefix) meta.len else 0);
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(a);
-        try buf.ensureTotalCapacity(a, buf_cap);
+        const small = buf_cap <= 128;
+        var stack_buf: [128]u8 = undefined;
+        var buf: std.ArrayList(u8) = if (small) std.ArrayList(u8).initBuffer(&stack_buf) else .empty;
+        defer if (!small) buf.deinit(a);
+        if (!small) try buf.ensureTotalCapacity(a, buf_cap);
         if (add_prefix) buf.appendSliceAssumeCapacity(meta);
         for (text) |c| {
             if (c == ' ') {
@@ -394,9 +396,10 @@ pub const Tokenizer = struct {
                 buf.appendAssumeCapacity(c);
             }
         }
-        var syms: std.ArrayList(bpe.Sym) = .empty;
-        defer syms.deinit(a);
-        try syms.ensureTotalCapacity(a, buf.items.len);
+        var stack_syms: [128]bpe.Sym = undefined;
+        var syms: std.ArrayList(bpe.Sym) = if (small) std.ArrayList(bpe.Sym).initBuffer(&stack_syms) else .empty;
+        defer if (!small) syms.deinit(a);
+        if (!small) try syms.ensureTotalCapacity(a, buf.items.len);
         var i: usize = 0;
         while (i < buf.items.len) {
             const clen = std.unicode.utf8ByteSequenceLength(buf.items[i]) catch 1;
