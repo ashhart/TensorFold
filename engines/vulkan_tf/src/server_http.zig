@@ -2,15 +2,147 @@
 const net = @import("server_net.zig").net;
 const std = @import("std");
 
-pub fn parseContentLength(headers: []const u8) usize {
+pub const HttpParseError = error{
+    InvalidRequestLine,
+    InvalidHeader,
+    ConflictingContentLength,
+    TransferEncodingNotSupported,
+    RequestTooLarge,
+};
+
+pub const RequestHead = struct {
+    method: []const u8,
+    target: []const u8,
+    path: []const u8,
+    version: []const u8,
+    content_length: usize,
+    header_end: usize,
+    total_bytes: usize,
+};
+
+fn isTokenChar(c: u8) bool {
+    return switch (c) {
+        '0'...'9', 'a'...'z', 'A'...'Z', '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' => true,
+        else => false,
+    };
+}
+
+fn parseDecimalUsize(raw: []const u8) HttpParseError!usize {
+    if (raw.len == 0) return error.InvalidHeader;
+    var val: usize = 0;
+    for (raw) |c| {
+        if (c < '0' or c > '9') return error.InvalidHeader;
+        val = std.math.mul(usize, val, 10) catch return error.RequestTooLarge;
+        val = std.math.add(usize, val, c - '0') catch return error.RequestTooLarge;
+    }
+    return val;
+}
+
+pub fn checkedTotalRequestBytes(header_end: usize, content_len: usize, max_bytes: usize) HttpParseError!usize {
+    const total = std.math.add(usize, header_end, content_len) catch return error.RequestTooLarge;
+    if (total > max_bytes) return error.RequestTooLarge;
+    return total;
+}
+
+fn parseHeaderLines(headers: []const u8, skip_request_line: bool) HttpParseError!usize {
+    var seen_cl = false;
+    var cl_val: usize = 0;
+    var line_idx: usize = 0;
     var it = std.mem.splitSequence(u8, headers, "\r\n");
-    while (it.next()) |line| {
-        if (line.len >= 15 and std.ascii.eqlIgnoreCase(line[0..15], "content-length:")) {
-            const val = std.mem.trim(u8, line[15..], " \t");
-            return std.fmt.parseInt(usize, val, 10) catch 0;
+    while (it.next()) |line| : (line_idx += 1) {
+        if (std.mem.indexOfAny(u8, line, "\r\n") != null) return error.InvalidHeader;
+        if (line.len == 0) {
+            if (line_idx == 0 and !skip_request_line) return 0;
+            return error.InvalidHeader;
+        }
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse {
+            if (line_idx == 0 and skip_request_line) continue;
+            return error.InvalidHeader;
+        };
+        if (line_idx == 0 and skip_request_line) continue;
+        const name = line[0..colon];
+        if (name.len == 0) return error.InvalidHeader;
+        for (name) |c| {
+            if (!isTokenChar(c)) return error.InvalidHeader;
+        }
+        if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
+            return error.TransferEncodingNotSupported;
+        }
+        if (std.ascii.eqlIgnoreCase(name, "content-length")) {
+            if (seen_cl) return error.ConflictingContentLength;
+            const raw_val = std.mem.trim(u8, line[colon + 1 ..], " \t");
+            cl_val = try parseDecimalUsize(raw_val);
+            seen_cl = true;
         }
     }
-    return 0;
+    return cl_val;
+}
+
+const RequestLine = struct { method: []const u8, target: []const u8, path: []const u8, version: []const u8 };
+
+fn parseRequestLine(first_line: []const u8) HttpParseError!RequestLine {
+    var parts = std.mem.splitScalar(u8, first_line, ' ');
+    const method = parts.next() orelse return error.InvalidRequestLine;
+    const target = parts.next() orelse return error.InvalidRequestLine;
+    const version = parts.next() orelse return error.InvalidRequestLine;
+    if (parts.next() != null) return error.InvalidRequestLine;
+
+    if (method.len == 0 or target.len == 0) return error.InvalidRequestLine;
+    for (method) |c| {
+        if (!isTokenChar(c)) return error.InvalidRequestLine;
+    }
+    for (target) |c| {
+        if (c <= 0x20 or c >= 0x7F) return error.InvalidRequestLine;
+    }
+    if (!std.mem.eql(u8, version, "HTTP/1.1") and !std.mem.eql(u8, version, "HTTP/1.0")) {
+        return error.InvalidRequestLine;
+    }
+
+    const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
+    return .{ .method = method, .target = target, .path = path, .version = version };
+}
+
+pub fn parseContentLengthChecked(headers: []const u8) HttpParseError!usize {
+    if (headers.len == 0) return 0;
+    const first_end = std.mem.indexOf(u8, headers, "\r\n") orelse headers.len;
+    const has_req_line = if (parseRequestLine(headers[0..first_end])) |_| true else |_| false;
+    return parseHeaderLines(headers, has_req_line);
+}
+
+pub fn parseContentLength(headers: []const u8) usize {
+    return parseContentLengthChecked(headers) catch 0;
+}
+
+pub fn parseRequestHead(raw: []const u8, max_bytes: usize) HttpParseError!?RequestHead {
+    const pos = std.mem.indexOf(u8, raw, "\r\n\r\n") orelse {
+        if (raw.len > max_bytes) return error.RequestTooLarge;
+        return null;
+    };
+    const header_end = std.math.add(usize, pos, 4) catch return error.RequestTooLarge;
+    if (header_end > max_bytes) return error.RequestTooLarge;
+
+    const head_bytes = raw[0..pos];
+    const line_end = std.mem.indexOf(u8, head_bytes, "\r\n") orelse head_bytes.len;
+    const first_line = head_bytes[0..line_end];
+    if (std.mem.indexOfAny(u8, first_line, "\r\n") != null) return error.InvalidRequestLine;
+
+    const line = try parseRequestLine(first_line);
+
+    const content_len = if (line_end < head_bytes.len)
+        try parseHeaderLines(head_bytes[line_end + 2 ..], false)
+    else
+        0;
+    const total_bytes = try checkedTotalRequestBytes(header_end, content_len, max_bytes);
+
+    return .{
+        .method = line.method,
+        .target = line.target,
+        .path = line.path,
+        .version = line.version,
+        .content_length = content_len,
+        .header_end = header_end,
+        .total_bytes = total_bytes,
+    };
 }
 
 pub fn sendError(sock: net.Socket, status: u16, err_type: []const u8, msg: []const u8) void {

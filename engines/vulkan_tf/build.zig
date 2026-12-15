@@ -6,7 +6,7 @@ pub fn build(b: *std.Build) void {
     const dynamic = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/batch_dynamic_test.zig"),
         .target = b.graph.host,
-        .optimize = .Debug,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
         .link_libc = true,
     }) }));
     b.step("test-dynamic-streams-host", "Dynamic scheduler and stream admission without a GPU").dependOn(&dynamic.step);
@@ -14,10 +14,10 @@ pub fn build(b: *std.Build) void {
     const server_http_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/server_http_test.zig"),
         .target = b.graph.host,
-        .optimize = .Debug,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
         .link_libc = true,
-    }) }));
-    b.step("test-server-http-host", "Verify single-write HTTP sendJson coalescing and wire-byte parity without a GPU").dependOn(&server_http_test.step);
+    }), .filters = &.{ "server_http_test", "server_receive_test", "server_request" } }));
+    b.step("test-server-http-host", "Check HTTP reception, framing, JSON guards and response wire bytes without a GPU").dependOn(&server_http_test.step);
 
     const sampler_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/sampler_safety_test.zig"),
@@ -35,7 +35,7 @@ pub fn build(b: *std.Build) void {
     }), .filters = &.{"tokenizer safety:"} }));
     b.step("test-tokenizer-safety-host", "Verify tokenizer.json id bounds, duplicate-id ownership, and OOM cleanup without a GPU").dependOn(&tokenizer_safety_test.step);
     const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
+    const optimize = if (host_safe) std.builtin.OptimizeMode.ReleaseSafe else b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
 
     const weights_moe_safety_mod = b.createModule(.{
         .root_source_file = b.path("src/weights_moe_safety_test.zig"),
@@ -193,6 +193,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&dynamic.step);
     test_step.dependOn(&sampler_safety_test.step);
     test_step.dependOn(&weights_moe_safety_run.step);
+    test_step.dependOn(&server_http_test.step);
     test_step.dependOn(&tests.step);
     test_step.dependOn(vision_step);
     const round_mod = b.createModule(.{ .root_source_file = b.path("src/ergo_round_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
