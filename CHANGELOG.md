@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **mlx_tf (#8205):** Fix tokenizer OOM double-free and duplicate-ID ownership; allocate replacement bytes before freeing prior slots. Thanks to @ashhart.
+
 - **Standalone `engines/vulkan_tf` native-32 exact vision norm barrier reduction (#8191):** vulkan_tf: preserve native wave32 vision norm topology
 
 
