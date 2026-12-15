@@ -18,6 +18,20 @@ pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const fixture_compile = @import("qwen4_ngram_fixture.zig").steps(b); // fails to compile if the device Gpu lacks EXL3
     @import("qwen4_projection_order.zig").steps(b);
+    // The Vulkan QSA PARTS loop's barrier-batching contract, pinned to the shader source.
+    const qsa_parts_files = b.addWriteFiles();
+    _ = qsa_parts_files.addCopyFile(b.path("zig/kernels/vulkan/qwen4_qsa.comp"), "qwen4_qsa.comp");
+    const qsa_parts_contract = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/vulkan/contract_qwen4_qsa_parts.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "qsa_shader", .module = b.createModule(.{
+            .root_source_file = qsa_parts_files.add("qsa_shader_source.zig", "pub const source = @embedFile(\"qwen4_qsa.comp\");"),
+        }) }},
+    }) });
+    const qsa_parts_step = b.step("test-qwen4-qsa-parts-contract-host", "The Vulkan Qwen4 QSA PARTS barrier batching and arithmetic order, pinned to the shader source");
+    qsa_parts_step.dependOn(&b.addRunArtifact(qsa_parts_contract).step);
+    parent.dependOn(qsa_parts_step);
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     core.addImport("lanes", b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host }));
