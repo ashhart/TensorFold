@@ -96,6 +96,7 @@ test {
     _ = @import("late_draft_test.zig");
     _ = @import("long_loop.zig");
     _ = @import("long_loop_test.zig");
+    _ = @import("adaptive_effort_test.zig");
     _ = @import("loop_stop_test.zig");
     _ = @import("handover_test.zig");
     _ = @import("forced_drain_test.zig");
