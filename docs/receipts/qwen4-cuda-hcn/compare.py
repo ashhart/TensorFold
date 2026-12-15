@@ -58,11 +58,17 @@ assert len(panels) == 8
 for mode in ("default", "fast"):
     for test in device[mode]["cold"].values():
         check(("Ultra", "cold", "1", test["size"]), [signature(test["row"])])
-for name in ("default-receipt.json", "perf-receipt.json"):
+current = {
+    "base": "8be65fdac93e839e708a3a51f50aa8adfe41ca14",
+    "head": "b6aea67e09ca3a0bf5fe8df93f1b149c3445fab7",
+}
+assert load("default-receipt.json")["exactness_sha256"] == load("perf-receipt.json")["exactness_sha256"]
+for name in ("original-default.json", "original-fast.json", "default-receipt.json", "perf-receipt.json"):
+    expected = device if name.startswith("original-") else current
     receipt = load(name)
     assert receipt["control"]["diverged"] and receipt["draft_check"]["equal"]
     for side in ("base", "head"):
-        assert receipt["git"][side + "_sha"] == device[side]
+        assert receipt["git"][side + "_sha"] == expected[side]
     for pair in receipt["prompts"].values():
         if pair.get("token_equal") is None:
             assert all("skipped" in pair[side] for side in ("base", "head"))
