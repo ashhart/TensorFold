@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan greedy negative-control subgroup fold:** Adds a capability-gated 1-barrier subgroup reduction variant for `contract_controls_greedy.comp` while keeping production finite scanning unchanged.
+
 - **Opt-in CUDA Gemma4 gated PLE gather foundation:** Adds a default-off gated PLE gather contract and host verifier with strict pre-open refusals pending device qualification.
 
 - **Standalone `engines/mlx_tf` safetensors & quantization bounds hardening (#8182):** mlx_tf: fix safetensors key/mmap leaks and checked shape
