@@ -383,6 +383,7 @@ pub const PFN_vkCmdPushConstants = @import("vk_vk_pipeline_executable_internal_r
 pub const PFN_vkCmdDispatch = @import("vk_vk_pipeline_executable_internal_representation_khr.zig").PFN_vkCmdDispatch;
 pub const PFN_vkCmdDispatchIndirect = @import("vk_vk_pipeline_executable_internal_representation_khr.zig").PFN_vkCmdDispatchIndirect;
 pub const PFN_vkCmdCopyBuffer = @import("vk_vk_pipeline_executable_internal_representation_khr.zig").PFN_vkCmdCopyBuffer;
+pub const PFN_vkCmdFillBuffer = @import("vk_pfn_vk_get_query_pool_results.zig").PFN_vkCmdFillBuffer;
 pub const PFN_vkCmdPipelineBarrier = @import("vk_vk_pipeline_executable_internal_representation_khr.zig").PFN_vkCmdPipelineBarrier;
 pub const PFN_vkCmdPipelineBarrier2 = @import("vk_vk_pipeline_executable_internal_representation_khr.zig").PFN_vkCmdPipelineBarrier2;
 pub const PFN_vkQueueSubmit = @import("vk_vk_pipeline_executable_internal_representation_khr.zig").PFN_vkQueueSubmit;

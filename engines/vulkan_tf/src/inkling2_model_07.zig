@@ -7,7 +7,6 @@ const Pipeline = gpu.Pipeline;
 const ceilDiv = kink2.ceilDiv;
 const ATTN_SPLIT_MAX_ROWS = @import("inkling2.zig").ATTN_SPLIT_MAX_ROWS;
 const DispatchConfig = @import("inkling2.zig").DispatchConfig;
-const DispatchEnv = @import("inkling2.zig").DispatchEnv;
 const FFN_INTERMEDIATE = @import("inkling2.zig").FFN_INTERMEDIATE;
 const HIDDEN_SIZE = @import("inkling2.zig").HIDDEN_SIZE;
 const Inkling2Model = @import("inkling2.zig").Inkling2Model;
@@ -67,7 +66,7 @@ pub fn forwardChunkOpts(self: *Inkling2Model, tokens: []const u32, opts: Forward
     const k_norm_ref = self.norm_buf.view(row_h_bytes);
     const v_norm_ref = self.norm_buf.view(2 * row_h_bytes);
 
-    const cfg = DispatchConfig.resolve(DispatchEnv.capture(), self.p.flags(), rows, pos0);
+    const cfg = DispatchConfig.resolve(self.dispatch_env, self.p.flags(), rows, pos0);
     self.cur_cfg = cfg;
     const has_dense_128_k64 = self.selectDense128K64Pipe() != null;
     const has_qk4_wmma_for_rows = if (rows >= 128)

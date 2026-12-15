@@ -5,6 +5,7 @@
 
 #include "experts.cuh"
 #include "common/fp_pairs.cuh"
+#include "common/l2_policy.cuh"
 
 namespace tf_fp8_experts {
 
@@ -143,15 +144,22 @@ __global__ void __launch_bounds__(PWARPS * 32, PMIN)
   constexpr int RW = PromptCfg<M, RT, CW>::RW;
   __shared__ uint4 sw[PSTAGES][CW][M * BLOCK4];
   __shared__ uint4 sx[PSTAGES][64][4];
+  const uint64_t x_pol = tf_common::l2_evict_last_policy();
+  const uint64_t w_stream = tf_common::l2_evict_first_policy();
   const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, gq = lane >> 2, t = lane & 3;
   const int cw = warp % CW, rw = warp / CW;
   const int groups = NB / CW;
-  const int units = __ldg(counts) * groups;
+  tf_common::pdl_wait();
+  const int n_it = __ldg(counts);
+  const int units = n_it * groups;
   const int SG = KG / PER_SCALE, NR = (NB * COLS) / 128;
+  bool launched = false;
   for (int unit = blockIdx.x; unit < units; unit += gridDim.x) {
     const int it = unit / groups, cg = unit - it * groups;
     const int e = __ldg(items + 3 * it), first = __ldg(items + 3 * it + 1), cnt = __ldg(items + 3 * it + 2);
     if (e == skip) continue;
+    const bool single = (it == 0 || __ldg(items + 3 * (it - 1)) != e) && (it + 1 >= n_it || __ldg(items + 3 * (it + 1)) != e);
+    const uint64_t w_pol = single ? w_stream : 0ull;
     const int cb = cg * CW + cw;
     const float* sc = scale + ((size_t)e * M * NR + (cb * COLS) / 128) * SG;
     int pr0[RT], pr1[RT];
@@ -176,11 +184,11 @@ __global__ void __launch_bounds__(PWARPS * 32, PMIN)
 #pragma unroll
       for (int c = 0; c < 2; ++c) {
         const int i = threadIdx.x + c * PWARPS * 32;
-        cp16(&sx[g % PSTAGES][i / 4][i % 4], xrow[c] + g * 32);
+        tf_common::cp16_l2(&sx[g % PSTAGES][i / 4][i % 4], xrow[c] + g * 32, true, x_pol);
       }
       for (int i = threadIdx.x; i < CW * M * BLOCK4; i += PWARPS * 32) {
         const int c = i / (M * BLOCK4), j = i % (M * BLOCK4);
-        cp16(&sw[g % PSTAGES][c][j], base + ((size_t)c * KG + g) * (M * BLOCK4) + j);
+        tf_common::cp16_l2(&sw[g % PSTAGES][c][j], base + ((size_t)c * KG + g) * (M * BLOCK4) + j, true, w_pol);
       }
     };
     __syncthreads();
@@ -252,12 +260,17 @@ __global__ void __launch_bounds__(PWARPS * 32, PMIN)
       }
     }
     cp_wait<0>();
+    if (unit + gridDim.x >= units) {
+      tf_common::pdl_launch();
+      launched = true;
+    }
     if (live) {
 #pragma unroll
       for (int r = 0; r < RT; ++r)
         epilogue<EPI, M, RT>(acc, r, out, N, cb * COLS + 2 * t, pr0[r], pr1[r], v0[r], v1[r], limit);
     }
   }
+  if (!launched) tf_common::pdl_launch();
 }
 
 // The instances fp8_experts_cuda and fp8_experts_prompt_cuda launch: SwiGLU gate-up, fp32 and bf16 down.

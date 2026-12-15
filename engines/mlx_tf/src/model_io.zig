@@ -23,7 +23,8 @@ pub const Methods = struct {
     pub fn prefill(self: *Model, prompt: []const u32, chunk_size: u32) !u32 {
         if (prompt.len == 0) return error.EmptyPrompt;
         if (@as(usize, self.pos) + prompt.len > self.max_context) return error.ContextLengthExceeded;
-        const cap = @min(chunk_size, self.max_rows);
+        const req = if (chunk_size == 0) self.prefillChunkSize() else chunk_size;
+        const cap = @min(req, self.max_rows);
         var offset: usize = 0;
         var next_tok: u32 = 0;
         while (offset < prompt.len) {
@@ -52,7 +53,8 @@ pub const Methods = struct {
         @memcpy(vis_buf.slice(u16, vis_embs.len), vis_embs);
         self.ctx.commitResidency();
 
-        const cap = @min(chunk_size, self.max_rows);
+        const req = if (chunk_size == 0) self.prefillChunkSize() else chunk_size;
+        const cap = @min(req, self.max_rows);
         const safe_toks = try self.a.alloc(u32, cap);
         defer self.a.free(safe_toks);
 

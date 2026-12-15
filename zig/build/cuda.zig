@@ -104,7 +104,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("ergo_contract.zig").targets(b, target, optimize, cuda, mods.core);
     const cli = b.createModule(.{ .root_source_file = b.path("zig/src/cli/cuda_main.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip });
     const native = engines(b, target, optimize, cuda, mods.core, mods.lanes, mods.nemotron, mods.heat, mods.qwen35, mods.qwen_vision);
-    for ([_]struct { []const u8, *std.Build.Module }{ .{ "cuda", cuda }, .{ "core", mods.core }, .{ "lanes", mods.lanes }, .{ "nemotron", mods.nemotron }, .{ "dory", native.engines.import_table.get("dory").? }, .{ "cluster", @import("cluster_cuda.zig").module(b, target, optimize, mods.lanes, mods.core, native.canon, native.verbs, native.fabric) }, .{ "ricursive_cuda", native.engines.import_table.get("ricursive_cuda").? } }) |m| cli.addImport(m[0], m[1]);
+    for ([_]struct { []const u8, *std.Build.Module }{ .{ "cuda", cuda }, .{ "core", mods.core }, .{ "lanes", mods.lanes }, .{ "nemotron", mods.nemotron }, .{ "dory", native.engines.import_table.get("dory").? }, .{ "cluster", @import("cluster_cuda.zig").module(b, target, optimize, mods.lanes, mods.core, native.canon, native.verbs, native.fabric) }, .{ "ricursive_cuda", native.engines.import_table.get("ricursive_cuda").? }, .{ "native_engines", native.engines } }) |m| cli.addImport(m[0], m[1]);
     cli.addOptions("build_options", build_options);
     const checkpoint_cli = checkpointCli(b, target, optimize, strip, native.engines, mods.core);
     cli.addImport("checkpoint_cli", checkpoint_cli);
@@ -305,6 +305,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
         step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path(root), .target = host }) })).step);
     // ReleaseSafe keeps every runtime check and takes seconds, not minutes (#2242).
     const cuda = runtime(b, host, .ReleaseSafe, &.{});
+    @import("cuda_decode_feedback.zig").steps(b, step, cuda);
     b.step("test-nccl-version-host", "Shared NCCL minimum without a communicator or GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"NCCL minimum:"} })).step);
     b.step("test-cuda-myelin-host", "CUDA Myelin's NVRTC options, launch specs and byte gate, with mocks: no GPU or NVRTC").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "nvrtc ", "cuda launch spec", "cuda myelin sandbox" } })).step);
     // H3's library opens its checkpoint with mmap: not Windows
@@ -450,6 +451,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("rows_host.zig").tests(b, native_modules.api, step);
     const native = native_modules.engines;
     b.step("test-cuda-product-dispatch-host", "CUDA pipeline and selected product refusals without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"cuda pipeline dispatch:"} })).step);
+    b.step("test-inkling2-cuda-capabilities-host", "Inkling grammar offer through the native host and server engine info").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Inkling grammar capability:"} })).step);
     const inkling_dflash2 = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{ "Inkling 2 Mini admits", "CUDA DFlash2 target compatibility" } }));
     b.step("test-inkling2-dflash2-host", "Inkling DFlash2 admission and loop-visit compatibility without devices").dependOn(&inkling_dflash2.step);
     b.step("test-glm-live-half-admission-host", "GLM disk admission with whole or live-half KDA images").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"GLM keeps its prompt states on disk"} })).step);

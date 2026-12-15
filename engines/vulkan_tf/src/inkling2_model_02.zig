@@ -133,7 +133,7 @@ pub fn sharedPrefixFingerprint(self: *const Inkling2Model) u64 {
         self.ctx.caps.vendor_id,  self.ctx.caps.device_id,     self.ctx.caps.driver_version, self.use_wmma,
         self.use_tfq3,            self.dspark_drafter != null,
     }) |value| key.update(std.mem.asBytes(&value));
-    const env = DispatchEnv.capture();
+    const env = self.dispatch_env;
     inline for (@typeInfo(DispatchEnv).@"struct".field_names) |name| {
         key.update(@field(env, name) orelse "");
         key.update("\x00");

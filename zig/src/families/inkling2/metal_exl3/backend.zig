@@ -159,7 +159,24 @@ pub const Metal = struct {
     }
 
     pub fn facts(self: *const Metal) lanes.Model {
-        return .{ .exact_width = st.window_rows, .gpu_tokens = true, .hidden_rows = true, .batch_rows = st.batch_rows, .mtp = false, .speculate = false, .speculate_early = false, .drafts = 1, .max_streams = self.options.streams, .streams_exact = true, .window_costs = self.costs[0..self.timed], .window_costs_lone = true, .shared_drafts = self.options.profile.shared_drafts, .copy_drafts = true };
+        return .{
+            .exact_width = st.window_rows,
+            .gpu_tokens = true,
+            .hidden_rows = true,
+            .batch_rows = st.batch_rows,
+            .mtp = false,
+            .speculate = false,
+            .speculate_early = false,
+            .drafts = 1,
+            .max_streams = self.options.streams,
+            .streams_exact = self.options.streams > 1,
+            .window_costs = self.costs[0..self.timed],
+            .window_costs_lone = true,
+            // Only lone windows are timed. Shared rounds can verify copies but cannot price head drafts.
+            .shared_heads = false,
+            .shared_drafts = self.options.profile.shared_drafts,
+            .copy_drafts = true,
+        };
     }
 
     pub fn prepareFn(ptr: *anyopaque, taps: []const u32) !void {

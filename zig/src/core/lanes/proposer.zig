@@ -15,9 +15,15 @@ pub const TextCodec = struct {
 pub const Proposer = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
+    /// require_majority's exception: a copy matching at least this many tokens keeps its rows (0: none does).
+    minority_match: u32 = 0,
 
     pub const VTable = struct {
         propose: *const fn (ptr: *anyopaque, context: []const u32, max_draft: i64) anyerror![]const u32,
+        /// Its copies yield in a shared round where fewer than half the streams ask for a majority (shared_copy.zig).
+        require_majority: bool = false,
+        /// A priced proposer's window in a shared round; null takes `propose`.
+        propose_shared: ?*const fn (*anyopaque, []const u32, i64) anyerror![]const u32 = null,
         propose_after: ?*const fn (ptr: *anyopaque, history: []const u32, tail: []const u32, max_draft: i64) anyerror![]const u32 = null,
         voted: ?*const fn (ptr: *anyopaque) bool = null,
         last_match: *const fn (ptr: *anyopaque) i64,
@@ -43,6 +49,12 @@ pub const Proposer = struct {
     pub fn eligible(p: Proposer, minimum: i64) bool {
         if (p.lastMatch() >= minimum) return true;
         return if (p.vtable.voted) |check| check(p.ptr) else false;
+    }
+
+    /// A priced proposer's window: its shared form in a shared round when it has one, else its own.
+    pub fn pricedWindow(p: Proposer, context: []const u32, limit: i64, alone: bool) ![]const u32 {
+        if (!alone) if (p.vtable.propose_shared) |shared| return shared(p.ptr, context, limit);
+        return p.propose(context, limit);
     }
 
     pub fn lastMatch(p: Proposer) i64 {

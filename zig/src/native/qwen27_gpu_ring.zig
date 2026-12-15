@@ -153,6 +153,7 @@ pub const State = struct {
     pub fn canAsyncQueue(b: *lb.Metal, s: *const lanes.Stream, slot: u32) bool {
         const r = b.runner;
         const vocab: u32 = @intCast(r.model.config.vocab);
+        if (r.path_b) |p| if (p.audit != null) return false;
         if (r.reduce != null or r.failed or r.active != null or r.pending_keep != null) return false;
         if (r.trace != null or r.model.ane != null or r.images != null or r.gdn.marks != null or r.capture_taps) return false;
         if (b.drafter(slot) != null or b.ringOf(slot) != null) return false;

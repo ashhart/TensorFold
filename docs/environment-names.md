@@ -10,8 +10,7 @@ padded and word values are refused. Its joint-round scope is described in [Envir
 ## How the list stays complete
 
 `python3 tools/zig/env_names.py` rebuilds the list from the source and fails when this page disagrees with it. It finds
-reads by the lookup call, not by the name's spelling, in the non-test sources under `zig/src` (test files, `test`
-blocks and comments skipped):
+reads by the lookup call, not by the name's spelling, in the non-test sources under `zig/src` (test files, `test` blocks and comments skipped):
 
 - `getenv` under any receiver (the C library's, `sys.getenv`, a family's own), the test runner's `testing.environ`,
   and `get` on an environment map (a value typed `Environ.Map` or `environment.Process`, or one unwrapped from it);
@@ -41,12 +40,6 @@ archives), so every host sees the same three release servers. It configures a se
 
 | Scope | Meaning |
 | --- | --- |
-| `TF_CUDA_HOST_WFE` | release, tool, test | other |
-| `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
-| `TF_VULKAN_BF16_ADD_FIX` | test | other |
-| `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
-| `TF_XPU_FAST_Q4` | tool, test | other |
-| `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `release` | A `tensorfold-native` server the `dist` archives ship: macOS arm64 and both Linux CUDA builds. |
 | `tool` | Another executable: the `tf-*` developer programs and runners, and any server no archive ships. |
 | `test` | Only test builds: test steps, the test runner's environment, or a function only a test build option calls (`forgetFail`, behind `-Dslide-test-hooks`). |
@@ -320,6 +313,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CUDA_DEVICE` | release, tool, test | other |
 | `TF_CUDA_HOST_WFE` | release, tool, test | other |
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
+| `TF_CUDA_PEER_FORCE_HOST` | release, tool, test | other, logs |
+| `TF_CUDA_PEER_TIMEOUT_MS` | release, tool, test | other, logs |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
 | `TF_CUDA_QWEN_PROMPT_STAGES2` | release, tool, test | other |
@@ -674,6 +669,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_TOP_K` | release, tool, test | other |
 | `TF_FLASHNEXT_TOP_P` | release, tool, test | other |
 | `TF_FLASHNEXT_TP` | release, tool, test | loads |
+| `TF_FLASHNEXT_TP_HOST_NAP` | release, tool, test | other |
 | `TF_FLASHNEXT_VERIFY_HOST_LOGITS` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_AHEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_ASYNC` | release, tool, test | other |
@@ -760,6 +756,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_SHARED` | release, tool, test | other |
 | `TF_GLM_SHARED_EXPERT` | release, tool, test | other |
 | `TF_GLM_STARTUP_WARMUP` | release, tool, test | other |
+| `TF_GLM_TFQ3_GROUPED_MOE` | release, tool, test | other |
 | `TF_GLM_VISION_FUSED` | release, tool, test | other |
 | `TF_GLM_VISION_HOST` | release, tool, test | other |
 | `TF_GLM_WIDE_EXPERT_TILE` | release, tool, test | other |
@@ -897,8 +894,11 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_Q27_PAIR_TRACE` | release, tool, test | logs |
 | `TF_Q27_PAIR_TRACE_EVERY` | release, tool, test | other |
 | `TF_Q27_PASS_PROFILE` | release, tool, test | logs |
+| `TF_Q27_PATH_AUDIT` | release, tool, test | logs-content |
+| `TF_Q27_PATH_B` | release, tool, test | other |
 | `TF_Q27_PATH_BOUND` | release, tool, test | other |
 | `TF_Q27_PATH_ROWS` | release, tool, test | other |
+| `TF_Q27_PATH_SHARE` | release, tool, test | other |
 | `TF_Q27_PHASE_TRACE` | release, tool, test | logs |
 | `TF_Q27_POCKET_OFF` | release, tool, test | other |
 | `TF_Q27_PROFILE` | release, tool, test | logs |
@@ -954,8 +954,10 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
+| `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN4_Q8_BACKBONE` | release, tool, test | other |
+| `TF_QWEN4_SSD_SPARSE_STATE` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
@@ -1076,13 +1078,16 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_TP_WORLD` | release, tool, test | other |
 | `TF_UOCR_GROUPED_PROMPT` | release, tool, test | other |
 | `TF_VULKAN_BF16_ADD_FIX` | tool, test | other |
+| `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_VULKAN_FINITE_LOGITS_SG` | tool, test | other |
+| `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_LFM3_KV_GROW` | tool, test | other |
+| `TF_X_DECODE_FEEDBACK` | release, tool, test | other |
 | `TF_X_DRAFT_ATTN_KV` | release, tool, test | other |
 | `TF_X_DRAFT_CACHE` | release, tool, test | writes, loads |
 | `TF_X_DRAFT_CACHE_DIR` | release, tool, test | writes, loads |

@@ -87,15 +87,29 @@ pub fn ropeCosSin(pos: u32, inv_freq: f32) [2]f32 {
     return .{ @floatCast(@cos(angle)), @floatCast(@sin(angle)) };
 }
 
+/// Fill `out[0 .. head_dim / 2]` with RoPE inverse frequencies once per model init.
+pub fn fillInvFreq(out: []f32, head_dim: usize, theta: f64) void {
+    const half = head_dim / 2;
+    std.debug.assert(out.len >= half);
+    for (out[0..half], 0..) |*f, i| f.* = invFreq(i, head_dim, theta);
+}
+
+/// Build the per-row cos/sin table using precomputed inverse frequencies (0-ULP identical to `ropeTable`).
+pub fn ropeTableWithInvFreq(out: [][2]f32, positions: []const u32, inv_freq: []const f32) void {
+    const half = inv_freq.len;
+    std.debug.assert(out.len >= positions.len * half);
+    for (positions, 0..) |pos, r| for (inv_freq, 0..) |f, i| {
+        out[r * half + i] = ropeCosSin(pos, f);
+    };
+}
+
 /// The per-row table ergo_qk_norm_interleaved_rope reads: each row's cos and sin for pairs 0 .. head_dim / 2.
 pub fn ropeTable(out: [][2]f32, positions: []const u32, head_dim: usize, theta: f64) void {
     const half = head_dim / 2;
     var inv: [256]f32 = undefined; // the frequencies once a call, not once a row
     std.debug.assert(half <= inv.len);
-    for (inv[0..half], 0..) |*f, i| f.* = invFreq(i, head_dim, theta);
-    for (positions, 0..) |pos, r| for (inv[0..half], 0..) |f, i| {
-        out[r * half + i] = ropeCosSin(pos, f);
-    };
+    fillInvFreq(inv[0..half], head_dim, theta);
+    ropeTableWithInvFreq(out, positions, inv[0..half]);
 }
 
 /// Interleaved-pair `(2i, 2i+1)` RoPE as the reference applies it: fp32 cos/sin, each product rounded, then summed.

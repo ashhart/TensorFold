@@ -21,6 +21,7 @@ const model_util = @import("model_util.zig");
 pub const buildSpliceEmbeddingsF32 = model_util.buildSpliceEmbeddingsF32;
 pub const transferToComputeBarrier = model_util.transferToComputeBarrier;
 pub const zeroBuffer = model_util.zeroBuffer;
+pub const zeroBuffers = model_util.zeroBuffers;
 
 pub const ModelConfig = cfg_mod.ModelConfig;
 pub const ModelWeights = w_mod.ModelWeights;
@@ -353,11 +354,13 @@ pub const Model = struct {
     }
 
     pub fn reset(self: *Model) !void {
-        if (self.gdn_conv_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.gdn_conv_buf);
-        if (self.gdn_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.gdn_state_buf);
-        if (self.mamba_conv_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.mamba_conv_state_buf);
-        if (self.mamba_ssm_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.mamba_ssm_state_buf);
-        if (self.short_conv_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.short_conv_state_buf);
+        try zeroBuffers(self.a, self.ctx, &.{
+            self.gdn_conv_buf,
+            self.gdn_state_buf,
+            self.mamba_conv_state_buf,
+            self.mamba_ssm_state_buf,
+            self.short_conv_state_buf,
+        });
         self.pos = 0;
     }
 
@@ -541,7 +544,6 @@ pub const Model = struct {
                 enc.setBuffer(tb, ti * self.taps_layer_stride, 1);
                 enc.setU32Pair(count, 0, 2);
                 enc.dispatchGroups(ceilDiv(count, kpack.CAST_WG_SIZE), 1, 1);
-                enc.barrier();
             }
         }
     }

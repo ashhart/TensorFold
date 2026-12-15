@@ -112,6 +112,8 @@ pub const Inkling2Model = struct {
     use_wmma: bool,
     use_tfq3: bool,
     cur_cfg: DispatchConfig = .{},
+    /// The VULKAN_TF_INK2_* dispatch switches, read once at init; each forward resolves from these, not 25 getenvs.
+    dispatch_env: @import("inkling2_01.zig").DispatchEnv = .{},
     pos: u32 = 0,
     has_logits: bool = false,
     logits_softcapped: bool = false,

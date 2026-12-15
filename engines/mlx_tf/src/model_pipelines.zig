@@ -14,6 +14,7 @@ pub const Pipelines = struct {
     mamba_lib: ?mtl.Library = null,
     moe_lib: ?mtl.Library = null,
     qk_m5_lib: ?mtl.Library = null,
+    qk_prefill_lib: ?mtl.Library = null,
     tfq3: ?Tfq3Pipes = null,
     tfq5: ?Tfq5Pipes = null,
     ergo: ?ErgoPipes = null,
@@ -22,7 +23,10 @@ pub const Pipelines = struct {
     qk_32: ?Pipeline = null,
     qk_48: ?Pipeline = null,
     qk_64: ?Pipeline = null,
+    qk_64_nosplit: ?Pipeline = null,
     moe_expert_qk16_batched: ?Pipeline = null,
+    moe_expert_qk64_batched: ?Pipeline = null,
+    moe_swiglu_qk64_batched: ?Pipeline = null,
     qmm_simd_8: Pipeline,
     qmm_simd_16: Pipeline,
     qmv_1: Pipeline,
@@ -117,11 +121,15 @@ pub const Pipelines = struct {
         const l_aff = try ctx.compileSource(shaders.affine_any, .fast);
 
         var qk_m5_lib: ?mtl.Library = null;
+        var qk_prefill_lib: ?mtl.Library = null;
         var qk_16: ?Pipeline = null;
         var qk_32: ?Pipeline = null;
         var qk_48: ?Pipeline = null;
         var qk_64: ?Pipeline = null;
+        var qk_64_nosplit: ?Pipeline = null;
         var moe_qk16: ?Pipeline = null;
+        var moe_qk64: ?Pipeline = null;
+        var moe_swiglu_qk64: ?Pipeline = null;
         var has_tensor_ops = false;
 
         if (!ctx.force_simd) {
@@ -136,7 +144,7 @@ pub const Pipelines = struct {
                     qk_32 = p32;
                     qk_48 = p48;
                     qk_64 = p64;
-                    if (arch == .nemotron_h) {
+                    if (arch == .nemotron_h or has_swiglu_moe) {
                         moe_qk16 = ctx.makePipeline(l_qk, "moe_expert_qk16_batched") catch null;
                     }
                     has_tensor_ops = true;
@@ -149,17 +157,31 @@ pub const Pipelines = struct {
                 }
             } else |_| {}
         }
+        if (has_tensor_ops and (owner_mod.Model.use_nosplit or owner_mod.Model.use_batched_moe)) {
+            if (ctx.compileSourceM4(shaders.qk_prefill, .fast)) |lib| {
+                qk_prefill_lib = lib;
+                qk_64_nosplit = ctx.makePipeline(lib, "qk_64_nosplit") catch null;
+                if (arch == .nemotron_h or has_swiglu_moe) {
+                    moe_qk64 = ctx.makePipeline(lib, "moe_expert_qk64_batched") catch null;
+                }
+                if (has_swiglu_moe) moe_swiglu_qk64 = ctx.makePipeline(lib, "moe_swiglu_qk64_batched") catch null;
+            } else |_| {}
+        }
         ctx.has_tensor_ops = has_tensor_ops;
 
         var p = Pipelines{
             .libs = .{ l_qku, l_norm, l_attn, l_mlp, l_sample, l_aff },
             .qk_m5_lib = qk_m5_lib,
+            .qk_prefill_lib = qk_prefill_lib,
             .has_tensor_ops = has_tensor_ops,
             .qk_16 = qk_16,
             .qk_32 = qk_32,
             .qk_48 = qk_48,
             .qk_64 = qk_64,
+            .qk_64_nosplit = qk_64_nosplit,
             .moe_expert_qk16_batched = moe_qk16,
+            .moe_expert_qk64_batched = moe_qk64,
+            .moe_swiglu_qk64_batched = moe_swiglu_qk64,
             .qmm_simd_8 = try ctx.makePipeline(l_qku, "qmm_simd_8"),
             .qmm_simd_16 = try ctx.makePipeline(l_qku, "qmm_simd_16"),
             .qmv_1 = try ctx.makePipeline(l_qku, "qmv_1"),
@@ -236,6 +258,9 @@ pub const Pipelines = struct {
             p.moe_gate_logits = try ctx.makePipeline(l_moe, "moe_gate_logits");
             p.moe_topk_select = try ctx.makePipeline(l_moe, "moe_topk_select");
             p.moe_expert_qmv = try ctx.makePipeline(l_moe, "moe_expert_qmv");
+            p.moe_bucket_tokens = try ctx.makePipeline(l_moe, "moe_bucket_tokens");
+            p.moe_expert_qmm_batched = try ctx.makePipeline(l_moe, "moe_expert_qmm_batched");
+            p.moe_gather_x_sums = try ctx.makePipeline(l_moe, "moe_gather_x_sums");
             if (arch == .nemotron_h) {
                 const l_mamba = try ctx.compileSource(shaders.mamba2, .fast);
                 p.mamba_lib = l_mamba;
@@ -245,9 +270,6 @@ pub const Pipelines = struct {
                 p.relu2_sums = try ctx.makePipeline(l_moe, "relu2_sums");
                 p.qmv_1_relu2 = try ctx.makePipeline(l_moe, "qmv_1_relu2");
                 p.moe_combine_shared = try ctx.makePipeline(l_moe, "moe_combine_shared");
-                p.moe_bucket_tokens = try ctx.makePipeline(l_moe, "moe_bucket_tokens");
-                p.moe_expert_qmm_batched = try ctx.makePipeline(l_moe, "moe_expert_qmm_batched");
-                p.moe_gather_x_sums = try ctx.makePipeline(l_moe, "moe_gather_x_sums");
             }
             if (has_swiglu_moe) {
                 p.moe_swiglu_gu_qk4 = try ctx.makePipeline(l_moe, "moe_swiglu_gu_qk4");
@@ -281,7 +303,10 @@ pub const Pipelines = struct {
         if (self.qk_32) |p| p.deinit();
         if (self.qk_48) |p| p.deinit();
         if (self.qk_64) |p| p.deinit();
+        if (self.qk_64_nosplit) |p| p.deinit();
         if (self.moe_expert_qk16_batched) |p| p.deinit();
+        if (self.moe_expert_qk64_batched) |p| p.deinit();
+        if (self.moe_swiglu_qk64_batched) |p| p.deinit();
         self.qmm_simd_8.deinit();
         self.qmm_simd_16.deinit();
         self.qmv_1.deinit();
@@ -366,6 +391,7 @@ pub const Pipelines = struct {
         if (self.moe_shared_gate_scalar) |p| p.deinit();
         if (self.moe_combine_swiglu) |p| p.deinit();
         if (self.qk_m5_lib) |l| l.deinit();
+        if (self.qk_prefill_lib) |l| l.deinit();
         if (self.gdn_lib) |l| l.deinit();
         if (self.mamba_lib) |l| l.deinit();
         if (self.moe_lib) |l| l.deinit();

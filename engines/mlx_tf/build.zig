@@ -1,14 +1,22 @@
-//! Build script for TensorFold `mlx_tf`:
-//! Builds the standalone `mlx_tf` CLI/server binary and `libmlxtf.dylib` C ABI shared library.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
+    const dynamic_mod = b.createModule(.{
+        .root_source_file = b.path("src/batch_dynamic_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const dynamic = b.addRunArtifact(b.addTest(.{ .root_module = dynamic_mod }));
+    b.step("test-dynamic-streams-host", "Dynamic scheduler and stream admission without a GPU").dependOn(&dynamic.step);
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
 
     const shaders_mod = b.createModule(.{
         .root_source_file = b.path("kernels/embed.zig"),
     });
+
+    dynamic_mod.addImport("shaders", shaders_mod);
 
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -117,7 +125,61 @@ pub fn build(b: *std.Build) void {
     const config_malformed_step = b.step("test-config-malformed-host", "Check config.json malformed-input handling without Metal");
     config_malformed_step.dependOn(&b.addRunArtifact(config_malformed_test).step);
 
+    const prefill = b.step("test-prefill-exact-host", "Prefill defaults, workspace bounds and Metal-free macOS object emission");
+    const prefill_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/prefill_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) }));
+    prefill.dependOn(&prefill_test.step);
+    const prefill_object = b.addObject(.{ .name = "prefill_compile", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/c_api.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    _ = prefill_object.getEmittedBin();
+    prefill.dependOn(&prefill_object.step);
+
+    const dynamic_cli = b.addObject(.{ .name = "dynamic-cli", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    _ = dynamic_cli.getEmittedBin();
+    b.step("check-dynamic-macos", "Compile standalone CLI, server and C ABI without frameworks").dependOn(&dynamic_cli.step);
+    b.top_level_steps.get("check-dynamic-macos").?.step.dependOn(&prefill_object.step);
+    const prefill_gpu_source = b.path("src/prefill_exact_gpu.zig");
+    const prefill_gpu_object = b.addObject(.{ .name = "prefill_gpu_compile", .root_module = b.createModule(.{
+        .root_source_file = prefill_gpu_source,
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    _ = prefill_gpu_object.getEmittedBin();
+    prefill.dependOn(&prefill_gpu_object.step);
+    const prefill_gpu_module = b.createModule(.{
+        .root_source_file = prefill_gpu_source,
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    });
+    prefill_gpu_module.linkSystemLibrary("objc", .{});
+    prefill_gpu_module.linkFramework("Metal", .{});
+    prefill_gpu_module.linkFramework("Foundation", .{});
+    const prefill_gpu = b.addRunArtifact(b.addExecutable(.{ .name = "prefill_exact_gpu", .root_module = prefill_gpu_module }));
+    if (b.option([]const u8, "prefill-model", "Local model directory for exact prefill GPU qualification")) |dir| prefill_gpu.addArg(dir);
+    b.step("prefill-exact-gpu", "Compare full logit/token traces against default prefill on an M5 with local model weights").dependOn(&prefill_gpu.step);
+
     const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&dynamic.step);
     test_step.dependOn(vision_step);
     test_step.dependOn(config_parse_step);
     test_step.dependOn(request_shape_step);
@@ -138,6 +200,30 @@ pub fn build(b: *std.Build) void {
     }) }));
     test_step.dependOn(&ergo_ref.step);
     b.step("test-ergo-ref-host", "Ergo's bf16 roundings in its reference math, without Metal").dependOn(&ergo_ref.step);
+
+    const suffix_idx_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/suffix_index_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }));
+    test_step.dependOn(&suffix_idx_run.step);
+    b.step("test-suffix-index-host", "Check O(1) epoch-stamped SuffixIndex reset and parity without Metal").dependOn(&suffix_idx_run.step);
+    const tree_steps = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tree_steps_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }));
+    test_step.dependOn(&tree_steps.step);
+    b.step("test-tree-steps-host", "Tree verify schedule bounds and base-exact schedules, without Metal").dependOn(&tree_steps.step);
+
+    const exact_accel = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/exact_accel_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }));
+    test_step.dependOn(&exact_accel.step);
+    const exact_accel_step = b.step("test-exact-accel-host", "Encoder cache, Ergo RoPE, overlap exactness, no Metal");
+    exact_accel_step.dependOn(&exact_accel.step);
 
     const st_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/safetensors.zig"),
@@ -180,6 +266,16 @@ pub fn build(b: *std.Build) void {
     }) });
     b.step("check-weights-loader", "Compile the actual Metal loader without linking frameworks").dependOn(&loader_check.step);
 
+    const model_check = b.addObject(.{ .name = "model-forward-check", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/model_compile_check.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    const model_check_step = b.step("check-model-macos", "Compile Metal 4 encoder, model forwards for macOS arm64");
+    model_check_step.dependOn(&model_check.step);
+
     const host_config = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/ergo_config_test.zig"),
         .target = b.graph.host,
@@ -200,6 +296,16 @@ pub fn build(b: *std.Build) void {
     const host_tok_run = b.addRunArtifact(host_tok);
     test_step.dependOn(&host_tok_run.step);
     b.step("test-tokenizer-host", "Check mlx_tf tokenizer without Metal").dependOn(&host_tok_run.step);
+
+    const host_pcache = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/prefix_cache_state.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) });
+    const host_pcache_run = b.addRunArtifact(host_pcache);
+    test_step.dependOn(&host_pcache_run.step);
+    b.step("test-prefix-cache-host", "Check HybridPrefixCache exact-hit, rollback, and eviction invariants without Metal").dependOn(&host_pcache_run.step);
 
     const test_tfq5_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5.zig"),

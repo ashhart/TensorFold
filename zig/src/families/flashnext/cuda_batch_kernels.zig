@@ -275,6 +275,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (k.tfq3 == null) {
                     var tk_mod = try cuda.tfq3.Kernels.load(d);
                     errdefer tk_mod.unload();
+                    if (try @import("sys").environment.read(bool, "TF_GLM_TFQ3_GROUPED_MOE", false)) try tk_mod.loadOpt(k.pdl);
                     const xrot_rows: usize = if (k.forms.tfq3_mma) blk: {
                         const chunks = @import("cuda_chunk.zig").NS(S);
                         const busy = chunks.chunkRows() catch state.default_chunk;

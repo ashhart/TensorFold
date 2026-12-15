@@ -108,6 +108,7 @@ pub const Drafter = struct {
     fn factsFn(ptr: *anyopaque) dr.Facts {
         const out = cast(ptr);
         return .{
+            .shared_heads = false,
             .depth = 2, // longer shared verification windows spend more target work on rejected proposals
             .step_ms = 0,
             .prior = &prior,
@@ -211,4 +212,29 @@ test "dspark streamBytes matches one stream's context rings, newest row, and par
     var ctx = try dspark.Context.init(drv, context);
     defer ctx.deinit();
     try std.testing.expectEqual(rec.bytes + dspark.Head.partialsPerStream(context), Drafter.streamBytes(context));
+}
+
+test "Mini DSpark startup: unpriced heads draft only lone rounds at one and four streams" {
+    const a = std.testing.allocator;
+    var target: @import("loop_backend.zig").Backend = undefined;
+    target.copy_drafts = true;
+    var draft: Drafter = undefined;
+    draft.context = 128;
+    var wrap: lanes.drafted.Drafted = .{ .gpa = a, .target = undefined, .drafter = draft.drafter() };
+    defer wrap.deinit();
+    for ([_]u32{ 1, 4 }) |streams| {
+        var model = wrap.facts(target.facts());
+        model.max_streams = streams;
+        try std.testing.expect(model.mtp and model.fixed_draft_block);
+        try std.testing.expect(!model.shared_heads);
+        try std.testing.expect(model.window_costs_lone and model.shared_costs.len == 0);
+        var config = try lanes.Config.init(a, model, engine.window_rows, engine.window_rows - 1);
+        defer config.deinit(a);
+        try config.checkSharedPrices();
+        try std.testing.expect(config.family_mtp and config.most_drafts > 0);
+        model.shared_heads = true;
+        var invalid = try lanes.Config.init(a, model, engine.window_rows, engine.window_rows - 1);
+        defer invalid.deinit(a);
+        try std.testing.expectError(error.UnpricedSharedDrafts, invalid.checkSharedPrices());
+    }
 }

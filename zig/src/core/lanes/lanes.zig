@@ -97,6 +97,7 @@ test {
     _ = @import("long_loop_test.zig");
     _ = @import("loop_stop_test.zig");
     _ = @import("handover_test.zig");
+    _ = @import("forced_drain_test.zig");
     _ = @import("open_first_test.zig");
     _ = @import("open_trace_test.zig");
     _ = @import("recorder_test.zig");
@@ -115,6 +116,7 @@ test {
     _ = @import("adaptive_depth_test.zig");
     _ = @import("json_copy_test.zig");
     _ = @import("shared_copy_test.zig");
+    _ = @import("path_b_admit_test.zig");
     _ = @import("drafted_grammar_test.zig");
     _ = @import("drafted_mask_hook_test.zig");
     _ = @import("windows_grammar_test.zig");

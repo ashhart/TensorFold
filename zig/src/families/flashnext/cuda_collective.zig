@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! One two-rank NCCL owner. Nonblocking initialization and collectives observe the control peer and a deadline.
+        //! Multi-rank (TP=2 or TP=4) NCCL owner; nonblocking init and collectives observe peers and deadlines.
         const std = @import("std");
         const cuda = @import("cuda");
         const wire = @import("cuda_rank_wire.zig");
@@ -20,6 +20,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             api: Advanced,
             comm: nccl.Comm = null,
             link: wire.Link,
+            extra_links: [wire.max_peers - 1]wire.Link = @splat(wire.Link.invalid),
+            extra_count: usize = 0,
             timeout_ms: u64,
             rank: usize = 0,
             world: usize = 2,
@@ -27,28 +29,49 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             round_graph: ?*@import("cuda_round_graph.zig").NS(S).Cache = null,
             roce: ?*cuda.roce.Gather = null,
 
-            /// `link` has completed the source/settings handshake; it stays owned by the caller.
+            /// `link` has completed the two-rank handshake; it stays owned by the caller.
             pub fn init(link: wire.Link, rank: usize, timeout_ms: u64) !Collective {
-                if (rank > 1 or timeout_ms == 0) return error.BadRank;
-                var c: Collective = .{ .lib = try nccl.Library.open(), .api = undefined, .link = link, .timeout_ms = timeout_ms, .rank = rank };
+                return initWorld(wire.Peers.single(link), 2, rank, timeout_ms);
+            }
+
+            /// Multi-rank (TP=2 or TP=4) NCCL initialization over authenticated peer links owned by the caller.
+            pub fn initWorld(peers: wire.Peers, world: usize, rank: usize, timeout_ms: u64) !Collective {
+                if ((world != 2 and world != 4) or rank >= world or timeout_ms == 0) return error.BadRank;
+                const want_links: usize = if (rank == 0) world - 1 else 1;
+                if (peers.len != want_links) return error.BadRank;
+                var c: Collective = .{
+                    .lib = try nccl.Library.open(),
+                    .api = undefined,
+                    .link = peers.fds[0],
+                    .extra_count = want_links - 1,
+                    .timeout_ms = timeout_ms,
+                    .rank = rank,
+                    .world = world,
+                };
+                for (0..c.extra_count) |i| c.extra_links[i] = peers.fds[i + 1];
                 errdefer c.lib.close();
                 try c.lib.requireSupportedVersion();
                 const info = @typeInfo(Advanced).@"struct";
                 inline for (info.field_names, info.field_types) |name, T| @field(c.api, name) = c.lib.lib.lookup(T, name) orelse return error.MissingSymbol;
-                var diag = cuda.p2p_report.begin(rank, 2);
+                var diag = cuda.p2p_report.begin(rank, world);
                 defer diag.end();
                 var id: nccl.UniqueId = undefined;
                 const until = wire.deadline(timeout_ms);
                 if (rank == 0) {
                     try c.lib.check(c.lib.api.ncclGetUniqueId(&id), "ncclGetUniqueId");
-                    try link.send(std.mem.asBytes(&id), until);
-                } else try link.receive(std.mem.asBytes(&id), until);
+                    for (peers.slice()) |l| try l.send(std.mem.asBytes(&id), until);
+                } else try peers.leader().receive(std.mem.asBytes(&id), until);
                 var config: nccl.Config = .{};
                 errdefer c.abort();
-                try c.submitted(c.api.ncclCommInitRankConfig(&c.comm, 2, id, @intCast(rank), &config));
+                try c.submitted(c.api.ncclCommInitRankConfig(&c.comm, @intCast(world), id, @intCast(rank), &config));
                 try c.wait(null, until);
                 cuda.p2p_report.afterInit(&diag, .{ .lib = &c.lib, .comm = c.comm }); // no driver here: no probe
                 return c;
+            }
+
+            fn checkPeers(c: *const Collective) !void {
+                try c.link.checkPeer();
+                for (c.extra_links[0..c.extra_count]) |l| try l.checkPeer();
             }
 
             pub fn abort(c: *Collective) void {
@@ -81,7 +104,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             fn wait(c: *Collective, stream: ?cuda.Stream, until: u64) !void {
                 errdefer c.abort();
                 while (true) {
-                    try c.link.checkPeer();
+                    try c.checkPeers();
                     if (wire.now() >= until) return error.RankTimeout;
                     var state: nccl.Result = 0;
                     try c.lib.check(c.api.ncclCommGetAsyncError(c.comm, &state), "ncclCommGetAsyncError");
@@ -108,8 +131,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Small gathers and FP32 sums up to `max_bytes` use direct RoCE writes when every rank reaches its peer.
             pub fn openRoce(c: *Collective, gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: cuda.Stream, max_bytes: usize) !void {
                 if (c.failed or c.comm == null) return error.RankDisconnected;
-                if (c.roce != null) return;
+                if (c.roce != null or try cuda.peer_fabric_policy.forceHost()) return;
                 c.roce = try cuda.roce.Gather.initOver(gpa, io, d, c, stream, cuda.roce.wanted(c.world), max_bytes);
+                if (c.roce) |r| try cuda.peer_fabric_roce.verify(d, &c.lib, c.comm, c.rank, c.world, r);
             }
 
             /// Host-value all-gather over the nonblocking NCCL communicator (used by RoCE QP metadata exchange).
@@ -121,7 +145,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 defer dev.free();
                 errdefer c.abort();
                 try dev.uploadAsync(c.rank * size, std.mem.asBytes(&mine), stream.handle);
-                try c.link.checkPeer();
+                try c.checkPeers();
                 try c.submitted(c.lib.api.ncclAllGather(dev.ptr + c.rank * size, dev.ptr, size, .u8, c.comm, stream.handle));
                 try c.wait(null, wire.deadline(c.timeout_ms));
                 try c.finish(stream);
@@ -131,7 +155,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn benchmarkShape(c: *Collective) !nccl.Shape {
                 if (c.failed or c.comm == null) return error.RankDisconnected;
                 const actual = try c.lib.shape(c.comm);
-                if (actual.world != 2) return error.BadRank;
+                if (actual.world != c.world) return error.BadRank;
                 return actual;
             }
 
@@ -143,7 +167,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 defer dev.free();
                 errdefer c.abort();
                 try dev.uploadAsync(shape.rank * size, std.mem.asBytes(&mine), stream.handle);
-                try c.link.checkPeer();
+                try c.checkPeers();
                 try c.submitted(c.lib.api.ncclAllGather(dev.ptr + shape.rank * size, dev.ptr, size, .u8, c.comm, stream.handle));
                 try c.wait(null, wire.deadline(c.timeout_ms));
                 try c.finish(stream);
@@ -173,7 +197,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     }
                 }
                 errdefer c.abort();
-                try c.link.checkPeer();
+                try c.checkPeers();
                 try c.submitted(c.lib.api.ncclAllGather(local, out, count, dtype, c.comm, stream.handle));
                 try c.wait(null, wire.deadline(c.timeout_ms));
             }
@@ -181,7 +205,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn broadcast(c: *Collective, stream: cuda.Stream, values: u64, bytes: usize) !void {
                 if (c.failed or c.comm == null) return error.RankDisconnected;
                 errdefer c.abort();
-                try c.link.checkPeer();
+                try c.checkPeers();
                 try c.submitted(c.lib.api.ncclBroadcast(values, values, bytes, .u8, 0, c.comm, stream.handle));
                 try c.wait(null, wire.deadline(c.timeout_ms));
             }
@@ -195,7 +219,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (try g.sumF32(stream.handle, values, count * 4)) return;
                 }
                 errdefer c.abort();
-                try c.link.checkPeer();
+                try c.checkPeers();
                 try c.submitted(c.lib.api.ncclAllReduce(values, values, count, .f32, .sum, c.comm, stream.handle));
                 try c.wait(null, wire.deadline(c.timeout_ms));
             }
@@ -205,7 +229,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (c.failed or c.comm == null) return error.RankDisconnected;
                 if (count == 0) return;
                 errdefer c.abort();
-                try c.link.checkPeer();
+                try c.checkPeers();
                 try c.submitted(c.api.ncclReduceScatter(values, values + c.rank * count * 4, count, .f32, .sum, c.comm, stream.handle));
                 try c.wait(null, wire.deadline(c.timeout_ms));
             }

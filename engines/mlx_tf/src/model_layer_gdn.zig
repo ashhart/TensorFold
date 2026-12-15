@@ -34,15 +34,16 @@ pub fn layerGdn(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.L
     const state_ref = self.gdn_state_buf.view(f.lin_idx * self.gdn_state_stride);
     const hist_ref = self.gdn_hist_buf.view(f.lin_idx * self.gdn_hist_stride);
     const hist_alt_ref = self.gdn_hist_alt_buf.view(f.lin_idx * self.gdn_hist_stride);
-    // When not committing immediately (speculative verify) or capturing tape, each linear layer gets its own slice;
-    // when committing immediately without tape capture, reuse slice 0 to stay hot in SLC!
-    const vbase = (if (commit_immediately and !self.tape_capture) 0 else f.lin_idx) * self.gdn_vl.layer_stride;
-    const q_ref = self.gdn_verify_buf.view(vbase + self.gdn_vl.q_off);
-    const k_ref = self.gdn_verify_buf.view(vbase + self.gdn_vl.k_off);
-    const v_ref = self.gdn_verify_buf.view(vbase + self.gdn_vl.v_off);
-    const dec_ref = self.gdn_verify_buf.view(vbase + self.gdn_vl.decay_off);
-    const mix_ref = self.gdn_verify_buf.view(vbase + self.gdn_vl.mix_off);
-    const qkv_save_ref = self.gdn_verify_buf.view(vbase + self.gdn_vl.qkv_off);
+    const prefill = commit_immediately and !self.tape_capture;
+    const gdn_buf = if (prefill) self.gdn_prefill_buf else self.gdn_verify_buf;
+    const gdn_lay = if (prefill) self.gdn_pf_vl else self.gdn_vl;
+    const vbase = if (prefill) 0 else f.lin_idx * gdn_lay.layer_stride;
+    const q_ref = gdn_buf.view(vbase + gdn_lay.q_off);
+    const k_ref = gdn_buf.view(vbase + gdn_lay.k_off);
+    const v_ref = gdn_buf.view(vbase + gdn_lay.v_off);
+    const dec_ref = gdn_buf.view(vbase + gdn_lay.decay_off);
+    const mix_ref = gdn_buf.view(vbase + gdn_lay.mix_off);
+    const qkv_save_ref = gdn_buf.view(vbase + gdn_lay.qkv_off);
     f.lin_idx += 1;
 
     self.dispatchQk(enc, self.normed_buf.view(0), lw.linear.in_proj_all, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);

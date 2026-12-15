@@ -566,7 +566,7 @@ pub fn forward(d: anytype, s: *Spine, items: []const dr.Hold, contexts: []const 
     const rows = items.len * (c.block - 1);
     const b = bufs(c, d.frame_streams, d.ds);
     const st = d.staged.bytes;
-    try frame.stage(c, items, contexts, st);
+    try frame.stage(c, d.tree_nodes, items, contexts, st);
     for (contexts) |ctx| {
         ctx.held_n = 0;
         ctx.grown = 0;

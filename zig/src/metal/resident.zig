@@ -40,13 +40,23 @@ pub fn Owner(comptime Metal: type) type {
 
         /// As holdUnder, invoking an optional host first-touch hook before requestResidency() wires the set.
         pub fn holdUnderWithPreTouch(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, work: mtl.Queue, buffers: []const mtl.Buffer, name: []const u8, limit: ?u64, pre_touch: ?PreTouch) !?Self {
+            return holdBounded(gpa, io, device, work, buffers, name, limit, null, pre_touch);
+        }
+
+        /// As holdUnder, also inside the GPU's recommended working set (unread: no such bound) for every later join.
+        pub fn holdWithin(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, work: mtl.Queue, buffers: []const mtl.Buffer, name: []const u8, limit: ?u64) !?Self {
+            const working: u64 = device.maxWorkingSet();
+            return holdBounded(gpa, io, device, work, buffers, name, limit, if (working > 0) working else null, null);
+        }
+
+        fn holdBounded(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, work: mtl.Queue, buffers: []const mtl.Buffer, name: []const u8, limit: ?u64, working: ?u64, pre_touch: ?PreTouch) !?Self {
             var parts: Weights.Split = .{};
             errdefer parts.deinit();
             const want = Weights.Split.countFor(buffers, mtl.ResidencySet.totalRam());
             while (parts.n < want) : (parts.n += 1) parts.sets[parts.n] = try device.residencySet(buffers.len + 1);
             const scratch = try device.buffer(64, mtl.ResourceOptions.shared);
             errdefer scratch.deinit();
-            var held = try Weights.initUnder(gpa, io, parts, buffers, scratch, name, mtl.ResidencySet.totalRam(), limit) orelse {
+            var held = try Weights.initWithin(gpa, io, parts, buffers, scratch, name, mtl.ResidencySet.totalRam(), limit, working) orelse {
                 scratch.deinit();
                 parts.deinit();
                 return null;
@@ -249,6 +259,7 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
         name: []const u8,
         ram: ?u64,
         limit: ?u64 = null,
+        working: ?u64 = null, // the GPU's recommended working set: an attached set is required by every submission
         bytes: u64 = 0, // the parts' buffers and those waiting to join them: what the bound counts
         members: std.AutoHashMapUnmanaged(usize, Member) = .empty,
         joining: std.ArrayList(Buf) = .empty, // added and committed at the next flush, never during a request
@@ -261,13 +272,17 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
 
         /// A family-selected ceiling applies at creation and to every later join.
         pub fn initUnder(gpa: std.mem.Allocator, io: std.Io, parts: Split, buffers: []const Buf, extra: Buf, name: []const u8, ram: ?u64, limit: ?u64) !?Self {
-            var h: Self = .{ .gpa = gpa, .io = io, .parts = parts, .name = name, .ram = ram, .limit = limit };
+            return initWithin(gpa, io, parts, buffers, extra, name, ram, limit, null);
+        }
+
+        /// As initUnder, with the GPU's working set (null: unread) bounding creation and every later join too.
+        pub fn initWithin(gpa: std.mem.Allocator, io: std.Io, parts: Split, buffers: []const Buf, extra: Buf, name: []const u8, ram: ?u64, limit: ?u64, working: ?u64) !?Self {
+            var h: Self = .{ .gpa = gpa, .io = io, .parts = parts, .name = name, .ram = ram, .limit = limit, .working = working };
             errdefer h.members.deinit(gpa);
             try h.members.ensureTotalCapacity(gpa, @intCast(buffers.len + 1));
             for (buffers) |b| h.remember(b);
             h.remember(extra);
-            if (!runtime.ResidencySet.fitsUnder(0, h.bytes, ram, limit)) {
-                runtime.ResidencySet.refusedUnder(name, 0, h.bytes, ram, limit);
+            if (!h.admits(0, h.bytes)) {
                 h.members.deinit(gpa);
                 return null;
             }
@@ -275,6 +290,17 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
             h.place(extra);
             h.commitParts();
             return h;
+        }
+
+        /// `more` bytes beside `held` inside every bound; a refusal is logged against the bound it passes.
+        fn admits(h: *const Self, held: u64, more: u64) bool {
+            if (!runtime.ResidencySet.fitsUnder(held, more, h.ram, h.limit)) {
+                runtime.ResidencySet.refusedUnder(h.name, held, more, h.ram, h.limit);
+                return false;
+            }
+            if (runtime.ResidencySet.fitsWorking(held, more, h.working)) return true;
+            runtime.ResidencySet.refusedWorking(h.name, held, more, h.working.?);
+            return false;
         }
 
         /// Commit the changed parts, counting each real set commit for an opt-in trace.
@@ -309,10 +335,7 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
                 if (!entry.found_existing) more +|= b.length();
             };
             if (more == 0) return true;
-            if (!runtime.ResidencySet.fitsUnder(h.bytes, more, h.ram, h.limit)) {
-                runtime.ResidencySet.refusedUnder(h.name, h.bytes, more, h.ram, h.limit);
-                return false;
-            }
+            if (!h.admits(h.bytes, more)) return false;
             h.members.ensureUnusedCapacity(h.gpa, unique.count()) catch return false;
             h.joining.ensureUnusedCapacity(h.gpa, unique.count()) catch return false;
             for (buffers) |b| {
@@ -563,6 +586,7 @@ test "an explicit residency ceiling keeps the margin, RAM backstop and overflow 
 
 test {
     _ = @import("resident_parts_test.zig");
+    _ = @import("resident_working_test.zig");
 }
 
 pub const Streams = @import("stream_resident.zig").Streams;

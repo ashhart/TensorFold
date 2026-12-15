@@ -22,6 +22,7 @@ pub const modelopt_experts = @import("cuda_modelopt_experts.zig").NS(served);
 pub const moe_native = @import("cuda_moe_native.zig").NS(served);
 /// A prompt pass's expert exchange at --tp 2, which the two-rank device test runs against the all-reduce.
 pub const moe_exchange = @import("cuda_moe_exchange.zig").NS(served);
+pub const tp_plan = @import("cuda_tp_plan.zig").NS(served);
 pub const hc = @import("cuda_hc.zig");
 pub const draft_affine = @import("cuda_draft_affine.zig");
 pub const qmm = @import("cuda_qmm.zig");
@@ -506,6 +507,7 @@ test {
     _ = @import("cuda_rank_memory.zig").NS(served);
     _ = @import("cuda_rank_wire.zig");
     _ = @import("cuda_moe_exchange.zig").NS(served);
+    _ = @import("cuda_tp4_test.zig").NS(served);
     _ = @import("cuda_modelopt_experts.zig").NS(served);
     _ = @import("cuda_modelopt_threads.zig").NS(served);
     _ = row_path;

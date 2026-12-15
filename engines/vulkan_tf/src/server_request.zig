@@ -106,16 +106,8 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
     switch (v) {
         .null => try out.appendSlice(a, "null"),
         .bool => |b| try out.appendSlice(a, if (b) "true" else "false"),
-        .integer => |i| {
-            var nb: [32]u8 = undefined;
-            const s = std.fmt.bufPrint(&nb, "{d}", .{i}) catch unreachable;
-            try out.appendSlice(a, s);
-        },
-        .float => |f| {
-            var nb: [48]u8 = undefined;
-            const s = std.fmt.bufPrint(&nb, "{d}", .{f}) catch unreachable;
-            try out.appendSlice(a, s);
-        },
+        .integer => |i| try out.print(a, "{d}", .{i}),
+        .float => |f| try out.print(a, "{d}", .{f}),
         .number_string => |ns| try out.appendSlice(a, ns),
         .string => |s| {
             try out.append(a, '"');

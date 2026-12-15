@@ -10,6 +10,10 @@ const images = @import("images.zig");
 const audio = @import("audio.zig");
 const Server = @import("server.zig").Server;
 const Value = json.Value;
+
+test {
+    _ = @import("audio_literal_test.zig");
+}
 const Cx = errors.Cx;
 
 /// With image input, `ids` holds each image's tokens, `images` the images and `cache_key` the prompt the cache matches.
@@ -40,7 +44,7 @@ pub fn renderRequest(srv: *Server, cx: *Cx, messages: Value, tools: []const Valu
 
 /// `renderRequest`, and with `starts` the token where each message the template renders begins (sorted, past 0).
 pub fn renderStarts(srv: *Server, cx: *Cx, messages: Value, tools: []const Value, thinking: bool, effort: ?[]const u8, generation: bool, require_off: bool, starts: ?*[]const u32) errors.Refused![]const u32 {
-    const normalized = try templateMessages(srv, cx, messages);
+    const normalized = try templateMessages(srv, cx, messages, tools);
     var problem: []const u8 = "";
     const options = renderOptions(srv, cx, tools, thinking, effort, generation);
     const rendered = render(srv, cx.a, normalized, options, &problem, starts) catch |e| switch (e) {
@@ -72,11 +76,11 @@ pub fn renderStarts(srv: *Server, cx: *Cx, messages: Value, tools: []const Value
 }
 
 /// The messages as this template reads them: normalized for it, with call arguments as objects (not Kimi's).
-pub fn templateMessages(srv: *Server, cx: *Cx, messages: Value) errors.Refused!Value {
+pub fn templateMessages(srv: *Server, cx: *Cx, messages: Value, tools: []const Value) errors.Refused!Value {
     const messages_in = if (srv.text.vtable.format == .kimi) messages else try messages_mod.normalizeWith(cx, messages, srv.late_system, srv.needs_user_after_tool, srv.media());
     const normalized = if (srv.text.vtable.format == .kimi or srv.text.native_deepseek) messages_in else try messages_mod.toolArguments(cx, messages_in);
-    // Flash Next's positional tool_response blocks carry no call IDs.
-    if (std.mem.eql(u8, srv.info.name, "flashnext-zig") and normalized == .array)
+    // Flash Next's positional tool_response blocks carry no call IDs, on every backend; tools pick the render mode
+    if (srv.text.positionalResults(tools.len > 0) and normalized == .array)
         try messages_mod.orderParallelResults(cx.a, normalized.array);
     return normalized;
 }
@@ -151,8 +155,10 @@ fn render(srv: *Server, a: std.mem.Allocator, messages: Value, options_: model_t
     var options = options_;
     if (starts != null) options.message_starts = &bytes;
     // audio input: the messages the chat template renders (audio.zig)
-    const view = if (srv.info.audio) |o| try audio.forTemplate(a, messages, o.locator) else messages;
-    var rendered = try srv.text.render(a, view, options, problem);
+    const literal = try @import("audio_literal.zig").prepare(a, messages, if (srv.info.audio) |o| o.locator else "", srv.text, options);
+    const view = if (srv.info.audio) |o| try audio.forTemplate(a, literal.messages, o.locator) else messages;
+    var rendered = try literal.restore(a, try srv.text.render(a, view, options, problem));
+    if (literal.marker != null) bytes = &.{};
     if (srv.info.vision) |v| if (v.video) |o| if (o.video_text.len > 0) {
         const word = try srv.text.tokenString(a, o.video_token);
         rendered = try rendered.replaceTemplate(a, o.video_text, word);
@@ -165,7 +171,9 @@ fn render(srv: *Server, a: std.mem.Allocator, messages: Value, options_: model_t
 
 /// The template's text for `messages`; with image input, a marker the text spells is ordinary text (images.zig).
 pub fn renderText(srv: *Server, a: std.mem.Allocator, messages: Value, options: model_text.RenderOptions, problem: *[]const u8) model_text.Error!model_text.Rendered {
-    var rendered = try srv.text.render(a, messages, options, problem);
+    const literal = try @import("audio_literal.zig").prepare(a, messages, if (srv.info.audio) |o| o.locator else "", srv.text, options);
+    const view = if (srv.info.audio) |o| try audio.forTemplate(a, literal.messages, o.locator) else messages;
+    var rendered = try literal.restore(a, try srv.text.render(a, view, options, problem));
     if (srv.info.vision) |v| if (v.video) |o| if (o.video_text.len > 0) {
         const word = try srv.text.tokenString(a, o.video_token);
         rendered = try rendered.replaceTemplate(a, o.video_text, word);

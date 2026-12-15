@@ -38,11 +38,30 @@ pub inline fn compositeAlphaWhite(c: u8, alpha: u8) u8 {
     return @intCast(num / 255);
 }
 
+fn decodeBase64Payload(a: std.mem.Allocator, payload: []const u8, url_safe: bool) ![]u8 {
+    if (url_safe) {
+        const dec_len = std.base64.url_safe.Decoder.calcSizeForSlice(payload) catch return error.InvalidDataUri;
+        const out = try a.alloc(u8, dec_len);
+        errdefer a.free(out);
+        std.base64.url_safe.Decoder.decode(out, payload) catch return error.InvalidDataUri;
+        return out;
+    }
+    const dec_len = std.base64.standard.Decoder.calcSizeForSlice(payload) catch return error.InvalidDataUri;
+    const out = try a.alloc(u8, dec_len);
+    errdefer a.free(out);
+    std.base64.standard.Decoder.decode(out, payload) catch return error.InvalidDataUri;
+    return out;
+}
+
 // Load raw image bytes from a local path, file:// URI, or data:image/...;base64,... URI.
 pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
     if (std.mem.startsWith(u8, source, "data:")) {
         const comma = std.mem.indexOfScalar(u8, source, ',') orelse return error.InvalidDataUri;
         const b64 = source[comma + 1 ..];
+        if (std.mem.indexOfAny(u8, b64, "\n\r \t") == null) {
+            const url_safe = std.mem.indexOfAny(u8, b64, "-_") != null;
+            return decodeBase64Payload(a, b64, url_safe);
+        }
         var clean: std.ArrayList(u8) = .empty;
         defer clean.deinit(a);
         try clean.ensureTotalCapacity(a, b64.len);
@@ -52,18 +71,7 @@ pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
             if (ch == '-' or ch == '_') url_safe = true;
             try clean.append(a, ch);
         }
-        if (url_safe) {
-            const dec_len = std.base64.url_safe.Decoder.calcSizeForSlice(clean.items) catch return error.InvalidDataUri;
-            const out = try a.alloc(u8, dec_len);
-            errdefer a.free(out);
-            std.base64.url_safe.Decoder.decode(out, clean.items) catch return error.InvalidDataUri;
-            return out;
-        }
-        const dec_len = std.base64.standard.Decoder.calcSizeForSlice(clean.items) catch return error.InvalidDataUri;
-        const out = try a.alloc(u8, dec_len);
-        errdefer a.free(out);
-        std.base64.standard.Decoder.decode(out, clean.items) catch return error.InvalidDataUri;
-        return out;
+        return decodeBase64Payload(a, clean.items, url_safe);
     }
     const path = if (std.mem.startsWith(u8, source, "file://")) source["file://".len..] else source;
     return try os.readFileAlloc(a, path);

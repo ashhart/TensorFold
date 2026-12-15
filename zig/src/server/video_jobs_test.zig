@@ -61,6 +61,55 @@ test "video_jobs_test. setLimits refuses zero and overflowing budgets" {
     try t.expectError(error.InvalidLimits, m.setLimits(cfg));
 }
 
+/// The finished job once its worker has left run and gone idle.
+fn settled(srv: *@import("server.zig").Server, id: []const u8) !*@import("video_job.zig").Job {
+    const m = &srv.video_jobs;
+    for (0..2000) |_| {
+        const found = blk: {
+            m.mutex.lockUncancelable(srv.io);
+            defer m.mutex.unlock(srv.io);
+            for (m.jobs.items) |j| if (std.mem.eql(u8, j.id, id) and j.ended and !j.worker_active) break :blk j;
+            break :blk null;
+        };
+        if (found) |j| return j;
+        std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
+    }
+    return error.WorkerStillActive;
+}
+
+test "video_jobs_test. DELETE between finish and the worker's return uncharges the clip before replying" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var stub: h.Stub = .{};
+    const srv = try h.start(&stub, h.defaults());
+    defer srv.deinit();
+    const m = &srv.video_jobs;
+    const id = try create(srv, a);
+    const j = try settled(srv, id);
+    try t.expectEqual(@as(usize, 32), m.stats(srv.io).bytes);
+    // Reopen the window a loaded worker leaves: finish has run, the worker has not yet relocked the store.
+    m.mutex.lockUncancelable(srv.io);
+    j.worker_active = true;
+    m.mutex.unlock(srv.io);
+    errdefer {
+        m.mutex.lockUncancelable(srv.io);
+        j.worker_active = false;
+        m.mutex.unlock(srv.io);
+    }
+    try t.expectEqual(jobs.Deleted.deleted, m.remove(srv, id, null));
+    try t.expectEqual(@as(usize, 0), m.stats(srv.io).bytes);
+    try t.expectEqual(@as(usize, 0), m.stats(srv.io).retained);
+    try t.expectEqual(@as(?json.Value, null), m.poll(srv.io, a, id, null));
+    // The worker's own tail then finds the job unlisted and only frees it.
+    m.mutex.lockUncancelable(srv.io);
+    j.worker_active = false;
+    const unlisted = j.deleted and !j.listed;
+    m.mutex.unlock(srv.io);
+    try t.expect(unlisted);
+    j.deinit();
+}
+
 test "video_jobs_test. an empty clip fails and keeps no bytes" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();

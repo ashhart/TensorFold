@@ -7,6 +7,110 @@ const packPair = owner.packPair;
 const isExplicitInkling2Special = owner.isExplicitInkling2Special;
 const Tokenizer = owner.Tokenizer;
 
+fn isWs(ch: u8) bool {
+    return ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r';
+}
+
+fn trimJinjaTag(inner: []const u8) []const u8 {
+    var s = std.mem.trim(u8, inner, " \t\r\n");
+    if (s.len > 0 and s[0] == '-') s = std.mem.trimStart(u8, s[1..], " \t\r\n");
+    if (s.len > 0 and s[s.len - 1] == '-') s = std.mem.trimEnd(u8, s[0 .. s.len - 1], " \t\r\n");
+    return s;
+}
+
+fn isAssistantStartLiteral(expr: []const u8) bool {
+    if (expr.len < 2) return false;
+    const q = expr[0];
+    if ((q != '\'' and q != '"') or expr[expr.len - 1] != q) return false;
+    const body = expr[1 .. expr.len - 1];
+    return std.mem.eql(u8, body, "<|im_start|>assistant\\n") or
+        std.mem.eql(u8, body, "<|im_start|>assistant\n");
+}
+
+fn isIfAddGenPrompt(tag: []const u8) bool {
+    if (!std.mem.startsWith(u8, tag, "if")) return false;
+    if (tag.len == 2 or !isWs(tag[2])) return false;
+    return std.mem.eql(u8, std.mem.trim(u8, tag[2..], " \t\r\n"), "add_generation_prompt");
+}
+
+/// True only for a verified Qwen non-thinking template with one `<|im_start|>assistant\n` generation block.
+pub fn isVerifiedQwenNonThinkingTemplate(tmpl: []const u8) bool {
+    var i: usize = 0;
+    var found_block = false;
+    while (i < tmpl.len) {
+        if (i + 1 < tmpl.len and tmpl[i] == '{' and tmpl[i + 1] == '#') {
+            const end = std.mem.indexOfPos(u8, tmpl, i + 2, "#}") orelse return false;
+            i = end + 2;
+            continue;
+        }
+        if (i + 1 < tmpl.len and tmpl[i] == '{' and tmpl[i + 1] == '%') {
+            const end = std.mem.indexOfPos(u8, tmpl, i + 2, "%}") orelse return false;
+            const tag = trimJinjaTag(tmpl[i + 2 .. end]);
+            i = end + 2;
+            if (!isIfAddGenPrompt(tag)) {
+                if (std.mem.indexOf(u8, tag, "add_generation_prompt") != null) return false;
+                continue;
+            }
+            if (found_block) return false;
+            found_block = true;
+            var emitted = false;
+            var closed = false;
+            while (i < tmpl.len) {
+                if (i + 1 < tmpl.len and tmpl[i] == '{' and tmpl[i + 1] == '#') {
+                    const cend = std.mem.indexOfPos(u8, tmpl, i + 2, "#}") orelse return false;
+                    i = cend + 2;
+                    continue;
+                }
+                if (i + 1 < tmpl.len and tmpl[i] == '{' and tmpl[i + 1] == '{') {
+                    const eend = std.mem.indexOfPos(u8, tmpl, i + 2, "}}") orelse return false;
+                    const expr = trimJinjaTag(tmpl[i + 2 .. eend]);
+                    if (emitted or !isAssistantStartLiteral(expr)) return false;
+                    emitted = true;
+                    i = eend + 2;
+                    continue;
+                }
+                if (i + 1 < tmpl.len and tmpl[i] == '{' and tmpl[i + 1] == '%') {
+                    const tend = std.mem.indexOfPos(u8, tmpl, i + 2, "%}") orelse return false;
+                    const inner = trimJinjaTag(tmpl[i + 2 .. tend]);
+                    if (!std.mem.eql(u8, inner, "endif")) return false;
+                    closed = true;
+                    i = tend + 2;
+                    break;
+                }
+                if (isWs(tmpl[i])) {
+                    i += 1;
+                    continue;
+                }
+                if (!emitted and std.mem.startsWith(u8, tmpl[i..], "<|im_start|>assistant\n")) {
+                    emitted = true;
+                    i += "<|im_start|>assistant\n".len;
+                    continue;
+                }
+                return false;
+            }
+            if (!closed or !emitted) return false;
+            while (i < tmpl.len) {
+                if (i + 1 < tmpl.len and tmpl[i] == '{' and tmpl[i + 1] == '#') {
+                    const cend = std.mem.indexOfPos(u8, tmpl, i + 2, "#}") orelse return false;
+                    i = cend + 2;
+                    continue;
+                }
+                if (!isWs(tmpl[i])) return false;
+                i += 1;
+            }
+            return true;
+        }
+        if (i + 1 < tmpl.len and tmpl[i] == '{' and tmpl[i + 1] == '{') {
+            const end = std.mem.indexOfPos(u8, tmpl, i + 2, "}}") orelse return false;
+            if (std.mem.indexOf(u8, tmpl[i + 2 .. end], "add_generation_prompt") != null) return false;
+            i = end + 2;
+            continue;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 pub const Methods = struct {
     pub fn loadFromGguf(a: std.mem.Allocator, gf: *gguf.GgufFile) !Tokenizer {
         var td = try gf.readTokenizer(a);
@@ -77,6 +181,11 @@ pub const Methods = struct {
         }
 
         if (has_inkling2) tok.chat_style = .inkling2;
+        if (tok.chat_style == .qwen and tok.has_think_token) {
+            if (gf.getString("tokenizer.chat_template")) |tmpl| {
+                if (isVerifiedQwenNonThinkingTemplate(tmpl)) tok.has_think_token = false;
+            }
+        }
 
         tok.add_prefix_space = if (td.add_space_prefix) |asp|
             asp

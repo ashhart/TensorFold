@@ -267,3 +267,33 @@ test "Qwen4 features: untraced Metal optional readout refuses before allocation 
     try t.expectError(error.Qwen4MetalReadoutUnsupported, e.keepFeatureSet(&.{0}, true));
     try t.expect(e.features and !e.tap_readout and e.tap_count == 1);
 }
+
+test "Qwen4 engine owner: O(1) slot ownership rejects foreign, unleased, past-end, and unaligned pointers" {
+    const E = @import("engine.zig").Engine(G);
+    var b: B = .{};
+    var slots: [4]E.Slot = undefined;
+    for (&slots) |*slot| {
+        slot.* = .{ .state = undefined, .last = &.{}, .leased = false };
+    }
+    var empty: E = .{ .a = a, .backend = &b, .o = .{ .capacity = 32, .budget = 0 }, .slots = &.{} };
+    var foreign: E.State = undefined;
+    try t.expectError(error.Qwen4ForeignStream, empty.slotOf(&foreign));
+
+    var e: E = .{ .a = a, .backend = &b, .o = .{ .capacity = 32, .budget = 0 }, .slots = &slots };
+    slots[0].leased = true;
+    slots[2].leased = true;
+    slots[3].leased = true;
+    try t.expectEqual(&slots[0], try e.slotOf(&slots[0].state));
+    try t.expectEqual(&slots[2], try e.slotOf(&slots[2].state));
+    try t.expectEqual(&slots[3], try e.slotOf(&slots[3].state));
+    try t.expectError(error.Qwen4ForeignStream, e.slotOf(&slots[1].state));
+    try t.expectError(error.Qwen4ForeignStream, e.slotOf(&foreign));
+
+    const base = @intFromPtr(&slots[0].state);
+    const past_end: *E.State = @ptrFromInt(base + slots.len * @sizeOf(E.Slot));
+    try t.expectError(error.Qwen4ForeignStream, e.slotOf(past_end));
+    const before_base: *E.State = @ptrFromInt(base - @alignOf(E.State));
+    try t.expectError(error.Qwen4ForeignStream, e.slotOf(before_base));
+    const misaligned: *E.State = @ptrFromInt(base + @alignOf(E.State));
+    try t.expectError(error.Qwen4ForeignStream, e.slotOf(misaligned));
+}

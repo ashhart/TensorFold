@@ -13,7 +13,7 @@ pub fn enabled() !bool {
 }
 
 pub fn shard(t: Tensor, world: usize, rank: usize) !Tensor {
-    if (world != 2 or rank >= world or t.rank != 2 or t.dtype != .bf16 or t.dim(0) == 0 or t.dim(0) % 256 != 0)
+    if ((world != 2 and world != 4) or rank >= world or t.rank != 2 or t.dtype != .bf16 or t.dim(0) == 0 or t.dim(0) % (world * 128) != 0)
         return error.BadHeadSharding;
     const bytes = try std.math.mul(usize, try std.math.mul(usize, t.dim(0), t.dim(1)), 2);
     if (t.bytes.len != bytes) return error.UnexpectedTensor;
