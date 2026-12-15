@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in aarch64 Linux SME2 CPU projection contract (`TF_CPU_AARCH64_SME2`, refs #7459):** Adds strict capability-admission scaffolding and conflict checks for Ling F32 CPU projections while keeping default execution and portable arithmetic bit-identical.
+
 - **Opt-in paged KV schedule guard & fuzzer (`TF_KV_SCHED_FUZZ_GUARD`):** Adds a real `kv_pool`/slot invariant guard, seeded 24×10k-step schedule fuzzer, and fail-closed startup guards behind `TF_KV_SCHED_FUZZ_GUARD=1` (default off).
 
 - **SealKV Phase 2 trellis codec (refs #7928):** Add dormant trellis quantization host contract and exhaustive unit verification suite.
