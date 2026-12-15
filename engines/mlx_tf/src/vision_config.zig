@@ -38,6 +38,7 @@ pub const VisionConfig = struct {
         if (self.kind == .none) return false;
         if (self.hidden_size == 0 or self.intermediate_size == 0 or self.out_hidden_size == 0 or self.depth == 0) return false;
         if (self.num_heads == 0 or self.patch_size == 0 or self.headDim() == 0) return false;
+        if (self.hidden_size % self.num_heads != 0) return false;
         if (!std.math.isFinite(self.layer_norm_eps) or self.layer_norm_eps < 0.0) return false;
         if (std.math.cast(u32, self.patch_size) == null) return false;
         const p2 = std.math.mul(usize, self.patch_size, self.patch_size) catch return false;
@@ -222,7 +223,7 @@ test "vision config out-of-range numeric fields fall back instead of panicking" 
         // Numeric fields carrying out-of-range floats keep their defaults.
         "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":1e300}}",
         // An integer past usize on narrower targets parses, and falls back there.
-        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":5000000000}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":5000000004}}",
         "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"hidden_size\":1e300}",
     };
     for (wide) |body| {
@@ -287,4 +288,47 @@ test "the published Gemma-3-4b-it config parses to the pinned geometry" {
     try std.testing.expectEqual(@as(u32, 262144), cfg.image_token_id);
     try std.testing.expectEqual(@as(u32, 255999), cfg.vision_start_token_id);
     try std.testing.expectEqual(@as(u32, 256000), cfg.vision_end_token_id);
+}
+
+test "vision config: every head partitions the hidden width" {
+    var qwen_bad = VisionConfig{ .kind = .qwen35_vl, .hidden_size = 25, .num_heads = 3 };
+    try std.testing.expect(!qwen_bad.hasValidGeometry());
+    qwen_bad.hidden_size = 24;
+    try std.testing.expect(qwen_bad.hasValidGeometry());
+    try std.testing.expectEqual(@as(usize, 8), qwen_bad.headDim());
+
+    var gemma_bad = VisionConfig{ .kind = .gemma3_siglip, .hidden_size = 25, .num_heads = 3, .patch_size = 14 };
+    try std.testing.expect(!gemma_bad.hasValidGeometry());
+    gemma_bad.hidden_size = 24;
+    try std.testing.expect(gemma_bad.hasValidGeometry());
+    try std.testing.expectEqual(@as(usize, 8), gemma_bad.headDim());
+
+    const gemma_pub = VisionConfig{ .kind = .gemma3_siglip, .hidden_size = 1152, .num_heads = 16, .patch_size = 14 };
+    try std.testing.expect(gemma_pub.hasValidGeometry());
+
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    const rejected = [_][]const u8{
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":25,\"num_heads\":3}}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\",\"hidden_size\":25,\"num_attention_heads\":3}}",
+    };
+    for (rejected) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expect((try VisionConfig.load(a, dir)) == null);
+    }
+
+    const accepted = [_][]const u8{
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":24,\"num_heads\":3}}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\",\"hidden_size\":24,\"num_attention_heads\":3}}",
+    };
+    for (accepted) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        const cfg = (try VisionConfig.load(a, dir)).?;
+        try std.testing.expectEqual(@as(usize, 8), cfg.headDim());
+    }
 }
