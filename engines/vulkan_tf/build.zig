@@ -19,6 +19,14 @@ pub fn build(b: *std.Build) void {
     }) }));
     b.step("test-server-http-host", "Verify single-write HTTP sendJson coalescing and wire-byte parity without a GPU").dependOn(&server_http_test.step);
 
+    const sampler_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/sampler_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = &.{"sampler safety:"} }));
+    b.step("test-sampler-safety-host", "Verify sampler empty-distribution and non-finite parameter safety without a GPU").dependOn(&sampler_safety_test.step);
+
     const tokenizer_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/tokenizer_safety_test.zig"),
         .target = b.graph.host,
@@ -167,6 +175,7 @@ pub fn build(b: *std.Build) void {
     b.step("test-sparse-kv-shape-host", "Refuse invalid sparse KV geometry before allocation or Vulkan calls").dependOn(&sparse_shape.step);
     test_step.dependOn(&sparse_shape.step);
     test_step.dependOn(&dynamic.step);
+    test_step.dependOn(&sampler_safety_test.step);
     test_step.dependOn(&weights_moe_safety_run.step);
     test_step.dependOn(&tests.step);
     test_step.dependOn(vision_step);
