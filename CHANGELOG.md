@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal 4 GDN deferred-replay foundation (`TF_QWEN4_GDN_DEFER`):** Adds checked Metal 4 GDN deferred-replay kernel sources, state bookkeeping, and registry/host test coverage while keeping default GDN serving byte-identical.
+
 - **Qwen4 Metal PLE explicit BF16 rounding (fixes #7371):** Replaces implicit `bfloat(...)` casts in Qwen4 Metal PLE shaders with an explicit nearest-even `q4_bf16` helper to prevent A20 Pro GPU divergence while preserving exact M-series rounding.
 
 - **Standalone engine hardening/speedup:** mlx_tf: search each request read only for a header terminator.
