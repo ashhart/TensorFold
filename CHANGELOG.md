@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA scratch wait-before-free & Metal image preflight:** Proves CUDA context completion before freeing old scratch buffers on growth and validates GLM Metal images before clearing spans.
+
 - **DeepSeek V4.1 Metal EXL3 `errdefer` cleanup:** Releases partially initialized EXL3 matrix-vector buffers on error paths without changing default math.
 
 - **DeepSeek V4.1 CUDA shadow-slot tree with segment geometry validation (carries #8021):** Adds shadow-slot tree verification and validates token/parent/draw slice lengths before allocation or indexing.
