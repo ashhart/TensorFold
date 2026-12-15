@@ -28,6 +28,7 @@ const merge_names = [_][:0]const u8{ "tf_dsv41_attn_sgmm_merge_f32", "tf_dsv41_a
 
 pub const NaxPipes = struct {
     single: [2]mtl.Pipeline,
+    actq: mtl.Pipeline,
     segs: mtl.Pipeline,
     part: mtl.Pipeline,
     part_segs: mtl.Pipeline,
@@ -37,6 +38,7 @@ pub const NaxPipes = struct {
         defer lib.deinit();
         var n: NaxPipes = undefined;
         for (nax_single_names, 0..) |name, i| n.single[i] = try mtl.Pipeline.init(device, lib, name, false);
+        n.actq = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_nax_actq_bf16", false);
         n.segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_nax_segs_bf16", false);
         n.part = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_nax_part", false);
         n.part_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_nax_part_segs", false);
@@ -45,6 +47,7 @@ pub const NaxPipes = struct {
 
     pub fn deinit(n: *NaxPipes) void {
         for (n.single) |x| x.deinit();
+        n.actq.deinit();
         n.segs.deinit();
         n.part.deinit();
         n.part_segs.deinit();
@@ -138,6 +141,18 @@ pub fn encodeSingle(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call
     e.dispatchGroups(mtl.Size.of(c.rows, headGroups(c.heads, use_nax), 1), mtl.Size.of(threads, 1, 1));
 }
 
+/// Single-pass NAX attention with fused 32-value act_quant and `[groups, rows, heads/groups, 512]` transpose.
+pub fn encodeSingleActq(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, groups: u32) !void {
+    try check(c);
+    if (c.out != .bf16 or groups == 0 or c.heads % groups != 0) return error.BadAttnShape;
+    const n = &(p.nax orelse return error.BadAttnShape);
+    e.setPipeline(n.actq);
+    const refs = [_]Ref{ b.q, b.w, b.c, b.i, b.m, b.sk, b.cs, b.o };
+    for (refs, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
+    e.setValue(Args{ .rows = c.rows, .heads = c.heads, .scale = scale(), .splits = groups }, 8);
+    e.dispatchGroups(mtl.Size.of(headGroups(c.heads, true), c.rows, 1), mtl.Size.of(threads, 1, 1));
+}
+
 /// Single-pass multi-slot SGMM/NAX decode (bf16 out, zero scratch buffer).
 pub fn encodeSingleSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, segs: Ref, slots: Ref, c: Call) !void {
     try check(c);
@@ -187,14 +202,14 @@ fn encodeMerge(p: *const Pipelines, e: mtl.ComputeEncoder, parts: Ref, m: Ref, s
     e.dispatchGroups(mtl.Size.of(c.rows, c.heads, 4), mtl.Size.of(merge_threads, 1, 1));
 }
 
-/// Auto-dispatched decode: Split-K via `splitsOf` (uniform 8 splits for rows 1..16 on compressed layers), else single-pass.
+/// Auto-dispatched decode: Split-K via `splitsOf` (8 splits for rows 1..16 on compressed layers), else single-pass.
 pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, parts: Ref, c: Call, max_keys: u32) !void {
     const sp = splitsOf(c.rows, max_keys);
     if (sp > 1) return encodeSplit(p, e, b, parts, c, sp);
     return encodeSingle(p, e, b, c);
 }
 
-/// Auto-dispatched multi-slot decode: Split-K via `splitsOf` (uniform 8 splits for rows 1..16 on compressed layers), else single-pass.
+/// Auto-dispatched multi-slot decode: Split-K via `splitsOf` (8 splits for rows 1..16 on compressed), else single-pass.
 pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, parts: Ref, segs: Ref, slots: Ref, c: Call, max_keys: u32) !void {
     const sp = splitsOf(c.rows, max_keys);
     if (sp > 1) return encodeSplitSegs(p, e, b, parts, segs, slots, c, sp);

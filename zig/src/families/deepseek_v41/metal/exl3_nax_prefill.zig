@@ -42,6 +42,36 @@ pub fn tryProjDeqNax(
     return true;
 }
 
+/// Two independent dense EXL3 prefill projections sharing `in`: concurrent dequant -> 1 barrier -> concurrent GEMMs.
+pub fn tryProjPairDeqNax(
+    np: *const x3_nax.Pipelines,
+    e: mtl.ComputeEncoder,
+    m0: Matrix,
+    out0: Ref,
+    m1: Matrix,
+    out1: Ref,
+    in: Ref,
+    rows: u32,
+    f32_out: bool,
+    scratch: Ref,
+) !bool {
+    if (rows < deq_prefill_min_rows or m0.k % 128 != 0 or m0.n % 128 != 0 or m1.k % 128 != 0 or m1.n % 128 != 0) return false;
+    const k0 = x3_nax.FastKind.from(m0.codebook, m0.width.halves) orelse return false;
+    const k1 = x3_nax.FastKind.from(m1.codebook, m1.width.halves) orelse return false;
+    const b0 = std.mem.alignForward(usize, std.math.mul(usize, m0.n, m0.k * 2) catch return false, 256);
+    const b1 = std.mem.alignForward(usize, std.math.mul(usize, m1.n, m1.k * 2) catch return false, 256);
+    if (b0 + b1 > (scratch.buf.length() -| scratch.off)) return false;
+    const w0_eff = view(scratch);
+    const w1_eff = view(at(scratch, b0));
+    try np.encodeDeqNoBarrier(e, m0, k0, w0_eff);
+    try np.encodeDeqNoBarrier(e, m1, k1, w1_eff);
+    e.barrier();
+    np.encodeBfGemmNoBarrier(e, m0, view(in), w0_eff, view(out0), rows, f32_out);
+    np.encodeBfGemmNoBarrier(e, m1, view(in), w1_eff, view(out1), rows, f32_out);
+    e.barrier();
+    return true;
+}
+
 /// Shared-expert gate+up EXL3 prefill via Hadamard dequant + concurrent BF16 matmul2d + fused SwiGLU+act_quant.
 pub fn tryGateUpDeqNax(
     np: *const x3_nax.Pipelines,
@@ -70,6 +100,27 @@ pub fn tryGateUpDeqNax(
     np.encodeBfGemmNoBarrier(e, w3, view(in), w3_eff, view(yq), rows, false);
     e.barrier();
     np.encodeBfSwigluActq(e, view(y), view(yq), rows, @intCast(w1.n), limit);
+    return true;
+}
+
+/// True when `tryOutputDeqNax` will run for `(wo_a, wo_b, rows, scratch)`.
+pub fn canOutputDeqNax(wo_a: []const ?Matrix, wo_b: Matrix, rows: u32, scratch: Ref) bool {
+    const G = wo_a.len;
+    if (G == 0 or G > 16 or rows < deq_prefill_min_rows) return false;
+    if (x3_nax.FastKind.from(wo_b.codebook, wo_b.width.halves) == null) return false;
+    const m0 = wo_a[0] orelse return false;
+    const kg = m0.k;
+    const ol = m0.n;
+    if (kg % 128 != 0 or ol % 128 != 0 or wo_b.k != G * ol or wo_b.n % 128 != 0) return false;
+    const avail = scratch.buf.length() -| scratch.off;
+    const gb = std.math.mul(usize, ol, kg * 2) catch return false;
+    const woa_b = std.math.mul(usize, G, gb) catch return false;
+    const wob_b = std.math.mul(usize, wo_b.n, wo_b.k * 2) catch return false;
+    if (@max(woa_b, wob_b) > avail) return false;
+    for (wo_a) |om| {
+        const m = om orelse return false;
+        if (m.k != kg or m.n != ol or x3_nax.FastKind.from(m.codebook, m.width.halves) == null) return false;
+    }
     return true;
 }
 
@@ -212,7 +263,7 @@ pub fn naxMoeChunkedScratchBytes(hidden: usize, expert_width: usize, max_all_slo
 
 /// True when `expertsNaxChunked` can run all `rows` in one expert-grouped pass using `scratch` + `eout`.
 pub fn canNaxExpertsChunked(t: xe.Tables, hidden: u32, expert_width: u32, topk: u32, rows: u32, scratch_bytes: usize, eout_bytes: usize) bool {
-    if (rows <= 512 or rows > 4096 or topk == 0 or topk > 8) return false;
+    if (rows < 512 or rows > 8192 or topk == 0 or topk > 8) return false;
     if (t.count == 0 or t.count > 512 or hidden % 128 != 0 or expert_width % 128 != 0) return false;
     if (t.gate.buf.id != t.up.buf.id) return false;
     const expected_up_off = t.gate.off + @as(usize, t.count) * @sizeOf(x3.ExpertDescriptor);
@@ -228,6 +279,9 @@ pub fn canNaxExpertsChunked(t: xe.Tables, hidden: u32, expert_width: u32, topk: 
     return need <= scratch_bytes;
 }
 
+/// Optional fused 4-stream hc_post target for `expertsNaxChunked` (deletes mout DRAM round-trip + hc_post launch).
+pub const HcPost = struct { res: Ref, post: Ref, comb: Ref, y_out: Ref };
+
 /// Runs routed MoE across all `rows` (up to 4096) in 128-bucket indirect slices with fused rot_in and p32_rot.
 pub fn expertsNaxChunked(
     fp: *const x3_fast.Pipelines,
@@ -241,6 +295,30 @@ pub fn expertsNaxChunked(
     shared_down: Ref,
     eout: Ref,
     out: Ref,
+    scratch: Ref,
+    rows: u32,
+    hidden: u32,
+    expert_width: u32,
+    topk: u32,
+    limit: f32,
+    has_shared: bool,
+) !void {
+    return expertsNaxChunkedWith(fp, nm, kind, e, in, t, picks, wts, shared_down, eout, out, null, scratch, rows, hidden, expert_width, topk, limit, has_shared);
+}
+
+pub fn expertsNaxChunkedWith(
+    fp: *const x3_fast.Pipelines,
+    nm: *const x3_nax_moe.Pipelines,
+    kind: x3_nax_moe.MoeKind,
+    e: mtl.ComputeEncoder,
+    in: Ref,
+    t: xe.Tables,
+    picks: Ref,
+    wts: Ref,
+    shared_down: Ref,
+    eout: Ref,
+    out: Ref,
+    hc_post: ?HcPost,
     scratch: Ref,
     rows: u32,
     hidden: u32,
@@ -320,11 +398,16 @@ pub fn expertsNaxChunked(
         });
     }
 
-    nm.encodeEoutCombine(e, view(eout), view(shared_down), view(picks), view(out), .{
+    const cargs = x3_nax_moe.CombineArgs{
         .rows = rows,
         .hidden = hidden,
         .topk = topk,
         .num_experts = t.count,
         .has_shared = @intFromBool(has_shared),
-    });
+    };
+    if (hc_post) |hp| {
+        nm.encodeEoutCombineHcpost(e, view(eout), view(shared_down), view(picks), view(hp.res), view(hp.post), view(hp.comb), view(hp.y_out), cargs);
+    } else {
+        nm.encodeEoutCombine(e, view(eout), view(shared_down), view(picks), view(out), cargs);
+    }
 }

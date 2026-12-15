@@ -257,6 +257,12 @@ void tf_exl3_bf_gemm(
   op.run(sA, sB, acc);
   if (a.output_f32 != 0u) {
     device float* out = reinterpret_cast<device float*>(Y);
+    if (a.has_bias == 0u && m0 + uint(BM) <= a.rows && n0 + uint(BN) <= a.n) {
+      tensor<device float, dextents<int32_t, 2>, tensor_inline> tC(
+          out + ulong(m0) * a.y_stride + n0, dextents<int32_t, 2>(int(a.y_stride), BM));
+      acc.store(tC.slice<BN, BM>(0, 0));
+      return;
+    }
     for (ushort i = 0; i < acc.get_capacity(); ++i) {
       if (acc.is_valid_element(i)) {
         const auto idx = acc.get_multidimensional_index(i);
@@ -270,6 +276,15 @@ void tf_exl3_bf_gemm(
     }
   } else {
     device bfloat* out = reinterpret_cast<device bfloat*>(Y);
+    if (a.has_bias == 0u && m0 + uint(BM) <= a.rows && n0 + uint(BN) <= a.n) {
+      auto out_bf = op.template get_destination_cooperative_tensor<decltype(sA), decltype(sB), bfloat>();
+      #pragma clang loop unroll(full)
+      for (ushort i = 0; i < acc.get_capacity(); ++i) out_bf[i] = bfloat(acc[i]);
+      tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tC(
+          out + ulong(m0) * a.y_stride + n0, dextents<int32_t, 2>(int(a.y_stride), BM));
+      out_bf.store(tC.slice<BN, BM>(0, 0));
+      return;
+    }
     for (ushort i = 0; i < acc.get_capacity(); ++i) {
       if (acc.is_valid_element(i)) {
         const auto idx = acc.get_multidimensional_index(i);
@@ -309,6 +324,15 @@ void tf_exl3_bf_gemm_rope(
   op.run(sA, sB, acc);
   const bool tail_blk = ((n0 % a.head_dim) + 128u) == a.head_dim;
   if (!tail_blk) {
+    if (a.has_bias == 0u && m0 + uint(BM) <= a.rows && n0 + uint(BN) <= a.n) {
+      auto out_bf = op.template get_destination_cooperative_tensor<decltype(sA), decltype(sB), bfloat>();
+      #pragma clang loop unroll(full)
+      for (ushort i = 0; i < acc.get_capacity(); ++i) out_bf[i] = bfloat(acc[i]);
+      tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tC(
+          Y + ulong(m0) * a.n + n0, dextents<int32_t, 2>(int(a.n), BM));
+      out_bf.store(tC.slice<BN, BM>(0, 0));
+      return;
+    }
     for (ushort i = 0; i < acc.get_capacity(); ++i) {
       if (acc.is_valid_element(i)) {
         const auto idx = acc.get_multidimensional_index(i);

@@ -79,10 +79,10 @@ pub const MoeArgs = extern struct {
 
 /// Maximum bucket entries for up to 512 experts and 4096 slots (single-pass).
 pub const max_buckets: usize = 1024;
-/// Maximum bucket entries for chunked 4096-row prefill (up to 512 experts and 32768 slots, bmax=32).
-pub const max_all_buckets: usize = 1536;
-/// Buckets processed per indirect chunked prefill slice (128 * 32 = 4096 slots max).
-pub const slice_buckets_step: u32 = 128;
+/// Maximum bucket entries for chunked prefill (up to 512 experts and 65536 slots, bmax=32).
+pub const max_all_buckets: usize = 2560;
+/// Buckets processed per indirect chunked prefill slice (256 * 32 = 8192 slots max).
+pub const slice_buckets_step: u32 = 256;
 /// Maximum slots processed per indirect chunked prefill slice.
 pub const slice_cap_slots: u32 = slice_buckets_step * 32;
 
@@ -152,6 +152,7 @@ pub const Pipelines = struct {
     rot_in_gu: mtl.Pipeline,
     swiglu_prerot_bf: mtl.Pipeline,
     eout_combine: mtl.Pipeline,
+    eout_combine_hcpost: mtl.Pipeline,
     kinds: [std.enums.values(MoeKind).len]KindPipes,
 
     pub fn load(device: mtl.Device) !Pipelines {
@@ -171,6 +172,8 @@ pub const Pipelines = struct {
         errdefer swiglu_prerot_bf.deinit();
         const eout_combine = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_eout_combine", false);
         errdefer eout_combine.deinit();
+        const eout_combine_hcpost = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_eout_combine_hcpost", false);
+        errdefer eout_combine_hcpost.deinit();
 
         const all = std.enums.values(MoeKind);
         var kinds: [all.len]KindPipes = undefined;
@@ -205,12 +208,14 @@ pub const Pipelines = struct {
             .rot_in_gu = rot_in_gu,
             .swiglu_prerot_bf = swiglu_prerot_bf,
             .eout_combine = eout_combine,
+            .eout_combine_hcpost = eout_combine_hcpost,
             .kinds = kinds,
         };
     }
 
     pub fn deinit(self: *Pipelines) void {
         for (&self.kinds) |*kp| kp.deinit();
+        self.eout_combine_hcpost.deinit();
         self.eout_combine.deinit();
         self.swiglu_prerot_bf.deinit();
         self.rot_in_gu.deinit();
@@ -460,6 +465,33 @@ pub const Pipelines = struct {
         e.setBuffer(picks.buffer, picks.offset, 2);
         e.setBuffer(mout.buffer, mout.offset, 3);
         e.setValue(args, 4);
+        const width: usize = (args.hidden / 128 + 3) / 4;
+        e.dispatchGroups(mtl.Size.of(width, args.rows, 1), mtl.Size.of(128, 1, 1));
+        e.barrier();
+    }
+
+    /// Combines per-pair bf16 `eout` + optional `shared_down` + fused 4-stream `hc_post` -> `y_out`.
+    pub fn encodeEoutCombineHcpost(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        eout: exl3.View,
+        shared_down: exl3.View,
+        picks: exl3.View,
+        res: exl3.View,
+        post: exl3.View,
+        comb: exl3.View,
+        y_out: exl3.View,
+        args: CombineArgs,
+    ) void {
+        e.setPipeline(self.eout_combine_hcpost);
+        e.setBuffer(eout.buffer, eout.offset, 0);
+        e.setBuffer(shared_down.buffer, shared_down.offset, 1);
+        e.setBuffer(picks.buffer, picks.offset, 2);
+        e.setBuffer(res.buffer, res.offset, 3);
+        e.setBuffer(post.buffer, post.offset, 4);
+        e.setBuffer(comb.buffer, comb.offset, 5);
+        e.setBuffer(y_out.buffer, y_out.offset, 6);
+        e.setValue(args, 7);
         const width: usize = (args.hidden / 128 + 3) / 4;
         e.dispatchGroups(mtl.Size.of(width, args.rows, 1), mtl.Size.of(128, 1, 1));
         e.barrier();

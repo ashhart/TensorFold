@@ -192,7 +192,7 @@ pub const Scratch = struct {
         if (c.format == .exl3) {
             const nax_rows: usize = @min(rows, pipelines.exl3.nax_moe_max_rows);
             x3_bytes = @max(x3_bytes, try pipelines.exl3.naxMoeScratchBytes(c.hidden, c.expert_width, nax_rows * c.topk));
-            if (rows > pipelines.exl3.nax_moe_max_rows) {
+            if (rows >= 512) {
                 x3_bytes = @max(x3_bytes, try pipelines.exl3.naxMoeChunkedScratchBytes(c.hidden, c.expert_width, P));
             }
         }

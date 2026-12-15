@@ -51,13 +51,13 @@ inline short2 tf_csa2_nax_home(ushort l) {
   return short2(short((l & 8u) + ((l & 1u) << 2u)), short(((l & 16u) >> 2u) | ((l >> 1u) & 3u)));
 }
 
-template <typename T, bool SPLIT>
+template <typename T, bool SPLIT, bool ACTQ_GROUPED = false>
 inline void tf_attn_nax_row(const device bfloat* Q, const device bfloat* W, const device bfloat* C,
                             const device int* I, const device TfAttnNaxMeta* M, const device float* SK,
                             const device float* CS, device T* O, device float* PARTS, constant TfAttnNaxArgs& a,
                             uint3 tg, uint sg, uint lane, threadgroup TfAttnNaxScratch& sh) {
-  const uint r = tg.x;
-  const uint h0 = tg.y * TF_NAX_GRP;
+  const uint r = ACTQ_GROUPED ? tg.y : tg.x;
+  const uint h0 = (ACTQ_GROUPED ? tg.x : tg.y) * TF_NAX_GRP;
   if (r >= a.rows || h0 >= a.heads) return;
   const uint nh = min(TF_NAX_GRP, a.heads - h0);
   const uint d0 = sg * TF_NAX_SLICE;
@@ -303,9 +303,9 @@ inline void tf_attn_nax_row(const device bfloat* Q, const device bfloat* W, cons
     return;
   }
 
-  // Single-split direct store: sink normalization and inverse RoPE on dims 448..511 (sg == 3, dc >= 64).
+  // Single-split direct store: sink norm, inverse RoPE (448..511), and optional fused act_quant + [G,R,kg].
   const device float* cs_row = CS + ulong(m.pos + m.rope) * 64ul;
-  auto store_pair = [&](device T* obase, uint col, float v0, float v1, float af, float den, bool do_rope) {
+  auto calc_pair = [&](uint col, float v0, float v1, float af, float den, bool do_rope, thread float& r0, thread float& r1) {
     float x0 = (v0 * af) / den;
     float x1 = (v1 * af) / den;
     if (do_rope) {
@@ -316,38 +316,87 @@ inline void tf_attn_nax_row(const device bfloat* Q, const device bfloat* W, cons
       x0 = ne;
       x1 = no;
     }
-    obase[col] = T(x0);
-    obase[col + 1u] = T(x1);
+    r0 = x0;
+    r1 = x1;
+  };
+  auto actq_e = [](float v, float p2neg, float p2pos, bool bad) -> bfloat {
+    if (bad) return bfloat(NAN);
+    const float aa = min(fabs(v) * p2neg, 448.0f);
+    uint b = as_type<uint>(aa);
+    b += 0x7FFFFu + ((b >> 20u) & 1u);
+    const uint c = aa < 0.015625f ? uint(rint(aa * 512.0f)) : (((b >> 23u) - 120u) << 3u) | ((b >> 20u) & 7u);
+    const float q = float(as_type<half>(ushort((c & 0x7Fu) << 7u))) * 256.0f * p2pos;
+    return bfloat(signbit(v) ? -q : q);
+  };
+  const uint h_per_g = ACTQ_GROUPED ? (a.heads / max(a.splits, 1u)) : a.heads;
+  auto store_block = [&](uint h, uint hl, uint dc, float e0, float e1, float e2, float e3,
+                         float e8, float e9, float e10, float e11, bool do_rope) {
+    const float mh = sh.m[hl], sink = SK[h], top = sink > mh ? sink : mh;
+    const float af = precise::exp(mh - top), den = fma(sh.l[hl], af, precise::exp(sink - top));
+    float v[8];
+    calc_pair(dc + hx, e0, e1, af, den, do_rope, v[0], v[1]);
+    calc_pair(dc + hx + 2u, e2, e3, af, den, do_rope, v[2], v[3]);
+    calc_pair(dc + 16u + hx, e8, e9, af, den, do_rope, v[4], v[5]);
+    calc_pair(dc + 16u + hx + 2u, e10, e11, af, den, do_rope, v[6], v[7]);
+    if constexpr (ACTQ_GROUPED) {
+      #pragma clang loop unroll(full)
+      for (uint j = 0u; j < 8u; ++j) v[j] = float(bfloat(v[j]));
+      float am = max(max(max(fabs(v[0]), fabs(v[1])), max(fabs(v[2]), fabs(v[3]))),
+                     max(max(fabs(v[4]), fabs(v[5])), max(fabs(v[6]), fabs(v[7]))));
+      uint bd = (!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2]) || !isfinite(v[3]) ||
+                 !isfinite(v[4]) || !isfinite(v[5]) || !isfinite(v[6]) || !isfinite(v[7])) ? 1u : 0u;
+      am = max(am, simd_shuffle_xor(am, ushort(1)));
+      am = max(am, simd_shuffle_xor(am, ushort(8)));
+      bd |= simd_shuffle_xor(bd, ushort(1));
+      bd |= simd_shuffle_xor(bd, ushort(8));
+      const uint eb = as_type<uint>(max(am, 1e-4f) * (1.0f / 448.0f));
+      const int e = int((eb >> 23u) & 0xFFu) - 127 + ((eb & 0x7FFFFFu) != 0u ? 1 : 0);
+      const float p2neg = as_type<float>(uint(-e + 127) << 23u);
+      const float p2pos = as_type<float>(uint(e + 127) << 23u);
+      const bool bad = bd != 0u;
+      const uint gi = h / h_per_g, hi = h - gi * h_per_g;
+      device T* ob = O + ((ulong(gi) * a.rows + r) * h_per_g + hi) * TF_NAX_D + d0 + dc;
+      ob[hx] = T(actq_e(v[0], p2neg, p2pos, bad));
+      ob[hx + 1u] = T(actq_e(v[1], p2neg, p2pos, bad));
+      ob[hx + 2u] = T(actq_e(v[2], p2neg, p2pos, bad));
+      ob[hx + 3u] = T(actq_e(v[3], p2neg, p2pos, bad));
+      ob[16u + hx] = T(actq_e(v[4], p2neg, p2pos, bad));
+      ob[16u + hx + 1u] = T(actq_e(v[5], p2neg, p2pos, bad));
+      ob[16u + hx + 2u] = T(actq_e(v[6], p2neg, p2pos, bad));
+      ob[16u + hx + 3u] = T(actq_e(v[7], p2neg, p2pos, bad));
+    } else {
+      device T* ob = O + (ulong(r) * a.heads + h) * TF_NAX_D + d0 + dc;
+      ob[hx] = T(v[0]);
+      ob[hx + 1u] = T(v[1]);
+      ob[hx + 2u] = T(v[2]);
+      ob[hx + 3u] = T(v[3]);
+      ob[16u + hx] = T(v[4]);
+      ob[16u + hx + 1u] = T(v[5]);
+      ob[16u + hx + 2u] = T(v[6]);
+      ob[16u + hx + 3u] = T(v[7]);
+    }
   };
 
 #define TF_CSA2_NAX_STORE_OUT(OO, DC, ROPE) \
   do { \
-    if (h0_ok) { \
-      const uint h = h0 + hy; \
-      const float mh = sh.m[hy], sink = SK[h], top = sink > mh ? sink : mh; \
-      const float af = precise::exp(mh - top), den = fma(sh.l[hy], af, precise::exp(sink - top)); \
-      device T* ob = O + (ulong(r) * a.heads + h) * TF_NAX_D + d0; \
-      store_pair(ob, (DC) + hx, OO[0], OO[1], af, den, ROPE); \
-      store_pair(ob, (DC) + hx + 2u, OO[2], OO[3], af, den, ROPE); \
-      store_pair(ob, (DC) + 16u + hx, OO[8], OO[9], af, den, ROPE); \
-      store_pair(ob, (DC) + 16u + hx + 2u, OO[10], OO[11], af, den, ROPE); \
-    } \
-    if (h1_ok) { \
-      const uint h = h0 + hy + 8u; \
-      const float mh = sh.m[hy + 8u], sink = SK[h], top = sink > mh ? sink : mh; \
-      const float af = precise::exp(mh - top), den = fma(sh.l[hy + 8u], af, precise::exp(sink - top)); \
-      device T* ob = O + (ulong(r) * a.heads + h) * TF_NAX_D + d0; \
-      store_pair(ob, (DC) + hx, OO[4], OO[5], af, den, ROPE); \
-      store_pair(ob, (DC) + hx + 2u, OO[6], OO[7], af, den, ROPE); \
-      store_pair(ob, (DC) + 16u + hx, OO[12], OO[13], af, den, ROPE); \
-      store_pair(ob, (DC) + 16u + hx + 2u, OO[14], OO[15], af, den, ROPE); \
-    } \
+    if (h0_ok) store_block(h0 + hy, hy, (DC), OO[0], OO[1], OO[2], OO[3], OO[8], OO[9], OO[10], OO[11], ROPE); \
+    if (h1_ok) store_block(h0 + hy + 8u, hy + 8u, (DC), OO[4], OO[5], OO[6], OO[7], OO[12], OO[13], OO[14], OO[15], ROPE); \
   } while (0)
   TF_CSA2_NAX_STORE_OUT(o0, 0u, false);
   TF_CSA2_NAX_STORE_OUT(o1, 32u, false);
   TF_CSA2_NAX_STORE_OUT(o2, 64u, sg == 3u);
   TF_CSA2_NAX_STORE_OUT(o3, 96u, sg == 3u);
 #undef TF_CSA2_NAX_STORE_OUT
+}
+
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_attn_nax_actq_bf16(
+    const device bfloat* Q [[buffer(0)]], const device bfloat* W [[buffer(1)]], const device bfloat* C [[buffer(2)]],
+    const device int* I [[buffer(3)]], const device TfAttnNaxMeta* M [[buffer(4)]],
+    const device float* SK [[buffer(5)]], const device float* CS [[buffer(6)]], device bfloat* O [[buffer(7)]],
+    constant TfAttnNaxArgs& a [[buffer(8)]], uint3 tg [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup TfAttnNaxScratch sh;
+  tf_attn_nax_row<bfloat, false, true>(Q, W, C, I, M, SK, CS, O, nullptr, a, tg, sg, lane, sh);
 }
 
 template <typename T>

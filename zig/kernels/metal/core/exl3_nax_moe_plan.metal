@@ -155,7 +155,7 @@ void tf_exl3_nax_moe_bucket_all(
   }
 }
 
-// Prepares one slice of <=128 buckets into contiguous local slots + 4 indirect dispatch args.
+// Prepares one slice of <=256 buckets into contiguous local slots + 4 indirect dispatch args.
 [[kernel, max_total_threads_per_threadgroup(256)]]
 void tf_exl3_nax_moe_slice_prep(
     const device TfExl3NaxMoeBucket* all_buckets [[buffer(0)]],
@@ -172,35 +172,40 @@ void tf_exl3_nax_moe_slice_prep(
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup uint tg_off[128];
-  threadgroup uint tg_cnt[128];
-  threadgroup uint tg_exp[128];
-  threadgroup uint tg_src[128];
-  threadgroup uint warp_tot[4];
+  threadgroup uint tg_off[256];
+  threadgroup uint tg_cnt[256];
+  threadgroup uint tg_exp[256];
+  threadgroup uint tg_src[256];
+  threadgroup uint warp_tot[8];
+  threadgroup uint warp_base[8];
+  threadgroup uint tot_slots;
   const uint total_b = total_buckets[0];
   const uint b_start = a.slice_idx * a.b_step;
   const uint b_cnt = (b_start < total_b) ? min(a.b_step, total_b - b_start) : 0u;
   uint cnt = 0u;
-  if (tid < 128u) {
-    if (tid < b_cnt) {
-      const TfExl3NaxMoeBucket b = all_buckets[b_start + tid];
-      cnt = b.count;
-      tg_cnt[tid] = cnt;
-      tg_exp[tid] = b.expert;
-      tg_src[tid] = b.offset;
-    } else {
-      tg_cnt[tid] = 0u;
-    }
-    const uint px = simd_prefix_exclusive_sum(cnt);
-    if (lane == 31u) warp_tot[sg] = px + cnt;
-    tg_off[tid] = px;
+  if (tid < b_cnt) {
+    const TfExl3NaxMoeBucket b = all_buckets[b_start + tid];
+    cnt = b.count;
+    tg_cnt[tid] = cnt;
+    tg_exp[tid] = b.expert;
+    tg_src[tid] = b.offset;
+  } else {
+    tg_cnt[tid] = 0u;
+  }
+  const uint px = simd_prefix_exclusive_sum(cnt);
+  if (lane == 31u) warp_tot[sg] = px + cnt;
+  tg_off[tid] = px;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0u && lane < 8u) {
+    const uint wt = warp_tot[lane];
+    const uint wb = simd_prefix_exclusive_sum(wt);
+    warp_base[lane] = wb;
+    if (lane == 7u) tot_slots = wb + wt;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  const uint w01 = warp_tot[0] + warp_tot[1];
-  const uint slice_slots = w01 + warp_tot[2] + warp_tot[3];
+  const uint slice_slots = tot_slots;
   if (tid < b_cnt) {
-    const uint base = (sg == 0u) ? 0u : (sg == 1u ? warp_tot[0] : (sg == 2u ? w01 : (w01 + warp_tot[2])));
-    const uint loff = base + tg_off[tid];
+    const uint loff = warp_base[sg] + tg_off[tid];
     tg_off[tid] = loff;
     slice_buckets[tid] = { tg_exp[tid], loff, tg_cnt[tid], 0u };
   }
@@ -313,14 +318,15 @@ void tf_exl3_nax_moe_swiglu_prerot_bf(
 }
 
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
-// Contiguous-bucket BN=128 SK=1 register-direct NAX MoE with fused Hadamard128*sv+bias -> BF16 epilogue.
+// Contiguous-bucket BN=128 SK=1 register-direct NAX MoE with cooperative 2-ahead TG-SRAM X + Hadamard128 epilogue.
 template <uint HALVES, bool IS_MCG>
 inline void tf_exl3_nax_moe_p32_rot_impl(
     const device half* X, const device TfExl3NaxMoeExpert* desc,
     const device TfExl3NaxMoeBucket* buckets, const device uint* local_pairs,
     device bfloat* y_out, constant TfExl3NaxMoeP32RotArgs& a,
-    uint3 tg, ushort sg, ushort lane, threadgroup float* rot, threadgroup uint* smem) {
-  constexpr uint W32 = 4u * HALVES, RING = 128u * HALVES, E0 = HALVES >> 1;
+    uint3 tg, ushort sg, ushort lane, threadgroup float* rot, threadgroup uint* smem, threadgroup half* xsm) {
+  constexpr uint W32 = 4u * HALVES, TW = 8u * HALVES, U4S = 2u * HALVES, RING = 128u * HALVES, E0 = HALVES >> 1;
+  constexpr uint LD_X = 40u;
   const TfExl3NaxMoeBucket bkt = buckets[tg.y];
   const uint count = bkt.count, b_off = bkt.offset;
   const uint desc_idx = tg.z == 0u ? bkt.expert : (bkt.expert + a.num_experts);
@@ -342,7 +348,6 @@ inline void tf_exl3_nax_moe_p32_rot_impl(
   const device uchar* r0 = d->trellis + ulong(8u * tg.x + 2u * uint(sg)) * ns;
   const bool has_hi = count > 16u;
   const bool l0 = hy < count, l1 = (hy + 8u) < count, l2 = (hy + 16u) < count, l3 = (hy + 24u) < count;
-  const device half* xb = x_plane + ulong(b_off + hy) * K + hx;
   threadgroup uint* st = smem + uint(sg) * (4u * W32);
 
   using namespace mpp::tensor_ops;
@@ -355,23 +360,91 @@ inline void tf_exl3_nax_moe_p32_rot_impl(
   #pragma clang loop unroll(full)
   for (short e = 0; e < 16; ++e) { acc0[e] = 0.0f; acc1[e] = 0.0f; }
 
-  auto run_k = [&](uint k_off) {
-    (void)k_off;
-    const half4 lx0 = l0 ? *(const device half4*)(xb) : half4(half(0.0));
-    const half4 lx1 = l1 ? *(const device half4*)(xb + 8ul * K) : half4(half(0.0));
-    left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
-    left[4] = lx1[0]; left[5] = lx1[1]; left[6] = lx1[2]; left[7] = lx1[3];
-    op.run(left, right, acc0);
-    if (has_hi) {
-      const half4 lx2 = l2 ? *(const device half4*)(xb + 16ul * K) : half4(half(0.0));
-      const half4 lx3 = l3 ? *(const device half4*)(xb + 24ul * K) : half4(half(0.0));
-      left[0] = lx2[0]; left[1] = lx2[1]; left[2] = lx2[2]; left[3] = lx2[3];
-      left[4] = lx3[0]; left[5] = lx3[1]; left[6] = lx3[2]; left[7] = lx3[3];
-      op.run(left, right, acc1);
+  const bool fast_coop = (HALVES <= 6u) && (ns == 16ul * HALVES) && ((ks & 15ul) == 0ul) &&
+                         ((ulong(r0) & 15ul) == 0ul) && ((steps & 1u) == 0u) && ((K & 31u) == 0u);
+  if (fast_coop) {
+    const uint tid = uint(sg) * 32u + uint(lane);
+    const uint x_row = tid >> 2u;
+    const uint x_col = (tid & 3u) * 8u;
+    const bool x_live = x_row < count;
+    const device half* x_src = x_plane + ulong(b_off + (x_live ? x_row : 0u)) * K + x_col;
+    threadgroup uint4* x_dst = (threadgroup uint4*)(xsm + x_row * LD_X + x_col);
+    const threadgroup half* xp0 = xsm + hy * LD_X + hx;
+
+    const bool lane_hi = lane >= 16u;
+    const uint ll = lane & 15u;
+    const bool is_vec = ll < U4S;
+    const uint st_vec = (lane_hi ? TW : 0u) + 4u * ll;
+
+    const device uchar* rp = lane_hi ? (r0 + ks) : r0;
+    uint4 vreg = is_vec ? reinterpret_cast<const device uint4*>(rp)[ll] : uint4(0u);
+    uint4 xreg = x_live ? *(const device uint4*)(x_src) : uint4(0u);
+    r0 += 2ul * ks;
+    x_src += 32u;
+
+    for (uint step = 0u; step < steps; step += 2u) {
+      if (is_vec) { st[st_vec] = vreg.x; st[st_vec + 1u] = vreg.y; st[st_vec + 2u] = vreg.z; st[st_vec + 3u] = vreg.w; }
+      *x_dst = xreg;
+      if (step + 2u < steps) {
+        const device uchar* nrp = lane_hi ? (r0 + ks) : r0;
+        if (is_vec) vreg = reinterpret_cast<const device uint4*>(nrp)[ll];
+        if (x_live) xreg = *(const device uint4*)(x_src);
+        r0 += 2ul * ks;
+        x_src += 32u;
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      tf_moe_nax_decode_st<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, rs, right);
+      {
+        const half4 lx0 = *(const threadgroup half4*)(xp0);
+        const half4 lx1 = *(const threadgroup half4*)(xp0 + 8u * LD_X);
+        left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
+        left[4] = lx1[0]; left[5] = lx1[1]; left[6] = lx1[2]; left[7] = lx1[3];
+        op.run(left, right, acc0);
+        if (has_hi) {
+          const half4 lx2 = *(const threadgroup half4*)(xp0 + 16u * LD_X);
+          const half4 lx3 = *(const threadgroup half4*)(xp0 + 24u * LD_X);
+          left[0] = lx2[0]; left[1] = lx2[1]; left[2] = lx2[2]; left[3] = lx2[3];
+          left[4] = lx3[0]; left[5] = lx3[1]; left[6] = lx3[2]; left[7] = lx3[3];
+          op.run(left, right, acc1);
+        }
+      }
+      tf_moe_nax_decode_st<HALVES, IS_MCG>(st + TW, W32, s0, s1, s2, s3, rs, right);
+      {
+        const half4 lx0 = *(const threadgroup half4*)(xp0 + 16u);
+        const half4 lx1 = *(const threadgroup half4*)(xp0 + 8u * LD_X + 16u);
+        left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
+        left[4] = lx1[0]; left[5] = lx1[1]; left[6] = lx1[2]; left[7] = lx1[3];
+        op.run(left, right, acc0);
+        if (has_hi) {
+          const half4 lx2 = *(const threadgroup half4*)(xp0 + 16u * LD_X + 16u);
+          const half4 lx3 = *(const threadgroup half4*)(xp0 + 24u * LD_X + 16u);
+          left[0] = lx2[0]; left[1] = lx2[1]; left[2] = lx2[2]; left[3] = lx2[3];
+          left[4] = lx3[0]; left[5] = lx3[1]; left[6] = lx3[2]; left[7] = lx3[3];
+          op.run(left, right, acc1);
+        }
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    xb += 16u;
-  };
-  tf_moe_nax_kloop<HALVES, IS_MCG>(r0, ks, ns, steps, st, lane, s0, s1, s2, s3, rs, right, run_k);
+  } else {
+    const device half* xb = x_plane + ulong(b_off + hy) * K + hx;
+    auto run_k = [&](uint k_off) {
+      (void)k_off;
+      const half4 lx0 = l0 ? *(const device half4*)(xb) : half4(half(0.0));
+      const half4 lx1 = l1 ? *(const device half4*)(xb + 8ul * K) : half4(half(0.0));
+      left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
+      left[4] = lx1[0]; left[5] = lx1[1]; left[6] = lx1[2]; left[7] = lx1[3];
+      op.run(left, right, acc0);
+      if (has_hi) {
+        const half4 lx2 = l2 ? *(const device half4*)(xb + 16ul * K) : half4(half(0.0));
+        const half4 lx3 = l3 ? *(const device half4*)(xb + 24ul * K) : half4(half(0.0));
+        left[0] = lx2[0]; left[1] = lx2[1]; left[2] = lx2[2]; left[3] = lx2[3];
+        left[4] = lx3[0]; left[5] = lx3[1]; left[6] = lx3[2]; left[7] = lx3[3];
+        op.run(left, right, acc1);
+      }
+      xb += 16u;
+    };
+    tf_moe_nax_kloop<HALVES, IS_MCG>(r0, ks, ns, steps, st, lane, s0, s1, s2, s3, rs, right, run_k);
+  }
 
   threadgroup_barrier(mem_flags::mem_threadgroup);
   float sv_r[4], bv[4];
@@ -416,8 +489,8 @@ inline void tf_exl3_nax_moe_p32_rot_impl(
       device bfloat* y [[buffer(4)]], constant TfExl3NaxMoeP32RotArgs& a [[buffer(5)]], \
       uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], \
       ushort ln [[thread_index_in_simdgroup]]) { \
-    threadgroup union { float rot[8u * 128u]; uint sm[4u * 16u * (H)]; } u; \
-    tf_exl3_nax_moe_p32_rot_impl<(H),(MCG)>(X, d, b, lp, y, a, tg, sg, ln, u.rot, u.sm); \
+    threadgroup union { float rot[8u * 128u]; struct { uint sm[4u * 16u * (H)]; alignas(16) half xsm[32u * 40u]; } k; } u; \
+    tf_exl3_nax_moe_p32_rot_impl<(H),(MCG)>(X, d, b, lp, y, a, tg, sg, ln, u.rot, u.k.sm, u.k.xsm); \
   }
 
 TF_EXL3_NAX_MOE_P32_ROT(mul1_4, 4u, false)
@@ -433,20 +506,9 @@ TF_EXL3_NAX_MOE_P32_ROT(mcg_8,  8u, true)
 #undef TF_EXL3_NAX_MOE_P32_ROT
 #endif
 
-// Deterministic expert-id-sorted combine of per-pair bf16 routed outputs + optional shared_down -> mout.
-[[kernel, max_total_threads_per_threadgroup(128)]]
-void tf_exl3_nax_moe_eout_combine(
-    const device ushort* eout [[buffer(0)]],
-    const device ushort* shared_down [[buffer(1)]],
-    const device uint* picks [[buffer(2)]],
-    device ushort* mout [[buffer(3)]],
-    constant TfExl3NaxMoeCombineArgs& a [[buffer(4)]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint3 tg [[threadgroup_position_in_grid]]) {
-  const uint row = tg.y;
-  const uint base = (tg.x * 4u + sg) * 128u;
-  if (row >= a.rows || base >= a.hidden) return;
+inline float4 tf_moe_combine_vec4(const device ushort* eout, const device ushort* shared_down,
+                                  const device uint* picks, constant TfExl3NaxMoeCombineArgs& a,
+                                  uint row, ulong col) {
   const ulong id_base = ulong(row) * a.topk;
   uint slots[8], exs[8];
   bool bad = false;
@@ -463,19 +525,68 @@ void tf_exl3_nax_moe_eout_combine(
       slots[j] = sc; exs[j] = ec;
     }
   }
-  const ulong row_h = ulong(row) * a.hidden + base + lane;
+  if (bad) return float4(NAN);
+  float4 acc = float4(0.0f);
+  for (uint r = 0u; r < a.topk; ++r) {
+    const ushort4 ev = *(const device ushort4*)(eout + (id_base + slots[r]) * a.hidden + col);
+    acc += float4(tf_moe_bf(ev.x), tf_moe_bf(ev.y), tf_moe_bf(ev.z), tf_moe_bf(ev.w));
+  }
+  if (a.has_shared != 0u) {
+    const ushort4 sv = *(const device ushort4*)(shared_down + ulong(row) * a.hidden + col);
+    acc += float4(tf_moe_bf(sv.x), tf_moe_bf(sv.y), tf_moe_bf(sv.z), tf_moe_bf(sv.w));
+  }
+  return acc;
+}
+
+// Deterministic expert-id-sorted combine of per-pair bf16 routed outputs + optional shared_down -> mout.
+[[kernel, max_total_threads_per_threadgroup(128)]]
+void tf_exl3_nax_moe_eout_combine(
+    const device ushort* eout [[buffer(0)]], const device ushort* shared_down [[buffer(1)]],
+    const device uint* picks [[buffer(2)]], device ushort* mout [[buffer(3)]],
+    constant TfExl3NaxMoeCombineArgs& a [[buffer(4)]], uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]], uint3 tg [[threadgroup_position_in_grid]]) {
+  const uint row = tg.y, base = (tg.x * 4u + sg) * 128u;
+  if (row >= a.rows || base >= a.hidden) return;
+  const ulong col = base + lane * 4u;
+  const float4 acc = tf_moe_combine_vec4(eout, shared_down, picks, a, row, col);
+  *(device ushort4*)(mout + ulong(row) * a.hidden + col) = ushort4(
+      tf_moe_round_bf16(acc.x), tf_moe_round_bf16(acc.y), tf_moe_round_bf16(acc.z), tf_moe_round_bf16(acc.w));
+}
+
+// Deterministic expert-id-sorted combine + shared_down + fused 4-stream hc_post directly into x_out.
+[[kernel, max_total_threads_per_threadgroup(128)]]
+void tf_exl3_nax_moe_eout_combine_hcpost(
+    const device ushort* eout [[buffer(0)]], const device ushort* shared_down [[buffer(1)]],
+    const device uint* picks [[buffer(2)]], const device ushort* res [[buffer(3)]],
+    const device float* post [[buffer(4)]], const device float* comb [[buffer(5)]],
+    device ushort* y_out [[buffer(6)]], constant TfExl3NaxMoeCombineArgs& a [[buffer(7)]],
+    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint3 tg [[threadgroup_position_in_grid]]) {
+  #pragma clang fp contract(off)
+  const uint row = tg.y, base = (tg.x * 4u + sg) * 128u;
+  if (row >= a.rows || base >= a.hidden) return;
+  const ulong col = base + lane * 4u;
+  const float4 acc = tf_moe_combine_vec4(eout, shared_down, picks, a, row, col);
+  const float4 br = float4(
+      tf_moe_bf(tf_moe_round_bf16(acc.x)), tf_moe_bf(tf_moe_round_bf16(acc.y)),
+      tf_moe_bf(tf_moe_round_bf16(acc.z)), tf_moe_bf(tf_moe_round_bf16(acc.w)));
+  const ulong row_4h = ulong(row) * 4ul * a.hidden + col;
+  const ushort4 u0 = *(const device ushort4*)(res + row_4h);
+  const ushort4 u1 = *(const device ushort4*)(res + row_4h + a.hidden);
+  const ushort4 u2 = *(const device ushort4*)(res + row_4h + 2ul * a.hidden);
+  const ushort4 u3 = *(const device ushort4*)(res + row_4h + 3ul * a.hidden);
+  const float4 r0 = float4(tf_moe_bf(u0.x), tf_moe_bf(u0.y), tf_moe_bf(u0.z), tf_moe_bf(u0.w));
+  const float4 r1 = float4(tf_moe_bf(u1.x), tf_moe_bf(u1.y), tf_moe_bf(u1.z), tf_moe_bf(u1.w));
+  const float4 r2 = float4(tf_moe_bf(u2.x), tf_moe_bf(u2.y), tf_moe_bf(u2.z), tf_moe_bf(u2.w));
+  const float4 r3 = float4(tf_moe_bf(u3.x), tf_moe_bf(u3.y), tf_moe_bf(u3.z), tf_moe_bf(u3.w));
+  const device float* c = comb + ulong(row) * 16ul;
+  const device float* p = post + ulong(row) * 4ul;
   #pragma clang loop unroll(full)
-  for (uint j = 0u; j < 4u; ++j) {
-    float acc = 0.0f;
-    if (bad) {
-      acc = NAN;
-    } else {
-      const ulong col = base + lane + 32u * j;
-      for (uint r = 0u; r < a.topk; ++r) {
-        acc += tf_moe_bf(eout[(id_base + slots[r]) * a.hidden + col]);
-      }
-      if (a.has_shared != 0u) acc += tf_moe_bf(shared_down[row_h + 32u * j]);
-    }
-    mout[row_h + 32u * j] = tf_moe_round_bf16(acc);
+  for (uint k = 0u; k < 4u; ++k) {
+    float4 mm = c[k] * r0 + c[4u + k] * r1;
+    mm = (mm + c[8u + k] * r2) + c[12u + k] * r3;
+    const float4 v = p[k] * br + mm;
+    *(device ushort4*)(y_out + row_4h + ulong(k) * a.hidden) = ushort4(
+        tf_moe_round_bf16(v.x), tf_moe_round_bf16(v.y), tf_moe_round_bf16(v.z), tf_moe_round_bf16(v.w));
   }
 }

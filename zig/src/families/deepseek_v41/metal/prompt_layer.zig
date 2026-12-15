@@ -154,8 +154,8 @@ pub fn encode(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: 
         g.rmsnorm(gp, e, x.at(s.h2, o, 2 * H), w.ffn_norm, x.at(s.hn2, o, 2 * H), n, H, c.eps);
     }
     try cut(x, .ffn_in);
-    try moe(x, e, w, o, hq2_done);
-    cl.hcpost(x.p, e, x.at(s.mout, o, 2 * H), x.at(s.x1, o, 8 * H), x.at(s.mix_f[1], o, 16), x.at(s.mix_f[2], o, 64), x.at(io.x_out, o, 8 * H), n, H);
+    const hcpost_done = try moe(x, e, w, o, hq2_done, io);
+    if (!hcpost_done) cl.hcpost(x.p, e, x.at(s.mout, o, 2 * H), x.at(s.x1, o, 8 * H), x.at(s.mix_f[1], o, 16), x.at(s.mix_f[2], o, 64), x.at(io.x_out, o, 8 * H), n, H);
 }
 
 /// The KV source's publish for every chunk row: its attention input and compressor (pool rows and index keys).
@@ -186,7 +186,13 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     const nw = kv.windowSlots(c);
     const g0 = k -| back;
     if (k > g0) g.scatter(gp, e, plus(whole(region.window), @as(usize, g0 % nw) * D * 2), s.lin, s.metaAt(s.rec.iota + back + g0 - x.a), k - g0, D * 2, 1);
-    try x.lin(e, x.at(s.hq, k, 2 * H), w, .wkv, x.at(s.kv, k, 2 * D), nk);
+    var qa_done = false;
+    if (k == o and no > 0 and x.stop != .kv) {
+        if (w.x3) |*x3w| if (x.p.x3) |*xp| if (xp.fast != null and xp.nax != null) {
+            qa_done = try pipelines.exl3.tryProjPairDeqNax(&xp.nax.?, e, x3w.m.wkv, x.at(s.kv, k, 2 * D), x3w.m.wq_a, x.at(s.qa, o, 2 * c.q_lora), x.at(s.hq, k, 2 * H), nk, false, s.x3);
+        };
+    }
+    if (!qa_done) try x.lin(e, x.at(s.hq, k, 2 * H), w, .wkv, x.at(s.kv, k, 2 * D), nk);
     g.rmsnorm(gp, e, x.at(s.kv, k, 2 * D), w.kv_norm, x.at(s.kvn, k, 2 * D), nk, D, c.eps);
     try g.rope(gp, e, x.at(s.kvn, k, 2 * D), x.at(s.kvr, k, 2 * D), x.rec(pos, k), table, nk, 1, D, @intCast(x.tables.positions));
     const lin = plus(s.lin, @as(usize, back) * D * 2);
@@ -199,7 +205,7 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     try cut(x, .kv);
     if (no == 0) return false;
     // q: wq_a, q_norm, wq_b and RoPE on each head's last 64 dims
-    try x.lin(e, x.at(s.hq, o, 2 * H), w, .wq_a, x.at(s.qa, o, 2 * c.q_lora), no);
+    if (!qa_done) try x.lin(e, x.at(s.hq, o, 2 * H), w, .wq_a, x.at(s.qa, o, 2 * c.q_lora), no);
     try cl.normq(x.p, e, x.at(s.qa, o, 2 * c.q_lora), w.q_norm, x.at(s.qr, o, 2 * c.q_lora), x.at(s.qrq, o, 2 * c.q_lora), no, c.q_lora, c.eps);
     const QH = c.heads * D;
     var q_roped = false;
@@ -213,6 +219,7 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     try cut(x, .q);
     if (ratio > 0 and c.isIndexSource(l)) try indexer(x, e, w, ratio, o);
     const src = x.slot.source(c, l);
+    const fused_oq = x.stop != .core and c.heads % c.o_groups == 0 and x.p.attn.sgmm_pipes != null and x.p.attn.sgmm_pipes.?.nax != null and w.x3 != null and x.p.x3 != null and x.p.x3.?.fast != null and x.p.x3.?.nax != null and pipelines.exl3.canOutputDeqNax(w.x3.?.m.wo_a[0..c.o_groups], w.x3.?.m.wo_b, no, s.x3);
     const b: attn.Bind = .{
         .q = cv(attn.Ref, x.at(s.qrope, o, 2 * QH)),
         .w = cv(attn.Ref, s.lin),
@@ -221,16 +228,14 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
         .m = cv(attn.Ref, s.metaAt((if (ratio > 0) s.rec.comp else s.rec.swa) + 8 * (o - x.a))),
         .sk = cv(attn.Ref, w.sink),
         .cs = cv(attn.Ref, table),
-        .o = cv(attn.Ref, x.at(s.o, o, 2 * QH)),
+        .o = cv(attn.Ref, if (fused_oq) s.oq else x.at(s.o, o, 2 * QH)),
     };
     const call: attn.Call = .{ .rows = no, .heads = c.heads, .out = .bf16 };
     if (x.p.attn.sgmm_pipes) |*sp| {
-        try attn.sgmm.encodeSingle(sp, e, attn.sgmmBind(b), attn.sgmmCall(call));
-    } else {
-        try attn.encodePrompt(&x.p.attn, e, b, call);
-    }
+        if (fused_oq) try attn.sgmm.encodeSingleActq(sp, e, attn.sgmmBind(b), attn.sgmmCall(call), c.o_groups) else try attn.sgmm.encodeSingle(sp, e, attn.sgmmBind(b), attn.sgmmCall(call));
+    } else try attn.encodePrompt(&x.p.attn, e, b, call);
     try cut(x, .core);
-    return output(x, e, w, o, io);
+    return output(x, e, w, o, io, fused_oq);
 }
 
 /// The release's bf16 linear `f` (comp_wkv, comp_wgate, ix_wk) of `rows` rows, or an EXL3 pack's trellis group of it.
@@ -253,8 +258,16 @@ fn compress(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio:
     if (ratio == 1) {
         try half(x, e, hn, w, "comp_wkv", lat, n, H, D, false);
     } else {
-        try half(x, e, hn, w, "comp_wkv", x.at(s.cf, from, 4 * D), n, H, D, true);
-        try half(x, e, hn, w, "comp_wgate", x.at(s.cg, from, 4 * D), n, H, D, true);
+        var pair_done = false;
+        if (w.x3) |*x3w| if (x.p.x3) |*xp| if (xp.fast != null and xp.nax != null) {
+            if (x3w.m.comp_wkv) |mk| if (x3w.m.comp_wgate) |mg| {
+                pair_done = try pipelines.exl3.tryProjPairDeqNax(&xp.nax.?, e, mk, x.at(s.cf, from, 4 * D), mg, x.at(s.cg, from, 4 * D), hn, n, true, s.x3);
+            };
+        };
+        if (!pair_done) {
+            try half(x, e, hn, w, "comp_wkv", x.at(s.cf, from, 4 * D), n, H, D, true);
+            try half(x, e, hn, w, "comp_wgate", x.at(s.cg, from, 4 * D), n, H, D, true);
+        }
         cp.pool2(&x.p.compress, e, x.at(s.cf, from, 4 * D), x.at(s.cg, from, 4 * D), whole(region.carry.?), x.rec(s.rec.pos, from), lat, n, D);
     }
     const latn = x.at(s.latn, from, 2 * D);
@@ -324,7 +337,7 @@ fn indexer(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: 
 }
 
 /// o [rows][heads][512] of rows [o, b) to aout (optionally fusing postnorm into wo_b rotate_out on NAX).
-fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, io: Io) !bool {
+fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, io: Io, oq_ready: bool) !bool {
     const c = x.c;
     const s = x.s;
     const R = x.b - o;
@@ -336,8 +349,8 @@ fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, 
     if (w.x3) |*m| {
         if (x.p.x3) |*xp| {
             if (xp.fast != null and xp.nax != null) {
-                if (R >= 512 and G * @as(usize, ol) * kg * 2 <= (s.x3.buf.length() -| s.x3.off) and @as(usize, H) * G * ol * 2 <= (s.x3.buf.length() -| s.x3.off)) {
-                    try cl.actq(x.p, e, x.at(s.o, o, 2 * QH), s.oq, .{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = QH, .ta = R * kg, .tb = kg });
+                if (R >= pipelines.exl3.deq_prefill_min_rows and G * @as(usize, ol) * kg * 2 <= (s.x3.buf.length() -| s.x3.off) and @as(usize, H) * G * ol * 2 <= (s.x3.buf.length() -| s.x3.off)) {
+                    if (!oq_ready) try cl.actq(x.p, e, x.at(s.o, o, 2 * QH), s.oq, .{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = QH, .ta = R * kg, .tb = kg });
                     if (try pipelines.exl3.tryOutputDeqNax(&xp.nax.?, e, s.oq, m.m.wo_a[0..G], m.m.wo_b, s.ob, x.at(s.aout, o, 2 * H), R, s.x3)) {
                         try cut(x, .out);
                         return false;
@@ -357,18 +370,7 @@ fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, 
                         const n = @min(step, R - r);
                         const o_in = plus(x.at(s.o, o, 2 * QH), @as(usize, r) * QH * 2);
                         const aout = plus(x.at(s.aout, o, 2 * H), @as(usize, r) * H * 2);
-                        const pn: ?pipelines.exl3.PostNorm = if (want_post) .{
-                            .x = plus(x.at(io.x, o, 8 * H), @as(usize, r) * 8 * H),
-                            .pre = plus(x.at(s.mix_a[0], o, 16), @as(usize, r) * 16),
-                            .w_norm = w.ffn_norm,
-                            .h = plus(x.at(s.h2, o, 2 * H), @as(usize, r) * 2 * H),
-                            .hn = plus(x.at(s.hn2, o, 2 * H), @as(usize, r) * 2 * H),
-                            .hq = plus(x.at(s.hq2, o, 2 * H), @as(usize, r) * 2 * H),
-                            .post = plus(x.at(s.mix_a[1], o, 16), @as(usize, r) * 16),
-                            .comb = plus(x.at(s.mix_a[2], o, 64), @as(usize, r) * 64),
-                            .x1 = plus(x.at(s.x1, o, 8 * H), @as(usize, r) * 8 * H),
-                            .eps = c.eps,
-                        } else null;
+                        const pn: ?pipelines.exl3.PostNorm = if (want_post) .{ .x = plus(x.at(io.x, o, 8 * H), @as(usize, r) * 8 * H), .pre = plus(x.at(s.mix_a[0], o, 16), @as(usize, r) * 16), .w_norm = w.ffn_norm, .h = plus(x.at(s.h2, o, 2 * H), @as(usize, r) * 2 * H), .hn = plus(x.at(s.hn2, o, 2 * H), @as(usize, r) * 2 * H), .hq = plus(x.at(s.hq2, o, 2 * H), @as(usize, r) * 2 * H), .post = plus(x.at(s.mix_a[1], o, 16), @as(usize, r) * 16), .comb = plus(x.at(s.mix_a[2], o, 64), @as(usize, r) * 64), .x1 = plus(x.at(s.x1, o, 8 * H), @as(usize, r) * 8 * H), .eps = c.eps } else null;
                         const res = try pipelines.exl3.tryFusedOutputNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, o_in, m.m.wo_a[0..G], m.m.wo_b, aout, pn, n, s.x3);
                         if (!res.ran) {
                             ok = false;
@@ -403,7 +405,7 @@ fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, 
 }
 
 /// The MoE of rows [o, b): the route, the routed experts, the shared expert, the join.
-fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, hq2_done: bool) !void {
+fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, hq2_done: bool, io: Io) !bool {
     const c = x.c;
     const s = x.s;
     const R = x.b - o;
@@ -415,7 +417,7 @@ fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, hq2
     g.route(x.p.route, e, .{ .logits = x.at(s.logits, o, 4 * c.experts), .bias = w.gate_b, .bias_vl = w.gate_bvl orelse w.gate_b, .image = x.at(s.image, o, 1), .picks = x.at(s.picks, o, 4 * K), .weights = x.at(s.wts, o, 4 * K) }, R, K, c.routed_scale);
     try cut(x, .route);
     ex.use(e, w.backing());
-    if (w.x3) |*m| return moeExl3(x, e, m, o, hq2_done);
+    if (w.x3) |*m| return moeExl3(x, e, m, o, hq2_done, io);
     const table: ex.Ref = .{ .buf = w.table };
     if (x.expert_loop) try expertsLoop(x, e, o, table) else try expertsMma(x, e, o, table);
     try cut(x, .experts);
@@ -426,10 +428,11 @@ fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, hq2
     try x.proj(e, x.at(s.sactq, o, 2 * W), w.shared[1], x.at(s.sout, o, 2 * H), R);
     cl.join(x.p, e, x.at(s.yr, o, 4 * H), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), R * H);
     try cut(x, .shared);
+    return false;
 }
 
 /// The routed and shared experts of rows [o, b) on an EXL3 pack, 16 rows a launch: each reads act_quant(hn2).
-fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32, hq2_done: bool) !void {
+fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32, hq2_done: bool, io: Io) !bool {
     const c = x.c;
     const s = x.s;
     const R = x.b - o;
@@ -446,7 +449,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32, hq
             // one call: encodeMoE chunks rows by itself, so a short tail never re-enters the exact path
             if (try pipelines.exl3.expertsTensorOps(p, e, x.at(s.hq2, o, 2 * H), m.experts, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), s.act, s.eout, R, H, W, K, c.swiglu_limit, true)) {
                 try cut(x, .shared);
-                return;
+                return false;
             }
         }
         pipelines.exl3.noteMoeFallback();
@@ -461,9 +464,10 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32, hq
                     try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
                     try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
                     try cut(x, .xe_plan);
-                    try pipelines.exl3.expertsNaxChunked(fp, nm, kind, e, x.at(s.hq2, o, 2 * H), m.experts, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), x.at(s.sout, o, 2 * H), s.eout, x.at(s.mout, o, 2 * H), s.x3, R, H, W, K, c.swiglu_limit, true);
+                    const hp: ?pipelines.exl3.HcPost = if (x.stop == .none) .{ .res = x.at(s.x1, o, 8 * H), .post = x.at(s.mix_f[1], o, 16), .comb = x.at(s.mix_f[2], o, 64), .y_out = x.at(io.x_out, o, 8 * H) } else null;
+                    try pipelines.exl3.expertsNaxChunkedWith(fp, nm, kind, e, x.at(s.hq2, o, 2 * H), m.experts, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), x.at(s.sout, o, 2 * H), s.eout, x.at(s.mout, o, 2 * H), hp, s.x3, R, H, W, K, c.swiglu_limit, true);
                     try cut(x, .shared);
-                    return;
+                    return hp != null;
                 }
                 if (pipelines.exl3.canNaxExperts(m.experts, H, W, K, @min(nax_cap, R), scratch_len)) {
                     try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
@@ -474,7 +478,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32, hq
                         try pipelines.exl3.expertsNax(fp, nm, kind, e, x.at(s.hq2, t, 2 * H), m.experts, x.at(s.picks, t, 4 * K), x.at(s.wts, t, 4 * K), x.at(s.sout, t, 2 * H), x.at(s.mout, t, 2 * H), s.x3, rows, H, W, K, c.swiglu_limit, true);
                     }
                     try cut(x, .shared);
-                    return;
+                    return false;
                 }
             }
         }
@@ -488,7 +492,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32, hq
                 try pipelines.exl3.expertsFast(fp, e, x.at(s.hq2, t, 2 * H), m.experts, x.at(s.picks, t, 4 * K), x.at(s.wts, t, 4 * K), x.at(s.sout, t, 2 * H), x.at(s.mout, t, 2 * H), s.x3, rows, H, W, K, c.swiglu_limit, true);
             }
             try cut(x, .shared);
-            return;
+            return false;
         }
     };
     try exactExpertCalls(ExactExpert{ .x = x, .e = e, .m = m }, o, x.b, .{ .rows = 0, .k = H, .n = W, .experts = c.experts, .topk = K });
@@ -497,6 +501,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32, hq
     try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
     cl.join(x.p, e, x.at(s.yr, o, 4 * H), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), R * H);
     try cut(x, .shared);
+    return false;
 }
 
 /// The production fallback's expert Calls; a recorder can consume the same calls without a device.
