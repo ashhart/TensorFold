@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **vulkan_tf: render long JSON numbers in tool arguments without (#8180):** Standalone engines/vulkan_tf exact JSON/runtime optimization with host unit tests.
+
 - **Vulkan TF exact barrier reduction:** Eliminates redundant shared-memory barriers in standalone `engines/vulkan_tf` while preserving bit-exact results.
 
 - **Web AMD/HIP (#8146):** Detect discrete AMD cards (HIP) for the machine card, fit planner, and memory panel. Thanks to @router0mail.
