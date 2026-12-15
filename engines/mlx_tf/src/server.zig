@@ -88,6 +88,12 @@ pub const StopMatcher = struct {
         }
         return best;
     }
+
+    /// Whether a stop sequence ends past `old_len`, given none occurs in `text[0..old_len]`; scans only that tail.
+    pub fn endsAfter(self: StopMatcher, text: []const u8, old_len: usize) bool {
+        if (self.count == 0) return false;
+        return self.findEarliest(text[@min(old_len, text.len) -| (self.max_len - 1)..]) != null;
+    }
 };
 
 pub const ServerEngine = struct {
