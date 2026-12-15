@@ -118,7 +118,7 @@ pub const FabricSim = struct {
     stats: [max_world]HcaStats = @splat(.{}),
 
     pub fn init(gpa: std.mem.Allocator, plan: SequencePlan) !FabricSim {
-        if (plan.world < 2 or plan.world > max_world or plan.slot_bytes < 16 or plan.n_hca == 0 or plan.n_hca > max_hcas) return error.InvalidPlan;
+        if (plan.world < 2 or plan.world > max_world or plan.slot_bytes < 16 or plan.slot_bytes > std.math.maxInt(u32) or plan.n_hca == 0 or plan.n_hca > max_hcas) return error.InvalidPlan;
         const peers = plan.world - 1;
         const total = plan.world * slots * peers * plan.slot_bytes;
         const send_buf = try gpa.alloc(u8, total);
@@ -589,4 +589,11 @@ test "moe_combine_rs: 0-ULP bit-identity vs separate FP32 combine + whole-tensor
             }
         }
     };
+}
+
+test "FabricSim refuses slot sizes past its u32 piece lengths before sizing or allocating its buffers" {
+    const gpa = std.testing.allocator;
+    for ([_]usize{ std.math.maxInt(usize) / 2, @as(usize, std.math.maxInt(u32)) + 1 }) |slot| try std.testing.expectError(error.InvalidPlan, FabricSim.init(gpa, .{ .world = 8, .rows = 8, .slot_bytes = slot }));
+    var sim = try FabricSim.init(gpa, .{ .world = 2, .rows = 2, .slot_bytes = 1 << 20 });
+    sim.deinit();
 }
