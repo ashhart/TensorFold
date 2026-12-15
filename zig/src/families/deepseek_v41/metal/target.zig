@@ -26,6 +26,7 @@ const pool_ = @import("pool.zig");
 const pool_bufs = @import("pool_bufs.zig");
 const pooled = @import("target_pool.zig");
 const tail_target = @import("tail_target.zig");
+const taps_ = @import("target_taps.zig");
 const iface = host.iface;
 const lanes = host.lanes;
 const Config = host.config.Config;
@@ -190,14 +191,12 @@ pub const Target = struct {
         t.a.free(t.pick_ids);
         t.a.destroy(t);
     }
-    /// The taps ring's rows: the drafter's context window.
-    fn ringRows(c: *const Config) u32 {
-        return c.window;
-    }
-    /// Values in a taps row: every target layer's hidden.
-    fn tapWidth(c: *const Config) usize {
-        return c.dspark_targets.len * c.hidden;
-    }
+    const ringRows = taps_.ringRows;
+    const tapWidth = taps_.tapWidth;
+    const ringPut = taps_.ringPut;
+    pub const fillPromptTaps = taps_.fillPromptTaps;
+    pub const commitTaps = taps_.commitTaps;
+    pub const commitTapsPath = taps_.commitTapsPath;
     const full_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .begin = steps.begin, .piece = steps.piece, .finish = steps.finish, .images = imagesFn, .admit = pooled.admit, .scored_prompt = scoredPrompt, .prompt_rows = promptRows };
     const tail_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .images = imagesFn };
     pub fn target(t: *Target) iface.Target {
@@ -391,25 +390,6 @@ pub const Target = struct {
         const e = t.env;
         return .{ .c = e.c, .p = e.p, .tables = e.tables, .model = e.model, .lookup = e.lookup, .queue = e.queue };
     }
-    fn ringPut(t: *const Target, s: *Slot, pos: u64, row: []const u16) void {
-        const w = tapWidth(t.env.c);
-        if (w == 0) return;
-        const at: usize = @intCast(pos % ringRows(t.env.c));
-        @memcpy(s.ring[at * w ..][0..w], row);
-    }
-
-    /// The taps of the prompt's last rows (the ring's, up to `ring rows`) in order, for `taps` after a prefill.
-    pub fn fillPromptTaps(t: *const Target, s: *Slot, n: u32) void {
-        const c = t.env.c;
-        const w = tapWidth(c);
-        s.after_prompt = true;
-        s.ptaps_rows = if (w == 0) 0 else @min(n, ringRows(c));
-        const out = s.ptaps.slice(u16, @as(usize, s.ptaps_rows) * w);
-        for (0..s.ptaps_rows) |i| {
-            const pos = n - s.ptaps_rows + i;
-            @memcpy(out[i * w ..][0..w], s.ring[(pos % ringRows(c)) * w ..][0..w]);
-        }
-    }
 
     pub fn fail(t: *Target, e: anyerror) anyerror {
         if (e == error.CommandBufferFailed) t.failed = true;
@@ -528,8 +508,13 @@ pub const Target = struct {
         if (slot >= t.slots.len) return error.NoSlot;
         const s = &t.slots[slot];
         if (!s.open) return error.NoWindow;
-        // a tree window's path: its branch's chain, taken from its shadow slot first when not the main one
-        if (t.tree.pending(slot)) try t.tree.keep(t, slot, path) else for (path, 0..) |r, i| if (r != i) return error.NotAPath;
+        // Zero-Dup Tree: in-place compaction + commitTapsPath + carry rewind (race-free with GPU early!)
+        if (t.tree.pending(slot)) {
+            try t.tree.keep(t, slot, path);
+            s.open = false;
+            return;
+        }
+        for (path, 0..) |r, i| if (r != i) return error.NotAPath;
         if (path.len == 0 or path.len > s.rows) return error.NotAPath;
         s.open = false;
         const m: u32 = @intCast(path.len);
@@ -541,13 +526,6 @@ pub const Target = struct {
         s.tail.end = @intCast(len);
         s.tail.done = s.tail.end;
         t.stats.rewinds += 1;
-    }
-
-    /// The ring takes the first `m` rows of the slot's last window (its kept rows); rows not kept never land in it.
-    pub fn commitTaps(t: *const Target, s: *Slot, m: u32) void {
-        const tb = s.kv.taps orelse return;
-        const w = tapWidth(t.env.c);
-        for (0..m) |r| t.ringPut(s, s.base + r, tb.slice(u16, @as(usize, s.rows) * w)[r * w ..][0..w]);
     }
 
     /// Committed rows' taps [start, start + rows) from the ring, in order, in the prompt-taps buffer.

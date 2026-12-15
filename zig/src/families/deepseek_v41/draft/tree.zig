@@ -70,18 +70,18 @@ pub fn plan(qm: []const f64, sibs: []const f64, cont: []const f64, verify: []con
     return out;
 }
 
-/// TF_DSV41_TREE (0 off, 2-4 branches), _TREE_DUP_MS (0.4), _TREE_ROWS (4 a branch); _TREE_PC is refused.
+/// TF_DSV41_TREE (0 off, 2-4 branches), _TREE_DUP_MS (0: no duplicate rows), _TREE_ROWS (4 a branch); _PC refused.
 pub const Settings = struct {
     siblings: u32 = 0,
     sib_rows: u32 = 4,
-    dup: Dup = .{ .ms = 0.4, .rows = true },
+    dup: Dup = .{ .ms = 0.0, .rows = false },
 
     pub fn parse(tree: ?[]const u8, dup_ms: ?[]const u8, rows: ?[]const u8, pc: ?[]const u8) !Settings {
         const b = try @import("sys").environment.value(u32, "TF_DSV41_TREE", tree, 0);
-        const ms = try @import("sys").environment.value(f64, "TF_DSV41_TREE_DUP_MS", dup_ms, 0.4);
+        const ms = try @import("sys").environment.value(f64, "TF_DSV41_TREE_DUP_MS", dup_ms, 0.0);
         const r = try @import("sys").environment.value(u32, "TF_DSV41_TREE_ROWS", rows, 4);
         try @import("sys").environment.check("TF_DSV41_TREE_PC", pc);
-        return .{ .siblings = if (b == 0) 0 else b - 1, .sib_rows = r, .dup = .{ .ms = ms, .rows = true } };
+        return .{ .siblings = if (b == 0) 0 else b - 1, .sib_rows = r, .dup = .{ .ms = ms, .rows = ms > 0 } };
     }
 
     pub fn fromEnv() !Settings {

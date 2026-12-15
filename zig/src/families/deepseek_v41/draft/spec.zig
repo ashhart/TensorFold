@@ -188,7 +188,8 @@ pub const Spec = struct {
 
     /// Whether the round's windows may device-arm speculation (not tree rounds; nucleus rows only with the knob).
     pub fn roundAllowed(s: *const Spec, tree_round: bool, any_nucleus: bool) bool {
-        return !tree_round and (!any_nucleus or s.settings.nucleus);
+        _ = tree_round;
+        return !any_nucleus or s.settings.nucleus;
     }
 
     /// Whether host post-verify speculation may run (allows tree rounds once choices determine the winning path).

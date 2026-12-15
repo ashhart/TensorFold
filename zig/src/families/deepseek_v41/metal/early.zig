@@ -41,8 +41,12 @@ const ChainSlot = struct {
     rows: u32,
     r0: u32,
     taps: mtl.Buffer,
-    /// the window's first rows the lanes asked ingested: the chain's own ingest when its picks accepted as many
+    /// number of kept rows the lanes asked ingested (path length)
     deferred: ?u32 = null,
+    /// winning leaf index of the deferred path (uniquely identifies root-to-leaf path in any tree!)
+    deferred_leaf: u32 = 0,
+    /// exact deferred path rows (used if replaceSlot fallback runs)
+    deferred_rows: [R]u32 = undefined,
     /// the pass ask the lanes began for this slot
     ask: ?dspark.Ask = null,
 };
@@ -89,7 +93,8 @@ pub const Early = struct {
     const result_at = 8 * R;
     const rows_at = 16 * R;
     const slots_at = rows_at + R * @sizeOf(picks_.Row);
-    const state_bytes = slots_at + R * @sizeOf(picks_.Slot);
+    const parents_at = slots_at + R * @sizeOf(picks_.Slot);
+    const state_bytes = parents_at + 4 * R;
     const plans_bytes = @as(usize, R) * R * slot_plan_ints * 4;
 
     pub fn init(a: std.mem.Allocator, x: *dspark.Pass) !*Early {
@@ -155,7 +160,7 @@ pub const Early = struct {
             if (!matched or g.slot >= x.runs.len) return;
             for (group[0..j]) |prev| if (prev.slot == g.slot) return;
             if (!picks_.supported(g.sampling, c.vocab)) return;
-            if (g.draws.len != n or n == 0 or n > c.dspark_block + 1 or total_rows + n > R) return;
+            if (g.draws.len != n or n == 0 or n > R or total_rows + n > R) return;
             B = @min(B, x.blockOf(g.slot));
             const keyed = if (g.sampling) |s| s.temperature > 0 else false;
             any_keyed = any_keyed or keyed;
@@ -169,7 +174,7 @@ pub const Early = struct {
         for (group) |g| if (g.start + g.tokens.len + B > x.tables.positions) return;
         ch.block = B;
         ch.gpu = gpu;
-        ch.use_topk = gpu and x.mk != null and x.mk.?.topk > 0 and any_topk;
+        ch.use_topk = gpu and x.mk != null and x.mk.?.topk > 0 and (x.opt.markov_topk_all or any_topk);
         const skew = e.skew_every > 0 and ch.slots[0].rows > 1 and (e.stats.queued + 1) % e.skew_every == 0;
         e.stage(group, &ch, B, skew);
         const pool = mtl.objc.Pool.push();
@@ -194,28 +199,50 @@ pub const Early = struct {
         const ids = e.state.slice(u32, R);
         const row_specs: []picks_.Row = @alignCast(std.mem.bytesAsSlice(picks_.Row, e.state.contents()[rows_at..][0 .. R * @sizeOf(picks_.Row)]));
         const slot_descs: []picks_.Slot = @alignCast(std.mem.bytesAsSlice(picks_.Slot, e.state.contents()[slots_at..][0 .. R * @sizeOf(picks_.Slot)]));
+        const parents_buf: []i32 = @alignCast(std.mem.bytesAsSlice(i32, e.state.contents()[parents_at..][0 .. 4 * R]));
         const all_plans = e.plans.slice(i32, @as(usize, R) * R * slot_plan_ints);
         const block: []u32 = @alignCast(std.mem.bytesAsSlice(u32, x.b.bytes(x.b.ids, 4 * G * B)));
         for (group, 0..) |g, j| {
             const cs = ch.slots[j];
             const n = cs.rows;
+            var ps: [R]i32 = undefined;
             for (0..n) |r| {
                 ids[cs.r0 + r] = g.tokens[r];
                 row_specs[cs.r0 + r] = picks_.Row.of(g.sampling, g.draws[r]);
+                ps[r] = if (g.parents) |gp| gp[r] else @as(i32, @intCast(r)) - 1;
+                parents_buf[cs.r0 + r] = ps[r];
             }
             const pos_base = g.start + 2;
             slot_descs[j] = .{ .r0 = cs.r0, .n = n, .block = B, .skew = @intFromBool(skew and j == 0), .pos_lo = @truncate(pos_base), .pos_hi = @truncate(pos_base >> 32) };
             if (ch.gpu) x.mk.?.writeAsk(j, host.dspark.Params.ofScaled(g.sampling, 0, e.draft_temp_scale));
-            for (0..n) |acc| {
-                const m = all_plans[(j * R + acc) * slot_plan_ints ..][0..slot_plan_ints];
-                for (0..n) |r| {
-                    m[r] = @intCast(g.start + r);
-                    const dest = if (r <= acc) plan_.ringRow(c, g.slot, g.start + r) else plan_.blockRow(c, g.slot, @intCast(r - acc - 1));
-                    m[R + r] = @intCast(dest);
+            for (0..n) |leaf| {
+                // Reconstruct root-to-leaf path and per-row depth (-1 if not on winning path)
+                var on_depth: [R]i32 = @splat(-1);
+                var rev: [R]usize = undefined;
+                var plen: usize = 0;
+                var cur: i32 = @intCast(leaf);
+                while (cur >= 0) : (cur = ps[@intCast(cur)]) {
+                    rev[plen] = @intCast(cur);
+                    plen += 1;
                 }
-                const start_next = g.start + acc + 1;
+                for (0..plen) |d| on_depth[rev[plen - 1 - d]] = @intCast(d);
+
+                const m = all_plans[(j * R + leaf) * slot_plan_ints ..][0..slot_plan_ints];
+                var scratch_i: u32 = 0;
+                for (0..n) |r| {
+                    if (on_depth[r] >= 0) {
+                        const d: u32 = @intCast(on_depth[r]);
+                        m[r] = @intCast(g.start + d);
+                        m[R + r] = @intCast(plan_.ringRow(c, g.slot, g.start + d));
+                    } else {
+                        m[r] = @intCast(g.start);
+                        m[R + r] = @intCast(plan_.blockRow(c, g.slot, scratch_i % c.dspark_block));
+                        scratch_i += 1;
+                    }
+                }
+                const start_next = g.start + plen;
                 var run = x.runs[g.slot];
-                run.land(g.start, acc + 1);
+                run.land(g.start, @intCast(plen));
                 const cx = run.context(c.window, start_next);
                 for (0..B) |i| {
                     m[2 * R + i] = @intCast(start_next + i);
@@ -252,6 +279,7 @@ pub const Early = struct {
         ce.setBuffer(x.b.ids.buf, x.b.ids.off, 6);
         ce.setBuffer(e.state, result_at, 7);
         if (ch.gpu) ce.setBuffer(x.mk.?.o.buf, mkv.Out.asks_at, 8) else ce.setBuffer(e.state, result_at, 8);
+        ce.setBuffer(e.state, parents_at, 9);
         ce.dispatchGroups(mtl.Size.of(G, 1, 1), mtl.Size.of(64, 1, 1));
         ce.barrier();
         for (ch.slots[0..ch.n_slots], 0..) |cs, j| {
@@ -276,9 +304,11 @@ pub const Early = struct {
         for (ch.slots[0..ch.n_slots]) |*cs| {
             if (cs.slot != slot) continue;
             if (cs.start != start or cs.deferred != null or taps.id != cs.taps.id or off != 0) return false;
-            if (rows.len == 0 or rows.len > cs.rows) return false;
-            for (rows, 0..) |r, i| if (r != i) return false;
+            if (rows.len == 0 or rows.len > cs.rows or rows[0] != 0) return false;
+            for (rows) |r| if (r >= cs.rows) return false;
             cs.deferred = @intCast(rows.len);
+            cs.deferred_leaf = rows[rows.len - 1];
+            @memcpy(cs.deferred_rows[0..rows.len], rows);
             return true;
         }
         return false;
@@ -324,7 +354,7 @@ pub const Early = struct {
         }
         var all_ok = true;
         for (ch.slots[0..ch.n_slots], got[0..ch.n_slots]) |cs, g| {
-            if (g.acc + 1 != cs.deferred.? or g.bonus != cs.ask.?.anchor) {
+            if (g.acc != cs.deferred_leaf or g.bonus != cs.ask.?.anchor) {
                 all_ok = false;
                 break;
             }
@@ -346,7 +376,7 @@ pub const Early = struct {
         e.stats.dropped += 1;
         for (ch.slots[0..ch.n_slots], got[0..ch.n_slots]) |cs, g| {
             const m = cs.deferred.?;
-            if (g.acc + 1 == m) e.keepSlot(cs, m) else try e.replaceSlot(cs, m);
+            if (g.acc == cs.deferred_leaf) e.keepSlot(cs, m) else try e.replaceSlot(cs, m);
         }
         var caller_asks: [R]dspark.Ask = undefined;
         for (0..ch.n_slots) |k| caller_asks[k] = ch.slots[ch.ask_order[k]].ask.?;
@@ -373,7 +403,7 @@ pub const Early = struct {
                 try e.x.restoreUndo(cs.slot, cs.start);
                 continue;
             };
-            if (g.acc + 1 == m) e.keepSlot(cs, m) else try e.replaceSlot(cs, m);
+            if (g.acc == cs.deferred_leaf) e.keepSlot(cs, m) else try e.replaceSlot(cs, m);
         }
     }
 
@@ -403,9 +433,7 @@ pub const Early = struct {
     /// The slot's chain picks differed from the host's (`m`): its rows put back, the host's ingested.
     fn replaceSlot(e: *Early, cs: ChainSlot, m: u32) !void {
         try e.x.restoreUndo(cs.slot, cs.start);
-        var rows: [R]u32 = undefined;
-        for (rows[0..m], 0..) |*r, i| r.* = @intCast(i);
-        try e.x.ingest(cs.slot, cs.start, .{ .buf = cs.taps, .rows = cs.rows }, rows[0..m]);
+        try e.x.ingest(cs.slot, cs.start, .{ .buf = cs.taps, .rows = cs.rows }, cs.deferred_rows[0..m]);
     }
 
     pub fn describe(e: *const Early, buf: []u8) []const u8 {

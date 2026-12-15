@@ -11,6 +11,7 @@ pub const Pipelines = struct {
     pack: mtl.Pipeline,
     /// the three over several slots, each slot's rows into its own state (segs.zig's table)
     pool_segs: mtl.Pipeline,
+    pool_tree: mtl.Pipeline,
     rt_segs: mtl.Pipeline,
     pack_segs: mtl.Pipeline,
 
@@ -27,13 +28,14 @@ pub const Pipelines = struct {
         p.rt = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_fp4rt", false);
         p.pack = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_fp4pack", false);
         p.pool_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_pool2_segs", false);
+        p.pool_tree = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_pool2_tree", false);
         p.rt_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_fp4rt_segs", false);
         p.pack_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_fp4pack_segs", false);
         return p;
     }
 
     pub fn deinit(p: *Pipelines) void {
-        for ([_]mtl.Pipeline{ p.pool, p.rt, p.pack, p.pool_segs, p.rt_segs, p.pack_segs }) |x| x.deinit();
+        for ([_]mtl.Pipeline{ p.pool, p.rt, p.pack, p.pool_segs, p.pool_tree, p.rt_segs, p.pack_segs }) |x| x.deinit();
     }
 };
 
@@ -52,6 +54,14 @@ pub fn pool2(p: *const Pipelines, e: mtl.ComputeEncoder, kv: Ref, score: Ref, st
     e.setPipeline(p.pool);
     bind(e, &.{ kv, score, state, pos, y });
     e.setValue([2]u32{ rows, dim }, 5);
+    grid(e, dim, 1);
+}
+
+pub fn pool2Tree(p: *const Pipelines, e: mtl.ComputeEncoder, kv: Ref, score: Ref, state: Ref, pos: Ref, y: Ref, parents: Ref, rows: u32, dim: u32) void {
+    e.setPipeline(p.pool_tree);
+    bind(e, &.{ kv, score, state, pos, y });
+    e.setValue([2]u32{ rows, dim }, 5);
+    e.setBuffer(parents.buf, parents.off, 6);
     grid(e, dim, 1);
 }
 

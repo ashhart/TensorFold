@@ -10,13 +10,26 @@ using namespace metal;
 #define TF_CTL 0 // planted faults: 1 a higher id wins a tie, 2 a NaN wins, 3 bias is the weight, 4 an extra write
 #endif
 
+#ifndef TF_DSV41_TURBO
+#define TF_DSV41_TURBO 0
+#endif
+#if TF_DSV41_TURBO
+#define TF_R_EXP(x) exp(x)
+#define TF_R_LOG(x) log(x)
+#define TF_R_SQRT(x) sqrt(x)
+#else
+#define TF_R_EXP(x) metal::precise::exp(x)
+#define TF_R_LOG(x) metal::precise::log(x)
+#define TF_R_SQRT(x) metal::precise::sqrt(x)
+#endif
+
 // The reference's softplus: the linear tail above 20 and the quadratic one below -10, as the CUDA router computes it.
 inline float tf_dsv41_softplus(float z) {
     if (z != z) return z;
-    const float e = metal::precise::exp(fmin(z, 20.0f));
+    const float e = TF_R_EXP(fmin(z, 20.0f));
     if (z > 20.0f) return z;
     if (z < -10.0f) return e - 0.5f * e * e;
-    return metal::precise::log(1.0f + e);
+    return TF_R_LOG(1.0f + e);
 }
 
 // A candidate beats the incumbent when its key is larger, or the keys tie and its id is lower; NaN keys never win.
@@ -51,7 +64,7 @@ struct Dsv41RouteArgs {
     for (int j = 0; j < TF_DSV41_PER; j++) {
         const int e = j * 32 + int(lane);
         if (e < TF_DSV41_E) {
-            s[j] = metal::precise::sqrt(tf_dsv41_softplus(LOGITS[size_t(r) * TF_DSV41_E + e]));
+            s[j] = TF_R_SQRT(tf_dsv41_softplus(LOGITS[size_t(r) * TF_DSV41_E + e]));
             ch[j] = s[j] + bias[e];
             eid[j] = e;
         } else {
@@ -153,7 +166,7 @@ inline void tf_dsv41_route_plan_body(const device float* LOGITS, const device fl
                 if (id[j] < TF_DSV41_E) {
                     // other groups of the launch wrote the logits: an atomic load never meets a stale cache line
                     const float z = as_type<float>(atomic_load_explicit((const device atomic_uint*)(LOGITS + size_t(r) * TF_DSV41_E + id[j]), memory_order_relaxed));
-                    s[j] = metal::precise::sqrt(tf_dsv41_softplus(z));
+                    s[j] = TF_R_SQRT(tf_dsv41_softplus(z));
                     ch = s[j] + bias[id[j]];
                 }
                 // control 2: a NaN key ranks first
@@ -377,35 +390,39 @@ struct Dsv41PlanTg256 {
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
     threadgroup Dsv41PlanTg256 m;
     threadgroup uint last[1];
-    const uint col_groups = (TF_DSV41_E + 7) / 8;
-    const uint col = (g % col_groups) * 8 + sg, k = ga.k;
+#if TF_DSV41_TURBO
+    threadgroup float kpart[4][8];
+    const uint col_groups = (TF_DSV41_E + 3) / 4, c_in = sg >> 1u, half_k = sg & 1u, col = (g % col_groups) * 4u + c_in, k = ga.k;
+    const int rlo = int((g / col_groups) * ga.rows_group), rhi = min(a.rows, rlo + int(ga.rows_group));
+    if (k > 0) {
+        const uint k8 = k >> 3u, kh = k8 >> 1u, i0 = half_k == 0u ? 0u : kh, i1 = half_k == 0u ? kh : k8;
+        const device bfloat4* w4 = col < uint(TF_DSV41_E) ? reinterpret_cast<const device bfloat4*>(GW + ulong(col) * k) : nullptr;
+        for (int r0 = rlo; r0 < rhi; r0 += 8) {
+            const int rn = min(8, rhi - r0);
+            float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            if (w4 != nullptr) {
+                for (uint i = i0 + lane; i < i1; i += 32u) {
+                    const float4 wa = float4(w4[2u * i]), wb = float4(w4[2u * i + 1u]);
+                    for (int r = 0; r < rn; ++r) {
+                        const device bfloat4* x4 = reinterpret_cast<const device bfloat4*>(X + ulong(r0 + r) * k);
+                        acc[r] += dot(float4(x4[2u * i]), wa) + dot(float4(x4[2u * i + 1u]), wb);
+                    }
+                }
+                for (int r = 0; r < rn; ++r) { acc[r] = simd_sum(acc[r]); if (lane == 0u && half_k == 1u) kpart[c_in][r] = acc[r]; }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (w4 != nullptr && lane == 0u && half_k == 0u)
+                for (int r = 0; r < rn; ++r) atomic_store_explicit((device atomic_uint*)(LOGITS + size_t(r0 + r) * TF_DSV41_E + col), as_type<uint>(acc[r] + kpart[c_in][r]), memory_order_relaxed);
+        }
+        if (TF_GCTL == 4 && col == 0 && half_k == 0u && lane == 0u) LOGITS[size_t(a.rows) * TF_DSV41_E] = 1.0f;
+    }
+#else
+    const uint col_groups = (TF_DSV41_E + 7) / 8, col = (g % col_groups) * 8 + sg, k = ga.k;
     const int rlo = int((g / col_groups) * ga.rows_group), rhi = min(a.rows, rlo + int(ga.rows_group));
     if (col < uint(TF_DSV41_E) && k > 0) {
         const device bfloat* w = GW + ulong(col) * k;
         for (int r0 = rlo; r0 < rhi; r0 += 8) {
             const int rn = min(8, rhi - r0);
-            if (rn == 1) {
-                const device bfloat* x = X + ulong(r0) * k;
-                float acc = 0.0f;
-                uint i = lane;
-                for (; i + 32u * 7u < k; i += 32u * 8u) {
-                    if (TF_GCTL == 2 && i + 32u * 8u >= k) break;
-                    float wv[8], xv[8];
-                    #pragma unroll
-                    for (uint u = 0; u < 8u; ++u) wv[u] = float(w[i + 32u * u]);
-                    #pragma unroll
-                    for (uint u = 0; u < 8u; ++u) xv[u] = tf_dsv41_gx(x[i + 32u * u]);
-                    #pragma unroll
-                    for (uint u = 0; u < 8u; ++u) acc = tf_dsv41_gstep(acc, xv[u], wv[u]);
-                }
-                for (; i < k; i += 32u) {
-                    if (TF_GCTL == 2 && i - lane + 32u >= k) break;
-                    acc = tf_dsv41_gstep(acc, tf_dsv41_gx(x[i]), float(w[i]));
-                }
-                for (ushort q = 1; q < 32; q *= 2) acc += simd_shuffle_xor(acc, q);
-                if (lane == 0) atomic_store_explicit((device atomic_uint*)(LOGITS + size_t(r0) * TF_DSV41_E + col), as_type<uint>(acc), memory_order_relaxed);
-                continue;
-            }
             float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
             uint i = lane;
             for (; i + 32u * 7u < k; i += 32u * 8u) {
@@ -413,8 +430,7 @@ struct Dsv41PlanTg256 {
                 float wv[8];
                 #pragma unroll
                 for (uint u = 0; u < 8u; ++u) wv[u] = float(w[i + 32u * u]);
-                for (int r = 0; r < 8; ++r) {
-                    if (r >= rn) break;
+                for (int r = 0; r < rn; ++r) {
                     const device bfloat* x = X + ulong(r0 + r) * k;
                     float xv[8];
                     #pragma unroll
@@ -436,6 +452,7 @@ struct Dsv41PlanTg256 {
         }
         if (TF_GCTL == 4 && col == 0 && lane == 0) LOGITS[size_t(a.rows) * TF_DSV41_E] = 1.0f;
     }
+#endif
     threadgroup_barrier(mem_flags::mem_device);
     if (t == 0) {
         atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
@@ -458,7 +475,7 @@ struct Dsv41PlanTg256 {
             const int e = j * 32 + int(lane);
             if (e < TF_DSV41_E) {
                 const float z = as_type<float>(atomic_load_explicit((const device atomic_uint*)(LOGITS + size_t(r) * TF_DSV41_E + e), memory_order_relaxed));
-                s[j] = metal::precise::sqrt(tf_dsv41_softplus(z));
+                s[j] = TF_R_SQRT(tf_dsv41_softplus(z));
                 const float ch = s[j] + bias[e];
                 const bool nanw = TF_CTL == 2 && ch != ch;
                 if (ch == ch || nanw) {

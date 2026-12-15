@@ -171,7 +171,7 @@ pub fn gatePlan(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, plan: [4]Re
 /// Rows per threadgroup row-slice (`ga.rows_group`) and slice count for `tf_dsv41_route_gate_plan_256`.
 pub fn gatePlan256Split(rows: u32) struct { per: u32, row_groups: u32 } {
     std.debug.assert(rows > 0 and rows <= 64);
-    const slices: u32 = if (rows <= 2) 1 else if (rows <= 16) 2 else @min(4, (rows + 7) / 8);
+    const slices: u32 = if (rows == 1) 1 else if (rows <= 4) rows else @min(4, (rows + 1) / 2);
     const per = (rows + slices - 1) / slices;
     const row_groups = (rows + per - 1) / per;
     return .{ .per = per, .row_groups = row_groups };
@@ -179,6 +179,11 @@ pub fn gatePlan256Split(rows: u32) struct { per: u32, row_groups: u32 } {
 
 /// The 256-thread gate matvec, route and experts' plan in one launch (`1 <= rows <= 64`, `experts <= 512`).
 pub fn gatePlan256(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, plan: [4]Ref, x: Ref, gate: Ref, sync: Ref, rows: u32, k: u32, experts: u32, topk: u32, scale: f32) void {
+    gatePlan256As(pipe, e, r, plan, x, gate, sync, rows, k, experts, topk, scale, false);
+}
+
+/// Like `gatePlan256`, selecting 4-col turbo or 8-col default threadgroup width.
+pub fn gatePlan256As(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, plan: [4]Ref, x: Ref, gate: Ref, sync: Ref, rows: u32, k: u32, experts: u32, topk: u32, scale: f32, turbo: bool) void {
     std.debug.assert(rows > 0 and rows <= 64 and experts <= 512);
     e.setPipeline(pipe);
     bind(e, &.{ r.logits, r.bias, r.bias_vl, r.image });
@@ -188,7 +193,8 @@ pub fn gatePlan256(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, plan: [4
     std.debug.assert(split.row_groups * split.per >= rows and (split.row_groups - 1) * split.per < rows);
     e.setValue([2]u32{ k, split.per }, 13);
     e.setBuffer(sync.buf, sync.off, 14);
-    e.dispatchGroups(mtl.Size.of((experts + 7) / 8 * split.row_groups, 1, 1), mtl.Size.of(256, 1, 1));
+    const col_groups = if (turbo) (experts + 3) / 4 else (experts + 7) / 8;
+    e.dispatchGroups(mtl.Size.of(col_groups * split.row_groups, 1, 1), mtl.Size.of(256, 1, 1));
 }
 
 /// The index top-512 of scores [rows][width] (row stride `width`), counting visible[row] keys; selected [rows][512].

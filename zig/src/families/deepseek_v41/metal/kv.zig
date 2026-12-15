@@ -54,7 +54,7 @@ pub fn keysBytes(r: *const Region, n: usize) []u8 {
 
 /// The compressed rows a KV source holds for `limit` positions.
 pub fn poolRows(c: *const Config, layer: u32, limit: u32) u32 {
-    return limit / c.compressRatio(layer) + 1;
+    return limit / c.compressRatio(layer) + pipelines.max_rows + 1;
 }
 
 /// Bytes of a slot's DSpark taps: [max_rows][targets][hidden] bf16, the launch's rows (the drafter's main_hidden).
@@ -197,6 +197,17 @@ pub fn rewindCarry(r: *const Region, c: *const Config, start: u64, kept: u32) vo
     const in = inputs.slice(f32, 2 * pipelines.max_rows * D);
     @memcpy(v[0..D], in[(kept - 1) * D ..][0..D]);
     @memcpy(v[2 * D ..][0..D], in[(pipelines.max_rows + kept - 1) * D ..][0..D]);
+}
+
+/// Tree variant: after keeping `kept` nodes ending at scratch row `last_row`, carry holds that even node's input.
+pub fn rewindCarryRow(r: *const Region, c: *const Config, start: u64, kept: u32, last_row: u32) void {
+    const inputs = r.inputs orelse return;
+    if (kept == 0 or (start + kept) % 2 == 0) return;
+    const D: usize = c.head_dim;
+    const v = r.carry.?.slice(f32, 4 * D);
+    const in = inputs.slice(f32, 2 * pipelines.max_rows * D);
+    @memcpy(v[0..D], in[last_row * D ..][0..D]);
+    @memcpy(v[2 * D ..][0..D], in[(pipelines.max_rows + last_row) * D ..][0..D]);
 }
 
 /// The two window slots of position `pos`.

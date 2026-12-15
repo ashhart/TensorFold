@@ -50,8 +50,10 @@ inline uint2 tf_topk512_pick(threadgroup atomic_uint* bins, uint k, threadgroup 
     uint simd [[simdgroup_index_in_threadgroup]]) {
   threadgroup atomic_uint bins[TF_BINS];
   threadgroup uint sc[34], part[64];
-  const uint n = min(uint(max(visible[row], 0)), args.width);
-  device const uint* s = scores + ulong(row) * args.width;
+  const bool skip_ninf = (args.width & 0x80000000u) != 0u;
+  const uint width = args.width & 0x7fffffffu;
+  const uint n = min(uint(max(visible[row], 0)), width);
+  device const uint* s = scores + ulong(row) * width;
   device int* out = selected + ulong(row) * TF_K;
   const uint keep = min(n, TF_K);
   const uint m = (TF_CTL == 3 && n > 0u) ? n - 1u : n;
@@ -96,9 +98,11 @@ inline uint2 tf_topk512_pick(threadgroup atomic_uint* bins, uint k, threadgroup 
   uint gt_run = 0u, eq_run = 0u;
   for (uint base = 0; base < m && gt_run + min(eq_run, wanted) < keep; base += TF_TG) {
     const uint i = base + tid;
-    const uint key = i < m ? tf_topk512_key(s[i]) : 0u;
-    const uint gt = (i < m && (n <= TF_K || key > threshold)) ? 1u : 0u;
-    const uint eq = (i < m && n > TF_K && key == threshold) ? 1u : 0u;
+    const uint raw = i < m ? s[i] : 0xff800000u;
+    const bool live = i < m && (!skip_ninf || raw != 0xff800000u);
+    const uint key = i < m ? tf_topk512_key(raw) : 0u;
+    const uint gt = (live && (n <= TF_K || key > threshold)) ? 1u : 0u;
+    const uint eq = (live && n > TF_K && key == threshold) ? 1u : 0u;
     const uint packed = gt | (eq << 16);
     const uint ex = simd_prefix_exclusive_sum(packed);
     threadgroup uint* p = part + 32u * ((base / TF_TG) & 1u);
@@ -116,5 +120,6 @@ inline uint2 tf_topk512_pick(threadgroup atomic_uint* bins, uint k, threadgroup 
     gt_run += total & 0xffffu;
     eq_run += total >> 16;
   }
-  for (uint i = keep + tid; i < TF_K; i += TF_TG) out[i] = -1;
+  const uint filled = skip_ninf ? (gt_run + min(eq_run, wanted)) : keep;
+  for (uint i = filled + tid; i < TF_K; i += TF_TG) out[i] = -1;
 }

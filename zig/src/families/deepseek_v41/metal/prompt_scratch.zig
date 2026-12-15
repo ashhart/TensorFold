@@ -118,6 +118,7 @@ pub const Scratch = struct {
     meta: Ref = undefined,
     /// an EXL3 pack's launch scratch, 16 rows at a time, last so a launch past it fails its bounds check
     x3: Ref = undefined,
+    tfq6: pipelines.tfq6.ScratchRefs = undefined,
 
     /// Buffers for chunks of up to `rows` rows; `limit` positions bound the index scores, scored `ix_rows` at a time.
     pub fn init(device: mtl.Device, c: *const Config, rows: u32, ix_rows: u32, limit: u32) !Scratch {
@@ -195,6 +196,7 @@ pub const Scratch = struct {
         inline for (.{ "sg", "su", "sact", "sactq" }) |f| @field(s, f) = L.take(s, &off, R * W * 2);
         s.meta = L.take(s, &off, s.rec.ints * 4);
         s.x3 = L.take(s, &off, try pipelines.exl3.scratchBytes(c));
+        s.tfq6 = pipelines.tfq6.layoutScratch(s.buf, &off, @min(R, 512), c.topk, H, W);
         return off;
     }
 

@@ -266,6 +266,45 @@ inline void tf_ix_dec_row(const device uchar* Q, const device uchar* QS, const d
   tf_ix_dec_row(Q, QS, W, IK, S, CM, a, tg, t, lane, sg, sgs, sh);
 }
 
+// Zero-Dup Tree decode indexer: keys < a.start are committed (always visible); keys >= a.start use TKM[row] bitmask!
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_ix_scores_dec_tree(
+    TF_IX_DEC_ARGS, const device uchar* IK [[buffer(3)]], const device uint* TKM [[buffer(7)]]) {
+  const uint row = tg.y;
+  if (row >= a.rows) return;
+  threadgroup TfIxDecShared sh;
+  const size_t at = size_t(row) * QROW;
+  for (uint i = t; i < IH * ID; i += sgs * 32u) sh.qf[(i / ID) * TF_IX_QPAD + i % ID] = tf_ix_q(Q, QS, at, i / ID, i % ID);
+  if (t < IH) sh.wf[t] = float(W[size_t(row) * a.w_stride + t]) * a.w_scale;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  const uint first = tg.x * a.chunk;
+  const uint last = min(first + a.chunk, a.keys);
+  const uint tkm = TKM[row];
+  const threadgroup float* qh = sh.qf + size_t(lane) * TF_IX_QPAD;
+  const float wh = sh.wf[lane];
+  for (uint key = first + sg; key < last; key += sgs) {
+    const bool in_tree = key < a.start ? true : ((key - a.start < 32u) && (((tkm >> (key - a.start)) & 1u) != 0u));
+    const bool live = in_tree && (a.mask_stride == 0u || CM[size_t(row) * a.mask_stride + key / CBS] != 0u);
+    if (!live) {
+      if (lane == 0u) S[size_t(row) * a.out_stride + key] = -INFINITY;
+      continue;
+    }
+    const device uchar* ik = IK + size_t(key) * a.ik_stride;
+    const device uchar* ks = ik + ID / 2u;
+    float p[4];
+    for (uint q = 0; q < 4u; ++q) {
+      float acc = 0.0f;
+      for (uint i = 32u * q; i < 32u * q + 32u; ++i) acc += qh[i] * tf_ix_e2m1((ik[i >> 1] >> (4u * (i & 1u))) & 0xFu);
+      p[q] = acc;
+    }
+    const float prod = ((p[0] * tf_ix_e8m0(ks[0])) + (p[1] * tf_ix_e8m0(ks[1]))) + ((p[2] * tf_ix_e8m0(ks[2])) + (p[3] * tf_ix_e8m0(ks[3])));
+    const float term = tf_ix_relu(prod) * wh;
+    float acc = 0.0f;
+    for (uint h = 0u; h < IH; ++h) acc += simd_shuffle(term, ushort(h));
+    if (lane == 0u) S[size_t(row) * a.out_stride + key] = acc;
+  }
+}
+
 // Decode rows of several slots: row tg.y scores its slot's keys from its slot's first row on; control 6: slot 0's keys.
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_ix_scores_dec_segs(
     TF_IX_DEC_ARGS, const device TfDsv41Seg* SG [[buffer(7)]], const device int* RS [[buffer(8)]]) {

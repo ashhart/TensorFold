@@ -443,3 +443,90 @@ template <typename T>
 
 template [[host_name("tf_dsv41_fp8_mma_f32")]] [[kernel]] decltype(tf_dsv41_fp8_mma<float>) tf_dsv41_fp8_mma<float>;
 template [[host_name("tf_dsv41_fp8_mma_bf16")]] [[kernel]] decltype(tf_dsv41_fp8_mma<bfloat>) tf_dsv41_fp8_mma<bfloat>;
+
+
+// Metal 4 NAX FP8 dense prefill, matmul2d(128, 64, 64): uses guarded tf_dsv41_nax_stage16 under TF_DSV41_NAX.
+#if __METAL_VERSION__ >= 400 && TF_DSV41_NAX
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+
+template <typename T>
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_fp8_nax(
+    const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
+    const device uchar* S [[buffer(2)]], device T* Y [[buffer(3)]],
+    constant TfDsv41Fp8MmaArgs& a [[buffer(4)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+  using namespace mpp::tensor_ops;
+  const uint n0 = tg.x * 64u;
+  const uint row0 = tg.y * 128u;
+  if (n0 >= a.N || row0 >= a.R) return;
+  const uint rows_rem = min(128u, a.R - row0);
+  const bool full = (rows_rem == 128u);
+
+  threadgroup bfloat sm_w[64u * 64u];
+
+  constexpr auto desc = matmul2d_descriptor(
+      128, 64, 64, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroups<8>> op;
+
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tx(
+      const_cast<device bfloat*>(X + ulong(row0) * a.K),
+      dextents<int32_t, 2>(int(a.K), int(rows_rem)));
+  tensor<threadgroup bfloat, extents<int32_t, 64, 64>, tensor_inline> tw(
+      sm_w, extents<int32_t, 64, 64>());
+
+  auto a0 = tx.slice(0, 0);
+  auto b0 = tw.slice(0, 0);
+  auto tot = op.template get_destination_cooperative_tensor<
+      metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(b0)>, float>();
+  #pragma clang loop unroll(full)
+  for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] = 0.0f;
+
+  // 256 threads decode 64x64 E4M3 weights = 16 bytes (1 uint4) per thread using the guarded converter.
+  const uint r_loc = tid >> 2;
+  const uint c_grp = tid & 3u;
+  const uint col16 = c_grp << 4;
+  const uint nb = (n0 >> 5) + (r_loc >> 5);
+  const uint kb_sub = c_grp >> 1;
+  const uint k_groups = a.K >> 5;
+  const device uchar* w_row = W + ulong(n0 + r_loc) * a.K + col16;
+  const device uchar* s_row = S + ulong(nb) * k_groups + kb_sub;
+  threadgroup bfloat* dst = sm_w + r_loc * 64u + col16;
+
+  for (uint k0 = 0u; k0 < a.K; k0 += 64u) {
+    const uint4 q = *reinterpret_cast<const device packed_uint4*>(w_row + k0);
+    tf_dsv41_nax_stage16(dst, q, s_row[k0 >> 5]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    auto ak = tx.slice(int(k0), 0);
+    op.run(ak, b0, tot);
+    if (k0 + 64u < a.K) threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+
+  if (full) {
+    tensor<device T, dextents<int32_t, 2>, tensor_inline> ty(
+        Y + ulong(row0) * a.N + n0, dextents<int32_t, 2>(int(a.N), 128));
+    if constexpr (metal::is_same_v<T, float>) {
+      tot.store(ty);
+    } else {
+      auto tot_bf = op.template get_destination_cooperative_tensor<
+          metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(b0)>, bfloat>();
+      #pragma clang loop unroll(full)
+      for (ushort i = 0; i < tot.get_capacity(); ++i) tot_bf[i] = bfloat(tot[i]);
+      tot_bf.store(ty);
+    }
+  } else {
+    device T* Yo = Y + ulong(row0) * a.N + n0;
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < tot.get_capacity(); ++i) {
+      if (tot.is_valid_element(i)) {
+        auto idx = tot.get_multidimensional_index(i);
+        const uint r = uint(idx[1]), c = uint(idx[0]);
+        if (r < rows_rem && c < 64u) Yo[ulong(r) * a.N + c] = T(tot[i]);
+      }
+    }
+  }
+}
+
+template [[host_name("tf_dsv41_fp8_nax_f32")]] [[kernel]] decltype(tf_dsv41_fp8_nax<float>) tf_dsv41_fp8_nax<float>;
+template [[host_name("tf_dsv41_fp8_nax_bf16")]] [[kernel]] decltype(tf_dsv41_fp8_nax<bfloat>) tf_dsv41_fp8_nax<bfloat>;
+#endif

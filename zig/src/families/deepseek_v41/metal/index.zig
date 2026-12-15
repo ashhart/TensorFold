@@ -47,6 +47,7 @@ pub const Pipelines = struct {
     dec: mtl.Pipeline,
     /// `dec` over the rows of several slots, each over its slot's keys (segs.zig's table)
     dec_segs: mtl.Pipeline,
+    dec_tree: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipelines {
         return loadSource(device, sources.dsv41.index);
@@ -60,6 +61,7 @@ pub const Pipelines = struct {
             .score = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores", false),
             .dec = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec", false),
             .dec_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec_segs", false),
+            .dec_tree = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec_tree", false),
         };
     }
 
@@ -67,6 +69,7 @@ pub const Pipelines = struct {
         p.score.deinit();
         p.dec.deinit();
         p.dec_segs.deinit();
+        p.dec_tree.deinit();
     }
 };
 
@@ -126,6 +129,17 @@ pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref,
     e.setPipeline(p.dec);
     for ([_]Ref{ q, qs, w, ik, s, cm }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(args, 6);
+    e.dispatchGroups(mtl.Size.of((c.keys + chunk - 1) / chunk, c.rows, 1), mtl.Size.of(dec_threads, 1, 1));
+}
+
+pub fn encodeDecodeTree(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Ref, ik: Ref, s: Ref, cm: Ref, tkm: Ref, c: Call) !void {
+    try check(c);
+    const chunk = if (c.chunk != 0) c.chunk else @min(c.keys, 32);
+    const args = Args{ .rows = c.rows, .keys = c.keys, .start = c.start, .ratio = c.ratio, .chunk = chunk, .out_stride = c.keys, .w_stride = c.w_stride, .ik_stride = c.ik_stride, .mask_stride = c.mask_stride, .w_scale = c.w_scale };
+    e.setPipeline(p.dec_tree);
+    for ([_]Ref{ q, qs, w, ik, s, cm }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
+    e.setValue(args, 6);
+    e.setBuffer(tkm.buf, tkm.off, 7);
     e.dispatchGroups(mtl.Size.of((c.keys + chunk - 1) / chunk, c.rows, 1), mtl.Size.of(dec_threads, 1, 1));
 }
 

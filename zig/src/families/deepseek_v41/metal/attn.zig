@@ -23,6 +23,10 @@ const whole = ctx_.whole;
 
 /// hn and hq [rows][hidden] to aout [rows][hidden]: q, window key, compressor and indexer in barrier-separated waves.
 pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !void {
+    return encodeWith(x, e, w, null);
+}
+
+pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, fin: ?f.Mix) !void {
     const c = x.c;
     const s = x.s;
     const gp = &x.p.glue;
@@ -66,20 +70,22 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
         if (tab) |t| each.pool(x, e, t) else pool(x, e, w, segs);
     }
     e.barrier();
-    // wq_b and the index queries' wq_b on the q latent; the compressed latent's norm
+    // wq_b and the index queries' wq_b on the q latent; hide attn mixFin behind wq_b!
+    if (fin) |mx| f.mixFinish(&x.p.fused, e, mx, R);
     try x.lin(e, s.qrq, w, .wq_b, s.q);
     if (ix_src) try x.lin(e, s.qrq, w, .ix_wq_b, s.ixq);
     if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
     e.barrier();
-    // RoPE on each head's last 64 dims, the index queries' RoPE; the latent's index key and its RoPE
-    try g.rope(gp, e, s.q, s.qrope, pos, table, R, c.heads, D, @intCast(x.tables.positions));
+    // Q RoPE is fused into the attention kernel's q load; the opt-in SGMM kernel still reads a roped copy
+    const sgmm_p = sgmmFor(x);
+    if (sgmm_p != null) try g.rope(gp, e, s.q, s.qrope, pos, table, R, c.heads, D, @intCast(x.tables.positions));
     if (ix_src) try g.rope(gp, e, s.ixq, s.ixqr, pos, table, R, c.index_heads, c.index_dim, @intCast(x.tables.positions));
     const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
     if (kv_src) {
         if (w.x3) |*m| try x.x3Proj(e, m.m.ix_wk orelse return error.MissingProjection, s.latn, s.ik, false) else try g.mv(gp, e, s.latn, w.ix_wk.?, s.ik, R, D, c.index_dim, false);
         try g.rope(gp, e, s.latn, s.latr, cpos, table, R, 1, D, @intCast(x.tables.positions));
     }
-    e.barrier();
+    if (sgmm_p != null or ix_src or kv_src) e.barrier();
     if (ix_src) {
         const qdim = c.index_heads * c.index_dim;
         cp.fp4pack(&x.p.compress, e, s.ixqr, s.ixqc, s.ixqs, R, .{ .blocks = qdim / 32, .in_stride = qdim, .code_row = qdim / 2, .scale_row = qdim / 32 });
@@ -101,21 +107,22 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     if (ix_src or kv_src) e.barrier();
     if (ix_src) try indexer.select(x, e, w, ratio, tab);
     // sparse attention over the window and the selected compressed rows, each slot's rows over its own state
+    const fuse_oq = (sgmm_p == null and tab == null and segs.len == 1 and c.heads == 64 and c.o_groups == 8);
     if (tab) |t| try each.attend(x, e, w, ratio, t) else for (segs, 0..) |*px, si| {
         const region = &px.slot.regions[l];
         const src = px.slot.source(c, l);
         const b: attn.Bind = .{
-            .q = cv(attn.Ref, px.row(s.qrope, c.heads * D * 2)),
+            .q = cv(attn.Ref, px.row(if (sgmm_p != null) s.qrope else s.q, c.heads * D * 2)),
             .w = .{ .buf = region.window },
             .c = cv(attn.Ref, if (src) |r| kv.poolRef(r) else whole(region.window)),
             .i = cv(attn.Ref, px.row(s.sel, attn.max_selected * 4)),
             .m = cv(attn.Ref, px.metaRow(if (ratio > 0) Meta.attn_comp else Meta.attn_swa, 8)),
             .sk = cv(attn.Ref, w.sink),
             .cs = cv(attn.Ref, table),
-            .o = cv(attn.Ref, px.row(s.o, c.heads * D * 2)),
+            .o = cv(attn.Ref, if (fuse_oq) s.oq else px.row(s.o, c.heads * D * 2)),
         };
-        const call: attn.Call = .{ .rows = px.rows, .heads = c.heads, .out = .bf16 };
-        if (x.p.attn.sgmm_pipes) |*sp| {
+        const call: attn.Call = .{ .rows = px.rows, .heads = c.heads, .out = .bf16, .fuse_rope = sgmm_p == null, .fuse_oq = fuse_oq };
+        if (sgmm_p) |sp| {
             const max_keys: u32 = if (ratio == 0) 0 else px.keys(ratio);
             if (si > 0 and attn.sgmm.splitsOf(px.rows, max_keys) > 1) e.barrier();
             try attn.sgmm.encodeDecode(sp, e, attn.sgmmBind(b), cv(attn.sgmm.Ref, s.sgmm_parts), attn.sgmmCall(call), max_keys);
@@ -126,7 +133,15 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
         }
     }
     e.barrier();
-    try output(x, e, w);
+    if (fuse_oq) try outputFromOq(x, e, w) else try output(x, e, w);
+}
+
+/// The opt-in SGMM attention pipelines for these rows: none for tree rows, whose meta slot 7 is a base position.
+pub fn sgmmFor(x: *const Ctx) ?*const attn.sgmm.Pipelines {
+    if (x.is_tree) return null;
+    for (x.segs) |sg| if (sg.is_tree) return null;
+    if (x.p.attn.sgmm_pipes) |*sp| return sp;
+    return null;
 }
 
 /// The KV source's compressor linears on hn (bf16 in the release): a bf16 latent at ratio 1, fp32 kv and gate above.
@@ -154,7 +169,7 @@ fn pool(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, segs: []c
         const region = &px.slot.regions[w.layer];
         const cf = px.row(s.cf, D * 4);
         const cg = px.row(s.cg, D * 4);
-        cp.pool2(&x.p.compress, e, cf, cg, whole(region.carry.?), px.meta(Meta.pos), px.row(s.lat, D * 2), px.rows, D);
+        if (px.is_tree) cp.pool2Tree(&x.p.compress, e, cf, cg, whole(region.carry.?), px.meta(Meta.pos), px.row(s.lat, D * 2), px.meta(Meta.parents), px.rows, D) else cp.pool2(&x.p.compress, e, cf, cg, whole(region.carry.?), px.meta(Meta.pos), px.row(s.lat, D * 2), px.rows, D);
         // the inputs kept per row, so a rejected draft row's carry can be undone (kv.rewindCarry)
         if (region.inputs) |b| {
             g.scatter(gp, e, cf, whole(b), px.meta(Meta.iota), px.rows, D * 4, 1);
@@ -170,16 +185,47 @@ pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     const R = x.rows;
     const G = c.o_groups;
     const kg = c.heads / G * c.head_dim;
-    const ol = c.o_lora;
     try f.actq(&x.p.fused, e, cv(f.Ref, s.o), cv(f.Ref, s.oq), g.Strides{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
     e.barrier();
+    try outputFromOq(x, e, w);
+}
+
+/// Output projection directly from pre-quantized & group-transposed s.oq [G][R][kg].
+pub fn outputFromOq(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !void {
+    const c = x.c;
+    const s = x.s;
+    const R = x.rows;
+    const G = c.o_groups;
+    const kg = c.heads / G * c.head_dim;
+    const ol = c.o_lora;
     if (w.x3) |*m| {
         // an EXL3 pack holds each group of wo_a as its own matrix: one launch a group, its input and output R rows on
         for (m.m.wo_a[0..G], 0..) |o, gi| try x.x3Proj(e, o orelse return error.MissingProjection, plus(s.oq, gi * R * kg * 2), plus(s.oa, gi * R * ol * 2), false);
     } else {
         // wo_a's groups in one dispatch: group gi's input, weight rows, scales and output a fixed stride on
-        const wg: weights.Fp8 = .{ .w = w.wo_a.w, .s = w.wo_a.s, .k = kg, .n = ol };
-        try x.projBatch(e, s.oq, wg, s.oa, false, .{ .n = G, .xs = R * kg * 2, .ws = ol * kg, .ss = ol / 32 * (kg / 32), .ys = R * ol * 2 });
+        const src_wo = if (x.rows <= 8) (if (w.q5) |q| q.wo_a else w.wo_a) else w.wo_a;
+        const ws: i64 = if (src_wo.fmt != .fp8) @intCast(ol * pipelines.q4.rowBytes(switch (src_wo.fmt) {
+            .q5 => .q5,
+            .q4a => .q4a,
+            else => .q4,
+        }, kg)) else @intCast(ol * kg);
+        const ss: i64 = if (src_wo.fmt != .fp8) @intCast(ol * (kg / 32) * 2) else @intCast(ol / 32 * (kg / 32));
+        if (src_wo.fmt == .q4a and R <= 4 and ol % 32 == 0 and kg % 32 == 0) {
+            try pipelines.q4.encodeWoAActq(
+                &x.p.q4,
+                e,
+                cv(pipelines.q4.Ref, s.oq),
+                cv(pipelines.q4.Ref, src_wo.w),
+                cv(pipelines.q4.Ref, src_wo.s),
+                cv(pipelines.q4.Ref, s.ob),
+                .{ .k = kg, .n = ol, .rows = R, .out = .bf16, .bits = .q4a },
+                .{ .n = G, .xs = @intCast(R * kg * 2), .ws = ws, .ss = ss, .ys = @intCast(R * ol * 2) },
+            );
+            e.barrier();
+            return try x.lin(e, s.ob, w, .wo_b, s.aout);
+        }
+        const wg: weights.Fp8 = .{ .w = src_wo.w, .s = src_wo.s, .k = kg, .n = ol, .fmt = src_wo.fmt };
+        try x.projBatch(e, s.oq, wg, s.oa, false, .{ .n = G, .xs = R * kg * 2, .ws = ws, .ss = ss, .ys = R * ol * 2 });
     }
     e.barrier();
     try f.actq(&x.p.fused, e, cv(f.Ref, s.oa), cv(f.Ref, s.ob), g.Strides{ .k = ol, .nb = R, .na = G, .sa = R * ol, .sb = ol, .ta = ol, .tb = G * ol });

@@ -12,6 +12,14 @@ pub fn package(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Modu
         .imports = &.{.{ .name = "verbs", .module = @import("tp.zig").verbsModule(b, b.graph.host, optimize) }},
     }));
     // the lanes, the engine API and the served engine (serve_lanes) the backend's target and pass plug into
+    const kv_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/deepseek_v41/kv/kv.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "sessions", .module = @import("sessions.zig").module(b, b.graph.host, optimize) }},
+    });
+    host.addImport("kv", kv_mod);
     @import("dsv41_draft.zig").addImportsAt(b, host, b.graph.host, optimize);
     const pkg = b.createModule(.{
         .root_source_file = b.path("zig/src/families/deepseek_v41/dsv41_metal.zig"),
@@ -96,6 +104,8 @@ pub fn hostSteps(b: *std.Build) void {
     b.step("test-dsv41-exl3-experts-host", "DeepSeek-V4.1 EXL3: Metal-free slot, dot and activation bit oracle").dependOn(&x3_host_run.step);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "a branched tree launch books", "drafter timings drained after", "fp8 projection shapes" } }));
     b.step("test-dsv41-round-prof-host", "DeepSeek-V4.1 Metal: deterministic round profile host regressions").dependOn(&run.step);
+    const turbo_host = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "weights_tfq6:", "fp8_mma:" } }));
+    b.step("test-dsv41-turbo-host", "DeepSeek-V4.1 Metal: TFQ activation/FMA-order and FP8 NAX guard regressions").dependOn(&turbo_host.step);
     const macro = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 ssd macro"} }));
     b.step("test-dsv41-ssd-macro-host", "DeepSeek-V4.1 Metal: layer-major SSD prompt plan, refusals and order oracle").dependOn(&macro.step);
     const funnel = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 shared nax funnel"} }));
@@ -105,6 +115,13 @@ pub fn hostSteps(b: *std.Build) void {
     const mv = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fake }, .{ .name = "kernel_sources", .module = sources } } });
     const mv_root = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "mv", .module = mv }, .{ .name = "metal", .module = fake } } });
     b.step("test-dsv41-metal-mv-host", "DeepSeek-V4.1 Metal mv pipeline loading releases what it made when a later pipeline fails").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mv_root })).step);
+    const counted = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "ownership_fake_metal.zig"), .target = b.graph.host, .link_libc = true });
+    const counted_projection = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_metal_exports.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = p.host.import_table.get("core").? }, .{ .name = "metal", .module = counted }, .{ .name = "kernel_sources", .module = sources } } });
+    const ownership = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/metal_ownership_test.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = counted }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "dsv41", .module = p.host }, .{ .name = "core", .module = p.host.import_table.get("core").? }, .{ .name = "exl3_proj", .module = counted_projection } } });
+    const ownership_run = b.addRunArtifact(b.addTest(.{ .root_module = ownership, .filters = &.{"dsv41 ownership:"} }));
+    ownership_run.setEnvironmentVariable("TF_DSV41_DENSE_Q5", "1");
+    ownership_run.setEnvironmentVariable("TF_DSV41_DENSE_BIG_Q4A", "0");
+    b.step("test-dsv41-metal-ownership-host", "Production CSA2 and TFQ layer failure cleanup and normal close without devices").dependOn(&ownership_run.step);
     const tail = b.step("test-deepseek-v41-tail", "DeepSeek-V4.1 3-node disaggregated stage, C1 KV sync, C2 idle reconnect, A3 headless prefill, and Metal tail checks");
     tail.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "EXL3 tail", "EXL3 stage" } })).step);
     tail.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = @import("dsv41_cuda.zig").module(b, b.graph.host, "cuda_test.zig", false), .filters = &.{ "EXL3 tail", "EXL3 stage" } })).step);

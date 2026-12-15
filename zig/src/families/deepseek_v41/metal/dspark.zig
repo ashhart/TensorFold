@@ -17,6 +17,7 @@ const undo_ = @import("dspark_undo.zig");
 const mkv = @import("markov.zig");
 const picks_ = @import("early_picks.zig");
 const round_prof = @import("round_prof.zig");
+const finish_ = @import("dspark_finish.zig");
 
 const Config = host.config.Config;
 const Params = host.dspark.Params;
@@ -62,6 +63,14 @@ pub const Options = struct {
     gpu_chain: bool = false,
     /// top-K candidates per row for the resident single-TG GPU Markov chain (0: full-vocab only; 1..256: top-K)
     markov_topk: u32 = 0,
+    /// also use top-K GPU Markov chain for greedy/raced asks (saves 330+ MB w2 reads/round)
+    markov_topk_all: bool = false,
+    /// rows of head+Markov computed on narrow single-ask rounds (0: full block; stages stay full block!)
+    head_narrow: u32 = 0,
+    /// extract top-K candidates on GPU even when running full-vocab Markov (eliminates 1.5ms CPU scan for trees!)
+    tree_cands: bool = false,
+    /// max sibling branch depth (TF_DSV41_TREE_ROWS): skips unused encodeTopKSelect rows!
+    tree_sib_rows: u32 = 4,
 };
 
 /// The drafter's state and working buffers; the config, kernels, scratch, rope tables and heads are borrowed.
@@ -154,6 +163,7 @@ pub const Pass = struct {
             for (l.backing()) |b| set.add(b);
         }
         if (x.w.head) |h| set.add(h.buf);
+        if (x.w.q4_arena) |qb| set.add(qb);
         if (x.mk) |*m| for ([_]mtl.Buffer{ m.t.buf, m.o.buf }) |b| set.add(b);
         set.commit();
         set.requestResidency();
@@ -193,7 +203,7 @@ pub const Pass = struct {
 
     /// After a slot's verify window of `rows`: whether its next passes make the whole block or the narrow one.
     pub fn note(x: *Pass, slot: u32, rows: u32) void {
-        x.adapt.note(slot, rows, x.opt.narrow, x.c.dspark_block);
+        x.adapt.note(slot, rows, x.opt.narrow, x.opt.head_narrow, x.c.dspark_block);
     }
 
     /// The drafts a pass makes for a slot: the whole block after a wide window, else the narrow one.
@@ -371,7 +381,7 @@ pub const Pass = struct {
             l.gpu = l.gpu and x.drawsOnGpu(a.params);
             any_topk = any_topk or x.needsTopK(a.params);
         }
-        l.use_topk = l.gpu and x.mk != null and x.mk.?.topk > 0 and any_topk;
+        l.use_topk = l.gpu and x.mk != null and x.mk.?.topk > 0 and (x.opt.markov_topk_all or any_topk);
         if (l.gpu) for (asks, 0..) |a, j| x.mk.?.writeAsk(j, a.params);
         if (x.hasQueued()) {
             const pool = mtl.objc.Pool.push();
@@ -411,11 +421,20 @@ pub const Pass = struct {
 
     pub fn encodeStage(x: *const Pass, e: mtl.ComputeEncoder, l: *const Launch, i: usize) !void {
         const cx = x.ctx(l.rows);
-        try st.stage(&cx, e, &x.w.stages[i], x.io(i), x.rings[i], x.rowsOf(l));
+        const q_rows = if (i + 1 == x.w.stages.len and l.rows == l.n) x.headRowsOf(l) else l.rows;
+        try st.stageNarrow(&cx, e, &x.w.stages[i], x.io(i), x.rings[i], x.rowsOf(l), q_rows);
+    }
+
+    pub fn headRowsOf(x: *const Pass, l: *const Launch) u32 {
+        if (l.rows == l.n and l.n == x.opt.narrow and x.opt.head_narrow > 0 and x.opt.head_narrow < l.n) {
+            return x.opt.head_narrow;
+        }
+        return l.n;
     }
 
     pub fn encodeHead(x: *const Pass, e: mtl.ComputeEncoder, l: *const Launch) !void {
-        const cx = x.ctx(l.rows);
+        const hn = x.headRowsOf(l);
+        const cx = x.ctx(if (l.rows == l.n) hn else l.rows);
         try st.head(&cx, e, x.top, x.w, &x.b);
     }
 
@@ -427,12 +446,14 @@ pub const Pass = struct {
         try x.encodeHead(e, l);
         if (!l.gpu) return;
         const m = &(x.mk orelse return error.NoGpuChain);
-        const n = l.n;
+        const n = x.headRowsOf(l);
+        const asks_n = l.rows / l.n;
         e.barrier();
         if (l.use_topk and m.topk > 0) {
-            mkv.encodeTopK(&m.p, e, &m.t, &m.o, ctx_.cv(mkv.Ref, x.b.logits), ctx_.cv(mkv.Ref, x.b.hf), ctx_.cv(mkv.Ref, x.b.ids), x.c.vocab, x.c.hidden, l.rows / n, n, m.topk);
+            mkv.encodeTopK(&m.p, e, &m.t, &m.o, ctx_.cv(mkv.Ref, x.b.logits), ctx_.cv(mkv.Ref, x.b.hf), ctx_.cv(mkv.Ref, x.b.ids), x.c.vocab, x.c.hidden, asks_n, n, m.topk);
         } else {
-            mkv.encode(&m.p, e, &m.t, &m.o, ctx_.cv(mkv.Ref, x.b.logits), ctx_.cv(mkv.Ref, x.b.hf), ctx_.cv(mkv.Ref, x.b.ids), x.c.vocab, x.c.hidden, l.rows / n, n);
+            const tree_tk: u32 = if (x.opt.tree_cands and m.topk > 0) m.topk else 0;
+            mkv.encodeExTree(&m.p, e, &m.t, &m.o, ctx_.cv(mkv.Ref, x.b.logits), ctx_.cv(mkv.Ref, x.b.hf), ctx_.cv(mkv.Ref, x.b.ids), x.c.vocab, x.c.hidden, asks_n, n, x.opt.tree_cands, tree_tk, x.opt.tree_sib_rows);
         }
     }
 
@@ -446,7 +467,7 @@ pub const Pass = struct {
         const D: usize = x.c.hidden;
         const V: usize = x.c.vocab;
         if (out.len != l.asks.len) return error.BadOutput;
-        if (l.gpu) return x.finishGpu(l, out, k);
+        if (l.gpu) return finish_.gpu(x, l, out, k);
         var arena = std.heap.ArenaAllocator.init(x.a);
         defer arena.deinit();
         const sa = arena.allocator();
@@ -463,57 +484,10 @@ pub const Pass = struct {
             const cv = base[j * n * k ..][0 .. n * k];
             for (hid[0 .. n * D], hf[j * n * D ..][0 .. n * D]) |*h, v| h.* = host.dspark.bf16(v);
             try host.dspark.chain(sa, mk, cd, cv, k, a.anchor, a.params, if (mk.conf != null) hid[0 .. n * D] else null, o.drafts[0..n], o.conf[0..n]);
-            x.adapt.record(a.slot, l.n, x.opt.narrow, x.c.dspark_block, o.conf[0..n]);
+            x.adapt.record(a.slot, @intCast(n), x.opt.narrow, x.c.dspark_block, o.conf[0..n]);
             @memset(o.drafts[n..], o.drafts[n - 1]);
             @memset(o.conf[n..], 0);
-            try copyCands(o, B, k, cd, cv);
-        }
-    }
-
-    /// A GPU chain's results: drafts and confidences as left on GPU; top-K GPU candidates copied directly for trees.
-    fn finishGpu(x: *Pass, l: *const Launch, out: []Proposal, k: usize) !void {
-        const n: usize = l.n;
-        const B: usize = x.c.dspark_block;
-        const m = &x.mk.?;
-        const drafts = m.o.drafts(l.rows);
-        const conf = m.o.conf(l.rows);
-        const gpu_cands = l.use_topk and m.topk > 0 and k == m.topk;
-        var cpu_cand: ?[]i32 = null;
-        var cpu_base: ?[]f32 = null;
-        defer if (cpu_cand) |b| x.a.free(b);
-        defer if (cpu_base) |b| x.a.free(b);
-        for (l.asks, out, 0..) |a, *o, j| {
-            if (o.drafts.len != B or o.conf.len != B) return error.BadOutput;
-            @memcpy(o.drafts[0..n], drafts[j * n ..][0..n]);
-            @memcpy(o.conf[0..n], conf[j * n ..][0..n]);
-            x.adapt.record(a.slot, l.n, x.opt.narrow, x.c.dspark_block, o.conf[0..n]);
-            @memset(o.drafts[n..], o.drafts[n - 1]);
-            @memset(o.conf[n..], 0);
-            if (o.cand == null and o.base == null) continue;
-            if (gpu_cands) {
-                try copyCands(o, B, k, m.o.cand(l.rows, k)[j * n * k ..][0 .. n * k], m.o.base(l.rows, k)[j * n * k ..][0 .. n * k]);
-                continue;
-            }
-            if (cpu_cand == null) {
-                cpu_cand = try x.a.alloc(i32, n * k);
-                cpu_base = try x.a.alloc(f32, n * k);
-            }
-            const logits = x.b.logitsOf(x.c, l.rows);
-            try host.dspark.candidateRows(logits[j * n * x.c.vocab ..][0 .. n * x.c.vocab], x.c.vocab, k, cpu_cand.?, cpu_base.?);
-            try copyCands(o, B, k, cpu_cand.?, cpu_base.?);
-        }
-    }
-
-    fn copyCands(o: *Proposal, B: usize, k: usize, cd: []const i32, cv: []const f32) !void {
-        if (o.cand) |t| {
-            if (t.len != B * k) return error.BadOutput;
-            @memcpy(t[0..cd.len], cd);
-            @memset(t[cd.len..], -1);
-        }
-        if (o.base) |t| {
-            if (t.len != B * k) return error.BadOutput;
-            @memcpy(t[0..cv.len], cv);
-            @memset(t[cv.len..], -std.math.inf(f32));
+            try finish_.copyCands(o, B, k, cd, cv);
         }
     }
 

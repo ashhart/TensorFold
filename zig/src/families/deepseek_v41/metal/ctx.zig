@@ -12,7 +12,7 @@ pub const Ref = pipelines.glue.Ref;
 const fp8 = pipelines.fp8;
 
 /// One slot's rows of a launch: its state, first position and row count; rows follow in order from row `r0`.
-pub const Seg = struct { slot: *const kv.Slot, p0: u32, r0: u32, n: u32 };
+pub const Seg = struct { slot: *const kv.Slot, p0: u32, r0: u32, n: u32, is_tree: bool = false };
 
 pub const Ctx = struct {
     c: *const Config,
@@ -27,6 +27,7 @@ pub const Ctx = struct {
     segs: []const Seg = &.{},
     /// first row of this context inside the launch's buffers (nonzero only in a segment's context of `parts`)
     r0: u32 = 0,
+    is_tree: bool = false,
 
     /// Total rows of the launch.
     pub fn total(x: *const Ctx) u32 {
@@ -45,6 +46,7 @@ pub const Ctx = struct {
             out[i].p0 = sg.p0;
             out[i].rows = sg.n;
             out[i].r0 = sg.r0;
+            out[i].is_tree = sg.is_tree;
             out[i].segs = &.{};
         }
         return out[0..x.segs.len];
@@ -68,6 +70,13 @@ pub const Ctx = struct {
     /// A layer's dense linear `f` of the launch's rows: its EXL3 group on an EXL3 pack, else its FP8 projection.
     pub fn lin(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: *const weights.Layer, comptime f: Lin, out: Ref) !void {
         if (w.x3) |*m| return x.x3Proj(e, exl3Of(m, f) orelse return error.MissingProjection, in, out, false);
+        if (x.rows <= 8) if (w.q5) |q| switch (f) {
+            .wq_a => if (q.wq_a) |qw| return x.proj(e, in, qw, out, false),
+            .wkv => if (q.wkv) |qw| return x.proj(e, in, qw, out, false),
+            .wq_b => return x.proj(e, in, q.wq_b, out, false),
+            .wo_b => return x.proj(e, in, q.wo_b, out, false),
+            else => {},
+        };
         return x.proj(e, in, fp8Of(w, f) orelse return error.MissingProjection, out, false);
     }
 
@@ -81,6 +90,17 @@ pub const Ctx = struct {
     pub fn projBatch(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref, f32_out: bool, b: fp8.Batch) !void {
         // an EXL3 layer's FP8 fields are empty: a launch that reaches one is refused, never run on them
         if (w.n == 0 or w.k == 0) return error.UnwiredExl3Projection;
+        if (w.fmt != .fp8) {
+            const q = pipelines.q4;
+            const qbits: q.Bits = switch (w.fmt) {
+                .q5 => .q5,
+                .q4a => .q4a,
+                .q3a => .q3a,
+                else => .q4,
+            };
+            const qc: q.Call = .{ .k = w.k, .n = w.n, .rows = x.rows, .out = if (f32_out) .f32 else .bf16, .bits = qbits };
+            return q.encode(&x.p.q4, e, cv(q.Ref, in), cv(q.Ref, w.w), cv(q.Ref, w.s), cv(q.Ref, out), qc, .{ .n = b.n, .xs = b.xs, .ws = b.ws, .ss = b.ss, .ys = b.ys });
+        }
         const t = pipelines.fp8_tile;
         const tc: t.Call = .{ .k = w.k, .n = w.n, .rows = x.rows, .out = if (f32_out) .f32 else .bf16 };
         if (t.takes(tc, b.n)) return t.encode(&x.p.tile, e, cv(t.Ref, in), cv(t.Ref, w.w), cv(t.Ref, w.s), cv(t.Ref, out), tc, .{ .n = b.n, .xs = b.xs, .ws = b.ws, .ss = b.ss, .ys = b.ys });
@@ -103,7 +123,7 @@ pub const Ctx = struct {
 
     /// Keys the launch's last row reaches at a compress ratio.
     pub fn keys(x: *const Ctx, ratio: u32) u32 {
-        return (x.p0 + x.rows) / ratio;
+        return if (x.is_tree) x.p0 / ratio + x.rows else (x.p0 + x.rows) / ratio;
     }
 };
 

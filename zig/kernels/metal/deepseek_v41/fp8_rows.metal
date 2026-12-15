@@ -299,6 +299,23 @@ template <uint RT, uint NB, uint CL, typename T>
     const device uint2* X2 = (const device uint2*)X;
     for (uint h = 0; h < 2; ++h)
       for (uint q = 0; q < 4; ++q) {
+#if defined(TF_DSV41_TURBO) && TF_DSV41_TURBO
+        half4 wh[NB];
+        for (uint nb = 0; nb < NB; ++nb) {
+          const half2 a2 = tf_dsv41_h2(raw[nb][h][q]), b2 = tf_dsv41_h2(raw[nb][h][q] >> 8);
+          wh[nb] = half4(a2.x, b2.x, a2.y, b2.y);
+        }
+        for (uint r = 0; r < RT; ++r) {
+          const uint2 xq = X2[ulong(min(r, a.R - 1)) * (a.K / 4) + 8 * g + 4 * h + q];
+          const float4 x4 = float4(tf_dsv41_bf16(xq.x & 0xFFFFu), tf_dsv41_bf16(xq.x >> 16),
+                                   tf_dsv41_bf16(xq.y & 0xFFFFu), tf_dsv41_bf16(xq.y >> 16));
+          for (uint nb = 0; nb < NB; ++nb) {
+            const float4 w4 = float4(wh[nb]);
+            acc[nb][r] = tf_dsv41_step(tf_dsv41_step(tf_dsv41_step(tf_dsv41_step(
+                acc[nb][r], x4.x, w4.x), x4.y, w4.y), x4.z, w4.z), x4.w, w4.w);
+          }
+        }
+#else
         float w[NB][4];
         for (uint nb = 0; nb < NB; ++nb) tf_dsv41_w4(raw[nb][h][q], x256[nb], w[nb]);
         for (uint r = 0; r < RT; ++r) {
@@ -308,7 +325,12 @@ template <uint RT, uint NB, uint CL, typename T>
           for (uint i = 0; i < 4; ++i)
             for (uint nb = 0; nb < NB; ++nb) acc[nb][r] = tf_dsv41_step(acc[nb][r], x[i], w[nb][i]);
         }
+#endif
       }
+#if defined(TF_DSV41_TURBO) && TF_DSV41_TURBO
+    for (uint nb = 0; nb < NB; ++nb)
+      for (uint r = 0; r < RT; ++r) acc[nb][r] *= x256[nb];
+#endif
   } else if (g < a.groups) {
     for (uint h = 0; h < 2; ++h) {
       float w[NB][16];

@@ -19,6 +19,8 @@ pub const fused = @import("fused.zig");
 pub const hc = @import("hc.zig");
 pub const glue_k = @import("glue_k.zig");
 pub const fold = @import("fold.zig");
+pub const tfq6 = @import("moe_tfq6.zig");
+pub const q4 = @import("q4_rows.zig");
 pub const exl3 = @import("exl3_lane.zig");
 pub const gate_fast = @import("gate_fast.zig");
 
@@ -63,6 +65,7 @@ pub const Pipelines = struct {
     gate_plan: mtl.Pipeline,
     /// the DSpark blocks' fused gate matvec, route and experts' plan (null without blocks)
     gate_plan_dspark: ?mtl.Pipeline = null,
+    gate_plan_dspark_256: ?mtl.Pipeline = null,
     gate_plan_256: ?mtl.Pipeline,
     topk512: mtl.Pipeline,
     cand: mtl.Pipeline,
@@ -75,6 +78,9 @@ pub const Pipelines = struct {
     x3: ?exl3.Pipes,
     fold: fold.Pipelines,
     gate_fast: gate_fast.Pipelines,
+    tfq6: tfq6.Pipelines,
+    q4: q4.Pipelines,
+    turbo: bool = false,
 
     pub const LoadOptions = struct {
         exl3_fast: bool = false,
@@ -83,6 +89,8 @@ pub const Pipelines = struct {
         split_k: u32 = 0,
         /// TF_EXL3_PREFILL_TENSOROPS: eligible dense and routed-MoE EXL3 launches take the Metal 4 tensor-unit path.
         prefill_tensorops: bool = false,
+        /// TF_DSV41_TURBO: opt-in non-exact Metal 4 target fast kernels; false preserves exact default arithmetic.
+        turbo: bool = false,
     };
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device, c: *const Config) !Pipelines {
@@ -92,18 +100,19 @@ pub const Pipelines = struct {
     pub fn loadWith(a: std.mem.Allocator, device: mtl.Device, c: *const Config, opts: LoadOptions) !Pipelines {
         try check(c);
         var p: Pipelines = undefined;
-        p.fp8 = try fp8.Pipelines.load(device);
+        p.turbo = opts.turbo;
+        p.fp8 = try fp8.Pipelines.loadWith(device, opts.turbo);
         errdefer p.fp8.deinit();
         p.tile = try fp8_tile.Pipelines.load(device);
         errdefer p.tile.deinit();
-        p.mma = try fp8_mma.Pipelines.load(device);
+        p.mma = try fp8_mma.Pipelines.loadWith(device, opts.turbo);
         errdefer p.mma.deinit();
-        p.attn = if (c.mtp_layers > 0) try attn.Pipelines.loadWithDspark(device) else try attn.Pipelines.load(device);
+        p.attn = try attn.Pipelines.loadWith(device, c.mtp_layers > 0, opts.turbo);
         errdefer p.attn.deinit();
         if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false)) try p.attn.enableSgmm(device);
         p.index = try index.Pipelines.load(device);
         errdefer p.index.deinit();
-        p.experts = try experts.Pipelines.load(a, device);
+        p.experts = try experts.Pipelines.loadWith(a, device, opts.turbo);
         errdefer p.experts.deinit();
         p.glue = try glue.Pipelines.load(device, sources.dsv41.glue_tmp);
         errdefer p.glue.deinit();
@@ -113,15 +122,17 @@ pub const Pipelines = struct {
         errdefer p.compress.deinit();
         p.engram = try engram.Pipelines.load(device);
         errdefer p.engram.deinit();
-        p.route = try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_select");
+        p.route = try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_select", opts.turbo);
         errdefer p.route.deinit();
-        p.route_dspark = if (c.mtp_layers > 0 and c.dspark_experts > 0) try routeAt(a, device, c.dspark_experts, c.dspark_topk, "tf_dsv41_route_select") else null;
+        p.route_dspark = if (c.mtp_layers > 0 and c.dspark_experts > 0) try routeAt(a, device, c.dspark_experts, c.dspark_topk, "tf_dsv41_route_select", opts.turbo) else null;
         errdefer if (p.route_dspark) |r| r.deinit();
-        p.gate_plan = try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan");
+        p.gate_plan = try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan", opts.turbo);
         errdefer p.gate_plan.deinit();
-        p.gate_plan_dspark = if (c.mtp_layers > 0 and c.dspark_experts > 0) try routeAt(a, device, c.dspark_experts, c.dspark_topk, "tf_dsv41_route_gate_plan") else null;
+        p.gate_plan_dspark = if (c.mtp_layers > 0 and c.dspark_experts > 0) try routeAt(a, device, c.dspark_experts, c.dspark_topk, "tf_dsv41_route_gate_plan", opts.turbo) else null;
         errdefer if (p.gate_plan_dspark) |gp| gp.deinit();
-        p.gate_plan_256 = if (c.experts <= 512) try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan_256") else null;
+        p.gate_plan_dspark_256 = if (c.mtp_layers > 0 and c.dspark_experts > 0 and c.dspark_experts <= 512) try routeAt(a, device, c.dspark_experts, c.dspark_topk, "tf_dsv41_route_gate_plan_256", opts.turbo) else null;
+        errdefer if (p.gate_plan_dspark_256) |gp| gp.deinit();
+        p.gate_plan_256 = if (c.experts <= 512) try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan_256", opts.turbo) else null;
         errdefer if (p.gate_plan_256) |r| r.deinit();
         p.topk512 = try one(device, sources.dsv41.topk512, "tf_topk512");
         errdefer p.topk512.deinit();
@@ -131,7 +142,7 @@ pub const Pipelines = struct {
         errdefer p.cand_segs.deinit();
         p.xmma = try xmma.Pipelines.load(a, device);
         errdefer p.xmma.deinit();
-        p.fused = try fused.Pipelines.load(device);
+        p.fused = try fused.Pipelines.loadWith(device, opts.turbo);
         errdefer p.fused.deinit();
         p.hc = try hc.Pipelines.load(device);
         errdefer p.hc.deinit();
@@ -142,6 +153,10 @@ pub const Pipelines = struct {
         p.gate_fast = try gate_fast.Pipelines.load(device);
         errdefer p.gate_fast.deinit();
         p.x3 = if (c.format == .exl3) try exl3.Pipes.loadWith(device, .{ .fast_moe = opts.exl3_fast, .moe128 = opts.exl3_moe128, .split_k = opts.split_k, .prefill_tensorops = opts.prefill_tensorops }) else null;
+        errdefer if (p.x3) |*x| x.deinit();
+        p.tfq6 = try tfq6.Pipelines.load(device);
+        errdefer p.tfq6.deinit();
+        p.q4 = try q4.Pipelines.load(device);
         return p;
     }
 
@@ -160,6 +175,7 @@ pub const Pipelines = struct {
         if (p.route_dspark) |r| r.deinit();
         p.gate_plan.deinit();
         if (p.gate_plan_dspark) |gp| gp.deinit();
+        if (p.gate_plan_dspark_256) |gp| gp.deinit();
         if (p.gate_plan_256) |r| r.deinit();
         p.topk512.deinit();
         p.cand.deinit();
@@ -168,6 +184,8 @@ pub const Pipelines = struct {
         p.fused.deinit();
         p.hc.deinit();
         if (p.x3) |*x| x.deinit();
+        p.tfq6.deinit();
+        p.q4.deinit();
         p.glue_k.deinit();
         p.fold.deinit();
         p.gate_fast.deinit();
@@ -175,8 +193,8 @@ pub const Pipelines = struct {
 };
 
 /// A route kernel (`name`) compiled for `e` experts and `topk` picks.
-fn routeAt(a: std.mem.Allocator, device: mtl.Device, e: u32, topk: u32, name: []const u8) !mtl.Pipeline {
-    const text = try routeSource(a, e, topk);
+fn routeAt(a: std.mem.Allocator, device: mtl.Device, e: u32, topk: u32, name: []const u8, turbo: bool) !mtl.Pipeline {
+    const text = try routeSourceWith(a, e, topk, turbo);
     defer a.free(text);
     return one(device, text, name);
 }
@@ -189,5 +207,15 @@ fn one(device: mtl.Device, text: []const u8, name: []const u8) !mtl.Pipeline {
 
 /// The exact routing specialization compiled by routeAt.
 pub fn routeSource(a: std.mem.Allocator, e: u32, topk: u32) ![]u8 {
-    return try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}", .{ e, topk, sources.dsv41.route });
+    return routeSourceWith(a, e, topk, false);
+}
+
+/// Like `routeSource`, optionally enabling TF_DSV41_TURBO for opt-in fast route math.
+pub fn routeSourceWith(a: std.mem.Allocator, e: u32, topk: u32, turbo: bool) ![]u8 {
+    const tdef: []const u8 = if (turbo) "#define TF_DSV41_TURBO 1\n" else "";
+    return try std.fmt.allocPrint(a, "{s}#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}", .{ tdef, e, topk, sources.dsv41.route });
+}
+
+test {
+    _ = fp8_mma;
 }

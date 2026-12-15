@@ -75,6 +75,10 @@ pub const Options = struct {
     gpu_chain: bool = false,
     /// top-K GPU Markov chain width for filtered sampling (TF_DSV41_MARKOV_TOPK; 0: full-vocab; 1..256: top-K)
     markov_topk: u32 = 64,
+    markov_topk_all: bool = false,
+    head_narrow: u32 = 0,
+    tree_cands: bool = false,
+    tree_sib_rows: u32 = 4,
     /// the drafts of a pass after a window that verified fewer (0: every pass makes the config's block)
     narrow: u32 = 0,
     /// TF_DSV41_POOL_TOKENS: the slots share one pool of positions (null: `limit` positions a slot)
@@ -121,7 +125,7 @@ pub const Metal = struct {
         errdefer if (m.rp) |p| p.deinit();
         const e = parts.env;
         if (opt.drafts) if (parts.dspark) |w| {
-            m.dp = try dspark.Pass.init(a, e.device, e.queue, e.c, e.p, e.s, e.tables, parts.top, w, .{ .slots = opt.slots, .candidates = @min(candidates, e.c.vocab), .gpu_chain = opt.gpu_chain, .markov_topk = opt.markov_topk, .narrow = opt.narrow });
+            m.dp = try dspark.Pass.init(a, e.device, e.queue, e.c, e.p, e.s, e.tables, parts.top, w, .{ .slots = opt.slots, .candidates = @min(candidates, e.c.vocab), .gpu_chain = opt.gpu_chain, .markov_topk = opt.markov_topk, .markov_topk_all = opt.markov_topk_all, .head_narrow = opt.head_narrow, .tree_cands = opt.tree_cands, .tree_sib_rows = opt.tree_sib_rows, .narrow = opt.narrow });
             errdefer m.dp.?.deinit();
             m.ad = .{ .x = m.dp.?, .t = m.t };
             if (opt.early) m.early = try early_.Early.init(a, m.dp.?);

@@ -40,14 +40,18 @@ pub const Pipelines = struct {
     up: [3]mtl.Pipeline,
     /// act_quant of the rows once, and the gate/up over its values (the decode layers'): slots of one row, of more
     quant: mtl.Pipeline,
-    upc: [2]mtl.Pipeline,
+    upc: [3]mtl.Pipeline,
     /// Kimi's down for the slots of one row, and of 2 to 16 (one weight decode for every row of a pass)
     down: [2]mtl.Pipeline,
     combine: mtl.Pipeline,
     combine_f32: mtl.Pipeline,
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device) !Pipelines {
-        const text = try source(a, "", &.{});
+        return loadWith(a, device, false);
+    }
+
+    pub fn loadWith(a: std.mem.Allocator, device: mtl.Device, turbo: bool) !Pipelines {
+        const text = try source(a, if (turbo) "#define TF_DSV41_TURBO 1\n" else "", &.{});
         defer a.free(text);
         return loadSource(device, text);
     }
@@ -62,7 +66,7 @@ pub const Pipelines = struct {
         p.combine_f32 = try mtl.Pipeline.init(device, lib, "tf_dsv41_xp_combine_f32", false);
         inline for (up_rows, 0..) |r, i| p.up[i] = try mtl.Pipeline.init(device, lib, std.fmt.comptimePrint("tf_dsv41_xp_up_r{d}", .{r}), false);
         p.quant = try mtl.Pipeline.init(device, lib, "tf_dsv41_xp_quant", false);
-        inline for (.{ "one", "rows" }, 0..) |k, i| p.upc[i] = try mtl.Pipeline.init(device, lib, "tf_dsv41_xp_upc_" ++ k, false);
+        inline for (.{ "one", "rows", "rows4" }, 0..) |k, i| p.upc[i] = try mtl.Pipeline.init(device, lib, "tf_dsv41_xp_upc_" ++ k, false);
         p.down = .{ try mtl.Pipeline.init(device, lib, "tf_dsv41_xp_down_one", false), try mtl.Pipeline.init(device, lib, "tf_dsv41_xp_down_rows", false) };
         return p;
     }
@@ -133,12 +137,18 @@ pub fn quant(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, codes: Ref, sca
     e.setPipeline(p.quant);
     bind(e, &.{ x, codes, scales });
     e.setValue(UpArgs{ .K = c.k, .N = c.n, .topk = c.topk, .rows_max = c.rows, .limit = swiglu_limit }, 3);
-    e.dispatchThreads(mtl.Size.of(c.k / 32, c.rows, 1), mtl.Size.of(32, 1, 1));
+    e.dispatchGroups(mtl.Size.of(c.k / 32, c.rows, 1), mtl.Size.of(32, 1, 1));
 }
 
-/// `up` over `quant`'s output (after a barrier): slots of one row, then of more; a row's bits are the same in either.
+/// `up` over `quant`'s output (after a barrier): multi-row FIRST (lean rows4 for rows<=4!) overlapped with one-row!
 pub fn upCoded(p: *const Pipelines, e: mtl.ComputeEncoder, codes: Ref, scales: Ref, table: Ref, r: Route, act: Ref, c: Call) void {
-    for (p.upc[0..if (c.rows > 1) 2 else 1]) |pipe| {
+    const pipes: []const mtl.Pipeline = if (c.rows == 1)
+        &.{p.upc[0]}
+    else if (c.rows <= 4)
+        &.{ p.upc[2], p.upc[0] }
+    else
+        &.{ p.upc[1], p.upc[0] };
+    for (pipes) |pipe| {
         e.setPipeline(pipe);
         bind(e, &.{ codes, table, r.slots, r.nslots, r.pairs, act });
         e.setValue(UpArgs{ .K = c.k, .N = c.n, .topk = c.topk, .rows_max = c.rows, .limit = swiglu_limit }, 6);
@@ -148,9 +158,10 @@ pub fn upCoded(p: *const Pipelines, e: mtl.ComputeEncoder, codes: Ref, scales: R
     }
 }
 
-/// Kimi's down: act [pair position][width] to out [pair position][hidden] (bf16); the slots of one row, then of more.
+/// Kimi's down: multi-row FIRST overlapped with one-row!
 pub fn down(p: *const Pipelines, e: mtl.ComputeEncoder, act: Ref, table: Ref, r: Route, out: Ref, c: Call) void {
-    for (p.down[0..if (c.rows > 1) 2 else 1]) |pipe| {
+    const pipes: []const mtl.Pipeline = if (c.rows == 1) &.{p.down[0]} else &.{ p.down[1], p.down[0] };
+    for (pipes) |pipe| {
         e.setPipeline(pipe);
         bind(e, &.{ act, table, r.slots, r.nslots, r.pairs, out });
         e.setValue(XpArgs{ .K = c.n, .N = c.k, .topk = c.topk, .rows_max = c.rows }, 6);

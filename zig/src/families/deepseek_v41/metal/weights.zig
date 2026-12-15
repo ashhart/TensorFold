@@ -6,6 +6,11 @@ const glue = @import("glue.zig");
 const experts = @import("experts.zig");
 const mapped = @import("mapped.zig");
 const x3w = @import("weights_exl3.zig");
+const tfq6w = @import("weights_tfq6.zig");
+const q4 = @import("q4_rows.zig");
+const environment = @import("sys").environment;
+pub const tfq6_format = tfq6w.format;
+pub const Tfq6Desc = tfq6w.ExpertDesc;
 
 const Config = host.config.Config;
 const Pack = host.pack.Pack;
@@ -27,13 +32,24 @@ pub const max_backing = 8;
 pub const max_shard_backing = max_backing - 1;
 
 /// A dense FP8 projection: E4M3 codes [n][k] and E8M0 scales [n/32][k/32].
-pub const Fp8 = struct { w: Ref, s: Ref, k: u32, n: u32 };
+pub const DenseFmt = enum(u8) { fp8, q4, q5, q4a, q3a };
+pub const Fp8 = struct { w: Ref, s: Ref, k: u32, n: u32, fmt: DenseFmt = .fp8 };
+/// Decode-only quantized dense weights (keeps FP8 fields untouched for prefill fp8_mma!).
+pub const Q5Dense = struct {
+    arena: ?mtl.Buffer = null,
+    wq_a: ?Fp8 = null,
+    wkv: ?Fp8 = null,
+    wq_b: Fp8,
+    wo_a: Fp8,
+    wo_b: Fp8,
+    shared: [3]Fp8,
+};
 
 /// A named dense FP8 projection of one layer for timing runs.
 pub const NamedFp8 = struct { name: []const u8, w: Fp8 };
 
 /// An Engram layer's GPU half: wkv [(hc + 1) * hidden][cols * 256] FP8, q_weight and k_weight [hc][hidden] bf16.
-pub const Engram = struct { wkv: Fp8, q: Ref, k: Ref };
+pub const Engram = struct { wkv: Fp8, wkv_q5: ?Fp8 = null, q: Ref, k: Ref };
 
 /// How a tensor is stored: as read, widened to fp32, rounded to bf16, or narrowed to bf16 only where no bit is lost.
 pub const Into = enum { raw, f32, bf16, bf16_exact };
@@ -93,6 +109,9 @@ pub const Layer = struct {
     engram: ?Engram = null,
     /// an EXL3 pack's trellises, read in place of the FP8 fields above (left empty); null for the release's format
     x3: ?x3w.Layer = null,
+    /// optional zero-copy TFQ (`moe_L{ll}.tffp6`) routed expert shard replacing MXFP4 experts on backbone layers
+    tfq6: ?tfq6w.Layer = null,
+    q5: ?Q5Dense = null,
 
     /// the arena, then each mapped shard buffer a tensor of this layer lives in
     back: [max_backing]mtl.Buffer = undefined,
@@ -100,6 +119,8 @@ pub const Layer = struct {
 
     /// The arena and table are the layer's own; mapped shards belong to their `Map`.
     pub fn deinit(l: *Layer) void {
+        if (l.tfq6) |*t| t.deinit();
+        if (l.q5) |q| if (q.arena) |b| b.deinit();
         l.arena.deinit();
         l.table.deinit();
     }
@@ -300,21 +321,30 @@ fn loadFp8(w: *Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.
     };
     var eng_wkv: ?Fp8Place = null;
     if (c.isEngram(layer)) eng_wkv = try l.fp8(block, "engram.wkv", c.hashCols() * c.engram_head_dim, (c.hc_mult + 1) * c.hidden);
-    const ptrs = try a.alloc([6]Place, ex.count);
-    defer a.free(ptrs);
-    for (ptrs, 0..) |*p, e| {
-        const w1 = try l.mxfp4(block, @intCast(e), .w1, c);
-        const w3 = try l.mxfp4(block, @intCast(e), .w3, c);
-        const w2 = try l.mxfp4(block, @intCast(e), .w2, c);
-        p.* = .{ w1[0], w1[1], w3[0], w3[1], w2[0], w2[1] };
+    const use_tfq6 = (layer < c.layers) and tfq6w.shardExists(io, l.pack.dir, layer);
+    var ptrs: [][6]Place = &.{};
+    defer if (ptrs.len > 0) a.free(ptrs);
+    if (!use_tfq6) {
+        ptrs = try a.alloc([6]Place, ex.count);
+        for (ptrs, 0..) |*p, e| {
+            const w1 = try l.mxfp4(block, @intCast(e), .w1, c);
+            const w3 = try l.mxfp4(block, @intCast(e), .w3, c);
+            const w2 = try l.mxfp4(block, @intCast(e), .w2, c);
+            p.* = .{ w1[0], w1[1], w3[0], w3[1], w2[0], w2[1] };
+        }
     }
     const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared);
     errdefer arena.deinit();
     try l.fill(io, arena.contents()[0..l.size]);
-    const table = try device.buffer(ex.count * @sizeOf(experts.ExpertPtrs), mtl.ResourceOptions.shared);
+    const table = try device.buffer(if (use_tfq6) 256 else ex.count * @sizeOf(experts.ExpertPtrs), mtl.ResourceOptions.shared);
     errdefer table.deinit();
-    for (table.slice(experts.ExpertPtrs, ex.count), ptrs) |*t, p| {
-        t.* = .{ .w1p = p[0].addr(arena), .w1s = p[1].addr(arena), .w3p = p[2].addr(arena), .w3s = p[3].addr(arena), .w2p = p[4].addr(arena), .w2s = p[5].addr(arena) };
+    errdefer if (w.tfq6) |*t| t.deinit();
+    if (use_tfq6) {
+        w.tfq6 = try tfq6w.load(a, device, l.pack.dir, c, layer);
+    } else {
+        for (table.slice(experts.ExpertPtrs, ex.count), ptrs) |*t, p| {
+            t.* = .{ .w1p = p[0].addr(arena), .w1s = p[1].addr(arena), .w3p = p[2].addr(arena), .w3s = p[3].addr(arena), .w2p = p[4].addr(arena), .w2s = p[5].addr(arena) };
+        }
     }
     w.arena = arena;
     w.table = table;
@@ -333,6 +363,49 @@ fn loadFp8(w: *Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.
     w.ix_k_norm = null;
     w.ix_wp = null;
     w.engram = if (eng_wkv) |v| .{ .wkv = fix(arena, v), .q = undefined, .k = undefined } else null;
+    w.q5 = null;
+    if (layer < c.layers and (try environment.read(bool, "TF_DSV41_DENSE_Q5", false))) {
+        const big_q4a = try environment.read(bool, "TF_DSV41_DENSE_BIG_Q4A", true);
+        const big_bits: q4.Bits = if (big_q4a) .q4a else .q5;
+        const big_fmt: DenseFmt = if (big_q4a) .q4a else .q5;
+        var qtot: usize = 0;
+        for ([_]Fp8{ w.wq_a, w.wkv, w.shared[0], w.shared[1], w.shared[2] }) |m| qtot += q4.layout(.q5, m.k, m.n).total;
+        for ([_]Fp8{ w.wq_b, w.wo_a, w.wo_b }) |m| qtot += q4.layout(big_bits, m.k, m.n).total;
+        if (w.engram) |eng| qtot += q4.layout(.q5, eng.wkv.k, eng.wkv.n).total;
+        const qa = try device.buffer(qtot, mtl.ResourceOptions.shared);
+        errdefer qa.deinit();
+        const dst = qa.contents()[0..qtot];
+        var qoff: usize = 0;
+        const cvq = struct {
+            fn f(b: q4.Bits, dfmt: DenseFmt, buf: mtl.Buffer, out: []u8, o: *usize, src: Fp8) Fp8 {
+                const lay = q4.layout(b, src.k, src.n);
+                const qo = o.*;
+                const so = o.* + lay.s_off;
+                const ho = o.* + lay.h_off;
+                o.* += lay.total;
+                const k: usize = src.k;
+                const n: usize = src.n;
+                q4.quantizeFp8(b, src.w.buf.contents()[src.w.off..][0 .. n * k], src.s.buf.contents()[src.s.off..][0 .. (n / 32) * (k / 32)], k, n, out[qo..][0..lay.q_bytes], out[so..][0..lay.s_bytes], out[ho..][0..lay.h_bytes]);
+                return .{ .w = .{ .buf = buf, .off = qo }, .s = .{ .buf = buf, .off = so }, .k = src.k, .n = src.n, .fmt = dfmt };
+            }
+        }.f;
+        w.q5 = .{
+            .arena = qa,
+            .wq_a = cvq(.q5, .q5, qa, dst, &qoff, w.wq_a),
+            .wkv = cvq(.q5, .q5, qa, dst, &qoff, w.wkv),
+            .wq_b = cvq(big_bits, big_fmt, qa, dst, &qoff, w.wq_b),
+            .wo_a = cvq(big_bits, big_fmt, qa, dst, &qoff, w.wo_a),
+            .wo_b = cvq(big_bits, big_fmt, qa, dst, &qoff, w.wo_b),
+            .shared = .{
+                cvq(.q5, .q5, qa, dst, &qoff, w.shared[0]),
+                cvq(.q5, .q5, qa, dst, &qoff, w.shared[1]),
+                cvq(.q5, .q5, qa, dst, &qoff, w.shared[2]),
+            },
+        };
+        if (w.engram) |*eng| {
+            eng.wkv_q5 = cvq(.q5, .q5, qa, dst, &qoff, eng.wkv);
+        }
+    }
 }
 
 /// As `load`, with raw tensors wrapped in `map`'s shard buffers where their file offsets allow, the rest copied.
@@ -348,6 +421,8 @@ pub fn loadFrom(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *con
     w.layer = layer;
     w.gate_bvl = null;
     w.x3 = null;
+    w.tfq6 = null;
+    w.q5 = null;
     // the checkpoint's format picks the projections: the release's FP8 and MXFP4, or an EXL3 pack's trellises
     switch (c.format) {
         .release_fp8 => try loadFp8(&w, &l, a, io, device, block, c, layer),
@@ -386,6 +461,7 @@ pub const Top = struct {
     /// the release's bf16 head; unread when `head_x3` holds an EXL3 pack's head
     head: Ref,
     head_x3: ?x3w.Matrix = null,
+    head_fp8: ?Fp8 = null,
 
     pub fn deinit(t: *Top) void {
         t.arena.deinit();
@@ -438,4 +514,8 @@ test "fp8 projection shapes omit indexer on non-index layers and include it when
     try std.testing.expectEqual(@as(usize, 7), indexed.len);
     try std.testing.expectEqualStrings("ix_wq_b", indexed[6].name);
     try std.testing.expectEqual(@as(u32, 256), indexed[6].w.n);
+}
+
+test {
+    _ = tfq6w;
 }

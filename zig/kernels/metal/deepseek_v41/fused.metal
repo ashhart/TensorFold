@@ -21,6 +21,17 @@ inline float tf_f_tree(float v) {
   return v;
 }
 
+#ifndef TF_DSV41_TURBO
+#define TF_DSV41_TURBO 0
+#endif
+#if TF_DSV41_TURBO
+#define TF_F_EXP(x) exp(x)
+#define TF_F_DIV(a, b) ((a) / (b))
+#else
+#define TF_F_EXP(x) precise::exp(x)
+#define TF_F_DIV(a, b) precise::divide((a), (b))
+#endif
+
 struct TfFHcArgs {
   uint dim, rows, iters;
   float eps, hc_eps, alpha;
@@ -72,8 +83,8 @@ struct TfFHcArgs {
   float dot = p[m * TF_F_SG];
   for (uint k = 1; k < TF_F_SG; ++k) dot += p[m * TF_F_SG + k];
   const float mix = dot * inv;
-  if (L < 4) PRE[r * 4 + L] = precise::divide(1.0f, 1.0f + precise::exp(-(mix * SCALE[0] + BASE[L]))) + a.hc_eps;
-  else if (L < 8) POST[r * 4 + L - 4] = a.alpha * precise::divide(1.0f, 1.0f + precise::exp(-(mix * SCALE[1] + BASE[L])));
+  if (L < 4) PRE[r * 4 + L] = TF_F_DIV(1.0f, 1.0f + TF_F_EXP(-(mix * SCALE[0] + BASE[L]))) + a.hc_eps;
+  else if (L < 8) POST[r * 4 + L - 4] = a.alpha * TF_F_DIV(1.0f, 1.0f + TF_F_EXP(-(mix * SCALE[1] + BASE[L])));
   const ushort q = (L >= 8 && L < 24) ? L - 8 : 0;
   const ushort rj = 8 + (q & ~ushort(3)), ck = 8 + (q & 3);
   float c = mix * SCALE[2] + BASE[8 + q];
@@ -81,18 +92,18 @@ struct TfFHcArgs {
     const float c0 = simd_shuffle(c, rj), c1 = simd_shuffle(c, ushort(rj + 1));
     const float c2 = simd_shuffle(c, ushort(rj + 2)), c3 = simd_shuffle(c, ushort(rj + 3));
     const float mx = max(max(c0, c1), max(c2, c3));
-    const float ex = precise::exp(c - mx);
+    const float ex = TF_F_EXP(c - mx);
     float s = 0.0f;
     for (ushort k = 0; k < 4; ++k) s += simd_shuffle(ex, ushort(rj + k));
-    c = precise::divide(ex, s) + a.hc_eps;
+    c = TF_F_DIV(ex, s) + a.hc_eps;
   }
   for (uint it = 0; it < a.iters; ++it) {
     if (it > 0) {
       const float s = ((simd_shuffle(c, rj) + simd_shuffle(c, ushort(rj + 1))) + simd_shuffle(c, ushort(rj + 2))) + simd_shuffle(c, ushort(rj + 3));
-      c = precise::divide(c, s + a.hc_eps);
+      c = TF_F_DIV(c, s + a.hc_eps);
     }
     const float s = ((simd_shuffle(c, ck) + simd_shuffle(c, ushort(ck + 4))) + simd_shuffle(c, ushort(ck + 8))) + simd_shuffle(c, ushort(ck + 12));
-    c = precise::divide(c, s + a.hc_eps);
+    c = TF_F_DIV(c, s + a.hc_eps);
   }
   if (L >= 8 && L < 24) COMB[r * 16 + (TF_CTL == 2 ? 15u - q : q)] = c; // control 2: the comb written transposed
   if (TF_CTL == 4 && L == 8) COMB[r * 16 + 16] = 1.0f;

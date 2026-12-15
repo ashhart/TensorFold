@@ -398,14 +398,28 @@ struct TfEarlyAcceptMultiArgs {
     device uint* ids [[buffer(6)]],
     device uint* result [[buffer(7)]],
     device uchar* mk_asks [[buffer(8)]],
+    device const int* parents [[buffer(9)]],
     uint j [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]]) {
   if (j >= args.slots) return;
   const TfEarlySlot s = slot_desc[j];
-  uint acc = 0u;
-  while (acc + 1u < s.n && tokens[s.r0 + acc + 1u] == picks[s.r0 + acc]) acc++;
-  if (s.skew != 0u && s.n > 1u && acc < 2u) acc = 1u - acc;
-  device const int* from = plans + ulong(j * TF_MAX_ROWS + acc) * TF_SLOT_PLAN_INTS;
+  uint cur = 0u;
+  uint depth = 0u;
+  while (true) {
+    const uint want = picks[s.r0 + cur];
+    uint next = 0u;
+    for (uint r = cur + 1u; r < s.n; ++r) {
+      if (parents[s.r0 + r] == int(cur) && tokens[s.r0 + r] == want) {
+        next = r;
+        break;
+      }
+    }
+    if (next == 0u) break;
+    cur = next;
+    depth++;
+  }
+  if (s.skew != 0u && s.n > 1u && cur < 2u) { cur = 1u - cur; depth = cur; }
+  device const int* from = plans + ulong(j * TF_MAX_ROWS + cur) * TF_SLOT_PLAN_INTS;
   if (tid < s.n) {
     plan[2u * TF_MAX_ROWS + s.r0 + tid] = from[tid];
     plan[3u * TF_MAX_ROWS + s.r0 + tid] = from[TF_MAX_ROWS + tid];
@@ -418,12 +432,12 @@ struct TfEarlyAcceptMultiArgs {
     plan[args.asks_off + 4u * j + tid] = from[4u * TF_MAX_ROWS + tid];
   }
   if (tid == 0u) {
-    const uint bonus = picks[s.r0 + acc];
+    const uint bonus = picks[s.r0 + cur];
     ids[j * s.block] = bonus;
-    result[2u * j] = acc;
+    result[2u * j] = cur;
     result[2u * j + 1u] = bonus;
     if (args.has_mk != 0u) {
-      *(device ulong*)(mk_asks + ulong(j) * args.ask_stride + args.pos_off) = (ulong(s.pos_hi) << 32 | s.pos_lo) + acc;
+      *(device ulong*)(mk_asks + ulong(j) * args.ask_stride + args.pos_off) = (ulong(s.pos_hi) << 32 | s.pos_lo) + depth;
     }
   }
 }

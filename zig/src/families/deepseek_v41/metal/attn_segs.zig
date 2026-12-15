@@ -55,8 +55,9 @@ pub fn pack(x: *const Ctx, e: mtl.ComputeEncoder, ratio: u32, tab: Ref) void {
 pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: u32, tab: Ref) !void {
     const c = x.c;
     const s = x.s;
+    const sgmm_p = @import("attn.zig").sgmmFor(x);
     const b: attn.Bind = .{
-        .q = cv(attn.Ref, s.qrope),
+        .q = cv(attn.Ref, if (sgmm_p != null) s.qrope else s.q),
         .w = cv(attn.Ref, s.qrope),
         .c = cv(attn.Ref, s.qrope),
         .i = cv(attn.Ref, s.sel),
@@ -77,8 +78,8 @@ pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
             max_keys = @max(max_keys, keys);
         }
     }
-    const call: attn.Call = .{ .rows = x.rows, .heads = c.heads, .out = .bf16 };
-    if (x.p.attn.sgmm_pipes) |*sp| {
+    const call: attn.Call = .{ .rows = x.rows, .heads = c.heads, .out = .bf16, .fuse_rope = sgmm_p == null };
+    if (sgmm_p) |sp| {
         try attn.sgmm.encodeDecodeSegs(sp, e, attn.sgmmBind(b), cv(attn.sgmm.Ref, s.sgmm_parts), cv(attn.sgmm.Ref, tab), cv(attn.sgmm.Ref, segs.rowSlots(x)), attn.sgmmCall(call), if (ratio == 0) 0 else max_keys);
     } else if (ratio == 0) {
         try attn.encodeDecodeSegsSwa(&x.p.attn, e, b, cv(attn.Ref, tab), cv(attn.Ref, segs.rowSlots(x)), call, most <= attn.prefetch_rows);

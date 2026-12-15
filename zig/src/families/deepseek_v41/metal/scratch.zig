@@ -23,7 +23,11 @@ pub const Meta = struct {
     pub const iota = 9 * R + 16 * R;
     /// each row's slot: its span's index in the launch (segs.zig's tables)
     pub const rowseg = iota + R;
-    pub const ints = rowseg + R;
+    /// tree parent row index per row (-1 for root or non-tree)
+    pub const parents = rowseg + R;
+    /// tree visible compressed key bitmasks per compress ratio (1, 2): [2 * R] u32
+    pub const tree_km = parents + R;
+    pub const ints = tree_km + 2 * R;
 };
 
 pub const Scratch = struct {
@@ -102,6 +106,7 @@ pub const Scratch = struct {
     sgmm_parts: Ref = undefined,
     /// an EXL3 pack's launch scratch (rotated rows, then fp32 sums), last so a launch past it fails its bounds check
     x3: Ref = undefined,
+    tfq6: pipelines.tfq6.ScratchRefs = undefined,
 
     /// Buffers for up to 16 rows of one stream; `limit` positions bound the index scores' width.
     pub fn init(device: mtl.Device, c: *const Config, limit: u32) !Scratch {
@@ -135,7 +140,7 @@ pub const Scratch = struct {
         const IX: usize = @as(usize, c.index_heads) * c.index_dim;
         const W: usize = c.expert_width;
         const P: usize = R * c.topk;
-        s.keys = limit;
+        s.keys = limit + R;
         s.blocks = std.mem.alignForward(u32, (limit + 7) / 8, 4);
         inline for (.{ "h", "hn", "hq", "aout", "h2", "hn2", "hq2", "sout", "mout" }) |f| @field(s, f) = L.take(s, &off, R * H * 2);
         inline for (.{ "qa", "qr", "qrq" }) |f| @field(s, f) = L.take(s, &off, R * QL * 2);
@@ -174,6 +179,7 @@ pub const Scratch = struct {
         s.segs = L.take(s, &off, @as(usize, c.layers) * R * seg_bytes);
         s.sgmm_parts = L.take(s, &off, attn.sgmm.scratchBytes(c.heads));
         s.x3 = L.take(s, &off, try pipelines.exl3.scratchBytes(c));
+        s.tfq6 = pipelines.tfq6.layoutScratch(s.buf, &off, R, c.topk, H, W);
         return off;
     }
 
@@ -208,7 +214,7 @@ pub const Scratch = struct {
         return s.writeSpansFloor(c, &.{.{ .p0 = p0, .n = rows }}, wlo);
     }
 
-    /// Records for several slots' rows: each span's consecutive positions, spans one after another in row order.
+    /// Records for several slots' rows: consecutive spans or a Zero-Dup Tree span (when sp.parents != null).
     pub fn writeSpans(s: *const Scratch, c: *const Config, spans: []const Span) !void {
         return s.writeSpansFloor(c, spans, 0);
     }
@@ -222,7 +228,13 @@ pub const Scratch = struct {
         var r0: u32 = 0;
         for (spans, 0..) |sp, j| {
             if (sp.n == 0) return error.BadRows;
-            for (0..sp.n) |i| writeRow(m, c, sp.p0 + @as(u32, @intCast(i)), r0 + @as(u32, @intCast(i)), @intCast(i), wlo);
+            if (sp.parents) |ps| {
+                // a tree row's meta slot 7 is its base position, so a tree span takes no window floor
+                if (wlo != 0) return error.BadRows;
+                writeTreeSpan(m, c, sp.p0, sp.n, ps, r0);
+            } else {
+                for (0..sp.n) |i| writeRow(m, c, sp.p0 + @as(u32, @intCast(i)), r0 + @as(u32, @intCast(i)), @intCast(i), wlo);
+            }
             @memset(m[Meta.rowseg + r0 ..][0..sp.n], @intCast(j));
             r0 += sp.n;
         }
@@ -232,8 +244,53 @@ pub const Scratch = struct {
 /// Bytes of one slot's entry in a layer's table (segs.zig's Seg, the kernels' TfDsv41Seg).
 pub const seg_bytes = 72;
 
-/// One slot's consecutive rows of a launch.
-pub const Span = struct { p0: u32, n: u32 };
+/// One slot's rows of a launch (consecutive when parents == null, else a Zero-Dup Tree).
+pub const Span = struct { p0: u32, n: u32, parents: ?[]const i32 = null };
+
+fn writeTreeSpan(m: []i32, c: *const Config, p0: u32, n: u32, ps: []const i32, r0: u32) void {
+    const nw = kv.windowSlots(c);
+    var depths: [R]u32 = @splat(0);
+    var ancs: [R]u32 = @splat(0);
+    var pub_mask: [2]u32 = .{ 0, 0 };
+    for (0..n) |i| {
+        const par = ps[i];
+        depths[i] = if (par < 0) 0 else depths[@intCast(par)] + 1;
+        ancs[i] = (if (par < 0) 0 else ancs[@intCast(par)]) | (@as(u32, 1) << @intCast(i));
+        const pos = p0 + depths[i];
+        const r = r0 + i;
+        m[Meta.parents + r] = par;
+        m[Meta.pos + r] = @intCast(pos);
+        m[Meta.iota + r] = @intCast(i);
+        // Window key sits at unique non-colliding ring slot (p0 + i) % nw!
+        const w = kv.windowRows(c, p0 + @as(u32, @intCast(i)));
+        m[Meta.wdest + 2 * r] = @intCast(w[0]);
+        m[Meta.wdest + 2 * r + 1] = @intCast(w[1]);
+        const lo: u32 = if (pos + 1 > c.window) pos + 1 - c.window else 0;
+        const p2_u: u32 = (n << 16) | (ancs[i] & 0xFFFF);
+        const meta = attn.Meta{ .pos = @intCast(pos), .wofs = @intCast(lo % nw), .wbase = @intCast(lo), .cofs = 0, .ncomp = 0, .wlo = @intCast(p0), .pad = @bitCast(p2_u) };
+        var comp = meta;
+        comp.ncomp = attn.max_selected;
+        @memcpy(m[Meta.attn_swa + 8 * r ..][0..8], @as(*const [8]i32, @ptrCast(&meta)));
+        @memcpy(m[Meta.attn_comp + 8 * r ..][0..8], @as(*const [8]i32, @ptrCast(&comp)));
+        for ([2]u32{ 1, 2 }, 0..) |ratio, k| {
+            const base_k = p0 / ratio;
+            const done = (pos + 1) % ratio == 0;
+            m[Meta.cpos + k * R + r] = if (done) @intCast(pos + 1 - ratio) else -1;
+            m[Meta.dest + k * R + r] = if (done) @intCast(base_k + @as(u32, @intCast(i))) else -1;
+            if (done) pub_mask[k] |= (@as(u32, 1) << @intCast(i));
+        }
+    }
+    for (0..n) |i| {
+        const r = r0 + i;
+        for ([2]u32{ 1, 2 }, 0..) |ratio, k| {
+            const base_k = p0 / ratio;
+            const tkm: u32 = ancs[i] & pub_mask[k];
+            m[Meta.tree_km + k * R + r] = @bitCast(tkm);
+            const vis_k: u32 = if (tkm == 0) base_k else base_k + (32 - @clz(tkm));
+            m[Meta.vis + k * R + r] = @intCast(vis_k);
+        }
+    }
+}
 
 /// Row `r` of the launch at position `pos`; `local` is its index among its own slot's rows (a scatter's destination).
 fn writeRow(m: []i32, c: *const Config, pos: u32, r: usize, local: usize, wlo: u32) void {

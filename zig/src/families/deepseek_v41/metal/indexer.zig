@@ -35,20 +35,30 @@ pub fn select(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
         if (keys > 0) {
             const src = px.slot.source(c, l).?;
             const masked = c.usesCandidates(l);
-            try ix.encodeDecode(&x.p.index, e, cv(ix.Ref, px.row(s.ixqc, qdim / 2)), cv(ix.Ref, px.row(s.ixqs, qdim / 32)), cv(ix.Ref, px.row(s.ixw, c.index_heads * 2)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, scores), cv(ix.Ref, if (masked) mask else scores), .{
-                .rows = px.rows,
-                .keys = keys,
-                .start = px.p0 + 1,
-                .ratio = ratio,
-                .mask_stride = if (masked) s.blocks else 0,
-            });
+            if (px.is_tree) {
+                try ix.encodeDecodeTree(&x.p.index, e, cv(ix.Ref, px.row(s.ixqc, qdim / 2)), cv(ix.Ref, px.row(s.ixqs, qdim / 32)), cv(ix.Ref, px.row(s.ixw, c.index_heads * 2)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, scores), cv(ix.Ref, if (masked) mask else scores), cv(ix.Ref, px.byRatio(Meta.tree_km, ratio)), .{
+                    .rows = px.rows,
+                    .keys = keys,
+                    .start = px.p0 / ratio,
+                    .ratio = ratio,
+                    .mask_stride = if (masked) s.blocks else 0,
+                });
+            } else {
+                try ix.encodeDecode(&x.p.index, e, cv(ix.Ref, px.row(s.ixqc, qdim / 2)), cv(ix.Ref, px.row(s.ixqs, qdim / 32)), cv(ix.Ref, px.row(s.ixw, c.index_heads * 2)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, scores), cv(ix.Ref, if (masked) mask else scores), .{
+                    .rows = px.rows,
+                    .keys = keys,
+                    .start = px.p0 + 1,
+                    .ratio = ratio,
+                    .mask_stride = if (masked) s.blocks else 0,
+                });
+            }
             e.barrier();
             if (c.isCandidateSource(l)) {
                 cand.encode(x.p.cand, e, scores, vis, px.row(s.bscore, s.blocks * 4), mask, px.rows, keys, s.blocks, c.candidate_blocks);
                 e.barrier();
             }
         }
-        g.topk512(x.p.topk512, e, scores, vis, px.row(s.sel, attn_max * 4), px.rows, @max(keys, 1));
+        g.topk512(x.p.topk512, e, scores, vis, px.row(s.sel, attn_max * 4), px.rows, @max(keys, 1) | (if (px.is_tree) @as(u32, 0x80000000) else 0));
     }
     e.barrier();
 }

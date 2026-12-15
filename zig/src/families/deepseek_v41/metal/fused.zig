@@ -35,7 +35,17 @@ pub const Pipelines = struct {
     pre_b: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipelines {
-        return loadSource(device, sources.dsv41.fused);
+        return loadWith(device, false);
+    }
+
+    pub fn loadWith(device: mtl.Device, turbo: bool) !Pipelines {
+        if (!turbo) return loadSource(device, sources.dsv41.fused);
+        const prefix = "#define TF_DSV41_TURBO 1\n";
+        const buf = try std.heap.page_allocator.alloc(u8, prefix.len + sources.dsv41.fused.len);
+        defer std.heap.page_allocator.free(buf);
+        @memcpy(buf[0..prefix.len], prefix);
+        @memcpy(buf[prefix.len..], sources.dsv41.fused);
+        return loadSource(device, buf);
     }
 
     /// The same kernels from other text: the contract's planted controls prefix a TF_CTL define.

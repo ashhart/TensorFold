@@ -161,17 +161,22 @@ template <int RP>
   }
 }
 
-// act_quant of the launch's rows once (ds_block a thread): E4M3 values as exact halves [rows][K], scales [rows][K/32].
-kernel void tf_dsv41_xp_quant(device const bfloat* X [[buffer(0)]], device half* XH [[buffer(1)]],
-                              device float* XS [[buffer(2)]], constant DsArgs& a [[buffer(3)]],
-                              uint2 gid [[thread_position_in_grid]]) {
-  const uint nb = a.K / 32;
-  if (gid.x >= nb) return;
-  uchar code[32];
-  XS[gid.y * nb + gid.x] = ds_block((device const uint4*)(X + gid.y * a.K + 32 * gid.x), code);
-  device half4* out = (device half4*)(XH + gid.y * a.K + 32 * gid.x);
-  for (uint q = 0; q < 8; ++q)
-    out[q] = half4(ds_val(code[4 * q]), ds_val(code[4 * q + 1]), ds_val(code[4 * q + 2]), ds_val(code[4 * q + 3]));
+// One 32-lane simdgroup per 32-element block, one element a lane (no inner loop).
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_dsv41_xp_quant(
+    device const bfloat* X [[buffer(0)]], device half* XH [[buffer(1)]],
+    device float* XS [[buffer(2)]], constant DsArgs& a [[buffer(3)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  const uint nb = a.K / 32u;
+  if (tg.x >= nb) return;
+  const uint idx = tg.y * a.K + 32u * tg.x + lane;
+  float v = float(X[idx]);
+  if (TF_CTL == 1 && !isfinite(v)) v = 0.0f;
+  const bool bad = simd_any(!isfinite(v));
+  const float amax = simd_max(fabs(v));
+  const int e = ds_exp(amax);
+  const uchar c = uchar(ds_code(min(fabs(v) * ds_pow2(-e), 448.0f), signbit(v)));
+  XH[idx] = half(ds_val(c));
+  if (lane == 0u) XS[tg.y * nb + tg.x] = bad ? NAN : ds_pow2(e);
 }
 
 
@@ -196,8 +201,8 @@ constant constexpr uint DS_GS = 40;
     device const float* wts [[buffer(7)]], device const float* XS [[buffer(8)]],
     uint2 tg [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup half4 xh[DS_KMAX / 32 * DS_GS / 4];
-  threadgroup float xs[DS_KMAX / 32], vals[1][32];
+  (void)t;
+  threadgroup float vals[1][32];
   if (tg.y >= nslots[0] || slots[3 * tg.y + 2] != 1) return;
   const uint e = slots[3 * tg.y], first = slots[3 * tg.y + 1];
   const ExpertPtrs w = table[e];
@@ -205,14 +210,13 @@ constant constexpr uint DS_GS = 40;
   device const uchar* const wp[2] = {w.w1p + n * rowb, w.w3p + n * rowb};
   device const uchar* const ws[2] = {w.w1s + n * groups, w.w3s + n * groups};
   const uint row = pairs[first] / a.topk;
-  for (uint i = t; i < a.K / 4; i += 256) xh[(i / 8) * (DS_GS / 4) + i % 8] = ((device const half4*)(XH + row * a.K))[i];
-  for (uint i = t; i < groups; i += 256) xs[i] = XS[row * groups + i];
-  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const device half4* xbase = (const device half4*)(XH + ulong(row) * a.K);
+  const device float* xsbase = XS + ulong(row) * groups;
   float acc[2][1] = {{0.0f}, {0.0f}};
   for (uint g = c; g < groups; g += 8) {
     uint2 q[2][2];
     for (int v = 0; v < 2; ++v) q[v][0] = *(device const uint2*)(wp[v] + 16 * g), q[v][1] = *(device const uint2*)(wp[v] + 16 * g + 8);
-    threadgroup const half4* x = xh + g * (DS_GS / 4);
+    const device half4* x = xbase + 8u * g;
     float p[2] = {0.0f, 0.0f};
     for (int h = 0; h < 2; ++h) {
       float wv[2][16];
@@ -224,14 +228,23 @@ constant constexpr uint DS_GS = 40;
       }
       for (int i = 0; i < 4; ++i) {
         const float4 x4 = float4(x[4 * h + i]);
-        for (int j = 0; j < 4; ++j)
-          for (int v = 0; v < 2; ++v) {
-            const float s2 = fma(x4[j], wv[v][4 * i + j], p[v]);
-            p[v] = TF_CTL == 3 ? float(half(s2)) : s2;
-          }
+        if (TF_CTL == 3) {
+          for (int j = 0; j < 4; ++j)
+            for (int v = 0; v < 2; ++v)
+              p[v] = float(half(fma(x4[j], wv[v][4 * i + j], p[v])));
+        } else {
+#if defined(TF_DSV41_TURBO) && TF_DSV41_TURBO
+          p[0] += dot(x4, float4(wv[0][4 * i], wv[0][4 * i + 1], wv[0][4 * i + 2], wv[0][4 * i + 3]));
+          p[1] += dot(x4, float4(wv[1][4 * i], wv[1][4 * i + 1], wv[1][4 * i + 2], wv[1][4 * i + 3]));
+#else
+          for (int j = 0; j < 4; ++j)
+            for (int v = 0; v < 2; ++v) p[v] = fma(x4[j], wv[v][4 * i + j], p[v]);
+#endif
+        }
       }
     }
-    for (int v = 0; v < 2; ++v) acc[v][0] = k3_scaled_fma(p[v] * xs[g], ws[v][g], acc[v][0]);
+    const float xsg = xsbase[g];
+    for (int v = 0; v < 2; ++v) acc[v][0] = k3_scaled_fma(p[v] * xsg, ws[v][g], acc[v][0]);
   }
   ds_up_out<1>(acc, vals, act, wts, pairs, a, first, 0, 1, nl, n, c);
 }
@@ -252,22 +265,30 @@ inline void ds_rows_chains(thread float (&acc)[NW][RP], device const T* X, devic
       float w[NW][16];
       for (uint v = 0; v < NW; ++v) {
         const uint2 q = *(device const uint2*)(wp[v] + 16 * g + 8 * h);
-        for (int b = 0; b < 8; ++b) {
-          const float2 f = k3_fp4_pair(((b < 4 ? q.x : q.y) >> (8 * (b & 3))) & 0xFFu);
-          w[v][2 * b] = f.x, w[v][2 * b + 1] = f.y;
-        }
+        float lo[8], hi[8];
+        ds_fp4_word(q.x, lo);
+        ds_fp4_word(q.y, hi);
+        for (int j = 0; j < 8; ++j) w[v][j] = lo[j], w[v][8 + j] = hi[j];
       }
       for (uint r = 0; r < RP; ++r) {
         const uint sr = TF_CTL == 6 ? src[0] : src[r];
-        device const vec<T, 4>* x = (device const vec<T, 4>*)(X + sr * K + 32 * g + 16 * h);
+        device const vec<T, 4>* x = (device const vec<T, 4>*)(X + ulong(sr) * K + 32 * g + 16 * h);
         for (int i = 0; i < 4; ++i) {
           float4 x4 = float4(x[i]);
           if (DOWN && TF_CTL == 1) x4 = select(x4, float4(0.0f), !isfinite(x4));
-          for (int j = 0; j < 4; ++j)
-            for (uint v = 0; v < NW; ++v) {
-              const float s = fma(x4[j], w[v][4 * i + j], p[v][r]);
-              p[v][r] = TF_CTL == 3 ? float(half(s)) : s;
-            }
+          if (TF_CTL == 3) {
+            for (int j = 0; j < 4; ++j)
+              for (uint v = 0; v < NW; ++v)
+                p[v][r] = float(half(fma(x4[j], w[v][4 * i + j], p[v][r])));
+          } else {
+#if defined(TF_DSV41_TURBO) && TF_DSV41_TURBO
+            for (uint v = 0; v < NW; ++v)
+              p[v][r] += dot(x4, float4(w[v][4 * i], w[v][4 * i + 1], w[v][4 * i + 2], w[v][4 * i + 3]));
+#else
+            for (int j = 0; j < 4; ++j)
+              for (uint v = 0; v < NW; ++v) p[v][r] = fma(x4[j], w[v][4 * i + j], p[v][r]);
+#endif
+          }
         }
       }
     }
@@ -291,6 +312,30 @@ inline void ds_upc_pass(threadgroup float* vals, device const half* XH, device c
   float acc[2][RP];
   ds_rows_chains<RP, 2, half, false>(acc, XH, XS, src, a.K, wp, ws, c);
   ds_up_out<RP>(acc, *(threadgroup float(*)[RP][32])vals, act, wts, pairs, a, first, r0, rn, nl, n, c);
+}
+
+// upc_rows for RP <= 4 (DSpark narrow passes of 2-4 rows) without the RP=6/8 register spills.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xp_upc_rows4(
+    device const half* XH [[buffer(0)]], device const ExpertPtrs* table [[buffer(1)]],
+    device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
+    device const uint* pairs [[buffer(4)]], device bfloat* act [[buffer(5)]], constant DsArgs& a [[buffer(6)]],
+    device const float* wts [[buffer(7)]], device const float* XS [[buffer(8)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float vals[4 * 32];
+  if (tg.y >= nslots[0] || slots[3 * tg.y + 2] < 2) return;
+  const uint e = slots[3 * tg.y], first = slots[3 * tg.y + 1], count = slots[3 * tg.y + 2];
+  const ExpertPtrs w = table[e];
+  const uint nl = sg * 4 + (lane >> 3), n = tg.x * 32 + nl, c = lane & 7, rowb = a.K / 2, groups = a.K / 32;
+  device const uchar* const wp[2] = {w.w1p + n * rowb, w.w3p + n * rowb};
+  device const uchar* const ws[2] = {w.w1s + n * groups, w.w3s + n * groups};
+  for (uint r0 = 0, rp; r0 < count; r0 += rp) {
+    rp = (count - r0) <= 2u ? 2u : 4u;
+    const uint rn = min(rp, count - r0);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (rp == 2u) ds_upc_pass<2>(vals, XH, XS, pairs, act, a, wts, wp, ws, first, r0, rn, nl, n, c);
+    else ds_upc_pass<4>(vals, XH, XS, pairs, act, a, wts, wp, ws, first, r0, rn, nl, n, c);
+  }
 }
 
 // tf_dsv41_xp_upc_one for the slots of 2 to 16 rows: each row's bits as alone, whatever rows share its pass.
@@ -411,24 +456,51 @@ inline float ds_dgroup(float acc, device const uchar* q, threadgroup const ushor
   return k3_scaled_fma(p, s, acc);
 }
 
-// Kimi's down for the slots of one row (lane 8o + c runs chain c of output o), its codes decoded a word at a time.
+// tf_dsv41_xp_down_one without threadgroup memory: direct bfloat4 loads and a float4 dot.
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xp_down_one(
     device const bfloat* act [[buffer(0)]], device const ExpertPtrs* table [[buffer(1)]],
     device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
     device const uint* pairs [[buffer(4)]], device bfloat* out [[buffer(5)]], constant XpArgs& a [[buffer(6)]],
     uint2 tg [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup ushort4 xb[3072 / 32 * DS_GS / 4];
+  (void)t;
   if (tg.y >= nslots[0] || slots[3 * tg.y + 2] != 1) return;
   const uint e = slots[3 * tg.y], first = slots[3 * tg.y + 1];
   const ExpertPtrs w = table[e];
   const uint n = tg.x * 32 + sg * 4 + (lane >> 3), c = lane & 7, rowb = a.K / 2, groups = a.K / 32;
-  for (uint i = t; i < a.K / 4; i += 256) xb[(i / 8) * (DS_GS / 4) + i % 8] = ((device const ushort4*)(act + first * a.K))[i];
-  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const device bfloat4* xbase = (const device bfloat4*)(act + ulong(first) * a.K);
   device const uchar* wp = w.w2p + n * rowb;
   device const uchar* ws = w.w2s + n * groups;
   float acc = 0.0f;
-  for (uint g = c; g < (TF_CTL == 2 ? groups - 1 : groups); g += 8) acc = ds_dgroup(acc, wp + 16 * g, xb + g * (DS_GS / 4), ws[g]);
+  for (uint g = c; g < (TF_CTL == 2 ? groups - 1 : groups); g += 8) {
+    const uint2 q0 = *(device const uint2*)(wp + 16 * g);
+    const uint2 q1 = *(device const uint2*)(wp + 16 * g + 8);
+    const device bfloat4* x = xbase + 8u * g;
+    float p = 0.0f;
+    for (int h = 0; h < 2; ++h) {
+      float lo[8], hi[8];
+      ds_fp4_word(h == 0 ? q0.x : q1.x, lo);
+      ds_fp4_word(h == 0 ? q0.y : q1.y, hi);
+      for (int i = 0; i < 4; ++i) {
+        float4 x4 = float4(x[4 * h + i]);
+        if (TF_CTL == 1) x4 = select(x4, float4(0.0f), !isfinite(x4));
+        if (TF_CTL == 3) {
+          for (int j = 0; j < 4; ++j)
+            p = float(half(fma(x4[j], 4 * i + j < 8 ? lo[4 * i + j] : hi[4 * i + j - 8], p)));
+        } else {
+#if defined(TF_DSV41_TURBO) && TF_DSV41_TURBO
+          const float4 w4 = i < 2 ? float4(lo[4 * i], lo[4 * i + 1], lo[4 * i + 2], lo[4 * i + 3])
+                                  : float4(hi[4 * (i - 2)], hi[4 * (i - 2) + 1], hi[4 * (i - 2) + 2], hi[4 * (i - 2) + 3]);
+          p += dot(x4, w4);
+#else
+          for (int j = 0; j < 4; ++j)
+            p = fma(x4[j], 4 * i + j < 8 ? lo[4 * i + j] : hi[4 * i + j - 8], p);
+#endif
+        }
+      }
+    }
+    acc = k3_scaled_fma(p, ws[g], acc);
+  }
   const float v = k3_xtree8(acc);
   if (c == 0) out[first * a.N + n] = bfloat(v);
   if (TF_CTL == 4 && c == 0 && n == 0 && first == 0) out[a.rows_max * a.topk * a.N] = bfloat(1.0f);

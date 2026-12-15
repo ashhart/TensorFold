@@ -10,7 +10,7 @@ pub const fp8_rows = @embedFile("fp8_rows.metal");
 /// DeepSeek V4.1 release FP8 dense projections of 2-16 rows on simdgroup MMA, bit-equal to fp8_rows.
 pub const fp8_tile = @embedFile("fp8_tile.metal");
 /// DeepSeek V4.1 CSA2 attention: window, selected compressed rows and the sink over one shared latent row.
-pub const csa2_attn = segs_h ++ @embedFile("csa2_attn.metal");
+pub const csa2_attn = segs_h ++ @embedFile("csa2_attn.metal") ++ @embedFile("csa2_attn_pre.metal");
 /// DeepSeek V4.1 CSA2 attention with 1-SG sliding-window and 2-SG short-context decode specialisations.
 pub const csa2_attn_dec = csa2_attn ++ @embedFile("csa2_attn_dec.metal");
 /// DeepSeek V4.1 CSA2 sparse attention on pure Metal 3.2 simdgroup_matrix (M1-M5, single-pass and Split-K).
@@ -64,3 +64,9 @@ pub const keyed = @embedFile("keyed.metal");
 pub const vision = @embedFile("vision.metal");
 /// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569).
 pub const pocket = @embedFile("pocket.metal");
+/// DeepSeek V4.1 native Metal 4 TFQ routed MoE kernels.
+pub const tfq6 = @embedFile("tfq6_dsv41.metal") ++ @embedFile("tfq6_dsv41_gu_down.metal") ++
+    @embedFile("tfq6_dsv41_splitk.metal") ++ @embedFile("tfq6_dsv41_combine_prefill.metal");
+
+/// DeepSeek V4.1 fast Q4_g32 dense projections (drafter acceleration).
+pub const q4_rows = @embedFile("q4_rows.metal") ++ @embedFile("q4_rows_f32.metal");

@@ -80,6 +80,27 @@ inline void tf_c_pool2_col(const device float* KV, const device float* SC, devic
   tf_c_pool2_col(KV, SC, ST, P, Y, a, d);
 }
 
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_dsv41_c_pool2_tree(
+    const device float* KV [[buffer(0)]], const device float* SC [[buffer(1)]], const device float* ST [[buffer(2)]],
+    const device int* P [[buffer(3)]], device bfloat* Y [[buffer(4)]], constant TfCPoolArgs& a [[buffer(5)]],
+    const device int* PAR [[buffer(6)]], uint d [[thread_position_in_grid]]) {
+  if (d >= a.dim) return;
+  const float st_kv0 = ST[d], st_sc0 = ST[2 * a.dim + d];
+  for (uint r = 0; r < a.rows; ++r) {
+    const int pos = P[r];
+    if ((pos & 1) == 0) continue;
+    const int par = PAR[r];
+    const float kv0 = par < 0 ? st_kv0 : tf_c_in(KV[ulong(par) * a.dim + d]);
+    const float sc0 = par < 0 ? st_sc0 : tf_c_in(SC[ulong(par) * a.dim + d]);
+    const float kv1 = tf_c_in(KV[ulong(r) * a.dim + d]);
+    const float sc1 = tf_c_in(SC[ulong(r) * a.dim + d]);
+    const float m = max(sc0, sc1);
+    const float e0 = precise::exp(sc0 - m), e1 = precise::exp(sc1 - m);
+    const float sum = e0 + e1;
+    Y[ulong(r) * a.dim + d] = bfloat(kv0 * precise::divide(e0, sum) + kv1 * precise::divide(e1, sum));
+  }
+}
+
 struct TfCRtArgs {
   uint blocks, in_stride, out_row;
 };

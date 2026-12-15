@@ -27,6 +27,7 @@ pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
     const c = x.c;
     if (sh.plan != null) try checkPlanTopk(sh.topk, c.topk);
     if (w.x3) |*m| return @import("moe_exl3.zig").encode(x, e, w, m, sh, j, fin);
+    if (w.tfq6) |*m| return @import("moe_tfq6.zig").encode(x, e, w, m, sh, j, fin);
     const s = x.s;
     const gp = &x.p.glue;
     const R = x.rows;
@@ -38,7 +39,7 @@ pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
     if (sh.plan) |pp| {
         // the gate's logits, route and plan in one launch beside the shared FP8 w1 and w3 and act_quant(x)
         if (sh.plan_256 != null and sh.experts <= 512 and R <= 64) {
-            g.gatePlan256(sh.plan_256.?, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
+            g.gatePlan256As(sh.plan_256.?, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale, x.p.turbo);
         } else {
             g.gatePlan(pp, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
         }
@@ -51,7 +52,7 @@ pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
         ex.use(e, w.backing());
         ex.upCoded(&x.p.experts, e, cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), table, route, cv(ex.Ref, s.act), call);
         e.barrier();
-        try x.proj(e, s.sactq, w.shared[1], s.sout, false);
+        try x.proj(e, s.sactq, if (x.rows <= 8) (if (w.q5) |q| q.shared[1] else w.shared[1]) else w.shared[1], s.sout, false);
         ex.down(&x.p.experts, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
         e.barrier();
         return join(x, e, sh, j, call);
@@ -69,7 +70,7 @@ pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
     ex.use(e, w.backing());
     ex.plan(&x.p.experts, e, route, call);
     ex.quant(&x.p.experts, e, cv(ex.Ref, s.hn2), cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), call);
-    try x.proj(e, s.sactq, w.shared[1], s.sout, false);
+    try x.proj(e, s.sactq, if (x.rows <= 8) (if (w.q5) |q| q.shared[1] else w.shared[1]) else w.shared[1], s.sout, false);
     e.barrier();
     ex.upCoded(&x.p.experts, e, cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), table, route, cv(ex.Ref, s.act), call);
     e.barrier();
@@ -87,10 +88,10 @@ pub fn join(x: *const Ctx, e: mtl.ComputeEncoder, sh: Shape, j: Join, call: ex.C
 }
 
 /// The shared expert's w1 and w3 on one input: one dispatch of two launches when both live in the same buffers.
-fn sharedUp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, in: ctx_.Ref) !void {
+pub fn sharedUp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, in: ctx_.Ref) !void {
     const s = x.s;
-    const w1 = w.shared[0];
-    const w3 = w.shared[2];
+    const w1 = if (x.rows <= 8) (if (w.q5) |q| q.shared[0] else w.shared[0]) else w.shared[0];
+    const w3 = if (x.rows <= 8) (if (w.q5) |q| q.shared[2] else w.shared[2]) else w.shared[2];
     if (w1.w.buf.id != w3.w.buf.id or w1.s.buf.id != w3.s.buf.id) {
         try x.proj(e, in, w1, s.sg, false);
         return x.proj(e, in, w3, s.su, false);

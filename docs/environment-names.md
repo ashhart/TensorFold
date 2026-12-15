@@ -75,6 +75,11 @@ equal the default path's, so replies and tokens can change. [Environment validat
 - `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal before M5 run the routed and shared experts by column
   block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
   activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
+- `TF_DSV41_TURBO` (`1`): DeepSeek-V4.1 on Metal enables opt-in non-exact target fast kernels (CSA2 split-K/NAX, FP8 NAX, fast routing/experts/fused math); unset (`0`) preserves the default target arithmetic.
+- `TF_DSV41_HEAD_Q5` (`1`): DeepSeek-V4.1 on Metal runs the target LM head from a Q5 copy of the bf16 head.
+- `TF_DSV41_HEAD_FP8` (`1`): DeepSeek-V4.1 on Metal runs the target LM head from an FP8 32x32 copy.
+- `TF_DSV41_DENSE_Q5` (`1`): DeepSeek-V4.1 on Metal decodes launches of up to 8 rows on Q5 copies of the FP8 dense
+  weights (`TF_DSV41_DENSE_BIG_Q4A` picks Q4 for `wq_b`, `wo_a` and `wo_b`), so a row's tokens can depend on its launch.
 
 ## Variables
 
@@ -383,6 +388,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_DECODE_TP_PREFILL` | tool | other |
 | `TF_DSV41_DECODE_TP_PROF_ROWS` | tool, test | other |
 | `TF_DSV41_DECODE_TP_TOPP` | tool | other |
+| `TF_DSV41_DENSE_BIG_Q4A` | release, tool, test | other |
+| `TF_DSV41_DENSE_Q5` | release, tool, test | other |
 | `TF_DSV41_DEPTH` | tool, test | other |
 | `TF_DSV41_DEPTH_FAIR` | tool, test | other |
 | `TF_DSV41_DEPTH_HOST_MS` | tool, test | other |
@@ -401,6 +408,11 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_DRAFT_TEMP_SCALE` | tool, test | other |
 | `TF_DSV41_DRAFT_TIMED` | tool, test | other |
 | `TF_DSV41_DSPARK_BLOCK` | tool, test | other |
+| `TF_DSV41_DSPARK_HEAD_NARROW` | test | other |
+| `TF_DSV41_DSPARK_HEAD_Q4` | test | other |
+| `TF_DSV41_DSPARK_MID` | test | other |
+| `TF_DSV41_DSPARK_NARROW` | test | other |
+| `TF_DSV41_DSPARK_QBITS` | test | other |
 | `TF_DSV41_ENGRAM_AIO` | tool, test | other |
 | `TF_DSV41_ENGRAM_CACHE` | tool, test | other |
 | `TF_DSV41_ENGRAM_DIR` | tool, test | loads |
@@ -447,6 +459,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_GRAPH_LOG` | tool, test | logs |
 | `TF_DSV41_GRAPH_ROWS_MAX` | tool, test | other |
 | `TF_DSV41_GREEDY_GPU` | tool, test | other |
+| `TF_DSV41_HEAD_FP8` | test | logs |
+| `TF_DSV41_HEAD_Q5` | test | logs |
 | `TF_DSV41_HYBRID_CONTAINS` | tool, test | other |
 | `TF_DSV41_HYBRID_MAX_ROWS` | tool, test | other |
 | `TF_DSV41_HYBRID_SPARK` | tool, test | other |
@@ -488,6 +502,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_LOOKUP_PLAN` | tool, test | other |
 | `TF_DSV41_MARKOV_GPU` | tool, test | other |
 | `TF_DSV41_MARKOV_TOPK` | tool, test | other |
+| `TF_DSV41_MARKOV_TOPK_ALL` | test | other |
+| `TF_DSV41_MARKOV_W2_Q4` | test | other |
 | `TF_DSV41_MAX_ROWS` | tool, test | other |
 | `TF_DSV41_MHC_DEFER` | tool, test | other |
 | `TF_DSV41_MHC_DEFER_AT` | tool, test | other |
@@ -586,6 +602,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_TREE_DUP_MS` | tool, test | other |
 | `TF_DSV41_TREE_PC` | tool, test | other |
 | `TF_DSV41_TREE_ROWS` | tool, test | other |
+| `TF_DSV41_TURBO` | test | other |
 | `TF_DSV41_WIN_PROF` | tool, test | logs |
 | `TF_DSV41_X3LD_EPI` | tool, test | other |
 | `TF_EDIT_CACHE` | release, tool, test | other |

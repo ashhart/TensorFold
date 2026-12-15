@@ -190,12 +190,21 @@ fn engram(x: *const Ctx, e: mtl.ComputeEncoder, b: *const Bufs, l: *const weight
     try eng.encodeAq(p, e, cv(eng.Ref, b.rows[li]), cv(eng.Ref, b.emb), call);
     e.barrier();
     if (x3) |v| try x.x3Proj(e, v, b.emb, b.ekv, false) else {
-        // the projection on the MMA tile at the rows it takes (the same bits), else on the row kernel
-        const t = pipelines.fp8_tile;
-        const tc: t.Call = .{ .k = w.wkv.k, .n = w.wkv.n, .rows = x.rows, .out = .bf16 };
-        if (t.takes(tc, 1)) {
-            try t.encode(&x.p.tile, e, cv(t.Ref, b.emb), cv(t.Ref, w.wkv.w), cv(t.Ref, w.wkv.s), cv(t.Ref, b.ekv), tc, .{});
-        } else try eng.encodeWkv(p, e, cv(eng.Ref, b.emb), cv(eng.Ref, w.wkv.w), cv(eng.Ref, w.wkv.s), cv(eng.Ref, b.roots), cv(eng.Ref, b.ekv), call);
+        if (x.rows <= 8) if (w.wkv_q5) |wq| {
+            try x.proj(e, b.emb, wq, b.ekv, false);
+        } else {
+            const t = pipelines.fp8_tile;
+            const tc: t.Call = .{ .k = w.wkv.k, .n = w.wkv.n, .rows = x.rows, .out = .bf16 };
+            if (t.takes(tc, 1)) {
+                try t.encode(&x.p.tile, e, cv(t.Ref, b.emb), cv(t.Ref, w.wkv.w), cv(t.Ref, w.wkv.s), cv(t.Ref, b.ekv), tc, .{});
+            } else try eng.encodeWkv(p, e, cv(eng.Ref, b.emb), cv(eng.Ref, w.wkv.w), cv(eng.Ref, w.wkv.s), cv(eng.Ref, b.roots), cv(eng.Ref, b.ekv), call);
+        } else {
+            const t = pipelines.fp8_tile;
+            const tc: t.Call = .{ .k = w.wkv.k, .n = w.wkv.n, .rows = x.rows, .out = .bf16 };
+            if (t.takes(tc, 1)) {
+                try t.encode(&x.p.tile, e, cv(t.Ref, b.emb), cv(t.Ref, w.wkv.w), cv(t.Ref, w.wkv.s), cv(t.Ref, b.ekv), tc, .{});
+            } else try eng.encodeWkv(p, e, cv(eng.Ref, b.emb), cv(eng.Ref, w.wkv.w), cv(eng.Ref, w.wkv.s), cv(eng.Ref, b.roots), cv(eng.Ref, b.ekv), call);
+        }
     }
     e.barrier();
     try eng.encodeGate(p, e, cv(eng.Ref, streams), cv(eng.Ref, b.ekv), cv(eng.Ref, w.q), cv(eng.Ref, w.k), cv(eng.Ref, b.mask), cv(eng.Ref, b.gate), call);
@@ -209,11 +218,18 @@ pub fn encodeHead(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs
     const c = x.c;
     const gp = &x.p.glue;
     const last = m.layers.len % 2;
-    cl.hcpre(x.p, e, b.streams[last], b.pres[last], b.hf, x.rows, c.hidden);
-    e.barrier();
-    g.rmsnorm(gp, e, b.hf, m.top.norm, b.hfn, x.rows, c.hidden, c.eps);
-    e.barrier();
+    if (c.hidden > 2048 and c.hidden <= pipelines.fold.max_dim and c.hidden % 32 == 0) {
+        const o = pipelines.fold;
+        try o.prenorm(&x.p.fold, e, cv(o.Ref, b.streams[last]), cv(o.Ref, b.pres[last]), cv(o.Ref, m.top.norm), cv(o.Ref, b.hf), cv(o.Ref, b.hfn), cv(o.Ref, x.s.hq), x.rows, c.hidden, c.eps);
+        e.barrier();
+    } else {
+        cl.hcpre(x.p, e, b.streams[last], b.pres[last], b.hf, x.rows, c.hidden);
+        e.barrier();
+        g.rmsnorm(gp, e, b.hf, m.top.norm, b.hfn, x.rows, c.hidden, c.eps);
+        e.barrier();
+    }
     if (m.top.head_x3) |h| return x.x3Proj(e, h, b.hfn, b.logits, true);
+    if (m.top.head_fp8) |h| return x.proj(e, b.hfn, h, b.logits, true);
     try g.mv(gp, e, b.hfn, m.top.head, b.logits, x.rows, c.hidden, c.vocab, true);
 }
 
@@ -250,6 +266,7 @@ pub fn run(x: *const Ctx, q: mtl.Queue, m: Model, b: *const Bufs) !void {
 /// A forward's side work: Engram rows written just before the buffer that reads them, work queued after the last.
 pub const Hooks = struct {
     ctx: *anyopaque,
+    after_cb0: ?*const fn (ctx: *anyopaque) void = null,
     rows: ?*const fn (ctx: *anyopaque, li: usize) anyerror!void = null,
     then: ?*const fn (ctx: *anyopaque) void = null,
 };
@@ -278,10 +295,6 @@ pub fn runTail(x: *const Ctx, q: mtl.Queue, m: Model, b: *const Bufs, h: Hooks, 
     while (true) {
         const hi = chunkEnd(lo, m.layers.len);
         if (n == max_buffers) return error.TooManyBuffers;
-        if (h.rows) |f| for (x.c.engram_layers.items(), 0..) |id, li| if (id >= m.first_layer + lo and id < m.first_layer + hi) f(h.ctx, li) catch |err| {
-            if (n > 0) cbs[n - 1].wait();
-            return err;
-        };
         const cb = q.commandBuffer();
         const e = cb.compute(.concurrent);
         segs.declare(x, e);
@@ -291,10 +304,16 @@ pub fn runTail(x: *const Ctx, q: mtl.Queue, m: Model, b: *const Bufs, h: Hooks, 
             if (n > 0) cbs[n - 1].wait();
             return err;
         };
+        // Engram rows are awaited just before commit, so encoding overlaps their reads.
+        if (h.rows) |f| for (x.c.engram_layers.items(), 0..) |id, li| if (id >= m.first_layer + lo and id < m.first_layer + hi) f(h.ctx, li) catch |err| {
+            if (n > 0) cbs[n - 1].wait();
+            return err;
+        };
         if (rec) |r| committed[n] = r.now();
         cb.commit();
         cbs[n] = cb.retain();
         n += 1;
+        if (n == 1) if (h.after_cb0) |f| f(h.ctx);
         if (hi == m.layers.len) break;
         lo = hi;
     }

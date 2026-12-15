@@ -9,10 +9,24 @@ const spec_mod = @import("spec.zig");
 /// The siblings after the pending token: the draft distribution's next first tokens and their Markov chains.
 pub fn siblings(opts: ln.Options, a: Allocator, st: *ln.St, m: dspark.Markov, p: iface.Proposal, ask: iface.Ask) !void {
     const c = opts.shape.candidates;
-    const z0 = try a.alloc(f32, c);
-    dspark.markovZ(m, p.cand.?[0..c], p.base.?[0..c], ask.anchor, z0);
-    const smp = ask.params.sampling();
-    const got = try tree.ranked(a, p.cand.?[0..c], z0, ask.start + 1, smp, st.held[0..1], st.sib[0..opts.siblings]);
+    const c0 = p.cand.?[0..c];
+    const b0 = p.base.?[0..c];
+    var got: usize = 0;
+    if (c >= 5 and c0[4] == -2 and !ask.params.sampled) {
+        for (0..4) |idx| {
+            if (c0[idx] < 0) continue;
+            const tok: u32 = @intCast(c0[idx]);
+            if (st.n > 0 and tok == st.held[0]) continue;
+            if (got >= opts.siblings) break;
+            st.sib[got] = .{ .token = tok, .p = @floatCast(b0[idx]) };
+            got += 1;
+        }
+    } else {
+        const z0 = try a.alloc(f32, c);
+        dspark.markovZ(m, c0, b0, ask.anchor, z0);
+        const smp = ask.params.sampling();
+        got = try tree.ranked(a, c0, z0, ask.start + 1, smp, st.held[0..1], st.sib[0..opts.siblings]);
+    }
     const rows = @min(opts.sib_rows, st.n);
     for (st.sib[0..got], 0..) |sib, j| {
         st.sib_tokens[j][0] = sib.token;

@@ -19,47 +19,68 @@ const cl = @import("calls.zig");
 const attn = pipelines.attn;
 const plus = ctx_.plus;
 
-/// Per-slot confidence-guided wide/narrow block state.
+/// Per-slot confidence-guided narrow / optional-mid / wide block state (TF_DSV41_DSPARK_MID).
 pub const Adaptive = struct {
-    wide: []bool,
+    tier: []u8,
     conf_tail: []f32,
     last_n: []u32,
+    mid: u32,
 
     pub fn init(a: std.mem.Allocator, slots: u32) !Adaptive {
-        const wide = try a.alloc(bool, slots);
-        errdefer a.free(wide);
-        @memset(wide, false);
+        const tier = try a.alloc(u8, slots);
+        errdefer a.free(tier);
+        @memset(tier, 0);
         const conf_tail = try a.alloc(f32, slots);
         errdefer a.free(conf_tail);
         @memset(conf_tail, 0);
         const last_n = try a.alloc(u32, slots);
         @memset(last_n, 0);
-        return .{ .wide = wide, .conf_tail = conf_tail, .last_n = last_n };
+        const mid = @import("sys").environment.read(u32, "TF_DSV41_DSPARK_MID", 0) catch 0;
+        return .{ .tier = tier, .conf_tail = conf_tail, .last_n = last_n, .mid = mid };
     }
 
     pub fn deinit(ad: *Adaptive, a: std.mem.Allocator) void {
-        a.free(ad.wide);
+        a.free(ad.tier);
         a.free(ad.conf_tail);
         a.free(ad.last_n);
     }
 
     pub fn reset(ad: *Adaptive, slot: u32) void {
-        if (slot >= ad.wide.len) return;
-        ad.wide[slot] = false;
+        if (slot >= ad.tier.len) return;
+        ad.tier[slot] = 0;
         ad.conf_tail[slot] = 0;
         ad.last_n[slot] = 0;
     }
 
-    pub fn note(ad: *Adaptive, slot: u32, rows: u32, narrow: u32, block: u32) void {
-        if (slot >= ad.wide.len) return;
+    pub fn note(ad: *Adaptive, slot: u32, rows: u32, narrow: u32, head_narrow: u32, block: u32) void {
+        if (slot >= ad.tier.len) return;
         if (narrow == 0 or narrow >= block) {
-            ad.wide[slot] = rows > narrow;
+            ad.tier[slot] = if (rows > narrow) 2 else 0;
             return;
         }
-        if (rows > narrow) {
-            ad.wide[slot] = !(ad.last_n[slot] >= block and ad.conf_tail[slot] < 0.10);
+        const eff = if (head_narrow > 0 and head_narrow < narrow) head_narrow else narrow;
+        if (ad.mid > narrow and ad.mid < block) {
+            // 3-tier ladder: narrow (0) -> mid (1) -> wide (2)
+            if (rows > ad.mid) {
+                ad.tier[slot] = if (ad.last_n[slot] >= block and ad.conf_tail[slot] < 0.10) 1 else 2;
+            } else if (rows > eff) {
+                ad.tier[slot] = if (ad.conf_tail[slot] >= 0.72) 2 else 1;
+            } else if (rows == eff and ad.conf_tail[slot] >= 0.55) {
+                ad.tier[slot] = 1;
+            } else {
+                ad.tier[slot] = 0;
+            }
+            return;
+        }
+        if (rows > eff + 1) {
+            ad.tier[slot] = if (!(ad.last_n[slot] >= block and ad.conf_tail[slot] < 0.10)) 2 else 0;
+        } else if (rows > eff) {
+            ad.tier[slot] = if (head_narrow > 0 and head_narrow < narrow)
+                (if (ad.conf_tail[slot] >= 0.45) 2 else 0)
+            else
+                (if (!(ad.last_n[slot] >= block and ad.conf_tail[slot] < 0.10)) 2 else 0);
         } else {
-            ad.wide[slot] = rows == narrow and ad.conf_tail[slot] >= 0.50;
+            ad.tier[slot] = if ((head_narrow == 0 or head_narrow >= narrow) and rows == narrow and ad.conf_tail[slot] >= 0.50) 2 else 0;
         }
     }
 
@@ -77,7 +98,12 @@ pub const Adaptive = struct {
 
     pub fn blockOf(ad: *const Adaptive, slot: u32, narrow: u32, block: u32) u32 {
         if (narrow == 0 or narrow >= block) return block;
-        return if (slot < ad.wide.len and ad.wide[slot]) block else narrow;
+        if (slot >= ad.tier.len) return narrow;
+        return switch (ad.tier[slot]) {
+            2 => block,
+            1 => if (ad.mid > narrow and ad.mid < block) ad.mid else block,
+            else => narrow,
+        };
     }
 };
 
@@ -181,7 +207,7 @@ pub const IngestBuf = struct {
 
 /// A key of rows (a block's or main rows): wkv, kv_norm, RoPE, act_quant of `hq` [rows][hidden], into pool rows `dest`.
 pub fn keys(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, hq: Ref, ring: mtl.Buffer, pos: Ref, dest: Ref) !void {
-    try x.proj(e, hq, w.wkv, x.s.kv, false);
+    try x.proj(e, hq, if (x.rows <= 8) (if (w.q5) |q| (q.wkv orelse w.wkv) else w.wkv) else w.wkv, x.s.kv, false);
     e.barrier();
     try keyStore(x, e, w, ring, pos, dest);
 }
@@ -200,7 +226,7 @@ pub fn mainRows(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, taps
     const c = x.c;
     const s = x.s;
     try cl.actqRows(x.p, e, taps, quant, x.rows, d.main_proj.k);
-    try x.proj(e, quant, d.main_proj, s.h, false);
+    try x.proj(e, quant, d.main_proj_q orelse d.main_proj, s.h, false);
     try cl.normq(x.p, e, s.h, d.main_norm, s.hn, s.hq, x.rows, c.hidden, c.eps);
 }
 
@@ -211,12 +237,12 @@ pub fn ingest(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, taps: 
 }
 
 /// Dense FP8 projection for ingest: decode kernels up to 16 rows, bit-equal prompt MMA above 16 rows.
-fn projIngest(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref) !void {
+fn projIngest(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w_fp8: weights.Fp8, w_q: ?weights.Fp8, out: Ref) !void {
     if (x.rows > pipelines.max_rows) {
         const m = pipelines.fp8_mma;
-        return m.encode(&x.p.mma, e, ctx_.cv(m.Ref, in), ctx_.cv(m.Ref, w.w), ctx_.cv(m.Ref, w.s), ctx_.cv(m.Ref, out), .{ .k = w.k, .n = w.n, .rows = x.rows, .out = .bf16 });
+        return m.encode(&x.p.mma, e, ctx_.cv(m.Ref, in), ctx_.cv(m.Ref, w_fp8.w), ctx_.cv(m.Ref, w_fp8.s), ctx_.cv(m.Ref, out), .{ .k = w_fp8.k, .n = w_fp8.n, .rows = x.rows, .out = .bf16 });
     }
-    return x.proj(e, in, w, out, false);
+    return x.proj(e, in, if (x.rows <= 8) (w_q orelse w_fp8) else w_fp8, out, false);
 }
 
 /// Concurrent batched ingest (1..window rows): mainRows, parallel stages' wkv, then parallel stages' keyStore.
@@ -226,12 +252,12 @@ pub fn ingestConcurrent(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weigh
     const cv = ctx_.cv;
     try cl.actqRows(x.p, e, taps, ib.quant, x.rows, d.main_proj.k);
     e.barrier();
-    try projIngest(x, e, ib.quant, d.main_proj, ib.h);
+    try projIngest(x, e, ib.quant, d.main_proj, d.main_proj_q, ib.h);
     e.barrier();
     try cl.normq(x.p, e, ib.h, d.main_norm, ib.hn, ib.hq, x.rows, c.hidden, c.eps);
     e.barrier();
     for (d.stages, 0..) |*w, i| {
-        try projIngest(x, e, ib.hq, w.wkv, ib.stageRef(ib.kv, i));
+        try projIngest(x, e, ib.hq, w.wkv, if (w.q5) |q| q.wkv else null, ib.stageRef(ib.kv, i));
     }
     e.barrier();
     for (d.stages, rings, 0..) |*w, ring, i| {
@@ -279,7 +305,7 @@ pub const Rows = struct {
 };
 
 /// A stage's attention: q and the block's keys, then bidirectional DSpark block attention (or decode fallback).
-fn attention(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring: mtl.Buffer, rows: Rows) !void {
+fn attention(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring: mtl.Buffer, rows: Rows, fin: ?pipelines.fused.Mix) !void {
     const c = x.c;
     const s = x.s;
     const gp = &x.p.glue;
@@ -287,19 +313,23 @@ fn attention(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring
     const D = c.head_dim;
     const table = x.table(w.layer);
     // wq_a and the key's wkv both read hq; q_norm beside the key's norm, RoPE and ring write
-    try x.proj(e, s.hq, w.wq_a, s.qa, false);
-    try x.proj(e, s.hq, w.wkv, s.kv, false);
+    try x.proj(e, s.hq, if (x.rows <= 8) (if (w.q5) |q| (q.wq_a orelse w.wq_a) else w.wq_a) else w.wq_a, s.qa, false);
+    try x.proj(e, s.hq, if (x.rows <= 8) (if (w.q5) |q| (q.wkv orelse w.wkv) else w.wkv) else w.wkv, s.kv, false);
     e.barrier();
     try cl.normq(x.p, e, s.qa, w.q_norm, s.qr, s.qrq, R, c.q_lora, c.eps);
     try keyStore(x, e, w, ring, rows.pos, rows.dest);
     e.barrier();
-    try x.proj(e, s.qrq, w.wq_b, s.q, false);
+    if (fin) |mx| layer.mixFin(x, e, mx);
+    try x.proj(e, s.qrq, if (x.rows <= 8) (if (w.q5) |q| q.wq_b else w.wq_b) else w.wq_b, s.q, false);
     e.barrier();
-    try g.rope(gp, e, s.q, s.qrope, rows.pos, table, R, c.heads, D, @intCast(x.tables.positions));
-    e.barrier();
-    if (x.p.attn.dspark != null) {
-        try attn.encodeDspark(&x.p.attn, e, ctx_.cv(attn.Ref, s.qrope), .{ .buf = ring }, ctx_.cv(attn.Ref, rows.asks), ctx_.cv(attn.Ref, w.sink), ctx_.cv(attn.Ref, table), ctx_.cv(attn.Ref, s.o), rows.n_asks, rows.block, c.heads, c.window);
+    const use_sk8_oq = (x.p.attn.dspark_sk8 != null and c.heads == 64 and c.o_groups == 8);
+    if (use_sk8_oq) {
+        try attn.encodeDsparkSk8(&x.p.attn, e, ctx_.cv(attn.Ref, s.q), .{ .buf = ring }, ctx_.cv(attn.Ref, rows.asks), ctx_.cv(attn.Ref, w.sink), ctx_.cv(attn.Ref, table), ctx_.cv(attn.Ref, s.oq), rows.n_asks, rows.block, rows.block, c.heads, c.window, true, true);
+    } else if (x.p.attn.dspark != null) {
+        try attn.encodeDsparkEx(&x.p.attn, e, ctx_.cv(attn.Ref, s.q), .{ .buf = ring }, ctx_.cv(attn.Ref, rows.asks), ctx_.cv(attn.Ref, w.sink), ctx_.cv(attn.Ref, table), ctx_.cv(attn.Ref, s.o), rows.n_asks, rows.block, rows.block, c.heads, c.window, true);
     } else {
+        try g.rope(gp, e, s.q, s.qrope, rows.pos, table, R, c.heads, D, @intCast(x.tables.positions));
+        e.barrier();
         const b: attn.Bind = .{
             .q = ctx_.cv(attn.Ref, s.qrope),
             .w = .{ .buf = ring },
@@ -313,7 +343,7 @@ fn attention(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring
         try attn.encodeDecode(&x.p.attn, e, b, .{ .rows = R, .heads = c.heads, .out = .bf16 });
     }
     e.barrier();
-    try layer_attn.output(x, e, w);
+    if (use_sk8_oq) try layer_attn.outputFromOq(x, e, w) else try layer_attn.output(x, e, w);
 }
 
 /// The route's shape of a stage: the drafter's own experts, picks, and fused gate+route+plan kernel.
@@ -323,18 +353,48 @@ pub fn shape(x: *const Ctx) !moe.Shape {
         .topk = x.c.dspark_topk,
         .route = x.p.route_dspark orelse return error.NoDspark,
         .plan = x.p.gate_plan_dspark,
+        .plan_256 = x.p.gate_plan_dspark_256,
     };
 }
 
 /// One stage as layer.encode runs a layer, with the draft attention and the drafter's MoE.
 pub fn stage(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, io: layer.Io, ring: mtl.Buffer, rows: Rows) !void {
+    return stageNarrow(x, e, w, io, ring, rows, x.rows);
+}
+
+/// Final-stage narrow slice: every `x.rows` bidirectional key into `ring`, then q, attention, out and FFN on `q_rows`.
+pub fn stageNarrow(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, io: layer.Io, ring: mtl.Buffer, rows: Rows, q_rows: u32) !void {
     const s = x.s;
     const ma = try layer.mixNorm(x, e, io.x, w.hc_attn, s.mix_a, io.pre, w.attn_norm, .{ s.h, s.hn, s.hq });
     e.barrier();
-    layer.mixFin(x, e, ma);
-    try attention(x, e, w, ring, rows);
+    if (q_rows >= x.rows or x.p.attn.dspark == null or rows.n_asks != 1) {
+        try attention(x, e, w, ring, rows, ma);
+        e.barrier();
+        return layer.ffn(x, e, w, io, try shape(x));
+    }
+    var qx = x.*;
+    qx.rows = q_rows;
+    const c = x.c;
+    // Key path runs ALL x.rows (block=5) so bidirectional attention is 100% exact; Q path runs only q_rows!
+    try qx.proj(e, s.hq, if (qx.rows <= 8) (if (w.q5) |q| (q.wq_a orelse w.wq_a) else w.wq_a) else w.wq_a, s.qa, false);
+    try x.proj(e, s.hq, if (x.rows <= 8) (if (w.q5) |q| (q.wkv orelse w.wkv) else w.wkv) else w.wkv, s.kv, false);
     e.barrier();
-    try layer.ffn(x, e, w, io, try shape(x));
+    try cl.normq(x.p, e, s.qa, w.q_norm, s.qr, s.qrq, q_rows, c.q_lora, c.eps);
+    try keyStore(x, e, w, ring, rows.pos, rows.dest);
+    e.barrier();
+    layer.mixFin(x, e, ma);
+    try qx.proj(e, s.qrq, if (qx.rows <= 8) (if (w.q5) |q| q.wq_b else w.wq_b) else w.wq_b, s.q, false);
+    e.barrier();
+    const use_sk8_oq = (x.p.attn.dspark_sk8 != null and c.heads == 64 and c.o_groups == 8);
+    if (use_sk8_oq) {
+        try attn.encodeDsparkSk8(&x.p.attn, e, ctx_.cv(attn.Ref, s.q), .{ .buf = ring }, ctx_.cv(attn.Ref, rows.asks), ctx_.cv(attn.Ref, w.sink), ctx_.cv(attn.Ref, x.table(w.layer)), ctx_.cv(attn.Ref, s.oq), 1, q_rows, rows.block, c.heads, c.window, true, true);
+    } else {
+        try attn.encodeDsparkEx(&x.p.attn, e, ctx_.cv(attn.Ref, s.q), .{ .buf = ring }, ctx_.cv(attn.Ref, rows.asks), ctx_.cv(attn.Ref, w.sink), ctx_.cv(attn.Ref, x.table(w.layer)), ctx_.cv(attn.Ref, s.o), 1, q_rows, rows.block, c.heads, c.window, true);
+    }
+    e.barrier();
+    if (use_sk8_oq) try layer_attn.outputFromOq(&qx, e, w) else try layer_attn.output(&qx, e, w);
+    e.barrier();
+    try layer.ffn(&qx, e, w, io, try shape(&qx));
 }
 
 /// The block's token ids into all four streams of streams[0] (the shared embedding), the pre mix one-hot.
@@ -347,10 +407,17 @@ pub fn head(x: *const Ctx, e: mtl.ComputeEncoder, top: *const weights.Top, d: *c
     const c = x.c;
     const gp = &x.p.glue;
     const last = d.stages.len % 2;
-    cl.hcpre(x.p, e, b.streams[last], b.pres[last], b.hf, x.rows, c.hidden);
-    e.barrier();
-    g.rmsnorm(gp, e, b.hf, d.norm, b.hfn, x.rows, c.hidden, c.eps);
-    e.barrier();
+    if (c.hidden > 2048 and c.hidden <= pipelines.fold.max_dim and c.hidden % 32 == 0) {
+        const o = pipelines.fold;
+        try o.prenorm(&x.p.fold, e, ctx_.cv(o.Ref, b.streams[last]), ctx_.cv(o.Ref, b.pres[last]), ctx_.cv(o.Ref, d.norm), ctx_.cv(o.Ref, b.hf), ctx_.cv(o.Ref, b.hfn), ctx_.cv(o.Ref, x.s.hq), x.rows, c.hidden, c.eps);
+        e.barrier();
+    } else {
+        cl.hcpre(x.p, e, b.streams[last], b.pres[last], b.hf, x.rows, c.hidden);
+        e.barrier();
+        g.rmsnorm(gp, e, b.hf, d.norm, b.hfn, x.rows, c.hidden, c.eps);
+        e.barrier();
+    }
+    if (x.rows <= 8) if (d.head_q4) |h| return x.proj(e, b.hfn, h, b.logits, true);
     if (d.head) |h| return x.proj(e, b.hfn, h.fp8, b.logits, true);
     try g.mv(gp, e, b.hfn, top.head, b.logits, x.rows, c.hidden, c.vocab, true);
 }

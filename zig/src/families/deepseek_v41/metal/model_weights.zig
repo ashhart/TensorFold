@@ -77,7 +77,11 @@ pub const Model = struct {
         var bufs: std.ArrayList(mtl.Buffer) = .empty;
         defer bufs.deinit(a);
         try map.buffers(a, &bufs);
-        for (layers) |l| try bufs.appendSlice(a, &.{ l.arena, l.table });
+        for (layers) |l| {
+            try bufs.appendSlice(a, &.{ l.arena, l.table });
+            if (l.tfq6) |t| try bufs.appendSlice(a, &.{ t.shard_buf, t.desc_buf });
+            if (l.q5) |q| if (q.arena) |qb| try bufs.append(a, qb);
+        }
         try bufs.append(a, top.arena);
         var weights_bytes: u64 = 0;
         for (bufs.items) |b| weights_bytes += @as(u64, b.length());
@@ -111,8 +115,20 @@ pub const Model = struct {
     pub fn report(m: *const Model) Report {
         const s = m.map.stats;
         var arena: u64 = m.top.arena.length();
-        for (m.layers) |l| arena += l.arena.length() + l.table.length();
-        return .{ .shards = s.shards, .shard_bytes = s.wired, .zero_copy_tensors = s.tensors, .zero_copy_bytes = s.bytes, .refused_tensors = s.refused, .refused_bytes = s.refused_bytes, .arena_bytes = arena };
+        var tfq_shards: u32 = 0;
+        var tfq_bytes: u64 = 0;
+        for (m.layers) |l| {
+            arena += l.arena.length() + l.table.length();
+            if (l.q5) |q| {
+                if (q.arena) |qb| arena += qb.length();
+            }
+            if (l.tfq6) |t| {
+                tfq_shards += 1;
+                tfq_bytes += t.shard_bytes;
+                arena += t.desc_buf.length();
+            }
+        }
+        return .{ .shards = s.shards + tfq_shards, .shard_bytes = s.wired + tfq_bytes, .zero_copy_tensors = s.tensors, .zero_copy_bytes = s.bytes + tfq_bytes, .refused_tensors = s.refused, .refused_bytes = s.refused_bytes, .arena_bytes = arena };
     }
 };
 

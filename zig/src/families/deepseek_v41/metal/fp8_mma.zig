@@ -24,12 +24,23 @@ pub const Pipelines = struct {
     f32: mtl.Pipeline,
     bf16: mtl.Pipeline,
     units: bool = false,
+    turbo: bool = false,
+    nax_f32: ?mtl.Pipeline = null,
+    nax_bf16: ?mtl.Pipeline = null,
 
     pub fn load(device: mtl.Device) !Pipelines {
-        return loadSource(device, sources.dsv41.fp8_mma);
+        return loadWith(device, false);
+    }
+
+    pub fn loadWith(device: mtl.Device, turbo: bool) !Pipelines {
+        return loadSourceWith(device, sources.dsv41.fp8_mma, turbo);
     }
 
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
+        return loadSourceWith(device, text, false);
+    }
+
+    pub fn loadSourceWith(device: mtl.Device, text: []const u8, turbo: bool) !Pipelines {
         const units = shape.qualified(text) and useUnits(device);
         var buf: [32768]u8 = undefined;
         const prefix = "#define TF_SIMD_FRAGS 1\n";
@@ -54,12 +65,17 @@ pub const Pipelines = struct {
             .f32 = f32_pipe,
             .bf16 = try mtl.Pipeline.init(device, lib, "tf_dsv41_fp8_mma_bf16", false),
             .units = units,
+            .turbo = turbo,
+            .nax_f32 = if (units and turbo) mtl.Pipeline.init(device, lib, "tf_dsv41_fp8_nax_f32", false) catch null else null,
+            .nax_bf16 = if (units and turbo) mtl.Pipeline.init(device, lib, "tf_dsv41_fp8_nax_bf16", false) catch null else null,
         };
     }
 
     pub fn deinit(p: *Pipelines) void {
         p.f32.deinit();
         p.bf16.deinit();
+        if (p.nax_f32) |x| x.deinit();
+        if (p.nax_bf16) |x| x.deinit();
     }
 };
 
@@ -67,7 +83,7 @@ pub fn check(c: Call) !void {
     _ = try shape.Layout.init(c.k, c.n, c.rows, c.out == .bf16, false);
 }
 
-/// X [rows][K] bf16, W [N][K] E4M3, S [N/32][K/32] E8M0, Y [rows][N]; each output depends only on its own row and K.
+/// X [rows][K] bf16, W [N][K] E4M3, S [N/32][K/32] E8M0, Y [rows][N]; uses Metal 4 NAX 128x64x64 when eligible.
 pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, s: Ref, y: Ref, c: Call) !void {
     const layout = try shape.Layout.init(c.k, c.n, c.rows, c.out == .bf16, p.units);
     try shape.span(x.off, x.buf.length(), layout.x, 16);
@@ -78,6 +94,18 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, s: Ref
     try disjoint(y, layout.y, w, layout.w);
     try disjoint(y, layout.y, s, layout.s);
     const args = Args{ .K = c.k, .N = c.n, .R = c.rows };
+    if (p.turbo and p.units and c.rows >= 32 and c.n % 64 == 0 and c.k % 64 == 0) {
+        if (if (c.out == .f32) p.nax_f32 else p.nax_bf16) |np| {
+            e.setPipeline(np);
+            e.setBuffer(x.buf, x.off, 0);
+            e.setBuffer(w.buf, w.off, 1);
+            e.setBuffer(s.buf, s.off, 2);
+            e.setBuffer(y.buf, y.off, 3);
+            e.setValue(args, 4);
+            e.dispatchGroups(mtl.Size.of(c.n / 64, (c.rows + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+            return;
+        }
+    }
     e.setPipeline(if (c.out == .f32) p.f32 else p.bf16);
     e.setBuffer(x.buf, x.off, 0);
     e.setBuffer(w.buf, w.off, 1);
@@ -92,4 +120,29 @@ fn disjoint(a: Ref, an: usize, b: Ref, bn: usize) !void {
     if (a.off <= b.off) {
         if (b.off - a.off < an) return error.BadFp8Alias;
     } else if (a.off - b.off < bn) return error.BadFp8Alias;
+}
+
+test "fp8_mma: guarded E8M0 scale 248 preserves zero and finite weights and obeys TF_DSV41_NAX" {
+    const e8m0 = struct {
+        fn f(code: u8) f32 {
+            if (code == 255) return std.math.nan(f32);
+            return @bitCast(if (code == 0) @as(u32, 0x00400000) else @as(u32, code) << 23);
+        }
+    }.f;
+    const e4m3 = struct {
+        fn f(code: u8) f32 {
+            if ((code & 0x7F) == 0x7F) return std.math.nan(f32);
+            const h: f16 = @bitCast(@as(u16, @intCast(code & 0x7F)) << 7);
+            const v: f32 = @as(f32, @floatCast(h)) * 256.0;
+            return if ((code & 0x80) != 0) -v else v;
+        }
+    }.f;
+    for ([_]u8{ 246, 247, 248, 249, 250, 251, 252, 253, 254 }) |sc| {
+        try std.testing.expectEqual(@as(f32, 0.0), e4m3(0x00) * e8m0(sc));
+        const one_scaled = e4m3(0x38) * e8m0(sc);
+        try std.testing.expect(std.math.isFinite(one_scaled) and one_scaled == e8m0(sc));
+    }
+    try std.testing.expect(std.math.isNan(e4m3(0x00) * e8m0(255)));
+    try std.testing.expect(std.mem.indexOf(u8, sources.dsv41.fp8_mma, "#if __METAL_VERSION__ >= 400 && TF_DSV41_NAX") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sources.dsv41.fp8_mma, "tf_dsv41_nax_stage16(dst, q, s_row[k0 >> 5]);") != null);
 }

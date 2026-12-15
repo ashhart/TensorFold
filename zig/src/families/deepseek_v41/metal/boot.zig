@@ -5,6 +5,8 @@ const host = @import("dsv41");
 const pipelines = @import("pipelines.zig");
 const model_weights = @import("model_weights.zig");
 const dspark = @import("dspark.zig");
+const dspark_head = @import("dspark_head.zig");
+const q4 = @import("q4_rows.zig");
 const rope = @import("rope.zig");
 const scratch = @import("scratch.zig");
 const forward = @import("forward.zig");
@@ -17,6 +19,7 @@ const pool = @import("pool.zig");
 const pool_bufs = @import("pool_bufs.zig");
 const kv = @import("kv.zig");
 const admission = @import("load_admission.zig");
+const eng_st = @import("engram_safetensors.zig");
 
 const Config = host.config.Config;
 const eh = host.engram_host;
@@ -77,12 +80,15 @@ pub const Boot = struct {
     p: pipelines.Pipelines,
     w: *model_weights.Model,
     ds: ?dspark.Weights = null,
+    head_fp8_owned: ?dspark_head.Head = null,
+    head_q5_buf: ?mtl.Buffer = null,
     tables: rope.Tables,
     s: scratch.Scratch,
     map_bytes: []align(4) u8 = &.{},
     lbuf: [eh.max_layers]u32 = undefined,
     eng: eh.Host = undefined,
     rows: ?*er.Rows = null,
+    st_rows: ?*eng_st.SafetensorsRows = null,
     kit: ?vision.Kit = null,
     vw: ?vw.Weights = null,
 
@@ -93,8 +99,11 @@ pub const Boot = struct {
         errdefer a.destroy(b);
         b.a = a;
         b.ds = null;
+        b.head_fp8_owned = null;
+        b.head_q5_buf = null;
         b.map_bytes = &.{};
         b.rows = null;
+        b.st_rows = null;
         b.kit = null;
         b.vw = null;
         b.c = try Config.readBound(a, io, dir, o.bound, o.small);
@@ -127,7 +136,8 @@ pub const Boot = struct {
         const exl3_moe128 = try environment.read(?bool, "TF_EXL3_FAST_MOE128", null);
         const row_split_k = try environment.read(u32, "TF_EXL3_ROW_SPLIT_K", 0);
         const prefill_tensorops = try environment.read(bool, "TF_EXL3_PREFILL_TENSOROPS", false);
-        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops });
+        const turbo = try environment.read(bool, "TF_DSV41_TURBO", false);
+        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .turbo = turbo });
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
@@ -136,13 +146,43 @@ pub const Boot = struct {
         if (ps) |x| try fits(b.device, c, x, slots);
         if (o.drafts and c.mtp_layers > 0) b.ds = try dspark.loadWeights(a, io, b.device, &pack, c);
         errdefer if (b.ds) |*w| w.deinit();
+        errdefer if (b.head_q5_buf) |hb| hb.deinit();
+        errdefer if (b.head_fp8_owned) |*h| h.deinit();
+        if (try environment.read(bool, "TF_DSV41_HEAD_Q5", false) and b.w.top.head_x3 == null) {
+            const lay = q4.layout(.q5, c.hidden, c.vocab);
+            const hb = try b.device.buffer(lay.total, mtl.ResourceOptions.shared);
+            b.head_q5_buf = hb;
+            const h_bf16: []const u16 = @alignCast(std.mem.bytesAsSlice(u16, b.w.top.head.buf.contents()[b.w.top.head.off..][0 .. @as(usize, c.vocab) * c.hidden * 2]));
+            q4.quantizeBf16(.q5, h_bf16, c.hidden, c.vocab, hb.contents()[0..lay.total]);
+            b.w.top.head_fp8 = .{ .w = .{ .buf = hb, .off = 0 }, .s = .{ .buf = hb, .off = 0 }, .k = c.hidden, .n = c.vocab, .fmt = .q5 };
+            if (b.w.resident) |*wr| {
+                wr.addNow(&.{hb});
+            }
+            std.log.info("dsv41 metal: TF_DSV41_HEAD_Q5=1, target LM head from a packed Q5 copy ({d} MiB, not exact)", .{lay.total >> 20});
+        } else if (try environment.read(bool, "TF_DSV41_HEAD_FP8", false) and b.w.top.head_x3 == null) {
+            if (b.ds) |*dw| {
+                if (dw.head) |h| {
+                    b.w.top.head_fp8 = h.fp8;
+                    std.log.info("dsv41 metal: TF_DSV41_HEAD_FP8=1, target LM head from the DSpark FP8 32x32 copy (not exact)", .{});
+                }
+            } else {
+                b.head_fp8_owned = try dspark_head.load(a, io, b.device, &pack, c);
+                if (b.head_fp8_owned) |h| {
+                    b.w.top.head_fp8 = h.fp8;
+                    if (b.w.resident) |*wr| {
+                        wr.addNow(&.{h.buf});
+                    }
+                    std.log.info("dsv41 metal: TF_DSV41_HEAD_FP8=1, target LM head from a resident FP8 32x32 copy (not exact)", .{});
+                }
+            }
+        }
         if (!tail) try b.loadVision(io, dir, &pack, o);
         errdefer b.closeVision();
         b.tables = try rope.Tables.init(b.device, c, limit);
         errdefer b.tables.deinit();
         b.s = try scratch.Scratch.init(b.device, c, limit);
         errdefer b.s.deinit();
-        const lookup = if (tail) null else try b.engram(io, dir, o);
+        const lookup = if (tail) null else try b.engram(io, dir, &pack, o);
         errdefer b.closeEngram();
         const front: ?*host.front_rpc.Client = if (o.stage_link) |link_path| blk: {
             std.log.info("dsv41 metal: connecting disaggregated MCDMA RoCE front stage via {s}", .{link_path});
@@ -158,9 +198,13 @@ pub const Boot = struct {
         std.log.info("dsv41 metal: layers {d}..{d} ({d} shards, {d} MiB mapped, {d} MiB copied), {s}, DSpark {s}", .{ first_layer, c.layers - 1, r.shards, r.shard_bytes >> 20, r.arena_bytes >> 20, seats, if (b.ds != null) "on" else "off" });
         const env: target_.Env = .{ .device = b.device, .queue = b.queue, .c = c, .p = &b.p, .tables = &b.tables, .s = &b.s, .model = b.w.view(), .lookup = lookup, .vision = if (b.vw) |*w| .{ .kit = &b.kit.?, .w = w } else null };
         const markov_topk = try environment.read(u32, "TF_DSV41_MARKOV_TOPK", 64);
+        const markov_topk_all = try environment.read(bool, "TF_DSV41_MARKOV_TOPK_ALL", false);
+        const head_narrow = try environment.read(u32, "TF_DSV41_DSPARK_HEAD_NARROW", 0);
+        const tree_cands = (try environment.read(u32, "TF_DSV41_TREE", 0)) > 0;
+        const tree_sib_rows = try environment.read(u32, "TF_DSV41_TREE_ROWS", 4);
         const front_timing = try environment.read(bool, "TF_DSV41_3NODE_TIMING", false);
         if (o.bound) |bn| try bn.referenced();
-        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = if (tail) 0 else o.cache_bytes, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
+        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = if (tail) 0 else o.cache_bytes, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .markov_topk_all = markov_topk_all, .head_narrow = head_narrow, .tree_cands = tree_cands, .tree_sib_rows = tree_sib_rows, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
         front_owned = false;
         return served;
     }
@@ -197,8 +241,10 @@ pub const Boot = struct {
     pub fn blocksOf(checkpoint: u32) !struct { wide: u32, narrow: u32 } {
         const n = try environment.read(u32, "TF_DSV41_DSPARK_BLOCK", default_block);
         if (n >= pipelines.max_rows) return error.DsparkBlock;
-        if (n == 0 or n == checkpoint) return .{ .wide = checkpoint, .narrow = 0 };
-        return if (n > checkpoint) .{ .wide = n, .narrow = checkpoint } else .{ .wide = n, .narrow = 0 };
+        const wide: u32 = if (n == 0) checkpoint else n;
+        const narrow_env = try environment.read(u32, "TF_DSV41_DSPARK_NARROW", 3);
+        const narrow: u32 = if (narrow_env > 0 and narrow_env < wide) narrow_env else if (wide > checkpoint) checkpoint else 0;
+        return .{ .wide = wide, .narrow = narrow };
     }
 
     /// What a stored cost table is specific to: the chip, the config, the weight index and whether DSpark is loaded.
@@ -206,6 +252,7 @@ pub const Boot = struct {
         var h = std.hash.Wyhash.init(0);
         h.update(std.mem.span(device.name()));
         h.update(&.{@intFromBool(drafts)});
+        h.update("tfq6-turbo-v16");
         if (bound) |bn| {
             const cfg_bytes = try bn.readConfig(a);
             defer a.free(cfg_bytes);
@@ -237,8 +284,8 @@ pub const Boot = struct {
         }
     }
 
-    /// The Engram hashes (the canonical token map) and the packed row shards; null without Engram layers.
-    fn engram(b: *Boot, io: std.Io, dir: []const u8, o: Options) !?forward.Lookup {
+    /// The Engram hashes (the canonical token map) and packed or direct safetensors row shards; null without Engram.
+    fn engram(b: *Boot, io: std.Io, dir: []const u8, pack: *const host.pack.Pack, o: Options) !?forward.Lookup {
         const c = &b.c;
         if (c.engram_layers.len == 0) return null;
         const assets = try environment.path("TF_DSV41_ASSETS", environment.Process.get(.{}, "TF_DSV41_ASSETS")) orelse dir;
@@ -250,7 +297,14 @@ pub const Boot = struct {
         };
         errdefer b.a.free(b.map_bytes);
         b.eng = try eh.Host.load(b.map_bytes, c.engram_heads, c.engram_pad, c.engram_vocab, &b.lbuf);
-        const rows_dir = try b.rowsDir(dir, o);
+        const rows_dir = b.rowsDir(dir, o) catch |e| switch (e) {
+            error.EngramRowsUnset => {
+                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids);
+                std.log.info("dsv41 metal: Engram rows read directly from safetensors shards (0 extra disk copy, 262k-row cache/layer)", .{});
+                return .{ .a = b.a, .host = &b.eng, .source = b.st_rows.?.source(), .stats = &b.st_rows.?.stats };
+            },
+            else => return e,
+        };
         defer b.a.free(rows_dir);
         // a boot that serves Engram layers proves the tables match the release: the manifest, headers, sampled rows
         const full = try environment.read(u32, "TF_DSV41_ENGRAM_VERIFY", 0) == 1;
@@ -286,6 +340,8 @@ pub const Boot = struct {
     fn closeEngram(b: *Boot) void {
         if (b.rows) |r| r.close();
         b.rows = null;
+        if (b.st_rows) |r| r.close();
+        b.st_rows = null;
         if (b.map_bytes.len > 0) b.a.free(b.map_bytes);
         b.map_bytes = &.{};
     }
@@ -296,6 +352,8 @@ pub const Boot = struct {
         b.s.deinit();
         b.tables.deinit();
         if (b.ds) |*w| w.deinit();
+        if (b.head_fp8_owned) |*h| h.deinit();
+        if (b.head_q5_buf) |hb| hb.deinit();
         b.closeVision();
         b.w.deinit();
         b.p.deinit();
