@@ -1,7 +1,9 @@
 //! Own the three extra CUDA modules for a qualified prompt. Decode retains its original function table.
 const std = @import("std");
 const images = @import("q4wide_kernels");
-const wo = @import("core").weight_only;
+const core = @import("core");
+const wo = core.weight_only;
+const single_kinds = [_]wo.FastKind{ .bf16_k512_m1_n2, .bf16_k512_m1, .bf16_k256_m1, .bf16_gen_m1, .fp8_m1 };
 
 pub fn Kernels(comptime C: type) type {
     const Gdn = @import("cuda_gdn.zig").Kernels(C);
@@ -9,6 +11,8 @@ pub fn Kernels(comptime C: type) type {
         const Self = @This();
         dense: C.Module,
         project: C.Function,
+        single: [single_kinds.len]C.Function,
+        scalar: C.Function,
         experts: C.Module,
         gdn: Gdn,
 
@@ -19,6 +23,15 @@ pub fn Kernels(comptime C: type) type {
             const driver = g.backend.driver;
             const ctx = g.backend.context orelse return error.Qwen4ContextMissing;
             const sms: usize = @intCast(try ctx.attribute(.multiprocessor_count));
+            // Borrow production symbols from the projection module. Leave the decode opt-in untouched.
+            const projection = if (g.projection) |*k| k else return error.Qwen4PromptFormat;
+            const names = core.weight_only_cuda_adapter(wo, C).fast_bases;
+            var single: [single_kinds.len]C.Function = undefined;
+            for (single_kinds, 0..) |kind, i| {
+                const f = try projection.module.function(names[@backingInt(kind)]);
+                if (try f.attribute(.max_threads_per_block) < 128) return error.Qwen4PromptResources;
+                single[i] = f;
+            }
             var dense = try C.Module.load(driver, images.q4wide_dense);
             errdefer dense.unload();
             const project = try dense.function("tf_q4wide_dense");
@@ -36,7 +49,7 @@ pub fn Kernels(comptime C: type) type {
                 fp.resident[1][@backingInt(epi)] = active * sms;
             }
             moe.kernels.fp8g = fp;
-            return .{ .dense = dense, .project = project, .experts = experts, .gdn = gdn };
+            return .{ .dense = dense, .project = project, .single = single, .scalar = projection.fns[0], .experts = experts, .gdn = gdn };
         }
 
         pub fn unload(k: *Self) void {
@@ -72,8 +85,24 @@ pub fn Kernels(comptime C: type) type {
             for ([_]usize{ input.address, weight.address, scales.address, biases.address, out.address + 2 * col }) |ptr|
                 args.add(@as(u64, @intCast(ptr)));
             args.add(p);
-            args.add(@as(c_int, @intCast(y.width)));
             const n: usize = @intCast(p.n);
+            // The final head can have one row even for a long prompt. Its packed slice is contiguous.
+            if (x.rows == 1) {
+                args.add(@as(c_int, 0)); // production repetition, not a row stride
+                if (p.format == .bf16 or p.format == .fp8) {
+                    const plan = wo.fastPlan(p, input, weight) orelse return error.WeightOnlyShape;
+                    const i = std.mem.indexOfScalar(wo.FastKind, &single_kinds, plan.kind) orelse return error.WeightOnlyShape;
+                    return C.launch.launch(k.single[i], .{
+                        .grid = .{ .x = @intCast(plan.grid_x), .y = 1 },
+                        .block = .{ .x = @intCast(plan.threads) },
+                    }, backend.stream, &args);
+                }
+                return C.launch.launch(k.scalar, .{
+                    .grid = .{ .x = @intCast((n + 3) / 4), .y = 1 },
+                    .block = .{ .x = 128 },
+                }, backend.stream, &args);
+            }
+            args.add(@as(c_int, @intCast(y.width)));
             try C.launch.launch(k.project, .{
                 .grid = .{ .x = @intCast((n + 31) / 32), .y = @intCast((x.rows + 127) / 128) },
                 .block = .{ .x = 256 },
