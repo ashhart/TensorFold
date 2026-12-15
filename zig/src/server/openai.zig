@@ -159,6 +159,7 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
     };
     const sampling = try copiedFields(cx, body);
     try grammar.refusal(cx, body);
+    try @import("wsp_fields.zig").refusal(srv, cx, body);
     if (input.tools.len > 0 and try tool_specs.choiceRequiresCall(cx.a, body.get("tool_choice"))) try sampling.put(cx.a, "tool_call_required", .{ .bool = true });
     if (body.field("parallel_tool_calls")) |p| if (p == .bool and !p.bool) try sampling.put(cx.a, "tool_call_single", .{ .bool = true });
     // a choice's rows or required call would be its own: these alone do not split over n choices

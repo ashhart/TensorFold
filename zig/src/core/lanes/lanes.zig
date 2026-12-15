@@ -39,6 +39,7 @@ pub const why = @import("why.zig");
 pub const paged_why = @import("paged_why.zig");
 pub const embedding = @import("embedding.zig");
 pub const readout = @import("readout.zig");
+pub const wsp = @import("wsp.zig");
 pub const events = @import("events.zig");
 pub const windows = @import("windows.zig");
 pub const shared_drafts = @import("shared_drafts.zig");
