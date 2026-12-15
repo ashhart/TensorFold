@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Standalone engine hardening/speedup:** mlx_tf: search each request read only for a header terminator.
+
 - **Standalone engine hardening/speedup:** mlx_tf: guard pipeline ledger capacity before acquisition.
 
 - **Standalone engine hardening/speedup:** vulkan_tf: publish optional transfer resources after.
