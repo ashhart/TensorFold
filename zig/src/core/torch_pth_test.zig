@@ -220,6 +220,32 @@ test "openNested names a nested root's tensors by their joined keys and skips pl
         try std.testing.expect(arc.tensors.get(name) == null);
 }
 
+test "openNested names a state dict that two keys share under each of them" {
+    const gpa = std.testing.allocator;
+    var p: Pickle = .{};
+    defer p.deinit();
+    p.op("\x80\x02}(");
+    p.str("model");
+    p.op("}q\x00(");
+    p.str("w");
+    p.tensor("FloatStorage", "0", 10, 4, &.{ 2, 3 }, &.{ 3, 1 });
+    p.op("u");
+    p.str("ema");
+    p.op("h\x00u");
+    const bytes = nestedArchive(p.done());
+    defer gpa.free(bytes);
+    var f = try Fixture.init(bytes);
+    defer f.deinit();
+    var arc = try Archive.openNested(gpa, std.testing.io, f.path);
+    defer arc.close();
+    try std.testing.expectEqual(@as(u32, 2), arc.tensors.count());
+    for ([_][]const u8{ "model/w", "ema/w" }) |name| {
+        const w = try arc.readRaw(gpa, name, .f32, &.{ 2, 3 });
+        defer gpa.free(w);
+        try std.testing.expectEqualSlices(u8, storages()[0][16..40], w);
+    }
+}
+
 test "readRaw returns a view's own elements: offset slices of a shared storage, at each width" {
     const gpa = std.testing.allocator;
     var p: Pickle = .{};
