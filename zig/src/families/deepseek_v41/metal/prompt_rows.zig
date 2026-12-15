@@ -10,6 +10,7 @@ pub fn run(t: anytype, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: 
     if (t.front != null) return error.LogprobsUnsupported;
     if (slot >= t.slots.len) return error.NoSlot;
     const sl = &t.slots[slot];
+    defer sl.first_mask = &.{};
     if (sl.images.len > 0) {
         t.a.free(sl.images);
         sl.images = &.{};

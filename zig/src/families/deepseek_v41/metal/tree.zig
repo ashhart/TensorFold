@@ -44,6 +44,8 @@ pub const Open = struct {
     /// tree rows whose choice is in (the launch phase)
     done: [R]bool = undefined,
     draws: []const u64 = &.{},
+    masks: []const u32 = &.{},
+    mask_words: usize = 0,
     sampling: ?host.lanes.Sampling = null,
     out: []u32 = &.{},
 
@@ -203,7 +205,8 @@ pub const Tree = struct {
                 const o = &tr.open[trees[w[0]]];
                 const ch = &o.chains[w[1]];
                 for (ch.rows[0..ch.n], 0..) |row, i| {
-                    const got = try picks.choose(t, lg[(r0 + i) * V ..][0..V], o.draws[row], o.sampling);
+                    const mask = picks.rowMask(o.masks, o.mask_words, row);
+                    const got = try picks.chooseMasked(t, lg[(r0 + i) * V ..][0..V], mask, o.draws[row], o.sampling);
                     // a row run again in front of a branch must choose as it did on its own chain
                     if (o.done[row] and o.out[row] != got) return error.BranchUnstable;
                     if (o.home[row] == w[1]) {
@@ -237,6 +240,7 @@ pub const Tree = struct {
         if (g.start != s.hist.items.len) return error.PositionMismatch;
         if (out.len < g.tokens.len or g.start + g.tokens.len > s.kv.limit) return error.BadRows;
         for (g.tokens) |id| if (id >= c.vocab) return error.BadToken;
+        const mask_words = try picks.maskWords(g.masks, g.tokens.len);
         const o = &tr.open[g.slot];
         o.* = .{};
         errdefer o.* = .{};
@@ -245,6 +249,8 @@ pub const Tree = struct {
         for (o.chains[1..o.n_chains]) |*ch| ch.shadow = try tr.pick(t, g.slot);
         o.start = g.start;
         o.draws = g.draws;
+        o.masks = g.masks;
+        o.mask_words = mask_words;
         o.sampling = g.sampling;
         o.out = out;
         @memset(o.done[0..o.rows], false);

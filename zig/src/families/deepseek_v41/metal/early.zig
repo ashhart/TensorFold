@@ -5,6 +5,7 @@ const host = @import("dsv41");
 const dspark = @import("dspark.zig");
 const plan_ = @import("dspark_plan.zig");
 const pipelines = @import("pipelines.zig");
+const row_picks = @import("picks.zig");
 const picks_ = @import("early_picks.zig");
 const mkv = @import("markov.zig");
 const st = @import("dspark_stage.zig");
@@ -158,6 +159,7 @@ pub const Early = struct {
             if (!matched or g.slot >= x.runs.len) return;
             for (group[0..j]) |prev| if (prev.slot == g.slot) return;
             if (!picks_.supported(g.sampling, c.vocab)) return;
+            if (!row_picks.segmentUnmasked(g.masks, n, c.vocab)) return;
             if (g.draws.len != n or n == 0 or n > c.dspark_block + 1 or total_rows + n > R) return;
             B = @min(B, x.blockOf(g.slot));
             const keyed = if (g.sampling) |s| s.temperature > 0 else false;

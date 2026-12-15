@@ -41,6 +41,21 @@ pub const Slot = struct {
     began: u64 = 0,
     /// the target's launches when the begun prompt's last piece ran (Stats.most_between: other slots' rounds between)
     mark: u64 = 0,
+    /// pending prompt completion grammar mask (first_mask); empty means unmasked
+    first_mask: []const u32 = &.{},
+
+    pub fn takeFirstMask(s: *Slot) []const u32 {
+        const m = s.first_mask;
+        s.first_mask = &.{};
+        return m;
+    }
+
+    pub fn resetRun(s: *Slot) void {
+        s.whole = false;
+        s.open = false;
+        s.rows = 0;
+        s.hit_on = false;
+    }
 
     pub fn deinit(s: *Slot, a: std.mem.Allocator) void {
         s.kv.deinit();

@@ -176,6 +176,9 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     step.dependOn(&serve_run.step);
     const serve_step = b.step("test-dsv41-metal-serve", "DeepSeek-V4.1 Metal served through LaneHost: concurrent, drafted, cached, seeded, cancelled, in steps");
     serve_step.dependOn(&serve_run.step);
+    const grammar_run = b.addRunArtifact(b.addTest(.{ .root_module = serve, .filters = &.{"dsv41 metal structured output"} }));
+    grammar_run.has_side_effects = true;
+    b.step("test-dsv41-metal-grammar", "DeepSeek-V4.1 Metal structured output: first_mask, window/tree masks, early skip and cache isolation").dependOn(&grammar_run.step);
     const prompt_rows_mod = b.createModule(.{
         .root_source_file = b.path("zig/tests/dsv41_metal/prompt_rows_test.zig"),
         .target = b.graph.host,

@@ -50,6 +50,9 @@ pub fn piece(ptr: *anyopaque, slot: u32, ids: []const u32, start: u64, end: u64,
 /// The rows the pieces left, the decoder's cone once over the prompt's end, then `prefill`'s choice and keep.
 pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64) anyerror!u32 {
     const t = Target.self(ptr);
+    defer if (slot < t.slots.len) {
+        t.slots[slot].first_mask = &.{};
+    };
     const s = try begun(t, slot, ids);
     errdefer abandon(t, s, slot);
     useImages(t, s);
@@ -96,5 +99,6 @@ pub fn abandon(t: *Target, s: *Slot, slot: u32) void {
     s.filling = false;
     s.hit_on = false;
     s.whole = false;
+    s.first_mask = &.{};
     t.stats.abandoned += 1;
 }
