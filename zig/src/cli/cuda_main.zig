@@ -206,6 +206,10 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("{s}\n", .{why});
         return 2;
     }
+    if (try core.cuda_vmm_sleep.refusal(init.arena.allocator(), init.environ_map)) |why| {
+        std.debug.print("{s}\n", .{why});
+        return 2;
+    }
     const device = try deviceOrdinal(opts.device, init.environ_map.get("TF_CUDA_DEVICE"));
     var driver = try cuda.Driver.open();
     defer driver.close();
