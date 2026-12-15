@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in Qwen4 Metal GPU-resident keyed-noise coupled sampled verification (`TF_QWEN4_COUPLED_VERIFY`, default off) with kernel contracts and opt-in admission accounting.
+
 - **Opt-in `readout_only` request contract (refs #7698):** Adds strict validation and fail-closed HTTP 400 refusal for `readout_only` requests while keeping default requests byte-identical.
 
 - **Day-0 `minicpm5_moe` format, TFQ6 sidecar validator, and host reference:** Adds `MiniCPM5-15B-A2.5B-TFQ-4.50` config/sidecar validation, fit planning, host reference/oracle, and structured admission diagnostics.
