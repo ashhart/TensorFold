@@ -69,6 +69,10 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const owners = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .debug, "zig/inkling2_source_owners_host.zig") }));
     b.step("test-inkling2-source-owners-host", "Family and legacy Metal exports share one checked source owner without an SDK").dependOn(&owners.step);
     test_step.dependOn(&owners.step);
+    const steps_root = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal_exl3/prefill_steps.zig"), .target = b.graph.host });
+    const steps_run = b.addRunArtifact(b.addTest(.{ .root_module = steps_root }));
+    b.step("test-inkling2-prefill-steps-host", "Inkling 2 EXL3 prefill chunk ends: progress, exact cuts and marks found by search").dependOn(&steps_run.step);
+    test_step.dependOn(&steps_run.step);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/families/inkling2/host_test.zig") }));
     b.step("test-inkling2-host", "Inkling 2 family package: config, weight map, layer plan, chat template and tokenizer").dependOn(&run.step);
     test_step.dependOn(&run.step);
