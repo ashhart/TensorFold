@@ -8,6 +8,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const routed = @import("cuda_modelopt_experts.zig").NS(S);
         const projections = @import("cuda_projection_load.zig").NS(S);
+        const int4_experts = @import("cuda_int4_experts.zig").NS(S);
 
         pub const Exl3 = struct {
             uploader: cuda.exl3_upload.Uploader,
@@ -27,6 +28,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             tfq5: ?cuda.tfq5.OwnedMoeLayer = null,
             tfq5_tables: ?cuda.tfq5.UploadedTables = null,
             exl3: ?Exl3 = null,
+            /// GPTQ group-128 int4 routed experts (cuda_int4_experts.zig); `experts` then carries only the geometry.
+            int4: ?int4_experts.Layer = null,
             shared: [3]wt.Q4,
             rank: usize,
             world: usize,
@@ -35,6 +38,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             shared_width: usize = wt.moe_w,
 
             pub fn free(self: *Owned) void {
+                if (self.int4) |*l| l.free();
                 if (self.exl3) |*e| e.deinit();
                 if (self.tfq5) |*t| t.deinit();
                 if (self.tfq5_tables) |*t| t.deinit();
@@ -47,7 +51,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         };
 
         pub fn load(a: std.mem.Allocator, d: *cuda.Driver, stream: cuda.Stream, store: *wt.Store, prefix: []const u8, world: usize, rank: usize, split: bool, bf16: bool) !Owned {
-            var e = if (bf16) try routed.loadBf16(d, stream, store, prefix, world, rank) else try routed.load(a, d, store, prefix, world, rank);
+            var int4_layer: ?int4_experts.Layer = null;
+            errdefer if (int4_layer) |*l| l.free();
+            var e = if (!bf16 and int4_experts.present(store, prefix)) blk: {
+                // the int4 caller serves one GPU: say so here rather than letting a call fall back without a word
+                if (world != 1) {
+                    std.log.err("flashnext: GPTQ int4 routed experts serve at --tp 1 only; --tp {d} is refused ({s})", .{ world, prefix });
+                    return error.UnsupportedQuantization;
+                }
+                int4_layer = try int4_experts.load(a, d, store, prefix, wt.moe_w, wt.dims, wt.experts_n);
+                const zero: cuda.DeviceBuffer = .{ .d = d, .ptr = 0, .len = 0 };
+                // geometry only: null buffers, default .nvfp4 format; an int4 layer never launches from `view()`
+                break :blk routed.Owned{ .up = zero, .down = zero, .up_scale = zero, .down_scale = zero, .width = wt.moe_w, .dims = wt.dims, .count = wt.experts_n, .first = 0 };
+            } else if (bf16) try routed.loadBf16(d, stream, store, prefix, world, rank) else try routed.load(a, d, store, prefix, world, rank);
             errdefer e.free();
             var shared: [3]wt.Q4 = @splat(wt.Q4.empty(d));
             errdefer for (&shared) |*p| p.free();
@@ -68,7 +84,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (shared[i].native == null) return error.UnsupportedQuantization;
                 }
             }
-            return .{ .experts = e, .shared = shared, .rank = rank, .world = world, .split_shared = split, .shared_width = width };
+            return .{ .experts = e, .int4 = int4_layer, .shared = shared, .rank = rank, .world = world, .split_shared = split, .shared_width = width };
         }
     };
 }
