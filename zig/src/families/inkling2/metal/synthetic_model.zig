@@ -24,4 +24,5 @@ pub fn initFor(m: *model_.Model, config: cfg.Config, allocator: std.mem.Allocato
     m.tfq5_layers = .empty;
     m.tfq5_pipes = null;
     m.tfq5_bytes = 0;
+    m.tfq6 = null;
 }

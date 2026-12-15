@@ -175,6 +175,7 @@ fn inkling2(s: *Set) !void {
         try s.raw("inkling2", name, @field(src, name));
     try s.rawFrom("inkling2", "glue", &.{ ks.inkling2_glue, src.glue }, src.glue);
     try s.raw("inkling2", "tfq3", ks.inkling2_tfq3);
+    try s.add("inkling2", "tfq6", ks.inkling2_tfq6, if (s.units) mtl.mlx() else .{ .language = mtl.types.languageVersion(3, 1) });
     try s.fragments("inkling2", "vision", src.vision);
     try s.add("inkling2", "affine4", src.affine4, precise());
     try s.add("inkling2", "inkling2_dflash2", src.inkling2_dflash2, precise());

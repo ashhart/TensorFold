@@ -11,6 +11,7 @@ const pagedLaunch = @import("metal_launch_helpers.zig").pagedLaunch;
 
 /// These families' launch sources, or null when the name belongs to another resolver.
 pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) !?Launch {
+    if (@import("metal_inkling2_tfq6_limits.zig").resolve(d, fun, if (assemble) device.tensorUnits() else false, assemble)) |l| return l;
     if (std.mem.startsWith(u8, d.name, "metal inkling2 vision ")) {
         if (!assemble) return @as(Launch, undefined);
         const raw = @import("inkling2_metal").vision;

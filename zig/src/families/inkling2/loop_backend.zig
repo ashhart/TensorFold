@@ -239,7 +239,7 @@ pub const Backend = struct {
         const at = l.fill.?;
         if (s.isCancelled()) return error.Cancelled;
         // DSpark's taps hold prompt_rows rows (DFlash2's a whole pass); TFQ checkpoints keep prompt_rows passes too.
-        const wide = b.m.s.taps == 0 and b.k.tfq3 == null and b.k.tfq5 == null;
+        const wide = b.m.s.taps == 0 and b.k.tfq3 == null and b.k.tfq5 == null and b.k.tfq6 == null;
         const step = if (wide) b.m.pass_rows else prompt_rows;
         var end = @min(prompt.len, (at / step + 1) * step);
         for (s.reuse.marks) |mark| {
