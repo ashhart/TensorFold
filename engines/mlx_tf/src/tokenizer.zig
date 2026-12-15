@@ -15,6 +15,7 @@ pub const SpecialToken = struct {
 pub const ChatStyle = enum { qwen, llama3, mistral, gemma, gemma4, deepseek, glm, lfm2 };
 
 pub const Tokenizer = struct {
+    pub const max_vocab_entries: usize = 4_194_304;
     a: std.mem.Allocator,
     vocab_size: usize,
     max_digit_run: u8 = 1,
@@ -55,6 +56,12 @@ pub const Tokenizer = struct {
         const vocab_obj = jsonObj(model.get("vocab")) orelse return error.InvalidTokenizer;
 
         var max_id: usize = vocab_obj.count();
+        var vcheck = vocab_obj.iterator();
+        while (vcheck.next()) |entry| {
+            const id = jsonUint(entry.value_ptr.*, u32) orelse return error.InvalidTokenizer;
+            const next = std.math.add(usize, id, 1) catch return error.InvalidTokenizer;
+            if (next > max_id) max_id = next;
+        }
         if (root.get("added_tokens")) |at| {
             if (at == .array) {
                 for (at.array.items) |item| {
@@ -65,6 +72,7 @@ pub const Tokenizer = struct {
                 }
             }
         }
+        if (max_id > max_vocab_entries) return error.InvalidTokenizer;
 
         var tok = Tokenizer{
             .a = a,
@@ -129,11 +137,14 @@ pub const Tokenizer = struct {
                 for (at.array.items) |item| {
                     const iobj = jsonObj(item) orelse return error.InvalidTokenizer;
                     const id: u32 = jsonUint(iobj.get("id"), u32) orelse return error.InvalidTokenizer;
-                    const content = try a.dupe(u8, jsonStr(iobj.get("content")) orelse return error.InvalidTokenizer);
-                    tok.specials.append(a, .{ .content = content, .id = id }) catch |err| {
-                        a.free(content);
-                        return err;
-                    };
+                    const content = jsonStr(iobj.get("content")) orelse return error.InvalidTokenizer;
+                    if (content.len > 0) {
+                        const owned = try a.dupe(u8, content);
+                        tok.specials.append(a, .{ .content = owned, .id = id }) catch |err| {
+                            a.free(owned);
+                            return err;
+                        };
+                    }
                     const special = if (iobj.get("special")) |v| (v == .bool and v.bool) else false;
                     const normalized = if (iobj.get("normalized")) |v| (v == .bool and v.bool) else !special;
                     const ws_layout = tok.is_metaspace and !tok.add_prefix_space;
@@ -187,7 +198,9 @@ pub const Tokenizer = struct {
                 const lid = tok.piece_to_id.get(left_s) orelse continue;
                 const rid = tok.piece_to_id.get(right_s) orelse continue;
                 const key: u64 = (@as(u64, lid) << 32) | @as(u64, rid);
-                try tok.merges.put(a, key, @intCast(rank));
+                if (rank >= std.math.maxInt(u32)) break;
+                const gop = try tok.merges.getOrPut(a, key);
+                if (!gop.found_existing) gop.value_ptr.* = @intCast(rank);
             }
         }
 
@@ -333,7 +346,7 @@ pub const Tokenizer = struct {
             var matched: ?SpecialToken = null;
             if (text[pos] == '<' or text[pos] == '[') {
                 for (self.specials.items) |sp| {
-                    if (std.mem.startsWith(u8, text[pos..], sp.content)) {
+                    if (sp.content.len > 0 and std.mem.startsWith(u8, text[pos..], sp.content)) {
                         matched = sp;
                         break;
                     }
@@ -438,7 +451,8 @@ pub const Tokenizer = struct {
             }
             break :blk stack_bl[0..bl_len];
         } else blk: {
-            const buf = try a.alloc(u8, chunk.len * 2);
+            const bl_cap = std.math.mul(usize, chunk.len, 2) catch return error.OutOfMemory;
+            const buf = try a.alloc(u8, bl_cap);
             heap_bl = buf;
             var bl_len: usize = 0;
             for (chunk) |b| {

@@ -438,6 +438,15 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&host_tok_run.step);
     b.step("test-tokenizer-host", "Check mlx_tf tokenizer without Metal").dependOn(&host_tok_run.step);
 
+    const host_tok_safety = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tokenizer_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }) }));
+    test_step.dependOn(&host_tok_safety.step);
+    b.step("test-tokenizer-safety-host", "Check mlx_tf tokenizer bounds, sparse IDs, empty specials, and merge priority without Metal").dependOn(&host_tok_safety.step);
+
     const host_pcache = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/prefix_cache_state.zig"),
         .target = b.graph.host,
