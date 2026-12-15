@@ -3,6 +3,7 @@ const trace = @import("cuda_prefill_trace.zig");
 const std = @import("std");
 const cuda = @import("cuda");
 const fw = @import("cuda_forward.zig");
+const glue = @import("cuda_glue.zig");
 const weights = @import("cuda_weights.zig");
 const snapshots = @import("cuda_snapshots.zig");
 const engine = @import("cuda_engine.zig");
@@ -18,8 +19,8 @@ pub const Pair = struct {
     pos: cuda.DeviceBuffer, // an i32: where the second chunk's view of the sequence starts
     steps: u64 = 0, // paired steps so far (glm-pair-check counts them)
 
-    pub fn init(d: *const cuda.Driver, w: *const weights.Weights, bp: *const fw.Buffers, pieces: *const fw.Pieces, capacity: usize, joint: bool) !Pair {
-        var b = try fw.Buffers.initTwin(d, w, bp, capacity, joint);
+    pub fn init(d: *const cuda.Driver, w: *const weights.Weights, bp: *const fw.Buffers, pieces: *const fw.Pieces, capacity: usize, joint: bool, mla_ovn: glue.Mla) !Pair {
+        var b = try fw.Buffers.initTwin(d, w, bp, capacity, joint, mla_ovn);
         errdefer b.deinit();
         var p = try fw.Pieces.initTwin(d, pieces);
         errdefer p.deinit();

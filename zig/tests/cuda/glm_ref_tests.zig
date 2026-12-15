@@ -243,7 +243,8 @@ pub fn run(gpu: Gpu) !void {
     }
     var mod = try cuda.Module.load(gpu.d, cuda.kernels.glm_glue);
     defer mod.unload();
-    const ks = try glue.Kernels.load(mod);
+    // the knob's forms loaded whatever the environment says: these refs launch them directly
+    const ks = try glue.Kernels.loadOvn(mod, true);
     const set: glue.Set = .{ .glue = &ks };
     for ([_]Shape{ .{ .n = 512, .k = 4096 }, .{ .n = 1280, .k = 1536 }, .{ .n = 1024, .k = 128 } }) |sh| try matmuls(&r, set, sh);
     try paddedStack(&r, set, 22, 8728); // TP=3's rank 0, then ranks 1 and 2: each to its own eight columns
@@ -252,6 +253,7 @@ pub fn run(gpu: Gpu) !void {
     try @import("glm_ref_attn.zig").dense(&r, set);
     try @import("glm_ref_attn.zig").sparse(&r, set);
     try @import("glm_ref_fp8.zig").run(&r, set);
+    try @import("glm_ref_fp8_paged.zig").run(&r, &ks);
     try @import("glm_ref_hc.zig").mixing(&r, set);
     try @import("glm_ref_kda.zig").chains(&r);
     var ops = try cuda.Module.load(gpu.d, cuda.kernels.glm_ops);
