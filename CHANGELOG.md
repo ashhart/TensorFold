@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **TFQ8R Hadamard-rotated int8 weight codec (Fixes #7931, carries #7932):** Adds the standalone `engines/mlx_tf` TFQ8R codec with subnormal refusal and unit test suite. Thanks to `@joshuaswarren`.
+
 - **MLX TF perf (#8147):** Replace per-vocab penalty hash lookups with an O(|seen|) bitset in the MLX sampler, keeping outputs bit-identical. Thanks to @ashhart.
 
 - **Vulkan TF exact barrier reduction:** Eliminates redundant shared-memory barriers in standalone `engines/vulkan_tf` while preserving bit-exact results.
