@@ -1,11 +1,9 @@
 # Environment variable names
 
 Every environment variable the engine's Zig source reads, where it is read, and what setting it can do.
-[Environment validation](environment.md) documents each validated setting's accepted values; this page lists every name,
-validated or not, and is what to read when auditing what a build can be told to do from its environment.
+[Environment validation](environment.md) documents each validated setting's accepted values; this page lists every name, validated or not, and is what to read when auditing what a build can be told to do from its environment.
 
-`TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank,
-padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
+`TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank, padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
 
 ## How the list stays complete
 
@@ -961,6 +959,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
+| `TF_QWEN4_NAX_HC_PAIR` | tool, test | other |
+| `TF_QWEN4_NAX_OPROJ_HC` | tool, test | other |
 | `TF_QWEN4_Q8_BACKBONE` | release, tool, test | other |
 | `TF_QWEN4_SSD_SPARSE_STATE` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
