@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX Engine dual-rewind validation:** Clamp non-finite rewind decays and validate rewind bounds in `engines/mlx_tf`.
+
 - **SealKV bounded budget controller:** Add progressive bounded-memory SealKV middle-block budget controller with host verification tests.
 
 - **Metal TFQ3 shared routed `moe_mv` helpers (carries #8229):** Consolidates routed TFQ3 MoE matrix-vector helpers cleanly while preserving exact default serving outputs.
