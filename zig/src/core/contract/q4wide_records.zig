@@ -1,4 +1,4 @@
-//! Routed FP8 prompt launches, GB10-only BF16 projections and the final-only prompt GDN image.
+//! Routed FP8 prompt launches, GB10-only BF16 projections and HC norm, and the final-only prompt GDN image.
 const registry = @import("registry.zig");
 
 fn record(comptime symbol: []const u8) registry.CudaRecord {
@@ -28,6 +28,7 @@ pub const cuda = [_]registry.CudaRecord{
     sm121("q4wide_dense", "tf_q4wide_bf16_64", 256, 248, 49152, 121),
     sm121("q4wide_dense", "tf_q4wide_bf16_32", 128, 179, 24576, 121),
     sm121("q4wide_dense", "tf_q4wide_bf16_tiny", 128, 36, 0, 121),
+    sm121("q4wide_dense", "tf_q4wide_hc_norm", 256, 38, 260, 121),
     sm121("qwen4_prompt_state", "qwen4_gdn_prompt", 1024, 61, 2060, 80),
     sm121("qwen4_prompt_state", "qwen4_gdn_prepare", 128, 53, 0, 121),
     sm121("qwen4_prompt_state", "qwen4_gdn_recur", 64, 80, 0, 121),
