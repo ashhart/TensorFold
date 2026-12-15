@@ -16,7 +16,8 @@ pub fn wire(e: *Engine, io: std.Io) void {
     var list: std.ArrayList(mtl.Buffer) = .empty;
     defer list.deinit(e.gpa);
     append(e, &list) catch |err| return skipped(err);
-    e.residency = Resident.holdUnder(e.gpa, io, e.device, e.queue, list.items, "glm", if (e.limit.asked) e.limit.bytes else null) catch |err| {
+    // Every submission requires the attached parts: they stay inside the GPU's working set as well as the load bound.
+    e.residency = Resident.holdWithin(e.gpa, io, e.device, e.queue, list.items, "glm", if (e.limit.asked) e.limit.bytes else null) catch |err| {
         skipped(err);
         return;
     };
