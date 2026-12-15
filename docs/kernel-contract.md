@@ -1494,3 +1494,9 @@ per-block FP32 FMA order. `hip_records_tfq6.zig` records Gate 5 usage across all
 
 `TF_GLM_INDEX_NAN=1` selects NaN-preserving GLM-Flash score kernels and removes that known
 nonfinite finding for the Flash score contract. Full GLM keeps its separate finding.
+
+Group-limited routing for a few rows (`moe_glue.cu`, `tf_moe_topk_sigmoid_score_groups_row`) gives each row a block,
+an expert a thread, where the warp form gives a row one warp. `cuda.moe_glue` takes it up to 8 rows when each group is
+whole warps and there are at most 512 experts. `tf-cuda-test` checks it in the moe contract at 512 experts, 4 of 8
+groups kept, at 1 and 8 rows (the 16- and 300-row shapes still take the warp form), with its own planted control that
+keeps the highest of equal groups.
