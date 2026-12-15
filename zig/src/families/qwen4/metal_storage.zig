@@ -9,6 +9,13 @@ pub fn Backend(comptime metal: type) type {
         commands: ?*metal.CommandSession = null,
         /// Staging for host uploads, reused once each stage's blit completed (metal_stages.zig).
         stages: @import("metal_stages.zig").Stages(metal) = .{},
+        /// TF_QWEN4_METAL4_KERNELS=1 also selects tensor-unit kernels with a different accumulation order.
+        metal4_kernels: bool = false,
+        /// Whether this queue may take the Metal 4-only kernels: a Metal 4 queue and the opt-in.
+        pub fn metal4Kernels(self: *const Self) bool {
+            if (comptime !(@hasDecl(metal, "Queue") and @hasDecl(metal.Queue, "isMetal4"))) return false;
+            return self.metal4_kernels and self.queue.isMetal4();
+        }
         pub fn allocationBytes(n: usize) !u64 {
             return n;
         }

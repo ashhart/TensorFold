@@ -133,7 +133,8 @@ pub fn Engine(comptime G: type) type {
                 if (!@hasDecl(G, "tfp6Bytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.tfp6Bytes(b, a, io, dir, &e.c, try admission.maxBatchRows(o), p);
             } else null;
-            e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
+            if (o.ple_on_ssd and G.kind != .metal) return p.reject("--ple-on-ssd requires the Metal backend");
+            e.reader = try @import("reader.zig").Reader.openLayoutSsd(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, o.ple_on_ssd, p);
             e.stage = .reader;
             if (o.embedding_residency != .auto and G.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {

@@ -54,6 +54,7 @@ pub const device_fixture = @import("device_fixture.zig");
 pub const device_weights = @import("device_weights.zig");
 pub const cuda_storage = @import("cuda_storage.zig");
 pub const metal_storage = @import("metal_storage.zig");
+pub const metal4_kernels = @import("metal4_kernels.zig");
 pub const state_layout = @import("state_layout.zig");
 pub const state = @import("state.zig");
 pub const snapshot = @import("snapshot.zig");
@@ -100,6 +101,8 @@ pub const Problem = config.Problem;
 test {
     _ = @import("frames_constructor_test.zig");
     _ = @import("metal_stages_test.zig");
+    _ = metal4_kernels;
+    _ = @import("ple_lazy_rows_test.zig");
     _ = @import("cuda_exl3_lane.zig");
     _ = @import("moe_quant.zig");
     _ = @import("metal_tfq6_plan.zig");

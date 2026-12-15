@@ -27,7 +27,14 @@ pub const Reader = struct {
         return openLayout(a, io, dir, c, .safetensors, p);
     }
     pub fn openLayout(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, p: *cfg.Problem) !Reader {
-        return openMaps(a, io, dir, c, shared_expert, try lazyMaps(), p);
+        return openLayoutSsd(a, io, dir, c, shared_expert, false, p);
+    }
+    pub fn openLayoutSsd(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, ple_on_ssd: bool, p: *cfg.Problem) !Reader {
+        const lazy = try lazyMaps();
+        if (ple_on_ssd and (@import("exlr8_release.zig").is(io, dir) or c.quant.mode == .exl3))
+            return p.reject("--ple-on-ssd: EXLR8 release folders and EXL3 checkpoints are mapped whole");
+        if (ple_on_ssd and !st.File.Lazy.supported) return p.reject("--ple-on-ssd: this OS has no per-tensor checkpoint maps");
+        return openMaps(a, io, dir, c, shared_expert, ple_on_ssd or lazy, p);
     }
     /// `openLayout` with the choice of maps made by the caller: `lazy` is refused where a loader keeps mapped slices.
     pub fn openMaps(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, lazy: bool, p: *cfg.Problem) !Reader {

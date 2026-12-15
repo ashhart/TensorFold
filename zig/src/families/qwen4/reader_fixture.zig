@@ -124,9 +124,12 @@ pub fn writeMtp(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg
 }
 /// Every tensor the walk asks for in `ns`, nonzero values, the packed PLE table in `ple`'s storage.
 pub fn collect(a: std.mem.Allocator, c: *const cfg.Config, ns: weights.Namespace, ple: weights.PackedPle) ![]Item {
+    return collectLayout(a, c, ns, ple, .safetensors);
+}
+pub fn collectLayout(a: std.mem.Allocator, c: *const cfg.Config, ns: weights.Namespace, ple: weights.PackedPle, shared: weights.SharedExpert) ![]Item {
     var sink: Sink = .{ .a = a, .c = c, .broken = false, .nonzero = true };
     var p: cfg.Problem = .{};
-    try weights.walkPacked(c, ns, ple, &sink, &p);
+    try weights.walkLayout(c, ns, ple, shared, &sink, &p);
     return sink.list.items;
 }
 pub fn writeTfp6(tmp: std.testing.TmpDir, a: std.mem.Allocator, c: *const cfg.Config) !void {

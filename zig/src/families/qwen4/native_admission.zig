@@ -36,6 +36,7 @@ pub const Options = struct {
     window: usize = serving_window,
     prefill_window: usize = 0,
     streams: usize = 1,
+    ple_on_ssd: bool = false,
     budget: u64,
     config_digest: ?[32]u8 = null,
     embedding_residency: @import("input_embedding.zig").Residency = .auto,
