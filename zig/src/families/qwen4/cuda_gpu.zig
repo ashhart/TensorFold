@@ -338,18 +338,34 @@ pub fn Gpu(comptime C: type) type {
             const buffer = if (@TypeOf(v.buffer) == C.DeviceBuffer) v.buffer else v.buffer.*;
             try sink.view(try @import("node_trace.zig").label(&key, layer, scope, node), .{ .buffer = buffer, .offset = v.offset }, rows, width, element, first);
         }
-        pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
+        pub fn deltaWithScratch(g: *Self, scratch: *Scratch, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
             const l = state.layout.layers[layer];
             const cs = try state.current(l.conv);
             const input = try state.current(l.recurrent);
             const out = try state.rowSpan(l.recurrent);
             const p: @import("cuda_gdn.zig").Params = .{ .final_only = g.last_state_only, .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };
             const gd = if (g.last_state_only) &g.prompt.?.gdn else &g.gdn.?;
-            try gd.encode(g.backend.stream, p, .{
+            const ranges = [10]core.weight_only.Range{
                 try g.range(x.buffer, x.offset, try x.bytes()),          try g.range(cs.buffer, cs.offset, cs.len),    try g.range(w.conv, 0, w.conv.len),               try g.range(input.buffer, input.offset, input.len),
                 try g.range(w.alog, 0, w.alog.len),                      try g.range(w.dt, 0, w.dt.len),               try g.range(w.norm.buffer, 0, w.norm.buffer.len), try g.range(y.buffer, y.offset, try y.bytes()),
                 try g.range(sums.buffer, sums.offset, try sums.bytes()), try g.range(out.buffer, out.offset, out.len),
-            });
+            };
+            const staged = use_wide: {
+                if (!p.final_only) break :use_wide false;
+                const f = g.prompt.?.wide_gdn orelse break :use_wide false;
+                const wide = @import("cuda_gdn_wide.zig");
+                const n = wide.stripRows(p);
+                if (n == 0) break :use_wide false;
+                if (gd.module.d != g.backend.stream.d) return error.Qwen4GdnContext;
+                const mark = scratch.used;
+                defer scratch.rewind(mark) catch unreachable;
+                const tmp = scratch.take(n, wide.words, .f32) catch |err| switch (err) {
+                    error.Qwen4ScratchFull => break :use_wide false,
+                    else => return err,
+                };
+                break :use_wide try f.encode(g.backend.stream, p, ranges, try g.range(tmp.buffer, tmp.offset, try tmp.bytes()));
+            };
+            if (!staged) try gd.encode(g.backend.stream, p, ranges);
             try @import("cuda_gdn.zig").saveConv(g.backend, p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
             if (g.trace != null) for (0..x.rows) |r| {
                 const conv = try state.row(r, l.conv);

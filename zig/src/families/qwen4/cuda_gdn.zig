@@ -51,7 +51,7 @@ pub fn saveConv(backend: anytype, p: Params, dest: anytype, projection: anytype,
         if (at < 3) try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, prior.buffer, prior.offset + at * width, width) else try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, projection.buffer, projection.offset + (at - 3) * input_stride, width);
     };
 }
-fn overlaps(a: wo.Range, b: wo.Range) bool {
+pub fn overlaps(a: wo.Range, b: wo.Range) bool {
     if (a.len == 0 or b.len == 0) return false;
     return if (a.address <= b.address) b.address - a.address < a.len else a.address - b.address < b.len;
 }
