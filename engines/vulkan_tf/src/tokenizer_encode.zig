@@ -134,12 +134,14 @@ pub const Methods = struct {
     pub fn encodeChunkBpe(self: *const Tokenizer, a: std.mem.Allocator, chunk: []const u8, out: *std.ArrayList(u32)) !void {
         if (chunk.len == 0) return;
 
-        // Check if entire ByteLevel chunk is already in vocab
-        var bl_buf: std.ArrayList(u8) = .empty;
-        defer bl_buf.deinit(a);
-        try bl_buf.ensureTotalCapacity(a, chunk.len * 2);
+        // Short chunks fit two encoded bytes and one symbol per input byte; larger chunks retain heap scratch.
+        const small = chunk.len <= 128;
+        var stack_bl: [256]u8 = undefined;
+        var bl_buf: std.ArrayList(u8) = if (small) std.ArrayList(u8).initBuffer(&stack_bl) else .empty;
+        defer if (!small) bl_buf.deinit(a);
+        if (!small) try bl_buf.ensureTotalCapacity(a, chunk.len * 2);
         for (chunk) |b| {
-            try bl_buf.appendSlice(a, self.byte_to_u8[b][0..self.byte_to_len[b]]);
+            bl_buf.appendSliceAssumeCapacity(self.byte_to_u8[b][0..self.byte_to_len[b]]);
         }
         if (self.piece_to_id.get(bl_buf.items)) |whole_id| {
             try out.append(a, whole_id);
@@ -147,14 +149,15 @@ pub const Methods = struct {
         }
 
         const Sym = struct { id: u32, start: usize, len: usize };
-        var syms: std.ArrayList(Sym) = .empty;
-        defer syms.deinit(a);
-        try syms.ensureTotalCapacity(a, chunk.len);
+        var stack_syms: [128]Sym = undefined;
+        var syms: std.ArrayList(Sym) = if (small) std.ArrayList(Sym).initBuffer(&stack_syms) else .empty;
+        defer if (!small) syms.deinit(a);
+        if (!small) try syms.ensureTotalCapacity(a, chunk.len);
 
         var off: usize = 0;
         for (chunk) |b| {
             const l = self.byte_to_len[b];
-            try syms.append(a, .{ .id = self.byte_token_id[b], .start = off, .len = l });
+            syms.appendAssumeCapacity(.{ .id = self.byte_token_id[b], .start = off, .len = l });
             off += l;
         }
 
