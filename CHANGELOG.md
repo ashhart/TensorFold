@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(tfq3): share routed `moe_mv` helpers between `flashnext_tfq3` and `glm_tfq3` via `core/tfq3_moe_mv.metal` (Refs #6895)
+
 - vulkan_tf: refuse NULL C API pointers and harden sampler edge cases (#8213).
 
 - mlx_tf: harden pack_validate and quant_geom bounds and overflow checks (#8208).
