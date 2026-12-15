@@ -129,7 +129,7 @@ test "GLM disk: resident and pooled snapshots stage before expiry; whole owned i
 /// Extend a probe identity with the resolved execution policy; another chunk height (pr.rows) starts cold.
 pub fn withPolicy(legacy: u64, eng: anytype) u64 {
     const c = eng.c;
-    return @import("persistence_policy.zig").extend(legacy, "glm-metal-policy-v1", &.{
+    const policy = @import("persistence_policy.zig").extend(legacy, "glm-metal-policy-v1", &.{
         c.run,
         c.tp,
         c.tp_rank,
@@ -146,6 +146,8 @@ pub fn withPolicy(legacy: u64, eng: anytype) u64 {
         if (eng.pr) |p| @intFromBool(p.sparse_nax) else 0,
         @intFromBool(ehTile(eng)),
     });
+    // TF_GLM_MIXED_NAX=1 sums mixed-width experts in another order: its own keys, the default's unchanged
+    return if (eng.k.mixed_nax) @import("persistence_policy.zig").extend(policy, "glm-metal-mixed-nax-v1", &.{1}) else policy;
 }
 
 test "GLM disk: whole images at default and native context exceed the default staging permit" {

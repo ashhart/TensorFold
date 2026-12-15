@@ -127,6 +127,7 @@ pub const Kernels = struct {
     mm_groups: mm_groups.Pipes, // the routed gathers walked in column groups (mm_groups.zig): mm_bf16's bits
     mm_f32: affine_mm.Pipes, // and with fp32 out: expert parallel by rows' down partials
     wide: ?wide.Pipes = null, // the products at other widths (wide.zig), for a checkpoint that has one
+    mixed_nax: bool = false,
     m3_fast: bool, // pre-M5 Metal dispatch geometry (32x64 affine_mm, 4-sg KDA scan, 32x64/64 index NAX)
 
     pub fn deinit(k: *Kernels) void {
@@ -142,6 +143,7 @@ pub const Kernels = struct {
     pub fn widen(k: *Kernels, gpa: std.mem.Allocator, device: mtl.Device) !void {
         if (k.wide != null) return;
         k.wide = try wide.load(gpa, device);
+        k.mixed_nax = try @import("sys").environment.read(bool, "TF_GLM_MIXED_NAX", false);
         k.source_hash ^= k.wide.?.hash;
     }
 
@@ -355,6 +357,7 @@ pub fn visitSources(gpa: std.mem.Allocator, device: mtl.Device, visitor: anytype
 
 fn assemble(gpa: std.mem.Allocator, device: mtl.Device, k: *Kernels, visitor: anytype) !void {
     k.wide = null;
+    k.mixed_nax = false;
     const m3_fast = !device.tensorUnits();
     k.m3_fast = m3_fast;
     var jobs: [generated.len + 29]Job = undefined;
