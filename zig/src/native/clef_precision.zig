@@ -119,14 +119,7 @@ pub const Precision = struct {
             if (bind(ctx, key.ptr, @intCast(key.len), ptr, &t.shape, t.rank, dtype, location) != 0) return error.PrecisionBindFailed;
         }
 
-        return .{
-            .ctx = ctx,
-            .lib = lib,
-            .forward = forward,
-            .forward_vision = lib.lookup(ForwardVision, "clef_forward_vision_v1"),
-            .drop = drop,
-            .clear = clear,
-        };
+        return .{ .ctx = ctx, .lib = lib, .forward = forward, .drop = drop, .clear = clear };
     }
 
     pub fn deinit(self: *Precision) void {
@@ -144,8 +137,9 @@ pub const Precision = struct {
         if (self.forward(self.ctx, ids.ptr, @intCast(ids.len), &self.rows, null) != 0 or self.rows == 0) return error.PrecisionForwardFailed;
     }
 
-    pub fn supportsVision(self: *const Precision) bool {
-        return self.forward_vision != null;
+    pub fn bindVision(self: *Precision) !void {
+        if (!linux) return error.ClefBf16RequiresSparkBuild;
+        self.forward_vision = self.lib.lookup(ForwardVision, "clef_forward_vision_v1") orelse return error.Clef2VisionLibraryRequired;
     }
 
     // The image tower packs all its rows side by side. Only the corresponding pad runs may consume them.
@@ -201,7 +195,8 @@ test "Clef-2 image rows match each framed pad run, their device buffer and their
     const reject = std.testing.expectError;
     const invalid = error.InvalidClefVision;
     var stale: Precision = .{ .lib = undefined, .ctx = undefined, .forward = undefined, .drop = undefined, .clear = undefined };
-    try std.testing.expect(!stale.supportsVision());
+    try std.testing.expect(stale.forward_vision == null);
+    if (!linux) try reject(error.ClefBf16RequiresSparkBuild, stale.bindVision());
     try reject(error.IncompatibleClefPrecision, stale.runVision(&ids, v));
     stale.rows = 1;
     try reject(error.BusyClefPrecision, stale.runVision(&ids, v));
