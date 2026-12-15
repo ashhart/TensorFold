@@ -257,11 +257,14 @@ inline void sdpa(Ctx& c, const B* q, const B* k, const B* v, const B* qg, const 
 }
 } // namespace full_attn
 
-inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n) {
+inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, const B* cs = nullptr) {
     if (n <= 0 || n > 8192) throw std::runtime_error("Clef-2 CUDA attention supports 1 to 8192 tokens");
-    B* cs = c.alloc<B>(n*64);
-    full_attn::rotary<<<(n+7)/8, 256>>>(cs, n);
-    CUDA_TRY(cudaGetLastError());
+    if (!cs) {
+        B* text = c.alloc<B>(n*64);
+        full_attn::rotary<<<(n+7)/8, 256>>>(text, n);
+        CUDA_TRY(cudaGetLastError());
+        cs = text;
+    }
     const uint8_t* mask = full_attn::selection(c, w, x, cs, n);
     B* qg = c.alloc<B>(n * 8192);
     B* q = c.alloc<B>(n * 4096);
