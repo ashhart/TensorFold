@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX TF perf (#8147):** Replace per-vocab penalty hash lookups with an O(|seen|) bitset in the MLX sampler, keeping outputs bit-identical. Thanks to @ashhart.
+
 - **Standalone `engines/mlx_tf` exact optimization (#8177):** mlx_tf: validate RGB backing and merge alignment in vision
 
 - **MLX TF batched drafter backlog flush:** Removes per-chunk `waitIdle` serialization during drafter context-backlog flushing in standalone `engines/mlx_tf`.
