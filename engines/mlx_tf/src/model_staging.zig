@@ -40,8 +40,12 @@ pub fn prefillWithEmbeddings(
     if (@as(usize, self.pos) + prompt.len > self.max_context) return error.ContextLengthExceeded;
     if (vis_embs.len == 0) return self.prefill(prompt, chunk_size);
     try owner_life.admitStaging(self);
-    _ = owner_life.releaseRetainedSplice(self);
+    if (!owner_life.releaseRetainedSplice(self)) return error.ModelBusy;
+    const req = if (chunk_size == 0) self.prefillChunkSize() else chunk_size;
+    const cap = @min(req, self.max_rows);
+    if (cap == 0) return error.BatchTooLarge;
     const total_vis: usize = if (self.c.hidden_size > 0) vis_embs.len / self.c.hidden_size else 0;
+    if (total_vis > std.math.maxInt(i32)) return error.BufferAllocFailed;
     const vis_bytes = std.math.mul(usize, vis_embs.len, 2) catch return error.BufferAllocFailed;
 
     const vis_buf = try self.ctx.allocBuffer(vis_bytes);
@@ -50,8 +54,6 @@ pub fn prefillWithEmbeddings(
     @memcpy(vis_buf.slice(u16, vis_embs.len), vis_embs);
     self.ctx.commitResidency();
 
-    const req = if (chunk_size == 0) self.prefillChunkSize() else chunk_size;
-    const cap = @min(req, self.max_rows);
     const safe_toks = try self.a.alloc(u32, cap);
     defer self.a.free(safe_toks);
 
@@ -62,6 +64,7 @@ pub fn prefillWithEmbeddings(
     var vis_cursor: usize = 0;
     var next_tok: u32 = 0;
     while (offset < prompt.len) {
+        if (offset > 0) try owner_life.admitStaging(self);
         const n: u32 = @intCast(@min(prompt.len - offset, cap));
         const is_last = (offset + n == prompt.len);
         const sidx = self.splice_idx_buf.slice(i32, n);
