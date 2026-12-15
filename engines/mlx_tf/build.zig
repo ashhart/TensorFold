@@ -282,6 +282,16 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&host_tok_run.step);
     b.step("test-tokenizer-host", "Check mlx_tf tokenizer without Metal").dependOn(&host_tok_run.step);
 
+    const host_pcache = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/prefix_cache_state.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) });
+    const host_pcache_run = b.addRunArtifact(host_pcache);
+    test_step.dependOn(&host_pcache_run.step);
+    b.step("test-prefix-cache-host", "Check HybridPrefixCache exact-hit, rollback, and eviction invariants without Metal").dependOn(&host_pcache_run.step);
+
     const test_tfq5_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5.zig"),
         .target = target,
