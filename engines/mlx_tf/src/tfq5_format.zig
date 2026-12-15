@@ -307,7 +307,8 @@ pub fn parseMoeShardMetas(
         };
 
         if (m.isPerRowblkRate()) {
-            if (m.R == 0 or m.R % 128 != 0) return error.Tfq5BadTensorMeta;
+            // Refuse a meta before sizing the rate tables by its R: a forged R would otherwise allocate ~300 MB first.
+            try validateTfp5TensorMeta(hdr, file_bytes, m, null, null);
             const nbr: usize = m.R / 128;
             const r_off = std.math.cast(u32, rb_rates.items.len) orelse return error.Tfq5BadBounds;
             const w_off = std.math.cast(u32, rb_woffs.items.len) orelse return error.Tfq5BadBounds;
