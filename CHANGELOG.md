@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` SSE UTF-8 framing:** Buffer trailing incomplete UTF-8 byte sequences across SSE chunk boundaries without breaking stop-window matching or write-error latching.
+
 - **MCP tune tools:** Add `tune_catalog`, `tune_show`, `tune_verify`, and `tune_reset` MCP server tools with host tests.
 
 - **vulkan_tf C API image bounds:** Cap per-request image embeddings and fix encoder cleanup on error paths.
