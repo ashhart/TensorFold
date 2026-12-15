@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **SealKV Phase 2 trellis codec (refs #7928):** Add dormant trellis quantization host contract and exhaustive unit verification suite.
+
 - **mlx_tf checked layout arithmetic:** Prevent `usize` overflow in prefill, GDN, and MoE scratch layout sizing.
 
 - **vulkan_tf TGA palette stride:** Read 15-bit TGA color-map entries at their exact 2-byte stride.
