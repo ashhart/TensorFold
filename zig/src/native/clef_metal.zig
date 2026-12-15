@@ -59,7 +59,7 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
                 .info = .{ .vision = vision, .max_rows = limit(e.o.capacity), .max_questions = questions, .max_options = options },
             };
             adapter.joint = .{ .ptr = j, .info = j.info, .open = begin, .consume = consume, .finish = finish, .close = release, .deinit = deinit };
-            std.log.info("Clef-2 BF16 Metal backbone, Accelerate joint head", .{});
+            std.log.info("Clef-2 BF16 Metal backbone and joint projections, host reductions", .{});
         }
 
         fn from(ctx: *anyopaque) *Self {
@@ -94,13 +94,60 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
             try j.engine.backend.read(t.buffer, t.offset, std.mem.sliceAsBytes(r.hidden[start * width ..][0 .. n * width]));
             r.filled += n;
         }
+        // Projections reuse the backbone arena once the final rows are resident on the host.
+        fn project(ctx: *anyopaque, a: Allocator, input: []const f64, rows: usize, w: schema.tensors.Tensor, bias: ?schema.tensors.Tensor, first: usize, cols: usize) anyerror![]f64 {
+            const j = from(ctx);
+            const e = j.engine;
+            // CUDA consumes the memory projection in native readout pieces.
+            // A one-row tail uses GEMV and has a different rounding order.
+            // K/V and the remaining head products span the full matrix.
+            const memory = w.bytes.ptr == j.head.weights.memory.bytes.ptr;
+            const piece = @import("qwen4").family.native_admission.serving_window;
+            const width_in = w.dim(1);
+            const y = try a.alloc(f64, rows * cols);
+            const k = if (e.gpu.clef) |*v| v else return error.Clef2MissingKernels;
+            const block = @min(if (memory) @as(usize, piece) else 256, rows);
+            const arena = &e.scratch;
+            try arena.rewind(0);
+            const matrix = try arena.take(cols, width_in, .bf16);
+            const b = try arena.take(1, cols, .bf16);
+            const x = try arena.take(block, width_in, .bf16);
+            const out = try arena.take(block, cols, .bf16);
+            const data = arena.buffer.contents();
+            @memcpy(data[matrix.offset..][0 .. cols * width_in * 2], w.bytes[first * width_in * 2 ..][0 .. cols * width_in * 2]);
+            if (bias) |v| {
+                @memcpy(data[b.offset..][0 .. cols * 2], v.bytes[first * 2 ..][0 .. cols * 2]);
+            } else @memset(data[b.offset..][0 .. cols * 2], 0);
+            var start: usize = 0;
+            while (start < rows) : (start += block) {
+                const n = @min(block, rows - start);
+                const xs = std.mem.bytesAsSlice(u16, data[x.offset..][0 .. n * width_in * 2]);
+                for (xs, input[start * width_in ..][0..xs.len]) |*v, f| {
+                    const bits: u32 = @bitCast(@as(f32, @floatCast(f)));
+                    v.* = @truncate(bits >> 16);
+                }
+                {
+                    try e.gpu.begin();
+                    errdefer e.gpu.discard();
+                    try k.headProduct(try e.gpu.encoder(), try x.subRows(0, n), matrix, b, try out.subRows(0, n), if (memory) n else rows, if (memory) 0 else start);
+                    try e.gpu.submit();
+                }
+                e.backend.drain() catch |err| {
+                    e.fail();
+                    return err;
+                };
+                const values = std.mem.bytesAsSlice(u16, data[out.offset..][0 .. n * cols * 2]);
+                for (y[start * cols ..][0..values.len], values) |*v, u| v.* = @as(f32, @bitCast(@as(u32, u) << 16));
+            }
+            return y;
+        }
         fn finish(ctx: *anyopaque, st: *anyopaque, out: []u16) anyerror!void {
             const j = from(ctx);
             const r = request(st);
             if (r.filled != r.rec.ids.len or out.len != r.rec.option_spans.len) return error.IncompleteReadout;
             const table = j.engine.model.head.weight;
             if (table.length() < vocab * width * 2) return error.InvalidDecisionTable;
-            try schema.accelerate.forward(j.a, &j.head.weights, r.hidden, r.rec, .{ .bytes = table.contents()[0 .. vocab * width * 2], .rows = vocab }, out);
+            try schema.accelerate.projected(j.a, &j.head.weights, r.hidden, r.rec, .{ .bytes = table.contents()[0 .. vocab * width * 2], .rows = vocab }, out, .{ .ptr = ctx, .apply = project });
         }
         fn release(ctx: *anyopaque, st: *anyopaque) void {
             const j = from(ctx);
