@@ -13,7 +13,10 @@ pub const State = struct {
             r.early or r.first != null or r.lanes != null or r.plan != null or r.ranks) return false;
         const rows = r.rows orelse return false;
         if (rows.len == 0 or rows.len > l.rows.len or rows.len != r.follow.len) return false;
-        std.debug.assert(l.request == null);
+        if (l.request) |held| {
+            if (held.stream != r.stream) return r.stream.finished; // another stream keeps its draft; this one asks now
+            l.request = null; // a newer draft of the same stream supersedes the older one it held
+        }
         if (r.stream.finished) return true;
         @memcpy(l.rows[0..rows.len], rows);
         @memcpy(l.follow[0..rows.len], r.follow);

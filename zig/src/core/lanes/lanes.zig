@@ -101,6 +101,7 @@ test {
     _ = @import("handover_test.zig");
     _ = @import("forced_drain_test.zig");
     _ = @import("open_first_test.zig");
+    _ = @import("open_first_draw_test.zig");
     _ = @import("open_trace_test.zig");
     _ = @import("recorder_test.zig");
     _ = @import("gpu_full_test.zig");
