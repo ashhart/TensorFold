@@ -60,4 +60,5 @@ pub fn copyDrafts(hist: []const u32, min: usize, out: []u32) usize {
 
 test {
     _ = @import("drafts_cost.zig");
+    _ = @import("copy_index_test.zig");
 }
