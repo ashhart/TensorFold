@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Qwen4 Metal residency (#8065):** Replace O(N) slot ownership scans, repeated gpuAddress queries, and O(N^2) per-layer resource dedup with O(1) slot validation, cached GPU addresses, and generation-tagged per-encoder tracking. Thanks to @jayleaton.
 
-- **DFlash2 draft-tree crash hardening (addresses #7688):** Guards `draft_tree.zig` against NaN/-Inf/extreme log-chances and short output slices so non-finite scores cannot trigger undefined casts or out-of-bounds writes, preserving exact finite math.
-
-- **Qwen4 Metal residency (#8065):** Replace O(N) slot ownership scans, repeated gpuAddress queries, and O(N^2) per-layer resource dedup with O(1) slot validation, cached GPU addresses, and generation-tagged per-encoder tracking. Thanks to @jayleaton.
-
-
-
 - **`mlx_tf` prefix-cache state hardening:** Hardens prefix-cache state ownership, lifecycle cleanup, and exact matching in standalone `engines/mlx_tf`.
 
 - **`vulkan_tf` DFlash2 Top-K16 1-barrier subgroup reduction:** Cuts dynamic workgroup barriers per DFlash2 drafting step from 321 to 65 (-79.8%) in `drafter_attn_kernels.zig` while preserving bit-exact tie and signed-zero semantics.
