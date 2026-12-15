@@ -23,6 +23,7 @@ pub const Slot = struct {
     /// the most positions any request wrote here since the slot was last cleared
     high: u64 = 0,
     live: bool = false,
+    prompt_rows_mode: bool = false,
     /// every launch since the request began completed (a release keeps only a whole state)
     whole: bool = false,
     /// the images `setImages` named for the next prompt (their pixels borrowed until it is prefilled)
