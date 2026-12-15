@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Metal TFQ3 shared routed `moe_mv` helpers (carries #8229):** Consolidates routed TFQ3 MoE matrix-vector helpers cleanly while preserving exact default serving outputs.
+
 - **Standalone Vulkan engine hardening:** Release TFQ shard mappings and enumerated names cleanly on load failure.
 
 - **Standalone MLX engine hardening:** Guard empty sampler draws and non-finite probability normalization.
