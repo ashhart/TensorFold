@@ -21,6 +21,14 @@ const RepackWorkerCtx = pack.RepackWorkerCtx;
 const repackWorkerEntry = pack.repackWorkerEntry;
 const repackRowsDispatch = pack.repackRowsDispatch;
 
+fn validateReadSize(t: TensorInfo, n: usize) Error!void {
+    const block_elems = t.ggml_type.blockElems() orelse return error.UnsupportedGgmlType;
+    const block_bytes = t.ggml_type.blockBytes() orelse return error.UnsupportedGgmlType;
+    if (n % block_elems != 0) return error.InvalidTensorSize;
+    const expected = std.math.mul(u64, n / block_elems, block_bytes) catch return error.InvalidTensorSize;
+    if (expected != t.byte_len) return error.InvalidTensorSize;
+}
+
 pub const Methods = struct {
     pub fn readTensorRaw(self: *GgufFile, a: std.mem.Allocator, t: TensorInfo) Error![]u8 {
         const len: usize = std.math.cast(usize, t.byte_len) orelse return error.OutOfMemory;
@@ -41,6 +49,7 @@ pub const Methods = struct {
         if (!t.ggml_type.canDequant()) return error.UnsupportedGgmlType;
         const n_elems = t.elemCountChecked() orelse return error.InvalidTensorSize;
         const n_usize: usize = std.math.cast(usize, n_elems) orelse return error.OutOfMemory;
+        if (n_usize != 0) try validateReadSize(t, n_usize);
         const out = try a.alloc(f32, n_usize);
         errdefer a.free(out);
         if (n_usize == 0) return out;
@@ -76,6 +85,7 @@ pub const Methods = struct {
         if (!t.ggml_type.canDequant()) return error.UnsupportedGgmlType;
         const n_elems = t.elemCountChecked() orelse return error.InvalidTensorSize;
         const n_usize: usize = std.math.cast(usize, n_elems) orelse return error.OutOfMemory;
+        if (n_usize != 0) try validateReadSize(t, n_usize);
         const out = try a.alloc(u16, n_usize);
         errdefer a.free(out);
         if (n_usize == 0) return out;
@@ -275,3 +285,7 @@ pub const Methods = struct {
         }
     }
 };
+
+test {
+    _ = @import("gguf_read_admission_test.zig");
+}
