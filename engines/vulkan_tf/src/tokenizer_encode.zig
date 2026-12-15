@@ -5,6 +5,7 @@ const SpecialToken = owner.SpecialToken;
 const Tokenizer = owner.Tokenizer;
 const nextPreToken = owner.nextPreToken;
 const bpe = @import("tokenizer_bpe.zig");
+const score = @import("tokenizer_score.zig");
 
 /// ByteLevel chunks up to this many bytes keep their byte and symbol scratch on the stack.
 pub const stack_chunk_max = 128;
@@ -89,6 +90,9 @@ pub const Methods = struct {
                 try bpe.mergeHeap(a, buf.items, syms.items, &self.merges, &self.piece_to_id, out);
             }
             return;
+        }
+        if (syms.items.len > score.scan_max) {
+            return score.mergeByScore(a, buf.items, syms.items, &self.piece_to_id, self.scores, out);
         }
         while (syms.items.len >= 2) {
             var best_score: f32 = -std.math.inf(f32);
