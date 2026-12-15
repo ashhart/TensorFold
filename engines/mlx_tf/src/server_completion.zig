@@ -15,6 +15,7 @@ const sendError = server.sendError;
 const sendJson = server.sendJson;
 const writeAll = server.writeAll;
 const qwen4 = @import("server_qwen4.zig");
+const SseCtx = @import("server_sse.zig").SseCtx(Tokenizer, writeAll);
 const shape = @import("server_request_shape.zig");
 
 pub const handleCompletion = Methods.handleCompletion;
@@ -232,72 +233,6 @@ pub const Methods = struct {
         }
         const avail_tokens: usize = @as(usize, self.maxContext()) - prompt_ids.len;
         const max_tokens_clamped: usize = @min(max_tokens, avail_tokens);
-
-        const SseCtx = struct {
-            a: std.mem.Allocator,
-            fd: c_int,
-            tok: *Tokenizer,
-            model_name: []const u8,
-            is_chat: bool,
-            stops: StopMatcher,
-            pending: std.ArrayList(u8) = .empty,
-            hit_stop: bool = false,
-
-            fn deinit(s: *@This()) void {
-                s.pending.deinit(s.a);
-            }
-
-            fn writeDelta(s: *@This(), text: []const u8) void {
-                if (text.len == 0) return;
-                var buf: std.ArrayList(u8) = .empty;
-                defer buf.deinit(s.a);
-                if (s.is_chat) {
-                    buf.appendSlice(s.a, "data: {\"id\":\"mlx_tf\",\"object\":\"chat.completion.chunk\",\"model\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, s.model_name) catch return;
-                    buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, text) catch return;
-                    buf.appendSlice(s.a, "\"},\"finish_reason\":null}]}\n\n") catch return;
-                } else {
-                    buf.appendSlice(s.a, "data: {\"id\":\"mlx_tf\",\"object\":\"text_completion\",\"model\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, s.model_name) catch return;
-                    buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"text\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, text) catch return;
-                    buf.appendSlice(s.a, "\",\"finish_reason\":null}]}\n\n") catch return;
-                }
-                if (!writeAll(s.fd, buf.items)) s.hit_stop = true;
-            }
-
-            fn emit(raw: ?*anyopaque, tok_id: u32) void {
-                const s: *@This() = @ptrCast(@alignCast(raw.?));
-                if (s.hit_stop) return;
-                const piece = s.tok.decodeToken(tok_id);
-                if (s.stops.count == 0) {
-                    s.writeDelta(piece);
-                    return;
-                }
-                s.pending.appendSlice(s.a, piece) catch return;
-                if (s.stops.findEarliest(s.pending.items)) |pos| {
-                    s.writeDelta(s.pending.items[0..pos]);
-                    s.pending.clearRetainingCapacity();
-                    s.hit_stop = true;
-                    return;
-                }
-                const hold = s.stops.max_len - 1;
-                if (s.pending.items.len > hold) {
-                    const flush_n = s.pending.items.len - hold;
-                    s.writeDelta(s.pending.items[0..flush_n]);
-                    std.mem.copyForwards(u8, s.pending.items[0..hold], s.pending.items[flush_n..]);
-                    s.pending.items.len = hold;
-                }
-            }
-
-            fn flushRemainder(s: *@This()) void {
-                if (!s.hit_stop and s.pending.items.len > 0) {
-                    s.writeDelta(s.pending.items);
-                    s.pending.clearRetainingCapacity();
-                }
-            }
-        };
 
         var sse_ctx = SseCtx{ .a = self.a, .fd = fd, .tok = self.tok, .model_name = self.model_name, .is_chat = is_chat, .stops = stop_matcher };
         defer sse_ctx.deinit();
