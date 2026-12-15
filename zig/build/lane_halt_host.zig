@@ -17,6 +17,7 @@ pub fn steps(b: *std.Build) void {
     const lone_copy = b.step("test-lone-copy-host", "Lone-copy pricing and all existing lane depth/verification regressions without devices");
     b.step("test-lanes-host", "All core lane regressions without devices").dependOn(lone_copy);
     b.step("test-suffix-vote-host", "Suffix agreement, inactive callback and verifier regressions").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"suffix vote:"} })).step);
+    b.step("test-copy-index-host", "Indexed verbatim-suffix copy drafter against a brute-force scan, its caps and skip bar").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"copy index:"} })).step);
     _ = @import("shard_helper.zig").attach(b, lone_copy, b.addTest(.{ .root_module = lanes }), 4);
     b.step("test-draft-replay-host", "MTP and DFlash2-style drafting replayed from kept states mid-reply, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"draft replay:"} })).step);
     b.step("test-draft-hint-host", "Non-binding grammar draft hint exactness, zero-masking and miss-bypass checks without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"draft hint:"} })).step);
