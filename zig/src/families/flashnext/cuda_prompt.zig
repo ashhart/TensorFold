@@ -162,9 +162,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.mixer = try loadHc(gpa, driver, &e.store, "language_model.model.hyper_connection_mixer", false);
                 errdefer e.mixer.free();
                 const head_tensor = try e.store.tensor("language_model.lm_head.weight");
+                const head_mxfp8 = try @import("head_mxfp8.zig").enabled(); // TF_FLASHNEXT_HEAD_MXFP8: a BF16 head only
+                if (head_mxfp8) std.log.info("flashnext: TF_FLASHNEXT_HEAD_MXFP8=1 {s} the {s} lm_head", .{ if (head_tensor.dtype == .bf16) "re-codes to MXFP8" else "keeps as stored", @tagName(head_tensor.dtype) });
                 if (head_tensor.dtype == .bf16) {
                     if (!head_tensor.is(.bf16, &.{ vocab, dims })) return error.UnexpectedTensor;
-                    e.head_q = try @import("cuda_projection.zig").dense(gpa, driver, if (try @import("cuda_head.zig").enabled()) try @import("cuda_head.zig").shard(head_tensor, world, rank) else head_tensor);
+                    const head_bf16 = if (try @import("cuda_head.zig").enabled()) try @import("cuda_head.zig").shard(head_tensor, world, rank) else head_tensor;
+                    e.head_q = if (@import("head_mxfp8.zig").recodes(head_mxfp8, head_bf16.dtype))
+                        try @import("cuda_mtp_mxfp8.zig").project(gpa, driver, head_bf16.bytes, head_bf16.dim(0), head_bf16.dim(1))
+                    else
+                        try @import("cuda_projection.zig").dense(gpa, driver, head_bf16);
                 } else if (head_tensor.dtype == .f8_e4m3 or head_tensor.dtype == .u8) {
                     e.head_q = try @import("cuda_projection_load.zig").NS(S).loadHead(gpa, driver, &e.store, vocab, dims, world, rank);
                 } else if (head_tensor.dtype == .u32 and head_tensor.rank == 2 and head_tensor.dim(1) == dims / 4) {

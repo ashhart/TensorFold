@@ -426,6 +426,9 @@ fn admissionFirst(source: []const u8) bool {
     const weights = "try @import(\"mtp_weights.zig\").refuse(\"Metal\", try @import(\"mtp_weights.zig\").format());";
     if (!std.mem.startsWith(u8, body, weights)) return false;
     body = std.mem.trimStart(u8, body[weights.len..], " \t\r\n");
+    const head = "try @import(\"head_mxfp8.zig\").refuse(\"Metal\", try @import(\"head_mxfp8.zig\").enabled());";
+    if (!std.mem.startsWith(u8, body, head)) return false;
+    body = std.mem.trimStart(u8, body[head.len..], " \t\r\n");
     const admitted = "const admitted = try load_admission.checkAdmitted(gpa, io, model_dir);";
     if (!std.mem.startsWith(u8, body, admitted)) return false;
     body = std.mem.trimStart(u8, body[admitted.len..], " \t\r\n");

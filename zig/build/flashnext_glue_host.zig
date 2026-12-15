@@ -9,6 +9,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const reduced_run = b.addRunArtifact(b.addTest(.{ .root_module = reduced }));
     b.step("test-flashnext-reduced-contract-host", "Count-zero replacement registration and signed-zero controls without a GPU").dependOn(&reduced_run.step);
     all.dependOn(&reduced_run.step);
+    const head_mxfp8 = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"head mxfp8:"} }));
+    b.step("test-flashnext-head-mxfp8-host", "TF_FLASHNEXT_HEAD_MXFP8's reader, BF16 head re-code and refusals without a GPU").dependOn(&head_mxfp8.step);
+    all.dependOn(&head_mxfp8.step);
     const compose = b.step("test-flashnext-compose-host", "Dense heads and shared expert composition without a GPU");
     compose.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "split out lane", "head split", "dense split", "full heads", "half the heads", "shared expert composition" } })).step);
     const modelopt = b.step("test-flashnext-modelopt-host", "Flash Next ModelOpt formats, exact stored bytes, cuts and admission without a GPU");

@@ -5,6 +5,7 @@ pub const ld = @import("xpu_load.zig");
 pub const host_cache = @import("xpu_host_cache.zig");
 pub const fwd = @import("xpu_forward.zig");
 pub const mtp_weights = @import("mtp_weights.zig");
+pub const head_mxfp8 = @import("head_mxfp8.zig");
 const df2_async = @import("xpu_df2_async.zig");
 const ple_async = @import("xpu_ple_async.zig");
 
