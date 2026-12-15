@@ -30,12 +30,13 @@ pub const Pool = struct {
 
     /// The caches of a region: each part offset into the pool's.
     fn caches(p: *const Pool, c: anytype, r: Region, out: []st.Mla) void {
+        const A: usize = c.actBytes();
         const t0: usize = @as(usize, r.start) * block;
         for (out, p.base[0..out.len]) |*m, b| m.* = .{
-            .keys = b.keys.at(t0 * c.kv_lora * 2),
-            .ik = b.ik.at(t0 * c.i_dim * 2),
-            .ig = b.ig.at(t0 * c.i_dim * 2),
-            .pool = b.pool.at(t0 / p.kpool * c.i_dim * 2),
+            .keys = b.keys.at(t0 * c.kv_lora * A),
+            .ik = b.ik.at(t0 * c.i_dim * A),
+            .ig = b.ig.at(t0 * c.i_dim * A),
+            .pool = b.pool.at(t0 / p.kpool * c.i_dim * A),
         };
     }
 };
