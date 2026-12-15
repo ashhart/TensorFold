@@ -42,6 +42,7 @@ test {
     _ = @import("prefix_cache.zig");
     _ = @import("safetensors.zig");
     _ = @import("server.zig");
+    _ = @import("server_completion.zig");
     _ = @import("server_emit_test.zig");
     _ = @import("server_http_test.zig");
     _ = @import("server_slots.zig");
