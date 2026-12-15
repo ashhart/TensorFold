@@ -2,7 +2,7 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const host_safe = b.option(bool, "host-release-safe", "Run drafter shape host checks in ReleaseSafe") orelse false;
+    const host_safe = b.option(bool, "host-release-safe", "Run drafter and sparse KV shape host checks in ReleaseSafe") orelse false;
     const dynamic = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/batch_dynamic_test.zig"),
         .target = b.graph.host,
@@ -148,6 +148,14 @@ pub fn build(b: *std.Build) void {
     }), .filters = &.{"drafter shape:"} }));
     b.step("test-drafter-shape-host", "Reject incomplete drafter quantizer rows before allocating or reading").dependOn(&drafter_shape.step);
     test_step.dependOn(&drafter_shape.step);
+    const sparse_shape = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/paged_kv_shape_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"sparse KV shape:"} }));
+    b.step("test-sparse-kv-shape-host", "Refuse invalid sparse KV geometry before allocation or Vulkan calls").dependOn(&sparse_shape.step);
+    test_step.dependOn(&sparse_shape.step);
     test_step.dependOn(&dynamic.step);
     test_step.dependOn(&weights_moe_safety_run.step);
     test_step.dependOn(&tests.step);
