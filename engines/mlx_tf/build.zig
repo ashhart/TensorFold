@@ -84,6 +84,9 @@ pub fn build(b: *std.Build) void {
     const tfpn_mod = b.createModule(.{ .root_source_file = b.path("src/tfq3.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
     const tfpn_test = b.addTest(.{ .root_module = tfpn_mod, .filters = &.{"tfpnShardSpans refuses"} });
     bounds_step.dependOn(&b.addRunArtifact(tfpn_test).step);
+    const tfq8r_mod = b.createModule(.{ .root_source_file = b.path("src/tfq8r.zig"), .target = b.graph.host, .optimize = .Debug });
+    const tfq8r_test = b.addRunArtifact(b.addTest(.{ .root_module = tfq8r_mod }));
+    b.step("test-tfq8r", "TFQ8R codec container, bounds, scale policy and round trips without a GPU").dependOn(&tfq8r_test.step);
 
     const test_filter = b.option([]const u8, "test-filter", "Only tests containing this text");
     const mla_fixture = b.createModule(.{ .root_source_file = b.path("../../zig/mla_published_fixture.zig") });
