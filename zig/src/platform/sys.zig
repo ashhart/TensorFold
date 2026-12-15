@@ -13,6 +13,8 @@ pub const env = if (windows) @import("win_c.zig") else struct {
 };
 pub const environment = @import("environment.zig");
 pub const verify_sink = @import("environment_verify_sink.zig");
+/// TF_CUDA_EP_SHARED_OVERLAP's startup gate, shared by the native server and the direct CUDA CLI.
+pub const cuda_ep_overlap = @import("environment_ep_overlap_rules.zig");
 pub const tune_catalog = @import("tune_catalog.zig");
 pub const atomic_file = @import("atomic_file.zig");
 pub const folder_lock = @import("folder_lock.zig");
