@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Initial draw drain and Metal completion fence:** Drains replaced/failed initial draw handles cleanly in `core/lanes/open.zig` and adds an acquire memory fence after observed Metal command completion in GLM `finish_boundary.zig`.
+
 - Add opt-in Qwen4 Metal GPU-resident keyed-noise coupled sampled verification (`TF_QWEN4_COUPLED_VERIFY`, default off) with kernel contracts and opt-in admission accounting.
 
 - **Opt-in `readout_only` request contract (refs #7698):** Adds strict validation and fail-closed HTTP 400 refusal for `readout_only` requests while keeping default requests byte-identical.
