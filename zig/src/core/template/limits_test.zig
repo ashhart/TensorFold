@@ -89,6 +89,20 @@ test "security: a render stops at its steps, its recursion and its memory, and s
     try rendered("{{ ('' * 1000000000000000000) | length }}|{{ ([] * 1000000000000000000) | length }}", null, "0|0", null);
 }
 
+test "security: integers at the ends of i64 slice, range and divide as Python's do, and none overflows" {
+    // a step past the last index ends the slice, whatever the sequence
+    try rendered("{{ 'abc'[1::9223372036854775807] }}|{{ [1, 2, 3][1::9223372036854775807] }}|{{ 'abc'[::-9223372036854775807] }}", null, "b|[2]|c", null);
+    // a range's length and items are exact where its bounds are 2^64 apart; one too long is refused as any other
+    try rendered("{{ range(-2, 9223372036854775807) | length }}", null, "", "Range too big");
+    try rendered("{{ range(9223372036854775807, -9223372036854775807 - 1, -1) | length }}", null, "", "Range too big");
+    const ranges = "{{ range(0, 1, -9223372036854775807 - 1) | list }}|{{ range(9223372036854775807, -9223372036854775807 - 1, -9223372036854775807 - 1) | list }}" ++
+        "|{{ range(-9223372036854775807 - 1, 9223372036854775807, 4611686018427387904) | list }}";
+    try rendered(ranges, null, "[]|[9223372036854775807, -1]|[-9223372036854775808, -4611686018427387904, 0, 4611686018427387904]", null);
+    // the one remainder a processor's signed divide cannot take
+    const least = "(-9223372036854775807 - 1)";
+    try rendered("{{ " ++ least ++ " % -1 }}|{{ 7 % -1 }}|{{ " ++ least ++ " is divisibleby(-1) }}|{{ 7 is divisibleby(-1) }}", null, "0|0|True|True", null);
+}
+
 test "security: a loop's filter takes a step for each item it tests" {
     // the filter runs no statement list, so each item it tests is counted where it is tested
     try rendered("{% for b in range(100000) if b < 0 %}{% endfor %}done", .{ .steps = 50_000 }, "", "ran more than 50000 steps");
