@@ -136,8 +136,10 @@ pub const Tokenizer = struct {
                 for (at.array.items) |item| {
                     const iobj = jsonObj(item) orelse return error.InvalidTokenizer;
                     const id: u32 = jsonUint(iobj.get("id"), u32) orelse return error.InvalidTokenizer;
-                    const content = try a.dupe(u8, jsonStr(iobj.get("content")) orelse return error.InvalidTokenizer);
-                    try tok.specials.append(a, .{ .content = content, .id = id });
+                    const text = jsonStr(iobj.get("content")) orelse return error.InvalidTokenizer;
+                    try tok.specials.ensureUnusedCapacity(a, 1);
+                    const content = try a.dupe(u8, text);
+                    tok.specials.appendAssumeCapacity(.{ .content = content, .id = id });
                     if (std.mem.eql(u8, content, "<|start_header_id|>")) tok.chat_style = .llama3;
                     if (std.mem.eql(u8, content, "<start_of_turn>")) tok.chat_style = .gemma;
                     if (std.mem.eql(u8, content, "<|turn>")) tok.chat_style = .gemma4;
@@ -151,8 +153,9 @@ pub const Tokenizer = struct {
                         tok.bos_id = id;
                     }
                     if (id < max_id) {
+                        const decoded = try a.dupe(u8, content);
                         if (tok.id_to_bytes[id].len > 0) a.free(tok.id_to_bytes[id]);
-                        tok.id_to_bytes[id] = try a.dupe(u8, content);
+                        tok.id_to_bytes[id] = decoded;
                     }
                 }
                 std.mem.sort(SpecialToken, tok.specials.items, {}, struct {
