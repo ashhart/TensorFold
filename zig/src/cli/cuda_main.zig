@@ -202,6 +202,10 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     const settings = @import("sys").environment;
+    if (@import("sys").gemma4_ple_gather.refusal(init.environ_map.get("TF_CUDA_GEMMA4_FUSED_PLE_GATHER"))) |why| {
+        std.debug.print("{s}\n", .{why});
+        return 2;
+    }
     if (try startRefusal(init.arena.allocator(), init.environ_map, .{ .cuda = true, .device = opts.device, .segments = if (opts.segments) |n| @intCast(n) else null, .carveout = opts.carveout })) |why| {
         std.debug.print("{s}\n", .{why});
         return 2;

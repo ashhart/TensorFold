@@ -495,11 +495,20 @@ test "the CUDA server's startup check covers the Flash Next table only for a Fla
 }
 
 const SinkAudit = struct {
+    key: []const u8 = "TF_VERIFY_SINK_AUDIT",
     raw: []const u8,
     pub fn get(f: @This(), key: []const u8) ?[]const u8 {
-        return if (std.mem.eql(u8, key, "TF_VERIFY_SINK_AUDIT")) f.raw else null;
+        return if (std.mem.eql(u8, key, f.key)) f.raw else null;
     }
 };
+
+test "verify sink startup: the same injected start refuses TF_CUDA_GEMMA4_FUSED_PLE_GATHER by name unless 0" {
+    const o: api.Open = .{ .dir = "d", .model_type = "nemotron_h" };
+    const key = "TF_CUDA_GEMMA4_FUSED_PLE_GATHER";
+    var problem: []const u8 = "";
+    try std.testing.expect(!try startupWith(std.testing.allocator, SinkAudit{ .key = key, .raw = "0" }, o, &problem));
+    for ([_][]const u8{ "", "2", "true", "1" }) |raw| try std.testing.expect(try startupWith(std.testing.allocator, SinkAudit{ .key = key, .raw = raw }, o, &problem) and std.mem.startsWith(u8, problem, key));
+}
 
 test "verify sink startup: the native CUDA start refuses TF_VERIFY_SINK_AUDIT by name, malformed or unwired" {
     const gpa = std.testing.allocator;
@@ -522,6 +531,10 @@ pub fn startup(a: std.mem.Allocator, o: api.Open, problem: *[]const u8) !bool {
 
 /// `startup` over an injected environment, so its refusals run against host fixtures.
 fn startupWith(a: std.mem.Allocator, env: anytype, o: api.Open, problem: *[]const u8) !bool {
+    if (@import("sys").gemma4_ple_gather.refusal(env.get("TF_CUDA_GEMMA4_FUSED_PLE_GATHER"))) |why| {
+        problem.* = why;
+        return true;
+    }
     if (try @import("sys").verify_sink.startup(a, env, startupFlags(o))) |why| {
         problem.* = why;
         return true;

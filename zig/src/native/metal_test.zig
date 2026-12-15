@@ -9,6 +9,12 @@ const openFlashNext = metal.openFlashNext;
 const families = metal.families;
 const prompt_int8_refusal = metal.prompt_int8_refusal;
 
+test "fused PLE gather: direct Metal openers refuse enabled and malformed values before checkpoint or device access" {
+    const check = @import("gemma4_ple_gather_open_test.zig");
+    try check.checkOpen(open, "qwen3_5");
+    try check.checkOpen(openFlashNext, "qwen4_exp");
+}
+
 test "prompt precision: Metal refuses int8 before any model or family-specific load" {
     for ([_][]const u8{ "qwen3_5", "fish_omni", "nemotron_h", "gemma4", "unknown" }) |model| {
         var why: []const u8 = "";
