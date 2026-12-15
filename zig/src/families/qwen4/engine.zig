@@ -350,8 +350,7 @@ pub fn Engine(comptime G: type) type {
         }
         fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
-            const can_last_only = if (comptime @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
-            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and (e.hc_cascade == null or (is_prefill and e.hc_cascade.?.phase_gated)) and can_last_only;
+            const last_only = (selection == .none or selection == .last) and items.len == 1 and @import("prompt_rows.zig").lastOnly(e, is_prefill);
             var batch: Batch = .{ .items = items, .last_only = last_only };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
