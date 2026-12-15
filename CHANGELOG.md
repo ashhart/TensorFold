@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan Qwen4 BF16 projection ordered slice reduction (Fixes #7253):** Eliminates redundant barriers in `qwen4_bf16_projection.comp` while preserving exact ordered accumulation.
+
 - **Tmpfs/ramfs guard for default disk spill (fixes #7447):** Probes the default spill directory's Linux filesystem type and disables implicit disk spill on `tmpfs`/`ramfs` so servers with RAM-backed `$HOME` do not OOM, while keeping explicit overrides working.
 
 - vulkan: name required and found API versions on device refusal (#8064). Thanks to @Haki0x.
