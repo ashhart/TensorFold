@@ -106,6 +106,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     refusal.link_objects.appendSlice(b.allocator, m.link_objects.items) catch @panic("out of memory");
     refusal.include_dirs.appendSlice(b.allocator, m.include_dirs.items) catch @panic("out of memory");
     const refusal_run = b.addRunArtifact(b.addTest(.{ .root_module = refusal, .filters = &.{"Qwen4 unpriced MTP startup:"}, .test_runner = .{ .path = b.path("zig/lane_start_runner.zig"), .mode = .simple } }));
+    b.step("test-qwen4-metal-admission-host", "Qwen4 Metal 3 kernels under TF_METAL4, MTP lane budgets, TFQ admission on 64 GiB").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 Metal 4 kernels:", "Qwen4 MTP budget:", "Qwen4 TFQ admission:" } })).step);
     const mtp_startup = b.step("test-qwen4-mtp-startup-host", "Default MTP startup and unpriced explicit shared-depth refusal");
     mtp_startup.dependOn(&refusal_run.step);
     mtp_startup.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native host: a pack's MTP head"} })).step);
