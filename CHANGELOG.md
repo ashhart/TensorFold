@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **DFlash selector parent-weight hoist (`qwen4-godmode` slice):** Hoists invariant `pred * proj` weights once per parent in `dflash/selector.zig` with bit-identical strict `f64` oracle and NaN-refusal host tests.
 
-- **Isolated Metal TB5 MCDMA SP planner & channel helpers:** Adds deterministic sequence-parallel planning, checked bounds, and fake-transport contract tests while keeping default serving untouched.
-
-- **DFlash selector parent-weight hoist (`qwen4-godmode` slice):** Hoists invariant `pred * proj` weights once per parent in `dflash/selector.zig` with bit-identical strict `f64` oracle and NaN-refusal host tests.
-
-
-
 - **MLX TF `VisionConfig.load` geometry hardening:** Rejects zero/non-square/overflowing Qwen-VL and Gemma3 SigLIP vision config geometries before loading while keeping valid models bit-exact.
 
 - **MLX TF vision position bounds hardening:** Validates vision position grid geometry cleanly before allocation or indexing while preserving exact valid outputs.
