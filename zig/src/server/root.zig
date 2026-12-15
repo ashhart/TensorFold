@@ -89,6 +89,7 @@ test {
     _ = @import("responses_ws_events.zig");
     _ = @import("responses_ws_turn.zig");
     _ = @import("responses_ws_test.zig");
+    _ = @import("realtime_voice_test.zig");
     @import("std").testing.refAllDecls(@This());
     _ = @import("json");
     _ = @import("std_options.zig");
