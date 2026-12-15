@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling 2 Metal 1024-row prefill readiness:** Add differential prompt chunking and 1024-row readiness contract with host tests.
+
 - **Inkling 2 Metal 8-bit global KV contract:** Add dormant E4M3 global-layer KV cache layout and fail-closed admission tests.
 
 - **Inkling 2 EXL3 prefill chunk-mark binary search:** Replaces quadratic chunk/reuse-mark scans in `prefill_steps` with exact binary search while preserving identical chunk boundaries.
