@@ -52,6 +52,7 @@ pub fn Gpu(comptime C: type) type {
         lexical: ?Ple = null,
         /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
         ple_readahead: bool = true,
+        prompt_rows: ?*@import("cuda_prompt_rows.zig").Work = null,
         rope: ?C.DeviceBuffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
@@ -156,6 +157,7 @@ pub fn Gpu(comptime C: type) type {
         }
         fn drop(g: *Self) void {
             g.backend.checkHealthy() catch @panic("CUDA completion unproved; owner retained");
+            if (g.prompt_rows) |work| work.destroy();
             if (g.prompt) |*k| k.unload();
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();

@@ -387,6 +387,12 @@ pub fn Engine(comptime G: type) type {
                 e.gpu.discard();
             }
             try e.scratch.rewind(0);
+            const prompt = @import("cuda_prompt_rows.zig");
+            const early: ?*prompt.Work = if (comptime @hasField(G, "prompt_rows")) blk: {
+                if (!prompt.eligible(cuda_prompt, e.gpu.ple_readahead, items[0].state.vision != null, tokens.len)) break :blk null;
+                break :blk try prompt.start(e.a, &e.gpu.prompt_rows, &e.model, items[0].state.history(), tokens, p);
+            } else null;
+            defer if (early) |work| work.release();
             try batch.begin();
             const Ops = @import("gpu_ops.zig").Ops(G);
             var patches: [64]Ops.EmbedPatch = undefined;
@@ -409,6 +415,7 @@ pub fn Engine(comptime G: type) type {
                 patch_off += item.tokens.len;
             }
             var ops: Ops = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .embed_patches = patches[0..patch_count] };
+            ops.prompt_rows = early;
             if (comptime @hasField(G, "last_state_only")) e.gpu.last_state_only = last_only;
             defer if (comptime @hasField(G, "last_state_only")) {
                 e.gpu.last_state_only = false;

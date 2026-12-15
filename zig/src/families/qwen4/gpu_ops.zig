@@ -28,6 +28,7 @@ pub fn Ops(comptime G: type) type {
         layer_mark: usize = 0,
         head_rows: arena_.HeadRows = .all,
         embed_patches: []const EmbedPatch = &.{},
+        prompt_rows: ?*@import("cuda_prompt_rows.zig").Work = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         trace_layer: ?usize = null,
         trace_scope: []const u8 = "",
@@ -491,6 +492,11 @@ pub fn Ops(comptime G: type) type {
                 const dst: [*]u16 = @ptrCast(@alignCast(stage.contents()));
                 try o.model.weights.lookupPleBatch(w.table, ids_all, tokens.len, heads, width, dst[0..count], o.problem);
                 try o.scratch.backend.commitStage(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, stage, count * 2);
+                return;
+            }
+            if (o.prompt_rows) |work| {
+                const ready = try work.consume(w.table, tokens, offset);
+                try o.scratch.backend.write(embedding.buffer, embedding.offset, std.mem.sliceAsBytes(ready));
                 return;
             }
             const segment = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, c.ple_dim));
