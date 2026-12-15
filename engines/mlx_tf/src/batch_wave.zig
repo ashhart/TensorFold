@@ -21,6 +21,8 @@ pub fn runWave(
         if (lists.len != n) return error.InvalidBatchSize;
     }
     for (specs) |spec| if (spec.delta_tokens.len >= self.max_suffix) return error.StreamKvBudgetExceeded;
+    // checked before anything is allocated: the stats initializer below has no errdefer covering it yet
+    const cached_tokens = try host.checkedCachedTokens(shared_prefix.len, n);
     const m = self.m;
 
     var state = try host.State.init(self.a, n);
@@ -34,7 +36,7 @@ pub fn runWave(
         .per_stream_tokens = try host.zeroed(usize, self.a, n),
         .num_streams = n,
         .prefix_tokens = shared_prefix.len,
-        .cached_tokens = try host.checkedCachedTokens(shared_prefix.len, n),
+        .cached_tokens = cached_tokens,
     };
     errdefer stats.deinit(self.a);
 
