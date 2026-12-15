@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next CUDA contiguous KV cache pooling (#8066):** Packs per-layer KV, indexer-key, and pooled-key caches into a single 256-byte-aligned block managed by a best-fit `Parts.kvs` pool, eliminating repeated `cuMemAlloc`/`cuMemFree` overhead on warm lane reuse (verified bit-exact on GB10, +1.1%–1.8% decode at 16K).
+
 - metal(nemotron): collapse 36 packed coop and up_relu2 kernels into three Metal templates and one AOT translation unit (Refs #6895, #7922)
 - Add exact Inkling 2 Mini Base variant support on Metal via the shared Inkling 2 Metal engine.
 
