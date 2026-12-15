@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in Qwen4 sparse-index state framing (`TF_QWEN4_SSD_SPARSE_STATE`) for exact SSD prompt cache images with strict tag/CRC/SHA-256 validation.
+
 - Add opt-in CUDA VMM sleep/wake region scaffolding with fail-closed recovery and startup guards (`TF_CUDA_VMM_SLEEP_WAKE`).
 
 - Add opt-in lazily-loaded CUDA TFQ3 grouped 64-row MoE prefill and fused SwiGLU kernel image while preserving all default shipped TFQ3 kernels byte-identically.
