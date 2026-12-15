@@ -6,11 +6,17 @@ pub const Chunk = struct { slot: u32, first_pos: u32, rows: u32 };
 
 /// A backlog of at most `window - 1` rows: full-width chunks plus one split where the ring wraps.
 pub fn maxChunks(window: u32, max_rows: u32) usize {
-    return std.math.divCeil(u32, window, max_rows) catch unreachable;
+    if (window == 0 or max_rows == 0) return 0;
+    return @as(usize, (window - 1) / max_rows) + 1;
 }
 
 /// The chunks a flush appends, and the context range they leave; `propose` folds a short unwrapped tail itself.
 pub fn Plan(comptime window: u32, comptime max_rows: u32) type {
+    comptime {
+        if (window == 0 or max_rows == 0) {
+            @compileError("drafter_backlog.Plan requires non-zero window and max_rows");
+        }
+    }
     return struct {
         const Self = @This();
         pub const capacity = maxChunks(window, max_rows) + 1;
@@ -41,7 +47,7 @@ pub fn Plan(comptime window: u32, comptime max_rows: u32) type {
                 const slot: u32 = @intCast(p.ctx_end % window);
                 if (behind <= 16 and slot + behind <= window) break;
                 const n: u32 = @intCast(@min(@min(behind, max_rows), window - slot));
-                std.debug.assert(p.len < capacity);
+                if (p.len >= capacity) break;
                 p.buf[p.len] = .{ .slot = slot, .first_pos = @intCast(p.ctx_end), .rows = n };
                 p.len += 1;
                 p.ctx_end += n;
