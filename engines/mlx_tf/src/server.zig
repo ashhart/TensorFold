@@ -10,6 +10,7 @@ const batch_mod = @import("batch.zig");
 const pcache_mod = @import("prefix_cache.zig");
 const vision_mod = @import("vision.zig");
 const qwen4 = @import("server_qwen4.zig");
+const http_frame = @import("server_http_frame.zig");
 
 const Model = model_mod.Model;
 pub const Tokenizer = tok_mod.Tokenizer;
@@ -241,18 +242,18 @@ pub const ServerEngine = struct {
             if (header_end == null) {
                 if (std.mem.indexOf(u8, req_buf.items, "\r\n\r\n")) |pos| {
                     header_end = pos + 4;
-                    content_len = parseContentLength(req_buf.items[0..pos]);
+                    content_len = http_frame.parseContentLength(req_buf.items[0..pos]);
                 }
             }
             if (header_end) |he| {
-                if (req_buf.items.len >= he + content_len) break;
+                if (http_frame.hasCompleteBody(req_buf.items.len, he, content_len)) break;
             }
             if (req_buf.items.len > 16 * 1024 * 1024) return error.RequestTooLarge;
         }
 
         const he = header_end orelse return;
         const header_text = req_buf.items[0..he];
-        const body = req_buf.items[he..@min(req_buf.items.len, he + content_len)];
+        const body = http_frame.sliceRequestBody(req_buf.items, he, content_len);
 
         const line_end = std.mem.indexOf(u8, header_text, "\r\n") orelse return;
         const first_line = header_text[0..line_end];
@@ -311,17 +312,6 @@ pub const ServerEngine = struct {
     pub const handleStreamParallel = @import("server_stream.zig").handleStreamParallel;
 };
 
-fn parseContentLength(headers: []const u8) usize {
-    var it = std.mem.splitSequence(u8, headers, "\r\n");
-    while (it.next()) |line| {
-        if (line.len >= 15 and std.ascii.eqlIgnoreCase(line[0..15], "content-length:")) {
-            const val = std.mem.trim(u8, line[15..], " \t");
-            return std.fmt.parseInt(usize, val, 10) catch 0;
-        }
-    }
-    return 0;
-}
-
 fn parseIpv4(host: []const u8) ?u32 {
     if (std.mem.eql(u8, host, "localhost")) return 0x7F000001;
     var parts = std.mem.splitScalar(u8, host, '.');
@@ -353,19 +343,18 @@ pub fn sendError(fd: c_int, status: u16, err_type: []const u8, msg: []const u8) 
     sendJson(fd, status, body);
 }
 
+const writeAllFd = writeAll;
+
+const FdWriter = struct {
+    fd: c_int,
+
+    pub fn writeAll(self: FdWriter, data: []const u8) bool {
+        return writeAllFd(self.fd, data);
+    }
+};
+
 pub fn sendJson(fd: c_int, status: u16, body: []const u8) void {
-    var hdr_buf: [256]u8 = undefined;
-    const status_txt = switch (status) {
-        200 => "OK",
-        400 => "Bad Request",
-        404 => "Not Found",
-        else => "Internal Server Error",
-    };
-    const hdr = std.fmt.bufPrint(&hdr_buf, "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", .{
-        status, status_txt, body.len,
-    }) catch return;
-    _ = writeAll(fd, hdr);
-    _ = writeAll(fd, body);
+    http_frame.sendJsonWith(std.heap.c_allocator, FdWriter{ .fd = fd }, status, body);
 }
 
 pub fn appendJsonEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
