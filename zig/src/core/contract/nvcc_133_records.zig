@@ -2,6 +2,7 @@
 const registry = @import("registry.zig");
 
 pub const cuda_133 = [_]registry.Override{
+    .{ .name = "moe tf_moe_topk_sigmoid_score_groups_row", .usage = .{ .{ .regs = 32, .static = 644, .bound = 512 }, .{ .regs = 33, .static = 644, .bound = 512 }, .{ .regs = 33, .static = 644, .bound = 512 }, .{ .regs = 34, .static = 644, .bound = 512 }, .{ .regs = 34, .static = 644, .bound = 512 } } },
     .{ .name = "qmmf FP8G fp32 out 16-row tile, cluster of 8", .usage = .{ .{ .regs = 64, .static = 0, .bound = 128 }, .{ .regs = 64, .static = 0, .bound = 128 }, .{ .regs = 64, .static = 0, .bound = 128 }, .{ .regs = 55, .static = 0, .bound = 128 }, .{ .regs = 55, .static = 0, .bound = 128 } } },
     .{ .name = "qmmf FP8G fp32 out 32-row tile, cluster of 8", .usage = .{ .{ .regs = 72, .static = 0, .bound = 128 }, .{ .regs = 72, .static = 0, .bound = 128 }, .{ .regs = 72, .static = 0, .bound = 128 }, .{ .regs = 63, .static = 0, .bound = 128 }, .{ .regs = 63, .static = 0, .bound = 128 } } },
     .{ .name = "27B tf_gdn_scan_back", .usage = .{ .{ .regs = 99, .static = 9536, .bound = 256 }, .{ .regs = 99, .static = 9536, .bound = 256 }, .{ .regs = 99, .static = 9536, .bound = 256 }, .{ .regs = 102, .static = 9536, .bound = 256 }, .{ .regs = 102, .static = 9536, .bound = 256 } } },
