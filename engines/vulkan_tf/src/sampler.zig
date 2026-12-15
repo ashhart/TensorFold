@@ -418,3 +418,6 @@ pub fn sampleLogitsWithPenaltiesBf16(
 ) !u32 {
     return sampleTypedWithPenalties(u16, a, logits_bf16, greedy_id, max_val, params, rng, seen_counts);
 }
+test {
+    _ = @import("sampler_edge_test.zig");
+}
