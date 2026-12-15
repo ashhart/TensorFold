@@ -358,8 +358,9 @@ const DecisionProbe = struct {
     fn from(ptr: *anyopaque) *DecisionProbe {
         return @ptrCast(@alignCast(ptr));
     }
-    fn open(ptr: *anyopaque, request: *const L.readout.Spec, ids: []const u32, rows_out: *?*const Tensor) !*anyopaque {
+    fn open(ptr: *anyopaque, request: *const L.readout.Spec, ids: []const u32, vision: ?E.State.Vision, rows_out: *?*const Tensor) !*anyopaque {
         const p = from(ptr);
+        try t.expect(vision == null);
         try request.validate(info, ids, 64);
         try t.expectEqualSlices(u32, &prompt, ids);
         try t.expectEqual(p.opens, p.closes);
