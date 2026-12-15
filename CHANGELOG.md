@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **MLX Engine weight-pack bounds:** Refuse affine metadata whose spans overrun packed buffers in `engines/mlx_tf`.
 
+
+
 - **Metal NAX prompt core consolidation (carries #7995):** Folds flint and ricursive NAX prompt attention helpers into shared core without changing default arithmetic.
 
 - **MLX Engine Ergo-dspark bounds:** Refuse out-of-range `u32` Ergo-dspark fields in `engines/mlx_tf` with host regression coverage.
