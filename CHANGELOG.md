@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA:** Add opt-in Thor W4A16 gate/up prefill for dense Qwen3.8-27B NVFP4, expanding one packed weight matrix at a time and running the two BF16 GEMMs via cuBLASLt with FP32 accumulation. Thanks to @yguanrong.
+
 - **Ernie 5.5 CUDA (#8313):** Fit verify widths per stream opening depth. Thanks to @Bizuayeu.
 
 - **Opt-in aarch64 Linux SME2 CPU projection contract (`TF_CPU_AARCH64_SME2`, refs #7459):** Adds strict capability-admission scaffolding and conflict checks for Ling F32 CPU projections while keeping default execution and portable arithmetic bit-identical.
