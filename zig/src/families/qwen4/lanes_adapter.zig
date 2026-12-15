@@ -26,7 +26,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             ptr: *anyopaque,
             info: L.readout.Info,
             /// A full-record producer may lend its final hidden rows until close.
-            open: *const fn (*anyopaque, *const L.readout.Spec, []const u32, *?*const E.Tensor) anyerror!*anyopaque,
+            open: *const fn (*anyopaque, *const L.readout.Spec, []const u32, ?E.State.Vision, *?*const E.Tensor) anyerror!*anyopaque,
             consume: *const fn (*anyopaque, *anyopaque, E.Tensor, usize, usize) anyerror!void,
             finish: *const fn (*anyopaque, *anyopaque, []u16) anyerror!void,
             close: *const fn (*anyopaque, *anyopaque) void,
@@ -216,7 +216,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             };
             if (s.readout) |spec| {
                 const j = l.joint orelse return error.ReadoutsUnsupported;
-                if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt(), &lane.borrowed_rows);
+                if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt(), lane.slot.?.state.vision, &lane.borrowed_rows);
             }
             const count = end - lane.filled;
             var decision_rows: ?E.Tensor = null;
