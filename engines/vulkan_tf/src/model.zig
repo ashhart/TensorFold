@@ -493,7 +493,7 @@ pub const Model = struct {
         enc.setAddr(if (mat.isPerRowblkRate()) mat.rowblk_rates_u8.gpu_addr else 0, 7);
         enc.setAddr(if (mat.isPerRowblkRate()) mat.rowblk_word_offs_u64.gpu_addr else 0, 8);
         enc.setValue(gp, 9);
-        enc.dispatchGroups(mat.R / 128, rows, 1);
+        enc.dispatchGroups(ceilDiv(mat.R, 128), rows, 1);
     }
 
     pub const dispatchLinear = @import("model_linear.zig").dispatchLinear;
