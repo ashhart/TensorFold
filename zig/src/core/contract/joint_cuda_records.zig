@@ -12,7 +12,7 @@ const entries = [_]Entry{
     .{ .name = "tf_js_widen", .regs = .{ 10, 10, 10, 10, 10 }, .static = 0, .bound = 0 },
     .{ .name = "tf_js_round", .regs = .{ 12, 12, 12, 11, 11 }, .static = 0, .bound = 0 },
     .{ .name = "tf_js_span_sums", .regs = .{ 32, 36, 36, 36, 36 }, .static = 0, .bound = 0 },
-    .{ .name = "tf_js_lex_sums", .regs = .{ 30, 32, 32, 34, 34 }, .static = 0, .bound = 0 },
+    .{ .name = "tf_js_lex_sums_v2", .regs = .{ 34, 42, 42, 36, 36 }, .static = 0, .bound = 0 },
     .{ .name = "tf_js_span_means", .regs = .{ 18, 18, 18, 18, 18 }, .static = 0, .bound = 0 },
     .{ .name = "tf_js_option_summary", .regs = .{ 40, 40, 40, 40, 40 }, .static = 68, .bound = 256 },
     .{ .name = "tf_js_logits", .regs = .{ 38, 38, 38, 40, 40 }, .static = 32, .bound = 256 },

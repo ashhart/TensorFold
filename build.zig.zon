@@ -12,6 +12,7 @@
         "engines/vulkan_tf",
         "engines/mlx_tf",
         "tools/release",
+        "tools/clef2_cuda",
         "packaging",
         "LICENSE",
         "NOTICE",

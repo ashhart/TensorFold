@@ -30,7 +30,7 @@ pub fn finish(h: *Head, st: *State, logits: []u16, s: Stream) !void {
     try f.spanMeans(s, st.sums(h) + Q * H * 4, opt_spans, T, H, cv);
     const zero: DeviceBuffer = .{ .d = h.d, .ptr = lex, .len = T * H * 4, .borrowed = true };
     try zero.fill8(0, s.handle);
-    try f.lexSums(s, h.table, st.ids(h), H, opt_spans, T, lex);
+    try f.lexSums(s, h.table, st.ids(h), H, opt_spans, T, lex, h.row_major);
     try f.spanMeans(s, lex, opt_spans, T, H, ev);
     // step 3: (W_ctx c + W_lex e) + W_oq q, each product and sum rounded
     try h.linear(s, cv, T, w.option_context, null, routed, W, H);

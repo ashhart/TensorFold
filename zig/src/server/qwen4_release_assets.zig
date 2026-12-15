@@ -105,7 +105,10 @@ fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, conf
 /// The allocator is the caller's text arena. The executable path and the pins are injectable in the asset tests.
 pub fn loadAt(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, pins: Pins, why: *Why) !?Bundle {
     const p = (try paths(a, io, model_dir, exe, pins.config)) orelse return null;
-    a.free(try checked(a, io, p.tokenizer_config, pins.tokenizer_config, 64 << 10, why));
+    const head_path = try std.fs.path.join(a, &.{ model_dir, "joint_head_config.json" });
+    defer a.free(head_path);
+    const clef_pin = if (try present(io, head_path)) "530726b89874b5718007a8d85e36a05616c370ce236a90dc5c6fcf7d3d7fb589" else "";
+    a.free(try checkedAny(a, io, p.tokenizer_config, pins.tokenizer_config, clef_pin, 64 << 10, why));
     const alt_ranks = if (p.own_compat) pins.fp8_ranks else "";
     a.free(try checkedAny(a, io, p.ranks, pins.ranks, alt_ranks, 8 << 20, why));
     return .{

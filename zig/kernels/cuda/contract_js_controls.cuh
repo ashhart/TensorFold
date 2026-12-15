@@ -100,7 +100,7 @@ extern "C" __global__ void tf_ctl_js_span_short(const uint16_t* rows, int first,
 
 // Gate 3: the packed lm_head read as if it were row-major.
 extern "C" __global__ void tf_ctl_js_lex_rowmajor(const uint16_t* lane, const int* ids, int dim, const int* spans,
-                                                  float* sums) {
+                                                  float* sums, int) {
     using namespace tf_ctl_js;
     const int d = blockIdx.x * 256 + threadIdx.x, s = blockIdx.y;
     if (d >= dim) return;
