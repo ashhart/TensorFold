@@ -10,6 +10,7 @@ const Stream = @import("stream.zig").Stream;
 pub fn run(e: *const experts.Nvfp4Experts, s: Stream, epi: experts.Epi, a: experts.Rows, b: experts.Rows, l: experts.Layer, p: Plan, out_a: u64, out_b: u64, split: usize, items: usize, skip: i32) !void {
     if (epi == .down_f32 or (epi == .up and l.relu2)) return error.EpilogueNotBuilt;
     const gate = epi == .up;
+    try sameRows(gate, a, b, split);
     const parts: usize = if (gate) 2 else 1;
     const nb = (if (gate) l.width else l.dims) / experts.Nvfp4Experts.cols;
     if (items < 1) return;
@@ -32,4 +33,38 @@ pub fn run(e: *const experts.Nvfp4Experts, s: Stream, epi: experts.Epi, a: exper
     args.add(@as(i32, @intCast(split)));
     const cfg: launch_.Config = .{ .grid = .{ .x = @intCast(items * ((nb + wn - 1) / wn)), .y = 1, .z = 1 }, .block = .{ .x = @intCast(2 * wn * 32), .y = 1, .z = 1 }, .shared = layout.pairPromptSmem(parts, wn) };
     try launch_.launch(e.pair_fns[fi], cfg, s, &args);
+}
+
+/// The kernel takes A's stride and slots for both chunks, so B must match them and `split` must end one of A's rows.
+fn sameRows(gate: bool, a: experts.Rows, b: experts.Rows, split: usize) !void {
+    if (a.stride != b.stride or (gate and a.slots != b.slots)) return error.PairRowsDiffer;
+    if (gate and a.slots > 0 and split % a.slots != 0) return error.PairSplitMidRow;
+}
+
+const testing = @import("std").testing;
+
+fn layer() experts.Layer {
+    return .{ .format = .nvfp4, .up = 0, .down = 0, .width = 64, .dims = 64, .experts = 4 };
+}
+
+/// No items: `run` returns before any launch, so a host test sees only its argument checks.
+fn noItems(epi: experts.Epi, a: experts.Rows, b: experts.Rows, split: usize) !void {
+    const plan: Plan = .{ .members = 0, .items = 0, .counts = 0, .rank = 0, .hist = 0 };
+    return run(undefined, undefined, epi, a, b, layer(), plan, 0, 0, split, 0, -1);
+}
+
+test "experts pair: B with A's stride and slots and a split on a row of A passes, as the GLM pair calls them" {
+    const slots = 9;
+    try noItems(.up, .{ .x = 1, .stride = 64, .slots = slots }, .{ .x = 2, .stride = 64, .slots = slots }, 3 * slots);
+    try noItems(.down_bf16, .{ .x = 1, .stride = 64 }, .{ .x = 2, .stride = 64 }, 3 * slots);
+    try noItems(.up, .{ .x = 1, .stride = 64, .slots = slots }, .{ .x = 2, .stride = 64, .slots = slots }, 0);
+}
+
+test "experts pair: a B stride or slot count the kernel would not see, or a split inside a row, is refused" {
+    const slots = 9;
+    try testing.expectError(error.PairRowsDiffer, noItems(.up, .{ .x = 1, .stride = 64, .slots = slots }, .{ .x = 2, .stride = 128, .slots = slots }, slots));
+    try testing.expectError(error.PairRowsDiffer, noItems(.up, .{ .x = 1, .stride = 64, .slots = slots }, .{ .x = 2, .stride = 64, .slots = 8 }, slots));
+    try testing.expectError(error.PairRowsDiffer, noItems(.down_bf16, .{ .x = 1, .stride = 64 }, .{ .x = 2, .stride = 32 }, slots));
+    try testing.expectError(error.PairSplitMidRow, noItems(.up, .{ .x = 1, .stride = 64, .slots = slots }, .{ .x = 2, .stride = 64, .slots = slots }, slots + 1));
+    try noItems(.down_bf16, .{ .x = 1, .stride = 64 }, .{ .x = 2, .stride = 64 }, slots + 1);
 }

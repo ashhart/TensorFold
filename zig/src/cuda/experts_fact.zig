@@ -83,3 +83,7 @@ test "experts FACT layout: FACT128's staging bytes are the kernel's, and the gri
         for (seen[0 .. items * nb]) |v| try t.expectEqual(@as(u8, 1), v);
     };
 }
+
+test {
+    _ = @import("experts_pair.zig");
+}
