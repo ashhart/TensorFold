@@ -135,7 +135,10 @@ const P = struct {
             precision = try Precision.init(path, e);
         }
         errdefer if (precision) |*v| v.deinit();
-        if (p.wants_vision and (precision == null or !precision.?.supportsVision())) return error.Clef2VisionLibraryRequired;
+        if (p.wants_vision) {
+            const v = if (precision) |*prec| prec else return error.Clef2VisionRequiresBf16;
+            try v.bindVision();
+        }
         const j = try a.create(Joint);
         errdefer a.destroy(j);
         var w = try JS.weights.Weights.upload(a, &p.driver, &hd.file, &hd.weights);
