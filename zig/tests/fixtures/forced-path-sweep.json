@@ -14,6 +14,7 @@
     "TF_CACHE_EVICT",
     "TF_COST_KEY_TRACE",
     "TF_CUDA_DEVICE",
+    "TF_CUDA_EP_SHARED_OVERLAP",
     "TF_CUDA_POOL_AFTER_WARMUP",
     "TF_CUDA_PREFILL_TRACE",
     "TF_CUDA_QWEN_PROMPT_STAGES2",
@@ -3318,6 +3319,12 @@
       "name": "TF_CUDA_DEVICE",
       "kind": "environment",
       "reason": "Physical CUDA device ordinal, not an alternative kernel implementation.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_EP_SHARED_OVERLAP",
+      "kind": "environment",
+      "reason": "Startup gate only: unset or 0 keeps the default path, and both CUDA entry points refuse 1 by name until its wiring is qualified.",
       "family": "qwen35"
     },
     {
