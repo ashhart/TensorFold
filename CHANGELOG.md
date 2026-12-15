@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Streamed pre-head context refusal HTTP 400 JSON (Fixes #7279):** `/v1/chat/completions` and `/v1/completions` now return a proper HTTP 400 JSON error when a streamed request exceeds context before SSE headers are written.
+
 - **mlx_tf checked layout arithmetic:** Prevent `usize` overflow in prefill, GDN, and MoE scratch layout sizing.
 
 - **vulkan_tf TGA palette stride:** Read 15-bit TGA color-map entries at their exact 2-byte stride.
