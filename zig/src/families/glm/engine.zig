@@ -84,6 +84,7 @@ pub const Engine = struct {
 
     /// `load` with EP link `ep_path`, `vision`, `GLM_POOL_TOKENS` (`cap`: its pool) and `--drafter` flags.
     pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cap: u32, ep_path: ?[]const u8, learn: bool, vision: ?vision_mod.Limits, defer_residency: bool, pool_tokens: ?u32, external_drafter: bool) !*Engine {
+        try @import("mixed_nax_gate.zig").check(platform.environment.rawText("TF_GLM_MIXED_NAX"));
         const keep_resident = try residency.policy.flag(platform.getenv("GLM_RESIDENCY"));
         const attach = try residency.policy.requestOnly(platform.getenv("GLM_RESIDENCY_REQUEST_ONLY"));
         const e = try gpa.create(Engine); // undefined memory: the literal applies the defaults, the rest is set below

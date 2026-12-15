@@ -14,6 +14,7 @@ const mm_groups = @import("mm_groups.zig");
 const hc = @import("../../core/hc.zig");
 const kernels = @import("kernels.zig");
 const wide = @import("wide.zig");
+const mixed_nax = @import("mixed_nax.zig");
 const Kernels = kernels.Kernels;
 const moe_route = @import("../../core/moe_route.zig");
 const tape = @import("prompt_tape.zig");
@@ -290,22 +291,24 @@ fn moe(p: *const Prompt, x: *const fwd.Ctx, pass: *Pass, w: *const wts.Moe, x_in
         return;
     }
     const path = wide.routed(w.gate, w.up, w.down);
+    const mixed = if (w.tfq3 == null) mixed_nax.plan(p.mm.mixed_nax, w.gate, w.up, w.down) else null;
     if (w.tfq3) |*tl| {
         if (s & Class.routed == 0) wide.tfq3.dispatch.moeSorted(&p.mm.wide.?.tfq3.?, e, tl, x_in, p.pick, p.offsets, p.order, p.act, p.yp, M, c.topk, E, c.swiglu_limit);
     } else if (s & Class.routed == 0 and path == .rows) { // each expert's sorted pairs at its width
         wide.bySorted(&p.mm.wide.?, e, .{ .w = w.gate, .up = w.up, .experts = E, .repeat = c.topk, .lim = c.swiglu_limit }, x_in, p.offsets, p.order, p.act, c.moe_inter, n);
         wide.bySorted(&p.mm.wide.?, e, .{ .w = w.down, .experts = E, .repeat = 1 }, p.act, p.offsets, p.order, p.yp, D, n);
-    } else if (s & Class.routed == 0 and path == .gather) {
+    } else if (s & Class.routed == 0 and path == .gather and mixed == null) {
         const g = wide.gather;
         g.encode(e, p.mm.wide.?.gather[0], w.gate, w.up, .{ .x = x_in, .offsets = p.offsets, .order = p.order, .out = p.act }, n, E, c.topk, c.moe_inter, c.swiglu_limit);
         g.encode(e, p.mm.wide.?.gather[1], w.down, null, .{ .x = p.act, .offsets = p.offsets, .order = p.order, .out = p.yp }, n, E, 1, D, 0);
     } else if (s & Class.routed == 0) { // down's rows put back in (row, slot) order for the combine
-        const mm = if (path == .mm4) p.mm.mm_bf16 else p.mm.wide.?.mm2;
+        const mm = if (mixed) |m| mixed_nax.pipes(m.gate_up, p.mm.mm_bf16, &p.mm.wide.?) else if (path == .mm4) p.mm.mm_bf16 else p.mm.wide.?.mm2;
+        const down = if (mixed) |m| mixed_nax.pipes(m.down, p.mm.mm_bf16, &p.mm.wide.?) else mm;
         const groups = path == .mm4 and mm_groups.fits(w.gate, w.down);
         if (fwd.on(x, "e_gateup")) gateUp(p, mm, groups, x, e, w, x_in, M, n);
         if (fwd.on(x, "e_down") and groups) {
             mm_groups.gatherTo(e, p.mm.mm_groups, p.act, p.sums, w.down, p.offsets, p.yp, p.order, n, E);
-        } else if (fwd.on(x, "e_down")) affine_mm.gatherTo(e, mm, p.act, p.sums, w.down, p.offsets, p.yp, p.order, n, E);
+        } else if (fwd.on(x, "e_down")) affine_mm.gatherTo(e, down, p.act, p.sums, w.down, p.offsets, p.yp, p.order, n, E);
     }
     if (s & Class.combine != 0 or !fwd.on(x, "combine")) return;
     e.setPipeline(k.moe_combine);
