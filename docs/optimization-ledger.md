@@ -198,7 +198,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 40. CPU KDA heads | n/a | n/a | n/a | done CPU, exact independent heads (Refs #1247) |
 | 41. Mapped host embeddings | ? | ? | ? | ? |
 | 42. Optional sampler probability output | ? | ? | ? | ? |
-| 42. Parallel routing | ? | ? | ? | ? |
+| 42. Parallel routing | ? | ? | done¹ M (q4_route, 32 lanes per row) | ? |
 | 43. Small-row FP8 prompt tile | no | done [#5244] (opt-in) | no | no |
 
 q3.5 `qwen3_5` (C, M, H, X), fnext `flashnext` (C, M, H), glm `glm` (C, M), gem4 `gemma4` (C, M, X),
