@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Nemotron Metal template consolidation (carries #8109, refs #6895):** Collapses Nemotron `xsum` and `sample` Metal kernel variants into shared parameterized templates with identical kernel symbols.
+
+- **Qwen27 Lens residual-stream probe data-plane scaffold (refs #6708):** Adds isolated BF16 residual-probe recording/read scaffold and `test-lens-host` (`10/10`) with zero default serving changes.
+
 - **Isolated Metal TB5 MCDMA SP planner & channel helpers:** Adds deterministic sequence-parallel planning, checked bounds, and fake-transport contract tests while keeping default serving untouched.
 
 - **DFlash selector parent-weight hoist (`qwen4-godmode` slice):** Hoists invariant `pred * proj` weights once per parent in `dflash/selector.zig` with bit-identical strict `f64` oracle and NaN-refusal host tests.
