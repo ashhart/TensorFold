@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX TF safetensors packed-embedding rank bounds:** Bounds `scales` and `biases` ranks against fixed shape arrays before slicing or indexing.
+
 - **Vulkan TF GGUF reader declared-EOF preflight guard:** Rejects reads exceeding remaining declared file bytes before mutating destination buffer or reader state.
 
 - **MLX TF `compileTreeSteps` atomic error output preservation:** Stages tree schedule words locally so `TooManyBranchSlots` errors leave caller output untouched.
