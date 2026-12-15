@@ -510,6 +510,11 @@ model card's reference `systemone` does. The native server serves it on one HIP 
 engine serves no chat, and `--tp` is refused. On every other engine the route keeps llama-server's System One request. `capabilities --json`
 lists such formats under `decisions` (`"qwen3_5": ["bf16"]`), apart from the `families` formats that serve chat.
 
+Cloudflare's Clef-2 BF16 uses the same endpoint on a single DGX Spark. Start with one CUDA lane and
+`--no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
+then the videos in order, then the state. Only the state can be truncated to fit the 8,192-token record.
+See the [Clef-2 setup and checks](receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda).
+
 ```json
 {"model": "clef-flash",
  "state": "Ticket #4521: refund of $129.99 requested.",
@@ -524,6 +529,8 @@ lists such formats under `decisions` (`"qwen3_5": ["bf16"]`), apart from the `fa
 | --- | --- |
 | `model` | A string, echoed in the reply |
 | `state` | Any JSON value: the record the questions are about; a string as given, other values as compact JSON with sorted keys |
+| `images` | Optional on Clef-2 with `--vision`. Array of inline image data URLs, up to four images by default. |
+| `videos` | Optional on Clef-2 with `--vision` and the video decoder. Array of inline video data URLs, up to two clips by default. |
 | `questions` | An object keyed by question id, answered in request order |
 | `type` | `noul` (a yes or no question), `choice` (one of the options) or `score` (an ordered level) |
 | `instructions` | Optional; any JSON value. Missing, null or `""` uses the question id |
@@ -549,7 +556,7 @@ more than that before the state returns 400. The route answers:
 | Status | When |
 | --- | --- |
 | 422 | A field is missing or has the wrong JSON type. The body is FastAPI's: `{"detail": [{"type": ..., "loc": ["body", "questions", id, "type"], "msg": ...}]}`, one entry per problem |
-| 400 | An unknown `type`, empty `criteria`, no questions, a bound passed, `images` or `videos`, or a record that cannot be encoded or does not fit the engine's readouts |
+| 400 | An unknown `type`, empty `criteria`, no questions, a limit exceeded, unsupported or invalid media, or a record that cannot be encoded or does not fit the engine's readouts |
 | 503 | The engine is closing, cannot take the request now, or is short of memory |
 | 500 | The head failed or gave a non-finite logit |
 
