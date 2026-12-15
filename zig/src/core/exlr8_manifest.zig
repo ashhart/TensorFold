@@ -137,8 +137,9 @@ pub const Manifest = struct {
         m.* = undefined;
     }
 
-    /// The expert-half's width (expert 256 is the shared expert; down ignores h), or null for a layer without experts.
+    /// The expert-half's width (expert 256 is the shared expert; down ignores h); null with no experts or out of range.
     pub fn width(m: *const Manifest, layer: usize, expert: usize, proj: enum { gate, up, down }, h: usize) ?u8 {
+        if (layer >= layers or expert > experts or (proj != .down and h >= halves)) return null;
         const w = m.layers[layer] orelse return null;
         if (expert == experts) return switch (proj) {
             .gate => w.shared_gate[h],
@@ -298,4 +299,27 @@ test "a manifest's widths read back per expert-half, and a width the format cann
     const bad = try std.mem.replaceOwned(u8, gpa, text.items, "\"down\":3}", "\"down\":5}");
     defer gpa.free(bad);
     try std.testing.expectError(error.BadExlr8Manifest, Manifest.parse(gpa, bad));
+}
+
+/// A manifest holding layer 40 alone, asked for layers, experts and halves its tables do not hold.
+fn widthsOutsideTables() !void {
+    var m: Manifest = .{ .arena = .init(std.testing.allocator), .name = "", .version = "", .set_id = "", .layers = @splat(null) };
+    defer m.deinit();
+    const w = try m.arena.allocator().create(LayerWidths);
+    w.* = .{ .gate = @splat(@splat(3)), .up = @splat(@splat(3)), .down = @splat(3), .shared_gate = @splat(4), .shared_up = @splat(4), .shared_down = 4 };
+    m.layers[40] = w;
+    try std.testing.expectEqual(@as(?u8, 3), m.width(40, experts - 1, .up, halves - 1));
+    try std.testing.expectEqual(@as(?u8, 3), m.width(40, experts - 1, .down, 0));
+    try std.testing.expectEqual(@as(?u8, 4), m.width(40, experts, .gate, halves - 1));
+    for ([_][3]usize{ .{ layers, 0, 0 }, .{ 95, 0, 0 }, .{ 40, experts + 1, 0 }, .{ 40, 65535, 0 }, .{ 40, 0, halves }, .{ 40, experts, halves } }) |q| {
+        try std.testing.expectEqual(@as(?u8, null), m.width(q[0], q[1], .gate, q[2]));
+        try std.testing.expectEqual(@as(?u8, null), m.width(q[0], q[1], .up, q[2]));
+    }
+    try std.testing.expectEqual(@as(?u8, null), m.width(layers, 0, .down, 0));
+    try std.testing.expectEqual(@as(?u8, null), m.width(40, experts + 1, .down, 0));
+}
+
+// In a child: if width indexes its tables unchecked, a safe build panics and only this test fails
+test "a layer, an expert or a half outside the manifest's tables has no width" {
+    try std.testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(widthsOutsideTables, .{}));
 }
