@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` FX108 vision config validation:** vulkan_tf: refuse unsafe Qwen vision geometry before loading.
+
 - **Metal 4 `metal_lint.py` cooperative-tensor & `tensor<threadgroup>` view support:** Recognizes `get_capacity`/`is_valid_element` and non-allocating `tensor<threadgroup ...>` helper views while preserving strict `threadgroup-scope` checks.
 
 - **`mlx_tf` FX108 ownership & safety hardening:** mlx_tf: release vision buffers when ownership tracking fails.
