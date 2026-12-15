@@ -10,6 +10,10 @@ const lifecycle = @import("metal4_lifecycle.zig");
 const owner_life = @import("owner_lifecycle.zig");
 const t = std.testing;
 
+test {
+    _ = @import("commit_keep_stage.zig");
+}
+
 test "tree_steps: valid linear and branching trees encode DFS order, save/restore slots, and exact max_slots" {
     // 5-node branching tree: 0 -> {1, 2}, 1 -> {3, 4} (needs 2 nested TG slots).
     const parents = [_]i32{ -1, 0, 0, 1, 1 };
