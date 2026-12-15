@@ -62,3 +62,30 @@ test "environment: TF_X_DECODE_FEEDBACK is exact 0/1, off when unset, and refuse
         try std.testing.expect(std.mem.indexOf(u8, why, key) != null);
     }
 }
+
+test "environment: TF_QWEN4_METAL_GPU_SAMPLE_VERIFY is exact 0/1, off when unset, and refuses blank on Metal" {
+    const key = "TF_QWEN4_METAL_GPU_SAMPLE_VERIFY";
+    const MetalFix = struct {
+        raw: ?[]const u8,
+        pub fn get(f: @This(), k: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, k, key)) f.raw else null;
+        }
+    };
+    const a = std.testing.allocator;
+    try std.testing.expect(!e.rule(key).blank_default);
+    try std.testing.expectEqual(@as(?u64, null), try e.parse(key, null));
+    try std.testing.expectEqual(false, try e.value(bool, key, null, false));
+    try std.testing.expectEqual(false, try e.value(bool, key, "0", false));
+    try std.testing.expectEqual(true, try e.value(bool, key, "1", false));
+    for ([_]?[]const u8{ null, "0", "1" }) |raw| {
+        try std.testing.expect((try e.refusal(a, MetalFix{ .raw = raw }, .{ .metal = true })) == null);
+    }
+    for (refused) |raw| {
+        try std.testing.expectError(error.InvalidEnvironment, e.parse(key, raw));
+        try std.testing.expectError(error.InvalidEnvironment, e.value(bool, key, raw, false));
+        try std.testing.expectError(error.InvalidEnvironment, e.checkScope(.metal, MetalFix{ .raw = raw }));
+        const why = (try e.refusal(a, MetalFix{ .raw = raw }, .{ .metal = true })).?;
+        defer a.free(why);
+        try std.testing.expect(std.mem.indexOf(u8, why, key) != null);
+    }
+}

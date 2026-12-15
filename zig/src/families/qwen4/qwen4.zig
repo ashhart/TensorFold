@@ -20,6 +20,7 @@ pub const engine = @import("engine.zig");
 pub const profile = @import("profile.zig");
 pub const cuda_draw = @import("cuda_draw.zig");
 pub const metal_draw = @import("metal_draw.zig");
+pub const metal_coupled_verify = @import("metal_coupled_verify.zig");
 pub const metal_tfq6 = @import("metal_tfq6.zig");
 pub const metal_tfq6_block_controls = @import("metal_tfq6_block_controls.zig");
 pub const metal_tfq6_sources = @import("metal_tfq6_sources.zig");
@@ -165,6 +166,8 @@ test {
     _ = @import("native_host_test.zig");
     _ = @import("draw_inputs.zig");
     _ = @import("draw_recording_test.zig");
+    _ = @import("metal_coupled_verify_test.zig");
+    _ = @import("metal_coupled_contract_test.zig");
     _ = @import("arena_test.zig");
     _ = @import("snapshot_test.zig");
     _ = @import("source_test.zig");
