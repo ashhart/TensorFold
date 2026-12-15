@@ -369,3 +369,7 @@ test "maxInt(u32) sentinel merge rank is skipped identically to legacy strict sc
         try std.testing.expectEqualSlices(u32, ref.items, opt.items);
     }
 }
+
+test {
+    _ = @import("tokenizer_special_test.zig");
+}
