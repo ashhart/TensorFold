@@ -1,8 +1,8 @@
-// TFQ3 FlashNext MoE decode matvec helpers (3b/4b/5b routed experts).
+// Shared TFQ3 MoE decode matvec helpers (3b/4b/5b routed experts), parameterized by TF_PW_V3_TABLES.
 
 template <uint N_BC>
 inline void pw_mv_nosplit1_5b(
-    const device uint* w_base, const device half* sc_base, constant FnPwV3Tables* T,
+    const device uint* w_base, const device half* sc_base, constant TF_PW_V3_TABLES* T,
     const device half* X_r, ushort lane, short2 home, thread float& acc0, thread float& acc1
 ) {
   uint st = 0x13579BDFu ^ (uint(lane) * 0x9E3779B1u);
@@ -28,7 +28,7 @@ inline void pw_mv_nosplit1_5b(
 
 template <uint N_BC>
 inline void pw_mv_nosplit4_5b(
-    const device uint* w_base, const device half* sc_base, constant FnPwV3Tables* T,
+    const device uint* w_base, const device half* sc_base, constant TF_PW_V3_TABLES* T,
     const device half* x0, const device half* x1, const device half* x2, const device half* x3,
     ushort lane, short2 home, thread float4& acc0, thread float4& acc1
 ) {
@@ -55,7 +55,7 @@ inline void pw_mv_nosplit4_5b(
 
 template <uint N_BC, bool HAS_5B>
 inline void pw_mv_nosplit1(
-    const device uint* w_base, const device half* sc_base, uint b_bits, constant FnPwV3Tables* T,
+    const device uint* w_base, const device half* sc_base, uint b_bits, constant TF_PW_V3_TABLES* T,
     const device half* X_r, ushort lane, short2 home, thread float& acc0, thread float& acc1
 ) {
   uint st = 0x13579BDFu ^ (uint(lane) * 0x9E3779B1u);
@@ -105,7 +105,7 @@ inline void pw_mv_nosplit1(
 
 template <uint N_BC, bool HAS_5B>
 inline void pw_mv_nosplit2(
-    const device uint* w_base, const device half* sc_base, uint b_bits, constant FnPwV3Tables* T,
+    const device uint* w_base, const device half* sc_base, uint b_bits, constant TF_PW_V3_TABLES* T,
     const device half* x0, const device half* x1, ushort lane, short2 home, thread float2& acc0, thread float2& acc1
 ) {
   uint st = 0x13579BDFu ^ (uint(lane) * 0x9E3779B1u);
@@ -168,7 +168,7 @@ inline void pw_mv_nosplit2(
 
 template <uint N_BC, bool HAS_5B>
 inline void pw_mv_nosplit4(
-    const device uint* w_base, const device half* sc_base, uint b_bits, constant FnPwV3Tables* T,
+    const device uint* w_base, const device half* sc_base, uint b_bits, constant TF_PW_V3_TABLES* T,
     const device half* x0, const device half* x1, const device half* x2, const device half* x3,
     ushort lane, short2 home, thread float4& acc0, thread float4& acc1
 ) {
@@ -216,3 +216,5 @@ inline void pw_mv_nosplit4(
   acc0 += simd_shuffle_xor(acc0, 1); acc0 += simd_shuffle_xor(acc0, 8);
   acc1 += simd_shuffle_xor(acc1, 1); acc1 += simd_shuffle_xor(acc1, 8);
 }
+
+#undef TF_PW_V3_TABLES
