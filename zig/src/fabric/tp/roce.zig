@@ -351,7 +351,7 @@ pub const Roce = struct {
 
     /// The proxy loop: spin on the doorbell, post each new sequence (at most two pending), reap while idle, then nap.
     fn proxyLoop(r: *Roce) void {
-        if (r.cpu) |cpu| pin(cpu);
+        if (r.cpu) |cpu| pin(r.me, cpu);
         var idle: u64 = 0;
         while (r.running.load(.monotonic)) {
             if (r.word(w_abort).load(.monotonic) != 0) return;
@@ -518,11 +518,15 @@ pub const Roce = struct {
     }
 };
 
-fn pin(cpu: u32) void {
+fn pin(rank: u32, cpu: u32) void {
     if (@import("builtin").os.tag != .linux) return;
     var set: std.os.linux.cpu_set_t = @splat(0);
     set[cpu / @bitSizeOf(usize)] |= @as(usize, 1) << @intCast(cpu % @bitSizeOf(usize));
-    std.os.linux.sched_setaffinity(0, &set) catch log.warn("tp roce: could not pin the proxy to CPU {d}", .{cpu});
+    std.os.linux.sched_setaffinity(0, &set) catch {
+        log.warn("tp roce: could not pin the proxy to CPU {d}", .{cpu});
+        return;
+    };
+    log.info("[tensorfold] tp: roce proxy rank {d} pinned to CPU {d}", .{ rank, cpu });
 }
 
 test "roce launch: a failed or poisoned transport refuses new launches instead of issuing silent no-ops" {
