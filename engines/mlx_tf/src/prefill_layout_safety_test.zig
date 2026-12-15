@@ -42,6 +42,9 @@ test "prefill layout: groupsForDim rounds non-64-aligned dimensions up and prese
     try std.testing.expectEqual(@as(usize, 2), layout.groupsForDim(96));
     try std.testing.expectEqual(@as(usize, 3), layout.groupsForDim(160));
     try std.testing.expectEqual(@as(usize, 32), layout.groupsForDim(2048));
+    const max_u = std.math.maxInt(usize);
+    try std.testing.expectEqual((max_u - 1) / 64 + 1, layout.groupsForDim(max_u));
+    try std.testing.expectEqual((max_u - 63 - 1) / 64 + 1, layout.groupsForDim(max_u - 63));
 }
 
 test "prefill layout: moeScratch rounds non-64-aligned group sums up instead of truncating" {
@@ -118,4 +121,8 @@ test "prefill layout: sharedMoeExtent and moeScratchForLayers infer undeclared s
 
     const sb = layout.moeScratchForLayers(cfg, 32, &layers);
     try std.testing.expectEqual(@as(usize, 32) * cfg.hidden_size * 2, sb.shared_out);
+}
+
+test {
+    _ = layout;
 }

@@ -42,8 +42,8 @@ pub const Methods = struct {
         const max_groups = @max(@as(usize, 1), layout.groupsForDim(@max(@max(c.hidden_size, max_act_dim), @max(c.q_lora_rank, c.kv_lora_rank))));
         const chunks: usize = (c.vocab_size + 1023) / 1024;
 
-        const gdn_vl = layout.gdn(c, verify_rows);
-        const gdn_pf_vl = layout.gdn(c, max_rows);
+        const gdn_vl = try layout.gdnChecked(c, verify_rows);
+        const gdn_pf_vl = try layout.gdnChecked(c, max_rows);
 
         var m = Model{
             .a = a,
@@ -183,7 +183,7 @@ pub const Methods = struct {
         const n_mamba = c.numMambaLayers();
         const is_nem = (c.arch == .nemotron_h);
         const is_ergo = (c.arch == .ergo);
-        const moe_sb = layout.moeScratchWithShared(c, max_rows, shared_moe.has_shared);
+        const moe_sb = try layout.moeScratchWithSharedChecked(c, max_rows, shared_moe.has_shared);
         m.mamba_state_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_state_stride));
         m.mamba_hist_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
         m.mamba_hist_alt_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
@@ -228,7 +228,7 @@ pub const Methods = struct {
             m.tfq3_yr_buf = try m.allocScratch(m.tfq3_yr_elems * 4);
         }
 
-        // Precompute exact f64 RoPE inverse frequencies (default / Llama 3 piecewise / linear / YaRN / Gemma 3-4 dual & proportional RoPE)
+        // Precompute f64 RoPE inverse frequencies (default, Llama 3, linear, YaRN, and Gemma 3-4 dual/proportional)
         const inv_f = m.inv_freq_buf.slice(f32, rope_pairs);
         if (c.is_gemma4) {
             const gdim: f64 = @floatFromInt(c.maxHeadDim());
