@@ -7,7 +7,27 @@ pub const page_tokens: u32 = 256;
 const pages_per_slab = 16;
 
 fn pageCount(pos: u32) usize {
-    return (@as(usize, pos) + page_tokens - 1) / page_tokens;
+    return @as(usize, pos / page_tokens) + @intFromBool(pos % page_tokens != 0);
+}
+
+pub const Layout = struct { stripe_bytes: usize, virtual_pages: usize, virtual_bytes: usize };
+
+fn mul(a: usize, b: usize) !usize {
+    return std.math.mul(usize, a, b) catch error.InvalidSparseGeometry;
+}
+
+pub fn layout(count: usize, stripes: usize, row_bytes: usize, max_context: u32) !Layout {
+    if (count == 0 or count > std.math.maxInt(u32) or stripes == 0 or row_bytes == 0 or max_context == 0)
+        return error.InvalidSparseGeometry;
+    const pages = pageCount(max_context);
+    if (pages > std.math.maxInt(u32) / page_tokens) return error.ContextLengthExceeded;
+    const stripe_bytes = try mul(row_bytes, page_tokens);
+    const binds = try mul(pages, stripes);
+    if (binds > std.math.maxInt(u32)) return error.InvalidSparseGeometry;
+    const bytes = try mul(binds, stripe_bytes);
+    const physical_page = try mul(count, try mul(stripes, stripe_bytes));
+    _ = try mul(physical_page, pages_per_slab);
+    return .{ .stripe_bytes = stripe_bytes, .virtual_pages = pages, .virtual_bytes = bytes };
 }
 
 pub const Snapshot = struct {
@@ -34,18 +54,18 @@ pub const Pool = struct {
     active: []u32 = &.{},
 
     pub fn create(a: std.mem.Allocator, ctx: *gpu.Context, count: usize, stripes: usize, row_bytes: usize, max_context: u32) !*Pool {
+        const shape = try layout(count, stripes, row_bytes, max_context);
         const self = try a.create(Pool);
         errdefer a.destroy(self);
         const buffers = try a.alloc(gpu.Buffer, count);
         errdefer a.free(buffers);
         @memset(buffers, .{});
         errdefer for (buffers) |buffer| ctx.freeBuffer(buffer);
-        const stripes_bytes = row_bytes * page_tokens;
-        const virtual_pages = pageCount(max_context);
-        if (virtual_pages * page_tokens > std.math.maxInt(u32)) return error.ContextLengthExceeded;
+        const stripes_bytes = shape.stripe_bytes;
+        const virtual_pages = shape.virtual_pages;
         var types: u32 = std.math.maxInt(u32);
         for (buffers) |*buffer| {
-            const sparse = try ctx.allocSparseBuffer(virtual_pages * stripes * stripes_bytes);
+            const sparse = try ctx.allocSparseBuffer(shape.virtual_bytes);
             buffer.* = sparse.buffer;
             if (sparse.alignment == 0 or stripes_bytes % sparse.alignment != 0) return error.UnsupportedSparsePageSize;
             types &= sparse.memory_types;
@@ -159,8 +179,7 @@ pub const Pool = struct {
         self.active = next;
     }
 
-    /// Make the specified write range private. A shared partial page copies only
-    /// its previously committed rows; complete shared pages remain untouched.
+    /// Makes writes private, copying only committed rows of a shared partial page.
     pub fn prepareWrite(self: *Pool, pos: u32, end: u32) !void {
         if (end <= pos) return;
         const first = pos / page_tokens;
