@@ -153,6 +153,20 @@ pub fn accountDirectSwitch(kind: CollectiveKind, world: usize, rank: usize, stri
     return bal;
 }
 
+/// Product of `dims` as a device extent: InvalidShape when it overflows the host or the kernels' int64 indexing.
+pub fn extent(dims: []const usize) Error!usize {
+    var n: usize = 1;
+    for (dims) |x| n = std.math.mul(usize, n, x) catch return error.InvalidShape;
+    return if (n > std.math.maxInt(i64)) error.InvalidShape else n;
+}
+
+/// Refuses MoE combine params whose pointers, column group or strides address outside their rows.
+pub fn checkCombine(p: MoeCombineParams) Error!void {
+    if (p.dout == 0 or p.out == 0 or p.topk < 0 or p.col0 < 0) return error.InvalidShape;
+    const end = std.math.add(i64, p.col0, p.cols) catch return error.InvalidShape;
+    if (end > p.dout_stride or p.cols > p.out_stride or (p.shout != 0 and end > p.shout_stride)) return error.InvalidShape;
+}
+
 /// Piece count and launch grid for a bulk collective with piece capacity `cap` and largest share `total_bytes`.
 pub const PiecePlan = struct {
     pieces: usize,
@@ -497,21 +511,27 @@ pub const BulkChannel = struct {
     /// Pipelined bulk all-gather: arbitrary 1-byte/16-byte aligned shard_bytes per rank into recv[world, shard_bytes].
     pub fn allGatherBulk(ch: *BulkChannel, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, shard_bytes: usize) !void {
         if (shard_bytes == 0) return;
+        _ = try extent(&.{ ch.world, shard_bytes });
         try ch.runWith(ch.f_all_gather, stream, shard_bytes, ch.layout.slot_bytes, .{ send, recv, @as(i64, @intCast(shard_bytes)) });
     }
     /// Pipelined bulk row-sharded FP32 reduce-scatter summed in ascending rank order 0..W-1 (optional BF16 rounding).
     pub fn reduceScatterF32(ch: *BulkChannel, stream: abi.Stream, partial: abi.DevicePtr, out: abi.DevicePtr, rows: usize, cols: usize, out_bf16: bool) !void {
         if (rows == 0 or cols == 0) return;
+        _ = try extent(&.{ rows, cols, 4 });
         try ch.runWith(ch.f_reduce_scatter, stream, ((rows + ch.world - 1) / ch.world) * cols * 4, (ch.layout.slot_bytes / 16) * 16, .{ partial, out, @as(i64, @intCast(rows)), @as(i64, @intCast(cols)), @as(i32, @intFromBool(out_bf16)) });
     }
     /// Pipelined row-sliced 1-byte all-to-all over [rows, row_bytes] -> [world, rq, row_bytes].
     pub fn allToAllU8(ch: *BulkChannel, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, rows: usize, row_bytes: usize) !void {
         if (rows == 0 or row_bytes == 0) return;
+        _ = try extent(&.{ rows, row_bytes });
+        _ = try extent(&.{ ch.world, (rows + ch.world - 1) / ch.world, row_bytes });
         try ch.runWith(ch.f_all_to_all, stream, ((rows + ch.world - 1) / ch.world) * row_bytes, ch.layout.slot_bytes, .{ send, recv, @as(i64, @intCast(rows)), @as(i64, @intCast(row_bytes)) });
     }
     /// Fused MoE combine + reduce-scatter over BF16 dout + shout for column group [col0, col0 + cols).
     pub fn moeCombineReduceScatter(ch: *BulkChannel, stream: abi.Stream, params: MoeCombineParams) !void {
         if (params.rows <= 0 or params.cols <= 0) return;
+        try checkCombine(params);
+        _ = try extent(&.{ @intCast(params.rows), @intCast(params.cols), 4 });
         const bytes = ((@as(usize, @intCast(params.rows)) + ch.world - 1) / ch.world) * @as(usize, @intCast(params.cols)) * 4;
         try ch.runWith(ch.f_moe_combine_rs, stream, bytes, (ch.layout.slot_bytes / 16) * 16, .{params});
     }
