@@ -709,6 +709,14 @@ values (including none), a grammar, or a nonzero `presence_penalty` or `frequenc
 The kept set is computed from the rows' 32-bit values, so a token whose cumulative `top_p` sum or `min_p` floor falls
 within about 1e-6 of its cut can be listed on the other side of it, and a GPU sampler may skip a kept token more than
 24 below the best in logit over temperature, whose listed probability is under 4e-11.
+`"wsp"` is the opt-in weight-space probe request (`readout_only`): an object with `readout_only` (a boolean),
+`layer` (an integer from 0 to 1023) and `probes` (1 to 8 objects, each `weights`, 1 to 16384 finite numbers of one
+shared width, and an optional finite `bias`). Each probe would score a layer's hidden row as `bias + sum(w[i] * x[i])`
+with exact f32 products summed in f64 in channel order (`zig/src/core/lanes/wsp.zig`); it only reads rows and never
+steers generation. Absent, `null` or `{"readout_only": false}` is the default request, which reaches the engine
+unchanged. No backend taps hidden rows yet, so `readout_only: true` returns HTTP 400 naming the backend, as does any
+other shape, unknown key or out-of-range value; `/v1/messages` and `/v1/responses` pass the field on to the same check.
+
 Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine
 and on GLM-5.3-Flash's CUDA engine.
 `choices[0].prompt_logprobs` has one entry per prompt token: `null` for the first, then an object keyed by token id
