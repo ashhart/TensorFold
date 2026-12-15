@@ -74,6 +74,7 @@ const linux_deepseek = [_][]const u8{
     "test-dsv41-exl3-experts-host",
     "test-dsv41-forward",
     "test-dsv41-metal-mv-host",
+    "test-dsv41-ssd-macro-host",
     "test-dsv41-wait-reasons-host",
     "test-sessions-writes-host",
 };
@@ -336,6 +337,7 @@ const macos_deepseek = [_][]const u8{
     "test-dsv41-draft",
     "test-dsv41-forward",
     "test-dsv41-metal-mv-host",
+    "test-dsv41-ssd-macro-host",
     "test-dsv41-wait-reasons-host",
     "test-sessions-writes-host",
 };

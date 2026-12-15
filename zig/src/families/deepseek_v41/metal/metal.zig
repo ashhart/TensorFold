@@ -9,6 +9,7 @@ pub const mv_mma = @import("mv_mma.zig");
 pub const gate_fast = @import("gate_fast.zig");
 pub const weights = @import("weights.zig");
 pub const fsr = @import("fsr.zig");
+pub const ssd_macro = @import("ssd_macro.zig");
 pub const mapped = @import("mapped.zig");
 pub const model_weights = @import("model_weights.zig");
 pub const kv = @import("kv.zig");
@@ -62,6 +63,7 @@ pub const tail_target = @import("tail_target.zig");
 
 test {
     _ = fsr;
+    _ = @import("ssd_macro_test.zig");
     _ = @import("published_admission_test.zig");
     _ = tail_input;
     std.testing.refAllDecls(@This());
