@@ -107,13 +107,22 @@ pub fn affineSpecOf(rq: RawQuant, k: usize) !?AffineSpec {
     if (groups == 0 or groups > k) return error.InvalidCheckpoint;
     const gs_raw = k / groups;
     if (gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
+    if (k % groups != 0) return error.InvalidCheckpoint;
     const row_bytes = std.math.mul(usize, rq.n, 4) catch return error.InvalidCheckpoint;
+    if (w_t.bytes.len % row_bytes != 0) return error.InvalidCheckpoint;
     const w_words = w_t.bytes.len / row_bytes;
     const row_bits = std.math.mul(usize, w_words, 32) catch return error.InvalidCheckpoint;
+    if (row_bits % k != 0) return error.InvalidCheckpoint;
     const bits_raw = row_bits / k;
     if (bits_raw == 0 or bits_raw > 31) return error.InvalidCheckpoint;
     const need_sb = std.math.mul(usize, rq.n, groups) catch return error.InvalidCheckpoint;
     if ((try s.checkedElemCount()) < need_sb or (try b.checkedElemCount()) < need_sb) return error.InvalidCheckpoint;
+    // packAffineConcat copies these spans whole into a region affineByteSize sized from n, k, bits and gs alone.
+    if (s.dtype != b.dtype) return error.InvalidCheckpoint;
+    if (s.dtype != .bf16 and s.dtype != .f16 and s.dtype != .f32) return error.InvalidCheckpoint;
+    const sb_elem = SbDType.fromSt(s.dtype).elemBytes();
+    const sb_bytes = std.math.mul(usize, need_sb, sb_elem) catch return error.InvalidCheckpoint;
+    if (s.bytes.len != sb_bytes or b.bytes.len != sb_bytes) return error.InvalidCheckpoint;
     return .{ .bits = @intCast(bits_raw), .gs = @intCast(gs_raw), .sb_dtype = SbDType.fromSt(s.dtype) };
 }
 
@@ -373,4 +382,60 @@ pub fn packQkConcat(dst: [*]u8, srcs: []const RawQuant, total_n: usize, k: usize
     dispatch_apply_f(tiles, q, &job, packTileWorker);
     // Zero trailing slack block
     @memset(dst[tiles * groups * qk_block_bytes ..][0..qk_block_bytes], 0);
+}
+
+fn testTensor(bytes: []const u8, dtype: st.DType, rows: usize, cols: usize) st.Tensor {
+    return .{ .bytes = bytes, .dtype = dtype, .shape = .{ rows, cols, 0, 0, 0, 0 }, .rank = 2 };
+}
+
+fn expectAffineRefused(rq: RawQuant, k: usize) !void {
+    try std.testing.expectError(error.InvalidCheckpoint, affineSpecOf(rq, k));
+    try std.testing.expectError(error.InvalidCheckpoint, measureLinear(&.{rq}, rq.n, k, false));
+}
+
+test "affineSpecOf packs a valid source exactly into the region measureLinear sized" {
+    var region: [512]u8 = @splat(0xaa);
+    var codes: [2 * 16 * 4]u8 = @splat(1);
+    var sb: [2 * 2 * 4]u8 = @splat(2);
+    const s = testTensor(&sb, .f32, 2, 2);
+    const rq: RawQuant = .{ .w = testTensor(&codes, .u32, 2, 16), .s = s, .b = s, .n = 2 };
+    const spec = (try affineSpecOf(rq, 64)).?;
+    try std.testing.expectEqual(AffineSpec{ .bits = 8, .gs = 32, .sb_dtype = .f32 }, spec);
+    const measured = try measureLinear(&.{rq}, 2, 64, false);
+    try std.testing.expectEqual(@as(usize, 256), measured);
+    const buf: Buffer = .{ .id = undefined, .gpu_addr = 0, .ptr = &region, .len = region.len };
+    var off: usize = 0;
+    _ = packAffineConcat(buf, &off, &.{rq}, 2, 64, spec);
+    try std.testing.expectEqual(measured, off);
+    for (region[measured..]) |byte| try std.testing.expectEqual(@as(u8, 0xaa), byte);
+}
+
+test "affineSpecOf refuses spans packAffineConcat would copy past the measured region or misread" {
+    var codes: [2 * 8 * 4 + 4]u8 = @splat(0);
+    var sb: [64 * 4]u8 = @splat(0);
+    const s1 = testTensor(sb[0..4], .bf16, 2, 1);
+    // n = 2, k = 64, 4-bit g64: scales and biases declared [64, 1] hold 64 groups where the region has room for 2.
+    const tall = testTensor(sb[0..128], .bf16, 64, 1);
+    try expectAffineRefused(.{ .w = testTensor(codes[0..64], .u32, 2, 8), .s = tall, .b = tall, .n = 2 }, 64);
+    // Codes one word past two whole rows.
+    try expectAffineRefused(.{ .w = testTensor(&codes, .u32, 2, 8), .s = s1, .b = s1, .n = 2 }, 64);
+    // 255 words for k = 4096 is 1.99 bits a code: 1020 bytes copied into a 768-byte 1-bit layout.
+    var wide: [255 * 4]u8 = @splat(0);
+    const s64 = testTensor(sb[0..128], .bf16, 1, 64);
+    try expectAffineRefused(.{ .w = testTensor(&wide, .u32, 1, 255), .s = s64, .b = s64, .n = 1 }, 4096);
+    // bf16 scales with f32 biases: the packed layout has one scale dtype, so the f32 biases would be read as bf16.
+    const b1 = testTensor(sb[0..8], .f32, 2, 1);
+    try expectAffineRefused(.{ .w = testTensor(codes[0..64], .u32, 2, 8), .s = s1, .b = b1, .n = 2 }, 64);
+    try expectAffineRefused(.{ .w = testTensor(codes[0..64], .u32, 2, 8), .s = b1, .b = s1, .n = 2 }, 64);
+}
+
+test "affineSpecOf refuses scale dtypes and group counts the packed layout cannot describe" {
+    var codes: [2 * 8 * 4]u8 = @splat(0);
+    var sb: [2 * 48 * 2]u8 = @splat(0);
+    const w = testTensor(&codes, .u32, 2, 8);
+    const s_other = testTensor(sb[0..4], .other, 2, 1);
+    try expectAffineRefused(.{ .w = w, .s = s_other, .b = s_other, .n = 2 }, 64);
+    // 48 groups over k = 64 is no whole group size: affineByteSize would read 64 groups a row.
+    const s48 = testTensor(&sb, .bf16, 2, 48);
+    try expectAffineRefused(.{ .w = w, .s = s48, .b = s48, .n = 2 }, 64);
 }
