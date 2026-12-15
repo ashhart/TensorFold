@@ -117,4 +117,8 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const geometry_step = b.step("test-flashnext-geometry-host", "Flash Next's shape from a checkpoint config: today's compiled shapes and the 35B-A3B's own");
     geometry_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = geometry })).step);
     all.dependOn(geometry_step);
+    const kv8 = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/kv8_contract_test.zig"), .target = b.graph.host });
+    const kv8_step = b.step("test-flashnext-kv8-contract-host", "Flash Next qwen4_moe's opt-in e4m3 cache: layout, codec, estimate, refusals");
+    kv8_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kv8 })).step);
+    all.dependOn(kv8_step);
 }
