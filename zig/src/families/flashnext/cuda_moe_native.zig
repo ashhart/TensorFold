@@ -102,6 +102,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 return;
             }
+            if (native.int4) |*layer| return @import("cuda_int4_moe.zig").NS(S).run(self, native, layer, n, pairs, plan);
             const owned = &native.experts;
             // Last id is skipped by routed kernels; at one rank the opt-in leaves it out of the routed plan.
             const routed_only = self.k.forms.routed_plan and native.world == 1;

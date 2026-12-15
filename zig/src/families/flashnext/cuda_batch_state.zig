@@ -84,44 +84,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Which rows get the head: the last (a prompt), every row (a verify window or a round), or none.
         pub const Logits = enum { last, all, none };
 
-        /// A read-out's kept tensors (fn_back's HcKept): h, normed, v fp32, up, inject.
-        pub const HcKeep = struct { h: u64 = 0, normed: u64 = 0, v: u64 = 0, up: u64 = 0, inject: u64 = 0 };
-
-        /// A layer's kept tensors, row strides their own widths; 0 leaves one out.
-        pub const LayerKeep = struct {
-            /// DeltaNet: projection rows [rows, proj] and the conv history before the chunk.
-            proj: u64 = 0,
-            hist: u64 = 0,
-            /// The chain's end state goes here, the sequence's own left as before the chunk; 0: in place.
-            state_out: u64 = 0,
-            /// This layer's pending-row log and its control word (fn_late in flashnext_batch.cu); 0: none.
-            log: u64 = 0,
-            log_ctl: u64 = 0,
-            attn_hc: HcKeep = .{},
-            mlp_hc: HcKeep = .{},
-            /// The mixer's and MoE's branches [rows, dims] bf16 as the write-backs add them.
-            mix_branch: u64 = 0,
-            moe_branch: u64 = 0,
-            /// The MoE layer (fn_back's MoeKept): its input [rows, dims] bf16, experts and weights [rows, 11].
-            moe_x: u64 = 0,
-            moe_ids: u64 = 0,
-            moe_wts: u64 = 0,
-            /// Attention (fn_back's AttnKept): q|gate, k and v projections, and o_proj's input, bf16.
-            pq: u64 = 0,
-            pk: u64 = 0,
-            pv: u64 = 0,
-            gated: u64 = 0,
-        };
-
-        /// What a pass keeps: a drafted window's rollback (cuda_mtp.zig), or a trainer's.
-        pub const Keep = struct {
-            layers: [layers_n]LayerKeep = @splat(.{}),
-            mixer: HcKeep = .{},
-            loop: []const Keep = &.{}, // --loop-adapter: each extra pass's core DeltaNet rollback (cuda_loop_draft.zig)
-        };
-
-        /// A sequence of a training pass (Pass.spans): its first row and its rows.
-        pub const Span = struct { at: usize, rows: usize };
+        const keep = @import("cuda_batch_keep.zig").NS(S);
+        pub const HcKeep = keep.HcKeep;
+        pub const LayerKeep = keep.LayerKeep;
+        pub const Keep = keep.Keep;
+        pub const Span = keep.Span;
 
         /// Adds to a layer's fp32 MoE output `out` [rows, dims] before rounding.
         pub const MoeAdd = struct {
@@ -543,6 +510,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             mixer: HcW,
             head: Q4,
             screen: ?*const @import("cuda_head_screen.zig").NS(S).Screen = null, // TF_FLASHNEXT_HEAD_SCREEN
+            /// A GPTQ int4 head (cuda_int4_experts.zig); `head` is then empty and the readout runs int4.dense.
+            head_int4: ?@import("cuda").int4.Mat = null,
             ngram: *const ple.Ngram,
             /// The engine's own adds to the MoE outputs: a taught folder's pockets (null: none).
             pocket: ?MoeAdd = null,
