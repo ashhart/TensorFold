@@ -31,6 +31,8 @@ pub const load_policy = @import("load_policy.zig");
 pub const experimental = @import("experimental.zig");
 pub const process_resident = @import("process_resident.zig");
 pub const memory_policy = @import("memory_policy.zig");
+/// TF_METAL_IDLE_RESIDENCY_HOLD's startup gate, shared by the server and the native and direct CUDA starts.
+pub const metal_idle_hold = @import("environment_metal_idle_hold_rules.zig");
 pub const machine = @import("machine.zig");
 pub const working_set = @import("working_set.zig");
 pub const optional_libraries = @import("optional_libraries.zig");

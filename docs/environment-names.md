@@ -852,6 +852,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_LORA_ZERO_SKIP` | release, tool, test | other |
 | `TF_METAL4` | release, tool, test | other |
 | `TF_METAL4_TIMELINE` | release, tool, test | logs |
+| `TF_METAL_IDLE_RESIDENCY_HOLD` | release, tool, test | other |
 | `TF_MINIMAX_COPIES` | release, tool, test | other |
 | `TF_MINIMAX_GRAPHS` | release, tool, test | other |
 | `TF_MINIMAX_Q8_GROUPED` | release, tool, test | other |
