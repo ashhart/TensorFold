@@ -105,3 +105,28 @@ test "Metal runtime source registry: Dory prompt attention has a sliding ring fo
         for (st.prompt_row_tiers) |rows| try expectEvery(set, try dm.attentionSource(device, a, c, st.slidingRing(c.window, rows), true));
     }
 }
+
+test "Metal runtime source registry: the Qwen4 deferred DeltaNet replay library is emitted as its loader compiles it" {
+    const replay = @import("../src/families/qwen4/metal_gdn_replay.zig");
+    const Sha256 = std.crypto.hash.sha2.Sha256;
+    var want: [Sha256.digest_length]u8 = undefined;
+    Sha256.hash(replay.source, &want, .{});
+    for ([_]bool{ false, true }) |units| {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const set = try inventory.generate(arena.allocator(), units, if (units) 17 else 13);
+        var hits: usize = 0;
+        for (set.entries.items) |e| {
+            if (!std.mem.eql(u8, e.family, "qwen4") or !std.mem.eql(u8, e.name, "gdn-fast-replay")) continue;
+            hits += 1;
+            try t.expect(std.meta.eql(e.options, mtl.mlx()));
+            var got: [Sha256.digest_length]u8 = undefined;
+            Sha256.hash(e.text, &got, .{});
+            try t.expectEqualSlices(u8, &want, &got);
+            for ([_][]const u8{ "qwen4_gdn_step_split_deferred(", "qwen4_gdn_norm_gate(", "qwen4_gdn_replay_rows(" }) |name| {
+                try t.expectEqual(@as(usize, 1), std.mem.count(u8, e.text, try std.mem.concat(arena.allocator(), u8, &.{ "]] void ", name })));
+            }
+        }
+        try t.expectEqual(@as(usize, 1), hits);
+    }
+}
