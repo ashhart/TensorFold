@@ -362,6 +362,7 @@ const Fake = struct {
         c.paged = null;
         c.kv = .{ .d = d, .ptr = @intFromPtr(kv.ptr), .len = kv.len };
         c.state = .{ .d = d, .ptr = @intFromPtr(state.ptr), .len = state.len };
+        c.pieces = null; // one block: the walk reads it too
         return c;
     }
     fn bytesOf(b: cuda.DeviceBuffer) []u8 {
