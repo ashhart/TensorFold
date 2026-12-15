@@ -1,6 +1,9 @@
 const std = @import("std");
 const Conn = @import("http_conn.zig").Conn;
 
+/// Room for any f32 as `{d}` prints it: the longest over all 2^32 bit patterns is 48 bytes, as -0.(37 zeros)11754942.
+pub const gamma_text_bytes = 64;
+
 pub const Metadata = struct {
     enabled: bool,
     redraws: u8 = 0,
@@ -14,7 +17,7 @@ pub const Metadata = struct {
     pub fn add(m: Metadata, c: *Conn) !void {
         if (m.decoder) |d| try c.addHeader("X-Decoder", d);
         if (m.cfg_gamma) |gamma| {
-            var gamma_buf: [24]u8 = undefined;
+            var gamma_buf: [gamma_text_bytes]u8 = undefined;
             try c.addHeader("X-Cfg-Gamma", std.fmt.bufPrint(&gamma_buf, "{d}", .{gamma}) catch unreachable);
         }
         if (!m.enabled) return;

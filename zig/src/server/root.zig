@@ -63,6 +63,8 @@ test {
     _ = @import("embedding_service_test.zig");
     _ = @import("readout_service_test.zig");
     _ = @import("http_limits_test.zig");
+    _ = @import("http_deadline_test.zig");
+    _ = @import("speech_metadata_test.zig");
     _ = @import("env_defaults_test.zig");
     _ = @import("done_times_test.zig");
     _ = @import("unread_test.zig");
