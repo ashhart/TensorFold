@@ -25,6 +25,7 @@ fn check(comptime mtp: bool, id: i32, expected: anyerror, expect_upload: bool) !
     b.prefill = false;
     b.ids = 0;
     var st: state.State = undefined;
+    st.phase = .{};
     st.capacity = 1;
     st.pos = 0;
     st.base = 0;

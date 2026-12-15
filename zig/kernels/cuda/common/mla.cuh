@@ -366,7 +366,10 @@ __device__ __forceinline__ void rope(const __nv_bfloat16* x, int64_t xs, int64_t
   const __nv_bfloat16* src = x + r * xs + h * xh + 2 * i;
   const float x0 = bf(src[0]), x1 = bf(src[1]);
   float s, c;
-  sincosf(__fmul_rn(inv_freq[i], (float)((int64_t)pos[0] + r)), &s, &c);
+  if (__float_as_uint(inv_freq[0]) == 0xffc0de01u) {
+    const size_t at = 32 + (size_t)((int64_t)pos[0] + r) * 64 + 2 * i;
+    c = inv_freq[at]; s = inv_freq[at + 1];
+  } else sincosf(__fmul_rn(inv_freq[i], (float)((int64_t)pos[0] + r)), &s, &c);
   s = __fmul_rn(s, scale);  // YaRN's attention factor on cos and sin (exact at 1)
   c = __fmul_rn(c, scale);
   __nv_bfloat16* dst = out + r * os + h * oh + 2 * i;

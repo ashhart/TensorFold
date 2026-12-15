@@ -357,12 +357,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn upload(s: *Scratch, dst: u64, src: []const u8) !void {
                 try s.staging.?.upload(dst, src);
             }
-
             /// Marks `host` read once the stream reaches here.
             pub fn uploaded(s: *Scratch) !void {
                 if (s.staging) |*g| try g.fence();
             }
-
             /// The staged ids [n], positions [n] (in 16-byte rows), n-gram rows [n, dims] and their 32-group sums.
             pub fn hostIds(s: *const Scratch, n: usize) []i32 {
                 return @alignCast(std.mem.bytesAsSlice(i32, s.host.?.bytes[hostAt(s.cap)[0]..][0 .. n * 4]));
@@ -380,7 +378,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn hostXs(s: *const Scratch, n: usize) []f32 {
                 return @alignCast(std.mem.bytesAsSlice(f32, s.host.?.bytes[hostAt(s.cap)[3]..][0 .. n * (dims / 32) * 4]));
             }
-
             /// Bytes `alloc(cap)` takes on the device.
             pub fn bytes(cap: usize, z: Sizes) usize {
                 const head_rows = z.head_rows;
@@ -401,12 +398,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 n += cap * z.shared * 6 + cap * dims * 4;
                 n += sizes.moeActBytes(cap, z.slots) + (if (z.exl3) sizes.exl3Bytes(cap, z.slots) else 0) + (pairs + sizes.extraMoeRows(z.tp) * z.slots) * dims * 4 + cap * dims * 2;
                 n += cap * dims * 2 + cap * (dims / 32) * 4 + cap * wide * 2 + cap * dims * 2 + 4 * cap * dims * 4;
-                n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096;
+                n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096 + @import("cuda_phase.zig").NS(S).extraBytes();
                 n += (cap + sizes.extraMoeRows(z.tp)) * dims * 4 + cap * pocket_stride * 4;
                 n += cap * out_k * 4 + cap * dims * 6;
                 return n;
             }
-
             pub fn alloc(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, cap: usize, z: Sizes) !Scratch {
                 const head_rows = z.head_rows;
                 var s: Scratch = .{ .cap = cap, .head_rows = head_rows, .slots = z.slots };
@@ -491,8 +487,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.head_local = try s.add(gpa, d, head_rows * vocab);
                 var inv: [half]f32 = undefined;
                 for (&inv, 0..) |*o, i| o.* = @floatCast(std.math.pow(f64, 10_000_000.0, -@as(f64, @floatFromInt(i)) / @as(f64, half)));
-                s.inv = try s.add(gpa, d, half * 4);
-                try s.bufs.items[s.bufs.items.len - 1].uploadAsync(0, std.mem.sliceAsBytes(&inv), stream.handle);
+                if (try @import("cuda_phase.zig").NS(S).words(gpa, &inv)) |words| {
+                    defer gpa.free(words);
+                    s.inv = try s.add(gpa, d, words.len * 4);
+                    try s.bufs.items[s.bufs.items.len - 1].upload(0, std.mem.sliceAsBytes(words));
+                } else {
+                    s.inv = try s.add(gpa, d, half * 4);
+                    try s.bufs.items[s.bufs.items.len - 1].uploadAsync(0, std.mem.sliceAsBytes(&inv), stream.handle);
+                }
                 s.dummy = try s.add(gpa, d, 4096);
                 try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
                 try stream.synchronize();
@@ -501,7 +503,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (shared.on()) s.side = try shared.Side.init(d); // last: a refused allocation above never makes a stream
                 return s;
             }
-
             pub fn free(s: *Scratch, gpa: std.mem.Allocator) void {
                 if (s.staging) |*g| {
                     // no queued upload may still read `host`; a failed wait lost the context
@@ -515,7 +516,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.* = undefined;
             }
         };
-
         /// A sequence's state the pass reads and leaves as the row-by-row path would.
         pub const SeqState = struct {
             /// The sequence's generation (Seq.gen), for graph keys; 0 for the draft head's own views.
@@ -537,12 +537,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// The attention caches' pages (pt 0: kc, vc, ikc and pooled are contiguous rows).
             pg: @import("cuda_glue.zig").NS(S).Pg = .{},
         };
-
         pub const scoreStride = sizes.scoreStride;
         pub const scoreBytes = sizes.scoreBytes;
         /// One stream's rows in a shared pass, and its window's rollback, taps and scores.
         pub const Lane = struct { seq: SeqState, pos: usize, rows: usize = 1, keep: ?*const Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0 };
-
         /// The engine's resident weights the pass reads.
         pub const Model = struct {
             collective: ?*@import("cuda_collective.zig").NS(S).Collective = null,
@@ -559,7 +557,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// --loop-adapter's overlay, folded for its passes (null: the stock layer order).
             loop: ?*@import("cuda_loop_state.zig").Loop = null,
         };
-
         /// The rows' n-gram embeddings, gathered on a host thread while the GPU embeds and runs layer 0.
         pub const Gather = struct {
             ngram: *const ple.Ngram,
@@ -572,7 +569,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             io: std.Io,
             /// A round's rows, each gathered after its own stream's history (empty: every row after `history`).
             lanes: []const Lane = &.{},
-
             pub fn main(g: *Gather) void {
                 const t0 = std.Io.Clock.awake.now(g.io).toNanoseconds();
                 defer g.ns = std.Io.Clock.awake.now(g.io).toNanoseconds() - t0;
@@ -593,7 +589,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             }
         };
-
         pub const Pg = @import("cuda_glue.zig").NS(S).Pg;
     };
 }

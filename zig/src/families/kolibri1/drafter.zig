@@ -43,6 +43,7 @@ fn growSlots(gpa: std.mem.Allocator, free: *[]bool, n: usize) !void {
 
 pub const Drafter = struct {
     gpa: std.mem.Allocator,
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     io: std.Io,
     kb: *be.Kolibri,
     act: cuda.act_rows.ActRows,
@@ -157,6 +158,7 @@ pub const Drafter = struct {
     }
 
     fn freeWeights(x: *Drafter) void {
+        x.phase.deinit();
         for (x.buffers.items) |*b| b.free();
         x.buffers.deinit(x.gpa);
         x.gpa.free(x.layers);
@@ -202,6 +204,7 @@ pub const Drafter = struct {
         }
         const inv = try a.alloc(f32, c.drafter.head_dim / 2);
         core.rope_freq.inverseFrequencies(c.drafter.theta, c.drafter.head_dim, inv);
+        x.phase = try @TypeOf(x.phase).initTagged(x.gpa, x.kb.d, x.kb.m.context + chain, c.drafter.head_dim, c.drafter.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         // the head's rows for the draft vocabulary, gathered on the device from the target's head
         const ids = try a.alloc(i32, x.vocab.len);
         for (ids, x.vocab) |*o, v| o.* = @intCast(v);
@@ -219,7 +222,7 @@ pub const Drafter = struct {
             .fc = try x.put(try bf.rows(a, &.{try L.get(&f, a, names, "fc.weight")})),
             .layers = x.layers,
             .out_norm = try x.put(try bf.norm(a, try L.get(&f, a, names, "out_norm.w"))),
-            .inv = try x.put(std.mem.sliceAsBytes(inv)),
+            .inv = if (x.phase.ptr() != 0) x.phase.ptr() else try x.put(std.mem.sliceAsBytes(inv)),
             .embed = x.kb.m.w.embed,
             .head = slice.ptr,
         };

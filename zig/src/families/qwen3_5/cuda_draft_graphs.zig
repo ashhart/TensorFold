@@ -91,9 +91,9 @@ fn rowsArgs(d: anytype, ring: u64, start: u64, rows: usize, rs: []const u32) str
     return .{ ring, @as(c_int, @intCast(d.e.tapRows())), @as(c_longlong, @intCast(start)), tapRows(d, rows, rs), @as(c_int, @intCast(d.c.n_taps * d.c.hidden)), d.taps_in };
 }
 
-fn ropeArgs(d: anytype, w: u64, start: u64) struct { u64, u64, u64, c_int, c_int, c_longlong, @TypeOf(d.c.eps), @TypeOf(d.c.theta) } {
+fn ropeArgs(d: anytype, w: u64, start: u64) struct { u64, u64, u64, c_int, c_int, c_longlong, @TypeOf(d.c.eps), @TypeOf(d.c.theta), u64 } {
     const heads = d.c.kv_heads;
-    return .{ d.kabs, w, d.kn, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * d.c.head_dim)), @as(c_longlong, @intCast(start)), d.c.eps, d.c.theta };
+    return .{ d.kabs, w, d.kn, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * d.c.head_dim)), @as(c_longlong, @intCast(start)), d.c.eps, d.c.theta, @import("cuda_draft_support.zig").phaseWords(d) };
 }
 
 fn ringArgs(d: anytype, ctx: anytype, layer: usize, start: u64) struct { u64, u64, u64, u64, c_int, c_longlong, c_int } {

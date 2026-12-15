@@ -51,6 +51,7 @@ pub const Copies = struct {
     }
 
     pub fn prepareOpt(c: *Copies, device: mtl.Device, checkpoint: *core.checkpoint_metal.Checkpoint, cfg: @import("dflash").config.Config) !void {
+        if (try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false)) return;
         c.opt = try @import("metal_dflash_opt.zig").Opt.init(c.gpa, device, checkpoint, cfg);
     }
 

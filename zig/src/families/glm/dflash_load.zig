@@ -170,6 +170,8 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: anytype, dir: []const u8, ran
     const dr = try gpa.create(Drafter);
     errdefer gpa.destroy(dr);
     dr.* = .{ .checkpoint_digest = checkpoint_digest, .bits = bits, .gpa = gpa, .d = d, .module = module, .k = try df.Kernels.load(module), .weights = wbuf, .split = split, .ff = ff, .rank = rank, .world = world, .tap_rows = df.tapRows(e.bp.rows) };
+    dr.phase = try @TypeOf(dr.phase).init(gpa, d, e.capacity + df.BLOCK, 128, df.THETA, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+    errdefer dr.phase.deinit();
     defer @import("cuda_load_owner.zig").drain(e.stream, d);
     var nb: [4][96]u8 = undefined;
     for (&dr.layers, 0..) |*lw, i| {

@@ -183,7 +183,9 @@ extern "C" __global__ void __launch_bounds__(256)
         const float x0 = __bfloat162float(src[512 + 2 * t]);
         const float x1 = __bfloat162float(src[512 + 2 * t + 1]);
         float sv, cv;
-        sincosf(static_cast<float>(p) * freqs[t], &sv, &cv);
+        if (__float_as_uint(freqs[0]) == 0xffc0de01u) {
+            const size_t at = 32 + (size_t)(p) * 64 + 2 * t; cv = freqs[at]; sv = freqs[at + 1];
+        } else sincosf(static_cast<float>(p) * freqs[t], &sv, &cv);
         const float c = __bfloat162float(__float2bfloat16_rn(cv));
         const float s = __bfloat162float(__float2bfloat16_rn(sv));
         dst[512 + 2 * t] = __float2bfloat16_rn(x0 * c - x1 * s);
@@ -200,7 +202,9 @@ extern "C" __global__ void __launch_bounds__(32)
     const __nv_bfloat16* src = x + r * xs + h * xh + 2 * i;
     const float x0 = __bfloat162float(src[0]), x1 = __bfloat162float(src[1]);
     float sv, cv;
-    sincosf(static_cast<float>(pos[r]) * inv_freq[i], &sv, &cv);
+    if (__float_as_uint(inv_freq[0]) == 0xffc0de01u) {
+            const size_t at = 32 + (size_t)(pos[r]) * 64 + 2 * i; cv = inv_freq[at]; sv = inv_freq[at + 1];
+        } else sincosf(static_cast<float>(pos[r]) * inv_freq[i], &sv, &cv);
     const float c = __bfloat162float(__float2bfloat16_rn(cv));
     const float s = __bfloat162float(__float2bfloat16_rn(sv));
     __nv_bfloat16* dst = out + r * os + h * oh + 2 * i;
@@ -293,7 +297,9 @@ __device__ __forceinline__ void kv_write_bf16_body(const __nv_bfloat16* __restri
         const float x0 = __bfloat162float(src[512 + 2 * t]);
         const float x1 = __bfloat162float(src[512 + 2 * t + 1]);
         float sv, cv;
-        sincosf(static_cast<float>(rp) * freqs[t], &sv, &cv);
+        if (__float_as_uint(freqs[0]) == 0xffc0de01u) {
+            const size_t at = 32 + (size_t)(rp) * 64 + 2 * t; cv = freqs[at]; sv = freqs[at + 1];
+        } else sincosf(static_cast<float>(rp) * freqs[t], &sv, &cv);
         const float c = __bfloat162float(__float2bfloat16_rn(cv));
         const float s = __bfloat162float(__float2bfloat16_rn(sv));
         dst[512 + 2 * t] = __float2bfloat16_rn(x0 * c - x1 * s);
@@ -347,7 +353,9 @@ extern "C" __global__ void __launch_bounds__(32)
     const __nv_bfloat16* src = x + r * xs + h * xh + 2 * i;
     const float x0 = __bfloat162float(src[0]), x1 = __bfloat162float(src[1]);
     float sv, cv;
-    sincosf(static_cast<float>(rp) * inv_freq[i], &sv, &cv);
+    if (__float_as_uint(inv_freq[0]) == 0xffc0de01u) {
+            const size_t at = 32 + (size_t)(rp) * 64 + 2 * i; cv = inv_freq[at]; sv = inv_freq[at + 1];
+        } else sincosf(static_cast<float>(rp) * inv_freq[i], &sv, &cv);
     const float c = __bfloat162float(__float2bfloat16_rn(cv));
     const float s = __bfloat162float(__float2bfloat16_rn(sv));
     __nv_bfloat16* dst = out + r * os + h * oh + 2 * i;

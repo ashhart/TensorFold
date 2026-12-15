@@ -28,7 +28,9 @@ __device__ __forceinline__ float rope(float xn, float xpn, int d, int half, int 
     if (d >= 2 * half) return xn;
     const int i = d < half ? d : d - half;
     float s, c;
-    sincosf(__fmul_rn(static_cast<float>(pos), inv[i]), &s, &c);
+    if (__float_as_uint(inv[0]) == 0xffc0de01u) {
+        const size_t at = half + (size_t)pos * (2 * half) + 2 * i; c = inv[at]; s = inv[at + 1];
+    } else sincosf(__fmul_rn(static_cast<float>(pos), inv[i]), &s, &c);
     return d < half ? __fsub_rn(__fmul_rn(xn, c), __fmul_rn(xpn, s)) : __fadd_rn(__fmul_rn(xpn, s), __fmul_rn(xn, c));
 }
 

@@ -344,6 +344,8 @@ pub fn initWith(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: 
     errdefer gpa.destroy(d);
     d.* = .{ .gpa = gpa, .target = target, .config = config, .checkpoint = ck.Checkpoint.init(gpa), .w = undefined, .pipes = undefined, .vocab = target.config.text.unpadded_vocab };
     errdefer d.checkpoint.deinit();
+    d.phase = try @TypeOf(d.phase).init(gpa, device, 1048576 + max_block, 128, config.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+    errdefer d.phase.deinit();
     const c = &d.config;
     const tc = &target.config.text;
     if (c.hidden != tc.hidden) return error.DFlash2ForAnotherTarget;
@@ -455,7 +457,7 @@ pub fn initWith(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: 
         std.log.info("inkling2 DFlash2: draft head in MLX affine 4-bit group 64", .{});
     }
     errdefer if (d.q8_head) |*qh| qh.deinit();
-    if (prof.df2_fuse_ops) {
+    if (prof.df2_fuse_ops and d.phase.buffer == null) {
         d.fuse_ops = try df2_fuse.State.loadWithOpts(device, c.hidden, prof.df2_q4_8kb, prof.df2_fast_hold);
         if (d.fuse_ops != null) {
             std.log.info("inkling2 DFlash2: fused Q4 ops enabled (fast_hold={}, q4_8kb={})", .{ prof.df2_fast_hold, prof.df2_q4_8kb });

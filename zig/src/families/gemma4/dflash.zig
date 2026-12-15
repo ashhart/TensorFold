@@ -106,7 +106,7 @@ pub const Drafter = struct {
         const c = &d.config;
         d.w = try dw.load(gpa, target.device, io, dir, c, target.config.geo);
         errdefer d.w.deinit(gpa);
-        d.ops = try ops.Ops.init(target.device);
+        d.ops = try ops.Ops.initPhase(gpa, target.device, options.capacity + 512, c.head_dim, c.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         errdefer d.ops.deinit();
         const keys_max = @max(options.capacity + block_rows, c.window - 1 + block_rows);
         d.attention = try attention.Attention.init(gpa, target.device, .{ .query_heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .capacity = keys_max, .output = .bf16 });

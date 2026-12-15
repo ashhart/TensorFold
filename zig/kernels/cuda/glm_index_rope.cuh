@@ -10,7 +10,9 @@ namespace glm_rope {
 
 // Sine and cosine of pair i's angle pos inv[i], out of line: one copy of sincosf's large-angle path, not one a site.
 static __device__ __noinline__ void turn(int64_t pos, const float* inv, int i, float* s, float* c) {
-  sincosf(__fmul_rn((float)pos, inv[i]), s, c);
+  if (__float_as_uint(inv[0]) == 0xffc0de01u) {
+    const size_t at = 32 + (size_t)pos * 64 + 2 * i; *c = inv[at]; *s = inv[at + 1];
+  } else sincosf(__fmul_rn((float)pos, inv[i]), s, c);
 }
 
 // A pair turned by (s, c): (x0 c - x1 s, x1 c + x0 s).

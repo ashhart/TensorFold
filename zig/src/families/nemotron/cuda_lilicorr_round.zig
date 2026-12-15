@@ -137,8 +137,8 @@ pub fn forward(d: *Draft, items: []const Hold, contexts: []const *Ctx) !void {
         }
 
         // Norm rope batch for q (heads) and k (kv_heads)
-        try run(d.e, d.fns.norm_rope_batch, .{ B * c.heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.qraw, l.q_norm, d.q, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.heads * c.head_dim)), d.segments, @as(c_int, @intCast(c.block)), c.eps, c.theta, f32acc() });
-        try run(d.e, d.fns.norm_rope_batch, .{ B * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.kraw, l.k_norm, d.kb, @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.kv_heads * c.head_dim)), d.segments, @as(c_int, @intCast(c.block)), c.eps, c.theta, f32acc() });
+        try run(d.e, d.fns.norm_rope_batch, .{ B * c.heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.qraw, l.q_norm, d.q, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.heads * c.head_dim)), d.segments, @as(c_int, @intCast(c.block)), c.eps, c.theta, f32acc(), d.phase.ptr() });
+        try run(d.e, d.fns.norm_rope_batch, .{ B * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.kraw, l.k_norm, d.kb, @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.kv_heads * c.head_dim)), d.segments, @as(c_int, @intCast(c.block)), c.eps, c.theta, f32acc(), d.phase.ptr() });
 
         // Attention: attn_partial then attn_merge (span-gated: zero contribution while closed)
         if (span_open) {

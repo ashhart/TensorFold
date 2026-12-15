@@ -22,6 +22,7 @@ pub const Head = struct {
     glue: *const ops.Kernels,
     d: *const cuda.Driver,
     cap: usize,
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     fused: u64 = 0,
     ctx_kv: u64 = 0,
@@ -85,6 +86,7 @@ pub const Head = struct {
         const cap = std.math.add(usize, context, T) catch return error.DSparkHoldGeometry;
         var h: Head = .{ .gpa = gpa, .w = w, .k = k, .glue = glue, .t = t, .d = d, .cap = cap };
         errdefer h.deinit(gpa);
+        h.phase = try @import("rope_freq").phase.device.CudaTable(cuda).init(gpa, d, cap, 128, 1e6, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         const batch = max_streams * T;
         var partial: usize = t.lane.partBytes(max_streams, t.unembed);
         for (w.proj) |p| for ([_]cuda.qmmf.Weight{ p.qkv, p.ctx_kv, p.o, p.gu, p.down }) |weight| {
@@ -115,6 +117,7 @@ pub const Head = struct {
     }
 
     pub fn deinit(h: *Head, gpa: std.mem.Allocator) void {
+        h.phase.deinit();
         if (h.po_buf) |*b| b.free();
         if (h.pml_buf) |*b| b.free();
         h.po_buf = null;
@@ -157,6 +160,7 @@ pub const Head = struct {
                     .pos0 = @intCast(start + at),
                     .eps = 1e-6,
                     .theta = 1e6,
+                    .phase_words = h.phase.ptr(),
                 }, count);
             }
         }
@@ -214,6 +218,7 @@ pub const Head = struct {
                 .pos0 = 0,
                 .eps = 1e-6,
                 .theta = 1e6,
+                .phase_words = h.phase.ptr(),
             }, tab, row_ids, layer);
             var maxc: usize = 1;
             for (table[0..n]) |item| maxc = @max(maxc, dsp.chunks(@intCast(item.lo[layer]), @intCast(item.p + T - 1)));

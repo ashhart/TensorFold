@@ -239,7 +239,7 @@ fn bind(e: mtl.ComputeEncoder, refs: anytype) void {
 /// The prompt kernel's threads a group: eight simdgroups, both kernels (attention_prompt*.metal's SG = 8).
 const prompt_threads = 256;
 /// M-RoPE planes are `plane` rows apart; explicit key pitches are strided, and loop-only K/V stays separate.
-pub const Preprocess = struct { qg: Ref, mixed: Ref, q_gain: Ref, k_gain: Ref, norm_q: Ref, norm_k: Ref, query: Ref, rotated_key: Ref, positions: Ref, rows: u32, eps: f32, theta: f64, h_end: u32 = 0, w_end: u32 = 0, plane: u32 = 0, geometry: planning.Geometry = .{}, key_row_stride: u32 = 0, shift: bool = false, rope: @import("yarn.zig").Rope = .plain, key: ?Ref = null, value: ?Ref = null };
+pub const Preprocess = struct { qg: Ref, mixed: Ref, q_gain: Ref, k_gain: Ref, norm_q: Ref, norm_k: Ref, query: Ref, rotated_key: Ref, positions: Ref, rows: u32, eps: f32, theta: f64, h_end: u32 = 0, w_end: u32 = 0, plane: u32 = 0, geometry: planning.Geometry = .{}, key_row_stride: u32 = 0, shift: bool = false, rope: @import("yarn.zig").Rope = .plain, key: ?Ref = null, value: ?Ref = null, phase_words: ?mtl.Buffer = null };
 pub const Attention = struct {
     profiler: ?*profile.Trace = null,
     prefix: [32]mtl.Pipeline, // q27_attn_prefix_1 to _16, then q27_attn_prefix_masked_1 to _16
@@ -299,7 +299,7 @@ pub const Attention = struct {
         var timing = profile.begin(a.profiler, input_encoder, .attention_prepare);
         errdefer timing.cancel();
         const e = timing.encoder;
-        const legacy_prepare = p.key != null or p.shift or switch (p.rope) {
+        const legacy_prepare = p.phase_words != null or p.key != null or p.shift or switch (p.rope) {
             .plain => false,
             .yarn => true,
         };
@@ -317,6 +317,8 @@ pub const Attention = struct {
             e.barrier();
             for ([_]struct { x: Ref, y: Ref, heads: u32 }{ .{ .x = p.norm_q, .y = p.query, .heads = g.heads }, .{ .x = p.norm_k, .y = p.rotated_key, .heads = g.kv_heads } }) |r| {
                 e.setPipeline(a.io[8]);
+                e.setBuffer(p.phase_words orelse p.qg.buffer, 0, 29);
+                e.setValue(@as(u32, @intFromBool(p.phase_words != null)), 30);
                 bind(e, .{ r.x, p.positions });
                 e.setValue(p.rope.apply(.{ .width = g.dim, .heads = r.heads, .rows = p.rows, .rotary = g.rotary, .activation = .bf16, .theta = @floatCast(p.theta), .h_end = p.h_end, .w_end = p.w_end, .plane = p.plane }), 2);
                 e.setBuffer(r.y.buffer, r.y.offset, 3);
@@ -365,7 +367,7 @@ pub const Attention = struct {
         var timing = profile.begin(a.profiler, input_encoder, .attention_prepare);
         errdefer timing.cancel();
         const e = timing.encoder;
-        const legacy_prepare = p.key != null or p.shift or switch (p.rope) {
+        const legacy_prepare = p.phase_words != null or p.key != null or p.shift or switch (p.rope) {
             .plain => false,
             .yarn => true,
         };
@@ -377,6 +379,8 @@ pub const Attention = struct {
             e.dispatchGroups(mtl.Size.of(p.rows * pg.kv_heads, 1, 1), mtl.Size.of(64, 1, 1));
             e.barrier();
             e.setPipeline(a.io[8]);
+            e.setBuffer(p.phase_words orelse p.qg.buffer, 0, 29);
+            e.setValue(@as(u32, @intFromBool(p.phase_words != null)), 30);
             bind(e, .{ p.norm_k, p.positions });
             e.setValue(p.rope.apply(.{ .width = pg.dim, .heads = pg.kv_heads, .rows = p.rows, .rotary = pg.rotary, .activation = .bf16, .theta = @floatCast(p.theta), .h_end = p.h_end, .w_end = p.w_end, .plane = p.plane }), 2);
             e.setBuffer(p.rotated_key.buffer, p.rotated_key.offset, 3);
@@ -405,7 +409,7 @@ pub const Attention = struct {
             try a.preprocess(e, p);
             return a.encodeContiguousSums(e, scratch, binding, plan, p.query, p.rotated_key, p.value.?, out, caches, gate, prompt, split, out_sums);
         }
-        if (p.shift or std.meta.activeTag(p.rope) != .plain or !@import("attention_prepare.zig").direct(a.units, plan.fused)) {
+        if (p.phase_words != null or p.shift or std.meta.activeTag(p.rope) != .plain or !@import("attention_prepare.zig").direct(a.units, plan.fused)) {
             try a.preprocess(e, p);
             return a.encodeSums(e, scratch, binding, plan, p.query, p.rotated_key, p.mixed, out, caches, gate, prompt, split, out_sums);
         }

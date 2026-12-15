@@ -140,8 +140,8 @@ pub fn deviceBodyFixtureAB(gpa: std.mem.Allocator, io: std.Io, d: *Draft, fix_di
         try projDense(d, l.q, d.xin, d.qraw, B);
         try projDense(d, l.k, d.xin, d.kraw, B);
         try projDense(d, l.v, d.xin, d.vb, B);
-        try run(d.e, d.fns.norm_rope_batch, .{ B * c.heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.qraw, l.q_norm, d.q, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.heads * c.head_dim)), d.segments, @as(c_int, @intCast(c.block)), c.eps, c.theta, f32acc() });
-        try run(d.e, d.fns.norm_rope_batch, .{ B * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.kraw, l.k_norm, d.kb, @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.kv_heads * c.head_dim)), d.segments, @as(c_int, @intCast(c.block)), c.eps, c.theta, f32acc() });
+        try run(d.e, d.fns.norm_rope_batch, .{ B * c.heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.qraw, l.q_norm, d.q, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.heads * c.head_dim)), d.segments, @as(c_int, @intCast(c.block)), c.eps, c.theta, f32acc(), d.phase.ptr() });
+        try run(d.e, d.fns.norm_rope_batch, .{ B * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.kraw, l.k_norm, d.kb, @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.kv_heads * c.head_dim)), d.segments, @as(c_int, @intCast(c.block)), c.eps, c.theta, f32acc(), d.phase.ptr() });
         _ = try bodyGateStage(d, io, fix_dir, d.q, B, c.qWidth(), 2e-2 + 2.5e-2 * @as(f32, @floatFromInt(i)), "L{d}_q_roped.f32", .{i}, null);
         _ = try bodyGateStage(d, io, fix_dir, d.kb, B, c.kvWidth(), 2e-2 + 2.5e-2 * @as(f32, @floatFromInt(i)), "L{d}_k_roped.f32", .{i}, null);
         _ = try bodyGateStage(d, io, fix_dir, d.vb, B, c.kvWidth(), 2e-2 + 2.5e-2 * @as(f32, @floatFromInt(i)), "L{d}_v.f32", .{i}, null);

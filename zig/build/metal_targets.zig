@@ -39,6 +39,7 @@ pub fn metallib(b: *std.Build, name: []const u8, sources: []const []const u8, fl
     const link = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metallib", "-o" });
     const out = link.addOutputFileArg(b.fmt("{s}.metallib", .{name}));
     for (sources) |src| {
+        @import("drafter_math.zig").metal(b, src, flags);
         const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         cc.addArgs(flags);
         cc.addArg("-c");
@@ -53,6 +54,7 @@ pub fn kimiMetallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath
     const link = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metallib", "-o" });
     const out = link.addOutputFileArg("kimi.metallib");
     for (kimi_kernels) |name| {
+        @import("drafter_math.zig").metal(b, b.fmt("{s}/{s}", .{ kimi_dir, name }), flags);
         const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         cc.addArgs(flags);
         cc.addPrefixedDirectoryArg("-I", b.path(kimi_dir));

@@ -39,6 +39,7 @@ pub const Context = struct {
 
 pub const Draft = struct {
     gpa: std.mem.Allocator,
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     m: *model.Model,
     w: *const weights.Draft,
     /// A block's rows: the pending token, then noise tokens (dspark_block_size); the drafts are as many.
@@ -87,6 +88,7 @@ pub const Draft = struct {
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         var x: Draft = .{ .gpa = gpa, .m = m, .w = w, .rows = rows, .part = 0, .fold_scale = 0, .proj = 0, .mx = 0, .kv = 0, .kvn = 0, .tok = 0, .cnt = 0, .parts = undefined, .ev = 0, .bias = 0, .picks = 0, .tok_host = &.{}, .cnt_host = &.{}, .picks_host = &.{}, .head = &.{} };
         errdefer x.deinit();
+        x.phase = try @TypeOf(x.phase).initTagged(gpa, m.d, m.store.positions + rows, 64, c.rope.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         x.fold_scale = try x.keep(try DeviceBuffer.fromHost(m.d, std.mem.asBytes(&w.fold_scale)));
         const lane = &m.k.lane;
         var most = @max(lane.partBytes(window, w.proj), lane.partBytes(rows, m.w.head), lane.partBytes(1, w.w2));
@@ -116,6 +118,7 @@ pub const Draft = struct {
     }
 
     pub fn deinit(x: *Draft) void {
+        x.phase.deinit();
         for (x.buffers.items) |*b| b.free();
         x.buffers.deinit(x.gpa);
         x.gpa.free(x.tok_host);
@@ -154,7 +157,7 @@ pub const Draft = struct {
                 if (pc.n == 0) continue;
                 const at = x.store(ctx, i) + pc.at * hd * 2;
                 try k.copy2d(s, x.kvn + pc.off * hd * 2, pc.n * hd * 2, at, pc.n * hd * 2, pc.n * hd * 2, 1);
-                try k.mla.rope(s, .{ .x = at + hca.nope * 2, .x_row = hd, .x_head = 0, .out = at + hca.nope * 2, .o_row = hd, .o_head = 0 }, pc.n, 1, m.posv + (p0 + pc.off) * 4, m.inv, 1);
+                try k.mla.rope(s, .{ .x = at + hca.nope * 2, .x_row = hd, .x_head = 0, .out = at + hca.nope * 2, .o_row = hd, .o_head = 0 }, pc.n, 1, m.posv + (p0 + pc.off) * 4, if (x.phase.ptr() != 0) x.phase.ptr() else m.inv, 1);
             }
         }
     }
@@ -202,7 +205,7 @@ pub const Draft = struct {
             }
             const a = &wl.attention.hca;
             var b = m.hb;
-            b.store, b.pos, b.tok, b.cnt, b.freq, b.parts = .{ x.store(ctx, i), m.posv + q0 * 4, x.tok, x.cnt, m.inv, x.parts };
+            b.store, b.pos, b.tok, b.cnt, b.freq, b.parts = .{ x.store(ctx, i), m.posv + q0 * 4, x.tok, x.cnt, if (x.phase.ptr() != 0) x.phase.ptr() else m.inv, x.parts };
             // q's and kv's down projections and norms; the block's keys at its rows after the window's, turned
             try k.mm(s, m.h, hidden, n, a.q_down, b.qr, .bf16);
             try k.mm(s, m.h, hidden, n, a.kv, b.kv, .bf16);

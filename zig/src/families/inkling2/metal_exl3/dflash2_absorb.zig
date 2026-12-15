@@ -56,7 +56,7 @@ pub fn absorbRows(d: *const Drafter, e: mtl.ComputeEncoder, l: *const Lane, src:
     d.projectSlot(e, df2_q8.Slot.ctx_kv, d.w.ctx_kv, at(d.buf("hctx"), 0), at(d.buf("kv"), 0), rows);
     for (0..c.layers) |i| {
         const pa = PArgs{ .rows = @intCast(rows), .heads = 0, .kv_heads = c.kv_heads, .pos0 = @intCast(p0), .stride = c.layers * 2 * kvw, .q_off = 0, .k_off = @intCast(i * 2 * kvw), .v_off = @intCast(i * 2 * kvw + kvw), .ring = c.ring(), .eps = c.eps, .theta = c.theta };
-        glue(e, d.pipe(.prep), pa, &.{ b(d.buf("kv")), t(d.w.layers[i].q_norm), t(d.w.layers[i].k_norm), A, b(d.buf("q")), b(l.k[i]), b(l.v[i]) }, .{ c.kv_heads, rows, 1 }, .{ 32, 1, 1 });
+        d.phasePrep(e, pa, &.{ b(d.buf("kv")), t(d.w.layers[i].q_norm), t(d.w.layers[i].k_norm), A, b(d.buf("q")), b(l.k[i]), b(l.v[i]) }, .{ c.kv_heads, rows, 1 }, .{ 32, 1, 1 });
     }
 }
 

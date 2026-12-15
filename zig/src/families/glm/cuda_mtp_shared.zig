@@ -65,11 +65,16 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
         try dsa_block.prepare(f.set(), f.stream, a, b.dsa, b.normed, D, n, sparse_any);
         const dk: dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops() };
         for (r.segs) |g| {
+            var exact_layer = a;
+            if (g.st.phase.ptr() != 0) {
+                exact_layer.rope_inv = g.st.phase.ptr();
+                exact_layer.index.geom.inv = g.st.phase.ptr();
+            }
             if (propose and g.propose) {
                 const nch = @min(latent.chunksFor(g.st.mtp_len + g.rows), b.nch);
-                try dsa_block.attend(dk, f.stream, a, g.st.mtp_caches, b.dsa, g.row0, g.rows, g.st.mtp_pos_dev, g.st.mtp_len, nch, b.part_rows);
+                try dsa_block.attend(dk, f.stream, exact_layer, g.st.mtp_caches, b.dsa, g.row0, g.rows, g.st.mtp_pos_dev, g.st.mtp_len, nch, b.part_rows);
             } else {
-                try dsa_block.writeKeysAt(dk, f.stream, a, g.st.mtp_caches, b.dsa, g.row0, g.rows, g.st.mtp_pos_dev);
+                try dsa_block.writeKeysAt(dk, f.stream, exact_layer, g.st.mtp_caches, b.dsa, g.row0, g.rows, g.st.mtp_pos_dev);
                 if (g.row0 < prop_rows) try f.d.check(f.d.api.cuMemsetD8Async(b.dsa.ol + g.row0 * a.heads * a.lw * 2, 0, g.rows * a.heads * a.lw * 2, f.stream.handle), "cuMemsetD8Async");
             }
         }

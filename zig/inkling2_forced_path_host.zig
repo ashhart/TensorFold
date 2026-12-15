@@ -315,6 +315,7 @@ fn exl3Rows(value: ?[]const u8) !void {
 }
 
 fn runHost(sw: generated.Switch) !void {
+    if (std.mem.eql(u8, sw.host, "phase-exact-table")) return each(sw, @import("forced_draft_phase_host.zig").check);
     if (std.mem.eql(u8, sw.host, "attention-path")) return each(sw, attentionPath);
     if (std.mem.eql(u8, sw.host, "attention-segments")) return each(sw, attentionSegments);
     if (std.mem.eql(u8, sw.host, "cuda-attention-partials")) return each(sw, cudaPartials);
@@ -407,8 +408,8 @@ test "every generated Inkling selector and alternative is covered or explicitly 
             host_count += 1;
         }
     };
-    try t.expectEqual(@as(usize, 44), inkling_count);
-    try t.expectEqual(@as(usize, 15), host_count);
+    try t.expectEqual(@as(usize, 45), inkling_count);
+    try t.expectEqual(@as(usize, 16), host_count);
     try t.expectEqual(@as(usize, 29), device_count);
 }
 

@@ -222,6 +222,7 @@ fn blocks(n: usize) u32 {
 /// ricursive_tp2_draft.cu's functions and their launches on one stream.
 pub const Kernels = struct {
     mod: cuda.Module,
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     f: struct { gather: cuda.Function, rms: cuda.Function, conv_in: cuda.Function, conv_out: cuda.Function, heads: cuda.Function, kv_put: cuda.Function, f2b: cuda.Function, silu: cuda.Function, embed: cuda.Function, attn: cuda.Function, merge: cuda.Function, topk: cuda.Function },
 
     pub fn load(d: *const cuda.Driver) !Kernels {
@@ -233,6 +234,7 @@ pub const Kernels = struct {
     }
 
     pub fn unload(k: *Kernels) void {
+        k.phase.deinit();
         k.mod.unload();
     }
 
@@ -257,10 +259,10 @@ pub const Kernels = struct {
         try go(k.f.conv_out, s, .{ rows, blocks(c.hidden), 1 }, 256, 0, .{ x, dyn, base, res, out, @as(i32, @intCast(c.hidden)), @as(i32, @intCast(c.group)), @as(i32, @intCast(c.kernel)), @as(i32, @intCast(c.block)) });
     }
     pub fn heads(k: *const Kernels, s: cuda.Stream, x: u64, stride: usize, w: u64, out: u64, nh: usize, segs: u64, c: anytype, rope: bool, rows: usize) !void {
-        try go(k.f.heads, s, .{ rows * nh, 1, 1 }, 32, 0, .{ x, @as(i32, @intCast(stride)), w, out, @as(i32, @intCast(nh)), segs, @as(i32, @intCast(c.block)), c.eps, c.theta, @as(i32, @intFromBool(rope)) });
+        try go(k.f.heads, s, .{ rows * nh, 1, 1 }, 32, 0, .{ x, @as(i32, @intCast(stride)), w, out, @as(i32, @intCast(nh)), segs, @as(i32, @intCast(c.block)), c.eps, c.theta, @as(i32, @intFromBool(rope)), k.phase.ptr() });
     }
     pub fn kvPut(k: *const Kernels, s: cuda.Stream, kx: u64, vx: u64, w: u64, rk: u64, rv: u64, c: anytype, pos0: u64, rope: bool, rows: usize) !void {
-        try go(k.f.kv_put, s, .{ rows * c.kv_heads, 1, 1 }, 32, 0, .{ kx, vx, w, rk, rv, @as(i32, @intCast(c.kv_heads)), @as(i64, @intCast(pos0)), @as(i32, @intCast(c.ringRows())), c.eps, c.theta, @as(i32, @intFromBool(rope)) });
+        try go(k.f.kv_put, s, .{ rows * c.kv_heads, 1, 1 }, 32, 0, .{ kx, vx, w, rk, rv, @as(i32, @intCast(c.kv_heads)), @as(i64, @intCast(pos0)), @as(i32, @intCast(c.ringRows())), c.eps, c.theta, @as(i32, @intFromBool(rope)), k.phase.ptr() });
     }
     pub fn f2b(k: *const Kernels, s: cuda.Stream, x: u64, out: u64, n: usize) !void {
         try go(k.f.f2b, s, .{ blocks(n), 1, 1 }, 256, 0, .{ x, out, @as(i64, @intCast(n)) });

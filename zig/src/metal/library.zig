@@ -90,6 +90,7 @@ pub const Library = struct {
     const Capture = struct { buf: []u8, len: *usize };
     fn fromSourceImpl(device: Device, source: []const u8, options: CompileOptions, comptime log_errors: bool, capture: ?Capture) Error!Library {
         if (capture) |c| c.len.* = 0;
+        platform.drafter_math.metal(source, options.math_mode == .fast) catch return error.LibraryLoad;
         const timing = @import("profile").startup_receipt.span(.metal_source_build);
         defer timing.end();
         built.report(source, .{ @intCast(@backingInt(options.math_mode)), @intCast(@backingInt(options.math_functions)), options.language });

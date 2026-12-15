@@ -46,6 +46,7 @@ pub const Drafter = struct {
     sampler: dspark_sample.Sampler,
     scratch: state.Scratch,
     units: attention_units.State = .{},
+    phase: @import("rope_freq").phase.device.MetalTable(mtl) = .{},
     step_ms: f64 = 0,
     hold_costs: [8]lanes.depth.HoldCost = undefined,
     hold_timed: usize = 0,
@@ -93,6 +94,7 @@ pub const Drafter = struct {
         };
         for (d.absorb_fences) |f| f.deinit();
         d.lanes.deinit();
+        d.phase.deinit();
         d.units.deinit();
         d.scratch.deinit();
         d.sampler.deinit();
@@ -102,7 +104,7 @@ pub const Drafter = struct {
     }
 
     pub fn fixedBytes(d: *const Drafter) u64 {
-        return d.weights.fixedBytes() + state.scratchBytes();
+        return d.phase.bytes() + d.weights.fixedBytes() + state.scratchBytes();
     }
     pub fn scoreBytes(capacity: usize, units: bool) u64 {
         return state.scoreBytes(capacity, units);
@@ -121,7 +123,18 @@ pub const Drafter = struct {
 
     pub fn reserveContext(d: *Drafter, capacity: usize) !void {
         try d.settle();
-        try d.units.setContext(d.target.device, capacity);
+        const enabled = try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false);
+        const count = try std.math.mul(usize, try std.math.add(usize, capacity, state.block), 128);
+        if (enabled and d.phase.word_count != count) {
+            var phase = try @import("rope_freq").phase.device.MetalTable(mtl).init(d.gpa, d.target.device, capacity + state.block, 128, 1e6, true);
+            errdefer phase.deinit();
+            try d.units.setContext(d.target.device, capacity);
+            d.phase.deinit();
+            d.phase = phase;
+        } else {
+            try d.units.setContext(d.target.device, capacity);
+            if (!enabled) d.phase.deinit();
+        }
     }
 
     pub fn openLane(d: *Drafter, capacity: usize) !Lane {
@@ -214,7 +227,7 @@ pub const Drafter = struct {
         for (batch) |b| for (d.weights.weights.layers, 0..) |layer, i| {
             const ck_ref = at(d.scratch.ck, (i * total_rows + b.row_off) * state.kv * 2);
             const cv_ref = at(d.scratch.cv, (i * total_rows + b.row_off) * state.kv * 2);
-            k.commitContext(&d.pipelines, e, ck_ref, cv_ref, r(layer.k_norm_ctx), at(b.lane.k[i], 0), at(b.lane.v[i], 0), @intCast(b.start), @intCast(b.rows), @intCast(b.lane.rings[i]));
+            k.commitContextTable(&d.pipelines, e, ck_ref, cv_ref, r(layer.k_norm_ctx), at(b.lane.k[i], 0), at(b.lane.v[i], 0), @intCast(b.start), @intCast(b.rows), @intCast(b.lane.rings[i]), d.phase.buffer);
         };
     }
 
@@ -307,7 +320,7 @@ pub const Drafter = struct {
             fwd.dense(d.target, e, layer.q, at(s.x, 0), at(s.q_raw, 0), rows);
             fwd.dense(d.target, e, layer.k, at(s.x, 0), at(s.k_raw, 0), rows);
             fwd.dense(d.target, e, layer.v, at(s.x, 0), at(s.v_raw, 0), rows);
-            k.blockQkv(&d.pipelines, e, at(s.q_raw, 0), at(s.k_raw, 0), at(s.v_raw, 0), r(layer.q_norm), r(layer.k_norm), at(s.q, 0), at(s.kb, 0), at(s.vb, 0), anchors);
+            k.blockQkvTable(&d.pipelines, e, at(s.q_raw, 0), at(s.k_raw, 0), at(s.v_raw, 0), r(layer.q_norm), r(layer.k_norm), at(s.q, 0), at(s.kb, 0), at(s.vb, 0), anchors, d.phase.buffer);
             d.units.attend(&d.pipelines, e, at(s.q, 0), at(s.kb, 0), at(s.vb, 0), at(s.attn, 0), ctx_k[0..n], ctx_v[0..n], committed[0..n], ring[0..n], from[0..n], li != 1);
             fwd.dense(d.target, e, layer.o, at(s.attn, 0), at(s.y, 0), rows);
             k.residualNorm(&d.pipelines, e, at(s.y, 0), at(s.resid, 0), r(layer.post_norm), at(s.next_resid, 0), at(s.x, 0), @intCast(rows), false);

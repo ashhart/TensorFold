@@ -100,7 +100,16 @@ pub fn allocState(dr: *Drafter, s: Stream) !void {
     const tlen = m.context + dr.block;
     dr.cos = try ar.alloc(tlen * 64 * 4);
     dr.sin = try ar.alloc(tlen * 64 * 4);
-    if (ar.requests == null) {
+    if (ar.requests == null and try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false)) {
+        const words = try @import("rope_freq").phase.table(gpa, tlen, 128, c.theta);
+        defer gpa.free(words);
+        const split = try gpa.alloc(f32, tlen * 64);
+        defer gpa.free(split);
+        for (0..2) |component| {
+            for (split, 0..) |*v, i| v.* = words[i * 2 + component];
+            try (cuda.DeviceBuffer{ .d = m.d, .ptr = if (component == 0) dr.cos else dr.sin, .len = split.len * 4, .borrowed = true }).upload(0, std.mem.sliceAsBytes(split));
+        }
+    } else if (ar.requests == null) {
         const f = try m.glue.function("muse_rope_tables");
         var a: cuda.Args = .{};
         a.add(dr.cos);

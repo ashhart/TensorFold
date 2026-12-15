@@ -36,11 +36,20 @@ pub fn freqs(c: *const Config, kind: Kind) [32]f32 {
 
 /// One kind's table for positions [0, positions).
 pub fn fill(out: []f32, c: *const Config, kind: Kind, positions: usize) void {
+    fillMode(out, c, kind, positions, false);
+}
+pub fn fillMode(out: []f32, c: *const Config, kind: Kind, positions: usize, exact: bool) void {
     const f = freqs(c, kind);
     for (0..positions) |p| for (0..32) |i| {
         const angle = @as(f32, @floatFromInt(p)) * f[i];
-        out[p * 64 + i] = @cos(angle);
-        out[p * 64 + 32 + i] = @sin(angle);
+        if (exact) {
+            const value = @import("rope_freq").phase.at(p, f[i]) catch unreachable;
+            out[p * 64 + i] = value.cos;
+            out[p * 64 + 32 + i] = value.sin;
+        } else {
+            out[p * 64 + i] = @cos(angle);
+            out[p * 64 + 32 + i] = @sin(angle);
+        }
     };
 }
 
@@ -55,8 +64,10 @@ pub const Tables = struct {
         const w = try device.buffer(bytes, mtl.ResourceOptions.shared);
         errdefer w.deinit();
         const k = try device.buffer(bytes, mtl.ResourceOptions.shared);
-        fill(w.slice(f32, positions * 64), c, .window, positions);
-        fill(k.slice(f32, positions * 64), c, .compressed, positions);
+        errdefer k.deinit();
+        const exact = try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false);
+        fillMode(w.slice(f32, positions * 64), c, .window, positions, exact);
+        fillMode(k.slice(f32, positions * 64), c, .compressed, positions, exact);
         return .{ .window = w, .compressed = k, .positions = positions };
     }
 

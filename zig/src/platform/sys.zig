@@ -11,6 +11,7 @@ pub const env = if (windows) @import("win_c.zig") else struct {
     pub extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
     pub extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 };
+pub const drafter_math = @import("drafter_math.zig");
 pub const environment = @import("environment.zig");
 pub const tune_catalog = @import("tune_catalog.zig");
 pub const atomic_file = @import("atomic_file.zig");

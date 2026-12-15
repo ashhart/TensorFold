@@ -11,6 +11,7 @@ pub const Activation = extern struct { rows: u32, width: u32, gate_stride: u32, 
 const Kind = enum { linear, norm, conv, rope, swiglu };
 pub const Ops = struct {
     pipes: [5]mtl.Pipeline,
+    phase: @import("rope_freq").phase.device.MetalTable(mtl) = .{},
     pub fn init(device: mtl.Device) !Ops {
         const lib = try mtl.Library.fromSource(device, source, mtl.CompileOptions.mlx());
         defer lib.deinit();
@@ -23,7 +24,15 @@ pub const Ops = struct {
         }
         return .{ .pipes = pipes };
     }
+    pub fn initPhase(a: std.mem.Allocator, device: mtl.Device, positions: usize, dim: usize, theta: f64, enabled: bool) !Ops {
+        var ops = try init(device);
+        errdefer ops.deinit();
+        ops.phase = try @import("rope_freq").phase.device.MetalTable(mtl).init(a, device, positions, dim, theta, enabled);
+        return ops;
+    }
     pub fn deinit(ops: Ops) void {
+        var phase = ops.phase;
+        phase.deinit();
         for (ops.pipes) |pipe| pipe.deinit();
     }
     pub fn linear(ops: Ops, e: mtl.ComputeEncoder, x: Ref, weight: Ref, out: Ref, p: Linear) !void {
@@ -69,6 +78,7 @@ pub const Ops = struct {
         try refs(out, try span(p.rows, p.y_stride, width), &.{ x, positions }, &.{ try span(p.rows, p.x_stride, width), @as(usize, p.rows) * 8 });
         if (positions.off % 8 != 0) return error.BadDraftBuffer;
         e.setPipeline(ops.pipes[@backingInt(Kind.rope)]);
+        ops.phase.bind(e, x.buf);
         bind(e, .{ x, positions });
         e.setValue(p, 2);
         e.setBuffer(out.buf, out.off, 3);

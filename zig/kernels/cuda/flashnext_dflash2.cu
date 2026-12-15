@@ -37,14 +37,14 @@ struct EmbedArgs { uint32_t rows, width; };
 struct NormArgs { uint32_t rows, width; float eps; uint32_t add; };
 struct ConvArgs { uint32_t rows, width, block, groups, side; };
 struct DraftMeta { uint32_t anchor, from, lo, retained, keys; };
-struct CtxArgs { uint32_t rows, pos0, ring; float eps, theta; };
-struct BlockQkvArgs { uint32_t rows, block; float eps, theta; };
+struct CtxArgs { uint32_t rows, pos0, ring; float eps, theta; const float* phase_words; };
+struct BlockQkvArgs { uint32_t rows, block; float eps, theta; const float* phase_words; };
 struct AttendArgs { uint32_t rows, window, ring, chunks; float scale; };
 struct ActArgs { uint32_t count; };
 struct TopkArgs { uint32_t rows, vocab, k, stride; };
 struct WalkArgs { uint32_t slots, rank, top, vocab; float softcap; };
 
-__device__ void head_norm_rope(const uint16_t* src, const uint16_t* weight, uint32_t pos, float eps, float theta,
+__device__ void head_norm_rope(const uint16_t* src, const uint16_t* weight, uint32_t pos, float eps, float theta, const float* phase_words,
                                uint16_t* dst, float* nrm) {
   const int lane = threadIdx.x;
   float v[4], sum = 0.f;
@@ -63,8 +63,10 @@ __device__ void head_norm_rope(const uint16_t* src, const uint16_t* weight, uint
 #pragma unroll
   for (int j = 0; j < 4; ++j) {
     const int d = lane + 32 * j, i = d % 64;
-    const double angle = (double)pos / pow((double)theta, (double)(2 * i) / 128.0);
-    const float c = bf(rb((float)cos(angle))), s = bf(rb((float)sin(angle)));
+    const size_t phase_at = (size_t)pos * 128 + 2 * i;
+    const double angle = phase_words ? 0.0 : (double)pos / pow((double)theta, (double)(2 * i) / 128.0);
+    const float c = bf(rb(phase_words ? phase_words[phase_at] : (float)cos(angle)));
+    const float s = bf(rb(phase_words ? phase_words[phase_at + 1] : (float)sin(angle)));
     const float rot = d < 64 ? -nrm[d + 64] : nrm[d - 64];
     dst[d] = rb(bf(rb(nrm[d] * c)) + bf(rb(rot * s)));
   }
@@ -151,7 +153,7 @@ extern "C" __global__ void __launch_bounds__(32) tf_fn_df2_ctx_kv(
   const int head = blockIdx.x, row = blockIdx.y;
   if (head >= KVH || row >= (int)a.rows) return;
   const uint32_t pos = a.pos0 + row, slot = pos % a.ring;
-  head_norm_rope(kr + ((size_t)row * KVH + head) * HD, kw, pos, a.eps, a.theta,
+  head_norm_rope(kr + ((size_t)row * KVH + head) * HD, kw, pos, a.eps, a.theta, a.phase_words,
                  k_ring + ((size_t)slot * KVH + head) * HD, nrm);
   const uint16_t* vs = vr + ((size_t)row * KVH + head) * HD;
   uint16_t* vd = v_ring + ((size_t)slot * KVH + head) * HD;
@@ -169,12 +171,12 @@ extern "C" __global__ void __launch_bounds__(32) tf_fn_df2_block_qkv(
   const uint32_t pos = meta->anchor + row % a.block;
   if (unit < QH) {
     const size_t off = ((size_t)row * QH + unit) * HD;
-    head_norm_rope(qr + off, qw, pos, a.eps, a.theta, q + off, nrm);
+    head_norm_rope(qr + off, qw, pos, a.eps, a.theta, a.phase_words, q + off, nrm);
     return;
   }
   const int head = unit - QH;
   const size_t off = ((size_t)row * KVH + head) * HD;
-  head_norm_rope(kr + off, kw, pos, a.eps, a.theta, kb + off, nrm);
+  head_norm_rope(kr + off, kw, pos, a.eps, a.theta, a.phase_words, kb + off, nrm);
 #pragma unroll
   for (int j = 0; j < 4; ++j) vb[off + threadIdx.x + 32 * j] = vr[off + threadIdx.x + 32 * j];
 }

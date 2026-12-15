@@ -108,6 +108,7 @@ pub const Drafter = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     module: cuda.Module,
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     k: Kernels,
     weights: cuda.DeviceBuffer,
     layers: [LAYERS]LayerW = undefined,
@@ -186,6 +187,7 @@ pub const Drafter = struct {
     pub fn deinit(dr: *Drafter) void {
         for (dr.slots.items) |*s| if (s.ring) |*r| r.free();
         dr.slots.deinit(dr.gpa);
+        dr.phase.deinit();
         dr.scratch.free();
         dr.weights.free();
         dr.module.unload();

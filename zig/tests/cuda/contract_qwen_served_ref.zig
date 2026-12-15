@@ -2,7 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const c = core.contract.spec;
-pub const Mode = enum { router, topk, combine, norm, attention, tree };
+pub const Mode = enum { router, topk, combine, norm, attention, tree, phase };
 pub const Arg = union(enum) { buffer: usize, int: c_int, long: c_longlong, float: f32 };
 pub const Elem = enum { f32, bf16, i32 };
 pub const Buffer = struct { bytes: []const u8, output: bool = false };
@@ -67,6 +67,7 @@ pub fn symbol(mode: Mode) [:0]const u8 {
         .norm => "tf_q36m_norm_rope",
         .attention => "tf_q36m_attn",
         .tree => "tf_q36m_attn_tree",
+        .phase => "tf_q36m_norm_rope",
     };
 }
 fn bf(v: f64) u16 {
@@ -90,7 +91,8 @@ pub fn make(a: std.mem.Allocator, mode: Mode, rows: usize, variant: bool) !Fixtu
         .router => try router(&f, rows, variant),
         .topk => try topk(&f, rows, variant),
         .combine => try combine(&f, rows, variant),
-        .norm => try norm(&f, rows, variant),
+        .norm => try norm(&f, rows, variant, false),
+        .phase => try norm(&f, rows, variant, true),
         .attention, .tree => try attention(&f, rows, variant),
     }
     return f;
@@ -209,7 +211,8 @@ fn combine(f: *Fixture, rows: usize, fp32: bool) !void {
     f.grid[1] = 8;
     f.threads = 256;
 }
-fn norm(f: *Fixture, rows: usize, query: bool) !void {
+/// q or k heads normed and roped at theta 1e7; `exact` passes phase words, so the FP32 angle's error leaves the bound.
+fn norm(f: *Fixture, rows: usize, query: bool, exact: bool) !void {
     const heads: usize = if (query) 16 else 2;
     const in_head: usize = if (query) 512 else 256;
     const stride = heads * in_head;
@@ -219,8 +222,9 @@ fn norm(f: *Fixture, rows: usize, query: bool) !void {
     const wp = try f.input(w);
     const op = try f.output(.bf16, rows * heads * 256);
     const result = f.results.items[0];
-    const pos0: usize = if (query) 131071 else 7;
+    const pos0: usize = if (exact) (if (query) 221183 else 131071) else if (query) 131071 else 7;
     const step: usize = if (query) 0 else 1;
+    const table: ?usize = if (exact) try f.input(try core.rope_freq.phase.table(f.a, pos0 + rows * step + 1, 64, 10000000)) else null;
     for (0..rows) |r| for (0..heads) |h| {
         const row = x[r * stride + h * in_head ..][0..256];
         var ss: f64 = 0;
@@ -241,7 +245,7 @@ fn norm(f: *Fixture, rows: usize, query: bool) !void {
             const at = (r * heads + h) * 256 + d;
             result.want[at] = want;
             // Two bf16 roundings; large-position powf/sincosf angle error is bounded separately by its input scale.
-            const angle_error: f64 = if (d < 64) @as(f64, @floatFromInt(pos0 + r * step)) * 8 * c.unit(.f32) else 0;
+            const angle_error: f64 = if (d < 64 and !exact) @as(f64, @floatFromInt(pos0 + r * step)) * 8 * c.unit(.f32) else 0;
             result.bound[at] = (2 * c.unit(.bf16) + 64 * c.unit(.f32) + angle_error) * mag + 0x1p-126;
         }
     };
@@ -256,6 +260,7 @@ fn norm(f: *Fixture, rows: usize, query: bool) !void {
     try f.float(1e-6);
     try f.float(10000000);
     try f.long(0); // no YaRN table: theta's plain rope
+    if (table) |at| try f.ptr(at) else try f.long(0);
     f.grid[0] = @intCast(rows * heads);
 }
 fn attention(f: *Fixture, rows: usize, wrapped: bool) !void {

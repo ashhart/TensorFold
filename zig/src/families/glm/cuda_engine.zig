@@ -553,6 +553,7 @@ test "resident slots: teardown after snaps deinit frees slots without touching f
     try e.snaps.ensureTotalCapacity(t.allocator, 4);
     for (0..2) |_| {
         var st: fw.State = undefined;
+        st.phase = .{};
         st.arena.buf = .{ .d = &d, .ptr = 0, .len = 0 };
         st.gpa = t.allocator;
         st.cur = &.{};

@@ -73,6 +73,7 @@ pub const Drafter = struct {
     checkpoint: ck.Checkpoint,
     w: Weights,
     owned: std.ArrayList(mtl.Buffer) = .empty, // fused weight copies
+    phase: @import("rope_freq").phase.device.MetalTable(mtl) = .{},
     pipes: [names.len]mtl.Pipeline,
     lanes: std.AutoHashMapUnmanaged(*Stream, *Lane) = .empty,
     step_ms: f64 = 0,
@@ -123,6 +124,10 @@ pub const Drafter = struct {
         return c != null;
     }
 
+    pub fn phasePrep(d: *const Drafter, e: mtl.ComputeEncoder, args: anytype, bufs: []const B, grid: [3]usize, group: [3]usize) void {
+        d.phase.bind(e, d.s[0]);
+        glue(e, d.pipe(.prep), args, bufs, grid, group);
+    }
     pub const init = dfl.init;
     pub const initWith = dfl.initWith;
     pub const Blk = struct { lane: *const Lane, pending: u32, anchor: u64, depth: u32, tree: bool = false, sampling: ?lanes.Sampling = null };
@@ -139,6 +144,7 @@ pub const Drafter = struct {
         d.settleAll() catch {}; // an absorb or hold in flight uses the lanes freed below
         var it = d.lanes.valueIterator();
         while (it.next()) |l| d.dropLane(l.*);
+        d.dropPhase();
         d.lanes.deinit(d.gpa);
         if (d.fuse_ops) |*fo| fo.deinit();
         if (d.q8_head) |*qh| qh.deinit();
@@ -181,6 +187,7 @@ pub const Drafter = struct {
     /// The checkpoint's and fused weights' resident bytes plus the shared scratch.
     pub fn fixedBytes(d: *const Drafter) u64 {
         var total: u64 = @intCast(d.checkpoint.residentBytes());
+        total += d.phase.bytes();
         for (d.owned.items) |x| total += x.length();
         for (d.s) |x| total += x.length();
         if (d.q8) |*q| total += q.ownedBytes();
@@ -211,11 +218,13 @@ pub const Drafter = struct {
 
     pub fn setResident(d: *Drafter, hook: ?mtl.ResidencySet.Follow) void {
         if (d.follow) |f| {
+            if (d.phase.buffer) |x| f.leave(f.ctx, x);
             var it = d.lanes.valueIterator();
             while (it.next()) |l| applyLaneResident(l.*, d.config.layers, f, false);
         }
         d.follow = hook;
         if (hook) |f| {
+            if (d.phase.buffer) |x| f.join(f.ctx, x);
             var it = d.lanes.valueIterator();
             while (it.next()) |l| applyLaneResident(l.*, d.config.layers, f, true);
         }
@@ -330,6 +339,12 @@ pub const Drafter = struct {
             l.v[i].deinit();
         }
         d.gpa.destroy(l);
+    }
+
+    /// The loaded drafter's one phase table, shared by every stream: leaves the residency set, then frees, at teardown.
+    pub fn dropPhase(d: *Drafter) void {
+        if (d.follow) |f| if (d.phase.buffer) |x| f.leave(f.ctx, x);
+        d.phase.deinit();
     }
 
     pub fn openFn(ptr: *anyopaque, s: *Stream) anyerror!void {

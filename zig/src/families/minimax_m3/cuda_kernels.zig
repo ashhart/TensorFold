@@ -113,7 +113,7 @@ pub const Rows = extern struct {
 };
 
 /// Heads normed and rotated: q, index q rows; k, v, index k into the caches (`xi`: index q heads, then index k).
-pub const Prep = struct { xq: Rows, xk: Rows, xv: Rows, xi: Rows, qw: u64, kw: u64, iqw: u64, ikw: u64, q: u64, iq: u64, kc: u64, vc: u64, ik: u64, rows: usize, pos: usize, hq: usize, hk: usize, hi: usize, rotary: usize, eps: f32, theta: f32 };
+pub const Prep = struct { xq: Rows, xk: Rows, xv: Rows, xi: Rows, qw: u64, kw: u64, iqw: u64, ikw: u64, q: u64, iq: u64, kc: u64, vc: u64, ik: u64, rows: usize, pos: usize, hq: usize, hk: usize, hi: usize, rotary: usize, eps: f32, theta: f32, phase_words: u64 = 0 };
 
 /// Prep's inputs from one stacked row of q | k | v heads (a drafter's projection), `stride` elements apart.
 pub fn stacked(x: u64, stride: usize, hq: usize, hk: usize, d: usize) [4]Rows {
@@ -127,6 +127,7 @@ pub fn prep(k: *const Kernels, s: Stream, p: Prep) !void {
     for ([_]usize{ p.rows, p.pos, p.hq, p.hk, p.hi, p.rotary }) |v| a.add(int(v));
     a.add(p.eps);
     a.add(p.theta);
+    a.add(p.phase_words);
     const units = p.hq + p.hk + p.hi + 1;
     try go(k.prep, s, .{ .x = ceil(units, 8), .y = @intCast(p.rows), .z = 1 }, .{ .x = 256 }, 0, &a);
 }

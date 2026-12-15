@@ -46,6 +46,7 @@ fn familyValue(sw: generated.Switch, value: ?[]const u8) !void {
 }
 
 fn oneValue(sw: generated.Switch, value: ?[]const u8) !void {
+    if (std.mem.eql(u8, sw.name, "TF_DRAFT_ROPE_EXACT")) return @import("forced_draft_phase_host.zig").check(value);
     if (sw.kind == .family) return familyValue(sw, value);
     if (sw.kind == .environment) {
         if (value) |raw| {
@@ -90,8 +91,8 @@ test "forced path: every Qwen default and alternative is covered or externally c
             host += 1;
         }
     }
-    try t.expectEqual(@as(usize, 105), switches);
-    try t.expectEqual(@as(usize, 72), host);
+    try t.expectEqual(@as(usize, 106), switches);
+    try t.expectEqual(@as(usize, 73), host);
     try t.expectEqual(@as(usize, 32), device);
     try t.expectEqual(@as(usize, 1), external);
     try t.expectEqual(@as(bool, true), try attention.parseAllRows("1"));

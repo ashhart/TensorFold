@@ -2,6 +2,7 @@
 const std = @import("std");
 const ink = @import("inkling2_metal");
 const ks = @import("kernel_sources");
+const phase_owner = @import("inkling2_phase_owners_host.zig");
 fn equal(source: []const u8, bytes: usize, expected: []const u8) !void {
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(source, &hash, .{});
@@ -106,14 +107,25 @@ test "unchanged libraries and old prompt prefixes equal main; new depth suffix i
     try equal(ink.loop_mma, 28425, "afff41e7bd3576edf3b156f89d7200b235ac7bfdb20342df268badb37b82f3e3");
     try equal(ink.runtime, 7891, "9f3cff7027ad7b6b5229956688ae2f4b5e00af30e0bd1761a94f0c4c81fa7b01");
     try equal(ink.tree, 4183, "03cd2b1384788b46a6de79aacc8edcc854f9a978c81ac3cd2336ae979aab7d69");
-    try equal(ink.inkling2_dspark, 34958, "280e181c0ea975da90252417352bd2cbbde2a653951e4e12ecb3dc436b882cb9");
+    try phase_owner.equal(ink.inkling2_dspark, .dspark, 34958, "280e181c0ea975da90252417352bd2cbbde2a653951e4e12ecb3dc436b882cb9");
     try equal(ink.inkling2_dspark_units, 21503, "1c9084aefb3891c2388f368469b11ae1f2a683bb66471d3c92c88fb924351ad9");
-    try equal(ink.inkling2_dspark_pre_m5, 34982, "ed6e11de7d7f14e4821132f3598c7fee0c63f1b211682726911769b2cd042932");
+    try phase_owner.equal(ink.inkling2_dspark_pre_m5, .dspark, 34982, "ed6e11de7d7f14e4821132f3598c7fee0c63f1b211682726911769b2cd042932");
     try equal(ink.vision, 40124, "f3bccee002e5b0d7572dc25316538b384e397a4f5dba3f4ac99839e434d848c6");
-    try equal(ink.inkling2_dflash2, 22370, "74a5e9a2324b5875a754e931243203bf19b426758fe6a2a524c62f6809f96dbd");
+    try phase_owner.equal(ink.inkling2_dflash2, .dflash, 22370, "74a5e9a2324b5875a754e931243203bf19b426758fe6a2a524c62f6809f96dbd");
     try equal(ink.sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
     try equal(ks.inkling2_glue, 27084, "2156f0af99830ddf87b307fc14fe057e53c0bfa08fa930f270494a540bb5f029");
     try equal(ks.inkling2_sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
     try equal(ks.lfm2_prompt_masked.source, 16617, "5b5edd3224410f5bebb192cb2781692e21a17baad26be73b8e842f2bee92b0f0");
     try equal(ks.inkling2_runtime, 7891, "9f3cff7027ad7b6b5229956688ae2f4b5e00af30e0bd1761a94f0c4c81fa7b01");
+}
+
+test "phase source ownership: changed exact branches and legacy arithmetic fail their independent guards" {
+    const a = std.testing.allocator;
+    const old_hash = "280e181c0ea975da90252417352bd2cbbde2a653951e4e12ecb3dc436b882cb9";
+    const exact_fault = try std.mem.replaceOwned(u8, a, ink.inkling2_dspark, "phase_words[phase_at]", "phase_words[phase_at + 2ul]");
+    defer a.free(exact_fault);
+    try std.testing.expectError(error.UnexpectedPhaseSource, phase_owner.equal(exact_fault, .dspark, 34958, old_hash));
+    const legacy_fault = try std.mem.replaceOwned(u8, a, ink.inkling2_dspark, "keys[at] = bfloat(d < 64u ?", "keys[at] = bfloat(d < 63u ?");
+    defer a.free(legacy_fault);
+    try std.testing.expectError(error.LegacySourceMismatch, phase_owner.equal(legacy_fault, .dspark, 34958, old_hash));
 }

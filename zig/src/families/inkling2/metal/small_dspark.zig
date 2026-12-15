@@ -45,6 +45,7 @@ pub const Drafter = struct {
     sampler: dspark_sample.Sampler,
     scratch: state.Scratch,
     capacity: usize = 1,
+    phase: @import("rope_freq").phase.device.MetalTable(mtl) = .{},
     step_ms: f64 = 0,
     hold_costs: [8]lanes.depth.HoldCost = undefined,
     hold_timed: usize = 0,
@@ -74,6 +75,8 @@ pub const Drafter = struct {
             .sampler = undefined,
             .scratch = undefined,
         };
+        d.phase = try @TypeOf(d.phase).init(gpa, device, 1048576 + 8, 128, 1e6, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+        errdefer d.phase.deinit();
         d.pipelines = try k.Pipelines.load(device);
         errdefer d.pipelines.deinit();
         d.sampler = try dspark_sample.Sampler.load(device);
@@ -99,6 +102,7 @@ pub const Drafter = struct {
         var it = d.contexts.valueIterator();
         while (it.next()) |lane| lane.deinit();
         d.contexts.deinit(d.gpa);
+        d.phase.deinit();
         d.scratch.deinit();
         d.sampler.deinit();
         d.pipelines.deinit();
@@ -111,7 +115,7 @@ pub const Drafter = struct {
     }
 
     pub fn fixedBytes(d: *const Drafter) u64 {
-        return d.weights.fixedBytes() + state.scratchBytesFor(d.scratch.vocab_n);
+        return d.phase.bytes() + d.weights.fixedBytes() + state.scratchBytesFor(d.scratch.vocab_n);
     }
     pub fn scoreBytes(capacity: usize) u64 {
         return state.scoreBytes(capacity);
@@ -287,7 +291,7 @@ pub const Drafter = struct {
         for (batch) |b| for (d.weights.weights.layers, 0..) |layer, i| {
             const ck_ref = at(d.scratch.ck, (i * total_rows + b.row_off) * state.kv * 2);
             const cv_ref = at(d.scratch.cv, (i * total_rows + b.row_off) * state.kv * 2);
-            k.commitContext(&d.pipelines, e, ck_ref, cv_ref, r(layer.k_norm_ctx), at(b.lane.k[i], 0), at(b.lane.v[i], 0), @intCast(b.start), @intCast(b.rows), @intCast(b.lane.rings[i]));
+            k.commitContextTable(&d.pipelines, e, ck_ref, cv_ref, r(layer.k_norm_ctx), at(b.lane.k[i], 0), at(b.lane.v[i], 0), @intCast(b.start), @intCast(b.rows), @intCast(b.lane.rings[i]), d.phase.buffer);
         };
     }
 
@@ -381,7 +385,7 @@ pub const Drafter = struct {
             fwd.dense(d.target, e, layer.q, at(s.x, 0), at(s.q_raw, 0), rows);
             fwd.dense(d.target, e, layer.k, at(s.x, 0), at(s.k_raw, 0), rows);
             fwd.dense(d.target, e, layer.v, at(s.x, 0), at(s.v_raw, 0), rows);
-            k.blockQkv(&d.pipelines, e, at(s.q_raw, 0), at(s.k_raw, 0), at(s.v_raw, 0), r(layer.q_norm), r(layer.k_norm), at(s.q, 0), at(s.kb, 0), at(s.vb, 0), anchors);
+            k.blockQkvTable(&d.pipelines, e, at(s.q_raw, 0), at(s.k_raw, 0), at(s.v_raw, 0), r(layer.q_norm), r(layer.k_norm), at(s.q, 0), at(s.kb, 0), at(s.vb, 0), anchors, d.phase.buffer);
             k.attend(&d.pipelines, e, at(s.q, 0), at(s.kb, 0), at(s.vb, 0), at(s.attn, 0), ctx_k[0..n], ctx_v[0..n], committed[0..n], ring[0..n], from[0..n], li != state.global_layer);
             fwd.dense(d.target, e, layer.o, at(s.attn, 0), at(s.y, 0), rows);
             k.residualNorm(&d.pipelines, e, at(s.y, 0), at(s.resid, 0), r(layer.post_norm), at(s.next_resid, 0), at(s.x, 0), @intCast(rows), false);

@@ -147,3 +147,50 @@ test "SSD regression: expert and PLE slabs share the checked ownership handoff" 
 test {
     _ = @import("src/families/flashnext/fsr_ple_read.zig"); // PLE row batches on the host workers
 }
+
+test "SSD regression: a tight ceiling refits around the exact phase table that absent, 0 and 1 select" {
+    const env = @import("sys").environment;
+    const pb = @import("src/families/flashnext/phase_budget.zig");
+    const growth = 33028; // the rotary cache's optional growth on tensor-unit devices
+    var ctx: Ctx = .{ .limit = 0 };
+    ctx.limit = (try budget(settings, ctx)).steady - 3 * GiB;
+    var fits: [3]Settings = undefined;
+    var charges: [3]pb.Startup = undefined;
+    for ([_]?[]const u8{ null, "0", "1" }, &fits, &charges) |raw, *fitted, *charge| {
+        const exact = try env.value(bool, "TF_DRAFT_ROPE_EXACT", raw, false);
+        charge.* = try pb.startup(settings.startup_extra, 0, exact, settings.capacity, growth);
+        var c = ctx;
+        c.extra = charge.extra;
+        c.rotary_growth = charge.rotary_growth;
+        fitted.* = try layout.fit(inventory, settings, c);
+        const again = try pb.startup(fitted.startup_extra, 0, exact, fitted.capacity, growth);
+        try t.expectEqual(charge.*, again); // the refitted plan prices the same table
+        const final = try budget(fitted.*, c);
+        try t.expect(final.steady + again.rotary_growth <= ctx.limit);
+        try t.expectEqual(ctx.limit, try memory.admitBudget(ctx.limit, final, false));
+    }
+    try t.expectEqualDeep(fits[0], fits[1]);
+    try t.expectEqual(charges[0], charges[1]);
+    try t.expectEqual(pb.Startup{ .extra = settings.startup_extra, .rotary_growth = growth }, charges[0]);
+    const table: u64 = (35 + (settings.capacity + 512) * 64) * 4;
+    try t.expectEqual(pb.Startup{ .extra = settings.startup_extra + table, .rotary_growth = 0 }, charges[2]);
+    try t.expect(fits[2].ssd_experts.? < fits[0].ssd_experts.? and fits[0].ssd_experts.? < settings.ssd_experts.?);
+    var late = ctx;
+    late.extra = charges[2].extra; // the table charged only after a fit that never saw it
+    try t.expectError(error.FlashNextMemoryShortfall, memory.admitBudget(ctx.limit, try budget(fits[0], late), false));
+}
+
+test "SSD regression: the loader's plan, SSD fitter and refitted plan share one checked phase charge" {
+    _ = @import("src/families/flashnext/phase_budget.zig");
+    const source = @embedFile("src/families/flashnext/engine_load.zig");
+    const first = std.mem.indexOf(u8, source, "var charge = try pb.startup(selected.startup_extra,") orelse return error.TestUnexpectedResult;
+    const planned = std.mem.indexOfPos(u8, source, first, "var requested = try std.math.add(u64, charge.extra, placement.extra);") orelse return error.TestUnexpectedResult;
+    const fitter = std.mem.indexOfPos(u8, source, planned, ".extra = charge.extra,") orelse return error.TestUnexpectedResult;
+    const growth = std.mem.indexOfPos(u8, source, fitter, ".rotary_growth = if (device.tensorUnits()) charge.rotary_growth else 0") orelse return error.TestUnexpectedResult;
+    const placed = std.mem.indexOfPos(u8, source, growth, "placement = try @import(\"fsr_layout.zig\").ofForShape(") orelse return error.TestUnexpectedResult;
+    const again = std.mem.indexOfPos(u8, source, placed, "charge = try pb.startup(selected.startup_extra,") orelse return error.TestUnexpectedResult;
+    _ = std.mem.indexOfPos(u8, source, again, "requested = try std.math.add(u64, charge.extra, placement.extra);") orelse return error.TestUnexpectedResult;
+    try t.expect(std.mem.indexOf(u8, source, "cache.fits(device.tensorUnits() and charge.rotary_growth != 0,") != null);
+    try t.expectEqual(@as(usize, 2), std.mem.count(u8, source, "pb.startup("));
+    try t.expect(std.mem.indexOf(u8, source, "* 64 * 4") == null);
+}

@@ -83,7 +83,7 @@ pub const Model = struct {
     }
     /// Device bytes the drafter's caches, scratch frame and 4-bit copies hold.
     fn backendBytes(m: *const Model) usize {
-        var n: usize = 0;
+        var n: usize = m.backend.primitives.phase.bytes();
         if (m.backend.copies) |c| n += c.bytes();
         for (m.backend.frame.pool.items) |b| n += b.length();
         for (m.backend.caches) |c| n += c.keys.length() + c.values.length();

@@ -70,6 +70,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer loaded.deinit();
                 var kernels = try ops.Kernels.load(driver);
                 errdefer kernels.unload();
+                kernels.phase = try @import("rope_freq").phase.device.CudaTable(cuda).init(gpa, driver, wt.window + cfg.block_size, 128, config.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
                 var scratch = try Scratch.init(driver, !e.batch_k.native_lane.clusters);
                 errdefer scratch.deinit();
                 var verify_ops = try verify_mod.Verify.init(gpa, driver);

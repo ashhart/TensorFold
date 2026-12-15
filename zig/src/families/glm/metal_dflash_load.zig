@@ -52,7 +52,7 @@ pub fn streamBytes(e: *const Engine) u64 {
 pub fn load(gpa: std.mem.Allocator, io: std.Io, e: *Engine, dir: []const u8, bits: u8) !void {
     const target = try gpa.create(Target);
     errdefer gpa.destroy(target);
-    target.* = .{ .device = e.device, .queue = e.queue, .k = e.k, .w = e.w, .c = e.c };
+    target.* = .{ .device = e.device, .queue = e.queue, .k = e.k, .w = e.w, .c = e.c, .phase_capacity = e.s.cap };
     const m = model_mod.Model.load(gpa, io, target, dir, if (bits == 4) .q4 else .bf16) catch |err| {
         std.log.err("glm drafter: the --drafter checkpoint failed to load ({s})", .{@errorName(err)});
         return err;

@@ -26,6 +26,7 @@
     "TF_DFLASH_GRAPH",
     "TF_DFLASH_QL_SPAN",
     "TF_DRAFT_NODES",
+    "TF_DRAFT_ROPE_EXACT",
     "TF_DSPINE_WINDOW",
     "TF_EXL3_DISP",
     "TF_EXPLAIN",
@@ -683,6 +684,24 @@
         },
         {
           "value": "ragged_m_n"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_DRAFT_ROPE_EXACT",
+      "kind": "environment",
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "default": "0",
+      "host": "phase-exact-table",
+      "selector": "zig/src/core/rope_phase.zig; zig/src/core/rope_phase_device.zig",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
         }
       ],
       "family": "inkling2"
@@ -1511,6 +1530,24 @@
           "value": "63",
           "expect": "equal",
           "reason": "Tree width changes draft candidates and counters, not target semantics."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_DRAFT_ROPE_EXACT",
+      "kind": "environment",
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "default": "0",
+      "host": "phase-exact-table",
+      "selector": "zig/src/core/rope_phase.zig; zig/src/core/rope_phase_device.zig",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
         }
       ],
       "family": "qwen35"

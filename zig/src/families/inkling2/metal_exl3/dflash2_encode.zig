@@ -340,7 +340,7 @@ pub fn attend(d: *const Drafter, e: mtl.ComputeEncoder, k: Blk, i: usize, row: u
     const blocks = (hi - 1) / 128 - first + 1;
     const pa = PArgs{ .rows = @intCast(n), .heads = c.heads, .kv_heads = c.kv_heads, .pos0 = @intCast(k.anchor), .stride = @intCast(qw + 2 * kvw), .q_off = 0, .k_off = @intCast(qw), .v_off = @intCast(qw + kvw), .ring = c.ring(), .eps = c.eps, .theta = c.theta };
     const q = bo(d.buf("q"), row * qw * 2);
-    glue(e, d.pipe(.prep), pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
+    d.phasePrep(e, pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
     e.barrier();
     const va = VArgs{ .rows = @intCast(n), .pos0 = @intCast(k.anchor), .heads = c.heads, .groups = c.kv_heads, .blocks = @intCast(blocks), .first = @intCast(first), .hi = @intCast(hi), .window = c.window, .ring = c.ring(), .scale = 1.0 / @sqrt(128.0), .from = if (d.from_clamp) @intCast(l.from) else 0 };
     glue(e, d.pipe(.draft_vec), va, &.{ q, b(l.k[i]), b(l.v[i]), A, b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")) }, .{ c.kv_heads, n, blocks }, .{ 32, c.heads / c.kv_heads, 1 });
@@ -362,7 +362,7 @@ pub fn attendWithMerge(d: *const Drafter, e: mtl.ComputeEncoder, k: Blk, i: usiz
     const blocks = (hi - 1) / 128 - first + 1;
     const pa = PArgs{ .rows = @intCast(n), .heads = c.heads, .kv_heads = c.kv_heads, .pos0 = @intCast(k.anchor), .stride = @intCast(qw + 2 * kvw), .q_off = 0, .k_off = @intCast(qw), .v_off = @intCast(qw + kvw), .ring = c.ring(), .eps = c.eps, .theta = c.theta };
     const q = bo(d.buf("q"), row * qw * 2);
-    glue(e, d.pipe(.prep), pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
+    d.phasePrep(e, pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
     e.barrier();
     const va = VArgs{ .rows = @intCast(n), .pos0 = @intCast(k.anchor), .heads = c.heads, .groups = c.kv_heads, .blocks = @intCast(blocks), .first = @intCast(first), .hi = @intCast(hi), .window = c.window, .ring = c.ring(), .scale = 1.0 / @sqrt(128.0), .from = if (d.from_clamp) @intCast(l.from) else 0 };
     glue(e, d.pipe(.draft_vec), va, &.{ q, b(l.k[i]), b(l.v[i]), A, b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")) }, .{ c.kv_heads, n, blocks }, .{ 32, c.heads / c.kv_heads, 1 });

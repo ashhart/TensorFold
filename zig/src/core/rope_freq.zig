@@ -138,3 +138,5 @@ test "the GLM vision copy's form E words (theta 1e4, dim 32) are the helper's" {
         try std.testing.expectEqual(old, got);
     }
 }
+
+pub const phase = @import("rope_phase.zig");

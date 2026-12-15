@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const sources = @import("inkling2_metal");
 const w = @import("dflash2_weights.zig");
 
+const Phase = @import("rope_freq").phase.device.MetalTable(mtl);
 pub const Ref = @import("inkling2_metal_ref").Ref;
 pub const hidden = w.hidden;
 pub const query_width = w.query_width;
@@ -139,7 +140,11 @@ pub fn conv(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, dyn: Ref, base: 
 }
 
 pub fn ctxKv(p: *const Pipelines, e: mtl.ComputeEncoder, k_raw: Ref, v_raw: Ref, k_norm: Ref, k_ring: Ref, v_ring: Ref, a: CtxArgs) void {
+    ctxKvTable(p, e, k_raw, v_raw, k_norm, k_ring, v_ring, a, null);
+}
+pub fn ctxKvTable(p: *const Pipelines, e: mtl.ComputeEncoder, k_raw: Ref, v_raw: Ref, k_norm: Ref, k_ring: Ref, v_ring: Ref, a: CtxArgs, words: ?mtl.Buffer) void {
     e.setPipeline(p.ctx_kv);
+    (Phase{ .buffer = words }).bind(e, k_raw.buf);
     bind(e, &.{ k_raw, v_raw, k_norm });
     e.setValue(a, 3);
     e.setBuffer(k_ring.buf, k_ring.off, 4);
@@ -148,7 +153,11 @@ pub fn ctxKv(p: *const Pipelines, e: mtl.ComputeEncoder, k_raw: Ref, v_raw: Ref,
 }
 
 pub fn blockQkv(p: *const Pipelines, e: mtl.ComputeEncoder, q_raw: Ref, k_raw: Ref, v_raw: Ref, q_norm: Ref, k_norm: Ref, q: Ref, kb: Ref, vb: Ref, a: BlockQkvArgs) void {
+    blockQkvTable(p, e, q_raw, k_raw, v_raw, q_norm, k_norm, q, kb, vb, a, null);
+}
+pub fn blockQkvTable(p: *const Pipelines, e: mtl.ComputeEncoder, q_raw: Ref, k_raw: Ref, v_raw: Ref, q_norm: Ref, k_norm: Ref, q: Ref, kb: Ref, vb: Ref, a: BlockQkvArgs, words: ?mtl.Buffer) void {
     e.setPipeline(p.block_qkv);
+    (Phase{ .buffer = words }).bind(e, q_raw.buf);
     bind(e, &.{ q_raw, k_raw, v_raw, q_norm, k_norm });
     e.setValue(a, 5);
     e.setBuffer(q.buf, q.off, 6);

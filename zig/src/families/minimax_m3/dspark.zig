@@ -177,6 +177,7 @@ pub const Drafter = struct {
     config: Config,
     w: Weights,
     pipes: [names.len]mtl.Pipeline,
+    phase: @import("rope_freq").phase.device.MetalTable(mtl) = .{},
     fixed: u64 = 0, // the scratch buffers below, whose checkpoint weights are already resident
 
     lanes: std.AutoHashMapUnmanaged(*Stream, *Lane) = .empty,
@@ -192,6 +193,8 @@ pub const Drafter = struct {
         const d = try gpa.create(Drafter);
         errdefer gpa.destroy(d);
         d.* = .{ .gpa = gpa, .target = target, .config = config, .w = try load(&target.checkpoint, &config, target.config.vocab), .pipes = undefined };
+        d.phase = try @TypeOf(d.phase).init(gpa, target.device, @as(usize, target.config.context) + max_block, config.rotary, config.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+        errdefer d.phase.deinit();
         const c = &d.config;
         if (c.hidden != target.config.hidden or c.noise >= target.config.vocab) return error.DSparkForAnotherTarget;
         for (c.taps) |l| if (l >= target.config.layers) return error.DSparkForAnotherTarget;
@@ -222,7 +225,7 @@ pub const Drafter = struct {
         }
         var fixed: u64 = 0;
         for (d.s) |x| fixed += x.length();
-        d.fixed = fixed;
+        d.fixed = fixed + d.phase.bytes();
         try d.warm();
         return d;
     }
@@ -230,6 +233,7 @@ pub const Drafter = struct {
     pub fn deinit(d: *Drafter) void {
         d.settle() catch {}; // an absorb in flight writes the lanes freed below
         d.setResident(null);
+        d.phase.deinit();
         var it = d.lanes.valueIterator();
         while (it.next()) |l| d.dropLane(l.*);
         d.lanes.deinit(d.gpa);
@@ -250,12 +254,14 @@ pub const Drafter = struct {
     pub fn setResident(d: *Drafter, hook: ?mtl.ResidencySet.Follow) void {
         if (d.follow) |f| {
             for (d.s) |x| f.leave(f.ctx, x);
+            if (d.phase.buffer) |x| f.leave(f.ctx, x);
             var it = d.lanes.valueIterator();
             while (it.next()) |l| d.laneResident(l.*, f, false);
         }
         d.follow = hook;
         if (hook) |f| {
             for (d.s) |x| f.join(f.ctx, x);
+            if (d.phase.buffer) |x| f.join(f.ctx, x);
             var it = d.lanes.valueIterator();
             while (it.next()) |l| d.laneResident(l.*, f, true);
         }
@@ -345,9 +351,10 @@ pub const Drafter = struct {
         }
     }
 
-    fn glue(e: mtl.ComputeEncoder, p: mtl.Pipeline, args: anytype, bufs: []const B, grid: [3]usize, group: [3]usize) void {
+    fn glue(d: *const Drafter, e: mtl.ComputeEncoder, p: mtl.Pipeline, args: anytype, bufs: []const B, grid: [3]usize, group: [3]usize) void {
         e.setPipeline(p);
         for (bufs, 0..) |r, slot| if (r.args) e.setValue(args, slot) else e.setBuffer(r.buf, r.off, slot);
+        d.phase.bind(e, d.s[0]);
         e.dispatchGroups(mtl.Size.of(grid[0], grid[1], grid[2]), mtl.Size.of(group[0], group[1], group[2]));
     }
 
@@ -361,11 +368,11 @@ pub const Drafter = struct {
         const c = &d.config;
         const kvw = c.kv_heads * 128;
         try d.project(e, d.w.fc, src, b(d.buf("fcx")), rows);
-        glue(e, d.pipe(.norm16), extern struct { rows: u32, width: u32, eps: f32 }{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps }, &.{ b(d.buf("fcx")), t(d.w.hidden_norm), A, b(d.buf("hctx")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
+        d.glue(e, d.pipe(.norm16), extern struct { rows: u32, width: u32, eps: f32 }{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps }, &.{ b(d.buf("fcx")), t(d.w.hidden_norm), A, b(d.buf("hctx")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
         try d.project(e, d.w.ctx_kv, b(d.buf("hctx")), b(d.buf("kv")), rows);
         for (0..c.layers) |i| {
             const pa = PArgs{ .rows = @intCast(rows), .heads = 0, .kv_heads = c.kv_heads, .pos0 = @intCast(p0), .rotary = c.rotary, .stride = c.layers * 2 * kvw, .q_off = 0, .k_off = @intCast(i * 2 * kvw), .v_off = @intCast(i * 2 * kvw + kvw), .ring = c.ring(), .eps = c.eps, .theta = c.theta };
-            glue(e, d.pipe(.prep), pa, &.{ b(d.buf("kv")), t(d.w.layers[i].q_norm), t(d.w.layers[i].k_norm), A, b(d.buf("q")), b(l.k[i]), b(l.v[i]) }, .{ c.kv_heads, rows, 1 }, .{ 32, 1, 1 });
+            d.glue(e, d.pipe(.prep), pa, &.{ b(d.buf("kv")), t(d.w.layers[i].q_norm), t(d.w.layers[i].k_norm), A, b(d.buf("q")), b(l.k[i]), b(l.v[i]) }, .{ c.kv_heads, rows, 1 }, .{ 32, 1, 1 });
         }
     }
 
@@ -431,15 +438,15 @@ pub const Drafter = struct {
         const seq = d.buf("seq").slice(u32, batch.max_blocks * 16);
         for (blocks, 0..) |k, s| seq[batch.seqAt(s)] = k.pending;
         const E = m.weights.embed;
-        glue(e, m.pipe(.embed), MArgs{ .rows = @intCast(rows), .width = c.hidden, .bits = E.bits, .group = @intCast(E.group) }, &.{ b(d.buf("ids")), bo(E.w, E.w_off), bo(E.scales, E.s_off), bo(E.biases, E.b_off), A, b(d.buf("resid")) }, .{ (h + 255) / 256, rows, 1 }, .{ 256, 1, 1 });
+        d.glue(e, m.pipe(.embed), MArgs{ .rows = @intCast(rows), .width = c.hidden, .bits = E.bits, .group = @intCast(E.group) }, &.{ b(d.buf("ids")), bo(E.w, E.w_off), bo(E.scales, E.s_off), bo(E.biases, E.b_off), A, b(d.buf("resid")) }, .{ (h + 255) / 256, rows, 1 }, .{ 256, 1, 1 });
         const nm = MArgs{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps };
-        glue(e, m.pipe(.norm), nm, &.{ b(d.buf("resid")), t(d.w.layers[0].in_norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
+        d.glue(e, m.pipe(.norm), nm, &.{ b(d.buf("resid")), t(d.w.layers[0].in_norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
         for (0..c.layers) |i| {
             const L = &d.w.layers[i];
             try d.project(e, L.qkv, b(d.buf("x")), b(d.buf("qkv")), rows);
             for (blocks, 0..) |k, s| d.attend(e, k, i, batch.row(s, n));
             try d.project(e, L.o, b(d.buf("attn")), b(d.buf("y")), rows);
-            glue(e, m.pipe(.add_norm), nm, &.{ b(d.buf("resid")), b(d.buf("y")), t(L.post_norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
+            d.glue(e, m.pipe(.add_norm), nm, &.{ b(d.buf("resid")), b(d.buf("y")), t(L.post_norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
             try d.project(e, L.gu, b(d.buf("x")), b(d.buf("gu")), rows);
             const act = MArgs{ .rows = @intCast(rows), .width = c.ffn, .stride = 2 * c.ffn, .alpha = c.alpha, .limit = c.limit };
             e.setPipeline(m.pipe(.swiglu));
@@ -449,7 +456,7 @@ pub const Drafter = struct {
             e.dispatchThreads(mtl.Size.of(c.ffn, rows, 1), mtl.Size.of(256, 1, 1));
             try d.project(e, L.down, b(d.buf("act")), b(d.buf("y")), rows);
             const next = if (i + 1 < c.layers) d.w.layers[i + 1].in_norm else d.w.norm;
-            glue(e, m.pipe(.add_norm), nm, &.{ b(d.buf("resid")), b(d.buf("y")), t(next), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
+            d.glue(e, m.pipe(.add_norm), nm, &.{ b(d.buf("resid")), b(d.buf("y")), t(next), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
         }
         try d.project(e, m.weights.head, b(d.buf("x")), b(d.buf("logits")), rows);
         const vocab: u32 = m.config.vocab;
@@ -460,8 +467,8 @@ pub const Drafter = struct {
             const own = bo(d.buf("seq"), batch.seqAt(s) * 4);
             for (0..n) |j| {
                 const sa = extern struct { vocab: u32, rank: u32, step: u32 }{ .vocab = vocab, .rank = c.rank, .step = @intCast(j) };
-                glue(e, d.pipe(.markov_step), sa, &.{ logits, t(d.w.w1), bo(w2.w, w2.w_off), bo(w2.scales, w2.s_off), bo(w2.biases, w2.b_off), own, A, b(d.buf("best")), b(d.buf("best_id")) }, .{ groups, 1, 1 }, .{ 256, 1, 1 });
-                glue(e, d.pipe(.markov_pick), [2]u32{ groups, @intCast(j) }, &.{ b(d.buf("best")), b(d.buf("best_id")), A, own }, .{ 1, 1, 1 }, .{ 1024, 1, 1 });
+                d.glue(e, d.pipe(.markov_step), sa, &.{ logits, t(d.w.w1), bo(w2.w, w2.w_off), bo(w2.scales, w2.s_off), bo(w2.biases, w2.b_off), own, A, b(d.buf("best")), b(d.buf("best_id")) }, .{ groups, 1, 1 }, .{ 256, 1, 1 });
+                d.glue(e, d.pipe(.markov_pick), [2]u32{ groups, @intCast(j) }, &.{ b(d.buf("best")), b(d.buf("best_id")), A, own }, .{ 1, 1, 1 }, .{ 1024, 1, 1 });
             }
         }
     }
@@ -481,11 +488,11 @@ pub const Drafter = struct {
         const blocks = (hi - 1) / 128 - first + 1;
         const pa = PArgs{ .rows = @intCast(n), .heads = c.heads, .kv_heads = c.kv_heads, .pos0 = @intCast(k.anchor), .rotary = c.rotary, .stride = @intCast(qw + 2 * kvw), .q_off = 0, .k_off = @intCast(qw), .v_off = @intCast(qw + kvw), .ring = c.ring(), .eps = c.eps, .theta = c.theta };
         const q = bo(d.buf("q"), row * qw * 2);
-        glue(e, d.pipe(.prep), pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
+        d.glue(e, d.pipe(.prep), pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
         const va = VArgs{ .rows = @intCast(n), .pos0 = @intCast(k.anchor), .heads = c.heads, .groups = c.kv_heads, .blocks = @intCast(blocks), .first = @intCast(first), .hi = @intCast(hi), .window = c.window, .ring = c.ring(), .scale = 1.0 / @sqrt(128.0) };
-        glue(e, d.pipe(.vec), va, &.{ q, b(l.k[i]), b(l.v[i]), A, b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")) }, .{ c.kv_heads, n, blocks }, .{ 32, c.heads / c.kv_heads, 1 });
+        d.glue(e, d.pipe(.vec), va, &.{ q, b(l.k[i]), b(l.v[i]), A, b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")) }, .{ c.kv_heads, n, blocks }, .{ 32, c.heads / c.kv_heads, 1 });
         const ma = extern struct { rows: u32, pos: u32, heads: u32, groups: u32, topk: u32, scale: f32, sel: u32, all: u32 }{ .rows = @intCast(n), .pos = 0, .heads = c.heads, .groups = c.kv_heads, .topk = @intCast(blocks), .scale = 0, .sel = 0, .all = 0 };
-        glue(e, m.pipe(.merge_vec), ma, &.{ b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")), A, bo(d.buf("attn"), row * qw * 2) }, .{ c.heads, n, 1 }, .{ 32, 1, 1 });
+        d.glue(e, m.pipe(.merge_vec), ma, &.{ b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")), A, bo(d.buf("attn"), row * qw * 2) }, .{ c.heads, n, 1 }, .{ 32, 1, 1 });
     }
 
     /// Each stream's `depth` drafts after `pending` at `position`: a whole block each, stacked, one wait a pass.

@@ -141,6 +141,7 @@ pub fn attachWeights(d: *Draft, gpa: std.mem.Allocator, io: std.Io, e: *E, c: Co
 pub fn deinit(d: *Draft) void {
     if (d.open_stage == .none) return; // a failed open() before init(): nothing is owned yet
     // The body weights the loader staged: the device arena plus the host layers slice (owner A6).
+    d.phase.deinit();
     d.w.deinit(d.gpa);
     // Iterate through streams and the idle pool calling drop
     var it = d.streams.iterator();
@@ -225,6 +226,7 @@ pub fn init(d: *Draft, gpa: std.mem.Allocator, io: std.Io, e: *E, c: Config, wei
     d.head_loaded = false;
     d.head_arena = null;
     d.open_stage = .none; // maintainer ask 3: open() defines it too — direct attachWeights callers read .none
+    d.phase = .{};
     d.e = e;
     d.c = c;
     d.w = weights;
@@ -249,6 +251,8 @@ pub fn init(d: *Draft, gpa: std.mem.Allocator, io: std.Io, e: *E, c: Config, wei
     errdefer if (d.dhw) |*dw| dw.deinit(gpa);
     d.head_loaded = true;
 
+    d.phase = try @TypeOf(d.phase).init(gpa, e.ctx.d, e.max_len + c.block, c.head_dim, c.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+    errdefer d.phase.deinit();
     d.mod = try cuda.Module.load(e.ctx.d, cuda.kernels.qwen35_draft);
     errdefer d.mod.unload();
     d.mod_q = try cuda.Module.load(e.ctx.d, cuda.kernels.qwen35);

@@ -109,7 +109,7 @@ pub const Engine = struct {
             const dw = try dspark.load(gpa, io, e.m.tools(d, stream), dir, &e.w);
             const dr = try gpa.create(dspark.Drafter);
             errdefer gpa.destroy(dr);
-            dr.* = try dspark.Drafter.init(d, dw, world, share.vocab.len(), c.hidden);
+            dr.* = try dspark.Drafter.init(gpa, d, dw, world, share.vocab.len(), c.hidden, &c, o.capacity);
             e.drafter = dr;
             e.tap_at = try gpa.alloc(i32, c.layers);
             dspark.tapAt(&dw.c, c.layers, e.tap_at);

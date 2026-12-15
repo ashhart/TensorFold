@@ -53,6 +53,10 @@ pub fn reserve(r: anytype) void {
 }
 
 pub fn start(r: anytype) void {
+    if (@import("phase.zig").enabled()) {
+        r.rotary_enabled = false;
+        return;
+    }
     reserve(r);
     compile(r) catch |err| {
         r.rotary_pipe = null;
@@ -61,6 +65,7 @@ pub fn start(r: anytype) void {
 }
 
 pub fn forRun(r: anytype, text: []const u8) []const u8 {
+    if (@import("phase.zig").enabled()) return @import("phase.zig").source(r.arena, text) catch @panic("Exact rotary source adaptation failed");
     return source(r.arena, text, r.rotary_pipe != null) catch |err| {
         r.rotary_pipe = null;
         std.log.warn("flash next: rotary cache source refused: {s}", .{@errorName(err)});

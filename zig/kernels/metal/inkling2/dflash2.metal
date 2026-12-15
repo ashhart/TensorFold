@@ -123,7 +123,7 @@ struct Df2WalkArgs { uint slots, rank, top, vocab; float softcap; };
   Y[(size_t)r * a.width + ch] = bfloat(y);
 }
 
-inline void df2_head_norm_rope(const device bfloat* src, const device bfloat* w, uint pos, float eps, float theta,
+inline void df2_head_norm_rope(const device bfloat* src, const device bfloat* w, uint pos, float eps, float theta, const device float* phase_words, uint phase_exact,
                                device bfloat* dst, threadgroup float* nrm, uint lane) {
   float v[4];
   float sum = 0.0f;
@@ -137,9 +137,10 @@ inline void df2_head_norm_rope(const device bfloat* src, const device bfloat* w,
   for (uint j = 0; j < 4; ++j) {
     const uint d = lane + 32 * j;
     const uint i = d % 64;
-    const float angle = float(pos) * (1.0f / precise::pow(theta, float(2 * i) / 128.0f));
-    const float c = float(bfloat(precise::cos(angle)));
-    const float s = float(bfloat(precise::sin(angle)));
+    const ulong phase_at = ulong(pos) * 128ul + 2ul * i;
+    const float angle = phase_exact ? 0.f : float(pos) * (1.0f / precise::pow(theta, float(2 * i) / 128.0f));
+    const float c = float(bfloat(phase_exact ? phase_words[phase_at] : precise::cos(angle)));
+    const float s = float(bfloat(phase_exact ? phase_words[phase_at + 1ul] : precise::sin(angle)));
     const float rot = d < 64 ? -nrm[d + 64] : nrm[d - 64];
     dst[d] = bfloat(float(bfloat(nrm[d] * c)) + float(bfloat(rot * s)));
   }
@@ -148,7 +149,7 @@ inline void df2_head_norm_rope(const device bfloat* src, const device bfloat* w,
 // Normalize and rotate context keys into the layer's ring and copy context values.
 [[kernel, max_total_threads_per_threadgroup(32)]] void tf_ink2_df2_ctx_kv(
     const device bfloat* K_raw [[buffer(0)]], const device bfloat* V_raw [[buffer(1)]],
-    const device bfloat* kw [[buffer(2)]], constant Df2CtxArgs& a [[buffer(3)]],
+    const device bfloat* kw [[buffer(2)]], constant Df2CtxArgs& a [[buffer(3)]], const device float* phase_words [[buffer(29)]], constant uint& phase_exact [[buffer(30)]],
     device bfloat* K_ring [[buffer(4)]], device bfloat* V_ring [[buffer(5)]],
     uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float nrm[128];
@@ -158,7 +159,7 @@ inline void df2_head_norm_rope(const device bfloat* src, const device bfloat* w,
   const size_t slot = pos % a.ring;
   const device bfloat* ks = K_raw + ((size_t)row * DF2_KVH + head) * DF2_D;
   device bfloat* kd = K_ring + (slot * DF2_KVH + head) * DF2_D;
-  df2_head_norm_rope(ks, kw, pos, a.eps, a.theta, kd, nrm, lane);
+  df2_head_norm_rope(ks, kw, pos, a.eps, a.theta, phase_words, phase_exact, kd, nrm, lane);
   const device bfloat* vs = V_raw + ((size_t)row * DF2_KVH + head) * DF2_D;
   device bfloat* vd = V_ring + (slot * DF2_KVH + head) * DF2_D;
   for (uint j = 0; j < 4; ++j) vd[lane + 32 * j] = vs[lane + 32 * j];
@@ -168,7 +169,7 @@ inline void df2_head_norm_rope(const device bfloat* src, const device bfloat* w,
 [[kernel, max_total_threads_per_threadgroup(32)]] void tf_ink2_df2_block_qkv(
     const device bfloat* Q_raw [[buffer(0)]], const device bfloat* K_raw [[buffer(1)]],
     const device bfloat* V_raw [[buffer(2)]], const device bfloat* qw [[buffer(3)]],
-    const device bfloat* kw [[buffer(4)]], constant Df2BlockQkvArgs& a [[buffer(5)]],
+    const device bfloat* kw [[buffer(4)]], constant Df2BlockQkvArgs& a [[buffer(5)]], const device float* phase_words [[buffer(29)]], constant uint& phase_exact [[buffer(30)]],
     device bfloat* Q [[buffer(6)]], device bfloat* KB [[buffer(7)]], device bfloat* VB [[buffer(8)]],
     uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float nrm[128];
@@ -177,12 +178,12 @@ inline void df2_head_norm_rope(const device bfloat* src, const device bfloat* w,
   const uint pos = a.pos0 + (row % a.block);
   if (unit < DF2_QH) {
     const size_t off = ((size_t)row * DF2_QH + unit) * DF2_D;
-    df2_head_norm_rope(Q_raw + off, qw, pos, a.eps, a.theta, Q + off, nrm, lane);
+    df2_head_norm_rope(Q_raw + off, qw, pos, a.eps, a.theta, phase_words, phase_exact, Q + off, nrm, lane);
     return;
   }
   const uint head = unit - DF2_QH;
   const size_t off = ((size_t)row * DF2_KVH + head) * DF2_D;
-  df2_head_norm_rope(K_raw + off, kw, pos, a.eps, a.theta, KB + off, nrm, lane);
+  df2_head_norm_rope(K_raw + off, kw, pos, a.eps, a.theta, phase_words, phase_exact, KB + off, nrm, lane);
   const device bfloat* vs = V_raw + off;
   device bfloat* vd = VB + off;
   for (uint j = 0; j < 4; ++j) vd[lane + 32 * j] = vs[lane + 32 * j];

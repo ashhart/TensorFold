@@ -18,6 +18,7 @@ pub const IdleRelease = idle_release.Owner(mtl);
 const ane_policy = @import("ane_policy.zig");
 
 pub const Model = struct {
+    phase: @import("phase.zig").Table = .{},
     allocator: std.mem.Allocator,
     device: mtl.Device,
     queue: mtl.Queue,
@@ -166,6 +167,8 @@ pub const Model = struct {
         m.head_width = ws.head;
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
+        m.phase = try @import("phase.zig").init(a, m.device, m.config);
+        errdefer m.phase.deinit();
         if (!qualifiedGeneration(m.device.generation())) return error.QwenMetalQualificationRequired;
         var why: widths.Why = .{};
         if (ex == null) widths.admit(&ws, shard.local, .{ .tensor_units = m.device.tensorUnits() }, &why) catch |err| {
@@ -311,6 +314,7 @@ pub const Model = struct {
         if (m.steer) |plan| plan.deinit();
         if (m.metal4) |q| q.deinit();
         if (m.ane) |share| share.deinit();
+        m.phase.deinit();
         m.frame.deinit();
         if (m.mhc) |*p| p.deinit();
         if (m.moe) |*k| k.deinit();

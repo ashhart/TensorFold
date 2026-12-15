@@ -78,7 +78,7 @@ using namespace tf_q36m;
 template <bool YARN, bool RAW = false>
 __device__ __forceinline__ void norm_rope(const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W, __nv_bfloat16* __restrict__ OUT,
                                           int heads, int stride, int in_head, long long pos0, int step, float eps, float theta,
-                                          const float* __restrict__ Y) {
+                                          const float* __restrict__ Y, const float* __restrict__ phase_words) {
     const int head = blockIdx.x % heads;
     const size_t m = blockIdx.x / heads;
     const int t = threadIdx.x;
@@ -104,7 +104,11 @@ __device__ __forceinline__ void norm_rope(const __nv_bfloat16* __restrict__ X, c
         float r = n[i];
         if (d < ROT) {
             const int j = d < ROT / 2 ? d : d - ROT / 2;
-            if constexpr (!YARN) {
+            if (phase_words) {
+                const size_t phase_at = (size_t)(pos0 + (long long)m * step) * ROT + 2 * j;
+                const float cs = phase_words[phase_at], sn = phase_words[phase_at + 1];
+                r = d < ROT / 2 ? n[i] * cs - partner * sn : n[i] * cs + partner * sn;
+            } else if constexpr (!YARN) {
                 const float angle = pos * powf(theta, -(float)j / (float)(ROT / 2));
                 float sn, cs;
                 sincosf(angle, &sn, &cs);
@@ -125,17 +129,17 @@ __device__ __forceinline__ void norm_rope(const __nv_bfloat16* __restrict__ X, c
 // A warp a (row, head): RMS norm, rope on [0, ROT) as pairs (i, i + 32) at pos0 + row * step; OUT (rows, heads, HD)
 extern "C" __global__ void __launch_bounds__(32) tf_q36m_norm_rope(const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
                                                                      __nv_bfloat16* __restrict__ OUT, int heads, int stride, int in_head,
-                                                                     long long pos0, int step, float eps, float theta, const float* __restrict__ Y) {
+                                                                     long long pos0, int step, float eps, float theta, const float* __restrict__ Y, const float* __restrict__ phase_words) {
     // Y null: theta's plain rope; else YaRN's attention factor, then its 32 frequencies, as the target's rope
-    if (Y == nullptr) norm_rope<false>(X, W, OUT, heads, stride, in_head, pos0, step, eps, theta, Y);
-    else norm_rope<true>(X, W, OUT, heads, stride, in_head, pos0, step, eps, theta, Y);
+    if (Y == nullptr) norm_rope<false>(X, W, OUT, heads, stride, in_head, pos0, step, eps, theta, Y, phase_words);
+    else norm_rope<true>(X, W, OUT, heads, stride, in_head, pos0, step, eps, theta, Y, phase_words);
 }
 
 // The release's raw HF gains add one in FP32 before the existing norm and rope arithmetic.
 extern "C" __global__ void __launch_bounds__(32) tf_q36m_norm_rope_raw(const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
-    __nv_bfloat16* __restrict__ OUT, int heads, int stride, int in_head, long long pos0, int step, float eps, float theta, const float* __restrict__ Y) {
-    if (Y == nullptr) norm_rope<false, true>(X, W, OUT, heads, stride, in_head, pos0, step, eps, theta, Y);
-    else norm_rope<true, true>(X, W, OUT, heads, stride, in_head, pos0, step, eps, theta, Y);
+    __nv_bfloat16* __restrict__ OUT, int heads, int stride, int in_head, long long pos0, int step, float eps, float theta, const float* __restrict__ Y, const float* __restrict__ phase_words) {
+    if (Y == nullptr) norm_rope<false, true>(X, W, OUT, heads, stride, in_head, pos0, step, eps, theta, Y, phase_words);
+    else norm_rope<true, true>(X, W, OUT, heads, stride, in_head, pos0, step, eps, theta, Y, phase_words);
 }
 
 // A warp a (row, head): ring slots [begin, pos0), then block rows 0..m; OUT = softmax-weighted values x sigmoid(gate).

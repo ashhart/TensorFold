@@ -28,6 +28,7 @@ Every alternative uses the default or its declared matched reference. `different
 | inkling2 | `INKLING2_VISION_GEMM_KIND` | `bf16_nt` | metal | device-only | `bf16f_nt` (equal); `score_nt` (equal); `prob_nn` (equal) | `zig/src/families/inkling2/metal/vision_gemm.zig:15-19,66-104` |
 | inkling2 | `INKLING2_VISION_SMALL_ROWS` | `tiled` | metal | device-only | `rows` (equal) | `zig/src/families/inkling2/metal/vision_gemm.zig:34-55,66-92` |
 | inkling2 | `INKLING2_VISION_TILE_LAYOUT` | `aligned_m_n` | metal | device-only | `ragged_m` (equal); `ragged_n` (equal); `ragged_m_n` (equal) | `zig/src/families/inkling2/metal/vision_gemm.zig:39-46,82-92` |
+| inkling2 | `TF_DRAFT_ROPE_EXACT` | `0` | cuda, metal | phase-exact-table | `1` (equal) | `zig/src/core/rope_phase.zig; zig/src/core/rope_phase_device.zig` |
 | inkling2 | `TF_INK2_GPU_TOKENS` | `0` | metal | device-only | `1` (equal) | `zig/src/native/inkling2.zig:154; zig/src/families/inkling2/metal/backend.zig:21,58-68` |
 | inkling2 | `TF_INK2_PREFILL_1024` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/prefill_rows.zig:4` |
 | inkling2 | `TF_INKLING2_BATCH_RESET` | `0` | metal | batch-reset | `unset` (equal); `1` (equal) | `zig/src/families/inkling2/metal/model.zig:307; zig/src/families/inkling2/metal/reset.zig:35-44; zig/src/families/inkling2/metal/forward.zig:173-179` |
@@ -73,6 +74,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_DFLASH_GRAPH` | `0` | cuda | host strict value and existing CUDA graph recording harness; traced/learning/pocket ineligibility preserved | `1` (equal) | `zig/src/families/qwen3_5/cuda_draft_graphs.zig:8` |
 | qwen35 | `TF_DFLASH_QL_SPAN` | `0` | cuda | host enabled plus production span views; ModelOpt device execution | `1` (equal) | `zig/src/families/qwen3_5/cuda_draft_ql_span.zig:8` |
 | qwen35 | `TF_DRAFT_NODES` | `15` | cuda | host raw nodes reader clipped by the real window and tree walker | `0` (equal); `63` (equal) | `zig/src/core/lanes/draft_tree.zig:83` |
+| qwen35 | `TF_DRAFT_ROPE_EXACT` | `0` | cuda, metal | phase-exact-table | `1` (equal) | `zig/src/core/rope_phase.zig; zig/src/core/rope_phase_device.zig` |
 | qwen35 | `TF_DSPINE_WINDOW` | unset | cuda | host parseRaw and exact config/window admission; DSpine CUDA execution | `16` (equal); `256` (equal) | `zig/src/families/qwen3_5/cuda_dspine_config.zig:20` |
 | qwen35 | `TF_KV_SHARE` | unset | cuda | host shared-prefix alias count with paged layout and startup compatibility | `0` (equal); `4` (equal) | `zig/src/families/qwen3_5/cuda_prefix.zig:14; zig/src/platform/environment.zig:469` |
 | qwen35 | `TF_METAL4` | `0` | metal | host submission primary-queue policy with fake queues plus strict flag; real Metal4 queues on device | `1` (equal) | `zig/src/families/qwen27/submission.zig:9` |

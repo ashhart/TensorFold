@@ -27,7 +27,7 @@ __device__ __forceinline__ __nv_bfloat16* ringV(uint64_t base, int layer) { retu
 
 // Qwen3's per-head RMSNorm then rotate-half RoPE of one head (64 threads: dims d and d + 64), in place or to out.
 __device__ __forceinline__ void normRope(const __nv_bfloat16* x, const __nv_bfloat16* w, float eps, long long pos, float theta,
-                                         __nv_bfloat16* out, float* red) {
+                                         __nv_bfloat16* out, float* red, const float* phase_words) {
     const int d = threadIdx.x;  // 0..63
     const float a = bf(x[d]), b = bf(x[d + 64]);
     float s = a * a + b * b;
@@ -40,7 +40,8 @@ __device__ __forceinline__ void normRope(const __nv_bfloat16* x, const __nv_bflo
     const float nb = bf(tobf(bf(w[d + 64]) * bf(tobf(b * rinv))));
     const float inv = powf(theta, -(float)(2 * d) / HD);
     const float ang = (float)pos * inv;
-    const float c = cosf(ang), sn = sinf(ang);
+    const size_t at = (size_t)pos * HD + 2 * d;
+    const float c = phase_words ? phase_words[at] : cosf(ang), sn = phase_words ? phase_words[at + 1] : sinf(ang);
     out[d] = tobf(na * c - nb * sn);
     out[d + 64] = tobf(nb * c + na * sn);
 }
@@ -65,16 +66,16 @@ extern "C" __global__ void df_tap(const __nv_bfloat16* __restrict__ x, __nv_bflo
 // The block's queries (fused qkv, stride ldq) normed and rotated at pos[r] into q, keys into kb, values into vb.
 extern "C" __global__ void df_block_qkv(const __nv_bfloat16* __restrict__ qkv, int ldq, const __nv_bfloat16* __restrict__ qn,
                                         const __nv_bfloat16* __restrict__ kn, const int* __restrict__ pos, float eps, float theta,
-                                        __nv_bfloat16* __restrict__ q, __nv_bfloat16* __restrict__ kb, __nv_bfloat16* __restrict__ vb) {
+                                        __nv_bfloat16* __restrict__ q, __nv_bfloat16* __restrict__ kb, __nv_bfloat16* __restrict__ vb, const float* phase_words) {
     glm_pdl::enter();
     __shared__ float red[2];
     const int r = blockIdx.x, h = blockIdx.y;
     const __nv_bfloat16* row = qkv + (long long)r * ldq;
     if (h < QH) {
-        normRope(row + h * HD, qn, eps, pos[r], theta, q + (long long)r * QH * HD + h * HD, red);
+        normRope(row + h * HD, qn, eps, pos[r], theta, q + (long long)r * QH * HD + h * HD, red, phase_words);
     } else {
         const int kh = h - QH;
-        normRope(row + QH * HD + kh * HD, kn, eps, pos[r], theta, kb + (long long)r * KVW + kh * HD, red);
+        normRope(row + QH * HD + kh * HD, kn, eps, pos[r], theta, kb + (long long)r * KVW + kh * HD, red, phase_words);
         const __nv_bfloat16* v = row + QH * HD + KVW + kh * HD;
         __nv_bfloat16* vo = vb + (long long)r * KVW + kh * HD;
         vo[threadIdx.x] = v[threadIdx.x];
@@ -85,14 +86,14 @@ extern "C" __global__ void df_block_qkv(const __nv_bfloat16* __restrict__ qkv, i
 // Context rows' keys and values (k | v) normed, rotated at pos[r], into rings[r] at slot pos % WIN of ``layer``.
 extern "C" __global__ void df_ctx_kv(const __nv_bfloat16* __restrict__ kv, const __nv_bfloat16* __restrict__ kn,
                                      const long long* __restrict__ pos, const uint64_t* __restrict__ rings, int layer, float eps,
-                                     float theta) {
+                                     float theta, const float* phase_words) {
     glm_pdl::enter();
     __shared__ float red[2];
     const int r = blockIdx.x, kh = blockIdx.y;
     const long long p = pos[r];
     const int slot = (int)(p % WIN);
     const __nv_bfloat16* row = kv + (long long)r * 2 * KVW;
-    normRope(row + kh * HD, kn, eps, p, theta, ringK(rings[r], layer) + (long long)slot * KVW + kh * HD, red);
+    normRope(row + kh * HD, kn, eps, p, theta, ringK(rings[r], layer) + (long long)slot * KVW + kh * HD, red, phase_words);
     __nv_bfloat16* vo = ringV(rings[r], layer) + (long long)slot * KVW + kh * HD;
     vo[threadIdx.x] = row[KVW + kh * HD + threadIdx.x];
     vo[threadIdx.x + 64] = row[KVW + kh * HD + threadIdx.x + 64];

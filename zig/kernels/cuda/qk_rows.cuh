@@ -35,7 +35,10 @@ __device__ __forceinline__ float wv(const QkW& w, bool is_k, int i) {
 // cos and sin of p's angle on rotated dim d: from tables [positions, rot], or computed from inv [rot / 2].
 __device__ __forceinline__ void rope_at(const float* cosv, const float* sinv, const float* inv, int p, int rot, int d,
                                         float& c, float& sn) {
-    if (inv != nullptr) {
+    if (inv != nullptr && __float_as_uint(inv[0]) == 0xffc0de01u) {
+        const size_t at = rot / 2 + (size_t)p * rot + 2 * (d % (rot / 2));
+        c = inv[at]; sn = inv[at + 1];
+    } else if (inv != nullptr) {
         const float a = __fmul_rn(static_cast<float>(p), inv[d < rot / 2 ? d : d - rot / 2]);
         c = cosf(a);
         sn = sinf(a);

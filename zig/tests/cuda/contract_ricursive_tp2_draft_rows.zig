@@ -411,7 +411,7 @@ pub const Heads = struct {
 
     pub fn run(self: *Heads, rig: *rig_.Rig) !void {
         const nh = self.shape.n / 128;
-        const args = .{ self.dev[0], @as(i32, @intCast(self.shape.n)), self.dev[1], self.out, @as(i32, @intCast(nh)), self.dev[2], @as(i32, block), eps, theta, @as(i32, @intFromBool(self.rope)) };
+        const args = .{ self.dev[0], @as(i32, @intCast(self.shape.n)), self.dev[1], self.out, @as(i32, @intCast(nh)), self.dev[2], @as(i32, block), eps, theta, @as(i32, @intFromBool(self.rope)), @as(u64, 0) };
         try go(self.f, rig.s, .{ self.shape.rows * nh, 1, 1 }, 32, 0, args);
     }
 
@@ -489,7 +489,7 @@ pub const KvPut = struct {
     pub fn run(self: *KvPut, rig: *rig_.Rig) !void {
         const kv = self.shape.n / 128;
         const rr: i32 = @intCast(self.shape.rows);
-        const args = .{ self.dev[0], self.dev[1], self.dev[2], self.out[0], self.out[1], @as(i32, @intCast(kv)), self.pos0, rr, eps, theta, @as(i32, @intFromBool(self.rope)) };
+        const args = .{ self.dev[0], self.dev[1], self.dev[2], self.out[0], self.out[1], @as(i32, @intCast(kv)), self.pos0, rr, eps, theta, @as(i32, @intFromBool(self.rope)), @as(u64, 0) };
         try go(self.f, rig.s, .{ self.shape.rows * kv, 1, 1 }, 32, 0, args);
     }
 

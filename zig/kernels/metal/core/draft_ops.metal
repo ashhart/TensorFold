@@ -44,11 +44,12 @@ kernel void tf_dynamic_conv2(device const bfloat* X [[buffer(0)]],device const b
   Y[size_t(index.y)*a.y_stride+index.x]=bfloat(a.residual?float(R[size_t(index.y)*a.x_stride+index.x])+conv:conv);
 }
 struct Rope { uint rows,heads,dim,x_stride,y_stride;float theta; };
-kernel void tf_full_rope(device const bfloat* X [[buffer(0)]],device const ulong* positions [[buffer(1)]],constant Rope& a [[buffer(2)]],device bfloat* Y [[buffer(3)]],uint3 index [[thread_position_in_grid]]) {
+kernel void tf_full_rope(device const bfloat* X [[buffer(0)]],device const ulong* positions [[buffer(1)]],constant Rope& a [[buffer(2)]],device bfloat* Y [[buffer(3)]],device const float* phase_words [[buffer(29)]],constant uint& phase_exact [[buffer(30)]],uint3 index [[thread_position_in_grid]]) {
   if(index.x>=a.dim/2||index.y>=a.heads||index.z>=a.rows)return;
   const uint col=index.x,pairs=a.dim/2;
-  const float angle=float(positions[index.z])*pow(a.theta,-float(col)/float(pairs));
-  const float cs=cos(angle),sn=sin(angle);
+  const ulong phase_at=positions[index.z]*ulong(a.dim)+2ul*col;
+  const float angle=phase_exact?0.f:float(positions[index.z])*pow(a.theta,-float(col)/float(pairs));
+  const float cs=phase_exact?phase_words[phase_at]:cos(angle),sn=phase_exact?phase_words[phase_at+1ul]:sin(angle);
   const size_t input=size_t(index.z)*a.x_stride+index.y*a.dim+col,output=size_t(index.z)*a.y_stride+index.y*a.dim+col;
   const float left=float(X[input]),right=float(X[input+pairs]);
   Y[output]=bfloat(left*cs-right*sn);Y[output+pairs]=bfloat(right*cs+left*sn);

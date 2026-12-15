@@ -118,7 +118,10 @@ __device__ __forceinline__ void prep(const bf16* __restrict__ X, const bf16* __r
     float o = n[j];
     if (rotate) {
       const float angle = __fmul_rn(position, inv[d % HALF]);
-      const float c = point<K, COS>(cosf(angle)), sn = point<K, SIN>(sinf(angle));
+      const bool exact = __float_as_uint(inv[0]) == 0xffc0de01u;
+      const size_t at = HALF + (size_t)p * HD + 2 * (d % HALF);
+      const float c = point<K, COS>(exact ? inv[at] : cosf(angle));
+      const float sn = point<K, SIN>(exact ? inv[at + 1] : sinf(angle));
       const float rot = j < 2 ? -n[j + 2] : n[j - 2];  // d < 64 pairs with d + 64 (negated), else with d - 64
       o = __fadd_rn(point<K, ROT_C>(__fmul_rn(n[j], c)), point<K, ROT_S>(__fmul_rn(rot, sn)));
     }

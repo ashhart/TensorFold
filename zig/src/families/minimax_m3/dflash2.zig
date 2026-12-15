@@ -182,6 +182,7 @@ pub const Drafter = struct {
     config: Config,
     w: Weights,
     pipes: [names.len]mtl.Pipeline,
+    phase: @import("rope_freq").phase.device.MetalTable(mtl) = .{},
     fixed: u64 = 0, // the scratch buffers below, whose checkpoint weights are already resident
 
     lanes: std.AutoHashMapUnmanaged(*Stream, *Lane) = .empty,
@@ -197,6 +198,8 @@ pub const Drafter = struct {
         const d = try gpa.create(Drafter);
         errdefer gpa.destroy(d);
         d.* = .{ .gpa = gpa, .target = target, .config = config, .w = try load(&target.checkpoint, &config, target.config.vocab), .pipes = undefined };
+        d.phase = try @TypeOf(d.phase).init(gpa, target.device, @as(usize, target.config.context) + max_block, 128, config.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+        errdefer d.phase.deinit();
         const c = &d.config;
         if (c.hidden != target.config.hidden or c.mask >= target.config.vocab) return error.DFlash2ForAnotherTarget;
         for (c.taps) |l| if (l >= target.config.layers) return error.DFlash2ForAnotherTarget;
@@ -229,7 +232,7 @@ pub const Drafter = struct {
         }
         var fixed: u64 = 0;
         for (d.s) |x| fixed += x.length();
-        d.fixed = fixed;
+        d.fixed = fixed + d.phase.bytes();
         try d.warm();
         return d;
     }
@@ -237,6 +240,7 @@ pub const Drafter = struct {
     pub fn deinit(d: *Drafter) void {
         d.settle() catch {}; // an absorb in flight writes the lanes freed below
         d.setResident(null);
+        d.phase.deinit();
         var it = d.lanes.valueIterator();
         while (it.next()) |l| d.dropLane(l.*);
         d.lanes.deinit(d.gpa);
@@ -257,12 +261,14 @@ pub const Drafter = struct {
     pub fn setResident(d: *Drafter, hook: ?mtl.ResidencySet.Follow) void {
         if (d.follow) |f| {
             for (d.s) |x| f.leave(f.ctx, x);
+            if (d.phase.buffer) |x| f.leave(f.ctx, x);
             var it = d.lanes.valueIterator();
             while (it.next()) |l| d.laneResident(l.*, f, false);
         }
         d.follow = hook;
         if (hook) |f| {
             for (d.s) |x| f.join(f.ctx, x);
+            if (d.phase.buffer) |x| f.join(f.ctx, x);
             var it = d.lanes.valueIterator();
             while (it.next()) |l| d.laneResident(l.*, f, true);
         }
@@ -352,9 +358,10 @@ pub const Drafter = struct {
         }
     }
 
-    fn glue(e: mtl.ComputeEncoder, p: mtl.Pipeline, args: anytype, bufs: []const B, grid: [3]usize, group: [3]usize) void {
+    fn glue(d: *const Drafter, e: mtl.ComputeEncoder, p: mtl.Pipeline, args: anytype, bufs: []const B, grid: [3]usize, group: [3]usize) void {
         e.setPipeline(p);
         for (bufs, 0..) |r, slot| if (r.args) e.setValue(args, slot) else e.setBuffer(r.buf, r.off, slot);
+        d.phase.bind(e, d.s[0]);
         e.dispatchGroups(mtl.Size.of(grid[0], grid[1], grid[2]), mtl.Size.of(group[0], group[1], group[2]));
     }
 
@@ -379,11 +386,11 @@ pub const Drafter = struct {
         const c = &d.config;
         const kvw = c.kv_heads * 128;
         try d.project(e, d.w.fc, src, b(d.buf("fcx")), rows);
-        glue(e, d.pipe(.norm16), NArgs{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = 0 }, &.{ b(d.buf("fcx")), t(d.w.hidden_norm), A, b(d.buf("hctx")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
+        d.glue(e, d.pipe(.norm16), NArgs{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = 0 }, &.{ b(d.buf("fcx")), t(d.w.hidden_norm), A, b(d.buf("hctx")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
         try d.project(e, d.w.ctx_kv, b(d.buf("hctx")), b(d.buf("kv")), rows);
         for (0..c.layers) |i| {
             const pa = PArgs{ .rows = @intCast(rows), .heads = 0, .kv_heads = c.kv_heads, .pos0 = @intCast(p0), .stride = c.layers * 2 * kvw, .q_off = 0, .k_off = @intCast(i * 2 * kvw), .v_off = @intCast(i * 2 * kvw + kvw), .ring = c.ring(), .eps = c.eps, .theta = c.theta };
-            glue(e, d.pipe(.prep), pa, &.{ b(d.buf("kv")), t(d.w.layers[i].q_norm), t(d.w.layers[i].k_norm), A, b(d.buf("q")), b(l.k[i]), b(l.v[i]) }, .{ c.kv_heads, rows, 1 }, .{ 32, 1, 1 });
+            d.glue(e, d.pipe(.prep), pa, &.{ b(d.buf("kv")), t(d.w.layers[i].q_norm), t(d.w.layers[i].k_norm), A, b(d.buf("q")), b(l.k[i]), b(l.v[i]) }, .{ c.kv_heads, rows, 1 }, .{ 32, 1, 1 });
         }
     }
 
@@ -452,40 +459,40 @@ pub const Drafter = struct {
         for (blocks, 0..) |k, s| seq[batch.seqAt(s)] = k.pending;
         const E = m.weights.embed;
         const MArgs = extern struct { rows: u32 = 0, width: u32 = 0, heads: u32 = 0, dim: u32 = 0, pos: u32 = 0, stride: u32 = 0, bits: u32 = 0, group: u32 = 0, eps: f32 = 0, alpha: f32 = 0, limit: f32 = 0, scale: f32 = 0 };
-        glue(e, m.pipe(.embed), MArgs{ .rows = @intCast(rows), .width = c.hidden, .bits = E.bits, .group = @intCast(E.group) }, &.{ b(d.buf("ids")), bo(E.w, E.w_off), bo(E.scales, E.s_off), bo(E.biases, E.b_off), A, b(d.buf("resid")) }, .{ (h + 255) / 256, rows, 1 }, .{ 256, 1, 1 });
+        d.glue(e, m.pipe(.embed), MArgs{ .rows = @intCast(rows), .width = c.hidden, .bits = E.bits, .group = @intCast(E.group) }, &.{ b(d.buf("ids")), bo(E.w, E.w_off), bo(E.scales, E.s_off), bo(E.biases, E.b_off), A, b(d.buf("resid")) }, .{ (h + 255) / 256, rows, 1 }, .{ 256, 1, 1 });
         const groups: u32 = c.hidden / c.group;
         for (0..c.layers) |i| {
             const L = &d.w.layers[i];
             // input norm (the residual takes the last sublayer's output first, from the second layer on)
-            glue(e, d.pipe(.norm), NArgs{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = @intFromBool(i > 0) }, &.{ b(d.buf("resid")), b(d.buf("yc")), t(L.in_norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
+            d.glue(e, d.pipe(.norm), NArgs{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = @intFromBool(i > 0) }, &.{ b(d.buf("resid")), b(d.buf("yc")), t(L.in_norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
             try d.convPrepare(e, L.attn_conv, rows); // the conv mixes rows within a block only (r % block)
             try d.project(e, L.qkv, b(d.buf("xc")), b(d.buf("qkv")), rows);
             for (blocks, 0..) |k, s| try d.attend(e, k, i, batch.row(s, n));
             try d.project(e, L.o, b(d.buf("attn")), b(d.buf("y")), rows);
             // the attention conv's finish (side 1, its prepare's coefficients), then the post-attention norm
             threads(e, d.pipe(.conv), CArgs{ .rows = @intCast(rows), .width = c.hidden, .block = c.block, .groups = groups, .side = 1 }, &.{ b(d.buf("y")), b(d.buf("dyn")), t(L.attn_conv.base), A, b(d.buf("yc")) }, .{ c.hidden, rows, 1 });
-            glue(e, d.pipe(.norm), NArgs{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = 1 }, &.{ b(d.buf("resid")), b(d.buf("yc")), t(L.post_norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
+            d.glue(e, d.pipe(.norm), NArgs{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = 1 }, &.{ b(d.buf("resid")), b(d.buf("yc")), t(L.post_norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
             try d.convPrepare(e, L.mlp_conv, rows);
             try d.project(e, L.gu, b(d.buf("xc")), b(d.buf("gu")), rows);
             threads(e, d.pipe(.silu), extern struct { rows: u32, width: u32 }{ .rows = @intCast(rows), .width = c.ffn }, &.{ b(d.buf("gu")), A, b(d.buf("act")) }, .{ c.ffn, rows, 1 });
             try d.project(e, L.down, b(d.buf("act")), b(d.buf("y")), rows);
             threads(e, d.pipe(.conv), CArgs{ .rows = @intCast(rows), .width = c.hidden, .block = c.block, .groups = groups, .side = 1 }, &.{ b(d.buf("y")), b(d.buf("dyn")), t(L.mlp_conv.base), A, b(d.buf("yc")) }, .{ c.hidden, rows, 1 });
         }
-        glue(e, d.pipe(.norm), NArgs{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = 1 }, &.{ b(d.buf("resid")), b(d.buf("yc")), t(d.w.norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
+        d.glue(e, d.pipe(.norm), NArgs{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = 1 }, &.{ b(d.buf("resid")), b(d.buf("yc")), t(d.w.norm), A, b(d.buf("x")) }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
         // every row through the head and its top 32 (a block's row 0 unread), then each block's rows 1-7 to its walk
         try d.project(e, m.weights.head, b(d.buf("x")), b(d.buf("logits")), rows);
         try d.project(e, d.w.hproj, b(d.buf("x")), b(d.buf("hid")), rows);
         const vocab: u32 = m.config.vocab;
         const chunks: u32 = (vocab + 2047) / 2048;
         const TArgs = extern struct { n: u32, stride: u32, chunks: u32, from_ids: u32 };
-        glue(e, d.pipe(.topk), TArgs{ .n = vocab, .stride = vocab, .chunks = chunks, .from_ids = 0 }, &.{ b(d.buf("logits")), b(d.buf("tv")), b(d.buf("ti")), A, b(d.buf("tv")), b(d.buf("ti")) }, .{ chunks, rows, 1 }, .{ 1024, 1, 1 });
+        d.glue(e, d.pipe(.topk), TArgs{ .n = vocab, .stride = vocab, .chunks = chunks, .from_ids = 0 }, &.{ b(d.buf("logits")), b(d.buf("tv")), b(d.buf("ti")), A, b(d.buf("tv")), b(d.buf("ti")) }, .{ chunks, rows, 1 }, .{ 1024, 1, 1 });
         const second: u32 = (chunks * 32 + 2047) / 2048;
-        glue(e, d.pipe(.topk), TArgs{ .n = chunks * 32, .stride = chunks * 32, .chunks = second, .from_ids = 1 }, &.{ b(d.buf("logits")), b(d.buf("tv")), b(d.buf("ti")), A, b(d.buf("tv2")), b(d.buf("ti2")) }, .{ second, rows, 1 }, .{ 1024, 1, 1 });
-        glue(e, d.pipe(.topk), TArgs{ .n = second * 32, .stride = second * 32, .chunks = 1, .from_ids = 1 }, &.{ b(d.buf("logits")), b(d.buf("tv2")), b(d.buf("ti2")), A, b(d.buf("uv")), b(d.buf("ui")) }, .{ 1, rows, 1 }, .{ 1024, 1, 1 });
+        d.glue(e, d.pipe(.topk), TArgs{ .n = chunks * 32, .stride = chunks * 32, .chunks = second, .from_ids = 1 }, &.{ b(d.buf("logits")), b(d.buf("tv")), b(d.buf("ti")), A, b(d.buf("tv2")), b(d.buf("ti2")) }, .{ second, rows, 1 }, .{ 1024, 1, 1 });
+        d.glue(e, d.pipe(.topk), TArgs{ .n = second * 32, .stride = second * 32, .chunks = 1, .from_ids = 1 }, &.{ b(d.buf("logits")), b(d.buf("tv2")), b(d.buf("ti2")), A, b(d.buf("uv")), b(d.buf("ui")) }, .{ 1, rows, 1 }, .{ 1024, 1, 1 });
         const WArgs = extern struct { slots: u32, rank: u32, top: u32, vocab: u32 };
         for (0..blocks.len) |s| {
             const first_row = batch.row(s, n) + 1;
-            glue(e, d.pipe(.walk), WArgs{ .slots = @intCast(n - 1), .rank = c.rank, .top = c.top, .vocab = vocab }, &.{ bo(d.buf("uv"), first_row * 32 * 4), bo(d.buf("ui"), first_row * 32 * 4), bo(d.buf("hid"), first_row * c.rank * 2), t(d.w.pred), t(d.w.succ), A, bo(d.buf("seq"), batch.seqAt(s) * 4) }, .{ 1, 1, 1 }, .{ c.rank, 1, 1 });
+            d.glue(e, d.pipe(.walk), WArgs{ .slots = @intCast(n - 1), .rank = c.rank, .top = c.top, .vocab = vocab }, &.{ bo(d.buf("uv"), first_row * 32 * 4), bo(d.buf("ui"), first_row * 32 * 4), bo(d.buf("hid"), first_row * c.rank * 2), t(d.w.pred), t(d.w.succ), A, bo(d.buf("seq"), batch.seqAt(s) * 4) }, .{ 1, 1, 1 }, .{ c.rank, 1, 1 });
         }
     }
 
@@ -504,11 +511,11 @@ pub const Drafter = struct {
         const blocks = (hi - 1) / 128 - first + 1;
         const pa = PArgs{ .rows = @intCast(n), .heads = c.heads, .kv_heads = c.kv_heads, .pos0 = @intCast(k.anchor), .stride = @intCast(qw + 2 * kvw), .q_off = 0, .k_off = @intCast(qw), .v_off = @intCast(qw + kvw), .ring = c.ring(), .eps = c.eps, .theta = c.theta };
         const q = bo(d.buf("q"), row * qw * 2);
-        glue(e, d.pipe(.prep), pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
+        d.glue(e, d.pipe(.prep), pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
         const va = VArgs{ .rows = @intCast(n), .pos0 = @intCast(k.anchor), .heads = c.heads, .groups = c.kv_heads, .blocks = @intCast(blocks), .first = @intCast(first), .hi = @intCast(hi), .window = c.window, .ring = c.ring(), .scale = 1.0 / @sqrt(128.0) };
-        glue(e, m.draft_vec, va, &.{ q, b(l.k[i]), b(l.v[i]), A, b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")) }, .{ c.kv_heads, n, blocks }, .{ 32, c.heads / c.kv_heads, 1 });
+        d.glue(e, m.draft_vec, va, &.{ q, b(l.k[i]), b(l.v[i]), A, b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")) }, .{ c.kv_heads, n, blocks }, .{ 32, c.heads / c.kv_heads, 1 });
         const ma = extern struct { rows: u32, pos: u32, heads: u32, groups: u32, topk: u32, scale: f32, sel: u32, all: u32 }{ .rows = @intCast(n), .pos = 0, .heads = c.heads, .groups = c.kv_heads, .topk = @intCast(blocks), .scale = 0, .sel = 0, .all = 0 };
-        glue(e, m.pipe(.merge_vec), ma, &.{ b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")), A, bo(d.buf("attn"), row * qw * 2) }, .{ c.heads, n, 1 }, .{ 32, 1, 1 });
+        d.glue(e, m.pipe(.merge_vec), ma, &.{ b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")), A, bo(d.buf("attn"), row * qw * 2) }, .{ c.heads, n, 1 }, .{ 32, 1, 1 });
     }
 
     /// Each stream's `depth` drafts after `pending` at `position`: a whole block each, stacked, one wait a pass.

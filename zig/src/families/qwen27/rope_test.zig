@@ -30,6 +30,8 @@ const Rig = struct {
         e.setBuffer(r.pos, 0, 1);
         e.setValue(rope.apply(.{ .width = width, .heads = heads, .rows = rows, .rotary = 64, .activation = .bf16, .theta = 1e7, .h_end = h_end, .w_end = w_end, .plane = plane }), 2);
         e.setBuffer(r.y, 0, 3);
+        e.setBuffer(r.x, 0, 29);
+        e.setValue(@as(u32, 0), 30);
         e.dispatchThreads(mtl.Size.of(width, heads, rows), mtl.Size.of(32, 1, 1));
         e.end();
         cb.commit();

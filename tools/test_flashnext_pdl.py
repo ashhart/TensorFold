@@ -12,6 +12,13 @@ MATH = {'flashnext_hc.cu': 'b674bdcf0dd1566b0e9659cc010b1457b71b9a708078ea2d01f4
 
 from pdl_early_loads import PLAIN
 
+PHASE_BRANCH = """if (__float_as_uint(inv[0]) == 0xffc0de01u) {
+        const size_t at = half + (size_t)pos * (2 * half) + 2 * i; c = inv[at]; s = inv[at + 1];
+    } else """
+
+def legacy_math(text):
+    return text.replace(PHASE_BRANCH, "", 1)
+
 def entries(text):
     out = []
     for m in re.finditer(r"\b__global__\b", text):
@@ -44,10 +51,18 @@ class Source(unittest.TestCase):
     def test_all_original_math_and_reduction_order_stays_byte_identical(self):
         for name, digest in MATH.items():
             text = (ROOT / "zig/kernels/cuda" / name).read_text()
+            text = legacy_math(text)
             text = text.replace(" flashnext_pdl::enter();", "").replace(" __restrict__", "")
             text = text.replace('#include "flashnext_pdl.cuh"\n', "")
             text = text.replace("#define TF_ROUTER_PDL\n", "").replace("#undef TF_ROUTER_PDL\n", "")
             self.assertEqual(digest, hashlib.sha256(text.encode()).hexdigest(), name)
+
+    def test_exact_phase_branch_is_the_only_permitted_math_extension(self):
+        text = (ROOT / "zig/kernels/cuda/flashnext_attn.cu").read_text()
+        self.assertEqual(1, text.count(PHASE_BRANCH))
+        legacy = legacy_math(text)
+        self.assertNotEqual(legacy, legacy_math(text.replace("(size_t)pos * (2 * half)", "(size_t)pos * half", 1)))
+        self.assertNotEqual(legacy, legacy_math(text.replace("__fmul_rn(static_cast<float>(pos), inv[i])", "static_cast<float>(pos) + inv[i]", 1)))
 
     def test_guard_uses_existing_memory_clobber_dependency_primitives(self):
         text = (ROOT / "zig/kernels/cuda/flashnext_pdl.cuh").read_text()
