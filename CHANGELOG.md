@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Ernie 5.5 CUDA (#8313):** Fit verify widths per stream opening depth. Thanks to @Bizuayeu.
+
 - **Qwen4 CUDA multi-row verify `fast_proj`/`fused_argmax` optimization (refs #8040):** Vectorizes `mlx8` multi-row loads and improves multi-row BF16 fused-argmax column parallelism with exact arithmetic order preserved.
 
 - **Standalone Vulkan engine hardening:** Release TFQ shard mappings and enumerated names cleanly on load failure.
