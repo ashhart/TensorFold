@@ -81,6 +81,7 @@ fn check(prefill: bool, head: bool, rows: usize) !void {
     mods.dsel = false;
     mods.dscore = null;
     mods.mla = null;
+    mods.mla_ovn = .{};
     var one: [1]fw.Rank = .{.{ .w = &w, .st = &st, .b = &b }};
     const f: fw.Forward = .{ .d = &d, .m = &mods, .stream = .{ .d = &d, .handle = null }, .ranks = &one, .exchange = .local };
     try f.finish(rows, head);
