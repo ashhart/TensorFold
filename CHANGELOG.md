@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` `drafter_spv` exact single-subgroup fast path:** Eliminates LDS traffic and workgroup barriers when `sg_size >= wg_size` while keeping multi-subgroup default reduction order bit-identical.
+
 - **CUDA EXL3 decode (#8050):** Add Hopper+ L2 eviction hints to EXL3 decode GEMM/GEMV loads so single-use trellis weight streams do not pollute L2 while reused activations stay resident. Thanks to @micachi.
 
 - **DFlash2 draft-tree crash hardening (addresses #7688):** Guards `draft_tree.zig` against NaN/-Inf/extreme log-chances and short output slices so non-finite scores cannot trigger undefined casts or out-of-bounds writes, preserving exact finite math.
