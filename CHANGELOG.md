@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
+
 - **Vulkan GDN split subgroup reduction (Fixes #8082):** Fold `gdn_split`'s row-norm tree per subgroup and remove the 11-barrier shared tree. Thanks to @joshuaswarren.
 
 - **Standalone Vulkan engine hardening:** Release TFQ shard mappings and enumerated names cleanly on load failure.
