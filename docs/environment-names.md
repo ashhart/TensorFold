@@ -628,6 +628,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_GREEDY_WIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_GROUPED_ROWS` | release, tool, test | other |
 | `TF_FLASHNEXT_HC_FUSE` | release, tool, test | other |
+| `TF_FLASHNEXT_HEAD_MXFP8` | release, tool, test | other |
 | `TF_FLASHNEXT_HIP_EXL3` | tool, test | other |
 | `TF_FLASHNEXT_HIP_TAIL_GRAPH` | tool, test | other |
 | `TF_FLASHNEXT_KEEP_INPASS` | release, tool, test | other |
