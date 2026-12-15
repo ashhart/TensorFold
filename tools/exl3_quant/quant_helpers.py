@@ -234,7 +234,7 @@ def build_exl3_calibration_ids(
     from transformers import AutoTokenizer
 
     cal_path = Path(cal_dir)
-    tok = AutoTokenizer.from_pretrained(str(model_dir), trust_remote_code=True)
+    tok = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True, trust_remote_code=False)
     vocab_size = int(tok.vocab_size)
     eos_id, bos_id = tok.eos_token_id, tok.bos_token_id
 
