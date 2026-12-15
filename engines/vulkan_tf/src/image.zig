@@ -14,6 +14,16 @@ pub const Error = error{
     OutOfMemory,
 };
 
+/// Decoded images hold at most 8192 x 8192 pixels (192 MiB of RGB); larger headers are refused before allocating.
+pub const max_pixels: u64 = 1 << 26;
+
+/// RGB bytes of a `w` x `h` image, or null past `max_pixels`; each decoder refuses with its own format error.
+pub fn rgbBytes(w: u32, h: u32) ?usize {
+    const n = @as(u64, w) * h;
+    if (n > max_pixels) return null;
+    return @intCast(n * 3);
+}
+
 pub const RgbImage = struct {
     width: u32,
     height: u32,
