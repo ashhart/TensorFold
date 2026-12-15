@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA scratch wait-before-free & Metal image preflight:** Proves CUDA context completion before freeing old scratch buffers on growth and validates GLM Metal images before clearing spans.
+
 - **Vulkan engine drafter cache overflow guard:** vulkan_tf: check drafter cache budget additions
 
 - **MLX engine exactness & bounds hardening:** mlx_tf: check every safetensors dtype's shape against its
