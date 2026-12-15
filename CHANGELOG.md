@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan GDN split subgroup reduction (Fixes #8082):** Fold `gdn_split`'s row-norm tree per subgroup and remove the 11-barrier shared tree. Thanks to @joshuaswarren.
+
 - **MLX Engine vision resize exactness:** Use round-half-to-even in `smartResizeQwen` (`engines/mlx_tf/src/image.zig`).
 
 - **`vulkan_tf` exact bounded-heap top-k sampling:** Replaces full vocabulary sorting for small `top_k` in standalone `engines/vulkan_tf` with an exact worst-first heap preserving identical order and draws.
