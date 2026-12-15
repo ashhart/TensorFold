@@ -198,6 +198,14 @@ pub fn build(b: *std.Build) void {
     }) }));
     b.step("test-config-json-safety-host", "Verify config.json head, GQA, MLA, float finiteness, and family geometry guards without a GPU").dependOn(&config_json_safety.step);
     test_step.dependOn(&config_json_safety.step);
+    const speculate_safety = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/speculate_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"speculate safety:"} }));
+    b.step("test-speculate-safety-host", "Verify speculative chain/tree slice bounds and lookahead clamping without a GPU").dependOn(&speculate_safety.step);
+    test_step.dependOn(&speculate_safety.step);
     test_step.dependOn(&dynamic.step);
     test_step.dependOn(&sampler_safety_test.step);
     test_step.dependOn(&weights_moe_safety_run.step);
