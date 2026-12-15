@@ -6,6 +6,7 @@ pub const tensors = @import("tensors.zig");
 pub const load = @import("load.zig");
 pub const reference = @import("reference.zig");
 pub const accelerate = @import("accelerate.zig");
+pub const exp = @import("exp.zig");
 pub const tiny = @import("tiny.zig");
 pub const plan = @import("plan.zig");
 pub const device = @import("device.zig");
@@ -15,6 +16,8 @@ test {
     _ = tensors;
     _ = load;
     _ = reference;
+    _ = accelerate;
+    _ = exp;
     _ = plan;
     _ = device;
     _ = @import("reference_attn.zig");
