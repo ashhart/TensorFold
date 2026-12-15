@@ -80,6 +80,22 @@ export fn qwen4MetalGdnEncode(out: *MetalGdn, encoder: *const metal.ComputeEncod
 export fn qwen4MetalGdnClose(out: *MetalGdn) void {
     out.deinit();
 }
+const MetalGdnReplay = family.metal_gdn.replay.Kernels(metal);
+export fn qwen4MetalGdnReplayLoad(out: *MetalGdnReplay, device: *const metal.Device, keys: usize, values: usize) bool {
+    out.* = MetalGdnReplay.load(device.*, keys, values, .silu) orelse return false;
+    return true;
+}
+export fn qwen4MetalGdnReplayVerify(out: *MetalGdnReplay, encoder: *const metal.ComputeEncoder, p: *const family.cuda_gdn.Params, views: *const [10]MetalGdnReplay.View, layer: usize) bool {
+    out.encodeVerify(encoder.*, p.*, views.*, layer) catch return false;
+    return true;
+}
+export fn qwen4MetalGdnReplayRows(out: *MetalGdnReplay, encoder: *const metal.ComputeEncoder, frames: *const metal.Buffer, args: *const family.metal_gdn.replay.Args) bool {
+    out.encodeReplay(encoder.*, frames.*, args.*) catch return false;
+    return true;
+}
+export fn qwen4MetalGdnReplayClose(out: *MetalGdnReplay) void {
+    out.deinit();
+}
 
 const HcCuda = @import("core").hc_activation_cuda_adapter(@import("core").hc_activation, cuda);
 export fn qwen4HcCudaLoad(out: *HcCuda.Kernels, d: *const cuda.Driver, image: [*]const u8, n: usize) bool {
