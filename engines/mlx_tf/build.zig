@@ -210,6 +210,14 @@ pub fn build(b: *std.Build) void {
     const exact_accel_step = b.step("test-exact-accel-host", "Encoder cache, Ergo RoPE, overlap exactness, no Metal");
     exact_accel_step.dependOn(&exact_accel.step);
 
+    const sampler_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/sampler_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }));
+    test_step.dependOn(&sampler_host.step);
+    b.step("test-sampler-host", "Check sampler penalty bit-exactness and O(|seen|) lookup without Metal").dependOn(&sampler_host.step);
+
     const st_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/safetensors.zig"),
         .target = b.graph.host,
