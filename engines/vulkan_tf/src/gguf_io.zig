@@ -175,6 +175,7 @@ pub const BufferedReader = struct {
 
     pub fn readBytes(self: *BufferedReader, dst: []u8) Error!void {
         if (dst.len == 0) return;
+        if (dst.len > self.remainingFile()) return error.UnexpectedEof;
         const avail = self.len - self.pos;
         if (dst.len <= avail) {
             @memcpy(dst, self.buf[self.pos .. self.pos + dst.len]);
@@ -255,3 +256,7 @@ pub const BufferedReader = struct {
         try self.skip(slen);
     }
 };
+
+test {
+    _ = @import("gguf_reader_eof_test.zig");
+}
