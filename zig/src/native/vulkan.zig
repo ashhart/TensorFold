@@ -136,7 +136,9 @@ fn bundle() fam.engine.ShaderBundle {
             .finite_logits = &sh.finite_logits,
             .finite_logits_sg = vk_api.greedy.bundleScan(&sh.finite_logits_sg, vk_api.greedy.scanOptInProcess()),
             .argreduce_chunk = &sh.argreduce_chunk,
+            .argreduce_chunk_sg = vk_api.greedy.bundleScan(&sh.argreduce_chunk_sg, vk_api.greedy.argreduceOptInProcess()),
             .argreduce_combine = &sh.argreduce_combine,
+            .argreduce_combine_sg = vk_api.greedy.bundleScan(&sh.argreduce_combine_sg, vk_api.greedy.argreduceOptInProcess()),
         },
     };
 }
