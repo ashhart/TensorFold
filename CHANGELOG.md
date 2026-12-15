@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Standalone engine hardening/speedup:** mlx_tf: guard pipeline ledger capacity before acquisition.
+
 - **Standalone engine hardening/speedup:** vulkan_tf: publish optional transfer resources after.
 
 - **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.
