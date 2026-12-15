@@ -10,7 +10,7 @@ pub fn chip(_: Allocator) ?[]const u8 {
     return null;
 }
 
-pub fn open(a: Allocator, _: Allocator, _: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
-    problem.* = try @import("no_backend.zig").message(a, o.model_type);
+pub fn open(a: Allocator, _: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    problem.* = try @import("no_backend.zig").refusal(a, io, o.model_type, o.dir);
     return null;
 }
