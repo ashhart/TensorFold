@@ -19,6 +19,7 @@ const warmup = @import("warmup.zig");
 const slots_drafts = @import("slots_drafts.zig");
 const lanes = @import("lanes");
 const rp = @import("round_prof.zig");
+const round_fence = @import("round_fence.zig");
 
 /// Handles of tokens on the GPU: queued rounds' picks and the host tokens they read, a slot each.
 const ring_len = 64;
@@ -80,6 +81,7 @@ pub const Slots = struct {
     ring: Ref, // u32 [ring_len]: tokens by handle, a queued round's input read from its slot on the GPU
     ring_at: u32 = 0,
     ring_cb: [ring_len]?mtl.CommandBuffer = @splat(null), // the queued round writing each slot (retained) until read
+    ring_ev: [ring_len]u64 = @splat(0), // the event counter each queued round signals: its own, released if it fails
     fence: ?Fence = null, // orders queued rounds on the GPU
     pool: ?pool_mod.Pool = null, // one Mac: the streams share the engine's MLA caches (GLM_POOL=0: a window each)
     masks: ?Masks = null, // structured output's bits: a window's rows and a first token's, made at the first grammar
@@ -385,7 +387,7 @@ pub const Slots = struct {
             cb.wait();
             sl.e.gpu = .{ cb.gpuStart(), cb.gpuEnd() };
             if (cb.failure()) |msg| {
-                sl.e.event.set(sl.e.ev); // a failed buffer may never signal: the next one must not wait on it
+                round_fence.release(sl.e.event, sl.ring_ev[h], &sl.ring_cb, &sl.ring_ev); // its own counter only
                 std.log.err("glm: a queued round failed: {s}", .{msg});
                 if (sl.e.ep) |ep| ep.gpuFailed();
                 return error.GpuFailed;
@@ -435,6 +437,7 @@ pub const Slots = struct {
         cb.commit();
         if (e.ep) |ep| ep.submit();
         sl.ring_cb[to] = .{ .id = mtl.objc.retain(cb.id) };
+        sl.ring_ev[to] = e.ev;
         slot.row0 = 0;
         slot.rows = 1;
         slot.width = 1;
