@@ -142,6 +142,7 @@ test {
     _ = @import("lazy_maps_test.zig");
     _ = @import("ple_rows_test.zig");
     _ = @import("cuda_prompt_rows.zig");
+    _ = @import("cuda_ple_populate.zig");
     _ = @import("state_layout_test.zig");
     _ = @import("kv_pages_test.zig");
     _ = @import("kv_runs_test.zig");

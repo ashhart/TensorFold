@@ -60,6 +60,8 @@ pub fn Engine(comptime G: type) type {
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
             try b.drain();
+            const populate = @import("cuda_ple_populate.zig");
+            const warm_ple = if (comptime G.kind == .cuda and @hasField(G, "prompt_rows")) try populate.requested(p) else false;
             const e = try a.create(Self);
             e.* = .{ .a = a, .backend = b, .o = o };
             errdefer {
@@ -257,6 +259,12 @@ pub fn Engine(comptime G: type) type {
                 };
                 slot.* = .{ .state = state, .last = last };
                 e.created += 1;
+            }
+            if (comptime G.kind == .cuda and @hasField(G, "prompt_rows")) {
+                if (warm_ple) {
+                    const room = o.budget -| e.plan.device -| (if (o.shared_pool) e.plan.embedding.pinned else 0);
+                    populate.warm(a, io, &e.model, o.prefill_window != 0, e.gpu.ple_readahead, room);
+                }
             }
             return e;
         }

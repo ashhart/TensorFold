@@ -8,15 +8,14 @@ const mapped = @import("core").safetensors.mapped_rows;
 const Allocator = std.mem.Allocator;
 const max_rows = @import("cuda_prefill.zig").window;
 const heads = 16;
-const width = 128;
+pub const width = 128;
 const dim = heads * width;
 
 pub fn eligible(prompt: bool, ahead: bool, vision: bool, count: usize) bool {
     return prompt and ahead and !vision and count >= 256 and count <= max_rows;
 }
 
-pub fn start(a: Allocator, slot: *?*Work, model: anytype, history: []const u32, tokens: []const u32, problem: *cfg.Problem) !?*Work {
-    if (slot.*) |w| if (w.active) return null;
+pub fn tableIndex(model: anytype) ?usize {
     const c = model.c;
     if (c.ngram < 2 or c.hidden != 2048 or c.streams != 4 or
         c.ple_dim != dim or (c.ngram - 1) * c.ngram_heads != heads) return null;
@@ -26,7 +25,13 @@ pub fn start(a: Allocator, slot: *?*Work, model: anytype, history: []const u32, 
         if (index != null) return null;
         index = i;
     }
-    const ple = model.layers[index orelse return null].ple.?;
+    return index;
+}
+
+pub fn start(a: Allocator, slot: *?*Work, model: anytype, history: []const u32, tokens: []const u32, problem: *cfg.Problem) !?*Work {
+    if (slot.*) |w| if (w.active) return null;
+    const c = model.c;
+    const ple = model.layers[tableIndex(model) orelse return null].ple.?;
     const input = (try model.weights.promptEmbedding(model.embedding, c.hidden, problem)) orelse return null;
     const table = (try model.weights.promptPle(ple.table, width)) orelse return null;
     if (slot.* == null) slot.* = Work.create(a) catch return null;
