@@ -206,6 +206,21 @@ pub fn verifyRejectionExactness(a: std.mem.Allocator) !f64 {
     return 0.5 * tvd;
 }
 
+const PenEntry = struct {
+    id: u32,
+    adj_v: f32,
+};
+
+const pen_stack_words: usize = 4096;
+
+inline fn applyPenalty(v_in: f32, cnt: u32, rep: f32, params: SamplingParams) f32 {
+    var v = v_in;
+    if (rep != 1.0) {
+        v = if (v > 0.0) v / rep else v * rep;
+    }
+    return v - (params.presence_penalty + params.frequency_penalty * @as(f32, @floatFromInt(cnt)));
+}
+
 /// Sample one token from unified-memory bf16 `logits[0..vocab]`, applying optional repetition,
 /// frequency, and presence penalties from `seen_counts` before greedy/temperature sampling.
 pub fn sampleLogitsWithPenalties(
@@ -228,23 +243,93 @@ pub fn sampleLogitsWithPenalties(
     const counts = seen_counts.?;
     const rep = if (params.repetition_penalty > 0.0) params.repetition_penalty else 1.0;
 
-    // Fast adjusted pass over logits to find true post-penalty max & greedy token
-    var adj_max: f32 = -std.math.inf(f32);
-    var adj_greedy: u32 = greedy_id;
-    for (logits_bf16, 0..) |raw, idx| {
-        var v = bf16ToF32(raw);
-        if (!std.math.isFinite(v)) continue;
-        if (counts.get(@intCast(idx))) |cnt| {
-            if (cnt > 0) {
-                if (rep != 1.0) {
-                    v = if (v > 0.0) v / rep else v * rep;
-                }
-                v -= params.presence_penalty + params.frequency_penalty * @as(f32, @floatFromInt(cnt));
+    // Precompute penalized logits in O(|seen|) and mark them in a bitset to avoid O(vocab) map probes.
+    var stack_bits: [pen_stack_words]u64 = undefined;
+    var heap_bits: ?[]u64 = null;
+    defer if (heap_bits) |hb| a.free(hb);
+
+    var bits: []u64 = &.{};
+    var penalized = std.ArrayList(PenEntry).empty;
+    defer penalized.deinit(a);
+
+    var seen_max: f32 = -std.math.inf(f32);
+    var seen_greedy: u32 = greedy_id;
+    var seen_has: bool = false;
+
+    if (counts.count() > 0 and logits_bf16.len > 0) {
+        const words_needed = (logits_bf16.len + 63) >> 6;
+        bits = if (words_needed <= pen_stack_words)
+            stack_bits[0..words_needed]
+        else blk: {
+            const alloc_bits = try a.alloc(u64, words_needed);
+            heap_bits = alloc_bits;
+            break :blk alloc_bits;
+        };
+        @memset(bits, 0);
+
+        try penalized.ensureTotalCapacity(a, @min(@as(usize, counts.count()), logits_bf16.len));
+        var it = counts.iterator();
+        while (it.next()) |kv| {
+            const cnt = kv.value_ptr.*;
+            if (cnt == 0) continue;
+            const id = kv.key_ptr.*;
+            if (id >= logits_bf16.len) continue;
+            const raw_v = bf16ToF32(logits_bf16[id]);
+            if (!std.math.isFinite(raw_v)) continue;
+            bits[id >> 6] |= @as(u64, 1) << @as(u6, @truncate(id));
+            const adj_v = applyPenalty(raw_v, cnt, rep, params);
+            penalized.appendAssumeCapacity(.{ .id = id, .adj_v = adj_v });
+            if (adj_v > seen_max or (seen_has and adj_v == seen_max and id < seen_greedy)) {
+                seen_max = adj_v;
+                seen_greedy = id;
+                seen_has = true;
             }
         }
-        if (v > adj_max) {
-            adj_max = v;
-            adj_greedy = @intCast(idx);
+    }
+
+    // Pass 1: find true post-penalty max and lowest-id greedy token with zero hash-map probes.
+    var adj_max: f32 = -std.math.inf(f32);
+    var adj_greedy: u32 = greedy_id;
+    var adj_has: bool = false;
+    if (penalized.items.len == 0) {
+        for (logits_bf16, 0..) |raw, idx| {
+            const v = bf16ToF32(raw);
+            if (!std.math.isFinite(v)) continue;
+            if (v > adj_max) {
+                adj_max = v;
+                adj_greedy = @intCast(idx);
+                adj_has = true;
+            }
+        }
+    } else {
+        var base: usize = 0;
+        for (bits) |word| {
+            const end = @min(base + 64, logits_bf16.len);
+            if (word == 0) {
+                for (logits_bf16[base..end], base..) |raw, idx| {
+                    const v = bf16ToF32(raw);
+                    if (std.math.isFinite(v) and v > adj_max) {
+                        adj_max = v;
+                        adj_greedy = @intCast(idx);
+                        adj_has = true;
+                    }
+                }
+            } else {
+                for (logits_bf16[base..end], 0..) |raw, bit| {
+                    if (((word >> @as(u6, @intCast(bit))) & 1) != 0) continue;
+                    const v = bf16ToF32(raw);
+                    if (std.math.isFinite(v) and v > adj_max) {
+                        adj_max = v;
+                        adj_greedy = @intCast(base + bit);
+                        adj_has = true;
+                    }
+                }
+            }
+            base = end;
+        }
+        if (seen_has and (!adj_has or seen_max > adj_max or (seen_max == adj_max and seen_greedy < adj_greedy))) {
+            adj_max = seen_max;
+            adj_greedy = seen_greedy;
         }
     }
 
@@ -252,7 +337,7 @@ pub fn sampleLogitsWithPenalties(
         return adj_greedy;
     }
 
-    // Build filtered sparse distribution with penalties applied
+    // Pass 2: build filtered sparse distribution from unseen logits plus precomputed penalized entries.
     var dist = SparseDist{};
     defer dist.deinit(a);
     const temp = params.temperature;
@@ -261,19 +346,39 @@ pub fn sampleLogitsWithPenalties(
     const cutoff = adj_max + temp * @log(eff_min_p);
 
     try dist.cands.ensureTotalCapacity(a, 256);
-    for (logits_bf16, 0..) |raw, idx| {
-        var v = bf16ToF32(raw);
-        if (!std.math.isFinite(v)) continue;
-        if (counts.get(@intCast(idx))) |cnt| {
-            if (cnt > 0) {
-                if (rep != 1.0) {
-                    v = if (v > 0.0) v / rep else v * rep;
-                }
-                v -= params.presence_penalty + params.frequency_penalty * @as(f32, @floatFromInt(cnt));
+    if (penalized.items.len == 0) {
+        for (logits_bf16, 0..) |raw, idx| {
+            const v = bf16ToF32(raw);
+            if (std.math.isFinite(v) and v >= cutoff) {
+                try dist.cands.append(a, .{ .id = @intCast(idx), .prob = @exp((v - adj_max) * inv_temp) });
             }
         }
-        if (v >= cutoff) {
-            try dist.cands.append(a, .{ .id = @intCast(idx), .prob = @exp((v - adj_max) * inv_temp) });
+    } else {
+        var base: usize = 0;
+        for (bits) |word| {
+            const end = @min(base + 64, logits_bf16.len);
+            if (word == 0) {
+                for (logits_bf16[base..end], base..) |raw, idx| {
+                    const v = bf16ToF32(raw);
+                    if (std.math.isFinite(v) and v >= cutoff) {
+                        try dist.cands.append(a, .{ .id = @intCast(idx), .prob = @exp((v - adj_max) * inv_temp) });
+                    }
+                }
+            } else {
+                for (logits_bf16[base..end], 0..) |raw, bit| {
+                    if (((word >> @as(u6, @intCast(bit))) & 1) != 0) continue;
+                    const v = bf16ToF32(raw);
+                    if (std.math.isFinite(v) and v >= cutoff) {
+                        try dist.cands.append(a, .{ .id = @intCast(base + bit), .prob = @exp((v - adj_max) * inv_temp) });
+                    }
+                }
+            }
+            base = end;
+        }
+        for (penalized.items) |entry| {
+            if (entry.adj_v >= cutoff) {
+                try dist.cands.append(a, .{ .id = entry.id, .prob = @exp((entry.adj_v - adj_max) * inv_temp) });
+            }
         }
     }
     if (dist.cands.items.len == 0) return adj_greedy;
