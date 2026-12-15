@@ -92,6 +92,75 @@ __device__ __forceinline__ void tf_wo_c_bf16_argmax_part_run(
                 if (has1) best[0] = tf_max_pick(best[0], tf_max_bits(uint32_t(tf_wo_round(t1)) << 16, uint64_t(col1)));
             }
         }
+    } else if (RM > 1 && RM <= 4 && meta.aligned16 != 0) {
+        // Two columns per warp share each row's activation loads; every column keeps its own unchanged sum order.
+        const uint4* xv_base = reinterpret_cast<const uint4*>(x);
+        for (int col0 = col_lo + sg * 2; col0 < col_hi; col0 += 8) {
+            const int col1 = col0 + 1;
+            const bool has1 = col1 < col_hi;
+            const int safe_col1 = has1 ? col1 : col0;
+            const unsigned char* w_c0 = w + (TF_INDEX)col0 * (TF_INDEX)p.k * 2ull;
+            const unsigned char* w_c1 = w + (TF_INDEX)safe_col1 * (TF_INDEX)p.k * 2ull;
+            const uint4* wv0 = reinterpret_cast<const uint4*>(w_c0);
+            const uint4* wv1 = reinterpret_cast<const uint4*>(w_c1);
+            float t0[RM], t1[RM];
+#pragma unroll
+            for (int r = 0; r < RM; ++r) { t0[r] = 0.0f; t1[r] = 0.0f; }
+            int first = 0;
+            for (; first + 512 <= p.k; first += 512) {
+                const int idx0 = (first >> 3) + g * 8 + t;
+                const int idx1 = idx0 + 4;
+                const uint4 w0_0 = wv0[idx0];
+                const uint4 w1_0 = wv0[idx1];
+                const uint4 w0_1 = wv1[idx0];
+                const uint4 w1_1 = wv1[idx1];
+#pragma unroll
+                for (int r = 0; r < RM; ++r) {
+                    const int rr = (row0 + r < p.rows) ? (row0 + r) : (p.rows - 1);
+                    const uint4* xv = xv_base + (TF_INDEX)rr * k_u4;
+                    const uint4 x0 = xv[idx0];
+                    const uint4 x1 = xv[idx1];
+                    t0[r] = tf_wo_c_gather8_add<0>(t0[r], tf_wo_c_bf16_group4t<0>(x0, x1, w0_0, w1_0), lane);
+                    t1[r] = tf_wo_c_gather8_add<0>(t1[r], tf_wo_c_bf16_group4t<0>(x0, x1, w0_1, w1_1), lane);
+                }
+            }
+            const unsigned short* wu0 = reinterpret_cast<const unsigned short*>(w_c0);
+            const unsigned short* wu1 = reinterpret_cast<const unsigned short*>(w_c1);
+            for (; first + 64 <= p.k; first += 64) {
+                const float bw00 = tf_wo_bf(wu0[first + lane]);
+                const float bw10 = tf_wo_bf(wu0[first + 32 + lane]);
+                const float bw01 = tf_wo_bf(wu1[first + lane]);
+                const float bw11 = tf_wo_bf(wu1[first + 32 + lane]);
+#pragma unroll
+                for (int r = 0; r < RM; ++r) {
+                    const int rr = (row0 + r < p.rows) ? (row0 + r) : (p.rows - 1);
+                    const unsigned short* xr = x + (TF_INDEX)rr * (TF_INDEX)p.k;
+                    const float a0 = tf_wo_bf(xr[first + lane]);
+                    const float a1 = tf_wo_bf(xr[first + 32 + lane]);
+                    const float res0 = tf_wo_c_reduce32<0>(tf_wo_c_pair_fma<0>(a0, bw00, a1, bw10));
+                    const float res1 = tf_wo_c_reduce32<0>(tf_wo_c_pair_fma<0>(a0, bw01, a1, bw11));
+                    if (lane == 0) { t0[r] += res0; t1[r] += res1; }
+                }
+            }
+            for (; first < p.k; first += 64) {
+#pragma unroll
+                for (int r = 0; r < RM; ++r) {
+                    const int rr = (row0 + r < p.rows) ? (row0 + r) : (p.rows - 1);
+                    const unsigned short* xr = x + (TF_INDEX)rr * (TF_INDEX)p.k;
+                    const float res0 = tf_wo_c_reduce32<0>(tf_wo_bf16_tail_lane(xr, w_c0, p.k, first, lane, 0));
+                    const float res1 = tf_wo_c_reduce32<0>(tf_wo_bf16_tail_lane(xr, w_c1, p.k, first, lane, 0));
+                    if (lane == 0) { t0[r] += res0; t1[r] += res1; }
+                }
+            }
+            if (lane == 0) {
+#pragma unroll
+                for (int r = 0; r < RM; ++r) {
+                    if (row0 + r >= p.rows) continue;
+                    best[r] = tf_max_pick(best[r], tf_max_bits(uint32_t(tf_wo_round(t0[r])) << 16, uint64_t(col0)));
+                    if (has1) best[r] = tf_max_pick(best[r], tf_max_bits(uint32_t(tf_wo_round(t1[r])) << 16, uint64_t(col1)));
+                }
+            }
+        }
     } else if (meta.aligned16 != 0) {
         const uint4* xv_base = reinterpret_cast<const uint4*>(x);
         for (int col = col_lo + sg; col < col_hi; col += 4) {
