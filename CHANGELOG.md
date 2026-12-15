@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **mlx_tf (#8206):** Free trained centroids when TFQ3 conversion scratch allocation fails, via errdefer cleanup. Thanks to @ashhart.
+
 - **vulkan_tf: fix TFQ5 MoE overflow/sparse-alloc DoS and TFQ3 (#8196):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
 
 - **MLX TF draft-tree bounds and 8-slot hardening:** Validates draft-tree parent bounds, output capacity, and 8-slot exhaustion in standalone `engines/mlx_tf`.
