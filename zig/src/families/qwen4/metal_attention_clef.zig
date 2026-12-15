@@ -23,7 +23,10 @@ pub fn Kernels(comptime M: type) type {
             try check(g);
             var opts = M.CompileOptions.mlx();
             opts.math_functions = .precise;
-            const lib = try M.Library.fromSource(device, @embedFile("clef_attention.metal"), opts);
+            if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
+            const source = @embedFile("clef_mma.metal") ++ "\n" ++ @embedFile("clef_rsqrt.metal") ++ "\n" ++
+                @import("core").joint_schema.exp.metal ++ "\n" ++ @embedFile("clef_attention.metal");
+            const lib = try M.Library.fromSource(device, source, opts);
             defer lib.deinit();
             var out = Self{};
             errdefer out.deinit();
@@ -75,7 +78,7 @@ pub fn Kernels(comptime M: type) type {
             if (plan.needs_scores) {
                 bind(e, self.pipes[@backingInt(Op.scores)], .{ v[10], v[12], v[13] });
                 e.setBytes(std.mem.asBytes(&a), 3);
-                dispatch(e, (plan.live / 4 + 7) / 8, n, 256);
+                dispatch(e, (plan.live / 4 + 255) / 256, n, 256);
                 const shape = [_]i32{ @intCast(n), @intCast(stride) };
                 e.setPipeline(select);
                 e.setBuffer(v[13].buffer, v[13].offset, 0);

@@ -293,6 +293,7 @@ pub fn Gpu(comptime M: type) type {
             return .{ .buffer = b, .len = b.length() };
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
+            if (comptime has_clef) if (g.clef) |*k| return k.linear(try g.encoder(), w, x, y, 0);
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
@@ -316,24 +317,16 @@ pub fn Gpu(comptime M: type) type {
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;
         }
         pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
-            if (comptime Bf16 == void) return false;
-            if (try fast_ops.projectPacked(g, matrices, x, out)) return true;
-            if (!g.packed_wide or g.trace != null or g.bf16 != null or g.q8 != null or x.rows != 1 or out.rows != 1) return false;
-            if (x.kind != .bf16 or out.kind != .bf16 or matrices.len < 2 or matrices.len > 4) return false;
-            var products: [4]Projection.Product = undefined;
-            for (matrices, products[0..matrices.len]) |m, *product| {
-                if (m.exl3_halves != 0 or m.params.k <= 0 or x.width != m.params.k) return false;
-                var p = m.params;
-                p.rows = 1;
-                product.* = .{ .p = p, .w = raw(Projection.View, m.weight), .s = raw(Projection.View, m.scales), .b = raw(Projection.View, m.biases) };
-            }
-            const proj = g.projection orelse return false;
-            if (!try proj.encodePackedWide(try g.encoder(), g.projection_body, try view(Projection.View, x), try view(Projection.View, out), products[0..matrices.len])) return false;
-            if (!g.packed_wide_logged) {
-                g.packed_wide_logged = true;
-                std.log.info("qwen4 metal: packed wide projections (one row, {d} products)", .{matrices.len});
-            }
-            return true;
+            if (comptime has_clef) if (g.clef) |*k| {
+                var col: usize = 0;
+                for (matrices) |w| {
+                    try k.linear(try g.encoder(), w, x, out, col);
+                    col += @intCast(w.params.n);
+                }
+                if (col != out.width) return error.Clef2MetalShape;
+                return true;
+            };
+            return if (comptime Bf16 != void) fast_ops.projectPacked(g, matrices, x, out) else false;
         }
         pub fn hcFused(g: *Self, hc: Model.Hc, h: Tensor, normed: Tensor, low: Tensor, mixed: Tensor, inject_out: ?Tensor, eps: f32) !bool {
             return if (comptime Bf16 != void) fast_ops.hcFused(g, hc, h, normed, low, mixed, inject_out, eps) else false;
@@ -385,6 +378,7 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub fn hcActivation(g: *Self, x: Tensor, y: Tensor, streams: usize, injection: bool) !void {
+            if (comptime has_clef) if (g.clef) |*k| return k.activate(try g.encoder(), x, x, y, @intFromBool(injection));
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const n = @min(@as(usize, 128), x.rows - from);
@@ -411,6 +405,7 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub fn swiglu(g: *Self, gate: Tensor, up: Tensor, y: Tensor) !void {
+            if (comptime has_clef) if (g.clef) |*k| return k.activate(try g.encoder(), gate, up, y, 2);
             var from: usize = 0;
             while (from < gate.rows) : (from += 128) {
                 const n = @min(@as(usize, 128), gate.rows - from);

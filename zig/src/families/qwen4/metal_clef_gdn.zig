@@ -15,7 +15,10 @@ pub fn Kernels(comptime M: type) type {
         pub fn load(device: M.Device) !Self {
             var opts = M.CompileOptions.mlx();
             opts.math_functions = .precise;
-            const lib = try M.Library.fromSource(device, @embedFile("clef_gdn.metal"), opts);
+            if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
+            const source = @embedFile("clef_mma.metal") ++ "\n" ++ @import("core").joint_schema.exp.metal ++ "\n" ++
+                @embedFile("clef_rsqrt.metal") ++ "\n" ++ @embedFile("clef_gdn.metal");
+            const lib = try M.Library.fromSource(device, source, opts);
             defer lib.deinit();
             var self: Self = .{ .scratch = try device.buffer(scratch_bytes, M.ResourceOptions.private) };
             errdefer self.deinit();
@@ -65,9 +68,9 @@ pub fn Kernels(comptime M: type) type {
             const args = [2]u32{ @intCast(n), @intCast(record_rows) };
             self.run(enc, .decay, args, .{ x, w.dt, w.alog }, 32, 64);
             self.run(enc, .prepare, args, .{ x, w.conv, tail, next_tail }, 32 * n, 32);
-            self.run(enc, .pairs, args, .{}, 32 * n * n / 4, 128);
+            self.run(enc, .pairs, args, .{}, (n * n + 3) / 4, 128);
             self.run(enc, .solve, args, .{}, 32, 128);
-            self.run(enc, .correct, args, .{previous}, 32 * n * 128 / 4, 128);
+            self.run(enc, .correct, args, .{previous}, 32 * n, 128);
             self.run(enc, .finish, args, .{ x, w.norm.buffer, y }, 32 * n, 32);
             self.run(enc, .carry, args, .{ previous, next }, 32 * 128, 128);
         }
