@@ -175,7 +175,7 @@ pub fn Experts(comptime M: type) type {
                 .weights = try checked(weights, rows, top, .bf16),
                 .shared = try checked(shared, rows, hidden, .bf16),
                 .gate = try checked(shared_gate, rows, 1, .bf16),
-                .out = try checked(y, rows, hidden, .bf16),
+                .out = try checked(y, rows, hidden, if (y.kind == .f32) .f32 else .bf16),
             };
             const args: Moe.Args = .{
                 .rows = @intCast(rows),
@@ -187,7 +187,8 @@ pub fn Experts(comptime M: type) type {
             };
             const st_exp = s.layers.items[layer];
             const enc = try g.backend.commands.?.encoder();
-            enc.setPipeline(s.route);
+            const has_clef = @hasDecl(@TypeOf(g.*), "has_clef") and @TypeOf(g.*).has_clef;
+            enc.setPipeline(if (has_clef and g.clef != null) g.clef.?.routePipeline() else s.route);
             inline for (.{ logits, picks, weights }, 0..) |t, i| enc.setBuffer(t.buffer, t.offset, i);
             enc.setBytes(std.mem.asBytes(&route), 3);
             const route_grid = metal_experts.dispatch.routeGrid(rows);
@@ -200,6 +201,10 @@ pub fn Experts(comptime M: type) type {
                 try cb.record(cb.ctx, g.backend, layer, x.buffer, x.offset, picks.buffer, picks.offset, acts.buffer, acts.offset, rows, rows * top);
             };
             const enc2 = try g.backend.commands.?.encoder();
+            if (comptime has_clef) {
+                if (g.clef) |*k| return k.experts(enc2, expert_out, weights, shared, shared_gate, y);
+            }
+            if (y.kind != .bf16) return error.Qwen4RouterShape;
             enc2.setPipeline(s.mix);
             inline for (.{ expert_out, weights, shared, shared_gate, y }, 0..) |t, i| enc2.setBuffer(t.buffer, t.offset, i);
             enc2.setBytes(std.mem.asBytes(&mix), 5);
