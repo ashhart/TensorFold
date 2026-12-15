@@ -257,6 +257,7 @@ const linux_host = [_][]const u8{
     "test-qwen35-stack-symbols-host",
     "test-qwen35-verify-contract-host",
     "test-qwen35-verify-host",
+    "test-qwen4-inframe-mtp-host",
     "test-qwen4-prefill-widths-host",
     "test-recurrent-workspace-host",
     "test-release-directory-host",
