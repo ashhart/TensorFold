@@ -9,6 +9,7 @@ const mtl = @import("metal4.zig");
 const cfg_mod = @import("config.zig");
 const w_mod = @import("weights.zig");
 const st = @import("safetensors.zig");
+const pcv = @import("pack_cache_validate.zig");
 
 const ModelConfig = cfg_mod.ModelConfig;
 const ModelWeights = w_mod.ModelWeights;
@@ -38,84 +39,21 @@ const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_PRIVATE: c_int = 2;
 
-pub const page_size: usize = 16384; // Apple Silicon arm64 native VM page size
-const cache_magic: [8]u8 = "MLXTF001".*;
-const cache_version: u32 = 1;
+pub const page_size: usize = pcv.page_size;
+const cache_magic: [8]u8 = pcv.cache_magic;
+const cache_version: u32 = pcv.cache_version;
+const RefDesc = pcv.RefDesc;
+const QkDesc = pcv.QkDesc;
+const BufDesc = pcv.BufDesc;
+const LayerDesc = pcv.LayerDesc;
+const FileHeader = pcv.FileHeader;
+const align16K = pcv.align16K;
 
-const RefDesc = extern struct {
-    buf_idx: u32 = 0,
-    _pad: u32 = 0,
-    off: u64 = 0,
-};
-
-const QkDesc = extern struct {
-    ref: RefDesc = .{},
-    n: u32 = 0,
-    k: u32 = 0,
-};
-
-const BufDesc = extern struct {
-    file_off: u64 = 0,
-    byte_len: u64 = 0,
-};
-
-const LayerDesc = extern struct {
-    kind: u32 = 0,
-    has_qkv_bias: u32 = 0,
-    input_norm: RefDesc = .{},
-    post_attn_norm: RefDesc = .{},
-    gate_up: QkDesc = .{},
-    down_proj: QkDesc = .{},
-    // linear (GDN)
-    lin_in_proj: QkDesc = .{},
-    lin_out_proj: QkDesc = .{},
-    lin_conv_w: RefDesc = .{},
-    lin_a_log: RefDesc = .{},
-    lin_dt_bias: RefDesc = .{},
-    lin_gdn_norm: RefDesc = .{},
-    // full (GQA)
-    full_qkv: QkDesc = .{},
-    full_o: QkDesc = .{},
-    full_q_norm: RefDesc = .{},
-    full_k_norm: RefDesc = .{},
-    full_qkv_bias: RefDesc = .{},
-    // mamba (Mamba-2)
-    mamba_in_proj: QkDesc = .{},
-    mamba_out_proj: QkDesc = .{},
-    mamba_conv_w: RefDesc = .{},
-    mamba_conv_b: RefDesc = .{},
-    mamba_a_log: RefDesc = .{},
-    mamba_dt_bias: RefDesc = .{},
-    mamba_d_skip: RefDesc = .{},
-    mamba_norm: RefDesc = .{},
-    // moe (Sparse MoE)
-    moe_gate_w: RefDesc = .{},
-    moe_gate_b: RefDesc = .{},
-    moe_shared_up: QkDesc = .{},
-    moe_shared_down: QkDesc = .{},
-    moe_fc1_experts: RefDesc = .{},
-    moe_fc2_experts: RefDesc = .{},
-    moe_fc1_stride: u64 = 0,
-    moe_fc2_stride: u64 = 0,
-};
-
-const FileHeader = extern struct {
-    magic: [8]u8 = cache_magic,
-    version: u32 = cache_version,
-    arch: u32 = 0,
-    num_buffers: u32 = 0,
-    num_layers: u32 = 0,
-    config_hash: u64 = 0,
-    total_bytes: u64 = 0,
-    embed_codes: RefDesc = .{},
-    embed_scales: RefDesc = .{},
-    embed_biases: RefDesc = .{},
-    final_norm: RefDesc = .{},
-    lm_head: QkDesc = .{},
-};
-
-fn align16K(n: usize) usize {
-    return (n + page_size - 1) & ~(page_size - 1);
+comptime {
+    if (@backingInt(cfg_mod.LayerKind.linear) != 0) @compileError("LayerKind.linear ABI mismatch");
+    if (@backingInt(cfg_mod.LayerKind.full) != 1) @compileError("LayerKind.full ABI mismatch");
+    if (@backingInt(cfg_mod.LayerKind.mamba) != 2) @compileError("LayerKind.mamba ABI mismatch");
+    if (@backingInt(cfg_mod.LayerKind.moe) != 3) @compileError("LayerKind.moe ABI mismatch");
 }
 
 fn fnvUpdate(h: *u64, bytes: []const u8) void {
@@ -259,31 +197,14 @@ pub fn tryLoad(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_di
 
     const base: [*]u8 = @ptrCast(raw_ptr.?);
     const mmap_slice = base[0..file_size];
-    errdefer unmap(mmap_slice);
 
-    const hdr: *const FileHeader = @ptrCast(@alignCast(base));
-    if (!std.mem.eql(u8, &hdr.magic, &cache_magic) or
-        hdr.version != cache_version or
-        hdr.config_hash != hash or
-        hdr.arch != @backingInt(c.arch) or
-        hdr.num_layers != c.num_layers or
-        hdr.num_buffers == 0)
-    {
+    const validated = pcv.validateMappedCache(mmap_slice, hash, @backingInt(c.arch), c.num_layers, c.arch == .nemotron_h) catch {
         unmap(mmap_slice);
         return null;
-    }
-
-    const buf_descs_off = @sizeOf(FileHeader);
-    const buf_descs_bytes = @as(usize, hdr.num_buffers) * @sizeOf(BufDesc);
-    const layer_descs_off = buf_descs_off + buf_descs_bytes;
-    const layer_descs_bytes = @as(usize, hdr.num_layers) * @sizeOf(LayerDesc);
-    if (layer_descs_off + layer_descs_bytes > file_size) {
-        unmap(mmap_slice);
-        return null;
-    }
-
-    const buf_descs: [*]const BufDesc = @ptrCast(@alignCast(base + buf_descs_off));
-    const layer_descs: [*]const LayerDesc = @ptrCast(@alignCast(base + layer_descs_off));
+    };
+    const hdr = validated.hdr;
+    const buf_descs = validated.buf_descs;
+    const layer_descs = validated.layer_descs;
 
     var w = ModelWeights{
         .a = a,
@@ -298,14 +219,9 @@ pub fn tryLoad(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_di
         .mmap_backing = mmap_slice,
     };
 
-    for (0..hdr.num_buffers) |bi| {
-        const bd = buf_descs[bi];
+    for (buf_descs) |bd| {
         const foff: usize = @intCast(bd.file_off);
         const blen: usize = @intCast(bd.byte_len);
-        if (foff % page_size != 0 or blen % page_size != 0 or foff > file_size or blen > file_size - foff) {
-            w.deinit();
-            return null;
-        }
         const mbuf = ctx.allocBufferNoCopy(base + foff, blen) catch {
             w.deinit();
             return null;
@@ -326,9 +242,14 @@ pub fn tryLoad(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_di
     w.final_norm = descToRef(bufs, hdr.final_norm);
     w.lm_head = descToQk(bufs, hdr.lm_head);
 
-    for (0..c.num_layers) |li| {
-        const ld = layer_descs[li];
-        const kind: cfg_mod.LayerKind = @fromBackingInt(@intCast(ld.kind));
+    for (layer_descs, 0..) |ld, li| {
+        const cache_kind = pcv.parseLayerKind(ld.kind).?;
+        const kind: cfg_mod.LayerKind = switch (cache_kind) {
+            .linear => .linear,
+            .full => .full,
+            .mamba => .mamba,
+            .moe => .moe,
+        };
         var lw = LayerWeights{
             .kind = kind,
             .input_norm = descToRef(bufs, ld.input_norm),
@@ -497,8 +418,9 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
 
     const fd = open(ztmp.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_int, 0o644));
     if (fd < 0) return error.CacheWriteFailed;
+    var fd_open = true;
     errdefer {
-        _ = close(fd);
+        if (fd_open) _ = close(fd);
         _ = unlink(ztmp.ptr);
     }
 
@@ -509,9 +431,9 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
         const rem = align16K(b.len) - b.len;
         if (rem > 0) try writeAllFd(fd, pad_zeros[0..rem]);
     }
+    fd_open = false;
     _ = close(fd);
     if (rename(ztmp.ptr, zdst.ptr) != 0) {
-        _ = unlink(ztmp.ptr);
         return error.CacheRenameFailed;
     }
 }
