@@ -534,6 +534,10 @@ fn startupWith(a: std.mem.Allocator, env: anytype, o: api.Open, problem: *[]cons
         problem.* = why;
         return true;
     }
+    if (try @import("cuda_inkling2_kv_refusal.zig").refusal()) |why| {
+        problem.* = why;
+        return true;
+    }
     return false;
 }
 

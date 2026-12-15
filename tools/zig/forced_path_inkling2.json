@@ -874,6 +874,11 @@
       "reason": "Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged."
     },
     {
+      "name": "TF_INK2_CUDA_KV",
+      "kind": "environment",
+      "reason": "Strict CUDA startup switch: unset or bf16 keeps the BF16 KV path, and fp8 or mixed are refused by name before any open, so no path is selected."
+    },
+    {
       "name": "TF_INK2_PROF",
       "kind": "environment",
       "reason": "Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path."

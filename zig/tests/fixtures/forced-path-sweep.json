@@ -42,6 +42,7 @@
     "TF_GLM_CONTEXT_CEILING",
     "TF_GLM_RANK",
     "TF_GLM_WORLD",
+    "TF_INK2_CUDA_KV",
     "TF_INK2_GPU_TOKENS",
     "TF_INK2_PREFILL_1024",
     "TF_INK2_PROF",
@@ -3156,6 +3157,12 @@
       "name": "TF_EXPLAIN",
       "kind": "environment",
       "reason": "Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged.",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INK2_CUDA_KV",
+      "kind": "environment",
+      "reason": "Strict CUDA startup switch: unset or bf16 keeps the BF16 KV path, and fp8 or mixed are refused by name before any open, so no path is selected.",
       "family": "inkling2"
     },
     {
