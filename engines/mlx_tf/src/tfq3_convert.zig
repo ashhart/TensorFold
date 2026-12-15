@@ -125,6 +125,7 @@ fn train2D(a: std.mem.Allocator, k_cnt: usize, seed: u64, n_iter: usize) ![]P2 {
     }
 
     const cen = try a.alloc(P2, k_cnt);
+    errdefer a.free(cen);
     const phi2: f64 = 1.3247179572447460;
     const a1: f64 = 1.0 / phi2;
     const a2: f64 = 1.0 / (phi2 * phi2);
@@ -518,3 +519,19 @@ pub fn layerPrefixOf(name: []const u8) []const u8 {
 }
 
 pub const convertModelTfq3 = @import("tfq3_convert_model.zig").convertModelTfq3;
+
+fn trainWithAllocationFailures(a: std.mem.Allocator, iterations: usize) !void {
+    const centroids = try train2D(a, 4, 17, iterations);
+    defer a.free(centroids);
+    try std.testing.expectEqual(@as(usize, 4), centroids.len);
+    for (centroids) |point| {
+        try std.testing.expect(std.math.isFinite(point.x));
+        try std.testing.expect(std.math.isFinite(point.y));
+    }
+}
+
+test "TFQ codebook training releases centroids on every allocation failure" {
+    for ([_]usize{ 0, 1 }) |iterations| {
+        try std.testing.checkAllAllocationFailures(std.testing.allocator, trainWithAllocationFailures, .{iterations});
+    }
+}

@@ -183,6 +183,8 @@ pub const Served = struct {
         if (backend.steps) std.log.info("dsv41 prompts: {d} rows a step between the other streams' rounds, prompts {d:.2} of wall time beside replies", .{ backend.prefill_step, s.host.share.p });
         s.host.info_.logprobs = tgt.vtable.scored_prompt != null;
         s.host.info_.prompt_cache = backend.prompt_cache;
+        // whole prompts only: steps, planned rounds and the phase wrapper run pieces that never score the prompt rows
+        s.host.info_.prompt_logprobs = s.core.backend.vtable.prompt_rows and backend.rounds == null;
         s.host.info_.draft_sources = draftSources(dspark_on, s.cfg.max_copy > 0);
         // the lanes run on LaneHost's thread: a backend whose state is per thread binds it there
         s.host.on_thread = backend.on_thread;

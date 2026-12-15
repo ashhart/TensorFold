@@ -313,11 +313,13 @@ pub const Store = struct {
             const spath = try std.fs.path.join(a, &.{ dir, fname });
             defer a.free(spath);
             const mf = (try MappedFile.map(a, spath)) orelse return error.Tfq3Truncated;
-            errdefer mf.deinit();
+            var own_mf: ?MappedFile = mf;
+            errdefer if (own_mf) |m| m.deinit();
             if (mf.bytes.len < @sizeOf(TfpnHeader)) return error.Tfq3Truncated;
             const magic = std.mem.readInt(u32, mf.bytes[0..4], .little);
             if (magic == magic_tfpw) {
                 // TFPW MoE shard (handled by MoE loader; do not treat as TFPN error)
+                own_mf = null;
                 mf.deinit();
                 continue;
             }
@@ -336,7 +338,8 @@ pub const Store = struct {
             const wt_map_len = spans.wt_len;
 
             const metas = try a.alloc(TfpnTensorMeta, hdr.num_tensors);
-            errdefer a.free(metas);
+            var own_metas: ?[]TfpnTensorMeta = metas;
+            errdefer if (own_metas) |ms| a.free(ms);
             @memcpy(std.mem.sliceAsBytes(metas), mf.bytes[@intCast(hdr.off_meta)..][0..meta_bytes]);
 
             for (metas) |*m| {
@@ -353,9 +356,11 @@ pub const Store = struct {
             }
 
             const sc_buf = try ctx.allocBufferNoCopy(mf.bytes.ptr + sc_off_file, sc_map_len);
-            errdefer sc_buf.deinit();
+            var own_sc_buf: ?Buffer = sc_buf;
+            errdefer if (own_sc_buf) |b| b.deinit();
             const wt_buf = try ctx.allocBufferNoCopy(mf.bytes.ptr + wt_off_file, wt_map_len);
-            errdefer wt_buf.deinit();
+            var own_wt_buf: ?Buffer = wt_buf;
+            errdefer if (own_wt_buf) |b| b.deinit();
 
             const si = store.shards.items.len;
             try store.shards.append(a, .{
@@ -364,6 +369,10 @@ pub const Store = struct {
                 .weights_buf = wt_buf,
                 .metas = metas,
             });
+            own_mf = null;
+            own_metas = null;
+            own_sc_buf = null;
+            own_wt_buf = null;
             store.total_bytes += mf.bytes.len;
 
             for (store.shards.items[si].metas, 0..) |*m, mi| {

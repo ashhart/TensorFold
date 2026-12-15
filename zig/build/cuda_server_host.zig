@@ -169,6 +169,9 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const salts = b.step("test-cache-salt-host", "Salted state, disk, Recall and per-key route isolation");
     salts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "salts:", "salts per key:", "two salts never", "a salted text prompt", "the routes:", "cache salt isolation:" } })).step);
     salts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.api, .filters = &.{ "one salt keeps", "the disk store keeps salted", "a salted request neither" } })).step);
+    const wsp = b.step("test-wsp-readout-host", "Opt-in readout_only probes: request contract, route refusal and default-off isolation, without devices");
+    wsp.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "wsp field:", "wsp routes:" } })).step);
+    wsp.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.lanes, .filters = &.{"WSP readout:"} })).step);
     b.step("test-ocr-host", "OCR route readers, shared page steps and dialects without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"ocr "} })).step);
     const stall = b.step("test-lane-stall-host", "--stall-seconds: blocked lane health, admission, recovery and exit, and SSE keepalives, without a device");
     stall.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "lane sentinel", "a silent engine" } })).step);
@@ -200,6 +203,9 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     // the 512 KiB grammar limit: a sent grammar by its text, tools by the grammar for one call (#3038)
     b.step("test-grammar-size-host", "Grammar and tool size limits before compiling, with the fake grammar library").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "a grammar over the size limit", "tools count once" } })).step);
     @import("request_starts_host.zig").steps(b, native_modules.engines, server_tests);
+    const kv8 = b.step("test-inkling2-cuda-kv8-host", "Inkling 2 Mini --kv-cache fp8: FP8 rows, cache layout, window admission and its pre-open refusal, without a GPU");
+    kv8.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines.import_table.get("inkling2").?, .filters = &.{"Inkling 2 Mini kv8:"} })).step);
+    kv8.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{ "Inkling 2 Mini: --kv-cache fp8", "cuda.open refuses each flag" } })).step);
     const json_test = b.addRunArtifact(b.addTest(.{ .root_module = server_json }));
     const publication = b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"benchmark publication:"} }));
     b.step("test-benchmark-publication-host", "Benchmark command publication boundaries with inert effects").dependOn(&publication.step);

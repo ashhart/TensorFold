@@ -84,3 +84,11 @@ test "numbers wider than u32 clamp; wrong types, negatives and absence fall back
     try std.testing.expectEqual(@as(u32, 3), shape.getJsonU32(o, "neg", 3));
     try std.testing.expectEqual(@as(u32, 9), shape.getJsonU32(o, "absent", 9));
 }
+
+test {
+    _ = @import("server_http_frame.zig");
+}
+
+test {
+    _ = @import("server_wave_sse_test.zig");
+}

@@ -36,7 +36,8 @@ pub fn writeRowblkMeta(rowblk_rates: []const u8, nbr: u32, nbc: u32, dst: []u8) 
         const r = rowblk_rates[br];
         if (!validRateX2(r)) return error.Tfq5BadRowblkMeta;
         std.mem.writeInt(u64, dst[offs_off + br * 8 ..][0..8], cur, .little);
-        cur += @as(u64, nbc) * 256 * @as(u64, r);
+        const step: u64 = @as(u64, nbc) * 256 * @as(u64, r);
+        cur = std.math.add(u64, cur, step) catch return error.Tfq5BadRowblkMeta;
     }
     std.mem.writeInt(u64, dst[offs_off + @as(usize, nbr) * 8 ..][0..8], cur, .little);
     return cur;
@@ -61,7 +62,7 @@ pub fn validateRowblkMeta(
     const o0 = std.mem.readInt(u64, buf[offs_off..][0..8], .little);
     if (o0 != 0) return false;
     if (out_word_offs) |ow| {
-        if (ow.len < nbr + 1) return false;
+        if (ow.len < @as(usize, nbr) + 1) return false;
         ow[0] = 0;
     }
     if (out_rates) |orr| {
@@ -262,8 +263,8 @@ pub fn parseMoeShardMetas(
     }
     if (!saw_any) return error.Tfq5BadMoeShard;
 
-    const num_experts: u32 = max_eid + 1;
-    const expected_tensors: usize = @as(usize, num_experts) * (if (saw_gate) @as(usize, 3) else @as(usize, 2));
+    const num_experts = std.math.add(u32, max_eid, 1) catch return error.Tfq5BadMoeShard;
+    const expected_tensors = std.math.mul(usize, @as(usize, num_experts), if (saw_gate) @as(usize, 3) else @as(usize, 2)) catch return error.Tfq5BadMoeShard;
     if (metas.len != expected_tensors) return error.Tfq5BadMoeShard;
 
     const up_descs = try a.alloc(ExpertDesc, num_experts);
@@ -306,9 +307,10 @@ pub fn parseMoeShardMetas(
         };
 
         if (m.isPerRowblkRate()) {
+            if (m.R == 0 or m.R % 128 != 0) return error.Tfq5BadTensorMeta;
             const nbr: usize = m.R / 128;
-            const r_off: u32 = @intCast(rb_rates.items.len);
-            const w_off: u32 = @intCast(rb_woffs.items.len);
+            const r_off = std.math.cast(u32, rb_rates.items.len) orelse return error.Tfq5BadBounds;
+            const w_off = std.math.cast(u32, rb_woffs.items.len) orelse return error.Tfq5BadBounds;
             try rb_rates.resize(a, rb_rates.items.len + nbr);
             try rb_woffs.resize(a, rb_woffs.items.len + nbr + 1);
             try validateTfp5TensorMeta(
@@ -375,6 +377,9 @@ pub fn parseMoeShardMetas(
         }
     }
 
+    const owned_rates = try rb_rates.toOwnedSlice(a);
+    errdefer a.free(owned_rates);
+    const owned_woffs = try rb_woffs.toOwnedSlice(a);
     return .{
         .num_experts = num_experts,
         .has_gate = saw_gate,
@@ -385,7 +390,7 @@ pub fn parseMoeShardMetas(
         .gate_descs = gate_descs,
         .up_descs = up_descs,
         .down_descs = down_descs,
-        .rb_rates = try rb_rates.toOwnedSlice(a),
-        .rb_woffs = try rb_woffs.toOwnedSlice(a),
+        .rb_rates = owned_rates,
+        .rb_woffs = owned_woffs,
     };
 }

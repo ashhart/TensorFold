@@ -113,6 +113,12 @@ pub const VisionConfig = struct {
         }
 
         if (out.num_heads == 0 or out.patch_size == 0) return null;
+        if (kind == .qwen35_vl) {
+            if (out.spatial_merge_size == 0 or out.temporal_patch_size == 0 or out.num_position_embeddings == 0) return null;
+            const side: usize = @intFromFloat(@round(@sqrt(@as(f64, @floatFromInt(out.num_position_embeddings)))));
+            const square = std.math.mul(usize, side, side) catch return null;
+            if (square != out.num_position_embeddings) return null;
+        }
 
         return out;
     }

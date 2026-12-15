@@ -221,6 +221,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
                 const shared_two = try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false);
                 configureDflash(&h.dflash.?.drafter, facts, shared_two);
+                if (comptime @hasField(D, "coupled_verify")) h.dflash.?.drafter.coupled_verify = h.d.coupled_verify;
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);

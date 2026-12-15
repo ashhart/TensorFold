@@ -37,8 +37,8 @@ pub fn decodePnm(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     const maxval = try parsePnmUint(bytes, &pos);
     if (w == 0 or h == 0 or maxval == 0 or maxval > 65535) return error.InvalidPnm;
 
-    const npix: usize = @as(usize, w) * h;
-    const rgb_len = std.math.mul(usize, npix, 3) catch return error.InvalidPnm;
+    const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidPnm;
+    const npix: usize = rgb_len / 3;
     const rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(rgb);
 
@@ -101,15 +101,19 @@ pub fn decodeBmp(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     const comp = std.mem.readInt(u32, bytes[30..34], .little);
     if (w_i <= 0 or h_i == 0 or data_off >= bytes.len) return error.InvalidBmp;
     if (comp != 0 and comp != 3) return error.InvalidBmp;
+    if (bpp != 8 and bpp != 16 and bpp != 24 and bpp != 32) return error.InvalidBmp;
 
     const w: u32 = @intCast(w_i);
     const top_down = (h_i < 0);
     const h: u32 = @intCast(if (top_down) -@as(i64, h_i) else @as(i64, h_i));
-    const rgb = try a.alloc(u8, @as(usize, w) * h * 3);
+    const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidBmp;
+    const w_bits = std.math.mul(usize, @as(usize, w), bpp) catch return error.InvalidBmp;
+    const w_pad = std.math.add(usize, w_bits, 31) catch return error.InvalidBmp;
+    const row_bytes: usize = (w_pad / 32) * 4;
+    const need_bytes = std.math.mul(usize, row_bytes, @as(usize, h)) catch return error.InvalidBmp;
+    if (need_bytes > bytes.len - @as(usize, data_off)) return error.InvalidBmp;
+    const rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(rgb);
-
-    const row_bytes: usize = ((@as(usize, w) * bpp + 31) / 32) * 4;
-    if (@as(usize, data_off) + row_bytes * h > bytes.len) return error.InvalidBmp;
 
     const pal_off: usize = 14 + dib_size;
     for (0..h) |y| {
@@ -212,8 +216,11 @@ pub fn decodeTga(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     const right_origin = (desc & 0x10) != 0;
 
     if (w == 0 or h == 0) return error.InvalidTga;
+    if (cmap_type > 1) return error.InvalidTga;
+    const valid_type = (img_type == 1 or img_type == 2 or img_type == 3 or img_type == 9 or img_type == 10 or img_type == 11);
+    if (!valid_type) return error.InvalidTga;
+    if (bpp != 8 and bpp != 16 and bpp != 24 and bpp != 32) return error.InvalidTga;
     const pix_bytes: usize = bpp / 8;
-    if (pix_bytes == 0) return error.InvalidTga;
 
     const cmap_bytes: usize = if (cmap_type == 1) cmap_len * ((@as(usize, cmap_bpp) + 7) / 8) else 0;
     const cmap_start: usize = 18 + id_len;
@@ -221,16 +228,20 @@ pub fn decodeTga(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     if (data_start > bytes.len) return error.InvalidTga;
     const cmap = bytes[cmap_start..data_start];
 
-    const npix: usize = @as(usize, w) * h;
-    const raw_rgb = try a.alloc(u8, npix * 3);
+    const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidTga;
+    const npix: usize = rgb_len / 3;
+    const is_rle = (img_type >= 9);
+    if (!is_rle) {
+        const raw_need = std.math.mul(usize, npix, pix_bytes) catch return error.InvalidTga;
+        if (raw_need > bytes.len - data_start) return error.InvalidTga;
+    }
+    const raw_rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(raw_rgb);
 
-    const is_rle = (img_type >= 9);
     var pos: usize = data_start;
     var p: usize = 0;
 
     if (!is_rle) {
-        if (pos + npix * pix_bytes > bytes.len) return error.InvalidTga;
         while (p < npix) : (p += 1) {
             const c = readTgaPixel(bytes[pos .. pos + pix_bytes], bpp, img_type, cmap, cmap_bpp, cmap_first);
             raw_rgb[p * 3 + 0] = c[0];

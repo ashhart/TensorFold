@@ -30,11 +30,13 @@ pub fn ConstPages(comptime Buffer: type) type {
         pages: [max_const_pages]?Buffer = @splat(null),
         page: usize = 0,
         bump: usize = 0,
+        generation: u64 = 0,
 
         /// Every committed reader completed and none is being encoded: all pages are writable from their start.
         pub fn recycle(self: *Self) void {
             self.page = 0;
             self.bump = 0;
+            self.generation +%= 1;
         }
 
         /// `len` fresh bytes, moving to the next page instead of wrapping; null when all pages hold live bytes.
@@ -75,6 +77,8 @@ pub const EncoderCache = struct {
     const_entries: [const_cache_cap]ConstEntry = undefined,
     const_len: usize = 0,
     const_next: usize = 0,
+    const_pages_id: usize = 0,
+    const_generation: u64 = 0,
 
     pub fn shouldBindPipeline(self: *EncoderCache, pipeline_id: usize) bool {
         if (self.bound_pipeline) |cur| {
@@ -112,11 +116,24 @@ pub const EncoderCache = struct {
         }
     }
 
+    pub const StageError = error{ConstantPagesExhausted};
+    pub const StagedConstant = struct { addr: u64, hit: bool };
+
+    pub fn invalidateConstants(self: *EncoderCache) void {
+        self.const_len = 0;
+        self.const_next = 0;
+        self.const_pages_id = 0;
+    }
+
     /// The GPU address holding `bytes`: an identical payload this encoder staged, byte-checked, or fresh page bytes.
-    pub fn stageConstant(self: *EncoderCache, pages: anytype, owner: anytype, bytes: []const u8) struct {
-        addr: u64,
-        hit: bool,
-    } {
+    pub fn stageConstant(self: *EncoderCache, pages: anytype, owner: anytype, bytes: []const u8) StageError!StagedConstant {
+        const pages_id = @intFromPtr(pages);
+        if (self.const_pages_id != pages_id or self.const_generation != pages.generation) {
+            self.const_len = 0;
+            self.const_next = 0;
+            self.const_pages_id = pages_id;
+            self.const_generation = pages.generation;
+        }
         const can_cache = bytes.len <= std.math.maxInt(u16);
         const h = if (can_cache) hashBytes(bytes) else 0;
         if (can_cache) {
@@ -126,8 +143,8 @@ pub const EncoderCache = struct {
                 }
             }
         }
-        // overwriting bytes a queued dispatch still reads would change its inputs, so running out stops here
-        const slot = pages.reserve(bytes.len, owner) orelse @panic("Metal constant pages full before an idle GPU");
+        // Fail closed when all constant pages hold live bytes instead of overwriting or panicking.
+        const slot = pages.reserve(bytes.len, owner) orelse return error.ConstantPagesExhausted;
         @memcpy(slot.ptr[0..bytes.len], bytes);
         if (can_cache) {
             const entry: ConstEntry = .{ .ptr = slot.ptr, .addr = slot.addr, .len = @intCast(bytes.len), .hash = h };

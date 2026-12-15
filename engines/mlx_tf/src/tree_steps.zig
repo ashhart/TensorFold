@@ -1,7 +1,28 @@
 //! model: compileTreeSteps in their own module.
 const owner_mod = @import("model.zig");
-pub fn compileTreeSteps(parents: []const i32, steps_out: []u32) u32 {
+
+/// Rows one verify pass and the 128-bit ancestor masks can hold.
+pub const max_rows = 128;
+/// Threadgroup state slots in the widest scan kernel, gdn_scan<8>.
+pub const slot_limit = 8;
+pub const Error = error{ EmptyTree, TreeTooLarge, StepsTooSmall, BadParent, TooManyBranchSlots };
+
+/// Refuses a parent array outside the contract: 1..128 rows, a root at row 0, and each later parent before its child.
+pub fn checkParents(parents: []const i32) Error!void {
+    if (parents.len == 0) return error.EmptyTree;
+    if (parents.len > max_rows) return error.TreeTooLarge;
+    if (parents[0] >= 0) return error.BadParent;
+    for (parents[1..], 1..) |p, i| {
+        if (p < 0 or p >= i) return error.BadParent;
+    }
+}
+
+/// Leaves steps_out unchanged on refusal; commits exactly one word per row on success.
+pub fn compileTreeSteps(parents: []const i32, steps_out: []u32) Error!u32 {
+    try checkParents(parents);
+    if (steps_out.len < parents.len) return error.StepsTooSmall;
     const n = parents.len;
+    var pending_steps: [max_rows]u32 = undefined;
     var first_child: [128]i32 = @splat(-1);
     var next_sibling: [128]i32 = @splat(-1);
     var child_count: [128]u32 = @splat(0);
@@ -44,9 +65,10 @@ pub fn compileTreeSteps(parents: []const i32, steps_out: []u32) u32 {
                     break;
                 }
             }
+            if (save_slot == 0) return error.TooManyBranchSlots;
         }
 
-        steps_out[out_i] = f.node | (f.restore_slot << 16) | (save_slot << 24);
+        pending_steps[out_i] = f.node | (f.restore_slot << 16) | (save_slot << 24);
         out_i += 1;
 
         // Gather children in order, then push onto DFS stack in reverse so child 0 runs immediately
@@ -72,5 +94,10 @@ pub fn compileTreeSteps(parents: []const i32, steps_out: []u32) u32 {
         }
     }
 
+    @memcpy(steps_out[0..n], pending_steps[0..n]);
     return max_slots;
+}
+
+test {
+    _ = @import("tree_schedule_atomic_test.zig");
 }

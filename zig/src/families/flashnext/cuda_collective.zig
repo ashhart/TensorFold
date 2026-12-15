@@ -131,8 +131,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Small gathers and FP32 sums up to `max_bytes` use direct RoCE writes when every rank reaches its peer.
             pub fn openRoce(c: *Collective, gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: cuda.Stream, max_bytes: usize) !void {
                 if (c.failed or c.comm == null) return error.RankDisconnected;
-                if (c.roce != null) return;
+                if (c.roce != null or try cuda.peer_fabric_policy.forceHost()) return;
                 c.roce = try cuda.roce.Gather.initOver(gpa, io, d, c, stream, cuda.roce.wanted(c.world), max_bytes);
+                if (c.roce) |r| try cuda.peer_fabric_roce.verify(d, &c.lib, c.comm, c.rank, c.world, r);
             }
 
             /// Host-value all-gather over the nonblocking NCCL communicator (used by RoCE QP metadata exchange).

@@ -43,7 +43,12 @@ pub const Pipelines = struct {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var out: Pipelines = undefined;
-        for (names, 0..) |n, i| out.p[i] = try mtl.Pipeline.init(device, lib, n, false);
+        var made: usize = 0;
+        errdefer for (out.p[0..made]) |p| p.deinit();
+        for (names, 0..) |n, i| {
+            out.p[i] = try mtl.Pipeline.init(device, lib, n, false);
+            made += 1;
+        }
         return out;
     }
 

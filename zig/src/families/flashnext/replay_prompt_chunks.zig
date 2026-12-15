@@ -6,12 +6,9 @@ const segments = @import("../../core/segments.zig");
 const tpm = @import("tp.zig");
 const variants = fz.variants;
 const Tp2 = fz.Tp2;
-const D = fz.D;
-const WIDE = fz.WIDE;
+const Widths = @import("flashnext_memory").prompt.Mtp;
 const LAYERS = fz.LAYERS;
 const PLE_TAIL = fz.PLE_TAIL;
-const CS_ROW = fz.CS_ROW;
-const SO_ROW = fz.SO_ROW;
 const Buf = fz.Buf;
 const MARKS = fz.MARKS;
 const Marks = fz.Marks;
@@ -237,8 +234,12 @@ pub fn chunkPair(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const 
     for (marks, 0..) |mk, j| if (mk > at and mk <= at + rows) {
         segs[0].mk[j] = @intCast(mk - at);
     };
+    const row = r.shape.wide() * 2; // a row of the four streams (bytes)
+    const tail = PLE_TAIL * row;
+    const cs_row = r.shape.csRowBytes();
+    const so_row = r.shape.soRowBytes();
     const cin_old = m.ple.cin.b.contents()[m.ple.cin.off..];
-    if (k == 0) @memcpy(p.b.cin.b.contents()[0 .. PLE_TAIL * WIDE * 2], cin_old[0 .. PLE_TAIL * WIDE * 2]);
+    if (k == 0) @memcpy(p.b.cin.b.contents()[0..tail], cin_old[0..tail]);
     var hooks: Hooks = .{ .m = m, .segs = &segs, .pair = &pr };
     if (tp.trace) std.debug.print("TP rank{d} chunk {d}: rows {d} at {d} (pos {d}), state slot {d}\n", .{ k, pr.call, rows, at, m.pos + at, a });
     m.gpu_seconds += if (tp.sync.event != null) try @import("tp_sync_prompt.zig").run(r, &hooks, LAYERS) else try segments.run(r.device, &.{r.queue}, LAYERS, if (r.serial) .serial else .concurrent, &hooks);
@@ -253,8 +254,8 @@ pub fn chunkPair(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const 
             const L = &m.layers[i];
             const slot = tpm.layerSlot(i);
             if (L.linear) {
-                try ws.append(gpa, .{ .src = bytesOf(L.cs[a]), .len = CS_ROW, .dst = slot });
-                try ws.append(gpa, .{ .src = bytesOf(L.so[a]), .len = SO_ROW, .dst = slot + CS_ROW });
+                try ws.append(gpa, .{ .src = bytesOf(L.cs[a]), .len = cs_row, .dst = slot });
+                try ws.append(gpa, .{ .src = bytesOf(L.so[a]), .len = so_row, .dst = slot + cs_row });
             } else {
                 for (0..2) |hd| {
                     try ws.append(gpa, .{ .src = bytesOf(L.keys) + (hd * m.cap + pos1) * 512, .len = rows * 512, .dst = slot + hd * tpm.KV_HEAD });
@@ -263,13 +264,13 @@ pub fn chunkPair(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const 
                 try ws.append(gpa, .{ .src = bytesOf(L.raw) + pos1 * 256, .len = rows * 256, .dst = slot + 4 * tpm.KV_HEAD });
             }
         }
-        try ws.append(gpa, .{ .src = bytesOf(p.b.cin) + rows * WIDE * 2, .len = PLE_TAIL * WIDE * 2, .dst = tpm.TAIL });
-        try ws.append(gpa, .{ .src = bytesOf(p.last) + (rows - 1) * WIDE * 2, .len = WIDE * 2, .dst = tpm.LAST });
-        try ws.append(gpa, .{ .src = bytesOf(t.picks), .len = 16, .dst = tpm.LAST + WIDE * 2 });
+        try ws.append(gpa, .{ .src = bytesOf(p.b.cin) + rows * row, .len = tail, .dst = tpm.TAIL });
+        try ws.append(gpa, .{ .src = bytesOf(p.last) + (rows - 1) * row, .len = row, .dst = tpm.LAST });
+        try ws.append(gpa, .{ .src = bytesOf(t.picks), .len = 16, .dst = tpm.LAST + row });
         try tp.sendNow(ws.items, tpm.BACK_FLAG, pr.call);
         pick = t.picks.b.slice(u32, 1)[0];
-        @memcpy(cin_old[0 .. PLE_TAIL * WIDE * 2], p.b.cin.b.contents()[p.b.cin.off + rows * WIDE * 2 ..][0 .. PLE_TAIL * WIDE * 2]);
-        m.last = .{ .b = p.last.b, .off = p.last.off + (rows - 1) * WIDE * 2 };
+        @memcpy(cin_old[0..tail], p.b.cin.b.contents()[p.b.cin.off + rows * row ..][0..tail]);
+        m.last = .{ .b = p.last.b, .off = p.last.off + (rows - 1) * row };
     } else { // the peer's half of the chunk into place
         try tp.hostWait(tpm.BACK_FLAG, pr.call);
         const w = tp.window();
@@ -282,8 +283,8 @@ pub fn chunkPair(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const 
             const L = &m.layers[i];
             const slot = tpm.layerSlot(i);
             if (L.linear) {
-                p.copyWords(.{ .b = w, .off = slot }, L.cs[a], CS_ROW / 4);
-                p.copyWords(.{ .b = w, .off = slot + CS_ROW }, L.so[a], SO_ROW / 4);
+                p.copyWords(.{ .b = w, .off = slot }, L.cs[a], cs_row / 4);
+                p.copyWords(.{ .b = w, .off = slot + cs_row }, L.so[a], so_row / 4);
             } else {
                 for (0..2) |hd| {
                     p.copyWords(.{ .b = w, .off = slot + hd * tpm.KV_HEAD }, .{ .b = L.keys.b, .off = L.keys.off + (hd * m.cap + pos1) * 512 }, rows1 * 128);
@@ -293,8 +294,8 @@ pub fn chunkPair(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const 
             }
         }
         try m.finish(cb);
-        @memcpy(cin_old[0 .. PLE_TAIL * WIDE * 2], tp.bytes(tpm.TAIL)[0 .. PLE_TAIL * WIDE * 2]);
-        pick = std.mem.readInt(u32, tp.bytes(tpm.LAST + WIDE * 2)[0..4], .little);
+        @memcpy(cin_old[0..tail], tp.bytes(tpm.TAIL)[0..tail]);
+        pick = std.mem.readInt(u32, tp.bytes(tpm.LAST + row)[0..4], .little);
         m.last = .{ .b = w, .off = tpm.LAST };
     }
     m.state = a; // two segments: each flipped it once
@@ -307,15 +308,18 @@ pub fn chunkPair(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const 
 pub fn pairMtp(p: *Prompt, m: *Model, tp: *Tp2, mine: [2]usize, theirs: [2]usize) !void {
     const r = p.r;
     const h = &m.mtp;
+    const mw = Widths.of(r.shape);
+    const key = mw.key_row; // a cache row of one KV head (bytes)
+    const raw = mw.raw_row; // an indexer key row (bytes)
     var ws: [5]tpm.Write = undefined;
     var n: usize = 0;
     if (mine[1] > 0) {
         for (0..2) |hd| {
-            ws[n] = .{ .src = bytesOf(h.keys) + (hd * m.cap + mine[0]) * 512, .len = mine[1] * 512, .dst = tpm.MTP + hd * tpm.KV_HEAD };
-            ws[n + 1] = .{ .src = bytesOf(h.vals) + (hd * m.cap + mine[0]) * 512, .len = mine[1] * 512, .dst = tpm.MTP + (2 + hd) * tpm.KV_HEAD };
+            ws[n] = .{ .src = bytesOf(h.keys) + (hd * m.cap + mine[0]) * key, .len = mine[1] * key, .dst = tpm.MTP + hd * tpm.KV_HEAD };
+            ws[n + 1] = .{ .src = bytesOf(h.vals) + (hd * m.cap + mine[0]) * key, .len = mine[1] * key, .dst = tpm.MTP + (2 + hd) * tpm.KV_HEAD };
             n += 2;
         }
-        ws[n] = .{ .src = bytesOf(h.raw) + mine[0] * 256, .len = mine[1] * 256, .dst = tpm.MTP + 4 * tpm.KV_HEAD };
+        ws[n] = .{ .src = bytesOf(h.raw) + mine[0] * raw, .len = mine[1] * raw, .dst = tpm.MTP + 4 * tpm.KV_HEAD };
         n += 1;
     }
     try tp.sendNow(ws[0..n], tpm.MTP_FLAG, tp.call);
@@ -326,10 +330,10 @@ pub fn pairMtp(p: *Prompt, m: *Model, tp: *Tp2, mine: [2]usize, theirs: [2]usize
     r.begin(cb, if (r.serial) .serial else .concurrent);
     errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
     for (0..2) |hd| {
-        p.copyWords(.{ .b = w, .off = tpm.MTP + hd * tpm.KV_HEAD }, .{ .b = h.keys.b, .off = h.keys.off + (hd * m.cap + theirs[0]) * 512 }, theirs[1] * 128);
-        p.copyWords(.{ .b = w, .off = tpm.MTP + (2 + hd) * tpm.KV_HEAD }, .{ .b = h.vals.b, .off = h.vals.off + (hd * m.cap + theirs[0]) * 512 }, theirs[1] * 128);
+        p.copyWords(.{ .b = w, .off = tpm.MTP + hd * tpm.KV_HEAD }, .{ .b = h.keys.b, .off = h.keys.off + (hd * m.cap + theirs[0]) * key }, theirs[1] * key / 4);
+        p.copyWords(.{ .b = w, .off = tpm.MTP + (2 + hd) * tpm.KV_HEAD }, .{ .b = h.vals.b, .off = h.vals.off + (hd * m.cap + theirs[0]) * key }, theirs[1] * key / 4);
     }
-    p.copyWords(.{ .b = w, .off = tpm.MTP + 4 * tpm.KV_HEAD }, .{ .b = h.raw.b, .off = h.raw.off + theirs[0] * 256 }, theirs[1] * 64);
+    p.copyWords(.{ .b = w, .off = tpm.MTP + 4 * tpm.KV_HEAD }, .{ .b = h.raw.b, .off = h.raw.off + theirs[0] * raw }, theirs[1] * raw / 4);
     try m.finish(cb);
 }
 
@@ -338,6 +342,7 @@ pub fn mtpKeys(p: *Prompt, m: *Model, start: usize, nexts: []const u32, streams:
     const b = &p.b;
     const t = &m.t;
     const h = &m.mtp;
+    const mw = Widths.of(r.shape);
     const n = nexts.len;
     if (n == 0) return;
     if (n > PMAX) return error.ChunkSize;
@@ -345,25 +350,25 @@ pub fn mtpKeys(p: *Prompt, m: *Model, start: usize, nexts: []const u32, streams:
     for (0..n) |i| b.pos.b.slice(i32, PMAX)[i] = @intCast(start + i);
     const kvm = b.kvmeta.b.slice(u32, 3);
     kvm[0], kvm[1], kvm[2] = .{ @intCast(start), @intCast(m.cap), @intCast(n) };
-    b.n_add.b.slice(u32, 1)[0] = @intCast(n * WIDE);
+    b.n_add.b.slice(u32, 1)[0] = @intCast(n * mw.wide);
     const cb = r.queue.commandBuffer();
     r.begin(cb, if (r.serial) .serial else .concurrent);
     errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
     var ce: [2]variants.Const = undefined;
     try r.callRows("mtp:qa_embed_rows@embed", n, &.{ b.mids, m.embed[0], m.embed[1], m.embed[2] }, &.{b.emb}, try variants.oneRow(r, "mtp:qa_embed_rows@embed", variants.width(&ce, "BITS", "GS", m.embed_w)));
     try r.callRows("mtp:q4_rms_rows@mtp.enorm", n, &.{ b.emb, h.enorm, t.eps }, &.{b.branch}, null);
-    if (p.mtp_w) |w| p.qmm(b.branch, w[1], D, D, n, b.aout, 0) else r.denseRows(b.branch, D, try h.fce.recorded(), n, b.aout);
+    if (p.mtp_w) |w| p.qmm(b.branch, w[1], mw.hidden, mw.hidden, n, b.aout, 0) else r.denseRows(b.branch, mw.hidden, try h.fce.recorded(), n, b.aout);
     try r.callRows("mtp:q4_rms_rows@mtp.hnorm", n, &.{ streams, h.hnorm, t.eps }, &.{b.normed}, null);
-    if (p.mtp_w) |w| p.qmm(b.normed, w[2], D, D, 4 * n, b.gated, 0) else r.denseRows(b.normed, D, try h.fch.recorded(), 4 * n, b.gated);
+    if (p.mtp_w) |w| p.qmm(b.normed, w[2], mw.hidden, mw.hidden, 4 * n, b.gated, 0) else r.denseRows(b.normed, mw.hidden, try h.fch.recorded(), 4 * n, b.gated);
     p.bind(r.add_pipe, &.{ b.aout, b.gated, b.xs, b.n_add });
-    r.enc.dispatchThreads(mtl.Size.of(n * WIDE, 1, 1), mtl.Size.of(256, 1, 1));
+    r.enc.dispatchThreads(mtl.Size.of(n * mw.wide, 1, 1), mtl.Size.of(256, 1, 1));
     p.barrier();
     try r.callRows("mtp:q4_hc_norm_none#[10240]", n, &.{b.xs}, &.{ b.hout, b.ssp }, null);
     p.hc(m, b.hout, h.ahc, n, b.inj_a);
-    if (p.mtp_w) |w| p.qmm(b.mixed, w[0], D, 13952, n, b.p, 0) else r.denseRows(b.mixed, D, try h.proj.recorded(), n, b.p);
+    if (p.mtp_w) |w| p.qmm(b.mixed, w[0], mw.hidden, mw.proj, n, b.p, 0) else r.denseRows(b.mixed, mw.hidden, try h.proj.recorded(), n, b.p);
     try r.callRows("mtp:q4_attn_prep@mtp.att", n, &.{ b.p, b.pos, h.qn, h.kn, h.iqn, t.eps, t.log2base }, &.{ b.q, b.kout, b.iq }, null);
     p.bind(r.kv_pipe, &.{ b.kout, b.p, h.keys, h.vals, h.raw, b.kvmeta });
-    r.enc.dispatchThreads(mtl.Size.of(512 * n, 1, 1), mtl.Size.of(256, 1, 1));
+    r.enc.dispatchThreads(mtl.Size.of(mw.kv * n, 1, 1), mtl.Size.of(256, 1, 1));
     try m.finish(cb);
     if (p.wide) |wd| try wd.check();
 }

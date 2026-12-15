@@ -10,15 +10,17 @@ const f32ToBf16 = @import("vision.zig").f32ToBf16;
 const f16BitsToF32 = @import("vision.zig").f16BitsToF32;
 const VisionEncoder = @import("vision.zig").VisionEncoder;
 
-pub fn allocUploadBf16(self: *VisionEncoder, data: []const u16) !Buffer {
+pub fn allocUploadBf16(self: anytype, data: []const u16) !Buffer {
     const b = try self.ctx.allocBuffer(data.len * 2);
+    errdefer self.ctx.freeBuffer(b);
     try self.bufs.append(self.a, b);
     @memcpy(b.slice(u16, data.len), data);
     return b;
 }
 
-pub fn allocZerosBf16(self: *VisionEncoder, count: usize) !Buffer {
+pub fn allocZerosBf16(self: anytype, count: usize) !Buffer {
     const b = try self.ctx.allocBuffer(@max(count, 1) * 2);
+    errdefer self.ctx.freeBuffer(b);
     try self.bufs.append(self.a, b);
     @memset(b.ptr[0..b.len], 0);
     return b;

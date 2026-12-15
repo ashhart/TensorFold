@@ -401,10 +401,22 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
             if r.status_code != 200:
                 return _out(check, False, f"{r.status_code}: {r.text[:160]}", t0)
             d = r.json()
+            # A failed or interrupted response can still contain partial output.
+            status = d.get("status")
+            if status != "completed":
+                error, incomplete = d.get("error"), d.get("incomplete_details")
+                reason = None
+                if status == "failed" and isinstance(error, dict):
+                    reason = error.get("code")
+                elif status == "incomplete" and isinstance(incomplete, dict):
+                    reason = incomplete.get("reason")
+                detail = f"response {status}" if status else "missing status in response"
+                return _out(check, False, (f"{detail} ({reason})" if reason else detail)[:200], t0)
             text = d.get("output_text") or "".join(
                 p.get("text", "") for o in d.get("output", []) for p in (o.get("content") or []) if isinstance(p, dict))
-            return _out(check, bool(text.strip()),
-                        f"{len(text)} characters" if text else "no output text", t0)
+            if not text.strip():
+                return _out(check, False, "no output text", t0)
+            return _out(check, True, f"{len(text)} characters", t0)
     except httpx.HTTPError as exc:
         return _out(check, False, f"nothing answers: {exc}"[:200], t0)
     except ValueError as exc:

@@ -177,6 +177,7 @@ pub const PrefixCacheState = struct {
             return null;
         }
         if (stepped == 0) return null;
+        errdefer self.invalidate();
         try self.live_tokens.appendSlice(self.a, gen_tokens[0..stepped]);
         const slot = self.chooseSaveSlot(model_pos) orelse return null;
         self.recordCheckpoint(slot, model_pos, next_tok orelse 0, next_tok != null);
@@ -383,4 +384,57 @@ test "prefix_cache.zig delegates state management and guards prefill failure wit
     try testing.expect(std.mem.indexOf(u8, src, "errdefer self.invalidate();") != null);
     try testing.expect(std.mem.indexOf(u8, src, "self.state.planPrefill(") != null);
     try testing.expect(std.mem.indexOf(u8, src, "self.state.commitGenerated(") != null);
+}
+
+test "FX116R failed generated-token bookkeeping invalidates reusable cache state" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    var st = try PrefixCacheState.init(failing.allocator(), 3, 999);
+    defer st.deinit();
+    const prompt = [_]u32{ 1, 2, 3 };
+    try st.commitPrefilled(&prompt);
+    st.recordCheckpoint(0, 2, 10, true);
+    st.recordCheckpoint(1, 3, 11, true);
+    const capacity = st.live_tokens.capacity;
+    const ptr = st.live_tokens.items.ptr;
+    const generated = try testing.allocator.alloc(u32, capacity + 1);
+    defer testing.allocator.free(generated);
+    @memset(generated, 17);
+    failing.fail_index = failing.alloc_index;
+    failing.resize_fail_index = failing.resize_index;
+
+    try testing.expectError(error.OutOfMemory, st.commitGenerated(@intCast(prompt.len + generated.len), generated, 19));
+    try testing.expect(failing.has_induced_failure);
+    try testing.expectEqual(@as(usize, 0), st.live_tokens.items.len);
+    try testing.expectEqual(capacity, st.live_tokens.capacity);
+    try testing.expectEqual(ptr, st.live_tokens.items.ptr);
+    for (st.checkpoints) |cp| try testing.expect(!cp.valid);
+    const plan = try st.planPrefill(&prompt, false);
+    try testing.expectEqual(@as(?usize, null), plan.hit_idx);
+    try testing.expectEqual(@as(u32, 0), plan.hit_len);
+
+    failing.fail_index = std.math.maxInt(usize);
+    failing.resize_fail_index = std.math.maxInt(usize);
+    try st.commitPrefilled(&prompt);
+    const slot = (try st.commitGenerated(4, &.{ 17, 18 }, 19)).?;
+    const expected = [_]u32{ 1, 2, 3, 17 };
+    try testing.expectEqualSlices(u32, &expected, st.live_tokens.items);
+    const hit = try st.planPrefill(&expected, false);
+    try testing.expectEqual(@as(?usize, slot), hit.hit_idx);
+    try testing.expectEqual(@as(?u32, 19), hit.exact_next_tok);
+}
+
+test "FX116R zero-step generation keeps exact cached state without allocating" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    var st = try PrefixCacheState.init(failing.allocator(), 2, 999);
+    defer st.deinit();
+    const prompt = [_]u32{ 4, 5, 6 };
+    try st.commitPrefilled(&prompt);
+    st.recordCheckpoint(0, 3, 42, true);
+    failing.fail_index = failing.alloc_index;
+    failing.resize_fail_index = failing.resize_index;
+    try testing.expectEqual(@as(?usize, null), try st.commitGenerated(3, &.{42}, null));
+    try testing.expect(!failing.has_induced_failure);
+    try testing.expectEqualSlices(u32, &prompt, st.live_tokens.items);
+    const plan = try st.planPrefill(&prompt, false);
+    try testing.expectEqual(@as(?u32, 42), plan.exact_next_tok);
 }

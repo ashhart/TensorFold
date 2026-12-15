@@ -13,6 +13,7 @@ const NormWeight = weights.NormWeight;
 const PackContext = weights.PackContext;
 const ShortConvLayerWeights = weights.ShortConvLayerWeights;
 const WeightArena = weights.WeightArena;
+const dequantAffineElem = weights.dequantAffineElem;
 const f32ToBf16 = weights.f32ToBf16;
 const f32ToF16Bits = weights.f32ToF16Bits;
 const gatherRowSubset = weights.gatherRowSubset;
@@ -24,24 +25,82 @@ const loadScaleOrBiasU16 = weights.loadScaleOrBiasU16;
 const readScalarF32 = weights.readScalarF32;
 const tensorAsScaleU16Bytes = weights.tensorAsScaleU16Bytes;
 
+pub const AffineQuantLayout = struct {
+    groups: usize,
+    gs: u16,
+    words_per_row: usize,
+    bits: usize,
+    need_sb: usize,
+};
+
+pub fn validateAffineQuantGeometry(
+    total_n: usize,
+    k: usize,
+    w_bytes_len: usize,
+    s: st.Tensor,
+    b: st.Tensor,
+) error{ShapeMismatch}!AffineQuantLayout {
+    if (total_n == 0 or k == 0) return error.ShapeMismatch;
+    if (s.rank == 0 or b.rank == 0) return error.ShapeMismatch;
+    const groups = s.shape[s.rank - 1];
+    if (groups == 0 or groups > k or (k % groups) != 0) return error.ShapeMismatch;
+    const gs_usize = k / groups;
+    if (gs_usize > std.math.maxInt(u16)) return error.ShapeMismatch;
+    const row_word_bytes = std.math.mul(usize, total_n, 4) catch return error.ShapeMismatch;
+    if ((w_bytes_len % row_word_bytes) != 0) return error.ShapeMismatch;
+    const words_per_row = w_bytes_len / row_word_bytes;
+    const row_bits = std.math.mul(usize, words_per_row, 32) catch return error.ShapeMismatch;
+    if ((row_bits % k) != 0) return error.ShapeMismatch;
+    const bits = row_bits / k;
+    if (bits == 0 or bits >= 32) return error.ShapeMismatch;
+    const need_sb = std.math.mul(usize, total_n, groups) catch return error.ShapeMismatch;
+    const s_elems = s.checkedElemCount() catch return error.ShapeMismatch;
+    const b_elems = b.checkedElemCount() catch return error.ShapeMismatch;
+    if (s_elems < need_sb or b_elems < need_sb) return error.ShapeMismatch;
+    return .{
+        .groups = groups,
+        .gs = @intCast(gs_usize),
+        .words_per_row = words_per_row,
+        .bits = bits,
+        .need_sb = need_sb,
+    };
+}
+
+pub fn dequantAffineToU16(
+    a: std.mem.Allocator,
+    w_t: st.Tensor,
+    s: st.Tensor,
+    b: st.Tensor,
+    total_n: usize,
+    k: usize,
+    geom: AffineQuantLayout,
+    as_f16: bool,
+) ![]u16 {
+    const out_elems = std.math.mul(usize, total_n, k) catch return error.ShapeMismatch;
+    const need_words = std.math.mul(usize, total_n, geom.words_per_row) catch return error.ShapeMismatch;
+    if ((w_t.bytes.len % 4) != 0) return error.ShapeMismatch;
+    const words = w_t.asSlice(u32);
+    if (words.len < need_words) return error.ShapeMismatch;
+    const out = try a.alloc(u16, out_elems);
+    for (0..total_n) |r| {
+        for (0..k) |col| {
+            const val = dequantAffineElem(words, s, b, r, col, k, geom.bits, geom.gs);
+            out[r * k + col] = if (as_f16) f32ToF16Bits(val) else f32ToBf16(val);
+        }
+    }
+    return out;
+}
+
 pub fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt: ?st.Tensor, vocab: usize, hidden: usize) !EmbedWeight {
     if (ew.rank != 0 and ew.shape[0] != vocab) return error.ShapeMismatch;
     if (es_opt != null and eb_opt != null) {
         const es = es_opt.?;
         const eb = eb_opt.?;
-        if (es.rank == 0) return error.ShapeMismatch;
-        const groups = es.shape[es.rank - 1];
-        if (groups == 0 or groups > hidden) return error.ShapeMismatch;
-        const gs = hidden / groups;
-        const w_words = ew.bytes.len / (vocab * 4);
-        const bits = (w_words * 32) / hidden;
-        if (bits == 0 or bits >= 32) return error.ShapeMismatch;
-        const need_sb = std.math.mul(usize, vocab, groups) catch return error.ShapeMismatch;
-        if (es.elemCount() < need_sb or eb.elemCount() < need_sb) return error.ShapeMismatch;
+        const geom = try validateAffineQuantGeometry(vocab, hidden, ew.bytes.len, es, eb);
 
-        if ((bits == 4 or bits == 8) and gs == 64 and (es.dtype == .bf16 or es.dtype == .f16)) {
+        if ((geom.bits == 4 or geom.bits == 8) and geom.gs == 64 and (es.dtype == .bf16 or es.dtype == .f16) and es.dtype == eb.dtype) {
             const is_bf16 = (es.dtype == .bf16);
-            const mode: kops.EmbedMode = if (bits == 4)
+            const mode: kops.EmbedMode = if (geom.bits == 4)
                 (if (is_bf16) .q4_g64_bf16 else .q4_g64_f16)
             else
                 (if (is_bf16) .q8_g64_bf16 else .q8_g64_f16);
@@ -53,23 +112,8 @@ pub fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt:
             };
         }
 
-        const out = try arena.a.alloc(u16, vocab * hidden);
+        const out = try dequantAffineToU16(arena.a, ew, es, eb, vocab, hidden, geom, false);
         defer arena.a.free(out);
-        const words = ew.asSlice(u32);
-        const mask: u32 = (@as(u32, 1) << @intCast(bits)) - 1;
-        const per_word = 32 / bits;
-        for (0..vocab) |r| {
-            const w_row = words[r * w_words ..][0..w_words];
-            for (0..hidden) |col| {
-                const wi = col / per_word;
-                const sh: u5 = @intCast((col % per_word) * bits);
-                const q: f32 = @floatFromInt((w_row[wi] >> sh) & mask);
-                const g = col / gs;
-                const sc = readScalarF32(es, r * groups + g);
-                const bi = readScalarF32(eb, r * groups + g);
-                out[r * hidden + col] = f32ToBf16(q * sc + bi);
-            }
-        }
         return .{
             .codes = try arena.uploadBytes(std.mem.sliceAsBytes(out)),
             .mode = .bf16,
@@ -122,25 +166,16 @@ pub fn loadLinearFromTensors(
     if (s_opt != null and b_opt != null) {
         const s = s_opt.?;
         const b = b_opt.?;
-        if (s.rank == 0) return error.ShapeMismatch;
-        const groups = s.shape[s.rank - 1];
-        if (groups == 0 or groups > expected_k) return error.ShapeMismatch;
-        if (expected_k / groups > std.math.maxInt(u16)) return error.ShapeMismatch;
-        const gs: u16 = @intCast(expected_k / groups);
-        const w_words = w_t.bytes.len / (expected_n * 4);
-        const bits = (w_words * 32) / expected_k;
-        if (bits == 0 or bits >= 32) return error.ShapeMismatch;
-        const need_sb = std.math.mul(usize, expected_n, groups) catch return error.ShapeMismatch;
-        if (s.elemCount() < need_sb or b.elemCount() < need_sb) return error.ShapeMismatch;
+        const geom = try validateAffineQuantGeometry(expected_n, expected_k, w_t.bytes.len, s, b);
 
         // Auto-pack 4-bit g64/g128 weights with K % 256 == 0 into 144-byte qk4_256 tiles on GPU.
-        if (pctx.allow_pack and bits == 4 and (gs == 64 or gs == 128) and (expected_k % kpack.QK4_TILE_ELEMS) == 0) {
+        if (pctx.allow_pack and geom.bits == 4 and (geom.gs == 64 or geom.gs == 128) and (expected_k % kpack.QK4_TILE_ELEMS) == 0) {
             const sc = try tensorAsScaleU16Bytes(arena.a, s);
             defer if (sc.owned) |ow| arena.a.free(ow);
             const bi = try tensorAsScaleU16Bytes(arena.a, b);
             defer if (bi.owned) |ow| arena.a.free(ow);
             if (sc.is_bf16 == bi.is_bf16) {
-                const ref = try pctx.packQ4BytesToQk4(arena, canon_key, w_t.bytes, sc.bytes, bi.bytes, expected_n, expected_k, gs, sc.is_bf16);
+                const ref = try pctx.packQ4BytesToQk4(arena, canon_key, w_t.bytes, sc.bytes, bi.bytes, expected_n, expected_k, geom.gs, sc.is_bf16);
                 return .{
                     .kind = .qk4,
                     .w = ref,
@@ -153,39 +188,25 @@ pub fn loadLinearFromTensors(
             }
         }
 
-        if ((bits == 4 or bits == 8) and (gs == 32 or gs == 64 or gs == 128)) {
+        const sb_same_fmt = (s.dtype != .f16) == (b.dtype != .f16);
+        if ((geom.bits == 4 or geom.bits == 8) and (geom.gs == 32 or geom.gs == 64 or geom.gs == 128) and sb_same_fmt) {
             const s_up = try loadScaleOrBiasU16(arena, s);
             const b_up = try loadScaleOrBiasU16(arena, b);
             return .{
-                .kind = if (bits == 4) .q4 else .q8,
+                .kind = if (geom.bits == 4) .q4 else .q8,
                 .w = try arena.uploadRaw(w_t.bytes),
                 .scales = s_up.ref,
                 .biases = b_up.ref,
                 .n = n,
                 .k = k,
-                .group_size = gs,
+                .group_size = geom.gs,
                 .scale_is_bf16 = s_up.is_bf16,
-                .bits = @intCast(bits),
+                .bits = @intCast(geom.bits),
             };
         }
 
-        const out = try arena.a.alloc(u16, expected_n * expected_k);
+        const out = try dequantAffineToU16(arena.a, w_t, s, b, expected_n, expected_k, geom, true);
         defer arena.a.free(out);
-        const words = w_t.asSlice(u32);
-        const mask: u32 = (@as(u32, 1) << @intCast(bits)) - 1;
-        const per_word = 32 / bits;
-        for (0..expected_n) |r| {
-            const w_row = words[r * w_words ..][0..w_words];
-            for (0..expected_k) |col| {
-                const wi = col / per_word;
-                const sh: u5 = @intCast((col % per_word) * bits);
-                const q: f32 = @floatFromInt((w_row[wi] >> sh) & mask);
-                const g = col / @as(usize, gs);
-                const sc = readScalarF32(s, r * groups + g);
-                const bi = readScalarF32(b, r * groups + g);
-                out[r * expected_k + col] = f32ToF16Bits(q * sc + bi);
-            }
-        }
         return .{
             .kind = .f16,
             .w = try arena.uploadBytes(std.mem.sliceAsBytes(out)),

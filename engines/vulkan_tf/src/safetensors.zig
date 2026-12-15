@@ -46,6 +46,14 @@ pub const Tensor = struct {
         for (self.shape[0..self.rank]) |d| n *= d;
         return n;
     }
+
+    pub fn checkedElemCount(self: Tensor) Error!usize {
+        if (self.rank > self.shape.len) return error.InvalidCheckpoint;
+        if (self.rank == 0) return 0;
+        var n: usize = 1;
+        for (self.shape[0..self.rank]) |d| n = std.math.mul(usize, n, d) catch return error.InvalidCheckpoint;
+        return n;
+    }
 };
 
 pub const Checkpoint = struct {
@@ -81,11 +89,15 @@ pub const Checkpoint = struct {
                 try ckpt.addShard(shard_path);
             }
             return ckpt;
-        } else |_| {
-            const single = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
-            defer a.free(single);
-            try ckpt.addShard(single);
-            return ckpt;
+        } else |err| switch (err) {
+            error.FileNotFound => {
+                const single = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
+                defer a.free(single);
+                try ckpt.addShard(single);
+                return ckpt;
+            },
+            error.EmptyFile => return error.InvalidCheckpoint,
+            else => return err,
         }
     }
 
@@ -117,7 +129,7 @@ pub const Checkpoint = struct {
             if (entry.value_ptr.* != .object) return error.InvalidCheckpoint;
             const obj = entry.value_ptr.object;
             const offsets_val = obj.get("data_offsets") orelse return error.InvalidCheckpoint;
-            if (offsets_val != .array or offsets_val.array.items.len < 2) return error.InvalidCheckpoint;
+            if (offsets_val != .array or offsets_val.array.items.len != 2) return error.InvalidCheckpoint;
             const start = uint(offsets_val.array.items[0]) orelse return error.InvalidCheckpoint;
             const end = uint(offsets_val.array.items[1]) orelse return error.InvalidCheckpoint;
             if (start > end or end > data.len) return error.InvalidCheckpoint;
@@ -140,12 +152,14 @@ pub const Checkpoint = struct {
                 if (t.bytes.len != need) return error.InvalidCheckpoint;
             }
 
-            const key_copy = try self.a.dupe(u8, entry.key_ptr.*);
-            if (self.tensors.fetchPut(self.a, key_copy, t)) |old_opt| {
-                if (old_opt) |old| self.a.free(old.key);
-            } else |err| {
-                self.a.free(key_copy);
-                return err;
+            if (self.tensors.getPtr(entry.key_ptr.*)) |existing| {
+                existing.* = t;
+            } else {
+                const key_copy = try self.a.dupe(u8, entry.key_ptr.*);
+                self.tensors.putNoClobber(self.a, key_copy, t) catch |err| {
+                    self.a.free(key_copy);
+                    return err;
+                };
             }
         }
     }
@@ -159,6 +173,12 @@ pub const Checkpoint = struct {
 
     pub fn getOptional(self: *const Checkpoint, name: []const u8) ?Tensor {
         return self.tensors.get(name);
+    }
+
+    pub fn takeMaps(self: *Checkpoint) std.ArrayList([]const u8) {
+        const out = self.maps;
+        self.maps = .empty;
+        return out;
     }
 
     pub fn close(self: *Checkpoint) void {
@@ -309,4 +329,60 @@ test "safetensors: tensors whose bytes do not match their shape refuse" {
         defer a.free(path);
         try loadShard(a, path);
     }
+}
+
+test "safetensors: duplicate keys avoid UAF/double-free/leaks, OOM and bad index refuse cleanly" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const hdr = "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[0,8]}}";
+    var raw_a: [8 + hdr.len + 8]u8 = @splat(0);
+    std.mem.writeInt(u64, raw_a[0..8], hdr.len, .little);
+    @memcpy(raw_a[8..][0..hdr.len], hdr);
+    raw_a[8 + hdr.len] = 0x11;
+    var raw_b = raw_a;
+    raw_b[8 + hdr.len] = 0x22;
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.safetensors", .data = &raw_a });
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.safetensors", .data = &raw_b });
+    const pa = try tmp.dir.realPathFileAlloc(io, "a.safetensors", a);
+    defer a.free(pa);
+    const pb = try tmp.dir.realPathFileAlloc(io, "b.safetensors", a);
+    defer a.free(pb);
+
+    var ck = Checkpoint{ .a = a };
+    defer ck.close();
+    try ck.addShard(pa);
+    try ck.addShard(pb);
+    const got = try ck.get("w");
+    try std.testing.expectEqual(@as(u8, 0x22), got.bytes[0]);
+
+    var fail_idx: usize = 0;
+    while (fail_idx < 24) : (fail_idx += 1) {
+        var fa = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_idx });
+        var oom_ck = Checkpoint{ .a = fa.allocator() };
+        defer oom_ck.close();
+        if (oom_ck.addShard(pa)) |_| break else |err| try std.testing.expectEqual(error.OutOfMemory, err);
+    }
+
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = &raw_a });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = "" });
+    try std.testing.expectError(error.InvalidCheckpoint, Checkpoint.openDir(a, dir));
+
+    const bad_off = "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[0,8,16]}}";
+    var bad_raw: [8 + bad_off.len + 8]u8 = @splat(0);
+    std.mem.writeInt(u64, bad_raw[0..8], bad_off.len, .little);
+    @memcpy(bad_raw[8..][0..bad_off.len], bad_off);
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad.safetensors", .data = &bad_raw });
+    const pbad = try tmp.dir.realPathFileAlloc(io, "bad.safetensors", a);
+    defer a.free(pbad);
+    try std.testing.expectError(error.InvalidCheckpoint, Checkpoint.openFile(a, pbad));
+
+    const ovf = Tensor{ .bytes = &.{}, .dtype = .u32, .shape = .{ std.math.maxInt(usize), 2, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.InvalidCheckpoint, ovf.checkedElemCount());
+    const bad_rank = Tensor{ .bytes = &.{}, .dtype = .u32, .shape = .{ 2, 0, 0, 0, 0, 0 }, .rank = 7 };
+    try std.testing.expectError(error.InvalidCheckpoint, bad_rank.checkedElemCount());
+    try std.testing.expectEqual(@as(usize, 2), try got.checkedElemCount());
 }

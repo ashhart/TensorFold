@@ -43,6 +43,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_ple_host.zig").wire(b, m);
     @import("qwen4_ple_cuda_host.zig").wire(b, m);
     @import("qwen4_qsa_norm_host.zig").wire(b, m);
+    @import("qwen4_qsa_stage_host.zig").wire(b, m);
     @import("qwen4_qsa_scores_host.zig").wire(b, m);
     @import("qwen4_qsa_paged_host.zig").wire(b, m);
     @import("qwen4_qsa_select_host.zig").wire(b, m);
@@ -63,6 +64,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     expert_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 EXLR8 experts:"} })).step);
     @import("qwen4_dflash2_cuda_host.zig").wire(b, m);
     @import("qwen4_dflash2_metal_host.zig").wire(b, m);
+    @import("qwen4_coupled_metal_host.zig").wire(b, m);
+    const coupled_filters: []const []const u8 = &.{ "Qwen4 coupled verify", "Qwen4 drawer recording", "Qwen4 mapped" };
+    const coupled_step = b.step("test-qwen4-coupled-verify-host", "Coupled-verify Metal kernels as host threadgroups");
+    coupled_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = coupled_filters })).step);
     b.step("test-qwen4-dflash2-gather-host", "Draft tap bytes, deferred frames and unchanged proposal lattices")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "DFlash2 Metal gather:", "DFlash2 gather:" } })).step);
     const metal_draft = b.step("test-qwen4-dflash2-metal-host", "Actual scalar Metal bodies against the serial host kernels");
@@ -142,6 +147,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     ple_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 PLE native contract"} })).step);
     const qsa_step = b.step("test-qwen4-qsa-host", "Generated native QSA bodies against independent scalar references");
     qsa_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 QSA native contract", "Qwen4 QSA scores", "Qwen4 QSA selection" } })).step);
+    const rowpar = b.step("test-qwen4-rowpar-qkn-host", "TF_Q4_ROWPAR_QKN staged prep from its MSL against the prep, its blits and one-row decode");
+    rowpar.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 rowpar QK-norm:"} })).step);
     const backward = b.step("test-qwen4-qsa-backward-host", "Fixed-selection QSA adjoints against independent binary64 finite differences");
     backward.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 QSA backward:"} })).step);
     const device_host = b.step("test-qwen4-device-host", "The full native device gate under numeric host instruments and refusal controls");

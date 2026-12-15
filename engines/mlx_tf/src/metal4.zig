@@ -6,6 +6,8 @@ const std = @import("std");
 const objc = @import("objc.zig");
 const encode_cache = @import("metal_encode_cache.zig");
 const EncoderCache = encode_cache.EncoderCache;
+const lifecycle = @import("metal4_lifecycle.zig");
+const owner_life = @import("owner_lifecycle.zig");
 
 const Id = objc.Id;
 
@@ -20,18 +22,11 @@ pub const Error = error{
     FunctionNotFound,
     PipelineFailed,
     GpuTimeout,
+    ConstantPagesExhausted,
 };
 
-pub const Size = extern struct {
-    width: usize = 1,
-    height: usize = 1,
-    depth: usize = 1,
-};
-
-pub const Range = extern struct {
-    location: usize,
-    length: usize,
-};
+pub const Size = extern struct { width: usize = 1, height: usize = 1, depth: usize = 1 };
+pub const Range = extern struct { location: usize, length: usize };
 
 // Metal resource & stage constants
 const resource_storage_shared: usize = 0;
@@ -140,19 +135,8 @@ pub const Timeline = struct {
     }
 };
 
-pub const Stats = struct {
-    command_buffers: u32 = 0,
-    dispatches: u32 = 0,
-    barriers: u32 = 0,
-    fences: u32 = 0,
-};
-
-pub const BackendApi = enum {
-    metal4_device,
-    metal4_none,
-    metal3_serial,
-    metal3_concurrent,
-};
+pub const Stats = struct { command_buffers: u32 = 0, dispatches: u32 = 0, barriers: u32 = 0, fences: u32 = 0 };
+pub const BackendApi = enum { metal4_device, metal4_none, metal3_serial, metal3_concurrent };
 
 pub const Context = struct {
     pub const max_cmd_buffers = 32;
@@ -164,14 +148,11 @@ pub const Context = struct {
     m3_queue: Id,
     allocator: ?Id = null,
     cmd_buffers: [max_cmd_buffers]?Id = @splat(null),
-    cmd_used: usize = 0,
     last_m3_cb: ?Id = null,
     arg_table: ?Id = null,
     shared_event: ?Id = null,
     residency: ?Id = null,
-    constants: encode_cache.ConstPages(Buffer) = .{},
-    tick: u64 = 0,
-    waited_tick: u64 = 0,
+    life: lifecycle.State(Buffer) = .{},
     timeline: ?*Timeline = null,
     stats: Stats = .{},
     has_metal4: bool = false,
@@ -237,42 +218,62 @@ pub const Context = struct {
                     if (ctx.residency) |res| {
                         objc.send(void, q_opt.?, "addResidencySet:", .{res});
                     }
-                    ctx.constants.pages[0] = try ctx.allocBuffer(constants_ring_bytes);
+                    ctx.life.constants.pages[0] = try ctx.allocBuffer(constants_ring_bytes);
                     ctx.has_metal4 = true;
                 } else {
                     for (&ctx.cmd_buffers) |*cb| {
                         if (cb.*) |c| objc.release(c);
                         cb.* = null;
                     }
-                    objc.release(tbl_opt.?);
-                    objc.release(ev_opt.?);
-                    objc.release(a_opt.?);
-                    objc.release(q_opt.?);
+                    for ([_]Id{ tbl_opt.?, ev_opt.?, a_opt.?, q_opt.? }) |x| objc.release(x);
                 }
             } else {
-                if (tbl_opt) |t| objc.release(t);
-                if (ev_opt) |e| objc.release(e);
-                if (a_opt) |a| objc.release(a);
-                if (q_opt) |q| objc.release(q);
+                for ([_]?Id{ tbl_opt, ev_opt, a_opt, q_opt }) |opt| if (opt) |x| objc.release(x);
             }
         }
 
         return ctx;
     }
 
-    pub fn deinit(self: *Context) void {
-        if (self.last_m3_cb) |cb| objc.release(cb);
-        self.constants.deinit();
-        for (self.cmd_buffers) |cb_opt| {
-            if (cb_opt) |cb| objc.release(cb);
+    const LifeHooks = struct {
+        ctx: *Context,
+        pub fn resetAllocator(h: @This()) void {
+            objc.send(void, h.ctx.allocator.?, "reset", .{});
         }
-        if (self.residency) |r| objc.release(r);
-        if (self.shared_event) |e| objc.release(e);
-        if (self.arg_table) |t| objc.release(t);
-        if (self.allocator) |a| objc.release(a);
-        objc.release(self.m3_queue);
-        if (self.queue) |q| objc.release(q);
-        objc.release(self.device);
+        pub fn waitForTick(h: @This(), tick: u64, timeout_ms: u64) bool {
+            return objc.send(bool, h.ctx.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ tick, timeout_ms });
+        }
+        pub fn releaseHandles(h: @This()) void {
+            const s = h.ctx;
+            if (s.last_m3_cb) |cb| objc.release(cb);
+            for (s.cmd_buffers) |cb_opt| if (cb_opt) |cb| objc.release(cb);
+            for ([_]?Id{ s.residency, s.shared_event, s.arg_table, s.allocator, s.queue }) |id| if (id) |x| objc.release(x);
+            objc.release(s.m3_queue);
+            objc.release(s.device);
+        }
+    };
+
+    pub fn ensureDrained(self: *Context, timeout_ms: u64) bool {
+        if (self.last_m3_cb) |cb| objc.send(void, cb, "waitUntilCompleted", .{});
+        if (!self.has_metal4) return true;
+        return self.life.ensureDrained(LifeHooks{ .ctx = self }, timeout_ms);
+    }
+
+    pub fn canReset(self: *const Context) bool {
+        return if (!self.has_metal4) true else self.life.canReset();
+    }
+    pub fn hasPendingWork(self: *const Context) bool {
+        return if (!self.has_metal4) false else self.life.hasPendingWork();
+    }
+
+    pub fn deinit(self: *Context) void {
+        if (!self.has_metal4) {
+            if (self.last_m3_cb) |cb| objc.send(void, cb, "waitUntilCompleted", .{});
+            self.life.constants.deinit();
+            (LifeHooks{ .ctx = self }).releaseHandles();
+            return;
+        }
+        _ = owner_life.deinitContext(&self.life, LifeHooks{ .ctx = self }, 30_000);
     }
 
     pub fn isMetal4(self: *const Context) bool {
@@ -413,14 +414,10 @@ pub const Context = struct {
             self.last_m3_cb = cb;
             return .{ .ctx = self, .id = cb, .is_m4 = false };
         }
-        if (self.waited_tick == self.tick) {
-            objc.send(void, self.allocator.?, "reset", .{});
-            self.cmd_used = 0;
-            self.constants.recycle();
-        }
-        std.debug.assert(self.cmd_used < max_cmd_buffers);
-        const cb = self.cmd_buffers[self.cmd_used].?;
-        self.cmd_used += 1;
+        self.life.prepareCommandBuffer(LifeHooks{ .ctx = self });
+        std.debug.assert(self.life.cmd_used < max_cmd_buffers);
+        const cb = self.cmd_buffers[self.life.cmd_used].?;
+        self.life.cmd_used += 1;
         objc.send(void, cb, "beginCommandBufferWithAllocator:", .{self.allocator.?});
         return .{ .ctx = self, .id = cb, .is_m4 = true };
     }
@@ -429,7 +426,7 @@ pub const Context = struct {
         return self.waitIdleWithin(30_000);
     }
 
-    /// waitIdle with the caller's bound on a Metal 4 flush, in milliseconds.
+    /// waitIdle with the caller's bound on a Metal 4 flush, in milliseconds; drains before surfacing stage errors.
     pub fn waitIdleWithin(self: *Context, timeout_ms: u64) Error!void {
         if (!self.isMetal4()) {
             if (self.last_m3_cb) |cb| {
@@ -437,10 +434,13 @@ pub const Context = struct {
             }
             return;
         }
-        if (self.waited_tick == self.tick) return;
-        const ok = objc.send(bool, self.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ self.tick, timeout_ms });
-        if (!ok) return error.GpuTimeout;
-        self.waited_tick = self.tick;
+        try self.life.waitIdleWithin(LifeHooks{ .ctx = self }, timeout_ms);
+    }
+
+    /// Explicit safe recovery after a stage error: waits for committed GPU work before recycling and unlatching.
+    pub fn recover(self: *Context, timeout_ms: u64) Error!void {
+        if (!self.isMetal4()) return;
+        try self.life.recover(LifeHooks{ .ctx = self }, timeout_ms);
     }
 };
 
@@ -472,8 +472,8 @@ pub const CommandBuffer = struct {
         objc.send(void, self.id, "endCommandBuffer", .{});
         const list = [1]Id{self.id};
         objc.send(void, self.ctx.queue.?, "commit:count:", .{ @as([*]const Id, &list), @as(usize, 1) });
-        self.ctx.tick += 1;
-        objc.send(void, self.ctx.queue.?, "signalEvent:value:", .{ self.ctx.shared_event.?, self.ctx.tick });
+        const next_tick = self.ctx.life.recordCommit();
+        objc.send(void, self.ctx.queue.?, "signalEvent:value:", .{ self.ctx.shared_event.?, next_tick });
     }
 };
 
@@ -516,19 +516,21 @@ pub const Encoder = struct {
             objc.send(void, self.id, "setBytes:length:atIndex:", .{ @as([*]const u8, bytes.ptr), bytes.len, index });
             return;
         }
-        const staged = self.cache.stageConstant(&self.ctx.constants, self.ctx, bytes);
+        const staged = self.ctx.life.stageConstant(&self.cache, self.ctx, index, bytes) orelse return;
         if (self.cache.shouldBindAddr(index, staged.addr)) {
             objc.send(void, self.ctx.arg_table.?, "setAddress:atIndex:", .{ staged.addr, index });
         }
     }
 
     pub fn dispatchGroups(self: *Encoder, groups: Size, threads: Size) void {
+        if (!self.ctx.life.allowsDispatch()) return;
         objc.send(void, self.id, "dispatchThreadgroups:threadsPerThreadgroup:", .{ groups, threads });
         self.ctx.stats.dispatches += 1;
         self.dirty = true;
     }
 
     pub fn dispatchThreads(self: *Encoder, grid: Size, threads: Size) void {
+        if (!self.ctx.life.allowsDispatch()) return;
         objc.send(void, self.id, "dispatchThreads:threadsPerThreadgroup:", .{ grid, threads });
         self.ctx.stats.dispatches += 1;
         self.dirty = true;

@@ -53,7 +53,7 @@ export type Machine = {
   ram_available_bytes: number
   unified_memory: boolean
   gpus: { name: string; memory_bytes: number | null; compute_capability: string | null }[]
-  backend: 'mlx' | 'cuda' | 'none'
+  backend: 'mlx' | 'cuda' | 'hip' | 'none'
   backend_note: string
   tensorfold_version: string | null
   hostname: string
@@ -89,7 +89,7 @@ export type EngineInfo = {
   preemptions: number | null           // requests set aside to free memory since the engine started
   prompt_cache: { restored: number; prompt: number } | null   // prompt tokens restored from kept states (1.0.5)
   last_served?: { t: number; model: string } | null   // from TensorFold Web's usage history
-  machine_memory?: { total: number; available: number; engine: number | null; headroom: 'ok' | 'tight' | 'low' }
+  machine_memory?: { total: number; available: number; engine: number | null; headroom: 'ok' | 'tight' | 'low'; card?: { name: string; total: number; used: number; engine: number | null } }
   findings?: { id: string; level: 'bad' | 'warn' | 'info'; title: string; evidence: string; hint: string }[]
   context_length: number | null
   capabilities?: { thinking_budget?: boolean; [k: string]: unknown } | null

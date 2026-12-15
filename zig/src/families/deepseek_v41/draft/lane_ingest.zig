@@ -18,6 +18,14 @@ pub fn ingest(x: *ln.Lanes, st: *ln.St, start: u64, rows: []const u32) !void {
         if (r >= m.len or m[r] == branches.unrun) return error.TreeTaps;
         o.* = m[r];
     }
+    if (span.skip == 0 and span.count >= 2 and rows[0] == 0 and mapped[0] == 0 and mapped[1] > 1) {
+        var contig = true;
+        for (1..span.count) |i| if (mapped[i] != mapped[1] + i - 1) {
+            contig = false;
+            break;
+        };
+        if (contig) mapped[0] = mapped[1] - 1;
+    }
     try x.pass.ingest(st.slot, start + span.skip, taps, mapped[0..span.count]);
 }
 

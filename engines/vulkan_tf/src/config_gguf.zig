@@ -53,10 +53,10 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
             if (v > 0) break :blk v;
         }
         if (gf.tokens_loc) |tl| {
-            if (tl.count > 0) break :blk @intCast(tl.count);
+            if (tl.count > 0) break :blk std.math.cast(usize, tl.count) orelse return error.InvalidMetadata;
         }
         if (gf.getTensor("token_embd.weight")) |t| {
-            if (t.n_dims >= 2 and t.dims[1] > 0) break :blk @intCast(t.dims[1]);
+            if (t.n_dims >= 2 and t.dims[1] > 0) break :blk std.math.cast(usize, t.dims[1]) orelse return error.InvalidMetadata;
         }
         return error.MissingMetadata;
     };

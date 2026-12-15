@@ -2,6 +2,7 @@
 pub const std = @import("std");
 pub const os = @import("os.zig");
 pub const gguf = @import("gguf.zig");
+const added = @import("tokenizer_added.zig");
 
 pub const SpecialToken = struct {
     content: []const u8,
@@ -45,18 +46,24 @@ pub const Tokenizer = struct {
     piece_to_id: std.StringHashMapUnmanaged(u32) = .empty,
     merges: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     specials: std.ArrayList(SpecialToken) = .empty,
+    added_index: added.AddedIndex = .{},
     byte_to_u8: [256][2]u8 = undefined,
     byte_to_len: [256]u8 = undefined,
     byte_token_id: [256]u32 = @splat(0),
     cp_to_byte: [512]u8 = @splat(0),
     cp_valid: [512]bool = @splat(false),
 
+    pub const max_vocab_size: usize = 16 * 1024 * 1024;
+
     pub fn load(a: std.mem.Allocator, model_dir: []const u8) !Tokenizer {
         const path = try std.fs.path.join(a, &.{ model_dir, "tokenizer.json" });
         defer a.free(path);
         const raw = try os.mapFile(a, path);
         defer os.unmapFile(raw);
+        return loadFromSlice(a, raw);
+    }
 
+    pub fn loadFromSlice(a: std.mem.Allocator, raw: []const u8) !Tokenizer {
         const parsed = try std.json.parseFromSlice(std.json.Value, a, raw, .{});
         defer parsed.deinit();
 
@@ -70,12 +77,14 @@ pub const Tokenizer = struct {
             if (at == .array) {
                 for (at.array.items) |item| {
                     const iobj = jsonObj(item) orelse return error.InvalidTokenizer;
-                    const id = jsonUint(iobj.get("id"), usize) orelse return error.InvalidTokenizer;
+                    const id = jsonUint(iobj.get("id"), u32) orelse return error.InvalidTokenizer;
                     const next = std.math.add(usize, id, 1) catch return error.InvalidTokenizer;
+                    if (next > max_vocab_size) return error.InvalidTokenizer;
                     if (next > max_id) max_id = next;
                 }
             }
         }
+        if (max_id > max_vocab_size) return error.InvalidTokenizer;
 
         const has_meta_marker = std.mem.indexOf(u8, raw, "\"Metaspace\"") != null;
         const has_sp_space = std.mem.indexOf(u8, raw, "\xE2\x96\x81") != null;
@@ -92,20 +101,30 @@ pub const Tokenizer = struct {
         errdefer tok.deinit();
 
         tok.initByteTables();
-        try tok.piece_to_id.ensureTotalCapacity(a, @intCast(max_id));
+        const vocab_cap = std.math.cast(u32, vocab_obj.count()) orelse return error.InvalidTokenizer;
+        try tok.piece_to_id.ensureTotalCapacity(a, vocab_cap);
 
         // Load vocab entries and precompute raw UTF-8 decoding table
         var vit = vocab_obj.iterator();
         while (vit.next()) |entry| {
             const piece = entry.key_ptr.*;
             const id: u32 = jsonUint(entry.value_ptr.*, u32) orelse return error.InvalidTokenizer;
-            const piece_copy = try a.dupe(u8, piece);
-            try tok.piece_to_id.put(a, piece_copy, id);
+            if (tok.piece_to_id.getPtr(piece)) |existing| {
+                existing.* = id;
+            } else {
+                const piece_copy = try a.dupe(u8, piece);
+                tok.piece_to_id.putNoClobber(a, piece_copy, id) catch |err| {
+                    a.free(piece_copy);
+                    return err;
+                };
+            }
             if (id < max_id) {
-                tok.id_to_bytes[id] = if (tok.is_metaspace)
+                const decoded = if (tok.is_metaspace)
                     try tok.decodeMetaspace(piece)
                 else
                     try tok.decodeByteLevel(piece);
+                if (tok.id_to_bytes[id].len > 0) a.free(tok.id_to_bytes[id]);
+                tok.id_to_bytes[id] = decoded;
             }
         }
 
@@ -136,8 +155,10 @@ pub const Tokenizer = struct {
                 for (at.array.items) |item| {
                     const iobj = jsonObj(item) orelse return error.InvalidTokenizer;
                     const id: u32 = jsonUint(iobj.get("id"), u32) orelse return error.InvalidTokenizer;
-                    const content = try a.dupe(u8, jsonStr(iobj.get("content")) orelse return error.InvalidTokenizer);
-                    try tok.specials.append(a, .{ .content = content, .id = id });
+                    const text = jsonStr(iobj.get("content")) orelse return error.InvalidTokenizer;
+                    try tok.specials.ensureUnusedCapacity(a, 1);
+                    const content = try a.dupe(u8, text);
+                    tok.specials.appendAssumeCapacity(.{ .content = content, .id = id });
                     if (std.mem.eql(u8, content, "<|start_header_id|>")) tok.chat_style = .llama3;
                     if (std.mem.eql(u8, content, "<start_of_turn>")) tok.chat_style = .gemma;
                     if (std.mem.eql(u8, content, "<|turn>")) tok.chat_style = .gemma4;
@@ -151,15 +172,12 @@ pub const Tokenizer = struct {
                         tok.bos_id = id;
                     }
                     if (id < max_id) {
+                        const decoded = try a.dupe(u8, content);
                         if (tok.id_to_bytes[id].len > 0) a.free(tok.id_to_bytes[id]);
-                        tok.id_to_bytes[id] = try a.dupe(u8, content);
+                        tok.id_to_bytes[id] = decoded;
                     }
                 }
-                std.mem.sort(SpecialToken, tok.specials.items, {}, struct {
-                    fn lessThan(_: void, lhs: SpecialToken, rhs: SpecialToken) bool {
-                        return lhs.content.len > rhs.content.len;
-                    }
-                }.lessThan);
+                try tok.indexSpecials();
             }
         }
 
@@ -167,7 +185,8 @@ pub const Tokenizer = struct {
         if (model.get("merges")) |mv| {
             if (mv == .array) {
                 const merges_arr = mv.array.items;
-                try tok.merges.ensureTotalCapacity(a, @intCast(merges_arr.len));
+                const merges_cap = std.math.cast(u32, merges_arr.len) orelse return error.InvalidTokenizer;
+                try tok.merges.ensureTotalCapacity(a, merges_cap);
                 for (merges_arr, 0..) |item, rank| {
                     var left_s: []const u8 = undefined;
                     var right_s: []const u8 = undefined;
@@ -206,12 +225,25 @@ pub const Tokenizer = struct {
     }
 
     pub const loadFromGguf = @import("tokenizer_gguf.zig").Methods.loadFromGguf;
+
+    /// Orders added tokens longest first (stable, so equal lengths keep load order) and indexes them for encode.
+    pub fn indexSpecials(self: *Tokenizer) !void {
+        std.mem.sort(SpecialToken, self.specials.items, {}, struct {
+            fn lessThan(_: void, lhs: SpecialToken, rhs: SpecialToken) bool {
+                return lhs.content.len > rhs.content.len;
+            }
+        }.lessThan);
+        self.added_index.deinit(self.a);
+        self.added_index = .{};
+        self.added_index = try added.AddedIndex.build(self.a, self.specials.items);
+    }
     pub fn deinit(self: *Tokenizer) void {
         var it = self.piece_to_id.keyIterator();
         while (it.next()) |k| self.a.free(k.*);
         self.piece_to_id.deinit(self.a);
         self.merges.deinit(self.a);
         for (self.specials.items) |s| self.a.free(s.content);
+        self.added_index.deinit(self.a);
         self.specials.deinit(self.a);
         for (self.id_to_bytes) |b| if (b.len > 0) self.a.free(b);
         self.a.free(self.id_to_bytes);

@@ -164,7 +164,7 @@ pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *cons
     var mlp_slot = owner.Slot(gpu.Context, gpu.Pipeline).init(ctx, try ctx.createPipeline(mlp_spv, if (c.use_geglu) "geglu" else "swiglu", false));
     errdefer mlp_slot.deinitIfOwned();
 
-    const argmax_spv = try kops.buildArgmaxF32(a);
+    const argmax_spv = try @import("kernels_head.zig").buildArgmaxF32ForCaps(a, ctx.caps);
     defer a.free(argmax_spv);
     var argmax_slot = owner.Slot(gpu.Context, gpu.Pipeline).init(ctx, try ctx.createPipeline(argmax_spv, "argmax_f32", false));
     errdefer argmax_slot.deinitIfOwned();

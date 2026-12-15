@@ -87,7 +87,7 @@ fn cSliceOpt(ptr: ?[*:0]const u8) ?[]const u8 {
 }
 
 pub export fn mlxtf_load(
-    model_dir_c: [*:0]const u8,
+    model_dir_c: ?[*:0]const u8,
     dflash_dir_c: ?[*:0]const u8,
     cross_draft_dir_c: ?[*:0]const u8,
     max_context: u32,
@@ -97,7 +97,7 @@ pub export fn mlxtf_load(
 }
 
 pub export fn mlxtf_load_ex(
-    model_dir_c: [*:0]const u8,
+    model_dir_c: ?[*:0]const u8,
     dflash_dir_c: ?[*:0]const u8,
     cross_draft_dir_c: ?[*:0]const u8,
     max_context: u32,
@@ -106,7 +106,7 @@ pub export fn mlxtf_load_ex(
     keep_bf16: u8,
 ) callconv(.c) ?*MlxTfEngine {
     const a = std.heap.smp_allocator;
-    const model_dir = std.mem.span(model_dir_c);
+    const model_dir = std.mem.span(model_dir_c orelse return null);
     const dflash_dir = cSliceOpt(dflash_dir_c);
     const cross_dir = cSliceOpt(cross_draft_dir_c);
 
@@ -185,18 +185,7 @@ pub export fn mlxtf_load_ex(
 
 pub export fn mlxtf_free(eng: ?*MlxTfEngine) callconv(.c) void {
     const e = eng orelse return;
-    if (e.vision) |*v| v.deinit();
-    if (e.fork_engine) |*fe| fe.deinit();
-    if (e.dflash_dec) |*dd| dd.deinit();
-    if (e.dflash) |*d| d.deinit();
-    if (e.ergo_dspark) |*ed| ed.deinit();
-    if (e.cross_dec) |*cd| cd.deinit();
-    if (e.cross_model) |*cm| cm.deinit();
-    e.copy_dec.deinit();
-    e.model.deinit();
-    e.tok.deinit();
-    e.ctx.deinit();
-    e.a.destroy(e);
+    _ = @import("owner_lifecycle.zig").deinitEngine(e, 30_000);
 }
 
 pub export fn mlxtf_device_name(eng: ?*MlxTfEngine) callconv(.c) [*:0]const u8 {
@@ -221,7 +210,7 @@ pub export fn mlxtf_has_vision(eng: ?*MlxTfEngine) callconv(.c) u8 {
 
 pub export fn mlxtf_encode_image(
     eng: ?*MlxTfEngine,
-    path_c: [*:0]const u8,
+    path_c: ?[*:0]const u8,
     out_f32: ?[*]f32,
     max_elems: usize,
     out_num_tokens: ?*u32,
@@ -229,7 +218,7 @@ pub export fn mlxtf_encode_image(
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
     const ve = if (e.vision) |*v| v else return -2;
-    const enc = ve.encodeImage(e.a, std.mem.span(path_c)) catch return -3;
+    const enc = ve.encodeImage(e.a, std.mem.span(path_c orelse return -3)) catch return -3;
     defer enc.deinit(e.a);
     if (out_num_tokens) |p| p.* = enc.num_tokens;
     if (out_hidden) |p| p.* = enc.hidden_size;
@@ -242,7 +231,7 @@ pub export fn mlxtf_encode_image(
 
 pub export fn mlxtf_encode_patches(
     eng: ?*MlxTfEngine,
-    patches_bf16: [*]const u16,
+    patches_bf16: ?[*]const u16,
     num_elems: usize,
     grid_h: u32,
     grid_w: u32,
@@ -253,7 +242,8 @@ pub export fn mlxtf_encode_patches(
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
     const ve = if (e.vision) |*v| v else return -2;
-    const enc = ve.encodePatches(e.a, patches_bf16[0..num_elems], grid_h, grid_w) catch return -3;
+    const patches: []const u16 = if (num_elems == 0) &.{} else (patches_bf16 orelse return -3)[0..num_elems];
+    const enc = ve.encodePatches(e.a, patches, grid_h, grid_w) catch return -3;
     defer enc.deinit(e.a);
     if (out_num_tokens) |p| p.* = enc.num_tokens;
     if (out_hidden) |p| p.* = enc.hidden_size;
@@ -367,14 +357,14 @@ pub export fn mlxtf_serve_host(eng: ?*MlxTfEngine, host_c: ?[*:0]const u8, port:
 }
 
 pub export fn mlxtf_convert(
-    src_dir_c: [*:0]const u8,
-    dst_dir_c: [*:0]const u8,
+    src_dir_c: ?[*:0]const u8,
+    dst_dir_c: ?[*:0]const u8,
     bits: u32,
     group_size: u32,
 ) callconv(.c) i32 {
     const a = std.heap.smp_allocator;
-    const src_dir = std.mem.span(src_dir_c);
-    const dst_dir = std.mem.span(dst_dir_c);
+    const src_dir = std.mem.span(src_dir_c orelse return -1);
+    const dst_dir = std.mem.span(dst_dir_c orelse return -1);
     const stats = conv_mod.convertModel(a, src_dir, dst_dir, .{
         .bits = if (bits == 0) 4 else bits,
         .group_size = if (group_size == 0) 64 else group_size,
@@ -391,16 +381,16 @@ pub export fn mlxtf_convert(
 }
 
 pub export fn mlxtf_convert_tfq3(
-    src_dir_c: [*:0]const u8,
-    dst_dir_c: [*:0]const u8,
+    src_dir_c: ?[*:0]const u8,
+    dst_dir_c: ?[*:0]const u8,
     bits: u32,
     profile_c: ?[*:0]const u8,
     head_bits: u32,
     quantize_head: u8,
 ) callconv(.c) i32 {
     const a = std.heap.smp_allocator;
-    const src_dir = std.mem.span(src_dir_c);
-    const dst_dir = std.mem.span(dst_dir_c);
+    const src_dir = std.mem.span(src_dir_c orelse return -1);
+    const dst_dir = std.mem.span(dst_dir_c orelse return -1);
     const profile = cSliceOpt(profile_c) orelse "";
     const stats = tfq3_conv.convertModelTfq3(a, src_dir, dst_dir, .{
         .bits = if (bits == 0) 4 else bits,
