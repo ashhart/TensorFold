@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Check a running Clef-2 text service. Only synthetic records are sent."""
+"""Check a running Clef-2 service. Only synthetic records are sent."""
 import argparse
+import base64
 import hashlib
 import json
+import struct
+import subprocess
+import tempfile
 import time
+import zlib
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -90,7 +95,86 @@ def prefill_check(url, route, invoice):
     print(f"Clef-2 response SHA-256 {digest.hexdigest()}")
 
 
-def run(url, reference=False, prefill=False):
+def solid_png(rgb):
+    """Encode a synthetic 256px square entirely in memory."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = (b"\0" + bytes(rgb) * 256) * 256
+    header = struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
+def color_clip(reverse):
+    """Two black frames then two white ones at 2 fps, or the reverse."""
+    levels = [16, 16, 235, 235]
+    if reverse:
+        levels.reverse()
+    pixels = b"".join(bytes([y]) * 4096 + bytes([128]) * 2048 for y in levels)
+    pipeline = ("gst-launch-1.0 -q fdsrc ! rawvideoparse format=i420 width=64 height=64 framerate=2/1 "
+                "! vp8enc deadline=1 threads=1 keyframe-max-dist=1 min-quantizer=0 max-quantizer=1 "
+                "! webmmux ! fdsink fd=1")
+    # Seekable output lets the muxer write the duration and frame index.
+    with tempfile.TemporaryFile() as out:
+        subprocess.run(pipeline.split(), input=pixels, stdout=out, timeout=30, check=True)
+        out.seek(0)
+        clip = out.read()
+    return "data:video/webm;base64," + base64.b64encode(clip).decode("ascii")
+
+
+def check_vision(url, route, model, video):
+    """Hold text constant while changing the visual evidence. Compare to BF16 at 0fe0dd34."""
+    def record(subject, colors, **media):
+        question = "What is the " + ("" if subject == "image" else "final ") + "background color?"
+        return dict(model=model, state=f"Inspect the {subject}.", raw=True, questions={
+            "color": {"type": "choice", "instructions": question,
+                      "criteria": {key: key.title() for key in colors}},
+        }, **media)
+
+    def check(body, tokens, answer, expected):
+        reply = post(url, route, body, 200)
+        raw = reply["raw"]["color"]
+        probs = raw["probs"]
+        if (reply["usage"] != {"input_tokens": tokens, "output_tokens": 0}
+                or raw["options"] != list(body["questions"]["color"]["criteria"]) or len(probs) != 2
+                or reply["answers"]["color"]["choice"] != answer
+                or not all(0 <= p <= 1 for p in probs) or abs(sum(probs) - 1) > 1e-5):
+            raise ValueError(f"Unexpected color response: {reply}")
+        winner = raw["options"].index(answer)
+        shift = max(abs(p - (expected if i == winner else 1 - expected)) for i, p in enumerate(probs))
+        print(f"{tokens} tokens, {answer}, maximum probability shift {shift:.9g}", flush=True)
+        if shift > 0.005:
+            raise ValueError("Color probability outside the proposed fixture tolerance")
+        return reply
+
+    red, blue = solid_png((255, 0, 0)), solid_png((0, 0, 255))
+    colors = ("blue", "red")
+    plain = record("image", colors)
+    one = dict(plain, images=[red])
+    text_reply = check(plain, 129, "blue", 0.695689678)
+    red_reply = check(one, 196, "red", 0.998266935)
+    check(dict(plain, images=[blue]), 196, "blue", 0.997674048)
+    check(record("images", colors, images=[red, blue]), 263, "blue", 0.998034298)
+    check(record("images", colors, images=[blue, red]), 263, "red", 0.998055220)
+    if video:
+        for reverse, answer, alone, mixed in [(False, "white", 0.995027363, 0.996442378),
+                                               (True, "black", 0.997088253, 0.996443212)]:
+            body = record("video", ("black", "white"), videos=[color_clip(reverse)])
+            check(body, 157, answer, alone)
+            check(dict(body, images=[red]), 223, answer, mixed)
+        post(url, route, dict(plain, videos=["data:video/webm;base64,AAAA"]), 400)
+    for extra in [{"images": ["data:image/png;base64,AAAA"]},
+                  {"images": [red], "state": "<|image_pad|>"},
+                  {"images": [blue], "state": "<|video_pad|>"}]:
+        post(url, route, dict(plain, **extra), 400)
+    if post(url, route, one, 200) != red_reply or post(url, route, plain, 200) != text_reply:
+        raise ValueError("Color response changed after switching inputs")
+    print("Clef-2 visual controls, refusals and exact replay passed.")
+
+
+def run(url, reference=False, prefill=False, vision=False, video=False):
     model = "Cloudflare/clef-2"
     route = "/v1/systemone"
     invoice = {
@@ -140,6 +224,8 @@ def run(url, reference=False, prefill=False):
     if post(url, route, invoice, 200) != response:
         raise ValueError("Invoice changed after a different request and three refusals")
     print("Clef-2 text smoke passed with five decisions, three refusals and exact replay.")
+    if vision or video:
+        check_vision(url, route, model, video)
     if prefill:
         prefill_check(url, route, invoice)
     return check_reference(url, outage["questions"]) if reference else 0
@@ -152,5 +238,9 @@ if __name__ == "__main__":
                         help="also fail on known raw score ranking or 0.5 threshold differences")
     parser.add_argument("--prefill", action="store_true",
                         help="Compare response hashes across builds at chunk boundaries and full context")
+    parser.add_argument("--check-vision", action="store_true",
+                        help="check two synthetic images and a text control on a BF16 --vision service")
+    parser.add_argument("--check-video", action="store_true",
+                        help="also test reversed and mixed clips using gst-launch-1.0, VP8 and WebM")
     args = parser.parse_args()
-    raise SystemExit(run(args.url, args.check_reference, args.prefill))
+    raise SystemExit(run(args.url, args.check_reference, args.prefill, args.check_vision, args.check_video))

@@ -56,6 +56,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Clef-2 CUDA prefill reads stacked BF16 expert weights directly, avoiding repeated unpacking on each decision (#7947).
 
+- Clef-2 BF16 on a single DGX Spark accepts inline images and videos at `/v1/systemone` when started with `--vision`.
+
 ## 1.4.4
 
 - **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.
