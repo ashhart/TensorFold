@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Parallel tool-result ordering fix across `/v1/chat/completions` and `/v1/responses`:** Prevents swapped tool results when parallel calls return out of order, verified with both null and nonempty tool lists.
+
 - **QTIP 3.25-bpw bitshift-trellis host reference (Fixes #7907):** Carries #7908 adding the bounded `qtip325` host reference codec and `test-qtip325-host` suite (thanks to @joshuaswarren).
 
 
