@@ -176,12 +176,8 @@ pub const Checkpoint = struct {
             if (shape_arr.len > t.shape.len) return error.InvalidCheckpoint;
             for (shape_arr, 0..) |dim, i| t.shape[i] = uint(dim) orelse return error.InvalidCheckpoint;
             t.rank = shape_arr.len;
-            if (dt.byteSize() != 0) {
-                // the shape times the dtype width must be the data_offsets span exactly
-                var need: usize = dt.byteSize();
-                for (t.shape[0..t.rank]) |d| need = std.math.mul(usize, need, d) catch return error.InvalidCheckpoint;
-                if (t.bytes.len != need) return error.InvalidCheckpoint;
-            }
+            // Any whole-byte dtype, not only the four this engine reads, must span shape x width exactly.
+            try @import("safetensors_dtype.zig").checkSpan(dt_str, t.shape[0..t.rank], t.bytes.len);
 
             if (self.tensors.getPtr(entry.key_ptr.*)) |existing| {
                 existing.* = t;
