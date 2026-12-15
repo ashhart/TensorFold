@@ -401,7 +401,7 @@ pub const Roce = struct {
 
     fn launchAt(r: *Roce, mode: Mode, in: DevicePtr, out: DevicePtr, n: usize, lens: DevicePtr, chunk: u64, stream: collective.Stream) Error!void {
         if (mode != .gather) return error.Unsupported;
-        if (r.aborted.load(.acquire)) return error.Aborted;
+        if (r.failed()) try r.check();
         if (n > r.slot_bytes and (lens == 0 or !r.chunk_abi)) return error.Unsupported;
         if (n == 0) return;
         const d = r.d orelse return error.Unsupported;
@@ -574,16 +574,20 @@ test "multirank check: a failed wait the kernel recorded is reported with this r
     var r: Roce = undefined;
     r.me = 1;
     r.world = 3;
+    r.slot_bytes = slot;
     r.layout = Layout.of(3, slot);
     r.region = region;
+    r.d = null;
     r.last_seq = 0;
     r.aborted = .init(false);
     try r.check();
+    try t.expectError(error.Unsupported, r.allGatherBytes(0, 0, 4, null));
     // the kernel's record of a wait that timed out: seq 7 from rank 2 (mailbox.cu's ctrl[16 + 1] and ctrl[16 + 6])
     r.word(w_failed + 1).store(7, .release);
     r.word(w_failed + 6).store(2, .release);
     r.word(w_failed).store(1, .release);
     try t.expectError(error.PeerFailed, r.check());
+    try t.expectError(error.PeerFailed, r.allGatherBytes(0, 0, 4, null));
     var line: [384]u8 = undefined;
     try t.expect(std.mem.startsWith(u8, r.describeFailure(&line), "tp roce: rank 1's wait for seq 7 from rank 2 failed (timed out after "));
 }
