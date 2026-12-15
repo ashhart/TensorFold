@@ -173,6 +173,14 @@ pub fn verifyHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_ste
     test_step.dependOn(step);
 }
 
+/// test-fused-epilogue-host: fused softcap and clamped-SwiGLU stores against the unfused graph's bf16 bits.
+pub fn fusedEpilogueHost(b: *std.Build, test_step: *std.Build.Step) void {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/src/core/fused_epilogue_test.zig"), .target = b.graph.host });
+    const step = b.step("test-fused-epilogue-host", "Fused softcap, clamped SwiGLU and split-K stores keep every unfused bf16 rounding");
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
+    test_step.dependOn(step);
+}
+
 pub fn naxHost(b: *std.Build) void {
     const metal = b.createModule(.{ .root_source_file = b.path("zig/nax_recording_metal.zig"), .target = b.graph.host });
     const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
