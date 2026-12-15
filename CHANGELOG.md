@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM Metal QMV template consolidation (carries #7930):** Collapses 15 BF16/F32 QMV specializations into a shared typed Metal template with exact symbol and registry preservation.
+
 - **Server `X-Cfg-Gamma` formatting buffer & pipelined head-budget tests:** Widens `X-Cfg-Gamma` formatting buffer to 64 bytes (covering all `f32` bit patterns without panic/UB) and pins pipelined HTTP head-budget isolation.
 
 - **GLM Metal QMV template consolidation (carries #7930):** Collapses 15 BF16/F32 QMV specializations into a shared typed Metal template with exact symbol and registry preservation.
