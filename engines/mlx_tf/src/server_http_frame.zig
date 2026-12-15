@@ -188,15 +188,19 @@ pub fn readRequestWith(
     var chunk: [8192]u8 = undefined;
     var header_end: ?usize = null;
     var req_head: ?RequestHead = null;
+    // Bytes before this offset cannot begin the header terminator, so each read searches only what it could complete.
+    var scan_from: usize = 0;
 
     while (true) {
         const n = reader.readSome(&chunk);
         if (n == 0) break;
         try req_buf.appendSlice(a, chunk[0..n]);
         if (header_end == null) {
-            if (std.mem.indexOf(u8, req_buf.items, "\r\n\r\n")) |pos| {
+            if (std.mem.indexOfPos(u8, req_buf.items, scan_from, "\r\n\r\n")) |pos| {
                 header_end = pos + 4;
                 req_head = try parseRequestHead(req_buf.items[0..pos], max_bytes);
+            } else {
+                scan_from = req_buf.items.len -| 3;
             }
         }
         if (header_end) |he| {
