@@ -96,6 +96,7 @@ pub const DeviceCaps = struct {
     has_bf16: bool = false,
     has_sparse_buffers: bool = false,
     has_subgroup_size_ctrl: bool = false,
+    has_compute_subgroup_arithmetic: bool = false,
     has_exec_props: bool = false,
     has_ray_query: bool = false,
     has_atomic_float32_add: bool = false,
@@ -124,6 +125,12 @@ pub const DeviceCaps = struct {
 };
 
 pub const amd_vendor_id: u32 = 0x1002;
+
+pub fn supportsComputeSubgroupArithmetic(stages: vk.VkShaderStageFlags, ops: vk.VkSubgroupFeatureFlags) bool {
+    const need_stage = vk.VK_SHADER_STAGE_COMPUTE_BIT;
+    const need_ops = vk.VK_SUBGROUP_FEATURE_BASIC_BIT | vk.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    return (stages & need_stage) == need_stage and (ops & need_ops) == need_ops;
+}
 
 fn cStrEql(buf: []const u8, target: []const u8) bool {
     const s = std.mem.sliceTo(buf, 0);
