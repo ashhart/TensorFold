@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Ernie 5.5 CUDA (#8313):** Fit verify widths per stream opening depth. Thanks to @Bizuayeu.
+
 - **Vulkan Engine Windows SPIR-V helper:** Fix Windows PID formatting and POSIX symlink test guards in `engines/vulkan_tf`.
 
 - **MLX Engine SSE safety:** Latch SSE stop/failure state and prevent zero-`max_len` underflow in `engines/mlx_tf`.
