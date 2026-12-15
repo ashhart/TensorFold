@@ -378,6 +378,9 @@ fn runMetal(gpa: std.mem.Allocator, io: std.Io, checkpoint: []const u8, name: []
         if (std.mem.eql(u8, value, "tfq3")) {
             try preflight.tfq3Preflight(m);
             dispatch = "tf_ink2_tfq3_fwht_x+moe_gu+moe_down";
+        } else if (std.mem.eql(u8, value, "tfq6")) {
+            if (m.tfq6 == null) return error.Tfq6CheckpointRequired;
+            dispatch = "tf_ink2_tfq6_gu_softcap_a8+tfq6_moe_down_batched_a8_bf16";
         } else if (std.mem.eql(u8, value, "tfq5")) {
             try preflight.tfq5Preflight(m);
             dispatch = "tf_tfq5_moe_gu_swiglu+moe_down";

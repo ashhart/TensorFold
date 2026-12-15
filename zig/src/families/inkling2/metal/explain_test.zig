@@ -63,12 +63,14 @@ test "TF_EXPLAIN Inkling expert choices preserve stored-format fallback order" {
     }
     try t.expectEqual(x.Expert.tfq5, x.expert(.tfq5, 64, true, true, &w));
     try t.expectEqual(x.Expert.tfq3, x.expert(.tfq3, 64, true, true, &w));
+    try t.expectEqual(x.Expert.tfq6, x.expert(.tfq6, 1, false, true, &w));
     const text = w.buffered();
     try t.expect(std.mem.indexOf(u8, text, "chosen=experts.group + experts.mma") != null);
     try t.expect(std.mem.indexOf(u8, text, "chosen=experts.groupBuckets + grouped GU/down") != null);
     try t.expect(std.mem.indexOf(u8, text, "chosen=experts.gu + direct down") != null);
     try t.expect(std.mem.indexOf(u8, text, "chosen=dispatchTfq5Moe") != null);
     try t.expect(std.mem.indexOf(u8, text, "chosen=tfq3_pipes.dispatch") != null);
+    try t.expect(std.mem.indexOf(u8, text, "chosen=tfq6.Moe.dispatch") != null);
     try t.expect(std.mem.indexOf(u8, text, "mma: rows below 16") != null);
     try t.expect(std.mem.indexOf(u8, text, "grouped: one-row decode takes the direct path") != null);
     try t.expect(std.mem.indexOf(u8, text, "NVFP4/MXFP8 alternatives: TFQ5 stored format") != null);
