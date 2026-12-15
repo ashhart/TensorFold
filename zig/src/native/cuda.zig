@@ -173,6 +173,7 @@ const record = @import("cuda_record.zig");
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = platform.optional_libraries.atBoundary();
     defer report.deinit();
+    if (@import("chunk_grid_gate.zig").refuse(problem)) return null;
     if (try refusals.startup(a, o, problem)) return null;
     if (try @import("core").cuda_vmm_sleep.refusal(a, platform.environment.Process{})) |why| {
         problem.* = why;
@@ -583,4 +584,8 @@ test {
     _ = @import("inkling2_cuda_grammar_test.zig");
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
+}
+
+test "Qwen4 chunk grid opener: the CUDA opener refuses 1 by name before its own checks, Qwen4 included" {
+    for ([_][]const u8{ "qwen3_5", "qwen4", "glm5_next" }) |t| try @import("chunk_grid_gate.zig").expectOpener(open, api.Open{ .dir = "/missing-chunk-grid", .model_type = t, .prompt_int8 = true }, "");
 }

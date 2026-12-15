@@ -63,6 +63,7 @@ pub fn refusal(a: Allocator, o: api.Open) !?[]const u8 {
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (@import("chunk_grid_gate.zig").refuse(problem)) return null;
     if (try refusal(a, o)) |why| {
         problem.* = why;
         return null;
@@ -117,4 +118,8 @@ test "the CPU engine refuses device-only flags before reading a checkpoint" {
     var cascade_off = base;
     cascade_off.hc_cascade = " off ";
     try std.testing.expectEqual(@as(?[]const u8, null), try refusal(a, cascade_off));
+}
+
+test "Qwen4 chunk grid opener: the CPU opener refuses 1 by name before its own checks" {
+    try @import("chunk_grid_gate.zig").expectOpener(open, api.Open{ .dir = "/missing-chunk-grid", .model_type = "qwen3_5", .loops = 2 }, "--loops");
 }

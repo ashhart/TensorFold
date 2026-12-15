@@ -141,6 +141,16 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
     };
 }
 
+/// Whether `o` is a Qwen4 checkpoint this backend opens through `open`: by model_type, or by its quantized layout.
+pub fn owns(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Open) bool {
+    const qwen4 = @import("qwen4").family;
+    const t = o.model_type;
+    if (std.mem.eql(u8, t, "qwen4") or std.mem.eql(u8, t, "qwen4_text") or std.mem.eql(u8, t, "qwen4_moe") or std.mem.eql(u8, t, "qwen4_moe_text")) return true;
+    if (qwen4.exl3_checkpoint.matches(gpa, io, o.dir, t) or qwen4.metal_tfq6.matches(gpa, io, o.dir, t)) return true;
+    if (qwen4.moe_quant.matches(gpa, io, o.dir, t) or qwen4.exlr8_release.matches(io, o.dir, t)) return true;
+    return std.mem.eql(u8, t, "qwen4_exp") and ownsQwen4Moe(a, io, o.dir);
+}
+
 test "slide admission: qwen4_metal refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").check(open, "Macs", &.{ "qwen4", "qwen4_text" });
 }

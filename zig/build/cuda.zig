@@ -57,7 +57,6 @@ fn familyWith(b: *std.Build, target: std.Build.ResolvedTarget, core_opt: std.bui
     qwen35.addImport("qwen_vision", qwen_vision);
     return .{ .core = core, .lanes = lanes, .nemotron = nemotron, .qwen35 = qwen35, .qwen_vision = qwen_vision, .tokenizer = tokenizer, .heat = heat, .radio = radio, .nemo_audio = nemo_audio, .living = living, .api = qwen35.import_table.get("engine_api").? };
 }
-
 /// Linux targets: fatbins (-Dnvcc builds them, -Dfatbins embeds prebuilt ones), `tensorfold` and `tf-cuda-test`.
 pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, draft_ids: *std.Build.Module, build_options: *std.Build.Step.Options, opts: @import("options.zig").Cuda) void {
     const nvcc = opts.nvcc;
@@ -525,6 +524,8 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("disk_identity_host.zig").steps(b, native, step, host, mods.api, mods.core);
     @import("hy4_flash_fp8.zig").host(b, native.import_table.get("hy4_flash_fp8").?, step);
     @import("ernie5_5_cuda.zig").serveHost(b, native.import_table.get("ernie5_5_cuda").?, step);
+    const grid = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Qwen4 chunk grid opener:"} }));
+    b.step("test-chunk-grid-cuda-opener-host", "The CUDA opener refuses TF_QWEN4_METAL_CHUNK_INVARIANT_PREFILL=1 by name").dependOn(&grid.step);
     const merge_checks = b.step("test-kv-merge-host", "KV page integration with landed snapshot modes and budgets");
     for ([_]*std.Build.Module{ native, mods.nemotron }) |m| merge_checks.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"kv merge:"} })).step);
     const nemo_safety = b.step("test-nemotron-learning-host", "Actual Nemotron CUDA close, checked pocket reads and retry under fake driver failures");
@@ -561,7 +562,6 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("living_dense.zig").compile(b, cuda_target, check_cuda, check_mods.qwen35);
     @import("cuda_host_more.zig").steps(b, host, cuda, mods, native_modules, native, skip_drafts, windows_port, server_steps, build_options, step);
 }
-
 /// nvcc -fatbin with torch's flags, the kernel's own and one -gencode per SASS target, as the Python build passes them.
 pub const fatbin = @import("cuda_fatbin.zig").fatbin;
 

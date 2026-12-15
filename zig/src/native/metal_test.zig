@@ -235,3 +235,72 @@ test "Metal capabilities: open refuses unsupported --variant, --drafter and --vi
     try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = "qwen4_exp", .recall = true }, &why)) == null);
     try std.testing.expectStringStartsWith(why, "--recall drafts from a record in the lane engine's rounds;");
 }
+
+test "Qwen4 chunk grid opener: other Metal families and Flash Next refuse 1 by name before their own checks" {
+    const gate = @import("chunk_grid_gate.zig");
+    const Open = @import("engine_api").Open;
+    for ([_][]const u8{ "fish_omni", "hy_v4_flash" }) |t| try gate.expectOpener(open, Open{ .dir = "d", .model_type = t, .loops = 3 }, "--loops:");
+    for ([_][]const u8{ "zonos3", "kimi_k3", "qwen3", "mistral_contrastive" }) |t| try gate.expectOpener(open, Open{ .dir = "d", .model_type = t, .hc_cascade = "adapter.safetensors" }, "--hc-cascade:");
+    try gate.expectOpener(openFlashNext, Open{ .dir = "/missing-chunk-grid", .model_type = "qwen4_exp" }, "");
+}
+
+test "Qwen4 chunk grid opener: Qwen4's own Metal route passes the gate with the switch on" {
+    const env = @import("sys").env;
+    defer _ = env.unsetenv(@import("chunk_grid_gate.zig").name);
+    try std.testing.expectEqual(@as(c_int, 0), env.setenv(@import("chunk_grid_gate.zig").name, "1", 1));
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "qwen4", "qwen4_text", "qwen4_moe", "qwen4_moe_text" }) |t| {
+        const o: @import("engine_api").Open = .{ .dir = "/missing-chunk-grid", .model_type = t };
+        try std.testing.expect(@import("qwen4_metal.zig").owns(a, a, std.testing.io, o));
+        var problem: []const u8 = "";
+        const got = open(a, a, std.testing.io, o, &problem) catch null; // past the gate, the load fails
+        try std.testing.expect(got == null and !std.mem.eql(u8, problem, @import("chunk_grid_gate.zig").unwired));
+    }
+    try std.testing.expect(!@import("qwen4_metal.zig").owns(a, a, std.testing.io, .{ .dir = "/missing-chunk-grid", .model_type = "qwen3" }));
+}
+
+test "Qwen4 chunk grid opener: malformed owner and enabled shared tag perform zero checkpoint accesses" {
+    const gate = @import("chunk_grid_gate.zig");
+    const env = @import("sys").env;
+    const Io = std.Io;
+    const Probe = struct {
+        calls: usize = 0,
+        fn of(p: ?*anyopaque) *@This() {
+            return @ptrCast(@alignCast(p.?));
+        }
+        fn openFile(p: ?*anyopaque, _: Io.Dir, _: []const u8, _: Io.Dir.OpenFileOptions) Io.File.OpenError!Io.File {
+            of(p).calls += 1;
+            return error.FileNotFound;
+        }
+        fn stat(p: ?*anyopaque, _: Io.Dir, _: []const u8, _: Io.Dir.StatFileOptions) Io.Dir.StatFileError!Io.File.Stat {
+            of(p).calls += 1;
+            return error.FileNotFound;
+        }
+        fn access(p: ?*anyopaque, _: Io.Dir, _: []const u8, _: Io.Dir.AccessOptions) Io.Dir.AccessError!void {
+            of(p).calls += 1;
+            return error.FileNotFound;
+        }
+    };
+    defer _ = env.unsetenv(gate.name);
+    var table = std.testing.io.vtable.*;
+    table.dirOpenFile = Probe.openFile;
+    table.dirStatFile = Probe.stat;
+    table.dirAccess = Probe.access;
+    var probe: Probe = .{};
+    const io: Io = .{ .userdata = &probe, .vtable = &table };
+    for ([_][]const u8{ "", "typo", "2", " 1" }) |raw| {
+        const value = try std.testing.allocator.dupeSentinel(u8, raw, 0);
+        defer std.testing.allocator.free(value);
+        _ = env.setenv(gate.name, value, 1);
+        var problem: []const u8 = "";
+        try std.testing.expect(try open(std.testing.failing_allocator, std.testing.failing_allocator, io, .{ .dir = "missing", .model_type = "qwen4", .prompt_int8 = true }, &problem) == null);
+        try std.testing.expectEqualStrings(gate.malformed, problem);
+    }
+    _ = env.setenv(gate.name, "1", 1);
+    var problem: []const u8 = "";
+    try std.testing.expect(try open(std.testing.failing_allocator, std.testing.failing_allocator, io, .{ .dir = "missing", .model_type = "qwen4_exp" }, &problem) == null);
+    try std.testing.expectEqualStrings(gate.unwired, problem);
+    try std.testing.expectEqual(@as(usize, 0), probe.calls);
+}
