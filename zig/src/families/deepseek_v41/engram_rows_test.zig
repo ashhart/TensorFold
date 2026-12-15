@@ -525,10 +525,11 @@ test "engram rows (darwin): cap clamp, missing/corrupt tables close the fd" {
     }
 }
 
-test "engram rows (darwin): table allocation failure frees the header once" {
+test "engram rows (darwin): every table allocation failure frees the header and closes the fd" {
     if (comptime @import("builtin").os.tag == .macos) {
         const a = testing.allocator;
         const io = testing.io;
+        const d = @import("engram_rows_darwin.zig");
         var arena = std.heap.ArenaAllocator.init(a);
         defer arena.deinit();
         var lut_sha: [32]u8 = undefined;
@@ -540,7 +541,25 @@ test "engram rows (darwin): table allocation failure frees the header once" {
         defer a.free(root);
         const path = try std.fmt.allocPrintSentinel(a, "{s}/engram-l1-r0of2.bin", .{root}, 0);
         defer a.free(path);
-        var fail = std.testing.FailingAllocator.init(a, .{ .fail_index = 1 });
-        try testing.expectError(error.OutOfMemory, @import("engram_rows_darwin.zig").Rows.openTable(fail.allocator(), path, 4096));
+        const before = openFds();
+        var fail_index: usize = 0;
+        while (true) : (fail_index += 1) {
+            var fail = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_index });
+            if (d.Rows.openTable(fail.allocator(), path, 4096)) |t| {
+                var table = t;
+                _ = std.c.close(table.fd);
+                table.map.deinit(a);
+                a.free(table.recs);
+                a.free(table.ids);
+                a.free(table.prev);
+                a.free(table.next);
+                try testing.expectEqual(before, openFds());
+                try testing.expectEqual(@as(usize, 5), fail_index);
+                break;
+            } else |err| {
+                if (err != error.OutOfMemory) return err;
+                try testing.expectEqual(before, openFds());
+            }
+        }
     }
 }
