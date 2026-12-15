@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed shared-memory variance sum race in `vulkan_tf` vision LayerNorm.
+
 - Clamped out-of-domain rotary factors within `head_dim` in `mlx_tf` config parsing.
 
 - Widened BMP palette offset arithmetic before adding the DIB header size in `vulkan_tf`.
