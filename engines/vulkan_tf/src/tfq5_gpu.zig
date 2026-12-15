@@ -148,7 +148,8 @@ pub const Tfq5MoeLayer = struct {
         verify_checksums: bool,
     ) !Tfq5MoeLayer {
         const mapped = try os.mapFile(a, path);
-        var keep_map = true;
+        // Unmapped on every failure; a zero-copy layer takes the mapping only once nothing can fail.
+        var keep_map = false;
         defer if (!keep_map) os.unmapFile(mapped);
 
         const parsed = try parseTfp5Bytes(mapped, verify_checksums);
@@ -164,7 +165,6 @@ pub const Tfq5MoeLayer = struct {
         const susv_raw_len = wt_off - susv_off;
         const wt_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_weight_words, @sizeOf(u32)) catch return error.Tfq5BadBounds, 4096)));
         if (sc_off > susv_off or sc_len > susv_off - sc_off or wt_off > mapped.len or wt_len > mapped.len - wt_off) {
-            keep_map = false;
             return error.Tfq5BadBounds;
         }
 
@@ -178,10 +178,7 @@ pub const Tfq5MoeLayer = struct {
         errdefer if (su_sv_buf) |b| ctx.freeBuffer(b);
         if (susv_raw_len > 0) {
             const susv_len: usize = @intCast(alignUp16K(@max(susv_raw_len, 4096)));
-            if (susv_off > mapped.len or susv_len > mapped.len - susv_off) {
-                keep_map = false;
-                return error.Tfq5BadBounds;
-            }
+            if (susv_off > mapped.len or susv_len > mapped.len - susv_off) return error.Tfq5BadBounds;
             su_sv_buf = try uploadOrImportRegion(ctx, mapped.ptr + susv_off, susv_len, force_zero_copy, &used_zc, &zc_bytes);
         }
 
@@ -193,11 +190,10 @@ pub const Tfq5MoeLayer = struct {
         errdefer ctx.freeBuffer(metas_buf);
         try ctx.upload(metas_buf, 0, metas_bytes);
 
-        if (!used_zc) keep_map = false;
-
         var total: usize = scales_buf.len + weights_buf.len + metas_buf.len;
         if (su_sv_buf) |b| total += b.len;
 
+        keep_map = used_zc;
         return .{
             .a = a,
             .ctx = ctx,
@@ -292,7 +288,8 @@ pub fn listTffp5Files(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
         while (true) {
             const name = std.mem.sliceTo(&fd_data.cFileName, 0);
             if (name.len > 0 and name[0] != 0x2e and std.mem.endsWith(u8, name, ".tffp5")) {
-                try out.append(a, try a.dupe(u8, name));
+                try out.ensureUnusedCapacity(a, 1);
+                out.appendAssumeCapacity(try a.dupe(u8, name));
             }
             if (win.FindNextFileA(h, &fd_data) == 0) break;
         }
@@ -305,7 +302,8 @@ pub fn listTffp5Files(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
         while (std.c.readdir(dp)) |ent| {
             const name = std.mem.sliceTo(&ent.name, 0);
             if (name.len > 0 and name[0] != 0x2e and std.mem.endsWith(u8, name, ".tffp5")) {
-                try out.append(a, try a.dupe(u8, name));
+                try out.ensureUnusedCapacity(a, 1);
+                out.appendAssumeCapacity(try a.dupe(u8, name));
             }
         }
     }
@@ -391,7 +389,8 @@ pub const Store = struct {
             }
 
             const mapped = try os.mapFile(a, spath);
-            var keep_map = true;
+            // As in loadFromFile: unmapped on every failure until a zero-copy shard owns it.
+            var keep_map = false;
             defer if (!keep_map) os.unmapFile(mapped);
 
             const parsed = try parseTfp5Bytes(mapped, true);
@@ -406,7 +405,6 @@ pub const Store = struct {
             const sc_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_scale_halfs, @sizeOf(u16)) catch return error.Tfq5BadBounds, 4096)));
             const wt_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_weight_words, @sizeOf(u32)) catch return error.Tfq5BadBounds, 4096)));
             if (sc_off > susv_off or sc_len > susv_off - sc_off or wt_off > mapped.len or wt_len > mapped.len - wt_off) {
-                keep_map = false;
                 return error.Tfq5BadBounds;
             }
 
@@ -418,10 +416,7 @@ pub const Store = struct {
             errdefer if (su_sv_buf) |b| ctx.freeBuffer(b);
             if (wt_off > susv_off) {
                 const susv_len: usize = @intCast(alignUp16K(@max(wt_off - susv_off, 4096)));
-                if (susv_off > mapped.len or susv_len > mapped.len - susv_off) {
-                    keep_map = false;
-                    return error.Tfq5BadBounds;
-                }
+                if (susv_off > mapped.len or susv_len > mapped.len - susv_off) return error.Tfq5BadBounds;
                 su_sv_buf = try uploadOrImportRegion(ctx, mapped.ptr + susv_off, susv_len, force_zero_copy, &used_zc, &store.zero_copy_bytes);
             }
 
@@ -457,7 +452,7 @@ pub const Store = struct {
                 .bmeta_base_file_off = if (min_bm < max_bm) min_bm else 0,
                 .metas = metas_copy,
             });
-            if (!used_zc) keep_map = false;
+            keep_map = used_zc;
             store.total_bytes += sc_buf.len + wt_buf.len;
             if (su_sv_buf) |b| store.total_bytes += b.len;
             if (bmeta_buf) |b| store.total_bytes += b.len;
