@@ -62,8 +62,5 @@ zig/src/families/flashnext/cuda_rank_media.zig	e5c268c8cf257934bb49fe401ba6213ea
 zig/src/families/flashnext/cuda_rank_wire.zig	d4de46419b4c9e927993087d9fa1445fff4cab4c82cd8e1fd7948d54c34f5e61	0	1.1.2 increments 175 (#1034), 179 (#1034); approved 20 Oct 2026
 zig/src/cuda/qmmf.zig	2d1ab1d6c2cf636a20427b93839a902df01cf54962f77bc9ff96b49040fb3d76	0	#3754: prompt gate shape test moved to zig/tests/cuda/qmmf_dots_prompt_test.zig; serving code byte-identical
 zig/kernels/cuda/mma4.cuh	17fc08c5b3bd47162d171af125283e72a841617c23727e2f8333dc9515634565	0	commits 3b7aa14af, e9c863c4a (#5988); sm_120/sm_121 preprocessor branch (SM120_ALL or SM121_ALL) ahead of the unchanged >=890 mma_fp8 path, all other targets compile identical code; TFQ5 prompt +5-8% on RTX 5060 Ti
-zig/kernels/cuda/prompt16.cu	d3a32b0a6c93bdb38fb793e11acbf7dd16bbd71cb53cb90374437fac30e127b9	18731	#7431 appends the Thor unpack kernel after the pinned serving source
-zig/src/cuda/nvfp4.zig	7e66b92a8b360eac39809f7f5b3eb3496bb7a4298f723505c5e2fe9bf5fad191	0	#7431 exports the opt-in Thor module without changing existing launchers
-zig/src/platform/environment.zig	b6596a1626fe1c86aea988e59474a2ec3e3aa79a7a4d15840bb0d2fe565e479a	0	#7431 registers the default-off Thor W4A16 switch
 zig/src/families/qwen27/decode_round.zig	9f305b43dd3c14c9b56c82de9263cc5a5f6305f34b6b8e80817d3912c2e50761	0	#7674 charges each pass gpu_seconds without a profile trace
 zig/src/native/qwen27_slots.zig	e2d9ccf17d9f3cb1895169c3c0bb8041d8fd8684649887392175d7a09af3cb93	0	#7674 threads last_gpu_seconds out of the slot read

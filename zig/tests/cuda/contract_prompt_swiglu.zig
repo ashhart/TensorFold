@@ -181,17 +181,21 @@ pub const Product = struct {
         try self.prompt.matmulTile(s, self.x, self.k, self.rows, self.up, self.base[1], .bf16, .lean);
         const act: cuda.DeviceBuffer = .{ .d = self.rig.gpu.d, .ptr = self.base[2], .len = self.rows * self.n * 2 };
         try act.fill8(0xff, s.handle); // as rig.output() poisons: rows past a device count stay unwritten in both
+        try self.activate(self.base[0], self.base[1], self.base[2], self.rows_at);
+    }
+
+    pub fn activate(self: *Product, gate: u64, up: u64, out: u64, rows_at: u64) !void {
         const total: c_longlong = @intCast(self.rows * self.n);
         var a: cuda.Args = .{};
-        a.add(self.base[0]);
-        a.add(self.base[1]);
-        a.add(self.base[2]);
+        a.add(gate);
+        a.add(up);
+        a.add(out);
         a.add(total);
-        a.add(self.rows_at);
+        a.add(rows_at);
         a.add(@as(c_int, @intCast(self.n)));
         a.add(@as(u64, 0));
         const blocks: u32 = @intCast((self.rows * self.n + 1023) / 1024);
-        try cuda.launch.launch(self.act, .{ .grid = .{ .x = blocks, .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+        try cuda.launch.launch(self.act, .{ .grid = .{ .x = blocks, .y = 1, .z = 1 }, .block = .{ .x = 256 } }, self.rig.s, &a);
     }
 
     pub fn check(self: *Product, _: g.Gate) !?[]const u8 {
