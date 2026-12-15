@@ -13,9 +13,9 @@ const nowMs = c_api.nowMs;
 
 pub export fn mlxtf_generate_with_images(
     eng: ?*MlxTfEngine,
-    prompt_ptr: [*]const u8,
+    prompt_ptr: ?[*]const u8,
     prompt_len: usize,
-    image_paths: ?[*]const [*:0]const u8,
+    image_paths: ?[*]const ?[*:0]const u8,
     num_images: u32,
     opts_ptr: ?*const MlxTfGenOptions,
     cb: MlxTfTokenCb,
@@ -28,7 +28,7 @@ pub export fn mlxtf_generate_with_images(
     const e = eng orelse return -1;
     const ve = if (e.vision) |*v| v else return -10;
     const opts = if (opts_ptr) |p| p.* else MlxTfGenOptions{};
-    const raw_prompt = prompt_ptr[0..prompt_len];
+    const raw_prompt: []const u8 = if (prompt_len == 0) "" else (prompt_ptr orelse return -5)[0..prompt_len];
     const t_all0 = nowMs();
 
     var vis_embs: std.ArrayList(u16) = .empty;
@@ -38,7 +38,7 @@ pub export fn mlxtf_generate_with_images(
 
     const paths = image_paths.?[0..num_images];
     for (paths) |p_c| {
-        const enc = ve.encodeImage(e.a, std.mem.span(p_c)) catch return -11;
+        const enc = ve.encodeImage(e.a, std.mem.span(p_c orelse return -11)) catch return -11;
         defer enc.deinit(e.a);
         vis_embs.appendSlice(e.a, enc.embs) catch return -12;
         img_counts.append(e.a, enc.num_tokens) catch return -12;
@@ -134,7 +134,7 @@ pub export fn mlxtf_generate_with_images(
 
 pub export fn mlxtf_generate(
     eng: ?*MlxTfEngine,
-    prompt_ptr: [*]const u8,
+    prompt_ptr: ?[*]const u8,
     prompt_len: usize,
     opts_ptr: ?*const MlxTfGenOptions,
     cb: MlxTfTokenCb,
@@ -143,7 +143,7 @@ pub export fn mlxtf_generate(
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
     const opts = if (opts_ptr) |p| p.* else MlxTfGenOptions{};
-    const raw_prompt = prompt_ptr[0..prompt_len];
+    const raw_prompt: []const u8 = if (prompt_len == 0) "" else (prompt_ptr orelse return -5)[0..prompt_len];
     const t_all0 = nowMs();
 
     const prompt_text = if (opts.use_chat_template != 0)
