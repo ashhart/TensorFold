@@ -79,7 +79,7 @@ pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
     }
     const call: attn.Call = .{ .rows = x.rows, .heads = c.heads, .out = .bf16 };
     if (x.p.attn.sgmm_pipes) |*sp| {
-        try attn.sgmm.encodeDecodeSegs(sp, e, attn.sgmmBind(b), cv(attn.sgmm.Ref, s.sgmm_parts), cv(attn.sgmm.Ref, tab), cv(attn.sgmm.Ref, segs.rowSlots(x)), attn.sgmmCall(call), if (ratio == 0) 0 else max_keys);
+        try attn.sgmm.encodeDecodeSegs(sp, e, attn.sgmmBind(b), cv(attn.sgmm.Ref, s.sgmm_parts), cv(attn.sgmm.Ref, tab), cv(attn.sgmm.Ref, segs.rowSlots(x)), attn.sgmmCall(call), if (ratio == 0) 0 else @max(max_keys, 1));
     } else if (ratio == 0) {
         try attn.encodeDecodeSegsSwa(&x.p.attn, e, b, cv(attn.Ref, tab), cv(attn.Ref, segs.rowSlots(x)), call, most <= attn.prefetch_rows);
     } else {
