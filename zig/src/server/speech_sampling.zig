@@ -15,6 +15,11 @@ pub const Options = struct {
         if (o.seed) |seed| return seed +% @as(u64, @intCast(attempt));
         return api.seedFor(prompt, salt +% @as(i64, @intCast(attempt)));
     }
+
+    /// Take `k`'s seed from a request's first: it wraps as a retry's does, so the last u64 seed still has a next take.
+    pub fn takeSeed(base: u64, k: usize) u64 {
+        return base +% @as(u64, @intCast(k));
+    }
 };
 
 pub fn isField(key: []const u8) bool {
