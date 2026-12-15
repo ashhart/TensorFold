@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA keyed_graph (#8071):** Synchronize the active CUDA stream before cuGraphExecDestroy in clear, refresh, and failed first-launch teardown, failing closed when synchronization fails. Thanks to @jayleaton.
+
 - **GLM CUDA scratch wait-before-free & Metal image preflight:** Proves CUDA context completion before freeing old scratch buffers on growth and validates GLM Metal images before clearing spans.
 
 - **Vulkan engine drafter cache overflow guard:** vulkan_tf: check drafter cache budget additions
