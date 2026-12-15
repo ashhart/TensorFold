@@ -29,6 +29,17 @@ pub fn Gpu(comptime M: type) type {
     const HcCascade = @import("metal_hc_cascade.zig").Kernels(M);
     return struct {
         const Self = @This();
+        pub const has_clef = @hasDecl(M, "Pipeline") and @hasDecl(M, "CompileOptions") and @hasDecl(M, "built");
+        const Clef = if (has_clef) @import("metal_clef.zig").Kernels(M) else void;
+        pub fn enableClef(g: *Self) !void {
+            if (!has_clef or g.bf16_moe == null or g.q8 != null or g.loop4hc != null or g.hc_cascade != null)
+                return error.Clef2MetalRequiresBf16;
+            try @import("metal_clef.zig").check(g.c);
+            if (g.clef == null) g.clef = try Clef.load(g.backend.device);
+            if (comptime has_clef and @hasDecl(Attention, "enableClef")) {
+                if (g.attention) |*attention| try attention.enableClef();
+            }
+        }
         pub const Metal = M;
         pub const Storage = B;
         pub const ProjectionKernels = Projection;
@@ -41,6 +52,7 @@ pub fn Gpu(comptime M: type) type {
         pub const has_ane = @hasDecl(M, "ane_share") and @hasDecl(M.ane, "available");
         const SharePtr = if (has_ane) ?*M.ane_share.Share else ?*const struct {};
         const AnePipes = if (has_ane) ?struct { lib: M.Library, pack: M.Pipeline, merge: M.Pipeline } else ?struct {};
+        clef: ?Clef = null,
         verifier_plan: @import("verifier_plan.zig").Plan = .{},
         experts: ?Routed = null,
         tfp6: ?Tfp6 = null,
@@ -81,6 +93,10 @@ pub fn Gpu(comptime M: type) type {
             return if (has_m4) b.metal4_kernels and b.device.tensorUnits() else false;
         }
         pub fn supportsLastStateOnly(g: *const Self) bool {
+            if (comptime has_clef and @import("metal_clef_gdn.zig").enabled) {
+                if (g.clef) |*c| if (c.delta != null) return true;
+            }
+            if (!isMetal4(g.backend)) return false;
             if (g.gdn) |*k| return k.supportsLastOnly();
             return true;
         }
@@ -233,6 +249,7 @@ pub fn Gpu(comptime M: type) type {
             return hc_cascade_ops.expertsRoutedOnly(g, layer, x, picks, weights, acts, expert_out, y);
         }
         fn drop(g: *Self) void {
+            if (has_clef) if (g.clef) |*k| k.deinit();
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
@@ -439,6 +456,12 @@ pub fn Gpu(comptime M: type) type {
             try sink.view(try @import("node_trace.zig").label(&key, layer, scope, node), v, rows, width, element, first);
         }
         pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, _: Tensor) !void {
+            if (comptime has_clef and @import("metal_clef_gdn.zig").enabled) {
+                if (g.clef) |*c| {
+                    if (c.delta) |*d| return d.encode(try g.encoder(), w, state, layer, x, y, c.record_rows);
+                    return error.Clef2MissingDelta;
+                }
+            }
             const l = state.layout.layers[layer];
             const last_only = g.last_state_only and x.rows > 1;
             const p: @import("cuda_gdn.zig").Params = .{ .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = if (last_only) 0 else state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };

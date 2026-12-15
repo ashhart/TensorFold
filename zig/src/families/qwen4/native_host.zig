@@ -185,8 +185,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
             const decision_bytes = if (@hasDecl(P, "decisionBytes")) try P.decisionBytes(a, io, o, cap, uses_tfp6) else 0;
-            if (o.tp > 1 and (decision_bytes == 0 or uses_tfp6 or !@hasDecl(P, "followDecisions"))) return p.reject("Qwen4: --tp 2|4 splits Clef-2 decisions with BF16 experts only");
-            const room = (try platform.room(a, io)) -| decision_bytes;
+            const clef = @import("metal_clef.zig");
+            const clef_tiles = (comptime clef.tiled and @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) and decision_bytes != 0;
+            const room = (try platform.room(a, io)) -| decision_bytes -| (if (clef_tiles) clef.tile_scratch else 0);
             var cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
             if (cache > room) {
                 if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
@@ -229,8 +230,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
-                const wide_slice: ?[]const usize = if (wide_prefill) metal_pw[pw_start..] else if (cuda_wide) &@import("prompt_rows.zig").cuda_wide_windows else null;
-                const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(wide_slice, if (is_metal4) tfp6_rows else 0);
+                // A Clef recurrence tile is one numerical unit, with a short final tile only.
+                // Keep verification at 16 and let the normal prefill plan charge the wider scratch.
+                const prefill_candidates: []const usize = if (clef_tiles) &.{clef.tile_rows} else if (wide_prefill) metal_pw[pw_start..] else &.{0};
                 var opened = false;
                 for (prefill_candidates) |pw| {
                     const draw = base_draw + drafterBytes(h, streams, o.drafts, @min(pw, cap));

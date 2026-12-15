@@ -7,6 +7,7 @@ const Profile = @import("profile.zig").Profile;
 const Group = @import("profile.zig").Group;
 pub fn Ops(comptime G: type) type {
     const B = G.Storage;
+    const has_clef = @hasDecl(G, "has_clef") and G.has_clef;
     const Model = @import("model.zig").Model(B);
     const Scratch = arena_.Arena(B);
     return struct {
@@ -145,9 +146,16 @@ pub fn Ops(comptime G: type) type {
                 }
             }
             try o.note(null, "", "embed", h);
-            o.hidden = h;
+            const residual = if (comptime has_clef) blk: {
+                const k = if (o.gpu.clef) |*v| v else break :blk h;
+                if (o.taps != null or o.trace != null or o.head_rows != .none) return error.Clef2NeedsDecisionRows;
+                const carry = try o.scratch.take(h.rows, h.width, .f32);
+                try k.expand(try o.gpu.encoder(), h, carry);
+                break :blk carry;
+            } else h;
+            o.hidden = residual;
             o.layer_mark = o.scratch.used;
-            return h;
+            return residual;
         }
         fn hc(o: *Self, layer: usize, b: graph.Boundary) *const Model.Hc {
             return switch (b) {
@@ -261,7 +269,21 @@ pub fn Ops(comptime G: type) type {
             if (o.model.c.hidden == 0 or h.width != o.model.c.wide()) return error.Qwen4HcGeometry;
             try o.beginHc(b);
             o.trace_layer = if (b == .readout) null else layer;
-            o.trace_scope = @import("node_trace.zig").hcScope(b);
+            o.trace_scope = hcScope(b);
+            if (comptime has_clef) if (o.gpu.clef) |*k| {
+                // The readout uses layer index zero too. Count completed layers to
+                // distinguish it from the first block's BF16 arithmetic.
+                const first = o.finished == 0;
+                const fp = try o.scratch.take(h.rows, h.width, .f32);
+                const proj = try o.take(h.rows, h.width);
+                try k.norm(try o.gpu.encoder(), h, o.hc(layer, b).norm, fp, proj, first);
+                const low = try o.hcActivate(try o.hcProject(layer, b, .down, proj), o.model.c.streams);
+                const high = try o.hcProject(layer, b, .up, low);
+                const mixed = try o.take(h.rows, o.model.c.hidden);
+                try k.combine(try o.gpu.encoder(), high, fp, mixed, first);
+                const inj = if (inject) try o.hcInjection(try o.hcProject(layer, b, .inject, proj), o.model.c.streams) else null;
+                return .{ .mixed = mixed, .injection = inj };
+            };
             const mark = o.scratch.used;
             const low = try o.take(h.rows, o.model.c.lowrank);
             const mixed = try o.take(h.rows, o.model.c.hidden);
@@ -285,12 +307,17 @@ pub fn Ops(comptime G: type) type {
             // The residual is the only live input after its boundary, so this is the declared exact in-place view.
             try o.at(o.part);
             o.pre_normed = false;
+            if (comptime has_clef) if (o.gpu.clef) |*k| {
+                try k.inject(try o.gpu.encoder(), h, branch, injection, o.finished == 0);
+                return h;
+            };
             try o.gpu.writeback(h, branch, injection, h);
             try o.note(o.trace_layer, o.trace_scope, "residual", h);
             if (comptime G.kind == .cuda) try o.scratch.rewind(o.layer_mark);
             return h;
         }
         pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
+            if (comptime has_clef) if (o.gpu.clef != null) return o.writeback(h, branch, injection);
             if (comptime @hasDecl(G, "hcWritebackNorm")) {
                 if (o.trace == null and (o.taps == null or !o.taps.?.readout)) {
                     try o.at(o.part);
@@ -454,6 +481,17 @@ pub fn Ops(comptime G: type) type {
             try o.note(phys_layer, "ple", "embedding", embedding);
             const projections = try o.pack(embedding, &.{ w.key, w.value });
             try o.note(phys_layer, "ple", "projections", projections);
+            if (comptime has_clef) if (o.gpu.clef) |*k| {
+                const lane = if (@hasDecl(@TypeOf(state.*), "segments")) blk: {
+                    const segs = state.segments();
+                    if (segs.len != 1) return error.Clef2NeedsOneLaneWithoutDrafts;
+                    break :blk segs[0].state;
+                } else state;
+                const change = try o.scratch.take(h.rows, h.width, .f32);
+                const normalized = try o.take(h.rows, h.width);
+                try k.ple(try o.gpu.encoder(), w, lane, state_slot, projections, h, change, normalized, o.gpu.last_state_only);
+                return h;
+            };
             const gated = try o.take(h.rows, h.width);
             const normed = try o.take(h.rows, h.width);
             const tail_rows = (c.ple_conv - 1) * c.ngram;
@@ -522,11 +560,76 @@ pub fn Ops(comptime G: type) type {
             try o.note(null, "", "head", y);
             return y;
         }
-        const Routed = @import("gpu_routed.zig").Routed(G, Self);
-        pub const routed = Routed.routed;
-        pub const routedWithLogits = Routed.routedWithLogits;
-        pub const routedMtp = Routed.routedMtp;
-        pub const routedOnly = Routed.routedOnly;
+        pub fn routed(o: *Self, layer: usize, x: Tensor) !Tensor {
+            if (!@hasDecl(G, "expertsForward")) return error.Qwen4RoutedLayer;
+            const l = o.model.layers[layer];
+            if (comptime @hasDecl(G, "routedFused")) {
+                if (l.dense) |dense| if (l.router) |rw| if (l.shared_router) |srw| {
+                    const mark = o.scratch.used;
+                    const logits = try o.take(x.rows, o.model.c.experts);
+                    const shared_gate = try o.take(x.rows, 1);
+                    const shared_act = try o.take(x.rows, o.model.c.intermediate);
+                    const shared = try o.take(x.rows, x.width);
+                    const y = try o.take(x.rows, x.width);
+                    const top = o.model.c.top_k;
+                    const picks = try o.scratch.take(x.rows, top, .i32);
+                    const weights = try o.take(x.rows, top);
+                    try o.at(.experts);
+                    if (try o.gpu.routedFused(layer, rw, srw, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y)) return y;
+                    try o.scratch.rewind(mark);
+                };
+            }
+            try o.at(.router);
+            const logits = try o.project(l.router orelse return error.Qwen4RoutedLayer, x);
+            return o.routedWithLogits(layer, x, logits);
+        }
+        pub fn routedWithLogits(o: *Self, layer: usize, x: Tensor, logits: Tensor) !Tensor {
+            if (!@hasDecl(G, "expertsForward")) return error.Qwen4RoutedLayer;
+            const l = o.model.layers[layer];
+            if (@hasDecl(G, "pairedExperts") and o.trace == null) if (try o.gpu.pairedExperts(o.scratch, layer, &l, x, logits)) |y| return y;
+            const shared_gate = try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x);
+            try o.at(.shared_expert);
+            const shared = if (l.dense) |dense| blk: {
+                const two = try o.projectTwo(dense.gate, dense.up, x);
+                const gu = try o.swiglu(two[0], two[1]);
+                break :blk try o.project(dense.down, gu);
+            } else blk: {
+                if (!@hasDecl(G, "sharedExpertForward")) return error.Qwen4RoutedLayer;
+                const out = try o.take(x.rows, x.width);
+                const act = try o.take(x.rows, o.model.c.intermediate);
+                try o.gpu.sharedExpertForward(layer, x, act, out);
+                break :blk out;
+            };
+            const fp = has_clef and o.gpu.clef != null;
+            const y = try o.scratch.take(x.rows, x.width, if (fp) .f32 else .bf16);
+            const top = o.model.c.top_k;
+            const picks = try o.scratch.take(x.rows, top, .i32);
+            const weights = try o.take(x.rows, top);
+            const expert_out = try o.take(x.rows, top * x.width);
+            const acts = try o.take(x.rows, top * o.model.c.intermediate);
+            try moe.geometry(o.model.c);
+            try moe.shape(x, x.rows, o.model.c.hidden, .bf16);
+            try moe.shape(logits, x.rows, moe.experts, .bf16);
+            try moe.shape(shared_gate, x.rows, 1, .bf16);
+            try moe.shape(shared, x.rows, x.width, .bf16);
+            try o.at(.experts);
+            try o.gpu.expertsForward(layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            return y;
+        }
+        pub fn routedOnly(o: *Self, layer: usize, x: Tensor, picks: Tensor, weights: Tensor) !Tensor {
+            if (!@hasDecl(G, "expertsRoutedOnly")) return error.Qwen4RoutedLayer;
+            const y = try o.take(x.rows, x.width);
+            const top = o.model.c.top_k;
+            const expert_out = try o.take(x.rows, top * x.width);
+            const acts = try o.take(x.rows, top * o.model.c.intermediate);
+            try moe.geometry(o.model.c);
+            try moe.shape(x, x.rows, o.model.c.hidden, .bf16);
+            try moe.shape(picks, x.rows, top, .i32);
+            try moe.shape(weights, x.rows, top, .bf16);
+            try o.at(.experts);
+            try o.gpu.expertsRoutedOnly(layer, x, picks, weights, acts, expert_out, y);
+            return y;
+        }
         pub fn finishLayer(o: *Self, h: Tensor) !void {
             const live = o.hidden orelse return error.Qwen4ResidualMissing;
             if (h.offset != live.offset or h.width != live.width or h.rows != live.rows) return error.Qwen4ResidualMoved;
