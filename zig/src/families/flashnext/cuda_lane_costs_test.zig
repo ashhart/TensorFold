@@ -294,6 +294,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             priced(&c, 24, 24, 0.2);
             const drafted = costs.facts(true, true, &c, 6, 8, false);
             const unpriced = costs.facts(true, true, null, 6, 8, false);
+            var profile = costs.facts(true, false, null, 6, 8, false);
+            costs.sharedMtp(&profile, false, 1);
             for ([_]?u64{ null, 1234 }) |seed| {
                 const got = try tokens(drafted, seed);
                 defer test_alloc.free(got);
@@ -306,6 +308,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const main_like = try tokens(unpriced, seed);
                 defer test_alloc.free(main_like);
                 try std.testing.expectEqualSlices(u32, serial, main_like);
+                const restored = try tokens(profile, seed);
+                defer test_alloc.free(restored);
+                try std.testing.expectEqualSlices(u32, serial, restored);
             }
         }
 
@@ -350,7 +355,74 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
-        test "lane prices: off by default the facts are the parent's exactly; the switch lets valid prices change them" {
+        test "lane prices: failed timing, other shapes, ranks and plain loads keep the guard" {
+            const t = std.testing;
+            var missing = costs.facts(true, true, null, 6, 8, false);
+            costs.sharedMtp(&missing, true, 1);
+            try t.expect(!missing.shared_heads and missing.shared_price_policy == .require_table);
+            var ranked = costs.baseFacts(true, false, null, 6, 8, false);
+            costs.sharedMtp(&ranked, false, 2);
+            try t.expect(!ranked.shared_heads and ranked.shared_price_policy == .require_table);
+            var plain = costs.facts(false, false, null, 6, 8, false);
+            costs.sharedMtp(&plain, false, 1);
+            try t.expect(!plain.shared_heads and plain.shared_price_policy == .require_table);
+            if (flashnext_geom.isQwen4Moe(S)) {
+                var qwen = costs.facts(true, false, null, 6, 8, false);
+                costs.sharedMtp(&qwen, false, 1);
+                try t.expect(!qwen.shared_heads and qwen.shared_price_policy == .require_table);
+            }
+        }
+
+        test "lane prices: the loader's facts carry the untimed profile; one lane or two ranks serve the base facts" {
+            for ([_]bool{ false, true }) |batched| {
+                const base = costs.baseFacts(true, false, null, 6, 8, batched);
+                const loaded = costs.facts(true, false, null, 6, 8, batched);
+                if (flashnext_geom.isQwen4Moe(S)) {
+                    try same(base, loaded);
+                    continue;
+                }
+                try std.testing.expect(loaded.shared_heads and loaded.shared_price_policy == .flashnext_cuda_mtp);
+                try same(loaded, loaded.servedBy(1, 8)); // the native host's default lanes
+                try same(loaded, loaded.servedBy(1, 0));
+                try same(base, loaded.servedBy(1, 1)); // the loader's one_stream
+                try same(base, loaded.servedBy(2, 8));
+                try same(base.servedBy(2, 8), base); // facts without the profile pass through
+                try same(costs.baseFacts(true, true, null, 6, 8, batched), costs.facts(true, true, null, 6, 8, batched));
+            }
+        }
+
+        test "lane prices: default Flash Next MTP can draft after admission with two live streams" {
+            if (flashnext_geom.isQwen4Moe(S)) return;
+            const t = std.testing;
+            for ([_]bool{ true, false }) |batched| {
+                var m = costs.facts(true, false, null, 6, 8, batched);
+                costs.sharedMtp(&m, false, 1);
+                var cfg = try lanes.Config.init(test_alloc, m, m.exact_width, m.drafts);
+                defer cfg.deinit(test_alloc);
+                try cfg.checkSharedPrices();
+                try t.expect(cfg.shared_costs.empty() and cfg.node_probabilities);
+                try t.expect(cfg.shared_heads and cfg.shared_price_policy == .flashnext_cuda_mtp);
+                var bad = cfg;
+                bad.allocate_shared_drafts = true;
+                try t.expectError(error.UnpricedSharedDrafts, bad.checkSharedPrices());
+                var fake = lanes.fake.Fake{ .gpa = test_alloc };
+                defer fake.deinit();
+                var clock = lanes.fake.FixedClock{};
+                var e = lanes.Engine.init(test_alloc, &cfg, fake.backend(), clock.clock());
+                defer e.deinit();
+                var first = try lanes.Stream.init(test_alloc, .{ .id = "a", .prompt = &.{ 1, 2, 3 }, .max_new = 160 });
+                defer first.deinit(test_alloc);
+                var second = try lanes.Stream.init(test_alloc, .{ .id = "b", .prompt = &.{ 4, 5, 6 }, .max_new = 160 });
+                defer second.deinit(test_alloc);
+                try e.addStream(&first);
+                try e.addStream(&second);
+                try e.step();
+                try t.expect(first.next.?.count > 0 and second.next.?.count > 0);
+                try t.expectEqual(0, e.reprobe_clock);
+            }
+        }
+
+        test "lane prices: base facts before the served MTP policy only use valid prices when requested" {
             const mtp = @import("cuda_mtp.zig").NS(S);
             var c: Costs = .{};
             priced(&c, 16, 32, 0.35);
@@ -373,7 +445,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .draft_streams = batched,
                     .shared_heads = false,
                 };
-                try same(parent, costs.facts(true, false, &c, 6, 8, batched));
+                try same(parent, costs.baseFacts(true, false, &c, 6, 8, batched));
                 const on = costs.facts(true, true, &c, 6, 8, batched);
                 try std.testing.expect(!on.draft_probabilities and on.window_costs.len == 16 and on.shared_costs.len == 32);
                 try std.testing.expectEqual(@as(f64, 0.35), on.mtp_step_ms);

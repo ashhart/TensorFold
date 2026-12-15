@@ -65,6 +65,8 @@ pub fn apply(e: *Engine, plans: []const win.Plan, heads: []const usize, budgets:
     if (plans.len < 2 or !e.cfg.shared_heads or (e.cfg.plain_streams > 0 and plans.len >= e.cfg.plain_streams)) return;
     // granted depths price their own zero-grant probe (depth.zig grantDepth, hold_price.zig payHolds)
     if (e.cfg.granted_depth) return;
+    // Flash Next's untimed CUDA profile used node chances without shared re-probes.
+    if (e.cfg.shared_price_policy == .flashnext_cuda_mtp) return;
     // a paired plain price re-trials drafting once its drafted point goes stale (shared_price.zig)
     if (e.rule.sharedPriceAt(plans.len, ctx.ofPlans(plans), win.anySampled(plans)) != null) return;
     // one re-probe in flight: its rows wait for a verify; a stream that left drafting drops them
