@@ -254,18 +254,16 @@ pub const Context = struct {
     };
 
     pub fn ensureDrained(self: *Context, timeout_ms: u64) bool {
-        if (!self.isMetal4()) {
-            if (self.last_m3_cb) |cb| objc.send(void, cb, "waitUntilCompleted", .{});
-            return true;
-        }
+        if (self.last_m3_cb) |cb| objc.send(void, cb, "waitUntilCompleted", .{});
+        if (!self.has_metal4) return true;
         return self.life.ensureDrained(LifeHooks{ .ctx = self }, timeout_ms);
     }
 
     pub fn canReset(self: *const Context) bool {
-        return if (!self.isMetal4()) true else self.life.canReset();
+        return if (!self.has_metal4) true else self.life.canReset();
     }
     pub fn hasPendingWork(self: *const Context) bool {
-        return if (!self.isMetal4()) false else self.life.hasPendingWork();
+        return if (!self.has_metal4) false else self.life.hasPendingWork();
     }
 
     pub fn deinit(self: *Context) void {
