@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`engines/vulkan_tf` (vulkan_tf: check MLA dimension sums during validation):** Hardens standalone `engines/vulkan_tf` validation/indexing while preserving exact valid outputs.
+
 - **Inkling 2 Metal EXL3 shared warmup & head drafting (carries #8100):** Times Metal EXL3 shared widths and enables priced shared-head drafting with partial-allocation cleanup. Thanks to `@mrv777`.
 
 - **Nemotron Metal template consolidation (carries #8109, refs #6895):** Collapses Nemotron `xsum` and `sample` Metal kernel variants into shared parameterized templates with identical kernel symbols.
