@@ -132,8 +132,8 @@ pub const Served = struct {
         s.backend = backend;
         s.nd = .{};
         const dspark_on = backend.pass(backend.ptr) != null;
-        const limit: i64 = @intCast(backend.limit);
-        const window: u64 = @intCast(@min(context orelse limit, limit));
+        const limit: i64 = std.math.cast(i64, backend.limit) orelse return error.ContextTooLarge;
+        const window: u64 = @intCast(@max(@min(context orelse limit, limit), 0));
         // draft pricing: the cached calibration and depth knobs (TF_DSV41_CALIB=measure: timed now, stored)
         const knobs = backend.calib orelse calib_env.Knobs.fromEnv();
         const want: calib_env.Shape = .{ .slots = backend.slots, .world = backend.world, .dspark = dspark_on, .context = window, .id = backend.calib_id };
@@ -176,7 +176,8 @@ pub const Served = struct {
         s.clock = .{ .io = io };
         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
         s.x.attach(&s.core);
-        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .name = backend.name, .draft_kv = backend.draft_kv, .lanes = backend.slots, .context_window = @intCast(window), .prefill_step = backend.prefill_step, .vision = backend.vision, .decode_share = backend.decode_share });
+        const context_window: u32 = std.math.cast(u32, window) orelse return error.ContextTooLarge;
+        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .name = backend.name, .draft_kv = backend.draft_kv, .lanes = backend.slots, .context_window = context_window, .prefill_step = backend.prefill_step, .vision = backend.vision, .decode_share = backend.decode_share });
         applyShare(&s.host, backend);
         if (backend.steps) std.log.info("dsv41 prompts: {d} rows a step between the other streams' rounds, prompts {d:.2} of wall time beside replies", .{ backend.prefill_step, s.host.share.p });
         s.host.info_.logprobs = tgt.vtable.scored_prompt != null;
