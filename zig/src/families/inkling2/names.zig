@@ -70,7 +70,7 @@ fn experts(c: *const Text, i: u32, prec: plan.Precision, sink: anytype) !void {
         const r = rows[n][0];
         const k = rows[n][1];
         switch (prec) {
-            .exl3, .tfq3, .tfq5 => {},
+            .exl3, .tfq3, .tfq5, .tfq6 => {},
             .nvfp4 => {
                 try put(sink, "model.llm.layers.{d}.mlp.experts." ++ w ++ "_weight", L, .u8, &.{ e, r, k / 2 });
                 try put(sink, "model.llm.layers.{d}.mlp.experts." ++ w ++ "_weight_scale", L, .f8_e4m3, &.{ e, r, k / 16 });
@@ -254,9 +254,22 @@ fn hasLayerTfp5(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layer: usiz
         std.mem.readInt(u32, h[4..8], .little) == tfq3_format.tfq5.format_version;
 }
 
-/// Directory-aware expert precision detection: w13_weight (NVFP4/MXFP8), TFQ5 (`moe_L*.tffp5`), or TFQ3 TFPW.
+pub fn rejectTfq6Ambiguity(entries: st.Header, layers: u32) !void {
+    for (0..layers) |i| {
+        var buf: [96]u8 = undefined;
+        const name = try std.fmt.bufPrint(&buf, "model.llm.layers.{d}.mlp.experts.w13_weight", .{i});
+        if (entries.contains(name)) return error.AmbiguousExpertFormat;
+    }
+}
+
+/// Directory-aware expert precision detection: TFQ6 (`moe_L*.tffp6`), w13_weight (NVFP4/MXFP8), TFQ5, or TFQ3 TFPW.
 pub fn precisionsWithDir(gpa: std.mem.Allocator, io: std.Io, entries: st.Header, layers: u32, dir: []const u8, out: []plan.Precision) !void {
     if (out.len < layers) return error.PrecisionCount;
+    if (try @import("tfp6_shards.zig").scan(gpa, io, dir, layers)) {
+        try rejectTfq6Ambiguity(entries, layers);
+        @memset(out[0..layers], .tfq6);
+        return;
+    }
     var any_tfq3 = false;
     var any_tfq5 = false;
     for (0..layers) |i| {

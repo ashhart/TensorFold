@@ -59,6 +59,7 @@ pub const Fixture = struct {
         f.kernels = undefined;
         f.kernels.tfq3 = null;
         f.kernels.tfq5 = null;
+        f.kernels.tfq6 = null;
         f.kernels.draft = null;
         var next: usize = 100;
         functions(engine.Kernels, &f.kernels, d, &next);

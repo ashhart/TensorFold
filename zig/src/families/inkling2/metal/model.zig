@@ -20,6 +20,9 @@ const affine4_file = @import("affine4.zig");
 const model_affine4 = @import("model_affine4.zig");
 const tfq5_metal = @import("../../../core/tfq5_metal.zig");
 const tfq5_store = @import("../../../core/tfq5_metal_store.zig");
+const ink2_tfq6 = @import("tfq6.zig");
+const tfp6_shards = @import("../tfp6_shards.zig");
+const tfp6_admission = @import("tfq6_admission.zig");
 const sys = @import("sys");
 const env = @import("sys").environment;
 
@@ -142,7 +145,7 @@ fn matrix(c: *const ck.Checkpoint, layer: u32, comptime suffix: []const u8, prec
             .weight = try get(c, base ++ "_weight", .{layer}, .f8_e4m3, &.{ e, rows, k }),
             .scale = try get(c, base ++ "_weight_scale", .{layer}, .u8, &.{ e, rows, k / 32 }),
         },
-        .exl3, .tfq3, .tfq5 => return error.UnsupportedInkling2ExpertFormat,
+        .exl3, .tfq3, .tfq5, .tfq6 => return error.UnsupportedInkling2ExpertFormat,
     }
 }
 
@@ -200,7 +203,12 @@ fn loadWeights(m: *Model, io: std.Io, dir: []const u8) !Weights {
         l.mlp_conv = try get(c, "model.llm.layers.{d}.mlp_sconv.weight", .{layer}, .bf16, &.{ 2304, 1, 4 });
         l.router_weight = try get(c, "model.llm.layers.{d}.mlp.gate.weight", .{layer}, .bf16, &.{ 128, 2304 });
         l.router_bias = try get(c, "model.llm.layers.{d}.mlp.gate.bias", .{layer}, .f32, &.{128});
-        if (p.precision == .tfq5) {
+        if (p.precision == .tfq6) {
+            l.gu = undefined;
+            l.down = undefined;
+            l.tfq3 = null;
+            l.tfq5 = null;
+        } else if (p.precision == .tfq5) {
             l.gu = undefined;
             l.down = undefined;
             l.tfq3 = null;
@@ -300,10 +308,13 @@ pub const Model = struct {
     tfq5_layers: std.ArrayList(tfq5_store.OwnedMoeLayer) = .empty,
     tfq5_pipes: ?tfq5_metal.MoePipelines = null,
     tfq5_bytes: usize = 0,
+    /// Mapped `moe_L*.tffp6` shards with their descriptors, launch scratch and pipelines; null off TFQ6.
+    tfq6: ?ink2_tfq6.Store = null,
 
     pub fn residentBytes(m: *const Model) usize {
         const xrot: usize = if (m.tfq3_pipes != null) ink2_tfq3.xrot_bytes else 0;
-        return m.checkpoint.residentBytes() + m.tfq3_bytes + m.tfq5_bytes + xrot;
+        const tfq6: usize = if (m.tfq6) |*t| @intCast(t.residentBytes()) else 0;
+        return m.checkpoint.residentBytes() + m.tfq3_bytes + m.tfq5_bytes + tfq6 + xrot;
     }
 
     pub fn dispatchTfq5Moe(m: *const Model, e: mtl.ComputeEncoder, l: tfq5_metal.MoeLayer, x_buf: mtl.Buffer, picks_buf: mtl.Buffer, gu_buf: mtl.Buffer, down_buf: mtl.Buffer, rows: usize) !void {
@@ -350,7 +361,9 @@ pub const Model = struct {
         m.tfq5_layers = .empty;
         m.tfq5_pipes = null;
         m.tfq5_bytes = 0;
+        m.tfq6 = null;
         errdefer {
+            if (m.tfq6) |*t| t.deinit();
             for (m.tfq5_layers.items) |*l| l.deinit();
             m.tfq5_layers.deinit(m.gpa);
             if (m.tfq5_tables) |*t| t.deinit();
@@ -362,14 +375,17 @@ pub const Model = struct {
         const files = try shards.shardFiles(gpa, io, dir);
         defer shards.freeShardFiles(gpa, files);
 
-        // Mini uses TFQ5 (`moe_L*.tffp5`), TFQ3/TFQ4 (`layer_NN.tffpw`), else NVFP4 (0-19) / MXFP8 (20-23).
+        // Mini uses TFQ6 or TFQ5 (`moe_L*.tffp6`/`.tffp5`), TFQ3/TFQ4 (`layer_NN.tffpw`), else NVFP4 / MXFP8.
         var precisions: [24]layer_plan.Precision = undefined;
+        const has_tfq6 = m.config.quant != .mlx_affine4 and try tfp6_admission.selected(gpa, io, dir, files, 24);
         var has_tfq3 = false;
         var has_tfq5 = false;
         const has_tables = ink2_tfq3.hasTables(dir);
         const has_tables4 = ink2_tfq3.hasTables4(dir);
         for (&precisions, 0..) |*p, i| {
-            if (m.config.quant != .mlx_affine4 and tfq5_store.hasMoeLayer(gpa, io, dir, i)) {
+            if (has_tfq6) {
+                p.* = .tfq6;
+            } else if (m.config.quant != .mlx_affine4 and tfq5_store.hasMoeLayer(gpa, io, dir, i)) {
                 p.* = .tfq5;
                 has_tfq5 = true;
             } else if (m.config.quant != .mlx_affine4 and ink2_tfq3.hasLayer(dir, i)) {
@@ -400,6 +416,11 @@ pub const Model = struct {
                 m.tfq4_tables = try ink2_tfq3.loadTables4Optional(gpa, m.device, &m.tfq3_bufs, &m.tfq3_maps, &m.tfq3_bytes, dir);
             }
             m.weights = try loadWeights(m, io, dir);
+            if (has_tfq6) {
+                const t = m.config.text;
+                const g: tfp6_shards.Geometry = .{ .experts = t.experts, .hidden = t.hidden, .inter = t.expert_inter, .topk = t.topk };
+                m.tfq6 = try ink2_tfq6.Store.load(gpa, io, m.device, dir, 24, g, t.gate_cap, t.up_cap, @import("state.zig").max_rows);
+            }
         }
         try initPipelines(m);
         std.debug.assert((m.config.quant == .mlx_affine4) == (m.affine4 != null));
@@ -483,6 +504,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.tfq6) |*t| t.deinit();
         if (m.tfq5_pipes) |*p| p.deinit();
         if (m.tfq3_pipes) |*p| p.deinit();
         m.sample.deinit();

@@ -141,7 +141,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, list: []const limi
         }
         const safe = d.adapts or d.reserved >= d.threads or (!d.offline and d.threads <= 256);
         const got = blk: {
-            const lib = library(x, l.pre_m5, l.language) catch |err| break :blk err;
+            const lib = library(x, l.pre_m5, if (l.pre_language != null) l.pre_language else l.language) catch |err| break :blk err;
             const m1 = familyLimit(x, lib, l.function, &m1_archs, d.reserved) catch |err| break :blk err;
             const m2 = familyLimit(x, lib, l.function, &m2_archs, d.reserved) catch |err| break :blk err;
             break :blk [2]u32{ m1, m2 };
