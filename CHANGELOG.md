@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan engine device-memory bounds & overflow hardening:** vulkan_tf: guard device_memory alignment overflow, bounds,
+
 - **MLX engine `ConstPages` lifetime and overflow guards:** mlx_tf: reset ConstPages state on deinit and bound reserve
 
 - **CUDA bulk RoCE bounds validation:** Hardens bulk RoCE transfer shape and MoE combine parameter admission with host regression coverage.
