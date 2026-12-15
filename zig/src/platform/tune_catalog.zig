@@ -153,6 +153,19 @@ pub fn orderPreservingCount(scope: BackendScope) usize {
     return n;
 }
 
+/// `tensorfold tune --catalog --json`'s document, shared with the MCP tune_catalog tool so both print the same bytes.
+pub fn catalogJson(a: std.mem.Allocator, scope: BackendScope, include_order_affecting: bool) ![]u8 {
+    const JsonKnob = struct { name: []const u8, exactness: []const u8, backend: []const u8, candidates: []const []const u8, summary: []const u8 };
+    var list: std.ArrayList(JsonKnob) = .empty;
+    defer list.deinit(a);
+    for (knobs) |k| {
+        if (!matchesBackend(k, scope)) continue;
+        if (!include_order_affecting and k.exactness != .order_preserving) continue;
+        try list.append(a, .{ .name = k.name, .exactness = k.exactness.label(), .backend = k.backend.label(), .candidates = k.candidates, .summary = k.summary });
+    }
+    return std.json.Stringify.valueAlloc(a, .{ .knobs = list.items }, .{ .whitespace = .indent_2 });
+}
+
 /// Validates an override against the catalog, exactness policy, and platform/environment.zig rules.
 pub fn validateOverride(
     name: []const u8,
