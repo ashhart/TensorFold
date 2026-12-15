@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in GLM Metal mixed-width g64 NAX prefill (`TF_GLM_MIXED_NAX`, refs #7955):** Adds default-off mixed-width group-64 NAX routed MoE prefill dispatch on Metal with isolated persistence policy and strict admission tests.
+
 - **`mlx_tf` FX108 ownership & safety hardening:** mlx_tf: release vision buffers when ownership tracking fails.
 
 - **Inkling 2 CUDA DSpark `Drafter.reserve` host coverage (refs #7156):** Adds caller-side host regression tests for DSpark stream reservation growth, cap refusal, and rollback.
