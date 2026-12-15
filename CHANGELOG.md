@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`vulkan_tf` exact compute/buffer hardening (`FX112`):** vulkan_tf: keep short ByteLevel BPE scratch on the stack.
+
 - Add opt-in Qwen4 Metal GPU-resident keyed-noise coupled sampled verification (`TF_QWEN4_COUPLED_VERIFY`, default off) with kernel contracts and opt-in admission accounting.
 
 - **Opt-in `readout_only` request contract (refs #7698):** Adds strict validation and fail-closed HTTP 400 refusal for `readout_only` requests while keeping default requests byte-identical.
