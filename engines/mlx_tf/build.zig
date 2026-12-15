@@ -371,6 +371,14 @@ pub fn build(b: *std.Build) void {
     }) }));
     test_step.dependOn(&st_ref.step);
     b.step("test-safetensors-host", "Safetensors header and packed-embedding checks, without Metal").dependOn(&st_ref.step);
+    const st_dtype = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/safetensors_dtype_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"safetensors dtype:"} }));
+    test_step.dependOn(&st_dtype.step);
+    b.step("test-safetensors-dtype-host", "Every whole-byte safetensors dtype spans its bytes; shapes never overflow").dependOn(&st_dtype.step);
 
     const host_tok_bpe = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/tokenizer_bpe_test.zig"),
