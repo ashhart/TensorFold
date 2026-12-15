@@ -424,3 +424,7 @@ test "lfm3 refusal: a prompt needs room for a reply and other engines keep their
     try checkLength(nem, 14, 1, 16);
     try t.expectError(error.PromptTooLong, checkLength(nem, 15, 1, 16));
 }
+
+test "d512 osplit startup: the XPU open refuses TF_CUDA_PREFILL_D512_OSPLIT before checkpoint or device work" {
+    try @import("d512_osplit_open_test.zig").check(@import("xpu.zig").open, .{ .dir = "missing-d512-osplit", .model_type = "nemotron_h", .slide = true }, @import("sys").d512_osplit.unwired("XPU"), "--slide: nemotron_h");
+}

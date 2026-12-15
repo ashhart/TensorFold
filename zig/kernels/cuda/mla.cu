@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "common/mla.cuh"
+#include "common/mla_osplit.cuh"
 
 // The 16-head chunk tiles over 576-wide q and keys (the latent, then 64 roped columns), in wide_smem<16, 64>() bytes.
 extern "C" __global__ void __launch_bounds__(256)
@@ -10,6 +11,14 @@ extern "C" __global__ void __launch_bounds__(256)
                       float* po, float* pm, float* pl, int64_t rows, int64_t heads, int64_t w, float scale, int sparse,
                       const int* pt, int64_t pstep) {
   glm_attn::chunks_wide<16, false, 64>(qa, lc, pos, tok, cnt, po, pm, pl, rows, heads, w, scale, sparse, pt, pstep);
+}
+
+// tf_mla_chunks_r16's partials, bit for bit, from 32-head blocks (TF_CUDA_PREFILL_D512_OSPLIT), in osplit_smem() bytes.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_mla_chunks_osplit_r32(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* pos, const int* tok,
+                             const int* cnt, float* po, float* pm, float* pl, int64_t rows, int64_t heads, int64_t w,
+                             float scale, int sparse, const int* pt, int64_t pstep) {
+  glm_attn::chunks_osplit(qa, lc, pos, tok, cnt, po, pm, pl, rows, heads, w, scale, sparse, pt, pstep);
 }
 
 // tf_mla_chunks_r16 over a split cache: block z is chunk z * world + rank of the positions, page z of `lc`.

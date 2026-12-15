@@ -268,6 +268,7 @@ test "HIP optional family offers: image metadata comes from the loaded owner's o
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (try @import("sys").d512_osplit.refused(a, "HIP", problem)) return null;
     if (try o.slideRefusal(a, "HIP")) |why| {
         problem.* = why;
         return null;

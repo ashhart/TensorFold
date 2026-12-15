@@ -181,3 +181,12 @@ test "CUDA pool after warmup: startup explains both allocation phases and the se
     try t.expect(std.mem.indexOf(u8, line, "measured free 1.00 GiB with initial pool resident") != null);
     try t.expect(std.mem.indexOf(u8, line, "reserve 0.50 GiB, pages 2 -> 4") != null);
 }
+
+test "d512 osplit startup: the CUDA open refuses TF_CUDA_PREFILL_D512_OSPLIT=1 for a checkpoint without MLA prompt tiles" {
+    const why = "TF_CUDA_PREFILL_D512_OSPLIT=1: qwen4 checkpoints have no 576-wide MLA prompt chunk tiles on CUDA (ERNIE 5.5 and full GLM-5.3 have); unset it or set 0";
+    try @import("d512_osplit_open_test.zig").check(@import("cuda.zig").open, .{ .dir = "missing-d512-osplit", .model_type = "qwen4", .slide = true }, why, "--slide: qwen4");
+}
+
+test "d512 osplit startup: the CUDA open lets 1 through for ERNIE 5.5 and full GLM-5.3 until the device is known" {
+    for ([_][]const u8{ "ernie5_5_moe", "glm_moe_dsa" }) |model_type| try @import("d512_osplit_open_test.zig").check(@import("cuda.zig").open, .{ .dir = "missing-d512-osplit", .model_type = model_type, .slide = true }, null, "--slide");
+}

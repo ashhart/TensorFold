@@ -25,6 +25,13 @@ fn attnDepth(s: c.Shape) usize {
 }
 
 const chunk_shapes = [_]c.Shape{ .{ .rows = 8, .n = 32 * lw, .k = 2 * chunk }, .{ .rows = 4, .n = 64 * lw, .k = 2 * chunk }, .{ .rows = 64, .n = 32 * lw, .k = chunk } };
+const osplit_shapes = [_]c.Shape{
+    .{ .rows = 3, .n = 16 * lw, .k = 2 * chunk },
+    .{ .rows = 3, .n = 48 * lw, .k = 2 * chunk },
+    .{ .rows = 64, .n = 64 * lw, .k = chunk },
+    .{ .rows = 16, .n = 128 * lw, .k = 2 * chunk },
+};
+
 // the sink merge: four chunks (a 2,048-key window, 32 heads) and one (64 heads), as Hy4-flash's two attention shapes
 const sink_shapes = [_]c.Shape{ .{ .rows = 8, .n = 32 * lw, .k = 4 * chunk }, .{ .rows = 4, .n = 64 * lw, .k = chunk }, .{ .rows = 64, .n = 32 * lw, .k = 2 * chunk } };
 
@@ -34,6 +41,9 @@ pub const Fault = enum {
     next_head, // tf_mla_chunks_r16: each head's queries are the next head's
     no_stride, // tf_mla_chunks_split_r16: a rank's page z read as chunk z, not z * world + rank
     part_short, // tf_mla_merge_part: one chunk short of a rank's chunks
+    zero_nonfinite,
+    write_input,
+    scale,
     no_sink, // tf_mla_merge_sink: every head's sink left out (-inf)
 };
 
@@ -43,6 +53,9 @@ fn name(split: bool, sink: bool, fault: Fault) []const u8 {
         .next_head => "control: mla tf_mla_chunks_r16 reads each head's queries from the next head",
         .no_stride => "control: mla tf_mla_chunks_split_r16 reads a rank's page z as chunk z",
         .part_short => "control: mla tf_mla_merge_part merges one chunk short of the rank's",
+        .zero_nonfinite => "control: mla osplit returns finite zeros for nonfinite queries",
+        .write_input => "control: mla osplit changes its query input",
+        .scale => "control: mla osplit doubles the score scale",
         .no_sink => "control: mla tf_mla_merge_sink leaves every head's sink out",
     };
 }
@@ -52,6 +65,10 @@ pub const Chunks = struct {
     rig: rig_.Rig,
     f: cuda.Function,
     merge: cuda.Function,
+    osplit_fn: ?cuda.Function = null,
+    baseline_parts: [3]u64 = @splat(0),
+    baseline_out: u64 = 0,
+    msg: [160]u8 = undefined,
     fault: Fault = .none,
     shape: c.Shape = undefined,
     q: []u16 = &.{},
@@ -89,12 +106,29 @@ pub const Chunks = struct {
     }
 
     pub fn kernel(self: *Chunks) g.Kernel {
-        const served: []const c.Shape = if (self.sink != null) &sink_shapes else &chunk_shapes;
-        const s: c.Spec = .{ .name = name(self.split != null, self.sink != null, self.fault), .accum = .f32, .depth = attnDepth, .ops = 8, .out = .bf16, .served = served, .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = soft_why } };
-        return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (self.fault != .none) .shapes else null };
+        const served: []const c.Shape = if (self.osplit_fn != null) &osplit_shapes else if (self.sink != null) &sink_shapes else &chunk_shapes;
+        var s: c.Spec = .{ .name = name(self.split != null, self.sink != null, self.fault), .accum = .f32, .depth = attnDepth, .ops = 8, .out = .bf16, .served = served, .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = soft_why } };
+        if (self.osplit_fn != null) {
+            if (self.fault == .none) s.name = "cuda mla tf_mla_chunks_osplit_r32 with tf_glm_merge";
+            s.tiles = .{ .{}, .{ .size = 32 * lw, .step = lw, .min = lw }, .{ .size = chunk, .min = 1 } };
+            s.replaces = "tf_mla_chunks_r16 with tf_glm_merge";
+            s.nan = .{ .stated = "classes equal r16 on identical nonfinite inputs; NaN payload and sign unspecified" };
+        }
+        const gate: ?g.Gate = switch (self.fault) {
+            .none => null,
+            .zero_nonfinite => .nonfinite,
+            .write_input => .repeat,
+            else => .shapes,
+        };
+        return .{ .spec = s, .ctx = self, .vt = if (self.osplit_fn != null) &osplit_vt else &vt, .control = gate };
     }
 
-    const vt = g.hooks(Chunks);
+    const osplit_vt = g.hooks(Chunks);
+    const vt: g.VTable = blk: {
+        var hooks = g.hooks(Chunks);
+        hooks.check = null;
+        break :blk hooks;
+    };
 
     /// Queries and keys in [-1, 1); row r at position k - rows / 2 + r, so the rows straddle a chunk edge.
     pub fn prepare(self: *Chunks, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -113,7 +147,13 @@ pub const Chunks = struct {
         self.cache = try a.alloc(u16, span * kw);
         for (self.q) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
         for (self.cache) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
-        if (fill == .nonfinite) {
+        if (fill == .nonfinite and self.osplit_fn != null) {
+            self.q[3] = c.toBf16(std.math.nan(f32));
+            self.q[kw + 540] = c.toBf16(std.math.inf(f32));
+            self.q[2 * kw + 530] = c.toBf16(-std.math.inf(f32));
+            self.q[3 * kw + 3] = c.toBf16(std.math.inf(f32));
+            self.q[3 * kw + 4] = c.toBf16(-std.math.inf(f32));
+        } else if (fill == .nonfinite) {
             self.q[3] = c.toBf16(std.math.nan(f32));
             self.q[kw + 540] = c.toBf16(std.math.nan(f32)); // head 1, a roped column
             self.cache[9] = c.toBf16(std.math.inf(f32));
@@ -142,6 +182,10 @@ pub const Chunks = struct {
         const n = self.nch * shape.rows * self.heads;
         self.parts = .{ try self.rig.scratch(n * lw * 4), try self.rig.scratch(n * 4), try self.rig.scratch(n * 4) };
         self.out = try self.rig.output(shape.rows * self.heads * lw * 2);
+        if (self.osplit_fn != null) {
+            self.baseline_parts = .{ try self.rig.scratch(n * lw * 4), try self.rig.scratch(n * 4), try self.rig.scratch(n * 4) };
+            self.baseline_out = try self.rig.scratch(shape.rows * self.heads * lw * 2);
+        }
         if (self.split != null) try splitPrepare(self);
         return true;
     }
@@ -150,10 +194,12 @@ pub const Chunks = struct {
         if (self.split) |f| return splitRun(self, f[0], f[1]);
         const rows: i64 = @intCast(self.shape.rows);
         const heads: i64 = @intCast(self.heads);
-        const smem = cuda.mla.chunksSmem(cuda.mla.heads_tile);
+        const tile: usize = if (self.osplit_fn != null) cuda.mla.osplit.heads_tile else cuda.mla.heads_tile;
+        const smem = if (self.osplit_fn != null) cuda.mla.osplit.smem() else cuda.mla.chunksSmem(cuda.mla.heads_tile);
+        const score_scale = att_scale * @as(f32, if (self.fault == .scale) 2 else 1);
         var a: cuda.Args = .{};
-        inline for (.{ self.in[0], self.in[1], self.pos, @as(u64, 0), @as(u64, 0), self.parts[0], self.parts[1], self.parts[2], rows, heads, @as(i64, 0), att_scale, @as(c_int, 0), @as(u64, 0), @as(i64, 0) }) |v| a.add(v);
-        try cuda.launch.launch(self.f, .{ .grid = .{ .x = @intCast(self.shape.rows), .y = @intCast((self.heads + 15) / 16), .z = @intCast(self.nch) }, .block = .{ .x = 256 }, .shared = smem }, self.rig.s, &a);
+        inline for (.{ self.in[0], self.in[1], self.pos, @as(u64, 0), @as(u64, 0), self.parts[0], self.parts[1], self.parts[2], rows, heads, @as(i64, 0), score_scale, @as(c_int, 0), @as(u64, 0), @as(i64, 0) }) |v| a.add(v);
+        try cuda.launch.launch(self.osplit_fn orelse self.f, .{ .grid = .{ .x = @intCast(self.shape.rows), .y = @intCast((self.heads + tile - 1) / tile), .z = @intCast(self.nch) }, .block = .{ .x = 256 }, .shared = smem }, self.rig.s, &a);
         if (self.sink) |f| {
             var k: cuda.Args = .{};
             inline for (.{ self.parts[0], self.parts[1], self.parts[2], self.sinks_d, self.out, rows, heads, @as(c_int, @intCast(self.nch)) }) |v| k.add(v);
@@ -163,7 +209,46 @@ pub const Chunks = struct {
         var m: cuda.Args = .{};
         inline for (.{ self.parts[0], self.parts[1], self.parts[2], self.out, self.in[2], rows, heads, @as(c_int, @intCast(self.nch)), @as(c_int, 0) }) |v| m.add(v);
         try cuda.launch.launch(self.merge, .{ .grid = .{ .x = @intCast(self.shape.rows), .y = @intCast(self.heads) }, .block = .{ .x = 128 } }, self.rig.s, &m);
+        if (self.fault == .zero_nonfinite) try self.rig.zero(self.out, self.count() * 2);
+        if (self.fault == .write_input) try self.rig.zero(self.in[0], self.q.len * 2);
         try self.rig.s.synchronize();
+    }
+
+    pub fn replaced(self: *Chunks) ![]const u8 {
+        const saved_fn = self.osplit_fn;
+        const saved_parts = self.parts;
+        const saved_out = self.out;
+        const saved_fault = self.fault;
+        defer {
+            self.osplit_fn = saved_fn;
+            self.parts = saved_parts;
+            self.out = saved_out;
+            self.fault = saved_fault;
+        }
+        self.osplit_fn = null;
+        self.parts = self.baseline_parts;
+        self.out = self.baseline_out;
+        self.fault = .none;
+        try self.run();
+        return self.rig.bytes(self.out, self.count() * 2);
+    }
+
+    pub fn check(self: *Chunks, gate: g.Gate) !?[]const u8 {
+        if (gate != .nonfinite) return null;
+        if (!try self.rig.intact()) return "osplit changed buffer guards";
+        const a = self.rig.gpu.gpa;
+        const actual = try a.dupe(u8, try self.rig.outputBytes());
+        defer a.free(actual);
+        const baseline = try self.replaced();
+        var planted: usize = 0;
+        for (0..self.count()) |i| {
+            const want = c.classOf(c.read(.bf16, baseline, i));
+            if (want != .finite) planted += 1;
+            if (c.classOf(c.read(.bf16, actual, i)) != want)
+                return try std.fmt.bufPrint(&self.msg, "osplit output[{d}] differs from r16 in class", .{i});
+        }
+        if (planted == 0 or planted == self.count()) return "osplit needs finite and nonfinite reference outputs";
+        return null;
     }
 
     pub fn count(self: *Chunks) usize {
@@ -283,3 +368,22 @@ fn splitRun(self: *Chunks, split: cuda.Function, part: cuda.Function) !void {
 
 /// The three registrations and their four controls, in this order.
 pub const forms = [_]struct { split: bool, fault: Fault, sink: bool = false }{ .{ .split = false, .fault = .none }, .{ .split = true, .fault = .none }, .{ .split = false, .fault = .next_head }, .{ .split = true, .fault = .no_stride }, .{ .split = true, .fault = .part_short }, .{ .split = false, .fault = .none, .sink = true }, .{ .split = false, .fault = .no_sink, .sink = true } };
+
+test "d512 osplit contract: replacement, exceptional, repeat and shape controls use real hooks" {
+    std.testing.refAllDecls(@import("contract_mla.zig").Group);
+    var x: Chunks = undefined;
+    x.split = null;
+    x.sink = null;
+    x.osplit_fn = .{ .d = undefined, .handle = null };
+    x.fault = .none;
+    const k = x.kernel();
+    try std.testing.expect(k.spec.replaces != null);
+    try std.testing.expect(k.vt.replaced != null);
+    try std.testing.expect(k.vt.check != null);
+    try std.testing.expect(k.vt.simulate != null);
+    try std.testing.expect(!k.spec.sums.exact);
+    for ([_]Fault{ .zero_nonfinite, .write_input, .scale }, [_]g.Gate{ .nonfinite, .repeat, .shapes }) |fault, gate| {
+        x.fault = fault;
+        try std.testing.expectEqual(@as(?g.Gate, gate), x.kernel().control);
+    }
+}
