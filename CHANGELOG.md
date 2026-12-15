@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX Engine Ergo-dspark bounds:** Refuse out-of-range `u32` Ergo-dspark fields in `engines/mlx_tf` with host regression coverage.
+
 - **mlx_tf TFQ store hardening:** mlx_tf: guard TFQ5 store section spans, rowblock resize, open.
 
 - **mlx_tf hardening:** mlx_tf: refuse commitKeep rows the last verify cannot hold.
