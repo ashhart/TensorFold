@@ -225,6 +225,13 @@ pub fn build(b: *std.Build) void {
     }), .filters = &.{"vision cleanup:"} }));
     b.step("test-vision-cleanup-host", "Check vision upload and zero-buffer ownership under allocation failure").dependOn(&vision_cleanup.step);
     test_step.dependOn(&vision_cleanup.step);
+    const vision_positions = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/vision_positions_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+    }), .filters = &.{"vision positions:"} }));
+    b.step("test-vision-positions-host", "Check Qwen vision pos_embed and RoPE tables refuse checkpoint geometry they cannot hold").dependOn(&vision_positions.step);
+    test_step.dependOn(&vision_positions.step);
     const codebook = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/tfq3_convert.zig"),
         .target = b.graph.host,
