@@ -126,4 +126,12 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     _ = native.getEmittedBin();
     b.step("compile-inkling2-native-host", "Analyze the actual Inkling 2 Mini native opener without shaders or devices").dependOn(&native.step);
     test_step.dependOn(&native.step);
+    const exl3 = "zig/src/families/inkling2/metal_exl3/";
+    const fake_metal = b.createModule(.{ .root_source_file = b.path(exl3 ++ "mv_fake_metal.zig"), .target = target, .optimize = .debug });
+    const mv_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target, .optimize = .debug });
+    const mv = b.createModule(.{ .root_source_file = b.path(exl3 ++ "mv.zig"), .target = target, .optimize = .debug, .imports = &.{ .{ .name = "metal", .module = fake_metal }, .{ .name = "kernel_sources", .module = mv_sources } } });
+    const mv_root = b.createModule(.{ .root_source_file = b.path(exl3 ++ "mv_test.zig"), .target = target, .optimize = .debug, .imports = &.{ .{ .name = "mv", .module = mv }, .{ .name = "metal", .module = fake_metal } } });
+    const mv_run = b.addRunArtifact(b.addTest(.{ .root_module = mv_root }));
+    b.step("test-inkling2-exl3-mv-host", "EXL3 mv pipeline loading releases what it made when a later pipeline fails").dependOn(&mv_run.step);
+    test_step.dependOn(&mv_run.step);
 }
