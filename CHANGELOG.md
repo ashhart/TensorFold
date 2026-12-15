@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA bulk RoCE bounds validation:** Hardens bulk RoCE transfer shape and MoE combine parameter admission with host regression coverage.
+
 
 
 - **GLM-5.3 EXLR8 home manifest derivation (Fixes #7375):** Derives a verified EXLR8 home manifest from experts indexes when `exlr8-manifest-home.json` is absent, with named refusals for ambiguous or incomplete indexes.
