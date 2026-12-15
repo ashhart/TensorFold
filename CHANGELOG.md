@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DFlash selector parent-weight hoist (`qwen4-godmode` slice):** Hoists invariant `pred * proj` weights once per parent in `dflash/selector.zig` with bit-identical strict `f64` oracle and NaN-refusal host tests.
+
 - **`engines/vulkan_tf` deterministic hardening:** vulkan_tf: validate drafter quantizer shapes before reading.
 
 - **`mlx_tf` deterministic edge-case & cleanup hardening:** mlx_tf: release chat text when ownership registration fails.
