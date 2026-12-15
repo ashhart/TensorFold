@@ -88,6 +88,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Column tiles keep their own reduction order; each gathered row restores global vocabulary order.
         pub fn projectHead(self: anytype, out: u64, n: usize) !void {
             const s = self.s;
+            if (comptime @hasField(@TypeOf(self.m), "head_int4")) if (self.m.head_int4) |mat| {
+                // a GPTQ head: whole vocabulary, rows dims apart in, bf16 logits out (the head's own kernel form)
+                const k = if (self.k.int4) |*ik| ik else return error.UnsupportedQuantization;
+                return cuda.int4.dense(k, self.stream, s.mixed, dims, mat, out, false, n);
+            };
             if (self.m.head.n == vocab) {
                 _ = try self.lane(s.mixed, s.xsm, self.m.head, out, s.dummy, n, 1);
                 return;
