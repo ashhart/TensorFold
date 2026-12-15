@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal TFQ prefill:** Add opt-in wider TFQ prompt passes with host plan and runtime coverage.
+
 - **Qwen4 Metal 4 NAX16 router-first & multi-row TFP6 MoE foundation:** Adds opt-in Metal 4 NAX MoE kernels and host verification while preserving default Qwen4 serving identically.
 
 - **Qwen4 Metal4 exact kernel selection & cumulative MTP budget accounting:** Keeps `TF_METAL4=1` on exact Metal 3 Qwen4 kernels by default (fixing greedy `token_sha` drift) and accounts for cumulative per-lane MTP state budgets during memory admission.
