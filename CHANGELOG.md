@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **TFQ8R Hadamard-rotated int8 weight codec (Fixes #7931, carries #7932):** Adds the standalone `engines/mlx_tf` TFQ8R codec with subnormal refusal and unit test suite. Thanks to `@joshuaswarren`.
+
 - **Opt-in Vulkan `qmm_q4_vec4` subgroup fold (`TF_VULKAN_QMM_Q4_VEC4_SG`):** Adds a capability-gated zero-barrier subgroup reduction variant with subgroup-coordinate ownership and contract tests while preserving default execution byte-identically.
 
 - **`vulkan_tf` `drafter_spv` exact single-subgroup fast path:** Eliminates LDS traffic and workgroup barriers when `sg_size >= wg_size` while keeping multi-subgroup default reduction order bit-identical.
