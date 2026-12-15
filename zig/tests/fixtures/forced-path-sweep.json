@@ -154,6 +154,7 @@
     "TF_QWEN35_CUDA_INLINE",
     "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
     "TF_QWEN35_CUDA_TAIL",
+    "TF_QWEN35_CUDA_THOR_W4A16",
     "TF_QWEN35_FORK_PREFILL",
     "TF_QWEN35_GPU_ACCEPT",
     "TF_QWEN35_HEAD_PAIR",
@@ -2538,6 +2539,30 @@
           "value": "1",
           "expect": "equal",
           "witness": "tail-retained"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail"
+      },
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_CUDA_THOR_W4A16",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host strict flag and shape admission; Thor device contract compares Plan.projectPair and the MLP activation",
+      "selector": "zig/src/cuda/nvfp4_thor.zig:requested/projectPair",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
         }
       ],
       "requires": {
