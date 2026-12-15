@@ -6,12 +6,14 @@ const Create = *const fn () callconv(.c) ?Handle;
 const Drop = *const fn (Handle) callconv(.c) void;
 const Bind = *const fn (Handle, [*]const u8, i64, u64, [*]const usize, c_int, c_int, c_int) callconv(.c) c_int;
 const Forward = *const fn (Handle, [*]const u32, i64, *u64, ?*anyopaque) callconv(.c) c_int;
+const ForwardVision = *const fn (Handle, [*]const u32, i64, *u64, ?*anyopaque, u64, c_int, [*]const i32, c_int, c_int) callconv(.c) c_int;
 const Abi = *const fn () callconv(.c) u32;
 
 pub const Precision = struct {
     lib: std.DynLib,
     ctx: Handle,
     forward: Forward,
+    forward_vision: ?ForwardVision = null,
     drop: Drop,
     clear: Drop,
     rows: u64 = 0,
@@ -117,7 +119,14 @@ pub const Precision = struct {
             if (bind(ctx, key.ptr, @intCast(key.len), ptr, &t.shape, t.rank, dtype, location) != 0) return error.PrecisionBindFailed;
         }
 
-        return .{ .ctx = ctx, .lib = lib, .forward = forward, .drop = drop, .clear = clear };
+        return .{
+            .ctx = ctx,
+            .lib = lib,
+            .forward = forward,
+            .forward_vision = lib.lookup(ForwardVision, "clef_forward_vision_v1"),
+            .drop = drop,
+            .clear = clear,
+        };
     }
 
     pub fn deinit(self: *Precision) void {
@@ -134,10 +143,92 @@ pub const Precision = struct {
         errdefer self.release();
         if (self.forward(self.ctx, ids.ptr, @intCast(ids.len), &self.rows, null) != 0 or self.rows == 0) return error.PrecisionForwardFailed;
     }
+
+    pub fn supportsVision(self: *const Precision) bool {
+        return self.forward_vision != null;
+    }
+
+    // The image tower packs all its rows side by side. Only the corresponding pad runs may consume them.
+    fn visionRows(ids: []const u32, v: anytype) !c_int {
+        if (ids.len > 8192 or v.spans.len == 0 or v.rows.ptr == 0 or v.rows.ptr % 2 != 0) return error.InvalidClefVision;
+        if (v.frame_end >= ids.len or v.pos3.len != @as(usize, v.frame_end) * 3) return error.InvalidClefVision;
+        const next = @as(i64, v.frame_end) + v.delta;
+        if (next <= 0 or v.delta > 0) return error.InvalidClefVision;
+        for (v.pos3) |x| if (x < 0 or x >= next) return error.InvalidClefVision;
+        var used: usize = 0;
+        var end: usize = 0;
+        for (v.spans) |s| {
+            if (s.at <= end or s.at >= ids.len or s.n == 0 or s.n >= ids.len - s.at or s.row != used) return error.InvalidClefVision;
+            if (ids[s.at - 1] != 248053 or ids[s.at + s.n] != 248054) return error.InvalidClefVision;
+            const pad = ids[s.at];
+            if (pad != 248056 and pad != 248057) return error.InvalidClefVision;
+            for (ids[s.at..][0..s.n]) |id| if (id != pad) return error.InvalidClefVision;
+            end = s.at + s.n;
+            used += s.n;
+        }
+        const pads = std.mem.countScalar(u32, ids, 248056) + std.mem.countScalar(u32, ids, 248057);
+        if (end != v.frame_end or v.rows.len < used * 4096 or pads != used) return error.InvalidClefVision;
+        return @intCast(used);
+    }
+
+    pub fn runVision(self: *Precision, ids: []const u32, v: anytype) !void {
+        if (self.rows != 0) return error.BusyClefPrecision;
+        const forward = self.forward_vision orelse return error.IncompatibleClefPrecision;
+        const count = try visionRows(ids, v);
+        errdefer self.release();
+        if (forward(self.ctx, ids.ptr, @intCast(ids.len), &self.rows, null, v.rows.ptr, count, v.pos3.ptr, @intCast(v.frame_end), v.delta) != 0 or self.rows == 0)
+            return error.PrecisionForwardFailed;
+    }
 };
 
 test "Clef-2 excludes the Spark library loader on other operating systems" {
     if (!linux) try std.testing.expectError(error.ClefBf16RequiresSparkBuild, Precision.init("libclef_cuda.so", {}));
+}
+
+test "Clef-2 image rows match each framed pad run, their device buffer and their positions" {
+    const Span = struct { at: u32, n: u32, row: u32 };
+    var spans = [_]Span{ .{ .at = 1, .n = 4, .row = 0 }, .{ .at = 7, .n = 1, .row = 4 } };
+    var ids = [_]u32{ 248053, 248056, 248056, 248056, 248056, 248054, 248053, 248056, 248054, 198 };
+    var pos = [_]i32{ 0, 0, 0, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5 };
+    var v: struct {
+        rows: struct { ptr: u64, len: usize },
+        spans: []const Span,
+        pos3: []const i32,
+        frame_end: u32,
+        delta: i32,
+    } = .{ .rows = .{ .ptr = 4096, .len = 5 * 4096 }, .spans = &spans, .pos3 = &pos, .frame_end = 8, .delta = -2 };
+    try std.testing.expectEqual(@as(c_int, 5), try Precision.visionRows(&ids, v));
+    const reject = std.testing.expectError;
+    const invalid = error.InvalidClefVision;
+    var stale: Precision = .{ .lib = undefined, .ctx = undefined, .forward = undefined, .drop = undefined, .clear = undefined };
+    try std.testing.expect(!stale.supportsVision());
+    try reject(error.IncompatibleClefPrecision, stale.runVision(&ids, v));
+    stale.rows = 1;
+    try reject(error.BusyClefPrecision, stale.runVision(&ids, v));
+    ids[7] = 248057;
+    try std.testing.expectEqual(@as(c_int, 5), try Precision.visionRows(&ids, v));
+    ids[3] = 248057;
+    try reject(invalid, Precision.visionRows(&ids, v));
+    ids[3] = 248056;
+    v.rows.len -= 1;
+    try reject(invalid, Precision.visionRows(&ids, v));
+    v.rows.len += 1;
+    spans[1].row = 3;
+    try reject(invalid, Precision.visionRows(&ids, v));
+    spans[1].row = 4;
+    spans[1].n = std.math.maxInt(u32);
+    try reject(invalid, Precision.visionRows(&ids, v));
+    spans[1].n = 1;
+    ids[9] = 248056;
+    try reject(invalid, Precision.visionRows(&ids, v));
+    ids[9] = 248057;
+    try reject(invalid, Precision.visionRows(&ids, v));
+    ids[9] = 198;
+    pos[23] = 6;
+    try reject(invalid, Precision.visionRows(&ids, v));
+    pos[23] = 5;
+    v.pos3 = pos[0..23];
+    try reject(invalid, Precision.visionRows(&ids, v));
 }
 
 test "Clef-2 admission covers fixed costs and per-token scratch through the largest record" {
