@@ -94,6 +94,7 @@ const win = struct {
     extern "kernel32" fn GetStdHandle(nStdHandle: DWORD) callconv(.winapi) ?HANDLE;
     extern "kernel32" fn GetSystemInfo(lpSystemInfo: *SYSTEM_INFO) callconv(.winapi) void;
     extern "kernel32" fn CreateDirectoryA(lpPathName: [*:0]const u8, lpSecurityAttributes: ?*anyopaque) callconv(.winapi) BOOL;
+    extern "kernel32" fn GetFileAttributesA(lpFileName: [*:0]const u8) callconv(.winapi) DWORD;
 };
 
 // POSIX/Linux libc and libdl declarations.
@@ -128,6 +129,8 @@ const posix = struct {
     extern "c" fn munmap(addr: *anyopaque, len: usize) c_int;
     extern "c" fn sysconf(name: c_int) c_long;
     extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
+    extern "c" fn opendir(path: [*:0]const u8) ?*anyopaque;
+    extern "c" fn closedir(dir: *anyopaque) c_int;
 };
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
@@ -408,8 +411,13 @@ pub fn pageSize() usize {
 }
 
 pub fn ensureDir(a: std.mem.Allocator, path: []const u8) void {
+    makeDirs(a, path) catch {};
+}
+
+/// Creates `path` and its missing parents; error.DirUnavailable when `path` is not a directory afterwards.
+pub fn makeDirs(a: std.mem.Allocator, path: []const u8) (std.mem.Allocator.Error || error{DirUnavailable})!void {
     if (path.len == 0) return;
-    const buf = a.alloc(u8, path.len + 1) catch return;
+    const buf = try a.alloc(u8, path.len + 1);
     defer a.free(buf);
     @memcpy(buf[0..path.len], path);
     buf[path.len] = 0;
@@ -434,8 +442,12 @@ pub fn ensureDir(a: std.mem.Allocator, path: []const u8) void {
     const full_z: [*:0]const u8 = @ptrCast(buf.ptr);
     if (comptime is_windows) {
         _ = win.CreateDirectoryA(full_z, null);
+        const attrs = win.GetFileAttributesA(full_z);
+        if (attrs == std.math.maxInt(win.DWORD) or attrs & 0x10 == 0) return error.DirUnavailable;
     } else {
         _ = posix.mkdir(full_z, 0o755);
+        const dir = posix.opendir(full_z) orelse return error.DirUnavailable;
+        _ = posix.closedir(dir);
     }
 }
 
