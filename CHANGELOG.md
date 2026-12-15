@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX engine exactness & bounds hardening:** mlx_tf: check every safetensors dtype's shape against its
+
 - **MLX TF Metal 4 staging drain & QK64 drafter dispatch:** Gates Metal 4 lifecycle drains on persistent capability, hardens splice-buffer staging checks, and aligns 49–64-row drafter QK dispatch.
 
 - **Vulkan TF DMA lifetime safety:** Holds deferred-free DMA buffers across uncertain queue submissions, skips `VK_NULL_HANDLE`, and preserves full buffer ownership metadata.
