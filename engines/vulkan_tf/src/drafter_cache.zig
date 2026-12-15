@@ -97,20 +97,5 @@ pub fn computeDflashFingerprint(a: std.mem.Allocator, drafter_dir: []const u8, c
 }
 
 pub fn dflashCachePath(a: std.mem.Allocator, fingerprint: u64) ![]u8 {
-    var base_owned: ?[]u8 = null;
-    defer if (base_owned) |b| a.free(b);
-
-    const pack_dir: []u8 = if (os.getEnv("VULKAN_TF_CACHE_DIR")) |ev|
-        try std.fs.path.join(a, &.{ ev, "pack_cache" })
-    else blk: {
-        const cdir = try os.getCacheDir(a);
-        base_owned = cdir;
-        break :blk try std.fs.path.join(a, &.{ cdir, "pack_cache" });
-    };
-    defer a.free(pack_dir);
-    os.ensureDir(a, pack_dir);
-
-    var fname_buf: [40]u8 = undefined;
-    const fname = std.fmt.bufPrint(&fname_buf, "dflash_{x:0>16}.vktf", .{fingerprint}) catch unreachable;
-    return std.fs.path.join(a, &.{ pack_dir, fname });
+    return pcache.packCachePath(a, "dflash_", fingerprint);
 }
