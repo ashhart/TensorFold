@@ -8,14 +8,16 @@ pub const align_rows: usize = 128;
 /// A chunk of at most this many rows takes the decode-shaped kernels (attention_plan.split_rows).
 pub const small_rows: usize = 64;
 
-/// The next chunk's end: a long segment's last remainder of at most `small_rows` past whole blocks is a chunk alone.
+/// The next chunk's end, past `at`: a long segment's last remainder of at most `small_rows` past whole blocks is alone.
 pub fn stepEnd(base: usize, at: usize, len: usize, rows: usize, small: usize, marks: []const []const u32) usize {
     const short = base + len <= short_prompt_cap;
     const step = if (short) @min(rows, small) else rows;
+    std.debug.assert(step > 0 and at < len);
     var seg_end = len;
-    for (marks) |list| for (list) |x| if (x > base + at and x < base + seg_end) {
-        seg_end = x - base;
-    };
+    for (marks) |list| { // each list ascends, as `Stream.chunks` and `reuse.marks` do
+        const i = firstAtLeast(list, base + at + 1);
+        if (i < list.len and list[i] < base + seg_end) seg_end = list[i] - base;
+    }
     var end = @min(seg_end, at + step);
     if (!short) {
         const left = seg_end - at;
@@ -25,17 +27,23 @@ pub fn stepEnd(base: usize, at: usize, len: usize, rows: usize, small: usize, ma
     return end;
 }
 
-test "a long prompt's small remainder is its own chunk at every chunk size; a short prompt keeps its steps" {
-    const none = [_][]const u32{};
-    // 2571 rows: 2560 in whole blocks, then 11 rows alone, at 128, 512 and 4096-row chunks alike
-    try std.testing.expectEqual(@as(usize, 2560), stepEnd(0, 0, 2571, 4096, 64, &none));
-    try std.testing.expectEqual(@as(usize, 2571), stepEnd(0, 2560, 2571, 4096, 64, &none));
-    try std.testing.expectEqual(@as(usize, 2560), stepEnd(0, 2048, 2571, 512, 64, &none));
-    // a remainder over 64 rows rides with its block; a prompt of 256 rows or fewer keeps 64-row steps
-    try std.testing.expectEqual(@as(usize, 600), stepEnd(0, 512, 600, 512, 64, &none));
-    try std.testing.expectEqual(@as(usize, 64), stepEnd(0, 0, 200, 4096, 64, &none));
-    // a cut ends a segment; its remainder is counted from the cut
-    const cuts = [_][]const u32{&.{900}};
-    try std.testing.expectEqual(@as(usize, 896), stepEnd(0, 0, 3000, 4096, 64, &cuts));
-    try std.testing.expectEqual(@as(usize, 900), stepEnd(0, 896, 3000, 4096, 64, &cuts));
+/// Whether ascending `list` holds `pos`, in O(log n) per chunk rather than a scan of every mark.
+pub fn hasMark(list: []const u32, pos: usize) bool {
+    const i = firstAtLeast(list, pos);
+    return i < list.len and list[i] == pos;
+}
+
+/// The index of the first mark at or past `pos` in ascending `list` (its length when none is).
+fn firstAtLeast(list: []const u32, pos: usize) usize {
+    var lo: usize = 0;
+    var hi = list.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (list[mid] < pos) lo = mid + 1 else hi = mid;
+    }
+    return lo;
+}
+
+test {
+    _ = @import("prefill_steps_test.zig");
 }
