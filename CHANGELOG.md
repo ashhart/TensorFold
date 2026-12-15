@@ -2519,6 +2519,7 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 - **Standalone engine hardening:** vulkan_tf: refuse GGUF tensor counts the file cannot hold.
 
 ## 1.4.4
+- **JSON shadow copy-drafter numbered-line stripping:** Strips consecutive tool line-number prefixes (`\t`, `→`, `: `, `|`) inside lazy `JsonCopy` shadow indexing so multi-line JSON file edits copy across line boundaries.
 
 - **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.
 
