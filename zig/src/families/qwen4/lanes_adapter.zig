@@ -229,6 +229,12 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 const j = l.joint orelse return error.ReadoutsUnsupported;
                 if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt(), lane.slot.?.state.vision, &lane.borrowed_rows);
             }
+            if (comptime @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) if (tiled and lane.borrowed_rows == null) {
+                try @import("metal_clef_record.zig").forward(l.e, &lane.slot.?.state, s, l.joint.?, lane.decision.?);
+                lane.filled = s.prompt_len;
+                s.fill_at.store(@intCast(lane.filled), .release);
+                return true;
+            };
             const count = end - lane.filled;
             var decision_rows: ?E.Tensor = null;
             if (lane.borrowed_rows) |rows| {

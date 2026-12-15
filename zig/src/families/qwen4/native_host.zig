@@ -187,7 +187,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const decision_bytes = if (@hasDecl(P, "decisionBytes")) try P.decisionBytes(a, io, o, cap, uses_tfp6) else 0;
             const clef = @import("metal_clef.zig");
             const clef_tiles = (comptime clef.tiled and @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) and decision_bytes != 0;
-            const room = (try platform.room(a, io)) -| decision_bytes -| (if (clef_tiles) clef.tile_scratch else 0);
+            const room = (try platform.room(a, io)) -| decision_bytes -| (if (clef_tiles) clef.tile_scratch + @import("metal_clef_record.zig").bytes(8192) else 0);
             var cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
             if (cache > room) {
                 if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
