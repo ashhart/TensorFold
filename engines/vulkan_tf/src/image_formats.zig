@@ -172,9 +172,11 @@ pub fn readTgaPixel(src: []const u8, bpp: u8, img_type: u8, cmap: []const u8, cm
     if (img_type == 1 or img_type == 9) {
         const raw_idx: usize = if (bpp == 8) src[0] else std.mem.readInt(u16, src[0..2], .little);
         const rel = raw_idx -| cmap_first;
-        const cbytes: usize = @max(@as(usize, 1), @as(usize, cmap_bpp) / 8);
+        // Entries sit at decodeTga's rounded-up stride; a 15-bit entry is stored and read as a 16-bit pixel.
+        const cbytes: usize = @max(@as(usize, 1), (@as(usize, cmap_bpp) + 7) / 8);
+        const entry_bpp: u8 = if (cmap_bpp == 15) 16 else cmap_bpp;
         if (rel * cbytes + cbytes <= cmap.len) {
-            return readTgaPixel(cmap[rel * cbytes ..], cmap_bpp, 2, &.{}, 0, 0);
+            return readTgaPixel(cmap[rel * cbytes ..], entry_bpp, 2, &.{}, 0, 0);
         }
         return .{ 0, 0, 0 };
     }
@@ -298,6 +300,18 @@ pub fn decodeTga(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         }
     }
     return .{ .width = w, .height = h, .pixels = out };
+}
+
+test "colormapped TGA reads 15-bit palette entries at their 2-byte stride as 5-5-5 colors" {
+    const a = std.testing.allocator;
+    // 2x1 top-left type 1 image, two palette entries: red 0x7C00 and blue 0x001F, then pixel indices 0 and 1.
+    var tga = [_]u8{ 0, 1, 1, 0, 0, 2, 0, 15, 0, 0, 0, 0, 2, 0, 1, 0, 8, 0x20, 0x00, 0x7C, 0x1F, 0x00, 0, 1 };
+    for ([_]u8{ 15, 16 }) |entry_bits| {
+        tga[7] = entry_bits;
+        const img = try decodeTga(a, &tga);
+        defer img.deinit(a);
+        try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 0, 0, 255 }, img.pixels);
+    }
 }
 
 // Pure-Zig RFC 1950 zlib + RFC 1951 DEFLATE inflate engine for PNG IDAT streams.
