@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **SealKV Phase 2 trellis codec (refs #7928):** Add dormant trellis quantization host contract and exhaustive unit verification suite.
+
 - **Fused epilogue contract:** Add bit-exact fused softcap and clamped-SwiGLU reference contract with host tests.
 
 - **Day-0 `minicpm5_moe` format, TFQ6 sidecar validator, and host reference:** Adds `MiniCPM5-15B-A2.5B-TFQ-4.50` config/sidecar validation, fit planning, host reference/oracle, and structured admission diagnostics.
