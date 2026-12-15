@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA `experts_pair` geometry bounds guard:** Refuses mismatched `b` stride/slots or unaligned `split` before kernel launch with host regression tests.
+
 - **CUDA contract (#8167):** fix K32 control registration and refresh sm_121 records so the kernel contract passes on GB10 with CUDA 13.0. Thanks to @jschmied.
 
 - **GLM-5.3 EXLR8 home manifest derivation (Fixes #7375):** Derives a verified EXLR8 home manifest from experts indexes when `exlr8-manifest-home.json` is absent, with named refusals for ambiguous or incomplete indexes.
