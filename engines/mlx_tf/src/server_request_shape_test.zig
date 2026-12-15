@@ -96,3 +96,20 @@ test {
 test {
     _ = @import("server_http_read_test.zig");
 }
+
+test "security: chat image parts must be data: URIs; paths, file URIs and UNC names refuse before any open" {
+    const refused = [_][]const u8{
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"/etc/hosts\"}}]}]}",
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":\"file:///etc/hosts\"}]}]}",
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"image\":\"a.png\"}]}]}",
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"image\":\"\\\\\\\\host\\\\share\\\\x.png\"}]}]}",
+        "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"file:////host/share/x.png\"}}]}]}",
+    };
+    for (refused) |body| try expectRefusal("image_url must be a data: URI", try checkCompletion(body, true));
+    const admitted = [_][]const u8{
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,SGVsbG8=\"}}]}]}",
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"image\":\"data:image/png;base64,SGVsbG8=\"}]}]}",
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"/etc/hosts\"},{\"image_url\":\"/etc/hosts\"},7]}]}",
+    };
+    for (admitted) |body| try std.testing.expect((try checkCompletion(body, true)) == null);
+}

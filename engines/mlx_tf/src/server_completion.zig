@@ -170,19 +170,9 @@ pub const Methods = struct {
                             const po = part.object;
                             const pt = if (po.get("type")) |tv| (if (tv == .string) tv.string else "") else "";
                             if (std.mem.eql(u8, pt, "image_url") or std.mem.eql(u8, pt, "image")) {
-                                var url_opt: ?[]const u8 = null;
-                                if (po.get("image_url")) |iu| {
-                                    if (iu == .object) {
-                                        if (iu.object.get("url")) |uv| if (uv == .string) {
-                                            url_opt = uv.string;
-                                        };
-                                    } else if (iu == .string) {
-                                        url_opt = iu.string;
-                                    }
-                                } else if (po.get("image")) |iv| {
-                                    if (iv == .string) url_opt = iv.string;
-                                }
+                                const url_opt = shape.imageSource(po);
                                 if (url_opt) |url| {
+                                    if (!shape.inlineImage(url)) return error.InvalidImageSource;
                                     const enc_img = try ve.encodeImage(self.a, url);
                                     defer enc_img.deinit(self.a);
                                     try all_vis_embs.appendSlice(self.a, enc_img.embs);

@@ -239,3 +239,15 @@ test "image safety: a 3x3 interlaced PNG equals its plain twin, and trailing zli
         try t.expectEqualSlices(u8, want, img.pixels);
     }
 }
+
+test "security: only data: URIs are inline, so the server gate refuses every path, file URI and UNC name" {
+    const inline_png = "data:image/png;base64,SGVsbG8=";
+    try t.expect(image.isInlineSource(inline_png));
+    const paths = [_][]const u8{ "a.png", "/etc/hosts", "file:///etc/hosts", "\\\\host\\share\\x.png", "file:////host/share/x.png", " " ++ inline_png, "DATA:image/png;base64,SGVsbG8=", "" };
+    for (paths) |path| {
+        try t.expect(!image.isInlineSource(path));
+        try t.expect(!image.allInline(&.{ inline_png, path }));
+    }
+    try t.expect(image.allInline(&.{}));
+    try t.expect(image.allInline(&.{ inline_png, "data:image/jpeg;base64,AAAA" }));
+}
