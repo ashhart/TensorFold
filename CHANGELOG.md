@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`mlx_tf` reusable-buffer SSE chunk writer:** Reuses a per-request chunk buffer in standalone `engines/mlx_tf` streaming completions with exact wire parity and clean failure stop handling.
+
 - **`mlx_tf` exact bounded-heap top-k sampling:** Replaces full vocabulary sorting for small `top_k` in standalone `engines/mlx_tf` with an exact worst-first heap preserving identical order and draws.
 
 - **`mlx_tf` Metal 4.1 NAX acceleration across all models:** Adds Metal 4.1 NAX SwiGLU MoE, raw 6/8-bit/BF16 linear, NAX FlashAttention-2 prefill, zero-barrier `qk_64_nosplit`, and coalesced 6/8-bit decode + fused argmax (2.87× LFM2.5 prefill, +23–36% decode, 1.24× Qwen3.5-2B prefill, bit-exact).
