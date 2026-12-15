@@ -5,6 +5,7 @@ const GdnScanParams = owner_mod.GdnScanParams;
 const KvCompactParams = owner_mod.KvCompactParams;
 const Model = owner_mod.Model;
 const compileTreeSteps = owner_mod.compileTreeSteps;
+const checkTreeParents = owner_mod.checkTreeParents;
 const nowMs = owner_mod.nowMs;
 const std = owner_mod.std;
 const executeForward = owner_mod.Model.executeForward;
@@ -22,6 +23,7 @@ pub const Methods = struct {
     pub fn verifyTree(self: *Model, tokens: []const u32, parents: []const i32, is_tree: bool) ![]const u32 {
         if (tokens.len == 0) return error.EmptyPrompt;
         if (tokens.len > self.verify_rows or parents.len != tokens.len) return error.BatchTooLarge;
+        try checkTreeParents(parents);
         const rows: u32 = @intCast(tokens.len);
         if (@as(usize, self.pos) + rows > self.max_context) return error.ContextLengthExceeded;
 
@@ -74,7 +76,7 @@ pub const Methods = struct {
             win_dst[r] = w;
         }
 
-        const slots_needed = if (is_tree) compileTreeSteps(parents, step_dst) else blk: {
+        const slots_needed = if (is_tree) try compileTreeSteps(parents, step_dst) else blk: {
             for (0..rows) |r| step_dst[r] = @intCast(r);
             break :blk @as(u32, 0);
         };
