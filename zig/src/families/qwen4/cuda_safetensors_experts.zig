@@ -4,6 +4,8 @@ const cfg = @import("config.zig");
 const moe = @import("moe_quant.zig");
 const sf = @import("safetensors_moe.zig");
 const routing = @import("cuda_experts.zig");
+const nvfp4_mma = @import("cuda_nvfp4_mma.zig");
+const MmaExperts = @import("cuda_nvfp4_mma_experts.zig").Experts;
 const Reader = @import("reader.zig").Reader;
 const st = @import("core").safetensors;
 
@@ -185,6 +187,7 @@ pub fn Experts(comptime C: type) type {
         experts: usize,
         hidden: usize,
         intermediate: usize,
+        mma: ?MmaExperts(C),
 
         pub fn matches(r: *const Reader, c: *const cfg.Config) bool {
             return c.experts > 0 and c.quant.mode != .exl3 and r.stats.routed != .none;
@@ -192,7 +195,10 @@ pub fn Experts(comptime C: type) type {
 
         pub fn bytes(r: *const Reader, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
             if (r.stats.routed == .none) return p.reject("safetensors routed experts");
-            return deviceBytes(r.stats.routed, c, rows, C.grouped.small);
+            const base = try deviceBytes(r.stats.routed, c, rows, C.grouped.small);
+            if (!nvfp4_mma.selected(r.stats.routed == .nvfp4, try nvfp4_mma.requested())) return base;
+            const shape: nvfp4_mma.Shape = .{ .hidden = c.hidden, .intermediate = c.intermediate, .experts = c.experts, .tile = tile };
+            return std.math.add(usize, base, (try nvfp4_mma.scratch(rows, moe.top, shape)).total);
         }
 
         pub fn load(a: std.mem.Allocator, r: *Reader, g: anytype, rows: usize, p: *cfg.Problem) !Self {
@@ -206,6 +212,7 @@ pub fn Experts(comptime C: type) type {
             const stream = g.backend.stream;
             const ctx = g.backend.context orelse return error.Qwen4ContextMissing;
             const sms: usize = @max(1, @as(usize, @intCast(try ctx.attribute(.multiprocessor_count))));
+            const use_mma = nvfp4_mma.selected(fmt == .nvfp4, try nvfp4_mma.requested());
 
             var router_mod = try C.Module.load(driver, C.kernels.experts);
             errdefer router_mod.unload();
@@ -230,7 +237,7 @@ pub fn Experts(comptime C: type) type {
                 .hist = if (pl.wide) try plan_buf.at(pl.hist) else 0,
             };
 
-            const layers = try a.alloc(LayerBuffers, c.layers);
+            const layers = try a.alloc(LayerBuffers, if (use_mma) 0 else c.layers);
             errdefer a.free(layers);
             var loaded: usize = 0;
             errdefer {
@@ -240,10 +247,12 @@ pub fn Experts(comptime C: type) type {
 
             switch (fmt) {
                 .none => unreachable,
-                .nvfp4 => try loadNvfp4Layers(a, driver, stream, r, c, layers, &loaded, p),
+                .nvfp4 => if (!use_mma) try loadNvfp4Layers(a, driver, stream, r, c, layers, &loaded, p),
                 .fp8_block128 => try loadFp8Layers(a, driver, r, c, layers, &loaded, p),
                 .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => try loadBf16Layers(a, driver, stream, &kernels.bf16, r, c, fmt, layers, &loaded, p),
             }
+            var mma = if (use_mma) try MmaExperts(C).load(a, driver, stream, r, c, try ctx.capability(), sms, rows, tile, p) else null;
+            errdefer if (mma) |*m| m.deinit();
             try g.backend.drain();
 
             return .{
@@ -260,6 +269,7 @@ pub fn Experts(comptime C: type) type {
                 .experts = c.experts,
                 .hidden = c.hidden,
                 .intermediate = c.intermediate,
+                .mma = mma,
             };
         }
 
@@ -503,6 +513,7 @@ pub fn Experts(comptime C: type) type {
         }
 
         pub fn deinit(self: *Self) void {
+            if (self.mma) |*m| m.deinit();
             for (self.layers) |*l| l.deinit();
             self.a.free(self.layers);
             self.plan_buf.free();
@@ -521,7 +532,8 @@ pub fn Experts(comptime C: type) type {
 
         pub fn forward(self: *const Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
             const rows = x.rows;
-            if (rows == 0 or rows > self.max_rows or layer >= self.layers.len) return error.Qwen4RouterShape;
+            const depth = if (self.mma) |*m| m.layers.len else self.layers.len;
+            if (rows == 0 or rows > self.max_rows or layer >= depth) return error.Qwen4RouterShape;
             const width = self.hidden;
             const top = moe.top;
             const pairs = try std.math.mul(usize, rows, top);
@@ -535,14 +547,16 @@ pub fn Experts(comptime C: type) type {
             const out_experts = try routing.bind(expert_out, rows, try std.math.mul(usize, top, width), .bf16);
             const out = try routing.bind(y, rows, width, .bf16);
             const stream = g.backend.stream;
-            const view = self.layers[layer].view;
             const items = C.grouped.maxItems(pairs, self.experts, tile);
             const up_in: C.experts.Rows = .{ .x = in.addr, .stride = width, .slots = top };
             const dn_in: C.experts.Rows = .{ .x = scratch.addr, .stride = self.intermediate, .slots = 0 };
             try routing.dispatchRoute(C, self.route_fn, stream, scores, ids, w, rows);
             try self.router.route(stream, ids.addr, pairs, self.experts, tile, self.plan);
-            try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, tile, -1);
-            try self.grouped().decode(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, tile, -1);
+            if (self.mma) |*m| try m.run(stream, layer, in.addr, rows, scratch.addr, out_experts.addr, self.plan, items, pairs) else {
+                const view = self.layers[layer].view;
+                try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, tile, -1);
+                try self.grouped().decode(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, tile, -1);
+            }
             try routing.dispatchMix(C, self.mix_fn, stream, out_experts, w, residual, gate, out, rows, width);
         }
     };
