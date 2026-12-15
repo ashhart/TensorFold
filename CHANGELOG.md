@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM Metal forced-close ring handle drain (fixes #8073):** Reads replaced queued draw handles when `thinking_budget` or `--loop-guard` injects a forced close token, preventing HTTP 500 `HandleOutOfStep` ~64 tokens after the cut.
+
 - **Flash Next CUDA contiguous KV cache pooling (#8066):** Packs per-layer KV, indexer-key, and pooled-key caches into a single 256-byte-aligned block managed by a best-fit `Parts.kvs` pool, eliminating repeated `cuMemAlloc`/`cuMemFree` overhead on warm lane reuse (verified bit-exact on GB10, +1.1%–1.8% decode at 16K).
 
 - core(lane_host): batch per-round decoded status delivery (#8062). Thanks to @jayleaton.
