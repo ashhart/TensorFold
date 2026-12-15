@@ -7,7 +7,7 @@ const C = struct {
     pub const Module = struct { d: *const Driver };
     pub const DeviceBuffer = struct { d: *const Driver, ptr: u64, len: usize };
     pub const Stream = struct { d: *const Driver, log: *Log };
-    pub const Function = enum { sum, norm, mix, act, activation, pointwise, dense, wide, narrow, tiny, bf16_m1, fp8_m1, scalar };
+    pub const Function = enum { sum, norm, mix, act, activation, pointwise, dense, wide, narrow, tiny, bf16_m1, fp8_m1, scalar, prepare, recur, finish };
     const Grid = struct { x: u32, y: u32 = 1, z: u32 = 1 };
     pub const Config = struct { grid: Grid, block: Grid };
     pub const Args = struct {
@@ -28,7 +28,18 @@ const C = struct {
             s.log.last = f;
             s.log.grid_x = conf.grid.x;
             s.log.grid_y = conf.grid.y;
-            if (f == .bf16_m1 or f == .fp8_m1 or f == .scalar) {
+            if (f == .prepare or f == .recur or f == .finish) {
+                try t.expectEqual(([_]Function{ .prepare, .recur, .finish })[s.log.n % 3], f);
+                try t.expectEqual(@as(usize, if (f == .recur) 5 else 9), a.n);
+                try t.expectEqual(@as(u32, if (f == .recur) 64 else 128), conf.block.x);
+                const grid = switch (f) {
+                    .prepare => a.values[6] * 9 / 4,
+                    .recur => 512,
+                    .finish => a.values[5] * 32,
+                    else => unreachable,
+                };
+                try t.expectEqual(grid, conf.grid.x);
+            } else if (f == .bf16_m1 or f == .fp8_m1 or f == .scalar) {
                 try t.expectEqual(128, conf.block.x);
                 try t.expectEqual(1, conf.grid.y);
                 try t.expectEqual(7, a.n);
@@ -241,4 +252,53 @@ test "Qwen4 lanes: CUDA prompt writes packed projections in one launch through t
         try t.expectEqual(x.buffer.ptr + x.offset, log.args[0].values[0]);
         try t.expectEqual(y.buffer.ptr, log.args[0].values[4]);
     }
+}
+
+test "Qwen4 lanes: CUDA prompt GDN reuses checked scratch across complete and partial strips" {
+    const wide = @import("cuda_gdn_wide.zig");
+    const gdn = @import("cuda_gdn.zig");
+    const f: wide.Kernels(C) = .{ .prepare = .prepare, .recur = .recur, .finish = .finish };
+    var driver: C.Driver = .{};
+    var log: C.Log = .{};
+    const stream: C.Stream = .{ .d = &driver, .log = &log };
+    const Range = core.weight_only.Range;
+    const tmp: Range = .{ .address = 11 << 28, .len = 25427968 };
+    try t.expectEqual(tmp.len, wide.strip * wide.words * 4);
+    var p: gdn.Params = .{ .rows = 2048, .keys = 16, .values = 32, .eps = 1e-6, .gate = .sigmoid, .weight_flags = 11, .final_only = true };
+    var a: [10]Range = undefined;
+    for ([_]usize{ 8, 128, 1016, 1024, 1032, 2048, 8192 }) |rows| {
+        p.rows = rows;
+        const z = try gdn.sizes(p);
+        for (&a, [_]usize{ z.projection, z.conv_state, z.conv_weight, z.state, z.scalar, z.scalar, z.norm, z.output, z.sums, z.snapshots }, 0..) |*r, size, i|
+            r.* = .{ .address = (i + 1) << 28, .len = size };
+        log.n = 0;
+        try t.expect(try f.encode(stream, p, a, tmp));
+        try t.expectEqual(3 * ((rows + 1023) / 1024), log.n);
+        for (0..log.n / 3) |strip| {
+            const r = strip * 1024;
+            const n = @min(1024, rows - r);
+            try t.expectEqualSlices(u64, &.{ a[0].address, a[1].address, a[2].address, a[4].address, a[5].address, tmp.address, n, 11, r }, log.args[3 * strip].values[0..9]);
+            try t.expectEqualSlices(u64, &.{ tmp.address, if (r == 0) a[3].address else a[9].address, a[9].address, a[7].address + r * 8192, n }, log.args[3 * strip + 1].values[0..5]);
+            try t.expectEqualSlices(u64, &.{ a[0].address, a[6].address, a[7].address + r * 8192, a[8].address + r * 512, @as(u32, @bitCast(p.eps)), n, 1, 11, r }, log.args[3 * strip + 2].values[0..9]);
+        }
+    }
+    log.n = 0;
+    try t.expect(!try f.encode(stream, p, a, .{ .address = tmp.address, .len = tmp.len - 1 }));
+    try t.expect(!try f.encode(stream, p, a, .{ .address = tmp.address + 4, .len = tmp.len }));
+    try t.expectError(error.Qwen4GdnAlias, f.encode(stream, p, a, .{ .address = a[7].address, .len = tmp.len }));
+    a[3].address += 4;
+    try t.expect(!try f.encode(stream, p, a, tmp));
+    a[3].address -= 4;
+    a[9].len -= 1;
+    try t.expectError(error.Qwen4GdnBuffer, f.encode(stream, p, a, tmp));
+    a[9].len += 1;
+    p.rows = 129;
+    try t.expect(!try f.encode(stream, p, a, tmp));
+    p.rows = 128;
+    p.keys = 8;
+    try t.expect(!try f.encode(stream, p, a, tmp));
+    p.keys = 16;
+    p.final_only = false;
+    try t.expect(!try f.encode(stream, p, a, tmp));
+    try t.expectEqual(0, log.n);
 }

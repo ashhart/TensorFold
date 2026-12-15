@@ -529,6 +529,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
             return StateOps.delta(g, w, state, layer, x, y, sums);
         }
+        pub fn deltaWithScratch(g: *Self, scratch: *Scratch, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
+            return StateOps.deltaWithScratch(g, scratch, w, state, layer, x, y, sums);
+        }
         fn stateView(v: anytype) Tensor {
             return .{ .buffer = v.buffer, .offset = v.offset, .rows = 1, .width = (v.len + 3) / 4, .kind = .f32 };
         }

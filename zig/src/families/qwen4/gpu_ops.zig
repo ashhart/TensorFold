@@ -360,6 +360,11 @@ pub fn Ops(comptime G: type) type {
         pub fn delta(o: *Self, layer: usize, state: anytype, x: Tensor) !Tensor {
             return o.deltaAt(layer, layer, state, x);
         }
+        fn deltaOne(o: *Self, w: Model.Linear, state: anytype, slot: usize, input: Tensor, out: Tensor, sums: Tensor) !void {
+            if (comptime @hasDecl(G, "deltaWithScratch"))
+                return o.gpu.deltaWithScratch(o.scratch, w, state, slot, input, out, sums);
+            return o.gpu.delta(w, state, slot, input, out, sums);
+        }
         pub fn deltaAt(o: *Self, phys_layer: usize, state_slot: usize, state: anytype, x: Tensor) !Tensor {
             const w = switch (o.model.layers[phys_layer].mixer) {
                 .linear => |w| w,
@@ -377,11 +382,11 @@ pub fn Ops(comptime G: type) type {
                     var off: usize = 0;
                     for (segs) |seg| {
                         const n = seg.tokens.len;
-                        try o.gpu.delta(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
+                        try o.deltaOne(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
                         off += n;
                     }
                 }
-            } else try o.gpu.delta(w, state, state_slot, input, out, sums);
+            } else try o.deltaOne(w, state, state_slot, input, out, sums);
             try state.captured(state_slot);
             try o.note(phys_layer, "linear_attn", "gated", out);
             const y = try o.project(w.out, out);

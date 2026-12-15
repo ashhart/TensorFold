@@ -17,6 +17,7 @@ pub fn Kernels(comptime C: type) type {
         experts: C.Module,
         fp8: if (@hasDecl(C, "experts")) C.experts.Fp8Experts else void = undefined,
         gdn: Gdn,
+        wide_gdn: ?@import("cuda_gdn_wide.zig").Kernels(C) = null,
 
         pub fn load(g: anytype) !Self {
             if (g.c.quant.mode != .fp8_block or g.safetensors_moe == null) return error.Qwen4PromptFormat;
@@ -51,6 +52,7 @@ pub fn Kernels(comptime C: type) type {
             }
             var gdn = try Gdn.loadPrompt(driver, images.qwen4_prompt_state);
             errdefer gdn.module.unload();
+            const wide_gdn = try @import("cuda_gdn_wide.zig").Kernels(C).load(ctx, &gdn.module);
             var experts = try C.Module.load(driver, images.q4wide_fp8);
             errdefer experts.unload();
             var fp = moe.kernels.fp8g;
@@ -61,7 +63,7 @@ pub fn Kernels(comptime C: type) type {
                 fp.fns[1][@backingInt(epi)] = f;
                 fp.resident[1][@backingInt(epi)] = active * sms;
             }
-            return .{ .dense = dense, .project = project, .tiles = tiles, .single = single, .scalar = projection.fns[0], .experts = experts, .fp8 = fp, .gdn = gdn };
+            return .{ .dense = dense, .project = project, .tiles = tiles, .single = single, .scalar = projection.fns[0], .experts = experts, .fp8 = fp, .gdn = gdn, .wide_gdn = wide_gdn };
         }
 
         pub fn unload(k: *Self) void {
