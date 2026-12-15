@@ -9,6 +9,13 @@ const B = G.Storage;
 const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
+    pub const Vision = if (@hasDecl(@import("core"), "qwen_vl")) @import("qwen4_cuda_vision.zig").Vision else void;
+    pub fn visionBytes(_: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !u64 {
+        return Vision.planBytes(a, io, dir, hidden, slots, vo, prob);
+    }
+    pub fn openVision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !*Vision {
+        return Vision.open(a, io, &p.storage, dir, hidden, slots, vo, prob);
+    }
     pub const Drawer = F.cuda_draw.Drawer(C, L, B);
     pub const DSpark = @import("qwen4_dspark16.zig");
     pub const DraftKernels = F.cuda_dflash2_kernels.Kernels(C);
@@ -19,10 +26,12 @@ const P = struct {
     driver: C.Driver,
     context: C.Context,
     storage: B,
+    wants_vision: bool,
     pub fn open(a: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
         const p = try a.create(Self);
         errdefer a.destroy(p);
         p.a = a;
+        p.wants_vision = o.vision != null;
         const device = try @import("sys").environment.device(o.device, @import("sys").environment.rawText("TF_CUDA_DEVICE"));
         p.driver = try C.Driver.open();
         errdefer p.driver.close();
@@ -42,8 +51,9 @@ const P = struct {
     pub fn decisionBytes(a: std.mem.Allocator, io: std.Io, o: Api.Open, cap: usize, uses_tfp6: bool) !u64 {
         const path = try std.fs.path.join(a, &.{ o.dir, "joint_head_config.json" });
         defer a.free(path);
-        std.Io.Dir.cwd().access(io, path, .{}) catch |err| return if (err == error.FileNotFound) 0 else err;
-        if (o.drafts or o.lanes != 1 or o.vision != null) return error.Clef2NeedsOneTextLaneWithoutDrafts;
+        std.Io.Dir.cwd().access(io, path, .{}) catch |err| return if (err == error.FileNotFound and o.vision == null) 0 else err;
+        if (o.drafts or o.lanes != 1) return error.Clef2NeedsOneLaneWithoutDrafts;
+        if (o.vision != null and uses_tfp6) return error.Clef2VisionRequiresBf16;
         var why: schema.Problem = .{};
         var hd = try schema.load.open(a, io, o.dir, &why);
         defer hd.close(io);
@@ -64,9 +74,12 @@ const P = struct {
         fn from(ctx: *anyopaque) *Joint {
             return @ptrCast(@alignCast(ctx));
         }
-        fn begin(ctx: *anyopaque, spec: *const L.readout.Spec, ids: []const u32, rows_out: *?*const Engine.Tensor) anyerror!*anyopaque {
+        fn begin(ctx: *anyopaque, spec: *const L.readout.Spec, ids: []const u32, vision: ?Engine.State.Vision, rows_out: *?*const Engine.Tensor) anyerror!*anyopaque {
             const j = from(ctx);
-            if (j.precision) |*v| try v.run(ids);
+            if (vision) |frame| {
+                const v = if (j.precision) |*prec| prec else return error.Clef2VisionRequiresBf16;
+                try v.runVision(ids, frame);
+            } else if (j.precision) |*v| try v.run(ids);
             errdefer if (j.precision) |*v| v.release();
             const state = try JS.state.open(j.head, .{ .question_spans = spec.question_spans, .question_types = spec.question_types, .option_spans = spec.option_spans, .option_question = spec.option_question, .prompt = ids }, j.stream);
             if (j.precision) |*v| {
@@ -122,6 +135,7 @@ const P = struct {
             precision = try Precision.init(path, e);
         }
         errdefer if (precision) |*v| v.deinit();
+        if (p.wants_vision and (precision == null or !precision.?.supportsVision())) return error.Clef2VisionLibraryRequired;
         const j = try a.create(Joint);
         errdefer a.destroy(j);
         var w = try JS.weights.Weights.upload(a, &p.driver, &hd.file, &hd.weights);
@@ -133,7 +147,7 @@ const P = struct {
         if (j.precision != null) {
             std.log.info("Clef-2 BF16 full-record CUDA", .{});
         }
-        adapter.joint = .{ .ptr = j, .info = .{ .max_rows = @intCast(b.rows), .max_questions = @intCast(b.questions), .max_options = @intCast(b.options) }, .open = Joint.begin, .consume = Joint.consume, .finish = Joint.finish, .close = Joint.release, .deinit = Joint.deinit };
+        adapter.joint = .{ .ptr = j, .info = .{ .vision = p.wants_vision, .max_rows = @intCast(b.rows), .max_questions = @intCast(b.questions), .max_options = @intCast(b.options) }, .open = Joint.begin, .consume = Joint.consume, .finish = Joint.finish, .close = Joint.release, .deinit = Joint.deinit };
     }
     pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
         if (c.experts > 0) {
@@ -212,7 +226,17 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
-    if (F.native_host.refusal(o)) |why| {
+    var base = o;
+    if (o.vision != null and P.Vision != void) {
+        const config = try std.fs.path.join(gpa, &.{ o.dir, "joint_head_config.json" });
+        defer gpa.free(config);
+        std.Io.Dir.cwd().access(io, config, .{}) catch {
+            problem.* = "Qwen4 CUDA: --vision requires a Clef-2 BF16 decision checkpoint";
+            return null;
+        };
+        base.vision = null;
+    }
+    if (F.native_host.refusal(base)) |why| {
         problem.* = why;
         return null;
     }
