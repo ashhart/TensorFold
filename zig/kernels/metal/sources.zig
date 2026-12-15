@@ -337,7 +337,7 @@ pub const minimax_m3_index_nax = @embedFile("minimax_m3/index_nax.metal");
 /// Flint's glue at the reference's rounding points: embed, norms, q/k rotation, SwiGLU, residual and MoE adds.
 pub const flint_glue = @embedFile("flint/glue.metal");
 /// Flint's attention on the tensor units: prompt tiles, decode partials and their merge, with sinks.
-pub const flint_attention_nax = @embedFile("flint/attention_nax.metal");
+pub const flint_attention_nax = "#define TF_PROMPT_ATTENTION fl_prompt_attention\n#define TF_SINKS 1\n" ++ prompt_attention_nax;
 /// Step-5's sparse indexer (summaries, scores, top-k) and its sliding, sparse and dense attention.
 pub const step5_sparse = @embedFile("step5/sparse.metal");
 /// Step-5's prompt attention on the tensor units (a KV group's 16 heads one operand; nax.h inlined at load).
@@ -364,7 +364,7 @@ pub const ricursive_glue = @embedFile("ricursive/glue.metal");
 pub const ricursive_fp4 = @embedFile("ricursive/fp4.metal");
 pub const ricursive_fp4_gemm = gemm_nax ++ @embedFile("ricursive/fp4_gemm.metal");
 /// Ripple's prompt attention on the tensor units (llama's kernel over a window, keys in a ring; nax.h inlined at load).
-pub const ricursive_attention_nax = @embedFile("ricursive/attention_nax.metal");
+pub const ricursive_attention_nax = "#define TF_PROMPT_ATTENTION rc_prompt_attention\n#define TF_RUNTIME_WINDOW 1\n" ++ prompt_attention_nax;
 /// Ripple's DFlash2 drafter (norms, head prep, K-tap block convolution, block attention, selector) and its taps.
 pub const ricursive_dflash2 = df_norm ++ @embedFile("ricursive/dflash2.metal");
 /// The kernel contract's planted controls: one kernel breaking each gate (zig/tests/contract/).
