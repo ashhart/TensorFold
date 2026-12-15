@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **vulkan_tf parallel C ABI null guards:** Match the nullable `vktf_stream_parallel` C ABI and verify null-list/null-entry refusal through the exported symbol.
+
 - **mlx_tf checked layout arithmetic:** Prevent `usize` overflow in prefill, GDN, and MoE scratch layout sizing.
 
 - **vulkan_tf TGA palette stride:** Read 15-bit TGA color-map entries at their exact 2-byte stride.
