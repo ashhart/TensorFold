@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan GDN split subgroup reduction (Fixes #8082):** Fold `gdn_split`'s row-norm tree per subgroup and remove the 11-barrier shared tree. Thanks to @joshuaswarren.
+
 - **Standalone Vulkan engine hardening:** Release TFQ shard mappings and enumerated names cleanly on load failure.
 
 - **Standalone MLX engine hardening:** Guard empty sampler draws and non-finite probability normalization.
