@@ -170,6 +170,35 @@ pub fn warm(self: *Metal) !void {
         self.costs[rows - 1] = .{ .width = @intCast(rows), .ms = ms };
     }
     self.timed = st.window_rows;
+    self.shared_timed = 0;
+    if (self.options.streams > 1) {
+        var caches: [4]st.Cache = undefined;
+        var made: usize = 0;
+        defer for (caches[0..made]) |*c| c.deinit();
+        for (&caches) |*c| {
+            c.* = try st.Cache.initForRing(self.model.device, 64, &self.model.weight_plan, self.model.slidingRing());
+            made += 1;
+        }
+        for (be_base.shared_widths) |rows| {
+            if (rows > st.batch_rows) continue;
+            const seg_rows = rows / 4;
+            const segs = [_]fwd.Segment{
+                .{ .cache = &caches[0], .rows = seg_rows },
+                .{ .cache = &caches[1], .rows = seg_rows },
+                .{ .cache = &caches[2], .rows = seg_rows },
+                .{ .cache = &caches[3], .rows = seg_rows },
+            };
+            var ms: f64 = 0;
+            for (0..2) |attempt| {
+                for (&caches) |*c| c.len = 0;
+                const t0 = now();
+                try fwd.runShared(self.model, &self.scratch, &segs, ids[0..rows], .{ .all = true });
+                if (attempt == 1) ms = now() - t0;
+            }
+            self.shared[self.shared_timed] = .{ .width = @intCast(rows), .ms = ms };
+            self.shared_timed += 1;
+        }
+    }
 }
 
 pub fn now() f64 {

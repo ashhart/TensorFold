@@ -76,6 +76,7 @@ pub fn validateTaps(c: *const cfg.Config, taps: []const u32) !void {
 
 /// Drafts a stream of a shared round takes at most: four streams' rows then fill one window's 16.
 pub const shared_drafts = 3;
+pub const shared_widths = [_]usize{ 4, 8, 12, 16, 24, 32, 48, 64 };
 
 pub const Metal = struct {
     gpa: std.mem.Allocator,
@@ -98,6 +99,9 @@ pub const Metal = struct {
     /// A forward's ms by window width, timed by `warm`: the depth rule prices a lone stream's drafts with them.
     costs: [st.window_rows]lanes.config.Cost = undefined,
     timed: usize = 0,
+    /// Four-stream shared forward ms by total row width, timed by `warm` when multiple streams are admitted.
+    shared: [shared_widths.len]lanes.config.Cost = undefined,
+    shared_timed: usize = 0,
     prefill_warm_drafter: bool = false,
     tap_gen: u64 = 0,
     drafter: ?Drafter = null,
@@ -172,8 +176,9 @@ pub const Metal = struct {
             .streams_exact = self.options.streams > 1,
             .window_costs = self.costs[0..self.timed],
             .window_costs_lone = true,
-            // Only lone windows are timed. Shared rounds can verify copies but cannot price head drafts.
-            .shared_heads = false,
+            .shared_costs = self.shared[0..self.shared_timed],
+            // Shared rounds draft heads only when shared forward widths were timed (fail-closed otherwise).
+            .shared_heads = self.options.streams <= 1 or self.shared_timed > 0,
             .shared_drafts = self.options.profile.shared_drafts,
             .copy_drafts = true,
         };
