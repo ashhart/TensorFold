@@ -26,14 +26,15 @@ def find() -> str | None:
 
     for p in (os.environ.get("TOOL_EVAL_BENCH"), shutil.which("tool-eval-bench"),
               *(os.path.expanduser(c) for c in CANDIDATES)):
-        if p and os.access(p, os.X_OK):
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
             return p
     return None
 
 
 def install(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict:
 
-    uv = shutil.which("uv") or next((p for p in (os.path.expanduser(c) for c in UV_CANDIDATES) if os.access(p, os.X_OK)), None)
+    uv = shutil.which("uv") or next((p for p in map(os.path.expanduser, UV_CANDIDATES)
+                                   if os.path.isfile(p) and os.access(p, os.X_OK)), None)
     if uv is None:
         raise RuntimeError("uv is needed to install it and is not on this machine: see https://docs.astral.sh/uv/, "
                            "then try again")
