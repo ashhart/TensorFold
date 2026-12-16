@@ -10,6 +10,7 @@ const ForwardVision = *const fn (Handle, [*]const u32, i64, *u64, ?*anyopaque, u
 const Abi = *const fn () callconv(.c) u32;
 const Configure = *const fn (Handle, u32) callconv(.c) c_int;
 const Copies = *const fn (Handle) callconv(.c) u32;
+const Split = *const fn (Handle, c_int, c_int, *const anyopaque, ?*anyopaque) callconv(.c) c_int;
 
 /// The opt-in fast tier's switches as the library's bits; all off keeps the exact path.
 pub fn fastBits() !u32 {
@@ -158,6 +159,11 @@ pub const Precision = struct {
         self.drop(self.ctx);
         if (linux) self.lib.close();
         self.* = undefined;
+    }
+    /// Two or four ranks (`clef_ranks.zig`): each forward runs this rank's share and gathers rows through `gather`.
+    pub fn split(self: *Precision, rank: u32, world: u32, gather: *const anyopaque, ctx: *anyopaque) !void {
+        const f = self.lib.lookup(Split, "clef_split") orelse return error.IncompatibleClefPrecision;
+        if (f(self.ctx, @intCast(rank), @intCast(world), gather, ctx) != 0) return error.PrecisionSplitFailed;
     }
     pub fn release(self: *Precision) void {
         self.clear(self.ctx);
