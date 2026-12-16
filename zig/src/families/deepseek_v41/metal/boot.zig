@@ -325,11 +325,34 @@ fn tokenMapBytes(a: Allocator, io: std.Io, dir: []const u8, rows_dir: []const u8
     };
 }
 
-test "engram map (TF_DSV41_ENGRAM_DIR) alone resolves the map" {
+const TestEnv = struct {
+    name: [*:0]const u8,
+    saved: ?[:0]u8,
+
+    fn save(name: [*:0]const u8, current: ?[:0]const u8) !TestEnv {
+        return .{ .name = name, .saved = if (current) |v|
+            try std.testing.allocator.dupeSentinel(u8, v, 0)
+        else
+            null };
+    }
+
+    fn restore(self: TestEnv) void {
+        const env = @import("sys").env;
+        const rc = if (self.saved) |v| env.setenv(self.name, v.ptr, 1) else env.unsetenv(self.name);
+        std.debug.assert(rc == 0);
+        if (self.saved) |v| std.testing.allocator.free(v);
+    }
+};
+
+fn tokenMapFromRows() !void {
     const t = std.testing;
     const a = t.allocator;
     const io = t.io;
     const env = @import("sys").env;
+    const assets_before = try TestEnv.save("TF_DSV41_ASSETS", environment.Process.get(.{}, "TF_DSV41_ASSETS"));
+    defer assets_before.restore();
+    const rows_before = try TestEnv.save("TF_DSV41_ENGRAM_DIR", environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"));
+    defer rows_before.restore();
     var checkpoint = t.tmpDir(.{});
     defer checkpoint.cleanup();
     var rows = t.tmpDir(.{});
@@ -342,14 +365,13 @@ test "engram map (TF_DSV41_ENGRAM_DIR) alone resolves the map" {
     defer a.free(map_abs);
     const written = "DSENGR01-test-token-map";
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = map_abs, .data = written });
-    _ = env.unsetenv("TF_DSV41_ASSETS");
+    try t.expectEqual(@as(c_int, 0), env.unsetenv("TF_DSV41_ASSETS"));
     var rows_buf: [std.fs.max_path_bytes]u8 = undefined;
     try t.expect(rows_dir.len < rows_buf.len);
     @memcpy(rows_buf[0..rows_dir.len], rows_dir);
     rows_buf[rows_dir.len] = 0;
     const rows_z: [:0]const u8 = rows_buf[0..rows_dir.len :0];
-    _ = env.setenv("TF_DSV41_ENGRAM_DIR", rows_z.ptr, 1);
-    defer _ = env.unsetenv("TF_DSV41_ENGRAM_DIR");
+    try t.expectEqual(@as(c_int, 0), env.setenv("TF_DSV41_ENGRAM_DIR", rows_z.ptr, 1));
     const resolved = try resolveRowsDir(a, ck_dir, null, "");
     defer a.free(resolved);
     try t.expectEqualStrings(rows_dir, resolved);
@@ -358,4 +380,22 @@ test "engram map (TF_DSV41_ENGRAM_DIR) alone resolves the map" {
     const bytes = try tokenMapBytes(a, io, ck_dir, resolved, assets);
     defer a.free(bytes);
     try t.expectEqualStrings(written, bytes);
+}
+
+test "engram map (TF_DSV41_ENGRAM_DIR) alone resolves the map and restores both variables" {
+    const sys = @import("sys");
+    const assets_before = try TestEnv.save("TF_DSV41_ASSETS", environment.Process.get(.{}, "TF_DSV41_ASSETS"));
+    defer assets_before.restore();
+    const rows_before = try TestEnv.save("TF_DSV41_ENGRAM_DIR", environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"));
+    defer rows_before.restore();
+    const values = [_]?[:0]const u8{ null, "", "original-directory" };
+    for (values) |assets| for (values) |rows| {
+        inline for (.{ .{ "TF_DSV41_ASSETS", assets }, .{ "TF_DSV41_ENGRAM_DIR", rows } }) |entry| {
+            const rc = if (entry[1]) |v| sys.env.setenv(entry[0], v.ptr, 1) else sys.env.unsetenv(entry[0]);
+            try std.testing.expectEqual(@as(c_int, 0), rc);
+        }
+        try tokenMapFromRows();
+        try std.testing.expectEqualDeep(assets, environment.Process.get(.{}, "TF_DSV41_ASSETS"));
+        try std.testing.expectEqualDeep(rows, environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"));
+    };
 }
