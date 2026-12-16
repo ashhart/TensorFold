@@ -16,15 +16,10 @@ __device__ __forceinline__ void quant_row(float x, int d, unsigned char* q, floa
     for (int w = 1; w < WIDTH / 32; w++) amax = fmaxf(amax, red[w]);
     __syncthreads();
     float inv = amax > 0.0f ? __fdiv_rn(448.0f, amax) : 1.0f;
-    float scale = 1.0f;
-    if constexpr (FINITE_SCALE) {
-        scale = amax > 0.0f ? __fdiv_rn(amax, 448.0f) : 1.0f;
-        if (scale < 0x1p-126f) { scale = 0x1p-126f; inv = __fdiv_rn(1.0f, scale); }
-    }
+    float scale = amax > 0.0f ? __fdiv_rn(amax, 448.0f) : 1.0f;
+    // below 448 / FLT_MAX, inv is inf and a zero's 0 * inf a NaN code: such a row takes the finite scale (#7688)
+    if (FINITE_SCALE ? scale < 0x1p-126f : isinf(inv)) { scale = 0x1p-126f; inv = __fdiv_rn(1.0f, scale); }
     q[d] = __nv_cvt_float_to_fp8(__fmul_rn(x, inv), __NV_SATFINITE, __NV_E4M3);
-    if (d == 0) {
-        if constexpr (FINITE_SCALE) *s = scale;
-        else *s = amax > 0.0f ? __fdiv_rn(amax, 448.0f) : 1.0f;
-    }
+    if (d == 0) *s = scale;
 }
 }  // namespace tf_kv_fp8
