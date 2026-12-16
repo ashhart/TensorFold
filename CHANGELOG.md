@@ -20,22 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- Preserved OutOfMemory error mapping in Vulkan engine C API image encoding.
-
-
-
-- Fixed desktop work pane resize drag cleanup on cancel, blur, or unmount.
-
-- Fixed desktop artifact preview race on rapid selection, close, or thread switches.
-
-
-
-- Validated image embedding rows against placeholder token counts in Vulkan engine prefill.
-
-- Fixed Vulkan engine SSE UTF-8 streaming flush and sink failure latching.
-
-- Replaced unsupported window.prompt in desktop Git tools with an inline commit message form.
-
 - Fixed Vulkan engine BF16 vision conversion to preserve NaN values without rounding to infinity.
 
 - Fixed Vulkan engine dense TFQ store publication ordering on OOM.
