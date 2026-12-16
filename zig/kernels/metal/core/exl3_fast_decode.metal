@@ -155,24 +155,43 @@ inline void tf_dec_body(const device ushort* x, const device ushort* su, const d
     const uint bb0 = hb << 3u, bb1 = bb0 + 8u;
     uint p0 = 0u, p1 = 0u, p2 = 0u;
     tf_dec_load<H, Aligned4>(base_n + ulong(bb0) * a.tile_k_stride, walk, p0, p1, p2);
-    for (uint bb = bb0; bb < bb1; ++bb) {
-      const uint w0 = p0, w1 = p1, w2 = p2;
-      if (bb + 1u < bb1) tf_dec_load<H, Aligned4>(base_n + ulong(bb + 1u) * a.tile_k_stride, walk, p0, p1, p2);
-      uint c0, c1; tf_dec_funnel<H>(w0, w1, w2, walk, c0, c1);
-      const uint xb = (bb & 7u) << 4u;
+    for (uint bb = bb0; bb < bb1; bb += 2u) {
+      const uint a_w0 = p0, a_w1 = p1, a_w2 = p2;
+      uint b_w0 = 0u, b_w1 = 0u, b_w2 = 0u;
+      tf_dec_load<H, Aligned4>(base_n + ulong(bb + 1u) * a.tile_k_stride, walk, b_w0, b_w1, b_w2);
+      if (bb + 2u < bb1) tf_dec_load<H, Aligned4>(base_n + ulong(bb + 2u) * a.tile_k_stride, walk, p0, p1, p2);
+      uint a_c0, a_c1, b_c0, b_c1;
+      tf_dec_funnel<H>(a_w0, a_w1, a_w2, walk, a_c0, a_c1);
+      tf_dec_funnel<H>(b_w0, b_w1, b_w2, walk, b_c0, b_c1);
+      const float2 a_w01 = float2(tf_dec_mul1_pair(tf_dec_state<S, 0>(a_c0, a_c1), tf_dec_state<S, 4>(a_c0, a_c1)));
+      const float2 a_w23 = float2(tf_dec_mul1_pair(tf_dec_state<S, 1>(a_c0, a_c1), tf_dec_state<S, 5>(a_c0, a_c1)));
+      const float2 a_w45 = float2(tf_dec_mul1_pair(tf_dec_state<S, 2>(a_c0, a_c1), tf_dec_state<S, 6>(a_c0, a_c1)));
+      const float2 a_w67 = float2(tf_dec_mul1_pair(tf_dec_state<S, 3>(a_c0, a_c1), tf_dec_state<S, 7>(a_c0, a_c1)));
+      const float2 b_w01 = float2(tf_dec_mul1_pair(tf_dec_state<S, 0>(b_c0, b_c1), tf_dec_state<S, 4>(b_c0, b_c1)));
+      const float2 b_w23 = float2(tf_dec_mul1_pair(tf_dec_state<S, 1>(b_c0, b_c1), tf_dec_state<S, 5>(b_c0, b_c1)));
+      const float2 b_w45 = float2(tf_dec_mul1_pair(tf_dec_state<S, 2>(b_c0, b_c1), tf_dec_state<S, 6>(b_c0, b_c1)));
+      const float2 b_w67 = float2(tf_dec_mul1_pair(tf_dec_state<S, 3>(b_c0, b_c1), tf_dec_state<S, 7>(b_c0, b_c1)));
+      const uint a_xb = (bb & 7u) << 4u, b_xb = ((bb + 1u) & 7u) << 4u;
       for (uint r = 0; r < R; ++r) {
         if (row0 + r < a.rows) {
-          const threadgroup half* xr = x_rot + (sg * R + r) * 128u + xb + xoff;
+          const threadgroup half* xr = x_rot + (sg * R + r) * 128u + a_xb + xoff;
           const half2 xa = *(const threadgroup half2*)xr;
           const half2 xh = *(const threadgroup half2*)(xr + 8u);
-          const float2 w01 = float2(tf_dec_mul1_pair(tf_dec_state<S, 0>(c0, c1), tf_dec_state<S, 4>(c0, c1)));
-          const float2 w23 = float2(tf_dec_mul1_pair(tf_dec_state<S, 1>(c0, c1), tf_dec_state<S, 5>(c0, c1)));
-          const float2 w45 = float2(tf_dec_mul1_pair(tf_dec_state<S, 2>(c0, c1), tf_dec_state<S, 6>(c0, c1)));
-          const float2 w67 = float2(tf_dec_mul1_pair(tf_dec_state<S, 3>(c0, c1), tf_dec_state<S, 7>(c0, c1)));
-          tf_dec_tsum(a0[r], l0[r], float2(float(xa.x)) * w01);
-          tf_dec_tsum(a1[r], l1[r], float2(float(xa.y)) * w23);
-          tf_dec_tsum(a2[r], l2[r], float2(float(xh.x)) * w45);
-          tf_dec_tsum(a3[r], l3[r], float2(float(xh.y)) * w67);
+          tf_dec_tsum(a0[r], l0[r], float2(float(xa.x)) * a_w01);
+          tf_dec_tsum(a1[r], l1[r], float2(float(xa.y)) * a_w23);
+          tf_dec_tsum(a2[r], l2[r], float2(float(xh.x)) * a_w45);
+          tf_dec_tsum(a3[r], l3[r], float2(float(xh.y)) * a_w67);
+        }
+      }
+      for (uint r = 0; r < R; ++r) {
+        if (row0 + r < a.rows) {
+          const threadgroup half* xr = x_rot + (sg * R + r) * 128u + b_xb + xoff;
+          const half2 xa = *(const threadgroup half2*)xr;
+          const half2 xh = *(const threadgroup half2*)(xr + 8u);
+          tf_dec_tsum(a0[r], l0[r], float2(float(xa.x)) * b_w01);
+          tf_dec_tsum(a1[r], l1[r], float2(float(xa.y)) * b_w23);
+          tf_dec_tsum(a2[r], l2[r], float2(float(xh.x)) * b_w45);
+          tf_dec_tsum(a3[r], l3[r], float2(float(xh.y)) * b_w67);
         }
       }
     }
