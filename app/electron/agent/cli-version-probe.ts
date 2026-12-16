@@ -15,12 +15,15 @@ const DETAIL_MAX = 120
 const VERSION_MAX = 120
 
 const lines = (text: string) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+// The home path only counts where a path segment ends (either separator), so /srv/al does not shorten /srv/alice.
+const PATH_END = String.raw`(?=$|[/\\\s'"\`)\]}>,;:]|\.(?:\s|$))`
 
 /** One short line for the UI: the home path becomes ~, whitespace collapses, long text ends in an ellipsis. */
 export function shortProblem(text: string, home = ''): string {
   let line = lines(text)[0] ?? ''
-  const root = home.replace(/\/+$/, '')
-  if (root.length > 1) line = line.split(root).join('~')
+  const root = home.replace(/[\\/]+$/, '')
+  if (root.length > 1) line = line.replace(new RegExp(escapeRe(root) + PATH_END, 'g'), '~')
   line = line.replace(/\s+/g, ' ')
   return line.length > DETAIL_MAX ? `${line.slice(0, DETAIL_MAX - 1).trimEnd()}…` : line
 }
