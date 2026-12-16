@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): keep a non-streamed reply valid UTF-8 when max_tokens cuts a character.
+
 - Qwen3.5 CUDA: validate dense FITQ projection and embedding layouts in the dry-run host contract (Refs #7489).
 
 - fix(mlx_tf): refuse vision patch-embed weights whose shape disagrees with the config.
