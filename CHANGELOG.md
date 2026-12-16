@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: read a download's status without adding it to the
+
 - web: refuse checks for a living copy that does not exist
 
 - web: refuse true and fractions as a Myelin Hive kernel id
