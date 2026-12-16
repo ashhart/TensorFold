@@ -30,6 +30,14 @@ async def _body(request: Request) -> Any:
         raise HTTPException(400, "the body is not JSON") from exc
 
 
+def _kernel_id(value: object) -> int:
+    """A kernel's id, 0 when not given; int() would read true and 1.5 as kernel 1, so they are refused."""
+
+    if value is True or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError(f"{value!r} is not a whole number")
+    return int(value or 0)
+
+
 def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> MyelinHive:
     hive = MyelinHive(
         settings_mod.config_dir() / "myelin_hive.json",
@@ -65,8 +73,7 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> Mye
         if body.get("all"):
             return await asyncio.to_thread(hive.publish_all_winners)
         try:
-            sid = int(body.get("shape_id") or 0)
-            oid = int(body.get("open_id") or 0)
+            sid, oid = _kernel_id(body.get("shape_id")), _kernel_id(body.get("open_id"))
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "shape_id and open_id must be whole numbers"}
         if sid <= 0 and oid <= 0:
