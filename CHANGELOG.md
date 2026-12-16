@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop webhook settings so completing a save only closes the submitted draft object.
+
 - Fixed mlx_tf weight packer to validate raw tensor rank, shape, scalar dtype, and payload byte size.
 
 - Fixed vulkan_tf timestamp range read to guard out-of-pool start indices against underflow.
