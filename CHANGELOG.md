@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse symlinked instance lock files
+
 - web: tolerate unusable health numbers
 
 - tools/lfm3/synthetic_image: guard JSON depth, uint32 encoding, pin validation, and atomic writes
