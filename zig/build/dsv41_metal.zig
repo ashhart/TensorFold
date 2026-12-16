@@ -64,11 +64,19 @@ pub fn hostSteps(b: *std.Build) void {
         metal.linkFramework("Foundation", .{});
         metal.linkFramework("IOSurface", .{});
         metal.linkSystemLibrary("objc", .{});
+    } else {
+        metal.addCSourceFile(.{ .file = b.path("zig/tests/dsv41_metal_host_objc.c"), .flags = &.{} });
     }
     const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-profile-empty.zig", "pub const bytes = \"\";\n") });
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
+    if (b.graph.host.result.os.tag != .macos) {
+        const host_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
+        b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal package host checks without a device").dependOn(&host_run.step);
+        const published = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"published admission:"} }));
+        b.step("test-dsv41-published-host", "Published EXL3/FP8 metadata admission and refusals").dependOn(&published.step);
+    }
     const prompt_calls = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "EXL3 exact prompt caller:", "EXL3 scratch caps" } }));
     prompt_calls.has_side_effects = true;
     b.step("test-dsv41-exl3-prompt-host", "Production exact-expert prompt Calls and separate dense/head scratch caps").dependOn(&prompt_calls.step);
