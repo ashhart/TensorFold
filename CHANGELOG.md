@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - deepseek_v41: DREM draft-row masking contract, opt-in and off by default (Refs #7504) (#9004)
 
-- cluster-node: let a timed-out native stop be retried (#9215)
-
-- workspace: refuse Git pathspec magic in selected workspace paths (#9214)
-
 - visualize: leave null grid slots to the automatic layout (#9204)
 
 - Require observed reasoning for helpers that request it (#9203)
