@@ -1,4 +1,4 @@
-//! Opt-in reasoning_effort "auto" and a two-stage thinking landing: the contract a backend arms, wired to nothing yet.
+//! Opt-in reasoning_effort "auto" and a two-stage thinking landing: the contract a stream arms (landing.zig).
 const std = @import("std");
 
 pub const Error = error{
