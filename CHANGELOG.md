@@ -30,8 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - rooms: link RE: #<id> replies for every verb (#9169)
 
-- **Qwen4 Metal MTP prompt-cache resume (Fixes #7212):** Preserves MTP head rows across prompt-cache snapshots so MTP drafting stays active after cache resumes, with clean preflight/catch-up failure separation.
-
 - bench_burst_client: handle compact SSE framing and null optional fields (#9187)
 
 - Fixed shared-row reciprocal overflow in Flash Next CUDA FP8 KV quantization (Refs #7688).
