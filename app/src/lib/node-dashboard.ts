@@ -6,6 +6,7 @@
 
 import type { CliToolStatus, PersistedProviderStatus, Provider, RemoteControlWorkSnapshot, TokenUsageSnapshot } from './types'
 import type { TerminalActivitySummary } from './terminal-sessions'
+import { codexResetsAtMs } from './provider-status'
 
 export type NodeKind = 'local' | 'orchestrator' | 'cloud-provider' | 'cli-subscription'
 export type NodeHealth = 'online' | 'degraded' | 'offline' | 'unknown'
@@ -221,9 +222,9 @@ function rateWindowsExhausted(raw: unknown, updatedAt: number, now: number): boo
   return candidates.some((window) => {
     const record = window as { usedPercent?: unknown; used_percent?: unknown; resetsAt?: unknown } | null
     const percent = record?.usedPercent ?? record?.used_percent
-    const resetsAt = record?.resetsAt
+    const resetsAt = codexResetsAtMs(record?.resetsAt)
     // A window that reset after the snapshot was taken is no longer exhausted, however long ago that snapshot is.
-    if (typeof resetsAt === 'number' && resetsAt > updatedAt && resetsAt <= now) return false
+    if (resetsAt != null && resetsAt > updatedAt && resetsAt <= now) return false
     return typeof percent === 'number' && percent >= 100
   })
 }
