@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Validated Hy4-flash `engram_pad_id` against vocabulary and `u32` bounds before narrowing.
+
 - Added Day-0 contract and parser foundation for FLUX.3 Klein and Qwen Image 2.1 text-to-image models.
 
 - Fixed shared-row reciprocal overflow in Flash Next CUDA FP8 KV quantization (Refs #7688).
