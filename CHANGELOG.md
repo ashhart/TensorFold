@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- shared: refuse model profile saves that exceed storage capacity (#8937)
+
 
 
 
