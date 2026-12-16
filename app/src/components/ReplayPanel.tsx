@@ -20,32 +20,37 @@ export function ReplayPanel() {
   const [launching, setLaunching] = useState(false)
   const launchInFlight = useRef(false)
   const openCycle = useRef(0)
+  // Each open, close, unmount or new choice supersedes the pending import, so only the current one may publish.
+  const importRequest = useRef(0)
 
   useEffect(() => {
     const onOpen = () => {
       openCycle.current += 1
-      setOpen(true); setBundle(null); setError(null)
+      importRequest.current += 1
+      setOpen(true); setBundle(null); setError(null); setImporting(false)
     }
     window.addEventListener('vontra:replay', onOpen)
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { importRequest.current += 1; setOpen(false) } }
     window.addEventListener('keydown', onKey)
-    return () => { window.removeEventListener('vontra:replay', onOpen); window.removeEventListener('keydown', onKey) }
+    return () => { importRequest.current += 1; window.removeEventListener('vontra:replay', onOpen); window.removeEventListener('keydown', onKey) }
   }, [])
 
   if (!open) return null
-  const close = () => setOpen(false)
+  const close = () => { importRequest.current += 1; setOpen(false) }
   const prompt = (bundle?.messages ?? []).find((m) => m?.role === 'user')?.content ?? ''
   const evidence = bundle?.evidence
   const canReplay = Boolean(prompt.trim()) && !launching
 
   const choose = async () => {
+    const request = ++importRequest.current
     setImporting(true); setError(null)
     try {
       const res = await api.importBundle()
+      if (request !== importRequest.current) return
       if (res.error) setError(res.error)
       else if (res.bundle) setBundle(res.bundle)
-    } catch (e: any) { setError(String(e?.message ?? e)) }
-    finally { setImporting(false) }
+    } catch (e: any) { if (request === importRequest.current) setError(String(e?.message ?? e)) }
+    finally { if (request === importRequest.current) setImporting(false) }
   }
 
   const replay = async () => {
