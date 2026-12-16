@@ -17,6 +17,18 @@ class ReadoutError(Exception): pass
 class _DuplicateKey(Exception): pass
 def err(category, message):
     error = ReadoutError(message); error.category = category; raise error
+PENDING = bytearray()
+def write_bytes(stream, text):
+    data = text.encode("utf-8") if isinstance(text, str) else text
+    stream.flush(); fd = stream.fileno(); view = memoryview(data)
+    while view:
+        try: count = os.write(fd, view)
+        except InterruptedError: continue
+        if count <= 0: raise OSError("short write")
+        view = view[count:]
+def flush_pending():
+    data = bytes(PENDING); PENDING.clear()
+    if data: write_bytes(sys.stdout, data)
 def _pairs(pairs):
     out = {}
     for key, value in pairs:
@@ -77,11 +89,9 @@ class SafetensorFile:
     def byte_count(self, name, dtype, shape, begin, end):
         elem = DTYPE_SIZES.get(dtype)
         if elem is None: self.fail("tensor %r: unknown dtype %r" % (name, dtype))
-        numel = 1
-        for dim in shape: numel *= dim
+        numel = math.prod(shape)
         if end - begin != numel * elem:
             self.fail("tensor %r: byte count %d, expected %d" % (name, end - begin, numel * elem))
-        return elem
     def check_ranges(self, ranges):
         last, last_name = 0, None
         for begin, end, name in sorted((b, e, n) for n, b, e in ranges if b < e):
@@ -113,13 +123,12 @@ def read_lens(path, target_model, target_rev, d, layer_count):
         for key in ("model_id", "revision", "fit_settings"):
             value = meta.get(key)
             if not isinstance(value, str) or not value:
-                err("BadLensMetadata", "%s: metadata key %s must be a nonempty string" % (path, key))
+                err("BadLensMetadata", "%s: metadata %s must be nonempty" % (path, key))
             values[key] = value
         if values["model_id"] != target_model:
             err("LensModelMismatch", "%s: metadata model_id %r, expected %r" % (path, values["model_id"], target_model))
         if values["revision"] != target_rev:
-            err("LensRevisionMismatch", "%s: metadata revision %r, expected %r"
-                % (path, values["revision"], target_rev))
+            err("LensRevisionMismatch", "%s: metadata revision %r expected %r" % (path, values["revision"], target_rev))
         if not sf.entries: err("EmptyLens", "%s: no J.<layer> tensors" % path)
         parsed, ranges = [], []
         for name, entry in sf.entries.items():
@@ -201,8 +210,7 @@ def parse_model_config(path, model_id_cli, revision_cli):
         err("BadModelConfig", "%s: key rms_norm_eps=%r, expected finite positive number" % (path, eps))
     tied = parse_tied(cfg, tower, path); reject_unsupported_config(cfg, tower, path)
     def choose(key, cli_value):
-        flag = "--" + key.replace("_", "-")
-        value = cfg.get(key)
+        flag = "--" + key.replace("_", "-"); value = cfg.get(key)
         if key in cfg and (not isinstance(value, str) or not value):
             err("BadModelConfig", "%s: key %s must be a nonempty string" % (path, key))
         if cli_value is not None and not cli_value: err("MissingModelIdentity", "%s must be a nonempty string" % flag)
@@ -224,8 +232,7 @@ def reject_bias(where, present):
 class ModelTensors:
     def __init__(self, model_dir, d, layer_count, vocab, tied):
         self.dir, self.d, self.L, self.V, self.tied = Path(model_dir), d, layer_count, vocab, tied
-        self.shards, self.paths = [], {}
-        self.index_path = self.dir / "model.safetensors.index.json"
+        self.shards, self.paths = [], {}; self.index_path = self.dir / "model.safetensors.index.json"
         try: self._open()
         except Exception: self.close(); raise
     def _shard(self, path, category):
@@ -273,11 +280,7 @@ class ModelTensors:
     def _for_key(self, key):
         if self.weight_map is None: return self.single
         name = self.weight_map[key]
-        if name not in self.paths:
-            path = self.dir / name
-            if not path.is_file():
-                err("BadShardIndex", "%s: shard %s for key %s is missing" % (self.index_path, name, key))
-            self.paths[name] = self._shard(path, "BadShardIndex")
+        if name not in self.paths: self.paths[name] = self._shard(self.dir / name, "BadShardIndex")
         shard = self.paths[name]
         if key not in shard.entries:
             err("BadShardIndex", "%s: inconsistent index: key %s absent from shard %s"
@@ -289,8 +292,7 @@ class ModelTensors:
             err("ModelDTypeMismatch", "%s: tensor %s dtype %r, expected BF16, F16 or F32" % (shard.path, key, dtype))
         if real_shape != shape:
             err("ModelShapeMismatch", "%s: tensor %s shape %r, expected %r" % (shard.path, key, real_shape, shape))
-        elem, numel = DTYPE_SIZES[dtype], 1
-        for dim in shape: numel *= dim
+        elem, numel = DTYPE_SIZES[dtype], math.prod(shape)
         if end - begin != numel * elem:
             shard.fail("tensor %r: byte count %d, expected %d" % (key, end - begin, numel * elem))
         return {"shard": shard, "begin": begin, "end": end, "dtype": dtype}
@@ -481,10 +483,9 @@ def choose_layers(streams, lens_layers, filter_layers, lens_path):
         for stream in streams: stream["layers"] = list(filter_layers)
 class CliParser(argparse.ArgumentParser):
     def _print_message(self, message, file=None):
-        if message: (file or sys.stderr).write(message)
+        if message: write_bytes(file or sys.stderr, message)
 def parse_args(argv):
-    parser = CliParser(description="Offline Jacobian-lens readout from compatible recording streams.",
-                       allow_abbrev=False)
+    parser = CliParser(description="Offline Jacobian-lens readout from recordings.", allow_abbrev=False)
     parser.add_argument("--recording", required=True, help="single stream BASE or N.json, or run directory")
     parser.add_argument("--model", required=True, help="local plain HF Qwen3.5 checkpoint directory")
     parser.add_argument("--lens", required=True, help="local Jacobian lens safetensors file")
@@ -501,7 +502,7 @@ def run(argv=None):
     cfg = parse_model_config(Path(args.model) / "config.json", args.model_id, args.revision)
     eps = np.float32(cfg["eps"])
     if not np.isfinite(eps) or eps <= 0:
-        err("BadModelConfig", "%s: key rms_norm_eps=%r is not a positive finite float32"
+        err("BadModelConfig", "%s: rms_norm_eps=%r is not positive finite float32"
             % (Path(args.model) / "config.json", cfg["eps"]))
     if args.top_k < 1 or args.top_k > cfg["V"]:
         err("BadTopK", "--top-k %d, expected 1..%d inclusive" % (args.top_k, cfg["V"]))
@@ -519,10 +520,8 @@ def run(argv=None):
             for layer in sorted({layer for stream in streams for layer in stream["layers"]}):
                 load_matrix(np, lens_sf, lens_entries[layer], cfg["d"], layer)
             if any(not stream["has_identity"] for stream in streams):
-                print("warning: selected recordings lack recorded identity; verify checkpoint provenance",
-                      file=sys.stderr)
+                print("warning: selected recordings lack recorded identity; verify provenance", file=sys.stderr)
             d, k = cfg["d"], args.top_k
-            out = sys.stdout
             for stream in streams:
                 files, maps = [], []
                 try:
@@ -546,8 +545,7 @@ def run(argv=None):
                                 err("NonFiniteReadout", label + " invalid RMS denominator")
                             quotient = x / denom; finite(np, quotient, label + " nonfinite normalized quotient")
                             y = quotient * gain; finite(np, y, label + " nonfinite norm")
-                            logits = model.logits(np, y)
-                            finite(np, logits, "%s: row %d layer %d nonfinite logits" % (stream["summary"], row, layer))
+                            logits = model.logits(np, y); finite(np, logits, label + " nonfinite logits")
                             wide = logits.astype(np.float64); exp_values = np.exp(wide - np.max(wide))
                             probs = exp_values / np.sum(exp_values, dtype=np.float64)
                             finite(np, probs, "%s: row %d layer %d nonfinite probs" % (stream["summary"], row, layer))
@@ -557,7 +555,9 @@ def run(argv=None):
                             position = struct.unpack_from("<I", pos_mm, row * 4)[0]
                             obj = {"stream": stream["stream"], "row": row, "position": int(position),
                                    "token": int(token), "kind": int(kind_mm[row]), "layer": layer, "top": top}
-                            out.write(json.dumps(obj, separators=(",", ":"), allow_nan=False) + "\n")
+                            PENDING.extend((json.dumps(obj, separators=(",", ":"), allow_nan=False) + "\n")
+                                           .encode("utf-8"))
+                            if len(PENDING) >= 4096: flush_pending()
                         del matrix
                 finally:
                     for mm in maps:
@@ -580,17 +580,15 @@ def main(argv=None):
         failure = error; reported = not isinstance(error, BrokenPipeError)
         if reported: print("IOError: %s" % error, file=sys.stderr)
     except Exception as error: print("ReadoutError: %s" % error, file=sys.stderr)
-    try: sys.stdout.flush()
-    except OSError as error:
-        if failure is None: failure = error
+    try: flush_pending(); sys.stdout.flush()
+    except OSError as error: failure = failure or error
     if failure is not None:
         try:
             fd = os.open(os.devnull, os.O_WRONLY); os.dup2(fd, sys.stdout.fileno()); os.close(fd)
         except OSError: pass
         if not reported:
-            text = ("BrokenPipe: stdout closed" if isinstance(failure, BrokenPipeError)
-                    else "IOError: stdout: %s" % failure)
-            try: print(text, file=sys.stderr)
+            try: print("BrokenPipe: stdout closed" if isinstance(failure, BrokenPipeError)
+                       else "IOError: stdout: %s" % failure, file=sys.stderr)
             except Exception: pass
         return 1
     return status

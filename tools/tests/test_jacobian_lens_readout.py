@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -52,10 +53,8 @@ def tensor_file(path, entries, metadata=NO_METADATA):
 def lens_entries(dtype="BF16", j0=J0):
     return [("J.2", dtype, [4, 4], enc(dtype, I4)), ("J.0", dtype, [4, 4], enc(dtype, j0))]
 def write_lens(path, entries=None, metadata=NO_METADATA):
-    if entries is None:
-        entries = lens_entries()
-    if metadata is NO_METADATA:
-        metadata = META
+    if entries is None: entries = lens_entries()
+    if metadata is NO_METADATA: metadata = META
     tensor_file(path, entries, metadata)
 def write_rec(base, *, rows, first_row, prompt_len, taps, tokens, positions, kinds, features,
               dtype="bf16", top_k=0, gap=NO_GAP, row_bytes=None, summary=None, extra=None):
@@ -74,8 +73,7 @@ def write_rec(base, *, rows, first_row, prompt_len, taps, tokens, positions, kin
 def build_base(root, *, identity=True, tied=False, norm=(-0.5, 1, 0, 0), head=HEAD, vocab=6,
                eps=0.75, lens=None, lens_meta=NO_METADATA, tower=None):
     root = Path(root)
-    model = root / "example" / "model"
-    model.mkdir(parents=True, exist_ok=True)
+    model = root / "example" / "model"; model.mkdir(parents=True, exist_ok=True)
     text = {"hidden_size": 4, "num_hidden_layers": 3, "vocab_size": vocab,
             "rms_norm_eps": eps, "tie_word_embeddings": tied}
     if tower:
@@ -90,8 +88,7 @@ def build_base(root, *, identity=True, tied=False, norm=(-0.5, 1, 0, 0), head=HE
         ("lm_head.weight", "BF16", [vocab, 4], enc("BF16", head))])
     lens_path = root / "lens.safetensors"
     write_lens(lens_path, lens, lens_meta)
-    rows_dir = root / "rows"
-    rows_dir.mkdir(exist_ok=True)
+    rows_dir = root / "rows"; rows_dir.mkdir(exist_ok=True)
     write_rec(rows_dir / "2", rows=2, first_row=7, prompt_len=8, taps=[2, 0], tokens=[3, 5],
               positions=[7, 8], kinds=[0, 1], features=[[E3, E0], [ZERO, HALF_E1]])
     write_rec(rows_dir / "10", rows=1, first_row=20, prompt_len=21, taps=[0, 2], tokens=[1],
@@ -555,9 +552,7 @@ class JacobianLensReadoutTests(unittest.TestCase):
                               "--model", str(c.model), "--lens", str(c.lens)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         p.stdout.close()
-        code = p.wait(timeout=30)
-        err = p.stderr.read()
-        p.stderr.close()
+        code = p.wait(timeout=30); err = p.stderr.read(); p.stderr.close()
         self.assertEqual(code, 1, err)
         self.assertNotIn("Traceback", err)
         self.assertNotIn("Exception ignored in", err)
@@ -582,17 +577,22 @@ class JacobianLensReadoutTests(unittest.TestCase):
     def test_stdout_file_size_oserror_for_help_and_readout(self):
         if resource is None or not hasattr(resource, "RLIMIT_FSIZE"): self.skipTest("RLIMIT_FSIZE unavailable")
         c = self.fresh()
-        limit = ('import os,sys,signal,resource; signal.signal(signal.SIGXFSZ,signal.SIG_IGN); '
-                 'resource.setrlimit(resource.RLIMIT_FSIZE,(1,1)); '
-                 'os.execv(sys.executable,[sys.executable,"-B"]+sys.argv[1:])')
-        base = [sys.executable, "-B", "-c", limit, str(TOOL)]
-        args = ["--recording", str(c.base10), "--model", str(c.model), "--lens", str(c.lens)]
-        for argv in (base + ["--help"], base + args):
-            with tempfile.TemporaryFile(dir=self.root) as out:
-                p = subprocess.run(argv, stdout=out, stderr=subprocess.PIPE, text=True, timeout=30)
-            self.assertEqual(p.returncode, 1, (argv, p.stderr))
-            self.assertIn("IOError", p.stderr)
-            self.assertNotIn("Traceback", p.stderr)
-            self.assertNotIn("Exception ignored in", p.stderr)
+        envs = (None, {**os.environ, "PYTHONUNBUFFERED": "1"})
+        for bound in (0, 1, 32):
+            limit = ('import os,sys,signal,resource; signal.signal(signal.SIGXFSZ,signal.SIG_IGN); '
+                     'resource.setrlimit(resource.RLIMIT_FSIZE,(%d,%d)); '
+                     'os.execv(sys.executable,[sys.executable,"-B"]+sys.argv[1:])' % (bound, bound))
+            base = [sys.executable, "-B", "-c", limit, str(TOOL)]
+            args = ["--recording", str(c.base10), "--model", str(c.model), "--lens", str(c.lens)]
+            for argv in (base + ["--help"], base + args):
+                for env in envs:
+                    with tempfile.TemporaryFile(dir=self.root) as out:
+                        p = subprocess.run(argv, stdout=out, stderr=subprocess.PIPE, text=True, timeout=30, env=env)
+                        out.seek(0); data = out.read()
+                    self.assertEqual(p.returncode, 1, (bound, env, argv, data, p.stderr))
+                    self.assertIn("IOError", p.stderr)
+                    self.assertNotIn("Traceback", p.stderr)
+                    self.assertNotIn("Exception ignored in", p.stderr)
+                    self.assertNotIn(b"\n", data)
 if __name__ == "__main__":
     unittest.main()
