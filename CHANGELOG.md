@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep leading decimals in Command Centre brief lines (#9067)
+
 - app: stop showing failed unverifiable live jobs as active (#8974)
 
 - app: keep engine variables edited while a save is in flight (#8973)
