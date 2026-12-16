@@ -552,7 +552,8 @@ def main(argv=None):
         print(text)
     s = index["summary"]
     print(f"\nsummary: {s['entries']} entries; by grade {s['by_grade']}; "
-          f"stale {s['stale']}, failed {s['failed']}, unknown-grade {s['unknown_grade']}")
+          f"stale {s['stale']}, failed {s['failed']}, unknown-grade {s['unknown_grade']}",
+          file=sys.stdout if args.output else sys.stderr)
     return 0
 
 
