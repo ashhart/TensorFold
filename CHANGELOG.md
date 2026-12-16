@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop replay panel to discard stale async bundle imports across close/reopen.
+
 - Fixed desktop phone status race where completed replies overwrote final idle snapshots.
 
 - Fixed desktop SSH config parser to strip unquoted inline comments cleanly.
