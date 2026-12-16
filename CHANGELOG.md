@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep a provider's saved models when discovery lists none (#9151)
+
 - app: roll byte sizes over to the next unit (#9150)
 
 - app: keep "email", "message" and "text" in an automation's instruction (#9149)
