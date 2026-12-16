@@ -37,6 +37,8 @@ pub const Config = struct {
     /// --loop-guard-stop: a guarded reply ends where the guard fires, with a loop error and no answer or calls.
     loop_stop: bool = false,
     tool_think_close: bool = false,
+    reasoning_effort_auto: bool = false, // --reasoning-effort-auto: reasoning_effort "auto" lands thinking early
+    thinking_landing_cue: ?[]const u8 = null, // --thinking-landing-cue: auto's cue text (null: the default)
     responses_strict: bool = false, // --tool-think-close: a required or named call closes thinking in time
     keep_warm_s: i64 = 900, // seconds the idle keepalive runs after the last request ends (0: off)
     /// Seconds of idle past the last request before the engine closes; the next request reloads it (0: never).

@@ -53,6 +53,8 @@ pub const Request = struct {
     think_budget: u32 = 0,
     think_close: []const u32 = &.{},
     think_end: ?u32 = null,
+    /// A wrap-up cue before the budget's close, for reasoning_effort "auto" (server effort_auto.zig); null: none.
+    landing: ?lanes.landing.Spec = null,
     /// Reply tokens after ``think_end`` at most, within ``max_tokens`` (0: ``max_tokens`` alone; Info.answer_limit).
     answer_max: u32 = 0,
     /// The offered tools as JSON text, for drafters that propose a call's structure; empty: no tools.
