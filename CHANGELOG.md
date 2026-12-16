@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ssh: keep a disconnect made while a host is still connecting (#8765)
+
 - app: attach a plain Dockerfile or Makefile as text (#8786)
 
 - app: Kokoro streaming does not time out while a chunk is playing (#8757)
