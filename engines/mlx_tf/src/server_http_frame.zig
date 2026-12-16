@@ -207,7 +207,8 @@ pub fn readRequestWith(
         if (header_end) |he| {
             if (hasCompleteBody(req_buf.items.len, he, req_head.?.content_length)) break;
         }
-        if (req_buf.items.len > max_bytes) return error.RequestTooLarge;
+        // Only an unterminated head is capped here: a parsed head has already bounded the body by Content-Length.
+        if (header_end == null and req_buf.items.len > max_bytes) return error.RequestTooLarge;
     }
 
     const he = header_end orelse return null;
@@ -465,6 +466,20 @@ const FragmentReader = struct {
         return n;
     }
 };
+
+test "readRequestWith frames a request within the body limit the same way however its reads are split" {
+    const a = std.testing.allocator;
+    const body: [60]u8 = @splat('x');
+    const wire = "POST /v1/completions HTTP/1.1\r\nContent-Length: 60\r\n\r\n" ++ body;
+    for ([_]usize{ 128, 16, 1 }) |step| {
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(a);
+        var reader = FragmentReader{ .data = wire, .first_chunk_len = step, .next_chunk_len = step };
+        const got = readRequestWith(a, &reader, &buf, 64) catch |err| return std.testing.expectEqual(@as(?ReadRequestError, null), err);
+        const framed = got orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqualStrings(&body, framed.body(buf.items));
+    }
+}
 
 test "readRequestWith keeps method and path valid across req_buf reallocation during fragmented body reads" {
     const a = std.testing.allocator;
