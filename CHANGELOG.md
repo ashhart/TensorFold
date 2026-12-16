@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - engine: name a proxy set without a scheme correctly in pull errors.
 
-- sandbox: keep every name of a shared system directory on Linux.
-
-- attachments: do not cut an emoji in half in attachment names.
-
 - tools: harden runtime_release archive extraction and package verification.
 
 - electron: keep a stalled mission waiting while approvals are pending.
