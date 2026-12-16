@@ -237,6 +237,7 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
         if (!ok) return cx.refuse("stop_sequences must be an array of nonempty strings");
         try chat.put(a, "stop", stops);
     }
+    var keep_thinking_all = false;
     if (body.field("context_management")) |context| {
         const allowed = (try json.parse(a, "{\"type\": \"clear_thinking_20251015\", \"keep\": \"all\"}")).ok;
         const edits = context.get("edits") orelse Value{ .array = &.{} };
@@ -244,6 +245,7 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
             if (!json.equal(e, allowed)) break false;
         } else true;
         if (!ok) return cx.refuse("context_management supports clear_thinking with keep: all only");
+        keep_thinking_all = edits.array.len > 0;
     }
     for ([_][]const u8{ "container", "mcp_servers", "service_tier" }) |name| if (body.field(name)) |v| {
         const fine = (v == .array and v.array.len == 0) or (v == .string and std.mem.eql(u8, v.string, "auto"));
@@ -329,6 +331,7 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
     const enabled = !std.mem.eql(u8, t, "disabled");
     const kwargs = try json.newObject(a);
     try kwargs.put(a, "enable_thinking", .{ .bool = enabled });
+    if (keep_thinking_all) try kwargs.put(a, "clear_thinking", .{ .bool = false });
     try chat.put(a, "chat_template_kwargs", .{ .object = kwargs });
     if (!enabled) try chat.put(a, "reasoning_effort", .{ .string = "none" });
     if (std.mem.eql(u8, t, "enabled")) {
