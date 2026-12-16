@@ -178,6 +178,9 @@ class Series:
                 self._save()
                 while self.bench.busy():
                     time.sleep(0.5)
+                if self._cancel.is_set():            # a cancel ends the last configuration's run too
+                    outcome = "cancelled"
+                    break
         except Exception as exc:  # noqa: BLE001 - the comparison is kept and says why it stopped
             outcome, doc["error"] = "failed", str(exc)[:400]
         finally:
