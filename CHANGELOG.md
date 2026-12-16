@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed half-way tie rounding consistency in Vulkan engine image resizing.
+
 - Preserved quiet NaN encodings in MLX engine FP32-to-BF16 weight conversion.
 
 - Fixed filename OOM leak when enumerating TFQ shards in the MLX engine.
