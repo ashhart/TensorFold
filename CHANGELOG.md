@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - main: never let a room ASSIGN restart a completed ticket (#8821)
 
 
