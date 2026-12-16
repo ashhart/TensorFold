@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: harden exact_restarts JSON depth, URL, token-ID, and atomic write guards
+
 - tools: harden bench_profile_qualify JSON depth, URL, snapshot, and file guards
 
 - tools: harden bench_fill JSON depth, overflow, URL, and atomic write guards
