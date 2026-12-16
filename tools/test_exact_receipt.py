@@ -272,9 +272,9 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(any("changed seed" in r["reason"] for r in report["failures"]))
 
-    def test_pair_of_binaries_produces_cross_binary_receipt_without_paths(self):
+    def launched_receipt(self, *options, candidate=False, restart_fault=None):
         base_runner, fresh_runner = Running(), Running(disabled=True)
-        with tempfile.TemporaryDirectory() as tmp, base_runner as base_url, fresh_runner as fresh_url:
+        with tempfile.TemporaryDirectory() as tmp, base_runner, fresh_runner:
             one, two = Path(tmp) / "one.bin", Path(tmp) / "two.bin"
             one.write_bytes(b"one")
             two.write_bytes(b"two")
@@ -288,6 +288,8 @@ class ReceiptTests(unittest.TestCase):
                     self.port = port
 
                 def __enter__(self):
+                    if self.port == base_runner.server.server_port and base_runner.server.requests:
+                        base_runner.server.fault = restart_fault
                     base_runner.server.seen.clear()
                     fresh_runner.server.seen.clear()
                     return self
@@ -295,24 +297,63 @@ class ReceiptTests(unittest.TestCase):
                 def __exit__(self, *exc):
                     return False
 
-            argv = ["exact_restarts.py", "--bin", str(one), "--candidate-bin", str(two), "--model", "public-model",
+            argv = ["exact_restarts.py", "--bin", str(one), "--model", "public-model",
                     "--port", str(base_runner.server.server_port), "--fresh-port",
                     str(fresh_runner.server.server_port),
                     "--prompts", str(prompts), "--output", str(output), "--checkpoint-id", "public-checkpoint",
                     "--checkpoint-sha256", "b" * 64, "--family", "public-family", "--quant", "public-quant",
-                    "--streams", "1", "--sampling", "greedy", "--stops", "budget", "--skip", "restart",
-                    "--skip", "draft"]
+                    "--skip", "draft", *options]
+            if candidate:
+                argv += ["--candidate-bin", str(two)]
             with patch.object(er, "Server", Launched), patch.object(sys, "argv", argv), \
                     contextlib.redirect_stdout(io.StringIO()):
                 code = er.main()
             report_text = output.read_text()
-            report = json.loads(report_text)
-            self.assertEqual(code, 0, report["failures"])
-            self.assertEqual(set(report["builds"]), {"reference", "candidate"})
-            self.assertNotEqual(report["builds"]["reference"], report["builds"]["candidate"])
-            self.assertTrue(any(r["kind"] == "cross_binary" for r in report["comparisons"]))
-            self.assertEqual(sum("--prompt-cache-gib" in argv for argv in calls), 2)
             self.assertNotIn(str(tmp), report_text)
+            return code, json.loads(report_text), calls
+
+    def test_pair_of_binaries_produces_cross_binary_receipt_without_paths(self):
+        code, report, calls = self.launched_receipt("--streams", "1", "--sampling", "greedy", "--stops", "budget",
+                                                    "--skip", "restart", candidate=True)
+        self.assertEqual(code, 0, report["failures"])
+        self.assertEqual(set(report["builds"]), {"reference", "candidate"})
+        self.assertNotEqual(report["builds"]["reference"], report["builds"]["candidate"])
+        self.assertTrue(any(r["kind"] == "cross_binary" for r in report["comparisons"]))
+        self.assertEqual(sum("--prompt-cache-gib" in argv for argv in calls), 2)
+        self.assertNotIn("restart", report["runs"])
+
+    def test_restart_compares_every_request_in_the_selected_cell(self):
+        cells = (("1", "seeded", "budget"), ("2", "greedy", "budget"), ("1", "greedy", "eos"))
+        for streams, sampling, stop in cells:
+            for fault in (None, "warm"):
+                with self.subTest(streams=streams, sampling=sampling, stop=stop, fault=fault):
+                    code, report, _ = self.launched_receipt("--streams", streams, "--sampling", sampling,
+                                                            "--stops", stop, restart_fault=fault)
+                    rows = [r for r in report["comparisons"] if r["kind"] == "restart"]
+                    self.assertTrue(rows)
+                    requests = report["runs"]["restart"]["requests"]
+                    self.assertEqual({r["candidate_request"] for r in rows}, set(requests))
+                    self.assertFalse(report["failures"])
+                    self.assertEqual(any(r["first_diff"] == 0 for r in rows), fault is not None)
+                    self.assertEqual((code, report["status"]), (1, "fail") if fault else (0, "pass"))
+
+    def test_restart_stays_focused_in_a_mixed_matrix(self):
+        code, report, _ = self.launched_receipt("--streams", "2", "1")
+        self.assertEqual(code, 0, report["failures"])
+        coverage = report["runs"]["restart"]["coverage"]
+        self.assertEqual(coverage["streams"], [1])
+        self.assertEqual(coverage["sampling"], ["greedy"])
+        self.assertEqual(coverage["stops"], ["budget"])
+        self.assertEqual(sum(r["kind"] == "restart" for r in report["comparisons"]), 4)
+
+    def test_missing_restart_comparisons_cannot_pass_on_reference_comparisons(self):
+        compare = rc.compare_results
+        for keep in (0, 1):
+            with self.subTest(keep=keep), patch.object(rc, "compare_results", lambda *a, n=keep: compare(*a)[:n]):
+                code, report, _ = self.launched_receipt("--streams", "1", "--sampling", "greedy", "--stops", "budget")
+                self.assertGreater(report["total"], 0)
+                self.assertEqual((code, report["status"]), (1, "fail"))
+                self.assertEqual(report["failures"][0]["runtime"], "restart")
 
     def test_cross_binary_greedy_seeded_eos_and_budget_flips_are_found(self):
         for sampling in ("greedy", "seeded"):
