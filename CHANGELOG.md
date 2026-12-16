@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(web): propagate cancellation through KL comparisons
+
 - vulkan_tf: stream whole UTF-8 characters from
 
 - vulkan_tf: report failures inside a started stream as SSE,
@@ -18,16 +20,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mattermost: do not double /api/v4 in a pasted API URL
 
-- tools/ci_local: resolve a relative --zig path before running
-
-- voice: do not double /v1 in a local TTS base URL
-- tools/ci_local: resolve a relative --zig path before running
-
 - discord: keep emoji whole in message snippets and event
 
 - codex-cli: treat a CLI killed by a signal as a failed run
-
-- voice: do not double /v1 in a local TTS base URL
 
 - tools/quality_receipt: refuse a --paths entry named twice up
 
@@ -53,8 +48,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(thread-panel): do not offer Hand off for bot chats
 
-
-
 - fix(thread-panel): disable the OMP engine option for bot
 
 - fix(assistant): keep message counts on attention rows
@@ -62,8 +55,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - web: refuse true and fractions as a Myelin Hive kernel id
 
 - web: fail a recipe check, not the whole test, on an answer of
-
-
 
 - web: answer 502 when a fleet peer's living answer is not an
 
@@ -74,8 +65,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - electron: keep iMessage email handles distinct in the contact
 
 - electron: do not resend a connector POST that may have been
-
-
 
 - web: read a download's status without adding it to the
 
@@ -89,8 +78,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: enforce integer dimensions and bounded layout reads in
 
-
-
 - tools: validate SSE chunk shapes, non-finite JSON, and
 
 - tools: guard TTFT sum overflow, strict scalar types, and deep
@@ -98,12 +85,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - server/media_job_routes: answer /v1/images/jobs/cancel instead of crashing.
 
 - electron: apply the read policy to SSH workspace listings and stats.
-
-
-
-
-
-
 
 - sandbox: keep every name of a shared system directory on Linux.
 
@@ -251,8 +232,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: answer a page path with a name too long for the file system.
 
-
-
 - app: turn Telegram remote access off without saving draft edits.
 
 - app: report a failed Slack export read in Settings.
@@ -295,8 +274,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: refuse IPv4-mapped loopback and private update hosts.
 
-
-
 - tools: accept named MTP heads and draft KV labels in --require-mtp.
 
 - tools: replay recorded DFlash order with root-first path costs.
@@ -310,8 +287,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - core: NVFP4 W4A16 gate/up prefill contract for Qwen3.8-27B (slice 1) (Refs #7431) (#8946)
 
 - feat(core): add bounded indexed suffix copy drafting (Fixes #8045) (#8798)
-
-
 
 - tools: guard large ints, strict types, and ratio overflow in adaptive_protocol.
 
@@ -362,8 +337,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Count SSE event and stream limits in UTF-8 bytes.
 
 - Reject inherited property names as personal routine kinds.
-
-
 
 - Reject non-string draft surface and attachment enums.
 
