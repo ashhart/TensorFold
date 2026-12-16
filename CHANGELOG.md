@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: add GPU sleep/wake lifecycle state machine and NVMe spill guard
+
 - server: add zero-config multi-model auto-router and LRU eviction policy
 
 - Keep corrupt comparison metadata from blocking cleanup
