@@ -45,6 +45,7 @@ const f32ToBf16 = drafter.f32ToBf16;
 
 pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, target: *Model, drafter_dir: []const u8) !DFlashDrafter {
     const c = try DFlashConfig.load(a, drafter_dir);
+    try c.checkTarget(target.c.hidden_size);
     var ckpt = try st.Checkpoint.openDir(a, drafter_dir);
     defer ckpt.close();
 
