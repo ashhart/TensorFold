@@ -212,6 +212,10 @@ pub fn tryLoad(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_di
         unmap(mmap_slice);
         return null;
     };
+    if (!layerKindsMatch(validated.layer_descs, c.layer_kinds[0..c.num_layers])) {
+        unmap(mmap_slice);
+        return null;
+    }
     const hdr = validated.hdr;
     const buf_descs = validated.buf_descs;
     const layer_descs = validated.layer_descs;
@@ -446,5 +450,28 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
     _ = close(fd);
     if (rename(ztmp.ptr, zdst.ptr) != 0) {
         return error.CacheRenameFailed;
+    }
+}
+
+/// The forward pass sizes KV and recurrent state by the config's kinds, so each cached layer must match its kind.
+fn layerKindsMatch(layer_descs: []align(1) const LayerDesc, kinds: []const cfg_mod.LayerKind) bool {
+    if (layer_descs.len != kinds.len) return false;
+    for (layer_descs, kinds) |ld, k| if (ld.kind != @backingInt(k)) return false;
+    return true;
+}
+
+test "pack cache: layers cached with a kind other than the config's are not loaded" {
+    const kinds = [_]cfg_mod.LayerKind{ .linear, .full, .linear, .full };
+    var descs = [_]LayerDesc{ .{ .kind = 0 }, .{ .kind = 1 }, .{ .kind = 0 }, .{ .kind = 1 } };
+    try std.testing.expect(layerKindsMatch(&descs, &kinds));
+    try std.testing.expect(!layerKindsMatch(descs[0..3], &kinds));
+    for (0..descs.len) |i| {
+        const keep = descs[i].kind;
+        defer descs[i].kind = keep;
+        for ([_]u32{ 0, 1, 2, 3 }) |other| {
+            if (other == keep) continue;
+            descs[i].kind = other;
+            try std.testing.expect(!layerKindsMatch(&descs, &kinds));
+        }
     }
 }
