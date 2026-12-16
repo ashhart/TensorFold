@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- skills: treat _ and a $ prefix as the same name in suggestions (#9201)
+
 - Rebuild a cached computer helper without owner execute permission (#9200)
 
 - channels: let a CJK sentence end at the cap close the chunk (#9199)
