@@ -1,5 +1,6 @@
 #pragma once
 #include "common.cuh"
+#include "mix_fast.cuh"
 #include <type_traits>
 
 namespace clef {
@@ -68,46 +69,79 @@ __global__ void normalize_warp(const float* h, const B* scale, float* inv_out, B
     }
 }
 
-// The prior block's residual::inject, folded in: same values into h, same products in the same order, bit-identical.
+// residual::inject of the block before, folded into normalize_warp: h receives the same values and the reduction
+// the same products in the same order, so the result is bit-identical to running the two kernels in turn.
+// Without x there is nothing to inject. With inject_w (fast tier) the block also makes the mix's four inject
+// coefficients from its projected rows, in place of the separate rank-4 GEMM: FP32 sums of the same BF16 products,
+// in a fixed order that differs from cuBLAS's, rounded to BF16.
 template<class T>
 __global__ void inject_normalize(float* h, const T* x, const B* coeff, bool first_inject, const B* scale,
-                                 float* inv_out, B* projected, int items) {
-    const int item = blockIdx.x * 8 + threadIdx.x / 32, t = threadIdx.x % 32;
-    if (item >= items) return;
-    const int base = item * 2048, row = item / 4;
-    const float w = f(coeff[item]);
-    float4 v[16];
-    float acc[4] = {};
-    #pragma unroll
-    for (int s = 0; s < 16; ++s) {
-        const int j = t * 4 + s * 128;
-        float4 hv = *reinterpret_cast<const float4*>(h + base + j);
-        float* e = &hv.x;
+                                 float* inv_out, B* projected, int items, const B* inject_w = nullptr,
+                                 B* inject_out = nullptr) {
+    const int item = blockIdx.x * 8 + threadIdx.x / 32, t = threadIdx.x % 32, warp = threadIdx.x / 32;
+    const bool valid = item < items;
+    float dot[4] = {};
+    if (valid) {
+        const int base = item * 2048, row = item / 4;
+        const float w = x ? f(coeff[item]) : 0.0f;
+        float4 v[16];
+        float acc[4] = {};
         #pragma unroll
-        for (int q = 0; q < 4; ++q) {
-            float add = __fmul_rn(float(x[row * 2048 + j + q]), w);
-            if constexpr (std::is_same_v<T, B>) add = round_bf(add);
-            const float sum = e[q] + add;
-            e[q] = first_inject ? round_bf(sum) : sum;
+        for (int s = 0; s < 16; ++s) {
+            const int j = t * 4 + s * 128;
+            float4 hv = *reinterpret_cast<const float4*>(h + base + j);
+            if (x) {
+                float* e = &hv.x;
+                #pragma unroll
+                for (int q = 0; q < 4; ++q) {
+                    float add = __fmul_rn(float(x[row * 2048 + j + q]), w);
+                    if constexpr (std::is_same_v<T, B>) add = round_bf(add);
+                    const float sum = e[q] + add;
+                    e[q] = first_inject ? round_bf(sum) : sum;
+                }
+                *reinterpret_cast<float4*>(h + base + j) = hv;
+            }
+            acc[0] += __fmul_rn(hv.x, hv.x);
+            acc[1] += __fmul_rn(hv.y, hv.y);
+            acc[2] += __fmul_rn(hv.z, hv.z);
+            acc[3] += __fmul_rn(hv.w, hv.w);
+            v[s] = hv;
         }
-        *reinterpret_cast<float4*>(h + base + j) = hv;
-        acc[0] += __fmul_rn(hv.x, hv.x);
-        acc[1] += __fmul_rn(hv.y, hv.y);
-        acc[2] += __fmul_rn(hv.z, hv.z);
-        acc[3] += __fmul_rn(hv.w, hv.w);
-        v[s] = hv;
-    }
-    float ss = acc[0] + acc[1] + acc[2] + acc[3];
-    #pragma unroll
-    for (int d = 16; d; d /= 2) ss += __shfl_down_sync(0xffffffffu, ss, d);
-    const float inv = rsqrtf(__shfl_sync(0xffffffffu, ss, 0) / 2048.0f + 1e-6f);
-    if (t == 0) inv_out[item] = inv;
-    #pragma unroll
-    for (int s = 0; s < 16; ++s) {
-        const int j = t * 4 + s * 128, i = base + j;
-        const float* e = &v[s].x;
+        float ss = acc[0] + acc[1] + acc[2] + acc[3];
         #pragma unroll
-        for (int q = 0; q < 4; ++q) projected[i + q] = __float2bfloat16_rn(__fmul_rn(e[q], inv) * (1.0f + f(scale[(i + q) % 8192])));
+        for (int d = 16; d; d /= 2) ss += __shfl_down_sync(0xffffffffu, ss, d);
+        const float inv = rsqrtf(__shfl_sync(0xffffffffu, ss, 0) / 2048.0f + 1e-6f);
+        if (t == 0) inv_out[item] = inv;
+        #pragma unroll
+        for (int s = 0; s < 16; ++s) {
+            const int j = t * 4 + s * 128, i = base + j;
+            const float* e = &v[s].x;
+            #pragma unroll
+            for (int q = 0; q < 4; ++q) {
+                const B p = __float2bfloat16_rn(__fmul_rn(e[q], inv) * (1.0f + f(scale[(i + q) % 8192])));
+                projected[i + q] = p;
+                if (inject_w) {
+                    #pragma unroll
+                    for (int o = 0; o < 4; ++o) dot[o] = fmaf(f(p), f(inject_w[o * 8192 + (i + q) % 8192]), dot[o]);
+                }
+            }
+        }
+    }
+    if (!inject_w) return;
+    __shared__ float part[8][4];
+    #pragma unroll
+    for (int o = 0; o < 4; ++o) {
+        float d = dot[o];
+        #pragma unroll
+        for (int k = 16; k; k /= 2) d += __shfl_down_sync(0xffffffffu, d, k);
+        if (t == 0) part[warp][o] = d;
+    }
+    __syncthreads();
+    // Thread (row, output) adds its row's four stream parts in stream order.
+    const int local = threadIdx.x / 4, o = threadIdx.x % 4, out_item = blockIdx.x * 8 + local * 4;
+    if (threadIdx.x < 8 && out_item < items) {
+        const float* p = &part[local * 4][0];
+        inject_out[out_item + o] = __float2bfloat16_rn(((p[o] + p[4 + o]) + p[8 + o]) + p[12 + o]);
     }
 }
 
@@ -267,18 +301,28 @@ __global__ void reduce(const B* routed, const B* weights, const int* position,
 template<class Out,class P=B>
 inline void mix(Ctx& c,const Weights& w,float* h,Out* out,B* inject,int n,
                 const std::string& prefix,bool first,const P* pending=nullptr,const B* pending_coeff=nullptr,
-                bool pending_first=false) {
+                bool pending_first=false,bool fast=false) {
     namespace ex=expert_detail;
     // From four rows a warp per item reduces bit for bit, and combine recomputes the normalised values.
     const bool fused=n>=4;
+    // The fast tier (from four rows) runs the mix as mix_fast's two passes over h. Mixes that write FP32 rows run
+    // only when tracing, which never takes the fast tier.
+    if constexpr(std::is_same_v<Out,B>) if(fast && fused){
+        auto* inv=c.alloc<float>(n*4);
+        auto* low=c.alloc<B>(n*256);
+        mix_fast::run(h,out,inject,n,first,pending,pending_coeff,pending_first,w(prefix+"hc_norm.weight"),
+                      w(prefix+"input_mix_weight_down.weight"),inject?w(prefix+"block_inject_weight.weight"):nullptr,
+                      w(prefix+"input_mix_weight_up.weight"),inv,low);
+        return;
+    }
     auto* norm=fused?nullptr:c.alloc<float>(n*8192);
     auto* inv=fused?c.alloc<float>(n*4):nullptr;
     auto* projections=c.alloc<B>(n*8192);
     auto* low=c.alloc<B>(n*256);
     auto* high=c.alloc<B>(n*8192);
     if(pending && !fused)throw std::runtime_error("A pending inject needs at least four rows");
-    if(pending)ex::inject_normalize<<<(n*4+7)/8,256>>>(h,pending,pending_coeff,pending_first,w(prefix+"hc_norm.weight"),
-        inv,projections,n*4);
+    if(pending)ex::inject_normalize<<<(n*4+7)/8,256>>>(h,pending,pending_coeff,pending_first,
+        w(prefix+"hc_norm.weight"),inv,projections,n*4);
     else if(fused)ex::normalize_warp<<<(n*4+7)/8,256>>>(h,w(prefix+"hc_norm.weight"),inv,projections,n*4);
     else ex::normalize<<<n*4,n==1?128:64>>>(h,w(prefix+"hc_norm.weight"),norm,projections,first);
     c.linear(projections,w(prefix+"input_mix_weight_down.weight"),low,n,256,8192);
