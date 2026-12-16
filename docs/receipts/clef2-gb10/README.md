@@ -271,3 +271,49 @@ Same GB10, build command, checkpoint and serve command as above; the parent is #
 
 The kernel contract registers `expert.inject_normalize_bf16` and `expert.inject_normalize_f32`. Their cases compare
 the fused kernel with `residual.inject` followed by `expert.normalize_warp` byte for byte, with a planted control.
+
+## The opt-in fast tier: MXFP8 or MXFP4 experts and flash attention
+
+The fast tier is opt-in, approximate and outside the exact receipts. The server calls the library's
+`clef_configure` only when a `TF_CLEF_FAST_*` switch is set, so with every switch off the decision path is the one
+above, byte for byte.
+
+- `TF_CLEF_FAST_EXPERTS=1` runs the routed experts as one grouped block-scaled MXFP8 GEMM a projection (E4M3 with a
+  power-of-two scale per 32 inputs, FP32 sums), from the library's own tile-by-tile copy made at bind; the engine
+  frees its BF16 experts. `=4` stores the expert weights as MXFP4 (E2M1, same scales) with MXFP8 activations. Routing,
+  row placement and the tile list stay on the device.
+- `TF_CLEF_FAST_ATTENTION=1` runs each full-attention layer's scores, causal and sparse-index mask, online softmax,
+  values and output gate as one flash kernel (16 positions × 8 query heads a block, 32-key tiles), and the QSA
+  indexer as one (4n × 128) by (128 × groups) GEMM instead of n batched small ones.
+
+### Checks
+
+- Every fast switch off: `clef_replay.py` matches all three ordered reply hashes.
+- Agreement on 246 choice questions of our own (34 base cases and 172 more requests), against llama.cpp BF16 and
+  against this engine's exact path, and drift in the chosen option's probability:
+
+| | Picked the same option (of 246) | Drift mean / p95 / max | Flips (near-ties) | Base cases right / same |
+|---|---:|---|---|---:|
+| MXFP8 + flash vs llama.cpp BF16 | 242 | 0.022 / 0.079 / 0.193 | 4 (4) | 31/34, 34/34 |
+| MXFP8 + flash vs TF exact path | 241 | 0.024 / 0.087 / 0.175 | 5 (5) | 31/34, 34/34 |
+| MXFP4 + flash vs llama.cpp BF16 | 235 | 0.039 / 0.142 / 0.354 | 11 (10) | 31/34, 34/34 |
+| MXFP4 + flash vs TF exact path | 236 | 0.036 / 0.136 / 0.408 | 10 (8) | 31/34, 34/34 |
+
+In brackets: flips whose reference probability for its own pick is 0.35–0.65 (near-ties).
+
+- Against the pinned Transformers reference (`clef_replay.py`), mean KL original / holdout / fresh: MXFP8 + flash 0.0037 / 0.0032 / 0.0055; MXFP4 + flash 0.0064 / 0.0123 / 0.0081.
+- The fast tier repeats its ordered reply hashes run to run.
+
+### Matched runs
+
+`clef_time.py --reps 3` on the same GB10, the exact path against the fast tier:
+
+| Input tokens | Exact | MXFP8 + flash | MXFP4 + flash | Exact → MXFP8 + flash | Exact → MXFP4 + flash |
+|---:|---:|---:|---:|---:|---:|
+| 258 | 0.3587 | 0.1714 | 0.1355 | 2.09× | 2.65× |
+| 1690 | 0.7866 | 0.4945 | 0.4580 | 1.59× | 1.72× |
+| 2048 | 0.8912 | 0.5740 | 0.5401 | 1.55× | 1.65× |
+| 2051 | 0.9013 | 0.5847 | 0.5514 | 1.54× | 1.63× |
+| 8192 | 3.7205 | 2.0679 | 2.0265 | 1.80× | 1.84× |
+
+`clef_time.py --sweep`: Exact 2.26; MXFP8 + flash 4.42; MXFP4 + flash 5.38 decisions/s.
