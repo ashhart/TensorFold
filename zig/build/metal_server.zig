@@ -111,7 +111,13 @@ pub fn nativeServer(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const flint_draft_host = b.step("test-flint-draft-host", "Flint draft config, taps and first-token metadata without devices");
     for ([_]*std.Build.Module{ engine, api.import_table.get("lanes").? }) |module|
         flint_draft_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module, .filters = &.{"Flint DFlash2"} })).step);
+    const clef = b.step("test-clef2-metal-host", "Clef-2 host reductions and native Metal admission without a checkpoint");
+    const decisions = b.createModule(.{ .root_source_file = b.path("zig/src/native/clef_metal.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+    for (engines.import_table.keys(), engines.import_table.values()) |name, module| decisions.addImport(name, module);
+    clef.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core, .filters = &.{"Clef-2"} })).step);
+    clef.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = decisions })).step);
     const native_tests = b.step("test-native", "The Metal engines module's host-side tests");
+    native_tests.dependOn(clef);
     native_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = engines })).step);
     const capabilities = b.createModule(.{ .root_source_file = b.path("zig/src/native/inkling2_capabilities_test.zig"), .target = target, .optimize = .Debug, .link_libc = true });
     for (engines.import_table.keys(), engines.import_table.values()) |name, module| capabilities.addImport(name, module);

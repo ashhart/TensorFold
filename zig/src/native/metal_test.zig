@@ -9,10 +9,6 @@ const openFlashNext = metal.openFlashNext;
 const families = metal.families;
 const prompt_int8_refusal = metal.prompt_int8_refusal;
 
-test {
-    if (@hasDecl(tf, "qwen_vl_tower")) _ = @import("qwen4_vision.zig");
-}
-
 test "prompt precision: Metal refuses int8 before any model or family-specific load" {
     for ([_][]const u8{ "qwen3_5", "fish_omni", "nemotron_h", "gemma4", "unknown" }) |model| {
         var why: []const u8 = "";
