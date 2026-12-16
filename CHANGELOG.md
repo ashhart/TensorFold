@@ -5,6 +5,27 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 ## Unreleased
 
 - **Qwen4 Metal MTP prompt-cache resume (Fixes #7212):** Preserves MTP head rows across prompt-cache snapshots so MTP drafting stays active after cache resumes, with clean preflight/catch-up failure separation.
+- main: keep the builder's claim when a room review worker starts (#8823)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
+
+- app: wait for IME composition in the room prompt (#8803)
+
+- app: sub-agent presets ignore names inherited from Object.prototype (#8849)
 
 - fsr_profile: enforce strict JSON, window, resident_tps, and SSD guards (#9182)
 
@@ -597,6 +618,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
 
 - app: wait for IME composition in the room prompt (#8803)
+- app: shared room bullets keep a leading "-1", "--flag" or "*args" (#8847)
+
+- app: connector events match project and mission folders on Windows (#8846)
+
+- fix(vulkan_tf): read procfs and sysfs files to EOF in readFileAlloc (#8863)
 
 - fix(vulkan_tf): accept only decimal digits in IPv4 listen hosts (#8862)
 
