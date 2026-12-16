@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the project tag field (#8802)
+
 - app: report only the newest CLI detection result (#8801)
 
 - app: wait for IME composition in the automation builder (#8800)
