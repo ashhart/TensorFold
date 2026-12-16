@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf/model_init: refuse GDN and Mamba geometry the scan kernels ignore (#9186)
+
 - vulkan_tf/model_pipelines: refuse MoE routing the router kernel clamps (#9185)
 
 - quality_receipt: guard malformed replies in qr_collect (#9184)
