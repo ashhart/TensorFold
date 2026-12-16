@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: identify refuses a /v1/models whose data is not a list.
+
 
 
 - app: clear a cluster read error once a later poll succeeds.
