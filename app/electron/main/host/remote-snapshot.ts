@@ -316,7 +316,7 @@ export function remoteControlDoctorSnapshot(runtime: RemoteSnapshotRuntime): Rem
     appVersion: runtime.appVersion,
     headless: runtime.headless,
     counts: {
-      threads: store.threads.filter((thread) => isActive(thread) && !thread.incognito).length,
+      threads: store.threads.filter((thread) => isActive(thread) && !thread.incognito && !thread.googleLocalOnly).length,
       projects: store.projects.filter(isActive).length,
       rooms: store.rooms.filter(isActive).length,
       tickets: store.tickets.filter((ticket) => isActive(ticket) && !isPrivateTicket(ticket)).length,
