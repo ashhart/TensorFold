@@ -313,6 +313,12 @@ pub const Tokenizer = struct {
         };
     }
 
+    /// The turn-end token's id; Qwen's `<|im_end|>` can be an added token that `model.vocab` does not list.
+    pub fn turnEndId(self: *const Tokenizer) ?u32 {
+        const piece = self.turnEndToken();
+        return self.piece_to_id.get(piece) orelse self.special_index.by_content.get(piece);
+    }
+
     /// Auto-detected model-native single-user chat template across all 8 architecture families.
     pub fn formatChat(self: *const Tokenizer, a: std.mem.Allocator, user_prompt: []const u8, enable_thinking: bool) ![]u8 {
         const one = [1]ChatMessage{.{ .role = "user", .content = user_prompt }};
