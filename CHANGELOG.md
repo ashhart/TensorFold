@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: skip release versions with oversized numeric components
+
 - web: bound request JSON nesting before framework decoding
 
 - web: skip release versions with oversized numeric components
