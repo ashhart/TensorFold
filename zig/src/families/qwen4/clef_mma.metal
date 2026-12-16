@@ -1,6 +1,4 @@
-// Reproduce the BF16 tensor-core reduction used by the GB10 reference.
-// One instruction aligns sixteen products and the running FP32 accumulator
-// to a common exponent, retains two guard bits and truncates the result.
+// GB10 aligns BF16 products and the FP32 accumulator to one exponent, keeps two guard bits and truncates.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -13,17 +11,21 @@ template<uint N> inline float mma(float acc, thread const ushort *a, thread cons
     uint bits = as_type<uint>(acc);
     int ea = int((bits >> 23) & 255) - 127;
     int e = max(-126, ea);
+    bool special = ea == 128;
     int ep[N];
     #pragma clang loop unroll(full)
     for (uint i = 0; i < N; ++i) {
         int x = (a[i] >> 7) & 255;
         int y = (b[i] >> 7) & 255;
+        special |= x == 255 || y == 255;
         ep[i] = (x && y) ? x + y - 254 : -512;
         e = max(e, ep[i]);
     }
-    // 15 aligned products plus the accumulator fit in signed 32 bits.
-    // The 16th can cross either limit when a repeated key has one sign.
-    // Widen before that addition. The absolute result still fits in uint.
+    if (special) {
+        for (uint i = 0; i < N; ++i) acc += as_type<float>(uint(a[i]) << 16) * as_type<float>(uint(b[i]) << 16);
+        return acc;
+    }
+    // Widen before the sixteenth product can overflow int. The magnitude still fits in uint.
     int partial = aligned_term(((bits & 0x7fffff) | 0x800000) << 2, e - ea, bits >> 31);
     if (ea == -127) partial = 0;
     long sum = 0;

@@ -46,6 +46,7 @@ inline float clef_ex2(float x) {
 }
 
 inline float clef_expf(float x) {
+    if (!isfinite(x)) return x < 0.0f ? 0.0f : x;
     float y = saturate(fma(x, as_type<float>(0x3bbb989du), 0.5f));
     // Preserve round-down of the exact product, including values just below an integer.
     float e = floor(y * 252.0f);
