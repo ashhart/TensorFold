@@ -4,6 +4,7 @@ const impl = @import("metal/metal.zig");
 pub const attn_shape = @import("attn_shape.zig"); // prompt attention runs complete head pairs
 pub const csa2_attn = @import("metal/csa2_attn.zig"); // the CSA2 prompt encoder that launches them
 pub const csa2_sgmm = @import("metal/csa2_sgmm.zig");
+pub const csa2_nax = @import("metal/csa2_nax.zig");
 
 test {
     _ = @import("metal/target_logprob.zig");
@@ -73,5 +74,6 @@ test {
     _ = attn_shape;
     _ = csa2_attn;
     _ = csa2_sgmm;
+    _ = csa2_nax;
     _ = @import("metal/prompt_chunk.zig");
 }
