@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a refused update check no longer stays on "Checking" (#8791)
+
 - app: search finds a boundary match that overlaps a rejected infix (#8760)
 
 - app: a padded model name cannot skip the profile revision check (#8759)
