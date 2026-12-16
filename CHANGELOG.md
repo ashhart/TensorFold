@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- voice: cancel pending model checks when the service is disposed (#8935)
+
 
 
 - app: close the export panel on Escape (#8931)
