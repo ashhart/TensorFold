@@ -396,3 +396,75 @@ In brackets: flips whose reference probability for its own pick is 0.35–0.65 (
 | 8192 | 2.0679 | 1.2849 | 1.61× |
 
 `clef_time.py --sweep`: Experts + attention 4.42; All four 5.49 decisions/s.
+
+## Two and four ranks: one record split across DGX Sparks, bit for bit
+
+`serve --tp 2|4` runs one decision record on two or four GB10s, one process each, over the fabric's tensor-parallel
+session. Every rank loads the whole checkpoint. For every record, rank 0 sends the ids over the plan link, and all
+ranks run the forward. Each rank runs its share of the record's work in three places, and the ranks gather the result
+rows:
+
+- **Routed experts:** each MoE layer deals its experts to the lightest rank, from routing counts every rank already
+  holds. The rows go out in four pieces, each as soon as its experts finish, while the shared expert runs.
+- **Indexed attention:** one KV group (eight query heads) on each of ranks 0 and 1.
+- **Gated delta layers:** 16 or 8 of the 32 value heads (and their key heads) a rank.
+
+The rest (projections, hyper-connection mixers, PLE, routing, the shared expert, residuals) runs on every rank. Every
+expert GEMM, attention head and recurrence sees the same inputs as on one rank, so the result rows are bit for bit the
+single-rank rows. No kernel changed for this.
+
+The fast tier runs split the same way and stays byte-identical to the one-rank fast tier: rank r of N holds and runs
+experts [r·256/N, (r+1)·256/N) (it quantizes only its own), the flash kernel runs by KV group and, at four ranks, by
+cost-balanced query tiles, and every rank runs the whole one-launch delta-net. This split is slower than one GB10,
+because the routed rows (16 KB a token a layer) outweigh the MXFP8 expert GEMMs; it is the reference a faster split
+can be checked against.
+
+### Setup
+
+The same DGX Sparks, OS, driver and CUDA as above, with NCCL 2.30.7.
+
+- **Two ranks:** one 200G QSFP cable joins ConnectX-7 port 0 on each box, both PCI functions of the port on their own
+  /24, RoCE v2 on both (`NET/IB/0` and `NET/IB/1`).
+- **Four ranks:** four boxes cabled in a ring with no switch, each node's two ports facing its two neighbours. Stock
+  NCCL sends on the receive-side NIC there, so these runs use NCCL 2.30.7 with a three-line patch to
+  `ncclTopoGetNetDev` (opt-in `NCCL_RING_SEND_OUT_NIC=1`: with one GPU a node, the send side uses the graph channel's
+  out NIC) and per-host ring graph files (receive on the port facing the previous rank, send on the next). The
+  communicator is admitted on its collective echoes with `TF_CUDA_PEER_RING=1`, a separate fabric change; a switch
+  needs none of this.
+
+```sh
+# every rank: the same build, checkpoint path and owner-only key file; the highest rank first, rank 0 last
+export TF_QWEN4_FAST_PROJ=1 TF_RANK_SECRET_FILE=$PWD/rank.key NCCL_IB_GID_INDEX=3 NCCL_MAX_NCHANNELS=4 NCCL_PROTO=Simple
+# two ranks over one cable:
+export NCCL_SOCKET_IFNAME=<cable netdev> NCCL_IB_HCA=<both functions of the port>
+# four ranks on the ring:
+export TF_NCCL_LIB=/path/to/patched/libnccl.so.2 TF_CUDA_PEER_RING=1 NCCL_RING_SEND_OUT_NIC=1
+export NCCL_SOCKET_IFNAME=<LAN netdev> NCCL_IB_HCA=<all four functions> NCCL_IB_MERGE_NICS=0 NCCL_ALGO=Ring
+export NCCL_MIN_NCHANNELS=4 NCCL_GRAPH_FILE=/path/to/graph-$(hostname)-c4.xml
+zig-out/native/bin/tensorfold-native serve ~/clef2-bf16/clef-2 --name Cloudflare/clef-2 --backend cuda \
+  --host 127.0.0.1 --port 8888 --no-drafts --parallel 1 --no-update-check --tp N --rank R --master RANK0_ADDR
+```
+
+Before the first record the ranks check that their `config.json`, shard index, `joint_head_config.json`, server and
+library hashes agree.
+
+### Checks
+
+- `clef_replay.py` against rank 0 matched all three ordered reply hashes (`db8e63a8…`, `a48f1846…`, `73ddc024…`) at
+  two and four ranks.
+- With `TF_CLEF_FAST_{EXPERTS,ATTENTION,DELTA,MIX}=1`, two and four ranks gave the one-rank fast tier's ordered reply
+  hashes (`140ec98e…`, `af19c884…`, `c8ee600e…`), and the 246 questions returned the same probabilities as one rank (206/206 requests return the same option probabilities to four decimals at two and at four ranks).
+
+### Matched runs
+
+`clef_time.py --reps 3`, the same build on one, two and four GB10s:
+
+| Input tokens | 1 rank, exact | 2, exact | 4, exact | 1 rank, fast | 2, fast | 4, fast | 1 rank, exact → 2, exact | 1 rank, exact → 4, exact | 1 rank, fast → 2, fast | 1 rank, fast → 4, fast |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 258 | 0.3587 | 0.2279 | 0.1600 | 0.1505 | 0.1150 | 0.0991 | 1.57× | 2.24× | 1.31× | 1.52× |
+| 1690 | 0.7866 | 0.6135 | 0.5586 | 0.3419 | 0.3471 | 0.3814 | 1.28× | 1.41× | 0.99× | 0.90× |
+| 2048 | 0.8912 | 0.6959 | 0.6841 | 0.3825 | 0.4017 | 0.4559 | 1.28× | 1.30× | 0.95× | 0.84× |
+| 2051 | 0.9013 | 0.7035 | 0.6832 | 0.3844 | 0.3955 | 0.4549 | 1.28× | 1.32× | 0.97× | 0.85× |
+| 8192 | 3.7205 | 2.8375 | 2.9925 | 1.2849 | 1.4216 | 1.6136 | 1.31× | 1.24× | 0.90× | 0.80× |
+
+`clef_time.py --sweep` (96 records, 46,687 input tokens): 1 rank, exact 2.26; 2, exact 3.38; 4, exact 4.34; 1 rank, fast 5.49; 2, fast 6.56; 4, fast 6.99 decisions/s.
