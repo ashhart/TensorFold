@@ -342,6 +342,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const row_tests = b.addRunArtifact(b.addTest(.{ .root_module = row_mod }));
     test_step.dependOn(&row_tests.step);
     b.step("test-row-projection-host", "Row projection shapes and the kernel chosen at each window width").dependOn(&row_tests.step);
+    core_checks.ggufRow(b, target, optimize, metal, sources, row_mod, test_step);
     core_checks.tileQmm(b, target, optimize, metal, sources, test_step);
     core_checks.kvPages(b, target, optimize, metal, sources, test_step);
     core_checks.w4a8Nax(b, target, optimize, metal, sources, test_step);

@@ -84,6 +84,7 @@ pub const prompt_tail = @import("core/prompt_tail.zig");
 /// A lane host's stall sentinel (--stall-seconds): the server reaches it as core.stall_timeout here too.
 pub const stall_timeout = @import("core/stall_timeout.zig");
 pub const row_projection = @import("core/row_projection.zig");
+pub const gguf_row_projection = @import("core/gguf_row_projection.zig");
 pub const frags = @import("core/frags.zig");
 pub const rope_yarn = @import("core/rope_yarn.zig");
 pub const affine_mm = @import("core/affine_mm.zig");

@@ -484,6 +484,9 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (has(d.name, "top-k")) {
         if (!assemble) return undefined;
         text = topk_text;
+    } else if (std.mem.startsWith(u8, d.name, "gguf row projection ")) {
+        if (!assemble) return undefined;
+        text = sources.core_gguf_row_projection;
     } else if (has(d.name, "row projection")) {
         if (!assemble) return undefined;
         text = sources.core_row_projection;
