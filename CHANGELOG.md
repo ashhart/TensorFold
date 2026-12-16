@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: strip common terminal escapes from composer terminal references (#8790)
+
 - app: a remote room start keeps its Orchestrator origin (#8789)
 
 - app: stop Markdown delimiters from joining local preview URLs (#8788)
