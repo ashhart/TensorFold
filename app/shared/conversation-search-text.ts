@@ -72,8 +72,11 @@ export function normalizedTermRanges(normalized: string, terms: string[], maxRan
       if (CJK.test(term) || CJK.test(previous) || /^[_/-]/u.test(term) || !/[\p{L}\p{N}]/u.test(previous)) {
         ranges.push({ start: at, end: at + term.length })
         if (ranges.length >= maxRanges) return ranges.sort((a, b) => a.start - b.start)
+        at = normalized.indexOf(term, at + Math.max(1, term.length))
+        continue
       }
-      at = normalized.indexOf(term, at + Math.max(1, term.length))
+      // A rejected infix can overlap a boundary match inside it ('src/src' in 'libsrc/src/src'), so step by one.
+      at = normalized.indexOf(term, at + 1)
     }
   }
   return ranges.sort((a, b) => a.start - b.start)
