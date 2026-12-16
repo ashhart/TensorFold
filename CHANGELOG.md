@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in strict draft-vs-target metadata validation at load time (`TF_STRICT_DRAFTER_METADATA_CHECK`).
+
 - server: enforce loopback-vs-network startup auth policy and --require-api-key
 
 - dsv41(metal): parallelize long-context topk512 and indexer decode (#9905; carries #8402). Thanks to @EugeneClaw.
