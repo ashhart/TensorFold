@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: accept a leading byte order mark in the JSON edit gate.
+
 - electron: keep git hygiene fixes to the values the scan reported.
 
 - electron: do not cancel a model comparison that is restoring.
