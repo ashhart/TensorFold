@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: answer a Myelin Hive body it cannot read with a refusal (#9009)
+
 - web: keep the digest of each load-sweep reply for Compare (#9008)
 
 - web: post to /v1/chat/completions once for a /v1 synthesizer endpoint (#9011)
