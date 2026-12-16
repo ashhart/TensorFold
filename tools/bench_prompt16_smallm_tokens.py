@@ -38,7 +38,8 @@ def summary(result):
 
 
 def prompt_text(source, trial, length, nonce):
-    return f"{nonce:04x}-{trial}-{length}: {source}"
+    words = sorted(set(source.split())) or [""]  # digit-split tokenizers start every hex nonce with the token "0"
+    return f"{words[nonce % len(words)]} {trial}-{length}: {source}"
 
 
 def make_prompts(base, source, lengths, repeats, api_key, prior=None):
