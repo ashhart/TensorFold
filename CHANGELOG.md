@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: let a crashed renderer close without a draft flush ack.
+
 - electron: keep revoked approval rules revoked on a failed rule write.
 
 - vulkan_tf: decode percent escapes and localhost in file:// image URIs.
