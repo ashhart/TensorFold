@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: validate JSONC trailing commas after complete values (#9072)
+
 
 
 - app: show release-note labels ending in a colon as section titles (#9068)
