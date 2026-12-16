@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the room prompt (#8803)
+
 - search filters: end a DST-gap day at the next midnight (#8824)
 
 - main: keep the builder's claim when a room review worker starts (#8823)
