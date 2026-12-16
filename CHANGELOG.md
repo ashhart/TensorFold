@@ -32,22 +32,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- main: apply the selected account only to the active provider (#8881)
-
-
-
-
-
-
-
-
-
-- fix(vulkan_tf): refuse tap layers the target cannot capture (#8868)
-
-- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
-
-
-
 - app: list only completed edits in the thread recap (#8895)
 
 - app: let footnote links in chat scroll to their note (#8894)
@@ -61,24 +45,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - web: refuse a saved chat message without text (#8890)
 
 - web: refuse a fleet address whose port is not a port (#8889)
-
-- main: settle a cluster setup receipt cancelled at its start write (#8880)
-
-- main: refuse a restore that overfills managed attachments (#8879)
-
-- main: keep a live run's job lease across a tool approval (#8878)
-
-- app: wait for IME composition in the SSH folder field (#8874)
-
-- app: leave IME Escape to the model settings profile name (#8873)
-
-- app: keep model drawers open while Escape cancels IME input (#8872)
-
-- app: ignore IME-settling keys in the model picker search (#8871)
-
-- app: show a Google Chat verification only under its space (#8870)
-
-- app: ignore IME-settling keys in the command palette query (#8869)
 
 - fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
 
