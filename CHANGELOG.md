@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: bound tool evaluation progress and result JSON nesting
+
 - cli: add hardware-aware bit-exact model fit recommender
 
 - cli(setup): polish coding-agent setup recovery, backup rollback, and durable state sync
