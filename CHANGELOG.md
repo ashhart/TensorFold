@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA warm-turn handling fix (Fixes #6628):** Fixes GLM CUDA warm-turn snapshot/cache reuse with host snapshot regression coverage.
+
 - Eliminated duplicated Qwen4 CUDA expert activation scratch allocation (Fixes #6571).
 
 - Added opt-in Qwen4 deferred DeltaNet verify and kept-row replay foundation.
