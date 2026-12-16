@@ -71,6 +71,9 @@ def main() -> None:
     ap.add_argument("--damp", type=float, default=0.01)
     ap.add_argument("--max-layers", type=int, default=0)
     args = ap.parse_args()
+    fixed = (args.head_bits, args.mtp_bits) + ((args.bits,) if args.target_bpw is None else ())
+    if args.codebook != "mul1" and not args.auto_codebook and any(b % 1 for b in fixed):
+        ap.error(f"--codebook {args.codebook} has no half-bit widths: use whole --bits/--head-bits/--mtp-bits")
 
     t_start = time.monotonic()
     args.out_dir.mkdir(parents=True, exist_ok=True)
