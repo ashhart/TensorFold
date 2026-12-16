@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: accept only ASCII letters as a currency code (#8903)
+
 - app: in-channel approval falls back to the app when the prompt send throws (#8896)
 
 
