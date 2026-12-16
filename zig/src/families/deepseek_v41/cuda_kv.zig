@@ -197,6 +197,9 @@ pub const Kv = struct {
         const k = try gpa.create(Kv);
         errdefer gpa.destroy(k);
         k.* = .{ .gpa = gpa, .layout = try kv.Layout.fromConfig(cfg, .{ .split = o.split and world > 1 }), .pool = undefined, .dev = undefined, .slot = undefined, .opts = o, .world = world, .rank = @intCast(comm.rank()), .comm = comm, .runner = runner };
+        errdefer if (k.lens) |*b| b.free();
+        errdefer if (k.dedup) |*b| b.free();
+        errdefer if (k.agree) |*b| b.free();
         k.pool = try poolOf(gpa, &k.layout, o.tokens, k.rank, world);
         errdefer k.pool.deinit();
         k.slots = try gpa.alloc(*sessions.Slot, @max(o.slots, 1));
@@ -216,7 +219,7 @@ pub const Kv = struct {
             if (k.x.compact != .off) try k.initAgree(d, cfg.index_topk);
             if ((try kv.split.historyOn())) {
                 if (runner.kernels.ops.kv_hist == null) {
-                    std.log.err("[tensorfold] TF_DSV41_KV_SPLIT_HISTORY=1: the kvsplit fatbin has no history kernels (rebuild it)", .{});
+                    if (!quiet) std.log.err("[tensorfold] TF_DSV41_KV_SPLIT_HISTORY=1: the kvsplit fatbin has no history kernels (rebuild it)", .{});
                     return error.MissingKernel;
                 }
                 k.hist = true;

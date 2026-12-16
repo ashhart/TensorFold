@@ -317,7 +317,7 @@ test "packed == dedup == dense == replicated, history union: 1 / 6 / 16 rows x K
     try tp.host.runWith(2, .{ .var_refuse = 1 }, &PCtx{ .seed = 3, .refuse = 1 }, packedRank);
 }
 
-// -- packed exchange, ranks whose own top-k selections differ at a tie ---------------------------------------------
+// -- packed exchange, ranks whose top-k selections differ at a tie -----------------------------------------------
 
 /// Rank me's own selection: rank 0's, but for entries that a rank above 0 moves one page on (another owner).
 fn tieSel(sel: []i32, rows: u32, fpsh: u32, me: u32, every: usize) void {
@@ -389,7 +389,7 @@ fn tieRank(comm: tp.Collective, me: u32, ctx: *const ACtx) anyerror!void {
     if (ctx.agree) x.agree = .{ .buf = @intFromPtr(g.ptr), .entries = n };
     const da: split.DenseArgs = .{ .sel = @intFromPtr(own.ptr), .rows = R, .k = K, .table = @intFromPtr(&tables), .pts = pts, .rslot = @intFromPtr(&rslot), .psh = fpsh, .base = @intFromPtr(host.tensors[0].ptr), .row_bytes = rb, .world = W, .send = @intFromPtr(send.ptr), .tok = @intFromPtr(tok.ptr) };
     const pa = split.PackArgs.of(da, me, @intFromPtr(&plens));
-    // planted fault: each rank packs its own selection; the host transport refuses the unequal lengths, RoCE does not
+    // Planted fault: each rank packs its own selection; the host refuses unequal lengths, RoCE accepts them.
     if (!ctx.agree) {
         x.window(pa, @intFromPtr(recv.ptr), null) catch |e| return testing.expect(e == error.Invalid or e == error.Aborted);
         return error.TestUnexpectedResult;

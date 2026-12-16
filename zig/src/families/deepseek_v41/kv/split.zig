@@ -98,7 +98,7 @@ pub const Agree = struct {
     buf: u64,
     entries: u64,
 
-    /// A window whose selection fits the scratch (a larger one exchanges dense, where a differing entry stays one row).
+    /// A window whose selection fits the scratch; larger windows use dense exchange.
     pub fn covers(g: Agree, a: PackArgs) bool {
         const n = @as(u64, a.rows) * a.k;
         return n > 0 and n <= g.entries;
