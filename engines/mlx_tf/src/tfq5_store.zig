@@ -219,6 +219,31 @@ pub fn checkedRowblkResize(cur_rates: usize, cur_woffs: usize, rows: u32) !Rowbl
     return .{ .nbr = nbr, .r_off = r_off, .w_off = w_off, .next_rates = next_rates, .next_woffs = next_woffs };
 }
 
+/// Fills a dense shard's rowblock tables, validating each meta before its R sizes them (a forged R asks ~300 MB).
+pub fn fillDenseRowblkTables(
+    a: std.mem.Allocator,
+    hdr: *const tfq5.Tfp5Header,
+    file_bytes: []const u8,
+    metas: []const Tfp5TensorMeta,
+    r_offs: []u32,
+    w_offs: []u32,
+    rb_rates: *std.ArrayList(u8),
+    rb_woffs: *std.ArrayList(u64),
+) !void {
+    for (metas, 0..) |*m, mi| {
+        try validateTfp5TensorMeta(hdr, file_bytes, m, null, null);
+        r_offs[mi] = 0;
+        w_offs[mi] = 0;
+        if (!m.isPerRowblkRate()) continue;
+        const rb = try checkedRowblkResize(rb_rates.items.len, rb_woffs.items.len, m.R);
+        r_offs[mi] = rb.r_off;
+        w_offs[mi] = rb.w_off;
+        try rb_rates.resize(a, rb.next_rates);
+        try rb_woffs.resize(a, rb.next_woffs);
+        try validateTfp5TensorMeta(hdr, file_bytes, m, rb_rates.items[rb.r_off..][0..rb.nbr], rb_woffs.items[rb.w_off..][0 .. rb.nbr + 1]);
+    }
+}
+
 pub const Store = struct {
     a: std.mem.Allocator,
     tables_map: MappedFile,
@@ -362,26 +387,7 @@ pub const Store = struct {
                 const w_offs = try a.alloc(u32, metas.len);
                 defer a.free(w_offs);
 
-                for (metas, 0..) |*m, mi| {
-                    if (m.isPerRowblkRate()) {
-                        const rb = try checkedRowblkResize(rb_rates.items.len, rb_woffs.items.len, m.R);
-                        r_offs[mi] = rb.r_off;
-                        w_offs[mi] = rb.w_off;
-                        try rb_rates.resize(a, rb.next_rates);
-                        try rb_woffs.resize(a, rb.next_woffs);
-                        try validateTfp5TensorMeta(
-                            &hdr,
-                            mf.bytes,
-                            m,
-                            rb_rates.items[rb.r_off..][0..rb.nbr],
-                            rb_woffs.items[rb.w_off..][0 .. rb.nbr + 1],
-                        );
-                    } else {
-                        r_offs[mi] = 0;
-                        w_offs[mi] = 0;
-                        try validateTfp5TensorMeta(&hdr, mf.bytes, m, null, null);
-                    }
-                }
+                try fillDenseRowblkTables(a, &hdr, mf.bytes, metas, r_offs, w_offs, &rb_rates, &rb_woffs);
 
                 const rb_r_buf = try allocOrCopySlice(ctx, u8, rb_rates.items);
                 var own_rb_r: ?Buffer = rb_r_buf;
