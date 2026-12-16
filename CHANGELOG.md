@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a 4k or 8k in a known model's name caps its context window (#8942)
+
 - app: a plain /approve answers the newest approval in its thread (#8940)
 
 - app: llama.cpp and Gemini context overflows compact instead of failing (#8939)
