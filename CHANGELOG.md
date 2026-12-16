@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
+
 - Fixed server listener and speech-stream aborts on reset/pre-closed client connections.
 
 - Removed `trust_remote_code=True` from EXL3 quantizer tokenizer loading.
