@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: guard vision tensor alignment and bf16 upload byte overflow (#9078)
+
 - mlx_tf: validate dense TFQ per-rowblock metas before sizing their tables (#9077)
 
 - app: mark refused and failed room delegations as failed (#8969)
