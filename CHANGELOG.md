@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cli: add actionable smart refusal hints
+
 - web: bound saved fleet JSON depth before schema recovery
 
 - cli: add actionable smart refusal hints
