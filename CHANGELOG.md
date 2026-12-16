@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: connectors: learn WhatsApp names only from a user JID with a pushName.
+
 
 
 
