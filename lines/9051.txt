@@ -1,0 +1,1 @@
+Qwen4 Metal: indexed NVFP4 expert kernels over a strided pool, bit-equal to the weight-only projection; no caller yet (#9051).
