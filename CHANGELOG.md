@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- sandbox: keep every name of a shared system directory on Linux.
+
 - attachments: do not cut an emoji in half in attachment names.
 
 - server/media_job_routes: answer /v1/images/jobs/cancel instead of crashing.
