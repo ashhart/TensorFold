@@ -4,20 +4,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
+
 - mlx_tf: decode base64 data URIs with or without padding (#9629).
 
 - **GLM CUDA warm-turn handling fix (Fixes #6628):** Fixes GLM CUDA warm-turn snapshot/cache reuse with host snapshot regression coverage.
 
-- Flash Next CUDA: drain the stream before freeing held window-graph executables on eviction, topology refresh, and failed first launch.
-
-- flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
-- Flash Next CUDA: drain the stream before freeing held window-graph executables on eviction, topology refresh, and failed first launch.
-
 - platform: match chip bandwidth rows only as whole words.
 
 - server/compact: saturate the prompt plus reply sum in over().
-
-- flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
 
 - tools/cuda_prefill_ledger: refuse --reps below 1 (#9619).
 
@@ -37,8 +32,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - observer hooks: keep emoji whole when a payload string is cut
 
-
-
 - fix(vulkan_tf): stop Qwen4 chat at added-only <|im_end|>
 
 - fix(vulkan_tf): render DeepSeek system prompts as the chat
@@ -55,17 +48,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(sidebar): show a failed source sync in the Assistant rows
 
-
-
-
-
-
-
 - tools: evidence_index keeps stdout JSON-only without --output
 
 - fix(google): show why a reviewed Google action failed
-
-
 
 - fix(composer): disable Guide on queued follow-ups while one
 
@@ -136,10 +121,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - electron: gate a room's FINAL on the message its transcript
 
 - fix(web): clear usage state when no readings remain
-
-
-
-
 
 - vulkan_tf: name Inkling 2 tool results after the nearest
 
