@@ -16,6 +16,8 @@ pub const exl3_ngram = @import("exl3_ngram.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
+/// Opt-in host-RAM LRU of merged vision embeddings, content-keyed: see vision_embed_cache.zig.
+pub const vision_embed_cache = @import("vision_embed_cache.zig");
 pub const checkpoint_identity = @import("checkpoint_identity.zig");
 pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
 pub const artifact_resolution = @import("artifact_resolution.zig");
@@ -223,6 +225,7 @@ test {
     _ = kv_pool;
     _ = kv_prompts;
     _ = state_walk;
+    _ = vision_embed_cache;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");
