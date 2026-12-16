@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- artifacts: size inline content in UTF-8 bytes (#9195)
+
 - app: do not report removed collections when loading failed (#9194)
 
 - app: let the channel filter match channels as they are shown (#9193)
