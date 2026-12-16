@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace: refuse Git pathspec magic in selected workspace paths (#9214)
+
 - Require observed reasoning for helpers that request it (#9203)
 
 - web: KL lower bound leaves room for Q's mass off P's list (#9202)
