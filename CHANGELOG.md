@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: keep the digest of each load-sweep reply for Compare (#9008)
+
 - tools/bulk_store: treat null error field in HTTP 200 body as success (#9014)
 
 - tools/bench_prose_loss: stabilize underflowing KL terms and align book split (#9013)
