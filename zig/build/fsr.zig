@@ -5,6 +5,7 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) void {
     if (b.graph.host.result.os.tag == .macos) root.addCSourceFile(.{ .file = b.path("zig/src/core/fsr/aio_abi.c") });
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
     b.step("test-fsr-host", "Exact FSR cache ownership and bounded reader fixtures without devices").dependOn(&run.step);
+    @import("metal_async_ple_host.zig").steps(b);
     all.dependOn(&run.step);
     const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
     const source = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/fsr_source_tests.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{.{ .name = "kernel_sources", .module = sources }} }) }));
