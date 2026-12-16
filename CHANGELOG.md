@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_long_decode: guard comparison JSON depth, median overflow, URLs, and atomic writes
+
 - tools/bench_cache_contention: guard all SSE data payloads, token types, timings, and CLI inputs
 
 - tools: add byte-by-byte streamed tool-call and parallel call-ID conformance harness
