@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Tools: fail closed on incomplete filtered restart checks in exact_restarts. Thanks to @garvrao80.
+
 - deepseek_v41: HotBP dual-plane expert plan and charge, opt-in
 
 - Reused the shared digest cache for DeepSeek V4.1 prepared pack identity (Fixes #8510). Thanks to @Haki0x.
