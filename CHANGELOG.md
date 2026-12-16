@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: stop Controller capture after its prompt is cancelled (#8751)
+
 - vulkan_tf: guard SPIR-V word count overflow and OOM atomicity (#8743)
 
 - vulkan_tf: cap partial KV prefix match and prefer exact ties (#8742)
