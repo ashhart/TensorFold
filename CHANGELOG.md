@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): render DeepSeek system prompts as the chat
+
 - session recall: use the default count for a null or zero
 
 - fix(mlx_tf): frame in-limit requests the same however their
