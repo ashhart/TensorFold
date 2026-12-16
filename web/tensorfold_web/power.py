@@ -246,7 +246,7 @@ class NvidiaSmi(Source):
             return None
         if not rows:
             return None
-        watts = [w for w in (_number(r[0]) for r in rows) if w is not None]
+        watts = [_number(r[0]) for r in rows]
         temps = [t for t in (_number(r[1]) for r in rows) if t is not None]
         throttled, reasons = None, set()
         if self._fields[0] is not None:
@@ -254,7 +254,7 @@ class NvidiaSmi(Source):
             if masks:
                 reasons = {name for m in masks for bit, name in NVIDIA_SLOWDOWN.items() if m & bit}
                 throttled = bool(reasons)
-        return Reading(watts=sum(watts) if watts else None, gpu_c=max(temps) if temps else None,
+        return Reading(watts=sum(watts) if all(w is not None for w in watts) else None, gpu_c=max(temps) if temps else None,
                        throttled=throttled, reasons=tuple(sorted(reasons)))
 
 
