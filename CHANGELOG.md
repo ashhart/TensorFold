@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Preserved decoding entries for sparse vocabulary IDs in the Vulkan engine tokenizer.
+
 - Matched non-punctuation added tokens across all scan positions in the Vulkan engine tokenizer.
 
 - Validated original MoE projection dimensions across TFQ shards in the Vulkan engine.
