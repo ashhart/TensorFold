@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: resolve the Qwen4 turn end through added tokens.
+
 - mlx_tf: end a Gemma 2 turn at <end_of_turn>, not <start_of_turn>.
 
 - mlx: one-row RMSNorm past 8192 wide falls back to rms_norm_sums.
