@@ -18,23 +18,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- Fixed desktop thread agent tree to preserve nested subagent failure state.
-
-- Fixed desktop question-card race where stale async status checks reopened settled forms.
-
-- Validated persisted desktop sidebar collapsed-project preferences before creating Set.
-
-
-
-
-
 - Fixed vulkan_tf GPU memory type loops, flush/invalidate alignment, and transfer span bounds against overflow.
 
 - Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
 
 - **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
-
-- Preserved concurrent desktop settings edits when async connector sync commits complete.
 
 - Refused paired expert CUDA grids exceeding 2^31 - 1 blocks with host regression coverage.
 
