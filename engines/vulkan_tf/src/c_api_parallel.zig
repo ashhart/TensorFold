@@ -209,8 +209,8 @@ pub fn vktf_stream_parallel(
         defer full_ids.deinit(e.a);
         for (0..n_streams) |sid| {
             full_ids.clearRetainingCapacity();
-            full_ids.appendSlice(e.a, shared_ids) catch return -2;
-            full_ids.appendSlice(e.a, specs[sid].delta_tokens) catch return -2;
+            full_ids.appendSlice(e.a, shared_ids) catch return -3;
+            full_ids.appendSlice(e.a, specs[sid].delta_tokens) catch return -3;
             const SeqBridge = struct {
                 wb: *WaveBridge,
                 sid: usize,
@@ -341,4 +341,27 @@ test "c_api_parallel: prepareWave validates context bounds, temperatures, stats 
         }
     }.run;
     try std.testing.checkAllAllocationFailures(a, oomRun, .{});
+}
+
+test "c_api_parallel: an allocation failure on the sequential path reports -3, not the stream-count -2" {
+    const a = std.testing.allocator;
+    var fake_model: Model = undefined;
+    fake_model.max_context = 128;
+    var fake_eng: VkTfEngine = undefined;
+    fake_eng.backend = .{ .standard = &fake_model };
+    fake_eng.wave_unsupported = true;
+    fake_eng.wave_runner = null;
+    fake_eng.tok = try Tokenizer.loadFromSlice(a, "{\"model\":{\"vocab\":{\"a\":0,\"b\":1,\"ab\":2},\"merges\":[\"a b\"]}}");
+    defer fake_eng.tok.deinit();
+    const ptrs = [_]?[*]const u8{"ab".ptr};
+    const lens = [_]usize{2};
+
+    // prepareWave's allocations, then the per-stream counters; the next one is the prompt copy for stream 0.
+    var probe = std.testing.FailingAllocator.init(a, .{});
+    var prep = try prepareWave(probe.allocator(), &fake_eng.tok, 128, null, 0, 1, &ptrs, &lens, null, null, false);
+    prep.deinit(probe.allocator());
+    var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = probe.alloc_index + 1 });
+    fake_eng.a = failing.allocator();
+    try std.testing.expectEqual(@as(i32, -3), vktf_stream_parallel(&fake_eng, null, 0, 1, &ptrs, &lens, null, null, null, null, null));
+    try std.testing.expect(failing.has_induced_failure);
 }
