@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop artifact preview race on rapid selection, close, or thread switches.
+
 
 
 - Fixed Vulkan engine BF16 vision conversion to preserve NaN values without rounding to infinity.
