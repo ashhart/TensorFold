@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): refuse non-finite GGUF block scales before QK repacking (#8886)
+
 - fix(vulkan_tf): refuse a DFlash mask token id past the target vocabulary (#8885)
 
 - fix(vulkan_tf): match the added-token reference to encode at every byte (#8884)
