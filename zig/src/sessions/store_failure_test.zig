@@ -281,3 +281,33 @@ test "Ownership rollback: a restore or park the tier thread cannot queue leaves 
     try std.testing.expectEqual(@as(usize, 0), parks);
     try std.testing.expect(!marked);
 }
+
+test "failed restore cleanup follows entry identity and never drops an unrelated divergent id" {
+    const Want = @import("restore.zig").Want;
+    var pool = try pm.Pool.init(a, .{ .families = &fams, .page = 4 }, 64, 1, 0);
+    defer pool.deinit();
+    var bytes: Bytes = .{};
+    var s = try sm.Store.init(a, std.testing.io, &pool, bytes.store(), null, .{ .ram_bytes = 1 << 20 });
+    defer s.deinit();
+    const slot = try pool.newSlot(8);
+    defer _ = slot.releaseAll() catch {};
+    const ids_a = [_]i32{ 1, 2, 3, 4 };
+    const ids_b = [_]i32{ 5, 6, 7, 8 };
+    var ba: Bound = .{};
+    var bb: Bound = .{};
+    try slot.ensure(4);
+    const id_a = (try s.save(slot, ba.bounded(), &ids_a, 1, 0)).?;
+    _ = try slot.releaseAll();
+    try slot.ensure(4);
+    const id_b = (try s.save(slot, bb.bounded(), &ids_b, 1, 0)).?;
+    _ = try slot.releaseAll();
+    const hit_a = (try s.find(1, &[_]i32{ 1, 2, 3, 4, 9 })).?;
+    const hit_b = (try s.find(1, &[_]i32{ 5, 6, 7, 8, 9 })).?;
+    try std.testing.expect(id_a != id_b and hit_a.id == id_a and hit_b.id == id_b);
+    const want_a: Want = .{ .pos = hit_a.pos, .key = s.entry(hit_a.id).key };
+    try s.forgetDamaged(hit_b.id, want_a);
+    try std.testing.expect(!s.index.holds(hit_a.id, hit_a.pos, want_a.key));
+    try std.testing.expect(s.index.holds(hit_b.id, hit_b.pos, s.entry(hit_b.id).key));
+    try s.forgetDamaged(hit_b.id, want_a);
+    try std.testing.expect(s.entry(hit_b.id).live and s.entry(hit_b.id).ram);
+}
