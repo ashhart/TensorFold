@@ -46,7 +46,7 @@ struct Weights {
     }
     bool packed(const std::string& name) const {return get(name).packed;}
 };
-// Gather ops, ordered on `stream`: 0 gather, 1 all-gather, 2/3 FP32/BF16 reduce-scatter.
+// Gather ops, ordered on `stream`: 0 gather, 1 all-gather, 2/3 FP32/BF16 reduce-scatter, 4 grouped, 5 BF16 all-reduce.
 using Gather=int (*)(void* ctx,int op,void* const* parts,const uint64_t* bytes,void* stream);
 // Ranks split one record (shares of routed experts and attention heads) and exchange rows through the server's Gather.
 struct Split {
@@ -75,10 +75,25 @@ struct Split {
         if(gather_fn(ctx,0,parts,bytes,on_stream)!=0)throw std::runtime_error("Clef-2 rank exchange failed");
     }
     // Op 1: every rank's `bytes` at buf + r * bytes, from each rank's own (in place).
-    void all_gather(void* buf,size_t bytes) const {
+    void all_gather(void* buf,size_t bytes,cudaStream_t on_stream=nullptr) const {
         void* parts[max_world]={buf};
         uint64_t sizes[max_world]={bytes};
-        if(gather_fn(ctx,1,parts,sizes,nullptr)!=0)throw std::runtime_error("Clef-2 rank exchange failed");
+        if(gather_fn(ctx,1,parts,sizes,on_stream)!=0)throw std::runtime_error("Clef-2 rank exchange failed");
+    }
+    // Op 4: up to max_world buffers all-gathered as one NCCL group; buffer i holds `bytes[i]` a rank (0: unused).
+    void all_gather_many(void* const* bufs,const uint64_t* bytes,cudaStream_t on_stream=nullptr) const {
+        if(gather_fn(ctx,4,bufs,bytes,on_stream)!=0)throw std::runtime_error("Clef-2 rank exchange failed");
+    }
+    // The gather stream waits for this point of the library's stream; exchanges on `stream` then overlap until join().
+    void begin() const {
+        CUDA_TRY(cudaEventRecord(ready[0],nullptr));
+        CUDA_TRY(cudaStreamWaitEvent(stream,ready[0],0));
+    }
+    // Op 5: the BF16 sum over ranks of `count` values in place; every rank ends with the same bytes.
+    void all_reduce(__nv_bfloat16* buf,size_t count) const {
+        void* parts[max_world]={buf};
+        uint64_t sizes[max_world]={count};
+        if(gather_fn(ctx,5,parts,sizes,nullptr)!=0)throw std::runtime_error("Clef-2 rank exchange failed");
     }
     // Ops 2 (FP32), 3 (BF16): the sum over ranks of send's part `rank` (`count` values a part) into recv.
     template<class T> void reduce_scatter(const T* send,T* recv,size_t count) const {
