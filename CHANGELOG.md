@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: guard SPIR-V word count overflow and OOM atomicity (#8743)
+
 - vulkan_tf: cap partial KV prefix match and prefer exact ties (#8742)
 
 - vulkan_tf: make ReadStreamFile.close idempotent on recycled fds (#8741)
