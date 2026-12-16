@@ -264,7 +264,7 @@ pub const Proj = struct {
     }
 
     pub fn prepare(p: *Proj, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        if (shape.rows == 0 or shape.rows > 2049 or shape.k == 0 or shape.n == 0) return false;
+        if (shape.rows == 0 or shape.rows > 4097 or shape.k == 0 or shape.n == 0) return false;
         if (shape.k % 128 != 0 or shape.n % 128 != 0) return false;
         p.drop();
         p.shape = shape;
@@ -568,7 +568,7 @@ test "dsv41 exl3 suite: shared gateUp gives the exact SwiGLU and act_quant bytes
     try exact_bytes.require(a, p.rig.bytes(yq, n * 2), p.rig.bytes(ryq, n * 2));
 }
 
-test "dsv41 exl3 suite: tensorops moe chunks 2049 rows into two launches without a fallback on the tail" {
+test "dsv41 exl3 suite: tensorops moe chunks 4097 rows into two launches without a fallback on the tail" {
     const device = try mtl.Device.init();
     defer device.deinit();
     if (!device.tensorUnits()) return error.SkipZigTest;
@@ -576,10 +576,10 @@ test "dsv41 exl3 suite: tensorops moe chunks 2049 rows into two launches without
     defer queue.deinit();
     var p = try Proj.init(std.testing.allocator, device, queue, .{ .mode = .tail }, "moe tail");
     defer p.deinit();
-    try std.testing.expect(try p.prepare(sh(2049, 256, 512), .random, 0x2049));
+    try std.testing.expect(try p.prepare(sh(4097, 256, 512), .random, 0x4097));
     moe.resetStats();
     const pass = p.rig.begin();
-    try std.testing.expect(try p.tensorCall(pass.e, 2049, 512, 256));
+    try std.testing.expect(try p.tensorCall(pass.e, 4097, 512, 256));
     try p.rig.finish(pass);
     try std.testing.expectEqual(moe.Stats{ .tensorops = 2, .fallback = 0 }, moe.stats());
 }
