@@ -49,8 +49,8 @@ struct Model {
     size_t bound_bytes=0;
     bool busy=false;
     // Opt-in fast tier (clef_configure): bit 0 runs the routed experts in MXFP8 from the library's own copies,
-    // bit 1 the fused flash attention, bit 2 the one-launch gated delta-net recurrence; bit 4 (with bit 0) stores the
-    // routed experts as MXFP4.
+    // bit 1 the fused flash attention, bit 2 the one-launch gated delta-net recurrence, bit 3 the mixes as two
+    // fused passes over the streams (mix_fast); bit 4 (with bit 0) stores the routed experts as MXFP4.
     uint32_t fast=0;
     std::vector<mx8::Experts> mx8=std::vector<mx8::Experts>(40);
     int* error=nullptr;
@@ -102,9 +102,10 @@ struct Model {
             else launch_inject(out,bf16,first);
         };
         auto fold_mix=[&](const Weights& w,auto* out,B* inject_out,const std::string& prefix,bool first){
-            if(pending && pending_bf16)mix(c,w,h,out,inject_out,n,prefix,first,static_cast<const B*>(pending),coeff,pending_first);
-            else if(pending)mix(c,w,h,out,inject_out,n,prefix,first,static_cast<const float*>(pending),coeff,pending_first);
-            else mix(c,w,h,out,inject_out,n,prefix,first);
+            const bool fuse=fast&8;
+            if(pending && pending_bf16)mix(c,w,h,out,inject_out,n,prefix,first,static_cast<const B*>(pending),coeff,pending_first,fuse);
+            else if(pending)mix(c,w,h,out,inject_out,n,prefix,first,static_cast<const float*>(pending),coeff,pending_first,fuse);
+            else mix<std::remove_pointer_t<decltype(out)>,B>(c,w,h,out,inject_out,n,prefix,first,nullptr,nullptr,false,fuse);
             pending=nullptr;
         };
         for(int layer=0;layer<40;layer++){
@@ -212,10 +213,10 @@ extern "C" int clef_finish_bind(Model* m) noexcept{
 }
 extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}
 // Choose the opt-in fast tier before binding; 0 keeps the exact path. Bit 0: MXFP8 routed experts; bit 1: flash attention;
-// bit 2: fused gated delta-net; bit 4: MXFP4 experts.
+// bit 2: fused gated delta-net; bit 3: mixes in two fused passes (mix_fast); bit 4: MXFP4 experts.
 extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
     return protect([&]{
-        if(!m || !m->table.empty() || (fast&~23u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");
+        if(!m || !m->table.empty() || (fast&~31u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");
         m->fast=fast;
         if(fast&1){
             CUDA_TRY(cudaMalloc(&m->error,sizeof(int)));

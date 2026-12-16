@@ -23,7 +23,7 @@ fn build(b: *std.Build, opts: @import("options.zig").Cuda, version: ?std.Build.L
     if (guard) |g| run.step.dependOn(g);
     run.addFileInput(version.?);
     run.addFileArg(b.path("tools/clef2_cuda/clef_cuda.cu"));
-    for ([_][]const u8{ "common", "attention", "delta", "delta_fused", "experts", "flash", "moe_mx8", "ple" }) |header|
+    for ([_][]const u8{ "common", "attention", "delta", "delta_fused", "experts", "flash", "mix_fast", "moe_mx8", "ple" }) |header|
         run.addFileInput(b.path(b.fmt("tools/clef2_cuda/{s}.cuh", .{header})));
     run.addArg("-o");
     return run.addOutputFileArg(name);
