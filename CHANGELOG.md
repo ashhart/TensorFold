@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop attachment text extraction to allow retrying capability checks after transient failures.
+
 - Fixed desktop board generation so resolving an earlier request does not overwrite newer idea input.
 
 - Fixed desktop new-project modal so late git-init results only update the currently selected folder.
