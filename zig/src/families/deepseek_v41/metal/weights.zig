@@ -29,11 +29,14 @@ pub const max_shard_backing = max_backing - 1;
 /// A dense FP8 projection: E4M3 codes [n][k] and E8M0 scales [n/32][k/32].
 pub const Fp8 = struct { w: Ref, s: Ref, k: u32, n: u32 };
 
+/// A dense bf16 projection `{block}.{suffix}.weight` [n][k], its f16 source rounded once at fill.
+pub const DenseHalf = struct { w: Ref, k: u32, n: u32 };
+
 /// A named dense FP8 projection of one layer for timing runs.
 pub const NamedFp8 = struct { name: []const u8, w: Fp8 };
 
-/// An Engram layer's GPU half: wkv [(hc + 1) * hidden][cols * 256] FP8, q_weight and k_weight [hc][hidden] bf16.
-pub const Engram = struct { wkv: Fp8, q: Ref, k: Ref };
+/// An Engram layer's GPU half: wkv FP8 or a dense bf16 fallback, q_weight and k_weight [hc][hidden] bf16.
+pub const Engram = struct { wkv: Fp8, wkv_bf16: ?DenseHalf = null, q: Ref, k: Ref };
 
 /// How a tensor is stored: as read, widened to fp32, rounded to bf16, or narrowed to bf16 only where no bit is lost.
 pub const Into = enum { raw, f32, bf16, bf16_exact };
@@ -208,12 +211,13 @@ pub const Loader = struct {
         return .{ .w = try l.add(f.weight, .raw, align_fp8), .s = try l.add(f.scale, .raw, align_raw), .k = k, .n = n };
     }
 
-    /// A bf16 projection kept as stored: `{block}.{suffix}.weight` [n][k].
+    /// A bf16 or f16 projection `{block}.{suffix}.weight` [n][k], stored as bf16 (f16 rounded once at fill).
     pub fn half(l: *Loader, block: []const u8, suffix: []const u8, k: u32, n: u32) !Place {
         const name = try std.fmt.bufPrint(&l.buf, "{s}.{s}.weight", .{ block, suffix });
         const info = try l.pack.need(name);
-        if (!info.is(.bf16, &.{ n, k })) return error.BadProjectionShape;
-        return l.add(info, .raw, align_fp8);
+        if (info.is(.bf16, &.{ n, k })) return l.add(info, .raw, align_fp8);
+        if (info.is(.f16, &.{ n, k })) return l.add(info, .bf16, align_fp8);
+        return error.BadProjectionShape;
     }
 
     pub fn mxfp4(l: *Loader, block: []const u8, e: u32, p: names.ExpertProj, c: *const Config) ![2]Place {
