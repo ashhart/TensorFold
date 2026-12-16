@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace-backup: accept a bot chat's captured reasoning effort (#9060)
+
 - app: take a file badge's extension from the file name (#8967)
 
 
