@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: tool output excerpts keep an error after a long log line (#8901)
+
 - app: skill front matter reads ">-" and "|-" block scalars (#8899)
 
 - app: git hygiene fixes keep a file's CRLF line endings (#8898)
