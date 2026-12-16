@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- docs: put V=1.4.4 on its own line in README install snippet for release_version_test (#9889)
+
 - web: harden storage metadata JSON depth and size guards (#9887)
 
 - web: harden history store JSON depth and corrupt-file recovery (#9886)
