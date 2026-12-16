@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse a Nemotron-H final norm the BF16 norm kernel would misread.
+
 - fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
 
 - fix(app): retain Hub failure categories through serialized error wrappers.
