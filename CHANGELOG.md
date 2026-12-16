@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA warm-turn handling fix (Fixes #6628):** Fixes GLM CUDA warm-turn snapshot/cache reuse with host snapshot regression coverage.
+
 - Flash Next CUDA: drain the stream before freeing held window-graph executables on eviction, topology refresh, and failed first launch.
 
 - flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
