@@ -61,7 +61,7 @@ export function updateEngineModelProfiles(settings: Settings, input: SaveEngineM
   const existing = current.find((entry) => entry.model === model)
   if (input?.expectedRevision !== (existing?.revision ?? 0)) throw new Error('These model profiles changed elsewhere. Reopen settings and retry your edit.')
   const next = validateEngineModelProfileSet({ ...input, revision: (existing?.revision ?? 0) + 1 })
-  return { ...settings, engineModelProfiles: [...current.filter((entry) => entry.model !== next.model), next] }
+  return { ...settings, engineModelProfiles: validateEngineModelProfileSets([...current.filter((entry) => entry.model !== next.model), next]) }
 }
 
 export function defaultEngineModelProfile(contextTokens: number | null | undefined, temperature = 0.1): EngineModelGenerationSettings {
