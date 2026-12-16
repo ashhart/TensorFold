@@ -15,7 +15,7 @@ TIMEOUT = 15.0
 CANDIDATES = ("~/.tensorfold/bin/tensorfold", "/opt/homebrew/bin/tensorfold", "/usr/local/bin/tensorfold", "~/.local/bin/tensorfold-native",
               "/opt/tensorfold/bin/tensorfold-native")
 # Parse serving lines across native releases, including phrase-valued drafts and unlimited context.
-_SERVING = re.compile(r"serving (?P<name>\S+) at (?P<url>\S+) \(.*?drafts: (?P<drafts>[^;]*); "
+_SERVING = re.compile(r"serving (?P<name>.+?) at (?P<url>\S+) \(.*?drafts: (?P<drafts>[^;]*); "
                       r"context: (?P<context>\d+|unlimited); loaded in (?P<loaded>[\d.]+)s\)")
 # Parse the CUDA sizing line's model, streams, per-stream bytes, window and reserve.
 _CUDA_SIZING = re.compile(r"model (?P<model>[\d.]+) GiB; (?P<streams>\d+) streams at once, (?P<each>[\d.]+) GiB each at a "
