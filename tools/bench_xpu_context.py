@@ -16,7 +16,7 @@ def observe(base, model, case, tokens, width, cached, expected=None):
         run["complete"] and not run.get("error") and run["token_sha256"]
         and run["tokens"] == tokens and run["prompt_tokens"] == prompt_length
         and run["cached_tokens"] == (prompt_length - 1 if cached else 0)
-        and run["ttft_s"] > 0 and run["decode_tps"] > 0 for run in runs
+        and (run["ttft_s"] or 0) > 0 and (run["decode_tps"] or 0) > 0 for run in runs
     )
     if expected is not None:
         passed = passed and token_hashes == {expected}
