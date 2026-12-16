@@ -178,12 +178,15 @@ export function cancelMission(mission: Mission, message = 'Mission cancelled.', 
 export function recordMissionHeartbeat(mission: Mission, message = 'Heartbeat recorded.', now = Date.now()): Mission {
   if (TERMINAL_MISSION_STATUSES.has(mission.status)) return mission
   const heartbeat = nextHeartbeat(mission.heartbeat, now)
+  // A stalled mission that still has pending approvals goes back to waiting for them, not to running.
+  const resumed: MissionStatus = mission.pendingApprovals.length ? 'waiting_approval' : 'running'
+  const status = mission.status === 'stalled' ? resumed : mission.status
   return appendJournal({
     ...mission,
-    status: mission.status === 'stalled' ? 'running' : mission.status,
+    status,
     heartbeat,
     updatedAt: now,
-  }, { kind: 'heartbeat', actor: 'agent', message, status: mission.status === 'stalled' ? 'running' : mission.status }, now)
+  }, { kind: 'heartbeat', actor: 'agent', message, status }, now)
 }
 
 export function evaluateMissionHeartbeat(mission: Mission, now = Date.now()): Mission {
