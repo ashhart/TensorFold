@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: answer a Hive registry publish or vote that is not JSON with 400 (#9634).
+
 - web: list only text model ids when identifying another engine (#9633).
 
 - web: pass over an unreadable Myelin row instead of failing Hive status (#9632).
