@@ -306,7 +306,9 @@ function collectTimelineEvidence(items: TimelineItem[]): TimelineEvidence {
     }
 
     if (item.state && ['ok', 'error', 'denied'].includes(item.state)) lastEvidenceAt = newestDate(lastEvidenceAt, item.createdAt ?? null)
-    if (item.diff?.length) diffCount++
+    // Only a write that ran changed files: a pending, awaiting or denied edit's diff is a proposal.
+    const settled = !item.state || item.state === 'ok' || item.state === 'error'
+    if (settled && item.diff?.length) diffCount++
     if (item.approval || item.state === 'awaiting') approvalCount++
     if (item.state === 'awaiting') pendingTimelineApprovals++
     // First-class artifacts (VST-011): a successful save_artifact registration is
@@ -317,8 +319,13 @@ function collectTimelineEvidence(items: TimelineItem[]): TimelineEvidence {
     }
 
     const path = filePathFromItem(item)
-    if ((item.tool && WRITE_TOOLS.has(item.tool)) || item.diff?.length) {
+    const wrote = item.state !== 'error' && Boolean(item.tool && WRITE_TOOLS.has(item.tool))
+    if (settled && (wrote || item.diff?.length)) {
       if (path) changedFiles.push(path)
+      lastChangeOrder = Math.max(lastChangeOrder, order)
+    }
+    if (settled && item.changedPaths?.length) {
+      changedFiles.push(...item.changedPaths)
       lastChangeOrder = Math.max(lastChangeOrder, order)
     }
 
