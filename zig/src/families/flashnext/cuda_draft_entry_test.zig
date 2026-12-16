@@ -77,6 +77,23 @@ pub fn NS(comptime S: geometry.Shape) type {
             }
         };
 
+        test "indexed suffix: Flash Next absorbs depth-zero requests beside ordinary MTP chains" {
+            var requests: [2]be.DraftRequest = undefined;
+            var f: Fake = undefined;
+            f.init(&requests, 10);
+            requests[0].depth = 0;
+            try draft.single(&f, requests[0], draft.rule(&f, 1));
+            try t.expectEqual(@as(usize, 1), f.singles);
+            try t.expectEqual(@as(usize, 0), f.entries[0].chain.n);
+            try t.expectEqual(@as(usize, 0), f.counts[0]);
+            try t.expectEqual(@as(usize, 1), f.values);
+            var done: [2]bool = @splat(false);
+            try draft.batched(&f, &requests, &done);
+            try t.expectEqualSlices(bool, &.{ true, true }, &done);
+            try t.expectEqual(@as(usize, 0), f.counts[0]);
+            try t.expectEqual(@as(usize, 8), f.counts[1]);
+        }
+
         test "Flash Next long context: production batching rejects widths and short done before any operation" {
             var requests: [max + 1]be.DraftRequest = undefined;
             var f: Fake = undefined;
