@@ -18,20 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep a forked task's home-folder boundary.
 
-- google-workspace: drop cleared CC and BCC when a draft is saved again.
-
-
-
-- app: keep a retried SSH session when a failed attempt closes.
-
-- app: keep a forked task's home-folder boundary.
-
-- compaction: do not cut transcripts inside a surrogate pair.
-
-- app: settle a ticket run that throws as failed.
-
-- app: read generated tickets when the reply has braces in its prose.
-
 - **Shared Metal pocket kernels (refs #6895):** Consolidate GLM, DeepSeek-V4.1, and Qwen3.5 Living Weights pocket Metal kernels onto `core/pocket.metal` with token-identical SHA-256 verification.
 
 - app: refuse IPv4-mapped loopback and private update hosts.
