@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
+
 - Fixed desktop fanout winner selection when the winning branch is already committed locally.
 
 - Fixed desktop safe-segment validator to accept benign filenames containing internal dots while blocking traversal.
