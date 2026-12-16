@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - app: stop Controller capture after its prompt is cancelled (#8751)
 
 - app: a Codex window just under its limit is not shown as exhausted (#8787)
