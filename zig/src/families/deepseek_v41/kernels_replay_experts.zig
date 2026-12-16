@@ -23,13 +23,14 @@ pub fn linearExt(o: dense.Ops, func: []const u8, args: []const Arg, kwargs: []co
         try o.rotIn(x.ptr, try ioType(x.dtype), try c.ptr(1), try c.ptr(2), try dim(x, 0), try dim(x, 1));
         return true;
     }
-    if (is(func, "linear") or is(func, "linear_skip")) {
+    if (is(func, "linear") or is(func, "linear_skip") or is(func, "linear_kit")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xh", "T", "stride_k", "stride_nb", "svh", "bias", "y", "Z", "counters", "K2", "cb", "SK", "WK", "skip" } };
         if (try c.int(10) != 2) return false; // mul1 only is built (every DeepSeek-V4.1 matrix)
         const xh = try c.tensor(0);
         const y = try c.tensor(6);
         const skip: u64 = if (is(func, "linear_skip")) try c.ptrOrNull(13) else 0;
-        try o.linear(xh.ptr, try c.ptr(1), try c.int(2), try c.int(3), try c.ptr(4), try c.ptrOrNull(5), y.ptr, try ioType(y.dtype), try c.ptrOrNull(7), try c.ptr(8), try dim(xh, 0), try dim(xh, 1), try dim(y, 1), try c.u(9), try c.usz(11), try c.usz(12), skip);
+        const y_dt: dense.DType = if (is(func, "linear_kit")) .f32_kit else try ioType(y.dtype);
+        try o.linear(xh.ptr, try c.ptr(1), try c.int(2), try c.int(3), try c.ptr(4), try c.ptrOrNull(5), y.ptr, y_dt, try c.ptrOrNull(7), try c.ptr(8), try dim(xh, 0), try dim(xh, 1), try dim(y, 1), try c.u(9), try c.usz(11), try c.usz(12), skip);
         return true;
     }
     if (is(func, "unpack")) {
@@ -81,11 +82,15 @@ pub fn segExt(o: dense.Ops, func: []const u8, args: []const Arg, kwargs: []const
         return true;
     }
     if (is(func, "linear")) {
-        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xh", "T", "svh", "ys", "Z", "counters", "meta", "programs", "K2", "WK", "minb", "pdl" } };
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xh", "T", "svh", "ys", "Z", "counters", "meta", "programs", "K2", "WK", "minb", "pdl", "rot_suh" } };
         const T = try c.list(1);
         const svh = try c.list(2);
         const ys = try c.list(3);
         const meta = try c.list(6);
+        const rot_suh_opt: []const Arg = if (try c.opt(12)) |v| switch (v) {
+            .list => |l| l,
+            else => return error.WrongArgument,
+        } else &.{};
         const n = T.len;
         if (n < 1 or n > dense.max_seg or svh.len != n or ys.len != n or meta.len != 11 * n) return error.WrongArgument;
         const xh = try c.ptr(0);
@@ -105,6 +110,11 @@ pub fn segExt(o: dense.Ops, func: []const u8, args: []const Arg, kwargs: []const
             };
             if (T[i] != .tensor or svh[i] != .tensor or ys[i] != .tensor) return error.WrongArgument;
             const y = ys[i].tensor;
+            const rs_ptr: u64 = if (i < rot_suh_opt.len) switch (rot_suh_opt[i]) {
+                .tensor => |rt| if (numel(rt) != 0) rt.ptr + @as(u64, @intCast(m[9])) * 2 else 0,
+                .none => 0,
+                else => return error.WrongArgument,
+            } else 0;
             tab.s[i] = .{
                 .xh = xh + 2 * @as(u64, @intCast(m[6])),
                 .T = T[i].tensor.ptr,
@@ -120,6 +130,7 @@ pub fn segExt(o: dense.Ops, func: []const u8, args: []const Arg, kwargs: []const
                 .wk = @intCast(m[3]),
                 .p0 = @intCast(m[10]),
                 .ld = @intCast(y.stride[0]),
+                .rot_suh = rs_ptr,
             };
         }
         const programs = try c.usz(7);
@@ -292,6 +303,16 @@ pub fn x3ldEpiExt(o: exl3.Ops, func: []const u8, args: []const Arg, kwargs: []co
     return false;
 }
 
+var gm_v3_cached: ?bool = null;
+
+fn gmV3Enabled() bool {
+    if (gm_v3_cached) |v| return v;
+    const v = exl3.gmV3() catch false;
+    gm_v3_cached = v;
+    if (v) std.log.scoped(.dsv41).info("x3gm v3: enabled (TF_DSV41_GM_V3=1, gu={d}/{d}, dn={d})", .{ exl3.v3_default.gu[0], exl3.v3_default.gu[1], exl3.v3_default.dn });
+    return v;
+}
+
 // tf_dsv41_x3gm_v1 (x3gm.cpp)
 pub fn x3gmExt(o: exl3.Ops, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
     if (is(func, "gateup")) {
@@ -306,12 +327,23 @@ pub fn x3gmExt(o: exl3.Ops, func: []const u8, args: []const Arg, kwargs: []const
     }
     if (is(func, "gateup2")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xg", "xu", "tg", "tu", "k2e", "order", "pe", "poff", "pcnt", "npass", "ticket", "svh_g", "svh_u", "suh_d", "xd", "K", "N", "shx", "cfg", "use_ticket", "limit", "tables" } };
-        try o.gm2Gateup(try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.ptr(11), try c.ptr(12), try c.ptr(13), try c.ptr(14), try c.usz(15), try c.usz(16), try c.boolean(17, false), try c.usz(18), try c.boolean(19, true), @floatCast(try c.float(20)), try c.boolean(21, false));
+        const shx = try c.boolean(17, false);
+        const cfg = try c.usz(18);
+        if (gmV3Enabled() and cfg != exl3.gu2_cfg) {
+            const v = exl3.v3_default.gu[if (shx) 0 else 1];
+            try o.gm3Gateup(v, try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.ptr(11), try c.ptr(12), try c.ptr(13), try c.ptr(14), try c.usz(15), try c.usz(16), shx, try c.boolean(19, true), @floatCast(try c.float(20)), try c.boolean(21, false));
+        } else {
+            try o.gm2Gateup(try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.ptr(11), try c.ptr(12), try c.ptr(13), try c.ptr(14), try c.usz(15), try c.usz(16), shx, cfg, try c.boolean(19, true), @floatCast(try c.float(20)), try c.boolean(21, false));
+        }
         return true;
     }
     if (is(func, "down2")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xd", "td", "k2e", "order", "pe", "poff", "pcnt", "npass", "ticket", "svh_d", "y", "K", "N", "cfg", "use_ticket", "tables" } };
-        try o.gm2Down(try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.usz(11), try c.usz(12), try c.usz(13), try c.boolean(14, true), try c.boolean(15, false));
+        if (gmV3Enabled()) {
+            try o.gm3Down(exl3.v3_default.dn, try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.usz(11), try c.usz(12), try c.boolean(14, true), try c.boolean(15, false));
+        } else {
+            try o.gm2Down(try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.usz(11), try c.usz(12), try c.usz(13), try c.boolean(14, true), try c.boolean(15, false));
+        }
         return true;
     }
     if (is(func, "rot")) {

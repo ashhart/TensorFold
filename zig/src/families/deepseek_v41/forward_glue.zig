@@ -32,6 +32,11 @@ pub fn selectionGlue(k: anytype, r: *run.Runner, c: *const calls.Call, step: []c
         try k.visibleCounts(try r.tensorAddr(sel), @intCast(sel.shape[1]), try r.tensorAddr(x[2].arg.t), @intCast(x[3].arg.i), @intCast(sel.shape[0]), try r.tensorAddr(x[1].arg.t));
         return true;
     }
+    if (std.mem.eql(u8, step, "iota_vis")) {
+        const sel = x[0].arg.t;
+        try k.iotaVis(try r.tensorAddr(sel), try r.tensorAddr(x[1].arg.t), try r.tensorAddr(x[2].arg.t), @intCast(sel.shape[0]), @intCast(sel.shape[1]), @intCast(x[3].arg.i));
+        return true;
+    }
     if (std.mem.eql(u8, step, "block_pos")) {
         const v: i32 = @intCast(x[1].arg.i);
         try r.d.check(r.d.api.cuMemsetD32Async(try r.tensorAddr(x[0].arg.t), @bitCast(v), 1, r.stream.handle), "cuMemsetD32Async");
@@ -66,6 +71,29 @@ pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!vo
     const s = r.stream.handle;
     const k = r.kernels.others(r.stream);
     if (try selectionGlue(k, r, c, step)) return;
+    if (std.mem.eql(u8, step, "engram_wkv_gather")) {
+        const part = c.args[0].arg.t;
+        const recv = c.args[1].arg.t;
+        const out = c.args[2].arg.t;
+        const n: usize = @intCast(part.shape[0]);
+        const n_local: usize = @intCast(part.shape[1]);
+        const chunk: usize = @intCast(recv.shape[1]);
+        const W_ranks: usize = f.comm.world();
+        if (n_local * W_ranks != @as(usize, @intCast(out.shape[1])) or @as(usize, @intCast(out.shape[0])) != n or chunk == 0) return error.BadGlue;
+        const src_base = try r.tensorAddr(part);
+        const recv_base = try r.tensorAddr(recv);
+        const dst_base = try r.tensorAddr(out);
+        const full_n: usize = W_ranks * n_local;
+        var r_end: usize = n;
+        while (r_end > 0) {
+            const m: usize = @min(r_end, chunk);
+            const r0: usize = r_end - m;
+            try f.comm.allGather(src_base + 2 * r0 * n_local, recv_base, m * n_local, .bf16, s);
+            try k.gatherCols(recv_base, W_ranks, m, n_local, dst_base + 2 * r0 * full_n);
+            r_end = r0;
+        }
+        return;
+    }
     const p = f.slot.pending.?;
     const D: usize = f.cfg.hidden;
     const W: usize = f.comm.world();
@@ -109,7 +137,7 @@ pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!vo
         const V: usize = vocab_part.len;
         const rows = try f.sendBuffer(r, 2 * n * D);
         try k.embedSend(f.dev_ids.?.ptr, n, embed.ptr, @intCast(vocab_part.lo), V, D, rows);
-        if (f.vision) |vr| try hooks.set.vision.?.fill(vr, r.stream, f.ids, rows, D); // rank 0: the image positions' rows (vision.fill)
+        if (f.vision) |vr| try @import("vision_cuda.zig").fillForward(f, r, vr, rows, D); // rank 0: the image positions' rows (0074)
         const recv = try r.tensorAddr(c.args[1].arg.t);
         try f.comm.allGather(rows, recv, n * D, .bf16, s);
         return k.embedSum(recv, W, n, D, try r.tensorAddr(c.args[0].arg.t));

@@ -108,9 +108,11 @@ __device__ __forceinline__ void post1(const Args& a, int r, int i, const float (
     }
 }
 
-template <bool FN32> struct Smem {
-    static constexpr int MAIN = 2 * MAXR * PB * 2 + (FN32 ? NMIX * PF * 4 : NMIX * PB * 2);
-    static constexpr int BYTES = MAIN > 2 * STAGE4 * 16 ? MAIN : 2 * STAGE4 * 16;
+template <bool FN32, bool MIX = true, bool TAIL = false> struct Smem {
+    static constexpr int MAIN = (!MIX && TAIL)
+        ? (MAXR * PB * 2)
+        : (2 * MAXR * PB * 2 + (FN32 ? NMIX * PF * 4 : NMIX * PB * 2));
+    static constexpr int BYTES = (!MIX && TAIL) ? MAIN : (MAIN > 2 * STAGE4 * 16 ? MAIN : 2 * STAGE4 * 16);
 };
 
 // phase B: NS chains a thread at once (chain c = t + s NT -> row c / K, kind c % K; kind 25 = the collapsed row)
@@ -284,16 +286,93 @@ __global__ void __launch_bounds__(NT) coef_kernel(const Args a) {
     coef_item(a, blockIdx.x, st, mx, threadIdx.x);
 }
 
+// 0059: Fused deferred mHC projection (kinds 0..24 from BF16 xout + fn16) + bounded-tail parallel coef_item.
+// Runs on the deferred stream after ALL4 MIX=false boundary; disjoint counter a.cnt (w.mhc.proj_cnt).
+__global__ void __launch_bounds__(NT, 4) proj_coef_kernel(const Args a) {
+    static constexpr int PROJ_BYTES = MAXR * PB * 2 + NMIX * PB * 2;
+    static constexpr int COEF_BYTES = NE * NQ * 16;
+    static constexpr int SM_BYTES = PROJ_BYTES > COEF_BYTES ? PROJ_BYTES : COEF_BYTES;
+    __shared__ __align__(16) unsigned char sm[SM_BYTES];
+    __shared__ float mx[32];
+    __shared__ int live, item;
+
+    const int b = blockIdx.x, j = blockIdx.y, t = threadIdx.x, R = a.R;
+    uint16_t* xs = reinterpret_cast<uint16_t*>(sm);
+    uint16_t* fns = xs + MAXR * PB;
+
+    // Prefetch 3 x 16B vectors of fn16 per thread (exact coalesced layout of boundary_kernel<FN32=false>).
+    uint4 fr[3];
+#pragma unroll
+    for (int i = 0; i < 3; ++i) {
+        const int v = t + i * NT, m = v / 16, q = v % 16;
+        fr[i] = ld_stream(static_cast<const char*>(a.fn) +
+                          (static_cast<long long>(m) * 4 * D + j * D + b * CB) * 2 + q * 16);
+    }
+    for (int w = t; w < R * G8; w += NT) {
+        const int r = w / G8, q = w % G8, col = b * CB + q * 8;
+        const uint16_t* xr = a.x + static_cast<long long>(r) * a.xs + j * D + col;
+        *reinterpret_cast<uint4*>(xs + r * PB + q * 8) = ld_plain(xr);
+    }
+#pragma unroll
+    for (int i = 0; i < 3; ++i) {
+        const int v = t + i * NT, m = v / 16, q = v % 16;
+        reinterpret_cast<uint4*>(fns)[m * (PB / 8) + q] = fr[i];
+    }
+    __syncthreads();
+
+    // Phase B: exact 25 FMA chains/row (kinds 0..23 = fn16 dot, kind 24 = stream square sum).
+    const int nch = R * 25;
+    switch ((nch + NT - 1) / NT) {
+    case 1: chains<1, false, true>(a, xs, xs, fns, 25, nch, b, j, t); break;
+    case 2: chains<2, false, true>(a, xs, xs, fns, 25, nch, b, j, t); break;
+    case 3: chains<3, false, true>(a, xs, xs, fns, 25, nch, b, j, t); break;
+    case 4: chains<4, false, true>(a, xs, xs, fns, 25, nch, b, j, t); break;
+    default: break;
+    }
+
+    __threadfence();
+    __syncthreads();
+
+    // Only the last R arriving CTAs spin (bounded by a.spin); ticket == total always enters and drains all R items.
+    const int total = static_cast<int>(gridDim.x * gridDim.y);
+    if (t == 0) {
+        int n = atomicAdd(a.cnt, 1) + 1;
+        if (n < total && n > total - R && a.spin > 0) {
+            const long long t0 = clock64();
+            while ((n = ld_acquire(a.cnt)) < total && clock64() - t0 < a.spin) __nanosleep(32);
+        }
+        live = n >= total;
+    }
+    __syncthreads();
+    if (live) {
+        __threadfence();
+        float4* st = reinterpret_cast<float4*>(sm);
+        for (;;) {
+            if (t == 0) item = atomicAdd(a.cnt + 1, 1);
+            __syncthreads();
+            const int it = item;
+            if (it >= R) break;
+            coef_item(a, it, st, mx, t);
+            __syncthreads();
+        }
+    }
+    if (t == 0 && atomicAdd(a.cnt + 2, 1) == total - 1) {
+        atomicExch(a.cnt, 0);
+        atomicExch(a.cnt + 1, 0);
+        atomicExch(a.cnt + 2, 0);
+    }
+}
+
 // POST: post from gathered partials; COLL 1 / 2: c = stream 0 / pre-mix; MIX: next site; ALL4: a CTA writes 4 streams
 template <bool POST, int COLL, bool MIX, bool ALL4, bool FN32, bool TAIL = false>
 __global__ void __launch_bounds__(NT, 4) boundary_kernel(const Args a) {
     extern __shared__ float4 dyn[];                          // R x ROWB: the finish's row sums
-    __shared__ __align__(16) unsigned char sm[Smem<FN32>::BYTES];
+    __shared__ __align__(16) unsigned char sm[Smem<FN32, MIX, TAIL>::BYTES];
     __shared__ int last;
     const int b = blockIdx.x, j = ALL4 ? 0 : blockIdx.y, t = threadIdx.x, R = a.R;
     const bool lead = j == 0;
     uint16_t* xs = reinterpret_cast<uint16_t*>(sm);          // stream j's new values: the chains' input
-    uint16_t* cs = xs + MAXR * PB;                           // the collapsed row (lead)
+    uint16_t* cs = (!MIX && TAIL) ? xs : (xs + MAXR * PB);   // the collapsed row (lead)
     void* fns = cs + MAXR * PB;                              // this CTA's fn columns
     constexpr int FV = FN32 ? 6 : 3;                         // 16-byte fn vectors a thread
     uint4 fr[FV];
@@ -385,14 +464,30 @@ __global__ void __launch_bounds__(NT, 4) boundary_kernel(const Args a) {
     }
     __syncthreads();
     // ---- phase B: the FMA chains ----
-    const int K = (MIX ? 25 : 0) + (lead ? 1 : 0);
-    const int nch = R * K;
-    switch ((nch + NT - 1) / NT) {
-    case 1: chains<1, FN32, MIX>(a, xs, cs, fns, K, nch, b, j, t); break;
-    case 2: chains<2, FN32, MIX>(a, xs, cs, fns, K, nch, b, j, t); break;
-    case 3: chains<3, FN32, MIX>(a, xs, cs, fns, K, nch, b, j, t); break;
-    case 4: chains<4, FN32, MIX>(a, xs, cs, fns, K, nch, b, j, t); break;
-    default: break;
+    if constexpr (!MIX) {
+        // Narrow !MIX path (0059): only threads t < R evaluate the 128-element square sum (exact FMA order).
+        if (lead && t < R) {
+            const uint16_t* src = cs + t * PB;
+            float acc = 0.0f;
+#pragma unroll
+            for (int k8 = 0; k8 < G8; ++k8) {
+                float v[8];
+                widen8(*reinterpret_cast<const uint4*>(src + k8 * 8), v);
+#pragma unroll
+                for (int i = 0; i < 8; ++i) acc = __fmaf_rn(v[i], v[i], acc);
+            }
+            a.part[((t * 4 + j) * NB + b) * PW + 25] = acc;
+        }
+    } else {
+        const int K = 25 + (lead ? 1 : 0);
+        const int nch = R * K;
+        switch ((nch + NT - 1) / NT) {
+        case 1: chains<1, FN32, true>(a, xs, cs, fns, K, nch, b, j, t); break;
+        case 2: chains<2, FN32, true>(a, xs, cs, fns, K, nch, b, j, t); break;
+        case 3: chains<3, FN32, true>(a, xs, cs, fns, K, nch, b, j, t); break;
+        case 4: chains<4, FN32, true>(a, xs, cs, fns, K, nch, b, j, t); break;
+        default: break;
+        }
     }
     // ---- the ticket: the last CTA runs the finish ----
     __threadfence();

@@ -73,3 +73,50 @@ test "TF_DSV41_BRANCHES on the decode emitter: the same launches in the same ord
     }
     try testing.expectEqual(@as(usize, 0), dseen.count()); // the deferred coefficients share nothing before their join
 }
+
+test "TF_DSV41_MHC_PROJ_DEFER modes 1..5: zero shared deferred roles on backbone and compacted DSpark" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: block.Widths = .{};
+    try check.parseDense(a, &w, @embedFile("fixtures/dense-k2.txt"));
+    try check.parseExperts(a, &w, @embedFile("fixtures/expert-k2.txt"));
+    const cfg: Config = .{};
+    var backbone: [40]u32 = undefined;
+    for (&backbone, 0..) |*l, i| l.* = @intCast(i);
+    for ([_]u8{ 1, 2, 3, 4, 5, 11, 12, 13, 14, 15 }) |mode| {
+        const ob: block.Options = .{ .limit = 8192, .r1 = true, .expert_topp = 0.85, .branches = true, .mhc_defer = true, .coef_late = true, .mhc_proj_defer = mode, .branch_rows = 24 };
+        for ([_]i64{ 1, 8, 12, 16 }) |n| {
+            const on = try block.emit(a, &cfg, &w, ob, &backbone, n, 4000, true);
+            var proj_n: usize = 0;
+            for (on) |y| {
+                if (y.defer_side) {
+                    try testing.expect(!y.side and !y.fork and !y.join and !y.defer_join);
+                    if (std.mem.eql(u8, y.name, "tf_dsv41_mhc_cuda_v1.proj_coef")) proj_n += 1;
+                }
+            }
+            try testing.expectEqual(@as(usize, 77), proj_n);
+            const shared_d = try br.sharedDeferred(a, on);
+            try testing.expectEqual(@as(usize, 0), shared_d.len);
+        }
+        const ds_compact = try @import("dspark_emit.zig").emitPassSlotsCompact(a, &cfg, &w, ob, 3, 2, 4, 4);
+        var ds_proj_n: usize = 0;
+        for (ds_compact) |y| {
+            if (y.defer_side and std.mem.eql(u8, y.name, "tf_dsv41_mhc_cuda_v1.proj_coef")) ds_proj_n += 1;
+        }
+        if (mode >= 10) try testing.expectEqual(@as(usize, 0), ds_proj_n) else try testing.expect(ds_proj_n > 0);
+        const shared_ds = try br.sharedDeferred(a, ds_compact);
+        try testing.expectEqual(@as(usize, 0), shared_ds.len);
+    }
+    // Verify mhc_proj_min_rows leaves small windows on legacy coef_late with zero shared deferred roles.
+    {
+        const ob_min: block.Options = .{ .limit = 8192, .r1 = true, .expert_topp = 0.85, .branches = true, .mhc_defer = true, .coef_late = true, .mhc_proj_defer = 14, .mhc_proj_min_rows = 4, .branch_rows = 24 };
+        const small = try block.emit(a, &cfg, &w, ob_min, &backbone, 2, 4000, true);
+        var proj_small: usize = 0;
+        for (small) |y| if (y.defer_side and std.mem.eql(u8, y.name, "tf_dsv41_mhc_cuda_v1.proj_coef")) {
+            proj_small += 1;
+        };
+        try testing.expectEqual(@as(usize, 0), proj_small);
+        try testing.expectEqual(@as(usize, 0), (try br.sharedDeferred(a, small)).len);
+    }
+}

@@ -2,7 +2,7 @@
 
 const std = @import("std");
 
-pub const buckets = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 };
+pub const buckets = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 24, 32, 48, 64 };
 /// rows a slot's window holds at most (graphs.MAX_ROWS)
 pub const seg_max = 16;
 pub const Col = enum(u32) { ids, pos, rslot, wslot, prev, src };
@@ -142,7 +142,9 @@ const testing = std.testing;
 test "rowtab: buckets and the largest bucket a cap allows" {
     try testing.expectEqual(@as(?u32, 1), bucketRows(1, 64));
     try testing.expectEqual(@as(?u32, 8), bucketRows(8, 64));
-    try testing.expectEqual(@as(?u32, 12), bucketRows(9, 64));
+    try testing.expectEqual(@as(?u32, 9), bucketRows(9, 64));
+    try testing.expectEqual(@as(?u32, 10), bucketRows(10, 64));
+    try testing.expectEqual(@as(?u32, 12), bucketRows(11, 64));
     try testing.expectEqual(@as(?u32, 16), bucketRows(13, 64));
     try testing.expectEqual(@as(?u32, 64), bucketRows(49, 64));
     try testing.expectEqual(@as(?u32, null), bucketRows(65, 64));

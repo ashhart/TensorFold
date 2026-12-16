@@ -195,7 +195,9 @@ pub const Seg = struct {
         const nb = @divExact(n, 128);
         const blk_words = @divExact(k, 16) * 8 * tw;
         const xh = try e.buf("s.pf.xh", .{}, .f16, &.{ m, k });
-        try e.ext("tensorfold_exl3_linear_v4.rot_in", &.{ x, try e.weight("{s}.suh", .{w}, .f16, &.{k}), xh });
+        const suh = try e.weight("{s}.suh", .{w}, .f16, &.{k});
+        const fuse_rot_fp8 = (k2 == 10 or k2 == 12) and m >= 128 and @rem(k, 128) == 0 and k <= 16384 and @rem(n, 128) == 0;
+        if (!fuse_rot_fp8) try e.ext("tensorfold_exl3_linear_v4.rot_in", &.{ x, suh, xh });
         const st = dense.strides(@intCast(k), k2);
         const words: Arg, const sk: i64, const snb: i64 = switch (form) {
             .lanes => .{ try e.view(.{ .buf = try e.fmt("s.{s}.lanes", .{w}) }, .i32, &.{ nb, @divExact(k, 16), 8, tw }, &.{ blk_words, 8 * tw, tw, 1 }, 0), st[0], st[1] },
@@ -206,14 +208,26 @@ pub const Seg = struct {
             .stored => .{ try e.view(.{ .weight = try e.fmt("{s}.trellis", .{w}) }, .i32, &.{ @divExact(k, 16), @divExact(n, 16), tw }, &.{ @divExact(n, 16) * tw, tw, 1 }, 0), @divExact(n, 16) * tw, 8 * tw },
         };
         const c = p.pick(@intCast(k), @intCast(n), k2, @intCast(m));
-        try e.ext("tf_dsv41_pfdense_v1.gemm", &.{
-            xh,                                                                words,
-            .{ .i = sk },                                                      .{ .i = snb },
-            try e.weight("{s}.svh", .{w}, .f16, &.{n}),                        .none,
-            try e.view(y.role, y.dt, &.{ m, n }, &.{ y.stride, 1 }, y.offset), .{ .i = k2 },
-            .{ .b = form == .lanes },                                          .{ .i = c[0] },
-            .{ .i = c[1] },
-        });
+        if (fuse_rot_fp8) {
+            try e.ext("tf_dsv41_pfdense_v1.gemm", &.{
+                xh,                                                                words,
+                .{ .i = sk },                                                      .{ .i = snb },
+                try e.weight("{s}.svh", .{w}, .f16, &.{n}),                        .none,
+                try e.view(y.role, y.dt, &.{ m, n }, &.{ y.stride, 1 }, y.offset), .{ .i = k2 },
+                .{ .b = form == .lanes },                                          .{ .i = c[0] },
+                .{ .i = c[1] },                                                    x,
+                suh,
+            });
+        } else {
+            try e.ext("tf_dsv41_pfdense_v1.gemm", &.{
+                xh,                                                                words,
+                .{ .i = sk },                                                      .{ .i = snb },
+                try e.weight("{s}.svh", .{w}, .f16, &.{n}),                        .none,
+                try e.view(y.role, y.dt, &.{ m, n }, &.{ y.stride, 1 }, y.offset), .{ .i = k2 },
+                .{ .b = form == .lanes },                                          .{ .i = c[0] },
+                .{ .i = c[1] },
+            });
+        }
     }
 
     /// A projection into a whole contiguous buffer.
@@ -339,7 +353,7 @@ pub const Seg = struct {
             if (e.marks) |m| try m.append(e.a, e.out.items.len); // its MoE part
             try s.site(L, "hc_ffn", .boundary);
             try s.moeBlock(L);
-            if (s.short and i + 1 < layers.len) try e.prefetchX(layers[i + 1]);
+            if (s.short and i + 1 < layers.len and !(e.o.l2pf_engram_late and e.cfg.isEngram(layers[i + 1]))) try e.prefetchX(layers[i + 1]);
             if (!s.sent_moe) try e.glue("exchange", &.{ try e.buf("L.moe16", .{}, .bf16, &.{ n, D }), try s.recv("moe") });
             s.sent_moe = false;
             if (e.o.trace) {

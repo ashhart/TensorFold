@@ -247,7 +247,14 @@ pub const Model = struct {
         const float_linear = try @import("serve_knobs.zig").floatLinear(&@import("serve_knobs.zig").env);
         m.pl = try cuda_stage.buildPlan(gpa, &m.cfg, &m.pack, m.tcfg.rank, world, blocks, o, float_linear);
         try load.admitPlan(io, &m.cfg, &m.pack, &m.pl);
-        m.weights = .{ .gpa = gpa, .digest = false }; // no weights check reads the digests here (load.zig)
+        const engram_wkv_shard = world > 1 and try @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_WKV_SHARD", true);
+        m.weights = .{
+            .gpa = gpa,
+            .digest = false,
+            .engram_shard_rank = if (engram_wkv_shard) m.tcfg.rank else 0,
+            .engram_shard_world = if (engram_wkv_shard) world else 1,
+        }; // no weights check reads the digests here (load.zig)
+        if (engram_wkv_shard and m.tcfg.rank == 0) std.log.info("engram wkv: output-column sharded across {d} ranks (TF_DSV41_ENGRAM_WKV_SHARD=1)", .{world});
         // TF_DSV41_PREPARED (prepared.zig): each layer's host images read back instead of rebuilt from the pack
         var cache = if (cuda_stage.isStaged(o)) null else try prepared.Cache.fromEnv(gpa, io, &m.pack, try prepared.keyFor(&m.cfg, m.tcfg.rank, world, blocks, o.drafts));
         defer if (cache) |*c| c.deinit();
@@ -317,9 +324,16 @@ pub const Model = struct {
         // TF_DSV41_PROFILE=<file>: the served engine's eager windows and prefill segments timed, JSON written at close
         m.runner.prof = if (try @import("profile.zig").Profile.fromEnv(gpa, &m.driver)) |p| p.timer() else null;
         const topp = try @import("sys").environment.read(?f64, "TF_DSV41_EXPERT_TOPP", null);
+        // Optional DSpark block width override (TF_DSV41_DSPARK_WIDTH: 1..cfg.dspark_block, 0 = checkpoint default)
+        if (try @import("sys").environment.read(?u32, "TF_DSV41_DSPARK_WIDTH", null)) |dw| {
+            if (dw >= 1 and dw <= m.cfg.dspark_block) {
+                m.cfg.dspark_block = dw;
+                if (m.tcfg.rank == 0) std.log.info("dspark: block width overridden to {d} (TF_DSV41_DSPARK_WIDTH)", .{dw});
+            }
+        }
         // TF_DSV41_R1=1, or the eight separate R1 knobs (the knob reader's r1)
         const r1 = try @import("serve_knobs.zig").r1(&@import("serve_knobs.zig").env);
-        m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage }, &m.runner, comm);
+        m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage, .engram_wkv_shard = engram_wkv_shard }, &m.runner, comm);
         try @import("engine_hooks.zig").open(&m.f); // the forward's later-layer hooks and prefill state
         cuda_stage.configureForward(&m.f, backbone, o);
         // the rope tables cover the limit + a prefill segment (the assets' rope.bin)

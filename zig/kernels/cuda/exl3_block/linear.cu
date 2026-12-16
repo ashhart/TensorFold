@@ -13,7 +13,7 @@ using namespace tf_exl3;
 
 namespace tf_exl3_linear {
 
-enum DType : int { F16 = 0, BF16 = 1, F32 = 2 };
+enum DType : int { F16 = 0, BF16 = 1, F32 = 2, F32_KIT = 3 };
 
 __device__ __forceinline__ void load4(const void* p, int dtype, size_t i, float (&v)[4]) {
     if (dtype == F32) {
@@ -35,6 +35,12 @@ __device__ __forceinline__ void load4(const void* p, int dtype, size_t i, float 
 __device__ __forceinline__ void store4(void* p, int dtype, size_t i, const float (&v)[4]) {
     if (dtype == F32) {
         *reinterpret_cast<float4*>(static_cast<float*>(p) + i) = make_float4(v[0], v[1], v[2], v[3]);
+    } else if (dtype == F32_KIT) {
+        *reinterpret_cast<float4*>(static_cast<float*>(p) + i) = make_float4(
+            __bfloat162float(__float2bfloat16_rn(v[0])),
+            __bfloat162float(__float2bfloat16_rn(v[1])),
+            __bfloat162float(__float2bfloat16_rn(v[2])),
+            __bfloat162float(__float2bfloat16_rn(v[3])));
     } else if (dtype == BF16) {
         __nv_bfloat162 a = __floats2bfloat162_rn(v[0], v[1]), b = __floats2bfloat162_rn(v[2], v[3]);
         uint2 u;

@@ -24,6 +24,10 @@ __global__ void __launch_bounds__(GROUP_THREADS) group_kernel(const int* __restr
     const int n = R * slots;
     for (int i = threadIdx.x; i < n; i += GROUP_THREADS) sh_pick[i] = pick[i];
     __syncthreads();
+    __shared__ int sh_used_flag;
+    if (threadIdx.x == 0) sh_used_flag = 0;
+    __syncthreads();
+    const int sh_e = E - 1;
     int cnt[GROUP_PER_THREAD];
     int used = 0;
 #pragma unroll
@@ -33,7 +37,8 @@ __global__ void __launch_bounds__(GROUP_THREADS) group_kernel(const int* __restr
         if (e < E)
             for (int i = 0; i < n; ++i) c += sh_pick[i] == e;
         cnt[q] = c;
-        used += c > 0;
+        if (e == sh_e && c > 0) sh_used_flag = 1;
+        else used += c > 0;
     }
     // exclusive scan of `used` over threads
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -45,6 +50,7 @@ __global__ void __launch_bounds__(GROUP_THREADS) group_kernel(const int* __restr
     }
     if (lane == 31) warp_tot[warp] = inc;
     __syncthreads();
+    const int sh_used = sh_used_flag;
     if (warp == 0) {
         int v = warp_tot[lane];
         int s = v;
@@ -54,20 +60,20 @@ __global__ void __launch_bounds__(GROUP_THREADS) group_kernel(const int* __restr
             if (lane >= o) s += x;
         }
         warp_tot[lane] = s - v;                                   // exclusive per warp
-        if (lane == 31) ucount[0] = s;
+        if (lane == 31) ucount[0] = s + sh_used;
     }
     __syncthreads();
-    int place = warp_tot[warp] + inc - used;
+    int place = sh_used + warp_tot[warp] + inc - used;
 #pragma unroll
     for (int q = 0; q < GROUP_PER_THREAD; ++q) {
         if (cnt[q] == 0) continue;
         const int e = threadIdx.x * GROUP_PER_THREAD + q;
-        uids[place] = e;
+        const int dst = (e == sh_e) ? 0 : place++;
+        uids[dst] = e;
         int j = 0;
         for (int i = 0; i < n && j < maxm; ++i)
-            if (sh_pick[i] == e) members[place * maxm + j++] = (i / slots) * 32 + (i % slots);
-        for (; j < maxm; ++j) members[place * maxm + j] = -1;
-        ++place;
+            if (sh_pick[i] == e) members[dst * maxm + j++] = (i / slots) * 32 + (i % slots);
+        for (; j < maxm; ++j) members[dst * maxm + j] = -1;
     }
 }
 
@@ -89,25 +95,50 @@ template <typename T> __device__ __forceinline__ float to_f(T v);
 template <> __device__ __forceinline__ float to_f<__nv_bfloat16>(__nv_bfloat16 v) { return __bfloat162float(v); }
 template <> __device__ __forceinline__ float to_f<half>(half v) { return __half2float(v); }
 
-// Program (member row, 128-block of K, matrix): Xh = fp16((x * suh) @ H) for gate and up of every routed slot.
+// 0061: Paired gate/up expert rot_in (4 warps/CTA, shared x load, bit-identical FWHT128 for out0 and out1).
 template <typename TIN>
-__global__ void rot_in_kernel(const TIN* __restrict__ x, int x_stride, const int* __restrict__ pick,
+__global__ void __launch_bounds__(128) rot_in_kernel(const TIN* __restrict__ x, int x_stride, const int* __restrict__ pick,
                               const half* __restrict__ suh0, const half* __restrict__ suh1, half* __restrict__ out0,
                               half* __restrict__ out1, int K, int slots, int E) {
-    const int p = blockIdx.x, blk = blockIdx.y, mat = blockIdx.z;
-    const int row = p / slots;
+    const int p = blockIdx.x;
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int blk = blockIdx.y * 4 + warp;
+    if (blk * 128 >= K) return;
     const int e = pick[p];
     if (e < 0 || e >= E) return;
-    const int lane = threadIdx.x;
-    const half* suh = (mat ? suh1 : suh0) + (size_t)e * K + blk * 128 + 4 * lane;
-    const TIN* xr = x + (size_t)row * x_stride + blk * 128 + 4 * lane;
-    float v[4];
+    const int row = p / slots;
+    const int col = blk * 128 + 4 * lane;
+    const uint2 xv = __ldg(reinterpret_cast<const uint2*>(x + (size_t)row * x_stride + col));
+    const TIN* xp = reinterpret_cast<const TIN*>(&xv);
+    float xf[4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j) v[j] = to_f<TIN>(xr[j]) * __half2float(suh[j]);
-    fwht128(v, lane);
-    half* o = (mat ? out1 : out0) + (size_t)p * K + blk * 128 + 4 * lane;
+    for (int j = 0; j < 4; ++j) xf[j] = to_f<TIN>(xp[j]);
+
+    {
+        const uint2 sv = __ldg(reinterpret_cast<const uint2*>(suh0 + (size_t)e * K + col));
+        const half* sp = reinterpret_cast<const half*>(&sv);
+        float v[4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
+        for (int j = 0; j < 4; ++j) v[j] = xf[j] * __half2float(sp[j]);
+        fwht128(v, lane);
+        half ob[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) ob[j] = __float2half_rn(v[j] * HAD_SCALE);
+        *reinterpret_cast<uint2*>(out0 + (size_t)p * K + col) = *reinterpret_cast<const uint2*>(ob);
+    }
+    {
+        const uint2 sv = __ldg(reinterpret_cast<const uint2*>(suh1 + (size_t)e * K + col));
+        const half* sp = reinterpret_cast<const half*>(&sv);
+        float v[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = xf[j] * __half2float(sp[j]);
+        fwht128(v, lane);
+        half ob[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) ob[j] = __float2half_rn(v[j] * HAD_SCALE);
+        *reinterpret_cast<uint2*>(out1 + (size_t)p * K + col) = *reinterpret_cast<const uint2*>(ob);
+    }
 }
 
 __device__ __forceinline__ float bf16r(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }

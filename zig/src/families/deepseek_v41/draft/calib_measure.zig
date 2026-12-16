@@ -21,9 +21,9 @@ pub const Method = struct {
     reps: u32 = 5,
     warm: u32 = 3,
     stat: Stat = .median,
-    recheck: u32 = 4,
+    recheck: u32 = 8,
     shape: Shape = .raw,
-    cycle: u32 = 4,
+    cycle: u32 = 8,
     deep: u32 = 5,
     /// timed repetitions stop once the run has taken this long, each entry keeping its first timed run (0: no limit)
     budget_ms: u32 = 0,
@@ -226,20 +226,41 @@ pub const Plan = struct {
             return p;
         }
         try p.block(gpa, @min(rows, early), false);
-        var r: u32 = early + 1;
-        while (r <= rows) : (r += 1) try p.add(gpa, &.{.{ .slot = 0, .rows = r }}, .{ .sweep = r }, 1, m.deep);
         var j: u32 = 0;
-        if (p.per_slot) {
-            try p.add(gpa, &.{ .{ .slot = 0, .rows = 4 }, .{ .slot = 1, .rows = 4 } }, .{ .shared = j }, 1, light_reps);
-            j += 1;
+        const per_slot_j: u32 = j;
+        if (p.per_slot) j += 1;
+        // Interleave rows 9..rows and 4+4 (per_slot) across passes so transient host bursts cannot poison one row or slot.
+        {
+            var r: u32 = early + 1;
+            while (r <= rows) : (r += 1) try p.add(gpa, &.{.{ .slot = 0, .rows = r }}, .{ .sweep = r }, 1, 0);
+            if (p.per_slot) try p.add(gpa, &.{ .{ .slot = 0, .rows = 4 }, .{ .slot = 1, .rows = 4 } }, .{ .shared = per_slot_j }, 2, 0);
+            const deep_passes: u32 = @max(m.deep, if (p.per_slot) @as(u32, 5) else @as(u32, 0));
+            for (0..deep_passes) |pass_i| {
+                r = early + 1;
+                while (r <= rows) : (r += 1) {
+                    if (pass_i < m.deep) try p.add(gpa, &.{.{ .slot = 0, .rows = r }}, .{ .sweep = r }, 0, 1);
+                }
+                if (p.per_slot and pass_i < 5) {
+                    try p.add(gpa, &.{ .{ .slot = 0, .rows = 4 }, .{ .slot = 1, .rows = 4 } }, .{ .shared = per_slot_j }, 0, 1);
+                }
+            }
         }
-        for (w) |b| {
-            const wr = wideRun(b, j, false);
-            try p.add(gpa, wr.segments(), .{ .shared = j }, 1, light_reps);
-            j += 1;
+        if (w.len > 0) {
+            const w_base = j;
+            for (w, 0..) |b, wi| {
+                const wr = wideRun(b, w_base + @as(u32, @intCast(wi)), false);
+                try p.add(gpa, wr.segments(), .{ .shared = w_base + @as(u32, @intCast(wi)) }, 1, 0);
+            }
+            for (0..light_reps) |_| {
+                for (w, 0..) |b, wi| {
+                    const wr = wideRun(b, w_base + @as(u32, @intCast(wi)), false);
+                    try p.add(gpa, wr.segments(), .{ .shared = w_base + @as(u32, @intCast(wi)) }, 0, 1);
+                }
+            }
+            j += @intCast(w.len);
         }
         try p.block(gpa, @min(m.recheck, rows), true);
-        if (draft) try p.add(gpa, &.{}, .draft, 1, light_reps);
+        if (draft) try p.add(gpa, &.{}, .draft, 2, 5);
         return p;
     }
 

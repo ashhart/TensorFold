@@ -39,7 +39,9 @@ __device__ __forceinline__ void group_rows(const int* pick, int* uids, int* ucou
         if (e >= 0 && e < E) atomicAdd(count + e, 1);
     }
     __syncthreads();
-    const int used = tid < E && count[tid] > 0;
+    const int sh_e = E - 1;
+    const int sh_used = (E > 0 && count[sh_e] > 0) ? 1 : 0;
+    const int used = tid < sh_e && count[tid] > 0;
     int inc = used;
 #pragma unroll
     for (int o = 1; o < 32; o <<= 1) {
@@ -57,13 +59,17 @@ __device__ __forceinline__ void group_rows(const int* pick, int* uids, int* ucou
             if (lane >= o) s += x;
         }
         warp_tot[lane] = s - v;
-        if (lane == 31) ucount[0] = s;
+        if (lane == 31) ucount[0] = s + sh_used;
     }
     __syncthreads();
     if (used) {
-        const int p = warp_tot[warp] + inc - used;
+        const int p = sh_used + warp_tot[warp] + inc - used;
         uids[p] = tid;
         place[tid] = p;
+    }
+    if (tid == 0 && sh_used) {
+        uids[0] = sh_e;
+        place[sh_e] = 0;
     }
     __syncthreads();
     if (tid < n) {
@@ -74,7 +80,7 @@ __device__ __forceinline__ void group_rows(const int* pick, int* uids, int* ucou
             if (rank < maxm) members[(size_t)place[e] * maxm + rank] = (tid / slots) * 32 + tid % slots;
         }
     }
-    if (used)
+    if (tid < E && count[tid] > 0)
         for (int j = count[tid]; j < maxm; ++j) members[(size_t)place[tid] * maxm + j] = -1;
 }
 }  // namespace dsv41_router_glue
@@ -105,11 +111,23 @@ extern "C" __global__ void __launch_bounds__(1024) router_group_rot(
     const half* suh = (mat ? suh1 : suh0) + (size_t)e * K + blk * 128 + 4 * lane;
     const __nv_bfloat16* xr = reinterpret_cast<const __nv_bfloat16*>(x)
         + (size_t)row * x_stride + blk * 128 + 4 * lane;
+    const uint2 xv = __ldg(reinterpret_cast<const uint2*>(xr));
+    const uint2 sv = __ldg(reinterpret_cast<const uint2*>(suh));
+    const __nv_bfloat162 x0 = *reinterpret_cast<const __nv_bfloat162*>(&xv.x);
+    const __nv_bfloat162 x1 = *reinterpret_cast<const __nv_bfloat162*>(&xv.y);
+    const half2 s0 = *reinterpret_cast<const half2*>(&sv.x);
+    const half2 s1 = *reinterpret_cast<const half2*>(&sv.y);
     float v[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(xr[j]) * __half2float(suh[j]);
+    v[0] = __bfloat162float(__low2bfloat16(x0)) * __half2float(__low2half(s0));
+    v[1] = __bfloat162float(__high2bfloat16(x0)) * __half2float(__high2half(s0));
+    v[2] = __bfloat162float(__low2bfloat16(x1)) * __half2float(__low2half(s1));
+    v[3] = __bfloat162float(__high2bfloat16(x1)) * __half2float(__high2half(s1));
     fwht128(v, lane);
     half* o = (mat ? out1 : out0) + (size_t)p * K + blk * 128 + 4 * lane;
-#pragma unroll
-    for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
+    const half2 o0 = __halves2half2(__float2half_rn(v[0] * HAD_SCALE), __float2half_rn(v[1] * HAD_SCALE));
+    const half2 o1 = __halves2half2(__float2half_rn(v[2] * HAD_SCALE), __float2half_rn(v[3] * HAD_SCALE));
+    uint2 ov;
+    ov.x = *reinterpret_cast<const uint32_t*>(&o0);
+    ov.y = *reinterpret_cast<const uint32_t*>(&o1);
+    *reinterpret_cast<uint2*>(o) = ov;
 }

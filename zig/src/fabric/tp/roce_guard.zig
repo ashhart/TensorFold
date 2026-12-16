@@ -9,6 +9,13 @@ pub const Error = error{ OutOfRegion, WriteTooLarge };
 /// The largest RDMA write a post may make, whatever the slot (a 9.6 MB post faulted a DGX Spark's HCA); never raised.
 pub const max_write: u32 = 1 << 20;
 
+/// Adaptive single-HCA threshold (matches mailbox_ce.cuh kRoceSingleHcaBytes): <= 4 KiB sampling gathers use 1 HCA while >= 10 KiB layer allReduces retain dual-rail 400 Gbps.
+pub const single_hca_bytes: u32 = 4096;
+
+pub fn activeHcas(n_hca: u32, padded: u32) u32 {
+    return if (n_hca > 1 and padded <= single_hca_bytes) 1 else n_hca;
+}
+
 /// Both ranks' region layout (roce.zig's): byte offsets and the registered length every post must stay inside.
 pub const Layout = struct { send: u64, recv: u64, flags: u64, slot: u64, len: u64 };
 

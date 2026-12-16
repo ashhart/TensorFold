@@ -58,6 +58,7 @@ pub const Rounds = struct {
 pub const Proposers = struct {
     ctx: *anyopaque,
     make: *const fn (ctx: *anyopaque, gpa: Allocator, prompt: []const u32, eos: []const u32) anyerror!lanes.proposer.Proposer,
+    make_with_prediction: ?*const fn (ctx: *anyopaque, gpa: Allocator, prompt: []const u32, prediction: []const u32, eos: []const u32) anyerror!lanes.proposer.Proposer = null,
     free: *const fn (ctx: *anyopaque, p: lanes.proposer.Proposer) void,
 };
 

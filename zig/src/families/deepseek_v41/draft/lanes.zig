@@ -28,6 +28,7 @@ pub const Options = struct {
     draft_temp_adapt: bool = false, // TF_DSV41_DRAFT_TEMP_ADAPT: relax scale on high-confidence slots
     plain_streams_default: usize = 0, // depth.plain_streams when TF_DSV41_DRAFT_PLAIN_STREAMS is unset
     lane_alloc: bool = false, // measured width and priced copy windows (TF_DSV41_LANE_ALLOC, CUDA serving)
+    copy_first: bool = false, // skip DSpark draft pass when a priced copy hit is ready (TF_DSV41_COPY_FIRST)
     steps: bool = false, // prompts a step at a time between rounds (lane_steps.zig), for a target with pieces
     step_rows: u32 = 0, // a step's rows when the host sets no cap (the target's prompt chunk)
 };
@@ -40,7 +41,11 @@ pub const St = struct {
     first_bits: std.ArrayList(u32) = .empty, // the grammar bits the pass drew `first` under (lanes_first.zig)
     first_row: lanes.logprob.Row = undefined,
     held: [max_block]u32 = undefined, // the last pass's drafts (the main chain)
+    held_emc: [max_block]iface.EmcProposal = @splat(.{}),
+    held_anchor: u32 = 0, // anchor token that generated held_emc
+    held_start: u64 = std.math.maxInt(u64), // position that generated held_emc
     conf: [max_block]f64 = undefined,
+    margin: [max_block]f64 = @splat(-1.0), // coupled-Gumbel score margin s_(1) - s_(2) for T>0; <0 if unavailable
     n: u32 = 0, // drafts held (0: none this round)
     start: u64 = 0, // the pending token's position when they were drafted
     sib: [tree.max_siblings]tree.Sibling = undefined,
@@ -73,6 +78,8 @@ pub const Lanes = struct {
     // a pass's buffers, sized for opts.slots
     drafts: []u32,
     conf: []f32,
+    margin: []f32,
+    emc: []iface.EmcProposal,
     cand: []i32,
     base: []f32,
     draft_temp_scale: f64 = 1.0,
@@ -138,7 +145,7 @@ pub const Lanes = struct {
         const shared = try arena.alloc(lanes.config.Cost, @min(v.len, batch_rows));
         for (shared, 0..) |*w, i| w.* = .{ .width = @intCast(i + 1), .ms = v[i] };
         const alloc = x.opts.lane_alloc;
-        return .{ .fixed_draft_block = alloc, .learn_row_costs = alloc, .allocate_shared_drafts = alloc, .root_copies = alloc, .own_copy_rates = alloc, .lone_cost_tile = if (alloc) 4 else 0, .plain_guard = alloc, .exact_width = costs_mod.slot_rows, .mtp = true, .speculate = true, .speculate_early = false, .drafts = x.opts.shape.block, .window_costs = window, .mtp_step_ms = 0.0, .hidden_rows = true, .batch_rows = batch_rows, .max_streams = x.opts.slots, .shared_costs = shared, .draft_probabilities = true, .draft_streams = true, .plain_streams = @intCast(x.opts.depth.plain_streams), .join_tail = x.target.vtable.tail != null and try joinTail(), .piece_runs = try envOn("TF_DSV41_PIECE_RUNS"), .join_drafts = try envOn("TF_DSV41_JOIN_DRAFTS"), .replay_runs = try envOn("TF_DSV41_REPLAY_RUNS") };
+        return .{ .fixed_draft_block = alloc, .learn_row_costs = alloc, .allocate_shared_drafts = alloc, .root_copies = alloc, .own_copy_rates = alloc, .lone_cost_tile = if (alloc) 4 else 0, .plain_guard = alloc, .copy_first = x.opts.copy_first, .exact_width = costs_mod.slot_rows, .mtp = true, .speculate = true, .speculate_early = false, .drafts = x.opts.shape.block, .window_costs = window, .mtp_step_ms = 0.0, .hidden_rows = true, .batch_rows = batch_rows, .max_streams = x.opts.slots, .shared_costs = shared, .draft_probabilities = true, .draft_streams = true, .plain_streams = @intCast(x.opts.depth.plain_streams), .join_tail = x.target.vtable.tail != null and try joinTail(), .piece_runs = try envOn("TF_DSV41_PIECE_RUNS"), .join_drafts = try envOn("TF_DSV41_JOIN_DRAFTS"), .replay_runs = try envOn("TF_DSV41_REPLAY_RUNS") };
     }
 
     /// TF_DSV41_TAIL_JOIN=1: a prompt in pieces leaves its last token to its first round's shared window (default off).
@@ -359,7 +366,19 @@ pub const Lanes = struct {
             @memcpy(tokens[1 + w.held ..], w.tokens);
             const parents = w.parents; // each row's parent row (row 0: -1)
             if (w.masks.len > 0 and !x.target.masks()) return error.StructuresUnsupported;
-            g.* = .{ .slot = st.slot, .start = st.len, .tokens = tokens, .parents = parents, .draws = w.positions, .sampling = w.stream.sampling, .masks = w.masks, .logprobs = w.stream.logprobs, .logrows = o.rows };
+            var seg_emc: ?[]const iface.EmcProposal = null;
+            if (parents == null and w.masks.len == 0 and w.held > 0 and w.tokens.len == 0 and st.n > 0 and st.len == st.held_start and w.pending == st.held_anchor) {
+                var any_emc = false;
+                const emc_arr = try a.alloc(iface.EmcProposal, tokens.len);
+                @memset(emc_arr, .{});
+                for (0..w.held) |ri| {
+                    if (ri >= st.n or tokens[ri + 1] != st.held[ri] or st.held_emc[ri].draft_tok != @as(i32, @intCast(tokens[ri + 1])) or st.held_emc[ri].keep <= 0) break;
+                    emc_arr[ri] = st.held_emc[ri];
+                    any_emc = true;
+                }
+                if (any_emc) seg_emc = emc_arr;
+            }
+            g.* = .{ .slot = st.slot, .start = st.len, .tokens = tokens, .parents = parents, .draws = w.positions, .sampling = w.stream.sampling, .masks = w.masks, .logprobs = w.stream.logprobs, .logrows = o.rows, .emc = seg_emc };
             c.* = o.sampled;
             @memcpy(o.drafts, tokens[1..]);
         }
@@ -385,19 +404,38 @@ pub const Lanes = struct {
         }
         if (!sp.roundAllowed(tree_round, nucleus)) return;
         if (x.plainRound(windows)) return; // the plain switch: no pass runs for a round this wide
+        const Elig = struct { slot: u32, start: u64, n_rows: u32, sampled: bool };
+        var elig: [16]Elig = undefined;
+        var slot_ids: [16]u32 = undefined;
+        var sm_flags: [16]bool = undefined;
+        var n_elig: usize = 0;
         for (windows, segs) |w, g| {
             const st = x.get(w.stream) catch continue;
             if (!dsparkRound(st, w) or !sp.wouldWant(st.slot)) continue;
             // keyed rows: the sampler's device choice (vsample.choose); a nucleus row's statistics stay on the host
             const sampled = if (w.stream.sampling) |smp| smp.temperature > 0 else false;
             if (sampled and spec_mod.isNucleus(w.stream.sampling) and !sp.settings.nucleus) continue;
-            arm(x.pass.ptr, st.slot, g.start, @intCast(g.tokens.len), sampled);
+            if (n_elig < elig.len) {
+                elig[n_elig] = .{ .slot = st.slot, .start = g.start, .n_rows = @intCast(g.tokens.len), .sampled = sampled };
+                slot_ids[n_elig] = st.slot;
+                sm_flags[n_elig] = sampled;
+                n_elig += 1;
+            }
         }
+        if (n_elig == 0) return;
+        if (x.opts.depth.narrow_width > 0 or x.opts.depth.w2_on or x.opts.depth.w1_on or x.opts.depth.force_w > 0) {
+            const block_u32: u32 = @intCast(x.opts.shape.block);
+            const max_wg: u32 = @max(1, 16 / block_u32);
+            const common_w = x.policy.depth.chooseDraftWidth(slot_ids[0..n_elig], sm_flags[0..n_elig], @intCast(x.opts.depth.narrow_width), block_u32, max_wg);
+            x.pass.setWidth(common_w);
+        }
+        for (elig[0..n_elig]) |e| arm(x.pass.ptr, e.slot, e.start, e.n_rows, e.sampled);
     }
 
-    /// The plain switch fired: every drafted window of the round was cut to the pending row alone.
+    /// The plain switch (static or adaptive bypass) fired: every drafted window of the round was cut to the pending row alone.
     fn plainRound(x: *Lanes, windows: []const be.Window) bool {
-        return x.opts.depth.plain_streams > 0 and windows.len >= x.opts.depth.plain_streams;
+        if (x.opts.depth.plain_streams > 0 and windows.len >= x.opts.depth.plain_streams) return true;
+        return x.policy.depth.shouldBypass(windows.len);
     }
 
     /// A DSpark round: the window verifies the pass's drafts only (a prefix of the held chain counts too).
@@ -456,15 +494,17 @@ pub const Lanes = struct {
         }
     }
 
-    /// The plain switch: plain_streams or more streams decoding (past their prompts), so the round's windows are plain.
+    /// The plain switch (static or adaptive bypass): streams decoding (past their prompts), so the round's windows are plain.
     fn wideRound(x: *const Lanes) bool {
         const at = x.opts.depth.plain_streams;
-        if (at == 0) return false;
+        const ad = x.opts.depth.adapt_bypass_streams;
+        if (at == 0 and ad == 0) return false;
         var n: usize = 0;
         for (x.by_slot) |o| if (o) |st| {
             n += @intFromBool(st.len > 0);
         };
-        return n >= at;
+        if (at > 0 and n >= at) return true;
+        return x.policy.depth.shouldBypass(n);
     }
 
     fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
@@ -503,6 +543,7 @@ pub const Lanes = struct {
             }
             st.n = 0;
             st.n_sib = 0;
+            st.held_start = std.math.maxInt(u64);
             st.start = at;
             if (!asks_now) continue; // no drafts asked, or the plain switch: a round this wide drafts none
             if (n == x.opts.slots) return error.TooManySlots;
@@ -517,29 +558,65 @@ pub const Lanes = struct {
         const c = x.opts.shape.candidates;
         const markov = if (x.opts.siblings > 0) x.pass.markov() else null;
         const props = try a.alloc(iface.Proposal, n);
-        for (props, 0..) |*p, i| p.* = .{
-            .drafts = x.drafts[i * b ..][0..b],
-            .conf = x.conf[i * b ..][0..b],
-            .cand = if (markov != null) x.cand[i * b * c ..][0 .. b * c] else null,
-            .base = if (markov != null) x.base[i * b * c ..][0 .. b * c] else null,
-        };
+        for (props, 0..) |*p, i| {
+            @memset(x.margin[i * b ..][0..b], -1.0);
+            @memset(x.emc[i * b ..][0..b], .{});
+            p.* = .{
+                .drafts = x.drafts[i * b ..][0..b],
+                .conf = x.conf[i * b ..][0..b],
+                .margin = x.margin[i * b ..][0..b],
+                .emc = x.emc[i * b ..][0..b],
+                .cand = if (markov != null) x.cand[i * b * c ..][0 .. b * c] else null,
+                .base = if (markov != null) x.base[i * b * c ..][0 .. b * c] else null,
+            };
+        }
         const took = if (x.spec) |*sp| sp.take(asks[0..n], props) else false;
-        if (!took) try x.pass.propose(asks[0..n], props);
-        // draft-end warm: the pending row and every drafted one, before the depth cuts them
+        if (!took) {
+            if (x.opts.depth.narrow_width > 0 or x.opts.depth.w2_on or x.opts.depth.w1_on or x.opts.depth.force_w > 0) {
+                var slot_ids: [16]u32 = undefined;
+                var sm_flags: [16]bool = undefined;
+                const nn = @min(n, 16);
+                for (asks[0..nn], 0..) |ask, ii| {
+                    slot_ids[ii] = ask.slot;
+                    sm_flags[ii] = ask.params.sampled;
+                }
+                const block_u32: u32 = @intCast(x.opts.shape.block);
+                const max_wg: u32 = @max(1, 16 / block_u32);
+                const common_w = x.policy.depth.chooseDraftWidth(slot_ids[0..nn], sm_flags[0..nn], @intCast(x.opts.depth.narrow_width), block_u32, max_wg);
+                x.pass.setWidth(common_w);
+            }
+            try x.pass.propose(asks[0..n], props);
+        }
+        // draft-end warm: the pending row and only effective drafted tokens (skipping FULL3 zero-conf padding).
         if (x.target.vtable.warm != null) {
             const ws = try a.alloc(iface.Warm, n);
-            for (ws, props, asks[0..n]) |*w, p, ask| {
-                const ids = try a.alloc(u32, 1 + b);
+            for (ws, props, depths[0..n], asks[0..n]) |*w, p, d, ask| {
+                var eff_n = @min(d, b);
+                while (eff_n > 1 and p.conf[eff_n - 1] == 0.0) eff_n -= 1;
+                const ids = try a.alloc(u32, 1 + eff_n);
                 ids[0] = ask.anchor;
-                @memcpy(ids[1..], p.drafts[0..b]);
+                @memcpy(ids[1..], p.drafts[0..eff_n]);
                 w.* = .{ .slot = ask.slot, .start = ask.start, .ids = ids };
             }
             x.target.warm(ws);
         }
         for (props, whose[0..n], depths[0..n], asks[0..n]) |p, st, d, ask| {
-            st.n = @min(d, b);
+            var eff_n = @min(d, b);
+            while (eff_n > 1 and p.conf[eff_n - 1] == 0.0) eff_n -= 1;
+            st.n = eff_n;
             @memcpy(st.held[0..st.n], p.drafts[0..st.n]);
             for (st.conf[0..st.n], p.conf[0..st.n]) |*q, f| q.* = f;
+            if (p.margin) |mg| {
+                for (st.margin[0..st.n], mg[0..st.n]) |*q, f| q.* = f;
+            } else @memset(st.margin[0..st.n], -1.0);
+            if (p.emc) |em| {
+                @memcpy(st.held_emc[0..st.n], em[0..st.n]);
+                st.held_anchor = ask.anchor;
+                st.held_start = ask.start;
+            } else {
+                @memset(st.held_emc[0..st.n], .{});
+                st.held_start = std.math.maxInt(u64);
+            }
             st.conf_ema = dspark.updateConfEma(st.conf_ema, p.conf[0..st.n]);
             if (markov) |m| try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
         }

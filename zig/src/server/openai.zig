@@ -134,9 +134,11 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
     };
     var input: chat.Input = .{ .fields = undefined, .format = format, .execution_witness = try @import("witness_reply.zig").asked(srv, cx, body) };
     if (is_chat) {
-        input.messages = try messages.normalizeWith(cx, body.get("messages"), "system", srv.needs_user_after_tool, srv.media());
+        const raw_msgs = if (srv.info.vision) |v| (try @import("video_sidecar.zig").expand(cx, body.get("messages"), v.max_images)) orelse body.get("messages") else body.get("messages");
+        input.messages = try messages.normalizeWith(cx, raw_msgs, "system", srv.needs_user_after_tool, srv.media());
         input.prefill = try @import("prefill.zig").asked(cx, body, input.messages);
         input.tools = if (srv.text.native_deepseek) try @import("deepseek_request.zig").active(cx, body.get("tools"), body.get("tool_choice")) else try tool_specs.active(cx, body.get("tools"), body.get("tool_choice"));
+        input.prediction = parsePrediction(cx.a, body.get("prediction"));
     } else if (body.get("messages")) |m| if (m == .array and m.array.len > 0) {
         input.messages = try messages.normalizeWith(cx, m, "system", srv.needs_user_after_tool, srv.media());
     };
@@ -196,6 +198,41 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
         .prompts = prompts,
         .choices = n,
     };
+}
+
+/// Parse OpenAI `prediction`: `{"type": "content", "content": "..." | [{"type": "text", "text": "..."}]}` (0072).
+/// Malformed or oversized (>4 MiB) predictions are silently ignored.
+fn parsePrediction(a: Allocator, raw: ?Value) []const []const u8 {
+    const obj = raw orelse return &.{};
+    if (obj != .object) return &.{};
+    const kind = obj.get("type") orelse return &.{};
+    if (kind != .string or !std.mem.eql(u8, kind.string, "content")) return &.{};
+    const content = obj.get("content") orelse return &.{};
+    const max_bytes: usize = 4 * 1024 * 1024;
+    switch (content) {
+        .string => |s| {
+            if (s.len == 0 or s.len > max_bytes) return &.{};
+            const one = a.alloc([]const u8, 1) catch return &.{};
+            one[0] = s;
+            return one;
+        },
+        .array => |arr| {
+            var parts: std.ArrayList([]const u8) = .empty;
+            var total: usize = 0;
+            for (arr) |item| {
+                if (item != .object) continue;
+                const itype = item.get("type") orelse continue;
+                if (itype != .string or !std.mem.eql(u8, itype.string, "text")) continue;
+                const txt = item.get("text") orelse continue;
+                if (txt != .string or txt.string.len == 0) continue;
+                if (total + txt.string.len > max_bytes) break;
+                parts.append(a, txt.string) catch break;
+                total += txt.string.len;
+            }
+            return parts.items;
+        },
+        else => return &.{},
+    }
 }
 
 /// The chat or completion reply to ``raw`` (already decoded), written to ``out``.

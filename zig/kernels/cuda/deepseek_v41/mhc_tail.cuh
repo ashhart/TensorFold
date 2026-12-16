@@ -21,13 +21,12 @@ __device__ void coef_item(const Args& a, int r, float4* st, float* mx, int t) {
     cp_commit();
     cp_wait<0>();
     __syncthreads();
-    if (t < 26) {
+    if (t < 25) {
         const float* sf = reinterpret_cast<const float*>(st);
-        const int n = t == 25 ? NB : NE;
         float acc = 0.0f;
 #pragma unroll 8
-        for (int e = 0; e < n; ++e) acc = __fadd_rn(acc, sf[e * (NQ * 4) + t]);
-        mx[t] = t == 25 ? rn_of(acc, a.eps) : acc;
+        for (int e = 0; e < NE; ++e) acc = __fadd_rn(acc, sf[e * (NQ * 4) + t]);
+        mx[t] = acc;
     }
     __syncthreads();
     if (t < 32) coefs_of(a, mx, r, t < 16, t & 15);

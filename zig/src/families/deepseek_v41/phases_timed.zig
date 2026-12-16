@@ -148,8 +148,8 @@ pub const TimedPass = struct {
         return .{ .ptr = t, .vtable = if (t.inner.vtable.begin != null) &vtable_begin else &vtable };
     }
 
-    const vtable: iface.Pass.VTable = .{ .ingest = ingest, .propose = propose, .reset = reset, .markov = markov };
-    const vtable_begin: iface.Pass.VTable = .{ .ingest = ingest, .propose = propose, .reset = reset, .markov = markov, .begin = begin, .collect = collect, .arm = arm };
+    const vtable: iface.Pass.VTable = .{ .ingest = ingest, .propose = propose, .reset = reset, .markov = markov, .set_width = setWidth };
+    const vtable_begin: iface.Pass.VTable = .{ .ingest = ingest, .propose = propose, .reset = reset, .markov = markov, .begin = begin, .collect = collect, .arm = arm, .set_width = setWidth };
 
     fn self(p: *anyopaque) *TimedPass {
         return @ptrCast(@alignCast(p));
@@ -193,6 +193,10 @@ pub const TimedPass = struct {
     fn arm(p: *anyopaque, slot: u32, start: u64, rows: u32, sampled: bool) void {
         const t = self(p);
         if (t.inner.vtable.arm) |f| f(t.inner.ptr, slot, start, rows, sampled);
+    }
+
+    fn setWidth(p: *anyopaque, width: u32) void {
+        self(p).inner.setWidth(width);
     }
 
     fn markov(p: *anyopaque) ?@import("draft/dspark.zig").Markov {

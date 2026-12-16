@@ -130,7 +130,7 @@ __global__ void __launch_bounds__(WK * 32, MINB) lanes2_kernel(const dsv41_x3seg
                         v[0] += qv.x; v[1] += qv.y; v[2] += qv.z; v[3] += qv.w;
                     }
                     dsv41_x3seg::finish(v, lane, svh, nullptr, col0 + 4 * lane);
-                    dsv41_x3seg::store4(y, y_dtype, (size_t)(m0 + rlo + r) * ld + col0 + 4 * lane, v);
+                    dsv41_x3seg::store_or_rot(v, lane, y, y_dtype, (size_t)(m0 + rlo + r) * ld + col0 + 4 * lane, s.rot_suh, col0 + 4 * lane);
                 }
             } else {
                 for (int idx = threadIdx.x; idx < rn * 32; idx += WK * 32) {
@@ -160,7 +160,17 @@ __global__ void __launch_bounds__(WK * 32, MINB) lanes2_kernel(const dsv41_x3seg
                     }
                     float v[4] = {sm.x, sm.y, sm.z, sm.w};
                     dsv41_x3seg::finish(v, lane, svh, nullptr, col0 + 4 * lane);
-                    dsv41_x3seg::store4(y, y_dtype, (size_t)(m0 + r) * ld + col0 + 4 * lane, v);
+                    dsv41_x3seg::store_or_rot(v, lane, y, y_dtype, (size_t)(m0 + r) * ld + col0 + 4 * lane, s.rot_suh, col0 + 4 * lane);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+                    __syncwarp();
+                    if ((reinterpret_cast<uintptr_t>(Z) & 127u) == 0u) {
+                        for (int ci = lane; ci < 4 * SK; ci += 32) {
+                            const int qq = ci >> 2, cl = ci & 3;
+                            const float* zp = Z + ((size_t)qq * M + (m0 + r)) * N + col0 + cl * 32;
+                            asm volatile("discard.global.L2 [%0], 128;" :: "l"(zp) : "memory");
+                        }
+                    }
+#endif
                 }
                 if (threadIdx.x == 0) counters[pass * NB + nb] = 0;
             }
@@ -227,10 +237,10 @@ __global__ void __launch_bounds__(WK * 32) linear2_kernel(
         uint32_t a[2][4];
 #pragma unroll
         for (int u = 0; u < 2; ++u) {
-            a[u][0] = __ldg(reinterpret_cast<const uint32_t*>(x0[u] + kt * 16 + 2 * t));
-            a[u][1] = __ldg(reinterpret_cast<const uint32_t*>(x1[u] + kt * 16 + 2 * t));
-            a[u][2] = __ldg(reinterpret_cast<const uint32_t*>(x0[u] + kt * 16 + 2 * t + 8));
-            a[u][3] = __ldg(reinterpret_cast<const uint32_t*>(x1[u] + kt * 16 + 2 * t + 8));
+            a[u][0] = *reinterpret_cast<const uint32_t*>(x0[u] + kt * 16 + 2 * t);
+            a[u][1] = *reinterpret_cast<const uint32_t*>(x1[u] + kt * 16 + 2 * t);
+            a[u][2] = *reinterpret_cast<const uint32_t*>(x0[u] + kt * 16 + 2 * t + 8);
+            a[u][3] = *reinterpret_cast<const uint32_t*>(x1[u] + kt * 16 + 2 * t + 8);
         }
         if constexpr (P) {
             if (i + 1 < per_warp) load_step<K2>(tile + (size_t)(i + 1) * stride_k, lane, nxt);

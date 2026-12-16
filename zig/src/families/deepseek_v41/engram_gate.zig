@@ -229,6 +229,18 @@ pub const Gate = struct {
     fn push(g: *Gate, j: *Job) void {
         _ = std.c.pthread_mutex_lock(&g.mu);
         defer _ = std.c.pthread_mutex_unlock(&g.mu);
+        // Supersede older queued speculative warm jobs so stale read-ahead never piles up ahead of demand.
+        if (j.seq == 0) {
+            var i: usize = 0;
+            while (i < g.jobs.items.len) {
+                if (g.jobs.items[i].seq == 0) {
+                    const old = g.jobs.orderedRemove(i);
+                    old.free(g.a);
+                } else {
+                    i += 1;
+                }
+            }
+        }
         g.jobs.append(g.a, j) catch {
             j.failed = error.OutOfMemory;
             j.finished = true;
@@ -246,6 +258,7 @@ pub const Gate = struct {
 
     /// Arms a window over `items`: syncs the earlier rounds' stream, queues the round job, sets the control word.
     pub fn arm(g: *Gate, items: []const Item, fill: u32) !void {
+        if (g.src.vtable.keepalive) |ka| ka(g.src.ptr, nowNs());
         var t = if (g.stats.prof) nowNs() else 0;
         if (g.armed) |prev| {
             if (g.sync) |s| {
@@ -330,7 +343,15 @@ pub const Gate = struct {
                 _ = std.c.pthread_mutex_unlock(&g.mu);
                 return;
             }
-            const j = g.jobs.orderedRemove(0);
+            // Demand-first selection: oldest demand job (seq > 0) always runs ahead of speculative warm jobs.
+            var pick: usize = 0;
+            for (g.jobs.items, 0..) |q, qi| {
+                if (q.seq != 0) {
+                    pick = qi;
+                    break;
+                }
+            }
+            const j = g.jobs.orderedRemove(pick);
             _ = std.c.pthread_mutex_unlock(&g.mu);
             g.run(j) catch |e| {
                 j.failed = e;
@@ -351,33 +372,102 @@ pub const Gate = struct {
         _ = std.c.pthread_mutex_lock(&g.lock);
         defer _ = std.c.pthread_mutex_unlock(&g.lock);
         var at: [2]usize = .{ 0, 0 };
-        if (j.seq == 0) {
-            for (0..j.items()) |i| {
-                const it = j.item(i, &at);
-                g.host.prefetch(g.a, g.src, it.ids, it.tail, g.rank, g.world);
+        const n_heads: usize = g.host.headShard(g.rank, g.world)[1];
+        const L_all = g.host.layer_ids.len;
+        const C_all = g.host.cols();
+        const total_idx = @as(usize, j.n) * n_heads;
+        if (total_idx == 0) return;
+        const all_layer_idx = try g.a.alloc(i64, L_all * total_idx);
+        defer g.a.free(all_layer_idx);
+        var row_off: usize = 0;
+        for (0..j.items()) |i| {
+            const it = j.item(i, &at);
+            if (it.ids.len == 0) continue;
+            const hashes = try g.a.alloc(i64, it.ids.len * L_all * C_all);
+            defer g.a.free(hashes);
+            var outs: [eh.max_layers][]i64 = undefined;
+            for (0..L_all) |li| {
+                outs[li] = all_layer_idx[li * total_idx + row_off * n_heads ..][0 .. it.ids.len * n_heads];
             }
-            return;
+            try g.host.shardIndexAll(it.ids, it.tail, g.rank, g.world, hashes, outs[0..L_all]);
+            row_off += it.ids.len;
         }
-        // Issue and publish one Engram layer at a time so later layers never contend with layer 0's NVMe queue.
-        for (g.layers, 0..) |L, k| {
-            if (j.items() > 1) {
+        if (j.seq == 0) {
+            // Split warm into early (anchor + first 2 drafts, verified >90% of rounds) and tail (remaining drafts)
+            // so demand never head-of-line blocks on an entire coalesced batch containing discarded tail extents.
+            // Issue early L1 + L14 first, then tail L1 + L14 as separate async batches.
+            var early_buf = try g.a.alloc(i64, total_idx);
+            defer g.a.free(early_buf);
+            var tail_buf = try g.a.alloc(i64, total_idx);
+            defer g.a.free(tail_buf);
+            const early_cap: usize = 3; // anchor + first 2 drafts
+            for (g.layers) |L| {
+                const li = std.mem.indexOfScalar(u32, g.host.layer_ids, L) orelse continue;
+                const layer_all = all_layer_idx[li * total_idx ..][0..total_idx];
+                var en: usize = 0;
+                var ro: usize = 0;
                 at = .{ 0, 0 };
                 for (0..j.items()) |i| {
                     const it = j.item(i, &at);
-                    g.host.prefetchLayer(g.a, g.src, it.ids, it.tail, L, g.rank, g.world);
+                    if (it.ids.len == 0) continue;
+                    const take = @min(it.ids.len, early_cap) * n_heads;
+                    @memcpy(early_buf[en .. en + take], layer_all[ro * n_heads .. ro * n_heads + take]);
+                    en += take;
+                    ro += it.ids.len;
+                }
+                if (en > 0) {
+                    g.src.vtable.issue(g.src.ptr, li, early_buf[0..en]) catch |e| if (!quiet) log.warn("engram: warm early layer {d} failed ({t})", .{ L, e });
                 }
             }
+            for (g.layers) |L| {
+                const li = std.mem.indexOfScalar(u32, g.host.layer_ids, L) orelse continue;
+                const layer_all = all_layer_idx[li * total_idx ..][0..total_idx];
+                var tn: usize = 0;
+                var ro: usize = 0;
+                at = .{ 0, 0 };
+                for (0..j.items()) |i| {
+                    const it = j.item(i, &at);
+                    if (it.ids.len == 0) continue;
+                    if (it.ids.len > early_cap) {
+                        const skip = early_cap * n_heads;
+                        const take = (it.ids.len - early_cap) * n_heads;
+                        @memcpy(tail_buf[tn .. tn + take], layer_all[ro * n_heads + skip .. ro * n_heads + skip + take]);
+                        tn += take;
+                    }
+                    ro += it.ids.len;
+                }
+                if (tn > 0) {
+                    g.src.vtable.issue(g.src.ptr, li, tail_buf[0..tn]) catch |e| if (!quiet) log.warn("engram: warm tail layer {d} failed ({t})", .{ L, e });
+                }
+            }
+            if (g.src.vtable.keepalive) |ka| ka(g.src.ptr, nowNs());
+            return;
+        }
+        // Demand round: ONE combined urgent rows() call per Engram layer in forward order, then publish immediately.
+        for (g.layers, 0..) |L, k| {
+            const t0_ns = @import("phases.zig").nowNs();
             const out = g.stagingOf(j.seq, k);
-            var row: usize = 0;
-            at = .{ 0, 0 };
-            for (0..j.items()) |i| {
-                const it = j.item(i, &at);
-                try g.host.windowRows(g.a, g.src, it.ids, it.tail, L, g.rank, g.world, g.dim, out[row * g.cols ..][0 .. it.ids.len * g.cols]);
-                row += it.ids.len;
+            if (std.mem.indexOfScalar(u32, g.host.layer_ids, L)) |li| {
+                try g.src.vtable.rows(g.src.ptr, li, all_layer_idx[li * total_idx ..][0..total_idx], g.dim, out[0 .. @as(usize, j.n) * g.cols]);
+            } else {
+                var row: usize = 0;
+                at = .{ 0, 0 };
+                for (0..j.items()) |i| {
+                    const it = j.item(i, &at);
+                    try g.host.windowRows(g.a, g.src, it.ids, it.tail, L, g.rank, g.world, g.dim, out[row * g.cols ..][0 .. it.ids.len * g.cols]);
+                    row += it.ids.len;
+                }
             }
             for (j.n..j.fill) |t| @memcpy(out[t * g.cols ..][0..g.cols], out[(j.n - 1) * g.cols ..][0..g.cols]);
             g.publish(j, k);
+            const dt_ns = @import("phases.zig").nowNs() - t0_ns;
+            if (!quiet and dt_ns > 5 * std.time.ns_per_ms) {
+                log.info("engram gate slow: r{d} seq={d} L{d} {d:.2} ms (rows={d}, streams={d})", .{
+                    g.rank, j.seq, L, @as(f64, @floatFromInt(dt_ns)) / 1e6, j.n, j.items(),
+                });
+            }
         }
+        if (g.src.vtable.keepalive) |ka| ka(g.src.ptr, nowNs());
     }
 
     fn publish(g: *Gate, j: *const Job, k: usize) void {
@@ -449,7 +539,11 @@ fn fixtureHost(a: std.mem.Allocator, ids_buf: []u32) !struct { h: eh.Host, bytes
     const head = 24 + 4 * L + 8 * L * M;
     const bytes = try a.alignedAlloc(u8, .@"4", head + 4 * @as(usize, V));
     @memcpy(bytes[0..head], fx[0..head]);
-    @memset(bytes[head..], 0); // every token maps to 0: the hashes still differ by position and layer
+    // Non-constant token map so cross-stream n-gram contamination is immediately caught by equality tests.
+    for (0..V) |tid| {
+        const mapped: u32 = @intCast((tid * 131 + 17) % 99091);
+        std.mem.writeInt(u32, bytes[head + 4 * tid ..][0..4], mapped, .little);
+    }
     return .{ .h = try eh.Host.loadLegacyFixture(bytes, 8, 2, 16_000_000, ids_buf), .bytes = bytes };
 }
 

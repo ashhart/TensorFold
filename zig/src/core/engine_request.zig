@@ -29,6 +29,8 @@ pub const Request = struct {
     stop: ?Stop = null,
     /// Optional text codec for shadow suffix copies (null: raw token suffix lookup only).
     copy_codec: ?lanes.proposer.TextCodec = null,
+    /// OpenAI `prediction` token sequence (separated by >= vbase sentinels) for copy-drafting only; never enters prompt/KV/penalties (0072).
+    prediction: []const u32 = &.{},
     /// false: one token a round and no drafts, the serial reference drafted replies must equal.
     drafts: bool = true,
     /// Background work yields to foreground arrivals.

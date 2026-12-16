@@ -19,6 +19,7 @@ pub fn open(f: *Forward) !void {
         .gate = &@import("engram_gate_fwd.zig").table,
         .round_graph = &round_graph_table,
         .greedy = &greedy_table,
+        .vision = &@import("vision_cuda.zig").hooks_table,
         .branches = &@import("branches.zig").hooks_table,
     });
     try @import("forward_prefill.zig").attach(f);

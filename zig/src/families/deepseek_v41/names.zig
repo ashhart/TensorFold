@@ -81,6 +81,7 @@ pub fn plainOf(spec: GroupSpec) ?NativeSpec {
         .comp_wgate => "attn.compressor.wgate.weight",
         .ix_wk => "attn.indexer.wk.weight",
         .ix_wq_b => "attn.indexer.wq_b.weight",
+        .engram_wkv => "engram.wkv.weight",
         else => return null,
     };
     // `.half` is the indexer weights_proj's own storage rule: bf16 or fp16 in the pack, bf16 values in the forward
@@ -258,7 +259,7 @@ pub const dspark_main_proj = "main_proj";
 /// Names the text engine never reads: vision tower, image markers, image routing bias, bf16 copies of EXL3 groups.
 pub fn ignored(name: []const u8, has: anytype) bool {
     for ([_][]const u8{ "vision.", "aligner.", "image_" }) |p| if (std.mem.startsWith(u8, name, p)) return true;
-    if (std.mem.endsWith(u8, name, ".ffn.gate.bias_vl")) return true;
+    if (std.mem.endsWith(u8, name, ".ffn.gate.bias_vl") or std.mem.endsWith(u8, name, ".attn.compressor.ape")) return true;
     if (std.mem.endsWith(u8, name, ".weight")) {
         var buf: [256]u8 = undefined;
         const base = name[0 .. name.len - ".weight".len];

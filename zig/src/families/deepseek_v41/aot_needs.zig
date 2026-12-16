@@ -192,6 +192,7 @@ pub const Served = struct {
         o.pf_overlap_site = o.pf_overlap > 0 and try knobs.pfOverlapSite(&knobs.env); // the site pieces' `_finish_k`
         o.stream_rb = try knobs.streamRb(&knobs.env); // TF_DSV41_STREAM_RB: the twin's variants
         o.index_bound = try knobs.indexBound(&knobs.env); // TF_DSV41_INDEX_BOUND: `_scores_b` / `_dtopk_b` variants
+        o.short_idx_skip = try knobs.shortIdxSkip(&knobs.env); // TF_DSV41_SHORT_IDX_SKIP: visible-prefix iota_vis
         o.mhc_site_rows = try knobs.mhcSiteRows(&knobs.env); // the site pieces' `_finish_k` rows
         if (o.pf_overlap > 0) o.branches = (try @import("branches.zig").settings()).on;
         if (try knobs.indexBudget(&knobs.env)) |b| o.index_budget = b;
@@ -413,6 +414,19 @@ pub fn enumerate(gpa: std.mem.Allocator, n: *Needs, cfg: *const Config, w: *cons
         if (sv.slot_drafts) {
             var k: i64 = 1;
             while (k <= sv.group) : (k += 1) _ = try n.program(try dspark_emit.emitPassSlots(pb, cfg, w, sv.o, cfg.dspark_block, k, sv.slots));
+            const pf = try @import("dspark_slots.zig").portfolioFromEnv(cfg.dspark_block);
+            for (1..6) |pw| {
+                const pwu: u32 = @intCast(pw);
+                if (!pf.widths[pw] or pwu == cfg.dspark_block) continue;
+                const pwg = @import("dspark_slots.zig").narrowGroup(@intCast(sv.slots), pwu);
+                var pk: i64 = 1;
+                while (pk <= pwg) : (pk += 1) _ = try n.program(try dspark_emit.emitPassSlots(pb, cfg, w, sv.o, @intCast(pwu), pk, sv.slots));
+            }
+            if (sv.o.r1 and sv.o.format != .release_fp8 and (pf.widths[3] or cfg.dspark_block == 3)) {
+                const cg = @min(@min(@as(u32, @intCast(sv.slots)), 4), @import("dspark_slots.zig").narrowGroup(@intCast(sv.slots), 3));
+                var pk: i64 = 1;
+                while (pk <= cg) : (pk += 1) _ = try n.program(try dspark_emit.emitPassSlotsCompact(pb, cfg, w, sv.o, 3, 2, pk, sv.slots));
+            }
             // TF_DSV41_DRAFT_CHAIN's `_chain`, with and without the confidence head; WORLD x k candidates a row
             const world: i64 = sv.o.world;
             const c = world * @min(64, @divTrunc(128, world));

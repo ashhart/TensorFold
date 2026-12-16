@@ -66,6 +66,11 @@ fn before(_: void, a: Cand, b: Cand) bool {
 
 /// Each slot's k into `ks` and the objective sum w E - rate C(R) without constants. `shared`: the round's other rows.
 pub fn allocate(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, rate: f64, max_rows: u64, ks: []usize) !f64 {
+    return allocateWindows(gpa, slots, shared, @max(1, slots.len), false, costs, rate, max_rows, ks);
+}
+
+/// Window-count and regime-aware allocator using centralized `costs.verifyMsFor(windows, R, is_sampled)`.
+pub fn allocateWindows(gpa: Allocator, slots: []const Slot, shared: u64, windows: u64, is_sampled: bool, costs: Costs, rate: f64, max_rows: u64, ks: []usize) !f64 {
     var base: u64 = shared;
     for (slots, ks) |s, *k| {
         k.* = @min(s.least, s.top);
@@ -83,11 +88,11 @@ pub fn allocate(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, 
     std.mem.sort(Cand, cands.items, {}, before);
     const room = if (max_rows > base) max_rows - base else 0;
     var best_m: usize = 0;
-    var best = -rate * costs.rowsMs(@intCast(base));
+    var best = -rate * costs.verifyMsFor(windows, @intCast(base), is_sampled);
     var acc: f64 = 0.0;
     for (0..@min(room, cands.items.len)) |i| {
         acc += -cands.items[i].neg;
-        const v = acc - rate * costs.rowsMs(@intCast(base + i + 1));
+        const v = acc - rate * costs.verifyMsFor(windows, @intCast(base + i + 1), is_sampled);
         if (v > best + eps) {
             best_m = i + 1;
             best = v;
@@ -99,6 +104,11 @@ pub fn allocate(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, 
 
 /// Expand an allocation only when expected tokens / full round ms improves 1%; scans all row counts (nonconvex).
 pub fn expand(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, fixed_ms: f64, max_rows: u64, priced_rows: ?u64, ks: []usize) !usize {
+    return expandWindows(gpa, slots, shared, @max(1, slots.len), false, costs, fixed_ms, max_rows, priced_rows, ks);
+}
+
+/// Window-count and regime-aware expansion (`fixed_ms` must NOT include `costs.slot * (windows - 1)`).
+pub fn expandWindows(gpa: Allocator, slots: []const Slot, shared: u64, windows: u64, is_sampled: bool, costs: Costs, fixed_ms: f64, max_rows: u64, priced_rows: ?u64, ks: []usize) !usize {
     var rows: u64 = shared;
     var tokens: f64 = 0;
     var cands: std.ArrayList(Cand) = .empty;
@@ -114,12 +124,12 @@ pub fn expand(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, fi
     }
     if (rows >= max_rows or cands.items.len == 0) return 0;
     std.mem.sort(Cand, cands.items, {}, before);
-    const baseline = tokens / (costs.rowsMs(@intCast(priced_rows orelse rows)) + fixed_ms);
+    const baseline = tokens / (costs.verifyMsFor(windows, @intCast(priced_rows orelse rows), is_sampled) + fixed_ms);
     var best = baseline;
     var count: usize = 0;
     for (cands.items[0..@min(cands.items.len, max_rows - rows)], 0..) |c, i| {
         tokens -= c.neg;
-        const ratio = tokens / (costs.rowsMs(@intCast(priced_rows orelse (rows + i + 1))) + fixed_ms);
+        const ratio = tokens / (costs.verifyMsFor(windows, @intCast(priced_rows orelse (rows + i + 1)), is_sampled) + fixed_ms);
         if (ratio > best + eps) {
             best = ratio;
             count = i + 1;

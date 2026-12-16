@@ -154,6 +154,9 @@ pub fn decode(e: *E, layer: ?u32, which: []const u8, mode: anytype, in_place: bo
 /// router_gemv config at `n` rows: (row tile, warps, experts a warp); past 16 rows the prefill config.
 pub fn routerCfg(n: i64) [3]i64 {
     if (n > cuda_rows) return .{ 16, 8, 2 };
+    if (n == 9) return .{ 9, 2, 0 };
+    if (n == 10) return .{ 10, 2, 0 };
+    if (n == 11 or n == 12) return .{ 12, 2, 0 };
     const t = std.math.ceilPowerOfTwo(u64, @intCast(n)) catch unreachable;
     return .{ @intCast(t), 2, 0 };
 }
@@ -161,6 +164,10 @@ pub fn routerCfg(n: i64) [3]i64 {
 test "wide rows: router config as router_gemv.config / row_tile" {
     try std.testing.expectEqual([3]i64{ 1, 2, 0 }, routerCfg(1));
     try std.testing.expectEqual([3]i64{ 8, 2, 0 }, routerCfg(5));
+    try std.testing.expectEqual([3]i64{ 9, 2, 0 }, routerCfg(9));
+    try std.testing.expectEqual([3]i64{ 10, 2, 0 }, routerCfg(10));
+    try std.testing.expectEqual([3]i64{ 12, 2, 0 }, routerCfg(11));
+    try std.testing.expectEqual([3]i64{ 12, 2, 0 }, routerCfg(12));
     try std.testing.expectEqual([3]i64{ 16, 2, 0 }, routerCfg(16));
     try std.testing.expectEqual([3]i64{ 16, 8, 2 }, routerCfg(17));
     try std.testing.expectEqual([3]i64{ 16, 8, 2 }, routerCfg(64));

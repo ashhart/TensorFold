@@ -75,19 +75,20 @@ __device__ __forceinline__ void load_group(const uint32_t* lane_base, uint32_t (
 }
 
 __device__ __forceinline__ void load_a(const half* x0, const half* x1, int kt, int t, uint32_t (&a)[4]) {
-    a[0] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t));
-    a[1] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t));
-    a[2] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8));
-    a[3] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8));
+    // Coherent loads required under PDL: xh was written by the primary seg_rot_in_kernel before griddepcontrol.wait.
+    a[0] = *reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t);
+    a[1] = *reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t);
+    a[2] = *reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8);
+    a[3] = *reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8);
 }
 
 // x3seg's seg_linear_kernel with the lanes layout's loads, the rest verbatim; needs per_warp % group_steps(K2) == 0
 template <int K2, int CB, int WK, int MINB>
 __global__ void __launch_bounds__(WK * 32, MINB) lanes_linear_kernel(const LinTable tab, int y_dtype, int M) {
     constexpr int G = group_steps(K2), GW = gwords<K2>();
-    extern __shared__ __align__(16) float red[];              // WK * RH * 128 floats
+    extern __shared__ __align__(16) float red[];              // WK * RH * 128 floats (RH = M for M=9..12, else min(M, 8))
     __shared__ int last;
-    const int RH = min(M, 8);
+    const int RH = (M >= 9 && M <= 12) ? M : min(M, 8);
 
     LinSeg s = tab.s[0];
 #pragma unroll
@@ -155,24 +156,35 @@ __global__ void __launch_bounds__(WK * 32, MINB) lanes_linear_kernel(const LinTa
 
         if (m0 + 16 >= M) pdl_trigger();                     // the last pass's weights are read
 
-        // -- x3seg's statements from here on (the warps' sums in warp order, Z, the last arriver, the epilogue) --
-        for (int rlo = 0; rlo < R; rlo += 8) {
-            const int rn = min(R - rlo, 8);
+        // -- x3seg's statements from here on (single-pass for M <= 12, two-pass for M > 12; exact warp/split-K order) --
+        if (R <= RH) {
             __syncthreads();
-            if (on && g < RH) {
+            if (on) {
+                if (g < R) {
 #pragma unroll
-                for (int i = 0; i < 8; ++i)
+                    for (int i = 0; i < 8; ++i)
 #pragma unroll
-                    for (int h = 0; h < 2; ++h) {
-                        const int col = i * 16 + h * 8 + 2 * t;
-                        *reinterpret_cast<float2*>(red + (warp * RH + g) * 128 + col) =
-                            rlo ? make_float2(acc[i][h][2], acc[i][h][3]) : make_float2(acc[i][h][0], acc[i][h][1]);
-                    }
+                        for (int h = 0; h < 2; ++h) {
+                            const int col = i * 16 + h * 8 + 2 * t;
+                            *reinterpret_cast<float2*>(red + (warp * RH + g) * 128 + col) =
+                                make_float2(acc[i][h][0], acc[i][h][1]);
+                        }
+                }
+                if (g + 8 < R) {
+#pragma unroll
+                    for (int i = 0; i < 8; ++i)
+#pragma unroll
+                        for (int h = 0; h < 2; ++h) {
+                            const int col = i * 16 + h * 8 + 2 * t;
+                            *reinterpret_cast<float2*>(red + (warp * RH + g + 8) * 128 + col) =
+                                make_float2(acc[i][h][2], acc[i][h][3]);
+                        }
+                }
             }
             __syncthreads();
 
             if (SK == 1) {
-                for (int r = warp; r < rn; r += WK) {
+                for (int r = warp; r < R; r += WK) {
                     float v[4];
                     const float4 u = *reinterpret_cast<const float4*>(red + r * 128 + 4 * lane);
                     v[0] = u.x; v[1] = u.y; v[2] = u.z; v[3] = u.w;
@@ -181,17 +193,57 @@ __global__ void __launch_bounds__(WK * 32, MINB) lanes_linear_kernel(const LinTa
                         v[0] += qv.x; v[1] += qv.y; v[2] += qv.z; v[3] += qv.w;
                     }
                     dsv41_x3seg::finish(v, lane, svh, nullptr, col0 + 4 * lane);
-                    dsv41_x3seg::store4(y, y_dtype, (size_t)(m0 + rlo + r) * ld + col0 + 4 * lane, v);
+                    dsv41_x3seg::store_or_rot(v, lane, y, y_dtype, (size_t)(m0 + r) * ld + col0 + 4 * lane, s.rot_suh, col0 + 4 * lane);
                 }
             } else {
-                for (int idx = threadIdx.x; idx < rn * 32; idx += WK * 32) {
+                for (int idx = threadIdx.x; idx < R * 32; idx += WK * 32) {
                     const int r = idx >> 5, c = 4 * (idx & 31);
                     float4 sm = *reinterpret_cast<const float4*>(red + r * 128 + c);
                     for (int w = 1; w < wk; ++w) {
                         const float4 qv = *reinterpret_cast<const float4*>(red + (w * RH + r) * 128 + c);
                         sm.x += qv.x; sm.y += qv.y; sm.z += qv.z; sm.w += qv.w;
                     }
-                    *reinterpret_cast<float4*>(Z + ((size_t)split * M + m0 + rlo + r) * N + col0 + c) = sm;
+                    *reinterpret_cast<float4*>(Z + ((size_t)split * M + m0 + r) * N + col0 + c) = sm;
+                }
+            }
+        } else {
+            for (int rlo = 0; rlo < R; rlo += 8) {
+                const int rn = min(R - rlo, 8);
+                __syncthreads();
+                if (on && g < RH) {
+#pragma unroll
+                    for (int i = 0; i < 8; ++i)
+#pragma unroll
+                        for (int h = 0; h < 2; ++h) {
+                            const int col = i * 16 + h * 8 + 2 * t;
+                            *reinterpret_cast<float2*>(red + (warp * RH + g) * 128 + col) =
+                                rlo ? make_float2(acc[i][h][2], acc[i][h][3]) : make_float2(acc[i][h][0], acc[i][h][1]);
+                        }
+                }
+                __syncthreads();
+
+                if (SK == 1) {
+                    for (int r = warp; r < rn; r += WK) {
+                        float v[4];
+                        const float4 u = *reinterpret_cast<const float4*>(red + r * 128 + 4 * lane);
+                        v[0] = u.x; v[1] = u.y; v[2] = u.z; v[3] = u.w;
+                        for (int w = 1; w < wk; ++w) {
+                            const float4 qv = *reinterpret_cast<const float4*>(red + (w * RH + r) * 128 + 4 * lane);
+                            v[0] += qv.x; v[1] += qv.y; v[2] += qv.z; v[3] += qv.w;
+                        }
+                        dsv41_x3seg::finish(v, lane, svh, nullptr, col0 + 4 * lane);
+                        dsv41_x3seg::store_or_rot(v, lane, y, y_dtype, (size_t)(m0 + rlo + r) * ld + col0 + 4 * lane, s.rot_suh, col0 + 4 * lane);
+                    }
+                } else {
+                    for (int idx = threadIdx.x; idx < rn * 32; idx += WK * 32) {
+                        const int r = idx >> 5, c = 4 * (idx & 31);
+                        float4 sm = *reinterpret_cast<const float4*>(red + r * 128 + c);
+                        for (int w = 1; w < wk; ++w) {
+                            const float4 qv = *reinterpret_cast<const float4*>(red + (w * RH + r) * 128 + c);
+                            sm.x += qv.x; sm.y += qv.y; sm.z += qv.z; sm.w += qv.w;
+                        }
+                        *reinterpret_cast<float4*>(Z + ((size_t)split * M + m0 + rlo + r) * N + col0 + c) = sm;
+                    }
                 }
             }
         }
@@ -211,7 +263,17 @@ __global__ void __launch_bounds__(WK * 32, MINB) lanes_linear_kernel(const LinTa
                     }
                     float v[4] = {sm.x, sm.y, sm.z, sm.w};
                     dsv41_x3seg::finish(v, lane, svh, nullptr, col0 + 4 * lane);
-                    dsv41_x3seg::store4(y, y_dtype, (size_t)(m0 + r) * ld + col0 + 4 * lane, v);
+                    dsv41_x3seg::store_or_rot(v, lane, y, y_dtype, (size_t)(m0 + r) * ld + col0 + 4 * lane, s.rot_suh, col0 + 4 * lane);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+                    __syncwarp();
+                    if ((reinterpret_cast<uintptr_t>(Z) & 127u) == 0u) {
+                        for (int ci = lane; ci < 4 * SK; ci += 32) {
+                            const int qq = ci >> 2, cl = ci & 3;
+                            const float* zp = Z + ((size_t)qq * M + (m0 + r)) * N + col0 + cl * 32;
+                            asm volatile("discard.global.L2 [%0], 128;" :: "l"(zp) : "memory");
+                        }
+                    }
+#endif
                 }
                 if (threadIdx.x == 0) counters[pass * NB + nb] = 0;
             }

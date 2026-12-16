@@ -242,7 +242,7 @@ pub const Pipe = struct {
     }
 
     /// One row at `row` (this rank's slice), gathered whole and picked at `position` (`wholeRows`' step).
-    fn wholeRow(p: *Pipe, dev: Device, row: u64, s: Sampling, count: usize, position: u64) !u32 {
+    pub fn wholeRow(p: *Pipe, dev: Device, row: u64, s: Sampling, count: usize, position: u64) !u32 {
         const W: usize = p.comm.world();
         const V: usize = p.V;
         const vt = dev.vtable;
@@ -273,8 +273,128 @@ pub const Pipe = struct {
         return p.picker.pick(r, position, s).token; // no statistics: never .full_row
     }
 
+    /// Exact FP64 full-vocab nucleus + Exact Maximal Coupling fallback for a drafted EMC row that exceeded Tier-1.
+    pub fn wholeRowEmc(p: *Pipe, dev: Device, row: u64, s: Sampling, position: u64, ep: @import("draft/iface.zig").EmcProposal) !u32 {
+        const W: usize = p.comm.world();
+        const V: usize = p.V;
+        const vt = dev.vtable;
+        const stride: usize = p.stride;
+        const recv = try vt.scratch(dev.ptr, 4, 4 * W * stride);
+        const host = try p.hostBytes(4 * W * stride);
+        const vals: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, host));
+        for (p.ids, 0..) |*id, i| id.* = @intCast(i);
+        var send = row;
+        if (stride != p.min_cols) {
+            const padded = try vt.scratch(dev.ptr, 5, 4 * stride);
+            const pad = vt.pad orelse return error.UnevenDeviceUnsupported;
+            try pad(dev.ptr, row, V, stride, padded);
+            send = padded;
+        }
+        try p.comm.allGather(send, recv, stride, .f32, vt.stream(dev.ptr));
+        try vt.download(dev.ptr, recv, host);
+        if (stride == p.min_cols) {
+            @memcpy(p.values, vals);
+        } else {
+            for (0..W) |rank| {
+                const part = try @import("partition.zig").share(p.vocab, rank, W);
+                @memcpy(p.values[part.lo..][0..part.len], vals[rank * stride ..][0..part.len]);
+            }
+        }
+        p.whole_rows += 1;
+        if (ep.draft_tok < 0 or ep.keep <= 0 or ep.keep > 128 or !(ep.q_chosen > 0.0) or s.min_p > 0.0) {
+            const r: smp.Row = .{ .values = p.values, .ids = p.ids, .count = 0 };
+            return p.picker.pick(r, position, s).token;
+        }
+        // Sort full vocabulary descending by (val, id) matching Picker.
+        const n = p.values.len;
+        const keys = p.picker.keys[0..n];
+        for (keys, p.values, p.ids) |*kk, v, id| {
+            const bits: u32 = @bitCast(v + 0.0);
+            const mono: u32 = if (bits & 0x8000_0000 == 0) bits | 0x8000_0000 else ~bits;
+            kk.* = @as(u64, mono) << 32 | (0xFFFF_FFFF - id);
+        }
+        std.sort.pdq(u64, keys, {}, std.sort.desc(u64));
+        const valOf = struct {
+            fn f(k: u64) f64 {
+                const mono: u32 = @truncate(k >> 32);
+                const v: f32 = @bitCast(if (mono & 0x8000_0000 != 0) mono & 0x7FFF_FFFF else ~mono);
+                return v;
+            }
+        }.f;
+        const idOf = struct {
+            fn f(k: u64) u32 {
+                return 0xFFFF_FFFF - @as(u32, @truncate(k));
+            }
+        }.f;
+        const tt = @max(s.temperature, 1e-6);
+        const s0 = valOf(keys[0]) / tt;
+        const probs = p.picker.work[0..n];
+        for (probs, keys) |*q, kk| q.* = exp(valOf(kk) / tt - s0);
+        const total = @import("lanes").sampling.pairwiseSum(probs);
+        var keep: usize = n;
+        if (s.top_p > 0 and s.top_p < 1) {
+            var cum: f64 = 0;
+            var below: usize = 0;
+            for (probs) |q| {
+                cum += q / total;
+                if (cum < s.top_p) below += 1 else break;
+            }
+            keep = @min(below + 1, n);
+        }
+        var znuc: f64 = 0;
+        for (probs[0..keep]) |q| znuc += q;
+        const dtok: u32 = @intCast(ep.draft_tok);
+        var pd: f64 = 0.0;
+        for (keys[0..keep], probs[0..keep]) |kk, w| {
+            if (idOf(kk) == dtok) {
+                pd = w / znuc;
+                break;
+            }
+        }
+        const acc_salt: u64 = 0x517CC1B727220A95;
+        const res_salt: u64 = 0x94D049BB133111EB;
+        const u_acc = @import("lanes").sampling.uniform(s.seed ^ acc_salt, position, 0);
+        if (pd > 0.0 and (pd >= ep.q_chosen or u_acc <= pd / ep.q_chosen)) return dtok;
+        const qkeep: usize = @intCast(ep.keep);
+        var best_tok: u32 = idOf(keys[0]);
+        var best_sc: f64 = -std.math.inf(f64);
+        var has_best = false;
+        for (keys[0..keep], probs[0..keep]) |kk, w| {
+            const id = idOf(kk);
+            const pj = w / znuc;
+            var lo: usize = 0;
+            var hi: usize = qkeep;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (ep.ids[mid] < @as(i32, @intCast(id))) lo = mid + 1 else hi = mid;
+            }
+            const qj: f64 = if (lo < qkeep and ep.ids[lo] == @as(i32, @intCast(id))) ep.probs[lo] else 0.0;
+            const diff = pj - qj;
+            if (!(diff > 0.0)) continue;
+            const sc = log(diff) - log(-log(@import("lanes").sampling.uniform(s.seed ^ res_salt, position, id)));
+            if (!has_best or sc > best_sc) {
+                best_sc = sc;
+                best_tok = id;
+                has_best = true;
+            }
+        }
+        if (has_best) return best_tok;
+        // Degenerate numeric case (p <= q everywhere up to FP64 rounding): fall back to exact target draw from p.
+        var fallback_tok: u32 = idOf(keys[0]);
+        var fallback_sc: f64 = -std.math.inf(f64);
+        for (keys[0..keep]) |kk| {
+            const id = idOf(kk);
+            const sc = valOf(kk) / tt - log(-log(@import("lanes").sampling.uniform(s.seed ^ res_salt, position, id)));
+            if (sc > fallback_sc) {
+                fallback_sc = sc;
+                fallback_tok = id;
+            }
+        }
+        return fallback_tok;
+    }
+
     /// A sampled segment: logits rows [row0, row0 + n) under `s`, row i keyed at `positions[i]`, tokens into `out`.
-    pub const Seg = struct { row0: u32, n: u32, s: Sampling, positions: ?[]const u64 = null, out: []u32 };
+    pub const Seg = struct { row0: u32, n: u32, s: Sampling, positions: ?[]const u64 = null, out: []u32, emc: ?[]const @import("draft/iface.zig").EmcProposal = null };
 
     /// Whether `chooseSegments` takes a segment under `s`: a keyed candidates-path row within the device bounds.
     pub fn batchable(p: *const Pipe, s: Sampling) bool {

@@ -7,6 +7,7 @@ const Forward = @import("forward.zig").Forward;
 const env = pk.env;
 const gmGu2 = pk.gmGu2;
 const indexBound = pk.indexBound;
+const shortIdxSkip = pk.shortIdxSkip;
 const indexBudget = pk.indexBudget;
 const kvNormStore = pk.kvNormStore;
 const mhcPfRows = pk.mhcPfRows;
@@ -31,6 +32,42 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
     f.opts.kv_norm_store = try kvNormStore(&env);
     f.opts.router_group_rot = try routerGroupRot(&env);
     f.opts.x3ld_epi = try x3ldEpi(&env);
+    // GB10 L2PF knobs: propagate default & per-site budgets, pacing, delay, site mask, late engram .x, and F2 stripes
+    if (env("TF_DSV41_L2PF_MB")) |v| {
+        const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_MB", v, 12.0);
+        if (mb > 0.0) f.opts.l2pf_budget = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
+    }
+    if (env("TF_DSV41_L2PF_O_MB")) |v| {
+        const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_O_MB", v, 0.0);
+        if (mb > 0.0) f.opts.l2pf_budget_o = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
+    }
+    if (env("TF_DSV41_L2PF_F_MB")) |v| {
+        const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_F_MB", v, 0.0);
+        if (mb > 0.0) f.opts.l2pf_budget_f = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
+    }
+    if (env("TF_DSV41_L2PF_X_MB")) |v| {
+        const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_X_MB", v, 0.0);
+        if (mb > 0.0) f.opts.l2pf_budget_x = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
+    }
+    if (env("TF_DSV41_L2PF_HEAD_MB")) |v| {
+        const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_HEAD_MB", v, 0.0);
+        if (mb > 0.0) f.opts.l2pf_budget_head = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
+    }
+    if (env("TF_DSV41_L2PF_DELAY_US")) |v| {
+        const us = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_DELAY_US", v, 0.0);
+        if (us >= 0.0) f.opts.l2pf_delay_ns = @intFromFloat(@round(us * 1000.0));
+    }
+    if (env("TF_DSV41_L2PF_PACE_GBPS")) |v| {
+        const gbps = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_PACE_GBPS", v, 150.0);
+        if (gbps > 0.0) f.opts.l2pf_pace_gbps = gbps;
+    }
+    f.opts.l2pf_site_mask = @intCast(try @import("sys").environment.read(u32, "TF_DSV41_L2PF_SITE_MASK", 7));
+    f.opts.ds_l2pf_mask = @intCast(try @import("sys").environment.read(u32, "TF_DSV41_DS_L2PF_MASK", 8));
+    f.opts.ds_expert_topp = try @import("sys").environment.read(?f64, "TF_DSV41_DS_EXPERT_TOPP", null);
+    f.opts.ds_expert_topp_mode = @intCast(try @import("sys").environment.read(u32, "TF_DSV41_DS_EXPERT_TOPP_MODE", 1));
+    f.opts.l2pf_o_no_ix = try @import("sys").environment.read(bool, "TF_DSV41_L2PF_O_NO_IX", false);
+    f.opts.l2pf_f2 = try @import("sys").environment.read(bool, "TF_DSV41_L2PF_F2", false);
+    f.opts.l2pf_engram_late = try @import("sys").environment.read(bool, "TF_DSV41_L2PF_ENGRAM_LATE", true);
     f.opts.pfd = try pfDense(a, io, &env);
     // TF_DSV41_PF_4K: the forward's own options keep 2,048-row segments; 4,096-row ones use the prefill workspace
     const big = try pf4k(&env);
@@ -51,6 +88,7 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
     f.opts.pf_tbo = try pfTbo(&env);
     f.opts.stream_rb = try streamRb(&env);
     f.opts.index_bound = try indexBound(&env);
+    f.opts.short_idx_skip = try shortIdxSkip(&env);
     // TF_DSV41_BRANCHES: the side stream exists before any capture
     if (f.branches == null) f.branches = try @import("branches.zig").install(f.gpa, f, rank);
     // TF_DSV41_PF_OVERLAP: the pieces' exchanges go on the branches' side stream (one peer: TP=2)
@@ -96,6 +134,7 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
     log.info("KV norm/store fusion: {s}", .{if (f.opts.kv_norm_store) "on" else "off"});
     log.info("router grouping/rotation fusion: {s}", .{if (f.opts.router_group_rot) "on" else "off"});
     if (f.opts.index_bound) log.info("index bound: decode index scores stop at each row's own keys (_scores_b)", .{});
+    if (f.opts.short_idx_skip) log.info("short-context indexer skip: visible-prefix iota_vis when end <= ratio * index_topk (TF_DSV41_SHORT_IDX_SKIP)", .{});
     if (f.opts.x3ld_epi) log.info("x3ld epilogues: gateup_epilogue / down_combine fused into the decode expert streamer (TF_DSV41_X3LD_EPI)", .{});
     if (f.opts.stream_rb == 1) log.info("stream top-k: _stream_pf (the next tile's key loads issued ahead)", .{});
     if (f.opts.stream_rb > 1) log.info("stream top-k: {d} rows a program (_stream_rb{d})", .{ f.opts.stream_rb, f.opts.stream_rb });

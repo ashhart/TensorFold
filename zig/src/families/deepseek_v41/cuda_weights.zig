@@ -25,6 +25,8 @@ pub const Weights = struct {
     source: cuda.copy_source.Stage = .{},
     dirty: bool = false,
     poisoned: bool = false,
+    engram_shard_rank: u32 = 0,
+    engram_shard_world: u32 = 1,
     fn finish(w: *Weights) !void {
         if (w.dirty) try w.driver.?.synchronize();
         w.dirty = false;
@@ -75,12 +77,33 @@ pub const Weights = struct {
         };
         try w.finish();
     }
+    fn isPlainF32(n: named.Named) bool {
+        return n.kind == .f32 and (std.mem.endsWith(u8, n.name, ".plain") or std.mem.endsWith(u8, n.name, ".ix_wp")) and (n.bytes.len & 3) == 0;
+    }
+    const PlainSlice = struct {
+        byte_lo: usize,
+        byte_len: usize,
+        rows: usize,
+    };
+    fn plainSlice(w: *const Weights, n: named.Named) !?PlainSlice {
+        if (w.engram_shard_world <= 1) return null;
+        if (!isPlainF32(n) or n.rank != 2) return null;
+        if (!std.mem.endsWith(u8, n.name, ".engram.wkv.plain")) return null;
+        const part = try @import("partition.zig").share(@intCast(n.shape[0]), w.engram_shard_rank, w.engram_shard_world);
+        const row_bytes = n.shape[1] * 4;
+        if (n.bytes.len != n.shape[0] * row_bytes) return null;
+        return .{ .byte_lo = @as(usize, part.lo) * row_bytes, .byte_len = @as(usize, part.len) * row_bytes, .rows = part.len };
+    }
+    fn devLen(w: *const Weights, n: named.Named) !usize {
+        if (try w.plainSlice(n)) |sl| return sl.byte_len / 2;
+        return if (isPlainF32(n)) n.bytes.len / 2 else n.bytes.len;
+    }
     fn transfer(w: *Weights, d: *const cuda.Driver, items: []const named.Named) !void {
         var total: usize = 0;
         for (items, 0..) |n, i| {
             if (w.map.contains(n.name)) return error.DuplicateWeight;
             for (items[0..i]) |old| if (std.mem.eql(u8, old.name, n.name)) return error.DuplicateWeight;
-            total = try std.math.add(usize, total, n.bytes.len);
+            total = try std.math.add(usize, total, try w.devLen(n));
         }
         const held = try std.math.add(usize, w.bytes, total);
         try w.map.ensureUnusedCapacity(w.gpa, @intCast(items.len));
@@ -100,24 +123,51 @@ pub const Weights = struct {
         var offset: usize = 0;
         for (items, 0..) |n, i| {
             var sha: [32]u8 = @splat(0);
-            if (w.digest) std.crypto.hash.sha2.Sha256.hash(n.bytes, &sha, .{});
-            w.map.putAssumeCapacity(keys[i], .{ .ptr = buf.ptr + offset, .len = n.bytes.len, .kind = n.kind, .sha256 = sha, .shape = n.shape, .rank = n.rank });
-            offset += n.bytes.len;
+            const sl = try w.plainSlice(n);
+            const src_bytes = if (sl) |s| n.bytes[s.byte_lo .. s.byte_lo + s.byte_len] else n.bytes;
+            if (w.digest) std.crypto.hash.sha2.Sha256.hash(src_bytes, &sha, .{});
+            const dlen = try w.devLen(n);
+            const dkind: named.Kind = if (isPlainF32(n)) .bf16 else n.kind;
+            var shape = n.shape;
+            if (sl) |s| shape[0] = s.rows;
+            w.map.putAssumeCapacity(keys[i], .{ .ptr = buf.ptr + offset, .len = dlen, .kind = dkind, .sha256 = sha, .shape = shape, .rank = n.rank });
+            offset += dlen;
         }
         w.bytes = held;
         published = true;
         offset = 0;
         for (items) |n| {
-            var from: usize = 0;
-            while (from < n.bytes.len) {
-                const len = @min(n.bytes.len - from, @import("host_stage.zig").upload_chunk);
-                const copy = try w.source.take(d, len);
-                @memcpy(copy, n.bytes[from..][0..len]);
-                w.dirty = true;
-                try w.source.copyTo(buf, offset + from, .{ .d = d, .handle = null });
-                from += len;
+            if (isPlainF32(n)) {
+                const sl = try w.plainSlice(n);
+                const src = if (sl) |s| n.bytes[s.byte_lo .. s.byte_lo + s.byte_len] else n.bytes;
+                const chunk = std.mem.alignBackward(usize, @import("host_stage.zig").upload_chunk, 4);
+                var from: usize = 0;
+                while (from < src.len) {
+                    const len = @min(src.len - from, chunk);
+                    const half = len / 2;
+                    const copy = try w.source.take(d, half);
+                    var j: usize = 0;
+                    while (j < len) : (j += 4) {
+                        copy[j / 2] = src[from + j + 2];
+                        copy[j / 2 + 1] = src[from + j + 3];
+                    }
+                    w.dirty = true;
+                    try w.source.copyTo(buf, offset + from / 2, .{ .d = d, .handle = null });
+                    from += len;
+                }
+                offset += src.len / 2;
+            } else {
+                var from: usize = 0;
+                while (from < n.bytes.len) {
+                    const len = @min(n.bytes.len - from, @import("host_stage.zig").upload_chunk);
+                    const copy = try w.source.take(d, len);
+                    @memcpy(copy, n.bytes[from..][0..len]);
+                    w.dirty = true;
+                    try w.source.copyTo(buf, offset + from, .{ .d = d, .handle = null });
+                    from += len;
+                }
+                offset += n.bytes.len;
             }
-            offset += n.bytes.len;
         }
     }
     pub fn get(w: *const Weights, name: []const u8) ?Tensor {

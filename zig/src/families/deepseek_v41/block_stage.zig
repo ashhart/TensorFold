@@ -22,7 +22,9 @@ pub fn emitStage(a: std.mem.Allocator, c: *const Config, w: *const block.Widths,
     var buf: [stage.front_end]u32 = undefined;
     const layers = buf[0 .. range.end - range.first];
     for (layers, range.first..) |*l, i| l.* = @intCast(i);
-    var e = try block.initWindow(a, c, w, o, layers, n, start);
+    var opts = o;
+    opts.short_idx_skip = false;
+    var e = try block.initWindow(a, c, w, opts, layers, n, start);
     const input: ?StageBoundary = if (rank == .spark_a) null else try boundary(&e);
     try e.windowWith(layers, false, rank == .spark_a);
     // Finish the last FFN's post on the sender; the receiver's first attention uses site2 and sent pre coefficients.
@@ -38,7 +40,9 @@ pub fn emitFront(a: std.mem.Allocator, c: *const Config, w: *const block.Widths,
     try stage.validate(c);
     var layers: [stage.front_end]u32 = undefined;
     for (&layers, 0..) |*l, i| l.* = @intCast(i);
-    var e = try block.initWindow(a, c, w, o, &layers, n, start);
+    var opts = o;
+    opts.short_idx_skip = false;
+    var e = try block.initWindow(a, c, w, opts, &layers, n, start);
     try e.windowWith(&layers, false, true);
     // Finish layer 31's FFN post on the front stage so layer 32 starts at site2 with residual and premix.
     try moe.postOnly(&e, null);

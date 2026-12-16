@@ -4,12 +4,12 @@ const std = @import("std");
 const cuda = @import("root.zig");
 const lin2 = @import("exl3_block_lin2.zig");
 
-pub const DType = enum(c_int) { f16 = 0, bf16 = 1, f32 = 2 };
+pub const DType = enum(c_int) { f16 = 0, bf16 = 1, f32 = 2, f32_kit = 3 };
 
 pub fn dtypeSize(t: DType) usize {
     return switch (t) {
         .f16, .bf16 => 2,
-        .f32 => 4,
+        .f32, .f32_kit => 4,
     };
 }
 
@@ -154,12 +154,13 @@ pub const LinSeg = extern struct {
     wk: c_int,
     p0: c_int,
     ld: c_int,
+    rot_suh: u64 = 0,
 };
 pub const LinTable = extern struct { s: [max_seg]LinSeg, n: c_int };
 
 comptime {
     std.debug.assert(@sizeOf(RotSeg) == 64 and @offsetOf(RotSeg, "nw") == 40 and @sizeOf(RotTable) == 520);
-    std.debug.assert(@sizeOf(LinSeg) == 88 and @sizeOf(LinTable) == 712);
+    std.debug.assert(@sizeOf(LinSeg) == 96 and @sizeOf(LinTable) == 776);
 }
 
 /// One segment's buffers for a linear launch: matrix words, svh, output `y` (row stride `ld` elements).
@@ -282,7 +283,11 @@ pub const Functions = struct {
             f.seg[i][j] = try x3seg.function(segSymbol(k2, c[0], c[1]));
         };
         inline for (dense3_k2s, 0..) |k2, i| {
-            inline for (lanes_cfgs, 0..) |c, j| f.lanes[i][j] = try dense3.function(lanesSymbol(k2, c[0], c[1]));
+            inline for (lanes_cfgs, 0..) |c, j| {
+                f.lanes[i][j] = try dense3.function(lanesSymbol(k2, c[0], c[1]));
+                // 0065: single-pass epilogue for M=9..12 needs up to 48 KiB dynamic SMEM (+ 16 B static) at WK=8.
+                if (c[0] == 8) try f.lanes[i][j].allowDynamicShared(48 * 1024);
+            }
             f.lanes_unpack[i] = try dense3.function(lanesUnpackSymbol(k2));
         }
         f.to_lanes = try dense3.function("_ZN12dsv41_dense315to_lanes_kernelEPKjPjxii");
@@ -306,6 +311,12 @@ fn go(f: cuda.Function, s: cuda.Stream, grid: [3]usize, block: usize, shared: us
 /// WK * min(M, 8) * 128 floats: the linear kernels' reduction buffer (at most 32 KiB: no opt-in needed).
 fn redSmem(wk: usize, m: usize) usize {
     return wk * @min(m, 8) * 128 * 4;
+}
+
+/// 0065: dense3 lanes_linear_kernel single-pass epilogue for M=9..12 (up to 48 KiB at WK=8, opted in during resolve).
+fn lanesRedSmem(wk: usize, m: usize) usize {
+    const rh: usize = if (m >= 9 and m <= 12) m else @min(m, 8);
+    return wk * rh * 128 * 4;
 }
 
 pub const Ops = struct {
@@ -423,19 +434,25 @@ pub const Ops = struct {
                 return cuda.launch.launch(l2.lanesc[ki][j], .{ .grid = .{ .x = dim(programs), .y = 1, .z = 1 }, .block = .{ .x = dim(wk * 32) }, .shared = dim(shared), .cluster = .{ .x = sk, .y = 1, .z = 1 }, .pdl = pdl }, o.s, &a);
             }
         };
+        var use_lin2 = false;
         if (o.f.lin2) |l2| if (l2.mode.lanes and twoTile(M) and width_ok) {
             f = l2.lanes[ki][if (wk == 8) 1 else 0]; // TF_DSV41_LIN2: the same programs, one pass over the weights
+            use_lin2 = true;
         };
-        try o.tableLaunch(f, tab, y_dtype, M, programs, wk, pdl);
+        try o.tableLaunchSmem(f, tab, y_dtype, M, programs, wk, if (use_lin2) redSmem(wk, M) else lanesRedSmem(wk, M), pdl);
     }
 
     fn tableLaunch(o: Ops, f: cuda.Function, tab: LinTable, y_dtype: DType, M: usize, programs: usize, wk: usize, pdl: bool) !void {
+        try o.tableLaunchSmem(f, tab, y_dtype, M, programs, wk, redSmem(wk, M), pdl);
+    }
+
+    fn tableLaunchSmem(o: Ops, f: cuda.Function, tab: LinTable, y_dtype: DType, M: usize, programs: usize, wk: usize, smem: usize, pdl: bool) !void {
         if (M < 1 or M > rows_max or tab.n < 1 or tab.n > max_seg) return error.Shape;
         var a: cuda.Args = .{};
         a.add(tab);
         a.add(@backingInt(y_dtype));
         a.add(int(M));
-        try go(f, o.s, .{ programs, 1, 1 }, wk * 32, redSmem(wk, M), pdl, &a);
+        try go(f, o.s, .{ programs, 1, 1 }, wk * 32, smem, pdl, &a);
     }
 
     /// dsv41_dense3_relayout_cuda: int32 words of one matrix ([N/128, K/16, 8, 4 K2]) to the lanes layout or back.

@@ -18,6 +18,8 @@ pub const Source = struct {
         issue: *const fn (ptr: *anyopaque, li: usize, idx: []const i64) anyerror!void,
         /// Layer index `li`'s rows `idx` as bf16 bits [idx.len, dim] (waits for any still in flight).
         rows: *const fn (ptr: *anyopaque, li: usize, idx: []const i64, dim: usize, out: []u16) anyerror!void,
+        /// Optional best-effort active-inference NVMe keepalive touch (prevents APST sleep during cache-hit runs).
+        keepalive: ?*const fn (ptr: *anyopaque, now_ns: u64) void = null,
     };
 };
 

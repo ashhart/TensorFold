@@ -206,16 +206,17 @@ pub fn attention(s: *Seg, L: u32) !void {
     try ropeAt(e, q, H, hd, positions);
     if (indexer) {
         try ropeAt(e, qi, IH, ID, positions);
-        // the head weights: `_plain`'s fp64 sums, cast to bf16 then fp32 by torch
-        const w64 = try e.buf("L.ix_w64", .{}, .f64, &.{ n, IH });
-        try e.triton("_plain", .{ n, IH, 1 }, &.{
-            .{ .name = "X", .arg = x },                                                        .{ .name = "x_rs", .arg = .{ .i = D } },
-            .{ .name = "W", .arg = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D }) }, .{ .name = "w_rs", .arg = .{ .i = D } },
-            .{ .name = "OUT", .arg = w64 },                                                    .{ .name = "K", .arg = .{ .i = D } },
-            .{ .name = "N", .arg = .{ .i = IH } },                                             .{ .name = "BK", .arg = .{ .i = 256 } },
-            .{ .name = "PDL", .arg = .{ .b = false } },                                        .{ .name = "BF16", .arg = .{ .b = false } },
+        // the head weights: cuBLASLt BF16xBF16 -> FP32 directly into L.ix_w
+        try e.ext("tf_dsv41_plain_bf16.gemm_f32", &.{
+            x,
+            try e.weight("L{d}.attn.ix_wp", .{L}, .bf16, &.{ IH, D }),
+            try e.buf("L.ix_w", .{}, .f32, &.{ n, IH }),
+            .{ .i = n },
+            .{ .i = IH },
+            .{ .i = D },
+            .{ .i = D },
+            .{ .i = IH },
         });
-        try e.glue("ix_w", &.{ w64, try e.buf("L.ix_w", .{}, .f32, &.{ n, IH }) });
     }
     // the CSA2 steps a segment at a time, into the group-major core output
     const groups: i64 = try e.rankGroups();

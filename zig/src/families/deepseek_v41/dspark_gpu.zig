@@ -417,7 +417,11 @@ pub const GpuPass = struct {
             return x.devCollect(x.f.comm.rank() == 0 or x.f.link == null);
         }
         try x.stagePass(anchor, start);
-        try x.f.runner.window(x.pass_calls);
+        const r = x.f.runner;
+        const old_rows = r.rows;
+        defer r.rows = old_rows;
+        r.rows = @intCast(x.f.cfg.dspark_block);
+        try r.window(x.pass_calls);
     }
 
     pub const devOn = gpu_device.devOn;

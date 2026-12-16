@@ -284,14 +284,15 @@ test "DeepSeek strict env: actual rows-cap reader accepts all existing buckets" 
     defer _ = env.unsetenv(name);
     _ = env.unsetenv(name);
     try t.expectEqual(@as(u32, 16), try batch.capFromEnv());
-    for ([_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 }) |rows| {
+    for (@import("rowtab.zig").buckets) |rows_u| {
+        const rows: u32 = @intCast(rows_u);
         var buf: [16]u8 = undefined;
         const raw = try std.fmt.bufPrint(&buf, "{d}", .{rows});
         buf[raw.len] = 0;
         _ = env.setenv(name, buf[0..raw.len :0], 1);
         try t.expectEqual(rows, try batch.capFromEnv());
     }
-    for ([_][:0]const u8{ "0", "9", "63", "65", "bad" }) |raw| {
+    for ([_][:0]const u8{ "0", "11", "63", "65", "bad" }) |raw| {
         _ = env.setenv(name, raw, 1);
         try t.expectError(error.InvalidEnvironment, batch.capFromEnv());
     }

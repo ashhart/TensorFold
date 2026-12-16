@@ -331,11 +331,7 @@ test "engram lookback: the tail, then the kept rows of the window in flight" {
 
 /// Slots of the record map that hold neither a key nor a tombstone: a lookup that misses probes until it finds one.
 fn freeSlots(r: *const er.Rows) usize {
-    const m = &r.tables[0].map;
-    const meta = m.metadata orelse return 0;
-    var n: usize = 0;
-    for (meta[0..m.capacity()]) |x| n += @intFromBool(x.isFree());
-    return n;
+    return r.tables[0].map.freeCount();
 }
 
 test "engram rows: a long run of bulk reads and evictions leaves the record map free slots (no probe of the whole map)" {

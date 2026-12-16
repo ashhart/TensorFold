@@ -32,8 +32,12 @@ pub fn afterPick(ctx: *anyopaque, pick: fwd.Forward.PickDevice) anyerror!void {
 }
 
 /// after_sample, every rank: the window's accept on the device (ds_accept_rows), then the pass as afterPick.
-pub fn afterSample(ctx: *anyopaque, row0: u32, n: u32, chosen: u64) anyerror!void {
+pub fn afterSample(ctx: *anyopaque, row0: u32, n: u32, chosen: u64, _: ?fwd.Forward.SampleInfo) anyerror!void {
     const x: *GpuPass = @ptrCast(@alignCast(ctx));
+    if (chosen == 0 or n == 0) {
+        x.armed = null;
+        return;
+    }
     const a = x.armed orelse return;
     if (!a.sampled) return;
     x.armed = null;
@@ -113,7 +117,11 @@ pub fn devLaunch(x: *GpuPass, anchor: u32, start: u64) !void {
 pub fn passBody(ctx: *anyopaque, stream: cuda.Stream) anyerror!void {
     const x: *GpuPass = @ptrCast(@alignCast(ctx));
     _ = stream; // the runner's stream
-    try x.f.runner.window(x.pass_calls);
+    const r = x.f.runner;
+    const old_rows = r.rows;
+    defer r.rows = old_rows;
+    r.rows = @intCast(x.f.cfg.dspark_block);
+    try r.window(x.pass_calls);
 }
 
 /// The device pass's results on the host (`unpack`: rank 0's chain reads them), a check's comparison, the verdict.
@@ -169,6 +177,10 @@ pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!vo
         const recv = try r.tensorAddr(c.args[1].arg.t);
         try comm.allGather(rows, recv, n * D, .bf16, s);
         return k.embedSum(recv, Wd, n, D, try r.tensorAddr(c.args[0].arg.t));
+    }
+    if (std.mem.eql(u8, step, "exchange")) {
+        const part = c.args[0].arg.t;
+        return comm.allGather(try r.tensorAddr(part), try r.tensorAddr(c.args[1].arg.t), numel(part), .bf16, s);
     }
     if (std.mem.eql(u8, step, "exchange_f32")) {
         const part = c.args[0].arg.t;

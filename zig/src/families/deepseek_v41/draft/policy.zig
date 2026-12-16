@@ -65,8 +65,12 @@ pub const Policy = struct {
             };
             const main = @min(s.n, w.rows - 1);
             const q = try arena.alloc(f64, main);
-            const cal = p.depth.calForConst(streamSampled(w.stream.sampling));
-            for (s.conf[0..main], q, 0..) |c, *v, j| v.* = cal.q(j, c);
+            const is_sampled = streamSampled(w.stream.sampling);
+            const cal = p.depth.calForConst(is_sampled);
+            for (s.conf[0..main], q, 0..) |c, *v, j| {
+                const m: f64 = if (is_sampled and j < s.margin.len) s.margin[j] else -1.0;
+                v.* = cal.qWithMargin(j, c, m);
+            }
             try la.append(arena, .{ .slot = s.slot, .start = s.start, .most = main, .k = k, .conf = s.conf[0..main], .q = q });
         }
         acclog.choose(windows.len, total, others, la.items);
@@ -88,10 +92,12 @@ pub const Policy = struct {
             }
             const main = @min(st.?.n, w.rows - 1);
             const conf = try arena.dupe(f64, st.?.conf[0..main]);
-            try asks.append(arena, .{ .slot = st.?.slot, .conf = conf, .most = main, .first = st.?.held[0], .position = st.?.start, .sampled = streamSampled(w.stream.sampling) });
+            const margin = try arena.dupe(f64, st.?.margin[0..main]);
+            const toks = try arena.dupe(u32, st.?.held[0..main]);
+            try asks.append(arena, .{ .slot = st.?.slot, .conf = conf, .margin = margin, .tokens = toks, .most = main, .first = st.?.held[0], .position = st.?.start, .sampled = streamSampled(w.stream.sampling) });
             try at.append(arena, i);
         }
-        if (p.depth.set.plain_streams > 0 and windows.len >= p.depth.set.plain_streams) {
+        if ((p.depth.set.plain_streams > 0 and windows.len >= p.depth.set.plain_streams) or p.depth.shouldBypass(windows.len)) {
             for (at.items) |i| out[i] = .{ .count = 0 };
             return;
         }

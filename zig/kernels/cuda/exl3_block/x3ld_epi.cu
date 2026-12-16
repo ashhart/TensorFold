@@ -69,6 +69,16 @@ __device__ __forceinline__ void gateup_block(const float* __restrict__ Z, int e,
     half* o = xd + (size_t)p * N + n;
 #pragma unroll
     for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    __syncwarp();
+    if ((reinterpret_cast<uintptr_t>(Z) & 127u) == 0u) {
+        for (int ci = lane; ci < 8 * SK; ci += 32) {
+            const int ms = ci >> 2, cl = ci & 3;
+            const float* zp = Z + ((size_t)ms * P + p) * N + blk * 128 + cl * 32;
+            asm volatile("discard.global.L2 [%0], 128;" :: "l"(zp) : "memory");
+        }
+    }
+#endif
 }
 
 // MODE 0: gate/up + gateup_epilogue; 1: down + down_combine (OutT the combine's output).
@@ -81,11 +91,11 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
                                          int SK, int maxm, int slots, const Epi& a) {
     static_assert(NT == 8, "a CTA's columns are one 128-column Hadamard block");
     // ---- ld_kernel<CB, NT, PD, LO, HI, 0>, verbatim but for the Z store in MODE 1 ----
-    const int u = blockIdx.x;
+    const int u = blockIdx.z;
     const int MT = (maxm + 15) / 16;
-    const int mtile = blockIdx.z % MT;
-    const int split = (blockIdx.z / MT) % SK;
-    const int mat = blockIdx.z / MT / SK;
+    const int mtile = blockIdx.y % MT;
+    const int split = (blockIdx.y / MT) % SK;
+    const int mat = blockIdx.y / MT / SK;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
 
     const int cnt = __ldcg(ucount);
@@ -97,8 +107,13 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
 
     __shared__ int rows_sh[16];
     __shared__ int last_sh[16];
+    __shared__ int nrows_sh;
     __shared__ __align__(16) float red[W][16][NT * 16];
     if (threadIdx.x < 16) rows_sh[threadIdx.x] = code >= 0 ? (code >> 5) * slots + (code & 31) : -1;
+    if (warp == 0) {
+        const unsigned mask = __ballot_sync(0xffffffffu, threadIdx.x < 16 && code >= 0);
+        if (lane == 0) nrows_sh = mask ? (32 - __clz(mask)) : 0;
+    }
 
     const uint32_t* T = reinterpret_cast<const uint32_t*>(mat ? TP1[e] : TP0[e]);
     const int k2 = mat ? K2_1[e] : K2_0[e];
@@ -106,7 +121,7 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
     const int KT = K >> 4, NTILES = N >> 4;
     const int per_split = KT / SK, per_warp = per_split / W;
     const int kt0 = split * per_split + warp * per_warp;
-    const int nt0 = blockIdx.y * NT;
+    const int nt0 = blockIdx.x * NT;
     uint32_t* stage = reinterpret_cast<uint32_t*>(&red[warp][0][0]);
 
     float acc[NT][2][4];
@@ -146,21 +161,26 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
     }
 
     const int g = lane >> 2, t = lane & 3;
+    const int nr = nrows_sh;
 #pragma unroll
     for (int i = 0; i < NT; ++i)
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
             const int col = i * 16 + h * 8 + 2 * t;
-            red[warp][g][col] = acc[i][h][0];
-            red[warp][g][col + 1] = acc[i][h][1];
-            red[warp][g + 8][col] = acc[i][h][2];
-            red[warp][g + 8][col + 1] = acc[i][h][3];
+            if (g < nr) {
+                red[warp][g][col] = acc[i][h][0];
+                red[warp][g][col + 1] = acc[i][h][1];
+            }
+            if (g + 8 < nr) {
+                red[warp][g + 8][col] = acc[i][h][2];
+                red[warp][g + 8][col + 1] = acc[i][h][3];
+            }
         }
     __syncthreads();
 
     if constexpr (MODE == 0) {
         // ---- Z as ld_kernel stores it ----
-        for (int idx = threadIdx.x; idx < 16 * NT * 16; idx += W * 32) {
+        for (int idx = threadIdx.x; idx < nr * NT * 16; idx += W * 32) {
             const int row = idx / (NT * 16), col = idx % (NT * 16);
             const int r = rows_sh[row];
             if (r < 0) continue;
@@ -173,8 +193,8 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
         __threadfence();
         __syncthreads();
         if (threadIdx.x == 0) {
-            int* tk = a.ticket + ((size_t)u * MT + mtile) * gridDim.y + blockIdx.y;
-            const int arrivals = gridDim.z / MT;                     // mats x SK
+            int* tk = a.ticket + ((size_t)u * MT + mtile) * gridDim.x + blockIdx.x;
+            const int arrivals = gridDim.y / MT;                     // mats x SK
             const int last = atomicAdd(tk, 1) == arrivals - 1;
             if (last) *tk = 0;                                       // every arrival is in: back to zero
             last_sh[0] = last;
@@ -182,17 +202,17 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
         __syncthreads();
         if (!last_sh[0]) return;
         __threadfence();
-        for (int row = warp; row < 16; row += W) {
+        for (int row = warp; row < nr; row += W) {
             const int p = rows_sh[row];
             if (p < 0) continue;
             const int ep = a.pick[p];
             if (ep < 0 || ep >= a.E) continue;                       // gateup_epilogue_kernel's exit
-            gateup_block(Z, ep, a.sv0, a.sv1, a.sd, a.xd, p, blockIdx.y, lane, P, N, SK, a.limit, a.act_mode);
+            gateup_block(Z, ep, a.sv0, a.sv1, a.sd, a.xd, p, blockIdx.x, lane, P, N, SK, a.limit, a.act_mode);
         }
     } else {
         // ---- down_combine's per-slot part from the complete Z in shared memory (SK 1) ----
-        const int n = blockIdx.y * 128 + 4 * lane;
-        for (int row = warp; row < 16; row += W) {
+        const int n = blockIdx.x * 128 + 4 * lane;
+        for (int row = warp; row < nr; row += W) {
             const int p = rows_sh[row];
             if (p < 0) continue;
             const int ep = a.pick[p];
@@ -215,7 +235,7 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
         // ---- a ticket per (row, block): the arrival of the row's last live slot combines it ----
         __threadfence();
         __syncthreads();
-        if (threadIdx.x < 16) {
+        if (threadIdx.x < nr) {
             int last = 0;
             const int p = rows_sh[threadIdx.x];
             if (p >= 0 && a.pick[p] >= 0 && a.pick[p] < a.E) {
@@ -225,7 +245,7 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
                     const int eq = a.pick[r * slots + q];
                     live += eq >= 0 && eq < a.E;
                 }
-                int* tk = a.ticket + (size_t)r * gridDim.y + blockIdx.y;
+                int* tk = a.ticket + (size_t)r * gridDim.x + blockIdx.x;
                 last = atomicAdd(tk, 1) == live - 1;
                 if (last) *tk = 0;
             }
@@ -234,8 +254,8 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
         __syncthreads();
         bool fenced = false;
         OutT* out = reinterpret_cast<OutT*>(a.out);
-        const int d = blockIdx.y * 128 + threadIdx.x;                // a column a thread
-        for (int i = 0; i < 16; ++i) {
+        const int d = blockIdx.x * 128 + threadIdx.x;                // a column a thread
+        for (int i = 0; i < nr; ++i) {
             if (!last_sh[i]) continue;                               // CTA-uniform
             if (!fenced) {
                 __threadfence();
@@ -243,9 +263,24 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
             }
             const int r = rows_sh[i] / slots;
             float acc1 = 0.f;
-            for (int q = 0; q < slots; ++q)
-                acc1 = fmaf(a.wts[r * slots + q], __ldcg(a.y + ((size_t)r * slots + q) * N + d), acc1);
+            for (int q = 0; q < slots; ++q) {
+                const float w = a.wts[r * slots + q];
+                if (w != 0.f) acc1 = fmaf(w, __ldcg(a.y + ((size_t)r * slots + q) * N + d), acc1);
+            }
             store_out(out + (size_t)r * N + d, acc1);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+            __syncthreads();
+            if ((reinterpret_cast<uintptr_t>(a.y) & 127u) == 0u) {
+                for (int ci = threadIdx.x; ci < 4 * slots; ci += W * 32) {
+                    const int q = ci >> 2, cl = ci & 3;
+                    const int eq = a.pick[r * slots + q];
+                    if (eq >= 0 && eq < a.E) {
+                        const float* yp = a.y + ((size_t)r * slots + q) * N + blockIdx.x * 128 + cl * 32;
+                        asm volatile("discard.global.L2 [%0], 128;" :: "l"(yp) : "memory");
+                    }
+                }
+            }
+#endif
         }
     }
 }

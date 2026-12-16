@@ -23,6 +23,8 @@ pub const copy_span_base: f64 = 0.75;
 pub const copy_span_slope: f64 = 0.25;
 /// An image row's virtual id base: never a token to draft
 pub const vbase: u32 = 1 << 24;
+/// OpenAI `prediction` boundary sentinel (>= vbase, so proposeRanked stops cleanly before it; 0072).
+pub const pred_sep: u32 = vbase + 1;
 pub const max_rows = depth.slot_rows; // 16
 
 pub fn bandOf(length: i64) usize {
@@ -316,6 +318,22 @@ pub const Planner = struct {
         return r;
     }
 
+    /// Seed the suffix index with `[pred_sep, prediction..., pred_sep, prompt...]` so suffix matching
+    /// operates on the end of `prompt` (+ reply) while matching against both `prediction` and `prompt` (0072).
+    pub fn startWithPrediction(p: *const Planner, gpa: Allocator, prompt: []const u32, prediction: []const u32) !Request {
+        var r: Request = .{ .index = SuffixIndex.init(gpa, p.n) };
+        errdefer r.deinit();
+        if (p.set.lookup) {
+            if (prediction.len > 0) {
+                try r.index.extend(&.{pred_sep});
+                try r.index.extend(prediction);
+                try r.index.extend(&.{pred_sep});
+            }
+            try r.index.extend(prompt);
+        }
+        return r;
+    }
+
     pub fn pOf(r: *const Request, b: usize) f64 {
         return (r.acc[b] + bands[b].prior * prior_weight) / (r.tri[b] + prior_weight);
     }
@@ -430,6 +448,10 @@ pub const Proposer = struct {
 
     pub fn init(planner: *const Planner, gpa: Allocator, prompt: []const u32, eos: []const u32) !Proposer {
         return .{ .planner = planner, .req = try planner.start(gpa, prompt), .eos = eos, .synced = prompt.len };
+    }
+
+    pub fn initWithPrediction(planner: *const Planner, gpa: Allocator, prompt: []const u32, prediction: []const u32, eos: []const u32) !Proposer {
+        return .{ .planner = planner, .req = try planner.startWithPrediction(gpa, prompt, prediction), .eos = eos, .synced = prompt.len };
     }
 
     pub fn deinit(x: *Proposer) void {

@@ -106,7 +106,7 @@ pub const Rewriter = struct {
                 if (b.a < 0 or b.n < 1 or b.a + b.n > w.R) return error.BadCall;
                 try w.blocks.put(w.a, args[0].arg.t.role.buf, b);
             }
-            if (eq(c.name, "glue.counts")) {
+            if (eq(c.name, "glue.counts") or eq(c.name, "glue.iota_vis")) {
                 // [sel, counts, positions int64 [R], ratio]: each row's own position
                 if (args.len != 4) return error.BadCall;
                 args[2].arg = w.col(.pos);

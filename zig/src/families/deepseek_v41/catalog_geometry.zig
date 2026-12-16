@@ -11,16 +11,19 @@ fn note(f: cuda.Function, threads: u32, shared: u32, cluster: u32) void {
 pub fn operators(f: dk.ops.Functions) void {
     const o = dk.ops;
     for (f.attn) |fun| note(fun, o.attn.NT, o.attn.SMEM, 1);
-    for (f.attn_split, 0..) |row, pi| for (row) |fun| note(fun, o.attn.NT, o.attn.splitSmem(if (pi == 0) 1 else 4), if (pi == 0) 1 else 4);
+    const split_ps = [_]u32{ 1, 2, 4 };
+    for (f.attn_split, 0..) |row, pi| for (row) |fun| note(fun, o.attn.NT, o.attn.splitSmem(split_ps[pi]), split_ps[pi]);
     if (f.attn_part) |s| for (s.one) |fun| note(fun, o.attn.NT, o.attn.SMEM, 1);
-    if (f.attn_part) |s| for (s.split, 0..) |row, pi| for (row) |fun| note(fun, o.attn.NT, o.attn.splitSmem(if (pi == 0) 1 else 4), if (pi == 0) 1 else 4);
+    if (f.attn_part) |s| for (s.split, 0..) |row, pi| for (row) |fun| note(fun, o.attn.NT, o.attn.splitSmem(split_ps[pi]), split_ps[pi]);
     note(f.topk, o.topk.NT, o.topk.smem(o.topk.MAXEPT), o.topk.MAXCL);
     note(f.topk_b, o.topk.NT, o.topk.smem(o.topk.MAXEPT), o.topk.MAXCL);
     for (f.mhc) |row| for (row) |fun| note(fun, o.mhc.NT, o.mhc.MAXR * o.mhc.ROWB, 1);
     note(f.mhc_coef, o.mhc.NT, 0, 1);
+    note(f.mhc_proj_coef, o.mhc.NT, 0, 1);
     for (f.mhc_pf, 0..) |fun, i| note(fun, o.mhc_pf.NT, o.mhc_pf.smem(o.mhc_pf.instances[i].fn32), 1);
     for (f.gemv) |row| for (row, 0..) |fun, i| note(fun, o.rg.wide[i][0] * 32, 0, 1);
     for (f.narrow) |row| for (row, 0..) |fun, i| note(fun, o.rg.narrow[i] * 32, 0, 1);
+    for (f.narrow_extra) |fun| note(fun, 2 * 32, 0, 1);
     for (f.pfd, 0..) |width, ki| for (width) |row| for (row, 0..) |fun, i| if (fun) |value| {
         note(value, o.pfd.threads(i), o.pfd.smem(i, o.pfd.k2s[ki]), 1);
     };
@@ -65,7 +68,7 @@ pub fn experts(f: dk.exl3.Functions) void {
     for (f.dequant) |fun| note(fun, 32, 0, 1);
     note(f.group, 1024, 49152, 1);
     note(f.group_rot, 1024, 0, 1);
-    for (f.rot_in) |fun| note(fun, 32, 0, 1);
+    for (f.rot_in) |fun| note(fun, 128, 0, 1);
     note(f.gateup_epilogue, 32, 0, 1);
     note(f.down_epilogue, 32, 0, 1);
     note(f.combine, 256, 0, 1);
@@ -95,7 +98,7 @@ pub fn dense(f: dk.dense.Functions) void {
     };
     for (f.lanes) |row| for (row, 0..) |fun, i| {
         const wk = dk.dense.lanes_cfgs[i][0];
-        note(fun, wk * 32, wk * 4096, 1);
+        note(fun, wk * 32, wk * 6144, 1);
     };
     for (f.lanes_unpack) |fun| note(fun, 32, 0, 1);
     note(f.to_lanes, 256, 0, 1);

@@ -193,16 +193,22 @@ pub fn attention(e: *Emitter, L: u32) !void {
     const x = try e.buf("w.out", .{}, .bf16, &.{ n, D });
     const indexer = md == .full or md == .reindex;
     const own_kv = md == .full;
+    const idx_ratio: i64 = if (md == .reindex) e.cfg.compressRatio(kv_src.?) else ratio;
+    const skip_index = indexer and e.o.short_idx_skip and !e.o.front_stage and
+        idx_ratio > 0 and e.end() <= idx_ratio * @as(i64, e.cfg.index_topk);
     // the indexer's head weights (a bf16 GEMV over the normed input)
     const iw = try e.buf("L.ix_w", .{}, .bf16, &.{ n, IH });
     // index layer: fork, side indexer chain, main q group, join, attn; other layers: side SWA store, main q group
-    if (indexer) e.fork();
-    if (indexer) try e.triton("_plain", .{ n, IH, 1 }, &.{
-        .{ .name = "X", .arg = x },                                                        .{ .name = "x_rs", .arg = .{ .i = D } },
-        .{ .name = "W", .arg = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D }) }, .{ .name = "w_rs", .arg = .{ .i = D } },
-        .{ .name = "OUT", .arg = iw },                                                     .{ .name = "K", .arg = .{ .i = D } },
-        .{ .name = "N", .arg = .{ .i = IH } },                                             .{ .name = "BK", .arg = .{ .i = 256 } },
-        .{ .name = "PDL", .arg = .{ .b = false } },                                        .{ .name = "BF16", .arg = .{ .b = true } },
+    if (indexer and !skip_index) e.fork();
+    if (indexer and !skip_index) try e.ext("tf_dsv41_plain_bf16.gemm", &.{
+        x,
+        try e.weight("L{d}.attn.ix_wp", .{L}, .bf16, &.{ IH, D }),
+        iw,
+        .{ .i = n },
+        .{ .i = IH },
+        .{ .i = D },
+        .{ .i = D },
+        .{ .i = IH },
     });
     e.onMain();
     // x group: wq_a, wkv (+ the compressor's on a KV source)
@@ -282,7 +288,14 @@ pub fn attention(e: *Emitter, L: u32) !void {
             .{ .name = "ROWS", .arg = .{ .b = false } },                                     .{ .name = "PDL", .arg = .{ .b = false } },
         });
     }
-    if (indexer) try e.index(L, if (e.o.r1) qa else qn, iw, qnorm);
+    if (indexer) {
+        if (skip_index) {
+            const sel = try e.selection(L);
+            try e.glue("iota_vis", &.{ sel[0], sel[1], try e.buf("w.pos64", .{}, .i64, &.{n}), .{ .i = idx_ratio } });
+        } else {
+            try e.index(L, if (e.o.r1) qa else qn, iw, qnorm);
+        }
+    }
     const early: ?Received = if (indexer and e.o.pool != null and e.o.pool.?.split and e.o.pool.?.early and (n <= 16 or e.o.rows))
         try e.exchange(kv_src.?, e.cfg.compressRatio(kv_src.?), (try e.selection(L))[0])
     else
@@ -332,28 +345,72 @@ pub fn attention(e: *Emitter, L: u32) !void {
         try e.buf("s.attn.po", .{}, .f32, &.{rows_scr * 512}),               try e.buf("s.attn.pm", .{}, .f32, &.{rows_scr}), try e.buf("s.attn.pl", .{}, .f32, &.{rows_scr}), o,                 try e.buf("s.attn.ticket", .{}, .i32, &.{e.ticketLen()}), .{ .i = 2 * @as(i64, e.cfg.window) },              .{ .i = apg.psh },
         .{ .i = 0 },                                                         .{ .i = 4 },
     });
-    if (e.o.r1) {
-        // ATTN_SPLIT 4 (a cluster of 4 a chunk up to ATTN_SPLIT_ROWS = 2 rows, 1 above) and ATTN_ROPE
-        const last = &e.out.items[e.out.items.len - 1];
-        const more = try e.a.alloc(calls.Named, last.args.len + 2);
-        @memcpy(more[0..last.args.len], last.args);
-        more[last.args.len] = .{ .arg = .{ .i = attnSplit(n) } };
-        more[last.args.len + 1] = .{ .arg = .{ .i = 1 } };
-        last.args = more;
-    } else if (e.o.r1_sig) try e.appendLast(&.{ .{ .i = 0 }, .{ .i = 0 } });
-    // o: wo_a's groups over the heads' columns, then wo_b (this rank's partial)
+    // o: wo_a's groups over the heads' columns; check if we can fuse merge_cols -> L.o.xh directly
     const g: usize = try e.rankGroups();
     const gk: i64 = @divExact(H * hd, @as(i64, @intCast(g)));
-    const oa = try e.buf("L.oa", .{}, .bf16, &.{ n, @as(i64, @intCast(g)) * e.cfg.o_lora });
-    var po: [8]Proj = undefined;
-    for (po[0..g], 0..) |*p, i| p.* = .{
-        .w = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i }),
-        .x = try e.view(o.t.role, .bf16, &.{ n, gk }, &.{ H * hd, 1 }, @as(i64, @intCast(i)) * gk * 2),
-        .y = oa,
-        .col = i * e.cfg.o_lora,
-        .k = @intCast(gk),
-        .n = e.cfg.o_lora,
-    };
-    try e.fused("o", po[0..g]);
-    try e.fused("wo_b", &.{.{ .w = try e.fmt("L{d}.attn.wo_b", .{L}), .x = oa, .y = try e.buf("L.part", .{}, .bf16, &.{ n, D }), .k = g * e.cfg.o_lora, .n = @intCast(D) }});
+    const wob_w = try e.fmt("L{d}.attn.wo_b", .{L});
+    const wob_k: i64 = @as(i64, @intCast(g)) * e.cfg.o_lora;
+    var woa_all_exl3 = e.o.r1 and e.o.format != .release_fp8 and !e.w.plain(wob_w) and block.Emitter.attnFuseWoaEnabled() and g <= 8 and @rem(H, @as(i64, @intCast(g))) == 0;
+    if (woa_all_exl3) {
+        for (0..g) |i| {
+            const wn = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i });
+            if (e.w.plain(wn)) {
+                woa_all_exl3 = false;
+                break;
+            }
+        }
+    }
+    const o_xh: ?Arg = if (woa_all_exl3) try e.buf("L.o.xh", .{}, .f16, &.{n * H * hd}) else null;
+    if (e.o.r1) {
+        // ATTN_SPLIT + ATTN_ROPE (+ optional fused merge_cols -> wo_a.xh)
+        const last = &e.out.items[e.out.items.len - 1];
+        const extra: usize = if (o_xh != null) 5 else 2;
+        const more = try e.a.alloc(calls.Named, last.args.len + extra);
+        @memcpy(more[0..last.args.len], last.args);
+        more[last.args.len] = .{ .arg = .{ .i = block.Emitter.attnSplitFor(n, ratio == 0) } };
+        more[last.args.len + 1] = .{ .arg = .{ .i = 1 } };
+        if (o_xh) |xh| {
+            const suh_list = try e.a.alloc(Arg, g);
+            for (0..g) |i| {
+                const wn = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i });
+                suh_list[i] = try e.weight("{s}.suh", .{wn}, .f16, &.{gk});
+            }
+            more[last.args.len + 2] = .{ .arg = xh };
+            more[last.args.len + 3] = .{ .arg = .{ .list = suh_list } };
+            more[last.args.len + 4] = .{ .arg = .{ .i = @divExact(H, @as(i64, @intCast(g))) } };
+        }
+        last.args = more;
+    } else if (e.o.r1_sig) try e.appendLast(&.{ .{ .i = 0 }, .{ .i = 0 } });
+    if (e.o.format != .release_fp8 and !e.w.plain(wob_w)) {
+        const wob_xh = try e.buf("L.wo_b.xh", .{}, .f16, &.{ n, wob_k });
+        var po: [8]Proj = undefined;
+        for (po[0..g], 0..) |*p, i| p.* = .{
+            .w = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i }),
+            .x = try e.view(o.t.role, .bf16, &.{ n, gk }, &.{ H * hd, 1 }, @as(i64, @intCast(i)) * gk * 2),
+            .y = wob_xh,
+            .col = i * e.cfg.o_lora,
+            .k = @intCast(gk),
+            .n = e.cfg.o_lora,
+        };
+        const wob_suh = try e.weight("{s}.suh", .{wob_w}, .f16, &.{wob_k});
+        if (o_xh) |xh| {
+            try e.fusedPreRotatedRotOut("o", po[0..g], xh, wob_suh);
+        } else {
+            try e.fusedRotOut("o", po[0..g], wob_suh);
+        }
+        try e.fusedPreRotated("wo_b", &.{.{ .w = wob_w, .x = wob_xh, .y = try e.buf("L.part", .{}, .bf16, &.{ n, D }), .k = g * e.cfg.o_lora, .n = @intCast(D) }}, wob_xh);
+    } else {
+        const oa = try e.buf("L.oa", .{}, .bf16, &.{ n, wob_k });
+        var po: [8]Proj = undefined;
+        for (po[0..g], 0..) |*p, i| p.* = .{
+            .w = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i }),
+            .x = try e.view(o.t.role, .bf16, &.{ n, gk }, &.{ H * hd, 1 }, @as(i64, @intCast(i)) * gk * 2),
+            .y = oa,
+            .col = i * e.cfg.o_lora,
+            .k = @intCast(gk),
+            .n = e.cfg.o_lora,
+        };
+        try e.fused("o", po[0..g]);
+        try e.fused("wo_b", &.{.{ .w = wob_w, .x = oa, .y = try e.buf("L.part", .{}, .bf16, &.{ n, D }), .k = g * e.cfg.o_lora, .n = @intCast(D) }});
+    }
 }

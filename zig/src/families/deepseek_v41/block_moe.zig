@@ -61,6 +61,45 @@ pub fn mhcInto(e: *E, layer: ?u32, which: []const u8, mode: Mode, in_place: bool
         .boundary => if (in_place) x else try e.spare(),
     };
     awaitCoefs(e);
+    const proj_mode = e.o.mhc_proj_defer % 10;
+    const proj_scope_ok = (e.o.mhc_proj_defer < 10) or (if (layer) |L| L < e.cfg.layers else false);
+    const proj_rows_ok = (e.n >= e.o.mhc_proj_min_rows);
+    const use_proj_defer = (proj_mode > 0 and proj_scope_ok and proj_rows_ok and mode == .boundary and !in_place and layer != null and e.o.r1 and e.o.mhc_defer and !e.o.mhc_defer_hold);
+    if (use_proj_defer) {
+        // 0059: main stream runs 40-CTA ALL4 MIX=false boundary (1x x/g reads, 0 fn16, 4.5 KiB SMEM);
+        // deferred stream runs single fused proj_coef_kernel on xout + fn16 with disjoint w.mhc.proj_cnt.
+        try e.ext("tf_dsv41_mhc_cuda_v1.run", &.{
+            x,                                                                                                                     xout,
+            try e.buf("w.recv.{s}", .{if (std.mem.eql(u8, which, "hc_ffn")) "attn" else "moe"}, .bf16, &.{ e.o.world, n, D }),     prev[1],
+            prev[2],                                                                                                               prev[0],
+            b0,                                                                                                                    f0,
+            f0,                                                                                                                    try e.buf("L.mhc.part", .{}, .f32, &.{ n, 4, 40, 32 }),
+            try e.buf("L.mhc.c", .{}, .bf16, &.{ n, D }),                                                                          tap,
+            nw,                                                                                                                    try e.buf("w.out", .{}, .bf16, &.{ n, D }),
+            f0,                                                                                                                    f0,
+            f0,                                                                                                                    try e.buf("w.mhc.cnt", .{}, .i32, &.{4}),
+            .{ .i = n },                                                                                                           .{ .i = @backingInt(Mode.final) },
+            .{ .f = E.dec(e.cfg.eps) },                                                                                            .{ .f = E.dec(e.cfg.hc_eps) },
+            .{ .f = E.dec(e.cfg.hc_post_alpha) },                                                                                  .{ .i = e.cfg.hc_sinkhorn_iters },
+            .{ .i = e.o.mhc_spin },                                                                                                .{ .i = 0 },
+        });
+        e.df_side = true;
+        e.df_pending = true;
+        e.df_which_attn = std.mem.eql(u8, which, "hc_attn");
+        try e.ext("tf_dsv41_mhc_cuda_v1.proj_coef", &.{
+            xout,                                                   hc[0],
+            hc[1],                                                  hc[2],
+            try e.buf("L.mhc.part", .{}, .f32, &.{ n, 4, 40, 32 }), next[0],
+            next[1],                                                next[2],
+            try e.buf("w.mhc.proj_cnt", .{}, .i32, &.{4}),          .{ .i = n },
+            .{ .f = E.dec(e.cfg.eps) },                             .{ .f = E.dec(e.cfg.hc_eps) },
+            .{ .f = E.dec(e.cfg.hc_post_alpha) },                   .{ .i = e.cfg.hc_sinkhorn_iters },
+            .{ .i = e.o.mhc_proj_spin },
+        });
+        e.coef = 1 - e.coef;
+        e.cur = 1 - e.cur;
+        return;
+    }
     try e.ext("tf_dsv41_mhc_cuda_v1.run", &.{
         x,                                                                                                                                   xout,
         // the exchange that ran last: the attention's partials at the FFN site, the MoE's at the next attention / final
@@ -172,14 +211,33 @@ pub fn moe(e: *E, L: u32) !void {
         .{ .i = if (!grouped) 0 else Et },                       .{ .b = grouped },
     });
     if (e.o.r1) {
-        // prune fold args [min_w, topp, scale, min_k, orig, drop, dup] (empty for DSpark); drop = table size
+        // prune fold args [min_w, topp, scale, min_k, orig, drop, dup]; drop = table size (Et).
+        // Selective DSpark pruning (0054): proposal-only, min_k=2, optional anchor protection via arg 22 (anchor_stride).
+        var ds_prune_on = false;
+        var ds_anchor_stride: i64 = 0;
+        if (!backbone) if (e.o.ds_expert_topp) |dtopp| if (dtopp > 0.0 and dtopp < 1.0) {
+            const mode = e.o.ds_expert_topp_mode;
+            const layer_ok = (mode == 3 or mode == 4) or e.ds_moe_final;
+            const protect_anchor = (mode == 1 or mode == 3);
+            if (layer_ok and !(protect_anchor and e.ds_row_stride <= 1)) {
+                ds_prune_on = true;
+                ds_anchor_stride = if (protect_anchor and e.ds_row_stride > 1) e.ds_row_stride else 0;
+            }
+        };
         const pa: []const Arg = if (backbone and e.o.expert_topp != null) &.{
             .{ .f = 0.0 }, .{ .f = e.o.expert_topp.? }, .{ .f = scale }, .{ .i = 3 }, .{ .i = 0 }, .{ .i = Et }, .{ .i = 0 },
+        } else if (ds_prune_on) &.{
+            .{ .f = 0.0 }, .{ .f = e.o.ds_expert_topp.? }, .{ .f = scale }, .{ .i = 2 }, .{ .i = 0 }, .{ .i = Et }, .{ .i = 0 },
         } else &.{};
         const last = &e.out.items[e.out.items.len - 1];
-        const more = try e.a.alloc(calls.Named, last.args.len + 1);
+        const extra_n: usize = if (ds_anchor_stride > 0) 3 else 1;
+        const more = try e.a.alloc(calls.Named, last.args.len + extra_n);
         @memcpy(more[0..last.args.len], last.args);
         more[last.args.len] = .{ .arg = .{ .list = try e.a.dupe(Arg, pa) } };
+        if (ds_anchor_stride > 0) {
+            more[last.args.len + 1] = .{ .arg = .{ .f = 0.0 } }; // eps (arg 21)
+            more[last.args.len + 2] = .{ .arg = .{ .i = ds_anchor_stride } }; // anchor_stride (arg 22)
+        }
         last.args = more;
     } else if (e.o.r1_sig) try e.appendLast(&.{.{ .list = &.{} }}); // the twin's route always takes the prune list
     if (!fold) {
@@ -230,7 +288,7 @@ pub fn moe(e: *E, L: u32) !void {
     const y = try e.buf("{s}.y", .{sc}, .f32, &.{ rows * slots, D });
     // after a prune, kit_weights' fp16 rounding (a pointwise op the forward runs) gives new weights
     const cw = if (!fold) try e.buf("L.wts16", .{}, .f32, &.{ n, slots }) else wts;
-    const out = try e.buf("L.moe", .{}, if (e.o.r1 and backbone) .bf16 else .f32, &.{ n, D });
+    const out = try e.buf("L.moe", .{}, if (e.o.r1) .bf16 else .f32, &.{ n, D });
     const limit: Arg = .{ .f = E.dec(e.cfg.swiglu_limit) };
     if (e.o.x3ld_epi) {
         // TF_DSV41_X3LD_EPI: the same x3ld work with the epilogues in its tail behind a last-arrival ticket; same bits
@@ -296,7 +354,25 @@ pub fn engram(e: *E, L: u32) !void {
     const N: i64 = (@as(i64, e.cfg.engram_max_ngram) + 1) * D;
     const kv = try e.buf("L.engram.kv", .{}, .bf16, &.{ n, N });
     try e.glue("engram_rows", &.{ try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K }), .{ .i = L } });
-    try e.upstream(try e.fmt("L{d}.engram.wkv", .{L}), try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K }), K, N, kv);
+    const wkv = try e.fmt("L{d}.engram.wkv", .{L});
+    const rows = try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K });
+    if (e.w.plain(wkv)) {
+        if (e.o.engram_wkv_shard and e.o.world > 1) {
+            const N_local: i64 = (try @import("partition.zig").share(@intCast(N), e.o.rank, e.o.world)).len;
+            const kv_part = try e.view(.{ .buf = "L.engram.kv" }, .bf16, &.{ n, N_local }, &.{ N_local, 1 }, 0);
+            const chunk: i64 = @min(n, 256);
+            const kv_recv = try e.buf("L.engram.kv_recv", .{}, .bf16, &.{ e.o.world, chunk, N_local });
+            try e.plain(.{ .w = wkv, .x = rows, .y = kv_part, .k = @intCast(K), .n = @intCast(N_local) });
+            if (e.o.l2pf_engram_late) try e.prefetchX(L);
+            try e.glue("engram_wkv_gather", &.{ kv_part, kv_recv, kv });
+        } else {
+            try e.plain(.{ .w = wkv, .x = rows, .y = kv, .k = @intCast(K), .n = @intCast(N) });
+            if (e.o.l2pf_engram_late) try e.prefetchX(L);
+        }
+    } else {
+        try e.upstream(wkv, rows, K, N, kv);
+        if (e.o.l2pf_engram_late) try e.prefetchX(L);
+    }
     const qk = try e.weight("L{d}.engram.qk", .{L}, .f32, &.{ e.cfg.hc_mult, D });
     try e.triton("_fuse_dec", .{ n, 1, 1 }, &.{
         .{ .name = "X", .arg = try e.streams() },                              .{ .name = "x_stride", .arg = .{ .i = 4 * D } },
@@ -316,7 +392,12 @@ pub fn finish(e: *E) !void {
     const D: i64 = e.cfg.hidden;
     const V: i64 = (try @import("partition.zig").share(e.cfg.vocab, e.o.rank, e.o.world)).len;
     const logits = try e.buf("w.logits", .{}, .f32, &.{ e.n, V });
-    try e.upstream("head", try e.buf("w.out", .{}, .bf16, &.{ e.n, D }), D, V, logits);
-    // the EXL3 kit rounds logits to bf16; the release keeps the reference's FP32 logits (D§5.5)
-    if (e.o.format != .release_fp8) try e.glue("kit_logits", &.{logits});
+    if (e.o.format != .release_fp8 and e.o.r1) {
+        // 0062: fuse EXL3 BF16-kit logit rounding directly into head store4 epilogue (0 extra DRAM traffic).
+        try e.upstreamKit("head", try e.buf("w.out", .{}, .bf16, &.{ e.n, D }), D, V, logits);
+    } else {
+        try e.upstream("head", try e.buf("w.out", .{}, .bf16, &.{ e.n, D }), D, V, logits);
+        // the EXL3 kit rounds logits to bf16; the release keeps the reference's FP32 logits (D§5.5)
+        if (e.o.format != .release_fp8) try e.glue("kit_logits", &.{logits});
+    }
 }

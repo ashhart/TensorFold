@@ -85,11 +85,22 @@ pub fn readEntry(gpa: Allocator, io: std.Io, path: []const u8) !Costs {
     return shared(gpa, raw);
 }
 
-/// `c` after rank 0's share: microsecond ints and back (`Costs.decode(costs.encode())`).
+/// `c` after rank 0's share: microsecond ints and back (`Costs.decode(costs.encode())`), preserving D[S,W].
 pub fn shared(gpa: Allocator, c: Costs) !Costs {
     const ints = try c.encode(gpa);
     defer gpa.free(ints);
-    return Costs.decode(gpa, ints);
+    var out = try Costs.decode(gpa, ints);
+    for (0..costs_mod.max_draft_slots) |i| {
+        out.draft_narrow[i] = if (c.draft_narrow[i] > 0.0) @as(f64, @floatFromInt(costs_mod.roundEven(c.draft_narrow[i] * 1000.0))) / 1000.0 else 0.0;
+        out.draft_wide[i] = if (c.draft_wide[i] > 0.0) @as(f64, @floatFromInt(costs_mod.roundEven(c.draft_wide[i] * 1000.0))) / 1000.0 else 0.0;
+        for (0..costs_mod.max_draft_widths) |w| {
+            out.draft_by_w[w][i] = if (c.draft_by_w[w][i] > 0.0) @as(f64, @floatFromInt(costs_mod.roundEven(c.draft_by_w[w][i] * 1000.0))) / 1000.0 else 0.0;
+        }
+        for (0..costs_mod.slot_rows) |r| {
+            out.verify_multi[i][r] = if (c.verify_multi[i][r] > 0.0) @as(f64, @floatFromInt(costs_mod.roundEven(c.verify_multi[i][r] * 1000.0))) / 1000.0 else 0.0;
+        }
+    }
+    return out;
 }
 
 const Meta = struct {
@@ -187,6 +198,10 @@ pub fn store(gpa: Allocator, io: std.Io, dir: []const u8, want: Shape, c: Costs,
         .verify = c.verify,
         .draft = c.draft,
         .slot = c.slot,
+        .draft_narrow = c.draft_narrow,
+        .draft_wide = c.draft_wide,
+        .draft_by_w = c.draft_by_w,
+        .verify_multi = c.verify_multi,
         .engine = "zig",
         .meta = .{
             .shape = .{ .slots = want.slots, .world = want.world, .dspark = want.dspark, .context = want.context, .id = want.id },
@@ -223,7 +238,15 @@ pub fn depthSettings(get: *const fn ([*:0]const u8) ?[]const u8) !depth.Settings
     if (try @import("sys").environment.value(?u64, "TF_DSV41_GRAPH_ROWS_MAX", get("TF_DSV41_GRAPH_ROWS_MAX"), null)) |v|
         s.max_rows = @max(1, @min(v, costs_mod.max_rows));
     s.plain_streams = try @import("sys").environment.value(usize, "TF_DSV41_DRAFT_PLAIN_STREAMS", get("TF_DSV41_DRAFT_PLAIN_STREAMS"), s.plain_streams);
+    s.adapt_bypass_streams = try @import("sys").environment.value(usize, "TF_DSV41_ADAPT_BYPASS", get("TF_DSV41_ADAPT_BYPASS"), s.adapt_bypass_streams);
     s.sampled_cal = try @import("sys").environment.value(bool, "TF_DSV41_SAMPLED_CAL", get("TF_DSV41_SAMPLED_CAL"), s.sampled_cal);
+    s.diag = try @import("sys").environment.value(bool, "TF_DSV41_DIAG", get("TF_DSV41_DIAG"), s.diag);
+    s.narrow_width = try @import("sys").environment.value(usize, "TF_DSV41_DSPARK_NARROW", get("TF_DSV41_DSPARK_NARROW"), 0);
+    s.w2_on = try @import("sys").environment.value(bool, "TF_DSV41_DSPARK_W2", get("TF_DSV41_DSPARK_W2"), true);
+    s.w1_on = try @import("sys").environment.value(bool, "TF_DSV41_DSPARK_W1", get("TF_DSV41_DSPARK_W1"), false);
+    s.force_w = try @import("sys").environment.value(u32, "TF_DSV41_DSPARK_FORCE_W", get("TF_DSV41_DSPARK_FORCE_W"), 0);
+    s.emit_j = try @import("sys").environment.value(u32, "TF_DSV41_DSPARK_EMIT_J", get("TF_DSV41_DSPARK_EMIT_J"), 0);
+    s.ds_compact = try @import("sys").environment.value(bool, "TF_DSV41_DS_COMPACT", get("TF_DSV41_DS_COMPACT"), true);
     return s;
 }
 

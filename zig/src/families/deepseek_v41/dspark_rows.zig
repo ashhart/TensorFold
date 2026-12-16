@@ -9,6 +9,8 @@ pub const op_ingest: i64 = 40;
 pub const op_propose: i64 = 41;
 /// 42: [op, slot]: the slot's draft context restarts (a new request).
 pub const op_reset: i64 = 42;
+/// 58: [op, k, at, width, (slot, anchor, start, seed, temp_bits) x k]: FULL3/FULL5 graphed full-vocab pass.
+pub const op_propose_full: i64 = 58;
 
 pub const Error = error{ BadPlan, Group, Rows };
 
@@ -185,6 +187,45 @@ pub fn proposeOf(msg: []const i64, valid: []const u64, out: []Member) ![]Member 
         m.* = .{ .slot = slot, .anchor = @intCast(msg[3 + 3 * i]), .start = @intCast(msg[4 + 3 * i]), .valid = valid[slot] };
     }
     return out[0..k];
+}
+
+pub const FullSlotMsg = struct { seed: u64, temp: f64, top_p: f64 = 1.0 };
+
+pub fn proposeFullMsg(ms: []const Member, params: []const FullSlotMsg, at: usize, width: u32, emit_j: u32, compact: bool, buf: []i64) ![]const i64 {
+    if (ms.len == 0 or ms.len != params.len or 4 + 6 * ms.len > buf.len) return error.BadPlan;
+    const ej: u32 = if (emit_j > 0 and emit_j <= width) emit_j else width;
+    buf[0] = op_propose_full;
+    buf[1] = @intCast(ms.len);
+    buf[2] = @intCast(at);
+    buf[3] = @intCast((width & 0xFF) | ((ej & 0xFF) << 8) | (if (compact) @as(u32, 1 << 16) else 0));
+    for (ms, params, 0..) |m, p, i| {
+        buf[4 + 6 * i] = m.slot;
+        buf[5 + 6 * i] = m.anchor;
+        buf[6 + 6 * i] = @intCast(m.start);
+        buf[7 + 6 * i] = @bitCast(p.seed);
+        buf[8 + 6 * i] = @bitCast(p.temp);
+        buf[9 + 6 * i] = @bitCast(p.top_p);
+    }
+    return buf[0 .. 4 + 6 * ms.len];
+}
+
+pub fn proposeFullOf(msg: []const i64, valid: []const u64, ms_out: []Member, params_out: []FullSlotMsg) !struct { ms: []Member, params: []FullSlotMsg, at: usize, width: u32, emit_j: u32, compact: bool } {
+    if (msg.len < 4 or msg[0] != op_propose_full) return error.BadPlan;
+    const k: usize = @intCast(msg[1]);
+    if (k == 0 or k > ms_out.len or k > params_out.len or msg.len != 4 + 6 * k) return error.BadPlan;
+    const at: usize = @intCast(msg[2]);
+    const packed_wj: u32 = @intCast(msg[3]);
+    const width: u32 = packed_wj & 0xFF;
+    const ej_raw: u32 = (packed_wj >> 8) & 0xFF;
+    const emit_j: u32 = if (ej_raw > 0 and ej_raw <= width) ej_raw else width;
+    const compact: bool = ((packed_wj >> 16) & 1) != 0;
+    for (ms_out[0..k], params_out[0..k], 0..) |*m, *p, i| {
+        const slot: u32 = @intCast(msg[4 + 6 * i]);
+        if (slot >= valid.len) return error.BadPlan;
+        m.* = .{ .slot = slot, .anchor = @intCast(msg[5 + 6 * i]), .start = @intCast(msg[6 + 6 * i]), .valid = valid[slot] };
+        p.* = .{ .seed = @bitCast(msg[7 + 6 * i]), .temp = @bitCast(msg[8 + 6 * i]), .top_p = @bitCast(msg[9 + 6 * i]) };
+    }
+    return .{ .ms = ms_out[0..k], .params = params_out[0..k], .at = at, .width = width, .emit_j = emit_j, .compact = compact };
 }
 
 /// Where an ingest's taps rows are: `src` (0 "w.taps", 1 the stash, -1 not on the device) and the row within it.

@@ -54,9 +54,11 @@ test "pfdense.pick: the override, the table (its small config at few rows), the 
     try testing.expectEqual([2]u32{ 1, 4 }, p.pick(4096, 1024, 10, 2048));
     try testing.expectEqual([2]u32{ 3, 4 }, p.pick(4096, 1024, 10, 512));
     try testing.expectEqual([2]u32{ 7, 8 }, p.pick(1024, 7168, 8, 2048));
-    // not in the table: pfdense.heuristic on 48 SMs (BM 128 at 512 CTAs; BM 64 when 128's last wave is a third empty)
-    try testing.expectEqual([2]u32{ 0, 8 }, p.pick(4096, 4096, 10, 2048));
-    try testing.expectEqual([2]u32{ 3, 8 }, (knob_types.PfDense{}).pick(4096, 1024, 10, 2048));
+    // not in the table: pfdense.heuristic on 48 SMs (BM 128 cfg 5 at K2=10 whenever >= 1 wave; BM 64/32 below)
+    try testing.expectEqual([2]u32{ 5, 8 }, p.pick(4096, 4096, 10, 2048));
+    try testing.expectEqual([2]u32{ 5, 8 }, (knob_types.PfDense{}).pick(4096, 1024, 10, 2048));
+    try testing.expectEqual([2]u32{ 4, 8 }, (knob_types.PfDense{}).pick(4096, 1024, 10, 512));
+    try testing.expectEqual([2]u32{ 6, 8 }, (knob_types.PfDense{}).pick(4096, 512, 10, 256));
     const o: knob_types.PfDense = .{ .entries = entries, .override = .{ 5, 2 } };
     try testing.expectEqual([2]u32{ 5, 2 }, o.pick(4096, 1024, 10, 2048));
     try testing.expectError(error.BadTable, knob_types.PfDense.parseTable(arena.allocator(), "{\"4096\": {\"cfg\": 1}}"));

@@ -16,7 +16,7 @@ pub const max_audio_bytes = body_limit;
 
 /// The body limit of a route that reads chat messages: an hour of audio when the engine takes it.
 pub fn bodyLimit(info: api.Info) usize {
-    return if (info.audio != null) body_limit else http_body.limit;
+    return if (info.audio != null or info.vision != null) body_limit else http_body.limit;
 }
 
 /// The audio token: the locator the template writes must be one added token, the one a clip's rows take.

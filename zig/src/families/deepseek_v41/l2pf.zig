@@ -36,11 +36,11 @@ pub fn settings(o: block.Options) !Settings {
         .{ .name = "TF_DSV41_L2PF_CHUNK_KB", .want = @as(f64, @floatFromInt(o.l2pf_chunk)) / 1024 },
         .{ .name = "TF_DSV41_L2PF_PACE_GBPS", .want = o.l2pf_pace_gbps },
         .{ .name = "TF_DSV41_L2PF_PACE_CTAS", .want = @floatFromInt(o.l2pf_pace_ctas) },
-        .{ .name = "TF_DSV41_L2PF_DELAY_US", .want = 0 },
+        .{ .name = "TF_DSV41_L2PF_DELAY_US", .want = @as(f64, @floatFromInt(o.l2pf_delay_ns)) / 1000.0 },
     };
     for (fixed) |k| if (get(k.name)) |v| {
         const x = @import("sys").environment.value(f64, k.name, v, k.want) catch return error.InvalidEnvironment;
-        if (x != k.want) {
+        if (@abs(x - k.want) > 1e-4) {
             log.err("{s}={s}: the Zig emitter's L2 prefetch launches use {d} (the reference's)", .{ k.name, v, k.want });
             return error.InvalidEnvironment;
         }
@@ -62,8 +62,9 @@ pub fn take(out: *std.ArrayList(Span), a: std.mem.Allocator, srcs: []const block
     for (srcs, at) |s, loc| {
         if (left < 16) break;
         const l = loc orelse continue;
-        const start = std.mem.alignForward(u64, l.addr, 16);
-        const end = @min(l.addr + s.bytes, l.end);
+        const base = l.addr + s.offset;
+        const start = std.mem.alignForward(u64, base, 16);
+        const end = @min(base + s.bytes, l.end);
         if (end <= start) continue;
         const n = @min(left, end - start) / 16 * 16;
         if (n == 0) continue;
@@ -129,9 +130,10 @@ fn fill(gpa: std.mem.Allocator, f: *fwd.Forward, weights: *const load.Weights, s
         const srcs = try e.l2pfSources(L, site);
         const at = try a.alloc(?Located, srcs.len);
         for (srcs, at) |x, *y| y.* = try locate(r, weights, x);
+        const budget = f.opts.siteBudget(site);
         var spans: std.ArrayList(Span) = .empty;
-        try take(&spans, a, srcs, at, f.opts.l2pf_budget);
-        const want = rowsOf(srcs, f.opts.l2pf_budget);
+        try take(&spans, a, srcs, at, budget);
+        const want = rowsOf(srcs, budget);
         if (spans.items.len != want) {
             log.err("l2pf: {s} resolves {d} spans, the emitter's table holds {d}", .{ role, spans.items.len, want });
             return error.L2pfTable;
@@ -145,8 +147,64 @@ fn fill(gpa: std.mem.Allocator, f: *fwd.Forward, weights: *const load.Weights, s
         try cuda.DeviceBuffer.upload(.{ .d = r.d, .ptr = table, .len = 16 * spans.items.len }, 0, std.mem.sliceAsBytes(words));
         p.tables += 1;
     };
+    var ds_tables: usize = 0;
+    var ds_bs: [8]u32 = undefined;
+    for (@import("dspark_emit.zig").blocks(f.cfg, &ds_bs)) |L| for (std.enums.values(block.Emitter.L2Site)) |site| {
+        const role = try std.fmt.bufPrint(&nb, "s.L{d}.pf.{t}", .{ L, site });
+        const table = r.addressOf(role) orelse continue;
+        const srcs = e.l2pfSources(L, site) catch |err| {
+            log.warn("l2pf: DSpark {s} skipped ({t})", .{ role, err });
+            continue;
+        };
+        const at = try a.alloc(?Located, srcs.len);
+        var loc_ok = true;
+        for (srcs, at) |x, *y| y.* = locate(r, weights, x) catch |err| {
+            log.warn("l2pf: DSpark {s} locate failed ({t})", .{ role, err });
+            loc_ok = false;
+            break;
+        };
+        if (!loc_ok) continue;
+        const budget = f.opts.siteBudget(site);
+        var spans: std.ArrayList(Span) = .empty;
+        try take(&spans, a, srcs, at, budget);
+        const want = rowsOf(srcs, budget);
+        if (spans.items.len != want) {
+            log.warn("l2pf: DSpark {s} resolves {d} spans, expected {d} (skipping DS site)", .{ role, spans.items.len, want });
+            continue;
+        }
+        const words = try a.alloc(i64, 2 * spans.items.len);
+        for (spans.items, 0..) |sp, i| {
+            words[2 * i] = @intCast(sp.addr);
+            words[2 * i + 1] = @intCast(sp.bytes);
+            p.bytes[@backingInt(site)] += sp.bytes;
+        }
+        try cuda.DeviceBuffer.upload(.{ .d = r.d, .ptr = table, .len = 16 * spans.items.len }, 0, std.mem.sliceAsBytes(words));
+        p.tables += 1;
+        ds_tables += 1;
+    };
+    var head_bytes: u64 = 0;
+    if (f.opts.l2pf_budget_head >= 16) if (r.addressOf("s.head.pf")) |table| {
+        const srcs = try e.headSources();
+        const at = try a.alloc(?Located, srcs.len);
+        for (srcs, at) |x, *y| y.* = try locate(r, weights, x);
+        var spans: std.ArrayList(Span) = .empty;
+        try take(&spans, a, srcs, at, f.opts.l2pf_budget_head);
+        const want = rowsOf(srcs, f.opts.l2pf_budget_head);
+        if (spans.items.len != want) {
+            log.err("l2pf: s.head.pf resolves {d} spans, the emitter's table holds {d}", .{ spans.items.len, want });
+            return error.L2pfTable;
+        }
+        const words = try a.alloc(i64, 2 * spans.items.len);
+        for (spans.items, 0..) |sp, i| {
+            words[2 * i] = @intCast(sp.addr);
+            words[2 * i + 1] = @intCast(sp.bytes);
+            head_bytes += sp.bytes;
+        }
+        try cuda.DeviceBuffer.upload(.{ .d = r.d, .ptr = table, .len = 16 * spans.items.len }, 0, std.mem.sliceAsBytes(words));
+        p.tables += 1;
+    };
     r.l2pf = &p.side;
-    log.info("l2pf: bulk, {d} MiB a site, {d} tables (o {d:.1} / f {d:.1} / x {d:.1} MiB), sites x / f paced at {d} GB/s on {d} CTAs, windows <= {d} rows, a side stream", .{ f.opts.l2pf_budget >> 20, p.tables, mib(p.bytes[0]), mib(p.bytes[1]), mib(p.bytes[2]), f.opts.l2pf_pace_gbps, f.opts.l2pf_pace_ctas, s.rows });
+    log.info("l2pf: bulk, O={d:.1}/F={d:.1}/X={d:.1}/H={d:.1} MiB (mask={d}, ds_mask={d}, ds_tables={d}, f2={}, o_no_ix={}, engram_late={}, delay={d:.1}us), {d} tables (o {d:.1} / f {d:.1} / x {d:.1} / h {d:.1} MiB), paced at {d:.0} GB/s on {d} CTAs, windows <= {d} rows", .{ mib(f.opts.siteBudget(.o)), mib(f.opts.siteBudget(.f)), mib(f.opts.siteBudget(.x)), mib(f.opts.l2pf_budget_head), f.opts.l2pf_site_mask, f.opts.ds_l2pf_mask, ds_tables, f.opts.l2pf_f2, f.opts.l2pf_o_no_ix, f.opts.l2pf_engram_late, @as(f64, @floatFromInt(f.opts.l2pf_delay_ns)) / 1000.0, p.tables, mib(p.bytes[0]), mib(p.bytes[1]), mib(p.bytes[2]), mib(head_bytes), f.opts.l2pf_pace_gbps, f.opts.l2pf_pace_ctas, s.rows });
     return p;
 }
 
@@ -166,6 +224,8 @@ fn locate(r: *const run.Runner, weights: *const load.Weights, x: block.Emitter.L
             const lanes = try std.fmt.bufPrint(&nb, "s.{s}.lanes", .{x.name});
             // in place (TF_DSV41_FORMS_INPLACE) the form lives in its trellis weight's buffer
             if (r.addressOf(lanes)) |p| return .{ .addr = p, .end = ownedEnd(r, p) orelse weightEnd(weights, p) orelse return error.L2pfSpan };
+            const strips = try std.fmt.bufPrint(&nb, "s.{s}.T", .{x.name});
+            if (r.addressOf(strips)) |p| return .{ .addr = p, .end = ownedEnd(r, p) orelse weightEnd(weights, p) orelse return error.L2pfSpan };
             const tr = try std.fmt.bufPrint(&nb, "{s}.trellis", .{x.name});
             const t = weights.get(tr) orelse return null;
             return .{ .addr = t.ptr, .end = t.ptr + t.len };

@@ -377,13 +377,14 @@ pub const VerbsWire = struct {
         }
     }
 
-    /// Slot `slot`'s first `padded` bytes to the peer, striped over the HCAs, each stripe's `seq` flag on the same QP.
+    /// Slot `slot`'s first `padded` bytes to the peer, striped over active HCAs (single HCA <= 4 KiB), each stripe's `seq` flag on the same QP.
     pub fn post(w: *VerbsWire, slot: u32, seq: u32, padded: u32) !void {
+        const active_hca = guard.activeHcas(w.n_hca, padded);
         var plan: [max_hcas]guard.Stripe = undefined;
-        try guard.stripes(w.regionLayout(), w.n_hca, slot, padded, &plan);
+        try guard.stripes(w.regionLayout(), active_hca, slot, padded, &plan);
         while (w.inflight() + padded > max_inflight) try w.reapWait();
         var seq_copy = seq;
-        for (w.hcas[0..w.n_hca], plan[0..w.n_hca], 0..) |*h, s, i| {
+        for (w.hcas[0..active_hca], plan[0..active_hca], 0..) |*h, s, i| {
             while (h.outstanding >= ring_len) try w.reapHca(h);
             var flag_sge: abi.Sge = .{ .addr = @intFromPtr(&seq_copy), .length = 4, .lkey = 0 };
             var flag_wr: abi.SendWr = .{ .wr_id = seq, .sg_list = @ptrCast(&flag_sge), .num_sge = 1, .opcode = abi.wr_rdma_write, .send_flags = abi.send_signaled | abi.send_inline, .remote_addr = w.peer_region + s.flag, .rkey = w.peer_rkey[i] };

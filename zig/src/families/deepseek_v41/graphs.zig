@@ -8,7 +8,7 @@ const calls = @import("block_calls.zig");
 pub const gc = cuda.graph_cache;
 
 /// the graphed row counts (a window's rows are exact; this caps them)
-pub const row_buckets = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 };
+pub const row_buckets = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 24, 32, 48, 64 };
 /// context buckets 0-15 are `size` tokens each; past them each ends `grow` x further
 pub const linear = 16;
 
@@ -70,8 +70,8 @@ pub const Settings = struct {
     }
 };
 
-/// The end (exclusive) of bucket `b`: `size` steps, then x `grow` (truncated) rounded up to `size`, at least one step.
-pub fn endOf(b: u32, size: u64, grow: f64) u64 {
+/// Legacy context bucket end (exclusive): `size` steps, then x `grow` (truncated) rounded up to `size`.
+fn legacyEndOf(b: u32, size: u64, grow: f64) u64 {
     var e: u64 = size * @min(b + 1, linear);
     var i: u32 = linear;
     while (i <= b) : (i += 1) {
@@ -82,6 +82,17 @@ pub fn endOf(b: u32, size: u64, grow: f64) u64 {
         e = @max(nxt, e + size);
     }
     return e;
+}
+
+/// The end (exclusive) of bucket `b`: for default size 2048, sub-buckets 512 and 1024 precede 2048+ so
+/// short-context graphs skip all 8 (<=512) or ratio-2 (<=1024) indexers; custom bucket sizes are unchanged.
+pub fn endOf(b: u32, size: u64, grow: f64) u64 {
+    if (size == 2048) {
+        if (b == 0) return 512;
+        if (b == 1) return 1024;
+        return legacyEndOf(b - 2, size, grow);
+    }
+    return legacyEndOf(b, size, grow);
 }
 
 /// The context bucket of a window whose last position is `last` (the first bucket ending past it).
@@ -356,25 +367,30 @@ pub const EngramStage = struct {
 
 // -- host tests ---------------------------------------------------------------------------------------------------
 
-test "graphs: context buckets as Python's (2,048 steps to 32K, then 1.25x rounded up to 2,048)" {
-    // _ends(2048, 1.25, ...) = 2048, 4096, ..., 32768, 40960, 51200, 65536, 81920, 102400, 129024, ...
-    const want = [_]u64{ 2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720, 32768, 40960, 51200, 65536, 81920, 102400, 129024 };
+test "graphs: context buckets (512, 1024, then 2,048 steps to 32K, then 1.25x rounded up to 2,048)" {
+    const want = [_]u64{ 512, 1024, 2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720, 32768, 40960, 51200, 65536, 81920, 102400, 129024 };
     for (want, 0..) |e, b| try std.testing.expectEqual(e, endOf(@intCast(b), 2048, 1.25));
     try std.testing.expectEqual(@as(u32, 0), bucketOf(0, 2048, 1.25));
-    try std.testing.expectEqual(@as(u32, 0), bucketOf(2047, 2048, 1.25));
-    try std.testing.expectEqual(@as(u32, 1), bucketOf(2048, 2048, 1.25));
-    try std.testing.expectEqual(@as(u32, 16), bucketOf(32768, 2048, 1.25));
-    try std.testing.expectEqual(@as(u32, 17), bucketOf(40960, 2048, 1.25));
-    try std.testing.expectEqual(@as(u64, 2047), bucketEnd(0, 2048, 1 << 20, 1.25));
-    try std.testing.expectEqual(@as(u64, 3999), bucketEnd(1, 2048, 4000, 1.25)); // capped at limit - 1
-    // grow 1: equal steps throughout
-    try std.testing.expectEqual(@as(u64, 2048 * 20), endOf(19, 2048, 1.0));
+    try std.testing.expectEqual(@as(u32, 0), bucketOf(511, 2048, 1.25));
+    try std.testing.expectEqual(@as(u32, 1), bucketOf(512, 2048, 1.25));
+    try std.testing.expectEqual(@as(u32, 1), bucketOf(1023, 2048, 1.25));
+    try std.testing.expectEqual(@as(u32, 2), bucketOf(1024, 2048, 1.25));
+    try std.testing.expectEqual(@as(u32, 2), bucketOf(2047, 2048, 1.25));
+    try std.testing.expectEqual(@as(u32, 3), bucketOf(2048, 2048, 1.25));
+    try std.testing.expectEqual(@as(u32, 18), bucketOf(32768, 2048, 1.25));
+    try std.testing.expectEqual(@as(u32, 19), bucketOf(40960, 2048, 1.25));
+    try std.testing.expectEqual(@as(u64, 511), bucketEnd(0, 2048, 1 << 20, 1.25));
+    try std.testing.expectEqual(@as(u64, 1023), bucketEnd(1, 2048, 1 << 20, 1.25));
+    try std.testing.expectEqual(@as(u64, 2047), bucketEnd(2, 2048, 1 << 20, 1.25));
+    try std.testing.expectEqual(@as(u64, 3999), bucketEnd(3, 2048, 4000, 1.25)); // capped at limit - 1
+    // grow 1: equal steps throughout (past 512/1024 sub-buckets)
+    try std.testing.expectEqual(@as(u64, 2048 * 20), endOf(21, 2048, 1.0));
 }
 
 test "graphs: emitted start puts the window's end at the bucket's end" {
     const s: Settings = .{};
-    // a 5-row window in bucket 0: rows end at 2047, so end = start + n = 2048, NK = 2048 / ratio
-    try std.testing.expectEqual(@as(i64, 2043), emitStart(5, 0, s, 1 << 20));
+    // a 5-row window in bucket 0: rows end at 511, so end = start + n = 512
+    try std.testing.expectEqual(@as(i64, 507), emitStart(5, 0, s, 1 << 20));
 }
 
 test "graphs: MemAvailable in GiB" {

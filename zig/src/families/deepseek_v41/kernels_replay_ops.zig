@@ -1,7 +1,23 @@
 //! Replays the other kernels' extension calls: attention, top-k, mHC, router, prefill dense GEMM and L2 prefetch.
 
+const std = @import("std");
 const ops = @import("kernels_ops.zig");
 const replay = @import("kernels_replay.zig");
+
+fn envBoolDefault(name: [*:0]const u8, default: bool) bool {
+    const raw = std.c.getenv(name) orelse return default;
+    const s = std.mem.span(raw);
+    if (s.len == 0) return default;
+    if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false") or std.mem.eql(u8, s, "off")) return false;
+    return true;
+}
+
+fn attnOptFlags() c_int {
+    var f: c_int = 0;
+    if (envBoolDefault("TF_DSV41_ATTN_PO_DISCARD", true)) f |= 1;
+    if (envBoolDefault("TF_DSV41_ATTN_SWA_DIRECT", true)) f |= 2;
+    return f;
+}
 
 const Call = replay.Call;
 const Tensor = replay.Tensor;
@@ -23,7 +39,7 @@ fn stride0(t: Tensor) i64 {
 // tf_dsv41_attn_cuda_v1 (csa2/attn_cuda.cpp): attn and topk as dsv41_attn_run_cuda / dsv41_topk_run_cuda fill Args
 pub fn attnExt(o: ops.Ops, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
     if (is(func, "attn")) {
-        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "q", "cv", "csc", "tok", "cnt", "sv", "ssc", "lo", "hi", "pos", "sl", "pt", "sink", "cs", "po", "pm", "pl", "out", "ticket", "ring", "psh", "pts", "kw", "split", "qrope" } };
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "q", "cv", "csc", "tok", "cnt", "sv", "ssc", "lo", "hi", "pos", "sl", "pt", "sink", "cs", "po", "pm", "pl", "out", "ticket", "ring", "psh", "pts", "kw", "split", "qrope", "woa_xh", "woa_suh", "woa_hpg" } };
         const q = try c.tensor(0);
         const cv = try c.tensor(1);
         const csc = try c.tensor(2);
@@ -76,6 +92,29 @@ pub fn attnExt(o: ops.Ops, func: []const u8, args: []const Arg, kwargs: []const 
             else => return error.WrongArgument,
         } else 0;
         b.qrope = @intFromBool(qrope != 0 and split > 0);
+        if (split > 0) {
+            b.flags = attnOptFlags();
+            if (try c.opt(25)) |v| {
+                const xh_t = switch (v) {
+                    .tensor => |t| t,
+                    else => return error.WrongArgument,
+                };
+                const suh_list = switch ((try c.opt(26)) orelse return error.WrongArgument) {
+                    .list => |l| l,
+                    else => return error.WrongArgument,
+                };
+                const hpg: c_int = @intCast(try c.int(27));
+                if (suh_list.len == 0 or suh_list.len > 8 or hpg <= 0) return error.WrongArgument;
+                b.woa_xh = tp(xh_t);
+                b.woa_hpg = hpg;
+                for (suh_list, 0..) |item, i| {
+                    b.woa_suh[i] = switch (item) {
+                        .tensor => |t| tp(t),
+                        else => return error.WrongArgument,
+                    };
+                }
+            }
+        }
         try o.attention(b, try c.u(22), numel(sl) > 0, numel(hi) > 0, split);
         return true;
     }
@@ -178,6 +217,32 @@ pub fn mhcCoef(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
     return true;
 }
 
+// tf_dsv41_mhc_cuda_v1.proj_coef (0059): fused deferred mHC projection (kinds 0..24) + coef_item
+pub fn mhcProjCoef(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
+    const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xout", "fn", "base", "scale", "part", "opre", "opost", "ocomb", "cnt", "R", "eps", "hc_eps", "post_alpha", "iters", "spin" } };
+    const x = try c.tensor(0);
+    const a: ops.mhc.Args = .{
+        .x = tp(x),
+        .xs = x.stride[0],
+        .@"fn" = try c.ptr(1),
+        .base = try c.ptr(2),
+        .scale = try c.ptr(3),
+        .part = try c.ptr(4),
+        .opre = try c.ptr(5),
+        .opost = try c.ptr(6),
+        .ocomb = try c.ptr(7),
+        .cnt = try c.ptr(8),
+        .R = @intCast(try c.int(9)),
+        .eps = @floatCast(try c.float(10)),
+        .hc_eps = @floatCast(try c.float(11)),
+        .post_alpha = @floatCast(try c.float(12)),
+        .iters = @intCast(try c.int(13)),
+        .spin = try c.int(14),
+    };
+    try o.mhcProjCoef(a);
+    return true;
+}
+
 // tf_dsv41_mhc_pf_v1.run (mhc_pf.cpp / dsv41_mhc_pf_run_cuda)
 pub fn mhcPfRun(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
     const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "xout", "g", "post", "comb", "pre", "fn", "part", "c", "tap", "R", "mode" } };
@@ -226,7 +291,7 @@ fn pruneArg(c: Call, i: usize) !ops.rg.Prune {
 
 // tf_dsv41_router_gemv_v2.route (router_gemv.cpp / dsv41_rg_route_cuda)
 pub fn route(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
-    const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "X", "W", "B", "pick", "wts", "LG", "cnt", "K", "slots", "scale", "rt", "nw", "ew", "select", "kit", "gid", "gcnt", "gmem", "GE", "group", "prune", "eps" } };
+    const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "X", "W", "B", "pick", "wts", "LG", "cnt", "K", "slots", "scale", "rt", "nw", "ew", "select", "kit", "gid", "gcnt", "gmem", "GE", "group", "prune", "eps", "anchor_stride" } };
     const x = try c.tensor(0);
     const w = try c.tensor(1);
     const lg = try c.tensor(5);
@@ -250,6 +315,7 @@ pub fn route(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
         .select = @intFromBool(try c.boolean(13, false)),
         .scale = @floatCast(try c.float(9)),
         .kit = @intFromBool(try c.boolean(14, false)),
+        .anchor_stride = if (try c.opt(22)) |_| @intCast(try c.int(22)) else 0,
         .group = @intFromBool(group),
         .gid = if (group) try c.ptr(15) else 0,
         .gcnt = if (group) try c.ptr(16) else 0,
@@ -264,9 +330,9 @@ pub fn route(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
 }
 
 // tf_dsv41_pfdense_v1 (pfdense.cpp)
-pub fn pfdenseExt(o: ops.Ops, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
+pub fn pfdenseExt(o: ops.Ops, linears: @import("cuda").qlinear.block.dense.Ops, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
     if (is(func, "gemm")) {
-        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xh", "T", "stride_k", "stride_nb", "svh", "bias", "out", "K2", "lanes", "cfg", "group" } };
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xh", "T", "stride_k", "stride_nb", "svh", "bias", "out", "K2", "lanes", "cfg", "group", "rot_x", "rot_suh" } };
         const xh = try c.tensor(0);
         const T = try c.tensor(1);
         const out = try c.tensor(6);
@@ -277,7 +343,18 @@ pub fn pfdenseExt(o: ops.Ops, func: []const u8, args: []const Arg, kwargs: []con
             else => return error.WrongArgument,
         };
         const a: ops.pfd.Args = .{ .xh = xh.ptr, .T = T.ptr, .stride_k = try c.int(2), .stride_nb = try c.int(3), .svh = try c.ptr(4), .bias = try c.ptrOrNull(5), .out = out.ptr, .o_stride = out.stride[0], .M = @intCast(try dim(xh, 0)), .K = @intCast(try dim(xh, 1)), .N = @intCast(try dim(out, 1)), .group = @intCast(try c.int(10)), .out_type = @backingInt(ot) };
-        try o.pfdGemm(a, try c.u(7), try c.boolean(8, false), try c.usz(9), @intCast(numel(T)));
+        const k2 = try c.u(7);
+        const lanes = try c.boolean(8, false);
+        const cfg = try c.usz(9);
+        const words: usize = @intCast(numel(T));
+        if (try c.opt(11)) |_| {
+            const rx = try c.tensor(11);
+            const rsuh = try c.ptr(12);
+            const rdt = try replay.ioType(rx.dtype);
+            if (try o.pfdGemmRotFp8(a, rx.ptr, @backingInt(rdt), rsuh, k2, lanes, cfg, words)) return true;
+            try linears.rotIn(rx.ptr, rdt, rsuh, xh.ptr, @intCast(a.M), @intCast(a.K));
+        }
+        try o.pfdGemm(a, k2, lanes, cfg, words);
         return true;
     }
     if (is(func, "dequant")) {

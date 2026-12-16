@@ -245,7 +245,19 @@ pub fn engram(s: *Seg, L: u32) !void {
     const kv = try e.buf("L.engram.kv", .{}, .bf16, &.{ n, N });
     const rws = try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K });
     try e.glue("engram_rows", &.{ rws, .{ .i = L } });
-    try s.proj(try e.fmt("L{d}.engram.wkv", .{L}), .strips, rws, K, N, kv);
+    const wkv = try e.fmt("L{d}.engram.wkv", .{L});
+    if (e.o.engram_wkv_shard and e.o.world > 1 and e.w.plain(wkv)) {
+        const N_local: i64 = (try @import("partition.zig").share(@intCast(N), e.o.rank, e.o.world)).len;
+        const kv_part = try e.view(.{ .buf = "L.engram.kv" }, .bf16, &.{ n, N_local }, &.{ N_local, 1 }, 0);
+        const chunk: i64 = @min(n, 256);
+        const kv_recv = try e.buf("L.engram.kv_recv", .{}, .bf16, &.{ e.o.world, chunk, N_local });
+        try e.plain(.{ .w = wkv, .x = rws, .y = kv_part, .k = @intCast(K), .n = @intCast(N_local) });
+        if (s.short and e.o.l2pf_engram_late) try e.prefetchX(L);
+        try e.glue("engram_wkv_gather", &.{ kv_part, kv_recv, kv });
+    } else {
+        try s.proj(wkv, .strips, rws, K, N, kv);
+        if (s.short and e.o.l2pf_engram_late) try e.prefetchX(L);
+    }
     const qk = try e.weight("L{d}.engram.qk", .{L}, .f32, &.{ e.cfg.hc_mult, D });
     // image positions (TF_DSV41_IMAGES=native): the gate times vision.window's keep (0 there)
     const keep: ?Arg = if (e.o.image_keep) try e.buf("w.engram.keep", .{}, .f32, &.{n}) else null;

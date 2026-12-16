@@ -63,17 +63,37 @@ pub const Options = struct {
     mhc_defer_hold: bool = false,
     /// TF_DSV41_COEF_LATE (with MHC_DEFER): a deferred coef launch moves to just before its sublayer's exchange
     coef_late: bool = false,
+    /// TF_DSV41_MHC_PROJ_DEFER (0059): ALL4 MIX=false boundary + single fused deferred proj_coef (0=off, 1..5=all, 11..15=backbone-only)
+    mhc_proj_defer: u8 = 0,
+    /// TF_DSV41_MHC_PROJ_MIN_ROWS (0059): minimum window rows n to activate 0059 (default 0)
+    mhc_proj_min_rows: i64 = 0,
+    /// TF_DSV41_MHC_PROJ_SPIN (0059): bounded tail spin cycles for proj_coef_kernel (default 2048)
+    mhc_proj_spin: i64 = 2048,
     mhc_defer_hold_rows: i64 = 0,
     /// TF_DSV41_MHC_PFDEC (0 = off): mixing sites of windows of at least this many rows on mhc_pf (block_wide.zig)
     mhc_pf_rows: i64 = 0,
-    /// TF_DSV41_L2PF_MB (bytes), _CHUNK_KB, _PACE_GBPS, _PACE_CTAS; the GPU's SMs (a segments launch's grid bound)
+    /// TF_DSV41_L2PF_MB (bytes), _O_MB, _F_MB, _X_MB, _HEAD_MB, _DELAY_US, _ENGRAM_LATE, _CHUNK_KB, _PACE_GBPS, _PACE_CTAS
     l2pf_budget: u64 = 12 << 20,
+    l2pf_budget_o: u64 = 0,
+    l2pf_budget_f: u64 = 0,
+    l2pf_budget_x: u64 = 0,
+    l2pf_budget_head: u64 = 0,
+    l2pf_delay_ns: i64 = 0,
+    l2pf_engram_late: bool = true,
     l2pf_chunk: i64 = 32768,
     l2pf_pace_gbps: f64 = 150,
     l2pf_pace_ctas: i64 = 2,
+    l2pf_site_mask: u8 = 7,
+    ds_l2pf_mask: u8 = 8, // TF_DSV41_DS_L2PF_MASK: DSpark paced L2PF bitmask (1=O, 2=F, 4=X, 8=HEAD)
+    l2pf_o_no_ix: bool = false,
+    l2pf_f2: bool = false,
+    engram_wkv_shard: bool = false,
     sms: i64 = 188,
     /// TF_DSV41_EXPERT_TOPP (lossy). null: no pruning; the router's tail rounds kit weights and groups experts itself
     expert_topp: ?f64 = null,
+    /// TF_DSV41_DS_EXPERT_TOPP / _MODE (proposal-only, 100% unbiased): selective DSpark MoE top-p pruning (default off)
+    ds_expert_topp: ?f64 = null,
+    ds_expert_topp_mode: u8 = 1,
     /// after each block, its streams with the last post applied out of place, to glue step "trace" (never served)
     trace: bool = false,
     /// DSpark's taps: boundaries entering target layers write the streams' mean into "w.taps" bf16 [n, 3 x hidden]
@@ -96,6 +116,8 @@ pub const Options = struct {
     stream_rb: i64 = 0,
     /// TF_DSV41_INDEX_BOUND: decode index scores and top-k as row-bounded twins that stop at each row's visible end
     index_bound: bool = false,
+    /// TF_DSV41_SHORT_IDX_SKIP (0050, default 1): skip decode indexer scoring/top-k when end <= ratio * index_topk
+    short_idx_skip: bool = true,
     /// decode knob set (same bits): ATTN_SPLIT, ATTN_ROPE, MHC_TAIL, MHC_DEFER, RG_PRUNE, PRUNE_KIT, MOE_BF16, RMS_FOLD
     r1: bool = false,
     /// TF_DSV41_ROUTER_GROUP_ROT: wide grouping and expert input rotation in one launch (default off).
@@ -124,6 +146,15 @@ pub const Options = struct {
     /// TF_DSV41_MHC_DEFER_AT(_ROWS): a program of `rows` rows issues its deferred launches at the next exchange.
     pub fn holdsDeferred(o: Options, rows: i64) bool {
         return o.mhc_defer_hold and (o.mhc_defer_hold_rows == 0 or rows <= o.mhc_defer_hold_rows);
+    }
+
+    pub fn siteBudget(o: Options, site: Emitter.L2Site) u64 {
+        const v = switch (site) {
+            .o => o.l2pf_budget_o,
+            .f => o.l2pf_budget_f,
+            .x => o.l2pf_budget_x,
+        };
+        return if (v > 0) v else o.l2pf_budget;
     }
 };
 
@@ -174,14 +205,21 @@ pub const Emitter = struct {
     df_side: bool = false,
     df_join: bool = false,
     df_pending: bool = false,
-    /// TF_DSV41_COEF_LATE: the index of a deferred coefficient launch not joined yet (moved to the next exchange)
+    /// TF_DSV41_COEF_LATE / 0059: index of a deferred coef/proj_coef launch not joined yet, placement flags
     df_at: ?usize = null,
+    df_is_proj: bool = false,
+    df_which_attn: bool = false,
+    df_wob_at: ?usize = null,
+    df_mark_wob: bool = false,
     /// a multi-segment prefill: the current segment's first row in the run's per-row roles; 0 elsewhere
     row0: i64 = 0,
     /// TF_DSV41_PF_TBO (block_prefill.emitTbo): the call indexes where each layer's attention part and MoE part start
     marks: ?*std.ArrayList(usize) = null,
     /// its first row in the run's narrow per-row roles, a multiple of 4 (16-byte aligned slices); 0 elsewhere
     cnt0: i64 = 0,
+    /// DSpark selective MoE pruning context (set by dspark_emit.zig around moe.moe): final layer flag & per-slot width
+    ds_moe_final: bool = false,
+    ds_row_stride: i64 = 0,
 
     pub fn fmt(e: *Emitter, comptime f: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(e.a, f, args);
@@ -235,8 +273,70 @@ pub const Emitter = struct {
         x.defer_join = e.df_join;
         e.df_side = false;
         e.df_join = false;
-        if (e.o.coef_late and e.marks == null) try e.lateCoef(&x);
+        if (e.marks == null) {
+            if ((x.defer_side and std.mem.eql(u8, x.name, "tf_dsv41_mhc_cuda_v1.proj_coef")) or e.df_is_proj) {
+                try e.placeProjCoef(&x);
+            } else if (e.o.coef_late) {
+                try e.lateCoef(&x);
+            }
+        }
         try e.out.append(e.a, x);
+    }
+
+    /// 0059: asymmetric placement for deferred proj_coef (precedence over legacy coef_late).
+    /// Modes: 1..5 (all) or 11..15 (backbone-only): %10 => 1=imm/imm, 2=attn/exch, 3=wob/exch, 4=exch/exch (compact fallback: wob), 5=attn/down.
+    fn placeProjCoef(e: *Emitter, x: *const calls.Call) !void {
+        if (x.defer_side and std.mem.eql(u8, x.name, "tf_dsv41_mhc_cuda_v1.proj_coef")) {
+            e.df_at = e.out.items.len;
+            e.df_is_proj = true;
+            e.df_wob_at = null;
+            return;
+        }
+        const at = e.df_at orelse {
+            e.df_is_proj = false;
+            return;
+        };
+        const mode = e.o.mhc_proj_defer % 10;
+        if (e.df_mark_wob and e.df_wob_at == null) e.df_wob_at = e.out.items.len;
+        if (x.defer_join) {
+            // Mode 4 (exch/exch) hitting defer_join before exchange (e.g. DSpark ds_compact_final): fall back to before wo_b.
+            if (mode == 4 and e.df_which_attn) {
+                if (e.df_wob_at) |wob_idx| {
+                    if (wob_idx > at) {
+                        const c = e.out.orderedRemove(at);
+                        std.debug.assert(c.defer_side and !c.side and !c.fork and !c.join and !c.defer_join and c.begin == .none);
+                        try e.out.insert(e.a, wob_idx - 1, c);
+                    }
+                }
+            }
+            e.df_at = null;
+            e.df_is_proj = false;
+            e.df_wob_at = null;
+            return;
+        }
+        if (mode <= 1) {
+            e.df_at = null;
+            e.df_is_proj = false;
+            return;
+        }
+        if (x.side) return; // never relocate inside a branch side-stream region
+        const match: bool = if (e.df_which_attn) switch (mode) {
+            2, 5 => std.mem.eql(u8, x.name, "tf_dsv41_attn_cuda_v1.attn"),
+            3 => e.df_mark_wob,
+            4 => x.glue and std.mem.startsWith(u8, x.name, "glue.exchange"),
+            else => false,
+        } else switch (mode) {
+            2, 3, 4 => x.glue and std.mem.startsWith(u8, x.name, "glue.exchange"),
+            5 => std.mem.eql(u8, x.name, "tf_dsv41_x3ld_epi_v1.down"),
+            else => false,
+        };
+        if (!match) return;
+        e.df_at = null;
+        e.df_is_proj = false;
+        e.df_wob_at = null;
+        const c = e.out.orderedRemove(at);
+        std.debug.assert(c.defer_side and !c.side and !c.fork and !c.join and !c.defer_join and c.begin == .none);
+        try e.out.append(e.a, c);
     }
 
     /// TF_DSV41_COEF_LATE: a deferred coef launch moves to just before the next exchange of its fork region; same data.
@@ -332,35 +432,108 @@ pub const Emitter = struct {
         return e.fusedNorm(tag, ps, null);
     }
 
+    var dense_gb10_cached: ?bool = null;
+    var dense_gb10_mtp_cached: ?bool = null;
+    var dense_pdl_cached: ?bool = null;
+
+    fn denseGb10Enabled() bool {
+        if (dense_gb10_cached) |v| return v;
+        const v = @import("sys").environment.read(bool, "TF_DSV41_DENSE_GB10", true) catch true;
+        dense_gb10_cached = v;
+        return v;
+    }
+
+    fn denseGb10MtpEnabled() bool {
+        if (dense_gb10_mtp_cached) |v| return v;
+        const v = @import("sys").environment.read(bool, "TF_DSV41_DENSE_GB10_MTP", true) catch true;
+        dense_gb10_mtp_cached = v;
+        return v;
+    }
+
+    fn densePdlEnabled() bool {
+        if (dense_pdl_cached) |v| return v;
+        const v = @import("sys").environment.read(bool, "TF_DSV41_DENSE_PDL", false) catch false;
+        dense_pdl_cached = v;
+        return v;
+    }
+
     pub fn fusedNorm(e: *Emitter, tag: []const u8, ps: []const Proj, norm: ?Norm) !void {
+        return e.fusedEx(tag, ps, norm, null, null);
+    }
+
+    pub fn fusedRotOut(e: *Emitter, tag: []const u8, ps: []const Proj, rot_suh: Arg) !void {
+        return e.fusedEx(tag, ps, null, rot_suh, null);
+    }
+
+    pub fn fusedPreRotated(e: *Emitter, tag: []const u8, ps: []const Proj, pre_xh: Arg) !void {
+        return e.fusedEx(tag, ps, null, null, pre_xh);
+    }
+
+    pub fn fusedPreRotatedRotOut(e: *Emitter, tag: []const u8, ps: []const Proj, pre_xh: Arg, rot_suh: Arg) !void {
+        return e.fusedEx(tag, ps, null, rot_suh, pre_xh);
+    }
+
+    pub fn attnFuseWoaEnabled() bool {
+        const raw = std.c.getenv("TF_DSV41_ATTN_FUSE_WOA") orelse return true;
+        const s = std.mem.span(raw);
+        if (s.len == 0) return true;
+        return !(std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false") or std.mem.eql(u8, s, "off"));
+    }
+
+    fn fusedEx(e: *Emitter, tag: []const u8, ps: []const Proj, norm: ?Norm, rot_suh_opt: ?Arg, pre_xh_opt: ?Arg) !void {
         if (e.o.format == .release_fp8) {
             if (norm != null) return error.ReleaseRefusesR1; // RMS_FOLD is part of r1, which the release path refuses
             return @import("release_dense.zig").fused(e, tag, ps);
         }
         const m: usize = @intCast(e.n);
         const segs = try e.a.alloc(dense.Seg, ps.len);
+        var total_nb: usize = 0;
+        var all_gb10 = denseGb10Enabled() and m <= 64;
+        const mtp_gb10 = denseGb10MtpEnabled();
+        for (ps) |p| {
+            total_nb += p.n / 128;
+            const k2 = try e.w.k2(p.w);
+            if (k2 != 10 and !(mtp_gb10 and k2 == 8)) all_gb10 = false;
+        }
         for (ps, segs, 0..) |p, *s, i| {
-            const pl = dense.plan(p.k, p.n);
-            s.* = .{ .k = p.k, .n = p.n, .k2 = try e.w.k2(p.w), .sk = pl[0], .wk = pl[1], .out = i, .col = p.col };
+            const k2 = try e.w.k2(p.w);
+            var pl = dense.plan(p.k, p.n);
+            if (all_gb10 and total_nb >= 10) {
+                const kt = p.k / 16;
+                var sk: usize = 1;
+                while (total_nb * sk < 28 and sk < 8) sk *= 2;
+                if (kt % (sk * 8) == 0) {
+                    const pw = kt / (sk * 8);
+                    if (pw >= 8 and pw % 2 == 0) pl = .{ sk, 8 };
+                }
+            }
+            s.* = .{ .k = p.k, .n = p.n, .k2 = k2, .sk = pl[0], .wk = pl[1], .out = i, .col = p.col };
         }
         const lay = try dense.layout(segs, m);
-        const xs = try e.a.alloc(Arg, ps.len);
-        const suh = try e.a.alloc(Arg, ps.len);
-        const offs = try e.a.alloc(i64, ps.len);
-        for (ps, xs, suh, offs, 0..) |p, *x, *s, *o, i| {
-            x.* = p.x;
-            s.* = try e.weight("{s}.suh", .{p.w}, .f16, &.{@intCast(p.k)});
-            o.* = @intCast(lay.xh_off[i]);
-        }
-        const xh = try e.buf("L.{s}.xh", .{tag}, .f16, &.{@intCast(lay.xh_total)});
-        if (norm) |nm| {
-            const ws = try e.a.alloc(Arg, ps.len);
-            @memset(ws, nm.w);
-            try e.ext("tf_dsv41_x3seg_v3.rot_in", &.{ .{ .list = xs }, .{ .list = suh }, xh, try e.ints(offs), .{ .b = false }, .{ .list = ws }, .{ .f = nm.eps } });
-        } else try e.ext("tf_dsv41_x3seg_v3.rot_in", &.{ .{ .list = xs }, .{ .list = suh }, xh, try e.ints(offs), .{ .b = false } });
+        const pdl = densePdlEnabled();
+        const xh = if (pre_xh_opt) |px| px else blk: {
+            const xs = try e.a.alloc(Arg, ps.len);
+            const suh = try e.a.alloc(Arg, ps.len);
+            const offs = try e.a.alloc(i64, ps.len);
+            for (ps, xs, suh, offs, 0..) |p, *x, *s, *o, i| {
+                x.* = p.x;
+                s.* = try e.weight("{s}.suh", .{p.w}, .f16, &.{@intCast(p.k)});
+                o.* = @intCast(lay.xh_off[i]);
+            }
+            const xh_buf = try e.buf("L.{s}.xh", .{tag}, .f16, &.{@intCast(lay.xh_total)});
+            if (norm) |nm| {
+                const ws = try e.a.alloc(Arg, ps.len);
+                @memset(ws, nm.w);
+                try e.ext("tf_dsv41_x3seg_v3.rot_in", &.{ .{ .list = xs }, .{ .list = suh }, xh_buf, try e.ints(offs), .{ .b = pdl }, .{ .list = ws }, .{ .f = nm.eps } });
+            } else try e.ext("tf_dsv41_x3seg_v3.rot_in", &.{ .{ .list = xs }, .{ .list = suh }, xh_buf, try e.ints(offs), .{ .b = pdl } });
+            break :blk xh_buf;
+        };
         const z: Arg = if (lay.z_total > 0) try e.buf("L.{s}.z", .{tag}, .f32, &.{@intCast(lay.z_total)}) else .none;
         const counters = try e.buf("L.{s}.cnt", .{tag}, .i32, &.{@intCast(lay.c_total)});
+        const mark_wob = std.mem.eql(u8, tag, "wo_b");
         for (lay.launches[0..lay.n_launches]) |l| {
+            e.df_mark_wob = mark_wob;
+            defer e.df_mark_wob = false;
             const T = try e.a.alloc(Arg, l.count);
             const svh = try e.a.alloc(Arg, l.count);
             const ys = try e.a.alloc(Arg, l.count);
@@ -374,16 +547,36 @@ pub const Emitter = struct {
                 const st = dense.strides(s.k, s.k2);
                 try meta.appendSlice(e.a, &.{ @intCast(s.k), @intCast(s.n), @intCast(s.sk), @intCast(s.wk), st[0], st[1], @intCast(lay.xh_off[si]), @intCast(lay.z_off[si]), @intCast(lay.c_off[si]), @intCast(s.col), @intCast(l.p0[j]) });
             }
-            try e.ext("tf_dsv41_dense3_v1.linear", &.{
-                xh,             .{ .list = T },           .{ .list = svh },                  .{ .list = ys },
-                z,              counters,                 try e.ints(meta.items),            .{ .i = @intCast(l.programs) },
-                .{ .i = l.k2 }, .{ .i = @intCast(l.wk) }, .{ .i = if (l.wk == 8) 1 else 3 }, .{ .b = false },
-            });
+            if (rot_suh_opt) |rs| {
+                const rlist = try e.a.alloc(Arg, l.count);
+                @memset(rlist, rs);
+                try e.ext("tf_dsv41_dense3_v1.linear", &.{
+                    xh,             .{ .list = T },           .{ .list = svh },                  .{ .list = ys },
+                    z,              counters,                 try e.ints(meta.items),            .{ .i = @intCast(l.programs) },
+                    .{ .i = l.k2 }, .{ .i = @intCast(l.wk) }, .{ .i = if (l.wk == 8) 1 else 3 }, .{ .b = pdl },
+                    .{ .list = rlist },
+                });
+            } else {
+                try e.ext("tf_dsv41_dense3_v1.linear", &.{
+                    xh,             .{ .list = T },           .{ .list = svh },                  .{ .list = ys },
+                    z,              counters,                 try e.ints(meta.items),            .{ .i = @intCast(l.programs) },
+                    .{ .i = l.k2 }, .{ .i = @intCast(l.wk) }, .{ .i = if (l.wk == 8) 1 else 3 }, .{ .b = pdl },
+                });
+            }
         }
     }
 
     /// Upstream's rot_in + linear: one projection, its trellis as strips unless one 128-column block.
     pub fn upstream(e: *Emitter, w: []const u8, x: Arg, k: i64, n: i64, y: Arg) !void {
+        return e.upstreamMode(w, x, k, n, y, false);
+    }
+
+    /// 0062: upstream EXL3 linear with fused BF16-kit rounding in the store4 epilogue (eliminates glue.kit_logits).
+    pub fn upstreamKit(e: *Emitter, w: []const u8, x: Arg, k: i64, n: i64, y: Arg) !void {
+        return e.upstreamMode(w, x, k, n, y, true);
+    }
+
+    fn upstreamMode(e: *Emitter, w: []const u8, x: Arg, k: i64, n: i64, y: Arg, kit: bool) !void {
         if (e.o.format == .release_fp8) return @import("release_dense.zig").upstream(e, w, x, k, n, y);
         const k2: i64 = try e.w.k2(w);
         const xh = try e.buf("L.{s}.xh", .{w}, .f16, &.{ e.n, k });
@@ -395,7 +588,7 @@ pub const Emitter = struct {
         else
             try e.strips(w, k, n);
         if (pl[0] != 1) return error.Unsupported; // no upstream linear on the decode path splits K
-        try e.ext("tensorfold_exl3_linear_v4.linear", &.{
+        try e.ext(if (kit) "tensorfold_exl3_linear_v4.linear_kit" else "tensorfold_exl3_linear_v4.linear", &.{
             xh,                                                            T,            .{ .i = st[0] }, .{ .i = st[1] },           try e.weight("{s}.svh", .{w}, .f16, &.{n}), .none, y, .none,
             try e.buf("L.{s}.cnt", .{w}, .i32, &.{8 * @divExact(n, 128)}), .{ .i = k2 }, .{ .i = 2 },     .{ .i = @intCast(pl[0]) }, .{ .i = @intCast(pl[1]) },
         });
@@ -404,17 +597,20 @@ pub const Emitter = struct {
     // L2 prefetch (TF_DSV41_L2PF): table rows filled by l2pf.zig at boot, issued on the runner's side stream ------
 
     /// What a site prefetches, in read order: a weight, a projection's trellis words, or an expert entry's trellis.
-    pub const L2Src = struct { kind: enum { weight, words, expert }, name: []const u8, index: u32 = 0, bytes: u64 };
+    pub const L2Src = struct { kind: enum { weight, words, expert }, name: []const u8, index: u32 = 0, offset: u64 = 0, bytes: u64 };
     pub const L2Site = enum { o, f, x };
 
     pub const linSrcs = block_prefetch.linSrcs;
     pub const l2pfSources = block_prefetch.l2pfSources;
+    pub const headSources = block_prefetch.headSources;
     pub const srcSizes = block_prefetch.srcSizes;
     pub const take = block_prefetch.take;
+    pub const takeBudget = block_prefetch.takeBudget;
     pub const prefetchO = block_prefetch.prefetchO;
     pub const paced = block_prefetch.paced;
     pub const prefetchF = block_prefetch.prefetchF;
     pub const prefetchX = block_prefetch.prefetchX;
+    pub const prefetchHead = block_prefetch.prefetchHead;
 
     const Group = struct { ws: []const []const u8, ks: []const i64, ns: []const i64 };
 
@@ -484,6 +680,8 @@ pub const Emitter = struct {
     pub const selection = block_index.selection;
     pub const ticketLen = block_index.ticketLen;
     pub const attnSplit = block_index.attnSplit;
+    pub const attnSplitFor = block_index.attnSplitFor;
+    pub const draftAttnSplit = block_index.draftAttnSplit;
     pub const rms = block_attn.rms;
     pub const kvNormStoreOn = block_attn.kvNormStoreOn;
     pub const normStore = block_attn.normStore;
@@ -527,7 +725,11 @@ pub const Emitter = struct {
             try e.glue("exchange", &.{ try e.buf("L.part", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, e.n, D }) });
             try moe.mhc(e, L, "hc_ffn", .boundary);
             try moe.moe(e, L);
-            if (i + 1 < layers.len) try e.prefetchX(layers[i + 1]);
+            if (i + 1 < layers.len) {
+                if (!(e.o.l2pf_engram_late and e.cfg.isEngram(layers[i + 1]))) try e.prefetchX(layers[i + 1]);
+            } else if (head) {
+                try e.prefetchHead();
+            }
             // `r1` (MOE_BF16): down_combine stores the partial as bf16, the exchange takes it as is
             if (e.o.r1)
                 try e.glue("exchange", &.{ try e.buf("L.moe", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, D }) })

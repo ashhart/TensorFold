@@ -106,8 +106,52 @@ fn buildArena(a: std.mem.Allocator, s: *const Source, role: []const u8) !?[]cons
     return null;
 }
 
+// Bounded strip-by-strip dense form conversion (2x weight peak instead of 3-4x) directly into a gpa-owned buffer.
+fn buildDenseDirect(gpa: std.mem.Allocator, s: *const Source, role: []const u8) !?[]const u8 {
+    if (!std.mem.startsWith(u8, role, "s.")) return null;
+    const lanes = std.mem.endsWith(u8, role, ".lanes");
+    if (!lanes and !std.mem.endsWith(u8, role, ".T")) return null;
+    const w = role[2 .. role.len - (if (lanes) ".lanes".len else ".T".len)];
+    var name_buf: [256]u8 = undefined;
+    const tr_name = try std.fmt.bufPrint(&name_buf, "{s}.trellis", .{w});
+    const tr = try s.download(gpa, tr_name);
+    defer gpa.free(tr);
+    const g = try s.trellis(w);
+    const kt = g[0];
+    const nt = g[1];
+    const words = g[2];
+    if (kt == 0 or nt == 0 or nt % 8 != 0 or words == 0 or words % 2 != 0) return error.BadTrellis;
+    const run = 8 * words * 2;
+    const strip_bytes = kt * run;
+    const blocks = nt / 8;
+    if (blocks == 0 or tr.len != blocks * strip_bytes) return error.BadTrellis;
+    const out = try gpa.alloc(u8, tr.len);
+    errdefer gpa.free(out);
+    if (!lanes) {
+        for (0..blocks) |nb| {
+            for (0..kt) |k| {
+                @memcpy(out[(nb * kt + k) * run ..][0..run], tr[(k * nt + nb * 8) * words * 2 ..][0..run]);
+            }
+        }
+        return out;
+    }
+    const k2 = words / 8;
+    const tmp_strip = try gpa.alignedAlloc(u8, .@"16", strip_bytes);
+    defer gpa.free(tmp_strip);
+    for (0..blocks) |nb| {
+        for (0..kt) |k| {
+            @memcpy(tmp_strip[k * run ..][0..run], tr[(k * nt + nb * 8) * words * 2 ..][0..run]);
+        }
+        const lane_strip = try prepare.lanes(gpa, tmp_strip, kt, k2);
+        defer gpa.free(lane_strip);
+        @memcpy(out[nb * strip_bytes ..][0..strip_bytes], lane_strip);
+    }
+    return out;
+}
+
 // Intermediates belong to this temporary arena. The caller receives exactly one independently owned result.
 pub fn build(gpa: std.mem.Allocator, s: *const Source, role: []const u8) !?[]const u8 {
+    if (try buildDenseDirect(gpa, s, role)) |direct| return direct;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const result = (try buildArena(arena.allocator(), s, role)) orelse return null;

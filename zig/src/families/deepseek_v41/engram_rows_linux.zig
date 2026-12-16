@@ -43,6 +43,8 @@ pub const Rows = struct {
     uniq: std.ArrayList(u64) = .empty,
     recs: std.ArrayList([*]const u8) = .empty,
     want: std.ArrayList(u32) = .empty,
+    last_io_ns: std.atomic.Value(u64) = .init(0),
+    ka: ?*engram_io.Keepalive = null,
 
     /// Opens rank `rank` of `world`'s shard of every Engram layer in `layer_ids` under `dir`, `cap` records a layer.
     pub fn open(gpa: std.mem.Allocator, dir: []const u8, rank: u32, world: u32, layer_ids: []const u32, cap: u32) !*Rows {
@@ -68,11 +70,12 @@ pub const Rows = struct {
             t.* = try openTable(gpa, path, cap);
             made += 1;
             if (t.h.layer != l) return error.BadEngramShard;
+            if (!quiet) std.log.scoped(.dsv41).info("engram: layer {d} shard r{d}/{d} opened (cap={d}, O_DIRECT={})", .{ l, rank, world, cap, t.direct });
         }
         r.reap_batch = try reapBatchEnv();
         // TF_DSV41_ENGRAM_URING=0: the reader threads even where io_uring works (a container that allows it, A/B)
         const uring_off = !try @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_URING", true);
-        r.ring = (if (uring_off) error.PermissionDenied else linux.IoUring.init(256, 0)) catch |e| blk: {
+        r.ring = (if (uring_off) error.PermissionDenied else (linux.IoUring.init(512, 0) catch linux.IoUring.init(256, 0))) catch |e| blk: {
             if ((try aioEnv())) {
                 if (Aio.init()) |a| {
                     r.aio = a;
@@ -87,6 +90,16 @@ pub const Rows = struct {
             } else if (!quiet) std.log.scoped(.dsv41).warn("engram: no io_uring ({t}) and TF_DSV41_ENGRAM_QD=0; rows are read when a window needs them", .{e});
             break :blk null;
         };
+        const ka_ms = engram_io.keepaliveMsEnv() catch 25;
+        if (ka_ms > 0 and r.tables.len > 0 and r.tables[0].direct and r.tables[0].size >= page) {
+            r.ka = engram_io.Keepalive.start(gpa, r.tables[0].fd, &r.last_io_ns, ka_ms) catch |e| blk: {
+                if (!quiet) std.log.scoped(.dsv41).warn("engram: keepalive start failed ({t}); continuing without keepalive", .{e});
+                break :blk null;
+            };
+            if (r.ka != null and !quiet) {
+                std.log.scoped(.dsv41).info("engram: NVMe keepalive on (interval={d} ms, active-only, O_DIRECT)", .{ka_ms});
+            }
+        }
         return r;
     }
 
@@ -111,6 +124,10 @@ pub const Rows = struct {
         r.closeChecked() catch {}; // Failed drains retain the Rows owner, tables, fd and every destination.
     }
     pub fn closeChecked(r: *Rows) !void {
+        if (r.ka) |ka| {
+            ka.deinit(r.gpa);
+            r.ka = null;
+        }
         // every read in flight lands before its buffer goes
         for (r.batches.items, 0..) |*b, i| if (b.in_use) {
             try r.drain(@intCast(i));
@@ -132,7 +149,12 @@ pub const Rows = struct {
 
     /// engram_host's interface to these rows.
     pub fn source(r: *Rows) eh.Source {
-        return .{ .ptr = r, .vtable = &.{ .issue = issueFn, .rows = rowsFn } };
+        return .{ .ptr = r, .vtable = &.{ .issue = issueFn, .rows = rowsFn, .keepalive = keepaliveFn } };
+    }
+
+    fn keepaliveFn(p: *anyopaque, now_ns: u64) void {
+        const r: *Rows = @ptrCast(@alignCast(p));
+        if (r.ka) |ka| ka.touch(now_ns);
     }
 
     fn issueFn(p: *anyopaque, li: usize, idx: []const i64) anyerror!void {
@@ -166,7 +188,9 @@ pub const Rows = struct {
     pub fn issue(r: *Rows, li: usize, idx: []const i64) !void {
         const t = &r.tables[li];
         try r.unique(t, idx);
+        try r.reapReady();
         try engram_io.recover(r);
+        r.settle(null);
         var m: usize = 0;
         for (r.uniq.items) |x| if (!t.map.contains(x)) {
             r.uniq.items[m] = x;
@@ -182,6 +206,7 @@ pub const Rows = struct {
     pub const readExtent = engram_io.readExtent;
     pub const aioSubmit = engram_io.aioSubmit;
     pub const aioReap = engram_io.aioReap;
+    pub const reapReady = engram_io.reapReady;
     pub const reap = engram_io.reap;
     const wait = engram_io.wait;
     pub const drain = engram_io.drain;
@@ -194,7 +219,9 @@ pub const Rows = struct {
         for (r.batches.items) |*b| {
             if (!b.in_use or b.left > 0) continue;
             const t = &r.tables[b.table];
-            const keep = !b.failed and b.rows.len <= r.cap / 4;
+            // Cap bulk read-through admission so larger decode LRU caches (e.g. 512K) are not flushed by prefill batches.
+            const bulk_limit = @min(r.cap / 4, 16384);
+            const keep = !b.failed and b.rows.len <= bulk_limit;
             // a settle on another table never drops it: segments read layer 1 then 14, so the next 14 batch sees both
             if (!keep and !b.failed and !b.read and (b.unread < 1 or li != b.table)) {
                 if (li == b.table) b.unread += 1;
@@ -224,7 +251,9 @@ pub const Rows = struct {
         if (dim > values or dim % 32 != 0 or out.len != idx.len * dim) return error.BadEngramRows;
         const t = &r.tables[li];
         try r.unique(t, idx);
+        if (@hasDecl(@TypeOf(r.*), "reapReady")) try r.reapReady();
         try engram_io.recover(r);
+        if (@hasDecl(@TypeOf(r.*), "reapReady")) r.settle(null);
         const u = r.uniq.items;
         try r.recs.resize(r.gpa, u.len);
         r.want.clearRetainingCapacity();

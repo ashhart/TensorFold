@@ -4,6 +4,7 @@ const std = @import("std");
 const dk = @import("dsv41_kernels");
 const calls = @import("block_calls.zig");
 const block = @import("block.zig");
+const block_prefetch = @import("block_prefetch.zig");
 const moe = @import("block_moe.zig");
 const Config = @import("config.zig").Config;
 const E = block.Emitter;
@@ -23,6 +24,8 @@ const Ds = struct {
     e: *E,
     st: Statics,
     sl: Slots = .{},
+    compact_slots: i64 = 0,
+    compact_j: i64 = 0,
 
     fn cfg(d: *const Ds) *const Config {
         return d.e.cfg;
@@ -84,7 +87,7 @@ const Ds = struct {
         try d.e.normStore(kv, try d.e.weight("L{d}.attn.kv_norm", .{L}, .f32, &.{d.cfg().head_dim}), r[0], r[1], if (rows) try d.i64s(d.st.positions(), &.{d.e.n}) else try d.e.buf("w.ds.pos", .{}, .i32, &.{1}), if (rows) try d.i64s(d.st.writeRows(), &.{d.e.n}) else .none, ringRows(d.cfg()), rows);
     }
 
-    /// main_proj: upstream rot_in + linear with split K (its workspace "L.ds.z"), [n, 3 D] -> [n, D].
+    /// main_proj: dense3 lanes when R1 & K2/geometry eligible (zero persistent RAM via FORMS_INPLACE), else strips.
     fn mainProj(d: *Ds, x: Arg, y: Arg) !void {
         const e = d.e;
         const w = "dspark.main_proj";
@@ -92,9 +95,13 @@ const Ds = struct {
         const K: i64 = @as(i64, @intCast(d.cfg().dspark_targets.items().len)) * D;
         if (e.o.format == .release_fp8) return @import("release_dense.zig").upstream(e, w, x, K, D, y);
         const k2: i64 = try e.w.k2(w);
+        const pl = dense.plan(@intCast(K), @intCast(D));
+        const per_warp = @divTrunc(@divExact(K, 16), @as(i64, @intCast(pl[0] * pl[1])));
+        if (e.o.r1 and k2 >= 4 and k2 <= 12 and @rem(k2, 2) == 0 and @rem(per_warp, 2) == 0) {
+            return e.fused("mp", &.{.{ .w = w, .x = x, .y = y, .k = @intCast(K), .n = @intCast(D) }});
+        }
         const xh = try e.buf("L.{s}.xh", .{w}, .f16, &.{ e.n, K });
         try e.ext("tensorfold_exl3_linear_v4.rot_in", &.{ x, try e.weight("{s}.suh", .{w}, .f16, &.{K}), xh });
-        const pl = dense.plan(@intCast(K), @intCast(D));
         const st = dense.strides(@intCast(K), @intCast(k2));
         const sk: i64 = @intCast(pl[0]);
         try e.ext("tensorfold_exl3_linear_v4.linear", &.{
@@ -152,9 +159,10 @@ const Ds = struct {
         };
     }
 
-    /// A boundary on the Triton mHC path: `_site` over the exchanged partials `recv`, then `_finish_k`.
+    /// A boundary: native out-of-place mhc_cuda + deferred coef on R1 (n <= 16), else Triton `_site` + `_finish_k`.
     fn site(d: *Ds, L: u32, which: []const u8, recv: []const u8) !void {
         const e = d.e;
+        if (e.o.r1 and e.n <= wide.cuda_rows) return moe.mhc(e, L, which, .boundary);
         // MHC_DEFER: block 0's site may have left its coefficients on the deferred stream; this boundary reads them
         moe.awaitCoefs(e);
         // TF_DSV41_MHC_PFDEC: mhc_pf in place (a CTA reads only what it writes) + coef_kernel (block_wide.zig)
@@ -223,32 +231,39 @@ const Ds = struct {
         });
         const qn = try e.buf("L.qn", .{}, .bf16, &.{ n, cf.q_lora });
         const kvn = try e.buf("L.kvn", .{}, .bf16, &.{ n, hd });
-        try d.rms(qa, try e.weight("L{d}.attn.q_norm", .{L}, .f32, &.{cf.q_lora}), qn, cf.q_lora);
+        const qnorm: ?E.Norm = if (e.o.r1) .{ .w = try e.weight("L{d}.attn.q_norm", .{L}, .f32, &.{cf.q_lora}), .eps = E.dec(cf.eps) } else null;
+        if (!e.o.r1) try d.rms(qa, try e.weight("L{d}.attn.q_norm", .{L}, .f32, &.{cf.q_lora}), qn, cf.q_lora);
         if (!e.kvNormStoreOn()) try d.rms(kv, try e.weight("L{d}.attn.kv_norm", .{L}, .f32, &.{hd}), kvn, hd);
         const q = try e.buf("L.q", .{}, .bf16, &.{ n, H * hd });
-        try e.fused("q", &.{.{ .w = try e.fmt("L{d}.attn.wq_b", .{L}), .x = qn, .y = q, .k = cf.q_lora, .n = @intCast(H * hd) }});
-        // table.apply(q.to(fp32)): the cast is torch's (glue), the rotation copies into bf16
-        const qf = try e.buf("L.qf", .{}, .f32, &.{ n, H, hd });
-        try e.glue("widen", &.{ q, qf });
-        const qr = try e.buf("L.qr", .{}, .bf16, &.{ n, H, hd });
-        try e.triton("_rope", .{ n, @divExact(H, 4), 1 }, &.{
-            .{ .name = "X", .arg = qf },                                    .{ .name = "x_rs", .arg = .{ .i = H * hd } },
-            .{ .name = "x_hs", .arg = .{ .i = hd } },                       .{ .name = "OUT", .arg = qr },
-            .{ .name = "o_rs", .arg = .{ .i = H * hd } },                   .{ .name = "o_hs", .arg = .{ .i = hd } },
-            .{ .name = "CS", .arg = try e.ropeTable() },                    .{ .name = "cs_rs", .arg = .{ .i = 64 } },
-            .{ .name = "POS", .arg = try d.i64s(d.st.positions(), &.{n}) }, .{ .name = "H", .arg = .{ .i = H } },
-            .{ .name = "NOPE", .arg = .{ .i = hd - 64 } },                  .{ .name = "NB", .arg = .{ .i = 64 } },
-            .{ .name = "HALF", .arg = .{ .i = 32 } },                       .{ .name = "BH", .arg = .{ .i = 4 } },
-            .{ .name = "INV", .arg = .{ .b = false } },                     .{ .name = "COPY", .arg = .{ .b = true } },
-            .{ .name = "PDL", .arg = .{ .b = false } },
-        });
+        try e.fusedNorm("q", &.{.{ .w = try e.fmt("L{d}.attn.wq_b", .{L}), .x = if (e.o.r1) qa else qn, .y = q, .k = cf.q_lora, .n = @intCast(H * hd) }}, qnorm);
+        try block_prefetch.dsPrefetchO(e, L);
+        const q_in: Arg = if (e.o.r1)
+            try e.view(q.t.role, .bf16, &.{ n, H, hd }, &.{ H * hd, hd, 1 }, 0)
+        else blk: {
+            // table.apply(q.to(fp32)): the cast is torch's (glue), the rotation copies into bf16
+            const qf = try e.buf("L.qf", .{}, .f32, &.{ n, H, hd });
+            try e.glue("widen", &.{ q, qf });
+            const qr = try e.buf("L.qr", .{}, .bf16, &.{ n, H, hd });
+            try e.triton("_rope", .{ n, @divExact(H, 4), 1 }, &.{
+                .{ .name = "X", .arg = qf },                                    .{ .name = "x_rs", .arg = .{ .i = H * hd } },
+                .{ .name = "x_hs", .arg = .{ .i = hd } },                       .{ .name = "OUT", .arg = qr },
+                .{ .name = "o_rs", .arg = .{ .i = H * hd } },                   .{ .name = "o_hs", .arg = .{ .i = hd } },
+                .{ .name = "CS", .arg = try e.ropeTable() },                    .{ .name = "cs_rs", .arg = .{ .i = 64 } },
+                .{ .name = "POS", .arg = try d.i64s(d.st.positions(), &.{n}) }, .{ .name = "H", .arg = .{ .i = H } },
+                .{ .name = "NOPE", .arg = .{ .i = hd - 64 } },                  .{ .name = "NB", .arg = .{ .i = 64 } },
+                .{ .name = "HALF", .arg = .{ .i = 32 } },                       .{ .name = "BH", .arg = .{ .i = 4 } },
+                .{ .name = "INV", .arg = .{ .b = false } },                     .{ .name = "COPY", .arg = .{ .b = true } },
+                .{ .name = "PDL", .arg = .{ .b = false } },
+            });
+            break :blk qr;
+        };
         if (e.kvNormStoreOn()) try d.normStore(kv, L, true) else try d.store(kvn, L, true);
         const r = try d.ring(L, false);
         const W: i64 = cf.window;
         const rows_scr = n * 5 * dk.ops.attn.scratchHeads(H);
         const o = try e.buf("L.o", .{}, .bf16, &.{ n, H, hd });
         try e.ext("tf_dsv41_attn_cuda_v1.attn", &.{
-            qr,                                                       r[0],
+            q_in,                                                     r[0],
             r[1],                                                     try d.i32s(d.st.tokens(), &.{ n, W }, &.{ W, 1 }),
             try d.i32s(d.st.counts(), &.{n}, &.{1}),                  r[0],
             r[1],                                                     try d.i32s(d.st.lo(), &.{n}, &.{1}),
@@ -261,23 +276,67 @@ const Ds = struct {
             .{ .i = 0 },                                              .{ .i = 0 },
             .{ .i = 4 },
         });
-        // `r1`: the split kernel's CTAs a chunk; q arrives rotated (no ATTN_ROPE fold)
-        if (e.o.r1) try d.appendArgs(&.{ .{ .i = E.attnSplit(n) }, .{ .i = 0 } }) else if (e.o.r1_sig) try d.appendArgs(&.{ .{ .i = 0 }, .{ .i = 0 } });
-        // o: wo_a's groups over the heads' columns, then wo_b (this rank's fp32 partial)
+        // o: wo_a's groups over the heads' columns; fuse merge_cols -> L.o.xh directly when r1 EXL3
         const g: usize = try e.rankGroups();
         const gk: i64 = @divExact(H * hd, @as(i64, @intCast(g)));
-        const oa = try e.buf("L.oa", .{}, .bf16, &.{ n, @as(i64, @intCast(g)) * cf.o_lora });
-        var po: [8]E.Proj = undefined;
-        for (po[0..g], 0..) |*p, i| p.* = .{
-            .w = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i }),
-            .x = try e.view(o.t.role, .bf16, &.{ n, gk }, &.{ H * hd, 1 }, @as(i64, @intCast(i)) * gk * 2),
-            .y = oa,
-            .col = i * cf.o_lora,
-            .k = @intCast(gk),
-            .n = cf.o_lora,
-        };
-        try e.fused("o", po[0..g]);
-        try e.fused("wo_b", &.{.{ .w = try e.fmt("L{d}.attn.wo_b", .{L}), .x = oa, .y = try e.buf("L.part", .{}, .f32, &.{ n, D }), .k = g * cf.o_lora, .n = @intCast(D) }});
+        const wob_w = try e.fmt("L{d}.attn.wo_b", .{L});
+        const wob_k: i64 = @as(i64, @intCast(g)) * cf.o_lora;
+        var woa_all_exl3 = e.o.r1 and e.o.format != .release_fp8 and !e.w.plain(wob_w) and E.attnFuseWoaEnabled() and g <= 8 and @rem(H, @as(i64, @intCast(g))) == 0;
+        if (woa_all_exl3) {
+            for (0..g) |i| {
+                const wn = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i });
+                if (e.w.plain(wn)) {
+                    woa_all_exl3 = false;
+                    break;
+                }
+            }
+        }
+        const o_xh: ?Arg = if (woa_all_exl3) try e.buf("L.o.xh", .{}, .f16, &.{n * H * hd}) else null;
+        // `r1`: split kernel + fused ATTN_ROPE on q (+ optional fused merge_cols -> wo_a.xh)
+        if (e.o.r1) {
+            if (o_xh) |xh| {
+                const suh_list = try e.a.alloc(Arg, g);
+                for (0..g) |i| {
+                    const wn = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i });
+                    suh_list[i] = try e.weight("{s}.suh", .{wn}, .f16, &.{gk});
+                }
+                try d.appendArgs(&.{ .{ .i = E.draftAttnSplit(n) }, .{ .i = 1 }, xh, .{ .list = suh_list }, .{ .i = @divExact(H, @as(i64, @intCast(g))) } });
+            } else {
+                try d.appendArgs(&.{ .{ .i = E.draftAttnSplit(n) }, .{ .i = 1 } });
+            }
+        } else if (e.o.r1_sig) try d.appendArgs(&.{ .{ .i = 0 }, .{ .i = 0 } });
+        if (e.o.format != .release_fp8 and !e.w.plain(wob_w)) {
+            const wob_xh = try e.buf("L.wo_b.xh", .{}, .f16, &.{ n, wob_k });
+            var po: [8]E.Proj = undefined;
+            for (po[0..g], 0..) |*p, i| p.* = .{
+                .w = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i }),
+                .x = try e.view(o.t.role, .bf16, &.{ n, gk }, &.{ H * hd, 1 }, @as(i64, @intCast(i)) * gk * 2),
+                .y = wob_xh,
+                .col = i * cf.o_lora,
+                .k = @intCast(gk),
+                .n = cf.o_lora,
+            };
+            const wob_suh = try e.weight("{s}.suh", .{wob_w}, .f16, &.{wob_k});
+            if (o_xh) |xh| {
+                try e.fusedPreRotatedRotOut("o", po[0..g], xh, wob_suh);
+            } else {
+                try e.fusedRotOut("o", po[0..g], wob_suh);
+            }
+            try e.fusedPreRotated("wo_b", &.{.{ .w = wob_w, .x = wob_xh, .y = try e.buf("L.part", .{}, if (e.o.r1) .bf16 else .f32, &.{ n, D }), .k = g * cf.o_lora, .n = @intCast(D) }}, wob_xh);
+        } else {
+            const oa = try e.buf("L.oa", .{}, .bf16, &.{ n, wob_k });
+            var po: [8]E.Proj = undefined;
+            for (po[0..g], 0..) |*p, i| p.* = .{
+                .w = try e.fmt("L{d}.attn.wo_a.{d}", .{ L, i }),
+                .x = try e.view(o.t.role, .bf16, &.{ n, gk }, &.{ H * hd, 1 }, @as(i64, @intCast(i)) * gk * 2),
+                .y = oa,
+                .col = i * cf.o_lora,
+                .k = @intCast(gk),
+                .n = cf.o_lora,
+            };
+            try e.fused("o", po[0..g]);
+            try e.fused("wo_b", &.{.{ .w = wob_w, .x = oa, .y = try e.buf("L.part", .{}, if (e.o.r1) .bf16 else .f32, &.{ n, D }), .k = g * cf.o_lora, .n = @intCast(D) }});
+        }
     }
 
     /// The final norm with DSpark's weight (mhc_cuda final), its hidden left in "L.mhc.c" for the confidence head.
@@ -324,24 +383,67 @@ const Ds = struct {
     fn pass(d: *Ds) !void {
         const e = d.e;
         const D: i64 = d.cfg().hidden;
-        const n = e.n;
-        try e.glue("ds_embed", &.{ try e.streams(), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, n, D }), try d.i64s(d.st.ids(), &.{n}) });
+        const full_n = e.n;
+        try e.glue("ds_embed", &.{ try e.streams(), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, full_n, D }), try d.i64s(d.st.ids(), &.{full_n}) });
         var bs: [8]u32 = undefined;
-        for (blocks(d.cfg(), &bs), 0..) |L, i| {
+        const blks = blocks(d.cfg(), &bs);
+        for (blks, 0..) |L, i| {
+            const last = (i + 1 == blks.len);
             if (i > 0) e.begin = .layer;
             e.layer_ratio = 0;
             if (i == 0) try moe.mhc(e, L, "hc_attn", .site1) else try d.site(L, "hc_attn", "moe");
             try d.attention(L);
-            try e.glue("exchange_f32", &.{ try e.buf("L.part", .{}, .f32, &.{ n, D }), try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, n, D }) });
+            try block_prefetch.dsPrefetchF(e, L);
+            const do_compact = last and d.compact_j > 0 and d.compact_j < d.st.n and d.compact_slots > 0 and e.o.r1 and e.o.format != .release_fp8;
+            if (do_compact) {
+                const tail_n = d.compact_slots * d.compact_j;
+                const src_part = try e.buf("L.part", .{}, .bf16, &.{ e.n, D });
+                const dst_part = try e.buf("L.ds.compact.part", .{}, .bf16, &.{ tail_n, D });
+                const src_x = try e.buf("w.x{d}", .{e.cur}, .bf16, &.{ e.n, 4 * D });
+                const dst_x = try e.buf("w.x{d}", .{1 - e.cur}, .bf16, &.{ tail_n, 4 * D });
+                const src_c = try d.coefs(e.coef);
+                const dst_pre = try e.buf("w.c{d}.pre", .{1 - e.coef}, .f32, &.{ tail_n, 4 });
+                const dst_post = try e.buf("w.c{d}.post", .{1 - e.coef}, .f32, &.{ tail_n, 4 });
+                const dst_comb = try e.buf("w.c{d}.comb", .{1 - e.coef}, .f32, &.{ tail_n, 16 });
+                moe.awaitCoefs(e); // must immediately precede ds_compact_final so defer_join attaches to it
+                try e.glue("ds_compact_final", &.{ src_part, dst_part, src_x, dst_x, src_c[0], dst_pre, src_c[1], dst_post, src_c[2], dst_comb });
+                e.cur = 1 - e.cur;
+                e.coef = 1 - e.coef;
+                e.n = tail_n;
+            }
+            const rows_now = e.n;
+            const part_arg = if (do_compact)
+                try e.buf("L.ds.compact.part", .{}, if (e.o.r1) .bf16 else .f32, &.{ rows_now, D })
+            else
+                try e.buf("L.part", .{}, if (e.o.r1) .bf16 else .f32, &.{ rows_now, D });
+            if (e.o.r1)
+                try e.glue("exchange", &.{ part_arg, try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, rows_now, D }) })
+            else
+                try e.glue("exchange_f32", &.{ part_arg, try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, rows_now, D }) });
             try d.site(L, "hc_ffn", "attn");
+            e.ds_moe_final = last;
+            e.ds_row_stride = if (do_compact) d.compact_j else d.st.n;
+            defer {
+                e.ds_moe_final = false;
+                e.ds_row_stride = 0;
+            }
             try moe.moe(e, L);
-            try e.glue("exchange_f32", &.{ try e.buf("L.moe", .{}, .f32, &.{ n, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, n, D }) });
+            if (!last) {
+                try block_prefetch.dsPrefetchX(e, blks[i + 1]);
+            } else {
+                try block_prefetch.dsPrefetchHead(e);
+            }
+            if (e.o.r1 and e.o.format != .release_fp8)
+                try e.glue("exchange", &.{ try e.buf("L.moe", .{}, .bf16, &.{ rows_now, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, rows_now, D }) })
+            else
+                try e.glue("exchange_f32", &.{ try e.buf("L.moe", .{}, .f32, &.{ rows_now, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, rows_now, D }) });
         }
         try d.final();
+        const tail_n = e.n;
         const V: i64 = (try @import("partition.zig").share(d.cfg().vocab, e.o.rank, e.o.world)).len;
-        const logits = try e.buf("w.ds.logits", .{}, .f32, &.{ n, V });
-        try e.upstream("head", try e.buf("w.out", .{}, .bf16, &.{ n, D }), D, V, logits);
-        try e.glue("ds_out", &.{ logits, try e.buf("L.mhc.c", .{}, .bf16, &.{ n, D }) });
+        const logits = try e.buf("w.ds.logits", .{}, .f32, &.{ tail_n, V });
+        try e.upstream("head", try e.buf("w.out", .{}, .bf16, &.{ tail_n, D }), D, V, logits);
+        try e.glue("ds_out", &.{ logits, try e.buf("L.mhc.c", .{}, .bf16, &.{ tail_n, D }) });
     }
 };
 
@@ -442,6 +544,16 @@ pub fn emitPassSlots(a: std.mem.Allocator, cfg: *const Config, w: *const block.W
     var d: Ds = .{ .e = &e, .st = .{ .n = n, .window = cfg.window, .lay = Layout.of(slots, n, cfg.window) }, .sl = .{ .ring_slots = ring_slots } };
     try d.pass();
     if (o.holdsDeferred(e.n)) calls.holdDeferred(e.out.items);
+    return e.out.items;
+}
+
+/// Like `emitPassSlots`, compacting `slots * n -> slots * emit_j` out-of-place right after final-layer attention (0052b).
+pub fn emitPassSlotsCompact(a: std.mem.Allocator, cfg: *const Config, w: *const block.Widths, o: block.Options, n: i64, emit_j: i64, slots: i64, ring_slots: i64) ![]calls.Call {
+    const full_n = slots * n;
+    var e: E = .{ .a = a, .cfg = cfg, .w = w, .o = o, .n = full_n, .start = 0 };
+    var d: Ds = .{ .e = &e, .st = .{ .n = n, .window = cfg.window, .lay = Layout.of(slots, n, cfg.window) }, .sl = .{ .ring_slots = ring_slots }, .compact_slots = slots, .compact_j = emit_j };
+    try d.pass();
+    if (o.holdsDeferred(full_n)) calls.holdDeferred(e.out.items);
     return e.out.items;
 }
 

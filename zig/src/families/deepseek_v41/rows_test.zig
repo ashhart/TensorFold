@@ -317,7 +317,7 @@ fn pyExpect(cfg: *const Config, R: i64, end: i64, budget: i64) Counts {
 }
 
 fn servedOptions(limit: i64) block.Options {
-    var o: block.Options = .{ .limit = limit, .r1 = true, .expert_topp = 0.85, .index_budget = 64 << 20, .rows = true, .rope_rows = limit + 2048 };
+    var o: block.Options = .{ .limit = limit, .r1 = true, .expert_topp = 0.85, .index_budget = 64 << 20, .rows = true, .rope_rows = limit + 2048, .short_idx_skip = false };
     o.pool = poolOf(limit, false);
     return o;
 }
@@ -558,6 +558,44 @@ test "TF_DSV41_ROUND_GRAPH=split on the served row window: head + tail = the win
         }
         try testing.expectEqual(@as(?usize, null), round_graph.splitAt(rows, 40));
     };
+}
+
+test "short_idx_skip (0050): skips all 8 indexers at <=512, ratio-2 (3) at <=1024, 0 at >1024, and rewrites iota_vis in rowmode" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = try widths(a);
+    const cfg: Config = .{};
+    var backbone: [40]u32 = undefined;
+    for (&backbone, 0..) |*l, i| l.* = @intCast(i);
+    var o: block.Options = .{ .limit = 8192, .r1 = true, .expert_topp = 0.85, .branches = true, .short_idx_skip = true };
+    o.pool = poolOf(o.limit, false);
+    const pts = o.pool.?.pts;
+    const s: graphs.Settings = .{};
+    const cases = [_]struct { last: u64, want_iota: usize, want_scores: usize }{
+        .{ .last = 100, .want_iota = 8, .want_scores = 0 },
+        .{ .last = 600, .want_iota = 3, .want_scores = 5 },
+        .{ .last = 1500, .want_iota = 0, .want_scores = 8 },
+    };
+    for (cases) |tc| {
+        const ctx = graphs.bucketOf(tc.last, s.bucket, s.grow);
+        const start = graphs.emitStart(4, ctx, s, @intCast(o.limit));
+        const one = try block.emit(a, &cfg, &w, o, &backbone, 4, start, true);
+        const rows = try rowmode.transform(a, one, 4, .{ .slots = S, .rmax = rmax, .pts = pts });
+        var n_iota: usize = 0;
+        var n_scores: usize = 0;
+        for (rows) |c| {
+            if (c.glue and std.mem.eql(u8, c.name, "glue.iota_vis")) {
+                n_iota += 1;
+                try testing.expectEqualStrings(rowmode.table_role, c.args[2].arg.t.role.buf);
+            }
+            if (c.triton and (std.mem.eql(u8, c.name, "_scores") or std.mem.eql(u8, c.name, "_scores_b"))) {
+                n_scores += 1;
+            }
+        }
+        try testing.expectEqual(tc.want_iota, n_iota);
+        try testing.expectEqual(tc.want_scores, n_scores);
+    }
 }
 
 test {

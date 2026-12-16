@@ -2,13 +2,31 @@
 const std = @import("std");
 const Config = @import("config.zig").Config;
 
-/// Serving needs the even split: three ranks plan and write rank files, but have no exchanges yet.
+/// Serving takes the even split, or three ranks by whole output groups (plan.zig and block.zig's rule:
+/// 64 heads in 8 groups -> 24/24/16; every exchange is a full-width all-gather, equal on every rank).
 pub fn serving(c: *const Config, world: u32) !void {
-    if (world == 0 or c.heads % world != 0 or c.o_groups % world != 0) return error.BadWorld;
+    if (world == 0) return error.BadWorld;
+    if (world == 3) {
+        for (0..3) |r| _ = @import("partition.zig").outputGroups(c.o_groups, r, world) catch return error.BadWorld;
+        return;
+    }
+    if (c.heads % world != 0 or c.o_groups % world != 0) return error.BadWorld;
 }
 
 pub fn nativePrefill(c: *const Config, world: u32) !void {
-    if (world == 0 or c.heads % world != 0) return error.BadWorld;
+    if (world == 0) return error.BadWorld;
+    if (world == 3) {
+        // uneven shares (24 / 16 heads) run the padded 32-head core (block_prefill_attn.zig, pf_heads):
+        // each rank's heads must fit the core and its groups must tile it whole
+        const part = @import("partition.zig");
+        for (0..3) |r| {
+            const h = (part.outputShare(c.heads, c.o_groups, r, world) catch return error.BadWorld).len;
+            const g = (part.outputGroups(c.o_groups, r, world) catch return error.BadWorld).len;
+            if (h > 32 or h % g != 0 or 32 % (h / g) != 0) return error.UnsupportedPrefillHeads;
+        }
+        return;
+    }
+    if (c.heads % world != 0) return error.BadWorld;
     const tile: u32 = @intCast(@import("block_prefill.zig").bmq);
     if (c.heads / world != 16 and (c.heads / world) % tile != 0) return error.UnsupportedPrefillHeads;
 }

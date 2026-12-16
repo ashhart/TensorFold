@@ -145,8 +145,45 @@ pub const Markov = struct {
 const vlanes = 8;
 const V = @Vector(vlanes, f32);
 
+pub const ProposalCal = struct {
+    alpha: f32 = 1.0,
+    beta: f32 = 1.0,
+    alpha_tail: f32 = 1.0,
+    beta_tail: f32 = 1.0,
+    top_p: f64 = 0.0, // 0 = unchanged target top_p
+};
+
+var prop_cal_cached: ?ProposalCal = null;
+
+pub fn proposalCalibration() ProposalCal {
+    if (prop_cal_cached) |c| return c;
+    const env = @import("sys").environment;
+    const a: f64 = env.read(f64, "TF_DSV41_DRAFT_ALPHA", 1.0) catch 1.0;
+    const b: f64 = env.read(f64, "TF_DSV41_DRAFT_BETA", 1.0) catch 1.0;
+    const at: f64 = env.read(f64, "TF_DSV41_DRAFT_ALPHA_TAIL", a) catch a;
+    const bt: f64 = env.read(f64, "TF_DSV41_DRAFT_BETA_TAIL", b) catch b;
+    const tp: f64 = env.read(f64, "TF_DSV41_DRAFT_TOPP", 0.0) catch 0.0;
+    const a_f: f32 = @floatCast(a);
+    const b_f: f32 = @floatCast(b);
+    const at_f: f32 = @floatCast(at);
+    const bt_f: f32 = @floatCast(bt);
+    const c: ProposalCal = .{
+        .alpha = if (std.math.isFinite(a_f) and a_f > 0.0) a_f else 1.0,
+        .beta = if (std.math.isFinite(b_f) and b_f >= 0.0) b_f else 1.0,
+        .alpha_tail = if (std.math.isFinite(at_f) and at_f > 0.0) at_f else 1.0,
+        .beta_tail = if (std.math.isFinite(bt_f) and bt_f >= 0.0) bt_f else 1.0,
+        .top_p = tp,
+    };
+    prop_cal_cached = c;
+    return c;
+}
+
 /// z = base + Markov bias after `prev` (-inf where id < 0); candidates in vector lanes, each in rank order: same bits.
 pub fn markovZ(m: Markov, ids: []const i32, base: []const f32, prev: u32, z: []f32) void {
+    markovZScaled(m, ids, base, prev, z, 1.0, 1.0);
+}
+
+pub fn markovZScaled(m: Markov, ids: []const i32, base: []const f32, prev: u32, z: []f32, alpha: f32, beta: f32) void {
     const a = m.w1[@as(usize, prev) * m.rank ..][0..m.rank];
     var c0: usize = 0;
     while (c0 < ids.len) : (c0 += vlanes) {
@@ -165,7 +202,7 @@ pub fn markovZ(m: Markov, ids: []const i32, base: []const f32, prev: u32, z: []f
         const sums: [vlanes]f32 = acc;
         for (0..nc) |j| {
             const id = ids[c0 + j];
-            z[c0 + j] = if (id < 0) -std.math.inf(f32) else base[c0 + j] + sums[j];
+            z[c0 + j] = if (id < 0) -std.math.inf(f32) else if (alpha == 1.0 and beta == 1.0) base[c0 + j] + sums[j] else alpha * base[c0 + j] + beta * sums[j];
         }
     }
 }
@@ -206,11 +243,14 @@ pub fn chain(scratch: Allocator, m: Markov, ids: []const i32, base: []const f32,
     const hp = try scratch.alloc(f32, drafts.len);
     defer scratch.free(hp);
     if (hid != null and m.conf != null) m.hidDots(hid.?[0 .. d * drafts.len], drafts.len, hp);
+    const prop = proposalCalibration();
+    var p_eff = params;
+    if (p_eff.sampled and p_eff.top_p > 0.0 and p_eff.top_p <= 1.0 and prop.top_p > 0.0) p_eff.top_p = prop.top_p;
     var prev = anchor;
     for (drafts, conf, 0..) |*t, *q, i| {
         const row_ids = ids[i * c ..][0..c];
-        markovZ(m, row_ids, base[i * c ..][0..c], prev, z);
-        const tok = (try pick(scratch, row_ids, z, params.pos0 + i, params.sampling())) orelse prev;
+        markovZScaled(m, row_ids, base[i * c ..][0..c], prev, z, prop.alpha, prop.beta);
+        const tok = (try pick(scratch, row_ids, z, p_eff.pos0 + i, p_eff.sampling())) orelse prev;
         q.* = if (hid != null) m.confidenceAfter(hp[i], d, prev) else 0.5;
         t.* = tok;
         prev = tok;

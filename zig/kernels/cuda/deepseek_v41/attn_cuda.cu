@@ -42,7 +42,13 @@ struct Args {
     int* ticket;                                  // [R, ceil(H / 16)] (self-cleaning)
     int R, H, ring, has_comp;
     int qrope;                                    // split_kernel: q arrives un-rotated, RoPE'd as it loads
+    int flags;                                    // bit 0: a.po L2 discard; bit 1: SWA need==1 direct SMEM merge
+    half* woa_xh;                                 // fused merge->wo_a.xh [g][R][hpg][512] fp16 (null: write bf16 out)
+    const half* woa_suh[8];                       // per-group wo_a.{gi}.suh [hpg * 512] fp16
+    int woa_hpg;                                  // heads per wo_a group (H / g)
+    int _pad_end;
 };
+static_assert(sizeof(Args) == 320, "dsv41_attn::Args ABI");
 
 __device__ __forceinline__ float ex2(float x) {
     float y;
@@ -459,10 +465,11 @@ template <int P> inline cudaError_t dispatch_split(const Args& a, int kw, bool r
     }
 }
 
-// split: 0 attn_kernel (the default launch), 1 / 4 split_kernel with that many CTAs a chunk (the same bits)
+// split: 0 attn_kernel (the default launch), 1 / 2 / 4 split_kernel with that many CTAs a chunk (the same bits)
 inline cudaError_t dispatch(const Args& a, int kw, bool rows, bool has_hi, cudaStream_t stream, int split = 0) {
     if (a.R < 1 || a.H % BMQ || a.ring < WINDOW || (a.ring & (a.ring - 1))) return cudaErrorInvalidValue;
     if (split == 1) return dispatch_split<1>(a, kw, rows, has_hi, stream);
+    if (split == 2) return dispatch_split<2>(a, kw, rows, has_hi, stream);
     if (split == 4) return dispatch_split<4>(a, kw, rows, has_hi, stream);
     if (split != 0) return cudaErrorInvalidValue;
     switch ((kw == 4 ? 4 : 0) + (rows ? 2 : 0) + (has_hi ? 1 : 0)) {
@@ -555,6 +562,14 @@ template __global__ void dsv41_attn::split_kernel<4, false, false, 1>(dsv41_attn
 template __global__ void dsv41_attn::split_kernel<4, false, true, 1>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<4, true, false, 1>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<4, true, true, 1>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<2, false, false, 2>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<2, false, true, 2>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<2, true, false, 2>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<2, true, true, 2>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<4, false, false, 2>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<4, false, true, 2>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<4, true, false, 2>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<4, true, true, 2>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<2, false, false, 4>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<2, false, true, 4>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<2, true, false, 4>(dsv41_attn::Args);
@@ -571,6 +586,14 @@ template __global__ void dsv41_attn::split_kernel<4, false, false, 17>(dsv41_att
 template __global__ void dsv41_attn::split_kernel<4, false, true, 17>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<4, true, false, 17>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<4, true, true, 17>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<2, false, false, 18>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<2, false, true, 18>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<2, true, false, 18>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<2, true, true, 18>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<4, false, false, 18>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<4, false, true, 18>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<4, true, false, 18>(dsv41_attn::Args);
+template __global__ void dsv41_attn::split_kernel<4, true, true, 18>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<2, false, false, 20>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<2, false, true, 20>(dsv41_attn::Args);
 template __global__ void dsv41_attn::split_kernel<2, true, false, 20>(dsv41_attn::Args);

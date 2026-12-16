@@ -7,11 +7,30 @@ pub const prior = 2.0; // the factor's prior weight, in units of summed probabil
 pub const f_min = 0.2;
 pub const f_max = 3.0;
 pub const q_max = 0.995; // a calibrated chance never reaches 1
+pub const m_bins = 4;
+pub const m_prior = 2.5;
+pub const m_group_lambda = 8.0; // hierarchical shrinkage weight of anchor(j=0)/tail(j>=1) toward pooled bin factor
+pub const m_min = 0.30;
+pub const m_max = 2.20;
 
-/// Per draft position: decayed kept drafts and summed confidences.
+/// Coupled-Gumbel score margin bin (s_(1) - s_(2)): [0, 0.4), [0.4, 1.2), [1.2, 2.5), [2.5, +inf).
+pub fn marginBin(m: f64) usize {
+    if (m < 0.4) return 0;
+    if (m < 1.2) return 1;
+    if (m < 2.5) return 2;
+    return 3;
+}
+
+/// Per draft position: decayed kept drafts and summed confidences, plus residual coupled-Gumbel margin bins.
 pub const Calibration = struct {
     kept: []f64,
     prob: []f64,
+    m_kept: [m_bins]f64 = @splat(0.0),
+    m_pred: [m_bins]f64 = @splat(0.0),
+    /// Split anchor (group 0: j==0) vs tail (group 1: j>=1) residual margin accumulators (0049-E).
+    group_kept: [2][m_bins]f64 = @splat(@splat(0.0)),
+    group_pred: [2][m_bins]f64 = @splat(@splat(0.0)),
+    margin_on: bool = true,
 
     pub fn init(gpa: Allocator, positions: usize) !Calibration {
         const kept = try gpa.alloc(f64, positions);
@@ -19,7 +38,7 @@ pub const Calibration = struct {
         const prob = try gpa.alloc(f64, positions);
         @memset(kept, 0.0);
         @memset(prob, 0.0);
-        return .{ .kept = kept, .prob = prob };
+        return .{ .kept = kept, .prob = prob, .margin_on = @import("sys").environment.read(bool, "TF_DSV41_MARGIN_CAL", true) catch true };
     }
 
     pub fn deinit(c: *Calibration, gpa: Allocator) void {
@@ -37,12 +56,48 @@ pub const Calibration = struct {
         return @min(@max(p, 0.0) * c.factor(j), q_max);
     }
 
+    pub fn marginFactor(c: Calibration, j: usize, m: f64) f64 {
+        if (!c.margin_on or !std.math.isFinite(m) or m < 0.0) return 1.0;
+        const b = marginBin(m);
+        const f_pool = (c.m_kept[b] + m_prior) / (c.m_pred[b] + m_prior);
+        const g: usize = @intFromBool(j != 0);
+        const f_grp = (c.group_kept[g][b] + m_group_lambda * f_pool) / (c.group_pred[g][b] + m_group_lambda);
+        return @min(@max(f_grp, m_min), m_max);
+    }
+
+    /// Draft j's calibrated chance incorporating the realized coupled-Gumbel margin `m` (m < 0: unchanged).
+    pub fn qWithMargin(c: Calibration, j: usize, p: f64, m: f64) f64 {
+        return @min(c.q(j, p) * c.marginFactor(j, m), q_max);
+    }
+
     /// A verified window: its drafts' confidences, `keep` the rows committed (1 + drafts kept).
     pub fn record(c: *Calibration, probs: []const f64, keep: usize) void {
+        c.recordWithMargin(probs, &.{}, keep);
+    }
+
+    /// Like `record`, also updating residual coupled-Gumbel margin bins on verified prefix positions only.
+    pub fn recordWithMargin(c: *Calibration, probs: []const f64, margins: []const f64, keep: usize) void {
         for (probs[0..@min(probs.len, c.kept.len)], 0..) |p, j| {
             if (j >= keep) break;
-            c.kept[j] = c.kept[j] * decay + (if (j + 1 < keep) @as(f64, 1.0) else 0.0);
-            c.prob[j] = c.prob[j] * decay + @max(p, 0.0);
+            const m: f64 = if (j < margins.len) margins[j] else -1.0;
+            c.recordAt(j, p, m, j + 1 < keep);
+        }
+    }
+
+    /// Record a single verified or counterfactual observation at draft position `j` (with optional margin `m >= 0`).
+    pub fn recordAt(c: *Calibration, j: usize, p: f64, m: f64, kept: bool) void {
+        if (j >= c.kept.len) return;
+        const hit: f64 = if (kept) 1.0 else 0.0;
+        const base_pred = c.q(j, p);
+        c.kept[j] = c.kept[j] * decay + hit;
+        c.prob[j] = c.prob[j] * decay + @max(p, 0.0);
+        if (c.margin_on and std.math.isFinite(m) and m >= 0.0) {
+            const b = marginBin(m);
+            const g: usize = @intFromBool(j != 0);
+            c.m_kept[b] = c.m_kept[b] * decay + hit;
+            c.m_pred[b] = c.m_pred[b] * decay + base_pred;
+            c.group_kept[g][b] = c.group_kept[g][b] * decay + hit;
+            c.group_pred[g][b] = c.group_pred[g][b] * decay + base_pred;
         }
     }
 };

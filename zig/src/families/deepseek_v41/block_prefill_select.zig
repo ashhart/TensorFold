@@ -1,5 +1,6 @@
 //! A prefill segment's index selection: indexer scores, candidates, top-k (whole or streamed).
 
+const std = @import("std");
 const calls = @import("block_calls.zig");
 const longpf = @import("longpf.zig");
 const prefill = @import("block_prefill.zig");
@@ -121,14 +122,15 @@ pub fn select(s: *Seg, L: u32) !void {
     // <= 64 rows with scores within the index budget: attn_cuda's top-k; past the stream threshold: stream top-k
     const reindexing = md == .reindex and e.cfg.usesCandidates(L) and s.cand;
     const nvis = @max(@divFloor(e.end(), ratio), 1);
+    const nk_re = @min(cb * cbs, std.mem.alignForward(i64, nvis, 64));
     const streamed = !e.cfg.isCandidateSource(L) and !reindexing and n > 16 and nvis >= stream_min and @popCount(topk) == 1;
-    const fits = if (reindexing) n * cb * cbs * 16 <= e.o.index_budget else n * nvis * 12 <= e.o.index_budget;
+    const fits = if (reindexing) n * nk_re * 16 <= e.o.index_budget else n * nvis * 12 <= e.o.index_budget;
     if (n <= dtopk_rows and fits and !streamed) {
         // the whole segment's scores, then attn_cuda's top-k (over a source's candidate blocks) and visible counts
         const cand = try cands(e);
         if (reindexing) {
-            const sc = try s.scores(src, ratio, 0, n, try pos(e), cb * cbs, cand, cbs);
-            return e.topk(L, sc, cand, cb * cbs, ratio);
+            const sc = try s.scores(src, ratio, 0, n, try pos(e), nk_re, cand, cbs);
+            return e.topk(L, sc, cand, nk_re, ratio);
         }
         const sc = try s.scores(src, ratio, 0, n, try pos(e), nvis, null, 0);
         try e.topk(L, sc, cand, nvis, ratio);
@@ -137,7 +139,8 @@ pub fn select(s: *Seg, L: u32) !void {
     }
     if (md == .reindex and e.cfg.usesCandidates(L) and s.cand) {
         // backend.reindex: the row's own scores over its candidates' positions, in row blocks under the budget
-        const NK = cb * cbs;
+        const NK = nk_re;
+        const cb_eff = @divExact(NK, cbs);
         const whole = n * NK * 16 <= e.o.index_budget;
         const st = if (whole) n else step(e, NK * 16);
         var a: i64 = 0;
@@ -149,7 +152,9 @@ pub fn select(s: *Seg, L: u32) !void {
             const rows = @min(st, n - a);
             const p = if (whole) try pos(e) else try s.blockPos(j, a);
             const ck = try e.buf("L.ix.ckeys", .{}, .i32, &.{ rows, NK });
-            try e.glue("cand_keys", &.{ try rowsOf(e, try cands(e), .i32, a, rows, cb), ck, .{ .i = cbs } });
+            const c_all = try cands(e);
+            const c_sub = try e.view(c_all.t.role, .i32, &.{ rows, cb_eff }, &.{ cb, 1 }, c_all.t.offset + a * cb * 4);
+            try e.glue("cand_keys", &.{ c_sub, ck, .{ .i = cbs } });
             const sc = try s.scores(src, ratio, a, rows, p, NK, ck, 0);
             try e.glue("topk", &.{ try s.sortKeys(sc, rows, NK, ck), try rowsOf(e, sel[0], .i32, a, rows, topk), .{ .i = topk } });
         }

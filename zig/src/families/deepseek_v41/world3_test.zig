@@ -207,7 +207,7 @@ test "world three: the default configuration plans every rank, each with its own
     }
 }
 
-test "world three: other uneven worlds and every serving path are still refused" {
+test "world three: other uneven worlds are refused; three ranks serve by whole output groups" {
     const a = testing.allocator;
     const c: Config = .{};
     var pack = try defaultPack(a, &c);
@@ -216,9 +216,10 @@ test "world three: other uneven worlds and every serving path are still refused"
     try testing.expectError(error.BadWorld, plan.build(a, &c, &pack, .{ .rank = 3, .world = 3 }));
     const two_groups = config.tiny();
     try testing.expectError(error.BadWorld, plan.build(a, &two_groups, &pack, .{ .rank = 0, .world = 3 }));
-    for ([_]u32{ 1, 2, 4 }) |world| try admission.serving(&c, world);
-    try testing.expectError(error.BadWorld, admission.serving(&c, 3));
-    try testing.expectError(error.BadWorld, admission.nativePrefill(&c, 3));
+    for ([_]u32{ 1, 2, 3, 4 }) |world| try admission.serving(&c, world);
+    try admission.nativePrefill(&c, 3);
+    try testing.expectError(error.BadWorld, admission.serving(&c, 5));
+    try testing.expectError(error.BadWorld, admission.serving(&two_groups, 3));
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const b = arena.allocator();

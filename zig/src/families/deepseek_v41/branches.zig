@@ -71,6 +71,21 @@ pub fn coefLate() !bool {
     return @import("sys").environment.read(bool, "TF_DSV41_COEF_LATE", false);
 }
 
+/// TF_DSV41_MHC_PROJ_DEFER (0059): 0=off, 1..5=all, 11..15=backbone-only (%10: 1=imm/imm, 2=attn/exch, 3=wob/exch, 4=exch/exch, 5=attn/down).
+pub fn mhcProjDefer() !u8 {
+    return @import("sys").environment.read(u8, "TF_DSV41_MHC_PROJ_DEFER", 0);
+}
+
+/// TF_DSV41_MHC_PROJ_MIN_ROWS (0059): minimum window rows n to activate 0059 (default 0).
+pub fn mhcProjMinRows() !i64 {
+    return @import("sys").environment.read(i64, "TF_DSV41_MHC_PROJ_MIN_ROWS", 0);
+}
+
+/// TF_DSV41_MHC_PROJ_SPIN (0059): bounded spin cycles for deferred proj_coef_kernel tail (default 2048).
+pub fn mhcProjSpin() !i64 {
+    return @import("sys").environment.read(i64, "TF_DSV41_MHC_PROJ_SPIN", 2048);
+}
+
 /// TF_DSV41_MHC_DEFER_AT_ROWS: hold only in programs of at most this many rows (1-64); unset / 0: every program.
 pub fn deferAtRows(v: ?[]const u8) !i64 {
     return @import("sys").environment.value(i64, "TF_DSV41_MHC_DEFER_AT_ROWS", v, 0);
@@ -108,6 +123,9 @@ pub fn install(gpa: std.mem.Allocator, f: *fwd.Forward, rank: u32) !?*Branches {
         f.opts.mhc_defer = true;
         f.opts.mhc_defer_hold = try deferAt(get("TF_DSV41_MHC_DEFER_AT"));
         f.opts.coef_late = (try coefLate());
+        f.opts.mhc_proj_defer = try mhcProjDefer();
+        f.opts.mhc_proj_min_rows = try mhcProjMinRows();
+        f.opts.mhc_proj_spin = try mhcProjSpin();
         f.opts.mhc_defer_hold_rows = try deferAtRows(get("TF_DSV41_MHC_DEFER_AT_ROWS"));
         r.dfr = &b.deferred.?;
     }
@@ -115,7 +133,8 @@ pub fn install(gpa: std.mem.Allocator, f: *fwd.Forward, rank: u32) !?*Branches {
         if (s.on and s.prio == .main) if (!quiet) log.warn("branches: TF_DSV41_BRANCHES_PRIO=main raises the main stream, the model's own here: run as equal", .{});
         if (s.on) log.info("branches: the indexer / compressor on a side stream (priority {s}), windows <= {d} rows", .{ if (s.prio == .side) "highest" else "default", s.rows });
         if (dfr) log.info("mhc defer: R1's coefficient launches on their own stream, issued {s}, joined by the next mHC call", .{if (!f.opts.mhc_defer_hold) "after their site" else if (f.opts.mhc_defer_hold_rows > 0) "at the next exchange in windows of at most TF_DSV41_MHC_DEFER_AT_ROWS rows" else "at the next exchange (TF_DSV41_MHC_DEFER_AT)"});
-        if (dfr and (try coefLate())) log.info("coef late: each deferred coefficient launch issued just before its sublayer's exchange", .{});
+        if (dfr and f.opts.mhc_proj_defer > 0) log.info("mhc proj defer: 0059 ALL4 boundary + fused deferred proj_coef mode={d} min_rows={d} spin={d}", .{ f.opts.mhc_proj_defer, f.opts.mhc_proj_min_rows, f.opts.mhc_proj_spin });
+        if (dfr and f.opts.mhc_proj_defer == 0 and (try coefLate())) log.info("coef late: each deferred coefficient launch issued just before its sublayer's exchange", .{});
     }
     return b;
 }
