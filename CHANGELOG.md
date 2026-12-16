@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a plain /approve answers the newest approval in its thread (#8940)
+
 - app: llama.cpp and Gemini context overflows compact instead of failing (#8939)
 
 - Added Day-0 contract and parser foundation for FLUX.3 Klein and Qwen Image 2.1 text-to-image models.
