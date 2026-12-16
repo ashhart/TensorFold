@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: keep the digest of each load-sweep reply for Compare (#9008)
+
 - tools/bench_stream: handle compact SSE [DONE], null choices, and null error (#9037)
 
 - app: keep an automation pinned to a removed account as its own option (#9036)
