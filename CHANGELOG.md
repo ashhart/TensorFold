@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Mark configuration comparisons failed when the original engine cannot be restored (#9647).
+
 - web: answer a Hive registry publish or vote that is not JSON with 400 (#9634).
 
 - web: list only text model ids when identifying another engine (#9633).
