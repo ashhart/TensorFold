@@ -347,11 +347,25 @@ export function createAcpAgentHandlers(deps: AcpServerDeps) {
     // and corrupt its apiMessages/timeline.
     session.abortController?.abort()
     const prior = session.inFlight
-    if (prior) await prior.catch(() => {})
-
     const controller = new AbortController()
     session.abortController = controller
+    // Claim the session before waiting, so a later prompt or session/cancel reaches this turn, not the old one.
+    let settle!: () => void
+    const inFlight = new Promise<void>((resolve) => { settle = resolve })
+    session.inFlight = inFlight
+    try {
+      if (prior) await prior
+      if (controller.signal.aborted) return { stopReason: 'cancelled' }
+      return await runPromptTurn(session, params, client, controller)
+    } finally {
+      settle()
+      if (session.abortController === controller) session.abortController = null
+      if (session.inFlight === inFlight) session.inFlight = null
+      session.lastActivity = Date.now()
+    }
+  }
 
+  async function runPromptTurn(session: AcpSession, params: acp.PromptRequest, client: acp.AgentContext, controller: AbortController): Promise<acp.PromptResponse> {
     const promptText = promptTextFromBlocks(params.prompt)
 
     const turn = deps.runTurn({
@@ -382,21 +396,11 @@ export function createAcpAgentHandlers(deps: AcpServerDeps) {
         return decisionFromPermissionOutcome(response.outcome)
       },
     })
-    // Publish this turn as the session's in-flight promise so a later prompt awaits it after
-    // aborting (a never-rejecting variant, since callers only need completion, not the result).
-    const inFlight = turn.then(() => {}, () => {})
-    session.inFlight = inFlight
-
     try {
       await turn
     } catch (e) {
       if (controller.signal.aborted) return { stopReason: 'cancelled' }
       throw e
-    } finally {
-      if (session.abortController === controller) session.abortController = null
-      // Clear our in-flight marker only if a newer prompt hasn't already replaced it.
-      if (session.inFlight === inFlight) session.inFlight = null
-      session.lastActivity = Date.now()
     }
 
     if (controller.signal.aborted) return { stopReason: 'cancelled' }
