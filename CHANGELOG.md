@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - cluster node: remove a credential file whose write failed (#9125)
 
 - connectors: refuse a Mattermost verify result after its credentials change (#9124)
