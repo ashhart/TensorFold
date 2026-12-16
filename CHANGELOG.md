@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop timeline-toolcard unit test CommonJS default-import mocks under esModuleInterop.
+
 - Added checked bounds validation to Vulkan engine TFQ reference helper.
 
 - Fixed MLX engine residual add-and-norm selection for biased short convolution layers.
