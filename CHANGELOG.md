@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Reused a single scratch buffer for discarded PNG text chunks to cap memory usage.
+
 - **Inkling 2 Metal 1024-row prefill readiness:** Add differential prompt chunking and 1024-row readiness contract with host tests.
 
 - **Fused epilogue contract:** Add bit-exact fused softcap and clamped-SwiGLU reference contract with host tests.
