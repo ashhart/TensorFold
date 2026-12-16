@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: leave the workspace label out of the thread recap's changed files (#9083)
+
 - browser automation: open one window for tab_new (#9120)
 
 - fix(vulkan_tf): convert timestamps below the first tick without trapping (#9088)
