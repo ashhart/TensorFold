@@ -4,12 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9931; carries #9926; refs #6895). Thanks to @lxman.
+
 - qwen4(cuda): unlock wide prefill window ladder for ModelOpt NVFP4 MoE (#9916; refs #8040)
 
 - deepseek_v41: agree on rank 0 packed split-KV selection and unwind init scratch (#9914; carries #9434, refs #8506). Thanks to @abliter8-ai.
 
 - core,qwen4: enforce idle-only warm admission and yield before acquire (#9912)
-- metal(nemotron): merge `expert_up.metal` and `expert_down.metal` into `expert_rows.metal` and share `rowdot.h` with `nemotron_experts.metal` (Refs #6895)
 
 - **Opt-in Vulkan fast-norm subgroup reduction (`TF_VULKAN_NORM_SUBGROUP`, Fixes #7305, carries #7307):** Adds default-off explicit subgroup-coordinate norm reduction while keeping default shaders byte-identical. Thanks to `@joshuaswarren`.
 
@@ -28,8 +29,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - **Unbounded core stream concurrency (`--parallel 0|auto|unlimited`):** Replaces hardcoded small-stream ceilings in core CLI, auto-fit, KV pool ownership, and lane admission with dynamic memory-bounded stream scaling.
 
 - **Qwen4 Metal4 exact kernel selection & cumulative MTP budget accounting:** Keeps `TF_METAL4=1` on exact Metal 3 Qwen4 kernels by default (fixing greedy `token_sha` drift) and accounts for cumulative per-lane MTP state budgets during memory admission.
-
-
 
 - app: wire AgentConnectCard live into Models API panel and first-run onboarding (#9900)
 
