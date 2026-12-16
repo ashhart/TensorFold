@@ -69,7 +69,8 @@ function extractPrompt(text: string): string {
     .replace(/\b(?:(?:every|each)\s+days?|everyday)\b/gi, '')
     .replace(/\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b/gi, '')
     .replace(/\b(?:daily|each morning|every morning|nightly)\b/gi, '')
-    .replace(/\b(?:and\s+)?(?:email|e-mail|send|deliver|message|text|dm)\s+(?:it\s+|the (?:result|summary|output)\s+)?(?:to\s+)?(?:me|my inbox|telegram|slack)?\b/gi, '')
+    // A delivery verb is stripped only with its object or recipient; "triage my email" keeps the word "email".
+    .replace(/\b(?:and\s+)?(?:email|e-mail|send|deliver|message|text|dm)\s+(?:(?:it|the (?:result|summary|output))(?:\s+to\s+(?:me|my inbox|telegram|slack))?|(?:to\s+)?(?:me|my inbox|telegram|slack))\b/gi, '')
     .replace(/^[\s,.:;-]+|[\s,.:;-]+$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
