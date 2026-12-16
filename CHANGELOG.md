@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse a conversation holding a number JSON cannot carry
+
 - thread-title: keep an automatic title off a surrogate pair
 
 - electron: read zero failure tallies as passing local PR
