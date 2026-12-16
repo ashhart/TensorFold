@@ -6,6 +6,8 @@ pub const Error = error{ UnsupportedRegex, RegexBudget, OutOfMemory };
 
 /// A compiled pattern's most instructions, deepest groups and most quantifiers on one element; past them it is refused.
 const max_prog = 1 << 16;
+/// The most nodes one compile visits: a node that emits nothing adds no instruction, and still costs its visit.
+const max_work = 1 << 20;
 const max_depth = 64;
 const max_stacked = 8;
 /// The instructions a search over a text may run: a fixed part and a part for each byte, far past what a split needs.
@@ -218,6 +220,7 @@ pub const Matcher = struct {
 const Compiler = struct {
     a: std.mem.Allocator,
     prog: std.ArrayList(Inst) = .empty,
+    work: u32 = 0,
 
     fn add(c: *Compiler, inst: Inst) Error!u32 {
         if (c.prog.items.len >= max_prog) return error.UnsupportedRegex; // counted repeats multiply: `(a{1000}){1000}`
@@ -230,6 +233,8 @@ const Compiler = struct {
     }
 
     fn emit(c: *Compiler, node: Node) Error!void {
+        c.work += 1;
+        if (c.work > max_work) return error.UnsupportedRegex;
         switch (node) {
             .empty => {},
             .char => |cp| _ = try c.add(.{ .char = cp }),
@@ -250,7 +255,11 @@ const Compiler = struct {
                 for (exits.items) |at| c.prog.items[at] = .{ .jump = c.here() };
             },
             .repeat => |r| {
-                for (0..r.min) |_| try c.emit(r.node.*);
+                for (0..r.min) |_| {
+                    const before = c.here();
+                    try c.emit(r.node.*);
+                    if (c.here() == before) break; // empty repeat body matches the same on every pass
+                }
                 if (r.max) |max| {
                     var splits: std.ArrayList(u32) = .empty;
                     defer splits.deinit(c.a);
