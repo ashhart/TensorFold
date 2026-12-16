@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Metal GLM vision now shares attention head packing across layers. Thanks to @Haki0x.
+
 FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. Thanks to @ThinkOffApp.
 
 Qwen4 Metal: allow 256-row opt-in TFQ prefill via TF_QWEN4_TFP6_PREFILL_ROWS (refs #6671).
