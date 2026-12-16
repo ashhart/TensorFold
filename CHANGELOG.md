@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- store: an empty state write keeps its place in the write queue (#8927)
+
 - threads: reverting a turn starts a fresh engine session (#8926)
 
 - incidents: a failed or cancelled mitigation can be run again (#8925)
