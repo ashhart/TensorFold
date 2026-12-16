@@ -196,7 +196,7 @@ pub fn Weights(comptime C: type) type {
             const trial = try @import("sys").environment.read(bool, "TF_QWEN4_CUDA_EXL3_OVERLAP", false);
             var lane = if (trial) try @import("cuda_exl3_lane.zig").Lane(C).init(driver) else null;
             errdefer if (lane) |*v| v.deinit();
-            return .{ .lane = lane, .items = items, .a = a, .upload = u, .dense = dense, .pair = pair, .experts = experts, .layers = layers, .storage = storage, .scratch = try E.scratch(storage.ptr, m, rows, c.top_k), .route = try g.activation.?.module.function("q4_route"), .mix = try g.activation.?.module.function("q4_mix_exl3") };
+            return .{ .lane = lane, .items = items, .a = a, .upload = u, .dense = dense, .pair = pair, .experts = experts, .layers = layers, .storage = storage, .scratch = try E.scratch(storage.ptr, m, rows, c.top_k), .route = try g.activation.?.module.function("q4_route_ranked"), .mix = try g.activation.?.module.function("q4_mix_exl3") };
         }
 
         pub fn deinit(s: *Self) void {

@@ -71,11 +71,16 @@ pub const Suite = struct {
         errdefer a.destroy(s);
         s.* = .{ .module = try cuda.Module.load(gpu.d, cuda.kernels.qwen4_hc), .stream = stream };
         errdefer s.module.unload();
+        // A one-thread launcher must fail to resolve the ranked image before it can issue a partial block.
+        var legacy: cuda.abi.Function = null;
+        const rc = gpu.d.api.cuModuleGetFunction(&legacy, s.module.handle, "q4_route");
+        if (rc == cuda.abi.success) return error.LegacyQwen4RouteSymbol;
+        if (rc != cuda.abi.error_not_found) try gpu.d.check(rc, "cuModuleGetFunction");
         errdefer for (s.cases[0..s.made]) |*case| case.deinit();
         inline for (std.enums.values(common.Control)) |control| {
-            inline for (.{ "route", "mix", "mix_exl3" }) |symbol| {
+            inline for (.{ "route_ranked", "mix", "mix_exl3" }) |symbol| {
                 const wide = comptime std.mem.eql(u8, symbol, "mix_exl3");
-                const kind: common.Kind = if (comptime std.mem.eql(u8, symbol, "route")) .route else .mix;
+                const kind: common.Kind = if (comptime std.mem.eql(u8, symbol, "route_ranked")) .route else .mix;
                 const suffix = if (control == .production) "" else "_" ++ @tagName(control);
                 const function = try s.module.function("q4_" ++ symbol ++ suffix);
                 const case = &s.cases[s.made];

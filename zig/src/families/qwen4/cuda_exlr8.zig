@@ -17,7 +17,7 @@ fn Kernels(comptime C: type) type {
         pub fn init(_: std.mem.Allocator, g: anytype) !Self {
             var mod = try C.Module.load(g.backend.driver, C.kernels.exlr8);
             errdefer mod.unload();
-            return .{ .module = mod, .core = try C.exlr8.Kernels.resolve(mod), .route_fn = try g.activation.?.module.function("q4_route"), .mix_fn = try g.activation.?.module.function("q4_mix"), .jobs_fn = try g.activation.?.module.function("q4_exlr8_jobs") };
+            return .{ .module = mod, .core = try C.exlr8.Kernels.resolve(mod), .route_fn = try g.activation.?.module.function("q4_route_ranked"), .mix_fn = try g.activation.?.module.function("q4_mix"), .jobs_fn = try g.activation.?.module.function("q4_exlr8_jobs") };
         }
         pub fn deinit(s: *Self) void {
             s.module.unload();
