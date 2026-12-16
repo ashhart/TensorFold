@@ -22,26 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
 
-- whatsapp-media-ingest: treat an empty string mediaKey as missing.
-
-
-
-
-
-- mlx_tf: decode percent escapes and localhost in file:// image URIs.
-
-- mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
-
-- telegram-remote: do not cut a target label inside a surrogate pair.
-
-- bounded-file-read: do not cut a long line inside a surrogate pair.
-
-- provider-credential-privacy: hold back a split lower-case escape.
-
-- vulkan_tf: cache the EOS that ends a run as its next token, not token 0.
-
-- vulkan_tf: decode percent escapes and localhost in file:// image URIs.
-
 - electron: keep saved SSH hosts when the renderer saves settings.
 
 - electron: create a room worktree inside an enclosing repository.
