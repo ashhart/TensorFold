@@ -24,14 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - electron: keep revoked approval rules revoked on a failed rule write.
 
-- vulkan_tf: cache the EOS that ends a run as its next token, not token 0.
-
-- mlx_tf: decode percent escapes and localhost in file:// image URIs.
-
-- mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
-
-- vulkan_tf: decode percent escapes and localhost in file:// image URIs.
-
 - google: select the first account once its sign-in completes.
 
 - models: clear a status-check error once the comparison finishes.
