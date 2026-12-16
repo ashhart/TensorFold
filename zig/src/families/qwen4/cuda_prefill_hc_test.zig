@@ -352,3 +352,121 @@ test "Qwen4 lanes: CUDA prompt branch and MLP norm share one launch with full sp
         try t.expectEqual(1, log.n);
     }
 }
+
+test "Qwen4 lanes: CUDA carries the next attention or readout norm across one layer rewind" {
+    const Arena = @import("arena.zig").Arena(Backend);
+    const Tensor = Arena.Tensor;
+    const Model = @import("model.zig").Model(Backend);
+    const Mock = struct {
+        pub const Storage = Backend;
+        g: *G,
+        plain: usize = 0,
+        norms: usize = 0,
+        readout: ?usize = null,
+        pub fn canPromptBranchNorm(m: *@This()) bool {
+            return m.g.last_state_only;
+        }
+        pub fn promptBranchNorm(m: *@This(), h: Tensor, branch: Tensor, inj: Tensor, norm: Model.Norm, out: Tensor, eps: f32) !void {
+            try Hc.branchNorm(m.g, .branch_norm, h, branch, inj, norm, out, eps);
+        }
+        pub fn writeback(m: *@This(), _: Tensor, _: Tensor, _: Tensor, _: Tensor) !void {
+            m.plain += 1;
+        }
+        pub fn hcNorm(m: *@This(), _: Model.Norm, _: Tensor, _: Tensor, _: Tensor, _: f32) !void {
+            m.norms += 1;
+        }
+        fn keep(ptr: *anyopaque, index: usize, view: Tensor) !void {
+            const m: *@This() = @ptrCast(@alignCast(ptr));
+            try t.expectEqual(0, index);
+            m.readout = view.offset;
+        }
+        fn emit(_: *anyopaque, _: []const u8, _: C.DeviceBuffer, _: usize, _: usize, _: usize, _: @import("node_trace.zig").Kind, _: usize) !void {}
+    };
+    const driver: C.Driver = .{};
+    var log: C.Log = .{};
+    var b: Backend = .{ .stream = .{ .d = &driver, .log = &log } };
+    var p: @import("config.zig").Problem = .{};
+    var c = try @import("config.zig").parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    c.hidden = 2048;
+    c.streams = 4;
+    c.layers = 40;
+    var g: G = .{ .c = &c, .backend = &b, .hc = null, .activation = null, .pointwise = null };
+    var model: Model = undefined;
+    model.c = &c;
+    model.layers = try t.allocator.alloc(Model.Layer, c.layers);
+    defer t.allocator.free(model.layers);
+    const bytes = 8192 * 4;
+    for (model.layers, 0..) |*l, i| {
+        l.attention.norm = .{ .buffer = .{ .d = &driver, .ptr = (2 * i + 1) * bytes, .len = bytes }, .centered = false };
+        l.mlp.norm = .{ .buffer = .{ .d = &driver, .ptr = (2 * i + 2) * bytes, .len = bytes }, .centered = false };
+    }
+    model.readout.norm = .{ .buffer = .{ .d = &driver, .ptr = 81 * bytes, .len = bytes }, .centered = false };
+    const base = 1 << 24;
+    for ([_]usize{ 1, 127, 128, 129, 2048 }) |n| {
+        log.n = 0;
+        var a: Arena = .{ .backend = &b, .buffer = .{ .d = &driver, .ptr = base, .len = 1 << 30 }, .capacity = 1 << 30, .alignment = 256 };
+        const h = try a.take(n, 8192, .bf16);
+        const mark = a.used;
+        var mock: Mock = .{ .g = &g };
+        var o: @import("gpu_ops.zig").Ops(Mock) = .{
+            .gpu = &mock,
+            .model = &model,
+            .scratch = &a,
+            .host = t.allocator,
+            .problem = &p,
+            .hidden = h,
+            .layer_mark = mark,
+            .taps = .{ .ptr = &mock, .readout = true, .layers = &.{}, .keep = Mock.keep },
+        };
+        for (0..c.layers) |i| {
+            const attn = try o.hcNorm(i, .attention, h, c.hidden, c.eps);
+            try t.expectEqual(i, o.trace_layer.?);
+            if (i != 0 and i != 2) try t.expectEqual(mark, attn.offset);
+            const inj = try a.take(n, 4, .bf16);
+            try t.expect(inj.offset >= attn.offset + attn.allocation_bytes);
+            const y = try a.take(n, c.hidden, .bf16);
+            _ = try o.writebackNext(h, y, inj, i, .mlp);
+            try t.expectEqual(model.layers[i].mlp.norm.buffer.ptr, log.args[log.n - 1].values[3]);
+            _ = try o.hcNorm(i, .mlp, h, c.hidden, c.eps);
+            const gate = try a.take(n, 4, .bf16);
+            const z = try a.take(n, c.hidden, .bf16);
+            if (i == 1) {
+                // The graph uses plain writeback immediately before PLE.
+                _ = try o.writeback(h, z, gate);
+                try o.finishLayer(h);
+                try t.expectEqual(mark, a.used);
+                _ = try a.take(n, 2048, .bf16);
+                continue;
+            }
+            const last = i + 1 == c.layers;
+            _ = try o.writebackNext(h, z, gate, if (last) 0 else i + 1, if (last) .readout else .attention);
+            const scale = if (last) model.readout.norm else model.layers[i + 1].attention.norm;
+            try t.expectEqual(scale.buffer.ptr, log.args[log.n - 1].values[3]);
+            try t.expectEqual(base + mark, log.args[log.n - 1].values[4]);
+            try o.finishLayer(h);
+            try t.expectEqual(mark + h.allocation_bytes, a.used);
+        }
+        try t.expectError(error.Qwen4HcBoundary, o.hcNorm(0, .attention, h, c.hidden, c.eps));
+        const final = try o.hcNorm(0, .readout, h, c.hidden, c.eps);
+        try t.expectEqual(mark, final.offset);
+        try t.expectEqual(mark, mock.readout.?);
+        try t.expect(o.next_norm == null and o.trace_layer == null);
+        try t.expectEqual(40, o.finished);
+        try t.expectEqual(79, log.n);
+        try t.expectEqual(1, mock.plain);
+        try t.expectEqual(2, mock.norms);
+        const gate = try a.take(n, 4, .bf16);
+        const y = try a.take(n, c.hidden, .bf16);
+        // A live input in the proposed destination must fail before launch.
+        try t.expectError(error.Qwen4HcAlias, o.writebackNext(h, .{ .buffer = h.buffer, .rows = n, .width = c.hidden, .offset = mark, .kind = .bf16 }, gate, 1, .attention));
+        o.trace = .{ .ctx = &mock, .emit = Mock.emit };
+        _ = try o.writebackNext(h, y, gate, 1, .attention);
+        o.trace = null;
+        g.last_state_only = false;
+        _ = try o.writebackNext(h, y, gate, 0, .readout);
+        g.last_state_only = true;
+        try t.expectEqual(3, mock.plain);
+        try t.expectEqual(79, log.n);
+    }
+}

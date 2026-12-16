@@ -172,6 +172,67 @@ int test(int rows, int mid, bool all_bits = false) {
     }
     return caught;
 }
+
+// Two synthetic layers. Feed the first stream of each result into the following branch.
+// Reuse a single norm slot per path and compare the residual and norm at every boundary.
+int chain(int rows, int mid) {
+    const int n = rows * width;
+    std::vector<Word> h(n + width, sentinel), branch(rows * hidden), inj(rows * streams);
+    std::vector<float> gamma(width);
+    for (int i = 0; i < n; ++i) h[i] = Word(0x3e00 + (i * 13 + i / width) % 512);
+    for (int i = 0; i < rows * hidden; ++i) branch[i] = Word(0x3e01 + (i * 7) % 256);
+    for (int i = 0; i < rows * streams; ++i) inj[i] = Word(0x3e81 + i % 128);
+    for (int i = 0; i < width; ++i) gamma[i] = 0.5f + float(i % 1024) / 1024.f;
+    Output ref(n), got(n);
+    ref.reset(h);
+    got.reset(h);
+    Buffer<Word> a(branch.size()), b(branch.size()), gate(inj.size());
+    a.upload(branch);
+    b.upload(branch);
+    gate.upload(inj);
+    Buffer<float> mlp(width), attention(width), readout(width);
+    gamma.back() = 1.f;
+    mlp.upload(gamma);
+    gamma.back() = -1.f;
+    attention.upload(gamma);
+    gamma.back() = 2.f;
+    readout.upload(gamma);
+    int caught = 0;
+    const float* scales[] = {mlp.p, attention.p, mlp.p, readout.p};
+    const char* names[] = {"mlp0", "attention1", "mlp1", "readout"};
+    for (int i = 0; i < 4; ++i) {
+        if (i) {
+            auto consume = [&](Output& prev, Word* dst) {
+                CU(cudaMemcpy2D(dst, hidden * sizeof(Word), prev.norm.p, width * sizeof(Word),
+                                hidden * sizeof(Word), rows, cudaMemcpyDeviceToDevice));
+                CU(cudaMemset(prev.norm.p, 0xff, n * sizeof(Word)));
+            };
+            consume(ref, a.p);
+            consume(got, b.p);
+        }
+        reference(ref, a.p, gate.p, scales[i], rows, mid);
+        auto launch = [&](Output& out, const float* scale, Fault fault) {
+            tf_q4wide_hc_norm<<<dim3(rows, streams), 256>>>(out.h.p, b.p, gate.p, scale, out.norm.p, eps, mid);
+            CU(cudaGetLastError());
+            CU(cudaDeviceSynchronize());
+            if (!compare("H", ref.h.p, out.h.p, n, Fault::none, false) ||
+                !compare(names[i], ref.norm.p, out.norm.p, n, fault, false)) {
+                std::fprintf(stderr, "FAIL chain=%s rows=%d round_mid=%d\n", names[i], rows, mid);
+                std::exit(1);
+            }
+        };
+        // A stale MLP scale must change exactly the last column of every row at both new boundaries.
+        if (rows == 129 && (i == 1 || i == 3)) {
+            Output stale(n);
+            stale.reset(h);
+            CU(cudaMemcpy(stale.h.p, got.h.p, n * sizeof(Word), cudaMemcpyDeviceToDevice));
+            launch(stale, mlp.p, Fault::scale);
+            ++caught;
+        }
+        launch(got, scales[i], Fault::none);
+    }
+    return caught;
+}
 } // namespace
 
 int main() {
@@ -185,5 +246,13 @@ int main() {
         }
     }
     if (caught != 4) return 1;
+    int chains = 0, stale = 0;
+    for (int mid : {0, 1})
+        for (int rows : {1, 127, 128, 129, 2048}) {
+            stale += chain(rows, mid);
+            ++chains;
+        }
+    if (stale != 4) return 1;
+    std::printf("PASS chains=%d boundaries=%d stale_scale_red=%d\n", chains, 4 * chains, stale);
     std::printf("PASS cases=%d red=%d exact=H,norm tail=guarded\n", cases, caught);
 }

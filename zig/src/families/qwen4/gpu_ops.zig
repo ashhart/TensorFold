@@ -38,7 +38,7 @@ pub fn Ops(comptime G: type) type {
         taps: ?Taps = null,
         finished: usize = 0,
         pre_normed: bool = false,
-        mlp_norm: ?Tensor = null,
+        next_norm: ?struct { layer: usize, boundary: graph.Boundary, view: Tensor } = null,
         fused_argmax: ?FusedArgmax = null,
         pub const Taps = struct { readout: bool = false, ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
@@ -176,17 +176,19 @@ pub fn Ops(comptime G: type) type {
             };
             try o.at(o.part);
             o.boundary = b;
-            if (o.mlp_norm) |ready| {
-                std.debug.assert(b == .mlp and o.trace == null);
-                o.mlp_norm = null;
-                return ready;
-            }
-            const sums = try o.scratch.take(h.rows, h.width / 256, .f32);
-            const out = try o.take(h.rows, h.width);
-            try o.gpu.hcNorm(o.hc(layer, b).norm, h, sums, out, eps);
             o.trace_layer = if (b == .readout) null else layer;
             o.trace_scope = hcScope(b);
-            try o.note(o.trace_layer, o.trace_scope, "sums", sums);
+            const out = if (o.next_norm) |ready| blk: {
+                if (ready.layer != layer or ready.boundary != b or o.trace != null) return error.Qwen4HcBoundary;
+                o.next_norm = null;
+                break :blk ready.view;
+            } else blk: {
+                const sums = try o.scratch.take(h.rows, h.width / 256, .f32);
+                const y = try o.take(h.rows, h.width);
+                try o.gpu.hcNorm(o.hc(layer, b).norm, h, sums, y, eps);
+                try o.note(o.trace_layer, o.trace_scope, "sums", sums);
+                break :blk y;
+            };
             try o.note(o.trace_layer, o.trace_scope, "norm", out);
             if (b == .readout) if (o.taps) |taps| {
                 if (taps.readout) try taps.keep(taps.ptr, taps.layers.len, out);
@@ -295,13 +297,18 @@ pub fn Ops(comptime G: type) type {
             return h;
         }
         pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
-            // The MLP consumes this view immediately. Never carry it through PLE or finishLayer's rewind.
+            // The graph uses plain writeback before PLE. Otherwise the next norm is the first consumer.
             if (comptime @hasDecl(G, "promptBranchNorm")) {
-                if (next_b == .mlp and o.trace == null and o.gpu.canPromptBranchNorm()) {
+                if (o.trace == null and o.gpu.canPromptBranchNorm()) {
                     try o.at(o.part);
-                    const out = try o.take(h.rows, h.width);
-                    try o.gpu.promptBranchNorm(h, branch, injection, o.hc(next_layer, .mlp).norm, out, o.model.c.eps);
-                    o.mlp_norm = out;
+                    const out = if (next_b == .mlp) try o.take(h.rows, h.width) else blk: {
+                        // Preview the next layer without releasing live inputs. The launcher checks disjointness.
+                        var next = o.scratch.*;
+                        try next.rewind(o.layer_mark);
+                        break :blk try next.take(h.rows, h.width, .bf16);
+                    };
+                    try o.gpu.promptBranchNorm(h, branch, injection, o.hc(next_layer, next_b).norm, out, o.model.c.eps);
+                    o.next_norm = .{ .layer = next_layer, .boundary = next_b, .view = out };
                     return h;
                 }
             }
@@ -619,7 +626,9 @@ pub fn Ops(comptime G: type) type {
             const live = o.hidden orelse return error.Qwen4ResidualMissing;
             if (h.offset != live.offset or h.width != live.width or h.rows != live.rows) return error.Qwen4ResidualMoved;
             o.ane = null;
-            try o.scratch.rewind(o.layer_mark);
+            // Keep the queued attention/readout output live across this rewind only.
+            const mark = if (o.next_norm) |r| r.view.offset + r.view.allocation_bytes else o.layer_mark;
+            try o.scratch.rewind(mark);
             o.finished += 1;
             if (comptime @hasDecl(G, "flush_every")) if (o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
         }
