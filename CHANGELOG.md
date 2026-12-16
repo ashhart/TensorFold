@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: stop a run_each catch-up batch once it is cancelled (#8934)
+
 - app: typeset a formula that follows a currency amount (#8933)
 
 - app: keep unplaced flow nodes off explicitly placed rows (#8932)
