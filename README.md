@@ -30,7 +30,9 @@ brew install ashhart/tensorfold/tensorfold
 **macOS & Linux (`curl` verified v1.4.4 release archive + `PATH` setup):**
 
 ```sh
-sh -c 'set -e; V=1.4.4; OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m); case "$OS:$ARCH" in darwin:arm64) P=macos-arm64;; linux:aarch64|linux:arm64) P=linux-aarch64;; linux:x86_64) P=linux-x86_64;; *) echo "Unsupported platform" >&2; exit 1;; esac; U="https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$P.tar.gz"; curl -fLO "$U" && curl -fLO "$U.sha256" && (sha256sum -c "tensorfold-$V-$P.tar.gz.sha256" || shasum -a 256 -c "tensorfold-$V-$P.tar.gz.sha256") && tar -xzf "tensorfold-$V-$P.tar.gz" && mkdir -p "$HOME/.local/bin" && ln -sf "$PWD/tensorfold-$V-$P/bin/tensorfold-native" "$HOME/.local/bin/tensorfold"'
+sh -c 'set -e
+V=1.4.4
+OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m); case "$OS:$ARCH" in darwin:arm64) P=macos-arm64;; linux:aarch64|linux:arm64) P=linux-aarch64;; linux:x86_64) P=linux-x86_64;; *) echo "Unsupported platform" >&2; exit 1;; esac; U="https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$P.tar.gz"; curl -fLO "$U" && curl -fLO "$U.sha256" && (sha256sum -c "tensorfold-$V-$P.tar.gz.sha256" || shasum -a 256 -c "tensorfold-$V-$P.tar.gz.sha256") && tar -xzf "tensorfold-$V-$P.tar.gz" && mkdir -p "$HOME/.local/bin" && ln -sf "$PWD/tensorfold-$V-$P/bin/tensorfold-native" "$HOME/.local/bin/tensorfold"'
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
