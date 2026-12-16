@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal4: add opt-in bounded event spin-wait (TF_METAL4_SPIN_US) (#9897)
+
 - sessions: keep failed-restore cleanup by logical identity and rollback/protect slot pool growth reservations (#9830, fixes #9826). Thanks to @Agent-Mirak.
 
 - **Unbounded core stream concurrency (`--parallel 0|auto|unlimited`):** Replaces hardcoded small-stream ceilings in core CLI, auto-fit, KV pool ownership, and lane admission with dynamic memory-bounded stream scaling.
