@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hardened checkpoint format parsing and `config.json` nesting depth checks.
+
 - **Qwen4 Metal TFQ prefill:** Add opt-in wider TFQ prompt passes with host plan and runtime coverage.
 
 - **Qwen4 Metal 4 GDN deferred-replay foundation (`TF_QWEN4_GDN_DEFER`):** Adds checked Metal 4 GDN deferred-replay kernel sources, state bookkeeping, and registry/host test coverage while keeping default GDN serving byte-identical.
