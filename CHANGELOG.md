@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- whatsapp: ingest text from disappearing-message chats (#9206)
+
 - web: escape every < in the JSON embedded in Bench reports (#9205)
 
 - visualize: leave null grid slots to the automatic layout (#9204)
