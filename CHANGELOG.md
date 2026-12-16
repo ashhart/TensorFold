@@ -20,20 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - browser automation: open one window for tab_new (#9120)
 
-- fix(vulkan_tf): convert timestamps below the first tick without trapping (#9088)
-
-
-
-- fix(vulkan_tf): read 32-bit BMP bitfield pixels as opaque without an alpha mask (#9084)
-
-- app: leave the workspace label out of the thread recap's changed files (#9083)
-
-- fix(vulkan_tf): bound the memory heap and type scans by their arrays (#9087)
-
-- fix(vulkan_tf): scale Gemma 3 27B GGUF queries by hidden / heads (#9086)
-
-- fix(vulkan_tf): refuse a DFlash drafter whose hidden width is not the target's (#9085)
-
 - mobile: remove the native pinning check's scratch folder (#9117)
 
 - mobile: redact Android QA log output by line and keep its tail (#9115)
