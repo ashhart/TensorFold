@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse an infinite or NaN preset number with its range (#9137)
+
 - web: read past a Hive source or engine status that is not JSON (#9135)
 
 - web: skip a Hive tick whose engine status is no JSON object (#9134)
