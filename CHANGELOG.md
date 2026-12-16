@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a refused update check no longer stays on "Checking" (#8791)
+
 - app: report only the newest CLI detection result (#8801)
 
 
