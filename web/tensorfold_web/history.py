@@ -67,7 +67,10 @@ class History:
                     self.then(info)                    # the same reading feeds the usage history
 
     def start(self) -> None:
-        if self._thread is None:
+        if self._thread is not None and self._stop.is_set():
+            self._thread.join()
+        if self._thread is None or not self._thread.is_alive():
+            self._stop.clear()
             self._thread = threading.Thread(target=self._loop, name="history", daemon=True)
             self._thread.start()
 
