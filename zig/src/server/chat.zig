@@ -121,6 +121,8 @@ pub const Reply = struct {
     reasoning_tokens: usize,
     runtime: Value,
     speculative: Value,
+    /// Prepared Turn-1 prefix bound to its input for barrier-verified EOS suffix reuse.
+    warm_prefix: @import("warm.zig").Prefix = .{},
     /// The template switches the prompt was rendered with (the next turn's prefill renders with them too).
     thinking: bool = false,
     effort: ?[]const u8 = null,
@@ -313,6 +315,7 @@ pub const Prepared = struct {
     preparing: bool,
     frames: []const ?api.Size = &.{}, // each image part's tower input size, in part order (prompt.Rendered.frames)
     deadline_ns: ?i96 = null, // "deadline_s": the server ends the reply there itself (finish_reason "deadline")
+    warm_prefix: @import("warm.zig").Prefix = .{},
 };
 
 /// Render ``input`` and run every check that can refuse it, before anything reaches the client or the engine.
@@ -351,7 +354,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     cx.clear_thinking = fields_mod.flag(f, "clear_thinking");
     cx.template_fields = f;
     try srv.admitToolChoice(cx, f, input.tools.len > 0); // before the prompt renders: nothing to undo
-    const rendered = try prompt_mod.prepare(srv, cx, input, thinking, effort);
+    var warm_cap: prompt_mod.WarmCapture = .{};
+    const rendered = try prompt_mod.prepareWithCapture(srv, cx, input, thinking, effort, if (srv.info.warm_turns and input.prompt == null and !input.prefill) &warm_cap else null);
     try @import("prompt_budget.zig").ids(cx, rendered.ids.len);
     if (gone.check()) return error.Cancelled;
     if (rendered.ids.len == 0) return cx.refuse("rendered prompt is empty");
@@ -363,7 +367,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         if (!srv.config.clamp_max_tokens and input.max_tokens != null and limit > room) return cx.fail(.context_length, "{s} {d} tokens, but the rendered prompt has {d} tokens and requests {d} reply tokens, which exceeds the context window. Reduce the prompt to at most {d} prompt tokens or request at most {d} reply tokens, including chat template and thinking tokens.", .{ errors.context_limit, window, n, limit, @max(0, window - limit), room });
         limit = if (input.fill_room) room else @min(limit, room);
     }
-    const system_len: usize = if (input.prompt != null) 0 else prompt_mod.systemPrefixLen(srv, cx, input.messages, input.tools, rendered.ids, thinking, effort);
+    const sys_prefix: prompt_mod.SystemPrefix = if (input.prompt != null) .{} else prompt_mod.systemPrefixRawLen(srv, cx, input.messages, input.tools, rendered.ids, thinking, effort);
+    const system_len: usize = sys_prefix.len;
     var shared: std.ArrayList(u32) = .empty;
     if (system_len > 0) for ([_]i64{ @as(i64, @intCast(system_len)) - 2048, @as(i64, @intCast(system_len)) - 512, @intCast(system_len) }) |cut| {
         if (cut >= 512) try shared.append(a, @intCast(cut));
@@ -457,7 +462,9 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     } else null;
     if (input.trace) |trace| trace.prepared(&request, thinking, effort);
     if (pending) |*p| try workspace.commit(cx, p, gone);
-    return .{ .input = input, .request = request, .prompt_len = rendered.ids.len, .received = received, .thinking = thinking, .reasoning = reasoning, .effort = effort, .sampled = sampling != null, .drafts = drafts, .token_ids = fields_mod.flag(f, "return_token_ids") orelse false, .stops = stops_opt, .preparing = preparing, .frames = rendered.frames, .deadline_ns = deadline };
+    const has_media = rendered.images.len > 0 or rendered.audios.len > 0;
+    const wp = @import("warm.zig").Prefix.bind(input, thinking, effort, cx, rendered.ids, warm_cap, sys_prefix, rendered.rewind_len, has_media, srv.info.prompt_cache);
+    return .{ .input = input, .request = request, .prompt_len = rendered.ids.len, .received = received, .thinking = thinking, .reasoning = reasoning, .effort = effort, .sampled = sampling != null, .drafts = drafts, .token_ids = fields_mod.flag(f, "return_token_ids") orelse false, .stops = stops_opt, .preparing = preparing, .frames = rendered.frames, .deadline_ns = deadline, .warm_prefix = wp };
 }
 
 /// Submit a prepared request and collect its reply; ``sink`` hears the stream (null: not streamed).
@@ -537,6 +544,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
         }
     }
     if (input.workspace) |call| if (call.revision) |revision| try workspace.metadata(a, &reply, revision);
+    reply.warm_prefix = prepared.warm_prefix;
     return reply;
 }
 
