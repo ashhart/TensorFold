@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): refuse Ergo TFQ MoE shards that disagree with config.
+
+- fix(mlx_tf): refuse request bodies cut short of Content-Length.
+
 - App: connectors: learn WhatsApp names only from a user JID with a pushName.
 
 - fix(mlx_tf): refuse Ergo norms and router tensors that overrun buffers.
