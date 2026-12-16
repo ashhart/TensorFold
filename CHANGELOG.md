@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- rooms: link RE: #<id> replies for every verb (#9169)
+
 - quality_receipt: guard malformed replies in qr_collect (#9184)
 
 - vulkan_tf/ergo: release each base pipeline once when a TFQ pipeline fails (#9183)
