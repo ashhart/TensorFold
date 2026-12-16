@@ -229,7 +229,9 @@ experts as MXFP8 or MXFP4 and full attention as one flash kernel
 hyper-connection mix in two fused passes
 ([receipt](receipts/clef2-gb10/README.md#the-fast-tier-one-launch-gated-delta-net-and-fused-hyper-connection-mixes)). At `--tp 2|4` one record runs on two or four GB10s, bit for bit, the fast tier included
 ([receipt](receipts/clef2-gb10/README.md#two-and-four-ranks-one-record-split-across-dgx-sparks-bit-for-bit)). With the opt-in `TF_CLEF_FAST_TOKEN_SPLIT=1` the fast tier splits by tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens
-([receipt](receipts/clef2-gb10/README.md#the-fast-tier-split-by-tokens)).
+([receipt](receipts/clef2-gb10/README.md#the-fast-tier-split-by-tokens)). An all-SM delta-net and opt-in MXFP8 dense projections take a 3,357-token fast-tier decision to 0.539 / 0.358 / 0.273 s on one, two and
+four GB10s (two and four with the token split)
+([receipt](receipts/clef2-gb10/README.md#the-fast-tier-an-all-sm-delta-net-and-opt-in-mxfp8-dense-projections)).
 
 | Optimization | q27 | lfm2 | llama | step5 |
 | --- | --- | --- | --- | --- |

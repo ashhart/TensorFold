@@ -487,3 +487,50 @@ In brackets: flips whose reference probability for its own pick is 0.35–0.65 (
 | 8192 | 1.4216 | 0.8791 | 1.6136 | 0.6780 | 1.62× | 2.38× |
 
 `clef_time.py --sweep`: 2, exact split 6.56; 2, token split 8.11; 4, exact split 6.99; 4, token split 10.84 decisions/s.
+
+## The fast tier: an all-SM delta-net and opt-in MXFP8 dense projections
+
+- **The fused gated delta-net spreads over all SMs** (`TF_CLEF_FAST_DELTA=1`). It ran one CTA a value head, 32 of
+  GB10's 48 SMs, and a token-split rank with 16 or 8 heads took as long as all 32. A head's value columns now split over
+  1, 2 or 4 CTAs, the two value heads of a key head share their query and key convolution through L2, and helper CTAs
+  make chunk c + 1 while the heads run chunk c; clusters of 3, 6 or 12 CTAs fill all four 12-SM GPCs. Every output is
+  the same arithmetic in the same order, so the bytes are unchanged at every head share.
+- **`TF_CLEF_FAST_DENSE=1`** (new, opt-in) runs the gated delta-net's `in_proj_qkv`, `in_proj_z` and `out_proj` and
+  attention's `q_proj` and `o_proj` as cuBLASLt block-scaled MXFP8 GEMMs (E4M3, a UE8M0 scale per 32 inputs, FP32
+  accumulation, BF16 out). The weights are packed at bind, including each token-split rank's column bands and K
+  slices; activations are packed per call by a row-local quantizer shared by sibling projections. The router, small
+  projections, PLE, indexer and mixes stay BF16.
+
+### Checks
+
+- Every fast switch off: `clef_replay.py` matches all three ordered reply hashes at one, two and four ranks.
+- The default (exact) split with `TF_CLEF_FAST_DENSE=1` gives the one-rank hashes at two and four ranks.
+- Every fast switch on, including DENSE, on the 246 questions (two and four ranks with `TF_CLEF_FAST_TOKEN_SPLIT=1`):
+
+| | Picked the same option (of 246) | Drift mean / p95 / max | Flips (near-ties) | Base cases right / same |
+|---|---:|---|---|---:|
+| One rank vs llama.cpp BF16 | 239 | 0.025 / 0.109 / 0.258 | 7 (7) | 31/34, 34/34 |
+| One rank vs TF exact path | 238 | 0.030 / 0.117 / 0.227 | 8 (8) | 31/34, 34/34 |
+| Two ranks vs llama.cpp BF16 | 239 | 0.027 / 0.096 / 0.237 | 7 (6) | 31/34, 34/34 |
+| Two ranks vs TF exact path | 238 | 0.029 / 0.106 / 0.275 | 8 (7) | 31/34, 34/34 |
+| Four ranks vs llama.cpp BF16 | 239 | 0.027 / 0.092 / 0.291 | 7 (6) | 31/34, 34/34 |
+| Four ranks vs TF exact path | 240 | 0.029 / 0.103 / 0.210 | 6 (6) | 31/34, 34/34 |
+
+In brackets: flips whose reference probability for its own pick is 0.35–0.65 (near-ties).
+
+- Against the pinned reference, mean KL original / holdout / fresh: One rank 0.0018 / 0.0039 / 0.0056; Two ranks 0.0045 / 0.0070 / 0.0086; Four ranks 0.0031 / 0.0048 / 0.0076. All configurations repeat their hashes.
+
+### Matched runs
+
+`clef_time.py --reps 3`, the fast tier before this section against this section with `TF_CLEF_FAST_DENSE=1`, two and
+four ranks with `TF_CLEF_FAST_TOKEN_SPLIT=1`, four ranks with `NCCL_PROTO=Simple`:
+
+| Input tokens | 1, before | 1, DENSE | 2, before | 2, DENSE | 4, before | 4, DENSE | 1, before → 1, DENSE | 2, before → 2, DENSE | 4, before → 4, DENSE |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 258 | 0.1495 | 0.1444 | 0.1015 | 0.0983 | 0.0759 | 0.0757 | 1.04× | 1.03× | 1.00× |
+| 1690 | 0.3421 | 0.3167 | 0.2231 | 0.2147 | 0.1715 | 0.1547 | 1.08× | 1.04× | 1.11× |
+| 2048 | 0.3848 | 0.3568 | 0.2586 | 0.2393 | 0.1974 | 0.1801 | 1.08× | 1.08× | 1.10× |
+| 2051 | 0.3859 | 0.3602 | 0.2587 | 0.2409 | 0.1970 | 0.1831 | 1.07× | 1.07× | 1.08× |
+| 8192 | 1.2846 | 1.1912 | 0.8791 | 0.8021 | 0.6780 | 0.6207 | 1.08× | 1.10× | 1.09× |
+
+`clef_time.py --sweep`: 1, before 5.49; 1, DENSE 5.72; 2, before 8.11; 2, DENSE 8.50; 4, before 10.84; 4, DENSE 11.20 decisions/s.
