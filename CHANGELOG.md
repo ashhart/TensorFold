@@ -24,28 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- tools: perf_receipt sees code moved into docs/receipts as a
-
-
-
-
-
-- tools: evidence_index keeps stdout JSON-only without --output
-
-- fix(google): show why a reviewed Google action failed
-
-
-
-- fix(phone): disable Back for iPhone connections
-
-- tools: perf_receipt record-group survives a stream without
-
-- fix(settings): wait for the phone to disconnect before
-
-- tools/exl3_quant: drop an earlier conversion's shards from
-
-- fix(thread): explain message edits the host always refuses
-
 - tools/bench_cache_pool: guard reply shapes, integer token
 
 - tools/bench_cache_agents: guard History deltas, stream
