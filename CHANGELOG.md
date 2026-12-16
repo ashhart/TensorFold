@@ -10,8 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
 
-- Fixed desktop attachment text extraction to allow retrying capability checks after transient failures.
-
 - Fixed desktop connector action previews to preserve omitted recipient counts within the 200-character budget.
 
 - Fixed desktop address guard so public DNS hostnames starting with hex prefixes are not misclassified as IPv6 literals.
