@@ -93,6 +93,18 @@ def code_sha256(pckg: dict[str, Any]) -> str:
     return hashlib.sha256(str((pckg.get("payload") or {}).get("source") or "").encode("utf-8")).hexdigest()
 
 
+def proof_gain(g: dict[str, Any]) -> float | None:
+    """A genome's proof gain as a finite number, 0 when it names none; None for null, text, a bool, inf or NaN."""
+    v = (g.get("proof") or {}).get("gain_pct", 0.0)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
+
+
 def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> tuple[bool, str]:
     """A genome may be stored or installed only if every check passes; the reason names the first that fails."""
     if not isinstance(pckg, dict) or pckg.get("schema") != SCHEMA:
@@ -108,6 +120,8 @@ def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> t
         return False, "code_sha256 mismatch (payload tampered)"
     if (pckg.get("proof") or {}).get("bit_exact") is not True:
         return False, "only genomes whose output bytes matched their baseline are accepted"
+    if proof_gain(pckg) is None:                          # sorted by it: one such genome failed every Hive listing
+        return False, "proof.gain_pct must be a finite number"
     if not hardware_named(pckg):
         return False, "hardware.chip_norm and hardware.backend are required: a genome is for one chip and one backend"
     pub = str(pckg.get("publisher_pubkey") or "").lower()
@@ -278,7 +292,7 @@ class MyelinHive:
         if backend:
             bn = normalize_backend(backend)
             items = [g for g in items if normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) == bn]
-        items.sort(key=lambda g: float((g.get("proof") or {}).get("gain_pct", 0.0)), reverse=True)
+        items.sort(key=lambda g: proof_gain(g) or 0.0, reverse=True)
         return items
 
     def status(self, live_status: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -321,7 +335,7 @@ class MyelinHive:
                 "matches_live": m is not None,
                 "live_target": {"kind": m[0], "id": m[1]} if m else None,
             })
-        summary_list.sort(key=lambda x: (x["matches_live"], float((x.get("proof") or {}).get("gain_pct", 0.0))), reverse=True)
+        summary_list.sort(key=lambda x: (x["matches_live"], proof_gain(x) or 0.0), reverse=True)
         return {
             "enabled": True,
             "publisher_pubkey": own[1] if own else "",
