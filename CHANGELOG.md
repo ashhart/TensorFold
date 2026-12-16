@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace-backup: accept a bot chat's captured reasoning effort (#9060)
+
 - app: leave an open thread or room when archiving its project (#8966)
 
 - tools: fail an untimed XPU context run instead of crashing (#8955)
