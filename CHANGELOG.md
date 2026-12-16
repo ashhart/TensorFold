@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- projects: refuse a disabled provider account as a project route (#9175)
+
+- email: bind a kept IMAP password to its server in updateSource (#9174)
+
 - bot VMs: check that a bot may start before rebuilding its VM (#9173)
 
 - workspace-backup: keep a bot chat's captured reasoning effort (#9172)
