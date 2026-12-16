@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- rooms: start the ticket an ASSIGN names when its title contains another (#9658).
+
 - incidents: keep a deleted incident gone when its scan finishes (#9656).
 
 - Resume Monitor history collection after an application lifecycle restart (#9652).
