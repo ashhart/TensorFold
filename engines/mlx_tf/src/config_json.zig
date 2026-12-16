@@ -414,6 +414,8 @@ pub const Methods = struct {
                 cfg.layer_is_sliding[li] = true;
             }
         }
+        // Attention narrows a sliding layer's window to u32 (model_layer_attn, model_ergo_forward): refuse wider.
+        if (sw_val > std.math.maxInt(u32) and std.mem.indexOfScalar(bool, cfg.layer_is_sliding[0..num_layers], true) != null) return error.InvalidConfig;
 
         if (moe_style == .swiglu_softmax) {
             const first_k_dense = getUsizeOr(tc, "first_k_dense_replace", getUsizeOr(tc, "num_dense_layers", 0));
@@ -584,4 +586,15 @@ fn ergoCount(o: std.json.ObjectMap, comptime key: []const u8, fallback: ?usize) 
     if (v == .null) return fallback orelse fault;
     if (v != .integer or v.integer <= 0) return fault;
     return std.math.cast(usize, v.integer) orelse fault;
+}
+
+test "sliding windows past u32 refuse when a layer slides and load unchanged otherwise" {
+    const a = std.testing.allocator;
+    const head = "{\"num_hidden_layers\":4,\"hidden_size\":256,\"num_attention_heads\":2,\"vocab_size\":32,";
+    inline for (.{ "\"model_type\":\"mistral\",\"sliding_window\":", "\"model_type\":\"ergo\",\"local_attention_window\":" }) |kind| {
+        try std.testing.expectError(error.InvalidConfig, Methods.parseJson(a, head ++ kind ++ "4294967296}"));
+        try std.testing.expectEqual(4294967295, (try Methods.parseJson(a, head ++ kind ++ "4294967295}")).sliding_window);
+    }
+    const full = "\"model_type\":\"gemma3_text\",\"sliding_window\":4294967296,\"layer_types\":[\"full_attention\"]}";
+    try std.testing.expectEqual(4294967296, (try Methods.parseJson(a, head ++ full)).sliding_window);
 }
