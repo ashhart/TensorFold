@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a dropped plan step is not counted as open or unfinished work (#8755)
+
 - app: wait for IME composition in the custom terminal command (#8754)
 
 - app: keep Orchestrator list edits made during a host test (#8753)
