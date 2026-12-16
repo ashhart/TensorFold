@@ -20,6 +20,7 @@ pub const release_preview_problem = "DeepSeek V4.1 CUDA: the release weights are
 /// The refusal's text for `c` at `world` (`preview`: TF_DSV41_RELEASE_PREVIEW=1), null when this engine runs it.
 pub fn problem(c: *const Config, world: u32, preview: bool) ?[]const u8 {
     if (c.format != .release_fp8) return null;
+    if (c.tfq6_moe and world == 1) return null;
     if (world != release_world) return release_world_problem;
     return if (preview) null else release_preview_problem;
 }

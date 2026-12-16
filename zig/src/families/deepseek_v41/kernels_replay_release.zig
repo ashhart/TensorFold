@@ -1,7 +1,9 @@
 //! Runs the release projections' calls (release_dense.zig's `tf_dsv41_rel_v1`) through kernels_release.zig's launches.
 
 const std = @import("std");
+const cuda = @import("cuda");
 const replay = @import("kernels_replay.zig");
+const dk = @import("kernels.zig");
 const kr = @import("kernels_release.zig");
 
 const Arg = replay.Arg;
@@ -34,7 +36,7 @@ fn f32Of(y: Tensor) !c_int {
 }
 
 /// One `tf_dsv41_rel_v1` call: actq, fp8, bf16 (release_dense.zig); group, gateup, down, swiglu, combine (release_moe).
-pub fn call(o: kr.Ops, ex: kr.ex.Ops, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
+pub fn call(o: kr.Ops, ex: kr.ex.Ops, tfq6_moe: ?*const dk.Kernels.Tfq6Moe, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
     if (is(func, "actq")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "codes", "scales" } };
         const x = try c.tensor(0);
@@ -181,6 +183,56 @@ pub fn call(o: kr.Ops, ex: kr.ex.Ops, func: []const u8, args: []const Arg, kwarg
             .m = try rows(pair_of),
             .n = @intCast(part.shape[1]),
             .topk = try cols(pair_of),
+            .f32 = try f32Of(y),
+        });
+        return true;
+    }
+    if (is(func, "tfq6_moe")) {
+        const tm = tfq6_moe orelse return error.Tfq6MoeNotLoaded;
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "pick", "wts", "ey", "shared", "y", "layer" } };
+        const x = try c.tensor(0);
+        const pick = try c.tensor(1);
+        const wts = try c.tensor(2);
+        const ey = try c.tensor(3);
+        const shared = try c.tensor(4);
+        const y = try c.tensor(5);
+        const layer_idx: usize = @intCast(try c.int(6));
+        if (layer_idx >= tm.layers.len) return error.WrongArgument;
+        const m: usize = @intCast(try rows(x));
+        const topk: u32 = @intCast(try cols(pick));
+        const d_cols: c_int = try cols(x);
+        try cuda.tfq6.moe_rt.launchMoe(
+            &tm.kernels,
+            ex.s,
+            tm.layers[layer_idx],
+            x.ptr,
+            @intCast(x.stride[0]),
+            pick.ptr,
+            @intCast(pick.stride[0]),
+            ey.ptr,
+            topk,
+            m,
+            topk,
+            .swiglu_clamp,
+            10.0,
+            0.0,
+            x.dtype == .f32,
+            false,
+            null,
+        );
+        const has_shared = numel(shared) != 0;
+        try ex.tfq6Combine(.{
+            .ey = ey.ptr,
+            .wts = wts.ptr,
+            .wts_ld = wts.stride[0],
+            .shared = if (has_shared) shared.ptr else 0,
+            .shared_ld = if (has_shared) shared.stride[0] else 0,
+            .y = y.ptr,
+            .y_ld = y.stride[0],
+            .y_col = 0,
+            .m = @intCast(m),
+            .n = d_cols,
+            .topk = @intCast(topk),
             .f32 = try f32Of(y),
         });
         return true;
