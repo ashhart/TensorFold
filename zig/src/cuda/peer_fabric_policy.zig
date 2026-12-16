@@ -3,6 +3,10 @@ const sys = @import("sys");
 pub fn forceHost() !bool {
     return sys.environment.read(bool, "TF_CUDA_PEER_FORCE_HOST", false);
 }
+/// A switchless ring of one-GPU nodes reaches no rank past a neighbour point to point: admit on collective echoes.
+pub fn ringOnly() !bool {
+    return sys.environment.read(bool, "TF_CUDA_PEER_RING", false);
+}
 pub fn timeoutMs() !u64 {
     return sys.environment.read(u64, "TF_CUDA_PEER_TIMEOUT_MS", 120_000);
 }
