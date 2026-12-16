@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: show calendar event times in outbound approval previews.
+
+- tool-labels: do not cut an emoji in half on approval cards and labels.
+
 - rooms: keep room memory cuts within their caps and off emoji halves.
 
 - engine: name a proxy set without a scheme correctly in pull errors.
