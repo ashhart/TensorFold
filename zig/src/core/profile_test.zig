@@ -435,6 +435,21 @@ test "stable profile: the Qwen4 dual-backend switches report only their scopes" 
     }
 }
 
+test "stable profile: CUDA Qwen4 MoE reports both explicit FAST_PROJ overrides" {
+    for ([_][]const u8{ "qwen4_moe", "qwen4_moe_text" }) |family| {
+        const e = for (p.entries) |row| {
+            if (row.id == .TF_QWEN4_FAST_PROJ and row.applies(family, "cuda")) break row;
+        } else return error.MissingProfileSwitch;
+        try t.expectEqual(p.Class.identical, e.class);
+        try t.expect(e.served(null, null) == null);
+        try t.expect(e.differs("0") and e.differs("1"));
+        for ([_][]const u8{ "", "auto", "00", "01", " 0 ", "true" }) |raw|
+            try t.expect(!e.differs(raw));
+        try t.expect(!e.applies(family, "metal") and !e.applies(family, "xpu"));
+        try t.expect(!e.applies("qwen4", "cuda") and !e.applies("qwen4_text", "cuda") and !e.applies("qwen4_exp", "cuda"));
+    }
+}
+
 test "stable profile: the MTP draft switches report their off or on direction in their served scopes" {
     const cases = .{
         .{ .name = "TF_MTP_TREES", .families = &.{ "qwen3_5", "qwen3_5_moe" }, .backend = "cuda", .reports = "1" },

@@ -442,7 +442,18 @@ test "profile line: the Qwen4 dual-backend switches report per scope" {
     try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_QWEN4_FAST_PROJ=1 (identical, env); TF_QWEN4_FUSED_ARGMAX=1 (identical, env); TF_QWEN4_LAZY_MAPS=1 (identical, env)", try format(a, .stable, "qwen4", "metal", env));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_QWEN4_FAST_PROJ=1 (identical, env); TF_QWEN4_FUSED_ARGMAX=1 (identical, env); TF_QWEN4_LAZY_MAPS=1 (identical, env)", try format(a, .stable, "qwen4_text", "cuda", env));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_QWEN4_FAST_PROJ=1 (identical, env); TF_QWEN4_FUSED_ARGMAX=1 (identical, env); TF_QWEN4_LAZY_MAPS=1 (identical, env)", try format(a, .stable, "qwen4_moe", "metal", env));
-    for ([_][2][]const u8{ .{ "qwen4_moe", "cuda" }, .{ "qwen4_moe_text", "cuda" }, .{ "qwen4_exp", "metal" }, .{ "qwen4", "xpu" }, .{ "unknown", "cuda" } }) |scope|
+    const scalar: TestEnv = .{ .qwen4_fast_proj = "0" };
+    const none = "profile: stable; registered overrides: none";
+    for ([_][]const u8{ "qwen4_moe", "qwen4_moe_text" }) |family| {
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_QWEN4_FAST_PROJ=1 (identical, env)", try format(a, .stable, family, "cuda", env));
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_QWEN4_FAST_PROJ=0 (identical, env)", try format(a, .stable, family, "cuda", scalar));
+        for ([_]?[]const u8{ null, "", "auto", "00", "true" }) |raw|
+            try std.testing.expectEqualStrings(none, try format(a, .stable, family, "cuda", TestEnv{ .qwen4_fast_proj = raw }));
+        try std.testing.expectEqualStrings(none, try format(a, .stable, family, "metal", scalar));
+    }
+    for ([_][]const u8{ "qwen4", "qwen4_text" }) |family|
+        try std.testing.expectEqualStrings(none, try format(a, .stable, family, "cuda", scalar));
+    for ([_][2][]const u8{ .{ "qwen4_exp", "metal" }, .{ "qwen4_exp", "cuda" }, .{ "qwen4", "xpu" }, .{ "unknown", "cuda" } }) |scope|
         try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], env));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen4", "metal", TestEnv{ .qwen4_fast_proj = "0", .qwen4_fused_argmax = "yes", .qwen4_lazy_maps = "" }));
 }
