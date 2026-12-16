@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: hide tagged embedding models from chat model lists (#8957)
+
 - shared: bound search highlights after ordering matches by position (#8938)
 
 - shared: refuse model profile saves that exceed storage capacity (#8937)
