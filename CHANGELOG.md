@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- whatsapp: shred plaintext left by an interrupted credential migration (#9065)
+
 
 
 - workspace-backup: keep a restored image's stored data URL type (#9061)
