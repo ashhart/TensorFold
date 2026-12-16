@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep Orchestrator list edits made during a host test (#8753)
+
+- app: let an IME composition keep Escape inside a dialog (#8752)
+
 - app: stop Controller capture after its prompt is cancelled (#8751)
 
 - app: round readiness ages before choosing their unit (#8747)
