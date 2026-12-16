@@ -140,4 +140,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DFLASH2_PRUNED_VOCAB", .scope = .metal, .kind = .u32, .blank_default = false, .zero_ok = true, .forms = "0 or a positive vocabulary cap (default 0 preserves the legacy draft head)" },
     .{ .name = "TF_X_DECODE_FEEDBACK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a CUDA family decodes through the token feedback ring)" },
     .{ .name = "TF_METAL_BATCHED_DFLASH2_VERIFY", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (verified dormant opt-in row-invariant Metal batched DFlash2 verify planner; default 0; 1 refused until wired into live serving)" },
+    .{ .name = "TF_METAL_ASYNC_PLE_STAGE", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until async double-buffered PLE row staging is wired into Metal serving)" },
 };

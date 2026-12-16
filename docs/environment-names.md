@@ -19,8 +19,7 @@ reads by the lookup call, not by the name's spelling, in the non-test sources un
 The name argument must be written out: a string, an array of strings, or a constant naming one. Any other lookup is a
 computed one, and the check fails unless `env_lookups.py` lists it, either as a listed wrapper's read of its own name
 parameter (the parameter whole, its `.ptr`, or `buf[0..name.len :0]`) or with the names it reads; any other computed
-lookup inside a wrapper still fails. A listed array constant must hold only strings, or the check fails. As a
-cross-check, every literal shaped like a variable name (capitals, digits and an underscore) that no lookup reads must
+lookup inside a wrapper still fails. A listed array constant must hold only strings, or the check fails. As a cross-check, every literal shaped like a variable name (capitals, digits and an underscore) that no lookup reads must
 be explained in `env_lookups.py` (an error code, a kernel constant, a name set only for a child process). A name
 assembled at run time from pieces, or read only by a library the engine loads (NCCL, MCDMA), is not found.
 
@@ -852,6 +851,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_LORA_ZERO_SKIP` | release, tool, test | other |
 | `TF_METAL4` | release, tool, test | other |
 | `TF_METAL4_TIMELINE` | release, tool, test | logs |
+| `TF_METAL_ASYNC_PLE_STAGE` | release, tool, test | other |
 | `TF_METAL_BATCHED_DFLASH2_VERIFY` | release, tool, test | other |
 | `TF_MINIMAX_COPIES` | release, tool, test | other |
 | `TF_MINIMAX_GRAPHS` | release, tool, test | other |
