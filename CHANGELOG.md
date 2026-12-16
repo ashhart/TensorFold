@@ -46,10 +46,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: label the chat summary quick action as Summarize (#9069)
 
-- app: show release-note labels ending in a colon as section titles (#9068)
-
-- app: keep leading decimals in Command Centre brief lines (#9067)
-
 - app: stop showing failed unverifiable live jobs as active (#8974)
 
 - app: keep engine variables edited while a save is in flight (#8973)
