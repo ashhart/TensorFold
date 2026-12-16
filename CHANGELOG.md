@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
+
 
 
 - app: IMAP email conversations get their source's channel prompt (#8897)
