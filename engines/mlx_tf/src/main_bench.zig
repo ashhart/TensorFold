@@ -365,21 +365,36 @@ pub fn cmdCacheBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const
     return if (matched == 48 and r2.cached_tokens > 0) 0 else 1;
 }
 
-pub fn cmdRoofline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
-    var decode_toks: usize = 64;
-    var prefill_toks: usize = 512;
+const RooflineArgs = struct { decode_toks: usize = 64, prefill_toks: usize = 512, max_context: u32 = 832 };
+
+/// Roofline flags; null when the 64-token warmup prefill, one timed decode step or a u32 context cannot be met.
+fn parseRooflineArgs(rest: []const [:0]const u8) !?RooflineArgs {
+    var out: RooflineArgs = .{};
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         if (std.mem.eql(u8, rest[i], "--tokens") and i + 1 < rest.len) {
             i += 1;
-            decode_toks = try std.fmt.parseInt(usize, rest[i], 10);
+            out.decode_toks = try std.fmt.parseInt(usize, rest[i], 10);
         } else if (std.mem.eql(u8, rest[i], "--prefill") and i + 1 < rest.len) {
             i += 1;
-            prefill_toks = try std.fmt.parseInt(usize, rest[i], 10);
+            out.prefill_toks = try std.fmt.parseInt(usize, rest[i], 10);
         }
     }
+    if (out.prefill_toks < 64 or out.decode_toks == 0) return null;
+    const ctx_len = std.math.add(usize, out.prefill_toks, out.decode_toks) catch return null;
+    out.max_context = std.math.cast(u32, std.math.add(usize, ctx_len, 256) catch return null) orelse return null;
+    return out;
+}
 
-    var m = try Model.init(a, ctx, model_dir, .{ .max_context = @intCast(prefill_toks + decode_toks + 256) });
+pub fn cmdRoofline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
+    const args = (try parseRooflineArgs(rest)) orelse {
+        std.debug.print("Error: roofline needs --prefill >= 64 and --tokens >= 1 within a u32 context.\n", .{});
+        return 2;
+    };
+    const decode_toks = args.decode_toks;
+    const prefill_toks = args.prefill_toks;
+
+    var m = try Model.init(a, ctx, model_dir, .{ .max_context = args.max_context });
     defer m.deinit();
 
     // 1. Live Bare-Metal Unified Memory DRAM Bandwidth Calibration (2 x 256 MiB = 512 MiB > SLC!)
@@ -529,4 +544,17 @@ pub fn cmdRoofline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u
         16.0 / (best_v16_ms / p10_ms),
     });
     return 0;
+}
+
+test "roofline: refuse a prefill below the warmup, zero decode tokens and a context past u32" {
+    const ok = (try parseRooflineArgs(&.{})).?;
+    try std.testing.expectEqual(@as(usize, 64), ok.decode_toks);
+    try std.testing.expectEqual(@as(usize, 512), ok.prefill_toks);
+    try std.testing.expectEqual(@as(u32, 832), ok.max_context);
+    const min = (try parseRooflineArgs(&.{ "--prefill", "64", "--tokens", "1" })).?;
+    try std.testing.expectEqual(@as(u32, 321), min.max_context);
+    try std.testing.expectEqual(@as(?RooflineArgs, null), try parseRooflineArgs(&.{ "--prefill", "63" }));
+    try std.testing.expectEqual(@as(?RooflineArgs, null), try parseRooflineArgs(&.{ "--tokens", "0" }));
+    try std.testing.expectEqual(@as(?RooflineArgs, null), try parseRooflineArgs(&.{ "--prefill", "4294967040" }));
+    try std.testing.expectError(error.InvalidCharacter, parseRooflineArgs(&.{ "--tokens", "x" }));
 }
