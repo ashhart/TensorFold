@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf/ergo: release each base pipeline once when a TFQ pipeline fails (#9183)
+
 
 
 
