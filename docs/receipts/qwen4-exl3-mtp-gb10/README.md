@@ -2,28 +2,29 @@
 
 ## Current GB10 checks
 
-The [decode receipt](perf-receipt.json) compares `4c86d83a8e597c783bd0d5505dab4b428e2acdbf` with `4adba6818d3d3b6df86051d09ba933abd8005e76` on one GB10 using EXL3 5.05 bpw, stock projections, automatic drafts and one stream. Both builds used Zig 0.17.0 and CUDA 13.0.88. Context capacity was 1,048,576 with prompt caching disabled.
+The [decode receipt](perf-receipt.json) compares `1582a6851b4ff3e0a63695878074acabbe5866c1` with `f04f55d94f77bf1f667552b5feb9bcbec79e3675` on one GB10 using EXL3 5.05 bpw (revision `b1c8344a`), stock projections, automatic drafts and one stream. Both builds used Zig 0.17.0 and CUDA 13.0.88. Context capacity was 1,048,576 with prompt caching disabled.
 
 | Revision | First run | Second run | Mean tok/s |
 |---|---:|---:|---:|
-| Base | 24.955 | 25.239 | 25.097 |
-| Head | 37.539 | 38.527 | 38.033 |
+| Base | 24.672 | 25.565 | 25.119 |
+| Head | 37.195 | 39.058 | 38.127 |
 
-The mirrored ABBA run measured **+51.54%** with 1.14% variation between base runs. Token and output hashes matched for the three greedy prompts and the seeded prompt. Changing the seed changed the reply. Serial and drafted tokens matched. Both arms declined logprobs.
+The mirrored ABBA run measured **+51.79%** with 3.62% variation between base runs. Token and output hashes matched for the three greedy prompts and the seeded prompt. Changing the seed changed the reply. Serial and drafted tokens matched. Both arms declined logprobs.
 
 A [cold prompt check](cold.json) used the first N IDs of repeated `[8029, 13053, 20956, 9197, 198]`, seed 1234, temperature zero and 16 output tokens. Both arms reported zero cached tokens and matching token and text hashes. Each timing below is one observation.
 
 | Input tokens | Base TTFT (s) | Head TTFT (s) |
 |---:|---:|---:|
-| 2,048 | 10.788 | 10.160 |
-| 8,192 | 43.042 | 41.379 |
+| 2,048 | 10.597 | 10.193 |
+| 8,192 | 42.981 | 41.480 |
 
 Run `python3 tools/perf_receipt.py verify docs/receipts/qwen4-exl3-mtp-gb10/perf-receipt.json` to check the receipt. To reproduce the decode run, build the two revisions above with `zig build -Dgpu=spark -Dnvcc="$(command -v nvcc)"`. Use the public checkpoint in the receipt and the native binaries as `BASE_BIN` and `HEAD_BIN`.
 
 ```sh
+unset TF_QWEN4_FAST_PROJ
 export TF_QWEN4_CUDA_EXL3=1 HF_HUB_OFFLINE=1
-base=4c86d83a8e597c783bd0d5505dab4b428e2acdbf
-head=4adba6818d3d3b6df86051d09ba933abd8005e76
+base=1582a6851b4ff3e0a63695878074acabbe5866c1
+head=f04f55d94f77bf1f667552b5feb9bcbec79e3675
 PYTHONPATH=tools python3 -c '
 import socket, sys, perf_receipt
 with socket.socket() as probe:
@@ -33,14 +34,17 @@ perf_receipt._free_port = lambda: 8888
 sys.exit(perf_receipt.main())' run \
   --base-bin "$BASE_BIN" --head-bin "$HEAD_BIN" --model "$MODEL" \
   --base-sha "$base" --head-sha "$head" --chip gb10 \
-  --checkpoint-id aakaashj/Qwen4-35B-A3B-EXL3-5.05bpw@ebf26df2c810d6ab4152787e0c1fdad787894739 \
-  --claim 'Accepting split EXL3 MTP projections with shared CUDA packing improves Qwen4 decode without changing greedy or seeded outputs.' \
+  --served-model Qwen4-35B-A3B-EXL3-5.05bpw \
+  --checkpoint-id aakaashj/Qwen4-35B-A3B-EXL3-5.05bpw@b1c8344a05564718abe9651296f5f94c9dcec5fe \
+  --claim 'Compare Qwen4 EXL3 split MTP with main on GB10 using automatic drafts and stock projections.' \
   --draft --check-draft --serve-arg=--backend --serve-arg=cuda \
   --serve-arg=--context --serve-arg=1048576 --serve-arg=--parallel --serve-arg=1 \
-  --serve-arg=--name --serve-arg=local-model --serve-arg=--no-update-check \
+  --serve-arg=--name --serve-arg=Qwen4-35B-A3B-EXL3-5.05bpw --serve-arg=--no-update-check \
   --out measured.json
 python3 tools/perf_receipt.py verify measured.json --expect-base "$base" --expect-head "$head"
 ```
+
+The [previous comparison](https://github.com/aakaash9/TensorFold/tree/5145da811f58d5f77bc8d30cbc48c30dad687fc9/docs/receipts/qwen4-exl3-mtp-gb10) used checkpoint revision `ebf26df2` and an earlier main.
 
 ## Earlier qualification
 
