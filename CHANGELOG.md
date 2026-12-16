@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- session recall: use the default count for a null or zero
+
 - fix(sidebar): show a failed source sync in the Assistant rows
 
 
