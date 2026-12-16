@@ -1,5 +1,6 @@
 // Run: jiti electron/agent/connector-retry.test.ts
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { fetchWithRetry, parseRetryAfter, shouldRetryStatus } from './connector-retry.ts'
 
 let passed = 0
@@ -182,6 +183,39 @@ const fixedRandom = () => 0 // deterministic backoff (no jitter)
   await assert.rejects(() => fetchWithRetry('https://x/api', {}, { fetchImpl: f, sleep: noWait, signal: ctrl.signal }))
   assert.equal(f.calls.length, 0, 'an already-aborted signal short-circuits before any fetch')
   ok('already-aborted signal short-circuits before fetching')
+}
+
+// ---- the default sleep detaches its abort listener when a wait completes or is aborted ----
+{
+  const ctrl = new AbortController()
+  const baseline = getEventListeners(ctrl.signal, 'abort').length
+  const f = scriptedFetch([fakeResponse(503), fakeResponse(503), fakeResponse(200)])
+  const res = await fetchWithRetry('https://x/api', {}, { fetchImpl: f, signal: ctrl.signal, baseDelayMs: 0, random: fixedRandom })
+  assert.equal(res.status, 200)
+  assert.equal(f.calls.length, 3)
+  assert.equal(getEventListeners(ctrl.signal, 'abort').length, baseline, 'completed waits leave no abort listeners')
+
+  const during = new AbortController()
+  const g = scriptedFetch([fakeResponse(503), fakeResponse(200)])
+  const started = Date.now()
+  const onRetry = () => queueMicrotask(() => during.abort())
+  await assert.rejects(
+    () => fetchWithRetry('https://x/api', {}, { fetchImpl: g, signal: during.signal, baseDelayMs: 60_000, random: fixedRandom, onRetry }),
+    (error: any) => error?.name === 'AbortError',
+  )
+  assert.equal(g.calls.length, 1, 'an abort during the wait stops further attempts')
+  assert.ok(Date.now() - started < 30_000, 'the aborted wait does not run out its timer')
+  assert.equal(getEventListeners(during.signal, 'abort').length, 0)
+
+  const before = new AbortController()
+  const h = scriptedFetch([fakeResponse(503), fakeResponse(200)])
+  await assert.rejects(
+    () => fetchWithRetry('https://x/api', {}, { fetchImpl: h, signal: before.signal, baseDelayMs: 0, random: fixedRandom, onRetry: () => before.abort() }),
+    (error: any) => error?.name === 'AbortError',
+  )
+  assert.equal(h.calls.length, 1, 'a signal aborted before the wait rejects without waiting or fetching again')
+  assert.equal(getEventListeners(before.signal, 'abort').length, 0)
+  ok('default sleep leaves no abort listeners after a completed, aborted or pre-aborted wait')
 }
 
 // ---- maxAttempts:1 disables retry entirely ----
