@@ -18,16 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop cluster-node systemd unit generation to quote WorkingDirectory paths safely.
 
-- Fixed desktop memory source validation to accept safe filenames containing double dots.
-
-- Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
-
-- Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
-
-
-
-
-
 - Fixed desktop address guard so public DNS hostnames starting with hex prefixes are not misclassified as IPv6 literals.
 
 
