@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- phone: accept only fc00::/7 IPv6 for Android wireless debugging (#9052)
+
 - tools/quality_receipt: require --pack for collect and fill subcommands (#9045)
 
 - tools/boxq/ek_parse: guard null or missing token_ids in gate() (#9041)
