@@ -16,7 +16,7 @@ var head: ?*Node = null;
 var next_ticket: u64 = 1;
 /// Tests only: called under the lock each time keepDriver is about to wait on a busy owner.
 pub var on_close_wait: ?*const fn () void = null;
-/// Completed temporary stages kept for the next upload in their driver and context (none in tests unless one sets it).
+/// Completed temporary stages kept for their driver and context; tests enable spares explicitly.
 pub const SpareLimits = struct { count: usize = 64, bytes: usize = 64 << 20 };
 var spare_limits: SpareLimits = if (builtin.is_test) .{ .count = 0, .bytes = 0 } else .{};
 var spares: ?*Node = null;
@@ -110,7 +110,7 @@ fn releaseTracked(n: *Node) void {
     unlock();
     n.destroy();
 }
-/// A completed temporary stage into the spares, its buffer and event kept and its charge still held; false if full.
+/// Keep a completed stage, its buffer, event and charge in the spares; false if full.
 fn keepSpare(n: *Node) bool {
     if (!n.reusable or n.data != .pinned or n.data.pinned.event == null) return false;
     const len = n.data.pinned.bytes.len;
@@ -230,7 +230,7 @@ pub fn keepDriver(d: *const Driver) bool {
     lock();
     defer unlock();
     while (true) {
-        // spares are complete, so they go first; a reaper close waits on may park one, so look again after each wait
+        // Drop completed spares first; reapers may park another while close waits, so check again after each wait.
         if (unlinkSpares(d, null, true)) |out| {
             unlock();
             releaseList(out);
@@ -248,11 +248,11 @@ pub fn keepDriver(d: *const Driver) bool {
             at = n.next;
         }
         if (!busy) return kept;
-        if (comptime builtin.is_test) if (on_close_wait) |hook| hook(); // the close fixture's signal: close is waiting
+        if (comptime builtin.is_test) if (on_close_wait) |hook| hook(); // Signal the waiting-close fixture.
         changed.wait(&mutex);
     }
 }
-/// A pinned buffer no wait proved free: quarantine counts it and frees it after a later wait on its stream succeeds.
+/// Quarantine pinned storage until a successful wait proves release safe.
 pub fn retainPinned(d: *const Driver, host: memory.HostBuffer, stream: streams.Stream) void {
     const n = newNode() catch {
         std.log.warn("copy source: {d} pinned bytes stay allocated: no quarantine node for them", .{host.bytes.len});
@@ -353,6 +353,27 @@ pub const Stage = struct {
     used: usize = 0,
     holder: ?*Node = null,
     reusable: bool = false,
+    /// A temporary upload the caller fills directly; abandon transfers its custody to stream completion.
+    pub fn temporary(d: *const Driver, len: usize) !Stage {
+        if (capture_scope.active(d, current_context)) return error.UnownedCaptureSource;
+        reap(d);
+        if (hasRetained(d, current_context)) try synchronizeContext(d);
+        if (takeSpare(d, len)) |n| {
+            const p = n.data.pinned;
+            n.data = .none;
+            return .{ .buf = .{ .d = d, .bytes = p.bytes }, .ev = .{ .d = d, .handle = p.event.? }, .holder = n, .used = len, .reusable = true };
+        }
+        var s: Stage = .{ .reusable = true };
+        errdefer s.deinit();
+        const room = if (spare_limits.count == 0) len else std.math.ceilPowerOfTwo(usize, len) catch len;
+        _ = s.take(d, room) catch |e| retry: {
+            if (e != error.CopySourceLimit or spareCount() == 0) return e;
+            dropSpares(d, current_context);
+            break :retry try s.take(d, room);
+        };
+        s.used = len;
+        return s;
+    }
     /// A different current context leaves the saved owner pending for retry or quarantine.
     pub fn wait(s: *Stage) !void {
         if (!s.pending) return;
@@ -503,40 +524,14 @@ pub fn enqueue(d: *const Driver, dst: u64, bytes: []const u8, stream: streams.St
 }
 fn asyncChunk(d: *const Driver, dst: u64, bytes: []const u8, stream: streams.Stream) @import("driver.zig").Error!void {
     if (bytes.len == 0) return;
-    if (capture_scope.active(d, current_context)) return error.UnownedCaptureSource;
-    reap(d);
-    if (hasRetained(d, current_context)) try synchronizeContext(d);
-    if (takeSpare(d, bytes.len)) |n| return reissue(n, d, dst, bytes, stream);
-    var s: Stage = .{};
+    var s = try Stage.temporary(d, bytes.len);
     defer s.deinit();
-    const room = if (spare_limits.count == 0) bytes.len else std.math.ceilPowerOfTwo(usize, bytes.len) catch bytes.len;
-    const buf = s.take(d, room) catch |e| retry: {
-        if (e != error.CopySourceLimit or spareCount() == 0) return e;
-        dropSpares(d, current_context); // a spare's bytes count against the bound: free them, then try once more
-        break :retry try s.take(d, room);
-    };
-    @memcpy(buf[0..bytes.len], bytes);
+    @memcpy(s.buf.?.bytes[0..bytes.len], bytes);
     s.copyRangeTo(.{ .d = d, .ptr = dst, .len = bytes.len }, 0, 0, bytes.len, stream) catch |e| {
         if (s.pending) s.retire(true);
         return e;
     };
-    s.reusable = true;
     s.abandon();
-}
-/// A spare's buffer and event for another copy, tracked again until completion; a failed call quarantines it.
-fn reissue(n: *Node, d: *const Driver, dst: u64, bytes: []const u8, stream: streams.Stream) @import("driver.zig").Error!void {
-    const p = &n.data.pinned;
-    @memcpy(p.bytes[0..bytes.len], bytes);
-    n.stream = stream.handle;
-    p.query = null;
-    errdefer {
-        n.failed = true;
-        publish(n);
-    }
-    try d.check(d.api.cuMemcpyHtoDAsync_v2(dst, p.bytes.ptr, bytes.len, stream.handle), "cuMemcpyHtoDAsync");
-    try d.check(d.api.cuEventRecord(p.event.?, stream.handle), "cuEventRecord");
-    p.query = d.api.cuEventQuery;
-    publish(n);
 }
 fn failed(d: *const Driver, context: abi.Context, stream: abi.Stream, all: bool, before: u64) void {
     lock();
