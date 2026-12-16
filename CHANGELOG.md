@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
+
 - Validated Hy4-flash `engram_pad_id` against vocabulary and `u32` bounds before narrowing.
 
 - **Inkling 2 Mini `.tffp6` shard support (P0 HF#1):** Adds native TFQ6 (`.tffp6`) MoE shard loading, shard-set validation, and Metal/CUDA contracts so `Inkling-2-Mini-TFQ-4.50` loads cleanly without requiring `w13_weight`.
