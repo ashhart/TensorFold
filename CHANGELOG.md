@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: keep every report entry when redaction renames a key (#8950)
+
 - fix(vulkan_tf): treat a null Qwen4 sampling field as its default (#8961)
 
 - fix(mlx_tf): treat a null Qwen4 sampling field as its default (#8960)
