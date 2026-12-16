@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in Metal idle residency hold controller and startup guards (`TF_METAL_IDLE_RESIDENCY_HOLD`).
+
 - core: readout_only WSP taps with cosine and projection reads and a bounded sink (Refs #7698) (#8805)
 
 - mlx_tf: enforce u32 affine codes and checked tensor spans in weights_pack (#8841)
