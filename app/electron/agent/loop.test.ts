@@ -97,11 +97,16 @@ console.log('loop prompt tests:')
     /network shell/i,
     'Suggest mode still asks for SSH commands',
   )
-  assert.match(
-    toolApprovalReasonForMode('run_command', { command: 'cat id_rsa' }, 'auto')!,
-    /credential|secret/i,
-    'Full access still asks before credential reads',
-  )
+  for (const command of [
+    'cat id_rsa', 'true && cat id_rsa', '(cat token.txt)', 'sort .npmrc',
+    'cut -c1- credentials', 'echo hi\ncat id_rsa', 'ln -s id_rsa copy.txt',
+  ]) {
+    assert.match(
+      toolApprovalReasonForMode('run_command', { command }, 'auto')!,
+      /credential|secret/i,
+      `Full access still asks before credential reads: ${command}`,
+    )
+  }
   assert.match(
     toolApprovalReasonForMode('message_compose', { text: 'hello' }, 'auto')!,
     /message/i,
