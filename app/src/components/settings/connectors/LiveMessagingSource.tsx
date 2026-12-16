@@ -44,6 +44,9 @@ export function LiveMessagingSource({ brand, value, persistedValue, edit, save, 
   const scopeError = messagingChannelScopeError(value.channels)
   const entries = messagingChannelEntries(value.channels)
   const selected = new Set(entries.map((entry) => entry.toLowerCase()))
+  // Rows read "#name", so a typed leading # and surrounding spaces must not hide the channel being searched for.
+  const needle = filter.trim().replace(/^#/, '').toLowerCase()
+  const shown = (channel: MessagingChannelChoice) => `${channel.name} ${channel.detail ?? ''} ${channel.id}`.toLowerCase().includes(needle)
   const change = (patch: Partial<LiveMessagingSourceValue>, tokenChanged = false) => {
     persistence.edited()
     actions.invalidate(!tokenChanged)
@@ -74,7 +77,7 @@ export function LiveMessagingSource({ brand, value, persistedValue, edit, save, 
       {channels && <div className="rounded-lg border border-line bg-card-2 p-2.5">
         <Input aria-label={tx("Filter {value0} channels", { value0: service })} value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={tx("Find a channel")} className="mb-2 h-8" />
         <div className="max-h-52 space-y-1 overflow-y-auto">
-          {channels.filter((channel) => `${channel.name} ${channel.detail ?? ''} ${channel.id}`.toLowerCase().includes(filter.toLowerCase())).map((channel) => <label key={channel.id} className="flex cursor-pointer items-start gap-2 rounded-md px-1 py-1.5 text-[13px] text-ink-2">
+          {channels.filter(shown).map((channel) => <label key={channel.id} className="flex cursor-pointer items-start gap-2 rounded-md px-1 py-1.5 text-[13px] text-ink-2">
             <input type="checkbox" disabled={busy} checked={selected.has('*') || selected.has(channel.id.toLowerCase()) || selected.has(channel.name.toLowerCase())} onChange={(event) => {
               const next = selected.has('*') ? channels.map((item) => item.id).filter((id) => id !== channel.id) : entries.filter((entry) => entry.toLowerCase() !== channel.id.toLowerCase() && entry.toLowerCase() !== channel.name.toLowerCase())
               if (event.target.checked && !selected.has('*')) next.push(channel.id)
@@ -83,7 +86,7 @@ export function LiveMessagingSource({ brand, value, persistedValue, edit, save, 
             <span className="min-w-0 break-words">#{channel.name}<span className="block text-[12px] text-ink-3">{channel.detail ? `${channel.detail} · ` : ''}{channel.id}</span></span>
           </label>)}
           {!channels.length && <p className="p-1 text-[13px] text-ink-3">{tx("Invite the bot to a channel and check its permissions before refreshing.")}</p>}
-          {!!channels.length && !channels.some((channel) => `${channel.name} ${channel.detail ?? ''} ${channel.id}`.toLowerCase().includes(filter.toLowerCase())) && <p className="p-1 text-[13px] text-ink-3">{tx("No channels match this filter.")}</p>}
+          {!!channels.length && !channels.some(shown) && <p className="p-1 text-[13px] text-ink-3">{tx("No channels match this filter.")}</p>}
         </div>
       </div>}
       <details className="text-[13px] text-ink-3"><summary className="cursor-pointer">{tx("Optional channel guidance")}</summary><Input aria-label={tx("{value0} channel guidance", { value0: service })} className="mt-2" value={value.channelPrompt ?? ''} disabled={busy} onChange={(event) => editDetails({ channelPrompt: event.target.value })} placeholder={tx("Guidance used only for this connection")} /></details>
