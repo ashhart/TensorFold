@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(thread-panel): disable the OMP engine option for bot
+
 - fix(assistant): keep message counts on attention rows
 
 - web: refuse true and fractions as a Myelin Hive kernel id
