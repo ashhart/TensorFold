@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: refuse non-finite logprobs before JSON serialization (#9636).
+
 - threads: a run that fails before the agent loop settles as failed (#9659).
 
 - rooms: start the ticket an ASSIGN names when its title contains another (#9658).
