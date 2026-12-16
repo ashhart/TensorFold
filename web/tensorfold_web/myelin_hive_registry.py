@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import threading
 import time
 from collections.abc import Iterable
@@ -14,6 +15,18 @@ from fastapi import FastAPI, Request          # module level: the routes' annota
 from fastapi.responses import JSONResponse
 
 from .myelin_hive import SCHEMA, normalize_backend, normalize_chip, pinned_keys, verify_pckg, vote_message
+
+
+def _gain(g: dict[str, Any]) -> float | None:
+    """A genome's proof gain as a finite number; None for null, text, a bool, 1e400 or NaN."""
+    v = (g.get("proof") or {}).get("gain_pct", 0.0)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
 
 
 class HiveRegistryStore:
@@ -67,7 +80,7 @@ class HiveRegistryStore:
             items = [g for g in items if str((g.get("target") or {}).get("arch") or "").lower() == al]
         if bn:
             items = [g for g in items if normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) == bn]
-        items.sort(key=lambda g: float((g.get("proof") or {}).get("gain_pct", 0.0)), reverse=True)
+        items.sort(key=lambda g: _gain(g) or 0.0, reverse=True)   # a stored gain that is no number sorts as none
         return items
 
     def stats(self) -> dict[str, Any]:
@@ -85,6 +98,8 @@ class HiveRegistryStore:
         ok, why = verify_pckg(pckg, self._publishers, self._crypto())
         if not ok:
             return 400, {"ok": False, "error": why}
+        if _gain(pckg) is None:
+            return 400, {"ok": False, "error": "proof.gain_pct must be a finite number"}
         gid = str(pckg["genome_id"])
         pub = str(pckg["publisher_pubkey"]).lower()
         with self._lock:
