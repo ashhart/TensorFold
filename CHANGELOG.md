@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: label a run of patches as patches, not as its first file (#9082)
+
 
 
 - mlx_tf: guard vision tensor alignment and bf16 upload byte overflow (#9078)
