@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Eliminated duplicated Qwen4 CUDA expert activation scratch allocation (Fixes #6571).
+
 - Added opt-in Qwen4 deferred DeltaNet verify and kept-row replay foundation.
 
 - **Qwen4 barrier-free HC & in-frame MTP foundation (`qwen4-godmode` slice):** Adds modular `<=600L` barrier-free HC encoder and in-frame MTP helpers with `test-qwen4-inframe-mtp-host` coverage and zero default serving changes.
