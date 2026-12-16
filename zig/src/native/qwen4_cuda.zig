@@ -132,7 +132,7 @@ const P = struct {
         if (j.precision != null) {
             std.log.info("Clef-2 BF16 full-record CUDA", .{});
         }
-        adapter.joint = .{ .ptr = j, .info = .{ .max_rows = @intCast(b.rows), .max_questions = @intCast(b.questions), .max_options = @intCast(b.options) }, .open = Joint.begin, .consume = Joint.consume, .finish = Joint.finish, .close = Joint.release, .deinit = Joint.deinit };
+        adapter.joint = .{ .ptr = j, .info = .{ .max_rows = @intCast(b.rows), .max_questions = @intCast(b.questions), .max_options = @intCast(b.options) }, .lends_rows = j.precision != null, .open = Joint.begin, .consume = Joint.consume, .finish = Joint.finish, .close = Joint.release, .deinit = Joint.deinit };
     }
     pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
         if (c.experts > 0) {
