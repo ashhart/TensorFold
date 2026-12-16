@@ -16,16 +16,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- tools/exl3_quant: drop an earlier conversion's shards from
-
-- tools: evidence_index keeps stdout JSON-only without --output
-
-- fix(google): show why a reviewed Google action failed
-
-
-
-- fix(thread): explain message edits the host always refuses
-
 - tools/bench_cache_pool: guard reply shapes, integer token
 
 - tools/bench_cache_agents: guard History deltas, stream
