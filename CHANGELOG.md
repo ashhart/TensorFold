@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a dropped plan step is not counted as open or unfinished work (#8755)
+
 
 
 - app: stop Controller capture after its prompt is cancelled (#8751)
