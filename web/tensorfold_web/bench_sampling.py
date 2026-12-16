@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import math
 import statistics
 import threading
@@ -14,6 +15,48 @@ import psutil
 
 from . import bench, power
 from .engine import parse_metrics
+
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds 128 levels")
+        elif char in "]}":
+            depth -= 1
+
+
+def _json_object(content: bytes) -> dict:
+    try:
+        text = content.decode(json.detect_encoding(content))
+        _check_json_depth(text)
+        value = json.loads(text)
+        return value if isinstance(value, dict) else {}
+    except (ValueError, UnicodeError):
+        return {}
+
+
+def _memory_bytes(value: object) -> int | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        return int(value) if math.isfinite(value) and value >= 1 else None
+    except OverflowError:
+        return None
 
 
 class Sampler:
@@ -149,19 +192,23 @@ def engine_memory(client: httpx.Client, base: str, headers: dict) -> int | None:
 
     try:
         r = client.get(base + "/health", headers=headers)
-        mem = (r.json() or {}).get("memory") or {} if r.status_code == 200 else {}
-        for k in ("peak", "active", "footprint"):
-            if isinstance(mem.get(k), (int, float)) and mem[k] > 0:
-                return int(mem[k])
+        mem = _json_object(r.content).get("memory") if r.status_code == 200 else None
+        if isinstance(mem, dict):
+            for k in ("peak", "active", "footprint"):
+                value = _memory_bytes(mem.get(k))
+                if value is not None:
+                    return value
         r = client.get(base + "/metrics", headers=headers)
         if r.status_code == 200:
-            v = parse_metrics(r.text).get("process_footprint_bytes")
-            if v:
-                return int(v)
+            value = _memory_bytes(parse_metrics(r.text).get("process_footprint_bytes"))
+            if value is not None:
+                return value
         r = client.get(base + "/api/ps", headers=headers)          # Ollama: the loaded models and their size
         if r.status_code == 200:
-            sizes = [m.get("size") for m in (r.json() or {}).get("models") or [] if isinstance(m.get("size"), int)]
-            return sum(sizes) or None
+            models = _json_object(r.content).get("models")
+            if isinstance(models, list):
+                sizes = [_memory_bytes(m.get("size")) for m in models if isinstance(m, dict)]
+                return sum(size for size in sizes if size is not None) or None
     except (httpx.HTTPError, ValueError, AttributeError):
         return None
     return None
