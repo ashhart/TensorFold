@@ -28,10 +28,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(vulkan_tf): preserve NaN payloads in image BF16 conversion (#8793)
 
-- fix(mlx_tf): validate rope_scaling numerics and clamp EOS slice bounds (#8792)
-
-- app: a refused update check no longer stays on "Checking" (#8791)
-
 - **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
 
 - fix(vulkan_tf): require vision biases to hold the length the encoder reads (#8775)
