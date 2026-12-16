@@ -42,49 +42,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep leading decimals in Command Centre brief lines (#9067)
 
-- app: keep engine variables edited while a save is in flight (#8973)
-
-
-
-
-
-
-
-
-
-
-
-- tools: keep the end of long sandbox output for the model (#8951)
-
-- tools: keep every report entry when redaction renames a key (#8950)
-
 - app: preserve escaped line endings in highlighted strings (#9071)
 
 - app: keep settings changed while a Telegram poll runs (#9070)
 
 - app: label the chat summary quick action as Summarize (#9069)
-
-- app: keep the edited-files review closed after its diff loads (#8972)
-
-- app: carry download estimates into the next unit instead of 60 (#8971)
-
-- app: follow a durable job's current thread in the work activity list (#8970)
-
-- app: mark refused and failed room delegations as failed (#8969)
-
-- app: show the OpenCode mark for OpenCode server providers (#8968)
-
-- app: take a file badge's extension from the file name (#8967)
-
-- app: leave an open thread or room when archiving its project (#8966)
-
-- tools: fail an untimed XPU context run instead of crashing (#8955)
-
-- tools: keep the unrecovered-deletion reason in living-weights receipts (#8954)
-
-- tools: refuse password-only and empty credentials in living-weights URLs (#8953)
-
-- tools: compare the exact receipt's main plain cell with its partners (#8952)
 
 - app: restore a thread's title when the host refuses the rename (#9044)
 
