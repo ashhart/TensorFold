@@ -9,6 +9,51 @@ fn addLen(total: *usize, n: usize) error{OutOfMemory}!void {
     total.* = std.math.add(usize, total.*, n) catch return error.OutOfMemory;
 }
 
+fn lastSystemIndex(msgs: []const ChatMessage) ?usize {
+    var i = msgs.len;
+    while (i > 0) {
+        i -= 1;
+        if (std.mem.eql(u8, msgs[i].role, "system")) return i;
+    }
+    return null;
+}
+
+/// Where DeepSeek templates put system messages: V3/R1 join all, R1 distills keep the last, older ones inline.
+pub const DeepSeekSystem = enum { join, last, in_place };
+
+fn deepseekKeepsSystem(self: *const Tokenizer, msg: ChatMessage, i: usize, last_system: ?usize) bool {
+    if (!std.mem.eql(u8, msg.role, "system")) return false;
+    return switch (self.deepseek_system) {
+        .join => true,
+        .last => i == last_system,
+        .in_place => false,
+    };
+}
+
+/// The policy of the chat template (chat_template.jinja, else tokenizer_config.json); in place when there is none.
+pub fn deepseekSystemPolicy(a: std.mem.Allocator, model_dir: []const u8) DeepSeekSystem {
+    return templateFilePolicy(a, model_dir, "chat_template.jinja") orelse
+        templateFilePolicy(a, model_dir, "tokenizer_config.json") orelse .in_place;
+}
+
+fn templateFilePolicy(a: std.mem.Allocator, model_dir: []const u8, name: []const u8) ?DeepSeekSystem {
+    const path = std.fs.path.join(a, &.{ model_dir, name }) catch return null;
+    defer a.free(path);
+    const raw = owner_mod.st.mapFile(a, path) catch return null;
+    defer owner_mod.st.unmapFile(raw);
+    if (!std.mem.endsWith(u8, name, ".json")) return templatePolicy(raw);
+    const parsed = std.json.parseFromSlice(std.json.Value, a, raw, .{}) catch return null;
+    defer parsed.deinit();
+    if (parsed.value != .object) return null;
+    const template = parsed.value.object.get("chat_template") orelse return null;
+    return if (template == .string) templatePolicy(template.string) else null;
+}
+
+fn templatePolicy(template: []const u8) DeepSeekSystem {
+    if (std.mem.indexOf(u8, template, "system_prompt = message['content']") != null) return .last;
+    return if (std.mem.indexOf(u8, template, "ns.system_prompt") != null) .join else .in_place;
+}
+
 fn chatStyleCapacity(
     self: *const Tokenizer,
     msgs: []const ChatMessage,
@@ -80,10 +125,20 @@ fn chatStyleCapacity(
         },
         .deepseek => {
             try addLen(&total, "<\xEF\xBD\x9Cbegin\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>".len);
+            const last_system = lastSystemIndex(msgs);
+            var systems: usize = 0;
+            for (msgs, 0..) |msg, i| {
+                if (!deepseekKeepsSystem(self, msg, i, last_system)) continue;
+                if (systems > 0) try addLen(&total, "\n\n".len);
+                systems += 1;
+                try addLen(&total, msg.content.len);
+            }
             for (msgs) |msg| {
                 if (std.mem.eql(u8, msg.role, "system")) {
-                    try addLen(&total, msg.content.len);
-                    try addLen(&total, "\n\n".len);
+                    if (self.deepseek_system == .in_place) {
+                        try addLen(&total, msg.content.len);
+                        try addLen(&total, "\n\n".len);
+                    }
                 } else if (std.mem.eql(u8, msg.role, "user")) {
                     try addLen(&total, "<\xEF\xBD\x9CUser\xEF\xBD\x9C>".len);
                     try addLen(&total, msg.content.len);
@@ -226,8 +281,18 @@ pub const Methods = struct {
             },
             .deepseek => {
                 try out.appendSlice(a, "<\xEF\xBD\x9Cbegin\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>");
+                // V3/R1 and distill templates put one system prompt right after BOS, nothing before the first turn
+                const last_system = lastSystemIndex(msgs);
+                var systems: usize = 0;
+                for (msgs, 0..) |msg, i| {
+                    if (!deepseekKeepsSystem(self, msg, i, last_system)) continue;
+                    if (systems > 0) try out.appendSlice(a, "\n\n");
+                    systems += 1;
+                    try out.appendSlice(a, msg.content);
+                }
                 for (msgs) |msg| {
                     if (std.mem.eql(u8, msg.role, "system")) {
+                        if (self.deepseek_system != .in_place) continue;
                         try out.appendSlice(a, msg.content);
                         try out.appendSlice(a, "\n\n");
                     } else if (std.mem.eql(u8, msg.role, "user")) {
