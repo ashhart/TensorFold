@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: keep a Watch task running when only a notice is awaiting (#9703).
+
 - main: do not post a room seat's streamed tokens to webhooks (#9700).
 
 - main: let a raised local model threshold apply above 24k (#9699).
