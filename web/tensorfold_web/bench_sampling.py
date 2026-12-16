@@ -168,7 +168,12 @@ def engine_memory(client: httpx.Client, base: str, headers: dict) -> int | None:
 
 
 def _valid_rate(x: object) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    try:
+        return math.isfinite(x) and x > 0
+    except OverflowError:
+        return False
 
 
 def _modes_confirmed(a: dict, b: dict) -> bool:
