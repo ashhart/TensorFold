@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_evidence: validate full token_sha against token_sha256 (#9090)
+
+- tools/bench_agent_compare: guard truncated token_exact and huge int seconds (#9089)
+
 - fix(vulkan_tf): convert timestamps below the first tick without trapping (#9088)
 
 - fix(vulkan_tf): bound the memory heap and type scans by their arrays (#9087)
