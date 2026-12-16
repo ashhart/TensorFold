@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed vulkan_tf GPU memory type loops, flush/invalidate alignment, and transfer span bounds against overflow.
+
 - Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
 
 - **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
