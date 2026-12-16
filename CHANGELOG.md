@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/exl3_quant: drop an earlier conversion's shards from
+
 - tools: evidence_index keeps stdout JSON-only without --output
 
 - fix(google): show why a reviewed Google action failed
