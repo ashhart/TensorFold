@@ -16,6 +16,8 @@ pub fn Gpu(comptime C: type) type {
     const Activation = core.hc_activation_cuda_adapter(core.hc_activation, C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
     const Hc = @import("cuda_hc.zig").Kernels(C);
+    const WideHc = @import("cuda_prefill_hc.zig").Adapter(C);
+    const Prompt = @import("cuda_prompt.zig").Kernels(C);
     const Gdn = @import("cuda_gdn.zig").Kernels(C);
     const Attention = @import("cuda_attention.zig").Kernels(C);
     const Ple = @import("cuda_ple.zig").Kernels(C);
@@ -43,6 +45,9 @@ pub fn Gpu(comptime C: type) type {
         hcn_k256: ?C.Function = null,
         hcn_downact: ?C.Function = null,
         gdn: ?Gdn = null,
+        prompt: ?Prompt = null,
+        last_state_only: bool = false,
+
         attention: ?Attention = null,
         lexical: ?Ple = null,
         /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
@@ -110,6 +115,13 @@ pub fn Gpu(comptime C: type) type {
             if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
             return SafetensorsMoe.bytes(reader, c, rows, p);
         }
+        pub fn loadPrompt(g: *Self) !void {
+            if (SafetensorsMoe == void or g.prompt != null) return error.Qwen4PromptFormat;
+            g.prompt = try Prompt.load(g);
+        }
+        pub fn supportsLastStateOnly(g: *const Self) bool {
+            return g.prompt != null and g.c.quant.mode == .fp8_block;
+        }
         pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
             if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
             g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, p);
@@ -144,6 +156,7 @@ pub fn Gpu(comptime C: type) type {
         }
         fn drop(g: *Self) void {
             g.backend.checkHealthy() catch @panic("CUDA completion unproved; owner retained");
+            if (g.prompt) |*k| k.unload();
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
@@ -215,10 +228,25 @@ pub fn Gpu(comptime C: type) type {
             const exl3 = if (g.exl3) |*v| v else return false;
             return exl3.projectPair(g.backend.stream, a, b, x, ya, yb);
         }
+        pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
+            if (!g.last_state_only) return false;
+            const prompt = if (g.prompt) |*k| k else return error.Qwen4PromptFormat;
+            var col: usize = 0;
+            for (matrices) |w| {
+                try prompt.encode(g.backend, w, x, out, col);
+                col += @intCast(w.params.n);
+            }
+            if (col != out.width) return error.Qwen4ProjectionShape;
+            return true;
+        }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
+            if (g.last_state_only) {
+                const prompt = if (g.prompt) |*k| k else return error.Qwen4PromptFormat;
+                return prompt.encode(g.backend, w, x, y, 0);
+            }
             if (Exl3 != void and w.exl3_halves != 0) {
                 const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
                 return exl3.project(g.backend.stream, w, x, y);
@@ -230,7 +258,7 @@ pub fn Gpu(comptime C: type) type {
             return w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
         }
         pub fn canHcnDownAct(g: *const Self, w: Model.Matrix, normed: Tensor, streams: usize) bool {
-            return g.hcn_downact != null and streams == 4 and normed.rows > 0 and normed.rows <= projection_rows and
+            return !g.last_state_only and g.hcn_downact != null and streams == 4 and normed.rows > 0 and normed.rows <= projection_rows and
                 normed.kind == .bf16 and normed.width == 8192 and w.params.n == 256 and w.params.k == 8192 and hcnWeight(w);
         }
         pub fn hcnDownAct(g: *Self, w: Model.Matrix, normed: Tensor, low: Tensor) !void {
@@ -242,7 +270,7 @@ pub fn Gpu(comptime C: type) type {
             try C.launch.launch(g.hcn_downact.?, .{ .grid = .{ .x = 256, .y = @intCast(low.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
         }
         pub fn canHcnUpMix(g: *const Self, w: Model.Matrix, low: Tensor, normed: Tensor, streams: usize) bool {
-            return g.hcn_k256 != null and streams == 4 and low.rows > 0 and low.rows <= projection_rows and
+            return !g.last_state_only and g.hcn_k256 != null and streams == 4 and low.rows > 0 and low.rows <= projection_rows and
                 low.kind == .bf16 and low.width == 256 and normed.kind == .bf16 and normed.rows == low.rows and normed.width == 8192 and
                 w.params.k == 256 and w.params.n == 8192 and hcnWeight(w);
         }
@@ -277,21 +305,26 @@ pub fn Gpu(comptime C: type) type {
             try g.projection.?.encodeArgmax(g.backend.stream, p, xv, wv, try view(Projection.View, &parts), ov);
         }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
+            if (g.last_state_only) return WideHc.hcNorm(g, n, x, sums, y, eps);
             if (!n.prepared) return error.Qwen4NormNotPrepared;
             const p: @import("hc_layout.zig").Call = .{ .rows = x.rows, .eps = eps };
             try g.hc.?.encode(g.backend.stream, .sum, p, &.{ try view(Hc.View, &x), try view(Hc.View, &sums) });
             try g.hc.?.encode(g.backend.stream, .norm, p, &.{ try view(Hc.View, &x), try view(Hc.View, &sums), raw(Hc.View, &n.buffer), try view(Hc.View, &y) });
         }
         pub fn hcActivation(g: *Self, x: Tensor, y: Tensor, streams: usize, injection: bool) !void {
+            if (g.last_state_only) return WideHc.hcActivation(g, x, y, streams, injection);
             try g.activation.?.encode(g.backend.stream, .{ .rows = @intCast(x.rows), .cols = @intCast(x.width), .streams = @intCast(streams), .injection = @intFromBool(injection) }, try view(Activation.View, &x), try view(Activation.View, &y));
         }
         pub fn hcMix(g: *Self, up: Tensor, x: Tensor, y: Tensor, sums: Tensor) !void {
+            if (g.last_state_only) return WideHc.hcMix(g, up, x, y, sums);
             try g.hc.?.encode(g.backend.stream, .mix, .{ .rows = x.rows }, &.{ try view(Hc.View, &up), try view(Hc.View, &x), try view(Hc.View, &y), try view(Hc.View, &sums) });
         }
         pub fn writeback(g: *Self, x: Tensor, branch: Tensor, injection: Tensor, y: Tensor) !void {
+            if (g.last_state_only) return WideHc.writeback(g, x, branch, injection, y);
             try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(x.rows), .hidden = @intCast(g.c.hidden), .streams = @intCast(g.c.streams), .op = .branch, .round_mid = g.rounding }, .{ try view(Pointwise.View, &x), try view(Pointwise.View, &branch), try view(Pointwise.View, &injection), try view(Pointwise.View, &y) });
         }
         pub fn swiglu(g: *Self, gate: Tensor, up: Tensor, y: Tensor) !void {
+            if (g.last_state_only) return WideHc.swiglu(g, gate, up, y);
             try g.hc.?.encode(g.backend.stream, .act, .{ .rows = gate.rows, .width = gate.width }, &.{ try view(Hc.View, &gate), try view(Hc.View, &up), try view(Hc.View, &y) });
         }
         fn range(g: *Self, b: C.DeviceBuffer, offset: usize, len: usize) !core.weight_only.Range {
@@ -310,8 +343,9 @@ pub fn Gpu(comptime C: type) type {
             const cs = try state.current(l.conv);
             const input = try state.current(l.recurrent);
             const out = try state.rowSpan(l.recurrent);
-            const p: @import("cuda_gdn.zig").Params = .{ .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };
-            try g.gdn.?.encode(g.backend.stream, p, .{
+            const p: @import("cuda_gdn.zig").Params = .{ .final_only = g.last_state_only, .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };
+            const gd = if (g.last_state_only) &g.prompt.?.gdn else &g.gdn.?;
+            try gd.encode(g.backend.stream, p, .{
                 try g.range(x.buffer, x.offset, try x.bytes()),          try g.range(cs.buffer, cs.offset, cs.len),    try g.range(w.conv, 0, w.conv.len),               try g.range(input.buffer, input.offset, input.len),
                 try g.range(w.alog, 0, w.alog.len),                      try g.range(w.dt, 0, w.dt.len),               try g.range(w.norm.buffer, 0, w.norm.buffer.len), try g.range(y.buffer, y.offset, try y.bytes()),
                 try g.range(sums.buffer, sums.offset, try sums.bytes()), try g.range(out.buffer, out.offset, out.len),
@@ -385,6 +419,7 @@ pub fn Gpu(comptime C: type) type {
                 try g.note(layer, "self_attn", "parts_denominator", views[19], x.rows, g.c.heads * z.chunks, .f32, 0);
                 try g.note(layer, "self_attn", "attention", views[20], x.rows, y.width, .bf16, 0);
             }
+            if (g.last_state_only) return WideHc.outputGate(g, views[20], x, &w.qn.buffer, y);
             try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(x.rows), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ .{ .buffer = views[20].buffer, .offset = views[20].offset, .len = views[20].len }, try view(Pointwise.View, &x), raw(Pointwise.View, &w.qn.buffer), try view(Pointwise.View, &y) });
         }
         pub fn ple(g: *Self, scratch: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {
@@ -403,6 +438,7 @@ pub fn Gpu(comptime C: type) type {
             views[10] = try view(Ple.View, &cin);
             views[9] = .{ .buffer = &buffers[9], .offset = tail.offset, .len = tail.len };
             views[11] = .{ .buffer = &buffers[11], .offset = kept.offset, .len = kept.len };
+            if (g.last_state_only) return g.lexical.?.encodePrompt(g.backend, h.rows, views, state.layout.state_bytes);
             try g.lexical.?.encode(g.backend, h.rows, views, state.layout.state_bytes);
         }
     };
