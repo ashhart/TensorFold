@@ -408,7 +408,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             var problem: cfg.Problem = .{};
             // Target verify only (fused greedy too); a multirow prefill or drafter pass can share these dimensions.
             const scoped = E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "setVerifyProjection");
-            if (scoped) l.e.gpu.setVerifyProjection(count >= 2 and count <= 8);
+            if (scoped) l.e.gpu.setVerifyProjection(count >= 2 and count <= 16);
             defer if (scoped) l.e.gpu.setVerifyProjection(false);
             var used_fused = false;
             if (comptime @hasField(D, "output")) {

@@ -79,15 +79,18 @@ fn checkRows(gpu: check.Gpu, stream: cuda.Stream, k: *const api.Kernels, strict:
         2 => "tf_qwen4_fast_bf16_k512_m2",
         3, 4 => "tf_qwen4_fast_bf16_k512_m4",
         5...8 => "tf_qwen4_fast_bf16_k512_m8",
+        9...16 => "tf_qwen4_fast_bf16_k512_m16",
         else => unreachable,
     };
     const n: usize = @intCast(p.n);
     const len = (try wo.validate(p)).out;
-    var out = try cuda.DeviceBuffer.alloc(gpu.d, len);
+    // Back padded M16 slots outside the view, so a bad store to a repeated row fails even when live logits match.
+    const capacity = if (p.rows >= 9) 16 * n * 2 else len;
+    var out = try cuda.DeviceBuffer.alloc(gpu.d, capacity);
     defer out.free();
     const scalar = try gpu.gpa.alloc(u8, len);
     defer gpu.gpa.free(scalar);
-    const got = try gpu.gpa.alloc(u8, len);
+    const got = try gpu.gpa.alloc(u8, capacity);
     defer gpu.gpa.free(got);
     const y: api.View = .{ .buffer = &out, .len = len };
     const none: api.View = .{ .buffer = x.buffer, .len = 0 };
@@ -105,14 +108,16 @@ fn checkRows(gpu: check.Gpu, stream: cuda.Stream, k: *const api.Kernels, strict:
     try ObservedCuda.require(k.module, symbol, "verify-auto");
     try stream.synchronize();
     try out.download(0, got);
-    try compare("verify-auto", n, scalar, got);
+    try compare("verify-auto", n, scalar, got[0..len]);
+    try check.expect(std.mem.allEqual(u8, got[len..], 0xaa), "verify-auto wrote padded rows", .{});
 
     try out.fill8(0xff, stream.handle);
     try strict.encodeVerify(stream, p, x, w, none, none, y);
     try ObservedCuda.require(strict.module, symbol, "explicit-fast");
     try stream.synchronize();
     try out.download(0, got);
-    try compare("explicit-fast", n, scalar, got);
+    try compare("explicit-fast", n, scalar, got[0..len]);
+    try check.expect(std.mem.allEqual(u8, got[len..], 0xff), "explicit-fast wrote padded rows", .{});
 }
 
 pub fn run(gpu: check.Gpu) !void {
@@ -123,15 +128,17 @@ pub fn run(gpu: check.Gpu) !void {
     var k = try api.Kernels.loadWithOptions(gpu.d, image, false, .{ .fast = null });
     defer k.close(stream) catch {};
     try check.expect(try k.prepareBf16Decode(), "qwen4-fast-verify BF16 decode unavailable", .{});
-    try check.expect(k.verifyFastReady(), "qwen4-fast-verify missing fast verify kernels", .{});
+    try check.expect(k.verifyFastReady() and k.verifyM16Ready(), "qwen4-fast-verify missing fast verify kernels", .{});
     var strict = try api.Kernels.loadWithOptions(gpu.d, image, false, .{ .fast = true });
     defer strict.close(stream) catch {};
 
     var prng = std.Random.DefaultPrng.init(0x35b_a3b);
     const rng = prng.random();
+    // Preserve the original M2..8 inputs and weights across all shapes.
+    var extra = std.Random.DefaultPrng.init(0x35b_a3b_16);
     var checked: usize = 0;
     for (shapes) |shape| {
-        var p: wo.Params = .{ .rows = 8, .n = shape.n, .k = shape.k, .format = .bf16, .group = 64, .scale_kind = .bf16 };
+        var p: wo.Params = .{ .rows = 16, .n = shape.n, .k = shape.k, .format = .bf16, .group = 64, .scale_kind = .bf16 };
         errdefer std.debug.print("FAIL qwen4-fast-verify N={d} K={d}\n", .{ shape.n, shape.k });
         const sizes = try wo.validate(p);
         var w = try cuda.DeviceBuffer.alloc(gpu.d, sizes.weight);
@@ -139,19 +146,20 @@ pub fn run(gpu: check.Gpu) !void {
         try uploadWeights(gpu.gpa, w, rng);
         const x = try gpu.gpa.alloc(u8, sizes.x);
         defer gpu.gpa.free(x);
-        fill(x, rng);
-        const stride = sizes.x / 8;
-        for (0..8) |row| std.mem.writeInt(u16, x[row * stride ..][0..2], 0x3f80 + @as(u16, @intCast(row)), .little);
+        const stride = sizes.x / 16;
+        fill(x[0 .. 8 * stride], rng);
+        fill(x[8 * stride ..], extra.random());
+        for (0..16) |row| std.mem.writeInt(u16, x[row * stride ..][0..2], 0x3f80 + @as(u16, @intCast(row)), .little);
         var dx = try cuda.DeviceBuffer.fromHost(gpu.d, x);
         defer dx.free();
-        for (2..9) |m| {
+        for (2..17) |m| {
             errdefer std.debug.print("FAIL qwen4-fast-verify M={d}\n", .{m});
             p.rows = @intCast(m);
             try checkRows(gpu, stream, &k, &strict, p, .{ .buffer = &dx, .len = stride * m }, .{ .buffer = &w, .len = w.len });
             checked += 1;
         }
-        std.debug.print("RESULT qwen4-fast-verify N={d} K={d} M=2..8 scalar=verify-auto=explicit-fast BF16 byte-exact\n", .{ p.n, p.k });
+        std.debug.print("RESULT qwen4-fast-verify N={d} K={d} M=2..16 scalar=verify-auto=explicit-fast BF16 byte-exact\n", .{ p.n, p.k });
     }
-    try check.expect(checked == 84, "qwen4-fast-verify expected 84 cases, got {d}", .{checked});
-    check.pass("qwen4-fast-verify {d} cases, {d} shapes including full head logits, m2/m4/m8 launches checked", .{ checked, shapes.len });
+    try check.expect(checked == 180, "qwen4-fast-verify expected 180 cases, got {d}", .{checked});
+    check.pass("qwen4-fast-verify {d} cases, {d} shapes including full head logits, m2/m4/m8/m16 launches checked", .{ checked, shapes.len });
 }

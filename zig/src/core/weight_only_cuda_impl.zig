@@ -142,7 +142,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 }
                 return out;
             }
-            // These are the first five FastKinds. Publish complete groups only.
+            // These are the first six FastKinds. Publish complete groups only.
             const decode_kinds = [_]wo.FastKind{ .bf16_k512_m1_n2, .bf16_k512_m1 };
             const verify_kinds = [_]wo.FastKind{ .bf16_k512_m2, .bf16_k512_m4, .bf16_k512_m8 };
             fn resolveGroup(k: *Kernels, comptime kinds: []const wo.FastKind) !bool {
@@ -156,14 +156,18 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 return true;
             }
             pub fn verifyFastReady(k: *const Kernels) bool {
-                return k.auto_bf16 == .ready and k.fast_count == decode_kinds.len + verify_kinds.len;
+                return k.auto_bf16 == .ready and k.fast_count >= decode_kinds.len + verify_kinds.len;
+            }
+            pub fn verifyM16Ready(k: *const Kernels) bool {
+                return k.auto_bf16 == .ready and k.fast_count > @backingInt(wo.FastKind.bf16_k512_m16);
             }
             /// Missing verifier symbols leave the original M=1 path usable.
             pub fn prepareBf16Decode(k: *Kernels) !bool {
                 if (k.auto_bf16 != .pending) return false;
                 k.auto_bf16 = .off;
                 if (!try k.resolveGroup(&decode_kinds)) return false;
-                _ = try k.resolveGroup(&verify_kinds);
+                // An older image may supply M2/M4/M8 without M16.
+                if (try k.resolveGroup(&verify_kinds)) _ = try k.resolveGroup(&.{.bf16_k512_m16});
                 k.auto_bf16 = .ready;
                 return true;
             }
@@ -349,7 +353,12 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             }
             /// Only target verification uses the K512 plans; same-shape prefills and drafter calls use encode.
             pub fn encodeVerify(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
-                if (k.verifyFastReady() and p.format == .bf16 and p.rows >= 2 and p.rows <= 8 and p.k >= 512)
+                const ready = switch (p.rows) {
+                    2...8 => k.verifyFastReady(),
+                    9...16 => k.verifyM16Ready(),
+                    else => false,
+                };
+                if (ready and p.format == .bf16 and p.k >= 512)
                     return k.launchProjection(stream, p, x, w, s, b, out, .production, 0, .decode);
                 return k.encode(stream, p, x, w, s, b, out);
             }
