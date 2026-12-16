@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: bound request JSON nesting before framework decoding
+
 - web: treat malformed bracketed HTTP authorities as absent
 
 - web: omit oversized integer rates from benchmark summaries
