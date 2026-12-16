@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Validated original MoE projection dimensions across TFQ shards in the Vulkan engine.
+
 - Included shard content digests in Vulkan engine drafter cache fingerprints.
 
 - Handled incomplete trailing UTF-8 sequences cleanly on MLX engine SSE stream close.
