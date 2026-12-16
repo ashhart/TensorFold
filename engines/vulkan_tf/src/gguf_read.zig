@@ -230,6 +230,7 @@ pub const Methods = struct {
             const cur_rows = @min(batch_rows, total_rows - row_base);
             const raw_slice = raw_buf[0 .. cur_rows * row_raw_bytes];
             try self.readTensorRawSlice(t, @as(u64, row_base) * @as(u64, row_raw_bytes), raw_slice);
+            try validateScalarPackInput(t.ggml_type, raw_slice);
             const dst_slice = dst[row_base * row_dst_bytes ..][0 .. cur_rows * row_dst_bytes];
 
             const n_threads: usize = if (cur_rows >= 64) @min(max_threads, cur_rows / 16) else 1;
@@ -286,6 +287,84 @@ pub const Methods = struct {
     }
 };
 
+// The pack quantizer's min/max skips NaN and clamps infinities, so a non-finite scalar would pack as a finite code.
+fn validateScalarPackInput(gt: owner.GgmlType, raw: []const u8) Error!void {
+    const width: usize = switch (gt) {
+        .f32 => 4,
+        .f16, .bf16 => 2,
+        else => return,
+    };
+    if (raw.len % width != 0) return error.InvalidTensorSize;
+    var off: usize = 0;
+    while (off < raw.len) : (off += width) {
+        const nonfinite = switch (gt) {
+            .f32 => (std.mem.readInt(u32, raw[off..][0..4], .little) & 0x7f800000) == 0x7f800000,
+            .f16 => (std.mem.readInt(u16, raw[off..][0..2], .little) & 0x7c00) == 0x7c00,
+            .bf16 => (std.mem.readInt(u16, raw[off..][0..2], .little) & 0x7f80) == 0x7f80,
+            else => unreachable,
+        };
+        if (nonfinite) return error.InvalidTensorSize;
+    }
+}
+
 test {
     _ = @import("gguf_read_admission_test.zig");
+}
+
+test "scalar GGUF packing refuses non-finite weights and keeps finite bytes" {
+    const t = std.testing;
+    const a = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const path = try std.fs.path.join(a, &.{ dir, "weights.bin" });
+    defer a.free(path);
+    const Case = struct { gt: owner.GgmlType, width: usize, bad: u32, one: u32 };
+    const cases = [_]Case{
+        .{ .gt = .f32, .width = 4, .bad = 0x7fc00001, .one = 0x3f800000 },
+        .{ .gt = .f16, .width = 2, .bad = 0x7e01, .one = 0x3c00 },
+        .{ .gt = .bf16, .width = 2, .bad = 0x7fc1, .one = 0x3f80 },
+        .{ .gt = .f32, .width = 4, .bad = 0x7f800000, .one = 0x3f800000 },
+        .{ .gt = .f32, .width = 4, .bad = 0xff800000, .one = 0x3f800000 },
+        .{ .gt = .f16, .width = 2, .bad = 0xfc00, .one = 0x3c00 },
+        .{ .gt = .bf16, .width = 2, .bad = 0x7f80, .one = 0x3f80 },
+    };
+    for (cases) |c| {
+        for ([_]bool{ true, false }) |bad| {
+            var raw: [512]u8 = @splat(0);
+            for (0..128) |i| {
+                const bits = if (bad and i == 1) c.bad else c.one;
+                if (c.width == 4) {
+                    std.mem.writeInt(u32, raw[i * 4 ..][0..4], bits, .little);
+                } else {
+                    std.mem.writeInt(u16, raw[i * 2 ..][0..2], @intCast(bits), .little);
+                }
+            }
+            try tmp.dir.writeFile(io, .{ .sub_path = "weights.bin", .data = raw[0 .. 128 * c.width] });
+            var gf = GgufFile{ .a = a, .file = try @import("gguf_io.zig").RawFile.open(a, path) };
+            defer gf.close();
+            const tensor = TensorInfo{
+                .name = "w",
+                .n_dims = 2,
+                .dims = .{ 128, 1, 1, 1 },
+                .ggml_type = c.gt,
+                .data_offset = 0,
+                .byte_len = 128 * c.width,
+            };
+            var dst: [72]u8 = @splat(0xa5);
+            if (bad) {
+                try t.expectError(error.InvalidTensorSize, Methods.packTensorToQk4_128(&gf, a, tensor, &dst));
+                const untouched: [72]u8 = @splat(0xa5);
+                try t.expectEqualSlices(u8, &untouched, &dst);
+            } else {
+                try Methods.packTensorToQk4_128(&gf, a, tensor, &dst);
+                var want: [72]u8 = @splat(0);
+                want[3] = 0x3c;
+                want[7] = 0x3c;
+                try t.expectEqualSlices(u8, &want, &dst);
+            }
+        }
+    }
 }
