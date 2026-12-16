@@ -4,6 +4,12 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tickets: judge a test run by its output, not its command text (#8857)
+
+- threads: a failover that cannot start leaves the run failed (#8856)
+
+- rooms: parking a room never revives its finished job (#8855)
+
 - cluster-node: a cancelled stop that stopped the process completes (#8854)
 
 - checkpoints: revert a turn whose file snapshot was undone (#8853)
