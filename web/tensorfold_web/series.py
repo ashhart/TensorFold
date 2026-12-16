@@ -53,6 +53,38 @@ def label(c: dict) -> str:
     return ", ".join(parts)
 
 
+_MAX_JSON_DEPTH = 128
+
+
+def _saved_document(raw: object) -> dict | None:
+    try:
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode(json.detect_encoding(raw), "surrogatepass")
+        if not isinstance(raw, str):
+            return None
+        depth, quoted, escaped = 0, False, False
+        for char in raw:
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "[{":
+                depth += 1
+                if depth > _MAX_JSON_DEPTH:
+                    return None
+            elif char in "]}":
+                depth -= 1
+        doc = json.loads(raw)
+        return doc if isinstance(doc, dict) else None
+    except (ValueError, RecursionError):
+        return None
+
+
 class Series:
 
     def __init__(self, path: Path, bench, switch: Callable[..., dict], current: Callable[[], dict],
@@ -69,8 +101,8 @@ class Series:
             db.execute("create table if not exists series (id text primary key, created real not null, doc text not null)")
             # a comparison left going by a stopped TensorFold Web is not going anymore
             for sid, d in db.execute("select id, doc from series").fetchall():
-                doc = json.loads(d)
-                if doc.get("status") == "running":
+                doc = _saved_document(d)
+                if doc is not None and doc.get("status") == "running":
                     doc["status"] = "interrupted"
                     doc["restore_error"] = "TensorFold Web stopped during it, so the engine was not put back as it was"
                     db.execute("update series set doc=? where id=?", (json.dumps(doc), sid))
@@ -90,12 +122,12 @@ class Series:
     def get(self, sid: str) -> dict | None:
         with self._db() as db:
             row = db.execute("select doc from series where id=?", (sid,)).fetchone()
-        return json.loads(row[0]) if row else None
+        return _saved_document(row[0]) if row else None
 
     def list(self, limit: int = 20) -> list[dict]:
         with self._db() as db:
             rows = db.execute("select doc from series order by created desc limit ?", (limit,)).fetchall()
-        return [json.loads(d) for (d,) in rows]
+        return [doc for (raw,) in rows if (doc := _saved_document(raw)) is not None]
 
     def start(self, configs: object, *, mode: str = "profile", suites: list[str] | None = None,
               exactness: bool = True) -> dict:
