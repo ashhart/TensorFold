@@ -107,6 +107,14 @@ pub fn loadErgoStacked3dTransposed(
     return error.ShapeMismatch;
 }
 
+/// The raw FP32 table skips loadEmbed, so it gets loadEmbed's row and element checks before the upload.
+fn f32EmbedBytes(ew: st.Tensor, vocab: usize, hidden: usize) ![]const u8 {
+    if (ew.rank != 0 and ew.shape[0] != vocab) return error.ShapeMismatch;
+    const want_elems = std.math.mul(usize, vocab, hidden) catch return error.ShapeMismatch;
+    if (ew.elemCount() != want_elems) return error.ShapeMismatch;
+    return ew.bytes;
+}
+
 pub fn loadErgo(
     arena: *WeightArena,
     pctx: *PackContext,
@@ -127,7 +135,7 @@ pub fn loadErgo(
     const es_opt = getPrefixedOpt(ckpt, prefix, "tok_embeddings.scales");
     const eb_opt = getPrefixedOpt(ckpt, prefix, "tok_embeddings.biases");
     const embed: EmbedWeight = if (ew.dtype == .f32 and es_opt == null and eb_opt == null)
-        .{ .codes = try arena.uploadRaw(ew.bytes), .mode = .f32 }
+        .{ .codes = try arena.uploadRaw(try f32EmbedBytes(ew, c.vocab_size, c.hidden_size)), .mode = .f32 }
     else
         try loadEmbed(arena, ew, es_opt, eb_opt, c.vocab_size, c.hidden_size);
 
@@ -229,4 +237,27 @@ pub fn loadErgo(
     }
 
     return .{ .embed = embed, .final_norm = final_norm, .lm_head = lm_head };
+}
+
+test "an FP32 Ergo embedding whose shape is not [vocab, hidden] is refused before it is uploaded" {
+    const a = std.testing.allocator;
+    var raw: [9 * 4 * 4]u8 = @splat(0);
+    var ck: st.Checkpoint = .{ .a = a };
+    defer ck.tensors.deinit(a);
+    var c: ModelConfig = undefined;
+    c.vocab_size = 8;
+    c.hidden_size = 4;
+    // vocab 8, hidden 4: too few rows (ids 6 and 7 read past the table), extra rows, and a wrong hidden width.
+    const cases = [_]st.Tensor{
+        .{ .bytes = raw[0 .. 6 * 4 * 4], .dtype = .f32, .shape = .{ 6, 4, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0 .. 9 * 4 * 4], .dtype = .f32, .shape = .{ 9, 4, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0 .. 8 * 3 * 4], .dtype = .f32, .shape = .{ 8, 3, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0 .. 24 * 4], .dtype = .f32, .shape = .{ 24, 0, 0, 0, 0, 0 }, .rank = 1 },
+    };
+    for (cases) |t| {
+        try ck.tensors.put(a, "tok_embeddings.weight", t);
+        try std.testing.expectError(error.ShapeMismatch, loadErgo(undefined, undefined, &ck, c, &.{}, &.{}));
+    }
+    const ok: st.Tensor = .{ .bytes = raw[0 .. 8 * 4 * 4], .dtype = .f32, .shape = .{ 8, 4, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectEqual(ok.bytes.ptr, (try f32EmbedBytes(ok, 8, 4)).ptr);
 }
