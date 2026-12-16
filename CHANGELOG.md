@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: refuse a restore that overfills managed attachments (#8879)
+
+- main: keep a live run's job lease across a tool approval (#8878)
+
 - app: wait for IME composition in the SSH folder field (#8874)
 
 - app: leave IME Escape to the model settings profile name (#8873)
