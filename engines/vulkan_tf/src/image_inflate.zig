@@ -1,4 +1,4 @@
-//! Operations moved from image.zig; bodies are unchanged.
+//! Zlib inflate for PNG image data, bounded by the caller's output limit.
 const owner = @import("image.zig");
 const std = @import("std");
 const Error = owner.Error;
@@ -67,6 +67,11 @@ pub const HuffTable = struct {
             total += t.counts[bits];
         }
         if (total > t.symbols.len) return error.InvalidDeflate;
+        var left: i32 = 1;
+        for (1..max_bits + 1) |bits| {
+            left = left * 2 - @as(i32, t.counts[bits]);
+            if (left < 0) return error.InvalidDeflate;
+        }
         for (lengths, 0..) |l, sym| {
             if (l != 0) {
                 t.symbols[offs[l]] = @intCast(sym);
@@ -101,7 +106,11 @@ pub const dist_base = [30]u16{ 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 
 pub const dist_extra = [30]u5{ 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
 pub const cl_order = [19]u8{ 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
 
-pub fn inflateZlib(a: std.mem.Allocator, zdata: []const u8, expected_hint: usize) ![]u8 {
+/// Capacity reserved up front; a stream that really holds more grows the buffer as it goes, up to its limit.
+const max_reserve_bytes: usize = 16 * 1024 * 1024;
+
+/// The first `limit` bytes `zdata` inflates to (fewer if it ends first); decoding stops once `limit` are out.
+pub fn inflateZlib(a: std.mem.Allocator, zdata: []const u8, limit: usize) ![]u8 {
     if (zdata.len < 6) return error.InvalidDeflate;
     const cmf = zdata[0];
     const flg = zdata[1];
@@ -114,10 +123,10 @@ pub fn inflateZlib(a: std.mem.Allocator, zdata: []const u8, expected_hint: usize
     var br = BitReader{ .data = zdata[start..] };
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
-    if (expected_hint > 0) try out.ensureTotalCapacity(a, expected_hint);
+    try out.ensureTotalCapacity(a, @min(limit, max_reserve_bytes));
 
     var is_final = false;
-    while (!is_final) {
+    while (!is_final and out.items.len < limit) {
         is_final = (try br.readBits(1)) != 0;
         const btype = try br.readBits(2);
         if (btype == 0) {
@@ -126,7 +135,7 @@ pub fn inflateZlib(a: std.mem.Allocator, zdata: []const u8, expected_hint: usize
             const nlen = std.mem.readInt(u16, hdr[2..4], .little);
             if ((len ^ nlen) != 0xFFFF) return error.InvalidDeflate;
             const raw = try br.readAlignedBytes(len);
-            try out.appendSlice(a, raw);
+            try out.appendSlice(a, raw[0..@min(raw.len, limit - out.items.len)]);
         } else if (btype == 1 or btype == 2) {
             var lit_tab: HuffTable = undefined;
             var dist_tab: HuffTable = undefined;
@@ -188,7 +197,7 @@ pub fn inflateZlib(a: std.mem.Allocator, zdata: []const u8, expected_hint: usize
                 dist_tab = try HuffTable.build(all_lens[hlit .. hlit + hdist]);
             }
 
-            while (true) {
+            while (out.items.len < limit) {
                 const sym = try lit_tab.decode(&br);
                 if (sym < 256) {
                     try out.append(a, @intCast(sym));
@@ -202,8 +211,9 @@ pub fn inflateZlib(a: std.mem.Allocator, zdata: []const u8, expected_hint: usize
                     if (dsym >= dist_base.len) return error.InvalidDeflate;
                     const dist: usize = @as(usize, dist_base[dsym]) + (try br.readBits(dist_extra[dsym]));
                     if (dist == 0 or dist > out.items.len) return error.InvalidDeflate;
-                    try out.ensureUnusedCapacity(a, copy_len);
-                    for (0..copy_len) |_| {
+                    const take = @min(copy_len, limit - out.items.len);
+                    try out.ensureUnusedCapacity(a, take);
+                    for (0..take) |_| {
                         const b = out.items[out.items.len - dist];
                         out.appendAssumeCapacity(b);
                     }
@@ -228,4 +238,19 @@ pub inline fn paethPredictor(a_b: u8, b_b: u8, c_b: u8) u8 {
     if (pa <= pb and pa <= pc) return a_b;
     if (pb <= pc) return b_b;
     return c_b;
+}
+
+test "Huffman tables refuse oversubscription before decoding" {
+    const t = std.testing;
+    try t.expectError(error.InvalidDeflate, HuffTable.build(&.{ 1, 1, 1 }));
+    try t.expectError(error.InvalidDeflate, HuffTable.build(&.{ 1, 2, 2, 2 }));
+    const complete = try HuffTable.build(&.{ 1, 1 });
+    var br = BitReader{ .data = &.{0x02} };
+    try t.expectEqual(@as(u16, 0), try complete.decode(&br));
+    try t.expectEqual(@as(u16, 1), try complete.decode(&br));
+    _ = try HuffTable.build(&.{ 1, 2, 2 });
+    _ = try HuffTable.build(&.{ 2, 2, 2, 2 });
+    const single = try HuffTable.build(&.{1});
+    var one = BitReader{ .data = &.{0x00} };
+    try t.expectEqual(@as(u16, 0), try single.decode(&one));
 }

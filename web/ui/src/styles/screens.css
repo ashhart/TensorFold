@@ -209,7 +209,7 @@ td.actions{display:flex;gap:4px;justify-content:flex-end;align-items:center;flex
 .filters button.mine small{opacity:.7;margin-left:5px;font-weight:500}
 
 
-.membar{margin-bottom:16px}
+.membar{margin-bottom:16px}.membar-row+.membar-row{margin-top:14px}
 .membar-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline}
 .headroom{font-weight:600;font-variant-numeric:tabular-nums}.headroom.tight{color:var(--warn)}.headroom.low{color:var(--bad)}
 .bar3{display:flex;height:12px;border-radius:999px;background:var(--line2);overflow:hidden;margin:10px 0 8px}

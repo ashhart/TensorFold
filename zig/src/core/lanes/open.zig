@@ -107,8 +107,13 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
     s.cache_len = s.prompt_len;
     const position: u64 = s.prompt_len;
     const drawn = try e.drawFirst(s, position);
+    var owner: @import("first_draw.zig").Draw = .{ .handle = drawn };
+    defer owner.discard(e.backend);
     var feed: Feed = .{ .handle = drawn };
-    if (try e.forcedNext(s)) |t| feed = .{ .value = t };
+    if (try e.forcedNext(s)) |t| {
+        _ = try owner.read(e.backend);
+        feed = .{ .value = t };
+    }
     var asked: ?u32 = null;
     if (e.cfg.family_mtp and s.drafts) {
         // the head reads the prompt's last row and the first token, and drafts the one after it
@@ -126,10 +131,10 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
     } else if (e.cfg.pipelined and s.logprobs == null and s.grammar == null) {
         try e.queueNext(s, feed);
     }
-    const value = try e.readFeed(feed);
+    const value = if (feed == .handle) try owner.read(e.backend) else feed.value;
     if (asked) |d| try trail.event(e, &.{ f("ev", str("draft")), f("stream", str(s.id)), f("depth", int(d)), f("position", int(position + 1)), f("follow", .{ .u32s = &.{value} }), f("rows", .null) });
     if (e.log != null) {
-        const first = if (feed == .handle) value else try e.backend.read(drawn);
+        const first = if (feed == .handle) value else try owner.read(e.backend);
         try trail.event(e, &.{ f("ev", str("first")), f("stream", str(s.id)), f("position", int(position)), f("drawn", int(first)), f("token", int(value)) });
     }
     var first_row: [1]LogRow = undefined;
@@ -150,6 +155,9 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
 /// The first drafts' depth for `reach`.
 pub fn firstDepth(e: *Engine, s: *Stream, reach: Reach) !u32 {
     var who = win.who(s);
+    if ((!e.cfg.family_streams or e.live.items.len == 0) and who.ctx_bucket == 0 and
+        e.cfg.k.fixed_draft_block and !e.cfg.node_probabilities and !e.cfg.opening_costs.empty())
+        who.first_costs = &e.cfg.opening_costs;
     who.draft_room -= 1; // the first token, committed right after this depth is read, takes one of the room
     const d = if (reach == .head and e.cfg.node_probabilities) try e.rule.headDepth(&who, null, win.probe(e)) else try e.rule.depth(who);
     return @intCast(if (e.cfg.shared_mtp_cap > 0 and e.live.items.len > 0) @min(d, e.cfg.shared_mtp_cap) else d); // joins a shared round

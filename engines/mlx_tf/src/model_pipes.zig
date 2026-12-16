@@ -3,6 +3,7 @@ const owner_mod = @import("model.zig");
 const Pipeline = owner_mod.Pipeline;
 const mtl = owner_mod.mtl;
 const shaders = owner_mod.shaders;
+const Ledger = @import("model_pipelines_ledger.zig").Ledger;
 
 pub const Tfq3Pipes = struct {
     lib: mtl.Library,
@@ -17,45 +18,52 @@ pub const Tfq3Pipes = struct {
     prefill: [3]Pipeline,
 
     pub fn compile(ctx: *mtl.Context) !Tfq3Pipes {
-        const lib = try ctx.compileSource(shaders.tfq3, .fast);
+        var own: Ledger(*mtl.Context, mtl.Library, Pipeline) = .{ .ctx = ctx };
+        errdefer own.release();
+        return compileInto(&own);
+    }
+
+    /// Every library and pipeline is kept in `own`, so the caller's ledger releases them if a later step fails.
+    pub fn compileInto(own: anytype) !Tfq3Pipes {
+        const lib = try own.compile(shaders.tfq3, .fast);
         return .{
             .lib = lib,
-            .fwht_x = try ctx.makePipeline(lib, "tfq3_fwht_x"),
-            .fwht_y = try ctx.makePipeline(lib, "tfq3_fwht_y"),
+            .fwht_x = try own.make(lib, "tfq3_fwht_x"),
+            .fwht_y = try own.make(lib, "tfq3_fwht_y"),
             .dec_fused1 = .{
-                try ctx.makePipeline(lib, "tfq3_dec_fused1_3b"),
-                try ctx.makePipeline(lib, "tfq3_dec_fused1_4b"),
-                try ctx.makePipeline(lib, "tfq3_dec_fused1_5b"),
+                try own.make(lib, "tfq3_dec_fused1_3b"),
+                try own.make(lib, "tfq3_dec_fused1_4b"),
+                try own.make(lib, "tfq3_dec_fused1_5b"),
             },
             .dec_fused2 = .{
-                try ctx.makePipeline(lib, "tfq3_dec_fused2_3b"),
-                try ctx.makePipeline(lib, "tfq3_dec_fused2_4b"),
-                try ctx.makePipeline(lib, "tfq3_dec_fused2_5b"),
+                try own.make(lib, "tfq3_dec_fused2_3b"),
+                try own.make(lib, "tfq3_dec_fused2_4b"),
+                try own.make(lib, "tfq3_dec_fused2_5b"),
             },
             .dec_fused4 = .{
-                try ctx.makePipeline(lib, "tfq3_dec_fused4_3b"),
-                try ctx.makePipeline(lib, "tfq3_dec_fused4_4b"),
-                try ctx.makePipeline(lib, "tfq3_dec_fused4_5b"),
+                try own.make(lib, "tfq3_dec_fused4_3b"),
+                try own.make(lib, "tfq3_dec_fused4_4b"),
+                try own.make(lib, "tfq3_dec_fused4_5b"),
             },
             .dec_2dsk8_1 = .{
-                try ctx.makePipeline(lib, "tfq3_dec_2dsk8_1_3b"),
-                try ctx.makePipeline(lib, "tfq3_dec_2dsk8_1_4b"),
-                try ctx.makePipeline(lib, "tfq3_dec_2dsk8_1_5b"),
+                try own.make(lib, "tfq3_dec_2dsk8_1_3b"),
+                try own.make(lib, "tfq3_dec_2dsk8_1_4b"),
+                try own.make(lib, "tfq3_dec_2dsk8_1_5b"),
             },
             .dec_2dsk8_2 = .{
-                try ctx.makePipeline(lib, "tfq3_dec_2dsk8_2_3b"),
-                try ctx.makePipeline(lib, "tfq3_dec_2dsk8_2_4b"),
-                try ctx.makePipeline(lib, "tfq3_dec_2dsk8_2_5b"),
+                try own.make(lib, "tfq3_dec_2dsk8_2_3b"),
+                try own.make(lib, "tfq3_dec_2dsk8_2_4b"),
+                try own.make(lib, "tfq3_dec_2dsk8_2_5b"),
             },
             .dec_2dsk8_4 = .{
-                try ctx.makePipeline(lib, "tfq3_dec_2dsk8_4_3b"),
-                try ctx.makePipeline(lib, "tfq3_dec_2dsk8_4_4b"),
-                try ctx.makePipeline(lib, "tfq3_dec_2dsk8_4_5b"),
+                try own.make(lib, "tfq3_dec_2dsk8_4_3b"),
+                try own.make(lib, "tfq3_dec_2dsk8_4_4b"),
+                try own.make(lib, "tfq3_dec_2dsk8_4_5b"),
             },
             .prefill = .{
-                try ctx.makePipeline(lib, "tfq3_prefill_3b"),
-                try ctx.makePipeline(lib, "tfq3_prefill_4b"),
-                try ctx.makePipeline(lib, "tfq3_prefill_5b"),
+                try own.make(lib, "tfq3_prefill_3b"),
+                try own.make(lib, "tfq3_prefill_4b"),
+                try own.make(lib, "tfq3_prefill_5b"),
             },
         };
     }
@@ -91,22 +99,29 @@ pub const Tfq5Pipes = struct {
     moe_down_batched_f32: Pipeline,
 
     pub fn compile(ctx: *mtl.Context) !Tfq5Pipes {
-        const lib = try ctx.compileSource(shaders.tfq5, .fast);
+        var own: Ledger(*mtl.Context, mtl.Library, Pipeline) = .{ .ctx = ctx };
+        errdefer own.release();
+        return compileInto(&own);
+    }
+
+    /// Every library and pipeline is kept in `own`, so the caller's ledger releases them if a later step fails.
+    pub fn compileInto(own: anytype) !Tfq5Pipes {
+        const lib = try own.compile(shaders.tfq5, .fast);
         return .{
             .lib = lib,
-            .fwht_x_bf16 = try ctx.makePipeline(lib, "tfq5_fwht_x_bf16"),
-            .fwht_y_bf16 = try ctx.makePipeline(lib, "tfq5_fwht_y_bf16"),
-            .gemv_bf16 = try ctx.makePipeline(lib, "tfq5_gemv_bf16"),
-            .gemv_f16 = try ctx.makePipeline(lib, "tfq5_gemv_f16"),
-            .gemm_bf16 = try ctx.makePipeline(lib, "tfq5_gemm_bf16"),
-            .moe_up_relu2_bf16 = try ctx.makePipeline(lib, "tfq5_moe_up_relu2_bf16"),
-            .moe_down_f32 = try ctx.makePipeline(lib, "tfq5_moe_down_f32"),
-            .moe_down_rmsnorm_sum_bf16 = try ctx.makePipeline(lib, "tfq5_moe_down_rmsnorm_sum_bf16"),
-            .moe_gate_up_silu_bf16 = try ctx.makePipeline(lib, "tfq5_moe_gate_up_silu_bf16"),
-            .moe_down_sum_bf16 = try ctx.makePipeline(lib, "tfq5_moe_down_sum_bf16"),
-            .moe_bucket_tokens = try ctx.makePipeline(lib, "tfq5_moe_bucket_tokens"),
-            .moe_up_relu2_batched_bf16 = try ctx.makePipeline(lib, "tfq5_moe_up_relu2_batched_bf16"),
-            .moe_down_batched_f32 = try ctx.makePipeline(lib, "tfq5_moe_down_batched_f32"),
+            .fwht_x_bf16 = try own.make(lib, "tfq5_fwht_x_bf16"),
+            .fwht_y_bf16 = try own.make(lib, "tfq5_fwht_y_bf16"),
+            .gemv_bf16 = try own.make(lib, "tfq5_gemv_bf16"),
+            .gemv_f16 = try own.make(lib, "tfq5_gemv_f16"),
+            .gemm_bf16 = try own.make(lib, "tfq5_gemm_bf16"),
+            .moe_up_relu2_bf16 = try own.make(lib, "tfq5_moe_up_relu2_bf16"),
+            .moe_down_f32 = try own.make(lib, "tfq5_moe_down_f32"),
+            .moe_down_rmsnorm_sum_bf16 = try own.make(lib, "tfq5_moe_down_rmsnorm_sum_bf16"),
+            .moe_gate_up_silu_bf16 = try own.make(lib, "tfq5_moe_gate_up_silu_bf16"),
+            .moe_down_sum_bf16 = try own.make(lib, "tfq5_moe_down_sum_bf16"),
+            .moe_bucket_tokens = try own.make(lib, "tfq5_moe_bucket_tokens"),
+            .moe_up_relu2_batched_bf16 = try own.make(lib, "tfq5_moe_up_relu2_batched_bf16"),
+            .moe_down_batched_f32 = try own.make(lib, "tfq5_moe_down_batched_f32"),
         };
     }
 
@@ -141,18 +156,25 @@ pub const ErgoPipes = struct {
     f32_to_bf16: Pipeline,
 
     pub fn compile(ctx: *mtl.Context) !ErgoPipes {
-        const lib = try ctx.compileSource(shaders.ergo, .precise);
+        var own: Ledger(*mtl.Context, mtl.Library, Pipeline) = .{ .ctx = ctx };
+        errdefer own.release();
+        return compileInto(&own);
+    }
+
+    /// Every library and pipeline is kept in `own`, so the caller's ledger releases them if a later step fails.
+    pub fn compileInto(own: anytype) !ErgoPipes {
+        const lib = try own.compile(shaders.ergo, .precise);
         return .{
             .lib = lib,
-            .embed_norm = try ctx.makePipeline(lib, "ergo_embed_norm_f32_bf16"),
-            .residual_norm = try ctx.makePipeline(lib, "ergo_residual_norm_f32_bf16"),
-            .qk_norm_rope = try ctx.makePipeline(lib, "ergo_qk_norm_interleaved_rope"),
-            .flash_attn = try ctx.makePipeline(lib, "ergo_flash_attn"),
-            .router = try ctx.makePipeline(lib, "ergo_sigmoid_topk_router"),
-            .relu2 = try ctx.makePipeline(lib, "ergo_relu2_bf16"),
-            .expert_combine_bf16 = try ctx.makePipeline(lib, "ergo_expert_rmsnorm_weighted_sum"),
-            .expert_combine_f32 = try ctx.makePipeline(lib, "ergo_expert_rmsnorm_weighted_sum_f32"),
-            .f32_to_bf16 = try ctx.makePipeline(lib, "ergo_f32_to_bf16"),
+            .embed_norm = try own.make(lib, "ergo_embed_norm_f32_bf16"),
+            .residual_norm = try own.make(lib, "ergo_residual_norm_f32_bf16"),
+            .qk_norm_rope = try own.make(lib, "ergo_qk_norm_interleaved_rope"),
+            .flash_attn = try own.make(lib, "ergo_flash_attn"),
+            .router = try own.make(lib, "ergo_sigmoid_topk_router"),
+            .relu2 = try own.make(lib, "ergo_relu2_bf16"),
+            .expert_combine_bf16 = try own.make(lib, "ergo_expert_rmsnorm_weighted_sum"),
+            .expert_combine_f32 = try own.make(lib, "ergo_expert_rmsnorm_weighted_sum_f32"),
+            .f32_to_bf16 = try own.make(lib, "ergo_f32_to_bf16"),
         };
     }
 

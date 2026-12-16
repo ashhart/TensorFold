@@ -113,7 +113,7 @@ pub fn cmdWaveBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const 
             gen_tokens = try std.fmt.parseInt(usize, rest[i], 10);
         }
     }
-    n_streams = @max(1, @min(n_streams, batch_mod.max_streams));
+    try batch_mod.host.admit(0, n_streams);
 
     const t0 = nowMs();
     var tok = try Tokenizer.load(a, model_dir);
@@ -157,13 +157,18 @@ pub fn cmdWaveBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const 
     const shared_ids = try tok.encode(a, shared_context);
     defer a.free(shared_ids);
 
-    var delta_ids: [batch_mod.max_streams][]u32 = undefined;
-    var specs: [batch_mod.max_streams]batch_mod.StreamSpec = undefined;
+    const delta_ids = try a.alloc([]u32, n_streams);
+    @memset(delta_ids, &.{});
+    defer {
+        for (delta_ids) |d| a.free(d);
+        a.free(delta_ids);
+    }
+    const specs = try a.alloc(batch_mod.StreamSpec, n_streams);
+    defer a.free(specs);
     for (0..n_streams) |s| {
         delta_ids[s] = try tok.encode(a, questions[s % questions.len]);
         specs[s] = .{ .delta_tokens = delta_ids[s], .max_tokens = gen_tokens, .sampling = .{} };
     }
-    defer for (0..n_streams) |s| a.free(delta_ids[s]);
 
     // 1. Standalone parity reference for stream 0 (using qk_16 so reduction order matches batched decode)
     const full0 = try a.alloc(u32, shared_ids.len + delta_ids[0].len);
@@ -206,13 +211,16 @@ pub fn cmdWaveBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const 
     const solo_ms = nowMs() - t_solo0;
     const solo_tps = @as(f64, @floatFromInt(solo_cnt)) / (solo_ms / 1e3);
 
-    // 2. Run zero-copy prefix-forked lockstep wave!
-    // Keep qk_16 for lm_head during parity check when delta prefill has 1-row lm_head
     Model.use_qmv_1 = false;
-    var wave_outs: [batch_mod.max_streams]std.ArrayList(u32) = @splat(.empty);
-    defer for (0..n_streams) |s| wave_outs[s].deinit(a);
+    const wave_outs = try a.alloc(std.ArrayList(u32), n_streams);
+    @memset(wave_outs, .empty);
+    defer {
+        for (wave_outs) |*o| o.deinit(a);
+        a.free(wave_outs);
+    }
 
-    const ws = try fe.runWave(shared_ids, specs[0..n_streams], wave_outs[0..n_streams], a, null, null);
+    var ws = try fe.runWave(shared_ids, specs[0..n_streams], wave_outs[0..n_streams], a, null, null);
+    defer ws.deinit(a);
     Model.use_qmv_1 = prev_qmv;
 
     var match_cnt: usize = 0;
@@ -357,21 +365,36 @@ pub fn cmdCacheBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const
     return if (matched == 48 and r2.cached_tokens > 0) 0 else 1;
 }
 
-pub fn cmdRoofline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
-    var decode_toks: usize = 64;
-    var prefill_toks: usize = 512;
+const RooflineArgs = struct { decode_toks: usize = 64, prefill_toks: usize = 512, max_context: u32 = 832 };
+
+/// Roofline flags; null when the 64-token warmup prefill, one timed decode step or a u32 context cannot be met.
+fn parseRooflineArgs(rest: []const [:0]const u8) !?RooflineArgs {
+    var out: RooflineArgs = .{};
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         if (std.mem.eql(u8, rest[i], "--tokens") and i + 1 < rest.len) {
             i += 1;
-            decode_toks = try std.fmt.parseInt(usize, rest[i], 10);
+            out.decode_toks = try std.fmt.parseInt(usize, rest[i], 10);
         } else if (std.mem.eql(u8, rest[i], "--prefill") and i + 1 < rest.len) {
             i += 1;
-            prefill_toks = try std.fmt.parseInt(usize, rest[i], 10);
+            out.prefill_toks = try std.fmt.parseInt(usize, rest[i], 10);
         }
     }
+    if (out.prefill_toks < 64 or out.decode_toks == 0) return null;
+    const ctx_len = std.math.add(usize, out.prefill_toks, out.decode_toks) catch return null;
+    out.max_context = std.math.cast(u32, std.math.add(usize, ctx_len, 256) catch return null) orelse return null;
+    return out;
+}
 
-    var m = try Model.init(a, ctx, model_dir, .{ .max_context = @intCast(prefill_toks + decode_toks + 256) });
+pub fn cmdRoofline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
+    const args = (try parseRooflineArgs(rest)) orelse {
+        std.debug.print("Error: roofline needs --prefill >= 64 and --tokens >= 1 within a u32 context.\n", .{});
+        return 2;
+    };
+    const decode_toks = args.decode_toks;
+    const prefill_toks = args.prefill_toks;
+
+    var m = try Model.init(a, ctx, model_dir, .{ .max_context = args.max_context });
     defer m.deinit();
 
     // 1. Live Bare-Metal Unified Memory DRAM Bandwidth Calibration (2 x 256 MiB = 512 MiB > SLC!)
@@ -422,8 +445,6 @@ pub fn cmdRoofline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u
     const peak_bw_gbs = total_copy_gb / (best_copy_ms / 1e3);
     const mean_bw_gbs = total_copy_gb / (mean_copy_ms / 1e3);
 
-    // 2. Exact per-token memory traffic (4-bit packed matmul weights + GDN recurrent state R+W)
-    // Note: embed lookup reads only 1 row (~1 KB), so active traffic = (total_bytes - embed_bytes) + 2 * gdn_state_bytes.
     const embed_bytes: usize = m.c.vocab_size * (m.c.hidden_size / 2 + (m.c.hidden_size / 64) * 4);
     const active_weight_bytes: usize = if (m.w.total_bytes > embed_bytes) m.w.total_bytes - embed_bytes else m.w.total_bytes;
     const gdn_rw_bytes: usize = if (m.c.numLinearLayers() > 0) 2 * m.gdn_state_buf.len else 0;
@@ -523,4 +544,17 @@ pub fn cmdRoofline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u
         16.0 / (best_v16_ms / p10_ms),
     });
     return 0;
+}
+
+test "roofline: refuse a prefill below the warmup, zero decode tokens and a context past u32" {
+    const ok = (try parseRooflineArgs(&.{})).?;
+    try std.testing.expectEqual(@as(usize, 64), ok.decode_toks);
+    try std.testing.expectEqual(@as(usize, 512), ok.prefill_toks);
+    try std.testing.expectEqual(@as(u32, 832), ok.max_context);
+    const min = (try parseRooflineArgs(&.{ "--prefill", "64", "--tokens", "1" })).?;
+    try std.testing.expectEqual(@as(u32, 321), min.max_context);
+    try std.testing.expectEqual(@as(?RooflineArgs, null), try parseRooflineArgs(&.{ "--prefill", "63" }));
+    try std.testing.expectEqual(@as(?RooflineArgs, null), try parseRooflineArgs(&.{ "--tokens", "0" }));
+    try std.testing.expectEqual(@as(?RooflineArgs, null), try parseRooflineArgs(&.{ "--prefill", "4294967040" }));
+    try std.testing.expectError(error.InvalidCharacter, parseRooflineArgs(&.{ "--tokens", "x" }));
 }

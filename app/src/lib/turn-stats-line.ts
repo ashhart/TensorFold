@@ -24,7 +24,8 @@ export function statsModelLabel(model: string, provider: Provider | null | undef
 
 const whole = (value: number) => Math.round(value).toLocaleString('en-US')
 const known = (value: number | undefined): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
-const seconds = (value: number) => `${value < 1 ? value.toFixed(2) : value.toFixed(1)} s`
+// Choose the precision after rounding, so 0.996 s reads "1.0 s" like one second rather than "1.00 s".
+const seconds = (value: number) => `${Number(value.toFixed(2)) < 1 ? value.toFixed(2) : value.toFixed(1)} s`
 
 export function turnStatsSegments(stats: AssistantTurnStats, modelLabel: string, locale: unknown = currentUiLanguage()): string[] {
   if (normalizeLanguage(locale) !== 'en') {

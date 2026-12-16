@@ -281,6 +281,7 @@ export function ToolCard({ item, foldDiff, forceExpanded = false }: { item: Time
   const resolveAppAction = useStore((s) => s.resolveAppAction)
   const view = useStore((s) => s.view)
   const threadId = view.name === 'thread' ? view.id : ''
+  const projectedThread = useStore((s) => Boolean(threadId && s.threads.find((t) => t.id === threadId)?.orchestratorHostId))
   const settingProposal = item.appAction?.kind === 'change_setting' && item.appAction.payload?.key && item.appAction.payload?.value ? item.appAction : null
 
   const icon = toolIcon(item.tool)
@@ -342,7 +343,7 @@ export function ToolCard({ item, foldDiff, forceExpanded = false }: { item: Time
       )}
 
       {/* #42 — confirm-first chip for a chat-requested setting change. */}
-      {settingProposal && (!settingProposal.state || settingProposal.state === 'pending') && threadId && (
+      {settingProposal && (!settingProposal.state || settingProposal.state === 'pending') && threadId && !projectedThread && (
         <div className="ml-[22px] mt-1.5 flex items-center gap-2 rounded-xl border border-line-strong bg-card px-3 py-2.5 shadow-card">
           <Icon name="settings" size={14} className="text-ink-2" />
           <span className="flex-1 text-[13px] text-ink-2">{tx("Set ")}<span className="font-medium text-ink">{String(settingProposal.payload?.key)}</span> {tx("to ")}<span className="font-mono text-ink">{String(settingProposal.payload?.value)}</span>?</span>

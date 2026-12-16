@@ -81,7 +81,6 @@ export const archivesSlice: Slice = (set, get) => ({
     const nextArchives = mergeArchiveSnapshots([get().archives ?? { projects: [], threads: [], rooms: [], tickets: [] }, ...(localArchives ? [localArchives] : []), remoteSnapshot])
     set((st) => {
       const view: View =
-        kind === 'project' && st.view.name === 'project' && st.view.id === id ? { name: 'projects' } :
         kind === 'room' && st.view.name === 'room' && st.view.id === id ? { name: 'projects' } :
         kind === 'thread' && st.view.name === 'thread' && st.view.id === id ? { name: 'home' } :
         st.view
@@ -89,7 +88,8 @@ export const archivesSlice: Slice = (set, get) => ({
       // Drop buffered agent events for any thread leaving the list; it will never drain them now.
       for (const t of st.threads) if (t.id === id || projectIds.has(t.projectId ?? '')) clearPendingAgentEvents(t.id, projectedHostId(t))
       if (kind === 'project') {
-        return { archives: nextArchives, ...removeProjectOwnedProxyState(st, id, view, remoteOrigin) }
+        // Leave the project's open thread or room too, not only its own page, as a project tombstone does.
+        return { archives: nextArchives, ...removeProjectOwnedProxyState(st, id, { name: 'projects' }, remoteOrigin) }
       }
       const status = { ...st.status }
       const approvals = { ...st.approvals }

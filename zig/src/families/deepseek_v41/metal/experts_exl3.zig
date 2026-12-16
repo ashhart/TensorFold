@@ -11,6 +11,8 @@ pub const Call = experts.Call;
 
 /// main's EXL3 projection source (the rotations, the decoder), then the slots' dots and the gate/up epilogue.
 pub const text = sources.core_exl3_projection ++ sources.dsv41.experts_exl3;
+/// `text` and the opt-in register-lean slots (TF_DSV41_EXL3_REGLEAN): the same chains with no map table held.
+pub const lean_text = text ++ sources.dsv41.experts_exl3_lean;
 
 /// Each matrix's `exl3_projection.ExpertDescriptor` by expert id, one for each of the call's experts.
 pub const Tables = struct { gate: Ref, up: Ref, down: Ref, count: u32 };
@@ -29,8 +31,19 @@ pub const Pipelines = struct {
         return loadSource(device, text);
     }
 
+    /// The default slot kernels, or the register-lean ones when `lean` (bit-equal chains, fewer values held).
+    pub fn loadWith(device: mtl.Device, o: struct { lean: bool = false }) !Pipelines {
+        if (!o.lean) return loadSource(device, text);
+        return loadNamed(device, lean_text, .{ "tf_dsv41_x3_up_lean", "tf_dsv41_x3_down_lean" });
+    }
+
     /// The same kernels from other text: the contract's planted controls edit it.
     pub fn loadSource(device: mtl.Device, src: []const u8) !Pipelines {
+        return loadNamed(device, src, .{ "tf_dsv41_x3_up", "tf_dsv41_x3_down" });
+    }
+
+    /// The kernels from `src`, the slots' up and down under the `names` given.
+    fn loadNamed(device: mtl.Device, src: []const u8, names: [2][]const u8) !Pipelines {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
@@ -39,9 +52,9 @@ pub const Pipelines = struct {
         errdefer ri.deinit();
         const ro = try mtl.Pipeline.init(device, lib, "tf_exl3_rotate_out", false);
         errdefer ro.deinit();
-        const u = try mtl.Pipeline.init(device, lib, "tf_dsv41_x3_up", false);
+        const u = try mtl.Pipeline.init(device, lib, names[0], false);
         errdefer u.deinit();
-        const d = try mtl.Pipeline.init(device, lib, "tf_dsv41_x3_down", false);
+        const d = try mtl.Pipeline.init(device, lib, names[1], false);
         errdefer d.deinit();
         const a = try mtl.Pipeline.init(device, lib, "tf_dsv41_x3_act", false);
         errdefer a.deinit();

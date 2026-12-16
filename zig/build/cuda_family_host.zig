@@ -394,6 +394,7 @@ pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std
     b.step("test-qwen35-loop-refusal-host", "SenseNova Loop startup refusals without a device").dependOn(&loop_refusals.step);
     step.dependOn(&loop_refusals.step);
     const adapter_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{ "--loop-adapter keeps", "--loop-cd-", "--learn-conversations opens" } }));
+    b.step("test-verify-sink-refusal-host", "The native CUDA startup refuses TF_VERIFY_SINK_AUDIT by name, malformed or unwired").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"verify sink startup:"} })).step);
     b.step("test-flashnext-loop-refusal-host", "Flash Next --loop-adapter startup refusals (prompt cache, disk states) without a device").dependOn(&adapter_refusals.step);
     step.dependOn(&adapter_refusals.step);
     b.step("test-glm-formats-host", "CUDA GLM EXL3 offer reaches the published family registry without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"GLM capabilities:"} })).step);

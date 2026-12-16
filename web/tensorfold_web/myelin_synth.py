@@ -385,7 +385,9 @@ class SelfSynthesizer:
         endpoint = self.validate_endpoint(cfg.endpoint_url)
         if endpoint:
             base = endpoint.rstrip("/")
-            url = base if base.endswith("/chat/completions") else f"{base}/v1/chat/completions"
+            # a server root, an OpenAI API base URL ending in /v1, or the full chat completions address
+            url = (base if base.endswith("/chat/completions") else
+                   f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions")
             headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
             model = cfg.model_name or "default"
         else:

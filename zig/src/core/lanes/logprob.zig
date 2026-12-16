@@ -94,6 +94,32 @@ pub fn f32Row(l: []const f32, pick: u32, count: u8) Row {
     return r;
 }
 
+/// `f32Row` with vLLM's rank of `pick` over the whole vocabulary (a prompt token's row, as the HTTP entry shows it).
+pub fn rankedF32Row(l: []const f32, pick: u32, count: u8) Row {
+    var r = f32Row(l, pick, count);
+    var at_or_above: u32 = 0;
+    for (l) |x| at_or_above += @intFromBool(x >= l[pick]);
+    r.rank = at_or_above;
+    return r;
+}
+
+test "a ranked f32 row counts every token at or above the pick, ties and tokens past the best twenty included" {
+    var l: [64]f32 = undefined;
+    for (&l, 0..) |*w, i| w.* = -@as(f32, @floatFromInt(i / 2)); // pairs of equal logits, descending
+    for ([_]u32{ 0, 1, 2, 5, 39, 40, 63 }) |pick| {
+        const r = rankedF32Row(&l, pick, 5);
+        try std.testing.expectEqual(pick / 2 * 2 + 2, r.rank);
+        const plain = f32Row(&l, pick, 5);
+        try std.testing.expectEqual(plain.token, r.token);
+        try std.testing.expectEqual(@as(u32, @bitCast(plain.logprob)), @as(u32, @bitCast(r.logprob)));
+        try std.testing.expectEqualSlices(u32, plain.ids[0..plain.count], r.ids[0..r.count]);
+    }
+    var flat: [30]f32 = @splat(2.5);
+    flat[29] = 3.0;
+    try std.testing.expectEqual(@as(u32, 1), rankedF32Row(&flat, 29, 0).rank);
+    try std.testing.expectEqual(@as(u32, 30), rankedF32Row(&flat, 0, 0).rank);
+}
+
 test "an f32 row breaks equal-logit ties to the lowest ids, at any magnitude" {
     for ([_]f32{ 1e-6, 34.0 }) |v| {
         var l: [24]f32 = @splat(v);

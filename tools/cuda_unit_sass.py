@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Compare the SASS of CUDA units between two source trees, function by function.
 
-Each unit (zig/kernels/cuda/<unit>.cu) is compiled at both trees with the build's flags
-(cuda_kernels.zig's torch_flags and -O3) for every listed SM, disassembled with cuobjdump,
-and each (arch, function)'s instructions are hashed without addresses. Exit 0 only when every
+Each unit (an image of zig/build's catalog) is compiled at both trees as zig/build/cuda_fatbin.zig
+compiles it (torch_flags, the image's own flags, only the listed SMs within its min_sm..max_sm,
+sm_<n>a for an arch-specific image from its arch_specific_min_sm on; read by
+tools/zig/cuda_sass_identity.py's catalog), disassembled with cuobjdump, and each (arch,
+function)'s instructions are hashed without addresses. Exit 0 only when every
 function on both sides is identical, none is only at the base, and the functions only at the
 head are exactly the --new names (on every SM).
 
@@ -22,15 +24,11 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
-TORCH_FLAGS = [
-    "-D__CUDA_NO_HALF_OPERATORS__",
-    "-D__CUDA_NO_HALF_CONVERSIONS__",
-    "-D__CUDA_NO_BFLOAT16_CONVERSIONS__",
-    "-D__CUDA_NO_HALF2_OPERATORS__",
-    "--expt-relaxed-constexpr",
-    "-std=c++20",
-]
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "zig"))
+import cuda_sass_identity as sid  # noqa: E402
+
 SMS = "80,86,110,120,121"
 _ADDR = re.compile(r"/\*[0-9a-f]{4,}\*/")
 
@@ -84,13 +82,24 @@ def compare(base: dict, head: dict, new: list[str]) -> tuple[bool, list[str]]:
     return ok, lines
 
 
+def command(tree: str, unit: str, nvcc: str, sms: str, fatbin: str, ccbin: str | None) -> list[str]:
+    """nvcc's line for the image `unit`, as cuda_sass_identity.build runs it (without its nice and setarch)."""
+    torch, images = sid.catalog(Path(tree))
+    if unit not in images:
+        raise SystemExit(f"{unit} is not an image of {tree}'s zig/build catalog")
+    img = images[unit]
+    gens = [f"-gencode=arch=compute_{s}{a},code=sm_{s}{a}" for s, a in sid.profiles(img, map(int, sms.split(",")))]
+    if not gens:
+        top = img.max_sm or "any"
+        raise SystemExit(f"{unit}: no listed SM is within its min_sm {img.min_sm} .. max_sm {top}")
+    host = ["-ccbin", ccbin] if ccbin else []
+    return [nvcc, *host, "-fatbin", *torch, *img.flags, f"-I{tree}/zig/kernels/cuda", *gens, "-o", fatbin,
+            f"{tree}/zig/kernels/cuda/{img.unit}.cu"]
+
+
 def dump(tree: str, unit: str, nvcc: str, sms: str, out: str, ccbin: str | None) -> str:
-    kdir = os.path.join(tree, "zig", "kernels", "cuda")
     fatbin = out + ".fatbin"
-    cmd = [nvcc] + (["-ccbin", ccbin] if ccbin else []) + ["-fatbin", "-O3"] + TORCH_FLAGS
-    cmd += [f"-gencode=arch=compute_{sm},code=sm_{sm}" for sm in sms.split(",")]
-    cmd += ["-I", kdir, "-o", fatbin, os.path.join(kdir, unit + ".cu")]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(command(tree, unit, nvcc, sms, fatbin, ccbin), capture_output=True, text=True)
     if r.returncode != 0:
         sys.stderr.write(r.stdout + r.stderr)
         raise SystemExit(f"nvcc failed on {tree} {unit}")
@@ -105,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", required=True, help="the base tree (a checkout of main)")
     ap.add_argument("--head", required=True, help="the head tree")
-    ap.add_argument("--unit", action="append", required=True, help="a zig/kernels/cuda unit name, repeatable")
+    ap.add_argument("--unit", action="append", required=True, help="an image name of the zig/build catalog, repeatable")
     ap.add_argument("--new", action="append", default=[], help="a function expected only at the head, repeatable")
     ap.add_argument("--nvcc", default="nvcc")
     ap.add_argument("--ccbin", help="host compiler for nvcc")

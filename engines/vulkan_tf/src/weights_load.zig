@@ -59,13 +59,7 @@ pub fn loadEx(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, model_dir
     errdefer if (cache_opt) |*pc| pc.deinit();
 
     var ckpt = try st.Checkpoint.openDir(a, model_dir);
-    var ckpt_owns_maps = true;
-    defer {
-        if (!ckpt_owns_maps) {
-            ckpt.maps.clearRetainingCapacity();
-        }
-        ckpt.close();
-    }
+    defer ckpt.close();
 
     var ckpt_total_bytes: usize = 0;
     for (ckpt.maps.items) |m| ckpt_total_bytes += m.len;
@@ -254,12 +248,6 @@ pub fn loadEx(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, model_dir
         pctx.writer.save(model_dir, c) catch {};
     }
 
-    var keep_maps: std.ArrayList([]const u8) = .empty;
-    if (used_ext_host) {
-        keep_maps = ckpt.maps;
-        ckpt_owns_maps = false;
-    }
-
     const bufs = arena.buffers;
     var total_bytes = arena.total_bytes;
     var zero_copy_bytes = arena.zero_copy_bytes;
@@ -276,6 +264,7 @@ pub fn loadEx(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, model_dir
         zero_copy_bytes += ts.zero_copy_bytes;
     }
     arena.ext_shards.deinit(a);
+    const keep_maps = if (used_ext_host) ckpt.takeMaps() else std.ArrayList([]const u8).empty;
 
     return .{
         .a = a,

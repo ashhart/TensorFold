@@ -267,3 +267,230 @@ test "status: terminal close publishes no queued or live work" {
     try std.testing.expectEqual(@as(u64, 0), value.fill_run);
     try std.testing.expect(tally.done.load(.acquire));
 }
+
+test "status: deliverPending batches one snapshot publish and decode mark per round" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.stepped(), clock.clock());
+    defer core.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const trace_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/trace.jsonl", .{tmp.sub_path});
+    defer gpa.free(trace_path);
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 4 });
+    host.trace = try @import("lane_trace.zig").Trace.open(gpa, std.testing.io, trace_path);
+    defer host.stop();
+
+    const FinishProbe = struct {
+        host: *LaneHost,
+        tokens: usize = 0,
+        finished: bool = false,
+        running_at_finish: u32 = 99,
+        decode_at_finish: u64 = 0,
+        rate_at_finish: f64 = 0,
+
+        fn event(ctx: *anyopaque, _: api.Id, e: *const Event) void {
+            const p: *@This() = @ptrCast(@alignCast(ctx));
+            switch (e.*) {
+                .tokens => |ts| p.tokens += ts.len,
+                .finished => {
+                    var st: api.Status = .{};
+                    p.host.engine().status(&st, &.{});
+                    p.running_at_finish = st.running;
+                    p.rate_at_finish = st.decode_tokens_per_second;
+                    p.decode_at_finish = p.host.load.decode;
+                    p.finished = true;
+                },
+                else => {},
+            }
+        }
+    };
+    const prompt = [_]u32{ 3, 1, 4 };
+    const req: Request = .{ .prompt = &prompt, .max_tokens = 8 };
+    var probes: [4]FinishProbe = .{
+        .{ .host = &host },
+        .{ .host = &host },
+        .{ .host = &host },
+        .{ .host = &host },
+    };
+    var jobs: [4]*LaneHost.Job = undefined;
+    for (&jobs, 0..) |*slot, i| {
+        const j = try gpa.create(LaneHost.Job);
+        j.* = .{ .host = &host, .id = i + 1, .seq = i, .request = &req, .sink = .{ .ctx = &probes[i], .event = FinishProbe.event } };
+        j.stream = try lanes.Stream.init(gpa, .{ .id = "s", .prompt = &prompt, .max_new = 8 });
+        j.proposer = try lanes.SuffixLookup.init(gpa, .{ .min_match = 4 });
+        j.started = true;
+        // First two streams deliver their initial token (delivered == 0); last two already delivered 1 token.
+        if (i < 2) {
+            try j.stream.context.appendSlice(gpa, &.{10});
+        } else {
+            j.delivered = 1;
+            try j.stream.context.appendSlice(gpa, &.{ 10, 11, 12 });
+        }
+        try host.admitted.append(gpa, j);
+        slot.* = j;
+    }
+    defer for (host.admitted.items) |j| {
+        j.stream.deinit(gpa);
+        j.proposer.deinit();
+        gpa.destroy(j);
+    };
+
+    const seq_before = host.st.seq.load(.acquire);
+    @import("lane_host_end.zig").deliverPending(&host);
+    const seq_after = host.st.seq.load(.acquire);
+    try std.testing.expectEqual(@as(u32, 2), seq_after - seq_before); // one publish for all four streams
+    try std.testing.expectEqual(@as(usize, 1), host.decoded.items.len);
+    try std.testing.expectEqual(@as(u64, 6), host.decoded.items[0].tokens); // 1 + 1 + 2 + 2
+    try std.testing.expectEqual(@as(u64, 4), host.load.decode); // 6 total minus 2 first-token deliveries
+    var value: api.Status = .{};
+    host.engine().status(&value, &.{});
+    try std.testing.expectEqual(@as(f64, 3), value.decode_tokens_per_second);
+
+    // Next round: job 0 emits 1 token and finishes; jobs 1..3 emit 1 token each and keep running.
+    try jobs[0].stream.context.append(gpa, 20);
+    jobs[0].stream.finished = true;
+    jobs[0].stream.reason = .length;
+    for (jobs[1..]) |j| try j.stream.context.append(gpa, 21);
+    const seq_round2 = host.st.seq.load(.acquire);
+    @import("lane_host_end.zig").deliverPending(&host);
+    try std.testing.expect(probes[0].finished);
+    try std.testing.expectEqual(@as(u32, 3), probes[0].running_at_finish); // removed before .finished
+    try std.testing.expectEqual(@as(u64, 5), probes[0].decode_at_finish); // final token flushed before .finished
+    try std.testing.expectEqual(@as(f64, 3.5), probes[0].rate_at_finish); // (6 + 1) / 2.0
+    try std.testing.expectEqual(@as(u64, 8), host.load.decode); // 5 + 3 surviving streams
+    try std.testing.expectEqual(@as(u32, 4), host.st.seq.load(.acquire) - seq_round2); // finish + round end
+
+    // Close the trace before reading; every stream's delivery kept its own decode trace line.
+    @import("lane_trace.zig").drop(&host.trace);
+    const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, trace_path, gpa, .limited(1 << 20));
+    defer gpa.free(text);
+    const Line = struct { kind: []const u8, id: u64, rows_from: usize, rows_to: usize };
+    var decode_lines: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const parsed = try std.json.parseFromSlice(Line, gpa, raw, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        if (std.mem.eql(u8, parsed.value.kind, "decode")) decode_lines += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 8), decode_lines); // 4 streams x 2 rounds
+}
+
+test "status: batched delivery preserves order across finishers, cancel, logprobs and status callback" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 4 });
+    defer host.stop();
+
+    const Probe = struct {
+        engine: api.Engine,
+        cancel_after: ?usize = null,
+        mutex: std.Io.Mutex = .init,
+        prefills: usize = 0,
+        tokens: usize = 0,
+        logprobs: usize = 0,
+        pending_lp: usize = 0,
+        order_ok: bool = true,
+        status_polls: usize = 0,
+        reason: ?api.Reason = null,
+        running_at_finish: u32 = 99,
+
+        fn event(ctx: *anyopaque, id: api.Id, e: *const Event) void {
+            const p: *@This() = @ptrCast(@alignCast(ctx));
+            p.mutex.lockUncancelable(std.testing.io);
+            defer p.mutex.unlock(std.testing.io);
+            var st: api.Status = .{};
+            switch (e.*) {
+                .prefilled => {
+                    if (p.prefills != 0 or p.tokens != 0 or p.logprobs != 0) p.order_ok = false;
+                    p.prefills += 1;
+                },
+                .logprobs => |rows| {
+                    if (p.prefills != 1 or p.pending_lp != 0 or p.reason != null) p.order_ok = false;
+                    p.logprobs += rows.len;
+                    p.pending_lp = rows.len;
+                },
+                .tokens => |ts| {
+                    if (p.prefills != 1 or p.pending_lp != ts.len or p.reason != null) p.order_ok = false;
+                    p.pending_lp = 0;
+                    p.tokens += ts.len;
+                    p.engine.status(&st, &.{});
+                    p.status_polls += 1;
+                    if (p.cancel_after) |limit| if (p.tokens >= limit) p.engine.cancel(id);
+                },
+                .finished => |f| {
+                    if (p.pending_lp != 0 or p.reason != null) p.order_ok = false;
+                    p.engine.status(&st, &.{});
+                    p.status_polls += 1;
+                    p.running_at_finish = st.running;
+                    p.reason = f.reason;
+                },
+                else => {},
+            }
+        }
+        fn done(p: *@This()) bool {
+            p.mutex.lockUncancelable(std.testing.io);
+            defer p.mutex.unlock(std.testing.io);
+            return p.reason != null;
+        }
+    };
+
+    const prompt = [_]u32{ 3, 1, 4, 1, 5, 9, 2, 6 };
+    const eng = host.engine();
+    var probes = [_]Probe{
+        .{ .engine = eng },
+        .{ .engine = eng },
+        .{ .engine = eng },
+        .{ .engine = eng, .cancel_after = 2 },
+    };
+    const reqs = [_]Request{
+        .{ .prompt = &prompt, .max_tokens = 4, .logprobs = 2, .drafts = false },
+        .{ .prompt = &prompt, .max_tokens = 4, .logprobs = 2, .drafts = false },
+        .{ .prompt = &prompt, .max_tokens = 6, .logprobs = 2, .drafts = false },
+        .{ .prompt = &prompt, .max_tokens = 64, .logprobs = 2, .drafts = false },
+    };
+    for (&reqs, &probes, 0..) |*r, *p, i| {
+        try eng.submit(i + 1, r, .{ .ctx = p, .event = Probe.event });
+    }
+    try host.start();
+    var waited: usize = 0;
+    while (waited < 5000) : (waited += 1) {
+        if (probes[0].done() and probes[1].done() and probes[2].done() and probes[3].done()) break;
+        std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    for (&probes) |*p| {
+        try std.testing.expect(p.done());
+        try std.testing.expect(p.order_ok);
+        try std.testing.expectEqual(p.tokens, p.logprobs);
+        try std.testing.expect(p.status_polls >= 2);
+    }
+    try std.testing.expectEqual(api.Reason.length, probes[0].reason.?);
+    try std.testing.expectEqual(api.Reason.length, probes[1].reason.?);
+    try std.testing.expectEqual(api.Reason.length, probes[2].reason.?);
+    try std.testing.expectEqual(api.Reason.cancelled, probes[3].reason.?);
+    try std.testing.expectEqual(@as(usize, 4), probes[0].tokens);
+    try std.testing.expectEqual(@as(usize, 4), probes[1].tokens);
+    try std.testing.expectEqual(@as(usize, 6), probes[2].tokens);
+    try std.testing.expect(probes[3].tokens >= 2 and probes[3].tokens < 64);
+
+    // Final host status and decode counter reflect every delivered post-prefill token.
+    host.lock();
+    const final_decode = host.load.decode;
+    host.unlock();
+    var final_st: api.Status = .{};
+    eng.status(&final_st, &.{});
+    try std.testing.expectEqual(@as(u32, 0), final_st.running);
+    try std.testing.expectEqual(@as(u32, 0), final_st.waiting);
+    const total_tokens = probes[0].tokens + probes[1].tokens + probes[2].tokens + probes[3].tokens;
+    try std.testing.expectEqual(@as(u64, total_tokens - 4), final_decode);
+}

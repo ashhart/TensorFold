@@ -488,3 +488,78 @@ test "engram rows: TF_DSV41_ENGRAM_REAP_BATCH keeps single-completion waits by d
         try r.closeChecked();
     }
 }
+
+/// Open fds 3..255; a leaked table fd makes this count grow.
+fn openFds() usize {
+    var n: usize = 0;
+    var fd: i32 = 3;
+    while (fd < 256) : (fd += 1) if (std.c.fcntl(fd, @as(c_int, 1), @as(c_int, 0)) >= 0) {
+        n += 1;
+    };
+    return n;
+}
+
+test "engram rows (darwin): cap clamp, missing/corrupt tables close the fd" {
+    if (comptime @import("builtin").os.tag == .macos) {
+        const a = testing.allocator;
+        const io = testing.io;
+        const d = @import("engram_rows_darwin.zig");
+        try testing.expectEqual(d.max_cap, d.clampCap(std.math.maxInt(u32)));
+        try testing.expectEqual(@as(u32, 4096), d.clampCap(4096));
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+        defer a.free(root);
+        const missing = try std.fmt.allocPrintSentinel(a, "{s}/engram-l1-r0of2.bin", .{root}, 0);
+        defer a.free(missing);
+        try testing.expectError(error.FileNotFound, d.Rows.openTable(a, missing, 4096));
+        var bad_bytes: [48]u8 = @splat(0);
+        @memcpy(bad_bytes[0..11], "not a shard");
+        try tmp.dir.writeFile(io, .{ .sub_path = "bad.bin", .data = &bad_bytes });
+        const bad = try std.fmt.allocPrintSentinel(a, "{s}/bad.bin", .{root}, 0);
+        defer a.free(bad);
+        const before = openFds();
+        var k: usize = 0;
+        while (k < 16) : (k += 1) try testing.expectError(error.NotEngramShard, d.Rows.openTable(a, bad, 4096));
+        try testing.expectEqual(before, openFds());
+    }
+}
+
+test "engram rows (darwin): every table allocation failure frees the header and closes the fd" {
+    if (comptime @import("builtin").os.tag == .macos) {
+        const a = testing.allocator;
+        const io = testing.io;
+        const d = @import("engram_rows_darwin.zig");
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        var lut_sha: [32]u8 = undefined;
+        const fxp = try parseFx(arena.allocator(), &lut_sha);
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try writeShard(a, io, tmp.dir, fxp);
+        const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+        defer a.free(root);
+        const path = try std.fmt.allocPrintSentinel(a, "{s}/engram-l1-r0of2.bin", .{root}, 0);
+        defer a.free(path);
+        const before = openFds();
+        var fail_index: usize = 0;
+        while (true) : (fail_index += 1) {
+            var fail = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_index });
+            if (d.Rows.openTable(fail.allocator(), path, 4096)) |t| {
+                var table = t;
+                _ = std.c.close(table.fd);
+                table.map.deinit(a);
+                a.free(table.recs);
+                a.free(table.ids);
+                a.free(table.prev);
+                a.free(table.next);
+                try testing.expectEqual(before, openFds());
+                try testing.expectEqual(@as(usize, 5), fail_index);
+                break;
+            } else |err| {
+                if (err != error.OutOfMemory) return err;
+                try testing.expectEqual(before, openFds());
+            }
+        }
+    }
+}

@@ -351,7 +351,8 @@ export async function sanitizeGitHygieneFindings(cwd: string, findings: GitHygie
       continue
     }
     const text = content.toString('utf8')
-    const lines = text.split(/\r?\n/)
+    // Split on LF only: each CRLF line keeps its CR, so the rewrite leaves every untouched line ending as it was.
+    const lines = text.split('\n')
     let fileChanged = false
     for (const line of new Set(fileFindings.map((f) => f.line!).filter((n) => n > 0 && n <= lines.length))) {
       if (isLikelyPatternDefinitionLine(lines[line - 1])) {

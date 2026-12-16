@@ -12,15 +12,20 @@ const PsbArrWrap = module_owner.PsbArrWrap;
 const PsbWrap = module_owner.PsbWrap;
 const Scope = module_owner.Scope;
 const StorageClass = module_owner.StorageClass;
-pub fn ensurePsbWrap(self: *Builder, elem_ty: u32) PsbWrap {
-    if (self.psb_wraps.get(elem_ty)) |w| return w;
-    if (elem_ty == self.t_f16 or (elem_ty != 0 and elem_ty == self.t_bf16) or elem_ty == self.t_u16 or elem_ty == self.t_i16) {
+fn addStorageWidthCaps(self: *Builder, elem_ty: u32) void {
+    if (elem_ty == 0) return;
+    if (elem_ty == self.t_f16 or elem_ty == self.t_bf16 or elem_ty == self.t_u16 or elem_ty == self.t_i16) {
         self.addCap(Cap.storage_buffer_16bit_access);
         self.addExt("SPV_KHR_16bit_storage");
     } else if (elem_ty == self.t_u8) {
         self.addCap(Cap.storage_buffer_8bit_access);
         self.addExt("SPV_KHR_8bit_storage");
     }
+}
+
+pub fn ensurePsbWrap(self: *Builder, elem_ty: u32) PsbWrap {
+    if (self.psb_wraps.get(elem_ty)) |w| return w;
+    addStorageWidthCaps(self, elem_ty);
     const st_ty = self.allocId();
     self.emitInst(&self.types_globals, Op.type_struct, &.{ st_ty, elem_ty });
     self.decorate(st_ty, Decoration.block, &.{});
@@ -37,10 +42,7 @@ pub fn ensurePsbWrap(self: *Builder, elem_ty: u32) PsbWrap {
 pub fn psbArrayElemPtr(self: *Builder, elem_ty: u32, elem_stride_bytes: u32, base_addr_u64: u32, elem_idx_u32: u32) u32 {
     const key = PsbArrKey{ .elem_ty = elem_ty, .stride = elem_stride_bytes };
     const w = self.psb_arr_wraps.get(key) orelse blk: {
-        if (elem_ty == self.t_f16 or (elem_ty != 0 and elem_ty == self.t_bf16) or elem_ty == self.t_u16 or elem_ty == self.t_i16) {
-            self.addCap(Cap.storage_buffer_16bit_access);
-            self.addExt("SPV_KHR_16bit_storage");
-        }
+        addStorageWidthCaps(self, elem_ty);
         const rarr_ty = self.allocId();
         self.emitInst(&self.types_globals, Op.type_runtime_array, &.{ rarr_ty, elem_ty });
         self.decorate(rarr_ty, Decoration.array_stride, &.{elem_stride_bytes});
@@ -410,4 +412,26 @@ pub fn loadVar(self: *Builder, var_id: u32, ty: u32) u32 {
     const val = self.allocId();
     self.emitInst(&self.body, Op.load, &.{ ty, val, var_id });
     return val;
+}
+
+test "psbArrayElemPtr emits 8-bit storage capability and extension for u8 runtime arrays" {
+    const std = @import("std");
+    var b = Builder.init(std.testing.allocator, 64, 1, 1);
+    defer b.deinit();
+
+    const u8_ty = b.typeU8();
+    const base = b.loadSlot(0);
+    const idx = b.globalIdX();
+    _ = b.psbArrayElemPtr(u8_ty, 1, base, idx);
+
+    try std.testing.expect(std.mem.indexOfScalar(u32, b.caps.items, Cap.storage_buffer_8bit_access) != null);
+    var has_ext = false;
+    for (b.exts.items) |ext| {
+        if (std.mem.eql(u8, ext, "SPV_KHR_8bit_storage")) has_ext = true;
+    }
+    try std.testing.expect(has_ext);
+
+    const words = try b.finish();
+    defer std.testing.allocator.free(words);
+    try module_owner.validateModule(words);
 }

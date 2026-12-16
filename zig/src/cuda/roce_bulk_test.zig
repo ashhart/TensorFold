@@ -341,3 +341,68 @@ test "deterministic rank_fold FP32 reduce-scatter and fused moe_combine_rs match
     }
     try t.expect(order_matters);
 }
+
+fn shapeChannel(d: *Driver, backing: []align(4096) u8) BulkChannel {
+    d.api.cuLaunchKernel = Seen.launch;
+    Seen.reset(3, false);
+    return fakeChannel(d, backing, 1, 4, 65536);
+}
+
+test "BulkChannel refuses shapes whose extents overflow the host or the kernels' int64 indexing before any launch" {
+    var d: Driver = .{ .lib = undefined, .api = undefined, .func_name = null };
+    const backing = try t.allocator.alignedAlloc(u8, .fromByteUnits(4096), BulkLayout.of(65536, 4).total);
+    defer t.allocator.free(backing);
+    var ch = shapeChannel(&d, backing);
+    const max: usize = std.math.maxInt(usize);
+    const i64_max: usize = std.math.maxInt(i64);
+    try t.expectError(error.InvalidShape, ch.allGatherBulk(null, 0x1000, 0x2000, max));
+    try t.expectError(error.InvalidShape, ch.allGatherBulk(null, 0x1000, 0x2000, i64_max / 4 + 1));
+    try t.expectError(error.InvalidShape, ch.reduceScatterF32(null, 0x1000, 0x2000, max, 16, false));
+    try t.expectError(error.InvalidShape, ch.reduceScatterF32(null, 0x1000, 0x2000, 1 << 40, 1 << 21, true));
+    try t.expectError(error.InvalidShape, ch.allToAllU8(null, 0x1000, 0x2000, max, 8));
+    try t.expectError(error.InvalidShape, ch.allToAllU8(null, 0x1000, 0x2000, 1 << 32, 1 << 31));
+    try t.expectError(error.InvalidShape, ch.allToAllU8(null, 0x1000, 0x2000, 5, i64_max / 5));
+    const mp: MoeCombineParams = .{ .dout = 0x8000, .out = 0xc000, .rows = std.math.maxInt(i64), .cols = 512, .dout_stride = 4096, .out_stride = 512, .topk = 8 };
+    try t.expectError(error.InvalidShape, ch.moeCombineReduceScatter(null, mp));
+    try t.expectEqual(@as(usize, 0), Seen.calls);
+    try t.expectEqual(@as(u64, 0), ch.ops);
+    // The largest extents that still fit launch unchanged.
+    try ch.allGatherBulk(null, 0x1000, 0x2000, i64_max / 4);
+    try ch.allToAllU8(null, 0x1000, 0x2000, 1 << 20, 1 << 20);
+    try ch.reduceScatterF32(null, 0x1000, 0x2000, 1 << 20, 1 << 20, false);
+    try t.expectEqual(@as(usize, 3), Seen.calls);
+}
+
+test "BulkChannel refuses MoE combine params that address outside their rows before any launch" {
+    var d: Driver = .{ .lib = undefined, .api = undefined, .func_name = null };
+    const backing = try t.allocator.alignedAlloc(u8, .fromByteUnits(4096), BulkLayout.of(65536, 4).total);
+    defer t.allocator.free(backing);
+    var ch = shapeChannel(&d, backing);
+    const ok: MoeCombineParams = .{ .dout = 0x8000, .wts = 0xa000, .order = 0xb000, .shout = 0x9000, .out = 0xc000, .rows = 16, .col0 = 256, .cols = 512, .dout_stride = 768, .shout_stride = 768, .out_stride = 512, .topk = 8 };
+    const Bad = struct { field: []const u8, value: i64 };
+    const bad = [_]Bad{
+        .{ .field = "dout", .value = 0 },          .{ .field = "out", .value = 0 },
+        .{ .field = "col0", .value = -1 },         .{ .field = "col0", .value = 257 },
+        .{ .field = "dout_stride", .value = 767 }, .{ .field = "shout_stride", .value = 767 },
+        .{ .field = "out_stride", .value = 511 },  .{ .field = "topk", .value = -1 },
+    };
+    for (bad) |b| {
+        var mp = ok;
+        inline for (@typeInfo(MoeCombineParams).@"struct".field_names) |name| if (std.mem.eql(u8, name, b.field)) {
+            @field(mp, name) = @intCast(b.value);
+        };
+        Seen.reset(1, true);
+        try t.expectError(error.InvalidShape, ch.moeCombineReduceScatter(null, mp));
+        try t.expectEqual(@as(usize, 0), Seen.calls);
+    }
+    // A missing shared-expert tensor needs no stride; valid params launch byte-for-byte.
+    var no_shout = ok;
+    no_shout.shout = 0;
+    no_shout.shout_stride = 0;
+    for ([_]MoeCombineParams{ ok, no_shout }) |mp| {
+        Seen.reset(1, true);
+        try ch.moeCombineReduceScatter(null, mp);
+        try t.expectEqual(@as(usize, 1), Seen.calls);
+        try t.expect(std.mem.eql(u8, std.mem.asBytes(&mp), std.mem.asBytes(&Seen.combine)));
+    }
+}

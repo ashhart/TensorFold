@@ -248,7 +248,7 @@ template <typename T>
 #else
 
 #define TF_CPT (1024 / TF_T)
-#define TF_LV 9
+#define TF_LV 12
 #define TF_LD 36
 #define TF_BLK (2 * 32 * TF_LD)
 

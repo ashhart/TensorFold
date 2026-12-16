@@ -12,7 +12,7 @@ pub const Segment = struct {
     parents: ?[]const i32, // each row's parent row (row 0: -1); null: a chain
     draws: []const u64,
     sampling: ?lanes.Sampling,
-    masks: []const u32 = &.{}, // structured output: each row's allowed bits (rows x words, lanes/grammar.zig); empty: none
+    masks: []const u32 = &.{}, // structured output: each row's allowed bits (rows x words, grammar.zig); empty: none
     logprobs: ?u8 = null,
     logrows: []lanes.logprob.Row = &.{},
 };
@@ -27,6 +27,8 @@ pub const Target = struct {
     pub const VTable = struct {
         /// Prompt plus its first raw logprob row; finish=true runs only the last row after pieces.
         scored_prompt: ?*const fn (*anyopaque, u32, []const u32, ?lanes.Sampling, u64, u8, *lanes.logprob.Row, bool) anyerror!u32 = null,
+        /// Prompt rows for ids[1..], then the first choice and its row when one is given (a pass from 0); null: none.
+        prompt_rows: ?*const fn (*anyopaque, u32, []const u32, ?lanes.Sampling, u64, u8, *std.ArrayList(lanes.logprob.Row), ?*lanes.logprob.Row, u8) anyerror!u32 = null,
         /// Run the prompt into the slot's state; the keyed choice after its last row (drawn at `draw`).
         prefill: *const fn (ptr: *anyopaque, slot: u32, ids: []const u32, sampling: ?lanes.Sampling, draw: u64) anyerror!u32,
         /// One forward over every segment into `choices[i][r]`; rows stay until `keep` (never kept: all rows stay).
@@ -156,6 +158,10 @@ pub const Target = struct {
 
     pub fn scoredPrompt(t: Target, slot: u32, ids: []const u32, sampling: ?lanes.Sampling, draw: u64, k: u8, row: *lanes.logprob.Row, finish_: bool) !u32 {
         return (t.vtable.scored_prompt orelse return error.LogprobsUnsupported)(t.ptr, slot, ids, sampling, draw, k, row, finish_);
+    }
+
+    pub fn promptRows(t: Target, slot: u32, ids: []const u32, sampling: ?lanes.Sampling, draw: u64, k: u8, out: *std.ArrayList(lanes.logprob.Row), first: ?*lanes.logprob.Row, first_k: u8) !u32 {
+        return (t.vtable.prompt_rows orelse return error.LogprobsUnsupported)(t.ptr, slot, ids, sampling, draw, k, out, first, first_k);
     }
 
     pub fn prefill(t: Target, slot: u32, ids: []const u32, sampling: ?lanes.Sampling, draw: u64) !u32 {

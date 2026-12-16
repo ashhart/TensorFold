@@ -74,6 +74,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/tokenizer_host.zig").steps(b);
     @import("zig/build/cluster_host.zig").steps(b);
     @import("zig/build/lane_halt_host.zig").steps(b);
+    @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
     @import("zig/build/cache_replay.zig").steps(b);
     @import("zig/build/dsv41_shared.zig").steps(b);
@@ -122,6 +123,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/draft_parity.zig").steps(b);
     @import("zig/build/gguf_host.zig").steps(b, test_step);
     @import("zig/build/fitq.zig").steps(b, test_step);
+    @import("zig/build/wsp_readout.zig").steps(b, test_step);
     @import("zig/build/glm_ocr.zig").hostTests(b, test_step);
     @import("zig/build/dots_mocr.zig").hostTests(b, test_step);
     server_build.webHostTests(b, test_step);
@@ -133,6 +135,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen4_loop4hc_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_loop4hc_metal.zig").steps(b);
     @import("zig/build/qwen4_hc_cascade_host.zig").steps(b, test_step);
+    @import("zig/build/qwen4_ssd_sparse_state_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_hc_cascade_metal.zig").steps(b);
     @import("zig/build/mlx_qwen4.zig").steps(b, optimize, test_step);
     @import("zig/build/fsr.zig").steps(b, test_step);
@@ -141,6 +144,7 @@ pub fn build(b: *std.Build) void {
     const pipeline_registry_host = b.step("test-pipeline-registry-host", "Diffusers model_index.json admission, subcomponent trees and registry refusals on the host");
     pipeline_registry_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/pipeline_registry.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true }) })).step);
     test_step.dependOn(pipeline_registry_host);
+    @import("zig/build/day0_image.zig").steps(b, test_step);
     @import("zig/build/quant_geometry_host.zig").steps(b, test_step);
     @import("zig/build/glm_tfq3_host.zig").steps(b, test_step);
     @import("zig/build/prefill_between_host.zig").steps(b);
@@ -151,6 +155,8 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/glp_steer.zig").tests(b, test_step);
     @import("zig/build/glp_serve.zig").tests(b, test_step);
     @import("zig/build/steer.zig").tests(b, test_step);
+    @import("zig/build/lens_host.zig").tests(b, test_step);
+    @import("zig/build/sym_int8_qsa_host.zig").tests(b, test_step);
     @import("zig/build/dsv41_metal.zig").hostSteps(b);
     @import("zig/build/exl3_prompt_host.zig").add(b);
     @import("zig/build/exl3_walk_host.zig").add(b);
@@ -331,6 +337,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/tp_check.zig").add(b, target, test_step);
     @import("zig/build/gradient_host.zig").add(b);
     @import("zig/build/glm_pdl_scan.zig").add(b);
+    @import("zig/build/graph_host.zig").add(b);
     @import("zig/build/living_tools_host.zig").steps(b);
     cuda_build.hostTests(b, draft_ids, build_options, test_step, target.result.os.tag != .macos and metal_lib == null);
     @import("zig/build/flashnext_loop_host.zig").group(b);
@@ -348,6 +355,7 @@ pub fn build(b: *std.Build) void {
     xpu_build.hostTests(b, test_step);
     @import("zig/build/inkling2_xpu.zig").hostTests(b, test_step);
     @import("zig/build/inkling2_mini_base.zig").steps(b, test_step);
+    @import("zig/build/cuda_vmm_sleep_host.zig").steps(b, test_step);
     if (target.result.os.tag == .linux or target.result.os.tag == .windows) {
         // the engine seam's tests (lane_host.zig and its siblings), which the macOS branch runs from its own api module
         const lanes_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .debug, .link_libc = true });
@@ -362,8 +370,12 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(cuda_admit_step);
     }
     poolChecks(b, b.graph.host, test_step);
+    core_checks.naxHost(b);
     core_checks.tuneHostTests(b, b.graph.host, test_step);
+    core_checks.realtimeVoiceHostTests(b, b.graph.host, test_step);
     core_checks.verifyHostTests(b, b.graph.host, test_step);
+    core_checks.fusedEpilogueHost(b, test_step);
+    @import("zig/build/vision_cache_host.zig").tests(b, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b); // declared on every target (#1165), used only with -Dhip=true
     hip_build.loaderTests(b, test_step);
@@ -426,11 +438,13 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cuda_round_attribution_host.zig").wire(b, test_step);
     @import("zig/build/template_prefix.zig").add(b, test_step);
     @import("zig/build/cpu.zig").steps(b, target, optimize, build_options, cuda_options.strip, test_step);
+    @import("zig/build/peer_fabric.zig").steps(b);
     sys_build.wire(b);
     @import("zig/build/checkpoint_config.zig").tests(b);
     @import("zig/build/checkpoint_config.zig").wire(b);
     @import("zig/build/save_guard.zig").wire(b);
     @import("zig/build/cpu_contract.zig").steps(b, test_step);
+    @import("zig/build/seal_kv_tcq_host.zig").wire(b, test_step);
     @import("zig/build/bf16_round.zig").wire(b, test_step);
     @import("zig/build/tfq3_format.zig").wire(b, test_step);
     @import("zig/build/chunked_write.zig").wire(b, test_step);

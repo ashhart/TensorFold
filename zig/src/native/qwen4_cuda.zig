@@ -97,6 +97,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (try F.ssd_sparse_state.liveRefusalProcess(a)) |why| {
+        problem.* = why;
+        return null;
+    }
     if (try o.slideRefusal(a, "CUDA")) |why| {
         problem.* = why;
         return null;
@@ -177,4 +181,26 @@ test "Qwen4 EXL3 CUDA admission: default off refuses EXL3 and leaves non-EXL3 un
     var opt_why: []const u8 = "";
     try std.testing.expect((try open(a, a, io, exl3_open, &opt_why)) == null);
     try std.testing.expect(std.mem.indexOf(u8, opt_why, "TF_QWEN4_CUDA_EXL3=1") == null);
+}
+
+test "Qwen4 SSD sparse state live boundary refuses 1 and malformed values by name before device open" {
+    const sys = @import("sys");
+    const name = F.ssd_sparse_state.env_name;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const before: ?[:0]u8 = if (std.c.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (before) |v| {
+            _ = sys.env.setenv(name, v.ptr, 1);
+            std.testing.allocator.free(v);
+        } else _ = sys.env.unsetenv(name);
+    }
+    const req: Api.Open = .{ .dir = "/nonexistent-qwen4-ssd-sparse", .model_type = "qwen4" };
+    for ([_][:0]const u8{ "1", "2", "", "true" }) |raw| {
+        _ = sys.env.setenv(name, raw.ptr, 1);
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, a, std.testing.io, req, &why)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, why, name) != null);
+    }
 }

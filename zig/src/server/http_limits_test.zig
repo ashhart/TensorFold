@@ -19,7 +19,7 @@ test {
     _ = @import("completion_prompt_test.zig");
 }
 
-const Slow = struct {
+pub const Slow = struct {
     fragments: []const []const u8,
     delays: []const i32,
     at: usize = 0,
@@ -54,7 +54,7 @@ const Slow = struct {
         }
         return n;
     }
-    fn conn(s: *Slow) !http.Conn {
+    pub fn conn(s: *Slow) !http.Conn {
         var c = try http.Conn.init(testing.allocator, -1, "slow reader");
         c.quiet_log = true;
         c.read_hooks = .{ .ctx = s, .now = now, .read = read };

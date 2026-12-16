@@ -148,7 +148,8 @@ pub const Tfq5MoeLayer = struct {
         verify_checksums: bool,
     ) !Tfq5MoeLayer {
         const mapped = try os.mapFile(a, path);
-        var keep_map = true;
+        // Unmapped on every failure; a zero-copy layer takes the mapping only once nothing can fail.
+        var keep_map = false;
         defer if (!keep_map) os.unmapFile(mapped);
 
         const parsed = try parseTfp5Bytes(mapped, verify_checksums);
@@ -164,7 +165,6 @@ pub const Tfq5MoeLayer = struct {
         const susv_raw_len = wt_off - susv_off;
         const wt_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_weight_words, @sizeOf(u32)) catch return error.Tfq5BadBounds, 4096)));
         if (sc_off > susv_off or sc_len > susv_off - sc_off or wt_off > mapped.len or wt_len > mapped.len - wt_off) {
-            keep_map = false;
             return error.Tfq5BadBounds;
         }
 
@@ -178,10 +178,7 @@ pub const Tfq5MoeLayer = struct {
         errdefer if (su_sv_buf) |b| ctx.freeBuffer(b);
         if (susv_raw_len > 0) {
             const susv_len: usize = @intCast(alignUp16K(@max(susv_raw_len, 4096)));
-            if (susv_off > mapped.len or susv_len > mapped.len - susv_off) {
-                keep_map = false;
-                return error.Tfq5BadBounds;
-            }
+            if (susv_off > mapped.len or susv_len > mapped.len - susv_off) return error.Tfq5BadBounds;
             su_sv_buf = try uploadOrImportRegion(ctx, mapped.ptr + susv_off, susv_len, force_zero_copy, &used_zc, &zc_bytes);
         }
 
@@ -193,11 +190,10 @@ pub const Tfq5MoeLayer = struct {
         errdefer ctx.freeBuffer(metas_buf);
         try ctx.upload(metas_buf, 0, metas_bytes);
 
-        if (!used_zc) keep_map = false;
-
         var total: usize = scales_buf.len + weights_buf.len + metas_buf.len;
         if (su_sv_buf) |b| total += b.len;
 
+        keep_map = used_zc;
         return .{
             .a = a,
             .ctx = ctx,
@@ -292,7 +288,8 @@ pub fn listTffp5Files(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
         while (true) {
             const name = std.mem.sliceTo(&fd_data.cFileName, 0);
             if (name.len > 0 and name[0] != 0x2e and std.mem.endsWith(u8, name, ".tffp5")) {
-                try out.append(a, try a.dupe(u8, name));
+                try out.ensureUnusedCapacity(a, 1);
+                out.appendAssumeCapacity(try a.dupe(u8, name));
             }
             if (win.FindNextFileA(h, &fd_data) == 0) break;
         }
@@ -305,7 +302,8 @@ pub fn listTffp5Files(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
         while (std.c.readdir(dp)) |ent| {
             const name = std.mem.sliceTo(&ent.name, 0);
             if (name.len > 0 and name[0] != 0x2e and std.mem.endsWith(u8, name, ".tffp5")) {
-                try out.append(a, try a.dupe(u8, name));
+                try out.ensureUnusedCapacity(a, 1);
+                out.appendAssumeCapacity(try a.dupe(u8, name));
             }
         }
     }
@@ -391,7 +389,8 @@ pub const Store = struct {
             }
 
             const mapped = try os.mapFile(a, spath);
-            var keep_map = true;
+            // As in loadFromFile: unmapped on every failure until a zero-copy shard owns it.
+            var keep_map = false;
             defer if (!keep_map) os.unmapFile(mapped);
 
             const parsed = try parseTfp5Bytes(mapped, true);
@@ -406,7 +405,6 @@ pub const Store = struct {
             const sc_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_scale_halfs, @sizeOf(u16)) catch return error.Tfq5BadBounds, 4096)));
             const wt_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_weight_words, @sizeOf(u32)) catch return error.Tfq5BadBounds, 4096)));
             if (sc_off > susv_off or sc_len > susv_off - sc_off or wt_off > mapped.len or wt_len > mapped.len - wt_off) {
-                keep_map = false;
                 return error.Tfq5BadBounds;
             }
 
@@ -418,10 +416,7 @@ pub const Store = struct {
             errdefer if (su_sv_buf) |b| ctx.freeBuffer(b);
             if (wt_off > susv_off) {
                 const susv_len: usize = @intCast(alignUp16K(@max(wt_off - susv_off, 4096)));
-                if (susv_off > mapped.len or susv_len > mapped.len - susv_off) {
-                    keep_map = false;
-                    return error.Tfq5BadBounds;
-                }
+                if (susv_off > mapped.len or susv_len > mapped.len - susv_off) return error.Tfq5BadBounds;
                 su_sv_buf = try uploadOrImportRegion(ctx, mapped.ptr + susv_off, susv_len, force_zero_copy, &used_zc, &store.zero_copy_bytes);
             }
 
@@ -447,8 +442,7 @@ pub const Store = struct {
                 bmeta_buf = db;
             }
 
-            const si = store.dense_shards.items.len;
-            try store.dense_shards.append(a, .{
+            try appendDenseShard(&store, .{
                 .mapped = if (used_zc) mapped else null,
                 .scales_buf = sc_buf,
                 .su_sv_buf = su_sv_buf,
@@ -457,17 +451,10 @@ pub const Store = struct {
                 .bmeta_base_file_off = if (min_bm < max_bm) min_bm else 0,
                 .metas = metas_copy,
             });
-            if (!used_zc) keep_map = false;
+            keep_map = used_zc;
             store.total_bytes += sc_buf.len + wt_buf.len;
             if (su_sv_buf) |b| store.total_bytes += b.len;
             if (bmeta_buf) |b| store.total_bytes += b.len;
-
-            for (store.dense_shards.items[si].metas, 0..) |*m, mi| {
-                const key = canonicalModule(m.nameSlice());
-                const gop = try store.dense_index.getOrPut(a, key);
-                if (gop.found_existing) return error.Tfq5DuplicateTensor;
-                gop.value_ptr.* = .{ .shard_idx = si, .meta_idx = mi };
-            }
         }
 
         return store;
@@ -527,3 +514,40 @@ pub const Store = struct {
         self.tables.deinit();
     }
 };
+
+fn appendDenseShard(store: *Store, shard: LoadedDenseShard) !void {
+    const si = store.dense_shards.items.len;
+    for (shard.metas, 0..) |*m, mi| {
+        const key = canonicalModule(m.nameSlice());
+        const gop = try store.dense_index.getOrPut(store.a, key);
+        if (gop.found_existing) return error.Tfq5DuplicateTensor;
+        gop.value_ptr.* = .{ .shard_idx = si, .meta_idx = mi };
+    }
+    try store.dense_shards.append(store.a, shard);
+}
+
+test "failed dense publication leaves current resources locally owned" {
+    const t = std.testing;
+    var metas = [_]Tfp5TensorMeta{.{ .R = 128, .C = 128, .orig_R = 128, .orig_C = 128, .rate_x2 = 6, .word_count = 1536 }};
+    try metas[0].setName("model.layers.0.self_attn.q_proj.weight");
+    const shard = LoadedDenseShard{ .scales_buf = undefined, .weights_buf = undefined, .metas = &metas };
+    for ([_]usize{ 0, 1 }) |fail_index| {
+        var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = fail_index });
+        var s = Store{ .a = failing.allocator(), .ctx = undefined, .tables = undefined };
+        defer s.dense_index.deinit(s.a);
+        defer s.dense_shards.deinit(s.a);
+        try t.expectError(error.OutOfMemory, appendDenseShard(&s, shard));
+        try t.expect(failing.has_induced_failure);
+        try t.expectEqual(@as(usize, 0), s.dense_shards.items.len);
+    }
+    var s = Store{ .a = t.allocator, .ctx = undefined, .tables = undefined };
+    defer s.dense_index.deinit(s.a);
+    defer s.dense_shards.deinit(s.a);
+    try appendDenseShard(&s, shard);
+    try t.expectEqual(@as(usize, 1), s.dense_shards.items.len);
+    const entry = s.dense_index.get("layers.0.self_attn.q_proj").?;
+    try t.expectEqual(@as(usize, 0), entry.shard_idx);
+    try t.expectEqual(@as(usize, 0), entry.meta_idx);
+    try t.expectError(error.Tfq5DuplicateTensor, appendDenseShard(&s, shard));
+    try t.expectEqual(@as(usize, 1), s.dense_shards.items.len);
+}

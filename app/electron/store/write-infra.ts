@@ -208,6 +208,8 @@ export async function writeProtectedJson(
     onCommitted?: () => void
     /** Recheck admission and ownership after disk IO, immediately before atomic rename. */
     validateCommit?: () => void
+    // Skip an empty write while the decoded file on disk still holds data.
+    keepPopulated?: boolean
   } = {},
 ): Promise<void> {
   // Reserve this write's place in the per-path queue SYNCHRONOUSLY — see writeJsonState's identical
@@ -233,7 +235,7 @@ export async function writeProtectedJson(
       throw error
     })
     if (st?.isFile()) {
-      await readProtectedJson(p, data, false)
+      const probe = await readProtectedJson<unknown>(p, data, false)
       const detected = quarantinedProtectedFiles.get(p)
       if (detected) {
         if (empty) {
@@ -241,6 +243,11 @@ export async function writeProtectedJson(
           return
         }
         throw new Error(`Refusing to overwrite quarantined protected state ${p}. Restore the matching key/file or explicitly purge it. Recovery copy: ${detected.backupPath}`)
+      }
+      if (empty && opts.keepPopulated && (Array.isArray(probe) ? probe.length > 0 : probe != null)) {
+        const backup = await backupExistingFile(p).catch(() => null)
+        console.error(`[vontra] Skipped overwriting ${p} with an empty collection — its on-disk data was kept (a load likely fell back to empty).${backup ? ` Backed up for recovery at ${backup}.` : ' Existing backup already recorded for this process.'}`)
+        return
       }
     }
     if (opts.purgeLegacyPlaintext) {
@@ -279,25 +286,8 @@ export async function writeTensorFoldStudioProtectedJson(parts: string[], data: 
 // yet the file on disk has real content, we back it up and leave it in place instead. An
 // already-empty file ("[]", 2 bytes) or an absent file (fresh install) writes normally.
 export async function writeTensorFoldStudioStateJson(parts: string[], data: unknown): Promise<void> {
-  const empty = Array.isArray(data) ? data.length === 0 : data == null
-  if (empty) {
-    const p = vontraPath(...parts)
-    // Only guard an EXISTING file (an absent file = fresh install, where writing [] is correct).
-    const st = await fs.stat(p).catch(() => null)
-    if (st?.isFile()) {
-      // State collections are encrypted envelopes, so decode to compare. `undefined` means the
-      // file exists but couldn't be decoded (corrupt / undecryptable) — also a case where we
-      // must NOT clobber it with empty.
-      const probe = await readProtectedJson<unknown>(p, data, false)
-      const hasData = Array.isArray(probe) ? probe.length > 0 : probe != null
-      if (hasData) {
-        const backup = await backupExistingFile(p).catch(() => null)
-        console.error(`[vontra] Skipped overwriting ${p} with an empty collection — its on-disk data was kept (a load likely fell back to empty).${backup ? ` Backed up for recovery at ${backup}.` : ' Existing backup already recorded for this process.'}`)
-        return
-      }
-    }
-  }
-  await writeTensorFoldStudioProtectedJson(parts, data)
+  // The populated-file probe runs inside the path's write slot, so a later save is never overwritten by [].
+  await writeProtectedJson(vontraPath(...parts), data, { purgeLegacyPlaintext: true, keepPopulated: true })
 }
 
 async function purgeLegacyPlaintextJson(p: string, expectedShape: unknown): Promise<void> {

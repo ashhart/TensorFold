@@ -42,6 +42,7 @@ pub const Group = struct {
         try lib.check(lib.api.ncclGetUniqueId(&id), "ncclGetUniqueId");
         var comm: nccl.Comm = null;
         try lib.check(lib.api.ncclCommInitRank(&comm, @intCast(world), id, @intCast(rank)), "ncclCommInitRank");
+        _ = try @import("peer_fabric_nccl.zig").verify(d, &lib, comm, rank, world);
         p2p_report.afterInit(&diag, .{ .lib = &lib, .comm = comm, .d = d, .later = true });
         return .{ .lib = lib, .comm = comm, .rank = rank, .world = world };
     }
@@ -74,12 +75,43 @@ pub const Group = struct {
 
     /// Gathers up to `max_bytes` a rank go by RoCE writes if every rank asks (roce.wanted) and reaches all; else NCCL.
     pub fn openRoce(g: *Group, gpa: std.mem.Allocator, io: std.Io, d: *const driver.Driver, s: Stream, max_bytes: usize) !void {
-        if (g.world < 2 or g.fast != null) return;
+        if (g.world < 2 or g.fast != null or try @import("peer_fabric_policy.zig").forceHost()) return;
         if (g.world > roce.max_world) {
             if (g.rank == 0) std.log.info("RoCE all-gather: {d} ranks; this path carries at most {d}, NCCL carries every gather", .{ g.world, roce.max_world });
             return;
         }
         g.fast = try roce.Gather.init(gpa, io, d, g, s, roce.wanted(g.world), max_bytes);
+        if (g.fast != null) try g.verifyWire(d);
+    }
+
+    pub fn verifyWire(g: *Group, d: *const driver.Driver) !void {
+        const Call = struct {
+            group: *Group,
+            d: *const driver.Driver,
+            fn post(raw: *anyopaque, stream: abi.Stream, mine: u64, all: u64, n: usize) !void {
+                const c: *@This() = @ptrCast(@alignCast(raw));
+                const group = c.group;
+                try group.allGather(.{ .d = c.d, .handle = stream }, mine, all, n);
+            }
+            fn check(raw: *anyopaque) !void {
+                const c: *@This() = @ptrCast(@alignCast(raw));
+                const group = c.group;
+                try group.check();
+            }
+            fn abort(raw: *anyopaque) void {
+                const c: *@This() = @ptrCast(@alignCast(raw));
+                const group = c.group;
+                if (group.multi) |m| m.abort(m.ctx);
+            }
+        };
+        var n = @import("peer_fabric.zig").bytes;
+        while (n >= 16) : (n /= 2) {
+            const fits = if (g.fast) |f| f.fits(n) else if (g.multi) |m| m.fits(m.ctx, n) else false;
+            if (fits) break;
+        }
+        if (n < 16) return error.PeerFabricTopology;
+        var probe: Call = .{ .group = g, .d = d };
+        _ = try @import("peer_fabric_nccl.zig").verifyGather(d, &g.lib, g.comm, g.rank, g.world, .link, .{ .ctx = &probe, .gather = Call.post, .check = Call.check, .abort = Call.abort, .chunk_bytes = n });
     }
 
     /// A failed RoCE gather's error (its rows hold nothing valid): call it after a synchronize that reads a gather.

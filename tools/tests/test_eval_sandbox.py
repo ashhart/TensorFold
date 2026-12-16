@@ -84,6 +84,12 @@ class Limits(unittest.TestCase):
         self.assertTrue(result["text"].startswith("aaa"))
         self.assertIn("[exit status 1]", result["text"])
 
+    def test_long_output_keeps_its_real_last_line(self):
+        result = sandbox(output_chars=1000).run("print('a' * 20000)\nprint('FINAL ANSWER 42')\n")
+        self.assertEqual(len(result["stdout"]), 20000 + len("\nFINAL ANSWER 42\n"))
+        self.assertTrue(result["text"].endswith("FINAL ANSWER 42"))
+        self.assertIn(f"[... {20016 - 1000} characters cut ...]", result["text"])
+
     def test_environment_holds_only_path_and_each_run_gets_a_new_directory(self):
         box = sandbox()
         code = ("import json, os\nopen('left.txt', 'w').write('x')\n"

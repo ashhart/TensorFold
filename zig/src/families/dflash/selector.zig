@@ -46,6 +46,20 @@ fn edges(g: *const weights.Graph, lattice: op.Lattice, parent: u32, token: u32, 
     for (0..g.config.rank) |r| sum += (try native(g.predecessor, parent, @intCast(r))) * @as(f64, lattice.projected[@as(usize, depth) * lattice.rank + r]) * (try native(g.successor, token, @intCast(r)));
     return sum;
 }
+/// Stock DFlash2 selector rank: wider codebooks score through `edges` itself.
+pub const edge_rank_max = 256;
+/// The parent's codebook row times the depth's projection, the left product `edges` forms for every candidate.
+fn parentWeights(g: *const weights.Graph, lattice: op.Lattice, parent: u32, depth: u32, out: []f64) !void {
+    @setFloatMode(.strict);
+    for (out, 0..) |*w, r| w.* = (try native(g.predecessor, parent, @intCast(r))) * @as(f64, lattice.projected[@as(usize, depth) * lattice.rank + r]);
+}
+/// `edges` with the parent's products hoisted: the same f64 terms, multiplied and summed in the same order.
+fn edgesFrom(g: *const weights.Graph, parent_weights: []const f64, token: u32) !f64 {
+    @setFloatMode(.strict);
+    var sum: f64 = 0;
+    for (parent_weights, 0..) |w, r| sum += w * (try native(g.successor, token, @intCast(r)));
+    return sum;
+}
 fn expand(g: *const weights.Graph, lattice: op.Lattice, options: Options, first: u64, parent_token: u32, parent: i32, depth: u32, cumulative: f64, frontier: *std.ArrayList(Node)) !void {
     @setFloatMode(.strict);
     var scores: [16]f64 = undefined;
@@ -53,9 +67,14 @@ fn expand(g: *const weights.Graph, lattice: op.Lattice, options: Options, first:
     const temperature = if (options.noise != null) @max(options.temperature, 1e-6) else 1;
     const row = @as(usize, depth) * lattice.topk;
     var maximum: f64 = -std.math.inf(f64);
+    var parent_weights: [edge_rank_max]f64 = undefined;
+    const hoisted = g.config.rank <= edge_rank_max;
+    const pw = parent_weights[0..if (hoisted) g.config.rank else 0];
+    if (hoisted) try parentWeights(g, lattice, parent_token, depth, pw);
     for (0..lattice.topk) |i| {
         const token = lattice.candidates[row + i];
-        var score = @as(f64, lattice.unary[row + i]) / temperature + options.edge * try edges(g, lattice, parent_token, token, depth) / temperature;
+        const edge = if (hoisted) try edgesFrom(g, pw, token) else try edges(g, lattice, parent_token, token, depth);
+        var score = @as(f64, lattice.unary[row + i]) / temperature + options.edge * edge / temperature;
         if (options.noise) |n| score += options.noise_weight * try n.draw(n.ptr, try std.math.add(u64, first, depth), token);
         score /= options.tau;
         if (!std.math.isFinite(score)) return error.DraftScoreFinite;
@@ -142,4 +161,8 @@ test "draft roots shift to pending row while descendants retain topology" {
     const parents = try t.verifyParents(a);
     defer a.free(parents);
     try std.testing.expectEqualSlices(i32, &.{ -1, 0, 0, 1, 3 }, parents);
+}
+
+test {
+    _ = @import("selector_test.zig");
 }

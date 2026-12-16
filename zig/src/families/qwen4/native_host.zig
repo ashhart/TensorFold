@@ -115,6 +115,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             return retained == null;
         }
         pub fn open(a: std.mem.Allocator, io: std.Io, o: Api.Open, p: *cfg.Problem) !Api.Opened {
+            if (@import("ssd_sparse_state.zig").liveRefusalStatic()) |why| return p.reject(why);
             if (!recover()) return error.Qwen4RetainedOwner;
             const h = try a.create(Self);
             h.* = .{ .a = a, .io = io };
@@ -136,6 +137,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (mode != .auto and E.Gpu.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
             const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
+            const tfp6_rows: usize = if ((comptime E.Gpu.kind == .metal) and uses_tfp6) try @import("tfp6_prefill_rows.zig").read() else 0;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
             var ds_dir: ?[]const u8 = null;
             if (o.drafts) if (o.drafter) |dir| {
@@ -193,7 +195,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
-                const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else &.{0};
+                const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(if (wide_prefill) metal_pw[pw_start..] else null, if (is_metal4) tfp6_rows else 0);
                 var opened = false;
                 for (prefill_candidates) |pw| {
                     const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
@@ -241,6 +243,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
                 const shared_two = try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false);
                 configureDflash(&h.dflash.?.drafter, facts, shared_two);
+                if (comptime @hasField(D, "coupled_verify")) h.dflash.?.drafter.coupled_verify = h.d.coupled_verify;
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
@@ -278,7 +281,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const draft_sources: Api.DraftSources = if (has_ds and h.dspark != null)
                 .{ .drafter = .{ .kind = "DSpark-16", .name = o.drafter_name orelse o.drafter.? } }
             else if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
-            const prefill_step: u32 = @intCast(@import("native_admission.zig").prefillWindow(e.o));
+            const prefill_step: u32 = @intCast(@import("prompt_rows.zig").rows(e));
             h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e) });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };

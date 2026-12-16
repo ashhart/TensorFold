@@ -220,10 +220,11 @@ class LiveRunTests(unittest.TestCase):
             with self.polling(base), batch(base, len(specs)):  # the poller counts the batch open, whole
                 return conc(base, model, specs, tokens, temperature, stagger_ms, **options)
 
+        # 20 ms a token, scaled 60 ms against 10 ms: the arms' gap outlasts the CPU stalls of a loaded machine.
         with fake(True, None, pair_streams=True) as stable, fake(False) as stable_fresh, \
                 fake(True, fault, pair_streams=True) as candidate, fake(False) as candidate_fresh, \
                 mock.patch.object(fake_served_api.FakeEngine, "play", play), \
-                mock.patch.object(fake_served_api, "TOKEN_GAP", 0.0005), \
+                mock.patch.object(fake_served_api, "TOKEN_GAP", 0.02), \
                 mock.patch.object(fake_served_api, "WATCHED", 0.0), \
                 mock.patch.object(fake_served_api, "PARTNER_WINDOW", 0.0), \
                 mock.patch.object(fake_served_api, "HOLD", 0.0), \

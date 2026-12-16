@@ -39,6 +39,8 @@ export function ModelsDrawer({ title, labelId, onClose, children, footer, closeD
         if (!textShortcut) { event.preventDefault(); event.stopPropagation(); return }
         event.stopPropagation()
       }
+      // Escape that cancels an IME candidate in a drawer field belongs to the input method, not the drawer.
+      if (event.key === 'Escape' && (event.isComposing || event.keyCode === 229)) return
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!blocked.current) close.current(); return }
       if (event.key !== 'Tab') return
       const targets = focusable()

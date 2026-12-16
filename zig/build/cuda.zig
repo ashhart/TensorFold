@@ -450,6 +450,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("rows_host.zig").tests(b, native_modules.api, step);
     const native = native_modules.engines;
     b.step("test-cuda-product-dispatch-host", "CUDA pipeline and selected product refusals without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"cuda pipeline dispatch:"} })).step);
+    b.step("test-inkling2-cuda-capabilities-host", "Inkling grammar offer through the native host and server engine info").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Inkling grammar capability:"} })).step);
     const inkling_dflash2 = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{ "Inkling 2 Mini admits", "CUDA DFlash2 target compatibility" } }));
     b.step("test-inkling2-dflash2-host", "Inkling DFlash2 admission and loop-visit compatibility without devices").dependOn(&inkling_dflash2.step);
     b.step("test-glm-live-half-admission-host", "GLM disk admission with whole or live-half KDA images").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"GLM keeps its prompt states on disk"} })).step);

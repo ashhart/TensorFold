@@ -48,48 +48,104 @@ pub fn emitLoadLutToLds(b: *Builder, lut_fp16_addr: u32, sm_lut: u32, tid: u32) 
     b.workgroupBarrier();
 }
 
-// Wave32/wave64-safe in-place orthonormal FWHT-128 in LDS (sm_buf[128] f32).
-// All 256 threads execute every workgroupBarrier uniformly; tid < 64 performs the 64 butterfly pairs.
+// Wave-agnostic 2-barrier orthonormal FWHT-128 in LDS (0-ULP match to 7-stage butterfly tree).
 fn emitLdsFwht128(b: *Builder, sm_buf: u32, tid: u32) void {
     const inv = b.constF32(INV_SQRT_128);
-    inline for (0..7) |stage| {
-        const stride: u32 = @as(u32, 1) << stage;
-        const mask: u32 = stride - 1;
-        const if_act = b.ifBegin(b.uLt(tid, b.constU32(64)));
-        const block_idx = if (stage == 0) tid else b.shr32(tid, b.constU32(stage));
-        const off = if (stage == 0) b.constU32(0) else b.and32(tid, b.constU32(mask));
-        const idx0 = b.uadd(b.shl32(block_idx, b.constU32(stage + 1)), off);
-        const idx1 = b.uadd(idx0, b.constU32(stride));
-        const u = b.loadWorkgroup(sm_buf, idx0);
-        const v = b.loadWorkgroup(sm_buf, idx1);
-        const s0 = b.fadd(u, v);
-        const s1 = b.fsub(u, v);
-        if (stage == 6) {
-            b.storeWorkgroup(sm_buf, idx0, b.fmul(s0, inv));
-            b.storeWorkgroup(sm_buf, idx1, b.fmul(s1, inv));
-        } else {
-            b.storeWorkgroup(sm_buf, idx0, s0);
-            b.storeWorkgroup(sm_buf, idx1, s1);
-        }
-        b.ifEnd(if_act);
-        b.workgroupBarrier();
+
+    // Group 1 (stages 0..2): 16 threads reduce disjoint 8-element blocks in registers.
+    const if_g1 = b.ifBegin(b.uLt(tid, b.constU32(16)));
+    const base8 = b.shl32(tid, b.constU32(3));
+    var x: [8]u32 = undefined;
+    inline for (0..8) |i| {
+        const idx = if (i == 0) base8 else b.uadd(base8, b.constU32(@intCast(i)));
+        x[i] = b.loadWorkgroup(sm_buf, idx);
     }
+    inline for (0..3) |stage| {
+        const stride: usize = @as(usize, 1) << stage;
+        var k: usize = 0;
+        while (k < 8) : (k += stride * 2) {
+            for (0..stride) |j| {
+                const u = x[k + j];
+                const v = x[k + j + stride];
+                x[k + j] = b.fadd(u, v);
+                x[k + j + stride] = b.fsub(u, v);
+            }
+        }
+    }
+    inline for (0..8) |i| {
+        const idx = if (i == 0) base8 else b.uadd(base8, b.constU32(@intCast(i)));
+        b.storeWorkgroup(sm_buf, idx, x[i]);
+    }
+    b.ifEnd(if_g1);
+    b.workgroupBarrier();
+
+    // Group 2 (stages 3..6): 8 threads reduce disjoint stride-8 slices and scale by 1/sqrt(128).
+    const if_g2 = b.ifBegin(b.uLt(tid, b.constU32(8)));
+    var y: [16]u32 = undefined;
+    inline for (0..16) |i| {
+        const idx = if (i == 0) tid else b.uadd(tid, b.constU32(@intCast(i * 8)));
+        y[i] = b.loadWorkgroup(sm_buf, idx);
+    }
+    inline for (0..4) |stage| {
+        const stride: usize = @as(usize, 1) << stage;
+        var k: usize = 0;
+        while (k < 16) : (k += stride * 2) {
+            for (0..stride) |j| {
+                const u = y[k + j];
+                const v = y[k + j + stride];
+                const s0 = b.fadd(u, v);
+                const s1 = b.fsub(u, v);
+                if (stage == 3) {
+                    y[k + j] = b.fmul(s0, inv);
+                    y[k + j + stride] = b.fmul(s1, inv);
+                } else {
+                    y[k + j] = s0;
+                    y[k + j + stride] = s1;
+                }
+            }
+        }
+    }
+    inline for (0..16) |i| {
+        const idx = if (i == 0) tid else b.uadd(tid, b.constU32(@intCast(i * 8)));
+        b.storeWorkgroup(sm_buf, idx, y[i]);
+    }
+    b.ifEnd(if_g2);
+    b.workgroupBarrier();
 }
 
-// Wave32/wave64-safe 256-thread sum reduction in LDS (sm_red[256] f32).
-// Returns broadcast sum in all 256 threads.
+// Exact 3-barrier radix-16 binary-tree 256-thread sum in LDS (0-ULP match to 8-stage tree, WAR-safe).
 pub fn emitLdsSum256(b: *Builder, val_f32: u32, sm_red: u32, tid: u32) u32 {
     b.storeWorkgroup(sm_red, tid, val_f32);
     b.workgroupBarrier();
-    inline for (.{ 128, 64, 32, 16, 8, 4, 2, 1 }) |step| {
-        const if_lo = b.ifBegin(b.uLt(tid, b.constU32(step)));
-        const a = b.loadWorkgroup(sm_red, tid);
-        const c = b.loadWorkgroup(sm_red, b.uadd(tid, b.constU32(step)));
-        b.storeWorkgroup(sm_red, tid, b.fadd(a, c));
-        b.ifEnd(if_lo);
-        b.workgroupBarrier();
+
+    // Stage A (steps 128..16): 16 threads fold 16 stride-16 elements in exact binary tree order.
+    const if_s1 = b.ifBegin(b.uLt(tid, b.constU32(16)));
+    var a: [16]u32 = undefined;
+    inline for (0..16) |k| {
+        const idx = if (k == 0) tid else b.uadd(tid, b.constU32(@intCast(k * 16)));
+        a[k] = b.loadWorkgroup(sm_red, idx);
     }
-    return b.loadWorkgroup(sm_red, b.constU32(0));
+    inline for (.{ 8, 4, 2, 1 }) |half| {
+        for (0..half) |k| {
+            a[k] = b.fadd(a[k], a[k + half]);
+        }
+    }
+    b.storeWorkgroup(sm_red, tid, a[0]);
+    b.ifEnd(if_s1);
+    b.workgroupBarrier();
+
+    // Stage B (steps 8..1): uniform broadcast load of sm_red[0..15] + exact register tree + WAR barrier.
+    var r: [16]u32 = undefined;
+    inline for (0..16) |k| {
+        r[k] = b.loadWorkgroup(sm_red, b.constU32(@intCast(k)));
+    }
+    inline for (.{ 8, 4, 2, 1 }) |half| {
+        for (0..half) |k| {
+            r[k] = b.fadd(r[k], r[k + half]);
+        }
+    }
+    b.workgroupBarrier();
+    return r[0];
 }
 
 // Exact branchless-safe 8-weight-per-lane TFQ5 Weyl 16-bit trellis decoder for ANY rate_x2 in 3..10.

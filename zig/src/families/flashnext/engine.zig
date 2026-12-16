@@ -136,6 +136,7 @@ pub const Engine = struct {
     peer_budget: u64 = 0, // speed-up rank 1: the budget its kept states' buffers and free ones stay inside
     peer_held: u64 = 0, // speed-up rank 1: its kept states' buffers
     identity_hash: u64 = 0, // the checkpoint's identity text (pack_io.zig) hashed: --learn keys learned states by it
+    supplied_pack: ?[]const u8 = null, // TF_FLASHNEXT_DUMP's folder (arena): a load never rebuilds it or its digests
     // while copies land worse than the head's drafts, only 8-token matches the head agrees with are copied
     wids: Buf,
     draw_at: Buf, // a sampled window's draw positions (sample.zig)

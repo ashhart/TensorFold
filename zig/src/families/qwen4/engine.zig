@@ -307,8 +307,15 @@ pub fn Engine(comptime G: type) type {
         }
         pub const slotOf = own;
         fn own(e: *Self, state: *State) !*Slot {
-            for (e.slots) |*slot| if (&slot.state == state and slot.leased) return slot;
-            return error.Qwen4ForeignStream;
+            if (e.slots.len == 0) return error.Qwen4ForeignStream;
+            const state_addr = @intFromPtr(state);
+            const base = @intFromPtr(e.slots.ptr) + @offsetOf(Slot, "state");
+            if (state_addr < base) return error.Qwen4ForeignStream;
+            const diff = state_addr - base;
+            if (diff % @sizeOf(Slot) != 0) return error.Qwen4ForeignStream;
+            const idx = diff / @sizeOf(Slot);
+            if (idx >= e.slots.len or !e.slots[idx].leased) return error.Qwen4ForeignStream;
+            return &e.slots[idx];
         }
         pub fn loopPromptSplit(e: *const Self) bool {
             return if (e.loop4hc) |rt| rt.adapter.prompt_split else false;
@@ -343,8 +350,7 @@ pub fn Engine(comptime G: type) type {
         }
         fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
-            const can_last_only = if (comptime @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
-            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and (e.hc_cascade == null or (is_prefill and e.hc_cascade.?.phase_gated)) and can_last_only;
+            const last_only = (selection == .none or selection == .last) and items.len == 1 and @import("prompt_rows.zig").lastOnly(e, is_prefill);
             var batch: Batch = .{ .items = items, .last_only = last_only };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;

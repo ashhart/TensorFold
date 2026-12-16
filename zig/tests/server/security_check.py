@@ -5,6 +5,7 @@ import os
 import re
 import selectors
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -190,8 +191,23 @@ def held_slots(port):
             connection.close()
 
 
-def slot_cases():
+def reset_before_accept(port):
+    """Bursts of connections reset at once: macOS still hands each to accept, as a socket that refuses its options."""
+    for _ in range(8):
+        for _ in range(32):
+            connection = socket.create_connection(("127.0.0.1", port), timeout=5)
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            connection.close()
+        deadline = time.monotonic() + 5
+        while not answered(port):
+            if time.monotonic() > deadline:
+                raise AssertionError("the server stopped answering after reset connections")
+            time.sleep(0.1)
+
+
+def connection_cases():
     yield "connections with no request give their slots up once every slot is taken", held_slots
+    yield "connections reset before the server accepts them leave it answering", reset_before_accept
 
 
 def main():
@@ -218,7 +234,7 @@ def main():
             except (AssertionError, OSError, ValueError) as error:
                 failed += 1
                 print("FAIL", label + ":", str(error))
-        for label, check in slot_cases():
+        for label, check in connection_cases():
             total += 1
             try:
                 check(port)

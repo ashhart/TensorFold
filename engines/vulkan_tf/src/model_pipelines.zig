@@ -2,12 +2,15 @@
 const model = @import("model.zig");
 const ergo = @import("ergo.zig");
 const gpu = @import("gpu.zig");
+const kgdn_chunk = @import("kernels_gdn_chunk.zig");
 const kmath = @import("kernels_math.zig");
 const kmoe = @import("kernels_moe.zig");
 const kops = @import("kernels_ops.zig");
 const kpack = @import("kernels_pack.zig");
 const kprefill = @import("kernels_inkling2_prefill.zig");
 const ktfq5 = @import("kernels_tfq5.zig");
+const os = @import("os.zig");
+const owner = @import("pipeline_owner.zig");
 const std = @import("std");
 const LinearWeight = model.LinearWeight;
 const ModelConfig = model.ModelConfig;
@@ -153,24 +156,24 @@ pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *cons
 
     const embed_spv = try kops.buildEmbedLookup(a, w.embed.mode);
     defer a.free(embed_spv);
-    const embed_pipe = try ctx.createPipeline(embed_spv, "embed_lookup", false);
-    errdefer ctx.destroyPipeline(embed_pipe);
+    var embed_slot = owner.Slot(gpu.Context, gpu.Pipeline).init(ctx, try ctx.createPipeline(embed_spv, "embed_lookup", false));
+    errdefer embed_slot.deinitIfOwned();
 
     const mlp_spv = if (c.use_geglu) try kops.buildGeGlu(a) else try kops.buildSwiGlu(a);
     defer a.free(mlp_spv);
-    const mlp_pipe = try ctx.createPipeline(mlp_spv, if (c.use_geglu) "geglu" else "swiglu", false);
-    errdefer ctx.destroyPipeline(mlp_pipe);
+    var mlp_slot = owner.Slot(gpu.Context, gpu.Pipeline).init(ctx, try ctx.createPipeline(mlp_spv, if (c.use_geglu) "geglu" else "swiglu", false));
+    errdefer mlp_slot.deinitIfOwned();
 
-    const argmax_spv = try kops.buildArgmaxF32(a);
+    const argmax_spv = try @import("kernels_head.zig").buildArgmaxF32ForCaps(a, ctx.caps);
     defer a.free(argmax_spv);
-    const argmax_pipe = try ctx.createPipeline(argmax_spv, "argmax_f32", false);
-    errdefer ctx.destroyPipeline(argmax_pipe);
+    var argmax_slot = owner.Slot(gpu.Context, gpu.Pipeline).init(ctx, try ctx.createPipeline(argmax_spv, "argmax_f32", false));
+    errdefer argmax_slot.deinitIfOwned();
 
     var p = Pipelines{
         .ctx = ctx,
-        .embed = embed_pipe,
-        .mlp_act = mlp_pipe,
-        .argmax_f32 = argmax_pipe,
+        .embed = embed_slot.move(),
+        .mlp_act = mlp_slot.move(),
+        .argmax_f32 = argmax_slot.move(),
     };
     errdefer p.deinit();
 
@@ -354,17 +357,7 @@ pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *cons
     }
 
     if (has_linear) {
-        const c_spv = try kops.buildGdnConv1dSilu(a);
-        defer a.free(c_spv);
-        p.gdn_conv1d_silu = try ctx.createPipeline(c_spv, "gdn_conv1d_silu", false);
-
-        const r_spv = try kops.buildGdnRecurrence(a);
-        defer a.free(r_spv);
-        p.gdn_recurrence = try ctx.createPipeline(r_spv, "gdn_recurrence", true);
-
-        const n_spv = try kops.buildGdnNormGate(a);
-        defer a.free(n_spv);
-        p.gdn_norm_gate = try ctx.createPipeline(n_spv, "gdn_norm_gate", true);
+        try owner.compileGdn(a, ctx, &p, os.getEnv(kgdn_chunk.env_name));
     }
 
     if (has_mamba) {

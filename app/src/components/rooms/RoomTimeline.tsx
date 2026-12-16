@@ -21,7 +21,8 @@ function compactRoomTimeline(events: RoomEventItem[]): RoomTimelineItem[] {
       const previous = items[items.length - 1]
       if (previous?.kind === 'final_block_group' && previous.event.text === event.text) {
         previous.count += 1
-        if (event.target && !previous.targets.includes(event.target)) previous.targets.push(event.target)
+        // A repeat addressed to all seats names no extra seat, as when the group's first block went to all.
+        if (event.target && event.target !== 'all' && !previous.targets.includes(event.target)) previous.targets.push(event.target)
         continue
       }
       items.push({ kind: 'final_block_group', event, count: 1, targets: event.target && event.target !== 'all' ? [event.target] : [] })

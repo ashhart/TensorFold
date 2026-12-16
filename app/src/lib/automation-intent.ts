@@ -45,16 +45,20 @@ function parseInterval(text: string): number | null {
   return Math.min(count * unit, 7 * 1440) // cap at a week to keep the interval sane
 }
 
-// "at 9am" / "at 14:30" / "at 9:05 pm" → {hour, minute}, or null.
+// "at 9am" / "at 14:30" / "at 9:05 pm" → {hour, minute}, or null when no clock time is given.
 function parseTimeOfDay(text: string): { hour: number; minute: number } | null {
   const m = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i.exec(text)
   if (!m) return null
   let hour = parseInt(m[1], 10)
   const minute = m[2] ? parseInt(m[2], 10) : 0
   const mer = m[3]?.toLowerCase()
+  // A bare out-of-range number ("look at 50 tickets") is not a clock time; explicit forms are checked.
+  if (!m[2] && !mer && hour > 23) return null
+  if (minute > 59 || (mer ? hour < 1 || hour > 12 : hour > 23)) {
+    throw new Error(`"${m[0].trim()}" is not a valid clock time. Use 00:00 to 23:59, or 1 to 12 with am or pm.`)
+  }
   if (mer === 'pm' && hour < 12) hour += 12
   if (mer === 'am' && hour === 12) hour = 0
-  if (hour > 23 || minute > 59) return null
   return { hour, minute }
 }
 
@@ -126,8 +130,9 @@ export function parseAutomationIntent(input: string, defaultTimeZone?: string): 
 
   // Delivery target.
   let deliverTo: IntentDeliver = 'inbox'
+  // "send ... me" needs the whole word: the "me" ending "outcome", "some" or "home" is not a recipient.
   if (/\b(telegram|dm me|text me)\b/.test(lower)) { deliverTo = 'telegram'; matched.push('delivers to Telegram') }
-  else if (/\b(e-?mail|send.*(?:to )?me|to my inbox by email)\b/.test(lower)) { deliverTo = 'email'; matched.push('delivers by email') }
+  else if (/\b(e-?mail|send.*\bme|to my inbox by email)\b/.test(lower)) { deliverTo = 'email'; matched.push('delivers by email') }
 
   // Mode: a digest phrasing needs no model; "agent"/"run"/"fix"/"edit"/"open a PR" implies
   // the tool loop; otherwise a single chat completion.

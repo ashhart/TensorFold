@@ -160,6 +160,7 @@ pub const Tp2 = struct {
     trace: bool = false, // TF_TP_TRACE: log every job the host serves
     local: bool = false, // TF_TP_LOCAL: serve every job at once, nothing sent (the GPU side's cost alone; wrong replies)
     stats: bool = false, // TF_TP_STATS: the host's time from a job's post to its serve, every 4096 jobs
+    host_nap: bool = false, // TF_FLASHNEXT_TP_HOST_NAP: idle request waits nap up to 1 ms, the step spins 1 ms
     held_ns: u64 = 0,
     held_max: u64 = 0,
     held_kind: [4][2]u64 = @splat(.{ 0, 0 }), // by job kind: total ticks, jobs
@@ -204,6 +205,7 @@ pub const Tp2 = struct {
             .one = try owned.keep(gpa, try device.buffer(16, opts)),
             .pick_tmp = try owned.keep(gpa, try device.buffer(16, opts)),
             .ids_pipe = try owned.keep(gpa, try mtl.Pipeline.init(device, lib_m, "tp_ids", false)),
+            .host_nap = try platform.environment.read(bool, "TF_FLASHNEXT_TP_HOST_NAP", false),
             .jobs = try gpa.alloc(Job, JOBS),
         };
         if (host_sync) {

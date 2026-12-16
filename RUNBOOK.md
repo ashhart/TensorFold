@@ -19,7 +19,7 @@ For an archive installation, download the arm64 asset and its companion checksum
 [latest release](https://github.com/ashhart/TensorFold/releases/latest), with `V` set to its version:
 
 ```sh
-V=1.4.3
+V=1.4.4
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-macos-arm64.tar.gz
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-macos-arm64.tar.gz.sha256
 shasum -a 256 -c tensorfold-$V-macos-arm64.tar.gz.sha256
@@ -220,7 +220,7 @@ Qwen4 has synthetic gates only.
 On a GB10 arm64 host (an x86_64 host uses `linux-x86_64` in the same commands):
 
 ```sh
-V=1.4.3
+V=1.4.4
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-linux-aarch64.tar.gz
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-linux-aarch64.tar.gz.sha256
 sha256sum -c tensorfold-$V-linux-aarch64.tar.gz.sha256
@@ -471,6 +471,7 @@ On one Mac, GLM loads only when its weights and caches fit in 70% of RAM, 179.2 
 `GLM_LOAD_LIMIT_GB=N` sets that limit in GB, up to the GPU's recommended working set; a value that isn't a number above 0 stops the server.
 Past 70% of RAM the server warns at startup: a load that wires most of the RAM can stall macOS until its watchdog restarts the Mac, so run nothing else large beside it.
 GLM enables a shared residency set by default when its unique Metal buffers and a 2 GiB margin fit the load bound.
+GLM's set also stays 8 GiB and that margin under the GPU's recommended working set (`iogpu.wired_limit_mb`), since every submission requires attached parts beside its own buffers: a set past it is not built, and later buffers such as kept prompt states that would pass it stay out.
 `GLM_RESIDENCY=1` keeps that default, `GLM_RESIDENCY=0` disables it, and every other value stops loading before Metal allocations.
 Large models split the set into up to six parts, one per eighth of RAM the buffers fill.
 `GLM_RESIDENCY_REQUEST_ONLY` is an experiment for how those parts meet submissions; unset and `0` keep them attached, as before.

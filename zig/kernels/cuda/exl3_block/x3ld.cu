@@ -10,6 +10,7 @@
 
 #include "experts_grouped.cuh"
 #include "common/qmm_frag.cuh"
+#include "common/cp_async.cuh"
 
 namespace dsv41_x3ld {
 
@@ -20,12 +21,12 @@ using tf_exl3x::mma16816;
 
 constexpr int W = 4;   // warps a CTA: upstream's default_config, which fixes the K ranges
 
-__device__ __forceinline__ uint4 ldg_v4(const uint32_t* p) { return tf_common::ld_nc(reinterpret_cast<const uint4*>(p)); }
+__device__ __forceinline__ uint4 ldg_v4(const uint32_t* p) { return tf_common::ld_nc_evict_first(reinterpret_cast<const uint4*>(p)); }
 
 // load_pair's value (ok ? *(const uint32_t*)x : 0), the load pinned where it stands
 __device__ __forceinline__ uint32_t ldg_pair(const half* x, bool ok) {
     uint32_t v = 0u;
-    if (ok) asm volatile("ld.global.nc.u32 %0, [%1];" : "=r"(v) : "l"(x));
+    if (ok) v = tf_common::ld_nc_evict_last32(x);
     return v;
 }
 

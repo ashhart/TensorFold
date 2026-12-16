@@ -12,52 +12,74 @@ const Pipelines = @import("inkling2_04.zig").Pipelines;
 const RMS_EPS = @import("inkling2_01.zig").RMS_EPS;
 const std = @import("inkling2_01.zig").std;
 
-test "inkling2 wave 22 loop ctrl fp16 y intermediate and rms_norm_f16_inout dispatch abi" {
-    const vk = @import("vk.zig");
-    const Rec = struct {
-        pipe: vk.VkPipeline,
-        epoch: usize,
-        gx: u32,
-        gy: u32,
-        gz: u32,
-        slots: gpu.PushSlots,
-    };
-    const Recorder = struct {
-        cur_pipe: vk.VkPipeline = 0,
-        cur_slots: gpu.PushSlots = .{},
-        epoch: usize = 0,
-        count: usize = 0,
-        recs: [64]Rec = undefined,
+const vk = @import("vk.zig");
+const Rec = struct {
+    pipe: vk.VkPipeline,
+    epoch: usize,
+    gx: u32,
+    gy: u32,
+    gz: u32,
+    slots: gpu.PushSlots,
+};
+const Recorder = struct {
+    cur_pipe: vk.VkPipeline = 0,
+    cur_slots: gpu.PushSlots = .{},
+    epoch: usize = 0,
+    count: usize = 0,
+    recs: [64]Rec = undefined,
 
-        pub fn fromCmd(cmd: vk.VkCommandBuffer) *@This() {
-            return @ptrCast(@alignCast(cmd));
-        }
-        pub fn bindPipeline(cmd: vk.VkCommandBuffer, _: i32, pipe: vk.VkPipeline) callconv(vk.VKAPI_CALL) void {
-            fromCmd(cmd).cur_pipe = pipe;
-        }
-        pub fn pushConstants(cmd: vk.VkCommandBuffer, _: vk.VkPipelineLayout, _: vk.VkShaderStageFlags, _: u32, _: u32, p_vals: *const anyopaque) callconv(vk.VKAPI_CALL) void {
-            const src: *const gpu.PushSlots = @ptrCast(@alignCast(p_vals));
-            fromCmd(cmd).cur_slots = src.*;
-        }
-        pub fn dispatch(cmd: vk.VkCommandBuffer, gx: u32, gy: u32, gz: u32) callconv(vk.VKAPI_CALL) void {
-            const self = fromCmd(cmd);
-            if (self.count < self.recs.len) {
-                self.recs[self.count] = .{
-                    .pipe = self.cur_pipe,
-                    .epoch = self.epoch,
-                    .gx = gx,
-                    .gy = gy,
-                    .gz = gz,
-                    .slots = self.cur_slots,
-                };
-            }
+    pub fn fromCmd(cmd: vk.VkCommandBuffer) *@This() {
+        return @ptrCast(@alignCast(cmd));
+    }
+    pub fn bindPipeline(cmd: vk.VkCommandBuffer, _: i32, pipe: vk.VkPipeline) callconv(vk.VKAPI_CALL) void {
+        fromCmd(cmd).cur_pipe = pipe;
+    }
+    pub fn pushConstants(cmd: vk.VkCommandBuffer, _: vk.VkPipelineLayout, _: vk.VkShaderStageFlags, _: u32, _: u32, p_vals: *const anyopaque) callconv(vk.VKAPI_CALL) void {
+        const src: *const gpu.PushSlots = @ptrCast(@alignCast(p_vals));
+        fromCmd(cmd).cur_slots = src.*;
+    }
+    pub fn dispatch(cmd: vk.VkCommandBuffer, gx: u32, gy: u32, gz: u32) callconv(vk.VKAPI_CALL) void {
+        const self = fromCmd(cmd);
+        if (self.count < self.recs.len) {
+            self.recs[self.count] = .{
+                .pipe = self.cur_pipe,
+                .epoch = self.epoch,
+                .gx = gx,
+                .gy = gy,
+                .gz = gz,
+                .slots = self.cur_slots,
+            };
             self.count += 1;
         }
-        pub fn pipelineBarrier(cmd: vk.VkCommandBuffer, _: vk.VkPipelineStageFlags, _: vk.VkPipelineStageFlags, _: vk.VkDependencyFlags, _: u32, _: ?[*]const vk.VkMemoryBarrier, _: u32, _: ?*const anyopaque, _: u32, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {
-            fromCmd(cmd).epoch += 1;
-        }
-    };
+    }
+    pub fn pipelineBarrier(cmd: vk.VkCommandBuffer, _: vk.VkPipelineStageFlags, _: vk.VkPipelineStageFlags, _: vk.VkDependencyFlags, _: u32, _: ?[*]const vk.VkMemoryBarrier, _: u32, _: ?*const anyopaque, _: u32, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {
+        fromCmd(cmd).epoch += 1;
+    }
+};
 
+test "inkling2 wave 22 recorder retains only its capacity after excess dispatches" {
+    var rec = Recorder{};
+    const cmd: vk.VkCommandBuffer = @ptrCast(&rec);
+    try std.testing.expectEqual(@as(usize, 0), rec.recs[0..rec.count].len);
+    for (0..rec.recs.len + 65) |i| {
+        rec.cur_pipe = @intCast(700 + i);
+        rec.epoch = i;
+        rec.cur_slots.addrs[0] = @intCast(1000 + i);
+        Recorder.dispatch(cmd, @intCast(i + 1), @intCast(i + 2), @intCast(i + 3));
+    }
+    const recorded = rec.recs[0..rec.count];
+    try std.testing.expectEqual(rec.recs.len, recorded.len);
+    for (recorded, 0..) |r, i| {
+        try std.testing.expectEqual(@as(vk.VkPipeline, @intCast(700 + i)), r.pipe);
+        try std.testing.expectEqual(i, r.epoch);
+        try std.testing.expectEqual(@as(u32, @intCast(i + 1)), r.gx);
+        try std.testing.expectEqual(@as(u32, @intCast(i + 2)), r.gy);
+        try std.testing.expectEqual(@as(u32, @intCast(i + 3)), r.gz);
+        try std.testing.expectEqual(@as(u64, @intCast(1000 + i)), r.slots.addrs[0]);
+    }
+}
+
+test "inkling2 wave 22 loop ctrl fp16 y intermediate and rms_norm_f16_inout dispatch abi" {
     var ctx: gpu.Context = undefined;
     ctx.has_sync2 = false;
     ctx.pipeline_layout = 0;

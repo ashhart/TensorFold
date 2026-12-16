@@ -235,15 +235,18 @@ def run_matrix(base, prompts, args, fresh_base=None):
 
 def add_cross_cell_comparisons(out):
     results = out["results"]
+    # the greedy budget plain single-stream cell names its phases cold/warm; every partner cell uses first/repeat
+    alias = {k.replace("/cold/", "/first/").replace("/warm/", "/repeat/"): k for k in results}
     for key, value in list(results.items()):
         if value["draft"]:
-            plain = key.replace("/draft/", "/plain/")
-            if plain in results:
+            plain = alias.get(key.replace("/draft/", "/plain/"))
+            if plain is not None:
                 out["comparisons"].append(comparison("drafted_vs_plain", value["prompt"], plain, results[plain],
                                                      key, value))
         if value["streams"] > 1:
             solo = key.replace(f"/s{value['streams']}/", "/s1/").replace(f"/peer{value['peer']}", "/peer0")
-            if solo in results:
+            solo = alias.get(solo)
+            if solo is not None:
                 out["comparisons"].append(comparison("solo_vs_concurrent", value["prompt"], solo, results[solo],
                                                      key, value))
 

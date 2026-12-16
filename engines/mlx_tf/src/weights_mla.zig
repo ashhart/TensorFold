@@ -8,6 +8,60 @@ const getLayer = weights.getLayer;
 const getLayerOpt = weights.getLayerOpt;
 const readScalarAsF32 = weights.readScalarAsF32;
 
+test "FX119 MLA refuses fractional packed bit widths" {
+    var packed_bytes: [128]u8 = @splat(0);
+    var scalars: [4]u8 = @splat(0);
+    const sb = st.Tensor{ .bytes = &scalars, .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 };
+    for ([_]usize{ 3, 5, 7, 9, 11, 13, 15 }) |words_per_row| {
+        const w = st.Tensor{
+            .bytes = packed_bytes[0 .. 2 * words_per_row * 4],
+            .dtype = .u32,
+            .shape = .{ 2, words_per_row, 0, 0, 0, 0 },
+            .rank = 2,
+        };
+        try std.testing.expectError(error.InvalidCheckpoint, affineLayout(w, sb, sb, 2, 64));
+    }
+}
+
+test "FX119 MLA integral packed widths preserve recovered layout exactly" {
+    var packed_bytes: [512]u8 = @splat(0);
+    var scalars: [16]u8 = @splat(0);
+    for ([_]usize{ 1, 2, 3, 4, 5, 6, 8, 16, 31 }) |bits| {
+        for ([_]usize{ 1, 2, 4 }) |groups| {
+            const sb = st.Tensor{
+                .bytes = scalars[0 .. 2 * groups * 2],
+                .dtype = .bf16,
+                .shape = .{ 2, groups, 0, 0, 0, 0 },
+                .rank = 2,
+            };
+            const w = st.Tensor{
+                .bytes = packed_bytes[0 .. 2 * 64 * bits / 8],
+                .dtype = .u32,
+                .shape = .{ 2, 2 * bits, 0, 0, 0, 0 },
+                .rank = 2,
+            };
+            const layout = try affineLayout(w, sb, sb, 2, 64);
+            try std.testing.expectEqual(bits, layout.bits);
+            try std.testing.expectEqual(64 / groups, layout.gs);
+        }
+    }
+}
+
+test "FX119 MLA valid affine dequantization retains exact FP32 and BF16 bits" {
+    const packed_words: [8]u32 = @splat(0x55555555);
+    const scale = [_]f32{2};
+    const bias = [_]f32{0.5};
+    const w = st.Tensor{ .bytes = std.mem.sliceAsBytes(&packed_words), .dtype = .u32, .shape = .{ 1, 8, 0, 0, 0, 0 }, .rank = 2 };
+    const s = st.Tensor{ .bytes = std.mem.sliceAsBytes(&scale), .dtype = .f32, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 };
+    const b = st.Tensor{ .bytes = std.mem.sliceAsBytes(&bias), .dtype = .f32, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 };
+    const layout = try affineLayout(w, s, b, 1, 64);
+    for (0..64) |col| {
+        const value = dequantAffineElem(&packed_words, s, b, 0, col, 64, layout.bits, layout.gs);
+        try std.testing.expectEqual(@as(u32, 0x41280000), @as(u32, @bitCast(value)));
+        try std.testing.expectEqual(@as(u16, 0x4128), f32ToBf16(value));
+    }
+}
+
 pub fn dequantAffineElem(w_u32: []align(1) const u32, s: st.Tensor, b: st.Tensor, row_idx: usize, col: usize, k: usize, bits: usize, gs: usize) f32 {
     const words_per_row = (k * bits) / 32;
     const bit_off = col * bits;
@@ -41,6 +95,7 @@ fn scalarCapacity(t: st.Tensor, count: usize) !void {
 }
 
 fn affineLayout(w: st.Tensor, s: st.Tensor, b: st.Tensor, rows: usize, k: usize) !AffineLayout {
+    if (w.dtype != .u32) return error.InvalidCheckpoint;
     if (rows == 0 or k == 0 or s.rank == 0 or s.rank > s.shape.len) return error.InvalidCheckpoint;
     const groups = s.shape[s.rank - 1];
     if (groups == 0 or groups > k or k % groups != 0) return error.InvalidCheckpoint;
@@ -48,6 +103,7 @@ fn affineLayout(w: st.Tensor, s: st.Tensor, b: st.Tensor, rows: usize, k: usize)
     if (w.bytes.len % row_words_bytes != 0) return error.InvalidCheckpoint;
     const words = w.bytes.len / row_words_bytes;
     const row_bits = std.math.mul(usize, words, 32) catch return error.InvalidCheckpoint;
+    if (row_bits % k != 0) return error.InvalidCheckpoint;
     const bits = row_bits / k;
     if (bits == 0 or bits >= 32) return error.InvalidCheckpoint;
     const count = std.math.mul(usize, rows, groups) catch return error.InvalidCheckpoint;
@@ -128,4 +184,20 @@ pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li:
             }
         }
     }
+}
+
+test "MLA affine codes require U32 storage" {
+    const t = std.testing;
+    const values = [_]f32{ 1.0, 2.0 };
+    const scale = [_]f32{1.0};
+    var w = st.Tensor{ .bytes = std.mem.sliceAsBytes(&values), .dtype = .f32, .shape = .{ 1, 2, 0, 0, 0, 0 }, .rank = 2 };
+    const sb = st.Tensor{ .bytes = std.mem.sliceAsBytes(&scale), .dtype = .f32, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 };
+    for ([_]st.DType{ .f32, .bf16, .f16, .other }) |dtype| {
+        w.dtype = dtype;
+        try t.expectError(error.InvalidCheckpoint, affineLayout(w, sb, sb, 1, 64));
+    }
+    w.dtype = .u32;
+    const layout = try affineLayout(w, sb, sb, 1, 64);
+    try t.expectEqual(@as(usize, 1), layout.bits);
+    try t.expectEqual(@as(usize, 64), layout.gs);
 }

@@ -26,16 +26,18 @@ export function DocumentLibraryPanel({ refreshKey, busy = false, onRetry, client
   const request = useRef(0)
   const evidenceRequest = useRef(0)
   const listRequest = useRef(0)
+  const listApplied = useRef(0)
+  const purgeRequest = useRef(0)
   const resetSearch = useCallback(() => { request.current++; evidenceRequest.current++; setSearching(false); setResults(null); setEvidence(null); setEvidenceBusy(false) }, [])
   const load = useCallback(async () => {
     const id = ++listRequest.current
     setLoading(true)
     setError('')
-    try { const next = await client.documentLibraryList(); if (id === listRequest.current) setSnapshot(next) }
+    try { const next = await client.documentLibraryList(); if (id === listRequest.current) { listApplied.current = id; setSnapshot(next) } }
     catch (caught) { if (id === listRequest.current) setError(String((caught as Error)?.message ?? caught)) }
     finally { if (id === listRequest.current) setLoading(false) }
   }, [client])
-  useEffect(() => { resetSearch(); setVisible(100); void load(); return () => { listRequest.current++; request.current++; evidenceRequest.current++ } }, [refreshKey, load, resetSearch])
+  useEffect(() => { resetSearch(); setVisible(100); setPurging(false); void load(); return () => { purgeRequest.current++; listRequest.current++; request.current++; evidenceRequest.current++ } }, [refreshKey, load, resetSearch])
   const search = async () => {
     const id = ++request.current
     evidenceRequest.current++
@@ -52,10 +54,17 @@ export function DocumentLibraryPanel({ refreshKey, busy = false, onRetry, client
     finally { if (id === evidenceRequest.current) setEvidenceBusy(false) }
   }
   const purge = async () => {
-    setPurging(true); setError(''); resetSearch()
-    try { setSnapshot(await client.documentLibraryPurge(sourceId || undefined)) }
-    catch (caught) { setError(String((caught as Error)?.message ?? caught)) }
-    finally { setPurging(false) }
+    // A list still loading was read before the purge, so its reply must not restore the cleared files.
+    const id = ++listRequest.current
+    const own = ++purgeRequest.current
+    setPurging(true); setLoading(false); setError(''); resetSearch()
+    try {
+      const next = await client.documentLibraryPurge(sourceId || undefined)
+      // Only a newer successful list can supersede this mutation; a failed refresh cannot keep cleared files.
+      if (own === purgeRequest.current && listApplied.current <= id) setSnapshot(next)
+    }
+    catch (caught) { if (own === purgeRequest.current) setError(String((caught as Error)?.message ?? caught)) }
+    finally { if (own === purgeRequest.current) setPurging(false) }
   }
   const files = (snapshot?.files ?? []).filter(file => !sourceId || file.sourceId === sourceId)
   const selected = snapshot?.sources.find(source => source.id === sourceId)

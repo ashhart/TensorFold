@@ -242,3 +242,21 @@ test "DeepSeek runtime: TF_EXL3_PREFILL_TENSOROPS is exactly 0 or 1 and refuses 
         try t.expect(std.mem.startsWith(u8, why, name));
     }
 }
+
+test "DeepSeek runtime: TF_DSV41_EXL3_REGLEAN is exactly 0 or 1, unset is off and blank text is refused at startup" {
+    const name = "TF_DSV41_EXL3_REGLEAN";
+    try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
+    try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
+    try t.expect(!try e.value(bool, name, null, false));
+    try t.expect(!try e.value(bool, name, "0", false));
+    try t.expect(try e.value(bool, name, "1", false));
+    for ([_][]const u8{ "", " ", "\t", " \t\r\n", "2", "on", " 1" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+        const fx: Fixture = .{ .name = name, .raw = raw };
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.metal, fx));
+        const why = (try e.refusal(t.allocator, fx, .{ .metal = true })).?;
+        defer t.allocator.free(why);
+        try t.expect(std.mem.startsWith(u8, why, name));
+    }
+}

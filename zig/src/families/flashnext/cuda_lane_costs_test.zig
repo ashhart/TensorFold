@@ -4,6 +4,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
         //! Host contracts for Flash Next's lane prices: the sweep's resets, the facts it feeds and the plans they pick.
         const std = @import("std");
+        const cuda = @import("cuda");
         const lanes = @import("lanes");
         const costs = @import("cuda_lane_costs.zig").NS(S);
         const Costs = costs.Costs;
@@ -377,6 +378,72 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expect(!on.draft_probabilities and on.window_costs.len == 16 and on.shared_costs.len == 32);
                 try std.testing.expectEqual(@as(f64, 0.35), on.mtp_step_ms);
             }
+        }
+
+        test "lane prices: drainGraphs requires stream or context completion before clearing" {
+            const Fake = struct {
+                const Ev = enum { sync, ctx_sync, clear };
+                var sync_fails = false;
+                var ctx_fails = false;
+                var events: [8]Ev = undefined;
+                var len: usize = 0;
+                fn push(ev: Ev) void {
+                    if (len < events.len) {
+                        events[len] = ev;
+                        len += 1;
+                    }
+                }
+                fn streamSync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    push(.sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn ctxSync() callconv(.c) cuda.abi.Result {
+                    push(.ctx_sync);
+                    return if (ctx_fails) cuda.abi.error_not_ready else 0;
+                }
+                const Graphs = struct {
+                    cleared: usize = 0,
+                    pub fn clear(g: *@This(), _: std.mem.Allocator) void {
+                        g.cleared += 1;
+                        push(.clear);
+                    }
+                };
+            };
+            const prev = cuda.copy_source.current();
+            cuda.copy_source.setCurrent(@ptrFromInt(0x5110));
+            defer cuda.copy_source.setCurrent(prev);
+            var d: cuda.Driver = undefined;
+            d.api.cuStreamSynchronize = Fake.streamSync;
+            d.api.cuCtxSynchronize = Fake.ctxSync;
+            const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x11) };
+            var g: Fake.Graphs = .{};
+
+            // Both syncs fail: graphs stay un-cleared and drained is false so pending buffers cannot be freed.
+            Fake.sync_fails = true;
+            Fake.ctx_fails = true;
+            Fake.len = 0;
+            const both = costs.drainGraphs(stream, &g, test_alloc);
+            try std.testing.expect(!both.drained);
+            try std.testing.expectEqual(@as(?anyerror, error.NotReady), both.err);
+            try std.testing.expectEqual(@as(usize, 0), g.cleared);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync }, Fake.events[0..Fake.len]);
+
+            // Context fallback succeeds: graphs clear after context sync and stream error still surfaces.
+            Fake.ctx_fails = false;
+            Fake.len = 0;
+            const fallback = costs.drainGraphs(stream, &g, test_alloc);
+            try std.testing.expect(fallback.drained);
+            try std.testing.expectEqual(@as(?anyerror, error.NotReady), fallback.err);
+            try std.testing.expectEqual(@as(usize, 1), g.cleared);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync, .clear }, Fake.events[0..Fake.len]);
+
+            // Stream sync succeeds: clears directly without context sync and returns no error.
+            Fake.sync_fails = false;
+            Fake.len = 0;
+            const ok = costs.drainGraphs(stream, &g, test_alloc);
+            try std.testing.expect(ok.drained and ok.err == null);
+            try std.testing.expectEqual(@as(usize, 2), g.cleared);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .clear }, Fake.events[0..Fake.len]);
         }
     };
 }

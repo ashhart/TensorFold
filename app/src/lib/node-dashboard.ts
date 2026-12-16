@@ -66,6 +66,7 @@ export interface NodeDashboard {
 }
 
 const DEFAULT_REMOTE_STALE_MS = 3 * 60_000
+const EXHAUSTED_DETAIL = 'A rate-limit window is exhausted — runs will throttle or fail until it resets.'
 // A CLI transport implies a subscription-backed engine worth its own node card.
 const CLI_SUBSCRIPTION_TRANSPORTS = new Set(['codex-cli', 'claude-cli', 'cursor-cli', 'gemini-cli', 'pi-cli'])
 
@@ -137,7 +138,7 @@ export function buildNodeDashboard(input: NodeDashboardInput): NodeDashboard {
       name: provider.name || provider.id,
       health: exhausted ? 'degraded' : status ? 'online' : 'unknown',
       detail: exhausted
-        ? 'A rate-limit window is exhausted — runs will throttle or fail until it resets.'
+        ? EXHAUSTED_DETAIL
         : status
           ? 'Live rate-limit telemetry present.'
           : 'No live telemetry yet — health is unknown until a run reports.',
@@ -154,14 +155,18 @@ export function buildNodeDashboard(input: NodeDashboardInput): NodeDashboard {
   for (const cli of input.cliTools ?? []) {
     if (!cli.providerIds.length && !cli.builtin) continue
     const authState: NodeAuthState = cli.installed ? 'ok' : 'unknown'
+    const exhausted = Object.values(statuses).some((status) =>
+      cli.providerIds.includes(status.providerId) && rateWindowsExhausted(status.raw))
     nodes.push({
       id: `node:cli:${cli.id}`,
       kind: 'cli-subscription',
       name: cli.name,
-      health: cli.installed ? 'online' : 'offline',
-      detail: cli.installed
-        ? `${cli.version ?? 'installed'}${cli.advisory?.status === 'update_available' ? ` · update available (${cli.latestVersion})` : ''}`
-        : 'Binary not found on PATH — runs through this engine will fail.',
+      health: !cli.installed ? 'offline' : exhausted ? 'degraded' : 'online',
+      detail: !cli.installed
+        ? 'Binary not found on PATH — runs through this engine will fail.'
+        : exhausted
+          ? EXHAUSTED_DETAIL
+          : `${cli.version ?? 'installed'}${cli.advisory?.status === 'update_available' ? ` · update available (${cli.latestVersion})` : ''}`,
       latencyMs: null,
       evidenceAgeMs: null,
       authState,
@@ -211,10 +216,11 @@ export function formatEvidenceAge(ageMs: number | null): string {
 
 function rateWindowsExhausted(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object') return false
-  // A codex rate-limit snapshot carries windows with used_percent — 100 means exhausted.
+  // A persisted codex snapshot carries windows with usedPercent (provider-status.ts) — 100 means exhausted.
   const candidates = Object.values(raw as Record<string, unknown>)
   return candidates.some((window) => {
-    const percent = (window as { used_percent?: unknown })?.used_percent
+    const record = window as { usedPercent?: unknown; used_percent?: unknown } | null
+    const percent = record?.usedPercent ?? record?.used_percent
     return typeof percent === 'number' && percent >= 100
   })
 }

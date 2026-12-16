@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -9,6 +9,7 @@ import { commandShell, commandShellArgs } from './cli-path'
 import { LinuxSandboxError, canUseLinuxSandbox, linuxSandboxArgv, linuxSandboxBinary } from './linux-sandbox'
 import { commandApprovalReason } from './command-policy'
 import { MAX_HASH_BYTES, captureWorkspaceSnapshot, changedWorkspacePaths } from './sandbox-workspace'
+import { readConfinedTopLevelFile, walkConfinedArtifacts } from './sandbox-confined-fs'
 import type { SandboxWorkspaceSnapshot } from './sandbox-workspace'
 export type { SandboxWorkspaceSnapshot } from './sandbox-workspace'
 import { redactCommandStreams } from './command-output-redaction'
@@ -125,8 +126,10 @@ const PACKAGE_INSTALL_INPUT_PATHS = [
   'Pipfile',
   'Pipfile.lock',
 ]
+const MAX_PACKAGE_INPUT_BYTES = 64 * 1024 * 1024
 const ARTIFACT_SKIP_DIRS = new Set(['.git', 'node_modules'])
 const MAX_ARTIFACT_FILES = 120
+const MAX_ARTIFACT_TEXT_BYTES = 200_000
 const SCREENSHOT_RE = /\.(?:png|jpe?g|webp|gif)$/i
 
 export function commandNeedsNetwork(command: string): boolean {
@@ -292,16 +295,13 @@ export async function runSandboxedCommand(command: string, options: SandboxedCom
 function prepareSandboxExecutionCwd(hostCwd: string, profile: SandboxProfileId): string {
   if (profile !== 'package-install') return hostCwd
   const sandboxCwd = mkdtempSync(path.join(os.tmpdir(), 'vontra-package-install-'))
+  // Stage only verified regular top-level files anchored to the canonical workspace root.
   for (const relPath of PACKAGE_INSTALL_INPUT_PATHS) {
-    const source = path.join(hostCwd, relPath)
-    if (!existsSync(source)) continue
     try {
-      const stat = statSync(source)
-      if (!stat.isFile()) continue
-      const destination = path.join(sandboxCwd, relPath)
-      mkdirSync(path.dirname(destination), { recursive: true })
-      copyFileSync(source, destination)
-    } catch { /* ignore unreadable optional package inputs */ }
+      const input = readConfinedTopLevelFile(hostCwd, relPath, MAX_PACKAGE_INPUT_BYTES)
+      if (!input?.data) continue
+      writeFileSync(path.join(sandboxCwd, relPath), input.data, { flag: 'wx', mode: input.mode })
+    } catch { /* ignore missing, linked, oversized or unreadable optional package inputs */ }
   }
   return realpathSync(sandboxCwd)
 }
@@ -405,61 +405,27 @@ function attachSandboxArtifacts(command: string, cwd: string, result: SandboxedC
 }
 
 function collectArtifactFiles(cwd: string, roots: string[]): SandboxFileArtifact[] {
-  const out: SandboxFileArtifact[] = []
-  for (const root of roots) {
-    if (out.length >= MAX_ARTIFACT_FILES) break
-    collectArtifactPath(cwd, path.join(cwd, root), out)
-  }
-  return out.sort((a, b) => a.path.localeCompare(b.path))
-}
-
-function collectArtifactPath(cwd: string, fullPath: string, out: SandboxFileArtifact[]): void {
-  if (out.length >= MAX_ARTIFACT_FILES) return
-  let stat
-  try { stat = statSync(fullPath) } catch { return }
-  if (stat.isDirectory()) {
-    const name = path.basename(fullPath)
-    if (ARTIFACT_SKIP_DIRS.has(name)) return
-    let entries
-    try { entries = readdirSync(fullPath, { withFileTypes: true }) } catch { return }
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (out.length >= MAX_ARTIFACT_FILES) break
-      collectArtifactPath(cwd, path.join(fullPath, entry.name), out)
-    }
-    return
-  }
-  if (!stat.isFile()) return
-  const relPath = normalizeArtifactPath(cwd, fullPath)
-  if (!relPath) return
-  out.push({
-    path: relPath,
-    bytes: stat.size,
-    sha256: hashArtifactFile(fullPath, stat.size),
-    ...artifactText(fullPath, stat.size),
+  const entries = walkConfinedArtifacts(cwd, roots, {
+    maxFiles: MAX_ARTIFACT_FILES,
+    maxHashBytes: MAX_HASH_BYTES,
+    maxTextBytes: MAX_ARTIFACT_TEXT_BYTES,
+    skipDirs: ARTIFACT_SKIP_DIRS,
   })
+  return entries.map((entry) => ({
+    path: entry.relPath,
+    bytes: entry.size,
+    sha256: hashArtifactEntry(entry),
+    ...artifactTextFromBuffer(entry.textPreview),
+  }))
 }
 
-function normalizeArtifactPath(cwd: string, fullPath: string): string | null {
-  const relative = path.relative(cwd, fullPath)
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
-  return relative.split(path.sep).join('/')
+function hashArtifactEntry(entry: { size: number; mtimeMs: number; sha256: string | null }): string {
+  if (entry.sha256 !== null) return entry.sha256
+  return createHash('sha256').update(`large:${entry.size}:${entry.mtimeMs}`).digest('hex')
 }
 
-function hashArtifactFile(fullPath: string, bytes: number): string {
-  const hash = createHash('sha256')
-  if (bytes > MAX_HASH_BYTES) {
-    hash.update(`large:${bytes}:${statSync(fullPath).mtimeMs}`)
-  } else {
-    hash.update(readFileSync(fullPath))
-  }
-  return hash.digest('hex')
-}
-
-function artifactText(fullPath: string, bytes: number): { text?: string } {
-  if (bytes > 200_000) return {}
-  let buf
-  try { buf = readFileSync(fullPath) } catch { return {} }
-  if (buf.includes(0)) return {}
+function artifactTextFromBuffer(buf: Buffer | null): { text?: string } {
+  if (buf === null || buf.length > MAX_ARTIFACT_TEXT_BYTES || buf.includes(0)) return {}
   const { text } = redactSecretValues(buf.toString('utf8'), SECRET_MASK)
   return { text }
 }

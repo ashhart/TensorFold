@@ -1,9 +1,22 @@
 //! kernels head implementation.
+const gpu = @import("gpu.zig");
 const kernels_ops = @import("kernels_ops.zig");
 const std = @import("std");
 pub const Builder = kernels_ops.Builder;
 
 pub fn buildArgmaxF32(a: std.mem.Allocator) ![]u32 {
+    return buildArgmaxF32With(a, true);
+}
+
+pub fn buildArgmaxF32Tree(a: std.mem.Allocator) ![]u32 {
+    return buildArgmaxF32With(a, false);
+}
+
+pub fn buildArgmaxF32ForCaps(a: std.mem.Allocator, caps: gpu.DeviceCaps) ![]u32 {
+    return buildArgmaxF32With(a, caps.has_compute_subgroup_arithmetic);
+}
+
+pub fn buildArgmaxF32With(a: std.mem.Allocator, use_subgroup_arithmetic: bool) ![]u32 {
     var b = Builder.init(a, 256, 1, 1);
     defer b.deinit();
     const tu32 = b.typeU32();
@@ -69,30 +82,91 @@ pub fn buildArgmaxF32(a: std.mem.Allocator) ![]u32 {
     b.loopContinue(lp_tail);
     b.storeVar(base_v, b.uadd(b.loadVar(base_v, tu32), b.constU32(256)));
     b.loopEnd(lp_tail);
-    b.storeWorkgroup(shared_v, lid, b.loadVar(best_v, tf32));
-    b.storeWorkgroup(shared_i, lid, b.loadVar(best_i, tu32));
-    b.workgroupBarrier();
-    inline for (.{ 128, 64, 32, 16, 8, 4, 2, 1 }) |stride| {
-        const if_red = b.ifBegin(b.uLt(lid, b.constU32(stride)));
-        const other = b.uadd(lid, b.constU32(stride));
-        const av = b.loadWorkgroup(shared_v, lid);
-        const ai = b.loadWorkgroup(shared_i, lid);
-        const bv = b.loadWorkgroup(shared_v, other);
-        const bi = b.loadWorkgroup(shared_i, other);
-        const b_valid = b.iNotEqual(bi, sentinel);
-        const a_empty = b.iEqual(ai, sentinel);
-        const b_better = b.logicalOr(a_empty, b.logicalOr(b.fGt(bv, av), b.logicalAnd(b.fEq(bv, av), b.uLt(bi, ai))));
-        const b_wins = b.logicalAnd(b_valid, b_better);
-        b.storeWorkgroup(shared_v, lid, b.select(tf32, b_wins, bv, av));
-        b.storeWorkgroup(shared_i, lid, b.select(tu32, b_wins, bi, ai));
-        b.ifEnd(if_red);
+    if (!use_subgroup_arithmetic) {
+        b.storeWorkgroup(shared_v, lid, b.loadVar(best_v, tf32));
+        b.storeWorkgroup(shared_i, lid, b.loadVar(best_i, tu32));
         b.workgroupBarrier();
+        inline for (.{ 128, 64, 32, 16, 8, 4, 2, 1 }) |stride| {
+            const if_red = b.ifBegin(b.uLt(lid, b.constU32(stride)));
+            const other = b.uadd(lid, b.constU32(stride));
+            const av = b.loadWorkgroup(shared_v, lid);
+            const ai = b.loadWorkgroup(shared_i, lid);
+            const bv = b.loadWorkgroup(shared_v, other);
+            const bi = b.loadWorkgroup(shared_i, other);
+            const b_valid = b.iNotEqual(bi, sentinel);
+            const a_empty = b.iEqual(ai, sentinel);
+            const b_better = b.logicalOr(a_empty, b.logicalOr(b.fGt(bv, av), b.logicalAnd(b.fEq(bv, av), b.uLt(bi, ai))));
+            const b_wins = b.logicalAnd(b_valid, b_better);
+            b.storeWorkgroup(shared_v, lid, b.select(tf32, b_wins, bv, av));
+            b.storeWorkgroup(shared_i, lid, b.select(tu32, b_wins, bi, ai));
+            b.ifEnd(if_red);
+            b.workgroupBarrier();
+        }
+        const if_t0 = b.ifBegin(b.iEqual(lid, b.constU32(0)));
+        const winner = b.loadWorkgroup(shared_i, b.constU32(0));
+        const final_id = b.select(tu32, b.iEqual(winner, sentinel), b.constU32(0), winner);
+        b.storeU32(b.addrU32(out_u32, row), final_id);
+        b.ifEnd(if_t0);
+        return try b.finish();
     }
-    const if_t0 = b.ifBegin(b.iEqual(lid, b.constU32(0)));
-    const winner = b.loadWorkgroup(shared_i, b.constU32(0));
-    const final_id = b.select(tu32, b.iEqual(winner, sentinel), b.constU32(0), winner);
+    const neg_inf = b.bitcast(tf32, b.constU32(0xFF800000));
+    const my_v = b.loadVar(best_v, tf32);
+    const my_i = b.loadVar(best_i, tu32);
+    const my_valid = b.iNotEqual(my_i, sentinel);
+    const sg_max = b.subgroupFMax(b.select(tf32, my_valid, my_v, neg_inf));
+    const sg_cand_i = b.select(tu32, b.logicalAnd(my_valid, b.fEq(my_v, sg_max)), my_i, sentinel);
+    const sg_min_i = b.subgroupUMin(sg_cand_i);
+    const sg_size = b.subgroupSize();
+    const lane = b.subgroupLocalId();
+    const sg_id = b.subgroupId();
+
+    // Single-subgroup workgroups skip LDS and workgroup barriers completely.
+    const if_single = b.ifBegin(b.uGe(sg_size, b.constU32(256)));
+    const if_s0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
+    const final_single = b.select(tu32, b.iEqual(sg_min_i, sentinel), b.constU32(0), sg_min_i);
+    b.storeU32(b.addrU32(out_u32, row), final_single);
+    b.ifEnd(if_s0);
+    b.ret();
+    b.ifEnd(if_single);
+
+    const if_l0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
+    b.storeWorkgroup(shared_v, sg_id, sg_max);
+    b.storeWorkgroup(shared_i, sg_id, sg_min_i);
+    b.ifEnd(if_l0);
+    b.workgroupBarrier();
+
+    const if_sg0 = b.ifBegin(b.iEqual(sg_id, b.constU32(0)));
+    const num_sg = b.udiv32(b.uadd(b.constU32(255), sg_size), sg_size);
+    const acc_v = b.declVarInit(tf32, neg_inf);
+    const acc_i = b.declVarInit(tu32, sentinel);
+    const s_v = b.declVarInit(tu32, lane);
+    const lp = b.loopBegin();
+    const s = b.loadVar(s_v, tu32);
+    b.loopCond(lp, b.uLt(s, num_sg));
+    const sv = b.loadWorkgroup(shared_v, s);
+    const si = b.loadWorkgroup(shared_i, s);
+    const cv = b.loadVar(acc_v, tf32);
+    const ci = b.loadVar(acc_i, tu32);
+    const s_valid = b.iNotEqual(si, sentinel);
+    const c_empty = b.iEqual(ci, sentinel);
+    const s_better = b.logicalOr(c_empty, b.logicalOr(b.fGt(sv, cv), b.logicalAnd(b.fEq(sv, cv), b.uLt(si, ci))));
+    const s_wins = b.logicalAnd(s_valid, s_better);
+    b.storeVar(acc_v, b.select(tf32, s_wins, sv, cv));
+    b.storeVar(acc_i, b.select(tu32, s_wins, si, ci));
+    b.loopContinue(lp);
+    b.storeVar(s_v, b.uadd(b.loadVar(s_v, tu32), sg_size));
+    b.loopEnd(lp);
+    const lv = b.loadVar(acc_v, tf32);
+    const li = b.loadVar(acc_i, tu32);
+    const l_valid = b.iNotEqual(li, sentinel);
+    const f_max = b.subgroupFMax(b.select(tf32, l_valid, lv, neg_inf));
+    const f_cand_i = b.select(tu32, b.logicalAnd(l_valid, b.fEq(lv, f_max)), li, sentinel);
+    const f_min_i = b.subgroupUMin(f_cand_i);
+    const if_w0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
+    const final_id = b.select(tu32, b.iEqual(f_min_i, sentinel), b.constU32(0), f_min_i);
     b.storeU32(b.addrU32(out_u32, row), final_id);
-    b.ifEnd(if_t0);
+    b.ifEnd(if_w0);
+    b.ifEnd(if_sg0);
     return try b.finish();
 }
 

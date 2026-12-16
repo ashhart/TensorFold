@@ -135,7 +135,8 @@ pub const Methods = struct {
 
     pub fn readTimestampNs(self: *Context, first: u32, count: u32, out_ns: []u64) Error!void {
         if (count == 0) return;
-        if (count > out_ns.len or first + count > max_timestamp_queries) return error.Unsupported;
+        if (count > out_ns.len or first > max_timestamp_queries or count > max_timestamp_queries - first)
+            return error.Unsupported;
 
         var raw: [max_timestamp_queries]u64 = @splat(0);
         const res = self.dev.getQueryPoolResults(
@@ -241,3 +242,46 @@ pub const Methods = struct {
         return @as(f64, @floatFromInt(ns[1] -| ns[0])) / @as(f64, @floatFromInt(iters));
     }
 };
+
+test "timestamp query ranges past the pool refuse without overflow or dispatch" {
+    const std = @import("std");
+    const t = std.testing;
+    const Fake = struct {
+        var calls: usize = 0;
+        fn query(
+            _: vk.VkDevice,
+            _: vk.VkQueryPool,
+            first: u32,
+            count: u32,
+            size: usize,
+            data: *anyopaque,
+            stride: vk.VkDeviceSize,
+            _: vk.VkQueryResultFlags,
+        ) callconv(vk.VKAPI_CALL) vk.VkResult {
+            calls += 1;
+            if (first != max_timestamp_queries - 1 or count != 1 or size != 8 or stride != 8) return vk.VK_TIMEOUT;
+            const out: *u64 = @ptrCast(@alignCast(data));
+            out.* = 42;
+            return vk.VK_SUCCESS;
+        }
+    };
+    Fake.calls = 0;
+    var dummy_dev: u8 = 0;
+    var ctx: Context = undefined;
+    ctx.device = @ptrCast(&dummy_dev);
+    ctx.query_pool = 1;
+    ctx.dev.getQueryPoolResults = Fake.query;
+    ctx.caps = .{ .timestamp_period_ns = 1.0 };
+    var out = [_]u64{ 55, 66 };
+    try t.expectError(error.Unsupported, Methods.readTimestampNs(&ctx, std.math.maxInt(u32), 1, &out));
+    try t.expectError(error.Unsupported, Methods.readTimestampNs(&ctx, max_timestamp_queries, 1, &out));
+    try t.expectError(error.Unsupported, Methods.readTimestampNs(&ctx, max_timestamp_queries - 1, 2, &out));
+    try t.expectError(error.Unsupported, Methods.readTimestampNs(&ctx, 0, 3, &out));
+    try t.expectEqual(@as(usize, 0), Fake.calls);
+    try t.expectEqualSlices(u64, &.{ 55, 66 }, &out);
+    try Methods.readTimestampNs(&ctx, std.math.maxInt(u32), 0, &out);
+    try t.expectEqual(@as(usize, 0), Fake.calls);
+    try Methods.readTimestampNs(&ctx, max_timestamp_queries - 1, 1, out[0..1]);
+    try t.expectEqual(@as(usize, 1), Fake.calls);
+    try t.expectEqualSlices(u64, &.{ 42, 66 }, &out);
+}

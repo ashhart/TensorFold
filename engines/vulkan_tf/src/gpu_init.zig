@@ -190,6 +190,10 @@ pub const Methods = struct {
         caps.subgroup_size = if (vk11_props.subgroupSize > 0) vk11_props.subgroupSize else 32;
         caps.min_subgroup_size = caps.subgroup_size;
         caps.max_subgroup_size = caps.subgroup_size;
+        caps.has_compute_subgroup_arithmetic = owner_mod.supportsComputeSubgroupArithmetic(
+            vk11_props.subgroupSupportedStages,
+            vk11_props.subgroupSupportedOperations,
+        );
 
         if (is_vk13) {
             if (vk13_feats.subgroupSizeControl != 0 and

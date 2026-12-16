@@ -45,3 +45,7 @@ test "config refuses a model_type it does not know, instead of serving it as Qwe
         try std.testing.expectError(error.UnsupportedModelType, parse(t));
     }
 }
+
+test {
+    _ = @import("pack_cache_validate.zig");
+}

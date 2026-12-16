@@ -6,118 +6,13 @@
 //!   - Lossless tree/chain verification & fast GDN/KV state commit (100% bit-exact greedy parity)
 const std = @import("std");
 const model_mod = @import("model.zig");
+const suffix_mod = @import("suffix_index.zig");
 
 const Model = model_mod.Model;
 const nowMs = model_mod.nowMs;
 
-pub const Proposal = struct {
-    tokens: [127]u32 = undefined,
-    len: usize = 0,
-    match_len: usize = 0,
-};
-
-/// Fast O(1) 3-gram hash index storing up to 8 most-recent occurrences per bucket.
-pub const SuffixIndex = struct {
-    const num_buckets = 16384; // power of 2
-    const bucket_cap = 8;
-
-    const Bucket = struct {
-        pos: [bucket_cap]u32 = @splat(0),
-        count: u8 = 0,
-        head: u8 = 0,
-    };
-
-    a: std.mem.Allocator,
-    history: std.ArrayList(u32) = .empty,
-    buckets: []Bucket,
-
-    pub fn init(a: std.mem.Allocator) !SuffixIndex {
-        const buckets = try a.alloc(Bucket, num_buckets);
-        for (buckets) |*b| b.* = .{};
-        return .{ .a = a, .buckets = buckets };
-    }
-
-    pub fn deinit(self: *SuffixIndex) void {
-        self.history.deinit(self.a);
-        self.a.free(self.buckets);
-    }
-
-    pub fn reset(self: *SuffixIndex) void {
-        self.history.clearRetainingCapacity();
-        for (self.buckets) |*b| b.* = .{};
-    }
-
-    inline fn hash3(t0: u32, t1: u32, t2: u32) usize {
-        var h: u64 = t0;
-        h = (h *% 0x9E3779B97F4A7C15) ^ t1;
-        h = (h *% 0xBF58476D1CE4E5B9) ^ t2;
-        h ^= h >> 30;
-        return @intCast(h & (num_buckets - 1));
-    }
-
-    pub fn append(self: *SuffixIndex, tok: u32) !void {
-        const idx: u32 = @intCast(self.history.items.len);
-        try self.history.append(self.a, tok);
-        if (idx >= 2) {
-            const h = hash3(self.history.items[idx - 2], self.history.items[idx - 1], tok);
-            var b = &self.buckets[h];
-            b.pos[b.head] = idx;
-            b.head = (b.head + 1) % bucket_cap;
-            if (b.count < bucket_cap) b.count += 1;
-        }
-    }
-
-    pub fn appendSlice(self: *SuffixIndex, toks: []const u32) !void {
-        try self.history.ensureUnusedCapacity(self.a, toks.len);
-        for (toks) |t| try self.append(t);
-    }
-
-    /// Propose up to `max_drafts` continuation tokens after `pending` (which is NOT yet appended to history).
-    pub fn propose(self: *const SuffixIndex, pending: u32, max_drafts: usize) Proposal {
-        var prop = Proposal{};
-        const h = self.history.items;
-        if (h.len < 3 or max_drafts == 0) return prop;
-
-        const t0 = h[h.len - 2];
-        const t1 = h[h.len - 1];
-        const t2 = pending;
-        const b = &self.buckets[hash3(t0, t1, t2)];
-        if (b.count == 0) return prop;
-
-        var best_match: usize = 0;
-        var best_end: usize = 0;
-        var best_avail: usize = 0;
-
-        for (0..b.count) |i| {
-            const end_idx: usize = b.pos[i];
-            if (end_idx + 1 >= h.len) continue; // nothing after this occurrence
-            if (end_idx < 2) continue;
-            if (h[end_idx] != t2 or h[end_idx - 1] != t1 or h[end_idx - 2] != t0) continue;
-
-            // Measure exact suffix match length backwards
-            var mlen: usize = 3;
-            const max_back = @min(end_idx - 2, h.len - 2);
-            while (mlen < 32 and mlen - 3 < max_back) {
-                if (h[end_idx - mlen] != h[h.len - mlen]) break;
-                mlen += 1;
-            }
-            const avail = h.len - (end_idx + 1);
-            // Prefer longer match; break ties by more recent occurrence
-            if (mlen > best_match or (mlen == best_match and end_idx > best_end)) {
-                best_match = mlen;
-                best_end = end_idx;
-                best_avail = avail;
-            }
-        }
-
-        if (best_match < 3 or best_avail == 0) return prop;
-        const take = @min(@min(max_drafts, best_avail), prop.tokens.len);
-        @memcpy(prop.tokens[0..take], h[best_end + 1 ..][0..take]);
-        prop.len = take;
-        prop.match_len = best_match;
-        return prop;
-    }
-};
+pub const Proposal = suffix_mod.Proposal;
+pub const SuffixIndex = suffix_mod.SuffixIndex;
 
 pub const SpecStats = struct {
     tokens_generated: usize = 0,
@@ -159,6 +54,16 @@ pub const AdaptiveSpecDecoder = struct {
     pub fn reset(self: *AdaptiveSpecDecoder) void {
         self.suffix.reset();
         self.copy_width = @min(15, self.max_width);
+    }
+
+    pub fn updateCopyWidth(self: *AdaptiveSpecDecoder, accepted_drafts: usize, n_draft: usize) void {
+        if (n_draft == 0) return;
+        const floor = @min(@as(usize, 15), self.max_width);
+        if (accepted_drafts * 10 >= n_draft * 8 and n_draft == self.copy_width) {
+            self.copy_width = @min(self.max_width, self.copy_width * 2 + 1);
+        } else if (accepted_drafts * 2 < n_draft) {
+            self.copy_width = @max(floor, (self.copy_width -| 1) / 2);
+        }
     }
 
     /// Generate up to `max_tokens` greedy tokens after `prompt`, calling `on_token` for each emitted token.
@@ -298,11 +203,7 @@ pub const AdaptiveSpecDecoder = struct {
             try m.commitKeep(kept_rows[0 .. 1 + accepted_drafts]);
 
             // Adaptive tile-aligned width update (15 -> 31 -> 63 -> 127)
-            if (accepted_drafts * 10 >= n_draft * 8 and n_draft == self.copy_width) {
-                self.copy_width = @min(self.max_width, self.copy_width * 2 + 1);
-            } else if (accepted_drafts * 2 < n_draft) {
-                self.copy_width = @max(15, (self.copy_width - 1) / 2);
-            }
+            self.updateCopyWidth(accepted_drafts, n_draft);
 
             pending = next_pending;
             if (hit_eos) break;
@@ -312,3 +213,35 @@ pub const AdaptiveSpecDecoder = struct {
         return stats;
     }
 };
+
+test "updateCopyWidth respects max_width below 15 and avoids zero underflow" {
+    const a = std.testing.allocator;
+
+    var small = try AdaptiveSpecDecoder.init(a, 8);
+    defer small.deinit();
+    try std.testing.expectEqual(@as(usize, 8), small.copy_width);
+    small.updateCopyWidth(0, 4);
+    try std.testing.expect(small.copy_width <= small.max_width);
+    try std.testing.expectEqual(@as(usize, 8), small.copy_width);
+    small.updateCopyWidth(8, 8);
+    try std.testing.expectEqual(@as(usize, 8), small.copy_width);
+
+    var zero = try AdaptiveSpecDecoder.init(a, 0);
+    defer zero.deinit();
+    zero.updateCopyWidth(0, 1);
+    try std.testing.expectEqual(@as(usize, 0), zero.copy_width);
+
+    var wide = try AdaptiveSpecDecoder.init(a, 127);
+    defer wide.deinit();
+    try std.testing.expectEqual(@as(usize, 15), wide.copy_width);
+    wide.updateCopyWidth(12, 15);
+    try std.testing.expectEqual(@as(usize, 31), wide.copy_width);
+    wide.updateCopyWidth(25, 31);
+    try std.testing.expectEqual(@as(usize, 63), wide.copy_width);
+    wide.updateCopyWidth(10, 63);
+    try std.testing.expectEqual(@as(usize, 31), wide.copy_width);
+    wide.updateCopyWidth(0, 31);
+    try std.testing.expectEqual(@as(usize, 15), wide.copy_width);
+    wide.updateCopyWidth(0, 15);
+    try std.testing.expectEqual(@as(usize, 15), wide.copy_width);
+}

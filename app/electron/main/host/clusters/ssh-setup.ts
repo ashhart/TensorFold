@@ -123,7 +123,7 @@ export function createClusterSshSetup(deps: ClusterSshSetupDeps) {
         await current()
         if (sha(inspected) !== sha(record.inspection)) throw new Error('Host prerequisites changed after preview; inspect again before applying setup.')
         // This awaited write is the boundary before any remote filesystem/service mutation.
-        await deps.markApplied(record.preview.id, input.commandId, { state: 'applying' }); await current(); started = true
+        await deps.markApplied(record.preview.id, input.commandId, { state: 'applying' }); started = true; await current()
         const payload = { schema: 1, home: inspected.home, uid: inspected.uid, platform: inspected.platform, nodePath: inspected.nodePath, enginePath: inspected.enginePath, port: record.port, commandId: input.commandId, bundleSha256: bundle.sha256, bundle: bundle.bytes.toString('base64') }
         const installed = await session.exec(command(SSH_INSTALL_PROGRAM, inspected.nodePath), { input: JSON.stringify(payload), timeoutMs: 60_000, maxBuffer: 16_384, signal: input.signal })
         await current()

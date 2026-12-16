@@ -194,6 +194,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     var fit = files.keyIterator();
     while (fit.next()) |name| try r.indexFile(try std.fmt.allocPrintSentinel(arena, "{s}/{s}", .{ model_dir, name.* }, 0));
     e.identity_hash = std.hash.Wyhash.hash(0x6964, identity);
+    e.supplied_pack = if (dump_dir) |d| try arena.dupe(u8, d) else null; // the cold disk tier's advice names it
     const pack_path = try std.fmt.allocPrintSentinel(arena, "{s}/pack.safetensors", .{pack_dir}, 0);
     {
         const pack_file = try mtl.MappedFile.open(pack_path);

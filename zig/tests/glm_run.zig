@@ -23,7 +23,7 @@ const usage =
     \\GLM_MARGINS=PREFIX (each emitted token's top-two logit margin, f32, to PREFIX.NAME.margins), GLM_MARGINS_VS=PREFIX
     \\(at the first token that differs from GLM_VS's reply, both runs' margins there),
     \\GLM_STATE_HASH (each reply's caches hashed once its prompt is done: KDA states, conv tails, MLA keys, pooled keys),
-    \\GLM_TRACE_LAST=PREFIX (each prompt's last row at every capture point, bf16, to PREFIX.NAME.trace: embedding, then
+    \\GLM_TRACE_LAST=PREFIX (each prompt's last row at every capture point, bf16 or f32, to PREFIX.NAME.trace: embedding, then
     \\each layer's attention input and output and MLP input and output, then the final norm),
     \\GLM_PROMPT=0 (prompts in 16-row decode windows), GLM_CHUNK=N (prompt chunks of N rows), GLM_COPY=N (copy drafts from
     \\N-token matches), GLM_RANKS=1 (where missed drafts' targets fell among the MTP head's choices),
@@ -63,11 +63,12 @@ const Collect = struct {
 };
 
 /// The prompt's caches by kind in layer order: KDA states, conv tails, MLA keys, index keys and gates, pooled keys.
-fn stateHash(e: *const glm.engine.Engine) [4]u64 {
+pub fn stateHash(e: *const glm.engine.Engine) [4]u64 {
     const c = &e.c;
+    const A = c.actBytes();
     var h: [4]std.hash.Wyhash = .{ .init(1), .init(2), .init(3), .init(4) };
     const st_bytes = @as(usize, c.kda_heads) * c.kda_dim * c.kda_dim * 4;
-    const cs_bytes = @as(usize, c.conv - 1) * 3 * c.kdaWidth() * 2;
+    const cs_bytes = @as(usize, c.conv - 1) * 3 * c.kdaWidth() * A;
     for (e.s.kda[0..c.countKind(.kda)]) |k| {
         h[0].update(k.st[k.cur].addr()[0..st_bytes]);
         h[1].update(k.cs[k.cur].addr()[0..cs_bytes]);
@@ -75,10 +76,11 @@ fn stateHash(e: *const glm.engine.Engine) [4]u64 {
     const n_mla = c.countKind(.mla);
     for (e.s.mla[0 .. n_mla + @as(usize, if (e.hasMtp()) 1 else 0)], 0..) |m, i| {
         const rows: usize = if (i < n_mla) e.s.pos else e.s.mtp_pos;
-        h[2].update(m.keys.addr()[0 .. rows * c.kv_lora * 2]);
-        h[2].update(m.ik.addr()[0 .. rows * c.i_dim * 2]);
-        h[2].update(m.ig.addr()[0 .. rows * c.i_dim * 2]);
-        h[3].update(m.pool.addr()[0 .. (rows + c.kpool - 1) / c.kpool * c.i_dim * 2]); // a partial last block too
+        h[2].update(m.keys.addr()[0 .. rows * c.kv_lora * A]);
+        h[2].update(m.ik.addr()[0 .. rows * c.i_dim * A]);
+        h[2].update(m.ig.addr()[0 .. rows * c.i_dim * A]);
+        const pool_rows: usize = if (c.isF32()) rows / c.kpool else (rows + c.kpool - 1) / c.kpool;
+        h[3].update(m.pool.addr()[0 .. pool_rows * c.i_dim * A]);
     }
     return .{ h[0].final(), h[1].final(), h[2].final(), h[3].final() };
 }
@@ -154,6 +156,10 @@ pub fn main(init: std.process.Init) !void {
     const doc = try std.json.parseFromSliceLeaky(std.json.Value, arena, pf.bytes[0..pf.size], .{});
     const e = try glm.engine.Engine.load(gpa, init.io, args[1], cap);
     defer e.deinit();
+    if (e.c.isF32() and (platform.c.getenv("GLM_LOGITS") != null or platform.c.getenv("GLM_LOGITS_VS") != null)) {
+        std.log.err("glm: GLM_LOGITS and GLM_LOGITS_VS are bf16-only and refuse float32 activations", .{});
+        return error.UnsupportedFloat32Combination;
+    }
     std.debug.print("loaded in {d:.1} s: {d} of {d} layers, routed experts {d}-{d}, {d:.1} GB of weights, MTP head {s}, {d:.2} GB of caches and buffers, prompt chunks of {d} rows\n", .{ e.load_seconds, e.c.run, e.c.layers, e.c.own[0], e.c.own[1] - 1, @as(f64, @floatFromInt(e.w.bytes)) / 1e9, if (e.hasMtp()) "yes" else "no", @as(f64, @floatFromInt(e.arena.bytes)) / 1e9, if (e.pr) |p| p.rows else 0 });
     const strict = platform.c.getenv("GLM_REF_STRICT") != null;
     const eos = e.c.eos[0..e.c.eos_n];
@@ -202,7 +208,7 @@ pub fn main(init: std.process.Init) !void {
         break :blk try std.json.parseFromSliceLeaky(std.json.Value, arena, f.bytes[0..f.size], .{});
     } else null;
     const trace_prefix: ?[*:0]const u8 = platform.c.getenv("GLM_TRACE_LAST");
-    const trace_bytes = (2 + 4 * @as(usize, e.c.run)) * e.c.hidden * 2;
+    const trace_bytes = (2 + 4 * @as(usize, e.c.run)) * @as(usize, e.c.hidden) * e.c.actBytes();
     if (trace_prefix != null) e.trace_last = try e.arena.buffer(trace_bytes);
     var saved: std.ArrayList(u8) = .empty;
     try saved.appendSlice(arena, "{");

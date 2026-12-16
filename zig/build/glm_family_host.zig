@@ -2,6 +2,23 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
+    const scratch = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cuda/tfq6_scratch_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{.{ .name = "cuda", .module = cuda }},
+    }), .filters = &.{ "CUDA TFQ v6: scratch", "CUDA TFQ v6: failed scratch" } }));
+    b.step("test-tfq6-scratch-host", "TFQ scratch growth completion and rollback with arena-owned CUDA buffers").dependOn(&scratch.step);
+    step.dependOn(&scratch.step);
+    const images = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/glm/slot_images_test.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "lanes", .module = mods.lanes }},
+    }), .filters = &.{"GLM image preflight:"} }));
+    b.step("test-glm-image-preflight-host", "GLM image preflight before command-buffer creation").dependOn(&images.step);
+    step.dependOn(&images.step);
     const mtp_shared = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "shared head costs:", "GLM sampler rule:", "GLM sampler PROB" } }));
     b.step("test-glm-mtp-shared-host", "Shared MTP dispatch, retry guards and exact sampler rules without a GPU").dependOn(&mtp_shared.step);
     const sampler_prob = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM sampler PROB output"} }));

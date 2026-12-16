@@ -240,9 +240,9 @@ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.R
     };
     // DeepSeek's own API (and GLM's and Kimi's) switches thinking with a top-level ``thinking``; the kwargs win.
     const top: ?bool = if (enable == null) thinkingSwitch(body.get("thinking")) else null;
-    var effort = body.field("reasoning_effort");
+    var effort = effortField(body);
     if (effort == null and kw_object) if (kwargs) |k| {
-        effort = k.field("reasoning_effort");
+        effort = effortField(k);
     };
     if (effort) |e| {
         if (e != .string or !isEffort(e.string)) return cx.refuse("reasoning_effort must be none, minimal, low, medium, high, xhigh or max");
@@ -262,6 +262,12 @@ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.R
         out.clear = c.bool;
     };
     return out;
+}
+
+/// ``reasoning_effort``, where `"auto"` names no effort: the request is read as one that leaves the field unset.
+fn effortField(fields: Value) ?Value {
+    const e = fields.field("reasoning_effort") orelse return null;
+    return if (e == .string and std.mem.eql(u8, e.string, "auto")) null else e;
 }
 
 fn isEffort(s: []const u8) bool {

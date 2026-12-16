@@ -289,9 +289,11 @@ pub const Model = struct {
     // Multimodal VLM embedding splice state (active only during prefillWithEmbeddings)
     splice_idx_buf: Buffer,
     splice_embs_ref: ?BufferRef = null,
+    retained_splice_buf: ?Buffer = null,
     mamba_state_stride: usize,
     mamba_hist_stride: usize,
     pos: u32 = 0,
+    reset_owed: bool = false,
     tape_capture: bool = false,
     auto_api: bool = true,
     last_timing: PassTiming = .{},
@@ -306,16 +308,11 @@ pub const Model = struct {
     pub const init = @import("model_init.zig").Methods.init;
 
     pub fn deinit(self: *Model) void {
-        self.freeScratch();
-        self.fence.deinit();
-        self.p.deinit();
-        self.w.deinit();
+        _ = @import("owner_lifecycle.zig").deinitModel(self, 30_000);
     }
 
     pub fn allocScratch(self: *Model, len: usize) !Buffer {
-        const b = try self.ctx.allocBuffer(len);
-        try self.scratch_bufs.append(self.a, b);
-        return b;
+        return allocTrackedScratch(self.a, self.ctx, &self.scratch_bufs, len);
     }
 
     pub fn freeScratch(self: *Model) void {
@@ -328,6 +325,7 @@ pub const Model = struct {
     }
 
     pub const reset = @import("model_io.zig").Methods.reset;
+    pub const resetChecked = @import("model_io.zig").Methods.resetChecked;
 
     /// Prefill prompt tokens in chunks up to `chunk_size` (<= max_rows).
     /// Returns the greedy next token ID predicted from the final prompt position (and populates `logits_buf`).
@@ -347,7 +345,7 @@ pub const Model = struct {
     /// Returns the slice of target greedy picks `picks[0..rows]` (in shared memory, valid until next call).
     pub const verifyChain = @import("model_verify.zig").Methods.verifyChain;
 
-    /// Speculatively verify an arbitrary tree (`parents[0] == -1`, `parents[r] < r`) without committing GDN state or `pos`.
+    /// Speculatively verify a draft tree (`parents[0] == -1`, `parents[r] < r`) without committing GDN state or `pos`.
     /// Returns greedy picks `picks[0..rows]`. Call `commitKeep` afterwards with the accepted row indices!
     pub const verifyTree = @import("model_verify.zig").Methods.verifyTree;
 
@@ -426,7 +424,50 @@ pub const Model = struct {
 /// GDN scan schedule (`steps[i] = row | (restore_slot << 16) | (save_slot << 24)`).
 /// Returns the maximum number of concurrent threadgroup state slots needed (1..8).
 pub const compileTreeSteps = @import("tree_steps.zig").compileTreeSteps;
+pub const checkTreeParents = @import("tree_steps.zig").checkParents;
 
 pub fn align256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);
+}
+
+fn allocTrackedScratch(a: std.mem.Allocator, ctx: anytype, bufs: *std.ArrayList(Buffer), len: usize) !Buffer {
+    const b = try ctx.allocBuffer(len);
+    errdefer ctx.freeBuffer(b);
+    try bufs.append(a, b);
+    return b;
+}
+
+test "scratch registration owns or releases each buffer" {
+    const t = std.testing;
+    const Fake = struct {
+        bytes: [16]u8 = @splat(0x5a),
+        live: usize = 0,
+        freed: usize = 0,
+        pub fn allocBuffer(ctx: *@This(), len: usize) !Buffer {
+            ctx.live += 1;
+            return .{ .id = @ptrCast(&ctx.bytes), .gpu_addr = 1, .ptr = &ctx.bytes, .len = len };
+        }
+        pub fn freeBuffer(ctx: *@This(), _: Buffer) void {
+            std.debug.assert(ctx.live > 0);
+            ctx.live -= 1;
+            ctx.freed += 1;
+        }
+    };
+    var ctx: Fake = .{};
+    var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    var refused: std.ArrayList(Buffer) = .empty;
+    defer refused.deinit(failing.allocator());
+    try t.expectError(error.OutOfMemory, allocTrackedScratch(failing.allocator(), &ctx, &refused, 16));
+    try t.expect(failing.has_induced_failure);
+    try t.expectEqual(@as(usize, 0), refused.items.len);
+    try t.expectEqual(@as(usize, 0), ctx.live);
+    try t.expectEqual(@as(usize, 1), ctx.freed);
+    var kept: std.ArrayList(Buffer) = .empty;
+    defer kept.deinit(t.allocator);
+    const b = try allocTrackedScratch(t.allocator, &ctx, &kept, 16);
+    try t.expectEqual(@as(usize, 1), kept.items.len);
+    try t.expectEqual(@as(usize, 1), ctx.live);
+    try t.expectEqual(@as(u8, 0x5a), b.ptr[0]);
+    ctx.freeBuffer(b);
+    try t.expectEqual(@as(usize, 0), ctx.live);
 }

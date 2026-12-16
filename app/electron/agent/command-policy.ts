@@ -150,6 +150,11 @@ export function decodeAnsiCEscapes(input: string): string {
       if (oct) { out += String.fromCharCode(parseInt(oct[0], 8)); i += oct[0].length; continue }
       out += '0'; continue
     }
+    // Inside $'...' zsh and bash also read `\NNN` (one to three octal digits) as a byte: `$'\162\155'` runs rm.
+    if (next >= '1' && next <= '7') {
+      const oct = input.slice(i, i + 3).match(/^[0-7]{1,3}/)
+      if (oct) { out += String.fromCharCode(parseInt(oct[0], 8) & 0xff); i += oct[0].length - 1; continue }
+    }
     if (next === 'c' && i + 1 < input.length) {
       const ctrl = input[i + 1]
       if (/[a-zA-Z]/.test(ctrl)) { out += String.fromCharCode(ctrl.toUpperCase().charCodeAt(0) & 0x1f); i++; continue }
