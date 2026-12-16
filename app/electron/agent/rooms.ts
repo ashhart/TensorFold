@@ -408,12 +408,18 @@ export async function runRoom(deps: RoomRunDeps): Promise<void> {
           continue
         }
 
+        // Deliver the model's reasoning to peers (the prose), not only the ACTION-line summary.
+        const roomText = action.prose && action.prose !== action.text
+          ? (action.text ? `${action.prose}\n${action.text}` : action.prose)
+          : (action.text || action.raw)
+
         if (action.verb === 'FINAL') {
           const blockers = deps.finalGate?.() ?? []
           // Outcome gate (VST-019): a moded room may not FINAL without its expected
           // artifact — the missing pieces are named so the seat can fix the final.
           if (outcome) {
-            const gate = roomOutcomeGate(outcome.id, { finalText: action.text })
+            // The ACTION line is one line, so the gate reads the same final message the room transcript keeps.
+            const gate = roomOutcomeGate(outcome.id, { finalText: roomText })
             for (const item of gate.missing) blockers.push(`${outcome.label} outcome incomplete — the final is missing ${item}.`)
           }
           // BUG #53: do not let the room finalize while a teammate is stalled.
@@ -436,10 +442,6 @@ export async function runRoom(deps: RoomRunDeps): Promise<void> {
           }
         }
 
-        // Deliver the model's reasoning to peers (the prose), not only the ACTION-line summary.
-        const roomText = action.prose && action.prose !== action.text
-          ? (action.text ? `${action.prose}\n${action.text}` : action.prose)
-          : (action.text || action.raw)
         const item: RoomEventItem = { id: randomUUID(), tick: ++tick, kind: action.verb.toLowerCase(), seat: seat.name, target: 'all', text: roomText, createdAt: Date.now() }
         // Any verb's trailing "RE: #<id>" (uppercase RE:, unique id prefix) links to the ask/assign it answers.
         const replyMatch = action.text.match(/\sRE:\s*#([\w-]{4,})\s*$/)
