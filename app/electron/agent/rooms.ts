@@ -441,16 +441,14 @@ export async function runRoom(deps: RoomRunDeps): Promise<void> {
           ? (action.text ? `${action.prose}\n${action.text}` : action.prose)
           : (action.text || action.raw)
         const item: RoomEventItem = { id: randomUUID(), tick: ++tick, kind: action.verb.toLowerCase(), seat: seat.name, target: 'all', text: roomText, createdAt: Date.now() }
+        // Any verb's trailing "RE: #<id>" (uppercase RE:, unique id prefix) links to the ask/assign it answers.
+        const replyMatch = action.text.match(/\sRE:\s*#([\w-]{4,})\s*$/)
+        if (replyMatch) {
+          const token = replyMatch[1]
+          const candidates = room.events.filter((e) => e.id === token || e.id.startsWith(token))
+          if (candidates.length === 1) item.replyTo = candidates[0].id
+        }
         if (action.verb === 'ASK' || action.verb === 'ASSIGN') {
-          // Optional reply correlation: a trailing "RE: #<id>" cites the ask/assign
-          // item being answered. The # prefix and uppercase RE: are required so prose
-          // like "re: testing" does not correlate; only a unique id prefix resolves.
-          const replyMatch = action.text.match(/\sRE:\s*#([\w-]{4,})\s*$/)
-          if (replyMatch) {
-            const token = replyMatch[1]
-            const candidates = room.events.filter((e) => e.id === token || e.id.startsWith(token))
-            if (candidates.length === 1) item.replyTo = candidates[0].id
-          }
           // The word right after the verb is the addressee; only when it is not a seat
           // name do we fall back to scanning the body for seat mentions (so
           // "ASSIGN Alice ... since Bob is busy" targets Alice, not Bob).
