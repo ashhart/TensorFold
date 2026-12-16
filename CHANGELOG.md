@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: show Needs you when any bot chat awaits approval (#9126)
+
+- cluster node: remove a credential file whose write failed (#9125)
+
 - connectors: refuse a Mattermost verify result after its credentials change (#9124)
 
 - thread runs: skip known facts in compaction memory proposals (#9123)
