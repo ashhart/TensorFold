@@ -60,6 +60,8 @@ export function tokenizeSshConfigLine(line: string): string[] {
       else cur += ch
       continue
     }
+    // OpenSSH ends the line at an unquoted # that would start a new token; a # inside a token stays literal.
+    if (ch === '#' && !sawChar) break
     if (ch === '"') {
       inQuote = true
       sawChar = true
