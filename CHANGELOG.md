@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
+
 - web: count every try in the prefill sweep's time limit.
 
 - eval_sandbox: bound small-limit output and reap interrupted runs.
