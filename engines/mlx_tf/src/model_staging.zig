@@ -44,7 +44,8 @@ pub fn prefillWithEmbeddings(
     const req = if (chunk_size == 0) self.prefillChunkSize() else chunk_size;
     const cap = @min(req, self.max_rows);
     if (cap == 0) return error.BatchTooLarge;
-    const total_vis: usize = if (self.c.hidden_size > 0) vis_embs.len / self.c.hidden_size else 0;
+    if (self.c.hidden_size == 0 or vis_embs.len % self.c.hidden_size != 0) return error.InvalidEmbeddingShape;
+    const total_vis: usize = vis_embs.len / self.c.hidden_size;
     if (total_vis > std.math.maxInt(i32)) return error.BufferAllocFailed;
     const vis_bytes = std.math.mul(usize, vis_embs.len, 2) catch return error.BufferAllocFailed;
 
@@ -86,4 +87,62 @@ pub fn prefillWithEmbeddings(
         offset += n;
     }
     return next_tok;
+}
+
+test "embedding prefill refuses a partial hidden row before allocation" {
+    const Buf = struct {
+        pub fn slice(_: @This(), comptime T: type, _: usize) []T {
+            return &.{};
+        }
+        pub fn view(_: @This(), _: usize) usize {
+            return 0;
+        }
+    };
+    const Ctx = struct {
+        allocs: usize = 0,
+        pub fn canReset(_: *const @This()) bool {
+            return true;
+        }
+        pub fn hasPendingWork(_: *const @This()) bool {
+            return false;
+        }
+        pub fn allocBuffer(s: *@This(), _: usize) error{UnexpectedAllocation}!Buf {
+            s.allocs += 1;
+            return error.UnexpectedAllocation;
+        }
+        pub fn freeBuffer(_: *@This(), _: Buf) void {}
+        pub fn commitResidency(_: *@This()) void {}
+    };
+    const Model = struct {
+        a: std.mem.Allocator = std.testing.allocator,
+        ctx: *Ctx,
+        c: struct { hidden_size: usize = 2 } = .{},
+        pos: u32 = 0,
+        max_context: usize = 8,
+        max_rows: u32 = 2,
+        reset_owed: bool = false,
+        retained_splice_buf: ?Buf = null,
+        splice_embs_ref: ?usize = null,
+        splice_idx_buf: Buf = .{},
+        pub fn prefillChunkSize(_: *const @This()) u32 {
+            return 2;
+        }
+        pub fn prefill(_: *@This(), _: []const u32, _: u32) !u32 {
+            return error.UnexpectedPrefill;
+        }
+        pub fn forwardCommitChain(_: *@This(), _: []const u32, _: bool, _: bool) !u32 {
+            return error.UnexpectedForward;
+        }
+    };
+    var ctx: Ctx = .{};
+    var m: Model = .{ .ctx = &ctx };
+    const vis = [_]u16{ 1, 2, 3 };
+    try std.testing.expectError(error.InvalidEmbeddingShape, prefillWithEmbeddings(&m, &.{999}, vis[0..3], 999, 1));
+    try std.testing.expectEqual(@as(usize, 0), ctx.allocs);
+    try std.testing.expectEqual(@as(u32, 0), m.pos);
+    try std.testing.expectError(error.UnexpectedAllocation, prefillWithEmbeddings(&m, &.{999}, vis[0..2], 999, 1));
+    try std.testing.expectEqual(@as(usize, 1), ctx.allocs);
+    m.c.hidden_size = 0;
+    try std.testing.expectError(error.InvalidEmbeddingShape, prefillWithEmbeddings(&m, &.{999}, vis[0..2], 999, 1));
+    try std.testing.expectEqual(@as(usize, 1), ctx.allocs);
 }
