@@ -14,12 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
 
-- Fixed desktop safe-segment validator to accept benign filenames containing internal dots while blocking traversal.
-
-- Fixed desktop new-project modal so late git-init results only update the currently selected folder.
-
-- Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
-
 - Fixed vulkan_tf Ergo weight loader to enforce embedding row and count validation on the raw FP32 bypass.
 
 - Fixed vulkan_tf TFQ shard loader to reject unaligned row-block metadata before GPU upload.
@@ -27,8 +21,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Fixed mlx_tf Ergo weight loader to validate linear tensor rank and dimensions before allocation and copy.
 
 - Fixed desktop attachment text extraction to allow retrying capability checks after transient failures.
-
-- Fixed desktop board generation so resolving an earlier request does not overwrite newer idea input.
 
 - Fixed desktop remote static server to validate canonical parent directories against the canonical renderer root.
 
