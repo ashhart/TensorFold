@@ -40,6 +40,18 @@ class ExtractorTests(unittest.TestCase):
         self.assertEqual(primary, "2" * 40)
         self.assertEqual(all_c, ["1" * 40, "2" * 40])
 
+    def test_extract_commits_handles_colon_after_source_label(self):
+        text = (
+            "- Baseline: PR836, `" + "1" * 40 + "`.\n"
+            "- Validation source: `" + "2" * 40 + "`.\n"
+        )
+        primary, all_c = ei.extract_commits(text)
+        self.assertEqual(primary, "2" * 40)
+        self.assertEqual(all_c, ["1" * 40, "2" * 40])
+
+        cand_text = "Base: " + "1" * 40 + "\nCandidate: " + "3" * 40 + "\n"
+        self.assertEqual(ei.extract_commits(cand_text)[0], "3" * 40)
+
     def test_extract_commits_none_when_absent(self):
         self.assertIsNone(ei.extract_commits("no commit here")[0])
 
