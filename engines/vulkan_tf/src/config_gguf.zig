@@ -207,7 +207,9 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
         if (cfg.eos_count == 0) addEos(&cfg, 2);
     } else if (is_gemma) {
         if (cfg.eos_count == 0) addEos(&cfg, 1);
-        if (cfg.vocab_size > 106) addEos(&cfg, 106);
+        // <end_of_turn> is 107 in Gemma and Gemma 2, where 106 is <start_of_turn>, and 106 in Gemma 3
+        const turn_end: u32 = if (is_gemma3) 106 else 107;
+        if (cfg.vocab_size > turn_end) addEos(&cfg, turn_end);
     }
 
     // the checks config.json's loader runs: a rotary width past the head, a zero context, a bad epsilon or scale

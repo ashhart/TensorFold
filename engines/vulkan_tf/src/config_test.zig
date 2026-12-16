@@ -249,7 +249,8 @@ test "loadFromGguf Llama-3, Qwen2.5, Qwen3, Gemma2, Gemma3, Mistral, Mixtral, Qw
     try std.testing.expect(!g2_cfg.layer_is_sliding[3]);
     try std.testing.expectApproxEqAbs(@as(f32, 68.0), g2_cfg.embed_scale, 0.5);
     try std.testing.expect(g2_cfg.isEos(1));
-    try std.testing.expect(g2_cfg.isEos(106));
+    try std.testing.expect(g2_cfg.isEos(107));
+    try std.testing.expect(!g2_cfg.isEos(106));
 
     // 5. Gemma3 verifying dual RoPE, 5:1 sliding pattern, QK norm, linear scaling, and rms_norm_add_one == false.
     try writeSyntheticGguf(a, path, &.{
