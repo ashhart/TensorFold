@@ -62,3 +62,20 @@ engine scored 58/60 on a 60-question subset.
   flags on, and saw it refuse another ModelOpt NVFP4 export whose `quantization_config.quant_algo` is
   `MIXED_PRECISION` while Flash Next loaded it. Both are open questions in
   [#7380](https://github.com/ashhart/TensorFold/issues/7380), not addressed here.
+
+## Experimental aggregate prompt scheduling
+
+`TF_QWEN4_AGG_PREFILL=1` lets the shared lane host prefill up to 16 independent text prompts together.
+The default is off. Each prompt is at most 512 tokens, or the retained feature-ring length when a drafter
+needs prompt features. Each segment keeps the solo window size and every forward fits the startup row budget.
+The feature allocates no additional device scratch or stream states.
+
+Saved prefixes, interior request/cache cuts, images, traced forwards and loop adapters keep their existing prompt
+path. Cancellation or yield between aggregate chunks discards the batch's newly leased lanes before the shared
+core retries individual requests. Draft heads absorb each admitted prompt's retained features before first-token
+delivery; their existing admission and round policies still apply.
+
+Host regressions compare nonzero synthetic state and logit bytes with solo prefill, exercise unequal tails and
+capacity limits, and check refusal and failure cleanup. CUDA checkpoint exactness and performance remain unqualified.
+Before enabling this option, compare solo/concurrent and drafted/plain tokens, logits, retained state and cold
+TTFT on the same checkpoint and GPU, including saved prefixes, cuts and cancellation.
