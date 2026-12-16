@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
+
 - app: keep typed spaces in provider tool binary paths (#8930)
 
 
