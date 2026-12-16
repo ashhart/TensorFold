@@ -378,7 +378,9 @@ export const threadsSlice: Slice = (set, get) => ({
     // persisted timeline replaying on reload never re-runs an action.
     const action = e.type === 'item_add' ? e.item.appAction : e.type === 'item_update' ? (e.patch as any)?.appAction : null
     const actionItemId = e.type === 'item_add' ? e.item.id : e.type === 'item_update' ? e.id : null
-    if (action && actionItemId && !isAppActionApplied(actionItemId) && !isInflightAppAction(actionItemId) && action.kind !== 'change_setting' && action.state !== 'applied' && action.state !== 'dismissed') {
+    // A remote Orchestrator's projected thread shows that host's agent; never run its app actions locally.
+    const projectedHere = projectedHostId(targetThread) !== null || (e.orchestratorHostId ?? null) !== null
+    if (!projectedHere && action && actionItemId && !isAppActionApplied(actionItemId) && !isInflightAppAction(actionItemId) && action.kind !== 'change_setting' && action.state !== 'applied' && action.state !== 'dismissed') {
       addInflightAppAction(actionItemId)
       const s = get()
       const v = s.view
@@ -413,9 +415,11 @@ export const threadsSlice: Slice = (set, get) => ({
   },
   async resolveAppAction(threadId, itemId, decision) {
     const s = get()
-    const item = s.threads.find((t) => t.id === threadId)?.timeline.find((i) => i.id === itemId)
+    const thread = s.threads.find((t) => t.id === threadId)
+    const item = thread?.timeline.find((i) => i.id === itemId)
     const action = item?.appAction
-    if (!action || action.kind !== 'change_setting') return
+    if (!thread || !action || action.kind !== 'change_setting') return
+    if (decision === 'apply' && projectedHostId(thread) !== null) return // remote agent cannot change local settings
     if (decision === 'apply' && s.settings) {
       const key = String(action.payload?.key), value = action.payload?.value
       const next: any = { ...s.settings }
