@@ -93,6 +93,8 @@ pub const LaneHost = struct {
     capacity: ?load.Source = null, // how the engine holds KV, set before start; null: no capacity group
     kv: ?@import("kv_ledger.zig").Ledger = null, // Info.ledger's budget or the paged pool's (lane_host_ledger.zig)
     trace: ?*lane_trace.Trace = null, // TF_LANE_TRACE=<file>, read once at start (unless set before); null: no trace
+    /// V18: Optional read-only pointer to Server.admit_pending (foreground HTTP requests preparing pre-submit).
+    admit_pending: ?*const std.atomic.Value(i64) = null,
 
     pub const ThreadInit = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) anyerror!void };
 
@@ -176,6 +178,7 @@ pub const LaneHost = struct {
         .drain = rows_host.drain,
         .load = load.attach,
         .memory_op = memory_host.call,
+        .attach_preparing = attachPreparingFn,
     };
 
     const scored_vtable: Engine.VTable = blk: {
@@ -189,6 +192,19 @@ pub const LaneHost = struct {
         v.decide = scoring.decide;
         break :blk v;
     };
+
+    fn attachPreparingFn(ctx: *anyopaque, preparing: ?*const std.atomic.Value(i64)) void {
+        const h = self(ctx);
+        h.lock();
+        h.admit_pending = preparing;
+        h.unlock();
+    }
+
+    /// Foreground HTTP requests currently reading/parsing/tokenizing before submit(); 0 if unattached.
+    pub fn incomingAdmitCount(h: *const LaneHost) i64 {
+        const p = h.admit_pending orelse return 0;
+        return @max(@as(i64, 0), p.load(.acquire));
+    }
 
     /// The family's queue as a keepalive target, when it set one.
     fn keepaliveFn(ctx: *anyopaque) ?api.keepalive.Target {

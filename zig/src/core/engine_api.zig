@@ -421,6 +421,8 @@ pub const Engine = struct {
         encode_voice: ?*const fn (ctx: *anyopaque, gpa: Allocator, wav: []const u8) EncodeVoiceError![][10]i32 = null,
         /// Folded Memory Weights v3 synchronous op on the engine thread; null when not attached.
         memory_op: ?*const fn (ctx: *anyopaque, op: *const MemoryOp) MemoryResult = null,
+        /// V18: Optional atomic count of foreground HTTP requests currently preparing before submit().
+        attach_preparing: ?*const fn (ctx: *anyopaque, preparing: ?*const std.atomic.Value(i64)) void = null,
     };
 
     pub fn info(e: Engine) Info {
@@ -510,6 +512,11 @@ pub const Engine = struct {
     pub fn memoryOp(e: Engine, op: *const MemoryOp) MemoryResult {
         const f = e.vtable.memory_op orelse return .{ .err = "folded memory weights are not supported by this engine" };
         return f(e.ctx, op);
+    }
+
+    /// V18: Hand the engine a read-only pointer to the server's in-flight foreground request intake counter.
+    pub fn attachPreparing(e: Engine, preparing: ?*const std.atomic.Value(i64)) void {
+        if (e.vtable.attach_preparing) |f| f(e.ctx, preparing);
     }
 };
 

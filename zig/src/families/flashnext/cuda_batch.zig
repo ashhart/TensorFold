@@ -261,6 +261,97 @@ pub fn shouldUseMediaW4A4(has_media: bool, lanes_len: usize, world: usize, min_m
     return n >= min_m and n < cuda.thor_experts.Thor.w4a4_min_rows;
 }
 
+/// V17-B1 opt-in bit-exact Layer-39 dead-tail skip (`TF_THOR_V17_SKIP_L39_TAIL=1`, default OFF).
+/// Populates byte-identical KV/indexer/pooled cache for all `n` rows on Layer 39, then runs post-KV attention,
+/// O-proj, HC-Attn/HC-MoE, and MoE+Shared ONLY on the trailing live rows required by logits / active drafter
+/// (`0` on unread non-final chunks, `1` on `.last` without HC4 drafter, `2048` on `.last`/`.none` under Q4-DSpark-16).
+/// Auto-disabled whenever `logits == .all` (`flashnext-score-35b` / `prompt_logprobs`), multi-lane, multi-rank,
+/// training (`keep`/`moe_add`), non-prompt, `n < 16`, or `need * 2 > n`.
+/// V17-B3b opt-in L2-strip-tiled + uint4-vectorized Layer-1 PLE (`TF_THOR_V17_PLE_FUSE=1`, default OFF, bit-exact).
+pub const v17_ple_fuse_env = "TF_THOR_V17_PLE_FUSE";
+const v17_ple_strip_rows: usize = 1024;
+
+pub fn v17PleFuseEnabledFor(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+fn v17PleFuseEnabled() bool {
+    return v17PleFuseEnabledFor(if (std.c.getenv(v17_ple_fuse_env)) |v| std.mem.span(v) else null);
+}
+
+const V17PleCache = struct {
+    mod_handle: u64 = 0,
+    gate_fn: ?cuda.Function = null,
+    conv_fn: ?cuda.Function = null,
+};
+var v17_ple_cache: V17PleCache = .{};
+
+fn resolveV17Ple(hc_mod: cuda.Module) ?struct { gate: cuda.Function, conv: cuda.Function } {
+    const h: u64 = if (hc_mod.handle) |ptr| @intFromPtr(ptr) else 0;
+    if (h == 0) return null;
+    if (v17_ple_cache.mod_handle == h) {
+        if (v17_ple_cache.gate_fn) |gf| if (v17_ple_cache.conv_fn) |cf| return .{ .gate = gf, .conv = cf };
+        return null;
+    }
+    const gf = hc_mod.function("tf_thor_ple_gate_vec_v17") catch null;
+    const cf = hc_mod.function("tf_thor_ple_conv_vec_v17") catch null;
+    v17_ple_cache = .{ .mod_handle = h, .gate_fn = gf, .conv_fn = cf };
+    if (gf) |g_ok| if (cf) |c_ok| return .{ .gate = g_ok, .conv = c_ok };
+    return null;
+}
+
+pub const v17_skip_l39_tail_env = "TF_THOR_V17_SKIP_L39_TAIL";
+
+pub fn v17SkipL39TailEnabledFor(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+fn v17SkipL39TailEnabled() bool {
+    return v17SkipL39TailEnabledFor(if (std.c.getenv(v17_skip_l39_tail_env)) |v| std.mem.span(v) else null);
+}
+
+pub fn v17L39LiveTailRows(
+    enabled: bool,
+    is_last_layer: bool,
+    is_linear: bool,
+    single_rank: bool,
+    lanes_len: usize,
+    prefill_last: bool,
+    prompt: bool,
+    has_keep: bool,
+    has_moe_add: bool,
+    logits: Logits,
+    has_streams: bool,
+    taps_on: bool,
+    wants_hc4: bool,
+    pos0: usize,
+    n: usize,
+    mtp_prefill_max: usize,
+) ?usize {
+    if (!enabled or !is_last_layer or is_linear or !single_rank or lanes_len != 0 or prefill_last) return null;
+    if (!prompt or has_keep or has_moe_add or logits == .all or n <= 4096) return null;
+    const head_mod = @import("cuda_batch_head.zig");
+    const streams_need: usize = if (has_streams)
+        head_mod.streamsTailRows(logits, true, false, 0, taps_on, wants_hc4, pos0, n, mtp_prefill_max)
+    else
+        0;
+    const logits_need: usize = if (logits == .last) 1 else 0;
+    const need = @max(streams_need, logits_need);
+    if (need == 0) return 0;
+    if (need * 2 > n) return null;
+    return need;
+}
+
+/// V17 Combiner Hook #1 strip-height selector for L2-hot `in_proj -> GDN` (`TF_THOR_V17_GDN_STRIP_P=1`):
+/// emits 128-row-aligned `strip_rows` strips while merging any short final tail (`rem - strip_rows < min_tail`)
+/// so every strip stays `>= min_tail` (`>= tl.min_rows` & `>= strip_min_rows`) and hits the exact same quantized basis.
+pub fn v17GdnStripStep(rem: usize, strip_rows: usize, min_tail: usize) usize {
+    if (rem <= strip_rows or rem - strip_rows < min_tail) return rem;
+    return strip_rows;
+}
+
 const MediaRopeLutCache = struct {
     mod_handle: u64 = 0,
     func: ?cuda.Function = null,
@@ -383,6 +474,9 @@ pub fn Pass(comptime Tri: type) type {
         /// The pending write-back's branch sits in fp32 in moe_f32 (something added to it, or it is kept).
         pending_f32: bool = false,
         pending_moe_bf16: bool = false,
+        moe_fold_hc_layer: ?usize = null,
+        moe_fold_hc_wb_done: bool = false,
+        moe_fold_hc_next_readout_done: bool = false,
         /// This layer's out projection leaves part's other slices alone; its writeback adds the zero slice once.
         zero_slices: bool = false,
         staged: bool = false,
@@ -394,6 +488,8 @@ pub fn Pass(comptime Tri: type) type {
         y16: bool = false,
         /// V16.6-B2: true while `thor_attn.kv_state.rope_cos/sin` holds this chunk's M-RoPE LUT (always cleared on chunk exit).
         media_rope_ready: bool = false,
+        /// V17-B1: when Layer-39 dead-tail skip compacts `[n - need .. n) -> [0 .. need)`, records original chunk `n`.
+        l39_orig_rows: usize = 0,
         split: enum { full, pre_ple, post_ple } = .full,
         /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
@@ -526,6 +622,27 @@ pub fn Pass(comptime Tri: type) type {
                 }
                 if (self.ownGlue("_ple_gate")) |g| {
                     if (self.ownGlue("_ple_conv") != null and g.hasPleVec()) {
+                        if (v17PleFuseEnabled() and dims == 2048 and streams == 4) {
+                            if (resolveV17Ple(g.hc)) |vp| {
+                                var r0: usize = 0;
+                                while (r0 < n) {
+                                    const m = @min(v17_ple_strip_rows, n - r0);
+                                    var ga: cuda.Args = .{};
+                                    for ([_]u64{ s.ple_keys, s.ple_vals, s.h, lw.nk.ptr, lw.nq.ptr, s.ple_gated, s.ple_pss }) |v| ga.add(v);
+                                    ga.add(eps);
+                                    ga.add(cint(r0));
+                                    try cuda.launch.launch(vp.gate, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 128 } }, self.stream, &ga);
+                                    var ca: cuda.Args = .{};
+                                    for ([_]u64{ s.ple_vals, s.ple_gated, s.ple_pss, lw.nc.ptr, self.seq.tail.ptr, lw.ple_cw.ptr, s.h, s.h, s.ple_nrow }) |v| ca.add(v);
+                                    for ([_]c_int{ cint(r0), cint(m), cint(n), cint(dims), cint(cuts_arr[0]), cint(cuts_arr[1]) }) |v| ca.add(v);
+                                    try cuda.launch.launch(vp.conv, .{ .grid = .{ .x = @intCast(cdiv(m, 64)), .y = @intCast(dims / 256) }, .block = .{ .x = 256 } }, self.stream, &ca);
+                                    r0 += m;
+                                }
+                                try marks.tails(self);
+                                try self.shiftWindow(self.seq.tail.ptr, s.ple_nrow, wide, n, ple_tail_n, wide);
+                                return;
+                            }
+                        }
                         try g.pleGateVec(self.stream, s.ple_keys, s.ple_vals, s.h, lw.nk.ptr, lw.nq.ptr, s.ple_gated, s.ple_pss, eps, n, dims, streams);
                         try g.pleConvVec(self.stream, s.ple_vals, s.ple_gated, s.ple_pss, lw.nc.ptr, self.seq.tail.ptr, lw.ple_cw.ptr, s.h, s.h, s.ple_nrow, n, dims, cuts_arr[0], cuts_arr[1]);
                         try marks.tails(self);
@@ -559,7 +676,188 @@ pub fn Pass(comptime Tri: type) type {
             }
         }
 
+        /// V17 Combiner Hook #1: `S=512` L2-hot `in_proj -> GDN` macro-strip pipeline (`TF_THOR_V17_GDN_STRIP_P=1`,
+        /// default OFF -> 100% V16.6 invariant).
+        /// Keeps `P_strip` (`512 * 12352 * 2 B = 12.06 MiB`) + `W_in_proj` (`13.58 MiB`) = `25.64 MiB < 32 MiB L2`
+        /// resident inside L2, eliminating ~23.2 GB/pass of LPDDR5X traffic on `s.proj` (`+0.000000` dNLL bit-exact).
+        fn tryV17GdnStripP(self: *Self, lw: *const Layer, li: usize, keep: LayerKeep) !bool {
+            const tg = self.k.thor_gdn orelse return false;
+            const raw_strip = tg.v17StripPRows();
+            if (raw_strip == 0) return false;
+            const s = self.s;
+            const n = self.rows;
+            const h = lw.heads;
+            if (!self.hooks.prompt or !h.eql(.full) or self.lanes.len != 0 or self.m.collective != null) return false;
+            if (keep.proj != 0 or keep.hist != 0 or keep.log != 0) return false;
+            if (n < 64 or !self.k.forms.gdn_fused or !tg.supportsMx8()) return false;
+            if (lw.dense_cut != null or lw.proj.exl3 != null or lw.out.exl3 != null) return false;
+            const proj_w = lw.proj.native orelse return false;
+            const out_w = lw.out.native orelse return false;
+            if (out_w.k != gdn.value_dim) return false;
+            const tl = self.k.native_lane.thor orelse return false;
+
+            const min_tail = @max(tl.min_rows, cuda.thor_lane.strip_min_rows);
+            const strip_rows = if (raw_strip >= tl.min_rows) raw_strip else ((tl.min_rows + 127) & ~@as(usize, 127));
+            if (n < strip_rows + min_tail) return false;
+            if (!tl.takesStrip(self.stream, min_tail, proj_w, dims, .bf16)) return false;
+            if (!tl.takesStrip(self.stream, strip_rows, proj_w, dims, .bf16)) return false;
+            const full_kind = tl.weightActKind(n, proj_w) orelse return false;
+            if (tl.weightActKind(min_tail, proj_w) != full_kind or tl.weightActKind(strip_rows, proj_w) != full_kind) return false;
+
+            var has_end_mark = false;
+            for (self.hooks.marks) |m| {
+                if (m.base == 0 or m.at <= self.pos0 or m.at > self.pos0 + n) continue;
+                if (m.at < self.pos0 + n) return false;
+                has_end_mark = true;
+            }
+
+            // Acquire MXFP8 output buffer for `out_proj` on Bank 1 (disjoint from `s.mixed` on Bank 0),
+            // and register it in `PrequantPool` immediately so any fallback quant inside `in_proj` cannot alias it.
+            const sl = cuda.thor_lane.tryAcquireWeightMxfp8(self.stream, n, out_w) orelse return false;
+            cuda.thor_lane.publishPrequantGlobal(self.stream, s.gout, gdn.value_dim, n, gdn.value_dim, sl.x_q, sl.x_sf, .mx8, 1);
+            errdefer cuda.thor_lane.clearPrequantGlobal();
+
+            const pw = h.projWidth();
+            const cd = h.convDim();
+            const st_dst = if (keep.state_out != 0) keep.state_out else self.seq.state[li].ptr;
+            const sfmt = self.seq.gdn_state_fmt;
+            const state_elems = h.nv * gdn.dk * gdn.dv;
+            const rec_s: ?@import("cuda_gdn_recover.zig").RecoverSsm = if (sfmt != .f32)
+                (self.k.gdn_recover orelse return error.UnexpectedTensor)
+            else
+                null;
+            if (rec_s) |rs| {
+                try rs.convertCompactToF32(self.stream, sfmt, self.seq.state[li].ptr, s.gdn_state_f32, state_elems);
+            }
+
+            const empty_cuts: [parts.max_marks]gdn_fused.Cut = .{ .{}, .{} };
+            var row_off: usize = 0;
+            while (row_off < n) {
+                const cur = v17GdnStripStep(n - row_off, strip_rows, min_tail);
+                // 1. Run `in_proj` for `[row_off .. row_off + cur)` into L2-hot `s.proj` (`P_strip`, 12.06 MiB @ S=512).
+                try tl.runStrip(self.stream, s.mixed + row_off * dims * 2, dims, cur, proj_w, s.proj, .bf16);
+                // 2. Run fused GDN on `P_strip` (`in.conv` holds exact 3-row causal tail from prior strip / prefix).
+                //    Worker C's `DISCARD_P` strictly preserves `[cur - 3 .. cur)` Q/K/V rows in `P_strip`.
+                const st_in: u64 = if (sfmt != .f32)
+                    s.gdn_state_f32
+                else if (row_off == 0)
+                    self.seq.state[li].ptr
+                else
+                    st_dst;
+                const st_out: u64 = if (sfmt != .f32) s.gdn_state_f32 else st_dst;
+                const strip_in: gdn_fused.In = .{
+                    .proj = s.proj,
+                    .conv = self.seq.conv[li].ptr,
+                    .cw = lw.cw.ptr,
+                    .a_log = lw.a_log.ptr,
+                    .dt = lw.dt.ptr,
+                    .state = st_in,
+                    .state_out = st_out,
+                    .norm = lw.norm.ptr,
+                    .heads = h,
+                    .cuts = empty_cuts,
+                };
+                try tg.launchMx8Strip(self.stream, strip_in, cur, row_off, n, sl.x_q, sl.x_sf);
+                // 3. Save trailing 3 rows of `P_strip` into `self.seq.conv[li]` BEFORE next strip overwrites `s.proj`.
+                try self.shiftWindow(self.seq.conv[li].ptr, s.proj, pw, cur, gdn.taps - 1, cd);
+                row_off += cur;
+            }
+
+            if (rec_s) |rs| {
+                try rs.convertF32ToCompact(self.stream, sfmt, s.gdn_state_f32, st_dst, state_elems);
+            }
+            if (has_end_mark) {
+                const snap_at = @import("cuda_snap.zig").layout;
+                const seq_sizes = @import("cuda_seq_bytes.zig");
+                const st_bytes = seq_sizes.stateBytesFmt(.full, sfmt);
+                for (self.hooks.marks) |m| {
+                    if (m.base == 0 or m.at != self.pos0 + n) continue;
+                    try self.copy(m.base + snap_at.conv(li), self.seq.conv[li].ptr, snap_at.conv_size);
+                    try self.copy(m.base + snap_at.stateFmt(li, sfmt), st_dst, st_bytes);
+                }
+            }
+            self.out_slices = try split_lane.out(self, s.gout, s.gxs, lw);
+            return true;
+        }
+
+        /// V19 Combiner Hook #1: Direct 2D (G=2 S=640 c=10 ov=1) L2-resident GDN pipeline (`TF_THOR_V19_GDN_2D_G4=1`,
+        /// default OFF -> 100% Step-0 invariant). Skips standalone `in_proj`, standalone GDN scan, AND `conv_tail_from_proj`
+        /// copy (`compat_tail_to_proj = false`, writing final 3-row conv tail straight to `self.seq.conv[li]`).
+        fn tryV19Gdn2dG4(self: *Self, lw: *const Layer, li: usize, keep: LayerKeep) !bool {
+            const tg = self.k.thor_gdn orelse return false;
+            if (!tg.v19Gdn2dG4Enabled()) return false;
+            const s = self.s;
+            const n = self.rows;
+            const h = lw.heads;
+            if (!self.hooks.prompt or !h.eql(.full) or self.lanes.len != 0 or self.m.collective != null) return false;
+            if (keep.proj != 0 or keep.hist != 0 or keep.log != 0) return false;
+            if (n < 256 or !self.k.forms.gdn_fused or !tg.supportsMx8()) return false;
+            if (lw.dense_cut != null or lw.proj.exl3 != null or lw.out.exl3 != null) return false;
+            const proj_w = lw.proj.native orelse return false;
+            const out_w = lw.out.native orelse return false;
+            if (out_w.k != gdn.value_dim) return false;
+            const tl = self.k.native_lane.thor orelse return false;
+
+            var has_end_mark = false;
+            for (self.hooks.marks) |m| {
+                if (m.base == 0 or m.at <= self.pos0 or m.at > self.pos0 + n) continue;
+                if (m.at < self.pos0 + n) return false;
+                has_end_mark = true;
+            }
+
+            const sl = cuda.thor_lane.tryAcquireWeightMxfp8(self.stream, n, out_w) orelse return false;
+            const st_dst = if (keep.state_out != 0) keep.state_out else self.seq.state[li].ptr;
+            const sfmt = self.seq.gdn_state_fmt;
+            const state_elems = h.nv * gdn.dk * gdn.dv;
+            const rec_s: ?@import("cuda_gdn_recover.zig").RecoverSsm = if (sfmt != .f32)
+                (self.k.gdn_recover orelse return error.UnexpectedTensor)
+            else
+                null;
+            if (rec_s) |rs| {
+                try rs.convertCompactToF32(self.stream, sfmt, self.seq.state[li].ptr, s.gdn_state_f32, state_elems);
+            }
+
+            const empty_cuts: [parts.max_marks]gdn_fused.Cut = .{ .{}, .{} };
+            const gdn_in: gdn_fused.In = .{
+                .proj = s.proj,
+                .conv = self.seq.conv[li].ptr,
+                .cw = lw.cw.ptr,
+                .a_log = lw.a_log.ptr,
+                .dt = lw.dt.ptr,
+                .state = if (sfmt != .f32) s.gdn_state_f32 else self.seq.state[li].ptr,
+                .state_out = if (sfmt != .f32) s.gdn_state_f32 else st_dst,
+                .norm = lw.norm.ptr,
+                .heads = h,
+                .cuts = empty_cuts,
+            };
+            // Note: runGdn2dG4 consumes upstream PrequantPool (`s.mixed`) while avoiding `[sl.x_q, sl.x_q + out_lay.total)`.
+            // Publish `s.gout` AFTER runGdn2dG4 succeeds so upstream `s.mixed` prequant is never clobbered!
+            const ran = try tg.runGdn2dG4(tl, self.stream, s.mixed, dims, proj_w, gdn_in, n, sl.x_q, sl.x_sf, false);
+            if (!ran) return false;
+
+            cuda.thor_lane.publishPrequantGlobal(self.stream, s.gout, gdn.value_dim, n, gdn.value_dim, sl.x_q, sl.x_sf, .mx8, 1);
+            errdefer cuda.thor_lane.clearPrequantGlobal();
+
+            if (rec_s) |rs| {
+                try rs.convertF32ToCompact(self.stream, sfmt, s.gdn_state_f32, st_dst, state_elems);
+            }
+            if (has_end_mark) {
+                const snap_at = @import("cuda_snap.zig").layout;
+                const seq_sizes = @import("cuda_seq_bytes.zig");
+                const st_bytes = seq_sizes.stateBytesFmt(.full, sfmt);
+                for (self.hooks.marks) |m| {
+                    if (m.base == 0 or m.at != self.pos0 + n) continue;
+                    try self.copy(m.base + snap_at.conv(li), self.seq.conv[li].ptr, snap_at.conv_size);
+                    try self.copy(m.base + snap_at.stateFmt(li, sfmt), st_dst, st_bytes);
+                }
+            }
+            self.out_slices = try split_lane.out(self, s.gout, s.gxs, lw);
+            return true;
+        }
+
         pub fn gdnBlock(self: *Self, lw: *const Layer, layer: usize, li: usize, keep: LayerKeep) !void {
+            if (try self.tryV19Gdn2dG4(lw, li, keep)) return;
+            if (try self.tryV17GdnStripP(lw, li, keep)) return;
             const s = self.s;
             const n = self.rows;
             const h = lw.heads;
@@ -723,6 +1021,128 @@ pub fn Pass(comptime Tri: type) type {
             return @import("cuda_batch_cache.zig").block(self, lw, ai);
         }
 
+        /// V19 Combiner Hook #2 (`wGDN x wDSA`): `W_qkv` split (`W_gate` [n, 4096] + `S=1,280` L2-hot `PA_qkv_strip` [cur, 5760])
+        /// paired with `prepKv4LutStrip(..., discard_p=true)` and `runKv4OptContigGate(..., gate_stride=4096)`!
+        /// Active ONLY when BOTH `TF_THOR_V19_QKV_SPLIT=1` AND `TF_THOR_V19_KV4_STRIP_L2=1` (both default OFF).
+        /// Reuses `s.proj` with ZERO extra VRAM (`y_gate` at offset 0, `y_pa_strip` after `align256(n * 4096 * 2)`).
+        fn tryV19AttnQkvSplit(
+            self: *Self,
+            lw: *const Layer,
+            ai: usize,
+            keep: LayerKeep,
+            gated_out: u64,
+            start_g0: usize,
+        ) !bool {
+            const tl = self.k.native_lane.thor orelse return false;
+            if (!tl.v19_qkv_split_on) return false;
+            const ta = self.k.thor_attn orelse return false;
+            if (!ta.useV19Kv4StripL2() or ta.kv_state == null) return false;
+            const s = self.s;
+            const n = self.rows;
+            const h = lw.heads;
+            if (!self.hooks.prompt or !self.seq.kv_nvfp4 or self.seq.media != null or self.lanes.len != 0 or !h.eql(.full)) return false;
+            if (self.m.collective != null or n < 256) return false;
+            if (keep.pq != 0 or keep.pk != 0 or keep.pv != 0) return false;
+            if (lw.dense_cut != null or lw.proj.exl3 != null) return false;
+            const proj_w = lw.proj.native orelse return false;
+            if (proj_w.n != 9856 or proj_w.k != dims) return false;
+            if (h.q != 16 or h.kv != 2 or wt.index_heads != 4 or wt.index_dim != 128 or wt.half != 32) return false;
+
+            const thor_attn_mod = @import("cuda_thor_attn.zig");
+            const thor_sel_mod = @import("cuda_thor_select.zig");
+            const pg = self.seq.pg;
+            const tail_span = n - start_g0;
+            const need_attn = (tail_span > 0);
+            const fused = need_attn and tail_span > att_rows and self.tri.fusedAttentionOwned();
+            const use_compact = fused and ta.useCompactSelect() and self.k.thor_select != null and tail_span >= thor_sel_mod.min_rows;
+            const group: usize = if (!fused) att_rows else if (use_compact) ta.fusedRows() else parts.fused_rows;
+            const tail_rem = if (need_attn) (tail_span % group) else 0;
+            const all_tc = fused and (tail_rem == 0 or tail_rem >= thor_attn_mod.tc_min_rows) and
+                group <= thor_attn_mod.tc_max_rows and (self.pos0 + n) <= thor_attn_mod.tc_key_reach and
+                thor_attn_mod.keyLimit(self.pos0 + n, self.seq.cap) <= ta.bf16_kv_max_keys;
+
+            // When attention runs (`need_attn`), guarantee fused contig-gate TC path handles 100% of groups so legacy
+            // interleaved `attnGate` (stride 9856) is never needed! When `need_attn == false` (L39 dead-tail need=0),
+            // we skip `W_gate` completely and only populate KV/IKC/pooled caches!
+            if (need_attn) {
+                const fwd_kv4_fn = if (pg.pt != 0) ta.tc_fwd_kv4_paged else ta.tc_fwd_kv4;
+                const can_fuse_gate = gated_out != 0 and (lw.out.native != null or lw.out.exl3 != null) and
+                    self.ownGlue("_attn_gate") != null and ta.useFusedGate();
+                if (!all_tc or !can_fuse_gate or ta.tc_union == null or fwd_kv4_fn == null or ta.tc_scratch == null) return false;
+            }
+
+            const raw_strip = ta.v19_kv4_strip_rows;
+            const strip_rows: usize = @max(@as(usize, 256), (raw_strip / 128) * 128);
+            const min_tail: usize = @max(tl.min_rows, cuda.thor_lane.strip_min_rows);
+            const plan_qkv = @import("cuda_thor_gdn.zig").v19Gdn2dStripPlan(n, strip_rows, min_tail);
+            if (plan_qkv.n_strips == 0 or plan_qkv.max_rows < 64) return false;
+
+            const gate_bytes = if (need_attn) std.mem.alignForward(usize, n * 4096 * 2, 256) else 0;
+            const strip_bytes = plan_qkv.max_rows * thor_attn_mod.v19_compact_qkv_pw * 2;
+            if (gate_bytes + strip_bytes > s.cap * parts.proj_row * 2) return false;
+
+            const split = tl.getQkvSplit(proj_w) orelse (try tl.prepareQkvSplit(self.stream, proj_w)) orelse return false;
+            const inp = (try tl.acquireSplitInput(self.stream, s.mixed, dims, n, dims, split.kind, 0, 0)) orelse return false;
+
+            const y_gate: u64 = s.proj;
+            const y_pa_strip: u64 = s.proj + gate_bytes;
+            const kc = self.seq.kc[ai].ptr;
+            const vc = self.seq.vc[ai].ptr;
+            const ikc = self.seq.ikc[ai].ptr;
+            const pooled = self.seq.pooled[ai].ptr;
+            const at: RowsAt = .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao };
+
+            // 1. Run contiguous `W_gate` [n, 4096] once (skipped when L39 need=0!).
+            if (need_attn) {
+                try tl.runQkvGate(self.stream, split, inp, y_gate);
+            }
+
+            // 2. Pin `W_qkv_idx` (6.33 MiB) in L2 and stream `S=1,280` L2-hot `PA_qkv_strip` -> `prepKv4LutStrip(discard_p=true)`.
+            const pinned = tl.pinSubWeightL2(self.stream, split.qkv_idx, 1.0);
+            defer if (pinned) tl.unpinL2(self.stream);
+            var r0: usize = 0;
+            while (r0 < n) {
+                const cur = @import("cuda_thor_gdn.zig").v19Gdn2dStripStep(n - r0, strip_rows, min_tail);
+                try tl.runQkvIdxStrip(self.stream, split, inp, r0, cur, y_pa_strip);
+                const ok = try ta.prepKv4LutStrip(
+                    self.stream,
+                    y_pa_strip,
+                    at.pos,
+                    self.pos0,
+                    r0,
+                    cur,
+                    n,
+                    thor_attn_mod.v19_compact_qkv_pw,
+                    lw.q_scale.ptr,
+                    lw.k_scale.ptr,
+                    lw.i_scale.ptr,
+                    s.inv,
+                    at.q,
+                    kc,
+                    vc,
+                    at.iq,
+                    ikc,
+                    eps,
+                    h,
+                    self.seq.cap,
+                    pg,
+                    fused,
+                    fused,
+                    all_tc,
+                    true,
+                );
+                if (!ok) return error.UnexpectedTensor;
+                r0 += cur;
+            }
+            try self.tri.qsaPool(ikc, pooled, at.pos, lw.ik_scale.ptr, s.inv, eps, n, pg);
+
+            if (need_attn) {
+                const gate_done = try self.attnRowsGateFromMode(lw, ai, y_gate, n, at, gated_out, start_g0, true, true);
+                if (!gate_done) return error.UnexpectedTensor;
+            }
+            return true;
+        }
+
         /// attnBlock, keeping its q|gate, k and v projections and o_proj's input.
         pub fn attnBlockKeep(self: *Self, lw: *const Layer, ai: usize, keep: LayerKeep) !void {
             const s = self.s;
@@ -730,6 +1150,11 @@ pub fn Pass(comptime Tri: type) type {
             const pa = s.proj;
             const h = lw.heads;
             const pn = h.projN();
+            const gated_pre = if (keep.gated != 0) keep.gated else s.gated;
+            if (try self.tryV19AttnQkvSplit(lw, ai, keep, gated_pre, 0)) {
+                self.out_slices = try split_lane.out(self, gated_pre, s.gxs_attn, lw);
+                return;
+            }
             _ = try self.lane(s.mixed, s.xsm, lw.proj, pa, s.dummy, n, 1);
             const qw2 = h.q * 2 * head_dim;
             const kw = h.kv * head_dim;
@@ -775,12 +1200,80 @@ pub fn Pass(comptime Tri: type) type {
         pub fn attnRowsCache(self: *Self, lw: *const Layer, ai: usize, pa: u64, n: usize, at: RowsAt) !void {
             return @import("cuda_batch_cache.zig").rows(self, lw, ai, pa, n, at);
         }
+        /// V17-B1: Bit-exact Layer-39 dead-tail attention — populates byte-identical KV/indexer/pooled cache
+        /// for all `n` rows, then runs QSA/attn/gate/o_proj ONLY on the trailing `need` live rows (`0`, `1`, or `2048`).
+        fn attnBlockTail(self: *Self, lw: *const Layer, ai: usize, need: usize) !void {
+            const s = self.s;
+            const n = self.rows;
+            const pa = s.proj;
+            const h = lw.heads;
+            const pn = h.projN();
+            const qr = h.q * head_dim * 2;
+            const tail_r0_v19: usize = if (need == 0) n else ((n - need) / att_rows) * att_rows;
+            if (try self.tryV19AttnQkvSplit(lw, ai, .{}, if (need == 0) 0 else s.gated, tail_r0_v19)) {
+                if (need == 0) return;
+                const src_r0 = n - need;
+                try self.copy(s.gated, s.gated + src_r0 * qr, need * qr);
+                try self.copy(s.gxs_attn, s.gxs_attn + src_r0 * (h.q * head_dim / 32) * 4, need * (h.q * head_dim / 32) * 4);
+                try self.copy(s.h, s.h + src_r0 * wide * 2, need * wide * 2);
+                try self.copy(s.inj, s.inj + src_r0 * streams * 2, need * streams * 2);
+                self.l39_orig_rows = n;
+                self.rows = need;
+                self.zero_slices = zs.usable(self.s.part_zero, 0, false, lw.out.native != null or lw.out.exl3 != null) and
+                    (!zs.usesRht4Slices(lw.out.native, need, s.cap) or thorTakesF32Out(self.k, self.stream, need, lw.out));
+                self.out_slices = try split_lane.out(self, s.gated, s.gxs_attn, lw);
+                return;
+            }
+            _ = try self.lane(s.mixed, s.xsm, lw.proj, pa, s.dummy, n, 1);
+            if (need == 0) {
+                _ = try self.attnRowsGateFrom(lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao }, 0, n);
+                return;
+            }
+            const tail_r0 = ((n - need) / att_rows) * att_rows;
+            const can_fuse_gate = self.seq.kv_nvfp4 and h.eql(.full) and
+                (lw.out.native != null or lw.out.exl3 != null) and
+                self.ownGlue("_attn_gate") != null and
+                self.k.thor_attn != null and self.k.thor_attn.?.useFusedGate();
+            const gate_done = try self.attnRowsGateFrom(lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao }, if (can_fuse_gate) s.gated else 0, tail_r0);
+            if (!gate_done) {
+                try self.tri.attnGate(
+                    s.ao + tail_r0 * qr,
+                    pa + tail_r0 * pn * 2,
+                    s.gated + tail_r0 * qr,
+                    s.gxs_attn + tail_r0 * (h.q * head_dim / 32) * 4,
+                    n - tail_r0,
+                    pn,
+                    h.q,
+                    head_dim,
+                );
+            }
+            // Compact exact trailing `need` rows `[n - need .. n) -> [0 .. need)` (guaranteed non-overlapping: `need * 2 <= n`).
+            const src_r0 = n - need;
+            try self.copy(s.gated, s.gated + src_r0 * qr, need * qr);
+            try self.copy(s.gxs_attn, s.gxs_attn + src_r0 * (h.q * head_dim / 32) * 4, need * (h.q * head_dim / 32) * 4);
+            try self.copy(s.h, s.h + src_r0 * wide * 2, need * wide * 2);
+            try self.copy(s.inj, s.inj + src_r0 * streams * 2, need * streams * 2);
+            self.l39_orig_rows = n;
+            self.rows = need;
+            self.zero_slices = zs.usable(self.s.part_zero, 0, false, lw.out.native != null or lw.out.exl3 != null) and
+                (!zs.usesRht4Slices(lw.out.native, need, s.cap) or thorTakesF32Out(self.k, self.stream, need, lw.out));
+            self.out_slices = try split_lane.out(self, s.gated, s.gxs_attn, lw);
+        }
+
         /// `n` rows of attention and all of its proposal outputs; the default full path.
         pub fn attnRows(self: *Self, lw: *const Layer, ai: usize, pa: u64, n: usize, at: RowsAt) !void {
             _ = try self.attnRowsGate(lw, ai, pa, n, at, 0);
         }
 
         fn attnRowsGate(self: *Self, lw: *const Layer, ai: usize, pa: u64, n: usize, at: RowsAt, gated_out: u64) !bool {
+            return self.attnRowsGateFrom(lw, ai, pa, n, at, gated_out, 0);
+        }
+
+        fn attnRowsGateFrom(self: *Self, lw: *const Layer, ai: usize, pa: u64, n: usize, at: RowsAt, gated_out: u64, start_g0: usize) !bool {
+            return self.attnRowsGateFromMode(lw, ai, pa, n, at, gated_out, start_g0, false, false);
+        }
+
+        fn attnRowsGateFromMode(self: *Self, lw: *const Layer, ai: usize, pa: u64, n: usize, at: RowsAt, gated_out: u64, start_g0: usize, prep_already_done: bool, contig_gate: bool) !bool {
             const s = self.s;
             const h = lw.heads;
             const qr = h.q * head_dim * 2; // a row's queries, and its attention output
@@ -795,18 +1288,19 @@ pub fn Pass(comptime Tri: type) type {
             const thor_sel_mod = @import("cuda_thor_select.zig");
 
             // prompt rows: selections for up to fused_rows rows, then one fused launch (chunks merged in the program)
-            const fused = n > att_rows and self.tri.fusedAttentionOwned();
+            const tail_span = n - start_g0;
+            const fused = tail_span > att_rows and self.tri.fusedAttentionOwned();
             const use_compact = fused and self.seq.kv_nvfp4 and h.eql(.full) and
                 self.k.thor_attn != null and self.k.thor_attn.?.useCompactSelect() and
-                self.k.thor_select != null and n >= thor_sel_mod.min_rows;
+                self.k.thor_select != null and tail_span >= thor_sel_mod.min_rows;
             const group: usize = if (!fused) att_rows else if (use_compact) self.k.thor_attn.?.fusedRows() else parts.fused_rows;
 
             // Chunk-shared RoPE LUT + direct HK-major KV / FP8 Q emission for NVFP4 text prompt passes.
-            var prep_done = false;
-            if (self.seq.kv_nvfp4 and self.seq.media == null and self.lanes.len == 0 and h.eql(.full)) {
+            var prep_done = prep_already_done;
+            if (!prep_done and self.seq.kv_nvfp4 and self.seq.media == null and self.lanes.len == 0 and h.eql(.full)) {
                 if (self.k.thor_attn) |ta| {
                     if (ta.canUseRopeLut(n)) {
-                        const tail_rem = n % group;
+                        const tail_rem = tail_span % group;
                         const all_tc = fused and (tail_rem == 0 or tail_rem >= thor_attn_mod.tc_min_rows) and
                             thor_attn_mod.keyLimit(self.pos0 + n, self.seq.cap) <= ta.bf16_kv_max_keys;
                         if (try ta.prepKv4Lut(
@@ -837,7 +1331,8 @@ pub fn Pass(comptime Tri: type) type {
                         }
                     }
                 }
-            } else if (self.seq.media) |m| {
+            } else if (!prep_done and self.seq.media != null) {
+                const m = self.seq.media.?;
                 // V16.6-B2: chunk-shared 3-axis M-RoPE LUT + vectorized NVFP4 KV / direct HK-major KV / FP8 Q emission.
                 // Text-only (`media == null`) never enters this branch and stays 100% untouched.
                 if (self.k.thor_attn) |ta| {
@@ -885,7 +1380,7 @@ pub fn Pass(comptime Tri: type) type {
                                     st.rope_valid = false;
                                     self.media_rope_ready = false;
                                 }
-                                const tail_rem = n % group;
+                                const tail_rem = tail_span % group;
                                 const all_tc = fused and (tail_rem == 0 or tail_rem >= thor_attn_mod.tc_min_rows) and
                                     thor_attn_mod.keyLimit(self.pos0 + n, self.seq.cap) <= ta.bf16_kv_max_keys;
                                 if (try ta.prepKv4Lut(
@@ -925,7 +1420,7 @@ pub fn Pass(comptime Tri: type) type {
             if (!prep_done) try self.attnRowsCache(lw, ai, pa, n, at);
 
             const want_gate = gated_out != 0 and fused;
-            var g0: usize = 0;
+            var g0: usize = start_g0;
             while (g0 < n) : (g0 += group) {
                 const gm = @min(group, n - g0);
                 const g_compact = use_compact and gm >= thor_attn_mod.tc_min_rows;
@@ -980,10 +1475,13 @@ pub fn Pass(comptime Tri: type) type {
                         if (self.k.attn_prof) |pf| try pf.begin(self.stream);
                         const keys = self.pos0 + g0 + gm;
                         const layer_lim = self.pos0 + n;
-                        const g_gate_p: u64 = if (want_gate) pa + g0 * pn * 2 else 0;
+                        const g_gate_p: u64 = if (want_gate) (if (contig_gate) (pa + g0 * 4096 * 2) else (pa + g0 * pn * 2)) else 0;
                         const g_gated: u64 = if (want_gate) gated_out + g0 * qr else 0;
-                        const epiq_out_w: ?cuda.qmmf.Weight = if (want_gate and gated_out == s.gated and self.m.collective == null and lw.dense_cut == null and lw.out.exl3 == null) lw.out.native else null;
-                        const res = try ta.runKv4Opt(self.stream, q0, kc, vc, p0, o0, g_gated, base_ids, base_nk, base_spr, gm, h.kv, keys, self.seq.cap, pg, sel_idw_arg, g_gate_p, pn, g0, layer_lim, epiq_out_w);
+                        const epiq_out_w: ?cuda.qmmf.Weight = if (start_g0 == 0 and want_gate and gated_out == s.gated and self.m.collective == null and lw.dense_cut == null and lw.out.exl3 == null) lw.out.native else null;
+                        const res = if (contig_gate)
+                            try ta.runKv4OptContigGate(self.stream, q0, kc, vc, p0, o0, g_gated, base_ids, base_nk, base_spr, gm, h.kv, keys, self.seq.cap, pg, sel_idw_arg, g_gate_p, 4096, g0, layer_lim, epiq_out_w)
+                        else
+                            try ta.runKv4Opt(self.stream, q0, kc, vc, p0, o0, g_gated, base_ids, base_nk, base_spr, gm, h.kv, keys, self.seq.cap, pg, sel_idw_arg, g_gate_p, pn, g0, layer_lim, epiq_out_w);
                         var path: []const u8 = "thor_kv4";
                         if (res == .not_handled) {
                             try self.k.kv_nvfp4.?.attnFused(self.stream, q0, kc, vc, p0, o0, base_ids, base_nk, base_spr, gm, h, pg);
@@ -1408,6 +1906,18 @@ pub fn Pass(comptime Tri: type) type {
         }
 
         /// One chunk of rows at positions pos0.. through every layer and the head.
+        /// V17-B4 Tier-2: decompress in-place Block-32 INT8 `s.h` back to BF16 using idle `s.proj` staging.
+        fn decompressI8HIfActive(self: *Self, n: usize) !void {
+            if (self.k.thor_hc) |th| {
+                if (th.i8HRows() > 0) {
+                    const s = self.s;
+                    try th.decompressHFromI8(self.stream, s.h, s.proj, n);
+                    try self.copy(s.h, s.proj, n * wide * 2);
+                    th.setI8HRows(0);
+                }
+            }
+        }
+
         pub fn chunk(self: *Self, ids: []const u32, pos0: usize, logits_host: ?[]u8) !void {
             const s = self.s;
             const n = ids.len;
@@ -1431,8 +1941,20 @@ pub fn Pass(comptime Tri: type) type {
             self.pending = null;
             self.pending_f32 = false;
             self.pending_moe_bf16 = false;
+            self.moe_fold_hc_layer = null;
+            self.moe_fold_hc_wb_done = false;
+            self.moe_fold_hc_next_readout_done = false;
             self.shared_direct = false;
             self.y16 = false;
+            self.l39_orig_rows = 0;
+            if (self.k.thor_hc) |th| th.setI8HRows(0);
+            defer {
+                if (self.k.thor_hc) |th| th.setI8HRows(0);
+                if (self.l39_orig_rows != 0) {
+                    self.rows = self.l39_orig_rows;
+                    self.l39_orig_rows = 0;
+                }
+            }
             self.media_rope_ready = false;
             defer if (self.media_rope_ready) {
                 if (self.k.thor_attn) |ta| if (ta.kv_state) |st| {
@@ -1456,6 +1978,12 @@ pub fn Pass(comptime Tri: type) type {
                 }
                 try @import("cuda_media.zig").inject(self.seq.media, self.lanes, self.stream, s.h, self.pos0, n);
             }
+            const taps_mod = @import("cuda_batch_taps.zig");
+            const use_i8_h = self.lanes.len == 0 and self.m.collective == null and
+                self.hooks.prompt and self.hooks.keep == null and self.hooks.moe_add == null and
+                !self.prefill_last and self.split == .full and n >= 256 and
+                s.slots == wt.slots and (!taps_mod.on() or taps_mod.plan.mode == .mixed) and
+                self.k.thor_hc != null and self.k.thor_hc.?.canV17I8H();
             const l0: usize = if (self.split == .post_ple) ple_layer else 0;
             for (self.m.layers[l0..], l0..) |*lw, layer| {
                 const keep: LayerKeep = if (self.hooks.keep) |kp| kp.layers[layer] else .{};
@@ -1489,8 +2017,35 @@ pub fn Pass(comptime Tri: type) type {
                     }
                     if (self.pending != null) try self.writeback(0, n);
                     try self.pleBlock(lw, ids);
+                    if (use_i8_h) {
+                        const thor_hc_mod = @import("cuda_thor_hc.zig");
+                        const th = self.k.thor_hc.?;
+                        try th.compressHToI8(self.stream, s.h, s.proj, n);
+                        try self.copy(s.h, s.proj, thor_hc_mod.i8TotalBytes(n));
+                        th.setI8HRows(n);
+                    }
                 }
-                if (hc.fuses(self, lw.attn_hc, n, keep.attn_hc)) {
+                if (self.k.thor_hc) |th| {
+                    if (th.i8HRows() > 0) {
+                        const thor_hc_mod = @import("cuda_thor_hc.zig");
+                        const is_last_layer = (layer + 1 == self.m.layers.len);
+                        const pend_ok = self.pending == null or
+                            ((self.pending_f32 or self.y16) and self.shared_direct and th.peekSharedBf16());
+                        const w_ok = lw.attn_hc.down.native != null and lw.attn_hc.up.native != null and
+                            th.canPingPong(lw.attn_hc.down.native.?);
+                        const attn_i8_ok = !is_last_layer and pend_ok and w_ok and
+                            !hc.fuses(self, lw.attn_hc, n, keep.attn_hc) and
+                            thor_hc_mod.ThorHc.takes(n, s.cap * wide * 2);
+                        if (!attn_i8_ok) {
+                            if (!is_last_layer) std.log.info("v17_i8_h: early decompress L{d} attn (pend_ok={} w_ok={} y16={} f32={} sh_dir={} sh_bf16={})", .{ layer, pend_ok, w_ok, self.y16, self.pending_f32, self.shared_direct, th.peekSharedBf16() });
+                            try self.decompressI8HIfActive(n);
+                        }
+                    }
+                }
+                if (self.moe_fold_hc_next_readout_done) {
+                    self.moe_fold_hc_next_readout_done = false;
+                    // V18 AxB MoeFold->HC already completed this layer's attn_hc writeback + readout (+ prequant) band-by-band!
+                } else if (hc.fuses(self, lw.attn_hc, n, keep.attn_hc)) {
                     try hc.writebackNorm(self, lw.attn_hc, 0, n);
                     try hc.readoutNative(self, lw.attn_hc, 0, n);
                 } else if (try thor_pass.wbAndReadoutMoe(self, lw.attn_hc, lw.proj, n, keep.attn_hc)) {
@@ -1501,28 +2056,77 @@ pub fn Pass(comptime Tri: type) type {
                 }
                 try @import("cuda_batch_taps.zig").capture(self, layer, n);
                 self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null or lw.out.exl3 != null) and (!zs.usesRht4Slices(lw.out.native, n, s.cap) or thorTakesF32Out(self.k, self.stream, n, lw.out));
+                const l39_tail = v17L39LiveTailRows(
+                    v17SkipL39TailEnabled(),
+                    layer + 1 == self.m.layers.len,
+                    lw.linear,
+                    self.m.collective == null,
+                    self.lanes.len,
+                    self.prefill_last,
+                    self.hooks.prompt,
+                    self.hooks.keep != null,
+                    self.hooks.moe_add != null,
+                    self.hooks.logits,
+                    self.hooks.streams != 0,
+                    @import("cuda_batch_taps.zig").on(),
+                    @import("cuda_lanes_taps.zig").wants_hc4,
+                    self.pos0,
+                    n,
+                    @import("cuda_batch_head.zig").mtpPrefillMax(),
+                );
                 if (lw.linear) {
                     try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);
+                } else if (l39_tail) |tail_need| {
+                    try self.attnBlockTail(lw, wt.attnIndex(layer), tail_need);
+                    if (tail_need == 0) {
+                        self.zero_slices = false;
+                        break;
+                    }
                 } else {
                     try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
                 }
-                if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, n * dims, self.out_slices);
+                const row_n = self.rows;
+                if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, row_n * dims, self.out_slices);
                 const zero = self.zero_slices;
-                const sl = zs.slices(zero, s.cap, n, self.out_slices);
+                const sl = zs.slices(zero, s.cap, row_n, self.out_slices);
                 self.zero_slices = false;
                 if (layer + 1 == self.m.layers.len and self.unreadTail()) break;
-                if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
-                    try hc.writebackNormSlices(self, lw.mlp_hc, sl.stride, n, sl.count, zero);
-                    try hc.readoutNative(self, lw.mlp_hc, 0, n);
-                } else if (try thor_pass.wbAndReadoutSlices(self, lw, sl.stride, n, sl.count, zero, keep.mlp_hc)) {
+                if (self.k.thor_hc) |th| {
+                    if (th.i8HRows() > 0) {
+                        const thor_hc_mod = @import("cuda_thor_hc.zig");
+                        const w_ok = lw.mlp_hc.down.native != null and lw.mlp_hc.up.native != null and
+                            th.canPingPong(lw.mlp_hc.down.native.?);
+                        const mlp_i8_ok = row_n == n and (sl.count == 1 or zero) and th.peekPartBf16() and w_ok and
+                            !hc.fuses(self, lw.mlp_hc, row_n, keep.mlp_hc) and
+                            thor_hc_mod.ThorHc.takes(row_n, s.cap * wide * 2);
+                        if (!mlp_i8_ok) {
+                            std.log.info("v17_i8_h: early decompress L{d} mlp (count={d} zero={} part_bf16={} w_ok={})", .{ layer, sl.count, zero, th.peekPartBf16(), w_ok });
+                            try self.decompressI8HIfActive(n);
+                        }
+                    }
+                }
+                if (hc.fuses(self, lw.mlp_hc, row_n, keep.mlp_hc)) {
+                    try hc.writebackNormSlices(self, lw.mlp_hc, sl.stride, row_n, sl.count, zero);
+                    try hc.readoutNative(self, lw.mlp_hc, 0, row_n);
+                } else if (try thor_pass.wbAndReadoutSlices(self, lw, sl.stride, row_n, sl.count, zero, keep.mlp_hc)) {
                     // L2-hot stripped wb_slices -> mlp_hc.down -> mlp_hc.upmix[_dual]
                 } else {
-                    if (!try thor_pass.writebackSlices(self, sl.stride, n, sl.count, zero)) try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
-                    try self.readoutKeep(lw.mlp_hc, 0, n, keep.mlp_hc);
+                    if (!try thor_pass.writebackSlices(self, sl.stride, row_n, sl.count, zero)) try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, row_n, dims, streams, 4, 1, 1, sl.count);
+                    try self.readoutKeep(lw.mlp_hc, 0, row_n, keep.mlp_hc);
                 }
+                const try_moe_fold_hc = (@import("cuda_thor_hc.zig").v18MoeFoldHcWanted() or @import("cuda_thor_hc.zig").v19MoeFoldColsWanted()) and
+                    self.hooks.prompt and self.m.collective == null and
+                    self.hooks.keep == null and self.hooks.moe_add == null;
+                self.moe_fold_hc_layer = if (try_moe_fold_hc) layer else null;
+                self.moe_fold_hc_wb_done = false;
+                self.moe_fold_hc_next_readout_done = false;
                 try self.moeBlockKeep(lw, keep);
+                self.moe_fold_hc_layer = null;
                 try self.moeAdds(layer, keep);
-                self.pending = layer;
+                if (!self.moe_fold_hc_wb_done) {
+                    self.pending = layer;
+                }
+                self.moe_fold_hc_wb_done = false;
             }
             if (self.prefill_last) {
                 try self.headPrefillMany();
@@ -1833,5 +2437,65 @@ test "V16.6-B4 media-only W4A4 MoE threshold env gating, scratch fit at n=256..1
         const need = cuda.thor_experts.Thor.w4ScratchBytes(rows_n, pairs, wt.dims, wt.moe_w);
         const avail = pairs * wt.moe_w * 2;
         try t.expect(need <= avail);
+    }
+}
+
+
+test "V17-B1 Layer-39 dead-tail skip: default OFF, auto-disabled on .all/score, exact 0/1/2048 tail sizing" {
+    const t = std.testing;
+    try t.expect(!v17SkipL39TailEnabledFor(null));
+    try t.expect(!v17SkipL39TailEnabledFor("0"));
+    try t.expect(!v17SkipL39TailEnabledFor("off"));
+    try t.expect(v17SkipL39TailEnabledFor("1"));
+    try t.expect(v17SkipL39TailEnabledFor("true"));
+    try t.expect(v17SkipL39TailEnabledFor("ON"));
+
+    // Disabled by default
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(false, true, false, true, 0, false, true, false, false, .last, false, false, false, 0, 32768, 4096));
+    // Auto-disabled on flashnext-score-35b / prompt_logprobs (.all), non-last layer, linear, keep, multi-lane, small M
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .all, false, false, false, 0, 32768, 4096));
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, false, false, true, 0, false, true, false, false, .last, false, false, false, 0, 32768, 4096));
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, true, true, true, 0, false, true, false, false, .last, false, false, false, 0, 32768, 4096));
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, true, false, true, 0, false, true, true, false, .last, false, false, false, 0, 32768, 4096));
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, true, false, true, 2, false, true, false, false, .last, false, false, false, 0, 32768, 4096));
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .last, false, false, false, 0, 15, 4096));
+    // Gate n > 4096 keeps long4k (M=3156) Plain == Spec on identical cuBLASLt path!
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .last, false, false, false, 0, 3156, 4096));
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .last, false, false, false, 0, 4096, 4096));
+
+    // Non-final chunk (.none), no HC4 drafter => 0 post-KV rows (100% skip)
+    try t.expectEqual(@as(?usize, 0), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .none, false, false, false, 0, 32768, 4096));
+    try t.expectEqual(@as(?usize, 0), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .none, true, true, false, 0, 32768, 4096));
+
+    // Final chunk (.last), no drafter or DFlash2 => 1 live row
+    try t.expectEqual(@as(?usize, 1), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .last, false, false, false, 0, 32768, 4096));
+    try t.expectEqual(@as(?usize, 1), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .last, true, true, false, 0, 32768, 4096));
+
+    // Q4-DSpark-16 (taps_on + wants_hc4): long prompts keep exact 2048 trailing HC4 rows; short prompts <= 4097 stay full
+    try t.expectEqual(@as(?usize, 2048), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .last, true, true, true, 0, 32564, 4096));
+    try t.expectEqual(@as(?usize, 2048), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .none, true, true, true, 0, 32768, 4096));
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .last, true, true, true, 0, 4096, 4096));
+    // Overlap guard: n = 3000 with need = 2048 (pos0 = 8192) => 2048 * 2 > 3000 => null (safe full path)
+    try t.expectEqual(@as(?usize, null), v17L39LiveTailRows(true, true, false, true, 0, false, true, false, false, .last, true, true, true, 8192, 3000, 4096));
+}
+
+
+test "V17 Combiner Hook #1: GDN S=512 strip step alignment, tail merge, and exact row coverage" {
+    const t = std.testing;
+    const cases = [_]usize{ 768, 1024, 1200, 3072, 4096, 32564, 32768 };
+    for (cases) |total| {
+        var off: usize = 0;
+        var strips: usize = 0;
+        while (off < total) {
+            const cur = v17GdnStripStep(total - off, 512, 256);
+            try t.expectEqual(@as(usize, 0), off & 127);
+            try t.expect(cur >= 256);
+            if (off + cur < total) try t.expectEqual(@as(usize, 0), cur & 127);
+            try t.expect(cur <= 512 + 255);
+            off += cur;
+            strips += 1;
+        }
+        try t.expectEqual(total, off);
+        try t.expect(strips >= 2);
     }
 }

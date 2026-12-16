@@ -18,6 +18,50 @@ const head_heads: Heads = .full;
 /// The prompt cache's ladder: tokens between rungs, and the most it keeps under one history mark.
 pub const ladder = .{ .tokens = 8192, .most = 4 };
 
+/// V19 opt-in pre-tail prefix-cache snapshot offset (credit: @Blackwellboy, ALDRISE PR #17, Apache-2.0).
+/// Default OFF (`0`, strict Step-0 invariance). When set (e.g. `TF_THOR_V19_PF_SNAP_TAIL=256`),
+/// long prompts (`>= 2048 + tail`) capture an in-pass snapshot at `(prompt_len - tail) & ~127`
+/// so follow-up questions on 32K-128K documents resume ~256 tokens before the end (~0.13s vs ~6.0s TTFT).
+pub const v19_pf_snap_tail_env = "TF_THOR_V19_PF_SNAP_TAIL";
+pub const default_v19_pf_snap_tail: usize = 256;
+pub const min_v19_pf_snap_prompt_base: usize = 2048;
+
+pub fn pfSnapTailFor(raw: ?[]const u8) usize {
+    const s = raw orelse return 0;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) return 0;
+    if (std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on")) return default_v19_pf_snap_tail;
+    const n = std.fmt.parseInt(usize, t, 10) catch return 0;
+    if (n == 0) return 0;
+    return @max(@as(usize, 64), @min(@as(usize, 4096), n));
+}
+
+pub fn pfSnapTail() usize {
+    const raw = if (std.c.getenv(v19_pf_snap_tail_env)) |v| std.mem.span(v) else null;
+    return pfSnapTailFor(raw);
+}
+
+/// Exact 128-token-aligned pre-tail snapshot mark `(prompt_len - tail) & ~127` for long prompts (`>= 2048 + tail`).
+/// Returns `null` when `tail == 0` or prompt is shorter than `2048 + tail`.
+pub fn preTailMark(prompt_len: usize, tail: usize) ?usize {
+    if (tail == 0) return null;
+    if (prompt_len < min_v19_pf_snap_prompt_base + tail) return null;
+    const aligned = (prompt_len - tail) & ~@as(usize, 127);
+    if (aligned < 128 or aligned >= prompt_len) return null;
+    return aligned;
+}
+
+/// Dynamic long-context ladder spacing for telemetry & >32K prompts (PR #17 complement to pre-tail snapshot).
+pub fn dynamicLadder(prompt_len: usize) struct { tokens: u32, most: u8 } {
+    if (prompt_len > 32768) {
+        return .{
+            .tokens = @max(@as(u32, 8192), @as(u32, @intCast(prompt_len / 8))),
+            .most = 8,
+        };
+    }
+    return .{ .tokens = ladder.tokens, .most = ladder.most };
+}
+
 /// A state's shape for its disk image (cuda_disk.zig, one rank, the whole layer): layer counts and bytes a row.
 pub const shape = .{ .linear = wt.linear_n, .attn = wt.attn_n, .conv = sizes.convBytes(.full), .state = sizes.stateBytes(.full), .kv_row = Heads.full.kvRow(), .index_row = index_row, .ratio = wt.index_ratio, .tail = tail_bytes };
 
@@ -349,4 +393,34 @@ test "V15.1 contiguousRun detects exact multi-layer pool layout and rejects gaps
 
 test {
     _ = @import("cuda_paging_snap_test.zig");
+}
+
+test "V19 PR #17 pre-tail snapshot mark parsing and 128-token alignment" {
+    const t = std.testing;
+    // Default OFF (Step-0 invariance)
+    try t.expectEqual(@as(usize, 0), pfSnapTailFor(null));
+    try t.expectEqual(@as(usize, 0), pfSnapTailFor("0"));
+    try t.expectEqual(@as(usize, 0), pfSnapTailFor("false"));
+    try t.expectEqual(@as(usize, 256), pfSnapTailFor("1"));
+    try t.expectEqual(@as(usize, 256), pfSnapTailFor("256"));
+    try t.expectEqual(@as(usize, 512), pfSnapTailFor("512"));
+    try t.expectEqual(@as(usize, 64), pfSnapTailFor("32"));
+    try t.expectEqual(@as(usize, 4096), pfSnapTailFor("8192"));
+
+    // Short prompts (< 2048 + tail) return null
+    try t.expectEqual(@as(?usize, null), preTailMark(2048, 256));
+    try t.expectEqual(@as(?usize, null), preTailMark(2303, 256));
+    try t.expectEqual(@as(?usize, null), preTailMark(131072, 0));
+
+    // Exact 128-token alignment at 2304, 32K, 64K, 128K
+    try t.expectEqual(@as(?usize, 2048), preTailMark(2304, 256));
+    try t.expectEqual(@as(?usize, 32512), preTailMark(32768, 256));
+    try t.expectEqual(@as(?usize, 65280), preTailMark(65536, 256));
+    try t.expectEqual(@as(?usize, 130816), preTailMark(131072, 256));
+    try t.expectEqual(@as(?usize, 130688), preTailMark(131000, 256));
+
+    // Dynamic ladder scales past 32K
+    try t.expectEqual(@as(u8, 4), dynamicLadder(32768).most);
+    try t.expectEqual(@as(u8, 8), dynamicLadder(131072).most);
+    try t.expectEqual(@as(u32, 16384), dynamicLadder(131072).tokens);
 }

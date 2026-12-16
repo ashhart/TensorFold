@@ -31,6 +31,25 @@ pub const v151C64ZeroGapFor = kvl.v151C64ZeroGapFor;
 /// V16.4-L3a: Zero-gap drain teardown via bounded `Draft` + contiguous-lane recycling & `deinitNoDrain`
 /// (`TF_THOR_V164_DRAFT_POOL=1`, default OFF = 100% V16.3 invariant).
 pub const v164_draft_pool_env = "TF_THOR_V164_DRAFT_POOL";
+/// V18: GPU argmax for greedy unmasked no-logprob lanes in `prefillManyFn` (`TF_THOR_V18_PREFILL_GPU_ARGMAX=1`, default OFF).
+/// Replaces `n x 496 KB` synchronous logits D2H + `n x 248,320` single-core CPU BF16 argmax (~10.5 ms C32 / ~18.5 ms C64)
+/// with 1 GPU `head.best` launch + `n x 16 B` D2H (`512 B` C32), bit-exact with `prompt.argmax` & clean fallback on NaN.
+pub const v18_prefill_gpu_argmax_env = "TF_THOR_V18_PREFILL_GPU_ARGMAX";
+
+pub fn v18PrefillGpuArgmaxEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    const t = std.mem.trim(u8, s, " \t\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
+pub fn v18PrefillGpuArgmaxEnabled() bool {
+    const v = if (std.c.getenv(v18_prefill_gpu_argmax_env)) |p| std.mem.span(p) else null;
+    return v18PrefillGpuArgmaxEnabledFor(v);
+}
+
+pub fn canUsePrefillGpuArgmaxLane(has_sampling: bool, has_logprobs: bool, has_grammar: bool) bool {
+    return !has_sampling and !has_logprobs and !has_grammar;
+}
 /// Never hoard giant 262K/1M solo sequence buffers in the contiguous lane pool (bounds peak VRAM <= C64 peak).
 pub const max_pooled_contig_cap: usize = 16384;
 
@@ -369,6 +388,7 @@ pub fn Namespace(comptime Tri: type) type {
             prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null }, // kept states filled on the way
             taps: ?cuda.DeviceBuffer = null, // an external drafter's tap ring (cuda_lanes_taps.zig)
             shared_hc4: SharedHc4 = .{}, // V16.2: transient slice into head.prefill_streams for batched drafter absorb
+            prefill_best: ?u32 = null, // V18: GPU-computed exact greedy first token from prefillManyFn
         };
         /// V16.4-L3a: Recycled contiguous `(seq, draft)` pair + backing `Parts` blocks (bounded <= `round_streams`).
         /// Keeping `seq`, `draft`, `part_seq`, and `part_draft` paired is strictly safe even if `Draft.settle`
@@ -537,6 +557,8 @@ pub fn Namespace(comptime Tri: type) type {
                 if (ids.len == 0 or ids.len + s.max_new > self.context) return error.PromptTooLong;
                 const gop = try self.lanes.getOrPut(self.gpa, s);
                 if (gop.found_existing) dropLane(self, gop.value_ptr);
+                lanes.proposer.slot_sam.setActiveStreams(self.lanes.count());
+                lanes.proposer.syncStreamLimits(s.proposer, ids.len, s.max_new);
                 const drafting = self.head != null and s.drafts;
                 // without the head's drafts, one row a stream a round: only a drafted window can rewind its states
                 if (!drafting) {
@@ -726,6 +748,7 @@ pub fn Namespace(comptime Tri: type) type {
         pub fn release(p: *anyopaque) void {
             const own: *Cuda = @ptrCast(@alignCast(p));
             cuda.completion.drain(own.engine.driver, own.stream, "flashnext: release did not drain");
+            lanes.proposer.slot_sam.setActiveStreams(0);
             var it = own.lanes.valueIterator();
             while (it.next()) |l| dropLane(own, l);
             own.lanes.deinit(own.gpa);
@@ -863,6 +886,7 @@ pub fn Namespace(comptime Tri: type) type {
 
         fn dropLane(self: *Cuda, l: *Lane) void {
             l.shared_hc4 = .{};
+            l.prefill_best = null;
             const pool_on = v164DraftPoolEnabled();
             const zero_gap = kvl.v151C64ZeroGap();
             if (canFastContigRecycle(self, l)) {
@@ -1136,11 +1160,44 @@ pub fn Namespace(comptime Tri: type) type {
                 }
             }
 
+            const draw_batch = @import("cuda_draw_batch.zig");
+            var use_gpu_best = false;
+            var lane_gpu_best: [round_streams]bool = @splat(false);
+            if (v18PrefillGpuArgmaxEnabled()) {
+                if (self.head) |hd| if (hd.draw_batch.on and n <= draw_batch.rows_max) {
+                    var any_eligible = false;
+                    for (0..n) |i| {
+                        if (canUsePrefillGpuArgmaxLane(ss[i].sampling != null, ss[i].logprobs != null or ss[i].prompt_logprobs != null, ss[i].grammar != null)) {
+                            lane_gpu_best[i] = true;
+                            any_eligible = true;
+                        }
+                    }
+                    if (any_eligible) {
+                        try hd.best(self.stream, self.logits.ptr, weights.vocab, weights.vocab, n, hd.draw_batch.device.ptr);
+                        use_gpu_best = true;
+                    }
+                };
+            }
             try e.complete();
+            if (use_gpu_best) {
+                const b = self.head.?.draw_batch;
+                try cuda.memory.download(e.driver, b.device.ptr, b.host[0 .. n * 16]);
+            }
+            const full_scores = @import("core").proposal_rows.Scores{ .vocab = weights.vocab, .logical = weights.vocab, .stride = weights.vocab };
             var resumed_lanes: usize = 0;
             for (0..n) |i| {
                 const l = lane_ptrs[i];
-                try cuda.memory.download(e.driver, self.logits.ptr + i * weights.vocab * 2, std.mem.sliceAsBytes(l.seq.logits)[0 .. weights.vocab * 2]);
+                l.prefill_best = null;
+                var picked_gpu = false;
+                if (use_gpu_best and lane_gpu_best[i]) {
+                    if (full_scores.pickBest(self.head.?.draw_batch.best(i))) |tok| {
+                        l.prefill_best = tok;
+                        picked_gpu = true;
+                    } else |_| {}
+                }
+                if (!picked_gpu) {
+                    try cuda.memory.download(e.driver, self.logits.ptr + i * weights.vocab * 2, std.mem.sliceAsBytes(l.seq.logits)[0 .. weights.vocab * 2]);
+                }
                 if (plan.items[i].at > 0) resumed_lanes += 1;
                 l.seq.fed = ss[i].prompt().len;
                 l.filled = null;
@@ -1179,6 +1236,10 @@ pub fn Namespace(comptime Tri: type) type {
             const self = of(ptr);
             const l = try self.lane(s);
             if (l.filled != null or position != l.seq.fed) return error.PositionMismatch;
+            if (l.prefill_best) |tok| {
+                l.prefill_best = null;
+                if (s.sampling == null and s.logprobs == null and s.grammar == null) return self.take(tok);
+            }
             return self.take(try self.tokenAt(&l.seq, s, position, &.{}));
         }
 
@@ -1332,6 +1393,7 @@ pub fn Namespace(comptime Tri: type) type {
         fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
             const self = of(ptr);
             if (self.lanes.fetchRemove(s)) |kv| {
+                lanes.proposer.slot_sam.setActiveStreams(self.lanes.count());
                 var l = kv.value;
                 // its rounds drain first, or the process ends: a failed wait never frees what the GPU may still use.
                 // Under V15.1 (`TF_THOR_V151_C64_ZERO_GAP=1`) or V16.4 (`TF_THOR_V164_DRAFT_POOL=1`), clean single-rank
@@ -1847,6 +1909,20 @@ test "V16.2 PREFILL_MANY eliminates 4.05s wants_hc4 rejection on C32 (32x45=1440
     try t.expect(resolveSharedHc4(sh_last, 15, 46, row_bytes) == null);
     try t.expect(resolveSharedHc4(sh_last, 60, 1, row_bytes) == null);
     try t.expect(resolveSharedHc4(.{}, 15, 45, row_bytes) == null);
+}
+
+test "V18 prefillMany GPU argmax: default OFF and greedy-only eligibility guard" {
+    const t = std.testing;
+    try t.expect(!v18PrefillGpuArgmaxEnabledFor(null));
+    try t.expect(!v18PrefillGpuArgmaxEnabledFor("0"));
+    try t.expect(v18PrefillGpuArgmaxEnabledFor("1"));
+    try t.expect(v18PrefillGpuArgmaxEnabledFor("on"));
+
+    try t.expect(canUsePrefillGpuArgmaxLane(false, false, false));
+    try t.expect(!canUsePrefillGpuArgmaxLane(true, false, false));
+    try t.expect(!canUsePrefillGpuArgmaxLane(false, true, false));
+    try t.expect(!canUsePrefillGpuArgmaxLane(false, false, true));
+    try t.expect(!canUsePrefillGpuArgmaxLane(true, true, true));
 }
 
 test {

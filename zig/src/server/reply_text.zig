@@ -399,21 +399,28 @@ pub fn spaceAt(s: []const u8, i: usize) usize {
 pub const Stops = struct {
     strings: []const []const u8,
 
+    /// Overlapping streaming stop holdback (credit: @Blackwellboy, ALDRISE PR #16, Apache-2.0):
+    /// While `partial` is true, even if a later-starting stop already matched at `first`, hold back any
+    /// proper prefix of another stop ending at `text.len` that starts strictly earlier (`start < cut`),
+    /// guaranteeing 100% streaming vs. non-streaming parity across overlapping stop sets like `["ABC", "B"]`.
     pub fn visible(s: Stops, text: []const u8, partial: bool) []const u8 {
         var first: ?usize = null;
         for (s.strings) |stop| if (std.mem.indexOf(u8, text, stop)) |at| {
             if (first == null or at < first.?) first = at;
         };
-        if (first) |at| return text[0..at];
-        if (!partial) return text;
-        var held: usize = 0;
+        if (!partial) return if (first) |at| text[0..at] else text;
+        var cut: usize = first orelse text.len;
         for (s.strings) |stop| {
+            if (stop.len <= 1) continue;
             var size: usize = 1;
             while (size < stop.len and size <= text.len) : (size += 1) {
-                if (std.mem.endsWith(u8, text, stop[0..size])) held = @max(held, size);
+                const start = text.len - size;
+                if (start < cut and std.mem.endsWith(u8, text, stop[0..size])) {
+                    cut = start;
+                }
             }
         }
-        return text[0 .. text.len - held];
+        return text[0..cut];
     }
 
     /// The first stop the text holds, ties in request order (``matched_stop``).
@@ -596,4 +603,58 @@ pub fn deltaOf(a: Allocator, key: []const u8, text: []const u8) Allocator.Error!
     const o = try json.newObject(a);
     try o.put(a, key, .{ .string = text });
     return .{ .object = o };
+}
+
+test "PR #16 overlapping streaming stops hold back earlier-starting prefixes across all chunk partitions" {
+    // Credit: @Blackwellboy (ALDRISE PR #16, Apache-2.0) — 286+ partition parity check.
+    const t = std.testing;
+    const Cases = struct {
+        stops: []const []const u8,
+        full: []const u8,
+    };
+    const cases = [_]Cases{
+        .{ .stops = &.{ "ABC", "B" }, .full = "hello ABC!" },
+        .{ .stops = &.{ "ABC", "B" }, .full = "hello ABD!" },
+        .{ .stops = &.{ "ABCD", "BC", "CD" }, .full = "xxABCDyy" },
+        .{ .stops = &.{ "ABCD", "BC", "CD" }, .full = "xxABCEyy" },
+        .{ .stops = &.{ "aba", "ba", "a" }, .full = "zzabaz" },
+        .{ .stops = &.{ "XYZ", "YZ", "Z" }, .full = "pXYqXYZ" },
+    };
+
+    // Direct regression check for `stops = ["ABC", "B"]` on chunk 1 = "hello AB"
+    const s0: Stops = .{ .strings = &.{ "ABC", "B" } };
+    try t.expectEqualStrings("hello ", s0.visible("hello AB", true));
+    try t.expectEqualStrings("hello ", s0.visible("hello ABC!", false));
+    try t.expectEqualStrings("hello A", s0.visible("hello ABD!", false));
+
+    // Exhaustive 1..4-split streaming partition parity across all overlapping cases (>286 partitions).
+    var partitions_checked: usize = 0;
+    for (cases) |c| {
+        const st: Stops = .{ .strings = c.stops };
+        const expected = st.visible(c.full, false);
+        const n = c.full.len;
+        // All 2-way splits (1 cut) and 3-way splits (2 cuts) and 4-way splits (3 cuts)
+        var i: usize = 1;
+        while (i <= n) : (i += 1) {
+            var j: usize = i;
+            while (j <= n) : (j += 1) {
+                var k: usize = j;
+                while (k <= n) : (k += 1) {
+                    const cuts = [_]usize{ i, j, k, n };
+                    var prev_vis: []const u8 = "";
+                    for (cuts, 0..) |end, idx| {
+                        const is_partial = idx + 1 < cuts.len;
+                        const vis = st.visible(c.full[0..end], is_partial);
+                        // Monotonic prefix invariant: streamed visible text must never retract!
+                        try t.expect(vis.len >= prev_vis.len);
+                        try t.expect(std.mem.startsWith(u8, vis, prev_vis));
+                        prev_vis = vis;
+                    }
+                    try t.expectEqualStrings(expected, prev_vis);
+                    partitions_checked += 1;
+                }
+            }
+        }
+    }
+    try t.expect(partitions_checked >= 286);
 }

@@ -35,7 +35,9 @@ pub const Side = struct {
 /// Whether V16.1-L4 unlocks event-serialized `thor_lane` tcgen05 on the shared-expert side stream at `n` rows.
 pub fn shouldAllowAuxStream(thor: ?*cuda.thor_lane.Thor, n: usize) bool {
     const tl = thor orelse return false;
-    return tl.v161_c64_tcgen05_on and n >= tl.min_rows;
+    if (!tl.v161_c64_tcgen05_on) return false;
+    if (n >= tl.min_rows) return true;
+    return @import("cuda_batch_hc.zig").v19B1SharedAsyncOn() and n >= tl.mx8_min_rows;
 }
 
 /// Whether V16.1-L4 routes `shared_gate` + `shared_up` onto `thor_lane` tcgen05 instead of legacy `qmmf_rht4.matmulPair`.

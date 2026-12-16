@@ -159,6 +159,13 @@ pub const pingpong_env = "TF_THOR_GDN_PINGPONG";
 pub const s_fp16_env = "TF_THOR_GDN_S_FP16";
 pub const tf32_1term_env = "TF_THOR_GDN_TF32_1TERM";
 pub const skip_xs_env = "TF_THOR_GDN_SKIP_XS";
+pub const v17_gdn_20sm_env = "TF_THOR_V17_GDN_20SM";
+pub const v17_gdn_strip_p_env = "TF_THOR_V17_GDN_STRIP_P";
+pub const v17_gdn_strip_p_rows_env = "TF_THOR_V17_GDN_STRIP_P_ROWS";
+pub const v17_gdn_strip_p_discard_env = "TF_THOR_V17_GDN_STRIP_P_DISCARD";
+pub const v17_gdn_strip_chunks_env = "TF_THOR_V17_GDN_STRIP_CHUNKS";
+/// Default S=512 L2-resident macro-strip height for Combiner `in_proj -> GDN` strip loop (512 * 12352 * 2 B = 12.06 MiB << 32 MiB L2).
+pub const v17_strip_p_default_rows: usize = 512;
 pub const capability = 110;
 /// Four chain warps (a thread a state row) and eight prep warps.
 pub const threads = 384;
@@ -339,6 +346,182 @@ pub fn qkBytes(rows: usize) usize {
     return 2 * gdn.nk * rows * gdn.dk * 2;
 }
 
+/// V17 20/20-SM / Bank-Free Interleaved GDN mode (default 0 = untouched V16.6):
+///   1 = V17 interleaved bank-free persistent MX8 (bit-exact +0.000000 dNLL, early hv0 full0, 0 bank conflicts, -20+ ms!)
+///   2 = 20/20-SM macro-strip MX8 (c=8 -> 128-CTA Prep + 32-CTA 2-CTA/SM Scan, -11 ms)
+pub fn v17Gdn20SmMode(v: ?[]const u8) u8 {
+    const s = v orelse return 0;
+    if (std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on")) return 1;
+    if (std.mem.eql(u8, s, "2")) return 2;
+    return 0;
+}
+
+/// V17 S=512 L2 macro-strip P & `discard.global.L2` on consumed P lines (default off).
+pub fn v17GdnStripPWanted(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+/// V18 opt-in True 20/20-SM 2-stream ping-pong MX8 GDN (default OFF):
+///   0 = off (V17 invariant)
+///   1 = 2-stream ping-pong (`wy_prep_strip_v18` + `tc_scan_strip_v18_mx8`, no strip discard)
+///   2 = 2-stream ping-pong + L2-hot `strip_buf` `discard.global.L2` (eliminates ~39 GB dirty writeback!)
+///   3 = serial single-buffer + L2-hot `strip_buf` `discard.global.L2` (A/B ablation vs ping-pong)
+pub const v18_gdn_20sm_pp_env = "TF_THOR_V18_GDN_20SM_PP";
+pub const v18_gdn_pp_chunks_env = "TF_THOR_V18_GDN_PP_CHUNKS";
+pub const v18_gdn_pp_default_chunks: usize = 10;
+
+pub fn v18Gdn20SmPpMode(v: ?[]const u8) u8 {
+    const s = v orelse return 0;
+    if (std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on")) return 1;
+    if (std.mem.eql(u8, s, "2")) return 2;
+    if (std.mem.eql(u8, s, "3")) return 3;
+    return 0;
+}
+
+/// Resolved strip height for Combiner `in_proj -> GDN` L2 strip pipeline (0 when TF_THOR_V17_GDN_STRIP_P=0).
+pub const v18_gdn_strip_p_rows_env = "TF_THOR_V18_GDN_STRIP_P_ROWS";
+
+pub fn v17StripPRowsFromEnv(strip_p_v: ?[]const u8, rows_v: ?[]const u8) usize {
+    if (envSlice(v18_gdn_strip_p_rows_env)) |v18s| {
+        const p18 = std.fmt.parseInt(usize, v18s, 10) catch 0;
+        if (p18 > 0) return (std.math.clamp(p18, 128, 8192) / 128) * 128;
+    }
+    if (!v17GdnStripPWanted(strip_p_v)) return 0;
+    const s = rows_v orelse return v17_strip_p_default_rows;
+    const parsed = std.fmt.parseInt(usize, s, 10) catch return v17_strip_p_default_rows;
+    const clamped = std.math.clamp(parsed, 128, 8192);
+    return (clamped / 128) * 128;
+}
+
+/// V19 Strike #2: 2D (G=4 head-groups x S=1,280 rows) L2-resident lossless GDN (`TF32_1TERM=false`, `+0.000` dNLL).
+/// All flags default OFF -> 100% Step-0 invariance.
+pub const v19_gdn_2d_g4_env = "TF_THOR_V19_GDN_2D_G4";
+pub const v19_gdn_2d_groups_env = "TF_THOR_V19_GDN_2D_GROUPS";
+pub const v19_gdn_2d_strip_env = "TF_THOR_V19_GDN_2D_STRIP";
+pub const v19_gdn_2d_sub_chunks_env = "TF_THOR_V19_GDN_2D_SUB_CHUNKS";
+pub const v19_gdn_2d_overlap_env = "TF_THOR_V19_GDN_2D_OVERLAP";
+/// V19.1 opt-in G=2 prep optimization (contiguous 1.0x S_VT + m_off2 swizzled SMEM; default OFF = 0).
+pub const v191_gdn_prep_opt_env = "TF_THOR_V191_GDN_PREP_OPT";
+pub const v19_g4_groups: usize = 4;
+pub const v19_g4_nk: usize = 4;
+pub const v19_g4_nv: usize = 8;
+pub const v19_g4_pw: usize = 3072;
+pub const v19_g4_cg: usize = 2048;
+pub const v19_g4_default_strip_rows: usize = 1280;
+pub const v19_g4_max_sub_chunks: usize = 20;
+pub const v19_g2_groups: usize = 2;
+pub const v19_g2_nk: usize = 8;
+pub const v19_g2_nv: usize = 16;
+pub const v19_g2_pw: usize = 6144;
+pub const v19_g2_cg: usize = 4096;
+pub const v19_g2_default_strip_rows: usize = 640;
+pub const v19_g2_max_sub_chunks: usize = 12;
+
+pub const V19GroupGeom = struct {
+    groups: usize,
+    nk: usize,
+    nv: usize,
+    pw: usize,
+    cg: usize,
+    max_sub_chunks: usize,
+    slot_buf_bytes: usize,
+    slot_stride: usize,
+    conv_slot_bytes: usize,
+    n_buf_slots: usize,
+    conv_base_off: usize,
+    total_scratch_bytes: usize,
+
+    pub fn of(groups: u8, overlap: u8) V19GroupGeom {
+        const is_g2 = (groups == 2);
+        const nk: usize = if (is_g2) v19_g2_nk else v19_g4_nk;
+        const nv: usize = if (is_g2) v19_g2_nv else v19_g4_nv;
+        const pw: usize = if (is_g2) v19_g2_pw else v19_g4_pw;
+        const cg: usize = if (is_g2) v19_g2_cg else v19_g4_cg;
+        const max_sc: usize = if (is_g2) v19_g2_max_sub_chunks else v19_g4_max_sub_chunks;
+        const slot_buf = max_sc * nv * strip_slot_bytes;
+        const slot_g63 = std.mem.alignForward(usize, max_sc * nv * 4, 256);
+        const slot_stride = slot_buf + slot_g63;
+        const n_buf_slots: usize = if (overlap == 3) 2 else 1;
+        const conv_slot = (gdn.taps - 1) * cg * 2;
+        const conv_base = n_buf_slots * slot_stride;
+        return .{
+            .groups = if (is_g2) v19_g2_groups else v19_g4_groups,
+            .nk = nk,
+            .nv = nv,
+            .pw = pw,
+            .cg = cg,
+            .max_sub_chunks = max_sc,
+            .slot_buf_bytes = slot_buf,
+            .slot_stride = slot_stride,
+            .conv_slot_bytes = conv_slot,
+            .n_buf_slots = n_buf_slots,
+            .conv_base_off = conv_base,
+            .total_scratch_bytes = conv_base + 4 * conv_slot,
+        };
+    }
+};
+
+pub fn v19Gdn2dG4Wanted(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+pub fn v19Gdn2dGroupsFrom(v: ?[]const u8) u8 {
+    const s = v orelse return 2;
+    if (std.mem.eql(u8, s, "4")) return 4;
+    return 2;
+}
+
+pub fn v19Gdn2dStripRowsFrom(v: ?[]const u8, groups: u8) usize {
+    const def: usize = if (groups == 2) v19_g2_default_strip_rows else v19_g4_default_strip_rows;
+    const s = v orelse return def;
+    const parsed = std.fmt.parseInt(usize, s, 10) catch return def;
+    const clamped = std.math.clamp(parsed, 256, 2560);
+    return (clamped / 128) * 128;
+}
+
+pub fn v19Gdn2dSubChunksFrom(v: ?[]const u8, strip_rows: usize, groups: u8) usize {
+    const max_sc: usize = if (groups == 2) v19_g2_max_sub_chunks else v19_g4_max_sub_chunks;
+    const auto_def: usize = std.math.clamp((strip_rows + 63) / 64, 1, max_sc);
+    const s = v orelse return auto_def;
+    const parsed = std.fmt.parseInt(usize, s, 10) catch return auto_def;
+    return std.math.clamp(parsed, 1, max_sc);
+}
+
+pub fn v19Gdn2dOverlapFrom(v: ?[]const u8) u8 {
+    const s = v orelse return 1;
+    if (std.mem.eql(u8, s, "0") or std.ascii.eqlIgnoreCase(s, "false") or std.ascii.eqlIgnoreCase(s, "off")) return 0;
+    if (std.mem.eql(u8, s, "2")) return 2;
+    if (std.mem.eql(u8, s, "3")) return 3;
+    return 1;
+}
+
+pub fn v191GdnPrepOptWanted(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+/// Strip height step keeping every strip >= `min_tail` and every intermediate strip 128-row Blackwell SF aligned.
+pub fn v19Gdn2dStripStep(rem: usize, strip_rows: usize, min_tail: usize) usize {
+    if (rem <= strip_rows or rem < strip_rows + min_tail) return rem;
+    return strip_rows;
+}
+
+/// Count strips and max strip height for `rows` under `(strip_rows, min_tail)`.
+pub fn v19Gdn2dStripPlan(rows: usize, strip_rows: usize, min_tail: usize) struct { n_strips: usize, max_rows: usize } {
+    var r0: usize = 0;
+    var n_strips: usize = 0;
+    var max_rows: usize = 0;
+    while (r0 < rows) {
+        const cur = v19Gdn2dStripStep(rows - r0, strip_rows, min_tail);
+        if (cur > max_rows) max_rows = cur;
+        r0 += cur;
+        n_strips += 1;
+    }
+    return .{ .n_strips = n_strips, .max_rows = max_rows };
+}
+
 fn envSlice(name: [*:0]const u8) ?[]const u8 {
     return if (std.c.getenv(name)) |v| std.mem.span(v) else null;
 }
@@ -366,6 +549,114 @@ fn launchStripScan(sc_fn: cuda.Function, stream: cuda.Stream, in: fused.In, st_i
     try cuda.launch.launch(sc_fn, .{ .grid = .{ .x = gdn.nv }, .block = .{ .x = strip_scan_threads }, .shared = strip_scan_smem }, stream, &a);
 }
 
+fn launchStripScanMx8(
+    sc_fn: cuda.Function,
+    stream: cuda.Stream,
+    in: fused.In,
+    st_in: u64,
+    r: c_int,
+    c0: usize,
+    sc: usize,
+    out_q: u64,
+    out_sf: u64,
+    buf_ptr: u64,
+    g63_ptr: u64,
+    out_row_off: usize,
+    pad_total_rows: c_int,
+) !void {
+    var a: cuda.Args = .{};
+    for ([_]u64{ in.proj, st_in, in.state_out }) |v| a.add(v);
+    a.add(r);
+    a.add(@as(c_int, @intCast(c0)));
+    a.add(@as(c_int, @intCast(sc)));
+    a.add(in.norm);
+    a.add(eps);
+    for ([_]u64{ out_q, out_sf, buf_ptr, g63_ptr }) |v| a.add(v);
+    a.add(@as(c_int, @intCast(out_row_off)));
+    a.add(pad_total_rows);
+    try cuda.launch.launch(sc_fn, .{ .grid = .{ .x = gdn.nv }, .block = .{ .x = strip_scan_threads }, .shared = strip_scan_smem }, stream, &a);
+}
+
+fn launchV19G4Prep(
+    prep_fn: cuda.Function,
+    stream: cuda.Stream,
+    p_tile: u64,
+    p_ab: u64,
+    cs_in: u64,
+    conv_g_out: u64,
+    in: fused.In,
+    group_g: usize,
+    strip_r0: usize,
+    strip_rows: usize,
+    sub_c0: usize,
+    sub_chunks: usize,
+    ab_stride: usize,
+    cs_is_global: bool,
+    buf_ptr: u64,
+    g63_ptr: u64,
+    nk: usize,
+) !void {
+    var p: cuda.Args = .{};
+    for ([_]u64{ p_tile, p_ab, cs_in, conv_g_out, in.cw, in.a_log, in.dt }) |v| p.add(v);
+    p.add(@as(c_int, @intCast(group_g)));
+    p.add(@as(c_int, @intCast(strip_r0)));
+    p.add(@as(c_int, @intCast(strip_rows)));
+    p.add(@as(c_int, @intCast(sub_c0)));
+    p.add(@as(c_int, @intCast(sub_chunks)));
+    p.add(@as(c_int, @intCast(ab_stride)));
+    p.add(@as(c_int, if (cs_is_global) 1 else 0));
+    p.add(buf_ptr);
+    p.add(g63_ptr);
+    try cuda.launch.launch(prep_fn, .{
+        .grid = .{ .x = @intCast(sub_chunks), .y = @intCast(nk) },
+        .block = .{ .x = strip_prep_threads },
+        .shared = strip_prep_smem,
+    }, stream, &p);
+}
+
+fn launchV19G4ScanMx8(
+    scan_fn: cuda.Function,
+    stream: cuda.Stream,
+    p_tile: u64,
+    st_in: u64,
+    st_out: u64,
+    group_g: usize,
+    strip_r0: usize,
+    strip_rows: usize,
+    sub_c0: usize,
+    sub_chunks: usize,
+    norm_w: u64,
+    out_q: u64,
+    out_sf: u64,
+    buf_ptr: u64,
+    g63_ptr: u64,
+    pad_total_rows: c_int,
+    conv_g_final: u64,
+    conv_dst_or_proj: u64,
+    conv_dst_stride: c_int,
+    nv: usize,
+) !void {
+    var a: cuda.Args = .{};
+    for ([_]u64{ p_tile, st_in, st_out }) |v| a.add(v);
+    a.add(@as(c_int, @intCast(group_g)));
+    a.add(@as(c_int, @intCast(strip_r0)));
+    a.add(@as(c_int, @intCast(strip_rows)));
+    a.add(@as(c_int, @intCast(sub_c0)));
+    a.add(@as(c_int, @intCast(sub_chunks)));
+    a.add(norm_w);
+    a.add(eps);
+    for ([_]u64{ out_q, out_sf, buf_ptr, g63_ptr }) |v| a.add(v);
+    a.add(pad_total_rows);
+    a.add(conv_g_final);
+    a.add(conv_dst_or_proj);
+    a.add(conv_dst_stride);
+    try cuda.launch.launch(scan_fn, .{
+        .grid = .{ .x = @intCast(nv) },
+        .block = .{ .x = strip_scan_threads },
+        .shared = strip_scan_smem,
+    }, stream, &a);
+}
+
 pub const ThorGdn = struct {
     mod: cuda.Module,
     f: cuda.Function,
@@ -387,6 +678,28 @@ pub const ThorGdn = struct {
     ev_scan: [2]?cuda.Event = .{ null, null },
     strip_chunks: usize = strip_default_chunks,
     skip_xs: bool = false,
+    v17_20sm_mode: u8 = 0,
+    v17_strip_p: bool = false,
+    v17_strip_p_rows: usize = 0,
+    v17_persist_mx8_discardp: ?cuda.Function = null,
+    v17_strip_prep_mx8: ?cuda.Function = null,
+    v17_strip_scan_mx8: ?cuda.Function = null,
+    v18_20sm_pp_mode: u8 = 0,
+    v19_gdn_2d_g4: bool = false,
+    v19_gdn_2d_groups: u8 = 2,
+    v19_g4_strip_rows: usize = v19_g2_default_strip_rows,
+    v19_g4_sub_chunks: usize = 10,
+    v19_g4_overlap: u8 = 1,
+    v19_g4_prep: ?cuda.Function = null,
+    v19_g4_scan_mx8: ?cuda.Function = null,
+    v19_g4_buf: ?cuda.DeviceBuffer = null,
+    v19_in_stream: ?cuda.Stream = null,
+    v19_ev_start: ?cuda.Event = null,
+    v19_ev_prep_done: ?cuda.Event = null,
+    v19_ev_proj: [2]?cuda.Event = .{ null, null },
+    v19_ev_free: [2]?cuda.Event = .{ null, null },
+    v191_prep_opt: bool = false,
+    v191_g2_prep: ?cuda.Function = null,
 
     /// The kernel on compute capability 11.0 unless TF_THOR_GDN=0; null otherwise.
     pub fn load(d: *const cuda.Driver) !?ThorGdn {
@@ -500,6 +813,159 @@ pub const ThorGdn = struct {
                 } else |_| {}
             } else |_| {}
         }
+        const v17_20sm_mode = v17Gdn20SmMode(envSlice(v17_gdn_20sm_env));
+        const v18_20sm_pp_mode = v18Gdn20SmPpMode(envSlice(v18_gdn_20sm_pp_env));
+        const v17_strip_p = v17GdnStripPWanted(envSlice(v17_gdn_strip_p_env));
+        const v17_strip_p_discard = v17_strip_p and v17GdnStripPWanted(envSlice(v17_gdn_strip_p_discard_env));
+        const v17_strip_p_rows = v17StripPRowsFromEnv(envSlice(v17_gdn_strip_p_env), envSlice(v17_gdn_strip_p_rows_env));
+        const v17_chunks: usize = if (envSlice(v17_gdn_strip_chunks_env)) |cs|
+            std.math.clamp(std.fmt.parseInt(usize, cs, 10) catch 8, 1, strip_max_chunks)
+        else
+            8;
+        const v18_pp_chunks: usize = if (envSlice(v18_gdn_pp_chunks_env)) |cs|
+            std.math.clamp(std.fmt.parseInt(usize, cs, 10) catch v18_gdn_pp_default_chunks, 1, strip_max_chunks)
+        else
+            v18_gdn_pp_default_chunks;
+        const eff_chunks: usize = if (v18_20sm_pp_mode != 0)
+            (if (strip_buf != null) @min(v18_pp_chunks, chunks) else v18_pp_chunks)
+        else if (v17_20sm_mode == 2)
+            (if (strip_buf != null) @min(v17_chunks, chunks) else v17_chunks)
+        else
+            chunks;
+        var v17_persist_mx8_discardp: ?cuda.Function = null;
+        var v17_strip_prep_mx8: ?cuda.Function = null;
+        var v17_strip_scan_mx8: ?cuda.Function = null;
+        if (gdn.nv == 32 and v13_pol.persist and !v15_2cta_on and v18_20sm_pp_mode != 0) {
+            const want_pp = (v18_20sm_pp_mode == 1 or v18_20sm_pp_mode == 2);
+            const scan_sym: [:0]const u8 = if (v18_20sm_pp_mode == 2 or v18_20sm_pp_mode == 3)
+                "tf_thor_gdn_v18_strip_scan_mx8_discstrip"
+            else
+                "tf_thor_gdn_v18_strip_scan_mx8";
+            if (mod.function("tf_thor_gdn_v18_strip_prep_tf1")) |sp18| {
+                if (mod.function(scan_sym)) |sc18| {
+                    try sp18.allowDynamicShared(strip_prep_smem);
+                    try sp18.setAttribute(.preferred_shared_memory_carveout, 100);
+                    try sc18.allowDynamicShared(strip_scan_smem);
+                    try sc18.setAttribute(.preferred_shared_memory_carveout, 100);
+                    if (strip_buf == null) {
+                        strip_buf = try cuda.DeviceBuffer.alloc(d, stripScratchBytes(eff_chunks, want_pp));
+                    }
+                    if (want_pp and prep_stream == null) {
+                        prep_stream = try cuda.Stream.init(d, true);
+                        ev_start = try cuda.Event.init(d, false);
+                        for (0..2) |i| {
+                            ev_prep[i] = try cuda.Event.init(d, false);
+                            ev_scan[i] = try cuda.Event.init(d, false);
+                        }
+                    }
+                    v17_strip_prep_mx8 = sp18;
+                    v17_strip_scan_mx8 = sc18;
+                } else |_| {}
+            } else |_| {}
+        }
+        if (gdn.nv == 32 and v13_pol.persist and !v15_2cta_on and v17_strip_scan_mx8 == null and (v17_20sm_mode != 0 or v17_strip_p_discard)) {
+            if (v17_20sm_mode == 2) {
+                const prep_sym: [:0]const u8 = if (v17_strip_p_discard)
+                    "tf_thor_gdn_v17_strip_prep_tf1_discardp"
+                else
+                    "tf_thor_gdn_wy_prep_strip_v32_tf1";
+                const scan_sym: [:0]const u8 = if (v17_strip_p_discard)
+                    "tf_thor_gdn_v17_strip_scan_mx8_discardp"
+                else
+                    "tf_thor_gdn_v17_strip_scan_mx8";
+                if (mod.function(prep_sym)) |sp17| {
+                    if (mod.function(scan_sym)) |sc17| {
+                        try sp17.allowDynamicShared(strip_prep_smem);
+                        try sp17.setAttribute(.preferred_shared_memory_carveout, 100);
+                        try sc17.allowDynamicShared(strip_scan_smem);
+                        try sc17.setAttribute(.preferred_shared_memory_carveout, 100);
+                        if (strip_buf == null) {
+                            strip_buf = try cuda.DeviceBuffer.alloc(d, stripScratchBytes(eff_chunks, false));
+                        }
+                        v17_strip_prep_mx8 = sp17;
+                        v17_strip_scan_mx8 = sc17;
+                    } else |_| {}
+                } else |_| {}
+            }
+            if (v17_20sm_mode == 1) {
+                if (mod.function("tf_thor_gdn_v17_persist_fasttu")) |fp17| {
+                    try fp17.allowDynamicShared(persist_smem);
+                    try fp17.setAttribute(.preferred_shared_memory_carveout, 100);
+                    persist = fp17;
+                } else |_| {}
+                if (!v17_strip_p_discard) {
+                    if (mod.function("tf_thor_gdn_v17_persist_mx8_fasttu")) |fm17| {
+                        try fm17.allowDynamicShared(persist_smem);
+                        try fm17.setAttribute(.preferred_shared_memory_carveout, 100);
+                        persist_mx8 = fm17;
+                    } else |_| {}
+                }
+            }
+            if (v17_strip_p_discard and v17_strip_scan_mx8 == null) {
+                if (mod.function("tf_thor_gdn_v17_persist_mx8_fasttu_discardp")) |fmd| {
+                    try fmd.allowDynamicShared(persist_smem);
+                    try fmd.setAttribute(.preferred_shared_memory_carveout, 100);
+                    v17_persist_mx8_discardp = fmd;
+                } else |_| {}
+            }
+        }
+        const v19_gdn_2d_g4 = v19Gdn2dG4Wanted(envSlice(v19_gdn_2d_g4_env));
+        const v19_gdn_2d_groups = v19Gdn2dGroupsFrom(envSlice(v19_gdn_2d_groups_env));
+        const v19_g4_strip_rows = v19Gdn2dStripRowsFrom(envSlice(v19_gdn_2d_strip_env), v19_gdn_2d_groups);
+        const v19_g4_sub_chunks = v19Gdn2dSubChunksFrom(envSlice(v19_gdn_2d_sub_chunks_env), v19_g4_strip_rows, v19_gdn_2d_groups);
+        const v19_g4_overlap = v19Gdn2dOverlapFrom(envSlice(v19_gdn_2d_overlap_env));
+        const v191_prep_opt = v191GdnPrepOptWanted(envSlice(v191_gdn_prep_opt_env));
+        var v19_g4_prep: ?cuda.Function = null;
+        var v191_g2_prep: ?cuda.Function = null;
+        var v19_g4_scan_mx8: ?cuda.Function = null;
+        var v19_g4_buf: ?cuda.DeviceBuffer = null;
+        var v19_in_stream: ?cuda.Stream = null;
+        var v19_ev_start: ?cuda.Event = null;
+        var v19_ev_prep_done: ?cuda.Event = null;
+        var v19_ev_proj: [2]?cuda.Event = .{ null, null };
+        var v19_ev_free: [2]?cuda.Event = .{ null, null };
+        errdefer {
+            if (v19_in_stream) |*s| s.deinit();
+            if (v19_ev_start) |*e| e.deinit();
+            if (v19_ev_prep_done) |*e| e.deinit();
+            for (&v19_ev_proj) |*e| if (e.*) |*ev| ev.deinit();
+            for (&v19_ev_free) |*e| if (e.*) |*ev| ev.deinit();
+            if (v19_g4_buf) |*b| b.free();
+        }
+        if (v19_gdn_2d_g4 and gdn.nv == 32) {
+            const geom = V19GroupGeom.of(v19_gdn_2d_groups, v19_g4_overlap);
+            const prep_name: [:0]const u8 = if (v19_gdn_2d_groups == 2) "tf_thor_gdn_v19_g2_prep" else "tf_thor_gdn_v19_g4_prep";
+            const scan_name: [:0]const u8 = if (v19_gdn_2d_groups == 2) "tf_thor_gdn_v19_g2_scan_mx8" else "tf_thor_gdn_v19_g4_scan_mx8";
+            if (mod.function(prep_name)) |p19| {
+                if (mod.function(scan_name)) |s19| {
+                    try p19.allowDynamicShared(strip_prep_smem);
+                    try p19.setAttribute(.preferred_shared_memory_carveout, 100);
+                    try s19.allowDynamicShared(strip_scan_smem);
+                    try s19.setAttribute(.preferred_shared_memory_carveout, 100);
+                    v19_g4_buf = try cuda.DeviceBuffer.alloc(d, geom.total_scratch_bytes);
+                    v19_in_stream = try cuda.Stream.init(d, true);
+                    v19_ev_start = try cuda.Event.init(d, false);
+                    v19_ev_prep_done = try cuda.Event.init(d, false);
+                    for (0..2) |i| {
+                        v19_ev_proj[i] = try cuda.Event.init(d, false);
+                        v19_ev_free[i] = try cuda.Event.init(d, false);
+                    }
+                    v19_g4_prep = p19;
+                    v19_g4_scan_mx8 = s19;
+                    if (v19_gdn_2d_groups == 2 and v191_prep_opt) {
+                        if (mod.function("tf_thor_gdn_v191_g2_prep")) |p191| {
+                            try p191.allowDynamicShared(strip_prep_smem);
+                            try p191.setAttribute(.preferred_shared_memory_carveout, 100);
+                            v191_g2_prep = p191;
+                        } else |_| {}
+                    }
+                    std.log.info("thor gdn v19 2D G={d} active: strip={d} sub_chunks={d} overlap={d} scratch={d} KiB (v191 prep_opt={} loaded_p={})", .{
+                        v19_gdn_2d_groups, v19_g4_strip_rows, v19_g4_sub_chunks, v19_g4_overlap, geom.total_scratch_bytes >> 10,
+                        v191_prep_opt, v191_g2_prep != null,
+                    });
+                } else |_| {}
+            } else |_| {}
+        }
         const cuts_on = cutsWanted(envSlice(cuts_env));
         return .{
             .mod = mod,
@@ -520,8 +986,30 @@ pub const ThorGdn = struct {
             .ev_start = ev_start,
             .ev_prep = ev_prep,
             .ev_scan = ev_scan,
-            .strip_chunks = chunks,
+            .strip_chunks = eff_chunks,
             .skip_xs = skip_xs,
+            .v17_20sm_mode = v17_20sm_mode,
+            .v17_strip_p = v17_strip_p,
+            .v17_strip_p_rows = v17_strip_p_rows,
+            .v17_persist_mx8_discardp = v17_persist_mx8_discardp,
+            .v17_strip_prep_mx8 = v17_strip_prep_mx8,
+            .v17_strip_scan_mx8 = v17_strip_scan_mx8,
+            .v18_20sm_pp_mode = v18_20sm_pp_mode,
+            .v19_gdn_2d_g4 = v19_gdn_2d_g4 and v19_g4_prep != null and v19_g4_scan_mx8 != null and v19_g4_buf != null,
+            .v19_gdn_2d_groups = v19_gdn_2d_groups,
+            .v19_g4_strip_rows = v19_g4_strip_rows,
+            .v19_g4_sub_chunks = v19_g4_sub_chunks,
+            .v19_g4_overlap = v19_g4_overlap,
+            .v19_g4_prep = v19_g4_prep,
+            .v19_g4_scan_mx8 = v19_g4_scan_mx8,
+            .v19_g4_buf = v19_g4_buf,
+            .v19_in_stream = v19_in_stream,
+            .v19_ev_start = v19_ev_start,
+            .v19_ev_prep_done = v19_ev_prep_done,
+            .v19_ev_proj = v19_ev_proj,
+            .v19_ev_free = v19_ev_free,
+            .v191_prep_opt = v191_prep_opt,
+            .v191_g2_prep = v191_g2_prep,
         };
     }
 
@@ -531,26 +1019,409 @@ pub const ThorGdn = struct {
         for (&t.ev_prep) |*e| if (e.*) |*ev| ev.deinit();
         for (&t.ev_scan) |*e| if (e.*) |*ev| ev.deinit();
         if (t.strip_buf) |*b| b.free();
+        if (t.v19_in_stream) |*s| s.deinit();
+        if (t.v19_ev_start) |*e| e.deinit();
+        if (t.v19_ev_prep_done) |*e| e.deinit();
+        for (&t.v19_ev_proj) |*e| if (e.*) |*ev| ev.deinit();
+        for (&t.v19_ev_free) |*e| if (e.*) |*ev| ev.deinit();
+        if (t.v19_g4_buf) |*b| b.free();
         t.mod.unload();
     }
 
     /// True when a fused 32-elem MXFP8 output epilogue kernel is loaded (zero BF16 gout round-trip).
     pub fn supportsMx8(t: ThorGdn) bool {
-        return t.persist_mx8 != null;
+        return t.persist_mx8 != null or t.v17_persist_mx8_discardp != null or
+            (t.v17_strip_prep_mx8 != null and t.v17_strip_scan_mx8 != null and t.strip_buf != null);
     }
 
-    /// Fused MXFP8 GDN dispatch (V13-F2 persistent 16-CTA).
-    pub fn launchMx8(t: ThorGdn, stream: cuda.Stream, in: fused.In, rows: usize, out_q: u64, out_sf: u64) !void {
+    /// Combiner hook: target L2-resident macro-strip height (default 512 rows = 12.06 MiB P_strip << 32 MiB L2)
+    /// when `TF_THOR_V17_GDN_STRIP_P=1`, or 0 when disabled.
+    pub fn v17StripPRows(t: ThorGdn) usize {
+        return t.v17_strip_p_rows;
+    }
+
+    fn launchMx8At(
+        t: ThorGdn,
+        stream: cuda.Stream,
+        in: fused.In,
+        rows: usize,
+        out_q: u64,
+        out_sf: u64,
+        out_row_off: usize,
+        pad_total_rows: c_int,
+    ) !void {
         const r: c_int = @intCast(rows);
+        if (t.v17_strip_prep_mx8) |sp| if (t.v17_strip_scan_mx8) |sc| if (t.strip_buf) |sb| {
+            const nc = (rows + 63) / 64;
+            const g63_off = t.strip_chunks * strip_nv * strip_slot_bytes;
+            if ((t.v18_20sm_pp_mode == 1 or t.v18_20sm_pp_mode == 2) and t.prep_stream != null and t.ev_start != null and
+                t.ev_prep[0] != null and t.ev_prep[1] != null and t.ev_scan[0] != null and t.ev_scan[1] != null and
+                nc > t.strip_chunks)
+            {
+                const pstream = t.prep_stream.?;
+                const ev_start = t.ev_start.?;
+                const ev_prep = [2]cuda.Event{ t.ev_prep[0].?, t.ev_prep[1].? };
+                const ev_scan = [2]cuda.Event{ t.ev_scan[0].?, t.ev_scan[1].? };
+                const n_strips = (nc + t.strip_chunks - 1) / t.strip_chunks;
+                const slot_stride = stripPingSlotBytes(t.strip_chunks);
+
+                // V18 True 20/20-SM 2-stream ping-pong: prep_stream fills slot[next] across idle SM slots
+                // while main stream runs 32-CTA 2-CTA/SM tc_scan_strip_v18 on slot[cur]! Fork-join safe.
+                try ev_start.record(stream);
+                try pstream.wait(ev_start);
+                try launchStripPrep(sp, pstream, in, r, 0, @min(t.strip_chunks, nc), sb.ptr, sb.ptr + g63_off);
+                try ev_prep[0].record(pstream);
+
+                var s: usize = 0;
+                while (s < n_strips) : (s += 1) {
+                    const cur = s & 1;
+                    const next = (s + 1) & 1;
+                    if (s + 1 < n_strips) {
+                        if (s >= 1) try pstream.wait(ev_scan[next]);
+                        const next_c0 = (s + 1) * t.strip_chunks;
+                        const next_sc = @min(t.strip_chunks, nc - next_c0);
+                        const next_base = sb.ptr + next * slot_stride;
+                        try launchStripPrep(sp, pstream, in, r, next_c0, next_sc, next_base, next_base + g63_off);
+                        try ev_prep[next].record(pstream);
+                    }
+                    try stream.wait(ev_prep[cur]);
+                    const cur_c0 = s * t.strip_chunks;
+                    const cur_sc = @min(t.strip_chunks, nc - cur_c0);
+                    const cur_base = sb.ptr + cur * slot_stride;
+                    const st_in: u64 = if (s == 0) in.state else in.state_out;
+                    const eff_pad: c_int = if (cur_c0 + cur_sc >= nc) pad_total_rows else 0;
+                    try launchStripScanMx8(sc, stream, in, st_in, r, cur_c0, cur_sc, out_q, out_sf, cur_base, cur_base + g63_off, out_row_off, eff_pad);
+                    if (s + 2 < n_strips) try ev_scan[cur].record(stream);
+                }
+                return;
+            }
+            var c0: usize = 0;
+            while (c0 < nc) : (c0 += t.strip_chunks) {
+                const cur_sc: usize = @min(t.strip_chunks, nc - c0);
+                try launchStripPrep(sp, stream, in, r, c0, cur_sc, sb.ptr, sb.ptr + g63_off);
+                const st_in: u64 = if (c0 == 0) in.state else in.state_out;
+                const eff_pad: c_int = if (c0 + cur_sc >= nc) pad_total_rows else 0;
+                try launchStripScanMx8(sc, stream, in, st_in, r, c0, cur_sc, out_q, out_sf, sb.ptr, sb.ptr + g63_off, out_row_off, eff_pad);
+            }
+            return;
+        };
+        if (t.v17_persist_mx8_discardp) |fmd| {
+            var a: cuda.Args = .{};
+            for ([_]u64{ in.proj, in.conv, in.cw, in.a_log, in.dt, in.state, in.state_out }) |v| a.add(v);
+            a.add(r);
+            a.add(in.norm);
+            a.add(eps);
+            a.add(out_q);
+            a.add(out_sf);
+            a.add(@as(c_int, @intCast(out_row_off)));
+            a.add(pad_total_rows);
+            try cuda.launch.launch(fmd, .{ .grid = .{ .x = t.persist_grid }, .block = .{ .x = t.persist_block }, .shared = t.persist_shared }, stream, &a);
+            return;
+        }
         const fm = t.persist_mx8 orelse return error.MissingThorGdnMx8;
+        const sf_row_stride: usize = gdn.value_dim / 32;
         var a: cuda.Args = .{};
         for ([_]u64{ in.proj, in.conv, in.cw, in.a_log, in.dt, in.state, in.state_out }) |v| a.add(v);
         a.add(r);
         a.add(in.norm);
         a.add(eps);
-        a.add(out_q);
-        a.add(out_sf);
+        a.add(out_q + out_row_off * gdn.value_dim);
+        a.add(out_sf + out_row_off * sf_row_stride);
         try cuda.launch.launch(fm, .{ .grid = .{ .x = t.persist_grid }, .block = .{ .x = t.persist_block }, .shared = t.persist_shared }, stream, &a);
+    }
+
+    /// True when V19 2D `(G=4 x S=1,280)` L2-resident GDN pipeline is loaded and opted in (`TF_THOR_V19_GDN_2D_G4=1`).
+    pub fn v19Gdn2dG4Enabled(t: ThorGdn) bool {
+        return t.v19_gdn_2d_g4 and t.v19_g4_prep != null and t.v19_g4_scan_mx8 != null and t.v19_g4_buf != null;
+    }
+
+    /// V19 Strike #2 clean entry point (for Combiner `cuda_batch.zig::tryV19Gdn2dG4` AND local E2E testing):
+    /// Executes the full 2D `(G=4 Head-Groups outer x S=1,280 Rows inner)` L2-resident lossless GDN pipeline:
+    ///   1. Acquire/quantize `X_in` ONCE (reusing upstream `PrequantPool` Bank 0, disjoint from MXFP8 `out_q/out_sf` Bank 1).
+    ///   2. Run `W_ab` (`[rows, ab.n]`) ONCE into `in.proj + p_ab_off`.
+    ///   3. Outer `g = 0..3` (pinning `W_qkvz[g]` `3.38 MiB` in L2 -> `1.000x` read), inner `s = 0..n_strips-1`:
+    ///      `in_proj(g, s)` (`nvjet` 2CTA -> `7.50 MiB` `P_tile` in L2)
+    ///      -> `wy_prep_g4_exact` (`TF32_1TERM=false`, `+0.000` dNLL, discards Q/K/V, saves 3-row `conv_g`)
+    ///      -> `tc_scan_g4_mx8` (`8` heads on `4` SMs overlapped w/ `in_proj(g, s+1)` on `16` SMs, discards `Z` & `strip_buf`!).
+    /// When `compat_tail_to_proj == false` (Combiner), updates `in.conv` directly (caller skips `shiftWindow`).
+    /// When `compat_tail_to_proj == true` (local test hook), writes final 3 conv rows into `in.proj + (rows-3)*12352*2`.
+    pub fn runGdn2dG4(
+        t: ThorGdn,
+        tl: *cuda.thor_lane.Thor,
+        stream: cuda.Stream,
+        x: u64,
+        x_ldx: usize,
+        proj_w: cuda.qmmf.Weight,
+        in: fused.In,
+        rows: usize,
+        out_q: u64,
+        out_sf: u64,
+        compat_tail_to_proj: bool,
+    ) !bool {
+        if (!t.v19Gdn2dG4Enabled() or rows < 256 or x_ldx != 2048 or !in.heads.eql(.full)) return false;
+        const base_prep_fn = t.v19_g4_prep orelse return false;
+        const scan_fn = t.v19_g4_scan_mx8 orelse return false;
+        const sb = t.v19_g4_buf orelse return false;
+        const split = tl.getGdn2dSplit(proj_w) orelse (try tl.prepareGdn2dSplit(stream, proj_w)) orelse return false;
+        if (split.groups != t.v19_gdn_2d_groups) return false;
+
+        const geom = V19GroupGeom.of(t.v19_gdn_2d_groups, t.v19_g4_overlap);
+        const prep_fn = if (t.v191_prep_opt and geom.groups == 2 and t.v191_g2_prep != null) t.v191_g2_prep.? else base_prep_fn;
+        const min_tail = @max(tl.min_rows, cuda.thor_lane.strip_min_rows);
+        const strip_rows = t.v19_g4_strip_rows;
+        const plan = v19Gdn2dStripPlan(rows, strip_rows, min_tail);
+        if (plan.n_strips == 0 or plan.max_rows < 64) return false;
+
+        const tile_slot_bytes: usize = plan.max_rows * geom.pw * 2; // exact multiple of 256 B (3072/6144 * 2)
+        const total_tiles: usize = geom.groups * plan.n_strips;
+        const can_overlap = t.v19_g4_overlap != 0 and total_tiles >= 2 and
+            t.v19_in_stream != null and t.v19_ev_start != null and t.v19_ev_prep_done != null and
+            t.v19_ev_proj[0] != null and t.v19_ev_proj[1] != null and
+            t.v19_ev_free[0] != null and t.v19_ev_free[1] != null;
+        const p_slots: usize = if (can_overlap) 2 else 1;
+        const p_ab_off: usize = p_slots * tile_slot_bytes;
+        const p_ab_bytes: usize = rows * split.ab.n * 2;
+        const tail_reserve: usize = if (compat_tail_to_proj) 3 * gdn.proj_width * 2 else 0;
+        const total_proj_bytes: usize = rows * gdn.proj_width * 2;
+        if (tail_reserve >= total_proj_bytes or p_ab_off + p_ab_bytes > total_proj_bytes - tail_reserve) return false;
+
+        const out_lay = cuda.thor_lane.Mx8Layout.actOnly(rows, gdn.value_dim);
+        const inp = (try tl.acquireSplitInput(stream, x, x_ldx, rows, 2048, split.kind, out_q, out_lay.total)) orelse return false;
+
+        const p_tile0: u64 = in.proj;
+        const p_tile1: u64 = in.proj + tile_slot_bytes;
+        const p_ab: u64 = in.proj + p_ab_off;
+        const buf_ptr0: u64 = sb.ptr;
+        const g63_ptr0: u64 = sb.ptr + geom.slot_buf_bytes;
+        const buf_ptr1: u64 = sb.ptr + geom.slot_stride;
+        const g63_ptr1: u64 = buf_ptr1 + geom.slot_buf_bytes;
+        const conv_g = [4]u64{
+            sb.ptr + geom.conv_base_off,
+            sb.ptr + geom.conv_base_off + geom.conv_slot_bytes,
+            sb.ptr + geom.conv_base_off + 2 * geom.conv_slot_bytes,
+            sb.ptr + geom.conv_base_off + 3 * geom.conv_slot_bytes,
+        };
+        const conv_dst: u64 = if (compat_tail_to_proj) (in.proj + (rows - (gdn.taps - 1)) * gdn.proj_width * 2) else in.conv;
+        const conv_dst_stride: c_int = if (compat_tail_to_proj) @intCast(gdn.proj_width) else @intCast(gdn.conv_dim);
+        const sub_c_cap: usize = t.v19_g4_sub_chunks;
+
+        // 1. Compute `P_ab` (`[rows, ab.n]`, `b[0..31] | a[0..31]`) ONCE on `stream`.
+        try tl.runGdn2dAb(stream, split, inp, p_ab);
+
+        // Precompute strip (r0, cur) table on stack (max 256 strips covers up to 65K @ S=256 / 131K @ S=512 / 327K @ S=1280!).
+        var strip_r0_tbl: [256]usize = undefined;
+        var strip_cur_tbl: [256]usize = undefined;
+        if (plan.n_strips > strip_r0_tbl.len) return false;
+        {
+            var off: usize = 0;
+            for (0..plan.n_strips) |si| {
+                const cur = v19Gdn2dStripStep(rows - off, strip_rows, min_tail);
+                strip_r0_tbl[si] = off;
+                strip_cur_tbl[si] = cur;
+                off += cur;
+            }
+        }
+
+        if (!can_overlap) {
+            // Single-stream serial mode (`TF_THOR_V19_GDN_2D_OVERLAP=0` or single-tile): 1x P_tile, zero side-stream sync.
+            defer tl.unpinL2(stream);
+            for (0..geom.groups) |g| {
+                _ = tl.pinSubWeightL2(stream, split.qkvz[g], 1.0);
+                for (0..plan.n_strips) |si| {
+                    const r0 = strip_r0_tbl[si];
+                    const cur = strip_cur_tbl[si];
+                    try tl.runGdn2dGroupStrip(stream, split, g, inp, r0, cur, p_tile0);
+                    const nc_strip = (cur + 63) / 64;
+                    const cs_in: u64 = if (si == 0) in.conv else conv_g[si & 1];
+                    const conv_out: u64 = conv_g[(si + 1) & 1];
+                    var sub_c0: usize = 0;
+                    while (sub_c0 < nc_strip) {
+                        const sub_sc = @min(sub_c_cap, nc_strip - sub_c0);
+                        const is_final_sub = (sub_c0 + sub_sc >= nc_strip);
+                        const is_final_strip = (si + 1 == plan.n_strips);
+                        try launchV19G4Prep(
+                            prep_fn, stream, p_tile0, p_ab, cs_in, if (is_final_sub) conv_out else 0,
+                            in, g, r0, cur, sub_c0, sub_sc, split.ab.n, si == 0, buf_ptr0, g63_ptr0, geom.nk,
+                        );
+                        const st_in: u64 = if (si == 0 and sub_c0 == 0) in.state else in.state_out;
+                        try launchV19G4ScanMx8(
+                            scan_fn, stream, p_tile0, st_in, in.state_out, g, r0, cur, sub_c0, sub_sc,
+                            in.norm, out_q, out_sf, buf_ptr0, g63_ptr0,
+                            if (is_final_strip and is_final_sub) @intCast(rows) else 0,
+                            if (is_final_strip and is_final_sub) conv_out else 0,
+                            if (is_final_strip and is_final_sub) conv_dst else 0,
+                            if (is_final_strip and is_final_sub) conv_dst_stride else 0,
+                            geom.nv,
+                        );
+                        sub_c0 += sub_sc;
+                    }
+                }
+            }
+            return true;
+        }
+
+        const in_stream = t.v19_in_stream.?;
+        const ev_start = t.v19_ev_start.?;
+        const ev_prep_done = t.v19_ev_prep_done.?;
+        const ev_proj = [2]cuda.Event{ t.v19_ev_proj[0].?, t.v19_ev_proj[1].? };
+        const ev_free = [2]cuda.Event{ t.v19_ev_free[0].?, t.v19_ev_free[1].? };
+        const p_tiles = [2]u64{ p_tile0, p_tile1 };
+        defer tl.unpinL2(in_stream);
+
+        // OVERLAP=3: True 2-Stream Producer-Consumer Pipeline (`in_proj(next) + wy_prep(next) || tc_scan(cur)`)!
+        // `in_stream` runs `in_proj + prep` back-to-back into double-buffered `(P_tile[slot], strip_buf[slot])`
+        // across idle SMs (12/20 for G=2, 16/20 for G=4) while `stream` runs `tc_scan` continuously with zero prep bubbles!
+        const max_nc_strip = (plan.max_rows + 63) / 64;
+        if (t.v19_g4_overlap == 3 and geom.n_buf_slots >= 2 and max_nc_strip <= geom.max_sub_chunks) {
+            const sb_bufs = [2]u64{ buf_ptr0, buf_ptr1 };
+            const sb_g63s = [2]u64{ g63_ptr0, g63_ptr1 };
+
+            try ev_start.record(stream);
+            try in_stream.wait(ev_start);
+            _ = tl.pinSubWeightL2(in_stream, split.qkvz[0], 1.0);
+            try tl.runGdn2dGroupStrip(in_stream, split, 0, inp, strip_r0_tbl[0], strip_cur_tbl[0], p_tiles[0]);
+            const nc0 = (strip_cur_tbl[0] + 63) / 64;
+            try launchV19G4Prep(
+                prep_fn, in_stream, p_tiles[0], p_ab, in.conv, conv_g[0],
+                in, 0, strip_r0_tbl[0], strip_cur_tbl[0], 0, nc0, split.ab.n, true, sb_bufs[0], sb_g63s[0], geom.nk,
+            );
+            try ev_proj[0].record(in_stream);
+
+            var idx: usize = 0;
+            while (idx < total_tiles) : (idx += 1) {
+                const cur_slot = idx & 1;
+                const next_slot = (idx + 1) & 1;
+                const g = idx / plan.n_strips;
+                const si = idx % plan.n_strips;
+                const r0 = strip_r0_tbl[si];
+                const cur = strip_cur_tbl[si];
+                const nc_strip = (cur + 63) / 64;
+                const is_final_strip = (si + 1 == plan.n_strips);
+
+                if (idx + 1 < total_tiles) {
+                    if (idx >= 1) try in_stream.wait(ev_free[next_slot]);
+                    const next_g = (idx + 1) / plan.n_strips;
+                    const next_si = (idx + 1) % plan.n_strips;
+                    const next_r0 = strip_r0_tbl[next_si];
+                    const next_cur = strip_cur_tbl[next_si];
+                    const next_nc = (next_cur + 63) / 64;
+                    if (next_g != g) _ = tl.pinSubWeightL2(in_stream, split.qkvz[next_g], 1.0);
+                    try tl.runGdn2dGroupStrip(in_stream, split, next_g, inp, next_r0, next_cur, p_tiles[next_slot]);
+                    const next_cs_in: u64 = if (next_si == 0) in.conv else conv_g[idx & 3];
+                    try launchV19G4Prep(
+                        prep_fn, in_stream, p_tiles[next_slot], p_ab, next_cs_in, conv_g[(idx + 1) & 3],
+                        in, next_g, next_r0, next_cur, 0, next_nc, split.ab.n, next_si == 0,
+                        sb_bufs[next_slot], sb_g63s[next_slot], geom.nk,
+                    );
+                    try ev_proj[next_slot].record(in_stream);
+                }
+
+                try stream.wait(ev_proj[cur_slot]);
+                const st_in: u64 = if (si == 0) in.state else in.state_out;
+                try launchV19G4ScanMx8(
+                    scan_fn, stream, p_tiles[cur_slot], st_in, in.state_out, g, r0, cur, 0, nc_strip,
+                    in.norm, out_q, out_sf, sb_bufs[cur_slot], sb_g63s[cur_slot],
+                    if (is_final_strip) @intCast(rows) else 0,
+                    if (is_final_strip) conv_g[idx & 3] else 0,
+                    if (is_final_strip) conv_dst else 0,
+                    if (is_final_strip) conv_dst_stride else 0,
+                    geom.nv,
+                );
+                if (idx + 2 < total_tiles) try ev_free[cur_slot].record(stream);
+            }
+            return true;
+        }
+
+        // OVERLAP=1/2: 2-Stream Double-Buffered P_tile Schedule (`in_proj(next) || tc_scan(cur)`, 1-slot strip_buf).
+        try ev_start.record(stream);
+        try in_stream.wait(ev_start);
+        _ = tl.pinSubWeightL2(in_stream, split.qkvz[0], 1.0);
+        try tl.runGdn2dGroupStrip(in_stream, split, 0, inp, strip_r0_tbl[0], strip_cur_tbl[0], p_tiles[0]);
+        try ev_proj[0].record(in_stream);
+
+        var idx: usize = 0;
+        while (idx < total_tiles) : (idx += 1) {
+            const cur_slot = idx & 1;
+            const next_slot = (idx + 1) & 1;
+            const g = idx / plan.n_strips;
+            const si = idx % plan.n_strips;
+            const r0 = strip_r0_tbl[si];
+            const cur = strip_cur_tbl[si];
+            const nc_strip = (cur + 63) / 64;
+            const cs_in: u64 = if (si == 0) in.conv else conv_g[si & 1];
+            const conv_out: u64 = conv_g[(si + 1) & 1];
+            const is_final_strip = (si + 1 == plan.n_strips);
+
+            try stream.wait(ev_proj[cur_slot]);
+
+            var launched_next = false;
+            var sub_c0: usize = 0;
+            while (sub_c0 < nc_strip) {
+                const sub_sc = @min(sub_c_cap, nc_strip - sub_c0);
+                const is_first_sub = (sub_c0 == 0);
+                const is_final_sub = (sub_c0 + sub_sc >= nc_strip);
+                try launchV19G4Prep(
+                    prep_fn, stream, p_tiles[cur_slot], p_ab, cs_in, if (is_final_sub) conv_out else 0,
+                    in, g, r0, cur, sub_c0, sub_sc, split.ab.n, si == 0, buf_ptr0, g63_ptr0, geom.nk,
+                );
+                const fire_now = (idx + 1 < total_tiles) and !launched_next and
+                    ((t.v19_g4_overlap != 2 and is_first_sub) or (t.v19_g4_overlap == 2 and is_final_sub));
+                if (fire_now) {
+                    launched_next = true;
+                    try ev_prep_done.record(stream);
+                    try in_stream.wait(ev_prep_done);
+                    if (idx >= 1) try in_stream.wait(ev_free[next_slot]);
+                    const next_g = (idx + 1) / plan.n_strips;
+                    const next_si = (idx + 1) % plan.n_strips;
+                    if (next_g != g) _ = tl.pinSubWeightL2(in_stream, split.qkvz[next_g], 1.0);
+                    try tl.runGdn2dGroupStrip(in_stream, split, next_g, inp, strip_r0_tbl[next_si], strip_cur_tbl[next_si], p_tiles[next_slot]);
+                    try ev_proj[next_slot].record(in_stream);
+                }
+                const st_in: u64 = if (si == 0 and sub_c0 == 0) in.state else in.state_out;
+                try launchV19G4ScanMx8(
+                    scan_fn, stream, p_tiles[cur_slot], st_in, in.state_out, g, r0, cur, sub_c0, sub_sc,
+                    in.norm, out_q, out_sf, buf_ptr0, g63_ptr0,
+                    if (is_final_strip and is_final_sub) @intCast(rows) else 0,
+                    if (is_final_strip and is_final_sub) conv_out else 0,
+                    if (is_final_strip and is_final_sub) conv_dst else 0,
+                    if (is_final_strip and is_final_sub) conv_dst_stride else 0,
+                    geom.nv,
+                );
+                sub_c0 += sub_sc;
+            }
+            if (idx + 2 < total_tiles) try ev_free[cur_slot].record(stream);
+        }
+        return true;
+    }
+
+    /// Fused MXFP8 GDN dispatch (V13-F2 persistent 16-CTA, V17/V18 20/20-SM, or opt-in V19 2D G=4 local hook).
+    pub fn launchMx8(t: ThorGdn, stream: cuda.Stream, in: fused.In, rows: usize, out_q: u64, out_sf: u64) !void {
+        if (t.v19Gdn2dG4Enabled()) {
+            if (cuda.thor_lane.takePendingGdn2dGlobal(stream, in.proj, rows)) |h| {
+                if (try t.runGdn2dG4(h.thor, stream, h.x, h.ldx, h.w, in, rows, out_q, out_sf, true)) return;
+                // Fail-closed fallback: materialize full `in_proj` if 2D G=4 declined (e.g. tiny rows < 256).
+                try h.thor.runDirectNoHook(stream, h.x, h.ldx, rows, h.w, in.proj, .bf16);
+            }
+        }
+        return t.launchMx8At(stream, in, rows, out_q, out_sf, 0, -1);
+    }
+
+    /// Combiner hook for L2-resident S=512 `in_proj -> GDN` macro-strip pipeline (`TF_THOR_V17_GDN_STRIP_P=1`):
+    /// consumes a strip of `strip_rows` in `in.proj` (128B aligned), discards dead P lines from L2 immediately on read,
+    /// and writes directly into full `(out_q, out_sf)` at 128-row-aligned `out_row_off` (padding `out_sf` only on the final strip).
+    pub fn launchMx8Strip(
+        t: ThorGdn,
+        stream: cuda.Stream,
+        in: fused.In,
+        strip_rows: usize,
+        out_row_off: usize,
+        total_rows: usize,
+        out_q: u64,
+        out_sf: u64,
+    ) !void {
+        if ((out_row_off & 127) != 0) return error.UnexpectedTensor;
+        const pad_total: c_int = if (out_row_off + strip_rows >= total_rows) @intCast(total_rows) else 0;
+        return t.launchMx8At(stream, in, strip_rows, out_q, out_sf, out_row_off, pad_total);
     }
 
     /// fn_gdn_fused's launch (cuda_gdn_fused.launch) on tcgen05: out and xs, the state from in.state to in.state_out;
@@ -1276,4 +2147,47 @@ test "V13-F4/F2 mock-driver launchCuts and launchCutsMx8 enforce FP16-S cut conv
     try std.testing.expectEqual(@as(usize, 2), mx8_calls); // [0..8192) and [8192..16256)
     try std.testing.expectEqual(@as(usize, 3), conv_memcpys); // 3 rows into conv_tmp for row 16256
     try std.testing.expectEqual(@as(usize, 2), f32_to_f16_calls); // cut0_state + cut1_state
+}
+
+test "V19 2D G=4 env defaults OFF and strip planner aligns 32K/64K/3072/odd lengths" {
+    try std.testing.expect(!v19Gdn2dG4Wanted(null));
+    try std.testing.expect(!v19Gdn2dG4Wanted("0"));
+    try std.testing.expect(v19Gdn2dG4Wanted("1"));
+    try std.testing.expectEqual(@as(u8, 2), v19Gdn2dGroupsFrom(null));
+    try std.testing.expectEqual(@as(u8, 4), v19Gdn2dGroupsFrom("4"));
+    try std.testing.expectEqual(@as(usize, 1280), v19Gdn2dStripRowsFrom(null, 4));
+    try std.testing.expectEqual(@as(usize, 640), v19Gdn2dStripRowsFrom(null, 2));
+    try std.testing.expectEqual(@as(usize, 20), v19Gdn2dSubChunksFrom(null, 1280, 4));
+    try std.testing.expectEqual(@as(usize, 10), v19Gdn2dSubChunksFrom(null, 640, 2));
+    try std.testing.expectEqual(@as(u8, 1), v19Gdn2dOverlapFrom(null));
+    try std.testing.expectEqual(@as(u8, 3), v19Gdn2dOverlapFrom("3"));
+    const g2_ov3 = V19GroupGeom.of(2, 3);
+    try std.testing.expectEqual(@as(usize, 2), g2_ov3.groups);
+    try std.testing.expectEqual(@as(usize, 6144), g2_ov3.pw);
+    try std.testing.expectEqual(@as(usize, 2), g2_ov3.n_buf_slots);
+    // 32K = 25 * 1280 + 768 (26 strips, max 1280)
+    const p32 = v19Gdn2dStripPlan(32768, 1280, 256);
+    try std.testing.expectEqual(@as(usize, 26), p32.n_strips);
+    try std.testing.expectEqual(@as(usize, 1280), p32.max_rows);
+    // 64K = 51 * 1280 + 256 (52 strips, max 1280)
+    const p64 = v19Gdn2dStripPlan(65536, 1280, 256);
+    try std.testing.expectEqual(@as(usize, 52), p64.n_strips);
+    try std.testing.expectEqual(@as(usize, 1280), p64.max_rows);
+    // Odd tail (< 256) absorbed into final strip: 32123 = 24*1280 + 1403 (25 strips, max 1403)
+    const podd = v19Gdn2dStripPlan(32123, 1280, 256);
+    try std.testing.expectEqual(@as(usize, 25), podd.n_strips);
+    try std.testing.expectEqual(@as(usize, 1403), podd.max_rows);
+    // Memcheck 3072 = 1280 + 1280 + 512 (3 strips)
+    const pm = v19Gdn2dStripPlan(3072, 1280, 256);
+    try std.testing.expectEqual(@as(usize, 3), pm.n_strips);
+    try std.testing.expectEqual(@as(usize, 1280), pm.max_rows);
+}
+
+test "V19.1 GDN prep_opt env flag defaults OFF" {
+    try std.testing.expect(!v191GdnPrepOptWanted(null));
+    try std.testing.expect(!v191GdnPrepOptWanted("0"));
+    try std.testing.expect(!v191GdnPrepOptWanted("false"));
+    try std.testing.expect(v191GdnPrepOptWanted("1"));
+    try std.testing.expect(v191GdnPrepOptWanted("true"));
+    try std.testing.expect(v191GdnPrepOptWanted("on"));
 }

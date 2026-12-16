@@ -52,9 +52,13 @@ pub const Out = struct {
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, is_chat: bool) void {
     const startup_at = @import("core").startup_receipt.offset();
     var cx: Cx = .{ .a = a };
-    const body = http_body.readJsonMax(conn, &cx, @import("audio.zig").bodyLimit(srv.info)) catch {
-        const err = errorBody(a, &cx, if (is_chat) "messages" else "prompt") catch return;
-        return routes.sendValue(conn, a, cx.status(), wrapError(a, err) catch return);
+    const body = blk: {
+        _ = srv.admit_pending.fetchAdd(1, .acq_rel);
+        defer _ = srv.admit_pending.fetchSub(1, .acq_rel);
+        break :blk http_body.readJsonMax(conn, &cx, @import("audio.zig").bodyLimit(srv.info)) catch {
+            const err = errorBody(a, &cx, if (is_chat) "messages" else "prompt") catch return;
+            return routes.sendValue(conn, a, cx.status(), wrapError(a, err) catch return);
+        };
     };
     if (@import("auth_scope.zig").witnessDenial(conn.key_scopes, body)) |why| return @import("auth_scope_reply.zig").deny(conn, false, why);
     var client: ClientOut = .{ .conn = conn, .a = a, .startup_at = startup_at };
@@ -202,12 +206,16 @@ pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool,
     defer trace.finish();
     const observed = trace.out();
     if (trace.begin(raw, is_chat, gone.conn.key_label orelse "")) return trace.refuse(id);
-    var p = plan(srv, &cx, is_chat, raw, format, client_thinking) catch |e| {
-        if (e == error.OutOfMemory) cx.message = "out of memory";
-        logRefused(id, cx.message);
-        const body = errorBody(a, &cx, field) catch return;
-        observed.vt.reply(observed.ctx, cx.status(), wrapError(a, body) catch return);
-        return;
+    var p = blk: {
+        _ = srv.admit_pending.fetchAdd(1, .acq_rel);
+        defer _ = srv.admit_pending.fetchSub(1, .acq_rel);
+        break :blk plan(srv, &cx, is_chat, raw, format, client_thinking) catch |e| {
+            if (e == error.OutOfMemory) cx.message = "out of memory";
+            logRefused(id, cx.message);
+            const body = errorBody(a, &cx, field) catch return;
+            observed.vt.reply(observed.ctx, cx.status(), wrapError(a, body) catch return);
+            return;
+        };
     };
     var usage = @import("slide_usage_stream.zig").Scope.init(srv);
     defer usage.deinit();

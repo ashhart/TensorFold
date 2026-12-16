@@ -73,6 +73,56 @@ pub fn sharedCaptureAfter(rows: u32, lanes: u32, v16_drain_on: bool) u8 {
     return if (isDrainCanonicalBucket(rows, lanes)) 2 else v16_transient_capture_after;
 }
 
+/// V18: Split `SharedKey` graph at `ple_layer` (`shared_pre` = Embed+L0 ~31 nodes/~35us launch -> ~2.2ms GPU;
+/// `shared_post` = L1..L39+Head ~1,239 nodes/~1.38ms CPU launch 100% hidden behind Layer 0 on GPU!).
+/// Strictly default OFF (`0`) = exact V17 monolithic `shared` graph; `+0.000000` bit-exact kernel order.
+pub const v18_shared_graph_split_env = "TF_THOR_V18_SHARED_GRAPH_SPLIT";
+
+pub fn v18SharedGraphSplitEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    const t = std.mem.trim(u8, s, " \t\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
+pub fn v18SharedGraphSplitEnabled() bool {
+    const v = if (std.c.getenv(v18_shared_graph_split_env)) |p| std.mem.span(p) else null;
+    return v18SharedGraphSplitEnabledFor(v);
+}
+
+/// V18: Defer solo (`B=1`) `Key` graph capture for sequences that already participated in a multi-lane
+/// `SharedKey` pass (drain-tail stragglers with only a few rounds left!), avoiding `4 x 10 ms` wasted
+/// `cuGraphInstantiateWithFlags` churn while leaving pure solo C1/Voice streams untouched (`capture_after=1`).
+/// Default `0` = OFF (exact V17); value in `2..32` sets `capture_after` for drain-tail solo stragglers.
+pub const v18_drain_solo_capture_env = "TF_THOR_V18_DRAIN_SOLO_CAPTURE";
+/// V19.1: Include paged vs contiguous (`pg.pt != 0`) in `Key.shape` so mixed solo/drain transitions
+/// never trigger `CUDA_ERROR_GRAPH_EXEC_UPDATE_FAILURE` (error 910) + ~15 ms re-instantiation.
+pub const v191_key_shape_fix_env = "TF_THOR_V191_KEY_SHAPE_FIX";
+pub fn v191KeyShapeFixEnabledFor(v: ?[]const u8) bool {
+    const str = v orelse return false;
+    const t = std.mem.trim(u8, str, " \t\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+pub fn v191KeyShapeFixEnabled() bool {
+    const v = if (std.c.getenv(v191_key_shape_fix_env)) |p| std.mem.span(p) else null;
+    return v191KeyShapeFixEnabledFor(v);
+}
+
+pub fn v18DrainSoloCaptureFor(v: ?[]const u8) u8 {
+    const s = v orelse return 0;
+    const t = std.mem.trim(u8, s, " \t\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) {
+        return 0;
+    }
+    const n = std.fmt.parseInt(u8, t, 10) catch return 0;
+    if (n < 2) return 0;
+    return @min(n, 32);
+}
+
+pub fn v18DrainSoloCapture() u8 {
+    const v = if (std.c.getenv(v18_drain_solo_capture_env)) |p| std.mem.span(p) else null;
+    return v18DrainSoloCaptureFor(v);
+}
+
 /// V16.5: Cap `SharedKey` CUDA graph capture/replay at total verify/decode rows `M <= max_m`
 /// (`TF_THOR_V165_SHARED_GRAPH_MAX_M=<u32>`, default `0` = unlimited / exact V16.4).
 /// When `> 0` and `rows > max_m` (e.g. `127` skips `SharedKey` graphs at `M >= 128` where `cuGraphLaunch`
@@ -232,6 +282,14 @@ pub const Key = struct {
         }
         h.fixed(hooks.head_k);
         h.fixed(@intFromBool(s.part_zero));
+        if (v191KeyShapeFixEnabled()) {
+            const S = switch (@typeInfo(@TypeOf(seq))) {
+                .pointer => |p| p.child,
+                else => @TypeOf(seq),
+            };
+            const pg = if (@hasField(S, "pg")) seq.pg else seq.pg();
+            h.fixed(@intFromBool(pg.pt != 0));
+        }
         return .{ .rows = @intCast(rows), .shape = h.shape.final(), .moving = h.moving.final() };
     }
 };
@@ -506,6 +564,10 @@ pub fn Cache(comptime K: type) type {
 
         /// `pass.run()` (kernels only: its uploads already queued) as `key`'s graph, captured first when new.
         pub fn run(c: *Self, gpa: std.mem.Allocator, stream: cuda.Stream, key: K, pass: anytype) !void {
+            return c.runCaptureAfter(gpa, stream, key, pass, null);
+        }
+
+        pub fn runCaptureAfter(c: *Self, gpa: std.mem.Allocator, stream: cuda.Stream, key: K, pass: anytype, capture_after_override: ?u8) !void {
             c.calls += 1;
             if (c.off) return pass.run();
             if (comptime K == SharedKey) {
@@ -525,7 +587,7 @@ pub fn Cache(comptime K: type) type {
             }
             const limit: usize = if (K == HeadManyKey or K == SharedKey) 512 else max_graphs;
             if (c.map.count() >= limit) c.clear(gpa) else if (c.seen.count() >= 4 * limit) c.seen.clearRetainingCapacity();
-            const capture_after: u8 = if (K == SharedKey)
+            const capture_after: u8 = capture_after_override orelse if (K == SharedKey)
                 sharedCaptureAfter(key.rows, key.lanes, v16DrainBucketsEnabled())
             else if (K == LateRollKey or K == FlushLateKey)
                 0
@@ -572,6 +634,22 @@ pub const Graphs = struct {
     shared_pre: Cache(SharedKey) = .{},
     shared_post: Cache(SharedKey) = .{},
     head_many: Cache(HeadManyKey) = .{},
+    /// V18: Fixed-size ring of `seq.gen` values observed in multi-lane `SharedKey` passes (zero allocs).
+    shared_gens: [128]u64 = @splat(0),
+    shared_gens_next: u8 = 0,
+
+    pub fn noteSharedGen(g: *Graphs, gen: u64) void {
+        if (gen == 0) return;
+        for (g.shared_gens) |x| if (x == gen) return;
+        g.shared_gens[g.shared_gens_next & 127] = gen;
+        g.shared_gens_next +%= 1;
+    }
+
+    pub fn wasSharedGen(g: *const Graphs, gen: u64) bool {
+        if (gen == 0) return false;
+        for (g.shared_gens) |x| if (x == gen) return true;
+        return false;
+    }
 
     pub fn clear(g: *Graphs, gpa: std.mem.Allocator) void {
         g.window.clear(gpa);
@@ -585,6 +663,8 @@ pub const Graphs = struct {
         g.shared_pre.clear(gpa);
         g.shared_post.clear(gpa);
         g.head_many.clear(gpa);
+        g.shared_gens = @splat(0);
+        g.shared_gens_next = 0;
     }
 };
 
@@ -1357,6 +1437,35 @@ test "V16.5 TF_THOR_V165_SHARED_GRAPH_MAX_M bypasses SharedKey capture/replay fo
     const inst_before_clear = Fake.instantiates;
     g.clear(a);
     try t.expectEqual(inst_before_clear, Fake.destroyed);
+}
+
+test "V18 shared graph split + drain solo capture deferral: default OFF, ring tracking, and capture_after override" {
+    const t = std.testing;
+    const a = t.allocator;
+
+    // Default OFF & parsing
+    try t.expect(!v18SharedGraphSplitEnabledFor(null));
+    try t.expect(!v18SharedGraphSplitEnabledFor("0"));
+    try t.expect(v18SharedGraphSplitEnabledFor("1"));
+    try t.expect(v18SharedGraphSplitEnabledFor("true"));
+
+    try t.expectEqual(@as(u8, 0), v18DrainSoloCaptureFor(null));
+    try t.expectEqual(@as(u8, 0), v18DrainSoloCaptureFor("0"));
+    try t.expectEqual(@as(u8, 0), v18DrainSoloCaptureFor("1"));
+    try t.expectEqual(@as(u8, 6), v18DrainSoloCaptureFor("6"));
+    try t.expectEqual(@as(u8, 32), v18DrainSoloCaptureFor("99"));
+
+    // Zero-alloc shared_gens ring tracking + clear
+    var g: Graphs = .{};
+    defer g.clear(a);
+    try t.expect(!g.wasSharedGen(0));
+    try t.expect(!g.wasSharedGen(42));
+    g.noteSharedGen(42);
+    g.noteSharedGen(42); // deduped
+    try t.expect(g.wasSharedGen(42));
+    try t.expect(!g.wasSharedGen(43));
+    g.clear(a);
+    try t.expect(!g.wasSharedGen(42));
 }
 
 test {

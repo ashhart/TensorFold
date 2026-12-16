@@ -41,14 +41,26 @@ pub const Sink = struct {
     raw_copy: bool = false,
     /// Optional V16.6 cache-hot per-frame Wyhash output (computed inline right after copy while frame is in L2).
     frame_hashes: ?[]u64 = null,
+    /// Optional V19 Stage A1 AnnexB clip blob captured when `stride == 0` with magic `"TFNVDEC1"`.
+    nvdec_blob: ?[]u8 = null,
 
-    /// The plan's next distinct frame, `w` x `h` RGB rows `stride` bytes apart.
+    /// The plan's next distinct frame, `w` x `h` RGB rows `stride` bytes apart (or `stride == 0` for `TFNVDEC1` AnnexB).
     pub fn take(s: *Sink, k: usize, rgb: []const u8, w: u32, h: u32, stride: usize) Error!void {
         const p = s.plan;
+        if (stride == 0) {
+            if (!s.raw_copy or k != 0 or s.got != 0 or w != p.width or h != p.height) return error.BadVideo;
+            if (rgb.len < 64 or !std.mem.eql(u8, rgb[0..8], "TFNVDEC1")) return error.BadVideo;
+            s.nvdec_blob = try s.scratch.dupe(u8, rgb);
+            s.got = p.distinct.len;
+            return;
+        }
         if (k != s.got or k >= p.distinct.len or w != p.width or h != p.height) return error.BadVideo;
         if (s.raw_copy) {
             const row_b = @as(usize, w) * 3;
             const fbytes = @as(usize, h) * row_b;
+            if (s.frames.len == 0) {
+                s.frames = try s.scratch.alloc(u8, fbytes * p.distinct.len);
+            }
             const dst = s.frames[k * fbytes ..][0..fbytes];
             if (stride == row_b) {
                 @memcpy(dst, rgb[0..fbytes]);
@@ -206,12 +218,11 @@ pub fn prepareRawWithMode(a: std.mem.Allocator, s: Source, c: Config, max_tokens
         if (sink.got != p.distinct.len) return error.BadVideo;
         return .{ .groups = try patchify(a, p, frames, c), .times = p.times };
     }
-    const frames = try a.alloc(u8, @intCast(total_raw));
     const ndist = p.distinct.len;
     const frame_hashes = try a.alloc(u64, ndist);
     var sink: Sink = .{
         .plan = &p,
-        .frames = frames,
+        .frames = &.{}, // V19: lazily allocated on first stride>0 RGB callback (zero 22 MB alloc on NVDEC fast path!)
         .scratch = a,
         .raw_copy = true,
         .frame_hashes = if (fast_hash) frame_hashes else null,
@@ -223,6 +234,82 @@ pub fn prepareRawWithMode(a: std.mem.Allocator, s: Source, c: Config, max_tokens
     const gh = p.h / P;
     const gw = p.w / P;
     const npairs = p.pairs();
+    if (sink.nvdec_blob) |blob| {
+        const NvdecClipHdr = extern struct {
+            magic: [8]u8,
+            codec_id: u32,
+            color_space: u32,
+            full_range: u32,
+            n_pkts: u32,
+            annexb_len: u64,
+            mp4_ptr: u64,
+            mp4_len: u64,
+            reserved: [16]u8,
+        };
+        const NvdecPairHdr = extern struct {
+            magic: [8]u8 = "TFNVDEC1".*,
+            pair_idx: u32 = 0,
+            total_pairs: u32 = 0,
+            frame0_idx: u32 = 0,
+            frame1_idx: u32 = 0,
+            stream_hash_lo: u64 = 0,
+            stream_hash_hi: u64 = 0,
+            clip_ptr: u64 = 0,
+            clip_len: u64 = 0,
+            distinct_ptr: u64 = 0,
+            indices_ptr: u64 = 0,
+            distinct_len: u32 = 0,
+            indices_len: u32 = 0,
+            gh: u32 = 0,
+            gw: u32 = 0,
+            reserved: u64 = 0,
+        };
+        var ch: NvdecClipHdr = undefined;
+        @memcpy(std.mem.asBytes(&ch), blob[0..@sizeOf(NvdecClipHdr)]);
+        const offs_bytes: usize = (@as(usize, ch.n_pkts) + 1) * @sizeOf(u32);
+        const annexb_start = @sizeOf(NvdecClipHdr) + offs_bytes;
+        const annexb_end = @min(blob.len, annexb_start + @as(usize, @intCast(ch.annexb_len)));
+        const annexb = blob[annexb_start..annexb_end];
+        const h_lo = std.hash.Wyhash.hash(0x9e1d, annexb);
+        const h_hi = std.hash.Wyhash.hash(0x517cc1b727220a95, annexb);
+        const hdrs = try a.alloc(NvdecPairHdr, npairs);
+        const out = try a.alloc(Pair, npairs);
+        for (out, 0..) |*pair, g| {
+            const f0_idx = p.indices[2 * g];
+            const f1_idx = p.indices[@min(2 * g + 1, p.indices.len - 1)];
+            hdrs[g] = .{
+                .pair_idx = @intCast(g),
+                .total_pairs = @intCast(npairs),
+                .frame0_idx = f0_idx,
+                .frame1_idx = f1_idx,
+                .stream_hash_lo = h_lo,
+                .stream_hash_hi = h_hi,
+                .clip_ptr = @intFromPtr(blob.ptr),
+                .clip_len = blob.len,
+                .distinct_ptr = @intFromPtr(p.distinct.ptr),
+                .indices_ptr = @intFromPtr(p.indices.ptr),
+                .distinct_len = @intCast(p.distinct.len),
+                .indices_len = @intCast(p.indices.len),
+                .gh = gh,
+                .gw = gw,
+            };
+            const mix = h_lo ^ (h_hi *% 0x9e3779b97f4a7c15) ^ (@as(u64, f0_idx) *% 0xbf58476d1ce4e5b9) ^ (@as(u64, f1_idx) *% 0x94d049bb133111eb);
+            pair.* = .{
+                .pixels = &.{},
+                .gh = gh,
+                .gw = gw,
+                .tokens = gh * gw / (M * M),
+                .hash = picture.identity.withGrid(mix, .{ gh, gw }),
+                .raw_f0 = std.mem.asBytes(&hdrs[g]),
+                .raw_f1 = blob,
+                .raw_w = p.width,
+                .raw_h = p.height,
+                .raw_stride = 0,
+            };
+        }
+        return .{ .groups = out, .times = p.times };
+    }
+    const frames = sink.frames;
     const fbytes: usize = @intCast(raw_fbytes);
     if (!fast_hash) {
         if (ndist <= 1 or fbytes < 131072) {

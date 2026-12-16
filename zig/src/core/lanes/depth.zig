@@ -16,6 +16,38 @@ pub const v162_c32_band_max: usize = 48;
 /// V16.4-L3d opt-in multi-lane (`live >= 2`) speculative draft depth ceiling (`TF_THOR_V164_MULTI_MAX_DEPTH`).
 /// Default unset/`0` = OFF (100% V16.3 invariant). Strictly NEVER caps solo `live == 1` (preserves C1 `code_edit`).
 pub const v164_multi_max_depth_env = "TF_THOR_V164_MULTI_MAX_DEPTH";
+/// V18 opt-in drain-tail `M >= 128` tcgen05 floor (`TF_THOR_V18_DRAIN_MIN_M128`, default `0` = OFF).
+/// Prevents draining batches (`live in [min_b, 25]`, where `live * (4 + 1) < 128`) from falling off Thor's
+/// `M >= 128` tcgen05 tensor-core cliff onto `+10 ms/rd` slower QMMF/RHT4 kernels, raising depth to
+/// `ceil(128 / live) - 1` (clamped `<= 7`, so `B=22..25 -> d=5`, `19..21 -> d=6`, `16..18 -> d=7`).
+/// Value `1`/`true`/`on` uses default `min_b = 16`; an integer in `[16..25]` sets custom `min_b`.
+/// Strictly NEVER affects `live == 1` (solo C1), `live >= 26` (steady C32/C64), or `live < min_b`.
+pub const v18_drain_min_m128_env = "TF_THOR_V18_DRAIN_MIN_M128";
+pub const v18_drain_m128_default_min_b: usize = 16;
+pub const v18_drain_m128_max_b: usize = 25;
+pub const v18_drain_m128_max_depth: u32 = 7;
+
+pub fn parseV18DrainMinM128MinB(raw: ?[]const u8) ?usize {
+    const s = raw orelse return null;
+    const t = std.mem.trim(u8, s, " \t\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) {
+        return null;
+    }
+    if (std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on")) {
+        return v18_drain_m128_default_min_b;
+    }
+    const v = std.fmt.parseInt(usize, t, 10) catch return null;
+    if (v < v18_drain_m128_default_min_b or v > v18_drain_m128_max_b) return null;
+    return v;
+}
+
+pub fn v18DrainMinM128DepthFor(raw: ?[]const u8, live: usize) ?u32 {
+    const min_b = parseV18DrainMinM128MinB(raw) orelse return null;
+    if (live < min_b or live > v18_drain_m128_max_b) return null;
+    const rows_needed: usize = (128 + live - 1) / live;
+    const d: u32 = @intCast(rows_needed -| 1);
+    return @min(v18_drain_m128_max_depth, @max(@as(u32, 4), d));
+}
 /// Shared override acceptance bounds consumed by `config.zig:sharedCapWith` and `windows.zig:depthCapForWith`:
 /// `live >= 2` strictly protects solo `live == 1`, while `c32DepthOverrideFor` enforces `[17..48]` for V16.2.
 pub const v162_c32_min_live: usize = 2;
@@ -83,6 +115,8 @@ pub fn resolvedDepthOverrideFor(
 
 pub fn c32DepthOverride(live: usize) ?u32 {
     if (live < 2) return null;
+    const m128_raw = if (std.c.getenv(v18_drain_min_m128_env)) |v| std.mem.span(v) else null;
+    if (v18DrainMinM128DepthFor(m128_raw, live)) |d128| return d128;
     const c32_raw = if (std.c.getenv(v162_c32_depth_env)) |v| std.mem.span(v) else null;
     const multi_raw = if (std.c.getenv(v164_multi_max_depth_env)) |v| std.mem.span(v) else null;
     if (multi_raw == null) return c32DepthOverrideFor(c32_raw, live);
@@ -1099,4 +1133,39 @@ test "V16.4-L3d TF_THOR_V164_MULTI_MAX_DEPTH caps multi-lane stragglers (live>=2
     var out_multi: [4]i64 = undefined;
     try rule.budgetsForWithLimits(&whos, probe, false, &out_multi, 4, null, 4);
     for (out_multi) |d| try t.expect(d <= 4);
+}
+
+test "V18 drain min M>=128 floor: default OFF, preserves solo and B>=26, keeps B*(d+1)>=128 in [min_b..25]" {
+    const t = std.testing;
+    try t.expectEqual(@as(?usize, null), parseV18DrainMinM128MinB(null));
+    try t.expectEqual(@as(?usize, null), parseV18DrainMinM128MinB("0"));
+    try t.expectEqual(@as(?usize, null), parseV18DrainMinM128MinB("off"));
+    try t.expectEqual(@as(?usize, 16), parseV18DrainMinM128MinB("1"));
+    try t.expectEqual(@as(?usize, 16), parseV18DrainMinM128MinB("on"));
+    try t.expectEqual(@as(?usize, 20), parseV18DrainMinM128MinB("20"));
+    try t.expectEqual(@as(?usize, null), parseV18DrainMinM128MinB("2"));
+    try t.expectEqual(@as(?usize, 18), parseV18DrainMinM128MinB("18"));
+
+    // OFF -> null everywhere
+    try t.expectEqual(@as(?u32, null), v18DrainMinM128DepthFor(null, 24));
+    try t.expectEqual(@as(?u32, null), v18DrainMinM128DepthFor("0", 24));
+    // Solo & B < min_b & B >= 26 -> null (untouched!)
+    try t.expectEqual(@as(?u32, null), v18DrainMinM128DepthFor("1", 1));
+    try t.expectEqual(@as(?u32, null), v18DrainMinM128DepthFor("1", 15));
+    try t.expectEqual(@as(?u32, null), v18DrainMinM128DepthFor("1", 26));
+    try t.expectEqual(@as(?u32, null), v18DrainMinM128DepthFor("1", 32));
+    try t.expectEqual(@as(?u32, null), v18DrainMinM128DepthFor("1", 64));
+
+    // Active drain window [16..25]: every B achieves B * (d + 1) >= 128 and d <= 7!
+    for (16..26) |b| {
+        const d = v18DrainMinM128DepthFor("1", b).?;
+        try t.expect(d >= 5 and d <= 7);
+        try t.expect(b * (d + 1) >= 128);
+    }
+    try t.expectEqual(@as(?u32, 5), v18DrainMinM128DepthFor("1", 25)); // 25*6 = 150
+    try t.expectEqual(@as(?u32, 5), v18DrainMinM128DepthFor("1", 22)); // 22*6 = 132
+    try t.expectEqual(@as(?u32, 6), v18DrainMinM128DepthFor("1", 21)); // 21*7 = 147
+    try t.expectEqual(@as(?u32, 6), v18DrainMinM128DepthFor("1", 19)); // 19*7 = 133
+    try t.expectEqual(@as(?u32, 7), v18DrainMinM128DepthFor("1", 18)); // 18*8 = 144
+    try t.expectEqual(@as(?u32, 7), v18DrainMinM128DepthFor("1", 16)); // 16*8 = 128
 }

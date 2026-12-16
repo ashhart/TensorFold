@@ -10,6 +10,29 @@ pub const Info = extern struct {
     height: c_int,
     counted: c_int,
 };
+
+pub const Packets = extern struct {
+    data: ?[*]u8 = null,
+    len: usize = 0,
+    pkt_offsets: ?[*]u32 = null,
+    n_pkts: c_int = 0,
+    codec_id: c_int = 0,
+    width: c_int = 0,
+    height: c_int = 0,
+    color_space: c_int = 0,
+    full_range: c_int = 0,
+
+    pub fn bytes(p: Packets) []const u8 {
+        const ptr = p.data orelse return &.{};
+        return ptr[0..p.len];
+    }
+
+    pub fn offsets(p: Packets) []const u32 {
+        const ptr = p.pkt_offsets orelse return &.{};
+        if (p.n_pkts < 0) return &.{};
+        return ptr[0 .. @as(usize, @intCast(p.n_pkts)) + 1];
+    }
+};
 const FrameFn = *const fn (
     ctx: ?*anyopaque,
     k: c_int,
@@ -25,6 +48,8 @@ const Fns = struct {
     frames: *const fn (*anyopaque, [*]const c_int, c_int, FrameFn, ?*anyopaque) callconv(.c) c_int,
     close: *const fn (*anyopaque) callconv(.c) void,
     version: *const fn () callconv(.c) [*:0]const u8,
+    demux_packets: ?*const fn (*anyopaque, *Packets) callconv(.c) c_int = null,
+    free_packets: ?*const fn (*Packets) callconv(.c) void = null,
 };
 
 /// Beside the server (zig-out/native/lib, where `zig build video` installs it), then the loader's own search path.
@@ -58,11 +83,16 @@ fn load() ?Fns {
     var f: Fns = undefined;
     const info = @typeInfo(Fns).@"struct";
     inline for (info.field_names, info.field_types) |name, T| {
-        @field(f, name) = dl.lookup(T, "tf_video_" ++ name) orelse {
-            dl.close();
-            @import("sys").optional_libraries.warn(.video);
-            return null;
-        };
+        if (@typeInfo(T) == .optional) {
+            const Child = @typeInfo(T).optional.child;
+            @field(f, name) = dl.lookup(Child, "tf_video_" ++ name);
+        } else {
+            @field(f, name) = dl.lookup(T, "tf_video_" ++ name) orelse {
+                dl.close();
+                @import("sys").optional_libraries.warn(.video);
+                return null;
+            };
+        }
     }
     lib_failed = false;
     lib = f;
@@ -139,5 +169,19 @@ pub const Video = struct {
         if (ctx.failure) |e| return e;
         if (rc < 0) return err(rc);
         if (rc != indices.len) return error.Short;
+    }
+
+    /// Demux H.264/HEVC stream into contiguous AnnexB bitstream + packet offsets for Blackwell NVDEC.
+    pub fn demuxPackets(v: Video) Error!Packets {
+        const dfn = v.fns.demux_packets orelse return error.NoDecoder;
+        if (v.fns.free_packets == null) return error.NoDecoder;
+        var pkts: Packets = .{};
+        const rc = dfn(v.handle, &pkts);
+        if (rc != 0) return err(rc);
+        return pkts;
+    }
+
+    pub fn freePackets(v: Video, p: *Packets) void {
+        if (v.fns.free_packets) |ffn| ffn(p);
     }
 };

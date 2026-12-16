@@ -2,8 +2,15 @@
 //! Includes pure-Zig Dual-SAM v2.1 (ported from Apache-2.0 ALDRISE dual_sam_v2.cpp):
 //! intrusive 4-gram reverse-linked chain with zero bucket eviction up to 1M tokens,
 //! 512-step worst-case scan cap (<20 us CPU), and prompt-bounded <think> anti-loop protection.
+//!
+//! V19 Lever B (opt-in `TF_THOR_V19_SLOT_SAM=1`, default OFF â€” +0.000000 Step-0 invariance):
+//!   Attributed to ALDRISE (`@robertjala`, Apache-2.0):
+//!   - `Slot-SAM v3` (`slot_sam.zig`, `q4_slot_sam_corpus_v4_clean.ssam3` 28.9 MB universal corpus)
+//!   - Short-match 3-gram graft (`--sam-graft-min-match 3`) + `w11_dec_sam.cuh` confidence gate
+//!   - Clean `queryGraftBranch` hook for `--tree-m 16` Markov branching tree grafting.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+pub const slot_sam = @import("slot_sam.zig");
 
 /// What the round loop asks of a proposer: a copied continuation, its evidence, and how it fared.
 pub const Proposer = struct {
@@ -87,6 +94,16 @@ comptime {
 pub inline fn hash4(a: u32, b: u32, c: u32, d: u32) u64 {
     var h: u64 = 14695981039346656037;
     inline for (.{ a, b, c, d }) |v| {
+        h ^= @as(u64, v);
+        h *%= 1099511628211;
+    }
+    return h;
+}
+
+/// FNV-1a 64-bit 3-gram hash for opt-in V19 short-match graft (`--sam-graft-min-match 3`).
+pub inline fn hash3(a: u32, b: u32, c: u32) u64 {
+    var h: u64 = 14695981039346656037;
+    inline for (.{ a, b, c }) |v| {
         h ^= @as(u64, v);
         h *%= 1099511628211;
     }
@@ -199,6 +216,11 @@ pub const DualSam = struct {
     stream_think_open: ?bool = null,
     stream_think_end: i64 = -1,
     scanned_in_think: bool = false,
+    // V19 Lever B: opt-in 3-gram reverse chain for short-match grafts (--sam-graft-min-match 3).
+    // Remains 0 bytes & 0 cycles when enable_gram3 == false (TF_THOR_V19_SLOT_SAM=0).
+    prev_same3: std.ArrayList(i32) = .empty,
+    head3: HeadTable = .{},
+    enable_gram3: bool = false,
     /// Telemetry and last query result.
     last_result: DualSamQueryResult = .{},
     last_match: i64 = 0,
@@ -214,6 +236,7 @@ pub const DualSam = struct {
             .gpa = gpa,
             .params = params,
             .prompt_len = params.prompt_len,
+            .enable_gram3 = slot_sam.enabled() and slot_sam.graftMinMatch() <= 3,
         };
     }
 
@@ -221,6 +244,8 @@ pub const DualSam = struct {
         s.toks.deinit(s.gpa);
         s.prev_same.deinit(s.gpa);
         s.head4.deinit(s.gpa);
+        s.prev_same3.deinit(s.gpa);
+        s.head3.deinit(s.gpa);
         s.out.deinit(s.gpa);
     }
 
@@ -228,6 +253,8 @@ pub const DualSam = struct {
         s.toks.clearRetainingCapacity();
         s.prev_same.clearRetainingCapacity();
         s.head4.clearRetainingCapacity();
+        s.prev_same3.clearRetainingCapacity();
+        s.head3.clearRetainingCapacity();
         s.out.clearRetainingCapacity();
         s.scanned_in_think = false;
         s.last_result = .{};
@@ -346,6 +373,19 @@ pub const DualSam = struct {
         while (i < history.len) : (i += 1) {
             const k = hash4(t[i - 3], t[i - 2], t[i - 1], t[i]);
             s.prev_same.items[i] = s.head4.push(k, @intCast(i), i < p_lim);
+        }
+        if (s.enable_gram3) {
+            try s.prev_same3.ensureTotalCapacity(s.gpa, history.len);
+            if (s.prev_same3.items.len < history.len) {
+                s.prev_same3.appendNTimesAssumeCapacity(-1, history.len - s.prev_same3.items.len);
+            }
+            try s.head3.ensureCapacity(s.gpa, history.len);
+            const idx3 = @max(@as(usize, 2), start);
+            var j = idx3;
+            while (j < history.len) : (j += 1) {
+                const k3 = hash3(t[j - 2], t[j - 1], t[j]);
+                s.prev_same3.items[j] = s.head3.push(k3, @intCast(j), j < p_lim);
+            }
         }
     }
 
@@ -466,17 +506,176 @@ pub const DualSam = struct {
     inline fn joined(history: []const u32, tail: []const u32, i: usize) u32 {
         return if (i < history.len) history[i] else tail[i - history.len];
     }
+    /// V19 Lever B (ALDRISE `--sam-graft-min-match 3`): short-match 3-gram/4-gram suffix graft
+    /// on `history ++ tail`, returning up to `out_buf.len` continuation tokens copied strictly from
+    /// `history` (bounded to `prompt_len` inside `<think>`).
+    pub fn queryGraftTail(s: *DualSam, history: []const u32, tail: []const u32, out_buf: []u32, min_match_in: i32) ![]const u32 {
+        if (out_buf.len == 0 or history.len < 3) return &.{};
+        try s.syncHistory(history);
+        const total_len = std.math.add(usize, history.len, tail.len) catch return &.{};
+        if (total_len < 3) return &.{};
+        const end_i = total_len - 1;
+
+        const in_think = s.params.think_prompt_only and s.isInThink();
+        const p_lim = @min(s.prompt_len orelse history.len, history.len);
+        const upper_bound: usize = if (in_think) p_lim else history.len;
+        if (upper_bound < 4) return &.{};
+
+        const req_k: i32 = @intCast(@min(out_buf.len, @as(usize, 64)));
+        const min_req: i32 = @max(@as(i32, 3), min_match_in);
+        const cap_match: i32 = @max(s.params.max_match, 64);
+
+        // Try 4-gram first when available (longer exact anchor, fewer collisions).
+        if (total_len >= 4 and history.len >= 4) {
+            const q0 = joined(history, tail, end_i);
+            const q1 = joined(history, tail, end_i - 1);
+            const q2 = joined(history, tail, end_i - 2);
+            const q3 = joined(history, tail, end_i - 3);
+            if (s.head4.lookup(hash4(q3, q2, q1, q0))) |entry| {
+                const start_head = if (in_think) entry.prompt_head else entry.all_head;
+                var best_ml: i32 = 0;
+                var best_pos: i32 = -1;
+                var best_avail: i32 = 0;
+                var scanned: u32 = 0;
+                var p_i32 = start_head;
+                while (p_i32 >= 3 and scanned < @min(s.params.max_scan, @as(u32, 256))) {
+                    const p_u: usize = @intCast(p_i32);
+                    const next_p = s.prev_same.items[p_u];
+                    if (p_u + 1 < upper_bound and (tail.len > 0 or p_u < end_i)) {
+                        scanned += 1;
+                        if (history[p_u] == q0 and history[p_u - 1] == q1 and history[p_u - 2] == q2 and history[p_u - 3] == q3) {
+                            var ml: i32 = 4;
+                            while (ml < cap_match and p_u >= @as(usize, @intCast(ml)) and end_i >= @as(usize, @intCast(ml)) and
+                                history[p_u - @as(usize, @intCast(ml))] == joined(history, tail, end_i - @as(usize, @intCast(ml))))
+                            {
+                                ml += 1;
+                            }
+                            const avail: i32 = @intCast(upper_bound - (p_u + 1));
+                            if (avail >= 1 and (ml > best_ml or (ml == best_ml and avail > best_avail))) {
+                                best_ml = ml;
+                                best_pos = p_i32;
+                                best_avail = avail;
+                                if (ml >= cap_match and avail >= req_k) break;
+                            }
+                        }
+                    }
+                    p_i32 = next_p;
+                }
+                if (best_pos >= 0 and best_ml >= @max(min_req, 4)) {
+                    const copy_n: usize = @intCast(@min(req_k, best_avail));
+                    const copy_start: usize = @as(usize, @intCast(best_pos)) + 1;
+                    @memcpy(out_buf[0..copy_n], history[copy_start..][0..copy_n]);
+                    s.last_match = best_ml;
+                    s.last_end = copy_start;
+                    return out_buf[0..copy_n];
+                }
+            }
+        }
+
+        // Fall back to 3-gram short-match graft when enabled (`--sam-graft-min-match 3`).
+        if (!s.enable_gram3 or min_req > 3 or s.prev_same3.items.len < history.len) return &.{};
+        const q0 = joined(history, tail, end_i);
+        const q1 = joined(history, tail, end_i - 1);
+        const q2 = joined(history, tail, end_i - 2);
+        const entry3 = s.head3.lookup(hash3(q2, q1, q0)) orelse return &.{};
+        const start_head3 = if (in_think) entry3.prompt_head else entry3.all_head;
+        var best_ml: i32 = 0;
+        var best_pos: i32 = -1;
+        var best_avail: i32 = 0;
+        var scanned: u32 = 0;
+        var p_i32 = start_head3;
+        while (p_i32 >= 2 and scanned < 256) {
+            const p_u: usize = @intCast(p_i32);
+            const next_p = s.prev_same3.items[p_u];
+            if (p_u + 1 < upper_bound and (tail.len > 0 or p_u < end_i)) {
+                scanned += 1;
+                if (history[p_u] == q0 and history[p_u - 1] == q1 and history[p_u - 2] == q2) {
+                    var ml: i32 = 3;
+                    while (ml < cap_match and p_u >= @as(usize, @intCast(ml)) and end_i >= @as(usize, @intCast(ml)) and
+                        history[p_u - @as(usize, @intCast(ml))] == joined(history, tail, end_i - @as(usize, @intCast(ml))))
+                    {
+                        ml += 1;
+                    }
+                    const avail: i32 = @intCast(upper_bound - (p_u + 1));
+                    if (avail >= 1 and (ml > best_ml or (ml == best_ml and avail > best_avail))) {
+                        best_ml = ml;
+                        best_pos = p_i32;
+                        best_avail = avail;
+                        if (ml >= 8 and avail >= req_k) break;
+                    }
+                }
+            }
+            p_i32 = next_p;
+        }
+        if (best_pos < 0 or best_ml < 3) return &.{};
+        const copy_n: usize = @intCast(@min(req_k, best_avail));
+        const copy_start: usize = @as(usize, @intCast(best_pos)) + 1;
+        @memcpy(out_buf[0..copy_n], history[copy_start..][0..copy_n]);
+        s.last_match = best_ml;
+        s.last_end = copy_start;
+        return out_buf[0..copy_n];
+    }
 };
+
+/// V19 Lever B (ALDRISE `--tree-m 16` + `--sam-graft-min-match 3`):
+/// Query a suffix/Slot-SAM continuation anchored at `history ++ [pending]` for branching-tree
+/// tail grafting (`cuda_dspark16.zig::TreeProposal16.build`). Zero-alloc hot path.
+pub fn queryGraftBranch(maybe_proposer: ?Proposer, history: []const u32, pending: u32, out_buf: *[16]u32) []const u32 {
+    const p = maybe_proposer orelse return &.{};
+    const tail = [_]u32{pending};
+    if (p.vtable == &SuffixLookup.vtable) {
+        const s: *SuffixLookup = @ptrCast(@alignCast(p.ptr));
+        if (s.params.min_match > 64) return &.{};
+        if (s.dual_sam) |*ds| {
+            const min_m: i32 = if (ds.enable_gram3) 3 else 4;
+            if (ds.queryGraftTail(history, &tail, out_buf, min_m)) |got| {
+                if (got.len > 0) return got;
+            } else |_| {}
+            if (ds.isInThink()) return &.{};
+        }
+        if (slot_sam.enabled() and slot_sam.allowedForStream(s.stream_prompt_len, s.stream_max_new)) {
+            if (slot_sam.globalCorpus()) |corpus| {
+                if (s.slot_session == null) s.slot_session = .{};
+                if (s.slot_session) |*ss| {
+                    const hit = ss.query(s.gpa, corpus, history, &tail, slot_sam.default_min_ctx, out_buf) catch return &.{};
+                    if (slot_sam.passesGate(hit, slot_sam.bypassMinRun())) {
+                        return out_buf[0..@min(hit.run, out_buf.len)];
+                    }
+                }
+            }
+        }
+        return &.{};
+    } else if (p.vtable == &DualSam.vtable) {
+        const ds: *DualSam = @ptrCast(@alignCast(p.ptr));
+        const min_m: i32 = if (ds.enable_gram3) 3 else 4;
+        return ds.queryGraftTail(history, &tail, out_buf, min_m) catch &.{};
+    }
+    return &.{};
+}
 
 /// Feed stream prompt_len and <think> state into a `SuffixLookup` or `DualSam` proposer (no-op for custom proposers).
 pub fn syncStreamHints(maybe_proposer: ?Proposer, prompt_len: usize, think_open: bool, think_end: i64) void {
     const p = maybe_proposer orelse return;
     if (p.vtable == &SuffixLookup.vtable) {
         const s: *SuffixLookup = @ptrCast(@alignCast(p.ptr));
+        s.stream_prompt_len = prompt_len;
         if (s.dual_sam) |*ds| ds.setStreamHints(prompt_len, think_open, think_end);
     } else if (p.vtable == &DualSam.vtable) {
         const ds: *DualSam = @ptrCast(@alignCast(p.ptr));
         ds.setStreamHints(prompt_len, think_open, think_end);
+    }
+}
+
+/// V19.1: Feed stream prompt_len and max_new budget into `SuffixLookup` for `TF_THOR_V191_SAM_GATE=1`.
+pub fn syncStreamLimits(maybe_proposer: ?Proposer, prompt_len: usize, max_new: usize) void {
+    const p = maybe_proposer orelse return;
+    if (p.vtable == &SuffixLookup.vtable) {
+        const s: *SuffixLookup = @ptrCast(@alignCast(p.ptr));
+        s.stream_prompt_len = prompt_len;
+        s.stream_max_new = max_new;
+        if (s.dual_sam) |*ds| {
+            ds.enable_gram3 = slot_sam.enabled() and slot_sam.graftMinMatch() <= 3 and slot_sam.allowedForStream(prompt_len, max_new);
+        }
     }
 }
 
@@ -511,6 +710,12 @@ pub const SuffixLookup = struct {
     last_confident: bool = false,
     last_end: usize = 0, // the history index the last match's continuation starts at
     dual_sam: ?DualSam = null,
+    // V19 Lever B (opt-in `TF_THOR_V19_SLOT_SAM=1`): lazy per-stream Slot-SAM v3 session & counters.
+    slot_session: ?slot_sam.Session = null,
+    slot_hits: u64 = 0,
+    slot_tokens: u64 = 0,
+    stream_prompt_len: usize = 0,
+    stream_max_new: usize = 0,
 
     pub fn init(gpa: Allocator, params: Params) !SuffixLookup {
         if (params.ngram < 1 or params.ngram > max_ngram) return error.BadNgram;
@@ -530,6 +735,7 @@ pub const SuffixLookup = struct {
     }
 
     pub fn deinit(s: *SuffixLookup) void {
+        if (s.slot_session) |*ss| ss.deinit(s.gpa);
         if (s.dual_sam) |*ds| ds.deinit();
         s.clearIndex();
         s.index.deinit(s.gpa);
@@ -619,6 +825,51 @@ pub const SuffixLookup = struct {
                 try s.out.appendSlice(s.gpa, got);
                 s.proposals += 1;
                 s.proposed_tokens += @intCast(got.len);
+                return s.out.items;
+            }
+            // V19 Lever B (opt-in `TF_THOR_V19_SLOT_SAM=1`, default OFF):
+            // (1) Short-match 3-gram graft on drafted tails (`--sam-graft-min-match 3`),
+            // (2) Universal `Slot-SAM v3` De-Bruijn structural copy (corpus + intra-request).
+            if (slot_sam.enabled() and s.params.min_match <= 64 and slot_sam.allowedForStream(s.stream_prompt_len, s.stream_max_new)) {
+                const limit: usize = @min(@as(usize, @intCast(max_draft)), slot_sam.k_max_run);
+                var tmp_buf: [slot_sam.k_max_run]u32 = undefined;
+                if (tail.len > 0 and ds.enable_gram3) {
+                    const g3 = try ds.queryGraftTail(history, tail, tmp_buf[0..limit], 3);
+                    if (g3.len > 0) {
+                        s.last_match = @max(ds.last_match, s.params.min_match);
+                        s.last_end = ds.last_end;
+                        s.last_confident = ds.last_match >= s.params.confident_match;
+                        try s.out.appendSlice(s.gpa, g3);
+                        s.proposals += 1;
+                        s.proposed_tokens += @intCast(g3.len);
+                        return s.out.items;
+                    }
+                }
+                if (!ds.isInThink() and history.len < 24576) {
+                    if (slot_sam.globalCorpus()) |corpus| {
+                        if (s.slot_session == null) s.slot_session = .{};
+                        const hit = try s.slot_session.?.query(
+                            s.gpa,
+                            corpus,
+                            history,
+                            tail,
+                            slot_sam.default_min_ctx,
+                            tmp_buf[0..limit],
+                        );
+                        if (slot_sam.passesGate(hit, slot_sam.bypassMinRun())) {
+                            const run = @min(hit.run, limit);
+                            s.last_match = @max(@as(i64, @intCast(hit.length)), s.params.min_match);
+                            s.last_end = 0;
+                            s.last_confident = (hit.length >= 10 and hit.unique) or (run >= 8);
+                            try s.out.appendSlice(s.gpa, tmp_buf[0..run]);
+                            s.proposals += 1;
+                            s.proposed_tokens += @intCast(run);
+                            s.slot_hits += 1;
+                            s.slot_tokens += run;
+                            return s.out.items;
+                        }
+                    }
+                }
             }
             return s.out.items;
         }
@@ -842,4 +1093,30 @@ test "Dual-SAM v2.1: SuffixLookup respects TF_THOR_DUAL_SAM=0 fallback cleanly w
     try std.testing.expect(s_leg.dual_sam == null);
     try std.testing.expectEqualSlices(u32, &.{ 50, 60, 70 }, try s_leg.propose(&ctx, 3));
     try std.testing.expectEqual(@as(i64, 4), s_leg.last_match);
+}
+
+test "V19 Lever B: DualSam 3-gram short-match graft & queryGraftBranch respect <think> isolation" {
+    const gpa = std.testing.allocator;
+    var ds = DualSam.init(gpa, .{ .min_match = 4, .max_draft = 32, .think_prompt_only = true });
+    defer ds.deinit();
+    ds.enable_gram3 = true;
+
+    // Prompt has 3-gram [100, 101, 102] -> [103, 104, 105, 106].
+    const hist = [_]u32{ 10, 11, 100, 101, 102, 103, 104, 105, 106, 200, 201, 100, 101 };
+    var out: [16]u32 = undefined;
+    const got = queryGraftBranch(ds.proposer(), &hist, 102, &out);
+    try std.testing.expectEqualSlices(u32, &.{ 103, 104, 105, 106, 200, 201, 100, 101 }, got);
+
+    // Inside <think>, generated-only 3-grams must NOT graft (zero self-loops!).
+    var hist2: std.ArrayList(u32) = .empty;
+    defer hist2.deinit(gpa);
+    try hist2.appendSlice(gpa, &.{ 1, 2, 3, 4, qwen4_think_open, 500, 501, 502, 503, 504, 500, 501 });
+    ds.clear();
+    ds.setStreamHints(5, true, qwen4_think_close);
+    const blocked = queryGraftBranch(ds.proposer(), hist2.items, 502, &out);
+    try std.testing.expectEqual(@as(usize, 0), blocked.len);
+}
+
+test {
+    _ = slot_sam;
 }

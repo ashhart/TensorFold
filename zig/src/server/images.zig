@@ -139,6 +139,64 @@ const ExpandPool = struct {
 
 var global_expand_pool: ExpandPool = .{};
 
+fn v19LruFastEnabled() bool {
+    const raw = std.c.getenv("TF_THOR_V19_VIDEO_LRU_FAST") orelse return false;
+    const s = std.mem.span(raw);
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+const Base64CacheEntry = struct {
+    valid: bool = false,
+    h_lo: u64 = 0,
+    h_hi: u64 = 0,
+    payload_len: usize = 0,
+    decoded: []u8 = &.{},
+};
+
+const Base64Cache = struct {
+    mu: std.Io.Mutex = .init,
+    entries: [64]Base64CacheEntry = @splat(.{}),
+    cursor: usize = 0,
+
+    fn hashPayload(payload: []const u8) struct { u64, u64 } {
+        return .{
+            std.hash.Wyhash.hash(0x243f6a8885a308d3, payload),
+            std.hash.Wyhash.hash(0x13198a2e03707344, payload),
+        };
+    }
+
+    fn lookupCopy(self: *Base64Cache, a: std.mem.Allocator, h_lo: u64, h_hi: u64, payload_len: usize, max: usize) !?[]u8 {
+        self.mu.lockUncancelable(pool_io.io());
+        defer self.mu.unlock(pool_io.io());
+        for (self.entries) |e| {
+            if (e.valid and e.payload_len == payload_len and e.h_lo == h_lo and e.h_hi == h_hi) {
+                if (e.decoded.len == 0 or e.decoded.len > max) return null;
+                return try a.dupe(u8, e.decoded);
+            }
+        }
+        return null;
+    }
+
+    fn insert(self: *Base64Cache, h_lo: u64, h_hi: u64, payload_len: usize, decoded: []const u8) void {
+        const copy = std.heap.page_allocator.dupe(u8, decoded) catch return;
+        self.mu.lockUncancelable(pool_io.io());
+        defer self.mu.unlock(pool_io.io());
+        if (self.entries[self.cursor].valid and self.entries[self.cursor].decoded.len > 0) {
+            std.heap.page_allocator.free(self.entries[self.cursor].decoded);
+        }
+        self.entries[self.cursor] = .{
+            .valid = true,
+            .h_lo = h_lo,
+            .h_hi = h_hi,
+            .payload_len = payload_len,
+            .decoded = copy,
+        };
+        self.cursor = (self.cursor + 1) % self.entries.len;
+    }
+};
+
+var global_b64_cache: Base64Cache = .{};
+
 /// Parallel chunked standard base64 decode for large payloads (bit-exact with `std.base64.standard.Decoder.decode`).
 fn decodeBase64Parallel(out: []u8, payload: []const u8) error{ InvalidCharacter, InvalidPadding, NoSpaceLeft }!void {
     const d = std.base64.standard.Decoder;
@@ -294,6 +352,14 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
     if (it.next() != null or (enc != null and !std.ascii.eqlIgnoreCase(enc.?, "base64"))) return cx.refuse(noun ++ " data URL supports only optional base64 encoding");
     if (enc != null) {
         if (payload.len > 4 * ((max + 2) / 3)) return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
+        const use_b64_cache = v19LruFastEnabled() and payload.len > 0 and payload.len <= 2 * 1024 * 1024;
+        var b64_h: struct { u64, u64 } = .{ 0, 0 };
+        if (use_b64_cache) {
+            b64_h = Base64Cache.hashPayload(payload);
+            if (try global_b64_cache.lookupCopy(cx.a, b64_h[0], b64_h[1], payload.len, max)) |hit| {
+                return hit;
+            }
+        }
         const d = std.base64.standard.Decoder;
         const n = d.calcSizeForSlice(payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
         const out = try cx.a.alloc(u8, n);
@@ -303,6 +369,9 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
             d.decode(out, payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
         }
         if (out.len == 0 or out.len > max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
+        if (use_b64_cache) {
+            global_b64_cache.insert(b64_h[0], b64_h[1], payload.len, out);
+        }
         return out;
     }
     if (payload.len > max * 3) return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");

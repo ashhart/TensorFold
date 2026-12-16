@@ -121,15 +121,24 @@ pub fn foregroundQueuedCount(h: *const LaneHost) usize {
 }
 
 /// Whether to admit several at once: prompts batch (beside chunked fills up to many_rows), two wait, two lanes free.
+/// Under V18 (`TF_THOR_V18_PREFILL_COALESCE_US > 0`), also enters `many()` when the engine is idle (`activeCount == 0`,
+/// `filling.len == 0`) with 1 foreground job queued AND sibling HTTP foreground requests are actively preparing
+/// (`incomingAdmitCount() > 0`) or `solo_grace_us > 0`, eliminating `1 + (N-1)` burst splits with 0.000 ms solo C1 tax.
 pub fn batches(h: *LaneHost) bool {
     if (!h.core.batchesPrompts()) return false;
     if (h.core.fills() and h.core.backend.vtable.many_rows == 0) return false;
-    const fg_only = v165AdmitFgDebounceEnabled();
+    const v18_us = v18PrefillCoalesceUs();
+    const fg_only = v18_us > 0 or v165AdmitFgDebounceEnabled();
     h.lock();
     defer h.unlock();
     const lanes_now = @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes);
+    if (lanes_now -| h.admitted.items.len < 2) return false;
     const queued_n = if (fg_only) foregroundQueuedCount(h) else h.queued.items.len;
-    return queued_n >= 2 and lanes_now -| h.admitted.items.len >= 2;
+    if (queued_n >= 2) return true;
+    if (v18_us > 0 and queued_n == 1 and h.core.activeCount() == 0 and h.filling.items.len == 0) {
+        return h.incomingAdmitCount() > 0 or v18PrefillSoloGraceUs() > 0;
+    }
+    return false;
 }
 
 /// V16.3 opt-in true batched `PREFILL_MANY` admission & immediate fallback delivery (`TF_THOR_V163_PREFILL_MANY=1`, default OFF).
@@ -277,6 +286,110 @@ pub fn coalesceBurstDebounce(h: *LaneHost, limit: usize, idle_ms: u32, max_ms: u
     }
 }
 
+/// V18: Event-driven micro-coalescing wave admission (`TF_THOR_V18_PREFILL_COALESCE_US`, default `0` = OFF).
+/// Eliminates BOTH V16.4/V16.5 split-prefill defects simultaneously:
+///   1) When the GPU is idle (`activeCount() == 0` and `filling.len == 0`) and Request #1 arrives while sibling
+///      HTTP requests are already parsing/tokenizing (`h.incomingAdmitCount() > 0`), waits cleanly until siblings
+///      submit so all N requests run in ONE unsplit `prefillMany` (no `1 + 31` or `1 + 63` split!).
+///   2) Solo C1 / Voice Turn-3 (`fg_queued == 1` and `incomingAdmitCount() == 0` and `solo_grace_us == 0`) returns
+///      immediately in `0.000 ms` with zero sleep.
+///   3) Counts ONLY foreground decode jobs and NEVER sleeps when `activeCount() > 0` or `filling.len > 0`,
+///      eliminating V16.4's `5-6.2 ms` drain-tail `warmNext` background sleep stalls.
+pub const v18_prefill_coalesce_us_env = "TF_THOR_V18_PREFILL_COALESCE_US";
+pub const v18_prefill_coalesce_idle_us_env = "TF_THOR_V18_PREFILL_COALESCE_IDLE_US";
+pub const v18_prefill_solo_grace_us_env = "TF_THOR_V18_PREFILL_SOLO_GRACE_US";
+pub const max_v18_coalesce_us: u32 = 120_000;
+pub const default_v18_idle_us: u32 = 1_500;
+pub const min_v18_idle_us: u32 = 100;
+pub const max_v18_idle_us: u32 = 20_000;
+pub const max_v18_solo_grace_us: u32 = 5_000;
+
+pub fn v18PrefillCoalesceUsFor(raw: ?[]const u8) u32 {
+    const s = raw orelse return 0;
+    const t = std.mem.trim(u8, s, " \t\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) {
+        return 0;
+    }
+    const v = std.fmt.parseInt(u32, t, 10) catch return 0;
+    return @min(v, max_v18_coalesce_us);
+}
+
+pub fn v18PrefillCoalesceUs() u32 {
+    const raw = if (std.c.getenv(v18_prefill_coalesce_us_env)) |p| std.mem.span(p) else null;
+    return v18PrefillCoalesceUsFor(raw);
+}
+
+pub fn v18PrefillCoalesceIdleUsFor(raw: ?[]const u8) u32 {
+    return parseClampedDebounceMs(raw, default_v18_idle_us, min_v18_idle_us, max_v18_idle_us);
+}
+
+pub fn v18PrefillCoalesceIdleUs() u32 {
+    const raw = if (std.c.getenv(v18_prefill_coalesce_idle_us_env)) |p| std.mem.span(p) else null;
+    return v18PrefillCoalesceIdleUsFor(raw);
+}
+
+pub fn v18PrefillSoloGraceUsFor(raw: ?[]const u8) u32 {
+    const s = raw orelse return 0;
+    const t = std.mem.trim(u8, s, " \t\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) {
+        return 0;
+    }
+    const v = std.fmt.parseInt(u32, t, 10) catch return 0;
+    return @min(v, max_v18_solo_grace_us);
+}
+
+pub fn v18PrefillSoloGraceUs() u32 {
+    const raw = if (std.c.getenv(v18_prefill_solo_grace_us_env)) |p| std.mem.span(p) else null;
+    return v18PrefillSoloGraceUsFor(raw);
+}
+
+pub fn coalesceWaveV18(h: *LaneHost, limit: usize, max_us: u32, idle_us: u32, solo_grace_us: u32) void {
+    if (max_us == 0) return;
+    h.lock();
+    defer h.unlock();
+    if (h.closing.load(.acquire) or h.core.activeCount() > 0 or h.filling.items.len > 0) return;
+    const lanes_now = @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes);
+    const target = @min(limit, lanes_now -| h.admitted.items.len);
+    var last_fg = foregroundQueuedCount(h);
+    if (last_fg == 0 or last_fg >= target) return;
+    if (last_fg == 1 and h.incomingAdmitCount() == 0 and solo_grace_us == 0) return;
+
+    const max_ns: i96 = @as(i96, max_us) * std.time.ns_per_us;
+    const idle_ns: i96 = @as(i96, idle_us) * std.time.ns_per_us;
+    const solo_ns: i96 = @as(i96, solo_grace_us) * std.time.ns_per_us;
+    const poll_ns: i96 = 500 * std.time.ns_per_us;
+    const start_ns: i96 = std.Io.Clock.awake.now(h.io).toNanoseconds();
+    const hard_deadline_ns: i96 = start_ns + max_ns;
+    var saw_burst = last_fg >= 2;
+    var quiet_deadline_ns: i96 = @min(hard_deadline_ns, start_ns + (if (saw_burst) idle_ns else solo_ns));
+
+    while (true) {
+        if (h.closing.load(.acquire) or h.core.activeCount() > 0 or h.filling.items.len > 0) break;
+        const fg_now = foregroundQueuedCount(h);
+        if (fg_now == 0 or fg_now >= target) break;
+        const now_ns = std.Io.Clock.awake.now(h.io).toNanoseconds();
+        if (now_ns >= hard_deadline_ns) break;
+        const incoming = h.incomingAdmitCount();
+        if (fg_now >= 2) saw_burst = true;
+        if (fg_now > last_fg) {
+            last_fg = fg_now;
+            quiet_deadline_ns = @min(hard_deadline_ns, now_ns + idle_ns);
+        } else if (fg_now < last_fg) {
+            last_fg = fg_now;
+        }
+        if (incoming > 0) {
+            // Sibling foreground requests are actively parsing/tokenizing: keep quiet window alive up to hard cap.
+            quiet_deadline_ns = @min(hard_deadline_ns, now_ns + (if (saw_burst) idle_ns else @max(idle_ns, solo_ns)));
+        }
+        const rem_ns = @min(quiet_deadline_ns, hard_deadline_ns) - now_ns;
+        if (rem_ns <= 0) break;
+        const wait_ns = if (incoming > 0) @min(rem_ns, poll_ns) else rem_ns;
+        h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .{ .nanoseconds = wait_ns }, .clock = .awake } }) catch |err| {
+            if (err != error.Timeout) break;
+        };
+    }
+}
+
 /// Under default OFF, only filter via `batchable` when `fills()` is true (legacy).
 /// Under TF_THOR_V163_PREFILL_MANY=1, also filter via `batchable` when `!fills()` and `many_rows > 0`
 /// (e.g. FlashNext + external drafter where `Drafted.backend()` disables `prefill_step` while forwarding `many_rows`),
@@ -290,20 +403,24 @@ pub fn many(h: *LaneHost) bool {
     var jobs: [lanes.Engine.max_together_v15]*Job = undefined;
     var began: [lanes.Engine.max_together_v15]i96 = undefined;
     const limit = @min(jobs.len, lanes.Engine.maxTogether());
-    const v165_fg_debounce = v165AdmitFgDebounceEnabled();
-    if (v165_fg_debounce) {
+    const v18_coalesce_us = v18PrefillCoalesceUs();
+    const v165_fg_debounce = v18_coalesce_us == 0 and v165AdmitFgDebounceEnabled();
+    if (v18_coalesce_us > 0) {
+        coalesceWaveV18(h, limit, v18_coalesce_us, v18PrefillCoalesceIdleUs(), v18PrefillSoloGraceUs());
+    } else if (v165_fg_debounce) {
         coalesceBurstDebounce(h, limit, v165DebounceIdleMs(), v165DebounceMaxMs());
     } else {
         coalesceBurst(h, limit, burstCoalesceMs());
     }
+    const fg_only_drain = v18_coalesce_us > 0 or v165_fg_debounce;
     const v163_many = v163PrefillManyEnabled();
     const check_batchable = shouldCheckBatchable(h.core.fills(), h.core.backend.vtable.many_rows, v163_many);
     var n: usize = 0;
     var took = false;
     while (n < limit) {
-        // Under V16.5, once foreground jobs are collected for `addStreams`, do not pull trailing background
+        // Under V16.5 / V18, once foreground jobs are collected for `addStreams`, do not pull trailing background
         // `warmNext` jobs before launching the foreground batch (avoids blocking on `warm_quiet` while activeCount == 0).
-        if (v165_fg_debounce and n > 0) {
+        if (fg_only_drain and n > 0) {
             h.lock();
             const fg_left = foregroundQueuedCount(h);
             h.unlock();
@@ -1415,5 +1532,91 @@ test "V16.5 TF_THOR_V165_ADMIT_FG_DEBOUNCE ignores background/warm jobs, never s
             const dt_ms = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0, std.time.ns_per_ms);
             try t.expect(dt_ms < 45); // capped by max_ms=15 despite continuous arrivals and idle_ms=40
         }
+    }
+}
+
+test "V18 prefill wave coalescing: default OFF, 0ms solo wait, catches 1+N preparing wave, zero sleep during active decode" {
+    const t = std.testing;
+    const a = t.allocator;
+    const api = @import("engine_api.zig");
+
+    // Default OFF & parsing
+    try t.expectEqual(@as(u64, 0), v18PrefillCoalesceUsFor(null));
+    try t.expectEqual(@as(u64, 0), v18PrefillCoalesceUsFor("0"));
+    try t.expectEqual(@as(u64, 0), v18PrefillCoalesceUsFor("off"));
+    try t.expectEqual(@as(u64, 12000), v18PrefillCoalesceUsFor("12000"));
+    try t.expectEqual(@as(u64, 120000), v18PrefillCoalesceUsFor("999999"));
+    try t.expectEqual(@as(u64, 1500), v18PrefillCoalesceIdleUsFor(null));
+    try t.expectEqual(@as(u64, 2500), v18PrefillCoalesceIdleUsFor("2500"));
+    try t.expectEqual(@as(u64, 0), v18PrefillSoloGraceUsFor(null));
+    try t.expectEqual(@as(u64, 500), v18PrefillSoloGraceUsFor("500"));
+
+    // Setup real LaneHost with fake backend (zero GPU)
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true }, 32, 0);
+    defer cfg.deinit(a);
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.batched(), clock.clock());
+    defer core.deinit();
+    var h = LaneHost.init(a, t.io, &core, .{ .lanes = 32 });
+    defer {
+        h.queued.clearRetainingCapacity();
+        h.stop();
+    }
+
+    const p_toks = [_]u32{ 1, 2 };
+    var req_fg: api.Request = .{ .prompt = &p_toks, .max_tokens = 4, .background = false };
+    var req_bg: api.Request = .{ .prompt = &p_toks, .max_tokens = 4, .background = true };
+
+    var pending: std.atomic.Value(i64) = .init(0);
+    h.admit_pending = &pending;
+
+    // 1. Solo voice/C1 (fg_queued == 1, admit_pending == 0, solo_grace == 0): 0.000 ms immediate exit!
+    var j0 = testJob(&h, &req_fg, 1);
+    try h.queued.append(a, &j0);
+    {
+        const t0 = std.Io.Clock.awake.now(t.io).toNanoseconds();
+        coalesceWaveV18(&h, 32, 12000, 1500, 0);
+        const dt_us = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0, std.time.ns_per_us);
+        try t.expect(dt_us < 1000);
+    }
+
+    // 2. Concurrent wave (`1 + 3`): Request #0 queued while admit_pending > 0 -> catches arriving siblings!
+    pending.store(3, .release);
+    var sibs: [3]Job = undefined;
+    for (&sibs, 0..) |*sj, idx_s| sj.* = testJob(&h, &req_fg, @intCast(idx_s + 2));
+    const WaveProducer = struct {
+        host: *LaneHost,
+        alloc: std.mem.Allocator,
+        pending_ctr: *std.atomic.Value(i64),
+        items: []Job,
+        fn run(self: *@This()) void {
+            std.Io.sleep(self.host.io, .fromMilliseconds(2), .awake) catch {};
+            self.host.lock();
+            for (self.items) |*item| self.host.queued.append(self.alloc, item) catch {};
+            self.pending_ctr.store(0, .release);
+            self.host.wake.signal(self.host.io);
+            self.host.unlock();
+        }
+    };
+    {
+        var prod: WaveProducer = .{ .host = &h, .alloc = a, .pending_ctr = &pending, .items = &sibs };
+        var th = try std.Thread.spawn(.{}, WaveProducer.run, .{&prod});
+        defer th.join();
+        coalesceWaveV18(&h, 32, 25000, 1500, 0);
+        try t.expectEqual(@as(usize, 4), h.queued.items.len);
+    }
+
+    // 3. Background warmNext jobs MUST NOT trigger wait when only bg jobs are queued.
+    h.queued.clearRetainingCapacity();
+    var b0 = testJob(&h, &req_bg, 10);
+    var b1 = testJob(&h, &req_bg, 11);
+    try h.queued.appendSlice(a, &.{ &b0, &b1 });
+    {
+        const t0 = std.Io.Clock.awake.now(t.io).toNanoseconds();
+        coalesceWaveV18(&h, 32, 12000, 1500, 500);
+        const dt_us = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0, std.time.ns_per_us);
+        try t.expect(dt_us < 1000);
     }
 }

@@ -64,7 +64,9 @@ pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *S
         try window_graph.runOverlap(e, key, p, ids, seq.fed, false);
     } else {
         try window_graph.stageWindow(p, ids, seq.fed);
-        try e.graphs.window.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = p, .ids = ids, .pos0 = seq.fed });
+        const drain_cap = window_graph.v18DrainSoloCapture();
+        const cap_ov: ?u8 = if (drain_cap > 0 and e.graphs.wasSharedGen(seq.gen)) drain_cap else null;
+        try e.graphs.window.runCaptureAfter(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = p, .ids = ids, .pos0 = seq.fed }, cap_ov);
     }
     seq.fed += ids.len;
     return true;
@@ -146,8 +148,15 @@ pub fn windowsBest(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Windo
         const dev_ok = canPoolSharedWindows(taps_active, taps_dev_ready, streams_ok, wins.len, @import("cuda_batch_state.zig").dev_max_lanes, attn64, ple_ok, gdn_ok);
         const taps_tag: u8 = if (!taps_active) 0 else if (taps_dev_ready) 1 else 2;
         const key = window_graph.SharedKey.initPooledTaps(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, dev_ok, head_k, head2_best, taps_tag);
+        if (wins.len >= 2 and window_graph.v18DrainSoloCapture() > 0) {
+            for (wins) |w| e.graphs.noteSharedGen(w.seq.gen);
+        }
         if (window_graph.pleOverlapOn(&p)) {
             try window_graph.runOverlap(e, key, &p, ids, 0, true);
+        } else if (window_graph.v18SharedGraphSplitEnabled() and wins.len >= 2 and p.m.layers.len > @import("cuda_prompt_wt.zig").ple_layer) {
+            try window_graph.stageWindow(&p, ids, 0);
+            try e.graphs.shared_pre.run(e.gpa, e.stream.*, key, window_graph.SplitChunk(batch.Pass(Tri), true){ .p = &p, .ids = ids, .pos0 = 0 });
+            try e.graphs.shared_post.run(e.gpa, e.stream.*, key, window_graph.SplitChunk(batch.Pass(Tri), false){ .p = &p, .ids = ids, .pos0 = 0 });
         } else {
             try window_graph.stageWindow(&p, ids, 0);
             try e.graphs.shared.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = &p, .ids = ids, .pos0 = 0 });

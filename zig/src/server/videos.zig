@@ -53,9 +53,61 @@ fn bytesOf(cx: *Cx, fetch: ?images.Fetch, url: []const u8, b: *Budget) errors.Re
     return bytes;
 }
 
+fn v19NvdecEnabled() bool {
+    const raw = std.c.getenv("TF_THOR_V19_VIDEO_NVDEC") orelse return false;
+    const s = std.mem.span(raw);
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+const NvdecClipHeader = extern struct {
+    magic: [8]u8 = "TFNVDEC1".*,
+    codec_id: u32 = 0,
+    color_space: u32 = 0,
+    full_range: u32 = 0,
+    n_pkts: u32 = 0,
+    annexb_len: u64 = 0,
+    mp4_ptr: u64 = 0,
+    mp4_len: u64 = 0,
+    fallback_fn: u64 = 0,
+    reserved: [8]u8 = @splat(0),
+};
+
+fn nvdecCpuFallbackDecode(
+    mp4_ptr: [*]const u8,
+    mp4_len: usize,
+    indices_ptr: [*]const u32,
+    indices_len: usize,
+    dst_rgb: [*]u8,
+    expected_w: u32,
+    expected_h: u32,
+) callconv(.c) c_int {
+    var v = api.tfvideo.Video.open(mp4_ptr[0..mp4_len]) catch return -1;
+    defer v.close();
+    const SinkCtx = struct {
+        dst: [*]u8,
+        w: u32,
+        h: u32,
+        pub fn take(self: *@This(), k: usize, rgb: []const u8, w: u32, h: u32, stride: usize) anyerror!void {
+            if (w != self.w or h != self.h) return error.Invalid;
+            const row_b = @as(usize, w) * 3;
+            const fbytes = @as(usize, h) * row_b;
+            const out = self.dst[k * fbytes ..][0..fbytes];
+            if (stride == row_b) {
+                @memcpy(out, rgb[0..fbytes]);
+            } else {
+                for (0..h) |y| @memcpy(out[y * row_b ..][0..row_b], rgb[y * stride ..][0..row_b]);
+            }
+        }
+    };
+    var sc: SinkCtx = .{ .dst = dst_rgb, .w = expected_w, .h = expected_h };
+    v.frames(indices_ptr[0..indices_len], &sc) catch return -2;
+    return 0;
+}
+
 /// libtfvideo's frames into the engine's sink.
 const Decoder = struct {
     v: api.tfvideo.Video,
+    orig_bytes: []const u8 = &.{},
 
     const Into = struct {
         sink: api.FrameSink,
@@ -66,6 +118,38 @@ const Decoder = struct {
 
     fn decode(ctx: *anyopaque, indices: []const u32, sink: api.FrameSink) anyerror!void {
         const d: *Decoder = @ptrCast(@alignCast(ctx));
+        if (v19NvdecEnabled()) {
+            if (d.v.demuxPackets()) |pkts_val| {
+                var pkts = pkts_val;
+                defer d.v.freePackets(&pkts);
+                const offs = pkts.offsets();
+                const data = pkts.bytes();
+                const offs_bytes = offs.len * @sizeOf(u32);
+                const total = @sizeOf(NvdecClipHeader) + offs_bytes + data.len;
+                if (std.heap.page_allocator.alloc(u8, total)) |blob| {
+                    defer std.heap.page_allocator.free(blob);
+                    const hdr: NvdecClipHeader = .{
+                        .codec_id = @intCast(pkts.codec_id),
+                        .color_space = @intCast(pkts.color_space),
+                        .full_range = @intCast(pkts.full_range),
+                        .n_pkts = @intCast(pkts.n_pkts),
+                        .annexb_len = data.len,
+                        .mp4_ptr = @intFromPtr(d.orig_bytes.ptr),
+                        .mp4_len = d.orig_bytes.len,
+                        .fallback_fn = @intFromPtr(&nvdecCpuFallbackDecode),
+                    };
+                    @memcpy(blob[0..@sizeOf(NvdecClipHeader)], std.mem.asBytes(&hdr));
+                    @memcpy(blob[@sizeOf(NvdecClipHeader)..][0..offs_bytes], std.mem.sliceAsBytes(offs));
+                    @memcpy(blob[@sizeOf(NvdecClipHeader) + offs_bytes ..][0..data.len], data);
+                    if (sink.take(sink.ctx, 0, blob, @intCast(pkts.width), @intCast(pkts.height), 0)) |_| {
+                        return;
+                    } else |e| {
+                        // Clean fallback to CPU FFmpeg frames if caller rejected stride==0 (e.g. non-raw path).
+                        if (e == error.OutOfMemory) return e;
+                    }
+                } else |_| {}
+            } else |_| {}
+        }
         try d.v.frames(indices, Into{ .sink = sink });
     }
 };
@@ -83,7 +167,7 @@ pub fn prepare(
 ) errors.Refused!api.PreparedVideo {
     const bytes = try bytesOf(cx, fetch, url, b);
     // without libtfvideo this server takes no video: the request's refusal (400), as a model without video gets (#3004)
-    var d: Decoder = .{ .v = api.tfvideo.Video.open(bytes) catch |e| return switch (e) {
+    var d: Decoder = .{ .orig_bytes = bytes, .v = api.tfvideo.Video.open(bytes) catch |e| return switch (e) {
         error.NoLibrary => cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: this server takes no video input: {s}", .{ i + 1, @import("sys").optional_libraries.spec(.video).message })),
         error.NoStream => cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: the video has no video stream", .{i + 1})),
         error.OutOfMemory => error.OutOfMemory,

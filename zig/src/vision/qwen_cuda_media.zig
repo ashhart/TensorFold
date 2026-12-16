@@ -91,6 +91,14 @@ fn lruLogEnabled() bool {
     return parseBoolEnv(envSlice("TF_THOR_V166_FRAME_LRU_LOG"));
 }
 
+pub fn v19LruFastEnabled() bool {
+    return parseBoolEnv(envSlice("TF_THOR_V19_VIDEO_LRU_FAST"));
+}
+
+pub fn v191PoolFastEnabled() bool {
+    return parseBoolEnv(envSlice("TF_THOR_V191_VIDEO_POOL_FAST"));
+}
+
 pub fn maxBatchPatches() usize {
     return parseMaxBatchPatches(envSlice("TF_THOR_V166_MAX_PATCHES"));
 }
@@ -169,17 +177,27 @@ pub fn computeFrameKey(im: lanes.stream.Image, out_hidden: usize, ctx_tag: usize
             },
             .rgb => |rb| {
                 if (rb.frame0.len == 0) return null;
-                mode = if (rb.frame1 != null) 3 else 2;
-                const f1_len: u64 = if (rb.frame1) |f1| f1.len else 0;
-                payload_len = @as(u64, rb.frame0.len) + f1_len;
-                feedDualU64(&lo, &hi, mode);
-                feedDualU64(&lo, &hi, rb.width);
-                feedDualU64(&lo, &hi, rb.height);
-                feedDualU64(&lo, &hi, rb.stride);
-                feedDualU64(&lo, &hi, rb.frame0.len);
-                feedDual(&lo, &hi, rb.frame0);
-                feedDualU64(&lo, &hi, f1_len);
-                if (rb.frame1) |f1| feedDual(&lo, &hi, f1);
+                if (rb.stride == 0 and rb.frame0.len >= 96 and std.mem.eql(u8, rb.frame0[0..8], "TFNVDEC1")) {
+                    // V19 Stage A1 O(1) key: PairHeader already embeds full 128-bit AnnexB Wyhash + pair indices.
+                    mode = 4;
+                    payload_len = rb.frame0.len;
+                    feedDualU64(&lo, &hi, mode);
+                    feedDualU64(&lo, &hi, rb.width);
+                    feedDualU64(&lo, &hi, rb.height);
+                    feedDual(&lo, &hi, rb.frame0);
+                } else {
+                    mode = if (rb.frame1 != null) 3 else 2;
+                    const f1_len: u64 = if (rb.frame1) |f1| f1.len else 0;
+                    payload_len = @as(u64, rb.frame0.len) + f1_len;
+                    feedDualU64(&lo, &hi, mode);
+                    feedDualU64(&lo, &hi, rb.width);
+                    feedDualU64(&lo, &hi, rb.height);
+                    feedDualU64(&lo, &hi, rb.stride);
+                    feedDualU64(&lo, &hi, rb.frame0.len);
+                    feedDual(&lo, &hi, rb.frame0);
+                    feedDualU64(&lo, &hi, f1_len);
+                    if (rb.frame1) |f1| feedDual(&lo, &hi, f1);
+                }
             },
         }
     } else {
@@ -215,9 +233,13 @@ pub const LruStats = struct {
 };
 
 pub const FrameEmbeddingLru = struct {
+    const FreeSpan = struct { off: usize, len: usize };
     const Node = struct {
         key: FrameKey,
         buf: cuda.DeviceBuffer,
+        slab_backed: bool = false,
+        slab_off: usize = 0,
+        slab_alloc_len: usize = 0,
         prev: ?*Node = null,
         next: ?*Node = null,
     };
@@ -234,22 +256,58 @@ pub const FrameEmbeddingLru = struct {
     evictions: u64 = 0,
     recycled: u64 = 0,
     logged_init: bool = false,
+    // V19 Stage A3: pre-carved contiguous GPU slab + async background populate stream (0 per-frame cuMemAlloc_v2!).
+    slab: ?cuda.DeviceBuffer = null,
+    free_spans: std.ArrayList(FreeSpan) = .empty,
+    lru_stream: ?cuda.Stream = null,
+    vit_done_ev: cuda.abi.Event = null,
+    lru_done_ev: cuda.abi.Event = null,
+    has_async_writes: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, cap_bytes: usize) FrameEmbeddingLru {
         return .{ .gpa = gpa, .cap_bytes = cap_bytes };
     }
 
+    fn destroyAsyncState(self: *FrameEmbeddingLru) void {
+        if (self.driver) |d| {
+            if (self.lru_done_ev) |ev| {
+                _ = d.api.cuEventSynchronize(ev);
+                _ = d.api.cuEventDestroy_v2(ev);
+                self.lru_done_ev = null;
+            }
+            if (self.vit_done_ev) |ev| {
+                _ = d.api.cuEventDestroy_v2(ev);
+                self.vit_done_ev = null;
+            }
+        }
+        if (self.lru_stream) |*st| {
+            st.deinit();
+            self.lru_stream = null;
+        }
+        self.has_async_writes = false;
+    }
+
+    fn freeSlab(self: *FrameEmbeddingLru) void {
+        if (self.slab) |*sb| {
+            sb.free();
+            self.slab = null;
+        }
+        self.free_spans.clearRetainingCapacity();
+    }
+
     pub fn deinit(self: *FrameEmbeddingLru) void {
         self.clear();
         self.map.deinit(self.gpa);
+        self.free_spans.deinit(self.gpa);
         self.* = .{ .gpa = self.gpa, .cap_bytes = 0 };
     }
 
     pub fn clear(self: *FrameEmbeddingLru) void {
+        self.destroyAsyncState();
         var cur = self.head;
         while (cur) |node| {
             const nxt = node.next;
-            node.buf.free();
+            if (!node.slab_backed) node.buf.free();
             self.gpa.destroy(node);
             cur = nxt;
         }
@@ -257,7 +315,67 @@ pub const FrameEmbeddingLru = struct {
         self.tail = null;
         self.live_bytes = 0;
         self.map.clearRetainingCapacity();
+        self.freeSlab();
         self.driver = null;
+    }
+
+    fn ensureFastSlab(self: *FrameEmbeddingLru, driver: *const cuda.Driver) !void {
+        if (self.cap_bytes == 0) return;
+        if (self.slab == null or self.slab.?.len != self.cap_bytes) {
+            if (self.head != null) self.clear();
+            self.driver = driver;
+            self.slab = try cuda.DeviceBuffer.alloc(driver, self.cap_bytes);
+            self.free_spans.clearRetainingCapacity();
+            try self.free_spans.append(self.gpa, .{ .off = 0, .len = self.cap_bytes });
+        }
+        if (self.lru_stream == null) {
+            self.lru_stream = try cuda.Stream.init(driver, true);
+        }
+        if (self.vit_done_ev == null) {
+            try driver.check(driver.api.cuEventCreate(&self.vit_done_ev, cuda.abi.event_disable_timing), "cuEventCreate(lru_vit)");
+        }
+        if (self.lru_done_ev == null) {
+            try driver.check(driver.api.cuEventCreate(&self.lru_done_ev, cuda.abi.event_disable_timing), "cuEventCreate(lru_done)");
+        }
+    }
+
+    fn slabAlloc(self: *FrameEmbeddingLru, aligned_len: usize) ?usize {
+        for (self.free_spans.items, 0..) |*sp, i| {
+            if (sp.len >= aligned_len) {
+                const off = sp.off;
+                if (sp.len == aligned_len) {
+                    _ = self.free_spans.orderedRemove(i);
+                } else {
+                    sp.off += aligned_len;
+                    sp.len -= aligned_len;
+                }
+                return off;
+            }
+        }
+        return null;
+    }
+
+    fn slabFree(self: *FrameEmbeddingLru, off: usize, aligned_len: usize) void {
+        if (aligned_len == 0) return;
+        var pos: usize = 0;
+        while (pos < self.free_spans.items.len and self.free_spans.items[pos].off < off) : (pos += 1) {}
+        self.free_spans.insert(self.gpa, pos, .{ .off = off, .len = aligned_len }) catch return;
+        if (pos + 1 < self.free_spans.items.len) {
+            const cur = self.free_spans.items[pos];
+            const nxt = self.free_spans.items[pos + 1];
+            if (cur.off + cur.len == nxt.off) {
+                self.free_spans.items[pos].len += nxt.len;
+                _ = self.free_spans.orderedRemove(pos + 1);
+            }
+        }
+        if (pos > 0) {
+            const prev = self.free_spans.items[pos - 1];
+            const cur = self.free_spans.items[pos];
+            if (prev.off + prev.len == cur.off) {
+                self.free_spans.items[pos - 1].len += cur.len;
+                _ = self.free_spans.orderedRemove(pos);
+            }
+        }
     }
 
     pub fn reconfigure(self: *FrameEmbeddingLru, driver: *const cuda.Driver, cap_bytes: usize) void {
@@ -314,6 +432,78 @@ pub const FrameEmbeddingLru = struct {
         return node.buf.ptr;
     }
 
+    /// Insert using pre-carved contiguous GPU slab (ZERO per-frame cuMemAlloc_v2!) on `copy_stream`.
+    pub fn putSlab(
+        self: *FrameEmbeddingLru,
+        driver: *const cuda.Driver,
+        hit_stream: cuda.Stream,
+        copy_stream: cuda.Stream,
+        key: FrameKey,
+        src_dev_ptr: u64,
+        byte_len: usize,
+        sync_before_evict: *bool,
+    ) !void {
+        if (self.cap_bytes == 0 or byte_len == 0 or byte_len > self.cap_bytes) return;
+        if (self.driver != null and self.driver.? != driver) self.clear();
+        self.driver = driver;
+        if (self.map.get(key)) |existing| {
+            self.touch(existing);
+            return;
+        }
+        try self.ensureFastSlab(driver);
+        const aligned_len = (byte_len + 255) & ~@as(usize, 255);
+        if (aligned_len > self.cap_bytes) return;
+        const slab_base = self.slab.?.ptr;
+
+        var slot_off = self.slabAlloc(aligned_len);
+        while (slot_off == null) {
+            const victim = self.tail orelse break;
+            if (sync_before_evict.*) {
+                try hit_stream.synchronize();
+                sync_before_evict.* = false;
+            }
+            if (self.has_async_writes) {
+                if (self.lru_done_ev) |ev| {
+                    try driver.check(driver.api.cuEventSynchronize(ev), "cuEventSynchronize(lru_evict)");
+                }
+                self.has_async_writes = false;
+            }
+            _ = self.map.remove(victim.key);
+            self.unlink(victim);
+            self.live_bytes -= victim.buf.len;
+            self.evictions += 1;
+            if (victim.slab_backed) {
+                self.slabFree(victim.slab_off, victim.slab_alloc_len);
+                self.recycled += 1;
+            } else {
+                victim.buf.free();
+            }
+            self.gpa.destroy(victim);
+            slot_off = self.slabAlloc(aligned_len);
+        }
+        const off = slot_off orelse return;
+        const dst_ptr = slab_base + off;
+        try driver.check(
+            driver.api.cuMemcpyDtoDAsync_v2(dst_ptr, src_dev_ptr, byte_len, copy_stream.handle),
+            "cuMemcpyDtoDAsync(lru_put_slab)",
+        );
+        const node = try self.gpa.create(Node);
+        errdefer {
+            self.slabFree(off, aligned_len);
+            self.gpa.destroy(node);
+        }
+        node.* = .{
+            .key = key,
+            .buf = .{ .d = driver, .ptr = dst_ptr, .len = byte_len },
+            .slab_backed = true,
+            .slab_off = off,
+            .slab_alloc_len = aligned_len,
+        };
+        try self.map.put(self.gpa, key, node);
+        self.pushFront(node);
+        self.live_bytes += byte_len;
+    }
+
     /// Insert or refresh a device embedding slice into LRU via async D2D copy on `stream`.
     /// Synchronizes `stream` once before recycling/freeing an evicted buffer if `sync_before_evict.*` is true.
     pub fn put(
@@ -349,7 +539,9 @@ pub const FrameEmbeddingLru = struct {
             self.unlink(victim);
             self.live_bytes -= victim.buf.len;
             self.evictions += 1;
-            if (recycled_buf == null and victim.buf.len == byte_len) {
+            if (victim.slab_backed) {
+                self.slabFree(victim.slab_off, victim.slab_alloc_len);
+            } else if (recycled_buf == null and victim.buf.len == byte_len) {
                 recycled_buf = victim.buf;
                 self.recycled += 1;
             } else {
@@ -701,6 +893,7 @@ pub const Media = struct {
     splice: cuda.Function,
     pooled: bool = false,
     pool_owner: ?*MediaPool = null,
+    lru_wait_ev: cuda.abi.Event = null,
 
     pub fn allocate(p: Plan, enc: Encoder) !Media {
         return allocateInner(p, enc, null, false);
@@ -812,7 +1005,7 @@ pub const Media = struct {
 
         if (lru != null and lru_cap_bytes > 0) {
             try m.encodeWithLru(a, enc, images, from, pool, lru.?, lru_cap_bytes, patch_limit, lock_global_lru);
-            try enc.stream.synchronize();
+            if (!v191PoolFastEnabled()) try enc.stream.synchronize();
             return m;
         }
 
@@ -929,10 +1122,17 @@ pub const Media = struct {
             if (lock_global) global_lru_mu.lock();
             defer if (lock_global) global_lru_mu.unlock();
             lru.reconfigure(enc.driver, lru_cap_bytes);
+            var waited_async_lru = false;
             for (0..n_imgs) |i| {
                 if (!keep_mask[i]) continue;
                 if (keys[i]) |k| {
                     if (lru.lookup(enc.driver, k, byte_lens[i])) |cached_ptr| {
+                        if (!waited_async_lru and lru.has_async_writes) {
+                            if (lru.lru_done_ev) |ev| {
+                                try enc.driver.check(enc.driver.api.cuStreamWaitEvent(enc.stream.handle, ev, 0), "cuStreamWaitEvent(lru_hit)");
+                            }
+                            waited_async_lru = true;
+                        }
                         try enc.driver.check(
                             enc.driver.api.cuMemcpyDtoDAsync_v2(m.features.ptr + byte_offs[i], cached_ptr, byte_lens[i], enc.stream.handle),
                             "cuMemcpyDtoDAsync(lru_hit)",
@@ -1040,14 +1240,31 @@ pub const Media = struct {
                 }
             }
 
-            // Phase 3: Populate LRU with newly computed miss embeddings (stream-ordered).
+            // Phase 3: Populate LRU with newly computed miss embeddings.
+            // V19 Stage A3: pre-carved GPU slab (0 per-frame cuMemAlloc_v2) + async background lru_stream!
             var need_sync_before_evict = (req_hits > 0);
+            const use_fast_lru = v19LruFastEnabled();
             {
                 if (lock_global) global_lru_mu.lock();
                 defer if (lock_global) global_lru_mu.unlock();
-                for (miss_indices.items) |idx| {
-                    if (keys[idx]) |k| {
-                        try lru.put(enc.driver, enc.stream, k, m.features.ptr + byte_offs[idx], byte_lens[idx], &need_sync_before_evict);
+                if (use_fast_lru) {
+                    try lru.ensureFastSlab(enc.driver);
+                    const lru_s = lru.lru_stream.?;
+                    try enc.driver.check(enc.driver.api.cuEventRecord(lru.vit_done_ev, enc.stream.handle), "cuEventRecord(lru_vit)");
+                    try enc.driver.check(enc.driver.api.cuStreamWaitEvent(lru_s.handle, lru.vit_done_ev, 0), "cuStreamWaitEvent(lru_pop)");
+                    for (miss_indices.items) |idx| {
+                        if (keys[idx]) |k| {
+                            try lru.putSlab(enc.driver, enc.stream, lru_s, k, m.features.ptr + byte_offs[idx], byte_lens[idx], &need_sync_before_evict);
+                        }
+                    }
+                    try enc.driver.check(enc.driver.api.cuEventRecord(lru.lru_done_ev, lru_s.handle), "cuEventRecord(lru_done)");
+                    lru.has_async_writes = true;
+                    m.lru_wait_ev = lru.lru_done_ev;
+                } else {
+                    for (miss_indices.items) |idx| {
+                        if (keys[idx]) |k| {
+                            try lru.put(enc.driver, enc.stream, k, m.features.ptr + byte_offs[idx], byte_lens[idx], &need_sync_before_evict);
+                        }
                     }
                 }
             }
@@ -1081,6 +1298,10 @@ pub const Media = struct {
     }
 
     pub fn deinit(m: *Media) void {
+        if (m.lru_wait_ev) |ev| {
+            _ = m.features.d.api.cuEventSynchronize(ev);
+            m.lru_wait_ev = null;
+        }
         if (m.pooled) {
             if (m.pool_owner) |mp| {
                 const slot: MediaPool.Slot = .{ .driver = m.features.d, .features = m.features, .src = m.src, .rope = m.rope };

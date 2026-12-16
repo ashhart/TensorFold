@@ -20,8 +20,38 @@ const Stream = stream_.Stream;
 
 pub const dir_env = "TF_THOR_QTIP_DIR";
 pub const max_n_env = "TF_THOR_QTIP_MAX_N";
+/// V19 opt-in QTIP sidecar variant selector (`optA` default; `osaq10` loads ALDRISE OSAQ10 v1 sidecars, credit: ALDRISE @robertjala, Apache-2.0).
+pub const v19_variant_env = "TF_THOR_V19_QTIP_VARIANT";
+pub const variant_env = "TF_THOR_QTIP_VARIANT";
 pub const w13_filename = "q4_qtip_w13_optA_tp1.bin";
 pub const w2_filename = "q4_qtip_w2_353b_tp1.bin";
+pub const osaq10_w13_filename = "q4_qtip_w13_w21_osaq10_tp1.bin";
+pub const osaq10_w2_filename = "q4_qtip_w2_w21_osaq10_tp1.bin";
+
+pub const Variant = enum {
+    optA,
+    osaq10,
+};
+
+pub fn resolveVariant(v19_raw: ?[]const u8, legacy_raw: ?[]const u8) Variant {
+    const raw = v19_raw orelse legacy_raw orelse return .optA;
+    const t = std.mem.trim(u8, raw, " \t\r\n");
+    if (std.ascii.eqlIgnoreCase(t, "osaq10")) return .osaq10;
+    return .optA;
+}
+
+pub fn variantFromEnv() Variant {
+    const v19 = if (std.c.getenv(v19_variant_env)) |v| std.mem.span(v) else null;
+    const leg = if (std.c.getenv(variant_env)) |v| std.mem.span(v) else null;
+    return resolveVariant(v19, leg);
+}
+
+pub fn filenamesFor(v: Variant) struct { w13: []const u8, w2: []const u8 } {
+    return switch (v) {
+        .optA => .{ .w13 = w13_filename, .w2 = w2_filename },
+        .osaq10 => .{ .w13 = osaq10_w13_filename, .w2 = osaq10_w2_filename },
+    };
+}
 
 pub const magic: u64 = 0x5133365154495001; // "Q36QTIP\x01"
 pub const version: u32 = 1;
@@ -217,9 +247,11 @@ fn readHeaderFromFile(io: std.Io, path: []const u8, expected_kind: u32) !struct 
 /// Pre-warms the fixed-address QTIP runtime & scratch on layer 0 so CUDA graph capture sees zero allocations.
 pub fn loadLayerFromDir(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, dir: []const u8, layer_idx: usize) !OwnedLayer {
     if (layer_idx >= num_layers) return error.InvalidLayerIndex;
-    const w13_path = try std.fs.path.join(gpa, &.{ dir, w13_filename });
+    const variant = variantFromEnv();
+    const names = filenamesFor(variant);
+    const w13_path = try std.fs.path.join(gpa, &.{ dir, names.w13 });
     defer gpa.free(w13_path);
-    const w2_path = try std.fs.path.join(gpa, &.{ dir, w2_filename });
+    const w2_path = try std.fs.path.join(gpa, &.{ dir, names.w2 });
     defer gpa.free(w2_path);
 
     var w13 = try readHeaderFromFile(io, w13_path, kind_w13);
@@ -246,8 +278,8 @@ pub fn loadLayerFromDir(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, di
     // Pre-initialize shared QTIP runtime & fixed-address scratch at layer 0 (outside any CUDA graph capture!).
     if (layer_idx == 0) {
         _ = try ensureRuntime(d, w13.hdr.lut_hyb2048, @max(default_max_n, maxNFromEnv()));
-        std.log.info("thor_qtip: dual-resident 3.25-bpw Had-64 QTIP decode MoE active (dir={s}, max_n={d}, L0 w13={d}/2b w2={d}/2b)", .{
-            dir, maxNFromEnv(), e13.bits_x2, e2.bits_x2,
+        std.log.info("thor_qtip: dual-resident Had-64 QTIP decode MoE active (variant={s}, dir={s}, max_n={d}, L0 w13={d}/2b w2={d}/2b)", .{
+            @tagName(variant), dir, maxNFromEnv(), e13.bits_x2, e2.bits_x2,
         });
     }
 
@@ -537,4 +569,22 @@ test "QTIP decode M_TILE selection and fixed-address scratch layout fit comforta
     try std.testing.expectEqual(@as(usize, 0), lay.inter_off % 256);
     try std.testing.expectEqual(@as(usize, 0), lay.amax_off % 256);
     try std.testing.expect(lay.total_bytes < 2 * 1024 * 1024);
+}
+
+test "V19 opt-in OSAQ10 QTIP variant selector preserves optA default and resolves osaq10 v1 filenames" {
+    const t = std.testing;
+    try t.expectEqual(Variant.optA, resolveVariant(null, null));
+    try t.expectEqual(Variant.optA, resolveVariant("0", null));
+    try t.expectEqual(Variant.optA, resolveVariant("optA", null));
+    try t.expectEqual(Variant.osaq10, resolveVariant("osaq10", null));
+    try t.expectEqual(Variant.osaq10, resolveVariant("OSAQ10", null));
+    try t.expectEqual(Variant.osaq10, resolveVariant(null, "osaq10"));
+    try t.expectEqual(Variant.optA, resolveVariant("optA", "osaq10"));
+
+    const def_names = filenamesFor(.optA);
+    try t.expectEqualStrings("q4_qtip_w13_optA_tp1.bin", def_names.w13);
+    try t.expectEqualStrings("q4_qtip_w2_353b_tp1.bin", def_names.w2);
+    const osaq_names = filenamesFor(.osaq10);
+    try t.expectEqualStrings("q4_qtip_w13_w21_osaq10_tp1.bin", osaq_names.w13);
+    try t.expectEqualStrings("q4_qtip_w2_w21_osaq10_tp1.bin", osaq_names.w2);
 }

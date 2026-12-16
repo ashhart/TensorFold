@@ -23,7 +23,7 @@ pub fn mtpPrefillMaxFrom(raw: ?[]const u8) usize {
     return @min(@as(usize, 65536), v);
 }
 
-fn mtpPrefillMax() usize {
+pub fn mtpPrefillMax() usize {
     const raw = if (std.c.getenv("TF_THOR_V14_MTP_PREFILL_MAX")) |v| std.mem.span(v) else null;
     return mtpPrefillMaxFrom(raw);
 }
@@ -56,18 +56,23 @@ pub fn streamsTailRows(
 pub fn head(self: anytype, logits_host: ?[]u8) !void {
     const s = self.s;
     const n = self.rows;
+    const orig_n: usize = if (comptime @hasField(@TypeOf(self.*), "l39_orig_rows"))
+        (if (self.l39_orig_rows != 0) self.l39_orig_rows else n)
+    else
+        n;
     const mixer_keep: HcKeep = if (self.hooks.keep) |kp| kp.mixer else .{};
     switch (self.hooks.logits) {
         .none => {
             if (self.hooks.streams == 0 and mixer_keep.h == 0) return;
             const tail_n = if (self.hooks.streams != 0 and mixer_keep.h == 0)
-                streamsTailRows(.none, self.hooks.prompt, self.hooks.keep != null, self.lanes.len, taps.on(), lanes_taps.wants_hc4, self.pos0, n, mtpPrefillMax())
+                streamsTailRows(.none, self.hooks.prompt, self.hooks.keep != null, self.lanes.len, taps.on(), lanes_taps.wants_hc4, self.pos0, orig_n, mtpPrefillMax())
             else
                 n;
             if (tail_n == 0) return;
-            const tail_r0 = n - tail_n;
-            try self.writeback(tail_r0, tail_n);
-            try self.copy(self.hooks.streams + tail_r0 * wide * 2, s.h + tail_r0 * wide * 2, tail_n * wide * 2);
+            const src_r0 = n - tail_n;
+            const dst_r0 = orig_n - tail_n;
+            try self.writeback(src_r0, tail_n);
+            try self.copy(self.hooks.streams + dst_r0 * wide * 2, s.h + src_r0 * wide * 2, tail_n * wide * 2);
             if (mixer_keep.h != 0) try self.readoutKeep(self.m.mixer, 0, n, mixer_keep);
             return;
         },
@@ -129,14 +134,15 @@ pub fn head(self: anytype, logits_host: ?[]u8) !void {
             // the last row's streams, sums, gates and MoE slots moved to row 0, which keeps 16-byte alignment
             const r = n - 1;
             const tail_n = if (self.hooks.streams != 0)
-                streamsTailRows(.last, self.hooks.prompt, self.hooks.keep != null, self.lanes.len, taps.on(), lanes_taps.wants_hc4, self.pos0, n, mtpPrefillMax())
+                streamsTailRows(.last, self.hooks.prompt, self.hooks.keep != null, self.lanes.len, taps.on(), lanes_taps.wants_hc4, self.pos0, orig_n, mtpPrefillMax())
             else
                 0;
             if (tail_n > 1) {
                 // write back and copy only the trailing rows actually read by the active drafter/MTP head
-                const tail_r0 = n - tail_n;
-                try self.writeback(tail_r0, tail_n);
-                try self.copy(self.hooks.streams + tail_r0 * wide * 2, s.h + tail_r0 * wide * 2, tail_n * wide * 2);
+                const src_r0 = n - tail_n;
+                const dst_r0 = orig_n - tail_n;
+                try self.writeback(src_r0, tail_n);
+                try self.copy(self.hooks.streams + dst_r0 * wide * 2, s.h + src_r0 * wide * 2, tail_n * wide * 2);
                 if (r > 0) {
                     try self.copy(s.h, s.h + r * wide * 2, wide * 2);
                     try self.copy(s.pss, s.pss + r * pss_n * 4, pss_n * 4);
@@ -155,7 +161,7 @@ pub fn head(self: anytype, logits_host: ?[]u8) !void {
                     }
                 }
                 try self.writeback(0, 1);
-                if (tail_n == 1) try self.copy(self.hooks.streams + r * wide * 2, s.h, wide * 2);
+                if (tail_n == 1) try self.copy(self.hooks.streams + (orig_n - 1) * wide * 2, s.h, wide * 2);
             }
             try self.readout(self.m.mixer, 0, 1);
             try self.projectHead(s.logits, 1);

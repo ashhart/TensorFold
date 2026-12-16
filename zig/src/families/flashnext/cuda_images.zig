@@ -6,6 +6,55 @@ const shared = @import("qwen_vision");
 const wt = @import("cuda_prompt_wt.zig");
 const media = @import("cuda_media.zig");
 pub const Limits = shared.media.Limits;
+
+fn v19LruFastEnabled() bool {
+    const raw = std.c.getenv("TF_THOR_V19_VIDEO_LRU_FAST") orelse return false;
+    const s = std.mem.span(raw);
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+var jpeg_cache_io: std.Io.Threaded = .init_single_threaded;
+const JpegPrepEntry = struct {
+    valid: bool = false,
+    h_lo: u64 = 0,
+    h_hi: u64 = 0,
+    len: usize = 0,
+    bytes_hash: u64 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+    baseline: bool = false,
+    components: u8 = 0,
+    orientation: u8 = 0,
+};
+const JpegPrepCache = struct {
+    mu: std.Io.Mutex = .init,
+    entries: [64]JpegPrepEntry = @splat(.{}),
+    cursor: usize = 0,
+
+    fn hashBytes(bytes: []const u8) struct { u64, u64 } {
+        return .{
+            std.hash.Wyhash.hash(0x243f6a8885a308d3, bytes),
+            std.hash.Wyhash.hash(0x13198a2e03707344, bytes),
+        };
+    }
+
+    fn lookup(self: *JpegPrepCache, h_lo: u64, h_hi: u64, len: usize) ?JpegPrepEntry {
+        self.mu.lockUncancelable(jpeg_cache_io.io());
+        defer self.mu.unlock(jpeg_cache_io.io());
+        for (self.entries) |e| {
+            if (e.valid and e.len == len and e.h_lo == h_lo and e.h_hi == h_hi) return e;
+        }
+        return null;
+    }
+
+    fn insert(self: *JpegPrepCache, e: JpegPrepEntry) void {
+        self.mu.lockUncancelable(jpeg_cache_io.io());
+        defer self.mu.unlock(jpeg_cache_io.io());
+        self.entries[self.cursor] = e;
+        self.cursor = (self.cursor + 1) % self.entries.len;
+    }
+};
+var global_jpeg_prep_cache: JpegPrepCache = .{};
 pub const Vision = struct {
     pub const template_wraps = true;
     /// the core Qwen-VL video prep (frame sampling and pairing), shared with the Metal host
@@ -84,23 +133,70 @@ pub const Vision = struct {
             const patch_cfg = v.processor.patches();
             const pic = core.picture;
             const lims = pic.patches.bounds(patch_cfg, cap);
-            const bytes_hash = pic.identity.ofBytes(0x51e7, bytes);
+            const fast_lru = v19LruFastEnabled();
             // Fast header-only path for baseline 3-channel orientation-1 JPEGs when hardware nvJPEG is active.
             if (tw.nvjpegOn() and pic.sniff(bytes) == .jpeg) {
-                const hdr = try pic.jpeg.probeWithLimits(a, bytes, .{});
-                if (hdr.baseline and hdr.components == 3 and (hdr.orientation < 2 or hdr.orientation > 8)) {
-                    const sz = try pic.patches.smartResize(@intCast(hdr.height), @intCast(hdr.width), patch_cfg.factor(), lims[0], lims[1]);
-                    const grid = [2]u32{ sz.h / patch_cfg.patch, sz.w / patch_cfg.patch };
-                    return .{
-                        .pixels = &.{},
-                        .gh = grid[0],
-                        .gw = grid[1],
-                        .tokens = grid[0] * grid[1] / (patch_cfg.merge * patch_cfg.merge),
-                        .hash = pic.identity.withGrid(bytes_hash, grid),
-                        .raw = .{ .jpeg = .{ .bytes = try a.dupe(u8, bytes), .width = @intCast(hdr.width), .height = @intCast(hdr.height) } },
-                    };
+                if (fast_lru) {
+                    const h = JpegPrepCache.hashBytes(bytes);
+                    if (global_jpeg_prep_cache.lookup(h[0], h[1], bytes.len)) |ce| {
+                        if (ce.baseline and ce.components == 3 and (ce.orientation < 2 or ce.orientation > 8)) {
+                            const sz = try pic.patches.smartResize(ce.height, ce.width, patch_cfg.factor(), lims[0], lims[1]);
+                            const grid = [2]u32{ sz.h / patch_cfg.patch, sz.w / patch_cfg.patch };
+                            return .{
+                                .pixels = &.{},
+                                .gh = grid[0],
+                                .gw = grid[1],
+                                .tokens = grid[0] * grid[1] / (patch_cfg.merge * patch_cfg.merge),
+                                .hash = pic.identity.withGrid(ce.bytes_hash, grid),
+                                .raw = .{ .jpeg = .{ .bytes = bytes, .width = ce.width, .height = ce.height } },
+                            };
+                        }
+                    } else {
+                        const bytes_hash = pic.identity.ofBytes(0x51e7, bytes);
+                        const hdr = try pic.jpeg.probeWithLimits(a, bytes, .{});
+                        global_jpeg_prep_cache.insert(.{
+                            .valid = true,
+                            .h_lo = h[0],
+                            .h_hi = h[1],
+                            .len = bytes.len,
+                            .bytes_hash = bytes_hash,
+                            .width = @intCast(hdr.width),
+                            .height = @intCast(hdr.height),
+                            .baseline = hdr.baseline,
+                            .components = @intCast(hdr.components),
+                            .orientation = @intCast(hdr.orientation),
+                        });
+                        if (hdr.baseline and hdr.components == 3 and (hdr.orientation < 2 or hdr.orientation > 8)) {
+                            const sz = try pic.patches.smartResize(@intCast(hdr.height), @intCast(hdr.width), patch_cfg.factor(), lims[0], lims[1]);
+                            const grid = [2]u32{ sz.h / patch_cfg.patch, sz.w / patch_cfg.patch };
+                            return .{
+                                .pixels = &.{},
+                                .gh = grid[0],
+                                .gw = grid[1],
+                                .tokens = grid[0] * grid[1] / (patch_cfg.merge * patch_cfg.merge),
+                                .hash = pic.identity.withGrid(bytes_hash, grid),
+                                .raw = .{ .jpeg = .{ .bytes = bytes, .width = @intCast(hdr.width), .height = @intCast(hdr.height) } },
+                            };
+                        }
+                    }
+                } else {
+                    const bytes_hash = pic.identity.ofBytes(0x51e7, bytes);
+                    const hdr = try pic.jpeg.probeWithLimits(a, bytes, .{});
+                    if (hdr.baseline and hdr.components == 3 and (hdr.orientation < 2 or hdr.orientation > 8)) {
+                        const sz = try pic.patches.smartResize(@intCast(hdr.height), @intCast(hdr.width), patch_cfg.factor(), lims[0], lims[1]);
+                        const grid = [2]u32{ sz.h / patch_cfg.patch, sz.w / patch_cfg.patch };
+                        return .{
+                            .pixels = &.{},
+                            .gh = grid[0],
+                            .gw = grid[1],
+                            .tokens = grid[0] * grid[1] / (patch_cfg.merge * patch_cfg.merge),
+                            .hash = pic.identity.withGrid(bytes_hash, grid),
+                            .raw = .{ .jpeg = .{ .bytes = try a.dupe(u8, bytes), .width = @intCast(hdr.width), .height = @intCast(hdr.height) } },
+                        };
+                    }
                 }
             }
+            const bytes_hash = pic.identity.ofBytes(0x51e7, bytes);
             // Bit-exact CPU decode -> GPU bicubic resize + fused normalize + merge-order patchify (PNG, WebP, --exact JPEG).
             const rgb = try pic.decode(v.io, a, bytes);
             errdefer a.free(rgb.pixels);

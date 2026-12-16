@@ -171,6 +171,17 @@ __device__ __forceinline__ void bar_wait(uint32_t b, uint32_t parity) {
         : "memory");
   } while (!ok);
 }
+// V19 Blackwell hardware-sleep mbarrier wait (PTX 8.0+ suspendTimeHint = 10M ns -> zero SMEM polling bank conflicts).
+__device__ __forceinline__ void bar_wait_timed(uint32_t b, uint32_t parity) {
+  uint32_t ok;
+  do {
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tmbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2, 10000000;\n\tselp.u32 %0, 1, 0, p;\n\t}\n"
+        : "=r"(ok)
+        : "r"(b), "r"(parity)
+        : "memory");
+  } while (!ok);
+}
 __device__ __forceinline__ void bar_expect(uint32_t b, uint32_t bytes) {
   asm volatile("{\n\t.reg .b64 st;\n\tmbarrier.arrive.expect_tx.shared::cta.b64 st, [%0], %1;\n\t}\n" ::"r"(b), "r"(bytes)
                : "memory");
@@ -559,6 +570,10 @@ __device__ __forceinline__ void st_cs_u2(void* dst, uint2 v) {
 __device__ __forceinline__ void st_cs_u32(void* dst, uint32_t v) {
   asm volatile("st.global.cs.b32 [%0], %1;\n" ::"l"(dst), "r"(v) : "memory");
 }
+// Worker C local L2 discard helper (zero shared-header edits; ptr MUST be 128B aligned).
+__device__ __forceinline__ void v17c_l2_discard_128(const void* ptr) {
+  asm volatile("discard.global.L2 [%0], 128;\n" ::"l"(ptr) : "memory");
+}
 // Swizzled 128x4 scale-factor byte offset matching cuBLASLt VEC32_UE8M0 / thor_lane.cu bit-for-bit.
 __device__ __forceinline__ size_t sf_swizzle_128x4(long long row, int col, int cp) {
   return ((((size_t)(row >> 7) * (size_t)(cp >> 2) + (size_t)(col >> 2)) << 9) +
@@ -631,6 +646,11 @@ __device__ __forceinline__ uint4 ld_l2_last_u4(const void* src, uint64_t pol) {
                : "l"(src), "l"(pol));
   return v;
 }
+__device__ __forceinline__ uint2 ld_cs_u2(const void* src) {
+  uint2 v;
+  asm volatile("ld.global.cs.v2.b32 {%0, %1}, [%2];\n" : "=r"(v.x), "=r"(v.y) : "l"(src));
+  return v;
+}
 __device__ __forceinline__ uint32_t ld_cs_u32(const void* src) {
   uint32_t v;
   asm volatile("ld.global.cs.b32 %0, [%1];\n" : "=r"(v) : "l"(src));
@@ -654,6 +674,18 @@ __device__ __forceinline__ void bulk_g2s_hint(uint32_t dst, const void* src, uin
 // -----------------------------------------------------------------------------
 #endif
 constexpr int STRIP_MAX_CHUNKS = 10;
+// V19 2D (G=4 head-groups x S=1280 rows) geometry: 4 K-heads + 8 V-heads per group, 3072 BF16 cols/row.
+constexpr int V19_G4_NK = 4;
+constexpr int V19_G4_NV = 8;
+constexpr int V19_G4_CG = 2 * V19_G4_NK * DK + V19_G4_NV * DV;   // 2048 conv channels/group
+constexpr int V19_G4_PW = V19_G4_CG + V19_G4_NV * DV;             // 3072 cols/row: [Q_g(512)|K_g(512)|V_g(1024)|Z_g(1024)]
+constexpr int V19_G4_MAX_SUB_CHUNKS = 20;                          // fits g63_sm[20] (80 B) inside S2_META (128 B)!
+// V19 2D (G=2 head-groups x S=256..768 rows) geometry: 8 K-heads + 16 V-heads per group, 6144 BF16 cols/row.
+constexpr int V19_G2_NK = 8;
+constexpr int V19_G2_NV = 16;
+constexpr int V19_G2_CG = 2 * V19_G2_NK * DK + V19_G2_NV * DV;   // 4096 conv channels/group
+constexpr int V19_G2_PW = V19_G2_CG + V19_G2_NV * DV;             // 6144 cols/row: [Q_g(1024)|K_g(1024)|V_g(2048)|Z_g(2048)]
+constexpr int V19_G2_MAX_SUB_CHUNKS = 12;                          // 12 * 16 * 80 KiB = 15.0 MiB/slot; fits g63_sm[20]!
 constexpr int S_B1 = 0;                                    // [-W ; Q~]: 128 x 128 fp16 (32,768 B)
 constexpr int S_VT = S_B1 + 128 * 128 * 2;                 // V^T:       128 x  64 fp16 (16,384 B)
 constexpr int S_TB = S_VT + 128 * 64 * 2;                  // T*diag(b):  64 x  64 fp16 ( 8,192 B)
@@ -668,6 +700,8 @@ constexpr int S_SLOT_BYTES = S_G1_BYTES + S_G2_BYTES;      // 81,920 B (80 KiB) 
 constexpr int S1_BLK_STRIDE = 20;                          // 16B-aligned, 0 bank conflicts on A & float4 diag solve
 constexpr int S1_BLK_FLOATS = 16 * S1_BLK_STRIDE;          // 320 floats = 1,280 B/block
 constexpr int S1_TRI_BYTES = 10 * S1_BLK_FLOATS * 4;       // 12,800 B (12.5 KiB)
+constexpr int S1_M2_BLK_FLOATS = 256;                      // V19.1: 16x16 m_off2 swizzled (0.0-way bank conflicts)
+constexpr int S1_M2_TRI_BYTES = 10 * S1_M2_BLK_FLOATS * 4; // 10,240 B (10.0 KiB)
 constexpr int S1_Q = 0;                                    // 16,384 B: Q (rsw 16 KiB) -> overwritten by A0 / T0 (12.5 KiB)
 constexpr int S1_K = S1_Q + 64 * 128 * 2;                  // 16,384 B: K (rsw 16 KiB, live through W0 & W1)
 constexpr int S1_A1 = S1_K + 64 * 128 * 2;                 // 12,800 B: A1 / T1 (10 lower-tri 16x20 f32 blocks)

@@ -101,6 +101,8 @@ pub const Server = struct {
     /// The idle-unload manager (--idle-unload); null when off. Its thread parks the engine; a wake reloads it.
     idle_manager: ?*idle_unload.Manager = null,
     preparing: std.atomic.Value(i64) = .init(0),
+    /// V18: Foreground HTTP requests currently reading/parsing/tokenizing before engine.submit() (released strictly pre-submit).
+    admit_pending: std.atomic.Value(i64) = .init(0),
     speech_inflight: std.atomic.Value(u32) = .init(0),
     arena: std.heap.ArenaAllocator,
     /// Structured output's compiler, opened by the first structured request (Python's grammar.compiler).

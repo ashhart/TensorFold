@@ -58,6 +58,7 @@ typedef struct tf_video {
     int at_start; // 1 when no packets have been read since avformat_open_input
 } tf_video;
 
+static int v19_nvdec_enabled(void);
 static int fast_expand_enabled(void) {
     const char* env = getenv("TF_THOR_V166_MP4_FAST_EXPAND");
     if (!env || env[0] == '\0') return 0;
@@ -195,7 +196,7 @@ int tf_video_open(const uint8_t* data, size_t len, tf_video** out, tf_video_info
     if (avformat_open_input(&v->fmt, NULL, NULL, NULL) < 0) { v->fmt = NULL; tf_video_close(v); return TF_INVALID; }
 
     int skipped_find = 0;
-    if (fast_expand_enabled()) {
+    if (fast_expand_enabled() || v19_nvdec_enabled()) {
         int sidx = find_first_video_stream(v->fmt);
         if (sidx >= 0 && stream_facts_complete(v->fmt->streams[sidx])) {
             skipped_find = 1;
@@ -502,5 +503,265 @@ int tf_video_frames(tf_video* v, const int* indices, int n, tf_frame_fn fn, void
         next = 0;
         rc = decode_cpu(v, 0, indices, n, &next, fn, ctx, fast);
     }
+    return rc;
+}
+
+// --- Thor Forge V19 Stage A1: Zero-Decode AVCC/HVCC -> AnnexB Packet Demuxer for Blackwell Hardware NVDEC ---
+typedef struct {
+    uint8_t* data;
+    size_t len;
+    uint32_t* pkt_offsets;
+    int n_pkts;
+    int codec_id;     // 1 = H.264, 2 = HEVC
+    int width;
+    int height;
+    int color_space;  // 0 = BT.601, 1 = BT.709, 2 = BT.2020
+    int full_range;   // 0 = limited, 1 = full
+} tf_video_packets;
+
+static int v19_nvdec_enabled(void) {
+    const char* env = getenv("TF_THOR_V19_VIDEO_NVDEC");
+    if (!env || env[0] == '\0') return 0;
+    return (env[0] == '1' && env[1] == '\0') ||
+           ((env[0] == 't' || env[0] == 'T') && (env[1] == 'r' || env[1] == 'R') &&
+            (env[2] == 'u' || env[2] == 'U') && (env[3] == 'e' || env[3] == 'E') && env[4] == '\0') ||
+           ((env[0] == 'o' || env[0] == 'O') && (env[1] == 'n' || env[1] == 'N') && env[2] == '\0');
+}
+
+static int v19_buf_append(uint8_t** buf, size_t* len, size_t* cap, const uint8_t* src, size_t n) {
+    if (n == 0) return 0;
+    if (*len + n > *cap) {
+        size_t ncap = (*cap == 0) ? (n + 4096u) : (*cap * 2u);
+        while (ncap < *len + n) ncap *= 2u;
+        uint8_t* p = (uint8_t*)realloc(*buf, ncap);
+        if (!p) return -1;
+        *buf = p;
+        *cap = ncap;
+    }
+    memcpy(*buf + *len, src, n);
+    *len += n;
+    return 0;
+}
+
+static int v19_off_push(uint32_t** offs, int* cnt, int* cap, uint32_t val) {
+    if (*cnt >= *cap) {
+        int ncap = (*cap == 0) ? 256 : (*cap * 2);
+        uint32_t* p = (uint32_t*)realloc(*offs, (size_t)ncap * sizeof(uint32_t));
+        if (!p) return -1;
+        *offs = p;
+        *cap = ncap;
+    }
+    (*offs)[(*cnt)++] = val;
+    return 0;
+}
+
+static int v19_is_annexb(const uint8_t* p, int sz) {
+    if (!p || sz < 3) return 0;
+    if (p[0] == 0 && p[1] == 0 && p[2] == 1) return 1;
+    if (sz >= 4 && p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 1) return 1;
+    return 0;
+}
+
+void tf_video_free_packets(tf_video_packets* p) {
+    if (!p) return;
+    free(p->data);
+    free(p->pkt_offsets);
+    memset(p, 0, sizeof(*p));
+}
+
+int tf_video_demux_packets(tf_video* v, tf_video_packets* out) {
+    static const uint8_t sc4[4] = {0, 0, 0, 1};
+    memset(out, 0, sizeof(*out));
+    if (!v || !v->fmt || v->stream < 0) return TF_INVALID;
+    AVStream* st = v->fmt->streams[v->stream];
+    const AVCodecParameters* par = st->codecpar;
+    if (!par || par->width <= 0 || par->height <= 0) return TF_INVALID;
+
+    int codec_id = 0;
+    if (par->codec_id == AV_CODEC_ID_H264) {
+        codec_id = 1;
+        if (par->profile == AV_PROFILE_H264_HIGH_10 || par->profile == AV_PROFILE_H264_HIGH_10_INTRA ||
+            par->profile == AV_PROFILE_H264_HIGH_422 || par->profile == AV_PROFILE_H264_HIGH_422_INTRA ||
+            par->profile == AV_PROFILE_H264_HIGH_444_PREDICTIVE || par->profile == AV_PROFILE_H264_HIGH_444_INTRA) {
+            return TF_NO_DECODER;
+        }
+    } else if (par->codec_id == AV_CODEC_ID_HEVC) {
+        codec_id = 2;
+        if (par->profile != AV_PROFILE_UNKNOWN && par->profile != AV_PROFILE_HEVC_MAIN) {
+            return TF_NO_DECODER;
+        }
+    } else {
+        return TF_NO_DECODER;
+    }
+
+    if (par->format != AV_PIX_FMT_NONE && par->format != AV_PIX_FMT_YUV420P &&
+        par->format != AV_PIX_FMT_YUVJ420P && par->format != AV_PIX_FMT_NV12) {
+        return TF_NO_DECODER;
+    }
+
+    int color_space = 0;
+    if (par->color_space == AVCOL_SPC_BT709) color_space = 1;
+    else if (par->color_space == AVCOL_SPC_BT2020_NCL) color_space = 2;
+    int full_range = (par->color_range == AVCOL_RANGE_JPEG || par->format == AV_PIX_FMT_YUVJ420P) ? 1 : 0;
+
+    uint8_t* buf = NULL;
+    size_t len = 0, cap = 0;
+    uint32_t* offs = NULL;
+    int off_cnt = 0, off_cap = 0;
+    int rc = TF_MEMORY;
+    int nalu_len_size = 0;
+
+    // Pre-reserve slightly above compressed container size to avoid reallocs.
+    cap = v->mem.len + 4096u;
+    buf = (uint8_t*)malloc(cap);
+    if (!buf) goto fail;
+    if (v19_off_push(&offs, &off_cnt, &off_cap, 0u) < 0) goto fail;
+
+    const uint8_t* ext = par->extradata;
+    const int ext_sz = par->extradata_size;
+    if (codec_id == 1) {
+        if (ext && ext_sz >= 7 && ext[0] == 1) {
+            nalu_len_size = (ext[4] & 3) + 1;
+            int pos = 6;
+            int num_sps = ext[5] & 0x1F;
+            for (int i = 0; i < num_sps; ++i) {
+                if (pos + 2 > ext_sz) { rc = TF_INVALID; goto fail; }
+                int nlen = ((int)ext[pos] << 8) | ext[pos + 1];
+                pos += 2;
+                if (pos + nlen > ext_sz) { rc = TF_INVALID; goto fail; }
+                if (v19_buf_append(&buf, &len, &cap, sc4, 4) < 0) goto fail;
+                if (v19_buf_append(&buf, &len, &cap, ext + pos, (size_t)nlen) < 0) goto fail;
+                pos += nlen;
+            }
+            if (pos < ext_sz) {
+                int num_pps = ext[pos++];
+                for (int i = 0; i < num_pps; ++i) {
+                    if (pos + 2 > ext_sz) { rc = TF_INVALID; goto fail; }
+                    int nlen = ((int)ext[pos] << 8) | ext[pos + 1];
+                    pos += 2;
+                    if (pos + nlen > ext_sz) { rc = TF_INVALID; goto fail; }
+                    if (v19_buf_append(&buf, &len, &cap, sc4, 4) < 0) goto fail;
+                    if (v19_buf_append(&buf, &len, &cap, ext + pos, (size_t)nlen) < 0) goto fail;
+                    pos += nlen;
+                }
+            }
+            if (len > 0) {
+                if (v19_off_push(&offs, &off_cnt, &off_cap, (uint32_t)len) < 0) goto fail;
+            }
+        } else if (ext && ext_sz > 0 && v19_is_annexb(ext, ext_sz)) {
+            if (v19_buf_append(&buf, &len, &cap, ext, (size_t)ext_sz) < 0) goto fail;
+            if (v19_off_push(&offs, &off_cnt, &off_cap, (uint32_t)len) < 0) goto fail;
+        } else if (ext_sz > 0) {
+            rc = TF_NO_DECODER;
+            goto fail;
+        }
+    } else {
+        // HEVC hvcC -> AnnexB
+        if (ext && ext_sz >= 23 && ext[0] == 1) {
+            nalu_len_size = (ext[21] & 3) + 1;
+            int num_arrays = ext[22];
+            int pos = 23;
+            for (int a = 0; a < num_arrays; ++a) {
+                if (pos + 3 > ext_sz) { rc = TF_INVALID; goto fail; }
+                pos += 1;  // array_completeness + nal_unit_type
+                int num_nalus = ((int)ext[pos] << 8) | ext[pos + 1];
+                pos += 2;
+                for (int i = 0; i < num_nalus; ++i) {
+                    if (pos + 2 > ext_sz) { rc = TF_INVALID; goto fail; }
+                    int nlen = ((int)ext[pos] << 8) | ext[pos + 1];
+                    pos += 2;
+                    if (pos + nlen > ext_sz) { rc = TF_INVALID; goto fail; }
+                    if (v19_buf_append(&buf, &len, &cap, sc4, 4) < 0) goto fail;
+                    if (v19_buf_append(&buf, &len, &cap, ext + pos, (size_t)nlen) < 0) goto fail;
+                    pos += nlen;
+                }
+            }
+            if (len > 0) {
+                if (v19_off_push(&offs, &off_cnt, &off_cap, (uint32_t)len) < 0) goto fail;
+            }
+        } else if (ext && ext_sz > 0 && v19_is_annexb(ext, ext_sz)) {
+            if (v19_buf_append(&buf, &len, &cap, ext, (size_t)ext_sz) < 0) goto fail;
+            if (v19_off_push(&offs, &off_cnt, &off_cap, (uint32_t)len) < 0) goto fail;
+        } else if (ext_sz > 0) {
+            rc = TF_NO_DECODER;
+            goto fail;
+        }
+    }
+
+    if (!v->at_start) {
+        if (av_seek_frame(v->fmt, v->stream, 0, AVSEEK_FLAG_BACKWARD) < 0)
+            avformat_seek_file(v->fmt, -1, INT64_MIN, 0, 0, 0);
+    }
+    v->at_start = 0;
+
+    AVPacket* pkt = av_packet_alloc();
+    if (!pkt) goto fail;
+
+    while (av_read_frame(v->fmt, pkt) >= 0) {
+        if (pkt->stream_index != v->stream) {
+            av_packet_unref(pkt);
+            continue;
+        }
+        const uint8_t* p = pkt->data;
+        const int sz = pkt->size;
+        if (nalu_len_size > 0) {
+            int pos = 0;
+            while (pos + nalu_len_size <= sz) {
+                uint32_t nlen = 0;
+                for (int b = 0; b < nalu_len_size; ++b) nlen = (nlen << 8) | p[pos + b];
+                pos += nalu_len_size;
+                if (nlen == 0) continue;
+                if ((size_t)pos + (size_t)nlen > (size_t)sz) {
+                    av_packet_unref(pkt);
+                    av_packet_free(&pkt);
+                    rc = TF_INVALID;
+                    goto fail;
+                }
+                if (v19_buf_append(&buf, &len, &cap, sc4, 4) < 0 ||
+                    v19_buf_append(&buf, &len, &cap, p + pos, nlen) < 0) {
+                    av_packet_unref(pkt);
+                    av_packet_free(&pkt);
+                    goto fail;
+                }
+                pos += (int)nlen;
+            }
+        } else {
+            if (v19_buf_append(&buf, &len, &cap, p, (size_t)sz) < 0) {
+                av_packet_unref(pkt);
+                av_packet_free(&pkt);
+                goto fail;
+            }
+        }
+        av_packet_unref(pkt);
+        if (len > 0xFFFFFFFFu) {
+            av_packet_free(&pkt);
+            rc = TF_MEMORY;
+            goto fail;
+        }
+        if (v19_off_push(&offs, &off_cnt, &off_cap, (uint32_t)len) < 0) {
+            av_packet_free(&pkt);
+            goto fail;
+        }
+    }
+    av_packet_free(&pkt);
+
+    if (off_cnt <= 1 || len == 0) {
+        rc = TF_INVALID;
+        goto fail;
+    }
+    out->data = buf;
+    out->len = len;
+    out->pkt_offsets = offs;
+    out->n_pkts = off_cnt - 1;
+    out->codec_id = codec_id;
+    out->width = par->width;
+    out->height = par->height;
+    out->color_space = color_space;
+    out->full_range = full_range;
+    return TF_OK;
+
+fail:
+    free(buf);
+    free(offs);
     return rc;
 }

@@ -11,6 +11,16 @@ const low = wt.low;
 const eps = wt.eps;
 const pss_n = (dims / 256) * streams;
 
+/// V19 Hook #4: opt-in B=1 aux_stream Shared Expert prequant handoff unlock (`TF_THOR_V19_B1_SHARED_ASYNC=1`, default OFF).
+pub const v19_b1_shared_async_env = "TF_THOR_V19_B1_SHARED_ASYNC";
+pub fn v19B1SharedAsyncOnFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+pub fn v19B1SharedAsyncOn() bool {
+    return v19B1SharedAsyncOnFor(if (std.c.getenv(v19_b1_shared_async_env)) |v| std.mem.span(v) else null);
+}
+
 /// On by default (the same bits either way); TF_FLASHNEXT_HC_FUSE=0: the writeback and the normalize as two launches.
 pub fn on() bool {
     // the startup check refused every malformed value already, so a plain default stands here
@@ -97,7 +107,7 @@ fn tryAcquireMixedPrequant(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) ?Mi
             if (!tl.v161_c64_tcgen05_on) return null;
             // When decode forks shared expert onto `s.side.stream`, `cuda_batch_side.shouldAllowAuxStream` requires `n >= tl.min_rows`.
             const has_side = if (comptime @hasField(ScratchT, "side")) pass.s.side != null else false;
-            if (has_side and n < tl.min_rows) return null;
+            if (has_side and n < tl.min_rows and !v19B1SharedAsyncOn()) return null;
             if (!tl.takesOut(pass.stream, n, w0, dims, .bf16) or !tl.takesOut(pass.stream, n, w1, dims, .bf16)) return null;
             const wq = tl.tryAcquireForWeightPair(pass.stream, n, w0, w1) orelse return null;
             return .{ .wq = wq, .uses = 2 };

@@ -53,6 +53,10 @@ pub fn Snaps(comptime Cuda: type) type {
         }
 
         /// The chunk's stop: the first cache mark in [at, stop0) it cannot keep on the way; kept ones into `marks`.
+        /// Under `TF_THOR_V19_PF_SNAP_TAIL=256` (credit: @Blackwellboy PR #17, Apache-2.0), also injects the
+        /// 128-token-aligned pre-tail snapshot mark `(ids.len - tail) & ~127` in-pass (with precedence when
+        /// `parts.max_marks` would otherwise fill) so follow-up turns on 32K-128K prompts resume ~256 tokens
+        /// before the end with zero extra prefill splits.
         pub fn cut(self: *Cuda, s: *lanes.Stream, l: anytype, ids: []const u32, at: usize, stop0: usize, marks: *[parts.max_marks]parts.Mark) struct { stop: usize, kept: usize } {
             var n: usize = 0;
             const forms = self.engine.batch_k.forms; // TF_FLASHNEXT_KEEP_INPASS and _GDN_FUSED as the load read them
@@ -65,8 +69,31 @@ pub fn Snaps(comptime Cuda: type) type {
                 l.seq.gdn_state_fmt == .f32,
                 self.engine.batch_k.gdn_recover != null,
             );
+            const tail_mark: ?usize = if (inpass and s.reuse.hook != null) blk: {
+                const tm = snap.preTailMark(ids.len, snap.pfSnapTail()) orelse break :blk null;
+                break :blk if (tm > at and tm < stop0) tm else null;
+            } else null;
+            var tail_inserted = false;
+
             for (s.reuse.marks) |m| if (m > at and m < stop0) {
-                if (inpass and n < parts.max_marks) {
+                // Insert pre-tail mark in ascending order if it precedes `m`.
+                if (tail_mark) |tm| {
+                    if (!tail_inserted and tm < m and n < parts.max_marks) {
+                        if (snap.prepareModeFmt(self.gpa, self.engine.driver, tm, historyAt(l.seq.history, ids, at, tm), l.draft != null, l.seq.heads, l.seq.kv_nvfp4, l.seq.gdn_state_fmt)) |p| {
+                            l.prepared[n] = p;
+                            marks[n] = .{ .at = tm, .base = p.buf.ptr };
+                            n += 1;
+                            tail_inserted = true;
+                        } else |_| {}
+                    } else if (tm == m) {
+                        tail_inserted = true;
+                    }
+                }
+                // Reserve one in-pass slot for an upcoming pre-tail mark if `m` would fill the last slot:
+                // stopping at `m` saves `m` via cuda_lanes.zig (m is in s.reuse.marks) and captures `tm` in-pass next chunk!
+                const reserve_for_tail = tail_mark != null and !tail_inserted and tail_mark.? > m;
+                const cap_now: usize = if (reserve_for_tail) @as(usize, parts.max_marks) -| 1 else @as(usize, parts.max_marks);
+                if (inpass and n < cap_now) {
                     if (snap.prepareModeFmt(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), l.draft != null, l.seq.heads, l.seq.kv_nvfp4, l.seq.gdn_state_fmt)) |p| {
                         l.prepared[n] = p;
                         marks[n] = .{ .at = m, .base = p.buf.ptr };
@@ -75,6 +102,13 @@ pub fn Snaps(comptime Cuda: type) type {
                     } else |_| {} // no room for it now: the pass stops at the mark as before
                 }
                 return .{ .stop = m, .kept = n };
+            };
+            if (tail_mark) |tm| if (!tail_inserted and n < parts.max_marks) {
+                if (snap.prepareModeFmt(self.gpa, self.engine.driver, tm, historyAt(l.seq.history, ids, at, tm), l.draft != null, l.seq.heads, l.seq.kv_nvfp4, l.seq.gdn_state_fmt)) |p| {
+                    l.prepared[n] = p;
+                    marks[n] = .{ .at = tm, .base = p.buf.ptr };
+                    n += 1;
+                } else |_| {}
             };
             return .{ .stop = stop0, .kept = n };
         }

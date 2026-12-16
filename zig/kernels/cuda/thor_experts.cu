@@ -343,6 +343,110 @@ tf_thor_i64_tile_to_bf16_zero_v162(uint64_t* __restrict__ scratch_u64, __nv_bflo
 }
 
 // ==============================================================================================================
+// V17 Beat-Spark MoE Suite (all opt-in, default OFF):
+//   - tf_thor_up_w4a4_v17                (`TF_THOR_V17_MOE_UP_V2=1`): branchless 0-conflict SFPROD + L2-balanced X_q
+//   - tf_thor_down_w4a4_l2{f16,pair4_f16,pair4_bf16,f32}_v17 (`TF_THOR_V17_L2_MOE_PAIR=1`): 128-bit REDG Zero-Y16 S2
+//   - tf_thor_fold_l2{f16,pair4_f16,pair4_bf16,f32}_bf16_v17: coalesced 128B fold + post-STG discard.global.L2
+//   - tf_thor_v17_l2_discard             (dead shared scratch 128B L2 discard)
+// ==============================================================================================================
+extern "C" __global__ __cluster_dims__(2, 1, 1) void __launch_bounds__(tf_thor_w4a4::W4_UP13_THREADS, 1)
+tf_thor_up_w4a4_v17(const uint8_t* __restrict__ XSF, const float* __restrict__ XINVGS, int sf_stride, int slots,
+                    const uint8_t* __restrict__ W_sfa, const float* __restrict__ scale, int KG, int NB,
+                    const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members,
+                    uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, int N, float limit, int skip,
+                    int n_items, const __grid_constant__ CUtensorMap tmx_fp4,
+                    const __grid_constant__ CUtensorMap tmx_w_fp4, int* __restrict__ dyn_ctr, int xq_keep_rows) {
+  tf_thor_w4a4::body_up_w4a4_v17_impl(XSF, XINVGS, sf_stride, slots, W_sfa, scale, KG, NB, items, counts, members,
+                                      out_q, out_sf, N, limit, skip, n_items, &tmx_fp4, &tmx_w_fp4, dyn_ctr,
+                                      xq_keep_rows);
+}
+
+#define TF_THOR_V17_L2VEC_DOWN(NAME, MODE) \
+extern "C" __global__ void __cluster_dims__(2, 1, 1) __launch_bounds__(tf_thor_w4a4::W4_DN13_THREADS, 1) \
+NAME(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W_sfa, \
+     const float* __restrict__ scale, int KG, int NB, const int* __restrict__ band_items, \
+     const int* __restrict__ band_offs, const int* __restrict__ members, const float* __restrict__ wts, \
+     int slots, void* __restrict__ scratch_ptr, int M, int N, int num_bands, \
+     const __grid_constant__ CUtensorMap tmx_fp4, const __grid_constant__ CUtensorMap tmx_w_fp4, \
+     int* __restrict__ dyn_ctr, int tpu_override, int cg_only, int band_only, \
+     const uint8_t* __restrict__ act_q_ptr, int act_q_stride, int discard_act) { \
+  tf_thor_w4a4::body_down_w4a4_l2vec_v17_impl<MODE>( \
+      XSF, sf_stride, W_sfa, scale, KG, NB, band_items, band_offs, members, wts, slots, scratch_ptr, M, N, \
+      num_bands, &tmx_fp4, &tmx_w_fp4, dyn_ctr, tpu_override, cg_only, band_only, act_q_ptr, act_q_stride, \
+      discard_act); \
+}
+
+#define TF_THOR_V17_L2VEC_FOLD(NAME, MODE) \
+extern "C" __global__ void __launch_bounds__(256, 4) \
+NAME(void* __restrict__ scratch_ptr, __nv_bfloat16* __restrict__ out_bf16, \
+     const __nv_bfloat16* __restrict__ shared_bf16, const float* __restrict__ wts, int slots, \
+     int row_lo, int band_rows, int col_lo, int tile_cols, int N, int do_zero, int do_discard) { \
+  tf_thor_w4a4::fold_l2vec_bf16_v17_impl<MODE>(scratch_ptr, out_bf16, shared_bf16, wts, slots, row_lo, \
+                                               band_rows, col_lo, tile_cols, N, do_zero, do_discard); \
+}
+
+TF_THOR_V17_L2VEC_DOWN(tf_thor_down_w4a4_l2f16_v17,        tf_thor_w4a4::V17_MODE_F16)
+TF_THOR_V17_L2VEC_DOWN(tf_thor_down_w4a4_l2pair4_f16_v17,  tf_thor_w4a4::V17_MODE_PAIR4_F16)
+TF_THOR_V17_L2VEC_DOWN(tf_thor_down_w4a4_l2pair4_bf16_v17, tf_thor_w4a4::V17_MODE_PAIR4_BF16)
+TF_THOR_V17_L2VEC_DOWN(tf_thor_down_w4a4_l2f32_v17,        tf_thor_w4a4::V17_MODE_F32)
+
+TF_THOR_V17_L2VEC_FOLD(tf_thor_fold_l2f16_bf16_v17,        tf_thor_w4a4::V17_MODE_F16)
+TF_THOR_V17_L2VEC_FOLD(tf_thor_fold_l2pair4_f16_bf16_v17,  tf_thor_w4a4::V17_MODE_PAIR4_F16)
+TF_THOR_V17_L2VEC_FOLD(tf_thor_fold_l2pair4_bf16_bf16_v17, tf_thor_w4a4::V17_MODE_PAIR4_BF16)
+TF_THOR_V17_L2VEC_FOLD(tf_thor_fold_l2f32_bf16_v17,        tf_thor_w4a4::V17_MODE_F32)
+
+// ==============================================================================================================
+// V18 Track 1: 100% Deterministic W-Resident-SMEM 128-bit Vector L2-Folded MoE S2 (`TF_THOR_V18_MOE_S2_DET=1`):
+//   - tf_thor_down_w4a4_v18_det_v4f32 + tf_thor_fold_v18_det_v4f32 (21-bit lossless exact integer REDG.F32x4)
+//   - tf_thor_down_w4a4_v18_det_v4f16 + tf_thor_fold_v18_det_v4f16 (2 B/elem exact integer REDG.F16x8)
+// ==============================================================================================================
+#define TF_THOR_V18_DET_DOWN(NAME, MODE) \
+extern "C" __global__ void __cluster_dims__(2, 1, 1) __launch_bounds__(tf_thor_w4a4::W4_DN13_THREADS, 1) \
+NAME(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W_sfa, \
+     const float* __restrict__ scale, int KG, int NB, const int* __restrict__ band_items, \
+     const int* __restrict__ band_offs, const int* __restrict__ members, const float* __restrict__ wts, \
+     int slots, void* __restrict__ scratch_ptr, int M, int N, int num_bands, \
+     const __grid_constant__ CUtensorMap tmx_fp4, const __grid_constant__ CUtensorMap tmx_w_fp4, \
+     int* __restrict__ dyn_ctr, int tpu_override, int cg_only, int band_only, \
+     const uint8_t* __restrict__ act_q_ptr, int act_q_stride, int discard_act, float q_scale) { \
+  tf_thor_w4a4::body_down_w4a4_v18_det_impl<MODE>( \
+      XSF, sf_stride, W_sfa, scale, KG, NB, band_items, band_offs, members, wts, slots, scratch_ptr, M, N, \
+      num_bands, &tmx_fp4, &tmx_w_fp4, dyn_ctr, tpu_override, cg_only, band_only, act_q_ptr, act_q_stride, \
+      discard_act, q_scale); \
+}
+
+#define TF_THOR_V18_DET_FOLD(NAME, MODE) \
+extern "C" __global__ void __launch_bounds__(256, 4) \
+NAME(void* __restrict__ scratch_ptr, __nv_bfloat16* __restrict__ out_bf16, \
+     const __nv_bfloat16* __restrict__ shared_bf16, const float* __restrict__ wts, int slots, \
+     int row_lo, int band_rows, int col_lo, int tile_cols, int N, int do_zero, int do_discard, \
+     int l2hot_out, float inv_q_scale) { \
+  tf_thor_w4a4::fold_v18_det_bf16_impl<MODE>(scratch_ptr, out_bf16, shared_bf16, wts, slots, row_lo, \
+                                             band_rows, col_lo, tile_cols, N, do_zero, do_discard, \
+                                             l2hot_out, inv_q_scale); \
+}
+
+TF_THOR_V18_DET_DOWN(tf_thor_down_w4a4_v18_det_v4f32, tf_thor_w4a4::V18_DET_V4F32)
+TF_THOR_V18_DET_DOWN(tf_thor_down_w4a4_v18_det_v4f16, tf_thor_w4a4::V18_DET_V4F16)
+TF_THOR_V18_DET_FOLD(tf_thor_fold_v18_det_v4f32,      tf_thor_w4a4::V18_DET_V4F32)
+TF_THOR_V18_DET_FOLD(tf_thor_fold_v18_det_v4f16,      tf_thor_w4a4::V18_DET_V4F16)
+
+extern "C" __global__ void __launch_bounds__(256, 4)
+tf_thor_v17_l2_discard(void* __restrict__ ptr, uint64_t n_lines_128) {
+#if TF_THOR_TC
+  const uint64_t idx = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
+  const uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
+  const uint8_t* const base = reinterpret_cast<const uint8_t*>(ptr);
+  for (uint64_t i = idx; i < n_lines_128; i += stride) {
+    tf_thor_w4a4::v17a_l2_discard_128(base + (i << 7));
+  }
+#else
+  (void)ptr;
+  (void)n_lines_128;
+#endif
+}
+
+// ==============================================================================================================
 // v13 Track V13-F4: Unified Native Pre-Packed W4A16 Decode & Medium-Batch Experts (-17.3 GiB duplicate BLK=576!)
 // ==============================================================================================================
 #define TF_THOR_NAT_CP16(NAME, GATED, NMAX, SW, SB, NDU, EW_, Y16) \

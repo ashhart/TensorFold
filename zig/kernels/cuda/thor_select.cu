@@ -17,6 +17,11 @@ constexpr int B0 = 11;  // 2048-bin top radix pass (8 KiB SMEM)
 constexpr uint32_t ZERO_KEY = 0x80000000u;
 constexpr uint32_t ZERO_KEY16 = 0x8000u;
 
+// Worker C local L2 discard helper (zero shared-header edits; ptr MUST be 128B aligned).
+__device__ __forceinline__ void v17c_l2_discard_128(const void* ptr) {
+    asm volatile("discard.global.L2 [%0], 128;\n" ::"l"(ptr) : "memory");
+}
+
 // fn_qsa_key: float order as unsigned order (negatives flipped, the sign bit set on the rest)
 __device__ __forceinline__ uint32_t key_of(float v) {
     const uint32_t b = __float_as_uint(v);
@@ -714,16 +719,30 @@ __device__ __forceinline__ void place_tile_bf16(int* stage, int* wa, int* we, co
     }
 }
 
-template <int THREADS, int KPT>
-__device__ __forceinline__ void select_row_bf16(const uint16_t* __restrict__ sc, const int* __restrict__ pos0,
-                                                int* __restrict__ ids, int* __restrict__ nkr, int* __restrict__ spr,
-                                                int nb, int idw, int top, int ratio) {
+template <int NW>
+struct SelectSmem {
+    alignas(16) int hist[2048];
+    int wsum[NW];
+    int wa[NW];
+    int we[NW];
+    int found[6];
+};
+
+template <int THREADS, int KPT, bool DISCARD_SC = false, bool EXPLICIT_ROW = false>
+__device__ __forceinline__ void select_row_bf16_core(SelectSmem<THREADS / 32>& sm, const uint16_t* __restrict__ sc,
+                                                     const int* __restrict__ pos0, int* __restrict__ ids,
+                                                     int* __restrict__ nkr, int* __restrict__ spr, int nb, int idw,
+                                                     int top, int ratio, int row_off, int sc_row_explicit = 0) {
     constexpr int NW = THREADS / 32, SEG = 32 * KPT, TILE = THREADS * KPT;
     static_assert(THREADS % 32 == 0, "whole warps");
-    __shared__ __align__(16) int hist[2048];
-    __shared__ int wsum[NW], wa[NW], we[NW];
-    __shared__ int found[6];
-    const int r = blockIdx.x, lane = threadIdx.x & 31, w = threadIdx.x >> 5;
+    int* const hist = sm.hist;
+    int* const wsum = sm.wsum;
+    int* const wa = sm.wa;
+    int* const we = sm.we;
+    int* const found = sm.found;
+    const int r_loc = EXPLICIT_ROW ? sc_row_explicit : static_cast<int>(blockIdx.x);
+    const int r = EXPLICIT_ROW ? row_off : (row_off + r_loc);
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
     const int p0_val = __ldg(pos0);
     const int complete = (p0_val + r + 1) / ratio;
     if (complete <= top) {
@@ -733,7 +752,7 @@ __device__ __forceinline__ void select_row_bf16(const uint16_t* __restrict__ sc,
         }
         return;
     }
-    const uint16_t* const row = sc + static_cast<long long>(r) * nb;
+    const uint16_t* const row = sc + static_cast<long long>(r_loc) * nb;
     const bool aligned16 = (reinterpret_cast<uintptr_t>(row) & 15u) == 0u;
     uint32_t key2[KPT / 2];
     uint32_t cut = 0u;
@@ -748,6 +767,19 @@ __device__ __forceinline__ void select_row_bf16(const uint16_t* __restrict__ sc,
             found[4] = 0;
         }
         all_nonneg = (__syncthreads_or(neg_seen) == 0);
+        if constexpr (DISCARD_SC) {
+            // tiles == 1: all scores of this row are now in registers (`key2`) and never read again!
+            // Discard strictly interior 128B-aligned lines of row `r_loc` -> 0 B dirty SC writeback to LPDDR5X!
+            const uintptr_t ra = reinterpret_cast<uintptr_t>(row);
+            const uintptr_t d_beg = (ra + 127u) & ~uintptr_t(127u);
+            const uintptr_t d_end = (ra + static_cast<size_t>(nb) * 2u) & ~uintptr_t(127u);
+            if (d_end > d_beg) {
+                const size_t n_lines = (d_end - d_beg) >> 7;
+                for (size_t li = threadIdx.x; li < n_lines; li += THREADS) {
+                    v17c_l2_discard_128(reinterpret_cast<const void*>(d_beg + (li << 7)));
+                }
+            }
+        }
 
         if (all_nonneg) {
             // Fast 8-bit exponent + 7-bit mantissa fire-and-forget SMEM atomic radix select (bit 15 == 1, OOB == 0u).
@@ -882,6 +914,205 @@ __device__ __forceinline__ void select_row_bf16(const uint16_t* __restrict__ sc,
     }
 }
 
+// Tier-3 opt-in (TF_THOR_V17_QSA_BLK16=1, default OFF): 1 CTA per 16 query rows!
+template <int THREADS, int KPT, bool DISCARD_SC = false, bool EXPLICIT_ROW = false>
+__device__ __forceinline__ void select_row_bf16_impl(const uint16_t* __restrict__ sc, const int* __restrict__ pos0,
+                                                     int* __restrict__ ids, int* __restrict__ nkr,
+                                                     int* __restrict__ spr, int nb, int idw, int top, int ratio,
+                                                     int row_off) {
+    __shared__ SelectSmem<THREADS / 32> sm;
+    select_row_bf16_core<THREADS, KPT, DISCARD_SC, EXPLICIT_ROW>(sm, sc, pos0, ids, nkr, spr, nb, idw, top, ratio, row_off, row_off);
+}
+
+// Selects `top_prior = top - 4` (508) highest-scoring pooled blocks strictly < complete_first = (p0 + r0 + 1) / ratio,
+// then broadcasts those 508 shared blocks + each row's exact causal local blocks [complete_first .. comp(r)-1] + tail(r)
+// into all nr <= 16 rows (100% causal, strictly ascending, zero duplicates, <= 513 compact IDs!).
+template <int THREADS, int KPT>
+__device__ __forceinline__ void select_blk16_bf16_core(SelectSmem<THREADS / 32>& sm, const uint16_t* __restrict__ sc,
+                                                       const int* __restrict__ pos0, int* __restrict__ ids,
+                                                       int* __restrict__ nkr, int* __restrict__ spr, int nb, int idw,
+                                                       int top, int ratio, int rows) {
+    constexpr int NW = THREADS / 32, SEG = 32 * KPT, TILE = THREADS * KPT;
+    static_assert(THREADS % 32 == 0, "whole warps");
+    int* const hist = sm.hist;
+    int* const wsum = sm.wsum;
+    int* const wa = sm.wa;
+    int* const we = sm.we;
+    int* const found = sm.found;
+    const int g = blockIdx.x, r0 = g * 16, nr = min(16, rows - r0);
+    if (nr <= 0) return;
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
+    const int p0_val = __ldg(pos0);
+    const int complete = (p0_val + r0 + 1) / ratio;  // complete_first: valid for ALL rows in group g!
+    if (complete <= top) {
+        if (threadIdx.x < nr) {
+            const int r = r0 + threadIdx.x;
+            nkr[r] = p0_val + r + 1;
+            spr[r] = 0;
+        }
+        return;
+    }
+    const int top_prior = max(top - 4, 1);  // leaves room for up to 4 local causal complete blocks across 16 rows!
+    const uint16_t* const row = sc + static_cast<long long>(g) * nb;
+    const bool aligned16 = (reinterpret_cast<uintptr_t>(row) & 15u) == 0u;
+    uint32_t key2[KPT / 2];
+    uint32_t cut = 0u;
+    int need = top_prior;
+    bool all_nonneg = false;
+
+    if (complete <= TILE) {
+        const bool neg_seen = load_tile_bf16<KPT>(key2, row, w * SEG, complete, lane, aligned16);
+        clear_hist<THREADS, 256>(hist);
+        if (threadIdx.x == 0) {
+            found[2] = 1;
+            found[4] = 0;
+        }
+        all_nonneg = (__syncthreads_or(neg_seen) == 0);
+        if (all_nonneg) {
+            int zc = 0;
+#pragma unroll
+            for (int i = 0; i < KPT / 2; ++i) {
+                const uint32_t pair = key2[i];
+                const uint32_t k0 = pair & 0xFFFFu;
+                const uint32_t k1 = pair >> 16;
+                if (k0 == ZERO_KEY16) { ++zc; } else if (k0 != 0u) { atomicAdd(&hist[(k0 >> 7) & 0xFFu], 1); }
+                if (k1 == ZERO_KEY16) { ++zc; } else if (k1 != 0u) { atomicAdd(&hist[(k1 >> 7) & 0xFFu], 1); }
+            }
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) zc += __shfl_xor_sync(FULL, zc, o);
+            if (lane == 0 && zc > 0) atomicAdd(&hist[0], zc);
+            __syncthreads();
+            find<THREADS, 256>(hist, wsum, found, need, w, lane);
+            const uint32_t d0 = static_cast<uint32_t>(found[0]);
+            need = found[1];
+            const uint32_t pref0 = 0x8000u | (d0 << 7);
+            if (d0 == 0u || found[3] == 1) {
+                cut = pref0;
+                if (found[3] == 1 && d0 > 0u) {
+                    uint32_t single = 0u;
+#pragma unroll
+                    for (int i = 0; i < KPT / 2; ++i) {
+                        const uint32_t pair = key2[i];
+                        const uint32_t k0 = pair & 0xFFFFu, k1 = pair >> 16;
+                        if ((k0 & 0xFF80u) == pref0) single = k0;
+                        if ((k1 & 0xFF80u) == pref0) single = k1;
+                    }
+                    if (single != 0u) found[4] = static_cast<int>(single);
+                    __syncthreads();
+                    cut = static_cast<uint32_t>(found[4]);
+                }
+            } else {
+                clear_hist<THREADS, 128>(hist);
+                __syncthreads();
+#pragma unroll
+                for (int i = 0; i < KPT / 2; ++i) {
+                    const uint32_t pair = key2[i];
+                    const uint32_t k0 = pair & 0xFFFFu, k1 = pair >> 16;
+                    if ((k0 & 0xFF80u) == pref0) atomicAdd(&hist[k0 & 0x7Fu], 1);
+                    if ((k1 & 0xFF80u) == pref0) atomicAdd(&hist[k1 & 0x7Fu], 1);
+                }
+                __syncthreads();
+                find<THREADS, 128>(hist, wsum, found, need, w, lane);
+                cut = pref0 | static_cast<uint32_t>(found[0]);
+                need = found[1];
+            }
+        } else {
+            uint32_t prefix = 0u;
+            step_generic_bf16<0, THREADS, KPT>(hist, wsum, found, key2, row, complete, prefix, need, w, lane, aligned16);
+            step_generic_bf16<1, THREADS, KPT>(hist, wsum, found, key2, row, complete, prefix, need, w, lane, aligned16);
+            cut = prefix;
+        }
+    } else {
+        if (threadIdx.x == 0) found[2] = (complete + TILE - 1) / TILE;
+        __syncthreads();
+        uint32_t prefix = 0u;
+        step_generic_bf16<0, THREADS, KPT>(hist, wsum, found, key2, row, complete, prefix, need, w, lane, aligned16);
+        step_generic_bf16<1, THREADS, KPT>(hist, wsum, found, key2, row, complete, prefix, need, w, lane, aligned16);
+        cut = prefix;
+    }
+
+    // Place top_prior (508) shared blocks into SMEM `hist[0 .. top_prior)` in exact ascending order.
+    const bool compact = idw < 0;
+    const int id_stride = compact ? -idw : idw;
+    const int tiles = found[2];
+    int eq_carry = 0, placed = 0;
+    for (int t = 0; t < tiles && placed < top_prior; ++t) {
+        const int base = t * TILE + w * SEG;
+        if (tiles > 1) (void)load_tile_bf16<KPT>(key2, row, base, complete, lane, aligned16);
+        place_tile_bf16<THREADS, KPT>(hist, wa, we, key2, cut, need, base, complete, all_nonneg, true, compact,
+                                      nullptr, ratio, w, lane, eq_carry, placed);
+    }
+    __syncthreads();
+
+    // Broadcast shared top_prior blocks + per-row exact causal local blocks [complete .. comp_r-1] + tail_r to all nr rows!
+    const int br0 = blockIdx.x * 16;
+    const int bnr = min(16, rows - br0);
+    const int bp0 = __ldg(pos0);
+    for (int j = 0; j < bnr; ++j) {
+        const int r = br0 + j;
+        const int comp_r = (bp0 + r + 1) / ratio;
+        const int tail_r = (bp0 + r + 1) - ratio * comp_r;
+        const int extra = comp_r - complete;  // 0..4 local causal complete blocks
+        int* const out = ids + static_cast<long long>(r) * id_stride;
+        if (compact) {
+            if (((reinterpret_cast<uintptr_t>(out) & 15u) == 0u) && ((top_prior & 3) == 0)) {
+                const int n4 = top_prior >> 2;
+                for (int i = threadIdx.x; i < n4; i += THREADS) {
+                    *reinterpret_cast<int4*>(out + 4 * i) = *reinterpret_cast<const int4*>(hist + 4 * i);
+                }
+            } else {
+                for (int i = threadIdx.x; i < top_prior; i += THREADS) out[i] = hist[i];
+            }
+            if (threadIdx.x < extra) out[top_prior + threadIdx.x] = complete + threadIdx.x;
+            if (tail_r > 0 && threadIdx.x == 0) out[top_prior + extra] = comp_r;
+        } else if (ratio == 4 && ((reinterpret_cast<uintptr_t>(out) & 15u) == 0u)) {
+            for (int p = threadIdx.x; p < top_prior; p += THREADS) {
+                const int b4 = hist[p] * 4;
+                *reinterpret_cast<int4*>(out + 4 * p) = make_int4(b4, b4 + 1, b4 + 2, b4 + 3);
+            }
+            if (threadIdx.x < extra) {
+                const int b4 = (complete + threadIdx.x) * 4;
+                *reinterpret_cast<int4*>(out + 4 * (top_prior + threadIdx.x)) = make_int4(b4, b4 + 1, b4 + 2, b4 + 3);
+            }
+            if (threadIdx.x < tail_r) out[(top_prior + extra) * 4 + threadIdx.x] = 4 * comp_r + threadIdx.x;
+        } else {
+            for (int p = threadIdx.x; p < top_prior; p += THREADS) {
+                const int b = hist[p];
+                for (int k = 0; k < ratio; ++k) out[p * ratio + k] = b * ratio + k;
+            }
+            if (threadIdx.x < extra) {
+                const int b = complete + threadIdx.x;
+                for (int k = 0; k < ratio; ++k) out[(top_prior + threadIdx.x) * ratio + k] = b * ratio + k;
+            }
+            if (threadIdx.x < tail_r) out[(top_prior + extra) * ratio + threadIdx.x] = ratio * comp_r + threadIdx.x;
+        }
+    }
+    if (threadIdx.x < bnr) {
+        const int r = br0 + threadIdx.x;
+        const int comp_r = (bp0 + r + 1) / ratio;
+        const int tail_r = (bp0 + r + 1) - ratio * comp_r;
+        const int extra = comp_r - complete;
+        nkr[r] = (top_prior + extra) * ratio + tail_r;
+        spr[r] = (compact && bnr == 16 && ratio == 4 && top_prior == 508) ? 2 : 1;
+    }
+}
+
+template <int THREADS, int KPT>
+__device__ __forceinline__ void select_blk16_bf16_impl(const uint16_t* __restrict__ sc, const int* __restrict__ pos0,
+                                                       int* __restrict__ ids, int* __restrict__ nkr,
+                                                       int* __restrict__ spr, int nb, int idw, int top, int ratio,
+                                                       int rows) {
+    __shared__ SelectSmem<THREADS / 32> sm;
+    select_blk16_bf16_core<THREADS, KPT>(sm, sc, pos0, ids, nkr, spr, nb, idw, top, ratio, rows);
+}
+
+template <int THREADS, int KPT>
+__device__ __forceinline__ void select_row_bf16(const uint16_t* __restrict__ sc, const int* __restrict__ pos0,
+                                                int* __restrict__ ids, int* __restrict__ nkr, int* __restrict__ spr,
+                                                int nb, int idw, int top, int ratio) {
+    select_row_bf16_impl<THREADS, KPT, false>(sc, pos0, ids, nkr, spr, nb, idw, top, ratio, 0);
+}
+
 }  // namespace thor_sel
 
 // One entry a (threads, keys a thread, min CTAs/SM) config; grid = rows, block = THREADS.
@@ -913,3 +1144,83 @@ TF_THOR_SELECT_BF16(256, 16, 6)
 TF_THOR_SELECT_BF16(256, 32, 4)
 TF_THOR_SELECT_BF16(512, 32, 2)
 TF_THOR_SELECT_BF16(512, 64, 1)
+
+// V17 L2-hot strip-paired BF16 radix select (`TF_THOR_V17_DSA_FUSED_TOPK=1`; reuses L2-hot SC[0..sub) naturally with 0 discard crossbar stalls!).
+#define TF_THOR_SELECT_BF16_V17(T, K, MIN_B)                                                                           \
+    extern "C" __global__ void __launch_bounds__(T, MIN_B)                                                             \
+        tf_thor_select_bf16_v17_##T##_##K(const uint16_t* __restrict__ sc, const int* __restrict__ pos0,               \
+                                          int* __restrict__ ids, int* __restrict__ nkr, int* __restrict__ spr, int nb, \
+                                          int idw, int top, int ratio, int row_off) {                                  \
+        thor_sel::select_row_bf16_impl<T, K, false>(sc, pos0, ids, nkr, spr, nb, idw, top, ratio, row_off);            \
+    }
+TF_THOR_SELECT_BF16_V17(128, 8, 10)
+TF_THOR_SELECT_BF16_V17(128, 16, 10)
+TF_THOR_SELECT_BF16_V17(256, 16, 6)
+TF_THOR_SELECT_BF16_V17(256, 32, 4)
+TF_THOR_SELECT_BF16_V17(512, 32, 2)
+TF_THOR_SELECT_BF16_V17(512, 64, 1)
+
+// Tier-3 opt-in 16-query max-pooled QSA select entries (`TF_THOR_V17_QSA_BLK16=1`, default OFF).
+#define TF_THOR_SELECT_BF16_BLK16(T, K, MIN_B)                                                                         \
+    extern "C" __global__ void __launch_bounds__(T, MIN_B)                                                             \
+        tf_thor_select_bf16_blk16_##T##_##K(const uint16_t* __restrict__ sc, const int* __restrict__ pos0,             \
+                                            int* __restrict__ ids, int* __restrict__ nkr, int* __restrict__ spr,       \
+                                            int nb, int idw, int top, int ratio, int rows) {                           \
+        thor_sel::select_blk16_bf16_impl<T, K>(sc, pos0, ids, nkr, spr, nb, idw, top, ratio, rows);                    \
+    }
+TF_THOR_SELECT_BF16_BLK16(128, 8, 8)
+TF_THOR_SELECT_BF16_BLK16(128, 16, 8)
+TF_THOR_SELECT_BF16_BLK16(256, 16, 4)
+TF_THOR_SELECT_BF16_BLK16(256, 32, 4)
+TF_THOR_SELECT_BF16_BLK16(512, 32, 2)
+TF_THOR_SELECT_BF16_BLK16(512, 64, 1)
+
+namespace thor_sel {
+__device__ __forceinline__ int v18_hybrid_exact_r0(int pos0, int rows, int exact_from_pos) {
+    const int rel = (exact_from_pos >= 0) ? (exact_from_pos - pos0) : (rows + exact_from_pos);
+    if (rel <= 0) return 0;
+    if (rel >= rows) return rows;
+    return rel & ~15;
+}
+
+template <int THREADS, int KPT>
+__device__ __forceinline__ void select_blk16_hybrid_bf16_impl(const uint16_t* __restrict__ sc,
+                                                              const int* __restrict__ pos0, int* __restrict__ ids,
+                                                              int* __restrict__ nkr, int* __restrict__ spr, int nb,
+                                                              int idw, int top, int ratio, int rows,
+                                                              int exact_from_pos) {
+    __shared__ SelectSmem<THREADS / 32> sm;
+    const int groups = (rows + 15) >> 4;
+    const int p0_val = __ldg(pos0);
+    const int exact_r0 = v18_hybrid_exact_r0(p0_val, rows, exact_from_pos);
+    const int bid = static_cast<int>(blockIdx.x);
+    if (bid < groups) {
+        if (bid * 16 >= exact_r0) return;
+        select_blk16_bf16_core<THREADS, KPT>(sm, sc, pos0, ids, nkr, spr, nb, idw, top, ratio, rows);
+    } else {
+        const int exact_idx = bid - groups;
+        const int r = exact_r0 + exact_idx;
+        if (r >= rows) return;
+        select_row_bf16_core<THREADS, KPT, false, true>(sm, sc, pos0, ids, nkr, spr, nb, idw, top, ratio, r,
+                                                        groups + exact_idx);
+    }
+}
+}  // namespace thor_sel
+
+// V18 Hybrid Tail-Exact QSA_BLK16 select entries (`TF_THOR_V18_QSA_HYBRID=1` / `TF_THOR_V18_QSA_BLK16_TAIL_EXACT=N`, default OFF).
+#define TF_THOR_SELECT_BF16_BLK16_HYBRID(T, K, MIN_B)                                                                  \
+    extern "C" __global__ void __launch_bounds__(T, MIN_B)                                                             \
+        tf_thor_select_bf16_blk16_hybrid_##T##_##K(const uint16_t* __restrict__ sc, const int* __restrict__ pos0,      \
+                                                   int* __restrict__ ids, int* __restrict__ nkr,                       \
+                                                   int* __restrict__ spr, int nb, int idw, int top, int ratio,         \
+                                                   int rows, int exact_from_pos) {                                     \
+        thor_sel::select_blk16_hybrid_bf16_impl<T, K>(sc, pos0, ids, nkr, spr, nb, idw, top, ratio, rows,              \
+                                                      exact_from_pos);                                                 \
+    }
+TF_THOR_SELECT_BF16_BLK16_HYBRID(128, 8, 8)
+TF_THOR_SELECT_BF16_BLK16_HYBRID(128, 16, 8)
+TF_THOR_SELECT_BF16_BLK16_HYBRID(256, 16, 4)
+TF_THOR_SELECT_BF16_BLK16_HYBRID(256, 32, 4)
+TF_THOR_SELECT_BF16_BLK16_HYBRID(512, 32, 2)
+TF_THOR_SELECT_BF16_BLK16_HYBRID(512, 64, 1)
+

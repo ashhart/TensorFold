@@ -277,6 +277,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     } else null;
     defer if (srv.witness) |w| w.deinit();
     srv.load.attach(srv.engine);
+    srv.engine.attachPreparing(&srv.admit_pending);
     srv.recall = s.recall;
     switch (idle_unload.startServer(srv, args, s.reopen, s.model_dir, s.model_type)) {
         .disabled, .enabled => {},

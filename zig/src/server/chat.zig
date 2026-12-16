@@ -262,6 +262,8 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
     const preparing = !background;
     if (preparing) _ = srv.preparing.fetchAdd(1, .acq_rel);
     errdefer srv.release(preparing, null);
+    if (preparing) _ = srv.admit_pending.fetchAdd(1, .acq_rel);
+    defer if (preparing) { _ = srv.admit_pending.fetchSub(1, .acq_rel); };
     if (gone.check()) return error.Cancelled;
     // a continued final message thinks only when the request turns thinking on: the server's default is off for it
     const thinking = input.prompt == null and (fields_mod.flag(f, "enable_thinking") orelse (srv.config.enable_thinking and !input.prefill));
@@ -379,6 +381,9 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     const stops_opt = prepared.stops;
     var preparing = prepared.preparing;
     defer srv.release(preparing, request); // after the engine's finished: the errdefer below drains first
+    var admit_held = preparing and !request.background and request.max_tokens > 0;
+    if (admit_held) _ = srv.admit_pending.fetchAdd(1, .acq_rel);
+    defer if (admit_held) { _ = srv.admit_pending.fetchSub(1, .acq_rel); };
     if (request.background) {
         while (true) {
             const now = nowNs(io);
@@ -401,6 +406,10 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     if (srv.keepalive) |k| k.begin(); // the GPU is busy: the idle ticker holds its commits
     defer if (srv.keepalive) |k| k.end();
     const bound = if (input.execution_witness and srv.witness != null) try witness_reply.admit(srv, a, &request, stops_opt.strings) else null;
+    if (admit_held) {
+        _ = srv.admit_pending.fetchSub(1, .acq_rel);
+        admit_held = false;
+    }
     srv.engine.submit(id, &request, .{ .ctx = &box, .event = Mailbox.onEvent }) catch |e| return switch (e) {
         error.Busy => refusals.count(srv, .engine_busy, cx.wait(wait.engine_busy, "the engine is busy; retry shortly", .{})),
         error.Closed => refusals.count(srv, .engine_unavailable, cx.wait(wait.engine_unavailable, "the engine is unavailable; retry after it restarts", .{})),

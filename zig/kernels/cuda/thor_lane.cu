@@ -681,6 +681,105 @@ extern "C" __global__ void __launch_bounds__(256)
     thor_lane::shared_swiglu_mxfp8_impl<true>(gu, nullptr, out_q, out_sf, m, k);
 }
 
+
+namespace thor_lane {
+// V19 Load-time bit-exact row-permutation mapping for GDN 2D G=4 (`W_in_proj` 12352x2048 -> 4x3072 W_qkvz + W_ab)
+// and DSA `W_qkv` split (`9856x2048` -> 4096 W_gate + 5760 W_qkv_idx). Returns -1 for zero-padded rows.
+__device__ __forceinline__ int v19_split_src_row(int map_kind, int g, int r) {
+    if (map_kind == 0) {
+        // GDN W_qkvz[g] (N=3072, g in 0..3): [Q_g(512) | K_g(512) | V_g(1024) | Z_g(1024)]
+        if (r < 512) return g * 512 + r;
+        if (r < 1024) return 2048 + g * 512 + (r - 512);
+        if (r < 2048) return 4096 + g * 1024 + (r - 1024);
+        if (r < 3072) return 8192 + g * 1024 + (r - 2048);
+        return -1;
+    }
+    if (map_kind == 1) {
+        // GDN W_ab (real rows 0..63 = [b(32) | a(32)] from 12288..12351; rows >= 64 zero-padded)
+        return (r < 64) ? (12288 + r) : -1;
+    }
+    if (map_kind == 2) {
+        // DSA W_gate (N=4096): contiguous [GATE_0(256) | ... | GATE_15(256)] from interleaved [Q_h(256)|GATE_h(256)]
+        return (r < 4096) ? ((r >> 8) * 512 + 256 + (r & 255)) : -1;
+    }
+    if (map_kind == 3) {
+        // DSA W_qkv_idx (N=5760): [Q_0..Q_15(4096) | K(512) | V(512) | IQ(512) | IK(128)]
+        if (r < 4096) return (r >> 8) * 512 + (r & 255);
+        if (r < 5760) return 8192 + (r - 4096);
+        return -1;
+    }
+    if (map_kind == 4) {
+        // GDN W_qkvz_g2[g] (N=6144, g in 0..1): [Q_g(1024) | K_g(1024) | V_g(2048) | Z_g(2048)]
+        if (r < 1024) return g * 1024 + r;
+        if (r < 2048) return 2048 + g * 1024 + (r - 1024);
+        if (r < 4096) return 4096 + g * 2048 + (r - 2048);
+        if (r < 6144) return 8192 + g * 2048 + (r - 4096);
+        return -1;
+    }
+    return -1;
+}
+}  // namespace thor_lane
+
+// V19 bit-exact NVFP4 cached weight row-gather: src_q [src_n, k/2] + swizzled 128x4 UE4M3 src_sf
+// -> dst_q [dst_n, k/2] + swizzled 128x4 UE4M3 dst_sf (grid.x = rp_dst = (dst_n + 127) & ~127, block.x = 256).
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_lane_gather_nvfp4(const uint8_t* __restrict__ src_q, const uint8_t* __restrict__ src_sf,
+                              uint8_t* __restrict__ dst_q, uint8_t* __restrict__ dst_sf,
+                              int map_kind, int group_idx, int dst_n, int k) {
+    using namespace thor_lane;
+    const int row = static_cast<int>(blockIdx.x);
+    const int tid = static_cast<int>(threadIdx.x);
+    const int src_row = (row < dst_n) ? v19_split_src_row(map_kind, group_idx, row) : -1;
+    if (row < dst_n) {
+        const int q_v4 = k >> 5;  // (k / 2) / 16
+        const uint4* sq = reinterpret_cast<const uint4*>(src_q);
+        uint4* dq = reinterpret_cast<uint4*>(dst_q);
+        const size_t dst_off = static_cast<size_t>(row) * static_cast<size_t>(q_v4);
+        const size_t src_off = (src_row >= 0) ? (static_cast<size_t>(src_row) * static_cast<size_t>(q_v4)) : 0u;
+        for (int i = tid; i < q_v4; i += 256) {
+            dq[dst_off + i] = (src_row >= 0) ? sq[src_off + i] : make_uint4(0u, 0u, 0u, 0u);
+        }
+    }
+    const int cp = ((k >> 4) + 3) & ~3;
+    const int cp4 = cp >> 2;
+    for (int c4 = tid; c4 < cp4; c4 += 256) {
+        const uint32_t sv = (src_row >= 0)
+                                ? *reinterpret_cast<const uint32_t*>(src_sf + sf_swizzle_off(src_row, c4 << 2, cp))
+                                : 0u;
+        *reinterpret_cast<uint32_t*>(dst_sf + sf_swizzle_off(row, c4 << 2, cp)) = sv;
+    }
+}
+
+// V19 bit-exact MXFP8 cached weight row-gather: src_q [src_n, k] + swizzled 128x4 UE8M0 src_sf
+// -> dst_q [dst_n, k] + swizzled 128x4 UE8M0 dst_sf (padding scale = 127 = 2^0, code = 0).
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_lane_gather_mx8(const uint8_t* __restrict__ src_q, const uint8_t* __restrict__ src_sf,
+                            uint8_t* __restrict__ dst_q, uint8_t* __restrict__ dst_sf,
+                            int map_kind, int group_idx, int dst_n, int k) {
+    using namespace thor_lane;
+    const int row = static_cast<int>(blockIdx.x);
+    const int tid = static_cast<int>(threadIdx.x);
+    const int src_row = (row < dst_n) ? v19_split_src_row(map_kind, group_idx, row) : -1;
+    if (row < dst_n) {
+        const int q_v4 = k >> 4;  // k / 16
+        const uint4* sq = reinterpret_cast<const uint4*>(src_q);
+        uint4* dq = reinterpret_cast<uint4*>(dst_q);
+        const size_t dst_off = static_cast<size_t>(row) * static_cast<size_t>(q_v4);
+        const size_t src_off = (src_row >= 0) ? (static_cast<size_t>(src_row) * static_cast<size_t>(q_v4)) : 0u;
+        for (int i = tid; i < q_v4; i += 256) {
+            dq[dst_off + i] = (src_row >= 0) ? sq[src_off + i] : make_uint4(0u, 0u, 0u, 0u);
+        }
+    }
+    const int cp = ((k >> 5) + 3) & ~3;
+    const int cp4 = cp >> 2;
+    for (int c4 = tid; c4 < cp4; c4 += 256) {
+        const uint32_t sv = (src_row >= 0)
+                                ? *reinterpret_cast<const uint32_t*>(src_sf + sf_swizzle_off(src_row, c4 << 2, cp))
+                                : 0x7F7F7F7Fu;
+        *reinterpret_cast<uint32_t*>(dst_sf + sf_swizzle_off(row, c4 << 2, cp)) = sv;
+    }
+}
+
 #include "thor_draft_head2.cuh"
 #include "thor_kv_nvfp4.cuh"
 #include "thor_attn_lanes64.cuh"

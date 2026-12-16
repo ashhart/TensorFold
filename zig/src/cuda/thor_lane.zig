@@ -61,6 +61,31 @@ pub const v165_decode_prequant_env = "TF_THOR_V165_DECODE_PREQUANT";
 pub const v165_mx8_min_m_env = "TF_THOR_V165_MX8_MIN_M";
 /// V16.5 Track 3: opt-in lossless cached-BF16 `tcgen05` for PLE (`key_proj` 8192x2048, `value_proj` 2048x2048) at `M >= min_rows` (>= 128), default OFF.
 pub const v165_ple0_tcgen05_env = "TF_THOR_V165_PLE0_TCGEN05";
+/// V19 Strike #2: opt-in 2D (G=2|4 head-groups x L2-hot strip) GDN weight split (`W_qkvz[g]` + `W_ab`), default OFF.
+pub const v19_gdn_2d_g4_env = "TF_THOR_V19_GDN_2D_G4";
+/// V19 Strike #2: head-group count (`2` -> 2x6144, `4` -> 4x3072; default 4 until Pass 2 selects winner).
+pub const v19_gdn_2d_groups_env = "TF_THOR_V19_GDN_2D_GROUPS";
+/// V19 Strike #2: strip height (`256..2560`, 128-aligned) used to pre-warm exact cuBLASLt strip bucket for `W_qkvz[g]`.
+pub const v19_gdn_2d_strip_env = "TF_THOR_V19_GDN_2D_STRIP";
+/// V19 Strike #2: opt-in local deferred-dispatch hook (`thor_lane.run` -> `cuda_thor_gdn.launchMx8`) for standalone E2E testing without `cuda_batch.zig` edits, default OFF.
+pub const v19_gdn_2d_hook_env = "TF_THOR_V19_GDN_2D_HOOK";
+/// V19 Strike #4 helper: opt-in load-time `W_qkv` (9856x2048) split into `W_gate` (4096x2048) + `W_qkv_idx` (5760x2048), default OFF.
+pub const v19_qkv_split_env = "TF_THOR_V19_QKV_SPLIT";
+pub const v19_strip_bucket: u64 = 1280;
+
+pub fn v19Gdn2dGroupsFrom(v: ?[]const u8) u8 {
+    const s = v orelse return 2;
+    if (std.mem.eql(u8, s, "4")) return 4;
+    return 2;
+}
+
+pub fn v19Gdn2dStripBucketFrom(v: ?[]const u8, groups: u8) u64 {
+    const def: u64 = if (groups == 2) 640 else 1280;
+    const s = v orelse return def;
+    const parsed = std.fmt.parseInt(u64, s, 10) catch return def;
+    const clamped = std.math.clamp(parsed, 256, 2560);
+    return (clamped / 128) * 128;
+}
 pub const default_min_rows: usize = 513;
 pub const v15_default_min_rows: usize = 128;
 pub const v161_default_min_rows: usize = 128;
@@ -590,6 +615,85 @@ const CachedNvfp4 = struct {
     n_eff: usize = 0,
 };
 
+/// Pre-permuted/sliced NVFP4 or MXFP8 weight matrix cached on device at load time (zero runtime re-quantization).
+pub const CachedSubWeight = struct {
+    buf: DeviceBuffer,
+    sf_off: usize,
+    n: usize,
+    k: usize,
+    w_inv_gs: f32,
+    kind: ActKind,
+
+    pub fn span(self: CachedSubWeight) WeightSpan {
+        return .{ .ptr = self.buf.ptr, .bytes = self.buf.len };
+    }
+};
+
+/// V19 Strike #2 load-time permutation of GDN `W_in_proj` (12352x2048) into:
+/// - `qkvz[0..3]`: 4 disjoint head-group weights `[Q_g(512)|K_g(512)|V_g(1024)|Z_g(1024)]` (`N=3072`, exact 24x128 aligned)
+/// - `ab`: `[b(32)|a(32)]` zero-padded to `N=ab.n` (`128` or `256` per cuBLASLt support)
+pub const CachedGdn2dSplit = struct {
+    qkvz: [4]CachedSubWeight,
+    groups: u8,
+    group_n: usize,
+    ab: CachedSubWeight,
+    w_scale: f32,
+    kind: ActKind,
+
+    pub fn free(self: *CachedGdn2dSplit) void {
+        for (self.qkvz[0..self.groups]) |*q| q.buf.free();
+        self.ab.buf.free();
+    }
+};
+
+/// V19 Strike #4 load-time split of DSA `W_qkv` (9856x2048) into:
+/// - `gate`: contiguous `[GATE_0(256) | ... | GATE_15(256)]` (`N=4096`, 4.50 MiB NVFP4)
+/// - `qkv_idx`: `[Q_0..Q_15(4096) | K(512) | V(512) | IQ(512) | IK(128)]` (`N=5760`, 6.33 MiB NVFP4, L2-hot S=1280 strips)
+pub const CachedQkvSplit = struct {
+    gate: CachedSubWeight,
+    qkv_idx: CachedSubWeight,
+    w_scale: f32,
+    kind: ActKind,
+
+    pub fn free(self: *CachedQkvSplit) void {
+        self.gate.buf.free();
+        self.qkv_idx.buf.free();
+    }
+};
+
+/// Once-quantized full-sequence activation `(x_q, x_sf)` reusable across head-group strips and split projections.
+pub const QuantInput = struct {
+    x_q: u64,
+    x_sf: u64,
+    m: usize,
+    k: usize,
+    kind: ActKind,
+
+    pub fn sliceRows(self: QuantInput, r0: usize) ConsumedSlice {
+        std.debug.assert((r0 & 127) == 0 and r0 <= self.m);
+        const q_row_bytes: usize = if (self.kind == .mx8) self.k else self.k / 2;
+        const cp: usize = if (self.kind == .mx8) (((self.k / 32) + 3) & ~@as(usize, 3)) else (((self.k / 16) + 3) & ~@as(usize, 3));
+        return .{ .x_q = self.x_q + r0 * q_row_bytes, .x_sf = self.x_sf + r0 * cp };
+    }
+};
+
+const PendingGdn2dProj = struct {
+    valid: bool = false,
+    stream: u64 = 0,
+    x: u64 = 0,
+    ldx: usize = 0,
+    m: usize = 0,
+    w: qmmf.Weight = undefined,
+    y_proj: u64 = 0,
+};
+
+pub const PendingGdn2dHandle = struct {
+    thor: *Thor,
+    x: u64,
+    ldx: usize,
+    w: qmmf.Weight,
+};
+
 /// Single-reuse activation quantization cache for back-to-back sibling projections reading the same input buffer
 /// (e.g. shared_gate -> shared_up on s.mixed, ple_key -> ple_val on s.ple_emb). Guarded by 10 exact invariants
 /// including stream match, y != last_y, w.codes != last_w_codes, w.n == last_n, distinct plain vs RHT4 activation basis,
@@ -650,6 +754,8 @@ pub const Thor = struct {
     swiglu_rht4_nvfp4: ?Function = null,
     swiglu_fp4_nvfp4: ?Function = null,
     swiglu_mxfp8: ?Function = null,
+    gather_nvfp4: ?Function = null,
+    gather_mx8: ?Function = null,
     mx8_gemm: bool = false,
     mx8_min_n: usize = default_mx8_min_n,
     mx8_min_k: usize = default_mx8_min_k,
@@ -666,6 +772,11 @@ pub const Thor = struct {
     v161_c64_tcgen05_on: bool = false,
     v165_decode_prequant_on: bool = false,
     v165_ple0_tcgen05_on: bool = false,
+    v19_gdn_2d_g4_on: bool = false,
+    v19_gdn_2d_groups: u8 = 2,
+    v19_gdn_strip_bucket: u64 = 640,
+    v19_gdn_2d_hook_on: bool = false,
+    v19_qkv_split_on: bool = false,
     l2_pin_on: bool = true,
     stream_set_attr: ?StreamSetAttr = null,
     stream_is_capturing: ?StreamIsCapturing = null,
@@ -698,6 +809,12 @@ pub const Thor = struct {
     cached_nvfp4: std.AutoHashMapUnmanaged(u64, CachedNvfp4) = .empty,
     /// Pre-unpacked row-major BF16 weights cached once at load for PLE (`key_proj` 32 MiB + `value_proj` 8 MiB, V16.5 opt-in).
     cached_bf16: std.AutoHashMapUnmanaged(u64, DeviceBuffer) = .empty,
+    /// V19 Strike #2: per-layer permuted GDN `W_qkvz[4]` + `W_ab` cache (keyed by w.codes, opt-in default OFF).
+    cached_gdn_2d: std.AutoHashMapUnmanaged(u64, CachedGdn2dSplit) = .empty,
+    /// V19 Strike #4 helper: per-layer split DSA `W_gate` + `W_qkv_idx` cache (keyed by w.codes, opt-in default OFF).
+    cached_qkv_split: std.AutoHashMapUnmanaged(u64, CachedQkvSplit) = .empty,
+    /// Opt-in deferred GDN `in_proj` state when `TF_THOR_V19_GDN_2D_HOOK=1` bridges `thor_lane.run` -> `cuda_thor_gdn.launchMx8`.
+    pending_gdn_2d: PendingGdn2dProj = .{},
     /// The weights `prepare` took, by their packed codes' device address.
     marked: std.AutoHashMapUnmanaged(u64, void) = .empty,
     warned: bool = false,
@@ -729,6 +846,11 @@ pub const Thor = struct {
             c64_tcgen05_on,
         );
         const v165_ple0_tcgen05_on = v165FlagFrom(if (std.c.getenv(v165_ple0_tcgen05_env)) |v| std.mem.span(v) else null);
+        const v19_gdn_2d_g4_on = optIn(if (std.c.getenv(v19_gdn_2d_g4_env)) |v| std.mem.span(v) else null);
+        const v19_gdn_2d_groups = v19Gdn2dGroupsFrom(if (std.c.getenv(v19_gdn_2d_groups_env)) |v| std.mem.span(v) else null);
+        const v19_gdn_strip_bucket = v19Gdn2dStripBucketFrom(if (std.c.getenv(v19_gdn_2d_strip_env)) |v| std.mem.span(v) else null, v19_gdn_2d_groups);
+        const v19_gdn_2d_hook_on = v19_gdn_2d_g4_on and optIn(if (std.c.getenv(v19_gdn_2d_hook_env)) |v| std.mem.span(v) else null);
+        const v19_qkv_split_on = optIn(if (std.c.getenv(v19_qkv_split_env)) |v| std.mem.span(v) else null);
         const mx8_wanted = enabled(if (std.c.getenv(mx8_gemm_env)) |v| std.mem.span(v) else null);
         const mx8_min_n = mx8MinNFrom(if (std.c.getenv(mx8_min_n_env)) |v| std.mem.span(v) else null);
         const mx8_min_k = mx8MinKFromV161(if (std.c.getenv(mx8_min_k_env)) |v| std.mem.span(v) else null, v161_c64_tcgen05_on);
@@ -782,6 +904,8 @@ pub const Thor = struct {
         const swiglu_rht4_nvfp4 = if (f1_epiq_on) mod.function("tf_thor_shared_swiglu_rht4_nvfp4") catch null else null;
         const swiglu_fp4_nvfp4 = if (f1_epiq_on) mod.function("tf_thor_shared_swiglu_fp4_nvfp4") catch null else null;
         const swiglu_mxfp8 = if (f1_epiq_on) mod.function("tf_thor_shared_swiglu_mxfp8") catch null else null;
+        const gather_nvfp4 = mod.function("tf_thor_lane_gather_nvfp4") catch null;
+        const gather_mx8 = mod.function("tf_thor_lane_gather_mx8") catch null;
         const mx8_on = mx8_wanted and repack_mx != null and quant_mx != null;
         const fp4_nvfp4_on = fp4_nvfp4_wanted and max_cache_bytes > 0 and layout_create_raw != null and repack_fp4_nvfp4 != null and quant_fp4_nvfp4 != null;
         const rht4_nvfp4_on = rht4_nvfp4_wanted and max_cache_bytes > 0 and layout_create_raw != null and repack_rht4_nvfp4 != null and quant_rht4_nvfp4 != null;
@@ -832,6 +956,8 @@ pub const Thor = struct {
             .swiglu_rht4_nvfp4 = swiglu_rht4_nvfp4,
             .swiglu_fp4_nvfp4 = swiglu_fp4_nvfp4,
             .swiglu_mxfp8 = swiglu_mxfp8,
+            .gather_nvfp4 = gather_nvfp4,
+            .gather_mx8 = gather_mx8,
             .mx8_gemm = mx8_on,
             .mx8_min_n = mx8_min_n,
             .mx8_min_k = mx8_min_k,
@@ -848,6 +974,11 @@ pub const Thor = struct {
             .v161_c64_tcgen05_on = v161_c64_tcgen05_on,
             .v165_decode_prequant_on = v165_decode_prequant_on,
             .v165_ple0_tcgen05_on = v165_ple0_tcgen05_on,
+            .v19_gdn_2d_g4_on = v19_gdn_2d_g4_on,
+            .v19_gdn_2d_groups = v19_gdn_2d_groups,
+            .v19_gdn_strip_bucket = v19_gdn_strip_bucket,
+            .v19_gdn_2d_hook_on = v19_gdn_2d_hook_on,
+            .v19_qkv_split_on = v19_qkv_split_on,
             .l2_pin_on = l2_pin_on,
             .stream_set_attr = if (l2_max_win > 0) set_attr else null,
             .stream_is_capturing = stream_is_capturing,
@@ -895,6 +1026,12 @@ pub const Thor = struct {
         var bit = t.cached_bf16.valueIterator();
         while (bit.next()) |b| b.free();
         t.cached_bf16.deinit(t.gpa);
+        var git = t.cached_gdn_2d.valueIterator();
+        while (git.next()) |g| g.free();
+        t.cached_gdn_2d.deinit(t.gpa);
+        var qit = t.cached_qkv_split.valueIterator();
+        while (qit.next()) |q| q.free();
+        t.cached_qkv_split.deinit(t.gpa);
         var it = t.plans.valueIterator();
         while (it.next()) |p| p.deinit(t.lt.api);
         t.plans.deinit(t.gpa);
@@ -1016,6 +1153,16 @@ pub const Thor = struct {
             // Pre-warm GDN macro-strip cuBLASLt buckets (S=512 + merged tail <=1024) once at load when PrequantPool is empty.
             _ = t.prepareStrip(s, w, 512, .bf16) catch false;
             _ = t.prepareStrip(s, w, 1024, .bf16) catch false;
+            t.act_cache.valid = false;
+            t.prequant.clearAll();
+        }
+        if (t.v19_gdn_2d_g4_on and w.n == 12352 and w.k == 2048) {
+            _ = t.prepareGdn2dSplit(s, w) catch null;
+            t.act_cache.valid = false;
+            t.prequant.clearAll();
+        }
+        if (t.v19_qkv_split_on and w.n == 9856 and w.k == 2048) {
+            _ = t.prepareQkvSplit(s, w) catch null;
             t.act_cache.valid = false;
             t.prequant.clearAll();
         } else if (t.strip_autotune_on and w.n == 512 and w.k == 2048 and w.n % 8 == 0) {
@@ -1506,6 +1653,28 @@ pub const Thor = struct {
             t.act_cache.valid = false;
             t.last_capturing = capturing;
         }
+        const stream_h = streamHandle(s);
+        if (t.pending_gdn_2d.valid) {
+            // Fail-closed flush if a previous deferred GDN `in_proj` was not consumed by `cuda_thor_gdn.launchMx8`.
+            const p = t.pending_gdn_2d;
+            t.pending_gdn_2d.valid = false;
+            try t.runWithBucketCore(.{ .d = t.d, .handle = @ptrFromInt(p.stream) }, p.x, p.ldx, p.m, p.w, p.y_proj, .bf16, 0);
+        }
+        if (t.v19_gdn_2d_hook_on and t.v19_gdn_2d_g4_on and !capturing and
+            w.n == 12352 and w.k == 2048 and out == .bf16 and m >= 512 and t.hasGdn2dSplit(w))
+        {
+            t.pending_gdn_2d = .{ .valid = true, .stream = stream_h, .x = x, .ldx = ldx, .m = m, .w = w, .y_proj = y };
+            return;
+        }
+        return t.runWithBucketCore(s, x, ldx, m, w, y, out, bucket);
+    }
+
+    /// Direct matmul bypassing the V19 deferred GDN hook (fail-closed fallback).
+    pub fn runDirectNoHook(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, out: qmmf.Out) !void {
+        return t.runWithBucketCore(s, x, ldx, m, w, y, out, 0);
+    }
+
+    fn runWithBucketCore(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, out: qmmf.Out, bucket: u64) !void {
         const stream_h = streamHandle(s);
         if (m >= t.min_rows and t.useNvfp4(m, w)) {
             if (t.planNvfp4Bucket(s, m, w.n, w.k, out, bucket)) |p| {
@@ -2373,7 +2542,308 @@ pub const Thor = struct {
         try t.lt.check(api.cublasLtMatrixLayoutCreate(&p.c, if (out == .f32) .f32 else .bf16, n, m, @intCast(n)), "layout D");
         return p;
     }
+
+    // ---- V19 Strike #2 (GDN 2D G=4) & Strike #4 (DSA W_qkv Split) Load-Time Weight Cache & Direct GEMM API ----
+
+    fn gatherSubWeight(
+        t: *Thor,
+        s: Stream,
+        src_q: u64,
+        src_sf: u64,
+        kind: ActKind,
+        w_inv_gs: f32,
+        map_kind: i32,
+        group_idx: i32,
+        dst_n: usize,
+        k: usize,
+    ) !CachedSubWeight {
+        const is_mx8 = (kind == .mx8);
+        const sf_off: usize = if (is_mx8) Mx8Layout.weightBytes(dst_n, k).sf_off else Nvfp4Layout.weightBytes(dst_n, k).sf_off;
+        const total: usize = if (is_mx8) Mx8Layout.weightBytes(dst_n, k).total else Nvfp4Layout.weightBytes(dst_n, k).total;
+        if (t.max_cache_bytes == 0 or total > t.max_cache_bytes -| t.cache_bytes) return error.OutOfMemory;
+        const gf = (if (is_mx8) t.gather_mx8 else t.gather_nvfp4) orelse return error.NoAlgorithm;
+        var buf = try DeviceBuffer.alloc(t.d, total);
+        errdefer buf.free();
+        const rp_dst: u32 = @intCast((dst_n + 127) & ~@as(usize, 127));
+        var a: launch_.Args = .{};
+        a.add(src_q);
+        a.add(src_sf);
+        a.add(buf.ptr);
+        a.add(buf.ptr + sf_off);
+        a.add(map_kind);
+        a.add(group_idx);
+        a.add(@as(i32, @intCast(dst_n)));
+        a.add(@as(i32, @intCast(k)));
+        try launch_.launch(gf, .{ .grid = .{ .x = rp_dst, .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 } }, s, &a);
+        t.cache_bytes += total;
+        return .{ .buf = buf, .sf_off = sf_off, .n = dst_n, .k = k, .w_inv_gs = w_inv_gs, .kind = kind };
+    }
+
+    fn prewarmSubWeightPlans(t: *Thor, s: Stream, kind: ActKind, n: usize, k: usize, strip_bucket: u64) bool {
+        if (kind == .mx8) {
+            _ = t.planMx8Bucket(s, default_min_rows, n, k, .bf16, 0) catch return false;
+            if (strip_bucket != 0 and t.strip_autotune_on) {
+                _ = t.planMx8Bucket(s, @intCast(strip_bucket), n, k, .bf16, strip_bucket) catch {};
+            }
+            return true;
+        }
+        _ = t.planNvfp4Bucket(s, default_min_rows, n, k, .bf16, 0) catch return false;
+        if (strip_bucket != 0 and t.strip_autotune_on) {
+            _ = t.planNvfp4Bucket(s, @intCast(strip_bucket), n, k, .bf16, strip_bucket) catch {};
+        }
+        return true;
+    }
+
+    /// True iff `w` (`W_in_proj` 12352x2048) has cached V19 2D G=4 head-group weights (`W_qkvz[4]` + `W_ab`).
+    pub fn hasGdn2dSplit(t: *const Thor, w: qmmf.Weight) bool {
+        return t.cached_gdn_2d.contains(w.codes);
+    }
+
+    pub fn getGdn2dSplit(t: *const Thor, w: qmmf.Weight) ?*const CachedGdn2dSplit {
+        return t.cached_gdn_2d.getPtr(w.codes);
+    }
+
+    /// Permute cached `W_in_proj` (12352x2048 NVFP4 or MXFP8) ONCE into 4x3072 `W_qkvz[g]` + `W_ab` (`N=128` or `256`),
+    /// pre-warming cuBLASLt plans for both `bucket=1280` and `bucket=0`. 100% bit-exact with original `W_in_proj`.
+    pub fn prepareGdn2dSplit(t: *Thor, s: Stream, w: qmmf.Weight) !?*const CachedGdn2dSplit {
+        if (w.n != 12352 or w.k != 2048) return null;
+        if (t.cached_gdn_2d.getPtr(w.codes)) |existing| return existing;
+        var src_q: u64 = 0;
+        var src_sf: u64 = 0;
+        var w_inv_gs: f32 = 1.0;
+        var kind: ActKind = .bf16;
+        if (t.cached_nvfp4.get(w.codes)) |c| {
+            if (c.n_eff != w.n) return null;
+            src_q = c.buf.ptr;
+            src_sf = c.buf.ptr + c.sf_off;
+            w_inv_gs = c.w_inv_gs;
+            kind = if (w.mode == .fp4) .nvfp4_plain else .nvfp4_rht4;
+        } else if (t.cached_mx8.get(w.codes)) |c| {
+            if (c.n_eff != w.n) return null;
+            src_q = c.buf.ptr;
+            src_sf = c.buf.ptr + c.sf_off;
+            w_inv_gs = 1.0;
+            kind = .mx8;
+        } else return null;
+
+        const groups: u8 = t.v19_gdn_2d_groups;
+        const group_n: usize = if (groups == 2) 6144 else 3072;
+        const map_kind: i32 = if (groups == 2) 4 else 0;
+        if (!t.prewarmSubWeightPlans(s, kind, group_n, w.k, t.v19_gdn_strip_bucket)) return null;
+        // Probe minimum cuBLASLt-supported padded N for W_ab (64 real rows): prefer N=128 (8 MiB @ 32K), fallback N=256.
+        const ab_n: usize = if (t.prewarmSubWeightPlans(s, kind, 128, w.k, 0))
+            128
+        else if (t.prewarmSubWeightPlans(s, kind, 256, w.k, 0))
+            256
+        else
+            return null;
+
+        var qkvz: [4]CachedSubWeight = undefined;
+        var built: usize = 0;
+        errdefer for (0..built) |i| qkvz[i].buf.free();
+        for (0..groups) |g| {
+            qkvz[g] = try t.gatherSubWeight(s, src_q, src_sf, kind, w_inv_gs, map_kind, @intCast(g), group_n, w.k);
+            built += 1;
+        }
+        var ab = try t.gatherSubWeight(s, src_q, src_sf, kind, w_inv_gs, 1, 0, ab_n, w.k);
+        errdefer ab.buf.free();
+
+        try t.cached_gdn_2d.put(t.gpa, w.codes, .{
+            .qkvz = qkvz,
+            .groups = groups,
+            .group_n = group_n,
+            .ab = ab,
+            .w_scale = w.scale,
+            .kind = kind,
+        });
+        return t.cached_gdn_2d.getPtr(w.codes);
+    }
+
+    /// True iff `w` (`W_qkv` 9856x2048) has cached V19 split weights (`W_gate` 4096 + `W_qkv_idx` 5760).
+    pub fn hasQkvSplit(t: *const Thor, w: qmmf.Weight) bool {
+        return t.cached_qkv_split.contains(w.codes);
+    }
+
+    pub fn getQkvSplit(t: *const Thor, w: qmmf.Weight) ?*const CachedQkvSplit {
+        return t.cached_qkv_split.getPtr(w.codes);
+    }
+
+    /// V19 Strike #4 Helper (for `v19-wDSA` & Combiner): split cached `W_qkv` (9856x2048 NVFP4 or MXFP8) ONCE into
+    /// `W_gate` (`[4096, 2048]`, 4.50 MiB NVFP4) + `W_qkv_idx` (`[5760, 2048]`, 6.33 MiB NVFP4 for L2-hot S=1280 strips).
+    /// 100% bit-exact with original `W_qkv`; pre-warms cuBLASLt plans for both full `W_gate` and S=1280 `W_qkv_idx`.
+    pub fn prepareQkvSplit(t: *Thor, s: Stream, w: qmmf.Weight) !?*const CachedQkvSplit {
+        if (w.n != 9856 or w.k != 2048) return null;
+        if (t.cached_qkv_split.getPtr(w.codes)) |existing| return existing;
+        var src_q: u64 = 0;
+        var src_sf: u64 = 0;
+        var w_inv_gs: f32 = 1.0;
+        var kind: ActKind = .bf16;
+        if (t.cached_nvfp4.get(w.codes)) |c| {
+            if (c.n_eff != w.n) return null;
+            src_q = c.buf.ptr;
+            src_sf = c.buf.ptr + c.sf_off;
+            w_inv_gs = c.w_inv_gs;
+            kind = if (w.mode == .fp4) .nvfp4_plain else .nvfp4_rht4;
+        } else if (t.cached_mx8.get(w.codes)) |c| {
+            if (c.n_eff != w.n) return null;
+            src_q = c.buf.ptr;
+            src_sf = c.buf.ptr + c.sf_off;
+            w_inv_gs = 1.0;
+            kind = .mx8;
+        } else return null;
+
+        if (!t.prewarmSubWeightPlans(s, kind, 4096, w.k, 0)) return null;
+        if (!t.prewarmSubWeightPlans(s, kind, 5760, w.k, v19_strip_bucket)) return null;
+
+        var gate = try t.gatherSubWeight(s, src_q, src_sf, kind, w_inv_gs, 2, 0, 4096, w.k);
+        errdefer gate.buf.free();
+        var qkv_idx = try t.gatherSubWeight(s, src_q, src_sf, kind, w_inv_gs, 3, 0, 5760, w.k);
+        errdefer qkv_idx.buf.free();
+
+        try t.cached_qkv_split.put(t.gpa, w.codes, .{ .gate = gate, .qkv_idx = qkv_idx, .w_scale = w.scale, .kind = kind });
+        return t.cached_qkv_split.getPtr(w.codes);
+    }
+
+    /// Acquire or quantize full-sequence `[m, k]` input activation ONCE for multi-strip / multi-group split execution.
+    /// Consumes upstream `PrequantPool` (e.g. `hc.upmix_256` RHT4/MXFP8) when present, or quantizes into a scratch bank
+    /// strictly disjoint from `[avoid_ptr, avoid_ptr + avoid_bytes)` (e.g. Bank-0/Bank-1 MXFP8 output buffer).
+    pub fn acquireSplitInput(
+        t: *Thor,
+        s: Stream,
+        x: u64,
+        ldx: usize,
+        m: usize,
+        k: usize,
+        kind: ActKind,
+        avoid_ptr: u64,
+        avoid_bytes: usize,
+    ) !?QuantInput {
+        if (kind == .bf16 or m == 0) return null;
+        const sh = streamHandle(s);
+        if (t.consumePrequant(sh, x, ldx, m, k, kind)) |hit| {
+            t.act_cache.valid = false;
+            return .{ .x_q = hit.x_q, .x_sf = hit.x_sf, .m = m, .k = k, .kind = kind };
+        }
+        const total: usize = switch (kind) {
+            .mx8 => Mx8Layout.actOnly(m, k).total,
+            .nvfp4_rht4, .nvfp4_plain => Nvfp4Layout.actOnly(m, k).total,
+            .bf16 => return null,
+        };
+        if (total > scratch_bytes) return null;
+        const base = t.scratch.ptr;
+        const avoid_in_scratch = avoid_bytes > 0 and avoid_ptr >= base and avoid_ptr < base + scratch_bytes;
+        const avoid_lo: usize = if (avoid_in_scratch) @intCast(avoid_ptr - base) else 0;
+        const avoid_hi: usize = if (avoid_in_scratch) @min(scratch_bytes, avoid_lo + avoid_bytes) else 0;
+        const overlapsAvoid = struct {
+            fn check(lo: usize, hi: usize, alo: usize, ahi: usize) bool {
+                return ahi > alo and lo < ahi and alo < hi;
+            }
+        }.check;
+        const hi_off = (scratch_bytes - total) & ~@as(usize, 255);
+        const off: usize = if (!overlapsAvoid(0, total, avoid_lo, avoid_hi) and !t.prequant.overlapsAny(0, total))
+            0
+        else if (hi_off + total <= scratch_bytes and !overlapsAvoid(hi_off, hi_off + total, avoid_lo, avoid_hi) and !t.prequant.overlapsAny(hi_off, hi_off + total))
+            hi_off
+        else if (!overlapsAvoid(0, total, avoid_lo, avoid_hi)) blk: {
+            t.prequant.clearOverlapping(0, total);
+            break :blk @as(usize, 0);
+        } else if (hi_off + total <= scratch_bytes and !overlapsAvoid(hi_off, hi_off + total, avoid_lo, avoid_hi)) blk: {
+            t.prequant.clearOverlapping(hi_off, hi_off + total);
+            break :blk hi_off;
+        } else return null;
+
+        const x_q: u64 = switch (kind) {
+            .mx8 => base + off + Mx8Layout.actOnly(m, k).x_q,
+            .nvfp4_rht4, .nvfp4_plain => base + off + Nvfp4Layout.actOnly(m, k).x_q,
+            .bf16 => unreachable,
+        };
+        const x_sf: u64 = switch (kind) {
+            .mx8 => base + off + Mx8Layout.actOnly(m, k).x_sf,
+            .nvfp4_rht4, .nvfp4_plain => base + off + Nvfp4Layout.actOnly(m, k).x_sf,
+            .bf16 => unreachable,
+        };
+        switch (kind) {
+            .mx8 => try t.quantMx8(s, x, ldx, m, k, x_q, x_sf),
+            .nvfp4_plain => try t.quantFp4Nvfp4(s, x, ldx, m, k, x_q, x_sf, nvfp4_act_gs),
+            .nvfp4_rht4 => try t.quantRht4Nvfp4(s, x, ldx, m, k, x_q, x_sf, nvfp4_act_gs),
+            .bf16 => unreachable,
+        }
+        t.act_cache.valid = false;
+        return .{ .x_q = x_q, .x_sf = x_sf, .m = m, .k = k, .kind = kind };
+    }
+
+    /// Pin a cached split sub-weight (e.g. `W_qkvz[g]` 3.38 MiB or `W_qkv_idx` 6.33 MiB) in Thor's persisting L2 window.
+    pub fn pinSubWeightL2(t: *const Thor, s: Stream, sub: CachedSubWeight, hit_ratio: f32) bool {
+        if (!t.l2_pin_on or t.l2_max_window_bytes == 0) return false;
+        const sp = sub.span();
+        if (sp.bytes == 0 or sp.bytes > t.l2_max_window_bytes) return false;
+        return t.setL2Window(s, sp.ptr, sp.bytes, hit_ratio);
+    }
+
+    /// Direct cuBLASLt NVFP4/MXFP8 matmul on a cached split sub-weight and pre-quantized `(x_q, x_sf)` on any stream `s`.
+    pub fn runCachedSubWeight(
+        t: *Thor,
+        s: Stream,
+        sub: CachedSubWeight,
+        w_scale: f32,
+        x_q: u64,
+        x_sf: u64,
+        m: usize,
+        y: u64,
+        out: qmmf.Out,
+        bucket: u64,
+    ) !void {
+        const w_q = sub.buf.ptr;
+        const w_sf = sub.buf.ptr + sub.sf_off;
+        const zero: f32 = 0.0;
+        if (sub.kind == .mx8) {
+            const p = try t.planMx8Bucket(s, m, sub.n, sub.k, out, bucket);
+            try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(sub mx8)");
+            try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr(sub mx8)");
+            try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &w_scale, w_q, p.a, x_q, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul(sub mx8)");
+            return;
+        }
+        const p = try t.planNvfp4Bucket(s, m, sub.n, sub.k, out, bucket);
+        try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(sub nvfp4)");
+        try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr(sub nvfp4)");
+        const alpha: f32 = w_scale * sub.w_inv_gs * nvfp4_act_inv_gs;
+        try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &alpha, w_q, p.a, x_q, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul(sub nvfp4)");
+    }
+
+    /// Run full-sequence `W_ab` (`[m, ab.n]` BF16, cols `0..31 = b`, `32..63 = a`) once per GDN layer.
+    pub fn runGdn2dAb(t: *Thor, s: Stream, split: *const CachedGdn2dSplit, inp: QuantInput, y_ab: u64) !void {
+        return t.runCachedSubWeight(s, split.ab, split.w_scale, inp.x_q, inp.x_sf, inp.m, y_ab, .bf16, 0);
+    }
+
+    /// Run one `(g, [r0 .. r0 + cur))` strip of `W_qkvz[g]` (`[cur, split.group_n]` BF16) into L2-resident `y_tile`.
+    pub fn runGdn2dGroupStrip(t: *Thor, s: Stream, split: *const CachedGdn2dSplit, g: usize, inp: QuantInput, r0: usize, cur: usize, y_tile: u64) !void {
+        const sl = inp.sliceRows(r0);
+        const bucket: u64 = if (t.strip_autotune_on) t.v19_gdn_strip_bucket else 0;
+        return t.runCachedSubWeight(s, split.qkvz[g], split.w_scale, sl.x_q, sl.x_sf, cur, y_tile, .bf16, bucket);
+    }
+
+    /// V19 Strike #4 helper: run full-sequence `W_gate` (`[m, 4096]` contiguous BF16) once per DSA layer.
+    pub fn runQkvGate(t: *Thor, s: Stream, split: *const CachedQkvSplit, inp: QuantInput, y_gate: u64) !void {
+        return t.runCachedSubWeight(s, split.gate, split.w_scale, inp.x_q, inp.x_sf, inp.m, y_gate, .bf16, 0);
+    }
+
+    /// V19 Strike #4 helper: run one `[r0 .. r0 + cur)` strip of `W_qkv_idx` (`[cur, 5760]` BF16) into L2-hot `y_pa_strip`.
+    pub fn runQkvIdxStrip(t: *Thor, s: Stream, split: *const CachedQkvSplit, inp: QuantInput, r0: usize, cur: usize, y_pa_strip: u64) !void {
+        const sl = inp.sliceRows(r0);
+        const bucket: u64 = if (t.strip_autotune_on) v19_strip_bucket else 0;
+        return t.runCachedSubWeight(s, split.qkv_idx, split.w_scale, sl.x_q, sl.x_sf, cur, y_pa_strip, .bf16, bucket);
+    }
 };
+
+/// Cross-module take of an opt-in deferred GDN `in_proj` (`TF_THOR_V19_GDN_2D_HOOK=1`) for E2E testing inside `cuda_thor_gdn.launchMx8`.
+pub fn takePendingGdn2dGlobal(s: Stream, y_proj: u64, m: usize) ?PendingGdn2dHandle {
+    const t = active_thor.load(.acquire) orelse return null;
+    if (!t.pending_gdn_2d.valid) return null;
+    if (t.pending_gdn_2d.stream != streamHandle(s) or t.pending_gdn_2d.y_proj != y_proj or t.pending_gdn_2d.m != m) return null;
+    const p = t.pending_gdn_2d;
+    t.pending_gdn_2d.valid = false;
+    return .{ .thor = t, .x = p.x, .ldx = p.ldx, .w = p.w };
+}
 
 /// Cross-module zero-copy scratch acquisition for fused MXFP8 `out_proj`/`o_proj` epilogues (DSA F1 & GDN F2).
 pub fn tryAcquireOutProjMxfp8(s: Stream, m: usize, k: usize) ?ScratchSlice {
@@ -3197,4 +3667,21 @@ test "V16.5 MX8_MIN_M=64 enforces HARD QUALITY LAW (NVFP4 >= 128), PLE0 BF16 cac
     // Retired cleanly after 2 uses.
     try t.expect(mock.consumePrequant(streamHandle(s_side), 0x9000, 2048, 256, 2048, .nvfp4_rht4) == null);
     mock.setAuxStream(null);
+}
+
+test "V19 QuantInput 128-row slice offsets and default-OFF flags" {
+    try std.testing.expect(!optIn(null));
+    try std.testing.expect(!optIn("0"));
+    try std.testing.expect(optIn("1"));
+    const qi_nv4: QuantInput = .{ .x_q = 0x1000_0000, .x_sf = 0x2000_0000, .m = 32768, .k = 2048, .kind = .nvfp4_rht4 };
+    const sl0 = qi_nv4.sliceRows(0);
+    try std.testing.expectEqual(@as(u64, 0x1000_0000), sl0.x_q);
+    try std.testing.expectEqual(@as(u64, 0x2000_0000), sl0.x_sf);
+    const sl1 = qi_nv4.sliceRows(1280);
+    try std.testing.expectEqual(@as(u64, 0x1000_0000 + 1280 * 1024), sl1.x_q);
+    try std.testing.expectEqual(@as(u64, 0x2000_0000 + 1280 * 128), sl1.x_sf);
+    const qi_mx8: QuantInput = .{ .x_q = 0x3000_0000, .x_sf = 0x4000_0000, .m = 32768, .k = 2048, .kind = .mx8 };
+    const slm = qi_mx8.sliceRows(1280);
+    try std.testing.expectEqual(@as(u64, 0x3000_0000 + 1280 * 2048), slm.x_q);
+    try std.testing.expectEqual(@as(u64, 0x4000_0000 + 1280 * 64), slm.x_sf);
 }

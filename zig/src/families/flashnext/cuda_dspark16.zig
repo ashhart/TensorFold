@@ -1,7 +1,11 @@
 //! Native Jetson AGX Thor (sm_110a) Q4-DSpark-16 + WideEngram-56 + INT8 DP4A Markov external drafter.
 //! Implements TensorFold's `lanes.drafter.Drafter` VTable over `thor_dspark16.fatbin` loaded via
 //! `cuda.Module.loadExternal(d, "thor_dspark16", fallback_dir)`.
-//! Adapted from ALDRISE qwen4-spark (Apache-2.0):
+//! Adapted from ALDRISE qwen4-spark (Apache-2.0, credit: ALDRISE @robertjala):
+//!   - V19 opt-in (`TF_THOR_V19_DSPARK24=1`, `TF_THOR_V19_DSPARK_SHORTLIST=256`, `TF_THOR_V19_TREE_M=16`):
+//!     `DSpark-24` 98K 4-specialist pool (`deep`/`think`/`webpy`/`go`) with `st_same()` zero-copy WideEngram-56
+//!     aliasing, `photon_sink_pins=32` PHOTON ring pinning, `w20_shortlist_k` 256-candidate Markov scan,
+//!     and 16-node Markov branching tree proposal (`--tree-m 16`) with Slot-SAM short-match graft slot.
 //!   - 5-layer 3-bit Had-32 block-diffusion backbone (`block_size = 16`, causal SWA=2048 ring KV)
 //!   - Dual conditioning: `fc(tap5)` (`[2048, 10240]`) + `fc_hc4(hn_buf)` (`[2048, 8192]`) from post-L39 HC4 streams
 //!   - 3-bit Had-32 32K `lm_head` + 8-table 62-bit `WideEngram-56` + Rank-256 `INT8 __dp4a` Markov head (`8.52 MB` L2-hot)
@@ -256,6 +260,7 @@ pub const Config = struct {
     engram_gate_dim: u32 = 64,
     is_causal: bool = true,
     rms_norm_eps: f32 = 1e-6,
+    photon_sink_pins: u32 = 0,
     taps: [8]u32 = .{ 19, 23, 27, 31, 35, 0, 0, 0 },
     n_taps: usize = 5,
 };
@@ -299,8 +304,18 @@ pub fn parseConfigJson(gpa: std.mem.Allocator, text: []const u8) !Config {
     cfg.engram_slots_56 = jsonU32(obj, "engram_slots_56", cfg.engram_slots_56);
     cfg.engram_gate_dim = jsonU32(obj, "engram_gate_dim", cfg.engram_gate_dim);
     cfg.rms_norm_eps = jsonF32(obj, "rms_norm_eps", cfg.rms_norm_eps);
+    cfg.photon_sink_pins = jsonU32(obj, "photon_sink_pins", cfg.photon_sink_pins);
     if (obj.get("is_causal")) |v| if (v == .bool) {
         cfg.is_causal = v.bool;
+    };
+    if (obj.get("target_capture_layer_ids") orelse obj.get("target_layer_ids")) |arr| if (arr == .array) {
+        const n = @min(arr.array.items.len, cfg.taps.len);
+        if (n > 0) {
+            cfg.n_taps = n;
+            for (arr.array.items[0..n], 0..) |item, i| {
+                if (item == .integer and item.integer >= 1) cfg.taps[i] = @intCast(item.integer - 1);
+            }
+        }
     };
     if (obj.get("dflash_config")) |dc| if (dc == .object) {
         if (dc.object.get("mask_token_id")) |v| if (v == .integer and v.integer >= 0) {
@@ -336,16 +351,299 @@ fn fileExists(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const
     return true;
 }
 
-/// True when `dir` holds a Q4-DSpark-16 checkpoint (3-bit Had-32 + INT8 DP4A Markov + 32K subvocab).
-pub fn declared(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
-    return fileExists(gpa, io, dir, "q4_dspark16_3bit_had32.bin") and
-        fileExists(gpa, io, dir, "q4_dspark16_markov_int8.bin") and
-        fileExists(gpa, io, dir, "vocab_q4_dspark_32768.bin");
+// ---- V19 Opt-In Controls (ALL Default OFF = 0 -> +0.000000 Step-0 Invariance) ------------------
+// Credit: ALDRISE (@robertjala, Apache-2.0): DSpark-24 98K 4-specialist pool, st_same(),
+// w20_shortlist_k=256, PHOTON photon_sink_pins=32, and --tree-m 16 Markov branching tree.
+
+pub const v19_dspark24_env = "TF_THOR_V19_DSPARK24";
+pub const v19_shortlist_env = "TF_THOR_V19_DSPARK_SHORTLIST";
+pub const v19_pool_dir_env = "TF_THOR_V19_DSPARK24_POOL_DIR";
+pub const v19_force_domain_env = "TF_THOR_V19_DSPARK24_FORCE_DOMAIN";
+pub const v19_tree_m_env = "TF_THOR_V19_TREE_M";
+pub const v19_max_depth_env = "TF_THOR_V19_DSPARK24_MAX_DEPTH";
+// V19.1 opt-in Solo Prose & Concurrency levers (ALL strictly default OFF = 0 -> Step-0 invariance):
+pub const v191_conf_hard_m_env = "TF_THOR_V191_CONF_HARD_M";
+pub const v191_conf_tau_env = "TF_THOR_V191_CONF_TAU";
+pub const v191_conf_pcut_env = "TF_THOR_V191_CONF_PCUT";
+pub const v191_conf_min_m_env = "TF_THOR_V191_CONF_MIN_M";
+pub const v191_draft_adapt_env = "TF_THOR_V191_DRAFT_ADAPT";
+pub const v191_fix_sink_env = "TF_THOR_V191_FIX_SINK";
+pub const v191_lazy_kv_zero_env = "TF_THOR_V191_LAZY_KV_ZERO";
+pub const v191_batch_vocab32k_env = "TF_THOR_V191_BATCH_VOCAB32K";
+pub const v191_drain_conf_m_env = "TF_THOR_V191_DRAIN_CONF_M";
+pub const v191_solo_hold_graph_env = "TF_THOR_V191_SOLO_HOLD_GRAPH";
+pub const v191_prose_mtp_env = "TF_THOR_V191_PROSE_MTP";
+pub const v191_prose_mtp_ema_env = "TF_THOR_V191_PROSE_MTP_EMA";
+pub const v191_prose_mtp_depth_env = "TF_THOR_V191_PROSE_MTP_DEPTH";
+pub const v191_prose_mtp_hard_env = "TF_THOR_V191_PROSE_MTP_HARD";
+pub const v191_prose_mtp_min_rounds_env = "TF_THOR_V191_PROSE_MTP_MIN_ROUNDS";
+pub const v191_prose_mtp_warm_guard_env = "TF_THOR_V191_PROSE_MTP_WARM_GUARD";
+
+pub fn parseBoolEnv(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
 }
 
-// ---- Confidence-Selected Dynamic Verify Horizon (M in {4, 6, 8, 10, 12, 16}) --------------------
+pub fn v19Dspark24Enabled() bool {
+    const raw = if (std.c.getenv(v19_dspark24_env)) |v| std.mem.span(v) else null;
+    return parseBoolEnv(raw);
+}
 
-pub const conf_horizons = [_]u32{ 4, 6, 8, 10, 12, 16 };
+pub fn resolveShortlistK(raw: ?[]const u8, dspark24_on: bool) u32 {
+    if (raw) |s| {
+        const t = std.mem.trim(u8, s, " \t\r\n");
+        if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) return 0;
+        if (std.fmt.parseInt(u32, t, 10)) |v| {
+            return if (v == 0) 0 else @max(@as(u32, 32), @min(@as(u32, 256), v));
+        } else |_| {}
+    }
+    return if (dspark24_on) 256 else 0;
+}
+
+pub fn v19ShortlistK(dspark24_on: bool) u32 {
+    const raw = if (std.c.getenv(v19_shortlist_env)) |v| std.mem.span(v) else null;
+    return resolveShortlistK(raw, dspark24_on);
+}
+
+pub fn v19TreeMFor(raw: ?[]const u8) u32 {
+    const s = raw orelse return 0;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0")) return 0;
+    const v = std.fmt.parseInt(u32, t, 10) catch return 0;
+    return if (v >= 8) @min(@as(u32, 16), v) else 0;
+}
+
+pub fn v19TreeM() u32 {
+    const raw = if (std.c.getenv(v19_tree_m_env)) |v| std.mem.span(v) else null;
+    return v19TreeMFor(raw);
+}
+
+/// ALDRISE DSpark-24 4-Specialist Pool Domain Routing (credit: ALDRISE @robertjala, dspark_pool_classify.h).
+pub const PoolDomain = enum(u8) {
+    deep = 0, // C++ / systems / general code default
+    think = 1, // Prose / general reasoning / <think>
+    webpy = 2, // Python / TS / JS / Web
+    go = 3, // Go systems
+
+    pub fn dirName(d: PoolDomain) []const u8 {
+        return switch (d) {
+            .deep => "aldrise_q4_dspark24_v20_deep_98k_q3",
+            .think => "aldrise_q4_dspark24_v20_think_98k_q3",
+            .webpy => "aldrise_q4_dspark24_v20_webpy_98k_q3",
+            .go => "aldrise_q4_dspark24_v20_go_98k_q3",
+        };
+    }
+
+    pub fn parseForce(raw: ?[]const u8) ?PoolDomain {
+        const s = raw orelse return null;
+        const t = std.mem.trim(u8, s, " \t\r\n");
+        if (std.ascii.eqlIgnoreCase(t, "deep") or std.ascii.eqlIgnoreCase(t, "cpp")) return .deep;
+        if (std.ascii.eqlIgnoreCase(t, "think") or std.ascii.eqlIgnoreCase(t, "prose")) return .think;
+        if (std.ascii.eqlIgnoreCase(t, "webpy") or std.ascii.eqlIgnoreCase(t, "py") or std.ascii.eqlIgnoreCase(t, "web")) return .webpy;
+        if (std.ascii.eqlIgnoreCase(t, "go")) return .go;
+        return null;
+    }
+};
+
+// Exact sorted Qwen4 token-ID keyword tables from ALDRISE `src/dspark_pool_classify.h` (Apache-2.0).
+const k_cpp_ids = [_]u32{
+    965,   1032,  2159,  2621,  2830,  4108,  4325,  4792,  5064,  5469,  6251,  6287,
+    6881,  6982,  7469,  8492,  9073,  9705,  14108, 16590, 17483, 17665, 18920, 20044,
+    20076, 20246, 20534, 22524, 23068, 23506, 23878, 23921, 24025, 24721, 25549, 25866,
+    26014, 28676, 30202, 30737, 32671, 35782, 36456, 36627, 38674, 40197, 40876, 43903,
+    47008, 48713, 49899, 50635, 51131, 52213, 52270, 52965, 53303, 54161, 54482, 54728,
+    56141, 56380, 61369, 61510, 65103, 67202, 75200, 77166, 77517, 79774, 81097, 86264,
+    86330, 91585, 91870, 92801, 93162, 93222,
+};
+const k_py_ids = [_]u32{
+    4265,  5568,  6971,  7586,  8328,  9834,  12101, 12102, 12305, 12564, 12654, 17664,
+    20752, 22018, 22542, 22974, 25868, 26527, 26612, 26864, 27907, 29292, 30668, 32743,
+    33922, 35655, 41614, 41769, 43424, 47616, 50138, 53995, 54911, 64021, 65538, 69486,
+    73896, 73908, 74781, 79988,
+};
+const k_web_ids = [_]u32{
+    1497,   1746,   2164,   2480,   2539,   2693,   2857,   3324,   3473,   3739,   4078,   4182,
+    4566,   5104,   5202,   5623,   5654,   7141,   7488,   8661,   8832,   9028,   9032,   9176,
+    9280,   9744,   11281,  11907,  12544,  12818,  13345,  13350,  14275,  14370,  14655,  14737,
+    15068,  15151,  15449,  17255,  17348,  17470,  17767,  17989,  18551,  18807,  19336,  22182,
+    22431,  22655,  22859,  23798,  23979,  24551,  25197,  28514,  29241,  29676,  29836,  30403,
+    31001,  31132,  31298,  32544,  33003,  33423,  33594,  34931,  35008,  35009,  35038,  35116,
+    36265,  37446,  37480,  37821,  38408,  38501,  39123,  39216,  39965,  40960,  41348,  42447,
+    42682,  43166,  44192,  45159,  45563,  46218,  46246,  46432,  46583,  47762,  48287,  49294,
+    49341,  49556,  50898,  51964,  52069,  52544,  53144,  53712,  54195,  54572,  54829,  55137,
+    55974,  56610,  57368,  57493,  58625,  59565,  60873,  61177,  61644,  61702,  62658,  63537,
+    64036,  64583,  64622,  65095,  66130,  66235,  66779,  66827,  68193,  68821,  69396,  69487,
+    71115,  73362,  73857,  76042,  76114,  76324,  76460,  76600,  76783,  76853,  76944,  79252,
+    79738,  80666,  80696,  81455,  81768,  82877,  82940,  84229,  84441,  85269,  85323,  86683,
+    87352,  88241,  88638,  89000,  89902,  89966,  90041,  93863,  94893,  214948, 216529, 234609,
+    234682, 239753,
+};
+const k_prose_ids = [_]u32{
+    2494,   3255,   3712,   4123,   7246,   7276,   8627,   9915,   10776,  11979,  13037,  13675,
+    14377,  15352,  16067,  16308,  18274,  19197,  19716,  21870,  22133,  22701,  22903,  23620,
+    25638,  28186,  30478,  31708,  33194,  38677,  40578,  40643,  42576,  42749,  43594,  45309,
+    46234,  48901,  48925,  52264,  52823,  53041,  54236,  55877,  57290,  57489,  59301,  60324,
+    61712,  62410,  62571,  64105,  65554,  65560,  67503,  75701,  77221,  79058,  79091,  80000,
+    82243,  85802,  87543,  89086,  90010,  90272,  91617,  93633,  197411, 202506, 204493, 208799,
+    211758, 219385, 237651, 243768,
+};
+
+fn hasSortedId(ids: []const u32, id: u32) bool {
+    var lo: usize = 0;
+    var hi: usize = ids.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (ids[mid] == id) return true;
+        if (ids[mid] < id) lo = mid + 1 else hi = mid;
+    }
+    return false;
+}
+
+/// < 1 us post-prefill prompt domain classification (credit: ALDRISE @robertjala, dspark_pool_classify.h).
+/// Maps 0=cpp -> .deep, 1=py/2=web -> .webpy, 3=prose/ties -> .think (prose specialist).
+pub fn classifyPromptIds(ids: []const u32) PoolDomain {
+    var sc = [_]u32{ 0, 0, 0, 0 }; // cpp, py, web, prose
+    const lim = @min(ids.len, @as(usize, 4096));
+    for (ids[0..lim]) |id| {
+        if (hasSortedId(&k_cpp_ids, id)) sc[0] += 1;
+        if (hasSortedId(&k_py_ids, id)) sc[1] += 1;
+        if (hasSortedId(&k_web_ids, id)) sc[2] += 1;
+        if (hasSortedId(&k_prose_ids, id)) sc[3] += 1;
+    }
+    const webpy_sc = sc[1] + sc[2];
+    if (sc[0] == 0 and webpy_sc == 0) return .think;
+    if (sc[3] >= sc[0] and sc[3] >= webpy_sc) return .think;
+    if (webpy_sc > sc[0]) return .webpy;
+    return .deep;
+}
+
+/// 16-node Markov Branching Tree Proposal (`--tree-m 16` UBTree, credit: ALDRISE @robertjala).
+/// Emitted by DSpark-24 (`w20_shortlist_k`) with optional Slot-SAM / Dual-SAM short-match graft branch
+/// ready for Wave-2 Combiner wiring into `cuda_lanes.zig` / `cuda_window_graph.zig`.
+pub const TreeProposal16 = struct {
+    nodes: u8 = 0, // <= 16 (node 0 = anchor pending token)
+    tokens: [16]u32 = @splat(0),
+    parents: [16]i8 = @splat(-1),
+    depths: [16]u8 = @splat(0),
+    tree_mask: [16]u16 = @splat(0), // bitmask of ancestors (including self) for 10L DSA tree attention
+
+    pub fn build(
+        anchor_tok: u32,
+        top_ids: []const [16]u32,
+        top_probs: []const [16]f32,
+        max_steps: usize,
+        graft_tokens: []const u32,
+    ) TreeProposal16 {
+        var t: TreeProposal16 = .{};
+        t.nodes = 1;
+        t.tokens[0] = anchor_tok;
+        t.parents[0] = -1;
+        t.depths[0] = 0;
+        t.tree_mask[0] = 1;
+
+        const steps = @min(max_steps, @min(top_ids.len, top_probs.len));
+        // 1. Primary spine from top-1 predictions (up to 10 nodes if branching, or up to 15 if high confidence)
+        var spine_ids: [16]u8 = @splat(0);
+        var spine_len: usize = 0;
+        var parent: u8 = 0;
+        var cum_p: f32 = 1.0;
+        for (0..steps) |s| {
+            if (t.nodes >= 16) break;
+            const p0 = top_probs[s][0];
+            cum_p *= p0;
+            // Reserve sibling slots when entropy is high (low p0), keeping at least 6 spine nodes
+            if (spine_len >= 6 and cum_p < 0.08 and t.nodes + 4 >= 16) break;
+            const idx = t.nodes;
+            t.tokens[idx] = top_ids[s][0];
+            t.parents[idx] = @intCast(parent);
+            t.depths[idx] = t.depths[parent] + 1;
+            t.tree_mask[idx] = t.tree_mask[parent] | (@as(u16, 1) << @intCast(idx));
+            spine_ids[spine_len] = idx;
+            spine_len += 1;
+            parent = idx;
+            t.nodes += 1;
+        }
+
+        // 2. High-priority Slot-SAM / Dual-SAM short-match graft branch (min_match=3) diverging cleanly from spine
+        if (graft_tokens.len > 0 and t.nodes < 16) {
+            var g_parent: u8 = 0;
+            var g_off: usize = 0;
+            while (g_off < graft_tokens.len and g_off < spine_len and t.tokens[spine_ids[g_off]] == graft_tokens[g_off]) {
+                g_parent = spine_ids[g_off];
+                g_off += 1;
+            }
+            const max_graft = @min(graft_tokens.len, g_off + 6);
+            while (g_off < max_graft and t.nodes < 16) : (g_off += 1) {
+                const idx = t.nodes;
+                t.tokens[idx] = graft_tokens[g_off];
+                t.parents[idx] = @intCast(g_parent);
+                t.depths[idx] = t.depths[g_parent] + 1;
+                t.tree_mask[idx] = t.tree_mask[g_parent] | (@as(u16, 1) << @intCast(idx));
+                g_parent = idx;
+                t.nodes += 1;
+            }
+        }
+
+        // 3. Fill remaining budget up to 16 nodes with highest-probability top-2/3 siblings at uncertain spine nodes
+        while (t.nodes < 16) {
+            var best_score: f32 = 0.02;
+            var best_parent: u8 = 0;
+            var best_tok: u32 = 0;
+            var sp_cum: f32 = 1.0;
+            for (0..spine_len) |s| {
+                const par: u8 = if (s == 0) 0 else spine_ids[s - 1];
+                for (1..4) |rank| {
+                    const tok = top_ids[s][rank];
+                    const sc = sp_cum * top_probs[s][rank];
+                    if (sc <= best_score) continue;
+                    // Skip duplicates under the same parent
+                    var dup = false;
+                    for (1..t.nodes) |ni| {
+                        if (t.parents[ni] == @as(i8, @intCast(par)) and t.tokens[ni] == tok) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        best_score = sc;
+                        best_parent = par;
+                        best_tok = tok;
+                    }
+                }
+                sp_cum *= top_probs[s][0];
+            }
+            if (best_tok == 0) break;
+            const idx = t.nodes;
+            t.tokens[idx] = best_tok;
+            t.parents[idx] = @intCast(best_parent);
+            t.depths[idx] = t.depths[best_parent] + 1;
+            t.tree_mask[idx] = t.tree_mask[best_parent] | (@as(u16, 1) << @intCast(idx));
+            t.nodes += 1;
+        }
+        return t;
+    }
+};
+
+fn vocabFileNameFor(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, draft_vocab_size: u32) ?[]const u8 {
+    if (draft_vocab_size == 98304 and fileExists(gpa, io, dir, "vocab_q4_dspark_98304.bin")) return "vocab_q4_dspark_98304.bin";
+    if (draft_vocab_size == 32768 and fileExists(gpa, io, dir, "vocab_q4_dspark_32768.bin")) return "vocab_q4_dspark_32768.bin";
+    if (fileExists(gpa, io, dir, "vocab_q4_dspark_98304.bin")) return "vocab_q4_dspark_98304.bin";
+    if (fileExists(gpa, io, dir, "vocab_q4_dspark_32768.bin")) return "vocab_q4_dspark_32768.bin";
+    return null;
+}
+
+/// True when `dir` holds a Q4-DSpark-16 (32K) or V19 Q4-DSpark-24 (98K) checkpoint.
+pub fn declared(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+    if (!fileExists(gpa, io, dir, "q4_dspark16_3bit_had32.bin") or
+        !fileExists(gpa, io, dir, "q4_dspark16_markov_int8.bin")) return false;
+    if (fileExists(gpa, io, dir, "vocab_q4_dspark_32768.bin")) return true;
+    return v19Dspark24Enabled() and fileExists(gpa, io, dir, "vocab_q4_dspark_98304.bin");
+}
+
+// ---- Dynamic Confidence-Selected Verify Horizon (M in {4..16} for BS=16; {4..24} for BS=24) ----
+
+pub const conf_horizons = [_]u32{ 4, 6, 8, 10, 12, 16, 20, 24 };
 
 pub fn confHorizonMode() u8 {
     // 0 = disabled (uniform prior), 1 = calibrated ALDRISE survival curve to lanes allocator (default),
@@ -406,9 +704,9 @@ pub fn selectConfidenceHorizon(
     temp: f32,
     surv_out: ?[]f64,
 ) u32 {
-    const n_eff: usize = @min(conf_probs.len, @as(usize, limit_depth));
+    const n_eff: usize = @min(@min(conf_probs.len, @as(usize, limit_depth)), max_depth);
     if (n_eff == 0) return 1;
-    var surv: [16]f64 = @splat(0.0);
+    var surv: [max_block]f64 = @splat(0.0);
     var prod: f64 = 1.0;
     for (0..n_eff) |j| {
         const q = calibrateConfProb(conf_probs[j], temp);
@@ -440,6 +738,141 @@ pub fn selectConfidenceHorizon(
     return best_m;
 }
 
+pub const v191_bucket_horizons = [_]u32{ 3, 4, 5, 6, 8, 10, 12, 16 };
+
+pub fn parseV191ConfHardMode(raw: ?[]const u8) u8 {
+    const str = raw orelse return 0;
+    const t = std.mem.trim(u8, str, " \t\r\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) return 0;
+    if (std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "hard")) return 1;
+    if (std.mem.eql(u8, t, "2") or std.ascii.eqlIgnoreCase(t, "hybrid")) return 2;
+    if (std.mem.eql(u8, t, "3") or std.ascii.eqlIgnoreCase(t, "bucket")) return 3;
+    return 0;
+}
+
+pub fn parseV191ProseMtpMode(raw: ?[]const u8) u8 {
+    const str = raw orelse return 0;
+    const t = std.mem.trim(u8, str, " \t\r\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) return 0;
+    if (std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "auto")) return 1;
+    if (std.mem.eql(u8, t, "2") or std.ascii.eqlIgnoreCase(t, "force")) return 2;
+    if (std.mem.eql(u8, t, "3") or std.ascii.eqlIgnoreCase(t, "think")) return 3;
+    return 0;
+}
+
+/// V19.1 True Hard-Cut Confidence-Adaptive Verify Width (`TF_THOR_V191_CONF_HARD_M`):
+/// - mode 1 (`hard`): stops at first step `k` where cumulative calibrated survival `< tau` (or raw `p_k < p_cut`),
+///   clamped to `[min_m, limit_depth + 1]`, and forces exact `M = keep_d + 1` via `surv_out[0..keep_d] = 1.0, [keep_d..] = 0.0`.
+/// - mode 2 (`hybrid`): applies `min_m` floor + hard-cut ceiling at `tau`, keeping calibrated `surv` inside `[min_m-1 .. keep_d)`.
+/// - mode 3 (`bucket`): selects cost-optimal `M in {3,4,5,6,8,10,12,16}` (>= `min_m`) maximizing `E[tok(M)] / (verify_ms(M)+draft_ms)`
+///   and pins exact `M` via `surv_out[0..keep_d] = 1.0, [keep_d..] = 0.0` (zero `lone_costs` drift / graph thrash).
+pub fn selectHardCutHorizon(
+    conf_probs: []const f32,
+    limit_depth: u32,
+    window_costs: []const Cost,
+    draft_ms: f64,
+    temp: f32,
+    mode: u8,
+    tau: f64,
+    p_cut: f64,
+    min_m_in: u32,
+    surv_out: []f64,
+) u32 {
+    const n_eff: usize = @min(@min(conf_probs.len, @as(usize, limit_depth)), max_depth);
+    if (n_eff == 0) {
+        @memset(surv_out, 0.0);
+        return 1;
+    }
+    var surv: [max_block]f64 = @splat(0.0);
+    var prod: f64 = 1.0;
+    for (0..n_eff) |j| {
+        const q = calibrateConfProb(conf_probs[j], temp);
+        prod *= q;
+        surv[j] = prod;
+    }
+    const max_m: u32 = @intCast(n_eff + 1);
+    const min_m: u32 = @min(@max(@as(u32, 2), min_m_in), max_m);
+    const min_d: usize = @intCast(min_m - 1);
+
+    var chosen_m: u32 = min_m;
+    if (mode == 3) {
+        var best_tps: f64 = -1.0;
+        for (v191_bucket_horizons) |cand| {
+            if (cand < min_m or cand > max_m) continue;
+            var expected: f64 = 1.0;
+            for (0..cand - 1) |j| expected += surv[j];
+            const step_ms = @max(0.1, lookupWindowMs(window_costs, cand) + draft_ms);
+            const tps = expected / step_ms;
+            if (tps > best_tps) {
+                best_tps = tps;
+                chosen_m = cand;
+            }
+        }
+        if (best_tps < 0.0) chosen_m = max_m;
+    } else {
+        var cut_d: usize = n_eff;
+        for (0..n_eff) |j| {
+            const raw_p: f64 = @floatCast(conf_probs[j]);
+            if (surv[j] < tau or (p_cut > 0.0 and raw_p < p_cut)) {
+                cut_d = j;
+                break;
+            }
+        }
+        const keep_d = @max(min_d, @min(cut_d, n_eff));
+        chosen_m = @intCast(keep_d + 1);
+    }
+
+    const keep_d: usize = @min(n_eff, @as(usize, chosen_m -| 1));
+    const out_lim = @min(surv_out.len, n_eff);
+    for (0..out_lim) |j| {
+        if (j >= keep_d) {
+            surv_out[j] = 0.0;
+        } else if (mode == 2) {
+            surv_out[j] = if (j < min_d) 1.0 else surv[j];
+        } else {
+            surv_out[j] = 1.0;
+        }
+    }
+    for (out_lim..surv_out.len) |j| surv_out[j] = 0.0;
+    return chosen_m;
+}
+
+/// V19.1 adaptive solo draft depth: when rolling `chosen_m` stays low (e.g. high-entropy prose),
+/// draft 7 tokens (`bs=8`, `lm_head_q3_bf16_m8`) instead of 15 (`bs=16`) to cut draft latency ~2x,
+/// expanding immediately back to full `req_depth` on any high-confidence spike (`last_chosen_m >= 7`).
+/// V19.1 Combiner Micro-fix A (`TF_THOR_V191_PROSE_MTP_WARM_GUARD=1`, default OFF):
+/// On warm-cache repeats (`!sink_pins_valid`, `cached > 0`), neither DSpark nor MTP saw the cached
+/// prefix, so DSpark's first ~8 rounds are KV-ring warmup and must not false-latch `PROSE_MTP=1`
+/// on code_fresh/structured_json. Cold prompts (`sink_pins_valid == true`) still auto-latch cleanly.
+pub fn allowSoloProseMtpLatch(
+    mode: u8,
+    warm_guard: bool,
+    sink_pins_valid: bool,
+    specialist_idx: u8,
+    rounds: u32,
+    min_rounds: u32,
+    kept_sum: u64,
+    ema_thresh: f64,
+) bool {
+    if (mode == 2) return true;
+    if (mode == 3) {
+        if (specialist_idx == @intFromEnum(PoolDomain.think)) return !warm_guard or sink_pins_valid;
+        if (warm_guard) return false;
+    }
+    if (warm_guard and !sink_pins_valid) return false;
+    if (rounds >= min_rounds and rounds > 0) {
+        const mean_kept = @as(f64, @floatFromInt(kept_sum)) / @as(f64, @floatFromInt(rounds));
+        if (mean_kept < ema_thresh) return true;
+    }
+    return false;
+}
+
+pub fn chooseSoloDraftDepth(req_depth: u32, adapt_on: bool, ema_chosen_m: f64, last_chosen_m: u32) u32 {
+    if (!adapt_on or req_depth <= 7) return req_depth;
+    if (ema_chosen_m <= 6.5 and last_chosen_m <= 6) return 7;
+    return req_depth;
+}
+
 /// Build the exact 5-token rolling history `{t5, t4, t3, t2, anchor}` for WideEngram-56 + Markov.
 pub fn buildHist5(tokens: []const u32, pending: u32, position: u64) [5]i32 {
     var out: [5]i32 = @splat(@intCast(pending));
@@ -465,7 +898,7 @@ pub fn buildHist5(tokens: []const u32, pending: u32, position: u64) [5]i32 {
 // ---- GPU Module, Weights, Scratch, Per-Stream KV Ring & Drafter Implementation -----------------
 
 const max_layers = 8;
-const max_block = 16;
+const max_block = 24;
 const max_depth: u32 = max_block - 1;
 const absorb_tile: usize = 24;
 const ring_cap: usize = 2048;
@@ -765,6 +1198,137 @@ pub fn shouldUseMediaBatchAbsorb(
     return fast_on and has_bk and is_prompt and has_images and max_new > 1 and effective_rows > absorb_tile;
 }
 
+// ---- V18 Worker D: Lazy Prefill, Dynamic Split-K, Drain MXFP8 Min-M & Hold CUDA Graph (all default OFF) ----
+
+pub const v18_dspark_lazy_prefill_env = "TF_THOR_V18_DSPARK_LAZY_PREFILL";
+pub const v18_dspark_dyn_splits_env = "TF_THOR_V18_DSPARK_DYN_SPLITS";
+pub const v18_dspark_drain_mx8_min_m_env = "TF_THOR_V18_DSPARK_DRAIN_MX8_MIN_M";
+pub const v18_dspark_hold_graph_env = "TF_THOR_V18_DSPARK_HOLD_GRAPH";
+
+pub fn v18DsparkLazyPrefillEnabledFor(raw: ?[]const u8) bool {
+    return parseV165Flag(raw);
+}
+
+fn v18DsparkLazyPrefillEnabled() bool {
+    const raw = if (std.c.getenv(v18_dspark_lazy_prefill_env)) |v| std.mem.span(v) else null;
+    return v18DsparkLazyPrefillEnabledFor(raw);
+}
+
+/// Skip DSpark-16 KV alloc & absorb on single-token (`max_new <= 1`) prompt requests:
+/// zero speculative rounds can ever execute -> 100% bit-exact, 0 B alloc, 0 launches.
+pub fn shouldSkipPromptSingleTokenAbsorb(
+    media_fast: bool,
+    lazy_prefill: bool,
+    is_prompt: bool,
+    has_images: bool,
+    max_new: u32,
+) bool {
+    return is_prompt and max_new <= 1 and (lazy_prefill or (media_fast and has_images));
+}
+
+/// Skip early chunked-prefill DSpark-16 absorb when every token in the chunk sits strictly outside
+/// DSpark-16's `ring_cap` (2048-token) SWA window relative to the end of the prompt (`prompt_len`),
+/// so later prompt chunks are guaranteed to overwrite 100% of `kv_ring` before decode starts.
+pub fn shouldSkipOutOfSwaPromptChunk(
+    lazy_prefill: bool,
+    is_prompt: bool,
+    has_explicit_rows: bool,
+    start: u64,
+    total: usize,
+    prompt_len: usize,
+) bool {
+    if (!lazy_prefill or !is_prompt or has_explicit_rows or total == 0) return false;
+    if (prompt_len <= ring_cap) return false;
+    return start + @as(u64, total) + @as(u64, ring_cap) <= @as(u64, prompt_len);
+}
+
+/// Route solo multi-token prompt absorb (`effective_rows > absorb_tile`) through batched `absorbBatch`
+/// (`tile=512`, MXFP8 tcgen05 when loaded) instead of ~298 serial `m24` launches.
+pub fn shouldUseSoloPromptBatchAbsorb(
+    media_fast: bool,
+    lazy_prefill: bool,
+    has_bk: bool,
+    is_prompt: bool,
+    has_images: bool,
+    max_new: u32,
+    effective_rows: usize,
+) bool {
+    return (lazy_prefill or (media_fast and has_images)) and has_bk and is_prompt and max_new > 1 and effective_rows > absorb_tile;
+}
+
+pub fn v18DsparkDynSplitsEnabledFor(raw: ?[]const u8) bool {
+    return parseV165Flag(raw);
+}
+
+fn v18DsparkDynSplitsEnabled() bool {
+    const raw = if (std.c.getenv(v18_dspark_dyn_splits_env)) |v| std.mem.span(v) else null;
+    return v18DsparkDynSplitsEnabledFor(raw);
+}
+
+/// Dynamically choose `n_splits` in `{1, 2, 4, 8, 16}` for `tf_dspark16_attn_splitk_ring_batch`
+/// and `tf_dspark16_attn_merge_had32` so total grid CTAs stay >= 128 without 8x-16x `dr_part_o` waste
+/// at C32/C64 (`B=64 -> 1`, `B=32 -> 2`, `B=16 -> 4`, `B=8 -> 8`, `B<=4 -> 16`), capped by `max_eff_swa`.
+pub fn chooseBatchAttnSplits(
+    dyn_on: bool,
+    b_cnt: usize,
+    hkv: usize,
+    t_tiles: usize,
+    max_eff_swa: usize,
+) usize {
+    if (!dyn_on) return attn_splits;
+    const base_blocks: usize = @max(@as(usize, 1), hkv * @max(@as(usize, 1), b_cnt) * @max(@as(usize, 1), t_tiles));
+    var want: usize = 1;
+    while (want < attn_splits and want * base_blocks < 128) : (want *= 2) {}
+    const max_useful: usize = if (max_eff_swa <= 64)
+        1
+    else if (max_eff_swa <= 192)
+        2
+    else if (max_eff_swa <= 384)
+        4
+    else if (max_eff_swa <= 768)
+        8
+    else
+        attn_splits;
+    return @max(@as(usize, 1), @min(want, max_useful));
+}
+
+/// Optional V18 drain-tail MXFP8 threshold override (`16..64`); null/0 = OFF (uses V15 default 64).
+pub fn parseV18DrainMx8MinM(raw: ?[]const u8) ?usize {
+    const s = raw orelse return null;
+    const t = std.mem.trim(u8, s, " \t\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.mem.eql(u8, t, "false") or std.mem.eql(u8, t, "off")) return null;
+    const v = std.fmt.parseInt(usize, t, 10) catch return null;
+    if (v == 0) return null;
+    return @max(@as(usize, 16), @min(@as(usize, 64), v));
+}
+
+pub fn v18DsparkHoldGraphEnabledFor(raw: ?[]const u8) bool {
+    return parseV165Flag(raw);
+}
+
+fn v18DsparkHoldGraphEnabled() bool {
+    const raw = if (std.c.getenv(v18_dspark_hold_graph_env)) |v| std.mem.span(v) else null;
+    return v18DsparkHoldGraphEnabledFor(raw);
+}
+
+pub const HoldGraphKey = struct {
+    b_cnt: u16,
+    max_d: u8,
+    n_splits: u8,
+    scratch_gen: u32,
+};
+
+pub fn isHoldGraphCanonicalB(b_cnt: usize) bool {
+    return b_cnt == 1 or b_cnt == 2 or b_cnt == 4 or b_cnt == 8 or b_cnt == 16 or b_cnt == 24 or b_cnt == 32 or b_cnt == 48 or b_cnt == 64;
+}
+
+/// Warmup runs before capturing a `holdBatch` CUDA graph:
+/// canonical batch counts run 1 eager warmup (caching any cuBLASLt plans) then capture on hit #2;
+/// transient drain batch counts wait 5 hits so 1-4 round drain shapes never pay instantiation stalls.
+pub fn holdGraphCaptureAfter(b_cnt: usize) u8 {
+    return if (isHoldGraphCanonicalB(b_cnt)) 1 else 5;
+}
+
 // ---- V15-C3 DSpark-16 MXFP8 tcgen05 Batch Config, Layout & Pure Helpers ------------------------
 
 pub const default_v15_mx8_min_m: usize = 64;
@@ -773,6 +1337,8 @@ pub const mx8_max_act_m: usize = 1024;
 pub const mx8_buckets = [_]u64{ 64, 128, 192, 256 };
 pub const mx8_prewarm_ms = [_]u64{ 64, 80, 96, 128, 144, 160, 192, 256 };
 pub const conv_prewarm_ms = [_]u64{ 32, 48, 56, 64, 80, 96, 128, 144, 160, 192, 256 };
+pub const mx8_prewarm_ms_v18 = [_]u64{ 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 192, 256 };
+pub const conv_prewarm_ms_v18 = [_]u64{ 16, 20, 24, 25, 28, 30, 32, 35, 36, 40, 42, 45, 48, 50, 55, 56, 60, 64, 80, 96, 128, 144, 160, 192, 256 };
 
 pub fn parseV15Mx8Enabled(raw: ?[]const u8) bool {
     const s = raw orelse return false;
@@ -971,6 +1537,13 @@ const Kernels = struct {
     dp4a_score_topk: cuda.Function,
     topk_reduce: cuda.Function,
     prep_pass2: cuda.Function,
+    // V19 optional DSpark-24 / PHOTON sink-pins / w20_shortlist_k kernels (null on older fatbins -> graceful fallback)
+    lm_head_q3_bf16_m24: ?cuda.Function = null,
+    prep_qkv_rope_ring_sink: ?cuda.Function = null,
+    attn_splitk_ring_sink: ?cuda.Function = null,
+    shortlist_blk_top8: ?cuda.Function = null,
+    shortlist_select256: ?cuda.Function = null,
+    w20_shortlist_k: ?cuda.Function = null,
 
     fn resolve(m: cuda.Module) !Kernels {
         return .{
@@ -997,6 +1570,12 @@ const Kernels = struct {
             .dp4a_score_topk = try m.function("tf_dspark16_dp4a_score_topk"),
             .topk_reduce = try m.function("tf_dspark16_topk_reduce"),
             .prep_pass2 = try m.function("tf_dspark16_prep_pass2"),
+            .lm_head_q3_bf16_m24 = m.function("tf_dspark16_lm_head_q3_bf16_m24") catch null,
+            .prep_qkv_rope_ring_sink = m.function("tf_dspark16_prep_qkv_rope_ring_sink") catch null,
+            .attn_splitk_ring_sink = m.function("tf_dspark16_attn_splitk_ring_sink") catch null,
+            .shortlist_blk_top8 = m.function("tf_dspark16_shortlist_blk_top8") catch null,
+            .shortlist_select256 = m.function("tf_dspark16_shortlist_select256") catch null,
+            .w20_shortlist_k = m.function("tf_dspark16_w20_shortlist_k") catch null,
         };
     }
 };
@@ -1437,21 +2016,26 @@ const Mx8State = struct {
         try probe_y.fill8(0, stream.handle);
 
         // 3. Autotune + prewarm all unique DSpark-16 MXFP8 shapes & BF16 conv_proj (CUDA Graph capture safe!).
+        const mx_ms: []const u64 = if (min_m < default_v15_mx8_min_m) &mx8_prewarm_ms_v18 else &mx8_prewarm_ms;
+        const cv_ms: []const u64 = if (min_m < default_v15_mx8_min_m) &conv_prewarm_ms_v18 else &conv_prewarm_ms;
         const kv_sl = mx8KvSliceOffsets(cfg.num_heads, cfg.num_kv_heads, cfg.head_dim, h_dim);
-        try state.prewarmShape(stream, .mx8, h_dim, tap_in, state.fc.qPtr(), state.fc.sfPtr(), probe_y.ptr, &mx8_prewarm_ms);
+        try state.prewarmShape(stream, .mx8, h_dim, tap_in, state.fc.qPtr(), state.fc.sfPtr(), probe_y.ptr, mx_ms);
         if (state.fc_hc4) |w| {
-            try state.prewarmShape(stream, .mx8, h_dim, wt.wide, w.qPtr(), w.sfPtr(), probe_y.ptr, &mx8_prewarm_ms);
+            try state.prewarmShape(stream, .mx8, h_dim, wt.wide, w.qPtr(), w.sfPtr(), probe_y.ptr, mx_ms);
         }
-        try state.prewarmShape(stream, .mx8, kv_sl.kv_rows, h_dim, state.layers[0].w_qkv.qPtr() + kv_sl.q_off, state.layers[0].w_qkv.sfPtr() + kv_sl.sf_off, probe_y.ptr, &mx8_prewarm_ms);
-        try state.prewarmShape(stream, .mx8, qkv_dim, h_dim, state.layers[0].w_qkv.qPtr(), state.layers[0].w_qkv.sfPtr(), probe_y.ptr, &mx8_prewarm_ms);
-        try state.prewarmShape(stream, .mx8, h_dim, h_dim, state.layers[0].w_o.qPtr(), state.layers[0].w_o.sfPtr(), probe_y.ptr, &mx8_prewarm_ms);
-        try state.prewarmShape(stream, .mx8, 2 * inter, h_dim, state.layers[0].w_gu.qPtr(), state.layers[0].w_gu.sfPtr(), probe_y.ptr, &mx8_prewarm_ms);
-        try state.prewarmShape(stream, .mx8, h_dim, inter, state.layers[0].w_dn.qPtr(), state.layers[0].w_dn.sfPtr(), probe_y.ptr, &mx8_prewarm_ms);
-        try state.prewarmShape(stream, .mx8, v_sub, h_dim, state.lm_head.qPtr(), state.lm_head.sfPtr(), probe_y.ptr, &mx8_prewarm_ms);
+        try state.prewarmShape(stream, .mx8, kv_sl.kv_rows, h_dim, state.layers[0].w_qkv.qPtr() + kv_sl.q_off, state.layers[0].w_qkv.sfPtr() + kv_sl.sf_off, probe_y.ptr, mx_ms);
+        try state.prewarmShape(stream, .mx8, qkv_dim, h_dim, state.layers[0].w_qkv.qPtr(), state.layers[0].w_qkv.sfPtr(), probe_y.ptr, mx_ms);
+        try state.prewarmShape(stream, .mx8, h_dim, h_dim, state.layers[0].w_o.qPtr(), state.layers[0].w_o.sfPtr(), probe_y.ptr, mx_ms);
+        try state.prewarmShape(stream, .mx8, 2 * inter, h_dim, state.layers[0].w_gu.qPtr(), state.layers[0].w_gu.sfPtr(), probe_y.ptr, mx_ms);
+        try state.prewarmShape(stream, .mx8, h_dim, inter, state.layers[0].w_dn.qPtr(), state.layers[0].w_dn.sfPtr(), probe_y.ptr, mx_ms);
+        if (ds.v191_batch_vocab32k and v_sub > 32768) {
+            try state.prewarmShape(stream, .mx8, 32768, h_dim, state.lm_head.qPtr(), state.lm_head.sfPtr(), probe_y.ptr, mx_ms);
+        }
+        try state.prewarmShape(stream, .mx8, v_sub, h_dim, state.lm_head.qPtr(), state.lm_head.sfPtr(), probe_y.ptr, mx_ms);
 
         // BF16 conv_proj [512, 2048]
         try state.act_buf.fill8(0, stream.handle);
-        try state.prewarmShape(stream, .bf16, 512, h_dim, ds.layers[0].attn_conv_proj.ptr, 0, probe_y.ptr, &conv_prewarm_ms);
+        try state.prewarmShape(stream, .bf16, 512, h_dim, ds.layers[0].attn_conv_proj.ptr, 0, probe_y.ptr, cv_ms);
         try stream.synchronize();
 
         return state;
@@ -1711,6 +2295,13 @@ const Scratch = struct {
     d_blk_sum: cuda.DeviceBuffer,
     d_draft_toks: cuda.DeviceBuffer,
     d_conf_probs: cuda.DeviceBuffer,
+    // V19 w20_shortlist_k + --tree-m 16 scratch (~0.6 MB total)
+    d_sl_blk_ids: cuda.DeviceBuffer,
+    d_sl_blk_vals: cuda.DeviceBuffer,
+    d_sl_sub: cuda.DeviceBuffer,
+    d_sl_uval: cuda.DeviceBuffer,
+    d_tree_top_ids: cuda.DeviceBuffer,
+    d_tree_top_probs: cuda.DeviceBuffer,
     // Pinned host staging (4 KiB)
     host_pin: cuda.HostBuffer,
 
@@ -1804,12 +2395,30 @@ const Scratch = struct {
         errdefer s.d_draft_toks.free();
         s.d_conf_probs = try cuda.DeviceBuffer.alloc(d, max_block * 4);
         errdefer s.d_conf_probs.free();
-        s.host_pin = try cuda.HostBuffer.alloc(d, 4096);
+        s.d_sl_blk_ids = try cuda.DeviceBuffer.alloc(d, max_block * n_blks * 8 * 4);
+        errdefer s.d_sl_blk_ids.free();
+        s.d_sl_blk_vals = try cuda.DeviceBuffer.alloc(d, max_block * n_blks * 8 * 4);
+        errdefer s.d_sl_blk_vals.free();
+        s.d_sl_sub = try cuda.DeviceBuffer.alloc(d, max_block * 256 * 4);
+        errdefer s.d_sl_sub.free();
+        s.d_sl_uval = try cuda.DeviceBuffer.alloc(d, max_block * 256 * 4);
+        errdefer s.d_sl_uval.free();
+        s.d_tree_top_ids = try cuda.DeviceBuffer.alloc(d, max_block * 16 * 4);
+        errdefer s.d_tree_top_ids.free();
+        s.d_tree_top_probs = try cuda.DeviceBuffer.alloc(d, max_block * 16 * 4);
+        errdefer s.d_tree_top_probs.free();
+        s.host_pin = try cuda.HostBuffer.alloc(d, 8192);
         return s;
     }
 
     fn free(s: *Scratch) void {
         s.host_pin.free();
+        s.d_tree_top_probs.free();
+        s.d_tree_top_ids.free();
+        s.d_sl_uval.free();
+        s.d_sl_sub.free();
+        s.d_sl_blk_vals.free();
+        s.d_sl_blk_ids.free();
         s.d_conf_probs.free();
         s.d_draft_toks.free();
         s.d_blk_sum.free();
@@ -1867,12 +2476,103 @@ const StreamState = struct {
     mtp_chain: mtp.Chain = .{},
     mtp_last_h: ?cuda.DeviceBuffer = null,
     mtp_last_valid: bool = false,
+    /// V19 DSpark-24 assigned pool specialist (0=deep, 1=think, 2=webpy, 3=go) & optional --tree-m 16 proposal.
+    specialist_idx: u8 = 0,
+    held_tree: TreeProposal16 = .{},
+    /// V19.1 per-stream adaptive draft depth, warm-cache sink guard, and solo MTP router state.
+    sink_pins_valid: bool = false,
+    ema_chosen_m: f64 = 16.0,
+    solo_dspark_rounds: u32 = 0,
+    solo_dspark_kept_sum: u64 = 0,
+    solo_ema_kept: f64 = 2.5,
+    use_mtp_solo: bool = false,
 };
 
 const Stats = struct {
-    asked: [16]u64 = @splat(0),
-    kept: [16]u64 = @splat(0),
+    asked: [max_block]u64 = @splat(0),
+    kept: [max_block]u64 = @splat(0),
+    chosen_m_hist: [max_block + 2]u64 = @splat(0),
+    mtp_solo_rounds: u64 = 0,
     last: std.AutoHashMapUnmanaged(*lanes.Stream, u32) = .empty,
+};
+
+/// Extra pool specialist weights (`think_98k`, `webpy_98k`, `go_98k`), aliasing byte-identical tensors
+/// (especially all 8 WideEngram-56 tables = 2,148 MB!) from Specialist 0 via `.borrowed = true` (`st_same()`).
+const SpecialistBundle = struct {
+    domain: PoolDomain,
+    fc: Q3Weight,
+    fc_hc4: ?Q3Weight = null,
+    lm_head: Q3Weight,
+    layers: [max_layers]LayerWeights = undefined,
+    n_layers_loaded: usize = 0,
+    hidden_norm_w: cuda.DeviceBuffer,
+    norm_w: cuda.DeviceBuffer,
+    sel_hidden_proj: cuda.DeviceBuffer,
+    sel_pred_cb: cuda.DeviceBuffer,
+    sel_succ_i8: cuda.DeviceBuffer,
+    sel_succ_sc: cuda.DeviceBuffer,
+    d_sub_ids: cuda.DeviceBuffer,
+    has_engram56: bool = false,
+    eng_tables: [8]cuda.DeviceBuffer = undefined,
+    eng_q_proj: cuda.DeviceBuffer = undefined,
+    eng_q_proj_56: cuda.DeviceBuffer = undefined,
+    eng_k_proj: cuda.DeviceBuffer = undefined,
+    eng_k_proj_56: cuda.DeviceBuffer = undefined,
+    eng_gate_scale: f32 = 1.0,
+    eng_gate_bias: f32 = 0.0,
+    eng_gate_scale_56: f32 = 1.0,
+    eng_gate_bias_56: f32 = 0.0,
+    photon_sink_pins: u32 = 0,
+    mk_vocab: u32 = 32768,
+    owned_bytes: usize = 0,
+    aliased_bytes: usize = 0,
+
+    fn free(self: *SpecialistBundle) void {
+        if (self.has_engram56) {
+            for (&self.eng_tables) |*t| t.free();
+            self.eng_q_proj.free();
+            self.eng_q_proj_56.free();
+            self.eng_k_proj.free();
+            self.eng_k_proj_56.free();
+        }
+        self.d_sub_ids.free();
+        self.sel_succ_sc.free();
+        self.sel_succ_i8.free();
+        self.sel_pred_cb.free();
+        self.sel_hidden_proj.free();
+        self.norm_w.free();
+        self.hidden_norm_w.free();
+        for (0..self.n_layers_loaded) |dl| self.layers[dl].free();
+        self.lm_head.free();
+        if (self.fc_hc4) |*h| h.free();
+        self.fc.free();
+    }
+};
+
+const WeightView = struct {
+    fc: Q3Weight,
+    fc_hc4: ?Q3Weight,
+    lm_head: Q3Weight,
+    layers: *const [max_layers]LayerWeights,
+    hidden_norm_w: u64,
+    norm_w: u64,
+    sel_hidden_proj: u64,
+    sel_pred_cb: u64,
+    sel_succ_i8: u64,
+    sel_succ_sc: u64,
+    d_sub_ids: u64,
+    has_engram56: bool,
+    eng_tables: [8]u64,
+    eng_q_proj: u64,
+    eng_q_proj_56: u64,
+    eng_k_proj: u64,
+    eng_k_proj_56: u64,
+    eng_gate_scale: f32,
+    eng_gate_bias: f32,
+    eng_gate_scale_56: f32,
+    eng_gate_bias_56: f32,
+    photon_sink_pins: u32,
+    mk_vocab: u32,
 };
 
 pub const DSpark16 = struct {
@@ -1903,6 +2603,13 @@ pub const DSpark16 = struct {
     v165_mma_topk: bool = false,
     kv_pool_enabled: bool = false,
     kv_ring_pool: std.ArrayListUnmanaged(cuda.DeviceBuffer) = .empty,
+    // V18 opt-in dynamic Split-K & holdBatch CUDA graph cache (default OFF = exact V17)
+    v18_dyn_splits: bool = false,
+    v18_hold_graph_enabled: bool = false,
+    v18_hold_graph_off: bool = false,
+    batch_scratch_gen: u32 = 0,
+    hold_graphs: std.AutoHashMapUnmanaged(HoldGraphKey, cuda.graph.Exec) = .empty,
+    hold_graph_seen: std.AutoHashMapUnmanaged(HoldGraphKey, u8) = .empty,
     mtp_confidence: f64 = mtp.default_confidence,
     mtp_prefill_max: usize = 4096,
     mtp_head: ?*mtp.Head = null,
@@ -1940,8 +2647,104 @@ pub const DSpark16 = struct {
     draft_ms: f64 = 2.4,
     conf_m_mode: u8 = 1,
     pass2_unmask: u32 = 0,
+    // V19 DSpark-24 4-specialist pool, w20_shortlist_k, PHOTON sink pins, and --tree-m 16 state
+    v19_dspark24: bool = false,
+    v19_shortlist_k: u32 = 0,
+    v19_tree_m: u32 = 0,
+    v19_force_domain: ?PoolDomain = null,
+    v19_max_depth: u32 = 15,
+    mk_vocab: u32 = 32768,
+    pool_extra: [3]?SpecialistBundle = .{ null, null, null }, // indices 0->think, 1->webpy, 2->go
+    // V19.1 opt-in prose & concurrency levers (all strictly default OFF = 0 -> Step-0 invariance)
+    v191_conf_hard_m: u8 = 0,
+    v191_conf_tau: f64 = 0.18,
+    v191_conf_pcut: f64 = 0.0,
+    v191_conf_min_m: u32 = 4,
+    v191_draft_adapt: bool = false,
+    v191_fix_sink: bool = false,
+    v191_lazy_kv_zero: bool = false,
+    v191_batch_vocab32k: bool = false,
+    v191_drain_conf_m: bool = false,
+    v191_solo_hold_graph: bool = false,
+    v191_prose_mtp: u8 = 0,
+    v191_prose_mtp_ema: f64 = 1.25,
+    v191_prose_mtp_depth: u32 = 5,
+    v191_prose_mtp_hard: bool = false,
+    v191_prose_mtp_min_rounds: u32 = 8,
+    v191_prose_mtp_warm_guard: bool = false,
     stats: Stats = .{},
     vtable: lanes.drafter.Drafter.VTable = undefined,
+
+    fn weightsFor(self: *const DSpark16, spec_idx: u8) WeightView {
+        if (spec_idx >= 1 and spec_idx <= 3) {
+            if (self.pool_extra[spec_idx - 1]) |*b| {
+                var et: [8]u64 = @splat(0);
+                if (b.has_engram56) for (0..8) |i| {
+                    et[i] = b.eng_tables[i].ptr;
+                };
+                return .{
+                    .fc = b.fc,
+                    .fc_hc4 = b.fc_hc4,
+                    .lm_head = b.lm_head,
+                    .layers = &b.layers,
+                    .hidden_norm_w = b.hidden_norm_w.ptr,
+                    .norm_w = b.norm_w.ptr,
+                    .sel_hidden_proj = b.sel_hidden_proj.ptr,
+                    .sel_pred_cb = b.sel_pred_cb.ptr,
+                    .sel_succ_i8 = b.sel_succ_i8.ptr,
+                    .sel_succ_sc = b.sel_succ_sc.ptr,
+                    .d_sub_ids = b.d_sub_ids.ptr,
+                    .has_engram56 = b.has_engram56,
+                    .eng_tables = et,
+                    .eng_q_proj = if (b.has_engram56) b.eng_q_proj.ptr else 0,
+                    .eng_q_proj_56 = if (b.has_engram56) b.eng_q_proj_56.ptr else 0,
+                    .eng_k_proj = if (b.has_engram56) b.eng_k_proj.ptr else 0,
+                    .eng_k_proj_56 = if (b.has_engram56) b.eng_k_proj_56.ptr else 0,
+                    .eng_gate_scale = b.eng_gate_scale,
+                    .eng_gate_bias = b.eng_gate_bias,
+                    .eng_gate_scale_56 = b.eng_gate_scale_56,
+                    .eng_gate_bias_56 = b.eng_gate_bias_56,
+                    .photon_sink_pins = b.photon_sink_pins,
+                    .mk_vocab = b.mk_vocab,
+                };
+            }
+        }
+        var et: [8]u64 = @splat(0);
+        if (self.has_engram56) for (0..8) |i| {
+            et[i] = self.eng_tables[i].ptr;
+        };
+        return .{
+            .fc = self.fc,
+            .fc_hc4 = self.fc_hc4,
+            .lm_head = self.lm_head,
+            .layers = &self.layers,
+            .hidden_norm_w = self.hidden_norm_w.ptr,
+            .norm_w = self.norm_w.ptr,
+            .sel_hidden_proj = self.sel_hidden_proj.ptr,
+            .sel_pred_cb = self.sel_pred_cb.ptr,
+            .sel_succ_i8 = self.sel_succ_i8.ptr,
+            .sel_succ_sc = self.sel_succ_sc.ptr,
+            .d_sub_ids = self.d_sub_ids.ptr,
+            .has_engram56 = self.has_engram56,
+            .eng_tables = et,
+            .eng_q_proj = if (self.has_engram56) self.eng_q_proj.ptr else 0,
+            .eng_q_proj_56 = if (self.has_engram56) self.eng_q_proj_56.ptr else 0,
+            .eng_k_proj = if (self.has_engram56) self.eng_k_proj.ptr else 0,
+            .eng_k_proj_56 = if (self.has_engram56) self.eng_k_proj_56.ptr else 0,
+            .eng_gate_scale = self.eng_gate_scale,
+            .eng_gate_bias = self.eng_gate_bias,
+            .eng_gate_scale_56 = self.eng_gate_scale_56,
+            .eng_gate_bias_56 = self.eng_gate_bias_56,
+            .photon_sink_pins = if (self.v19_dspark24) self.cfg.photon_sink_pins else 0,
+            .mk_vocab = self.mk_vocab,
+        };
+    }
+
+    pub fn lastTreeProposal(p: *anyopaque, s: *lanes.Stream) ?TreeProposal16 {
+        const self = of(p);
+        const st = self.streams.getPtr(s) orelse return null;
+        return if (st.held_tree.nodes > 0) st.held_tree else null;
+    }
 
     fn layerKvBytes(self: *const DSpark16) usize {
         return ring_cap * @as(usize, self.cfg.num_kv_heads) * @as(usize, self.cfg.head_dim) * 2;
@@ -1988,6 +2791,9 @@ pub const DSpark16 = struct {
         errdefer out_buf.free();
         var dlogits_buf = try cuda.DeviceBuffer.alloc(self.d, h.ids.len * 2);
         errdefer dlogits_buf.free();
+        const mtp_layout = mtp.Draft.Layout.of(.full);
+        var best_buf = try cuda.DeviceBuffer.alloc(self.d, @import("cuda_mtp_draft.zig").bestBytes(mtp_layout.rows));
+        errdefer best_buf.free();
         const host = try self.gpa.alloc(u16, h.ids.len);
         errdefer self.gpa.free(host);
 
@@ -2010,10 +2816,10 @@ pub const DSpark16 = struct {
             .out = out_buf,
             .logits = empty,
             .dlogits = dlogits_buf,
-            .best = empty,
+            .best = best_buf,
             .saved = empty,
             .spare = @splat(empty),
-            .layout = mtp.Draft.Layout.of(.full),
+            .layout = mtp_layout,
             .host = host,
         };
         return &st.mtp_draft.?;
@@ -2040,6 +2846,7 @@ pub const DSpark16 = struct {
 
     fn freeStreamState(self: *DSpark16, st: *StreamState, allow_pool: bool) void {
         if (st.mtp_draft) |*dr| {
+            dr.best.free();
             dr.dlogits.free();
             dr.out.free();
             dr.streams.free();
@@ -2066,16 +2873,25 @@ pub const DSpark16 = struct {
         st.kv_ring.free();
     }
 
+    fn clearHoldGraphs(self: *DSpark16) void {
+        var it = self.hold_graphs.valueIterator();
+        while (it.next()) |exec| exec.deinit();
+        self.hold_graphs.clearAndFree(self.gpa);
+        self.hold_graph_seen.clearAndFree(self.gpa);
+    }
+
     fn ensureBatchScratch(self: *DSpark16, need_m: usize, need_b: usize) !*BatchScratch {
         const want_m = alignUp16(@max(@as(usize, 384), need_m));
         const want_b = @max(batch_max_lanes, need_b);
         if (self.batch_scratch) |*bs| {
             if (bs.cap_m >= want_m and bs.cap_b >= want_b) return bs;
             try self.stream.synchronize();
+            self.clearHoldGraphs();
             bs.free();
             self.batch_scratch = null;
         }
         self.batch_scratch = try BatchScratch.alloc(self.d, self.cfg, want_m, want_b);
+        self.batch_scratch_gen +%= 1;
         return &self.batch_scratch.?;
     }
 
@@ -2129,7 +2945,8 @@ pub const DSpark16 = struct {
     /// when `TF_THOR_V15_DSPARK_MX8=1` and `m >= 32` (exact BF16 parity; falls back to `self.k.conv_proj`).
     fn convProjBatch(self: *DSpark16, x_bf16: u64, w_bf16: u64, dyn_out: u64, m: usize) !void {
         if (self.mx8) |*mx| {
-            if (m >= 32 and m <= mx.max_act_m) {
+            const conv_min: usize = if (mx.min_m < 32) mx.min_m else 32;
+            if (m >= conv_min and m <= mx.max_act_m) {
                 if (mx.getOrCreatePlan(.bf16, m, 512, self.cfg.hidden_size)) |p| {
                     const one: f32 = 1.0;
                     const zero: f32 = 0.0;
@@ -2235,16 +3052,15 @@ pub const DSpark16 = struct {
         });
     }
 
-    fn absorbOne(self: *DSpark16, it: lanes.drafter.Absorb) !void {
-        const st = self.streams.getPtr(it.stream) orelse return error.UnknownStream;
-        const total: usize = if (it.rows) |r| r.len else it.features.rows;
-        if (total == 0) return;
-
-        // Long sequential prefill chunks only need the final SWA=2048 rows in the circular KV ring.
-        const skip: usize = if (it.rows == null and total > ring_cap) total - ring_cap else 0;
-        const effective = total - skip;
-        const first_pos: i64 = @intCast(it.start + skip);
-        st.sync.onEnterDsparkAbsorb(first_pos);
+    fn absorbOneRange(
+        self: *DSpark16,
+        st: *StreamState,
+        w: WeightView,
+        it: lanes.drafter.Absorb,
+        skip: usize,
+        effective: usize,
+    ) !void {
+        if (effective == 0) return;
         const tap_in: usize = self.cfg.n_taps * self.cfg.hidden_size;
         const hkv: usize = self.cfg.num_kv_heads;
         const hd: usize = self.cfg.head_dim;
@@ -2252,6 +3068,7 @@ pub const DSpark16 = struct {
         const kv_q3_off: u64 = 64 * 16 * 3 * 32 * 16; // rows 2048..2559 of [2560, 2048]
         const kv_s3_off: u64 = 64 * 16 * 32 * 4;
         const layer_kv_bytes = self.layerKvBytes();
+        const use_sink = w.photon_sink_pins > 0 and self.k.prep_qkv_rope_ring_sink != null and (!self.v191_fix_sink or st.sink_pins_valid);
 
         var done: usize = 0;
         while (done < effective) {
@@ -2281,22 +3098,22 @@ pub const DSpark16 = struct {
             try self.gemmQ3(
                 self.scratch.tap_had_h2.ptr,
                 0,
-                self.fc.q3.ptr,
-                self.fc.s3.ptr,
+                w.fc.q3.ptr,
+                w.fc.s3.ptr,
                 self.scratch.dr_fc_out.ptr,
                 tile,
                 self.cfg.hidden_size,
                 tap_in,
                 self.cfg.hidden_size,
                 self.cfg.hidden_size,
-                self.fc.ws2,
-                self.fc.ws2,
-                self.fc.ws2,
+                w.fc.ws2,
+                w.fc.ws2,
+                w.fc.ws2,
             );
 
             // 3. Optional fc_hc4(hn_buf) [2048, 8192] directly from post-L39 HC4 streams (`Features.normalized`)
             var hc4_out_ptr: u64 = 0;
-            if (self.fc_hc4) |hc4_w| {
+            if (w.fc_hc4) |hc4_w| {
                 if (it.features.normalized) |norm| {
                     if (norm.buffer != 0 and norm.row_bytes == wt.wide * 2 and src_start >= norm.start) {
                         const rel_base = src_start - norm.start;
@@ -2340,15 +3157,15 @@ pub const DSpark16 = struct {
             try self.run(self.k.add_rmsnorm_had32, .{ tile, 1, 1 }, .{ 256, 1, 1 }, .{
                 self.scratch.dr_fc_out.ptr,
                 hc4_out_ptr,
-                self.hidden_norm_w.ptr,
+                w.hidden_norm_w,
                 self.scratch.dr_fc_had_h2.ptr,
                 @as(c_int, @intCast(tile)),
                 self.cfg.rms_norm_eps,
             });
 
-            // 5. Project KV-only slice per layer and store into SWA=2048 circular ring
+            // 5. Project KV-only slice per layer and store into SWA=2048 circular (or PHOTON sink-pinned) ring
             for (0..self.cfg.num_layers) |dl| {
-                const ly = &self.layers[dl];
+                const ly = &w.layers[dl];
                 try self.gemmQ3(
                     self.scratch.dr_fc_had_h2.ptr,
                     0,
@@ -2366,39 +3183,87 @@ pub const DSpark16 = struct {
                 );
                 const k_ring = st.kv_ring.ptr + (dl * 2 + 0) * layer_kv_bytes;
                 const v_ring = st.kv_ring.ptr + (dl * 2 + 1) * layer_kv_bytes;
-                try self.run(self.k.prep_qkv_rope_ring, .{ tile, hkv, 1 }, .{ 128, 1, 1 }, .{
-                    self.scratch.dr_qkv.ptr,
-                    ly.q_norm_w.ptr,
-                    ly.k_norm_w.ptr,
-                    @as(u64, 0),
-                    k_ring,
-                    v_ring,
-                    dst_pos_base,
-                    @as(c_int, @intCast(tile)),
-                    @as(c_int, @intCast(self.cfg.num_heads)),
-                    @as(c_int, @intCast(hkv)),
-                    @as(c_int, @intCast(ring_cap)),
-                    @as(c_int, 1),
-                });
+                if (use_sink) {
+                    try self.run(self.k.prep_qkv_rope_ring_sink.?, .{ tile, hkv, 1 }, .{ 128, 1, 1 }, .{
+                        self.scratch.dr_qkv.ptr,
+                        ly.q_norm_w.ptr,
+                        ly.k_norm_w.ptr,
+                        @as(u64, 0),
+                        k_ring,
+                        v_ring,
+                        dst_pos_base,
+                        @as(c_int, @intCast(tile)),
+                        @as(c_int, @intCast(self.cfg.num_heads)),
+                        @as(c_int, @intCast(hkv)),
+                        @as(c_int, @intCast(ring_cap)),
+                        @as(c_int, 1),
+                        @as(c_int, @intCast(w.photon_sink_pins)),
+                    });
+                } else {
+                    try self.run(self.k.prep_qkv_rope_ring, .{ tile, hkv, 1 }, .{ 128, 1, 1 }, .{
+                        self.scratch.dr_qkv.ptr,
+                        ly.q_norm_w.ptr,
+                        ly.k_norm_w.ptr,
+                        @as(u64, 0),
+                        k_ring,
+                        v_ring,
+                        dst_pos_base,
+                        @as(c_int, @intCast(tile)),
+                        @as(c_int, @intCast(self.cfg.num_heads)),
+                        @as(c_int, @intCast(hkv)),
+                        @as(c_int, @intCast(ring_cap)),
+                        @as(c_int, 1),
+                    });
+                }
             }
 
             done += tile;
         }
     }
 
-    fn runBackbone(self: *DSpark16, st: *const StreamState, anchor_pos: i64, bs: usize) !void {
+    fn absorbOne(self: *DSpark16, it: lanes.drafter.Absorb) !void {
+        const st = self.streams.getPtr(it.stream) orelse return error.UnknownStream;
+        const total: usize = if (it.rows) |r| r.len else it.features.rows;
+        if (total == 0) return;
+        const w = self.weightsFor(st.specialist_idx);
+        if (it.start == 0) st.sink_pins_valid = true;
+
+        // PHOTON R-pinned ring (R=32): on long prompt chunks starting below R, pin [0..R) first,
+        // then absorb only the final W_loc = ring_cap - R rows (zero intra-ring overwrite of sink slots!).
+        if (w.photon_sink_pins > 0 and (!self.v191_fix_sink or st.sink_pins_valid) and it.rows == null and total > ring_cap) {
+            const sp: usize = @intCast(w.photon_sink_pins);
+            const w_loc: usize = ring_cap - sp;
+            const prefix_n: usize = if (it.start < sp) @min(total, sp - @as(usize, @intCast(it.start))) else 0;
+            const tail_n: usize = @min(total - prefix_n, w_loc);
+            const tail_skip: usize = total - tail_n;
+            st.sync.onEnterDsparkAbsorb(@intCast(it.start + (if (prefix_n > 0) @as(usize, 0) else tail_skip)));
+            if (prefix_n > 0) try self.absorbOneRange(st, w, it, 0, prefix_n);
+            try self.absorbOneRange(st, w, it, tail_skip, tail_n);
+            return;
+        }
+
+        // Long sequential prefill chunks only need the final SWA=2048 rows in the circular KV ring.
+        const skip: usize = if (it.rows == null and total > ring_cap) total - ring_cap else 0;
+        const effective = total - skip;
+        const first_pos: i64 = @intCast(it.start + skip);
+        st.sync.onEnterDsparkAbsorb(first_pos);
+        try self.absorbOneRange(st, w, it, skip, effective);
+    }
+
+    fn runBackbone(self: *DSpark16, st: *const StreamState, w: WeightView, anchor_pos: i64, bs: usize) !void {
         const h_dim: usize = self.cfg.hidden_size;
         const inter: usize = self.cfg.intermediate_size;
         const hq: usize = self.cfg.num_heads;
         const hkv: usize = self.cfg.num_kv_heads;
         const qkv_dim: usize = (hq + 2 * hkv) * self.cfg.head_dim;
         const layer_kv_bytes = self.layerKvBytes();
+        const use_sink = w.photon_sink_pins > 0 and self.k.attn_splitk_ring_sink != null and (!self.v191_fix_sink or st.sink_pins_valid);
 
         // Embed lookup (target BF16 embed_tokens) + Layer 0 input_layernorm
         try self.run(self.k.embed_rmsnorm, .{ bs, 1, 1 }, .{ 256, 1, 1 }, .{
             self.embed_table,
             self.scratch.d_tok_ids.ptr,
-            self.layers[0].input_ln_w.ptr,
+            w.layers[0].input_ln_w.ptr,
             self.scratch.dr_x.ptr,
             self.scratch.dr_norm.ptr,
             @as(c_int, @intCast(bs)),
@@ -2406,7 +3271,7 @@ pub const DSpark16 = struct {
         });
 
         for (0..self.cfg.num_layers) |dl| {
-            const ly = &self.layers[dl];
+            const ly = &w.layers[dl];
             // 1. Attention GroupedDynamicCausalConv prepare (fused scaled Had-32)
             try self.run(self.k.conv_proj, .{ 512, 1, 1 }, .{ 128, 1, 1 }, .{
                 self.scratch.dr_norm.ptr,
@@ -2461,23 +3326,44 @@ pub const DSpark16 = struct {
             // On cached KV resume or after a Phase 1A MTP -> DSpark transition, clamp sliding window to populated ring rows
             // so attention never attends over stale or zeroed unabsorbed KV positions.
             const eff_swa: u32 = st.sync.effectiveSwa(anchor_pos, self.cfg.sliding_window);
-            try self.run(self.k.attn_splitk_ring, .{ attn_splits, hkv, (bs + 7) / 8 }, .{ 256, 1, 1 }, .{
-                self.scratch.dr_q.ptr,
-                k_ring,
-                v_ring,
-                self.scratch.dr_k_blk.ptr,
-                self.scratch.dr_v_blk.ptr,
-                self.scratch.dr_part_o.ptr,
-                self.scratch.dr_part_m.ptr,
-                self.scratch.dr_part_l.ptr,
-                anchor_pos,
-                @as(c_int, @intCast(bs)),
-                @as(c_int, @intCast(hq)),
-                @as(c_int, @intCast(hkv)),
-                @as(c_int, @intCast(eff_swa)),
-                @as(c_int, if (self.cfg.is_causal) 1 else 0),
-                @as(c_int, @intCast(attn_splits)),
-            });
+            if (use_sink) {
+                try self.run(self.k.attn_splitk_ring_sink.?, .{ attn_splits, hkv, (bs + 7) / 8 }, .{ 256, 1, 1 }, .{
+                    self.scratch.dr_q.ptr,
+                    k_ring,
+                    v_ring,
+                    self.scratch.dr_k_blk.ptr,
+                    self.scratch.dr_v_blk.ptr,
+                    self.scratch.dr_part_o.ptr,
+                    self.scratch.dr_part_m.ptr,
+                    self.scratch.dr_part_l.ptr,
+                    anchor_pos,
+                    @as(c_int, @intCast(bs)),
+                    @as(c_int, @intCast(hq)),
+                    @as(c_int, @intCast(hkv)),
+                    @as(c_int, @intCast(eff_swa)),
+                    @as(c_int, if (self.cfg.is_causal) 1 else 0),
+                    @as(c_int, @intCast(attn_splits)),
+                    @as(c_int, @intCast(w.photon_sink_pins)),
+                });
+            } else {
+                try self.run(self.k.attn_splitk_ring, .{ attn_splits, hkv, (bs + 7) / 8 }, .{ 256, 1, 1 }, .{
+                    self.scratch.dr_q.ptr,
+                    k_ring,
+                    v_ring,
+                    self.scratch.dr_k_blk.ptr,
+                    self.scratch.dr_v_blk.ptr,
+                    self.scratch.dr_part_o.ptr,
+                    self.scratch.dr_part_m.ptr,
+                    self.scratch.dr_part_l.ptr,
+                    anchor_pos,
+                    @as(c_int, @intCast(bs)),
+                    @as(c_int, @intCast(hq)),
+                    @as(c_int, @intCast(hkv)),
+                    @as(c_int, @intCast(eff_swa)),
+                    @as(c_int, if (self.cfg.is_causal) 1 else 0),
+                    @as(c_int, @intCast(attn_splits)),
+                });
+            }
 
             try self.run(self.k.attn_merge_had32, .{ bs, hq, 1 }, .{ 32, 1, 1 }, .{
                 self.scratch.dr_part_o.ptr,
@@ -2566,7 +3452,7 @@ pub const DSpark16 = struct {
                 ly.w_dn.ws2,
                 ly.w_dn.ws2,
             );
-            const next_nw = if (dl + 1 < self.cfg.num_layers) self.layers[dl + 1].input_ln_w.ptr else self.norm_w.ptr;
+            const next_nw = if (dl + 1 < self.cfg.num_layers) w.layers[dl + 1].input_ln_w.ptr else w.norm_w;
             try self.run(self.k.conv_finish_res_norm, .{ bs, 1, 1 }, .{ 256, 1, 1 }, .{
                 self.scratch.dr_sub_out.ptr,
                 ly.mlp_conv_base.ptr,
@@ -2582,6 +3468,7 @@ pub const DSpark16 = struct {
 
     fn runHeadRange(
         self: *DSpark16,
+        w: WeightView,
         j_start: usize,
         j_end: usize,
         temp: f32,
@@ -2606,25 +3493,48 @@ pub const DSpark16 = struct {
             @as(c_int, @intCast(k_cnt)),
         });
 
-        const lm_fn = if (k_cnt <= 8) self.k.lm_head_q3_bf16_m8 else self.k.lm_head_q3_bf16_m16;
-        try self.run(lm_fn, .{ (v_sub + 127) / 128, 1, 1 }, .{ 128, 1, 1 }, .{
-            self.scratch.pred_had_h2.ptr,
-            self.scratch.pred_sc.ptr,
-            self.lm_head.q3.ptr,
-            self.lm_head.s3.ptr,
-            self.scratch.base_bf16.ptr + j_start * v_sub * 2,
-            @as(c_int, @intCast(k_cnt)),
-            @as(c_int, @intCast(v_sub)),
-            self.lm_head.ws2,
-        });
+        const base_sub = self.scratch.base_bf16.ptr + j_start * v_sub * 2;
+        if (k_cnt <= 8) {
+            try self.run(self.k.lm_head_q3_bf16_m8, .{ (v_sub + 127) / 128, 1, 1 }, .{ 128, 1, 1 }, .{
+                self.scratch.pred_had_h2.ptr, self.scratch.pred_sc.ptr, w.lm_head.q3.ptr, w.lm_head.s3.ptr,
+                base_sub, @as(c_int, @intCast(k_cnt)), @as(c_int, @intCast(v_sub)), w.lm_head.ws2,
+            });
+        } else if (k_cnt <= 16) {
+            try self.run(self.k.lm_head_q3_bf16_m16, .{ (v_sub + 127) / 128, 1, 1 }, .{ 128, 1, 1 }, .{
+                self.scratch.pred_had_h2.ptr, self.scratch.pred_sc.ptr, w.lm_head.q3.ptr, w.lm_head.s3.ptr,
+                base_sub, @as(c_int, @intCast(k_cnt)), @as(c_int, @intCast(v_sub)), w.lm_head.ws2,
+            });
+        } else if (self.k.lm_head_q3_bf16_m24) |m24_fn| {
+            try self.run(m24_fn, .{ (v_sub + 127) / 128, 1, 1 }, .{ 128, 1, 1 }, .{
+                self.scratch.pred_had_h2.ptr, self.scratch.pred_sc.ptr, w.lm_head.q3.ptr, w.lm_head.s3.ptr,
+                base_sub, @as(c_int, @intCast(k_cnt)), @as(c_int, @intCast(v_sub)), w.lm_head.ws2,
+            });
+        } else {
+            // Split fallback on older fatbins without m24
+            try self.run(self.k.lm_head_q3_bf16_m16, .{ (v_sub + 127) / 128, 1, 1 }, .{ 128, 1, 1 }, .{
+                self.scratch.pred_had_h2.ptr, self.scratch.pred_sc.ptr, w.lm_head.q3.ptr, w.lm_head.s3.ptr,
+                base_sub, @as(c_int, 16), @as(c_int, @intCast(v_sub)), w.lm_head.ws2,
+            });
+            const rem = k_cnt - 16;
+            try self.run(self.k.lm_head_q3_bf16_m8, .{ (v_sub + 127) / 128, 1, 1 }, .{ 128, 1, 1 }, .{
+                self.scratch.pred_had_h2.ptr + 16 * (self.cfg.hidden_size / 2) * 4,
+                self.scratch.pred_sc.ptr + 16 * 4,
+                w.lm_head.q3.ptr,
+                w.lm_head.s3.ptr,
+                base_sub + 16 * v_sub * 2,
+                @as(c_int, @intCast(rem)),
+                @as(c_int, @intCast(v_sub)),
+                w.lm_head.ws2,
+            });
+        }
 
-        const eng_q34: u64 = if (self.has_engram56) self.eng_q_proj.ptr else 0;
-        const eng_q56: u64 = if (self.has_engram56) self.eng_q_proj_56.ptr else 0;
-        const d_q34: u64 = if (self.has_engram56) self.scratch.d_q34.ptr + j_start * self.cfg.engram_gate_dim * 4 else 0;
-        const d_q56: u64 = if (self.has_engram56) self.scratch.d_q56.ptr + j_start * self.cfg.engram_gate_dim * 4 else 0;
-        try self.run(self.k.prep_slot_projs, .{ k_cnt, if (self.has_engram56) @as(usize, 384) else @as(usize, 256), 1 }, .{ 128, 1, 1 }, .{
+        const eng_q34: u64 = if (w.has_engram56) w.eng_q_proj else 0;
+        const eng_q56: u64 = if (w.has_engram56) w.eng_q_proj_56 else 0;
+        const d_q34: u64 = if (w.has_engram56) self.scratch.d_q34.ptr + j_start * self.cfg.engram_gate_dim * 4 else 0;
+        const d_q56: u64 = if (w.has_engram56) self.scratch.d_q56.ptr + j_start * self.cfg.engram_gate_dim * 4 else 0;
+        try self.run(self.k.prep_slot_projs, .{ k_cnt, if (w.has_engram56) @as(usize, 384) else @as(usize, 256), 1 }, .{ 128, 1, 1 }, .{
             ph_sub,
-            self.sel_hidden_proj.ptr,
+            w.sel_hidden_proj,
             eng_q34,
             eng_q56,
             self.scratch.d_hp.ptr + j_start * self.cfg.selector_rank * 4,
@@ -2633,27 +3543,94 @@ pub const DSpark16 = struct {
             @as(c_int, @intCast(k_cnt)),
         });
 
+        // V19 w20_shortlist_k (SHORTLIST=256): 588 MB -> 1.47 MB Markov scan in ONE CTA launch (< 0.12 ms)!
+        if (self.v19_shortlist_k > 0) {
+            if (self.k.shortlist_blk_top8) |sl_top8| if (self.k.shortlist_select256) |sl_sel| if (self.k.w20_shortlist_k) |w20_fn| {
+                const k_sl: usize = @min(@as(usize, self.v19_shortlist_k), v_sub);
+                try self.run(sl_top8, .{ n_blks, k_cnt, 1 }, .{ 256, 1, 1 }, .{
+                    base_sub,
+                    self.scratch.d_sl_blk_ids.ptr,
+                    self.scratch.d_sl_blk_vals.ptr,
+                    @as(c_int, @intCast(v_sub)),
+                    @as(c_int, @intCast(n_blks)),
+                });
+                try self.run(sl_sel, .{ k_cnt, 1, 1 }, .{ 256, 1, 1 }, .{
+                    self.scratch.d_sl_blk_ids.ptr,
+                    self.scratch.d_sl_blk_vals.ptr,
+                    self.scratch.d_sl_sub.ptr,
+                    self.scratch.d_sl_uval.ptr,
+                    @as(c_int, @intCast(n_blks)),
+                    @as(c_int, @intCast(k_sl)),
+                });
+                const tree_ids: u64 = if (self.v19_tree_m > 0) self.scratch.d_tree_top_ids.ptr else 0;
+                const tree_probs: u64 = if (self.v19_tree_m > 0) self.scratch.d_tree_top_probs.ptr else 0;
+                try self.run(w20_fn, .{ 1, 1, 1 }, .{ 256, 1, 1 }, .{
+                    self.scratch.d_hp.ptr,
+                    if (w.has_engram56) self.scratch.d_q34.ptr else @as(u64, 0),
+                    if (w.has_engram56) self.scratch.d_q56.ptr else @as(u64, 0),
+                    w.sel_pred_cb,
+                    w.eng_tables[0],
+                    w.eng_tables[1],
+                    w.eng_tables[2],
+                    w.eng_tables[3],
+                    w.eng_tables[4],
+                    w.eng_tables[5],
+                    w.eng_tables[6],
+                    w.eng_tables[7],
+                    w.eng_k_proj,
+                    w.eng_k_proj_56,
+                    w.eng_gate_scale,
+                    w.eng_gate_bias,
+                    w.eng_gate_scale_56,
+                    w.eng_gate_bias_56,
+                    @as(c_int, @intCast(self.cfg.engram_slots_34)),
+                    @as(c_int, @intCast(self.cfg.engram_slots_56)),
+                    self.scratch.d_sl_sub.ptr,
+                    self.scratch.d_sl_uval.ptr,
+                    w.d_sub_ids,
+                    w.sel_succ_i8,
+                    w.sel_succ_sc,
+                    self.scratch.d_hist_init.ptr,
+                    self.scratch.d_hist_cur.ptr,
+                    self.scratch.d_draft_toks.ptr,
+                    self.scratch.d_conf_probs.ptr,
+                    tree_ids,
+                    tree_probs,
+                    @as(c_int, @intCast(j_start)),
+                    @as(c_int, @intCast(j_end)),
+                    @as(c_int, @intCast(k_sl)),
+                    @as(c_int, @intCast(w.mk_vocab)),
+                    temp,
+                    top_k,
+                    top_p,
+                    seed,
+                    step_idx,
+                });
+                return;
+            };
+        }
+
         var j = j_start;
         while (j < j_end) : (j += 1) {
             try self.run(self.k.engram56_markov_vec, .{ 1, 1, 1 }, .{ 256, 1, 1 }, .{
                 self.scratch.d_hp.ptr,
-                if (self.has_engram56) self.scratch.d_q34.ptr else @as(u64, 0),
-                if (self.has_engram56) self.scratch.d_q56.ptr else @as(u64, 0),
-                self.sel_pred_cb.ptr,
-                if (self.has_engram56) self.eng_tables[0].ptr else @as(u64, 0),
-                if (self.has_engram56) self.eng_tables[1].ptr else @as(u64, 0),
-                if (self.has_engram56) self.eng_tables[2].ptr else @as(u64, 0),
-                if (self.has_engram56) self.eng_tables[3].ptr else @as(u64, 0),
-                if (self.has_engram56) self.eng_tables[4].ptr else @as(u64, 0),
-                if (self.has_engram56) self.eng_tables[5].ptr else @as(u64, 0),
-                if (self.has_engram56) self.eng_tables[6].ptr else @as(u64, 0),
-                if (self.has_engram56) self.eng_tables[7].ptr else @as(u64, 0),
-                if (self.has_engram56) self.eng_k_proj.ptr else @as(u64, 0),
-                if (self.has_engram56) self.eng_k_proj_56.ptr else @as(u64, 0),
-                self.eng_gate_scale,
-                self.eng_gate_bias,
-                self.eng_gate_scale_56,
-                self.eng_gate_bias_56,
+                if (w.has_engram56) self.scratch.d_q34.ptr else @as(u64, 0),
+                if (w.has_engram56) self.scratch.d_q56.ptr else @as(u64, 0),
+                w.sel_pred_cb,
+                w.eng_tables[0],
+                w.eng_tables[1],
+                w.eng_tables[2],
+                w.eng_tables[3],
+                w.eng_tables[4],
+                w.eng_tables[5],
+                w.eng_tables[6],
+                w.eng_tables[7],
+                w.eng_k_proj,
+                w.eng_k_proj_56,
+                w.eng_gate_scale,
+                w.eng_gate_bias,
+                w.eng_gate_scale_56,
+                w.eng_gate_bias_56,
                 @as(c_int, @intCast(self.cfg.engram_slots_34)),
                 @as(c_int, @intCast(self.cfg.engram_slots_56)),
                 self.scratch.d_hist_init.ptr,
@@ -2665,8 +3642,8 @@ pub const DSpark16 = struct {
 
             try self.run(self.k.dp4a_score_topk, .{ n_blks, 1, 1 }, .{ 256, 1, 1 }, .{
                 self.scratch.base_bf16.ptr,
-                self.sel_succ_i8.ptr,
-                self.sel_succ_sc.ptr,
+                w.sel_succ_i8,
+                w.sel_succ_sc,
                 self.scratch.d_ei8.ptr,
                 self.scratch.d_esc.ptr,
                 self.scratch.d_blk_ids.ptr,
@@ -2676,7 +3653,7 @@ pub const DSpark16 = struct {
                 @as(c_int, @intCast(j)),
                 @as(c_int, @intCast(v_sub)),
                 inv_t,
-                @as(c_int, @intCast(v_sub)),
+                @as(c_int, @intCast(w.mk_vocab)),
                 @as(f32, -0.65),
             });
 
@@ -2685,7 +3662,7 @@ pub const DSpark16 = struct {
                 self.scratch.d_blk_vals.ptr,
                 self.scratch.d_blk_max.ptr,
                 self.scratch.d_blk_sum.ptr,
-                self.d_sub_ids.ptr,
+                w.d_sub_ids,
                 self.scratch.d_hist_cur.ptr,
                 self.scratch.d_draft_toks.ptr,
                 self.scratch.d_conf_probs.ptr,
@@ -2703,11 +3680,13 @@ pub const DSpark16 = struct {
 
     fn holdOne(self: *DSpark16, it: lanes.drafter.Hold) !void {
         const st = self.streams.getPtr(it.stream) orelse return error.UnknownStream;
-        const depth: u32 = @min(it.depth, max_depth);
-        if (depth == 0) {
+        const w = self.weightsFor(st.specialist_idx);
+        const req_depth: u32 = @min(it.depth, self.v19_max_depth);
+        if (req_depth == 0) {
             st.held_depth = 0;
             return;
         }
+        const depth: u32 = chooseSoloDraftDepth(req_depth, self.v191_draft_adapt, st.ema_chosen_m, st.chosen_m);
         const bs: usize = @as(usize, depth) + 1;
         const anchor_pos: i64 = @intCast(it.position -| 1);
 
@@ -2742,8 +3721,8 @@ pub const DSpark16 = struct {
         const do_2pass = self.pass2_unmask > 0 and self.cfg.is_causal and depth > self.pass2_unmask;
         if (do_2pass) {
             const u_2p: usize = @min(@as(usize, self.pass2_unmask), @min(@as(usize, 3), @as(usize, depth) - 1));
-            try self.runBackbone(st, anchor_pos, u_2p + 1);
-            try self.runHeadRange(0, u_2p, temp, top_k, top_p, seed, step_idx);
+            try self.runBackbone(st, w, anchor_pos, u_2p + 1);
+            try self.runHeadRange(w, 0, u_2p, temp, top_k, top_p, seed, step_idx);
             try self.run(self.k.prep_pass2, .{ 1, 1, 1 }, .{ 32, 1, 1 }, .{
                 self.scratch.d_tok_ids.ptr,
                 self.scratch.d_draft_toks.ptr,
@@ -2753,35 +3732,77 @@ pub const DSpark16 = struct {
                 @as(c_int, @intCast(bs)),
                 @as(c_int, @intCast(u_2p)),
             });
-            try self.runBackbone(st, anchor_pos, bs);
-            try self.runHeadRange(u_2p, depth, temp, top_k, top_p, seed, step_idx);
+            try self.runBackbone(st, w, anchor_pos, bs);
+            try self.runHeadRange(w, u_2p, depth, temp, top_k, top_p, seed, step_idx);
         } else {
-            try self.runBackbone(st, anchor_pos, bs);
-            try self.runHeadRange(0, depth, temp, top_k, top_p, seed, step_idx);
+            try self.runBackbone(st, w, anchor_pos, bs);
+            try self.runHeadRange(w, 0, depth, temp, top_k, top_p, seed, step_idx);
         }
 
-        // Read back drafted tokens and calibrated confidences in one sync
+        // Read back drafted tokens and calibrated confidences in one sync (plus optional --tree-m 16 top-k)
         const out_toks_pin = self.scratch.host_pin.slice(u32)[64..][0..depth];
         const out_conf_pin = self.scratch.host_pin.slice(f32)[96..][0..depth];
+        const want_tree = self.v19_tree_m > 0 and self.v19_shortlist_k > 0 and self.k.w20_shortlist_k != null;
+        const tree_ids_pin = self.scratch.host_pin.slice(u32)[128..][0 .. depth * 16];
+        const tree_probs_pin = self.scratch.host_pin.slice(f32)[128 + max_block * 16 ..][0 .. depth * 16];
         try self.scratch.d_draft_toks.downloadAsync(0, std.mem.sliceAsBytes(out_toks_pin), self.stream.handle);
         try self.scratch.d_conf_probs.downloadAsync(0, std.mem.sliceAsBytes(out_conf_pin), self.stream.handle);
+        if (want_tree) {
+            try self.scratch.d_tree_top_ids.downloadAsync(0, std.mem.sliceAsBytes(tree_ids_pin), self.stream.handle);
+            try self.scratch.d_tree_top_probs.downloadAsync(0, std.mem.sliceAsBytes(tree_probs_pin), self.stream.handle);
+        }
         try self.stream.synchronize();
+        if (want_tree) {
+            var ids_2d: [max_block][16]u32 = undefined;
+            var probs_2d: [max_block][16]f32 = undefined;
+            for (0..depth) |si| {
+                @memcpy(&ids_2d[si], tree_ids_pin[si * 16 ..][0..16]);
+                @memcpy(&probs_2d[si], tree_probs_pin[si * 16 ..][0..16]);
+            }
+            // Pull optional short-match graft (min_match=3) from the stream's Slot-SAM / Dual-SAM proposer if available
+            var graft_buf: [16]u32 = undefined;
+            const graft_slice: []const u32 = lanes.proposer.queryGraftBranch(it.stream.proposer, it.tokens, it.pending, &graft_buf);
+            st.held_tree = TreeProposal16.build(it.pending, ids_2d[0..depth], probs_2d[0..depth], depth, graft_slice);
+        } else {
+            st.held_tree = .{};
+        }
 
         @memcpy(st.held_toks[0..depth], out_toks_pin);
         @memcpy(st.held_conf[0..depth], out_conf_pin);
-        st.held_depth = depth;
+        for (depth..req_depth) |j| {
+            st.held_toks[j] = it.pending;
+            st.held_conf[j] = 0.0;
+            st.held_probs[j] = 0.0;
+        }
+        st.held_depth = req_depth;
 
-        // Compute temperature-calibrated cumulative survival probabilities for lanes.allocateDrafts.
-        const chosen_m = selectConfidenceHorizon(
-            st.held_conf[0..depth],
-            depth,
-            self.costs[0..self.n_costs],
-            self.draft_ms,
-            temp,
-            st.held_probs[0..depth],
-        );
+        // Compute calibrated survival probabilities (or V19.1 hard-cut exact verify width M) for lanes.allocateDrafts.
+        const chosen_m: u32 = if (self.v191_conf_hard_m != 0)
+            selectHardCutHorizon(
+                st.held_conf[0..depth],
+                depth,
+                self.costs[0..self.n_costs],
+                self.draft_ms,
+                temp,
+                self.v191_conf_hard_m,
+                self.v191_conf_tau,
+                self.v191_conf_pcut,
+                self.v191_conf_min_m,
+                st.held_probs[0..depth],
+            )
+        else
+            selectConfidenceHorizon(
+                st.held_conf[0..depth],
+                depth,
+                self.costs[0..self.n_costs],
+                self.draft_ms,
+                temp,
+                st.held_probs[0..depth],
+            );
         st.chosen_m = chosen_m;
-        if (self.conf_m_mode == 2) {
+        st.ema_chosen_m = 0.6 * st.ema_chosen_m + 0.4 * @as(f64, @floatFromInt(chosen_m));
+        if (chosen_m < self.stats.chosen_m_hist.len) self.stats.chosen_m_hist[chosen_m] += 1;
+        if (self.v191_conf_hard_m == 0 and self.conf_m_mode == 2) {
             const keep_drafts: usize = @min(@as(usize, depth), @as(usize, chosen_m -| 1));
             for (keep_drafts..depth) |j| st.held_probs[j] = 0.0;
         }
@@ -3006,106 +4027,24 @@ pub const DSpark16 = struct {
         }
     }
 
-    fn holdBatch(self: *DSpark16, bk: BatchKernels, items: []const lanes.drafter.Hold) !void {
-        const b_cnt = items.len;
-        if (b_cnt == 0) return;
-        std.debug.assert(b_cnt <= batch_max_lanes);
-
-        var max_d: usize = 0;
-        var depths: [batch_max_lanes]u32 = undefined;
-        var states: [batch_max_lanes]*StreamState = undefined;
-        var temps: [batch_max_lanes]f32 = undefined;
-        for (items, 0..) |it, bi| {
-            const st = self.streams.getPtr(it.stream) orelse return error.UnknownStream;
-            states[bi] = st;
-            const d_b: u32 = @min(it.depth, max_depth);
-            depths[bi] = d_b;
-            max_d = @max(max_d, d_b);
-        }
-        if (max_d == 0) {
-            for (states[0..b_cnt]) |st| st.held_depth = 0;
-            return;
-        }
-
-        const bs_stride: usize = max_d + 1;
-        const m_tot: usize = b_cnt * bs_stride;
-        const m_pred: usize = b_cnt * max_d;
-        const bs = try self.ensureBatchScratch(@max(m_tot, m_pred), b_cnt);
-
-        const pin_u8 = bs.host_pin.slice(u8);
-        const tok_off: usize = batch_pin_hold_off + 0;
-        const hist_off: usize = batch_pin_hold_off + 4096;
-        const attn_off: usize = batch_pin_hold_off + 6144;
-        const head_off: usize = batch_pin_hold_off + 8192;
-        const out_toks_off: usize = batch_pin_hold_off + 12288;
-        const out_conf_off: usize = batch_pin_hold_off + 16384;
-
-        const tok_pin: []i32 = @alignCast(std.mem.bytesAsSlice(i32, pin_u8[tok_off .. tok_off + m_tot * 4]));
-        const hist_pin: []i32 = @alignCast(std.mem.bytesAsSlice(i32, pin_u8[hist_off .. hist_off + b_cnt * 5 * 4]));
-        const attn_pin: []DsparkAttnLane = @alignCast(std.mem.bytesAsSlice(DsparkAttnLane, pin_u8[attn_off .. attn_off + b_cnt * @sizeOf(DsparkAttnLane)]));
-        const head_pin: []DsparkHeadLane = @alignCast(std.mem.bytesAsSlice(DsparkHeadLane, pin_u8[head_off .. head_off + b_cnt * @sizeOf(DsparkHeadLane)]));
-
-        for (items, 0..) |it, bi| {
-            const st = states[bi];
-            const d_b = depths[bi];
-            const bs_b: usize = @as(usize, d_b) + 1;
-            const anchor_pos: i64 = @intCast(it.position -| 1);
-
-            const row_base = bi * bs_stride;
-            tok_pin[row_base] = @intCast(it.pending);
-            for (1..bs_stride) |slot| tok_pin[row_base + slot] = @intCast(self.cfg.mask_token_id);
-
-            const h5 = buildHist5(it.tokens, it.pending, it.position);
-            @memcpy(hist_pin[bi * 5 ..][0..5], &h5);
-
-            attn_pin[bi] = .{
-                .kv_ring = st.kv_ring.ptr,
-                .anchor_pos = anchor_pos,
-                .bs = @intCast(bs_b),
-                .eff_swa = @intCast(st.sync.effectiveSwa(anchor_pos, self.cfg.sliding_window)),
-            };
-
-            var temp: f32 = 0.0;
-            var top_k: i32 = 0;
-            var top_p: f32 = 1.0;
-            var seed: u64 = 42;
-            if (it.sampling) |sm| {
-                if (sm.temperature > 0.0) {
-                    temp = @floatCast(sm.temperature);
-                    top_k = @intCast(sm.top_k);
-                    top_p = @floatCast(sm.top_p);
-                    seed = sm.seed;
-                }
-            }
-            temps[bi] = temp;
-            const step_idx = st.step_idx;
-            st.step_idx += 1;
-            st.sync.onEnterDsparkHold();
-
-            head_pin[bi] = .{
-                .seed = seed,
-                .step_idx = step_idx,
-                .temp = temp,
-                .inv_temp = if (temp > 0.0) (1.0 / temp) else 1.0,
-                .top_p = top_p,
-                .top_k = top_k,
-                .depth = @intCast(d_b),
-            };
-        }
-
-        // 1. Single async metadata & input upload for all B streams (zero syncs)
-        try bs.d_tok_ids.uploadAsync(0, pin_u8[tok_off .. tok_off + m_tot * 4], self.stream.handle);
-        try bs.d_hist_init.uploadAsync(0, pin_u8[hist_off .. hist_off + b_cnt * 5 * 4], self.stream.handle);
-        try bs.attn_lanes.uploadAsync(0, pin_u8[attn_off .. attn_off + b_cnt * @sizeOf(DsparkAttnLane)], self.stream.handle);
-        try bs.head_lanes.uploadAsync(0, pin_u8[head_off .. head_off + b_cnt * @sizeOf(DsparkHeadLane)], self.stream.handle);
-
+    fn launchHoldBatchBody(
+        self: *DSpark16,
+        bk: BatchKernels,
+        bs: *BatchScratch,
+        b_cnt: usize,
+        max_d: usize,
+        bs_stride: usize,
+        m_tot: usize,
+        m_pred: usize,
+        t_tiles: usize,
+        n_splits: usize,
+    ) !void {
         const h_dim: usize = self.cfg.hidden_size;
         const inter: usize = self.cfg.intermediate_size;
         const hq: usize = self.cfg.num_heads;
         const hkv: usize = self.cfg.num_kv_heads;
         const qkv_dim: usize = (hq + 2 * hkv) * self.cfg.head_dim;
         const layer_kv_bytes = self.layerKvBytes();
-        const t_tiles = (bs_stride + 7) / 8;
 
         // 2. Batched Embed + Layer-0 RMSNorm
         try self.run(self.k.embed_rmsnorm, .{ m_tot, 1, 1 }, .{ 256, 1, 1 }, .{
@@ -3167,7 +4106,7 @@ pub const DSpark16 = struct {
                 @as(c_int, @intCast(hkv)),
             });
             const layer_kv_off: u64 = @intCast(dl * 2 * layer_kv_bytes);
-            try self.run(bk.attn_splitk_ring_batch, .{ attn_splits, hkv, b_cnt * t_tiles }, .{ 256, 1, 1 }, .{
+            try self.run(bk.attn_splitk_ring_batch, .{ n_splits, hkv, b_cnt * t_tiles }, .{ 256, 1, 1 }, .{
                 bs.dr_q.ptr,
                 bs.attn_lanes.ptr,
                 layer_kv_off,
@@ -3182,7 +4121,7 @@ pub const DSpark16 = struct {
                 @as(c_int, @intCast(hq)),
                 @as(c_int, @intCast(hkv)),
                 @as(c_int, if (self.cfg.is_causal) 1 else 0),
-                @as(c_int, @intCast(attn_splits)),
+                @as(c_int, @intCast(n_splits)),
             });
             try self.run(self.k.attn_merge_had32, .{ m_tot, hq, 1 }, .{ 32, 1, 1 }, .{
                 bs.dr_part_o.ptr,
@@ -3190,7 +4129,7 @@ pub const DSpark16 = struct {
                 bs.dr_part_l.ptr,
                 bs.dr_attn_h2.ptr,
                 @as(c_int, @intCast(hq)),
-                @as(c_int, @intCast(attn_splits)),
+                @as(c_int, @intCast(n_splits)),
             });
             const used_o_mx8 = if (self.mx8) |*mx|
                 try self.tryGemmMx8Batch(bk, bs.dr_attn_h2.ptr, 0, mx.layers[dl].w_o.qPtr(), mx.layers[dl].w_o.sfPtr(), bs.dr_sub_out.ptr, m_tot, h_dim, h_dim)
@@ -3299,8 +4238,10 @@ pub const DSpark16 = struct {
             });
         }
 
-        // 4. Batched 32K lm_head (V15-C3 MXFP8 tcgen05 when m_pred >= min_m, else Q3) + WideEngram-56 + INT8 DP4A Markov
-        const v_sub: usize = self.cfg.draft_vocab_size;
+        // 4. Batched lm_head (V15-C3 MXFP8 tcgen05 when m_pred >= min_m, else Q3) + WideEngram-56 + INT8 DP4A Markov.
+        // V19.1 (`TF_THOR_V191_BATCH_VOCAB32K=1`): slice exact 32K hot-vocab prefix of 98K DSpark-24 on B>=2 (3x less DRAM!).
+        const v_sub_full: usize = self.cfg.draft_vocab_size;
+        const v_sub: usize = if (self.v191_batch_vocab32k and v_sub_full > 32768 and b_cnt >= 2) 32768 else v_sub_full;
         const n_blks: usize = (v_sub + 255) / 256;
         const red_threads: usize = ((n_blks + 31) / 32) * 32;
 
@@ -3441,6 +4382,174 @@ pub const DSpark16 = struct {
             });
         }
 
+    }
+
+    fn runHoldBatchBody(
+        self: *DSpark16,
+        bk: BatchKernels,
+        bs: *BatchScratch,
+        b_cnt: usize,
+        max_d: usize,
+        bs_stride: usize,
+        m_tot: usize,
+        m_pred: usize,
+        t_tiles: usize,
+        n_splits: usize,
+    ) !void {
+        if (!self.v18_hold_graph_enabled or self.v18_hold_graph_off) {
+            return self.launchHoldBatchBody(bk, bs, b_cnt, max_d, bs_stride, m_tot, m_pred, t_tiles, n_splits);
+        }
+        const key: HoldGraphKey = .{
+            .b_cnt = @intCast(b_cnt),
+            .max_d = @intCast(max_d),
+            .n_splits = @intCast(n_splits),
+            .scratch_gen = self.batch_scratch_gen,
+        };
+        if (self.hold_graphs.getPtr(key)) |exec| {
+            return exec.launchOn(self.stream);
+        }
+        const cap_after = holdGraphCaptureAfter(b_cnt);
+        if (cap_after > 0) {
+            const seen_ent = try self.hold_graph_seen.getOrPut(self.gpa, key);
+            if (!seen_ent.found_existing) {
+                seen_ent.value_ptr.* = 1;
+                return self.launchHoldBatchBody(bk, bs, b_cnt, max_d, bs_stride, m_tot, m_pred, t_tiles, n_splits);
+            }
+            if (seen_ent.value_ptr.* < cap_after) {
+                seen_ent.value_ptr.* += 1;
+                return self.launchHoldBatchBody(bk, bs, b_cnt, max_d, bs_stride, m_tot, m_pred, t_tiles, n_splits);
+            }
+        }
+        if (self.hold_graphs.count() >= 64) self.clearHoldGraphs();
+        const exec_res: anyerror!cuda.graph.Exec = blk: {
+            cuda.graph.beginCapture(self.stream, .thread_local) catch |err| break :blk err;
+            self.launchHoldBatchBody(bk, bs, b_cnt, max_d, bs_stride, m_tot, m_pred, t_tiles, n_splits) catch |err| {
+                if (cuda.graph.endCapture(self.stream)) |g| {
+                    var discarded = g;
+                    discarded.deinit();
+                } else |_| {}
+                break :blk err;
+            };
+            var graph = cuda.graph.endCapture(self.stream) catch |err| break :blk err;
+            defer graph.deinit();
+            var exec = graph.instantiate() catch |err| break :blk err;
+            errdefer exec.deinit();
+            exec.upload(self.stream) catch |err| break :blk err;
+            break :blk exec;
+        };
+        if (exec_res) |exec_val| {
+            var exec = exec_val;
+            errdefer exec.deinit();
+            try self.hold_graphs.put(self.gpa, key, exec);
+            return self.hold_graphs.getPtr(key).?.launchOn(self.stream);
+        } else |err| {
+            std.log.warn("flashnext(dspark16): V18 holdBatch CUDA graph capture failed ({s}); falling back to eager", .{@errorName(err)});
+            self.v18_hold_graph_off = true;
+            return self.launchHoldBatchBody(bk, bs, b_cnt, max_d, bs_stride, m_tot, m_pred, t_tiles, n_splits);
+        }
+    }
+
+    fn holdBatch(self: *DSpark16, bk: BatchKernels, items: []const lanes.drafter.Hold) !void {
+        const b_cnt = items.len;
+        if (b_cnt == 0) return;
+        std.debug.assert(b_cnt <= batch_max_lanes);
+
+        var max_d: usize = 0;
+        var depths: [batch_max_lanes]u32 = undefined;
+        var states: [batch_max_lanes]*StreamState = undefined;
+        var temps: [batch_max_lanes]f32 = undefined;
+        for (items, 0..) |it, bi| {
+            const st = self.streams.getPtr(it.stream) orelse return error.UnknownStream;
+            states[bi] = st;
+            const req_d: u32 = @min(it.depth, self.v19_max_depth);
+            const d_b: u32 = if (b_cnt == 1) chooseSoloDraftDepth(req_d, self.v191_draft_adapt, st.ema_chosen_m, st.chosen_m) else req_d;
+            depths[bi] = d_b;
+            max_d = @max(max_d, d_b);
+        }
+        if (max_d == 0) {
+            for (states[0..b_cnt]) |st| st.held_depth = 0;
+            return;
+        }
+
+        const bs_stride: usize = max_d + 1;
+        const m_tot: usize = b_cnt * bs_stride;
+        const m_pred: usize = b_cnt * max_d;
+        const bs = try self.ensureBatchScratch(@max(m_tot, m_pred), b_cnt);
+
+        const pin_u8 = bs.host_pin.slice(u8);
+        const tok_off: usize = batch_pin_hold_off + 0;
+        const hist_off: usize = batch_pin_hold_off + 8192;
+        const attn_off: usize = batch_pin_hold_off + 10240;
+        const head_off: usize = batch_pin_hold_off + 12288;
+        const out_toks_off: usize = batch_pin_hold_off + 16384;
+        const out_conf_off: usize = batch_pin_hold_off + 24576;
+
+        const tok_pin: []i32 = @alignCast(std.mem.bytesAsSlice(i32, pin_u8[tok_off .. tok_off + m_tot * 4]));
+        const hist_pin: []i32 = @alignCast(std.mem.bytesAsSlice(i32, pin_u8[hist_off .. hist_off + b_cnt * 5 * 4]));
+        const attn_pin: []DsparkAttnLane = @alignCast(std.mem.bytesAsSlice(DsparkAttnLane, pin_u8[attn_off .. attn_off + b_cnt * @sizeOf(DsparkAttnLane)]));
+        const head_pin: []DsparkHeadLane = @alignCast(std.mem.bytesAsSlice(DsparkHeadLane, pin_u8[head_off .. head_off + b_cnt * @sizeOf(DsparkHeadLane)]));
+
+        var max_eff_swa: usize = 0;
+        for (items, 0..) |it, bi| {
+            const st = states[bi];
+            const d_b = depths[bi];
+            const bs_b: usize = @as(usize, d_b) + 1;
+            const anchor_pos: i64 = @intCast(it.position -| 1);
+
+            const row_base = bi * bs_stride;
+            tok_pin[row_base] = @intCast(it.pending);
+            for (1..bs_stride) |slot| tok_pin[row_base + slot] = @intCast(self.cfg.mask_token_id);
+
+            const h5 = buildHist5(it.tokens, it.pending, it.position);
+            @memcpy(hist_pin[bi * 5 ..][0..5], &h5);
+
+            const eff_swa = st.sync.effectiveSwa(anchor_pos, self.cfg.sliding_window);
+            max_eff_swa = @max(max_eff_swa, eff_swa);
+            attn_pin[bi] = .{
+                .kv_ring = st.kv_ring.ptr,
+                .anchor_pos = anchor_pos,
+                .bs = @intCast(bs_b),
+                .eff_swa = @intCast(eff_swa),
+            };
+
+            var temp: f32 = 0.0;
+            var top_k: i32 = 0;
+            var top_p: f32 = 1.0;
+            var seed: u64 = 42;
+            if (it.sampling) |sm| {
+                if (sm.temperature > 0.0) {
+                    temp = @floatCast(sm.temperature);
+                    top_k = @intCast(sm.top_k);
+                    top_p = @floatCast(sm.top_p);
+                    seed = sm.seed;
+                }
+            }
+            temps[bi] = temp;
+            const step_idx = st.step_idx;
+            st.step_idx += 1;
+            st.sync.onEnterDsparkHold();
+
+            head_pin[bi] = .{
+                .seed = seed,
+                .step_idx = step_idx,
+                .temp = temp,
+                .inv_temp = if (temp > 0.0) (1.0 / temp) else 1.0,
+                .top_p = top_p,
+                .top_k = top_k,
+                .depth = @intCast(d_b),
+            };
+        }
+
+        // 1. Single async metadata & input upload for all B streams (zero syncs)
+        try bs.d_tok_ids.uploadAsync(0, pin_u8[tok_off .. tok_off + m_tot * 4], self.stream.handle);
+        try bs.d_hist_init.uploadAsync(0, pin_u8[hist_off .. hist_off + b_cnt * 5 * 4], self.stream.handle);
+        try bs.attn_lanes.uploadAsync(0, pin_u8[attn_off .. attn_off + b_cnt * @sizeOf(DsparkAttnLane)], self.stream.handle);
+        try bs.head_lanes.uploadAsync(0, pin_u8[head_off .. head_off + b_cnt * @sizeOf(DsparkHeadLane)], self.stream.handle);
+
+        const t_tiles = (bs_stride + 7) / 8;
+        const n_splits = chooseBatchAttnSplits(self.v18_dyn_splits, b_cnt, self.cfg.num_kv_heads, t_tiles, max_eff_swa);
+        try self.runHoldBatchBody(bk, bs, b_cnt, max_d, bs_stride, m_tot, m_pred, t_tiles, n_splits);
+
         // 5. ONE single downloadAsync + ONE single stream.synchronize() for all B streams!
         const out_bytes = m_pred * 4;
         const out_toks_pin: []u32 = @alignCast(std.mem.bytesAsSlice(u32, pin_u8[out_toks_off .. out_toks_off + out_bytes]));
@@ -3450,7 +4559,7 @@ pub const DSpark16 = struct {
         try self.stream.synchronize();
 
         const eff_uniform_min_b: usize = self.adaptive_depth.effectiveUniformMinB(@intCast(self.uniform_min_b));
-        const uniform = useUniformDepth(self.mode, eff_uniform_min_b, b_cnt);
+        const uniform = useUniformDepth(self.mode, eff_uniform_min_b, b_cnt) and !(self.v191_drain_conf_m and b_cnt <= 8);
         for (0..b_cnt) |bi| {
             const st = states[bi];
             const d_b = depths[bi];
@@ -3459,25 +4568,47 @@ pub const DSpark16 = struct {
                 continue;
             }
             const base = bi * max_d;
+            const req_d_b: u32 = @min(items[bi].depth, self.v19_max_depth);
             @memcpy(st.held_toks[0..d_b], out_toks_pin[base..][0..d_b]);
             @memcpy(st.held_conf[0..d_b], out_conf_pin[base..][0..d_b]);
-            st.held_depth = d_b;
+            for (d_b..req_d_b) |j| {
+                st.held_toks[j] = items[bi].pending;
+                st.held_conf[j] = 0.0;
+                st.held_probs[j] = 0.0;
+            }
+            st.held_depth = req_d_b;
             if (uniform) {
                 // V14-W15B: uniform depth across wide batched DSpark16 lanes (bypass variable conf_m early-stop
                 // so every lane verifies the same depth -> 1 constant SharedKey CUDA graph shape!).
                 @memset(st.held_probs[0..d_b], 1.0);
                 st.chosen_m = d_b + 1;
             } else {
-                const chosen_m = selectConfidenceHorizon(
-                    st.held_conf[0..d_b],
-                    d_b,
-                    self.costs[0..self.n_costs],
-                    self.draft_ms,
-                    temps[bi],
-                    st.held_probs[0..d_b],
-                );
+                const chosen_m: u32 = if (self.v191_conf_hard_m != 0)
+                    selectHardCutHorizon(
+                        st.held_conf[0..d_b],
+                        d_b,
+                        self.costs[0..self.n_costs],
+                        self.draft_ms,
+                        temps[bi],
+                        self.v191_conf_hard_m,
+                        self.v191_conf_tau,
+                        self.v191_conf_pcut,
+                        self.v191_conf_min_m,
+                        st.held_probs[0..d_b],
+                    )
+                else
+                    selectConfidenceHorizon(
+                        st.held_conf[0..d_b],
+                        d_b,
+                        self.costs[0..self.n_costs],
+                        self.draft_ms,
+                        temps[bi],
+                        st.held_probs[0..d_b],
+                    );
                 st.chosen_m = chosen_m;
-                if (self.conf_m_mode == 2) {
+                st.ema_chosen_m = 0.6 * st.ema_chosen_m + 0.4 * @as(f64, @floatFromInt(chosen_m));
+                if (b_cnt == 1 and chosen_m < self.stats.chosen_m_hist.len) self.stats.chosen_m_hist[chosen_m] += 1;
+                if (self.v191_conf_hard_m == 0 and self.conf_m_mode == 2) {
                     const keep_drafts: usize = @min(@as(usize, d_b), @as(usize, chosen_m -| 1));
                     for (keep_drafts..d_b) |j| st.held_probs[j] = 0.0;
                 }
@@ -3539,9 +4670,12 @@ pub const DSpark16 = struct {
                 d.len = 0;
                 d.drafted = 0;
             }
-            const d_req: u32 = @min(h_it.depth, max_depth);
+            const d_req: u32 = @min(h_it.depth, self.v19_max_depth);
             req_depths[i] = d_req;
-            const cap_d = lanes_draft.hybridMtpDepthCap(n, d_req, mtp_ladder_raw);
+            const cap_d = if (n == 1 and self.v191_prose_mtp != 0)
+                @min(d_req, self.v191_prose_mtp_depth)
+            else
+                lanes_draft.hybridMtpDepthCap(n, d_req, mtp_ladder_raw);
             ds[i] = d;
             counts[i] = @min(cap_d, mtp.max_chain);
             positions[i] = h_it.position;
@@ -3550,16 +4684,29 @@ pub const DSpark16 = struct {
             outs[i] = &st.mtp_chain;
         }
 
-        try self.mtpOps().draftMany(
-            ds[0..n],
-            nexts[0..n],
-            rows[0..n],
-            counts[0..n],
-            positions[0..n],
-            sms[0..n],
-            stops[0..n],
-            outs[0..n],
-        );
+        if (n == 1 and self.v191_prose_mtp != 0) {
+            try self.mtpOps().draft(
+                ds[0],
+                nexts[0],
+                rows[0],
+                positions[0],
+                counts[0],
+                sms[0],
+                stops[0],
+                outs[0],
+            );
+        } else {
+            try self.mtpOps().draftMany(
+                ds[0..n],
+                nexts[0..n],
+                rows[0..n],
+                counts[0..n],
+                positions[0..n],
+                sms[0..n],
+                stops[0..n],
+                outs[0..n],
+            );
+        }
 
         for (holds, 0..) |h_it, i| {
             const st = states[i];
@@ -3572,6 +4719,15 @@ pub const DSpark16 = struct {
                 h_it.pending,
                 req_depths[i],
             );
+            if (n == 1 and self.v191_prose_mtp != 0) {
+                self.stats.mtp_solo_rounds += 1;
+                if (self.v191_prose_mtp_hard) {
+                    const kd: usize = @min(@as(usize, pk.held_depth), @as(usize, pk.chosen_m -| 1));
+                    @memset(st.held_probs[0..kd], 1.0);
+                    @memset(st.held_probs[kd..pk.held_depth], 0.0);
+                }
+                if (pk.chosen_m < self.stats.chosen_m_hist.len) self.stats.chosen_m_hist[pk.chosen_m] += 1;
+            }
             st.held_depth = pk.held_depth;
             st.chosen_m = pk.chosen_m;
             st.sync.onFinishMtp();
@@ -3596,14 +4752,50 @@ pub const DSpark16 = struct {
         holds: []const lanes.drafter.Hold,
     ) !void {
         for (absorbs) |it| {
-            if (!it.prompt) if (self.stats.last.fetchRemove(it.stream)) |asked| {
-                const depth = @min(asked.value, 15);
-                self.stats.asked[depth] += 1;
-                self.stats.kept[depth] += (if (it.rows) |r| r.len else it.features.rows) -| 1;
-            };
+            if (!it.prompt) {
+                const kept_d: usize = (if (it.rows) |r| r.len else it.features.rows) -| 1;
+                if (self.stats.last.fetchRemove(it.stream)) |asked| {
+                    const depth = @min(asked.value, max_depth);
+                    self.stats.asked[depth] += 1;
+                    self.stats.kept[depth] += kept_d;
+                }
+                if (self.v191_prose_mtp != 0 and absorbs.len == 1) {
+                    if (self.streams.getPtr(it.stream)) |st| {
+                        if (!st.use_mtp_solo) {
+                            st.solo_dspark_rounds += 1;
+                            st.solo_dspark_kept_sum += kept_d;
+                            st.solo_ema_kept = 0.65 * st.solo_ema_kept + 0.35 * @as(f64, @floatFromInt(kept_d));
+                        }
+                    }
+                }
+            }
         }
         for (holds) |it| {
             self.stats.last.put(self.gpa, it.stream, it.depth) catch {};
+        }
+
+        // V19.1 Native 248K MTP Solo Prose Hybrid Router (`TF_THOR_V191_PROSE_MTP=1|2|3`, default OFF):
+        if (self.v191_prose_mtp != 0 and holds.len == 1 and self.streams.count() == 1 and self.mtp_head != null and self.mtp_glue != null) {
+            if (self.streams.getPtr(holds[0].stream)) |st| {
+                const long_gen = holds[0].stream.max_new >= 128;
+                if (long_gen and !st.use_mtp_solo) {
+                    if (allowSoloProseMtpLatch(
+                        self.v191_prose_mtp,
+                        self.v191_prose_mtp_warm_guard,
+                        st.sink_pins_valid,
+                        st.specialist_idx,
+                        st.solo_dspark_rounds,
+                        self.v191_prose_mtp_min_rounds,
+                        st.solo_dspark_kept_sum,
+                        self.v191_prose_mtp_ema,
+                    )) {
+                        st.use_mtp_solo = true;
+                    }
+                }
+                if (st.use_mtp_solo) {
+                    if (try self.draftRoundMtp(absorbs, holds)) return;
+                }
+            }
         }
 
         const route = planRoundDispatch(
@@ -3622,6 +4814,15 @@ pub const DSpark16 = struct {
                 try self.absorbBatch(bk, absorbs);
             } else {
                 for (absorbs) |it| try self.absorbOne(it);
+            }
+            // V19.1 SoloHoldGraph (`TF_THOR_V191_SOLO_HOLD_GRAPH=1`): route single-specialist B=1 through CUDA-graphed holdBatch(1)
+            if (self.v191_solo_hold_graph and holds.len == 1) {
+                if (self.streams.getPtr(holds[0].stream)) |st| {
+                    if (st.specialist_idx == 0) {
+                        try self.holdBatch(bk, holds);
+                        return;
+                    }
+                }
             }
             const Runner = struct {
                 s: *DSpark16,
@@ -3656,28 +4857,30 @@ pub const DSpark16 = struct {
 
     fn factsFn(p: *anyopaque) lanes.drafter.Facts {
         const s = of(p);
-        const default_prior = [_]f64{ 0.88, 0.80, 0.74, 0.69, 0.64, 0.59, 0.55, 0.50, 0.46, 0.42, 0.39, 0.36, 0.33, 0.30, 0.28 };
+        const default_prior_16 = [_]f64{ 0.88, 0.80, 0.74, 0.69, 0.64, 0.59, 0.55, 0.50, 0.46, 0.42, 0.39, 0.36, 0.33, 0.30, 0.28 };
+        const default_prior_24 = [_]f64{ 0.88, 0.80, 0.74, 0.69, 0.64, 0.59, 0.55, 0.50, 0.46, 0.42, 0.39, 0.36, 0.33, 0.30, 0.28, 0.26, 0.24, 0.22, 0.20, 0.19, 0.18, 0.17, 0.16 };
+        const eff_depth: u32 = @min(s.v19_max_depth, s.cfg.block_size -| 1);
         const is_batched = s.mode != .legacy_dspark;
         const ladder: [6]u32 = switch (s.mode) {
-            .legacy_dspark => .{ 15, 7, 5, 3, 3, 2 },
-            .hybrid_mtp => .{ 15, 7, 3, 3, 3, s.c64_depth },
-            .batched_dspark => .{ 15, 7, 5, 4, 4, s.c64_depth },
+            .legacy_dspark => .{ eff_depth, 7, 5, 3, 3, 2 },
+            .hybrid_mtp => .{ eff_depth, 7, 3, 3, 3, s.c64_depth },
+            .batched_dspark => .{ eff_depth, 7, 5, 4, 4, s.c64_depth },
         };
-        const stream_bytes = s.streamKvBytes() + if (s.mtp_head != null) s.mtpLeanStreamBytes() else 0;
+        const stream_bytes = s.streamKvBytes() + if (s.mtp_head != null and s.mode == .hybrid_mtp) s.mtpLeanStreamBytes() else 0;
         return .{
             .draft_kv = .{ .bytes = stream_bytes, .dtype = .bf16, .scope = .stream },
             .fixed_block = true,
-            .depth = @min(max_depth, s.cfg.block_size -| 1),
-            .step_ms = s.draft_ms / @as(f64, @floatFromInt(max_depth)),
-            .prior = &default_prior,
+            .depth = eff_depth,
+            .step_ms = s.draft_ms / @as(f64, @floatFromInt(@max(@as(u32, 1), eff_depth))),
+            .prior = if (eff_depth > 15) &default_prior_24 else &default_prior_16,
             .plain_guard = true,
             .batched = is_batched,
             .stream_bytes = stream_bytes,
             .window_costs = s.costs[0..s.n_costs],
             .lane_costs = s.costs[0..s.n_costs],
-            .chances = s.conf_m_mode != 0,
+            .chances = s.conf_m_mode != 0 or s.v191_conf_hard_m != 0 or s.v191_prose_mtp != 0,
             .confidence_floor = null,
-            .slack = max_depth,
+            .slack = eff_depth,
             .copy_first = true,
             .prefill_warm_last_row = true,
             .shared_depth_ladder = ladder,
@@ -3689,20 +4892,34 @@ pub const DSpark16 = struct {
         const self = of(p);
         const gop = try self.streams.getOrPut(self.gpa, s);
         if (gop.found_existing) self.freeStreamState(gop.value_ptr, true);
-        if (shouldSkipMediaSingleTokenAbsorb(dsparkMediaFastEnabled(), true, s.images.len != 0, s.max_new)) {
+        if (shouldSkipPromptSingleTokenAbsorb(dsparkMediaFastEnabled(), v18DsparkLazyPrefillEnabled(), true, s.images.len != 0, s.max_new)) {
             gop.value_ptr.* = .{
                 .kv_ring = .{ .d = self.d, .ptr = 0, .len = 0, .borrowed = true },
             };
             return;
         }
+        const spec_domain: PoolDomain = if (self.v19_force_domain) |fd|
+            fd
+        else if (self.v19_dspark24)
+            classifyPromptIds(s.prompt())
+        else
+            .deep;
+        const spec_idx: u8 = blk: {
+            const idx = @intFromEnum(spec_domain);
+            if (idx >= 1 and idx <= 3 and self.pool_extra[idx - 1] != null) break :blk idx;
+            break :blk 0;
+        };
         gop.value_ptr.* = .{
             .kv_ring = try self.acquireKvRing(),
+            .specialist_idx = spec_idx,
         };
         errdefer {
             self.freeStreamState(gop.value_ptr, false);
             _ = self.streams.remove(s);
         }
-        try gop.value_ptr.kv_ring.fill8(0, self.stream.handle);
+        if (!self.v191_lazy_kv_zero) {
+            try gop.value_ptr.kv_ring.fill8(0, self.stream.handle);
+        }
         if (self.mtp_head != null) {
             gop.value_ptr.mtp_last_h = try cuda.DeviceBuffer.alloc(self.d, wt.wide * 2);
         }
@@ -3711,12 +4928,19 @@ pub const DSpark16 = struct {
     fn absorbFn(p: *anyopaque, items: []const lanes.drafter.Absorb) anyerror!void {
         const self = of(p);
         const media_fast = dsparkMediaFastEnabled();
+        const lazy_prefill = v18DsparkLazyPrefillEnabled();
         var filtered_buf: [batch_max_lanes]lanes.drafter.Absorb = undefined;
         var active: []const lanes.drafter.Absorb = items;
-        if (media_fast and items.len > 0) {
+        if ((media_fast or lazy_prefill) and items.len > 0) {
+            const mtp_ready = self.mtp_head != null and self.mtp_glue != null and self.streams.count() >= 2;
             var skip_count: usize = 0;
             for (items) |it| {
-                if (shouldSkipMediaSingleTokenAbsorb(true, it.prompt, it.stream.images.len != 0, it.stream.max_new)) {
+                const total_it: usize = if (it.rows) |r| r.len else it.features.rows;
+                const mtp_needs_chunk = mtp_ready and it.follow.len > 0 and it.start + it.follow.len <= self.mtp_prefill_max;
+                const needs_sink_pins = self.v19_dspark24 and self.cfg.photon_sink_pins > 0 and it.start < self.cfg.photon_sink_pins;
+                const skip_it = shouldSkipPromptSingleTokenAbsorb(media_fast, lazy_prefill, it.prompt, it.stream.images.len != 0, it.stream.max_new) or
+                    (!mtp_needs_chunk and !needs_sink_pins and shouldSkipOutOfSwaPromptChunk(lazy_prefill, it.prompt, it.rows != null, it.start, total_it, it.stream.prompt().len));
+                if (skip_it) {
                     skip_count += 1;
                 }
             }
@@ -3724,7 +4948,12 @@ pub const DSpark16 = struct {
             if (skip_count > 0 and items.len <= batch_max_lanes) {
                 var kept_n: usize = 0;
                 for (items) |it| {
-                    if (!shouldSkipMediaSingleTokenAbsorb(true, it.prompt, it.stream.images.len != 0, it.stream.max_new)) {
+                    const total_it: usize = if (it.rows) |r| r.len else it.features.rows;
+                    const mtp_needs_chunk = mtp_ready and it.follow.len > 0 and it.start + it.follow.len <= self.mtp_prefill_max;
+                    const needs_sink_pins = self.v19_dspark24 and self.cfg.photon_sink_pins > 0 and it.start < self.cfg.photon_sink_pins;
+                    const skip_it = shouldSkipPromptSingleTokenAbsorb(media_fast, lazy_prefill, it.prompt, it.stream.images.len != 0, it.stream.max_new) or
+                        (!mtp_needs_chunk and !needs_sink_pins and shouldSkipOutOfSwaPromptChunk(lazy_prefill, it.prompt, it.rows != null, it.start, total_it, it.stream.prompt().len));
+                    if (!skip_it) {
                         filtered_buf[kept_n] = it;
                         kept_n += 1;
                     }
@@ -3737,7 +4966,7 @@ pub const DSpark16 = struct {
             if (!it.prompt) {
                 all_prompt = false;
                 if (self.stats.last.fetchRemove(it.stream)) |asked| {
-                    const depth = @min(asked.value, 15);
+                    const depth = @min(asked.value, max_depth);
                     self.stats.asked[depth] += 1;
                     self.stats.kept[depth] += (if (it.rows) |r| r.len else it.features.rows) -| 1;
                 }
@@ -3756,7 +4985,8 @@ pub const DSpark16 = struct {
             const it0 = active[0];
             const total0: usize = if (it0.rows) |r| r.len else it0.features.rows;
             const eff0 = effectiveAbsorbRows(total0, it0.rows != null);
-            if (shouldUseMediaBatchAbsorb(media_fast, self.bk != null, it0.prompt, it0.stream.images.len != 0, it0.stream.max_new, eff0)) {
+            const solo_spec_or_sink = self.v19_dspark24 and (self.cfg.photon_sink_pins > 0 or (if (self.streams.getPtr(it0.stream)) |st0| st0.specialist_idx != 0 else false));
+            if (!solo_spec_or_sink and shouldUseSoloPromptBatchAbsorb(media_fast, lazy_prefill, self.bk != null, it0.prompt, it0.stream.images.len != 0, it0.stream.max_new, eff0)) {
                 dispatch = .batched_dspark;
             }
         }
@@ -3777,9 +5007,13 @@ pub const DSpark16 = struct {
                                     // Warm MTP KV cache during prefill only when >= 2 streams are active and prompt <= mtp_prefill_max
                                     // (0.0 ms & 0 B overhead on solo B=1 and long 32K prefill!).
                                     var mtp_warmed = false;
-                                    if (it.follow.len > 0 and self.streams.count() >= 2 and it.start + it.follow.len <= self.mtp_prefill_max) {
+                                    const warm_multi = self.streams.count() >= 2 and it.start + it.follow.len <= self.mtp_prefill_max;
+                                    const warm_solo_prose = self.v191_prose_mtp != 0 and self.streams.count() == 1 and
+                                        it.stream.max_new >= 128 and it.start + it.follow.len <= 512 and
+                                        (!self.v191_prose_mtp_warm_guard or self.v191_prose_mtp == 2 or st.sink_pins_valid);
+                                    if (it.follow.len > 0 and (warm_multi or warm_solo_prose)) {
                                         const d = try self.ensureMtpDraft(st);
-                                        if (d.len == it.start and d.len + it.follow.len <= d.cap) {
+                                        if ((d.len == it.start or (warm_solo_prose and d.len == 0)) and d.len + it.follow.len <= d.cap) {
                                             try self.mtpOps().forwardHead(d, it.follow, norm.buffer + norm.byte_offset, false);
                                             mtp_warmed = true;
                                         }
@@ -3814,9 +5048,13 @@ pub const DSpark16 = struct {
                     st.mtp_last_valid = true;
                 }
                 var mtp_warmed = false;
-                if (it.follow.len > 0 and self.streams.count() >= 2 and it.start + it.follow.len <= self.mtp_prefill_max) {
+                const warm_multi = self.streams.count() >= 2 and it.start + it.follow.len <= self.mtp_prefill_max;
+                const warm_solo_prose = self.v191_prose_mtp != 0 and self.streams.count() == 1 and
+                    it.stream.max_new >= 128 and it.start + it.follow.len <= 512 and
+                    (!self.v191_prose_mtp_warm_guard or self.v191_prose_mtp == 2 or st.sink_pins_valid);
+                if (it.follow.len > 0 and (warm_multi or warm_solo_prose)) {
                     const d = try self.ensureMtpDraft(st);
-                    if (d.len == it.start and d.len + it.follow.len <= d.cap) {
+                    if ((d.len == it.start or (warm_solo_prose and d.len == 0)) and d.len + it.follow.len <= d.cap) {
                         if (it.follow.len <= mtp.piece_rows) {
                             m_ds[nm] = d;
                             m_nexts[nm] = it.follow;
@@ -3893,6 +5131,14 @@ pub const DSpark16 = struct {
                 depth, asked, @as(f64, @floatFromInt(kept)) / @as(f64, @floatFromInt(asked)),
             });
         }
+        if (self.v191_conf_hard_m != 0 or self.v191_prose_mtp != 0) {
+            for (self.stats.chosen_m_hist, 0..) |cnt, m| {
+                if (cnt != 0) std.log.info("flashnext(v191): chosen verify M={d}: {d} rounds", .{ m, cnt });
+            }
+            if (self.stats.mtp_solo_rounds > 0) {
+                std.log.info("flashnext(v191): solo native 248K MTP rounds: {d}", .{self.stats.mtp_solo_rounds});
+            }
+        }
         if (self.kv_ring_pool.items.len > 0) {
             cuda.completion.drain(self.d, self.stream, "flashnext(dspark16): kv_ring_pool close did not drain");
         }
@@ -3902,10 +5148,17 @@ pub const DSpark16 = struct {
         self.flushKvRingPool();
         self.kv_ring_pool.deinit(self.gpa);
         self.stats.last.deinit(self.gpa);
+        self.clearHoldGraphs();
         if (self.batch_scratch) |*bs| bs.free();
         if (self.mx8) |*mx| mx.deinit();
         if (self.mtp_glue) |*g| g.deinit();
         if (self.mtp_head) |h| h.deinit();
+        for (&self.pool_extra) |*slot| {
+            if (slot.*) |*b| {
+                b.free();
+                slot.* = null;
+            }
+        }
         self.scratch.free();
         if (self.has_engram56) {
             for (&self.eng_tables) |*t| t.free();
@@ -3957,6 +5210,291 @@ fn readStScalarF32(sf: *const core.safetensors.File, name: []const u8, default: 
     return default;
 }
 
+/// Exact byte-equality comparison between two safetensors files (`st_same()` from ALDRISE `q4_weight_loader.cpp`).
+pub fn stSame(a: *const core.safetensors.File, b: *const core.safetensors.File, name: []const u8) bool {
+    const ta = a.get(name) orelse return false;
+    const tb = b.get(name) orelse return false;
+    if (ta.bytes.len != tb.bytes.len) return false;
+    return std.mem.eql(u8, ta.bytes, tb.bytes);
+}
+
+fn q3Same(a: *const Q3Parsed, b: *const Q3Parsed, name: []const u8) bool {
+    const ta = a.find(name) orelse return false;
+    const tb = b.find(name) orelse return false;
+    if (ta.ws2 != tb.ws2 or ta.q3.len != tb.q3.len or ta.s3.len != tb.s3.len) return false;
+    return std.mem.eql(u8, ta.q3, tb.q3) and std.mem.eql(u8, ta.s3, tb.s3);
+}
+
+fn borrowBuf(b: cuda.DeviceBuffer) cuda.DeviceBuffer {
+    var out = b;
+    out.borrowed = true;
+    return out;
+}
+
+fn borrowQ3(w: Q3Weight) Q3Weight {
+    return .{ .q3 = borrowBuf(w.q3), .s3 = borrowBuf(w.s3), .ws2 = w.ws2 };
+}
+
+fn uploadOrAliasSt(
+    d: *const cuda.Driver,
+    sf: *const core.safetensors.File,
+    base_sf: *const core.safetensors.File,
+    base_buf: cuda.DeviceBuffer,
+    name: []const u8,
+    owned_bytes: *usize,
+    aliased_bytes: *usize,
+) !cuda.DeviceBuffer {
+    if (stSame(sf, base_sf, name)) {
+        aliased_bytes.* += base_buf.len;
+        return borrowBuf(base_buf);
+    }
+    const buf = try uploadStTensor(d, sf, name);
+    owned_bytes.* += buf.len;
+    return buf;
+}
+
+fn uploadOrAliasQ3(
+    d: *const cuda.Driver,
+    q3p: *const Q3Parsed,
+    base_q3p: *const Q3Parsed,
+    base_w: Q3Weight,
+    name: []const u8,
+    owned_bytes: *usize,
+    aliased_bytes: *usize,
+) !Q3Weight {
+    if (q3Same(q3p, base_q3p, name)) {
+        aliased_bytes.* += base_w.q3.len + base_w.s3.len;
+        return borrowQ3(base_w);
+    }
+    const w = try uploadQ3Tensor(d, q3p, name);
+    owned_bytes.* += w.q3.len + w.s3.len;
+    return w;
+}
+
+/// Load one extra DSpark-24 specialist (`think`, `webpy`, `go`) with zero-copy `st_same()` WideEngram-56 aliasing!
+fn loadSpecialistBundle(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    d: *const cuda.Driver,
+    domain: PoolDomain,
+    spec_dir: []const u8,
+    base: *const DSpark16,
+    base_sf: *const core.safetensors.File,
+    base_q3p: *const Q3Parsed,
+    base_sub_raw: []const u8,
+) !SpecialistBundle {
+    const cfg_bytes = try readWholeFile(gpa, io, spec_dir, "config.json", 1 << 20);
+    defer gpa.free(cfg_bytes);
+    const cfg = try parseConfigJson(gpa, cfg_bytes);
+    if (cfg.num_layers != base.cfg.num_layers or cfg.draft_vocab_size != base.cfg.draft_vocab_size or cfg.hidden_size != base.cfg.hidden_size) {
+        return error.IncompatibleSpecialist;
+    }
+
+    const q3_raw = try readWholeFile(gpa, io, spec_dir, "q4_dspark16_3bit_had32.bin", 512 << 20);
+    defer gpa.free(q3_raw);
+    var q3p = try parseQ3Bytes(gpa, q3_raw);
+    defer q3p.deinit(gpa);
+
+    const mk8_raw = try readWholeFile(gpa, io, spec_dir, "q4_dspark16_markov_int8.bin", 64 << 20);
+    defer gpa.free(mk8_raw);
+    const mk8 = try parseMk8Bytes(mk8_raw);
+
+    const vocab_name = vocabFileNameFor(gpa, io, spec_dir, cfg.draft_vocab_size) orelse return error.MissingDsparkSubVocab;
+    const sub_raw = try readWholeFile(gpa, io, spec_dir, vocab_name, 4 << 20);
+    defer gpa.free(sub_raw);
+    _ = try parseSubVocabBytes(sub_raw);
+
+    const st_path = try std.fs.path.join(gpa, &.{ spec_dir, "model.safetensors" });
+    defer gpa.free(st_path);
+    var sf = try core.safetensors.File.open(gpa, io, st_path);
+    defer sf.closeCopied(io);
+
+    var owned_b: usize = 0;
+    var alias_b: usize = 0;
+
+    var fc = try uploadOrAliasQ3(d, &q3p, base_q3p, base.fc, "fc.weight", &owned_b, &alias_b);
+    errdefer fc.free();
+    var fc_hc4: ?Q3Weight = if (q3p.find("fc_hc4.weight") != null) blk: {
+        if (base.fc_hc4) |bh| {
+            break :blk try uploadOrAliasQ3(d, &q3p, base_q3p, bh, "fc_hc4.weight", &owned_b, &alias_b);
+        }
+        const hw = try uploadQ3Tensor(d, &q3p, "fc_hc4.weight");
+        owned_b += hw.q3.len + hw.s3.len;
+        break :blk hw;
+    } else null;
+    errdefer if (fc_hc4) |*h| h.free();
+    var lm_head = try uploadOrAliasQ3(d, &q3p, base_q3p, base.lm_head, "lm_head.weight", &owned_b, &alias_b);
+    errdefer lm_head.free();
+
+    var layers: [max_layers]LayerWeights = undefined;
+    var n_loaded: usize = 0;
+    errdefer for (0..n_loaded) |i| layers[i].free();
+
+    var name_buf: [128]u8 = undefined;
+    for (0..cfg.num_layers) |dl| {
+        const bly = &base.layers[dl];
+        var w_qkv = try uploadOrAliasQ3(d, &q3p, base_q3p, bly.w_qkv, try std.fmt.bufPrint(&name_buf, "layers.{d}.self_attn.qkv_proj.weight", .{dl}), &owned_b, &alias_b);
+        errdefer w_qkv.free();
+        var w_o = try uploadOrAliasQ3(d, &q3p, base_q3p, bly.w_o, try std.fmt.bufPrint(&name_buf, "layers.{d}.self_attn.o_proj.weight", .{dl}), &owned_b, &alias_b);
+        errdefer w_o.free();
+        var w_dn = try uploadOrAliasQ3(d, &q3p, base_q3p, bly.w_dn, try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp.down_proj.weight", .{dl}), &owned_b, &alias_b);
+        errdefer w_dn.free();
+
+        const g_name = try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp.gate_proj.weight", .{dl});
+        var u_buf: [128]u8 = undefined;
+        const u_name = try std.fmt.bufPrint(&u_buf, "layers.{d}.mlp.up_proj.weight", .{dl});
+        const tg = q3p.find(g_name) orelse return error.MissingDsparkQ3Tensor;
+        const tu = q3p.find(u_name) orelse return error.MissingDsparkQ3Tensor;
+        var w_gu_q3: cuda.DeviceBuffer = undefined;
+        var w_gu_s3: cuda.DeviceBuffer = undefined;
+        if (q3Same(&q3p, base_q3p, g_name) and q3Same(&q3p, base_q3p, u_name)) {
+            w_gu_q3 = borrowBuf(bly.w_gu_q3);
+            w_gu_s3 = borrowBuf(bly.w_gu_s3);
+            alias_b += bly.w_gu_q3.len + bly.w_gu_s3.len;
+        } else {
+            w_gu_q3 = try cuda.DeviceBuffer.alloc(d, tg.q3.len + tu.q3.len);
+            errdefer w_gu_q3.free();
+            try w_gu_q3.upload(0, tg.q3);
+            try w_gu_q3.upload(tg.q3.len, tu.q3);
+            w_gu_s3 = try cuda.DeviceBuffer.alloc(d, tg.s3.len + tu.s3.len);
+            errdefer w_gu_s3.free();
+            try w_gu_s3.upload(0, tg.s3);
+            try w_gu_s3.upload(tg.s3.len, tu.s3);
+            owned_b += w_gu_q3.len + w_gu_s3.len;
+        }
+        errdefer w_gu_q3.free();
+        errdefer w_gu_s3.free();
+
+        var input_ln_w = try uploadOrAliasSt(d, &sf, base_sf, bly.input_ln_w, try std.fmt.bufPrint(&name_buf, "layers.{d}.input_layernorm.weight", .{dl}), &owned_b, &alias_b);
+        errdefer input_ln_w.free();
+        var post_attn_ln_w = try uploadOrAliasSt(d, &sf, base_sf, bly.post_attn_ln_w, try std.fmt.bufPrint(&name_buf, "layers.{d}.post_attention_layernorm.weight", .{dl}), &owned_b, &alias_b);
+        errdefer post_attn_ln_w.free();
+        var q_norm_w = try uploadOrAliasSt(d, &sf, base_sf, bly.q_norm_w, try std.fmt.bufPrint(&name_buf, "layers.{d}.self_attn.q_norm.weight", .{dl}), &owned_b, &alias_b);
+        errdefer q_norm_w.free();
+        var k_norm_w = try uploadOrAliasSt(d, &sf, base_sf, bly.k_norm_w, try std.fmt.bufPrint(&name_buf, "layers.{d}.self_attn.k_norm.weight", .{dl}), &owned_b, &alias_b);
+        errdefer k_norm_w.free();
+        var attn_conv_base = try uploadOrAliasSt(d, &sf, base_sf, bly.attn_conv_base, try std.fmt.bufPrint(&name_buf, "layers.{d}.attention_conv.base_kernel", .{dl}), &owned_b, &alias_b);
+        errdefer attn_conv_base.free();
+        var attn_conv_proj = try uploadOrAliasSt(d, &sf, base_sf, bly.attn_conv_proj, try std.fmt.bufPrint(&name_buf, "layers.{d}.attention_conv.kernel_projection.weight", .{dl}), &owned_b, &alias_b);
+        errdefer attn_conv_proj.free();
+        var mlp_conv_base = try uploadOrAliasSt(d, &sf, base_sf, bly.mlp_conv_base, try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp_conv.base_kernel", .{dl}), &owned_b, &alias_b);
+        errdefer mlp_conv_base.free();
+        const mlp_conv_proj = try uploadOrAliasSt(d, &sf, base_sf, bly.mlp_conv_proj, try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp_conv.kernel_projection.weight", .{dl}), &owned_b, &alias_b);
+
+        layers[dl] = .{
+            .w_qkv = w_qkv,
+            .w_o = w_o,
+            .w_gu_q3 = w_gu_q3,
+            .w_gu_s3 = w_gu_s3,
+            .w_gu_ws2 = .{ tg.ws2, tu.ws2 },
+            .w_dn = w_dn,
+            .input_ln_w = input_ln_w,
+            .post_attn_ln_w = post_attn_ln_w,
+            .q_norm_w = q_norm_w,
+            .k_norm_w = k_norm_w,
+            .attn_conv_base = attn_conv_base,
+            .attn_conv_proj = attn_conv_proj,
+            .mlp_conv_base = mlp_conv_base,
+            .mlp_conv_proj = mlp_conv_proj,
+        };
+        n_loaded += 1;
+    }
+
+    var hidden_norm_w = try uploadOrAliasSt(d, &sf, base_sf, base.hidden_norm_w, "hidden_norm.weight", &owned_b, &alias_b);
+    errdefer hidden_norm_w.free();
+    var norm_w = try uploadOrAliasSt(d, &sf, base_sf, base.norm_w, "norm.weight", &owned_b, &alias_b);
+    errdefer norm_w.free();
+    var sel_hidden_proj = try uploadOrAliasSt(d, &sf, base_sf, base.sel_hidden_proj, "sel_hidden_proj.weight", &owned_b, &alias_b);
+    errdefer sel_hidden_proj.free();
+    var sel_pred_cb = try uploadOrAliasSt(d, &sf, base_sf, base.sel_pred_cb, "sel_pred_cb.weight", &owned_b, &alias_b);
+    errdefer sel_pred_cb.free();
+    var sel_succ_i8 = try cuda.DeviceBuffer.fromHost(d, mk8.q8);
+    errdefer sel_succ_i8.free();
+    owned_b += sel_succ_i8.len;
+    var sel_succ_sc = try cuda.DeviceBuffer.fromHost(d, mk8.scales);
+    errdefer sel_succ_sc.free();
+    owned_b += sel_succ_sc.len;
+    var d_sub_ids: cuda.DeviceBuffer = undefined;
+    if (std.mem.eql(u8, sub_raw, base_sub_raw)) {
+        d_sub_ids = borrowBuf(base.d_sub_ids);
+        alias_b += base.d_sub_ids.len;
+    } else {
+        d_sub_ids = try cuda.DeviceBuffer.fromHost(d, sub_raw);
+        owned_b += d_sub_ids.len;
+    }
+    errdefer d_sub_ids.free();
+
+    const eng_names = [_][]const u8{
+        "engram.e3_0.weight", "engram.e3_1.weight", "engram.e4_0.weight", "engram.e4_1.weight",
+        "engram.e5_0.weight", "engram.e5_1.weight", "engram.e6_0.weight", "engram.e6_1.weight",
+    };
+    const has_engram56 = sf.get(eng_names[0]) != null and sf.get("engram.q_proj.weight") != null;
+    var eng_tables: [8]cuda.DeviceBuffer = undefined;
+    var eng_loaded: usize = 0;
+    errdefer for (0..eng_loaded) |i| eng_tables[i].free();
+    var eng_q_proj: cuda.DeviceBuffer = undefined;
+    var eng_q_proj_56: cuda.DeviceBuffer = undefined;
+    var eng_k_proj: cuda.DeviceBuffer = undefined;
+    var eng_k_proj_56: cuda.DeviceBuffer = undefined;
+    var eng_q_ok = false;
+    var eng_q56_ok = false;
+    var eng_k_ok = false;
+    errdefer {
+        if (eng_k_ok) eng_k_proj.free();
+        if (eng_q56_ok) eng_q_proj_56.free();
+        if (eng_q_ok) eng_q_proj.free();
+    }
+    if (has_engram56) {
+        for (eng_names, 0..) |ename, i| {
+            eng_tables[i] = if (base.has_engram56)
+                try uploadOrAliasSt(d, &sf, base_sf, base.eng_tables[i], ename, &owned_b, &alias_b)
+            else blk: {
+                const tb = try uploadStTensor(d, &sf, ename);
+                owned_b += tb.len;
+                break :blk tb;
+            };
+            eng_loaded += 1;
+        }
+        eng_q_proj = if (base.has_engram56) try uploadOrAliasSt(d, &sf, base_sf, base.eng_q_proj, "engram.q_proj.weight", &owned_b, &alias_b) else try uploadStTensor(d, &sf, "engram.q_proj.weight");
+        eng_q_ok = true;
+        eng_q_proj_56 = if (base.has_engram56) try uploadOrAliasSt(d, &sf, base_sf, base.eng_q_proj_56, "engram.q_proj_56.weight", &owned_b, &alias_b) else try uploadStTensor(d, &sf, "engram.q_proj_56.weight");
+        eng_q56_ok = true;
+        eng_k_proj = if (base.has_engram56) try uploadOrAliasSt(d, &sf, base_sf, base.eng_k_proj, "engram.k_proj.weight", &owned_b, &alias_b) else try uploadStTensor(d, &sf, "engram.k_proj.weight");
+        eng_k_ok = true;
+        eng_k_proj_56 = if (base.has_engram56) try uploadOrAliasSt(d, &sf, base_sf, base.eng_k_proj_56, "engram.k_proj_56.weight", &owned_b, &alias_b) else try uploadStTensor(d, &sf, "engram.k_proj_56.weight");
+    }
+
+    return .{
+        .domain = domain,
+        .fc = fc,
+        .fc_hc4 = fc_hc4,
+        .lm_head = lm_head,
+        .layers = layers,
+        .n_layers_loaded = n_loaded,
+        .hidden_norm_w = hidden_norm_w,
+        .norm_w = norm_w,
+        .sel_hidden_proj = sel_hidden_proj,
+        .sel_pred_cb = sel_pred_cb,
+        .sel_succ_i8 = sel_succ_i8,
+        .sel_succ_sc = sel_succ_sc,
+        .d_sub_ids = d_sub_ids,
+        .has_engram56 = has_engram56,
+        .eng_tables = eng_tables,
+        .eng_q_proj = eng_q_proj,
+        .eng_q_proj_56 = eng_q_proj_56,
+        .eng_k_proj = eng_k_proj,
+        .eng_k_proj_56 = eng_k_proj_56,
+        .eng_gate_scale = readStScalarF32(&sf, "engram.gate_scale", 1.0),
+        .eng_gate_bias = readStScalarF32(&sf, "engram.gate_bias", 0.0),
+        .eng_gate_scale_56 = readStScalarF32(&sf, "engram.gate_scale_56", 1.0),
+        .eng_gate_bias_56 = readStScalarF32(&sf, "engram.gate_bias_56", 0.0),
+        .photon_sink_pins = cfg.photon_sink_pins,
+        .mk_vocab = mk8.header.vocab_size,
+        .owned_bytes = owned_b,
+        .aliased_bytes = alias_b,
+    };
+}
+
 pub fn open(
     comptime Opened: type,
     gpa: std.mem.Allocator,
@@ -3964,11 +5502,34 @@ pub fn open(
     engine: *prompt.Engine,
     stream: cuda.Stream,
     ring_rows: usize,
-    dir: []const u8,
+    dir_in: []const u8,
 ) !Opened {
     const model = engine.model();
     if (!model.table_dense) return error.UnsupportedDrafterFormat;
     const d: *const cuda.Driver = engine.driver;
+
+    const v19_dspark24 = v19Dspark24Enabled();
+    // If TF_THOR_V19_DSPARK24=1 and `--drafter` still points at legacy 32K dspark16_v3_q3,
+    // automatically upgrade to sibling `aldrise_q4_dspark24_v20_deep_98k_q3` under pool parent dir.
+    var upgraded_dir_buf: ?[]u8 = null;
+    defer if (upgraded_dir_buf) |b| gpa.free(b);
+    const pool_parent: ?[]const u8 = if (std.c.getenv(v19_pool_dir_env)) |v|
+        (if (std.mem.span(v).len > 0) std.mem.span(v) else null)
+    else
+        std.fs.path.dirname(dir_in);
+    const dir: []const u8 = blk: {
+        if (v19_dspark24 and !fileExists(gpa, io, dir_in, "vocab_q4_dspark_98304.bin")) {
+            if (pool_parent) |pp| {
+                const cand = try std.fs.path.join(gpa, &.{ pp, PoolDomain.deep.dirName() });
+                if (fileExists(gpa, io, cand, "vocab_q4_dspark_98304.bin") and fileExists(gpa, io, cand, "model.safetensors")) {
+                    upgraded_dir_buf = cand;
+                    break :blk cand;
+                }
+                gpa.free(cand);
+            }
+        }
+        break :blk dir_in;
+    };
 
     // 1. Parse config.json
     const cfg_bytes = try readWholeFile(gpa, io, dir, "config.json", 1 << 20);
@@ -3987,12 +5548,13 @@ pub fn open(
     var q3p = try parseQ3Bytes(gpa, q3_raw);
     defer q3p.deinit(gpa);
 
-    // 4. Load INT8 DP4A Markov weights (q4_dspark16_markov_int8.bin) + 32K subvocab
+    // 4. Load INT8 DP4A Markov weights (q4_dspark16_markov_int8.bin) + 32K/98K subvocab
     const mk8_raw = try readWholeFile(gpa, io, dir, "q4_dspark16_markov_int8.bin", 64 << 20);
     defer gpa.free(mk8_raw);
     const mk8 = try parseMk8Bytes(mk8_raw);
 
-    const sub_raw = try readWholeFile(gpa, io, dir, "vocab_q4_dspark_32768.bin", 4 << 20);
+    const vocab_fname = vocabFileNameFor(gpa, io, dir, cfg.draft_vocab_size) orelse return error.MissingDsparkSubVocab;
+    const sub_raw = try readWholeFile(gpa, io, dir, vocab_fname, 4 << 20);
     defer gpa.free(sub_raw);
     _ = try parseSubVocabBytes(sub_raw);
 
@@ -4129,7 +5691,11 @@ pub fn open(
     const uniform_min_b = parseUniformMinB(if (std.c.getenv("TF_THOR_V14_BATCHED_UNIFORM_B")) |v| std.mem.span(v) else null);
     const adaptive_depth = lanes.windows.AdaptiveDepthPolicy.fromEnv();
     const mx8_enabled = parseV15Mx8Enabled(if (std.c.getenv("TF_THOR_V15_DSPARK_MX8")) |v| std.mem.span(v) else null);
-    const mx8_min_m = parseV15Mx8MinM(if (std.c.getenv("TF_THOR_V15_DSPARK_MX8_MIN_M")) |v| std.mem.span(v) else null);
+    const v15_mx8_min_m = parseV15Mx8MinM(if (std.c.getenv("TF_THOR_V15_DSPARK_MX8_MIN_M")) |v| std.mem.span(v) else null);
+    const v18_drain_mx8_min_m = parseV18DrainMx8MinM(if (std.c.getenv(v18_dspark_drain_mx8_min_m_env)) |v| std.mem.span(v) else null);
+    const mx8_min_m = v18_drain_mx8_min_m orelse v15_mx8_min_m;
+    const v18_dyn_splits = v18DsparkDynSplitsEnabled();
+    const v18_hold_graph_enabled = v18DsparkHoldGraphEnabled();
     const mx8_autotune = parseV15Mx8Autotune(if (std.c.getenv("TF_THOR_V15_DSPARK_MX8_AUTOTUNE")) |v| std.mem.span(v) else null);
     const v165_mma_topk = parseV165Flag(if (std.c.getenv(v165_mma_topk_env)) |v| std.mem.span(v) else null);
     const kv_pool_enabled = parseV165Flag(if (std.c.getenv(v165_kv_pool_env)) |v| std.mem.span(v) else null);
@@ -4143,10 +5709,28 @@ pub fn open(
     const mtp_confidence = parseEnvF64("TF_THOR_V14_MTP_CONF", mtp.default_confidence);
     const mtp_prefill_max: usize = @intCast(parseEnvU32("TF_THOR_V14_MTP_PREFILL_MAX", 4096, 0, 65536));
 
-    // Phase 1A hybrid mode: load built-in Batched MTP head + native Glue so B >= mtp_min_b routes seamlessly.
+    const v191_conf_hard_m = parseV191ConfHardMode(if (std.c.getenv(v191_conf_hard_m_env)) |v| std.mem.span(v) else null);
+    const v191_conf_tau = @max(0.01, @min(0.95, parseEnvF64(v191_conf_tau_env, 0.18)));
+    const v191_conf_pcut = @max(0.0, @min(0.95, parseEnvF64(v191_conf_pcut_env, 0.0)));
+    const v191_conf_min_m = parseEnvU32(v191_conf_min_m_env, 4, 2, max_block);
+    const v191_draft_adapt = if (std.c.getenv(v191_draft_adapt_env)) |v| parseBoolEnv(std.mem.span(v)) else (v191_conf_hard_m != 0);
+    const v191_lazy_kv_zero = parseBoolEnv(if (std.c.getenv(v191_lazy_kv_zero_env)) |v| std.mem.span(v) else null) or
+        lanes.proposer.slot_sam.gateEnabled();
+    const v191_fix_sink = if (std.c.getenv(v191_fix_sink_env)) |v| parseBoolEnv(std.mem.span(v)) else (v191_conf_hard_m != 0 or v191_lazy_kv_zero);
+    const v191_batch_vocab32k = parseBoolEnv(if (std.c.getenv(v191_batch_vocab32k_env)) |v| std.mem.span(v) else null);
+    const v191_drain_conf_m = parseBoolEnv(if (std.c.getenv(v191_drain_conf_m_env)) |v| std.mem.span(v) else null);
+    const v191_solo_hold_graph = parseBoolEnv(if (std.c.getenv(v191_solo_hold_graph_env)) |v| std.mem.span(v) else null);
+    const v191_prose_mtp = parseV191ProseMtpMode(if (std.c.getenv(v191_prose_mtp_env)) |v| std.mem.span(v) else null);
+    const v191_prose_mtp_ema = @max(0.5, @min(5.0, parseEnvF64(v191_prose_mtp_ema_env, 1.25)));
+    const v191_prose_mtp_depth = parseEnvU32(v191_prose_mtp_depth_env, 5, 1, max_depth);
+    const v191_prose_mtp_hard = parseBoolEnv(if (std.c.getenv(v191_prose_mtp_hard_env)) |v| std.mem.span(v) else null);
+    const v191_prose_mtp_min_rounds = parseEnvU32(v191_prose_mtp_min_rounds_env, 8, 1, 64);
+    const v191_prose_mtp_warm_guard = parseBoolEnv(if (std.c.getenv(v191_prose_mtp_warm_guard_env)) |v| std.mem.span(v) else null);
+
+    // Phase 1A hybrid mode OR V19.1 Solo Prose 248K MTP router: load built-in MTP head + native Glue.
     var mtp_head: ?*mtp.Head = null;
     var mtp_glue: ?Glue = null;
-    if (mode == .hybrid_mtp and engine.collective == null) {
+    if ((mode == .hybrid_mtp or v191_prose_mtp != 0) and engine.collective == null) {
         if (mtp.Head.init(gpa, io, engine.driver, engine.stream, engine.model_dir, engine.widths)) |h| {
             if (engine.batch_k.native_lane.thor) |tl| {
                 @import("cuda_thor_lane.zig").attachMtp(gpa, io, tl, engine.driver, stream, h) catch |err| {
@@ -4192,6 +5776,8 @@ pub fn open(
         .mx8_autotune = mx8_autotune,
         .v165_mma_topk = v165_mma_topk,
         .kv_pool_enabled = kv_pool_enabled,
+        .v18_dyn_splits = v18_dyn_splits,
+        .v18_hold_graph_enabled = v18_hold_graph_enabled,
         .mtp_confidence = mtp_confidence,
         .mtp_prefill_max = mtp_prefill_max,
         .mtp_head = mtp_head,
@@ -4221,7 +5807,69 @@ pub fn open(
         .scratch = scratch,
         .conf_m_mode = confHorizonMode(),
         .pass2_unmask = pass2_u,
+        .v19_dspark24 = v19_dspark24,
+        .v19_shortlist_k = v19ShortlistK(v19_dspark24),
+        .v19_tree_m = v19TreeM(),
+        .v19_force_domain = PoolDomain.parseForce(if (std.c.getenv(v19_force_domain_env)) |v| std.mem.span(v) else null),
+        .v19_max_depth = if (v19_dspark24 and cfg.block_size > 16)
+            parseEnvU32(v19_max_depth_env, @min(max_depth, cfg.block_size -| 1), 1, max_depth)
+        else
+            @min(@as(u32, 15), cfg.block_size -| 1),
+        .mk_vocab = mk8.header.vocab_size,
+        .v191_conf_hard_m = v191_conf_hard_m,
+        .v191_conf_tau = v191_conf_tau,
+        .v191_conf_pcut = v191_conf_pcut,
+        .v191_conf_min_m = v191_conf_min_m,
+        .v191_draft_adapt = v191_draft_adapt,
+        .v191_fix_sink = v191_fix_sink,
+        .v191_lazy_kv_zero = v191_lazy_kv_zero,
+        .v191_batch_vocab32k = v191_batch_vocab32k,
+        .v191_drain_conf_m = v191_drain_conf_m,
+        .v191_solo_hold_graph = v191_solo_hold_graph,
+        .v191_prose_mtp = v191_prose_mtp,
+        .v191_prose_mtp_ema = v191_prose_mtp_ema,
+        .v191_prose_mtp_depth = v191_prose_mtp_depth,
+        .v191_prose_mtp_hard = v191_prose_mtp_hard,
+        .v191_prose_mtp_min_rounds = v191_prose_mtp_min_rounds,
+        .v191_prose_mtp_warm_guard = v191_prose_mtp_warm_guard,
     };
+
+    // V19 Lever A: load sibling DSpark-24 specialists (`think`, `webpy`, `go`) with `st_same()` zero-copy WideEngram-56 aliasing!
+    if (v19_dspark24) {
+        if (pool_parent) |pp| {
+            const extra_domains = [_]PoolDomain{ .think, .webpy, .go };
+            var total_pool_owned: usize = 0;
+            var total_pool_aliased: usize = 0;
+            var n_extra: usize = 0;
+            for (extra_domains, 0..) |dom, idx| {
+                const sdir = try std.fs.path.join(gpa, &.{ pp, dom.dirName() });
+                defer gpa.free(sdir);
+                if (std.mem.eql(u8, sdir, dir)) continue;
+                if (!fileExists(gpa, io, sdir, "model.safetensors") or !fileExists(gpa, io, sdir, "q4_dspark16_3bit_had32.bin")) continue;
+                if (loadSpecialistBundle(gpa, io, d, dom, sdir, self, &sf, &q3p, sub_raw)) |bundle| {
+                    total_pool_owned += bundle.owned_bytes;
+                    total_pool_aliased += bundle.aliased_bytes;
+                    self.pool_extra[idx] = bundle;
+                    n_extra += 1;
+                } else |err| {
+                    std.log.warn("flashnext(thor): V19 DSpark-24 specialist {s} skipped ({s})", .{ @tagName(dom), @errorName(err) });
+                }
+            }
+            if (n_extra > 0) {
+                std.log.info(
+                    "flashnext(thor): V19 DSpark-24 4-specialist pool ready (+{d} specialists: owned={d:.1} MiB, st_same aliased={d:.1} MiB WideEngram-56/shared, shortlist_k={d}, sink_pins={d}, tree_m={d})",
+                    .{
+                        n_extra,
+                        @as(f64, @floatFromInt(total_pool_owned)) / (1024.0 * 1024.0),
+                        @as(f64, @floatFromInt(total_pool_aliased)) / (1024.0 * 1024.0),
+                        self.v19_shortlist_k,
+                        cfg.photon_sink_pins,
+                        self.v19_tree_m,
+                    },
+                );
+            }
+        }
+    }
 
     // V15-C3: optional one-time load-time Q3 -> MXFP8 unpack + pre-warmed cuBLASLt tcgen05 engine.
     if (mx8_enabled) {
@@ -4275,6 +5923,12 @@ pub fn open(
         "flashnext(thor): Q4-DSpark-16 loaded ({d}L 3-bit Had-32, fc_hc4={}, WideEngram-56={}, INT8 DP4A Markov {d}x{d}, block={d}, conf_m={d}, 2pass={d}, v14_mode={s}, mtp_min_b={d}, mtp_ready={}, batch_k={}, dev_taps={}, c64_d={d}, uniform_b={d}, v15_mx8={}, v15_adaptive_d={}, v165_mma_topk={}, v165_kv_pool={})",
         .{ cfg.num_layers, fc_hc4 != null, has_engram56, mk8.header.vocab_size, mk8.header.rank, cfg.block_size, self.conf_m_mode, pass2_u, @tagName(mode), mtp_min_b, mtp_head != null, bk != null, taps.devReady(), c64_depth, uniform_min_b, self.mx8 != null, adaptive_depth.enabled, v165_mma_topk and (if (bk) |b| b.dp4a_score_topk_batch_v165 != null else false), kv_pool_enabled },
     );
+    if (v191_conf_hard_m != 0 or v191_batch_vocab32k or v191_prose_mtp != 0 or v191_solo_hold_graph or v191_drain_conf_m or v191_fix_sink or v191_lazy_kv_zero) {
+        std.log.info(
+            "flashnext(thor): V19.1 active (conf_hard_m={d}, tau={d:.2}, pcut={d:.2}, min_m={d}, draft_adapt={}, fix_sink={}, lazy_kv_zero={}, batch_v32k={}, drain_conf_m={}, solo_graph={}, prose_mtp={d}, mtp_ema={d:.2}, mtp_d={d}, mtp_hard={}, mtp_warm_guard={})",
+            .{ v191_conf_hard_m, v191_conf_tau, v191_conf_pcut, v191_conf_min_m, v191_draft_adapt, v191_fix_sink, v191_lazy_kv_zero, v191_batch_vocab32k, v191_drain_conf_m, v191_solo_hold_graph, v191_prose_mtp, v191_prose_mtp_ema, v191_prose_mtp_depth, v191_prose_mtp_hard, v191_prose_mtp_warm_guard },
+        );
+    }
 
     return .{
         .drafter = .{ .kind = "Q4-DSpark-16", .ptr = self, .vtable = &self.vtable },
@@ -5263,4 +6917,266 @@ test "V16.6-B3 DSpark16 media fast path: skip max_new<=1 (0 alloc/launch), batch
     try t.expectEqual(@as(usize, 1), Mock.memsets);
     DSpark16.releaseFn(&fake_ds, &s_text_1);
     try t.expectEqual(@as(usize, 1), fake_ds.kv_ring_pool.items.len);
+}
+
+test "V18 DSpark-16 lazy prefill, dynamic split-K, drain MXFP8 min_m, and holdBatch CUDA graph helpers" {
+    const t = std.testing;
+    const a = t.allocator;
+    const env = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+
+    // 1. Default OFF invariants
+    try t.expect(!v18DsparkLazyPrefillEnabledFor(null));
+    try t.expect(!v18DsparkLazyPrefillEnabledFor("0"));
+    try t.expect(v18DsparkLazyPrefillEnabledFor("1"));
+
+    try t.expect(!v18DsparkDynSplitsEnabledFor(null));
+    try t.expect(!v18DsparkDynSplitsEnabledFor("0"));
+    try t.expect(v18DsparkDynSplitsEnabledFor("1"));
+
+    try t.expectEqual(@as(?usize, null), parseV18DrainMx8MinM(null));
+    try t.expectEqual(@as(?usize, null), parseV18DrainMx8MinM("0"));
+    try t.expectEqual(@as(?usize, null), parseV18DrainMx8MinM("off"));
+    try t.expectEqual(@as(?usize, 16), parseV18DrainMx8MinM("16"));
+    try t.expectEqual(@as(?usize, 16), parseV18DrainMx8MinM("8"));
+    try t.expectEqual(@as(?usize, 64), parseV18DrainMx8MinM("96"));
+
+    try t.expect(!v18DsparkHoldGraphEnabledFor(null));
+    try t.expect(!v18DsparkHoldGraphEnabledFor("0"));
+    try t.expect(v18DsparkHoldGraphEnabledFor("1"));
+    try t.expectEqual(@as(u8, 1), holdGraphCaptureAfter(32));
+    try t.expectEqual(@as(u8, 1), holdGraphCaptureAfter(64));
+    try t.expectEqual(@as(u8, 5), holdGraphCaptureAfter(31));
+    try t.expectEqual(@as(u8, 5), holdGraphCaptureAfter(23));
+
+    // 2. Lazy prefill pure predicates
+    try t.expect(!shouldSkipPromptSingleTokenAbsorb(false, false, true, false, 1));
+    try t.expect(shouldSkipPromptSingleTokenAbsorb(false, true, true, false, 1));
+    try t.expect(!shouldSkipPromptSingleTokenAbsorb(false, true, true, false, 2));
+    try t.expect(!shouldSkipPromptSingleTokenAbsorb(false, true, false, false, 1));
+
+    // Out-of-SWA chunk check on 32K prompt split into 16K + 16K
+    try t.expect(!shouldSkipOutOfSwaPromptChunk(false, true, false, 0, 16384, 32768));
+    try t.expect(shouldSkipOutOfSwaPromptChunk(true, true, false, 0, 16384, 32768));
+    try t.expect(!shouldSkipOutOfSwaPromptChunk(true, true, false, 16384, 16384, 32768));
+    try t.expect(!shouldSkipOutOfSwaPromptChunk(true, true, false, 0, 16384, 17000)); // tail < 2048 -> must NOT skip!
+    try t.expect(!shouldSkipOutOfSwaPromptChunk(true, false, false, 0, 16384, 32768));
+
+    // Solo batch absorb routing
+    try t.expect(!shouldUseSoloPromptBatchAbsorb(false, false, true, true, false, 16, 2048));
+    try t.expect(shouldUseSoloPromptBatchAbsorb(false, true, true, true, false, 16, 2048));
+    try t.expect(!shouldUseSoloPromptBatchAbsorb(false, true, true, true, false, 1, 2048));
+    try t.expect(!shouldUseSoloPromptBatchAbsorb(false, true, true, true, false, 16, 24));
+
+    // 3. Dynamic Split-K selection
+    try t.expectEqual(@as(usize, 16), chooseBatchAttnSplits(false, 64, 2, 1, 512));
+    try t.expectEqual(@as(usize, 1), chooseBatchAttnSplits(true, 64, 2, 1, 512));
+    try t.expectEqual(@as(usize, 2), chooseBatchAttnSplits(true, 32, 2, 1, 512));
+    try t.expectEqual(@as(usize, 4), chooseBatchAttnSplits(true, 16, 2, 1, 512));
+    try t.expectEqual(@as(usize, 8), chooseBatchAttnSplits(true, 8, 2, 1, 512));
+    try t.expectEqual(@as(usize, 16), chooseBatchAttnSplits(true, 4, 2, 1, 1024));
+    try t.expectEqual(@as(usize, 1), chooseBatchAttnSplits(true, 4, 2, 1, 32)); // tiny context -> 1 split
+
+    // 4. Mock runtime test: TF_THOR_V18_DSPARK_LAZY_PREFILL=1 skips KV alloc & absorb for text max_new=1
+    const Mock = struct {
+        var allocs: usize = 0;
+        var memsets: usize = 0;
+        fn allocFn(ptr: *u64, _: usize) callconv(.c) cuda.abi.Result {
+            allocs += 1;
+            ptr.* = 0x5000 + allocs * 0x100;
+            return cuda.abi.success;
+        }
+        fn freeFn(_: u64) callconv(.c) cuda.abi.Result {
+            return cuda.abi.success;
+        }
+        fn memsetFn(_: u64, _: u8, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            memsets += 1;
+            return cuda.abi.success;
+        }
+    };
+    var drv: cuda.Driver = undefined;
+    drv.api.cuMemAlloc_v2 = &Mock.allocFn;
+    drv.api.cuMemFree_v2 = &Mock.freeFn;
+    drv.api.cuMemsetD8Async = &Mock.memsetFn;
+
+    var fake_ds: DSpark16 = undefined;
+    fake_ds.gpa = a;
+    fake_ds.d = &drv;
+    fake_ds.stream = .{ .d = &drv, .handle = null };
+    fake_ds.cfg = .{};
+    fake_ds.ring_rows = ring_cap;
+    fake_ds.streams = .empty;
+    fake_ds.kv_ring_pool = .empty;
+    fake_ds.kv_pool_enabled = true;
+    fake_ds.mtp_head = null;
+    fake_ds.mtp_glue = null;
+    fake_ds.bk = null;
+    fake_ds.mode = .batched_dspark;
+    fake_ds.stats = .{};
+    defer {
+        fake_ds.flushKvRingPool();
+        fake_ds.kv_ring_pool.deinit(a);
+        fake_ds.streams.deinit(a);
+        fake_ds.stats.last.deinit(a);
+    }
+
+    var s_text_1 = try lanes.Stream.init(a, .{ .id = "t32k", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 1 });
+    defer s_text_1.deinit(a);
+
+    const prev_lazy = std.c.getenv(v18_dspark_lazy_prefill_env);
+    defer _ = if (prev_lazy) |pv| env.setenv(v18_dspark_lazy_prefill_env, pv, 1) else env.unsetenv(v18_dspark_lazy_prefill_env);
+    try t.expectEqual(@as(c_int, 0), env.setenv(v18_dspark_lazy_prefill_env, "1", 1));
+    Mock.allocs = 0;
+    Mock.memsets = 0;
+    try DSpark16.openStreamFn(&fake_ds, &s_text_1);
+    try DSpark16.absorbFn(&fake_ds, &.{.{
+        .stream = &s_text_1,
+        .features = .{ .buffer = 0x1000, .row_bytes = 5 * 2048 * 2, .rows = 16384, .space = .device, .dtype = .bf16 },
+        .start = 0,
+        .follow = &.{ 2, 3, 4 },
+        .prompt = true,
+    }});
+    DSpark16.releaseFn(&fake_ds, &s_text_1);
+    try t.expectEqual(@as(usize, 0), Mock.allocs);
+    try t.expectEqual(@as(usize, 0), Mock.memsets);
+}
+
+test "V19 Lever A: DSpark-24 env flags, 98K config, ALDRISE prompt classifier, shortlist, and TreeProposal16" {
+    const t = std.testing;
+    // Step-0 default invariance: all V19 flags OFF by default
+    try t.expect(!parseBoolEnv(null));
+    try t.expect(!parseBoolEnv("0"));
+    try t.expect(parseBoolEnv("1"));
+    try t.expectEqual(@as(u32, 0), resolveShortlistK(null, false));
+    try t.expectEqual(@as(u32, 256), resolveShortlistK(null, true));
+    try t.expectEqual(@as(u32, 0), resolveShortlistK("0", true));
+    try t.expectEqual(@as(u32, 128), resolveShortlistK("128", false));
+    try t.expectEqual(@as(u32, 0), v19TreeMFor(null));
+    try t.expectEqual(@as(u32, 16), v19TreeMFor("16"));
+
+    // Parse DSpark-24 98K config with photon_sink_pins=32 and block_size=24
+    const cfg_json =
+        \\{
+        \\  "block_size": 24,
+        \\  "draft_vocab_size": 98304,
+        \\  "photon_sink_pins": 32,
+        \\  "target_capture_layer_ids": [20, 24, 28, 32, 36]
+        \\}
+    ;
+    const cfg = try parseConfigJson(t.allocator, cfg_json);
+    try t.expectEqual(@as(u32, 24), cfg.block_size);
+    try t.expectEqual(@as(u32, 98304), cfg.draft_vocab_size);
+    try t.expectEqual(@as(u32, 32), cfg.photon_sink_pins);
+    try t.expectEqual(@as(u32, 19), cfg.taps[0]);
+    try t.expectEqual(@as(u32, 35), cfg.taps[4]);
+
+    // Domain classifier routes prose -> .think, cpp -> .deep, py/web -> .webpy, empty/ties -> .think
+    try t.expectEqual(PoolDomain.think, classifyPromptIds(&.{ 10, 20, 30 }));
+    try t.expectEqual(PoolDomain.think, classifyPromptIds(&.{ 2494, 3255, 3712 }));
+    try t.expectEqual(PoolDomain.deep, classifyPromptIds(&.{ 965, 1032, 2159 }));
+    try t.expectEqual(PoolDomain.webpy, classifyPromptIds(&.{ 4265, 5568, 6971 }));
+    try t.expectEqual(PoolDomain.webpy, classifyPromptIds(&.{ 1497, 1746, 2164 }));
+
+    // TreeProposal16 builds valid 16-node DAG with ancestor bitmasks + Slot-SAM short-match graft branch
+    var top_ids: [8][16]u32 = undefined;
+    var top_probs: [8][16]f32 = undefined;
+    for (0..8) |s| {
+        for (0..16) |r| {
+            top_ids[s][r] = @intCast(100 + s * 20 + r);
+            top_probs[s][r] = if (r == 0) 0.55 else if (r == 1) 0.25 else if (r == 2) 0.12 else 0.01;
+        }
+    }
+    const graft = [_]u32{ 100, 9991, 9992, 9993 };
+    // Verify selectConfidenceHorizon handles full DSpark-24 depth=23 without OOB
+    const high23: [23]f32 = @splat(0.96);
+    var surv23: [23]f64 = undefined;
+    const m23 = selectConfidenceHorizon(&high23, 23, &.{}, 2.0, 0.0, &surv23);
+    try t.expect(m23 >= 16 and m23 <= 24);
+    try t.expect(surv23[22] > 0.15);
+
+    const tree = TreeProposal16.build(42, &top_ids, &top_probs, 8, &graft);
+    try t.expectEqual(@as(u8, 16), tree.nodes);
+    try t.expectEqual(@as(u32, 42), tree.tokens[0]);
+    try t.expectEqual(@as(i8, -1), tree.parents[0]);
+    try t.expectEqual(@as(u16, 1), tree.tree_mask[0]);
+    // Verify graft divergence node 9991 is present with ancestor mask including node 0 and node 1 (token 100)
+    var found_graft = false;
+    for (1..tree.nodes) |ni| {
+        const p: usize = @intCast(tree.parents[ni]);
+        try t.expect(p < ni);
+        try t.expectEqual(tree.depths[p] + 1, tree.depths[ni]);
+        try t.expect((tree.tree_mask[ni] & tree.tree_mask[p]) == tree.tree_mask[p]);
+        try t.expect((tree.tree_mask[ni] & (@as(u16, 1) << @intCast(ni))) != 0);
+        if (tree.tokens[ni] == 9991) found_graft = true;
+    }
+    try t.expect(found_graft);
+}
+
+test "V19.1 CONF_HARD_M horizon cuts low-entropy prose cleanly while keeping full M=16 on high-confidence code" {
+    const t = std.testing;
+    try t.expectEqual(@as(u8, 0), parseV191ConfHardMode(null));
+    try t.expectEqual(@as(u8, 0), parseV191ConfHardMode("0"));
+    try t.expectEqual(@as(u8, 1), parseV191ConfHardMode("1"));
+    try t.expectEqual(@as(u8, 2), parseV191ConfHardMode("hybrid"));
+    try t.expectEqual(@as(u8, 3), parseV191ConfHardMode("bucket"));
+    try t.expectEqual(@as(u8, 0), parseV191ProseMtpMode(null));
+    try t.expectEqual(@as(u8, 1), parseV191ProseMtpMode("1"));
+    try t.expectEqual(@as(u8, 2), parseV191ProseMtpMode("force"));
+    try t.expectEqual(@as(u8, 3), parseV191ProseMtpMode("think"));
+
+    const costs = [_]Cost{
+        .{ .width = 1, .ms = 13.72 },
+        .{ .width = 4, .ms = 17.05 },
+        .{ .width = 8, .ms = 21.08 },
+        .{ .width = 12, .ms = 24.00 },
+        .{ .width = 16, .ms = 25.74 },
+    };
+
+    // High-entropy prose: survival drops < 0.18 around step 3 -> mode 1 hard-cuts to M=4 (3 drafts), probs=[1,1,1,0...]
+    const prose_p = [_]f32{ 0.62, 0.55, 0.48, 0.35, 0.30, 0.25, 0.20, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15 };
+    var surv: [15]f64 = undefined;
+    const m_prose = selectHardCutHorizon(&prose_p, 15, &costs, 2.0, 0.0, 1, 0.18, 0.0, 4, &surv);
+    try t.expectEqual(@as(u32, 4), m_prose);
+    try t.expectEqual(@as(f64, 1.0), surv[0]);
+    try t.expectEqual(@as(f64, 1.0), surv[2]);
+    try t.expectEqual(@as(f64, 0.0), surv[3]);
+    try t.expectEqual(@as(f64, 0.0), surv[14]);
+
+    // Lower min_m=3 with higher tau=0.25 cuts to M=3 (2 drafts)
+    const m_prose3 = selectHardCutHorizon(&prose_p, 15, &costs, 2.0, 0.0, 1, 0.25, 0.0, 3, &surv);
+    try t.expectEqual(@as(u32, 3), m_prose3);
+    try t.expectEqual(@as(f64, 1.0), surv[1]);
+    try t.expectEqual(@as(f64, 0.0), surv[2]);
+
+    // High-confidence code: stays high all the way to step 15 -> full M=16 (15 drafts)
+    const code_p = [_]f32{ 0.99, 0.98, 0.97, 0.96, 0.96, 0.95, 0.95, 0.94, 0.94, 0.93, 0.93, 0.92, 0.92, 0.91, 0.91 };
+    const m_code = selectHardCutHorizon(&code_p, 15, &costs, 2.0, 0.0, 1, 0.18, 0.0, 4, &surv);
+    try t.expectEqual(@as(u32, 16), m_code);
+    try t.expectEqual(@as(f64, 1.0), surv[14]);
+
+    // Mode 3 bucketed cost-optimal selects clean bucket in {3,4,5,6,8,10,12,16}
+    const m_b_prose = selectHardCutHorizon(&prose_p, 15, &costs, 2.0, 0.0, 3, 0.18, 0.0, 3, &surv);
+    try t.expect(m_b_prose >= 3 and m_b_prose <= 6);
+    const m_b_code = selectHardCutHorizon(&code_p, 15, &costs, 2.0, 0.0, 3, 0.18, 0.0, 4, &surv);
+    try t.expectEqual(@as(u32, 16), m_b_code);
+
+    // Adaptive draft depth: drops to 7 when EMA & last are low, expands immediately to 15 on spike
+    try t.expectEqual(@as(u32, 15), chooseSoloDraftDepth(15, false, 4.0, 4));
+    try t.expectEqual(@as(u32, 7), chooseSoloDraftDepth(15, true, 4.2, 4));
+    try t.expectEqual(@as(u32, 15), chooseSoloDraftDepth(15, true, 4.2, 7));
+    try t.expectEqual(@as(u32, 15), chooseSoloDraftDepth(15, true, 12.0, 6));
+
+    // V19.1 Combiner Micro-fix A: PROSE_MTP_WARM_GUARD blocks warm-repeat false triggers while cold prose latches.
+    const think_idx = @intFromEnum(PoolDomain.think);
+    const deep_idx = @intFromEnum(PoolDomain.deep);
+    try t.expect(allowSoloProseMtpLatch(1, false, false, deep_idx, 8, 8, 8, 1.25));
+    try t.expect(!allowSoloProseMtpLatch(1, true, false, deep_idx, 8, 8, 8, 1.25));
+    try t.expect(allowSoloProseMtpLatch(1, true, true, think_idx, 8, 8, 8, 1.25));
+    try t.expect(!allowSoloProseMtpLatch(1, true, true, deep_idx, 8, 8, 24, 1.25));
+    try t.expect(allowSoloProseMtpLatch(2, true, false, deep_idx, 0, 8, 0, 1.25));
+    try t.expect(allowSoloProseMtpLatch(3, true, true, think_idx, 0, 8, 0, 1.25));
+    try t.expect(!allowSoloProseMtpLatch(3, true, false, think_idx, 0, 8, 0, 1.25));
+    try t.expect(!allowSoloProseMtpLatch(3, true, true, deep_idx, 8, 8, 8, 1.25));
 }
