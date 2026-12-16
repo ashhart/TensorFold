@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: accept spaces around sequence diagram arrows (#9128)
+
+- web: return 400 for an invalid relay path (#9127)
+
 - app: show Needs you when any bot chat awaits approval (#9126)
 
 - cluster node: remove a credential file whose write failed (#9125)
