@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { parseXlsxSharedStrings, readZipEntries, xlsxCellValue, xmlAttr } from '../agent/document-parser'
-import { xmlElements, xmlOpenTags } from '../agent/document-scan'
+import { xmlOpenTags } from '../agent/document-scan'
 import { splitSection } from './locations'
 import type { DocumentSection } from '../../shared/document-library'
 
@@ -27,13 +27,13 @@ export function extractWorkbook(bytes: Buffer, maxBytes: number): { content: str
   for (const sheet of sheets) {
     const xml = entries.get(sheet.file!)?.toString('utf8')
     if (!xml) throw new Error(`Workbook sheet ${sheet.name || sheet.file} is missing.`)
-    for (const [rowAttrs, rowBody] of xmlElements(xml, 'row')) {
+    for (const [rowAttrs, rowBody] of sheetElements(xml, 'row')) {
       const number = Number(xmlAttr(rowAttrs, 'r'))
       if (!Number.isSafeInteger(number) || number < 1 || number > 1_048_576) throw new Error('Workbook row coordinates are unavailable or out of bounds.')
       const values: string[] = []
       let firstColumn = Infinity
       let lastColumn = 0
-      for (const [cellAttrs, cellBody] of xmlElements(rowBody, 'c')) {
+      for (const [cellAttrs, cellBody] of sheetElements(rowBody, 'c')) {
         const reference = xmlAttr(cellAttrs, 'r')
         const match = /^([A-Z]{1,3})(\d+)$/.exec(reference ?? '')
         if (!match || Number(match[2]) !== number) throw new Error('Workbook cell coordinates are unavailable.')
@@ -64,6 +64,29 @@ export function extractWorkbook(bytes: Buffer, maxBytes: number): { content: str
   }
   return { content, sections }
 }
+
+// Like xmlElements, but a self-closing `<c r="B1" s="3"/>` is an empty element, not the start of the next one
+function* sheetElements(xml: string, tag: string): Generator<[attrs: string, body: string]> {
+  const open = `<${tag}`
+  const close = `</${tag}>`
+  for (let at = 0; ; ) {
+    let start = xml.indexOf(open, at)
+    while (start >= 0 && /\w/.test(xml[start + open.length] ?? '')) start = xml.indexOf(open, start + 1)
+    if (start < 0) return
+    const gt = xml.indexOf('>', start + open.length)
+    if (gt < 0) return
+    if (xml[gt - 1] === '/') {
+      yield [xml.slice(start + open.length, gt - 1), '']
+      at = gt + 1
+      continue
+    }
+    const end = xml.indexOf(close, gt + 1)
+    if (end < 0) return
+    yield [xml.slice(start + open.length, gt), xml.slice(gt + 1, end)]
+    at = end + close.length
+  }
+}
+
 function columnName(value: number): string {
   let out = ''
   while (value > 0) { value--; out = String.fromCharCode(65 + value % 26) + out; value = Math.floor(value / 26) }
