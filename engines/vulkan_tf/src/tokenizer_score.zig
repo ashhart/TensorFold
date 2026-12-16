@@ -71,6 +71,7 @@ pub fn mergeByScore(
     out: *std.ArrayList(u32),
 ) !void {
     if (syms.len >= none) return error.OutOfMemory;
+    if (syms.len == 0) return;
     const nodes = try a.alloc(Node, syms.len);
     defer a.free(nodes);
     for (syms, nodes, 0..) |sym, *n, k| {
@@ -103,4 +104,33 @@ pub fn mergeByScore(
 
 test {
     _ = @import("tokenizer_score_test.zig");
+}
+
+test "tokenizer_score: merge accepts empty and singleton inputs" {
+    const a = std.testing.allocator;
+    var empty_map: std.StringHashMapUnmanaged(u32) = .empty;
+    var out: std.ArrayList(u32) = .empty;
+    defer out.deinit(a);
+    try out.append(a, 77);
+
+    var zero_alloc = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+    try mergeByScore(zero_alloc.allocator(), "", &.{}, &empty_map, &.{}, &out);
+    try std.testing.expectEqualSlices(u32, &.{77}, out.items);
+
+    const single = [_]Sym{.{ .id = 7, .start = 0, .len = 1 }};
+    try mergeByScore(a, "x", &single, &empty_map, &.{}, &out);
+    try std.testing.expectEqualSlices(u32, &.{ 77, 7 }, out.items);
+
+    var map: std.StringHashMapUnmanaged(u32) = .empty;
+    defer map.deinit(a);
+    try map.put(a, "ab", 3);
+    const neg_inf = -std.math.inf(f32);
+    const scores = [_]f32{ neg_inf, neg_inf, neg_inf, 1.0 };
+    const pair = [_]Sym{
+        .{ .id = 1, .start = 0, .len = 1 },
+        .{ .id = 2, .start = 1, .len = 1 },
+    };
+    out.clearRetainingCapacity();
+    try mergeByScore(a, "ab", &pair, &map, &scores, &out);
+    try std.testing.expectEqualSlices(u32, &.{3}, out.items);
 }
