@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_profile_qualify: fail closed on JSON null receipt files (#9147)
+
 
 
 - tools/boxq/ek_stream: guard malformed types, huge ints, and bool timestamps in row_errors (#9141)
