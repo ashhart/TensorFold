@@ -32,25 +32,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: attach a plain Dockerfile or Makefile as text (#8786)
 
-- app: Kokoro streaming does not time out while a chunk is playing (#8757)
-
-
-
-
-
-- app: stop Controller capture after its prompt is cancelled (#8751)
-
 - incidents: delete incidents on the host, not only in the list (#8767)
-
-- app: a match in a partly scanned message no longer fails as changed (#8756)
-
-- app: a dropped plan step is not counted as open or unfinished work (#8755)
-
-- app: wait for IME composition in the custom terminal command (#8754)
-
-- app: keep Orchestrator list edits made during a host test (#8753)
-
-- app: let an IME composition keep Escape inside a dialog (#8752)
 
 - app: a tool array argument sent as JSON text is decoded, not wrapped (#8763)
 
