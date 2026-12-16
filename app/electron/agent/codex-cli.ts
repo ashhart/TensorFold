@@ -265,6 +265,7 @@ export async function* streamCodexCli(params: CodexCliParams): AsyncGenerator<Co
 
   const lines = readline.createInterface({ input: proc.stdout })
   let streamed = false
+  let deltaStreamed = false
   let completed = false
   try {
     for await (const line of lines) {
@@ -281,11 +282,15 @@ export async function* streamCodexCli(params: CodexCliParams): AsyncGenerator<Co
       }
       const status = statusFromEvent(event)
       if (status) yield { type: 'reasoning', text: `${status}\n` }
-      const content = textFromEvent(event, streamed)
+      // Only deltas already carry a completed message's text; a later agent_message after a preamble is new text.
+      const content = textFromEvent(event, deltaStreamed)
       if (content) {
+        const text = streamed && !deltaStreamed ? `\n\n${content}` : content
         streamed = true
-        yield { type: 'content', text: content }
+        yield { type: 'content', text }
       }
+      if (eventType.endsWith('.delta')) deltaStreamed ||= !!content
+      else if (eventType === 'item.completed' || eventType === 'message') deltaStreamed = false
     }
     completed = true // stdout reached EOF naturally; the exit-code await below is valid
   } finally {
