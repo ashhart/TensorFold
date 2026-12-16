@@ -116,6 +116,8 @@ export function Preview({ onClose }: { onClose: () => void }) {
           value={candidates.some((candidate) => candidate.url === src) ? src : ''}
           onChange={(e) => {
             if (!e.target.value) return
+            // A listed candidate is a valid local URL, so an error from a typed URL or a failed load is stale.
+            setError('')
             setUrl(e.target.value)
             setSrc(e.target.value)
             setLoadState('loading')

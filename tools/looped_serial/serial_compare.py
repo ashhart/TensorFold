@@ -8,17 +8,73 @@ bits (with --expect-mismatch: when at least one differs, for a planted fault); 1
 Invalid input, capture coverage or usage exits 2 in either mode.
 """
 import json
+import math
 import re
 import sys
 
 USAGE = "usage: serial_compare.py engine.jsonl serial.jsonl [--expect-mismatch]"
 HASH = re.compile(r"[0-9a-f]{64}")
 INVALID = 2
+_MAX_JSON_DEPTH = 128
+_UINT32_MAX = 0xFFFFFFFF
+
+
+def _check_json_depth(text: str, limit: int = _MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > limit:
+                raise ValueError("JSON nesting depth exceeded")
+        elif ch in "}]":
+            depth -= 1
+
+
+def _finite_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON float")
+    return value
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _unique_pairs(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _load_json_line(line: str):
+    _check_json_depth(line)
+    return json.loads(
+        line,
+        parse_float=_finite_float,
+        parse_constant=_reject_constant,
+        object_pairs_hook=_unique_pairs,
+    )
 
 
 def count(value) -> bool:
-    """A JSON integer that is not a boolean, at 0 or above."""
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    """A JSON uint32 integer that is not a boolean, at 0 or above."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _UINT32_MAX
 
 
 def load(path):
@@ -29,9 +85,11 @@ def load(path):
             if not line.strip():
                 continue
             try:
-                records.append(json.loads(line))
+                records.append(_load_json_line(line))
             except json.JSONDecodeError as e:
                 raise ValueError(f"{path}:{number}: not JSON ({e.msg})") from None
+            except ValueError as e:
+                raise ValueError(f"{path}:{number}: invalid JSON ({e})") from None
     return records
 
 
@@ -97,7 +155,7 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     paths = [a for a in argv if not a.startswith("--")]
     flags = [a for a in argv if a.startswith("--")]
-    if len(paths) != 2 or any(f != "--expect-mismatch" for f in flags):
+    if len(paths) != 2 or len(flags) > 1 or any(f != "--expect-mismatch" for f in flags):
         print(USAGE, file=sys.stderr)
         return INVALID
     expect_mismatch = bool(flags)

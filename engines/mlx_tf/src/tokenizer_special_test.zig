@@ -128,3 +128,32 @@ test "special index: thousands of added tokens keep exact matches" {
     try std.testing.expectEqualSlices(u32, want, got);
     try std.testing.expectEqual(@as(u32, 100), got[0]);
 }
+
+test "special index: a turn end that only added_tokens lists still resolves, as Qwen's <|im_end|> does" {
+    const a = std.testing.allocator;
+    const head = "{\"pre_tokenizer\":{\"type\":\"ByteLevel\"},\"model\":{\"type\":\"BPE\",\"vocab\":{" ++ vocab ++ "},\"merges\":[]}";
+    const qwen = head ++ ",\"added_tokens\":[{\"id\":30,\"content\":\"<|endoftext|>\",\"special\":true}," ++
+        "{\"id\":31,\"content\":\"<|im_start|>\",\"special\":true},{\"id\":32,\"content\":\"<|im_end|>\",\"special\":true}]}";
+    var tok = try loadTemp(a, qwen);
+    defer tok.deinit();
+    try std.testing.expectEqual(@as(?u32, null), tok.piece_to_id.get("<|im_end|>"));
+    try std.testing.expectEqual(@as(?u32, 32), tok.turnEndId());
+    const ids = try tok.encode(a, "ab<|im_end|>");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 32 }, ids);
+
+    const llama = head ++ ",\"added_tokens\":[{\"id\":40,\"content\":\"<|start_header_id|>\",\"special\":true}," ++
+        "{\"id\":41,\"content\":\"<|eot_id|>\",\"special\":true}]}";
+    var tok3 = try loadTemp(a, llama);
+    defer tok3.deinit();
+    try std.testing.expectEqual(@as(?u32, 41), tok3.turnEndId());
+
+    const listed = "{\"model\":{\"type\":\"BPE\",\"vocab\":{" ++ vocab ++ ", \"<|im_end|>\": 12},\"merges\":[]}}";
+    var tok2 = try loadTemp(a, listed);
+    defer tok2.deinit();
+    try std.testing.expectEqual(@as(?u32, 12), tok2.turnEndId());
+
+    var plain = try loadTemp(a, head ++ "}");
+    defer plain.deinit();
+    try std.testing.expectEqual(@as(?u32, null), plain.turnEndId());
+}

@@ -21,6 +21,8 @@ export function tokenize(code: string): Tok[] {
   let i = 0
   const n = code.length
   const push = (t: string, c: string) => out.push({ t, c })
+  // A comment opener with no close after it is a shell glob (rm -rf dist/...), and so is every later one.
+  let blockCloses = true
 
   while (i < n) {
     const ch = code[i]
@@ -32,11 +34,10 @@ export function tokenize(code: string): Tok[] {
       push(code.slice(i, j), 'com'); i = j; continue
     }
     // block comment
-    if (ch === '/' && code[i + 1] === '*') {
-      let j = i + 2
-      while (j < n && !(code[j] === '*' && code[j + 1] === '/')) j++
-      j = Math.min(n, j + 2)
-      push(code.slice(i, j), 'com'); i = j; continue
+    if (ch === '/' && code[i + 1] === '*' && blockCloses) {
+      const close = code.indexOf('*/', i + 2)
+      if (close >= 0) { push(code.slice(i, close + 2), 'com'); i = close + 2; continue }
+      blockCloses = false
     }
     // string
     if (ch === '"' || ch === "'" || ch === '`') {
@@ -68,7 +69,7 @@ export function tokenize(code: string): Tok[] {
     }
     // whitespace / punctuation
     let j = i
-    while (j < n && !/[A-Za-z0-9_$"'`#]/.test(code[j]) && !(code[j] === '/' && (code[j + 1] === '/' || code[j + 1] === '*'))) j++
+    while (j < n && !/[A-Za-z0-9_$"'`#]/.test(code[j]) && !(code[j] === '/' && (code[j + 1] === '/' || (code[j + 1] === '*' && blockCloses)))) j++
     if (j === i) j++
     push(code.slice(i, j), 'punc'); i = j
   }

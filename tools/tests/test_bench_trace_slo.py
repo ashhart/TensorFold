@@ -59,6 +59,50 @@ class BenchTraceSloValidationTests(unittest.TestCase):
                 self.assertEqual(summary["completed_with_evidence"], 0)
                 self.assertEqual(summary["slo_passed"], 0)
 
+    def test_large_integers_do_not_overflow_schedule_thresholds_or_summarize(self):
+        huge = 10 ** 400
+        limits = slo.thresholds(e2e=100)
+        with self.assertRaises(ValueError):
+            slo.schedule(2, "fixed", rate=huge)
+        with self.assertRaises(ValueError):
+            slo.schedule(2, "explicit", explicit=[0, huge])
+        with self.assertRaises(ValueError):
+            slo.thresholds(ttft=huge)
+        self.assertFalse(slo.eligible(good_row(ttft_ms=huge)))
+        self.assertFalse(slo.passes(good_row(e2e_ms=huge), limits))
+        with self.assertRaises(ValueError):
+            slo.summarize([good_row()], huge, limits)
+        summary = slo.summarize([good_row(tpot_ms=huge)], 1.0, limits)
+        self.assertEqual(summary["completed_with_evidence"], 1)
+        self.assertEqual(summary["latencies"]["tpot_ms"]["count"], 0)
+        self.assertIsNone(summary["latencies"]["tpot_ms"]["max"])
+
+    def test_summarize_excludes_negative_latencies_and_guards_shapes_and_overflow(self):
+        limits = slo.thresholds(e2e=100)
+        neg_row = good_row(tpot_ms=-2.0, e2e_ms=-1.0, dispatch_lag_ms=-5.0)
+        summary = slo.summarize([neg_row, None, "bad"], 1.0, limits)
+        self.assertEqual(summary["offered"], 3)
+        self.assertEqual(summary["completed_with_evidence"], 1)
+        self.assertEqual(summary["slo_passed"], 0)
+        for metric in ("tpot_ms", "e2e_ms", "dispatch_lag_ms"):
+            with self.subTest(metric=metric):
+                self.assertEqual(summary["latencies"][metric]["count"], 0)
+                self.assertIsNone(summary["latencies"][metric]["p50"])
+                self.assertIsNone(summary["latencies"][metric]["max"])
+        self.assertFalse(slo.eligible(None))
+        self.assertFalse(slo.passes("bad", limits))
+        for bad_limits in (None, {"ttft_ms": True}, {"ttft_ms": -1}, {"ttft_ms": float("nan")}, {"ttft_ms": 10 ** 400}):
+            with self.subTest(bad_limits=bad_limits), self.assertRaises(ValueError):
+                slo.passes(good_row(), bad_limits)
+        with self.assertRaises(ValueError):
+            slo.summarize([good_row()], 1.0, limits, interrupted=1)
+        with self.assertRaises(ValueError):
+            slo.summarize("not-a-list", 1.0, limits)
+        with self.assertRaises(ValueError):
+            slo.summarize([good_row(tokens=10 ** 400)], 1.0, limits)
+        with self.assertRaises(ValueError):
+            slo.summarize([good_row(tokens=100)], 1e-320, limits)
+
 
 if __name__ == "__main__":
     unittest.main()

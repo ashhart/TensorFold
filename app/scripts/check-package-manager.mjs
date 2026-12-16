@@ -20,7 +20,8 @@ export async function assertRepoPackageManager(root) {
     })
   }
   const npmrc = await readFile(path.join(root, '.npmrc'), 'utf8').catch(() => '')
-  if (!/^ignore-scripts=true$/m.test(npmrc)) {
+  const ignoreScripts = [...npmrc.matchAll(/^[ \t]*ignore-scripts[ \t]*=[ \t]*([^\r\n]*)/gm)].at(-1)?.[1].trim()
+  if (ignoreScripts !== 'true') {
     throw new Error('.npmrc must set ignore-scripts=true; dependency lifecycle scripts are denied by default.')
   }
   return { pkg, declared, version: declared.slice(4) }

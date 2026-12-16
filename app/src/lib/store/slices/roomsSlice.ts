@@ -20,7 +20,8 @@ export const roomsSlice: Slice = (set, get) => ({
     const r = hostId
       ? await api.createRemoteOrchestratorRoom(hostId, projectId, name || 'New room')
       : await api.createRoom(projectId, name || 'New room')
-    set((st) => ({ rooms: [r, ...st.rooms], view: { name: 'room', id: r.id } }))
+    // A remote create pushes room:update before the reply, so the room may already be listed.
+    set((st) => ({ rooms: [r, ...st.rooms.filter((room) => room.id !== r.id)], view: { name: 'room', id: r.id } }))
     return r
   },
   async deleteRoom(id) {

@@ -67,6 +67,12 @@ export function basename(p: string): string {
 
 export function shortPath(p: string, max = 2): string {
   if (!p) return ''
+  // Drive-letter and UNC paths split on either slash and keep their own separator, without a leading "/".
+  if (WINDOWS_PATH.test(p)) {
+    const sep = p.includes('\\') ? '\\' : '/'
+    const parts = p.split(/[\\/]+/).filter(Boolean)
+    return parts.length <= max + 1 ? p : `…${sep}${parts.slice(-max).join(sep)}`
+  }
   const home = (p.match(/^\/Users\/[^/]+/) || [])[0]
   let s = home ? p.replace(home, '~') : p
   const parts = s.split('/').filter(Boolean)

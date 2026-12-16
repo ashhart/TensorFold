@@ -56,6 +56,7 @@ pub fn main(init: std.process.Init) !u8 {
         .environ = init.environ_map,
         .on_listen = announce,
         .listener = inherited,
+        .allow_open_network_fixture = !args.require_api_key,
     });
 }
 

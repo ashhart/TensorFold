@@ -113,7 +113,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0
         return err;
     };
     defer session.close();
-    var ctx: Context(Ultra) = .{ .session = session, .text = &text, .chat_end = decoder.piece_to_id.get(decoder.turnEndToken()) };
+    var ctx: Context(Ultra) = .{ .session = session, .text = &text, .chat_end = decoder.turnEndId() };
     var srv = try server.ServerEngine.initQwen4(a, ctx.backend(o.context), &decoder, o.name, o.thinking);
     defer srv.deinit();
     try srv.serveHost(o.host, o.port);

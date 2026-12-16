@@ -326,8 +326,10 @@ export function Assistant() {
       await refresh()
       setNotice(result.delivery?.status === 'delivered' ? tx("Message delivered.") : result.delivery?.status === 'uncertain' ? tx("Delivery is uncertain; check the destination before sending again.") : result.delivery?.status === 'failed' ? result.delivery.error || tx("Message delivery failed.") : tx("Draft approved; no delivery receipt yet."))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      // Refresh first: it clears the error, which the still-open review dialog shows as why it was not sent.
       await refresh()
+      setError(message)
     } finally { setReviewBusy(false) }
   }
   const discardDraft = async (id: string) => {

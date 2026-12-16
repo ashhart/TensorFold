@@ -8,9 +8,12 @@ const GIB = 1024 ** 3
 
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes == null || !Number.isFinite(bytes)) return '?'
-  if (bytes >= GIB) return `${(bytes / GIB).toFixed(1)} GB`
-  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`
-  return `${Math.max(0, Math.round(bytes / 1024))} KB`
+  // Pick the unit from the rounded count, so a value just under 1 GiB reads "1.0 GB" rather than "1024 MB".
+  const mb = Math.round(bytes / 1024 ** 2)
+  if (bytes >= GIB || mb >= 1024) return `${(bytes / GIB).toFixed(1)} GB`
+  const kb = Math.max(0, Math.round(bytes / 1024))
+  if (bytes >= 1024 ** 2 || kb >= 1024) return `${mb} MB`
+  return `${kb} KB`
 }
 
 export function pullPercent(pull: PullProgress): number | null {

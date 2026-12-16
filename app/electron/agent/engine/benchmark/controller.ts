@@ -2,16 +2,17 @@ import { isRepoId } from '../paths'
 import type { ModelBenchmarkInput, ModelBenchmarkReceipt, ModelBenchmarkSnapshot } from '../../../../shared/model-benchmark'
 import { benchmarkCells, benchmarkProtocolComplete, parseBenchmarkReceipt, type BenchmarkDetails } from './receipt'
 import type { BenchmarkProcessHandle } from './process'
+import { pinnedBenchmarkHub } from './pinned-hub'
 import type { ModelBenchmarkStore, SavedModelBenchmark } from './storage'
 import { BENCHMARK_ENGINE_VERSION } from './version'
 
 export interface BenchmarkLease { previousModel: string | null; pause(): Promise<void>; restore(signal?: AbortSignal): Promise<void>; release(): void }
 export interface ModelBenchmarkDependencies {
   assertAllowed(): void
-  validateModel(model: string): Promise<void | { revision: string; configSha256: string; engineVersion: string }>
+  validateModel(model: string): Promise<void | { revision: string; configSha256: string; engineVersion: string; snapshot?: string }>
   reserve(): Promise<BenchmarkLease>
   workspace(): Promise<{ receiptPath: string; directory: string; remove(): Promise<void> }>
-  process(input: Required<ModelBenchmarkInput>, workspace: { receiptPath: string; directory: string }, progress: (value: ModelBenchmarkSnapshot['progress']) => void, signal: AbortSignal): BenchmarkProcessHandle
+  process(input: Required<ModelBenchmarkInput>, workspace: { receiptPath: string; directory: string; hub?: string }, progress: (value: ModelBenchmarkSnapshot['progress']) => void, signal: AbortSignal): BenchmarkProcessHandle
   readReceipt(path: string, input: Required<ModelBenchmarkInput>): Promise<ModelBenchmarkReceipt | null>
   readDetails?(path: string, expected: Required<ModelBenchmarkInput> & { engineVersion: string }): Promise<BenchmarkDetails | null>
   store: ModelBenchmarkStore
@@ -116,8 +117,11 @@ export class ModelBenchmarks {
       lease = await this.deps.reserve(); job.snapshot.previousModel = lease.previousModel
       assertAllowed(); await lease.pause(); assertAllowed()
       workspace = await this.deps.workspace(); assertAllowed()
+      // The CLI resolves a bare repo id through refs/main, so it runs in a cache that pins the admitted snapshot.
+      const hub = checkpoint?.snapshot ? await pinnedBenchmarkHub(workspace.directory, input.model, checkpoint.revision, checkpoint.snapshot) : undefined
+      assertAllowed()
       phase = 'process'; job.snapshot.state = 'running'; this.change(job)
-      job.process = this.deps.process(input, workspace, progress => { if (this.current === job) { job.snapshot.progress = structuredClone(progress); this.change(job) } }, job.controller.signal)
+      job.process = this.deps.process(input, { ...workspace, hub }, progress => { if (this.current === job) { job.snapshot.progress = structuredClone(progress); this.change(job) } }, job.controller.signal)
       if (job.controller.signal.aborted) job.process.cancel()
       const result = await job.process.done
       code = result.code

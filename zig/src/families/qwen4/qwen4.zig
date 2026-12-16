@@ -55,6 +55,7 @@ pub const device_fixture = @import("device_fixture.zig");
 pub const device_weights = @import("device_weights.zig");
 pub const cuda_storage = @import("cuda_storage.zig");
 pub const metal_storage = @import("metal_storage.zig");
+pub const metal4_kernels = @import("metal4_kernels.zig");
 pub const state_layout = @import("state_layout.zig");
 pub const state = @import("state.zig");
 pub const snapshot = @import("snapshot.zig");
@@ -132,6 +133,8 @@ test {
     _ = @import("dflash2_lanes_test.zig");
     _ = @import("dflash2_fixes_test.zig");
     _ = @import("dflash2_shared2_test.zig");
+    _ = @import("metal_gpu_nobarrier_test.zig");
+    _ = @import("metal_inframe_mtp_test.zig");
     _ = @import("dflash2_taps_test.zig");
     _ = @import("dflash2_host_kernels_test.zig");
     _ = @import("dflash2_cuda_host_test.zig");
@@ -157,6 +160,7 @@ test {
     _ = @import("drafted_lanes_test.zig");
     _ = @import("mtp_host.zig");
     _ = @import("mtp_drafter_test.zig");
+    _ = @import("mtp_resume_test.zig");
     _ = @import("mtp_prompt_test.zig");
     _ = @import("numeric_engine_test.zig");
     _ = @import("numeric_lanes_test.zig");
@@ -164,6 +168,9 @@ test {
     _ = @import("lanes_adapter_test.zig");
     _ = @import("lane_snapshots_test.zig");
     _ = @import("native_host_test.zig");
+    _ = @import("metal4_kernels.zig");
+    _ = @import("mtp_budget_test.zig");
+    _ = @import("tfq_admission_test.zig");
     _ = @import("draw_inputs.zig");
     _ = @import("draw_recording_test.zig");
     _ = @import("metal_coupled_verify_test.zig");

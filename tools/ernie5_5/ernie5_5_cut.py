@@ -94,6 +94,8 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.dst.exists():
         raise SystemExit(f'{a.dst} exists')
+    if a.src.resolve() in a.dst.resolve().parents:
+        raise SystemExit(f'{a.dst} is inside {a.src}, whose other files and folders are copied into the new folder')
     c = config(a.src, a.layers)
     index = json.loads((a.src / 'model.safetensors.index.json').read_text(encoding='utf-8'))
     paths = shard_paths(a.src, a.dst, sorted(set(index['weight_map'].values())))  # all checked before any write

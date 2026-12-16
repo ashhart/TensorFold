@@ -8,7 +8,7 @@ function snapshot(value: unknown): value is ClusterWorkspaceSnapshot {
 /** Polls are read-only; they cannot replace newer action results or retry an uncertain command. */
 export function createClusterClient(port: Pick<ClusterWorkspaceApi, 'clusterWorkspace'>) {
   let state: ClusterClientState = { snapshot: null, pending: null, error: '', loading: true }
-  let live = true, read = 0, mutation = 0
+  let live = true, read = 0, mutation = 0, readFailed = false
   const listeners = new Set<(state: ClusterClientState) => void>()
   const emit = (patch: Partial<ClusterClientState>) => { state = { ...state, ...patch }; if (live) listeners.forEach(listener => listener(state)) }
   const accept = (value: unknown) => {
@@ -24,12 +24,13 @@ export function createClusterClient(port: Pick<ClusterWorkspaceApi, 'clusterWork
       if (!live || state.pending) return
       const own = ++read, version = mutation
       if (!silent) emit({ loading: true, error: '' })
-      try { const value = await port.clusterWorkspace(); if (live && own === read && version === mutation) { accept(value); emit({ loading: false }) } }
-      catch (error) { if (live && own === read && version === mutation) emit({ loading: false, ...(!silent || !state.snapshot ? { error: error instanceof Error ? error.message : String(error) } : {}) }) }
+      // A successful read clears an error a failed read reported; an action error stays until the next action.
+      try { const value = await port.clusterWorkspace(); if (live && own === read && version === mutation) { accept(value); emit({ loading: false, ...(readFailed ? { error: '' } : {}) }); readFailed = false } }
+      catch (error) { if (live && own === read && version === mutation) { const report = !silent || !state.snapshot; if (report) readFailed = true; emit({ loading: false, ...(report ? { error: error instanceof Error ? error.message : String(error) } : {}) }) } }
     },
     async execute<T>(label: string, action: () => Promise<T>): Promise<T | undefined> {
       if (!live || state.pending) return undefined
-      const own = ++mutation; ++read; emit({ pending: label, error: '' })
+      const own = ++mutation; ++read; readFailed = false; emit({ pending: label, error: '' })
       try {
         const value = await action()
         if (!live || own !== mutation) return undefined

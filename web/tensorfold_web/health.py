@@ -68,7 +68,7 @@ class Checker:
     """Turns one reading of the engine and the machine into findings; keeps the counters' baselines."""
 
     def __init__(self) -> None:
-        self._baseline: dict[str, tuple[float, float]] = {}      # counter -> (value at first sight, when)
+        self._baseline: dict[str, tuple[float, float, float]] = {}  # counter -> (first value, when, latest value)
 
     def _rose(self, key: str, value: float | None) -> tuple[float, float] | None:
         """How much a counter rose since it was first seen, and since when; a counter going back starts over."""
@@ -76,9 +76,10 @@ class Checker:
         if value is None:
             return None
         first = self._baseline.get(key)
-        if first is None or value < first[0]:
-            self._baseline[key] = (value, time.time())
+        if first is None or value < first[2]:
+            self._baseline[key] = (value, time.time(), value)
             return None
+        self._baseline[key] = (first[0], first[1], value)
         return (value - first[0], first[1]) if value > first[0] else None
 
     def reset(self) -> None:

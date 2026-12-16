@@ -92,6 +92,7 @@ function ModelsWorkspace({ minimal = false }: { minimal?: boolean }) {
   const startLock = useRef(false)
   const searchLock = useRef(false)
   const mounted = useRef(true)
+  const searchRun = useRef(0)
   const favorites = useFavoriteModels()
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => { void refreshEngine(true) }, [])
@@ -118,13 +119,15 @@ function ModelsWorkspace({ minimal = false }: { minimal?: boolean }) {
   const search = async () => {
     const text = query.trim()
     if (!text || searchLock.current) return
+    const run = ++searchRun.current
     searchLock.current = true; setSearching(true); setSearchError(null); setSearchTerm(text)
     try {
       const found = await api.engineSearch(text)
-      if (!mounted.current) return
+      // Clear search retires this run, so a late answer cannot bring back the results the user cleared.
+      if (!mounted.current || run !== searchRun.current) return
       setResults(found)
       for (const hit of found.slice(0, AUTO_CHECK)) void check(hit.repo, revisionFor(hit.repo))
-    } catch (error) { if (mounted.current) { setSearchError(errorText(error)); setResults(null) } }
+    } catch (error) { if (mounted.current && run === searchRun.current) { setSearchError(errorText(error)); setResults(null) } }
     finally { searchLock.current = false; if (mounted.current) setSearching(false) }
   }
   const download = async (repo: string, revision: string | null = null) => {
@@ -207,7 +210,7 @@ function ModelsWorkspace({ minimal = false }: { minimal?: boolean }) {
         <form className="mt-5 flex gap-2" onSubmit={(event) => { event.preventDefault(); void search() }}><Input data-testid="models-search" aria-label={tx("Search Hugging Face")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tx("Search Hugging Face or enter owner/model")} spellCheck={false} maxLength={200} /><Button type="submit" icon="search" disabled={searching || !query.trim()}>{searching ? tx("Searching…") : tx("Search")}</Button></form>
         <p className="mt-2 text-[12px] text-ink-2">{tx("Models are checked for engine support, memory and download space before use.")}</p>
         {searchError && <p role="alert" className="mt-4 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[13px] text-danger">{searchError}</p>}
-        {results ? <Section title={tx("Results for “{value0}”", { value0: searchTerm })} action={<Button size="xs" variant="ghost" onClick={() => { setResults(null); setQuery(''); setSearchError(null) }}>{tx("Clear search")}</Button>}>
+        {results ? <Section title={tx("Results for “{value0}”", { value0: searchTerm })} action={<Button size="xs" variant="ghost" onClick={() => { searchRun.current++; setResults(null); setQuery(''); setSearchError(null) }}>{tx("Clear search")}</Button>}>
           {results.length === 0 && <p className="py-3 text-[14px] text-ink-2">{tx("No repositories match; try a model name or its Hugging Face owner.")}</p>}
           {results.map((hit) => <HubRow key={hit.repo} testId="models-search-row" repo={hit.repo} summary={hit} preflight={checks[hit.repo]} pull={pullFor(hit.repo)} onCheck={() => void check(hit.repo, revisionFor(hit.repo), true)} onDownload={() => void download(hit.repo, revisionFor(hit.repo))} />)}
         </Section> : <>

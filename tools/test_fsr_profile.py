@@ -156,6 +156,57 @@ class LocalityTests(unittest.TestCase):
         with self.assertRaises(TraceError):
             run(events)
 
+    def test_strict_types_bad_json_and_unfitted_ssd_rate_refuse_with_trace_error(self):
+        with self.assertRaises(TraceError):
+            analyze(["{not-json"], [40])
+        for bad_tps in ("fast", 10**400):
+            with self.subTest(resident_tps=bad_tps), self.assertRaises(TraceError):
+                analyze([json.dumps(x) for x in fixture()], [40], resident_tps=bad_tps)
+        with self.assertRaises(TraceError):
+            analyze([json.dumps(x) for x in fixture()], [10], ssd_bytes_per_second=0)
+        events = fixture()
+        events[2]["window"] = False
+        with self.assertRaises(TraceError):
+            run(events)
+        single = [fixture()[0], fixture()[1], fixture()[2], fixture()[3], fixture()[4],
+                  {"event": "closed", "windows": True}]
+        with self.assertRaises(TraceError):
+            run(single)
+
+    def test_huge_component_widths_and_extreme_rates_do_not_overflow_or_divide_by_zero(self):
+        huge_part = 10**400
+        events = fixture()
+        events[0]["component_bytes"] = [huge_part] * 6
+        events[0]["slot_bytes"] = huge_part * 6
+        got = analyze([json.dumps(x) for x in events], [huge_part * 24], 10**400, tokens=3,
+                      resident_tps=100, read_latency_ns=0)["frontier"][0]
+        self.assertEqual(got["misses"], 4)
+        self.assertIsNone(got["cold_bytes_per_token"])
+        self.assertAlmostEqual(got["mean_read_bytes"], 4 * 1024 * 1024)
+
+        normal = fixture()
+        normal[0]["slot_bytes"] = 36
+        normal[0]["component_bytes"] = [4] * 9
+        underflow = analyze([json.dumps(x) for x in normal], [144], 10**400, tokens=3,
+                            resident_tps=1e-320, read_latency_ns=0)["frontier"][0]
+        self.assertEqual(underflow["storage_seconds_lower_bound"], 0.0)
+        self.assertIsNone(underflow["storage_tokens_per_second_ceiling"])
+        self.assertIsNone(underflow["serialized_baseline_tps"])
+        self.assertIsNone(underflow["serialized_batched_tps"])
+
+    def test_nonfinite_json_deep_nesting_and_nonstring_identity_refuse(self):
+        lines = [json.dumps(x) for x in fixture()]
+        lines[0] = lines[0][:-1] + ', "extra": NaN}'
+        with self.assertRaises(TraceError):
+            analyze(lines, [40])
+        with self.assertRaises(TraceError):
+            analyze(["[" * 1500 + "]" * 1500], [40])
+        for field, bad in (("workload", True), ("workload", "   "), ("checkpoint", [1])):
+            events = fixture()
+            events[0][field] = bad
+            with self.subTest(field=field, bad=bad), self.assertRaises(TraceError):
+                run(events)
+
 
 if __name__ == "__main__":
     unittest.main()

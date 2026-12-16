@@ -63,7 +63,7 @@ async function main() {
     'startup budget: 16.20 GiB at --context 262144: weights, 2 streams of KV and state, 512-row prompt scratch (no drafter or images)',
     'this Mac: fits beside its 8.0 GiB Metal working set and an 2 GiB margin',
   ].join('\n'))
-  assert.deepEqual(qwen27, { family: 'Qwen3.8-27B', modelType: 'qwen3_5', format: '4-bit, group 64', contextTokens: 262144, weightsBytes: 16054541349, memoryFloorBytes: Math.round(16.2 * 1024 ** 3) })
+  assert.deepEqual(qwen27, { family: 'Qwen3.8-27B', modelType: 'qwen3_5', format: '4-bit, group 64', contextTokens: 262144, weightsBytes: 16054541349, memoryFloorBytes: Math.round(16.2 * 1024 ** 3), qwen27StartupFits: true })
   // Metal Flash Next prints the conservative plan plus a cold pack line the parser must ignore.
   const flashNext = parseInfoOutput([
     'family: Qwen3.8 Flash Next (qwen4_exp)',

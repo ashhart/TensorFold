@@ -13,12 +13,41 @@ Respond with ONLY a single JSON object: {"passed":boolean,"confidence":number,"s
   return { system, user }
 }
 
+// Top-level balanced {...} spans, skipping braces in JSON strings; null when a "{" never closes.
+function braceSpans(raw: string): string[] | null {
+  const spans: string[] = []
+  let depth = 0
+  let quoted = false
+  let start = 0
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (depth === 0) {
+      if (ch === '{') { start = i; depth = 1 }
+    } else if (quoted) {
+      if (ch === '\\') i++
+      else if (ch === '"') quoted = false
+    } else if (ch === '"') quoted = true
+    else if (ch === '{') depth++
+    else if (ch === '}' && --depth === 0) spans.push(raw.slice(start, i + 1))
+  }
+  return depth === 0 ? spans : null
+}
+
+function verdictObject(span: string): Partial<Verdict> | null {
+  try {
+    const data: unknown = JSON.parse(span)
+    return data && typeof data === 'object' && !Array.isArray(data) && 'passed' in data ? data as Partial<Verdict> : null
+  } catch {
+    return null
+  }
+}
+
 /** Parse the critic's JSON; fail-closed on anything ambiguous. */
 export function parseVerdict(raw: string): Verdict {
   try {
-    const match = raw.match(/\{[\s\S]*\}/)
-    if (match) {
-      const data = JSON.parse(match[0]) as Partial<Verdict>
+    const found = (braceSpans(raw) ?? []).map(verdictObject).filter((data): data is Partial<Verdict> => data !== null)
+    if (found.length === 1) {
+      const data = found[0]
       const confidence = typeof data.confidence === 'number' ? data.confidence : 0
       const issues = Array.isArray(data.issues) ? data.issues.map(String) : []
       const passed = data.passed === true && confidence >= CRITIC_PASS_CONFIDENCE

@@ -289,9 +289,12 @@ function isTestCommand(command: string): boolean {
 // A zero count is ignored only as one item of a summary list, so `Test 0 failed` is still a failure
 const ZERO_SUMMARY_COUNT = /(?<=^|[;,|(])[ \t]*0[ \t]+(?:failed|failures?|errors?|pending|denied|cancell?ed|interrupted|aborted)(?=[ \t]*(?:\r?$|[;,|).]))/gim
 
+// node:test puts the label first (`# cancelled 0`, `ℹ fail 0`) on every run; only a non-zero count is a failure
+const LABEL_FIRST_ZERO_COUNT = /^[ \t]*[#ℹ][ \t]*(?:fail|cancell?ed)[ \t]+0[ \t]*\r?$/gim
+
 // Only the result is judged: a command such as `vitest run error.test.ts` names files
 function commandSignalPassed(state: string | undefined, output?: string, meta?: string): boolean {
   if (state !== 'ok') return false
-  const haystack = `${output ?? ''}\n${meta ?? ''}`.replace(ZERO_SUMMARY_COUNT, '')
-  return !/(?:exit(?:ed)?(?:\s+with)?(?:\s+code)?\s+[1-9]\d*|\bfailed\b|\bfailure\b|\berror\b|not ok|\bdenied\b|\bawaiting\b|\bpending\b|\bcancelled\b|\bcanceled\b|\binterrupted\b|\baborted\b|timed?\s*out)/i.test(haystack)
+  const haystack = `${output ?? ''}\n${meta ?? ''}`.replace(ZERO_SUMMARY_COUNT, '').replace(LABEL_FIRST_ZERO_COUNT, '')
+  return !/(?:^[ \t]*[#ℹ][ \t]*fail[ \t]+[1-9]|exit(?:ed)?(?:\s+with)?(?:\s+code)?\s+[1-9]\d*|\bfailed\b|\bfailure\b|\berror\b|not ok|\bdenied\b|\bawaiting\b|\bpending\b|\bcancelled\b|\bcanceled\b|\binterrupted\b|\baborted\b|timed?\s*out)/im.test(haystack)
 }

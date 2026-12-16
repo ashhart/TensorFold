@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { persistIncidents } from './persistence'
 import { makeRemoteControlToken } from '../../store'
 import { isSecretMask } from '../../agent/security'
 import { stampSecretRotations } from '../../agent/secret-rotation'
@@ -104,7 +106,32 @@ export function createEmitHelpers(deps: EmitHelpersDeps): EmitHelpers {
     store.missions = store.missions.map((mission) => mission.id === next.id ? next : mission)
     persistMissions()
     emitMission(next)
+    settleIncidentMitigations(next)
     return next
+  }
+
+  // Mission updates also settle resumed mitigations whose original completion callback died on restart.
+  function settleIncidentMitigations(mission: Mission): void {
+    if (!['completed', 'failed', 'cancelled'].includes(mission.status)) return
+    for (const incident of store.incidents) {
+      let changed = false
+      for (const mitigation of incident.mitigations) {
+        if (mitigation.missionId !== mission.id || mitigation.status === 'applied') continue
+        if (mission.status === 'completed') mitigation.status = 'applied'
+        else mitigation.missionId = undefined
+        incident.timeline.push({
+          id: 'ie_' + randomUUID().slice(0, 8), kind: 'mitigation', source: 'agent', at: Date.now(),
+          text: mission.status === 'completed'
+            ? `Mitigation applied via mission ${mission.id}.` : `Mitigation mission ${mission.status}.`,
+        })
+        changed = true
+      }
+      if (changed) {
+        incident.updatedAt = Date.now()
+        persistIncidents()
+        emitIncident(incident)
+      }
+    }
   }
 
   function getMission(id: string): Mission {

@@ -80,7 +80,7 @@ export class NativeSession implements EngineSession {
         finally { clearTimeout(hard); if (overdue) clearTimeout(overdue) }
       }
       await fs.unlink(this.keyFile).catch(() => {})
-    })()
+    })().catch(error => { this.stopping = null; throw error })
     return this.stopping
   }
 }

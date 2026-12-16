@@ -240,3 +240,17 @@ test "a cut JSON or XML call on /v1/messages is a tool_use with its input as far
     try expectSeen(closed, try send(a, "/v1/messages", named ++ cut_args, false));
     try expectSeen(closed, try send(a, "/v1/messages", xml_cut, false));
 }
+
+test "a JSON call cut after a member with no value stays text on /v1/messages and /v1/responses, whole and streamed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const reply = "Writing it.\n<tool_call>\n{\"name\":, \"arguments\": " ++ cut_args;
+    for ([_][]const u8{ "/v1/messages", "/v1/responses" }) |path| for ([_]bool{ false, true }) |stream| {
+        const got = try send(a, path, reply, stream);
+        try testing.expectEqual(@as(u16, 200), got.status);
+        try testing.expect(std.mem.startsWith(u8, got.text, "Writing it."));
+        try testing.expectEqualStrings("", got.args);
+        try testing.expectEqualStrings(if (std.mem.eql(u8, path, "/v1/messages")) "max_tokens" else "max_output_tokens", got.finish);
+    };
+}

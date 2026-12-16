@@ -1,8 +1,13 @@
 """Host tests for pipe_receipt.py: parsers, token comparison, the table and the peer's command line; no GPU, no ssh."""
+import base64
+import contextlib
+import io
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pipe_receipt as pr  # noqa: E402
@@ -116,6 +121,64 @@ class Commands(unittest.TestCase):
         r = self.runner()
         r.a.kv = "fp8"
         self.assertEqual("fp8", r.argv("b", "o")[-1])
+
+    def test_remote_whole_separates_pipe_summary_from_base64_tokens(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = types.SimpleNamespace(
+                out=td, prompt=512, addr="link-a.example", peer_addr="link-b.example",
+                peer_ssh="peer.example", peer_root="/r/TensorFold", peer_bin="/r/bin/tf",
+                peer_out="/tmp/peer", port=29600, loopback=False, peer_secret="/tmp/tf-pipe-secret",
+                layout="0:32,32:64", model="/m/model", kv="bf16", drop_caches=False, drop_cmd="",
+            )
+            r = pr.Runner(a)
+            raw_tokens = u32(11, 22, 33, 44)
+            seen_cmds = []
+
+            def fake_run(cmd, **_kw):
+                seen_cmds.append(cmd[-1])
+                if "1>&2" in cmd[-1]:
+                    return types.SimpleNamespace(
+                        returncode=0,
+                        stdout=base64.b64encode(raw_tokens).decode("ascii"),
+                        stderr='pipe whole: {"streams": 2, "k": 0, "tok_s": 42.12}\n',
+                    )
+                return types.SimpleNamespace(
+                    returncode=0,
+                    stdout='pipe whole: {"streams": 2, "k": 0, "tok_s": 42.12}\n'
+                           + base64.b64encode(raw_tokens).decode("ascii"),
+                    stderr="",
+                )
+
+            with patch.object(pr.subprocess, "run", side_effect=fake_run), contextlib.redirect_stdout(io.StringIO()):
+                rec = r.whole({"streams": 2, "k": 0, "tokens": 2}, where="b")
+            self.assertIn("1>&2", seen_cmds[0])
+            self.assertTrue(rec["ok"])
+            self.assertEqual(rec["_data"], raw_tokens)
+            self.assertEqual(rec["summary"]["tok_s"], 42.12)
+
+    def test_compare_prefix_and_checks_reject_empty_tokens_and_failed_reference(self):
+        self.assertFalse(pr.compare(b"", b"", 4, 64)["equal"])
+        self.assertFalse(pr.compare(u32(1, 2), u32(1, 2), 2, 2)["equal"])
+        self.assertFalse(pr.prefix_equal(b"", b"", 64))
+        self.assertFalse(pr.prefix_equal(u32(1), u32(1, 2), 2))
+
+        class StubRunner:
+            def __init__(self):
+                self.calls = 0
+
+            def whole(self, set_):
+                self.calls += 1
+                if self.calls == 1:
+                    return {"name": "ref", "ok": False, "summary": None, "_data": b""}
+                return {"name": f"w{self.calls}", "ok": True, "summary": {"tok_s": 1.0}, "_data": b""}
+
+            def ring(self, set_):
+                self.calls += 1
+                return {"name": f"r{self.calls}", "ok": True, "summary": {"tok_s": 1.0}, "_data": b""}
+
+        args = types.SimpleNamespace(check_streams=2, check_tokens=4, draft=0)
+        res = pr.checks(StubRunner(), args)
+        self.assertFalse(res["pass"])
 
 
 if __name__ == "__main__":

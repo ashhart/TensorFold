@@ -311,7 +311,8 @@ export function connectorHealthSignal(connector: AssistantControlSnapshot['conne
     }
   }
 
-  if (connector.lastEventAt && now - connector.lastEventAt > CONNECTOR_STALE_MS && connector.kind !== 'system') {
+  // Email freshness is its last sync, checked above; its events carry each message's own date, not the sync time.
+  if (connector.id !== 'email' && connector.lastEventAt && now - connector.lastEventAt > CONNECTOR_STALE_MS && connector.kind !== 'system') {
     return {
       label: 'Stale',
       detail: `Last connector activity ${relativeTime(connector.lastEventAt)}.`,

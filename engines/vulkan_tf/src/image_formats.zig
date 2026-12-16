@@ -121,6 +121,18 @@ pub fn decodeBmp(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
             return error.InvalidBmp;
         }
     }
+    var bitfield_alpha = false;
+    if (bpp == 32 and comp == 3) {
+        if (dib_size < 40 or data_off < 66 or bytes.len < 66) return error.InvalidBmp;
+        const r_mask = std.mem.readInt(u32, bytes[54..58], .little);
+        const g_mask = std.mem.readInt(u32, bytes[58..62], .little);
+        const b_mask = std.mem.readInt(u32, bytes[62..66], .little);
+        if (r_mask != 0x00ff0000 or g_mask != 0x0000ff00 or b_mask != 0x000000ff) return error.InvalidBmp;
+        // Only a V3+ header carries an alpha mask; without one the fourth byte of each pixel is padding.
+        const a_mask: u32 = if (dib_size >= 56 and bytes.len >= 70) std.mem.readInt(u32, bytes[66..70], .little) else 0;
+        if (a_mask != 0 and a_mask != 0xff000000) return error.InvalidBmp;
+        bitfield_alpha = a_mask != 0;
+    }
 
     const w: u32 = @intCast(w_i);
     const top_down = (h_i < 0);
@@ -148,7 +160,7 @@ pub fn decodeBmp(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
                 },
                 32 => {
                     const alpha = row[x * 4 + 3];
-                    const has_alpha = (comp == 3 or alpha != 0);
+                    const has_alpha = if (comp == 3) bitfield_alpha else alpha != 0;
                     if (has_alpha) {
                         rgb[d + 0] = compositeAlphaWhite(row[x * 4 + 2], alpha);
                         rgb[d + 1] = compositeAlphaWhite(row[x * 4 + 1], alpha);
@@ -411,6 +423,49 @@ test "image_formats: BMP RGB565 masks determine channel widths" {
     const plain = try decodeBmp(std.testing.allocator, &bmp);
     defer plain.deinit(std.testing.allocator);
     try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, plain.pixels);
+}
+
+test "image_formats: 32-bit BMP bitfields read the fourth byte as alpha only under an alpha mask" {
+    const a = std.testing.allocator;
+    var bmp: [74]u8 = @splat(0);
+    bmp[0] = 'B';
+    bmp[1] = 'M';
+    std.mem.writeInt(u32, bmp[10..14], 70, .little);
+    std.mem.writeInt(u32, bmp[14..18], 40, .little);
+    std.mem.writeInt(i32, bmp[18..22], 1, .little);
+    std.mem.writeInt(i32, bmp[22..26], 1, .little);
+    std.mem.writeInt(u16, bmp[26..28], 1, .little);
+    std.mem.writeInt(u16, bmp[28..30], 32, .little);
+    std.mem.writeInt(u32, bmp[30..34], 3, .little);
+    std.mem.writeInt(u32, bmp[54..58], 0x00ff0000, .little);
+    std.mem.writeInt(u32, bmp[58..62], 0x0000ff00, .little);
+    std.mem.writeInt(u32, bmp[62..66], 0x000000ff, .little);
+    bmp[70..74].* = .{ 30, 20, 10, 0 };
+    const cases = [_]struct { dib: u32, a_mask: u32, alpha: u8, rgb: [3]u8 }{
+        .{ .dib = 40, .a_mask = 0, .alpha = 0, .rgb = .{ 10, 20, 30 } },
+        .{ .dib = 40, .a_mask = 0xff000000, .alpha = 0, .rgb = .{ 10, 20, 30 } },
+        .{ .dib = 56, .a_mask = 0, .alpha = 0, .rgb = .{ 10, 20, 30 } },
+        .{ .dib = 56, .a_mask = 0xff000000, .alpha = 0, .rgb = .{ 255, 255, 255 } },
+        .{ .dib = 56, .a_mask = 0xff000000, .alpha = 255, .rgb = .{ 10, 20, 30 } },
+    };
+    for (cases) |c| {
+        std.mem.writeInt(u32, bmp[14..18], c.dib, .little);
+        std.mem.writeInt(u32, bmp[66..70], c.a_mask, .little);
+        bmp[73] = c.alpha;
+        const image = try decodeBmp(a, &bmp);
+        defer image.deinit(a);
+        try std.testing.expectEqualSlices(u8, &c.rgb, image.pixels);
+    }
+    std.mem.writeInt(u32, bmp[66..70], 0x000000ff, .little);
+    try std.testing.expectError(error.InvalidBmp, decodeBmp(a, &bmp));
+    std.mem.writeInt(u32, bmp[66..70], 0, .little);
+    std.mem.writeInt(u32, bmp[54..58], 0x000000ff, .little);
+    std.mem.writeInt(u32, bmp[62..66], 0x00ff0000, .little);
+    try std.testing.expectError(error.InvalidBmp, decodeBmp(a, &bmp));
+    std.mem.writeInt(u32, bmp[30..34], 0, .little);
+    const plain = try decodeBmp(a, &bmp);
+    defer plain.deinit(a);
+    try std.testing.expectEqualSlices(u8, &.{ 10, 20, 30 }, plain.pixels);
 }
 
 test "PNM and RLE TGA payloads too short for their header refuse before allocating the image" {

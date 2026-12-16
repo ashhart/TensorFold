@@ -2,18 +2,44 @@
 import argparse
 import json
 import math
-from pathlib import Path
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import bench_agent_compare as comparison
+import bench_stream
+import bench_thinking
 from bench_agent_trace import MIDPOINT_TRACES, SHAPES, Texts, digest, prepare, requests
 from bench_auth import authorize, read_api_key, redact
 from bench_evidence import Evidence
-import bench_stream
-import bench_thinking
+
+
+def _validate_base(base):
+    if not isinstance(base, str) or not base.strip():
+        raise ValueError("invalid_base_url")
+    parsed = urlsplit(base)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("invalid_base_url")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise ValueError("invalid_base_url")
+    _ = parsed.port
+    return base.rstrip("/")
+
+
+def _validate_timeout(timeout):
+    if type(timeout) not in (int, float):
+        raise ValueError("invalid_timeout")
+    try:
+        numeric = float(timeout)
+    except OverflowError as exc:
+        raise ValueError("invalid_timeout") from exc
+    if not math.isfinite(numeric) or numeric <= 0 or numeric > threading.TIMEOUT_MAX:
+        raise ValueError("invalid_timeout")
+    return numeric
 
 
 class History(Evidence):
@@ -24,12 +50,24 @@ class History(Evidence):
         self.content, self.reasoning = [], []
 
     def add(self, choice):
-        kinds = super().add(choice)
-        if choice.get("index", 0) != 0:
+        if type(choice) is not dict:
             raise ValueError("unexpected_choice")
-        delta = choice.get("delta") or {}
-        self.content.append(choice.get("text") or delta.get("content") or "")
-        self.reasoning.append(delta.get("reasoning_content") or "")
+        index = choice.get("index", 0)
+        if type(index) is not int or index != 0:
+            raise ValueError("unexpected_choice")
+        delta = choice.get("delta")
+        if delta is None:
+            delta = {}
+        elif not isinstance(delta, dict):
+            raise ValueError("invalid_choice_delta")
+        text = choice.get("text")
+        content = delta.get("content")
+        reasoning = delta.get("reasoning_content")
+        if any(v is not None and not isinstance(v, str) for v in (text, content, reasoning)):
+            raise ValueError("invalid_choice_text")
+        kinds = super().add(choice)
+        self.content.append(text or content or "")
+        self.reasoning.append(reasoning or "")
         return kinds
 
     def message(self):
@@ -40,8 +78,10 @@ class History(Evidence):
 
 
 def stream(base, body, timeout, api_key):
-    request = urllib.request.Request(base.rstrip("/") + "/v1/chat/completions", json.dumps(body).encode(),
-                                     {"Content-Type": "application/json"})
+    base = _validate_base(base)
+    timeout = _validate_timeout(timeout)
+    payload = json.dumps(body, allow_nan=False).encode()
+    request = urllib.request.Request(base + "/v1/chat/completions", payload, {"Content-Type": "application/json"})
     authorize(request, api_key)
     sent = time.perf_counter()
     reply = bench_stream.Collector(sent)
@@ -52,7 +92,7 @@ def stream(base, body, timeout, api_key):
             reply.read(response)
         if reply.end != "done":
             error = "server_stream_error" if reply.end == "error" else "incomplete_stream"
-    except (Exception, KeyboardInterrupt) as exc:
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
         error = type(exc).__name__
         if isinstance(exc, urllib.error.HTTPError):
             exc.close()
@@ -68,13 +108,14 @@ def stream(base, body, timeout, api_key):
 def run(args, api_key):
     settings = {key: getattr(args, key) for key in ("trace", "conversations", "rounds", "prefix_tokens", "seed")}
     settings.update(reply_tokens=args.tokens, temperature=0, one_offs_per_turn=2, history_mode="measured_replies")
-    capabilities = bench_thinking.discover(args.base, args.model, api_key)
-    item = {"kind": "chat", **capabilities}
     report = {"schema_version": 1, "benchmark": "cache_agents", "settings": settings,
-              "thinking": bench_thinking.receipt(item), "system_prefixes": [], "rows": [],
+              "thinking": None, "system_prefixes": [], "rows": [],
               "expected_requests": args.conversations * args.rounds * 3, "completed_schedule": False,
               "setup_error": None}
     try:
+        capabilities = bench_thinking.discover(args.base, args.model, api_key)
+        item = {"kind": "chat", **capabilities}
+        report["thinking"] = bench_thinking.receipt(item)
         fixtures = prepare(Texts(args.base, args.model, args.timeout, api_key), settings)
         report["system_prefixes"] = [proof for _, proof in fixtures[0]]
         for index, (identity, messages) in enumerate(requests(settings, fixtures)):
@@ -95,7 +136,7 @@ def run(args, api_key):
             if identity["kind"] == "agent":
                 messages.append(assistant)
         report["completed_schedule"] = len(report["rows"]) == report["expected_requests"] and not any(r["error"] for r in report["rows"])
-    except (Exception, KeyboardInterrupt) as exc:
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
         report["setup_error"] = type(exc).__name__
         if isinstance(exc, urllib.error.HTTPError):
             exc.close()
@@ -112,7 +153,13 @@ def run(args, api_key):
 def load(path):
     def reject(value):
         raise ValueError("nonfinite_json")
-    return json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=reject)
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=reject)
+    except RecursionError as exc:
+        raise ValueError("deeply_nested_json") from exc
+    if type(doc) is not dict:
+        raise ValueError("invalid_receipt_object")
+    return doc
 
 
 def main(argv=None):
@@ -143,13 +190,19 @@ def main(argv=None):
             runner.error(f"{args.trace} requires at least two rounds")
         if args.seed < 0 or args.seed + args.conversations * args.rounds * 3 - 1 > 0xffffffffffffffff:
             runner.error("request seeds must fit unsigned 64-bit integers")
-        if not math.isfinite(args.timeout) or args.timeout <= 0:
+        try:
+            _validate_base(args.base)
+        except ValueError:
+            runner.error("base URL must be an http or https origin without credentials, query or fragment")
+        try:
+            _validate_timeout(args.timeout)
+        except ValueError:
             runner.error("timeout must be finite and positive")
         report, qualified = run(args, read_api_key(runner, args.api_key_env))
     else:
         try:
             report = comparison.compare(load(args.a), load(args.b))
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
             report = {"qualified": False, "error": "invalid_comparison_receipt"}
             code = 2
         else:

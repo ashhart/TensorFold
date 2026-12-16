@@ -54,8 +54,7 @@ pub const Drafter = struct {
     absorb_cbs: [3]?mtl.CommandBuffer = @splat(null),
     absorb_ring: usize = 0,
     last_absorb: ?usize = null,
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: *const Model, drafter_dir: []const u8) !*Drafter {
-        _ = io;
+    pub fn initForTarget(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: *const Model, target_dir: ?[]const u8, drafter_dir: []const u8) !*Drafter {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const d = try gpa.create(Drafter);
@@ -63,7 +62,7 @@ pub const Drafter = struct {
         d.* = .{
             .gpa = gpa,
             .target = target,
-            .weights = weight_loader.load(gpa, target, drafter_dir) catch |err| return err,
+            .weights = try weight_loader.loadForTarget(gpa, io, target, target_dir, drafter_dir),
             .pipelines = undefined,
             .sampler = undefined,
             .scratch = undefined,
@@ -84,6 +83,9 @@ pub const Drafter = struct {
         }
         d.units = try attention_units.State.init(device);
         return d;
+    }
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: *const Model, drafter_dir: []const u8) !*Drafter {
+        return initForTarget(gpa, io, device, target, null, drafter_dir);
     }
     pub fn deinit(d: *Drafter) void {
         d.settle() catch {};

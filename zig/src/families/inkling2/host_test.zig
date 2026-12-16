@@ -8,11 +8,14 @@ test {
     _ = @import("config.zig");
     _ = @import("config_test.zig");
     _ = @import("cuda_vision_contract_test.zig");
+    _ = @import("cuda_kv8_layout_test.zig");
+    _ = @import("cuda_vision_tiles_test.zig");
     _ = @import("exl3_config.zig");
     _ = @import("exl3_pack.zig");
     _ = @import("exl3_pack_test.zig");
     _ = @import("names.zig");
     _ = @import("names_test.zig");
+    _ = @import("tfq6_sidecars_test.zig");
     _ = @import("plan.zig");
     _ = @import("loop.zig");
     _ = @import("kept_state.zig");
@@ -48,5 +51,6 @@ test {
     _ = @import("attention_prep_fuse_test.zig");
     _ = @import("decode_600_test.zig");
     _ = @import("prefill_chunks_test.zig");
+    _ = @import("drafter_metadata_test.zig");
     _ = @import("metal/launch_fusion_test.zig");
 }

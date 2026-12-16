@@ -194,3 +194,48 @@ test "copy index: the skip bar, the copied span and the one-token loop guard" {
     try t.expectEqualSlices(u32, &.{ 1, 2, 3, 4, 6, 7, 9, 8 }, ctx.copy(cm));
     try t.expect(!ctx.skips(cm, 8));
 }
+
+test "copy index: rejected skip verify backs off exponentially and accepted verify resets immediately" {
+    try t.expectError(error.BadParams, ci.CopyIndex.init(t.allocator, on(.{ .skip_backoff_max = 8 })));
+    try t.expectError(error.BadParams, ci.CopyIndex.init(t.allocator, on(.{ .skip_backoff_initial = 4, .skip_backoff_max = 2 })));
+    const body = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+    const off_p = on(.{ .anchor = 2, .min_match = 2, .max_match = 64, .capacity = 128, .skip_match = 10, .skip_span = 6 });
+    var no_backoff = try ci.CopyIndex.init(t.allocator, off_p);
+    defer no_backoff.deinit();
+    try no_backoff.extend(&body);
+    try no_backoff.append(99);
+    try no_backoff.extend(body[0..10]);
+    const m0 = no_backoff.propose(8).?;
+    no_backoff.observeSkipVerify(0);
+    try t.expect(no_backoff.skips(m0, 8));
+    var on_p = off_p;
+    on_p.skip_backoff_initial = 2;
+    on_p.skip_backoff_max = 6;
+    var c = try ci.CopyIndex.init(t.allocator, on_p);
+    defer c.deinit();
+    try c.extend(&body);
+    try c.append(99);
+    try c.extend(body[0..10]);
+    const m = c.propose(8).?;
+    try t.expect(c.skips(m, 8));
+    c.observeSkipVerify(0);
+    try t.expectEqual(@as(u32, 2), c.skip_cooldown);
+    try t.expect(!c.skips(m, 8));
+    try t.expectEqual(m, c.propose(8).?);
+    c.observeRound();
+    try t.expect(!c.skips(m, 8));
+    c.observeRound();
+    try t.expect(c.skips(m, 8));
+    c.observeSkipVerify(0);
+    try t.expectEqual(@as(u32, 4), c.skip_cooldown);
+    for (0..4) |_| c.observeRound();
+    try t.expect(c.skips(m, 8));
+    c.observeSkipVerify(0);
+    try t.expectEqual(@as(u32, 6), c.skip_cooldown);
+    c.observeSkipVerify(1);
+    try t.expectEqual(@as(u32, 0), c.skip_cooldown);
+    try t.expectEqual(@as(u32, 0), c.skip_wait);
+    try t.expect(c.skips(m, 8));
+    c.observeSkipVerify(0);
+    try t.expectEqual(@as(u32, 2), c.skip_cooldown);
+}

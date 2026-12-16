@@ -252,9 +252,19 @@ fn engram(c: *Config, text: Obj, why: *Why) !void {
     }
     c.engram_dim = try int(text, "engram_n_embed_per_ngram", why) / engram_heads_per_order;
     c.engram_fp8_embedding = try flag(text, "engram_fp8_embedding", true);
-    c.engram_pad = @intCast(try int(text, "engram_pad_id", why));
+    const pad = try int(text, "engram_pad_id", why);
     c.engram_seed = if (text.get("engram_seed")) |s| (if (s == .integer and s.integer >= 0) @intCast(s.integer) else return error.BadConfig) else 0;
     c.engram_map = if (text.get("engram_lookup_table_size")) |_| try int(text, "engram_lookup_table_size", why) else 120818;
+    // every token past the map hashes as the pad, so the pad must fit u32 and stay within both map and vocabulary
+    const pad_u32 = std.math.cast(u32, pad) orelse {
+        why.set("config.json's engram_pad_id {d} does not fit u32", .{pad});
+        return error.BadConfig;
+    };
+    if (pad >= c.engram_map or pad >= c.vocab) {
+        why.set("config.json's engram_pad_id {d} is past the {d}-entry Engram map or the {d}-id vocabulary", .{ pad, c.engram_map, c.vocab });
+        return error.BadConfig;
+    }
+    c.engram_pad = pad_u32;
     const sizes = text.get("engram_layer_head_vocab_sizes") orelse return error.BadConfig;
     if (sizes != .object) return error.BadConfig;
     for (ids.array.items, 0..) |v, s| {
@@ -503,4 +513,47 @@ test "an NVFP4 build parses without quantization_config; the FP8 release still n
     _ = try parseAs(testing.allocator, bare, true, &why);
     try testing.expectError(error.UnsupportedQuantization, parse(testing.allocator, bare, &why));
     try testing.expectError(error.UnsupportedQuantization, parseAs(testing.allocator, raw, true, &why));
+}
+
+test "engram_pad_id past the Engram lookup map or the vocabulary is refused; the release's 120002 parses" {
+    const a = std.testing.allocator;
+    const raw = @embedFile("fixtures/config.json");
+    const engram_hash = @import("engram_hash.zig");
+    const release = "\"engram_pad_id\": 120002";
+    var why: Why = .{};
+    var c = try parse(a, raw, &why);
+    try std.testing.expectEqual(@as(u32, 120002), c.engram_pad);
+    try engram_hash.check(c, &why);
+    // the map holds 120,818 entries and the vocabulary 120,832 ids: the first id past either, then ids a u32 loses
+    for ([_][]const u8{ "120818", "120832", "4000000000", "4294967295", "4294967296" }) |pad| {
+        const to = try std.fmt.allocPrint(a, "\"engram_pad_id\": {s}", .{pad});
+        defer a.free(to);
+        const changed = try std.mem.replaceOwned(u8, a, raw, release, to);
+        defer a.free(changed);
+        try std.testing.expect(!std.mem.eql(u8, changed, raw));
+        try std.testing.expectError(error.BadConfig, parse(a, changed, &why));
+        try std.testing.expect(std.mem.indexOf(u8, why.text(), "engram_pad_id") != null);
+    }
+    const last = try std.mem.replaceOwned(u8, a, raw, release, "\"engram_pad_id\": 120817");
+    defer a.free(last);
+    try std.testing.expectEqual(@as(u32, 120817), (try parse(a, last, &why)).engram_pad);
+    c.engram_pad = engram_hash.map_size;
+    try std.testing.expectError(error.UnsupportedEngram, engram_hash.check(c, &why));
+
+    // Coupled large vocab and map bounds must still refuse a pad id that does not fit u32 before narrowing.
+    const big_v = try std.mem.replaceOwned(u8, a, raw, "\"vocab_size\": 120832", "\"vocab_size\": 5000000000");
+    defer a.free(big_v);
+    try std.testing.expect(!std.mem.eql(u8, big_v, raw));
+    const over_u32 = try std.mem.replaceOwned(u8, a, big_v, release, "\"engram_lookup_table_size\": 5000000000, \"engram_pad_id\": 4294967296");
+    defer a.free(over_u32);
+    try std.testing.expectError(error.BadConfig, parse(a, over_u32, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why.text(), "engram_pad_id") != null);
+
+    const max_v = try std.mem.replaceOwned(u8, a, raw, "\"vocab_size\": 120832", "\"vocab_size\": 4294967296");
+    defer a.free(max_v);
+    const max_u32 = try std.mem.replaceOwned(u8, a, max_v, release, "\"engram_lookup_table_size\": 4294967296, \"engram_pad_id\": 4294967295");
+    defer a.free(max_u32);
+    const parsed_max = try parse(a, max_u32, &why);
+    try std.testing.expectEqual(std.math.maxInt(u32), parsed_max.engram_pad);
+    try std.testing.expectError(error.UnsupportedEngram, engram_hash.check(parsed_max, &why));
 }

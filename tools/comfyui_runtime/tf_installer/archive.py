@@ -1,7 +1,9 @@
 import hashlib
+import lzma
 import re
 import stat
 import tarfile
+import zlib
 from pathlib import Path
 
 from .pins import InstallError, MAX_EXTRACTED_BYTES
@@ -29,6 +31,20 @@ class BoundedTarInfo(tarfile.TarInfo):
     def _proc_sparse(self, archive):
         raise InstallError("Sparse archive files are refused.")
 
+    def _proc_gnusparse_00(self, *args):
+        raise InstallError("Sparse archive files are refused.")
+
+    def _proc_gnusparse_01(self, *args):
+        raise InstallError("Sparse archive files are refused.")
+
+    def _proc_gnusparse_10(self, *args):
+        raise InstallError("Sparse archive files are refused.")
+
+    def _apply_pax_info(self, pax_headers, encoding, errors):
+        if any(key.startswith("GNU.sparse.") for key in pax_headers):
+            raise InstallError("Sparse archive files are refused.")
+        return super()._apply_pax_info(pax_headers, encoding, errors)
+
 
 def file_hash(path):
     digest = hashlib.sha256()
@@ -39,9 +55,12 @@ def file_hash(path):
 
 
 def verify_hash(path, expected):
-    if not re.fullmatch(r"[a-f0-9]{64}", expected):
+    if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
         raise InstallError("Expected SHA-256 is malformed.")
-    actual = file_hash(path)
+    try:
+        actual = file_hash(path)
+    except OSError as error:
+        raise InstallError(f"Could not hash {Path(path).name}: {error}") from error
     if actual != expected:
         raise InstallError(f"SHA-256 mismatch for {Path(path).name}: {actual} != {expected}")
 
@@ -56,6 +75,8 @@ def relative_name(name):
 
 
 def parse_sums(text):
+    if not isinstance(text, str):
+        raise InstallError("Checksum manifest must be text.")
     sums = {}
     for line in text.splitlines():
         if not line.strip():
@@ -79,6 +100,8 @@ def extract_archive(archive, destination, root_name, max_bytes=MAX_EXTRACTED_BYT
     relative_name(root_name)
     if "/" in root_name:
         raise InstallError("Expected archive root must be one directory.")
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise InstallError("Archive unpacked size limit must be a positive integer.")
     destination = Path(destination)
     destination.mkdir(mode=0o700)
     seen = set()
@@ -87,7 +110,7 @@ def extract_archive(archive, destination, root_name, max_bytes=MAX_EXTRACTED_BYT
     try:
         with tarfile.open(archive, "r:*", tarinfo=BoundedTarInfo) as tar:
             for member in tar:
-                name = member.name.rstrip("/") if member.isdir() else member.name
+                name = member.name[:-1] if member.isdir() and member.name.endswith("/") else member.name
                 parts = relative_name(name)
                 if parts[0] != root_name:
                     raise InstallError("Archive member is outside its expected root.")
@@ -96,7 +119,9 @@ def extract_archive(archive, destination, root_name, max_bytes=MAX_EXTRACTED_BYT
                 seen.add(name)
                 if len(seen) > 100000:
                     raise InstallError("Archive has too many members.")
-                if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE) or member.sparse is not None:
+                if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE)
+                        or member.sparse is not None
+                        or any(key.startswith("GNU.sparse.") for key in member.pax_headers)):
                     raise InstallError("Archive links, sparse files and special files are refused.")
                 if member.size < 0 or (member.isdir() and member.size):
                     raise InstallError("Archive member has an invalid size.")
@@ -120,7 +145,7 @@ def extract_archive(archive, destination, root_name, max_bytes=MAX_EXTRACTED_BYT
                         remaining -= len(block)
                 target.chmod(0o755 if member.mode & 0o111 else 0o644)
                 files.add("/".join(parts[1:]))
-    except (tarfile.TarError, EOFError, OSError) as error:
+    except (tarfile.TarError, EOFError, OSError, ValueError, zlib.error, lzma.LZMAError) as error:
         raise InstallError(f"Could not safely extract archive: {error}") from error
     root = destination / root_name
     if not files or not root.is_dir():
@@ -129,20 +154,33 @@ def extract_archive(archive, destination, root_name, max_bytes=MAX_EXTRACTED_BYT
 
 
 def verify_engine(root, files, version):
+    if not isinstance(version, str) or not version.strip():
+        raise InstallError("Expected engine version is malformed.")
     if "HOST-ONLY" in files:
         raise InstallError("A host-only verification archive cannot run CUDA inference.")
     required = {"bin/tensorfold-native", "SHA256SUMS", "VERSION", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "RUNTIME.md"}
     if not required.issubset(files):
         raise InstallError(f"Engine archive is missing required files: {sorted(required - files)}")
     sums_file = root / "SHA256SUMS"
-    if sums_file.stat().st_size > 4 * 1024 * 1024:
-        raise InstallError("Engine checksum manifest is too large.")
-    sums = parse_sums(sums_file.read_text(encoding="utf-8"))
+    try:
+        if sums_file.stat().st_size > 4 * 1024 * 1024:
+            raise InstallError("Engine checksum manifest is too large.")
+        sums_text = sums_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise InstallError(f"Engine checksum manifest could not be read: {error}") from error
+    sums = parse_sums(sums_text)
     if set(sums) != files - {"SHA256SUMS"}:
         raise InstallError("Engine archive and internal checksums name different files.")
     for name, digest in sums.items():
         verify_hash(root / name, digest)
-    if (root / "VERSION").read_text(encoding="ascii").strip() != version:
+    version_file = root / "VERSION"
+    try:
+        if version_file.stat().st_size > 1024:
+            raise InstallError("Engine VERSION file is too large.")
+        actual_version = version_file.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError) as error:
+        raise InstallError(f"Engine VERSION file could not be read: {error}") from error
+    if actual_version != version:
         raise InstallError("Engine archive VERSION differs from its release.")
     executable = root / "bin/tensorfold-native"
     if not executable.stat().st_mode & stat.S_IXUSR:

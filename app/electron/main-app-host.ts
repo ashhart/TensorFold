@@ -7,6 +7,7 @@ import { defaultSettings, saveThreads, loadTurnCheckpoints, saveTurnCheckpoints,
 import { store } from './main/state'
 import { handle } from './main/host/ipc'
 import { reviewedRunOutcome } from './agent/run-outcome-review'
+import { surfaceModelOverride } from './agent/provider-accounts'
 import type { RunOutcomeReviewInput } from '../shared/run-recovery-api'
 import { registerComposerDraftIpc, requestRendererDraftFlush, observeComposerDraftRenderer } from './main/host/ipc/composer-draft-ipc'
 import { registerConversationSearchRuntime } from './main/host/conversation-search-runtime'
@@ -212,7 +213,11 @@ const desktopModeRuntime = createDesktopModeRuntime({
     const reservation = workspaceMutationGuard.reserveStart({ workspaceKeys: ['engine:local'] })
     try { return await engineService()?.unload() } finally { reservation.release() }
   },
-  activeLocalRuns: () => store.threads.filter((thread) => thread.providerId === 'tensorfold' && !thread.orchestratorHostId && thread.workspace?.kind !== 'ssh' && (thread.status === 'running' || aborters.has(thread.id))).length,
+  activeLocalRuns: () => store.threads.filter((thread) => {
+    // An unpinned thread runs on its surface route or the active provider, as in the benchmark and compare guards.
+    const providerId = thread.providerId ?? surfaceModelOverride(store.settings, thread.kind === 'chat' ? 'chat' : 'code')?.providerId ?? store.settings.activeProviderId
+    return providerId === 'tensorfold' && !thread.orchestratorHostId && thread.workspace?.kind !== 'ssh' && (thread.status === 'running' || aborters.has(thread.id))
+  }).length,
   learningBusy: () => engineService()?.isLearningBusy() ?? false,
   navigate: (target) => { sendToRenderer('desktop:navigate', { target }) },
   quit: () => app.quit(),

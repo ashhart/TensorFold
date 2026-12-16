@@ -23,8 +23,11 @@ pub fn itemPath(path: []const u8) ?[]const u8 {
 }
 
 pub fn cancelPath(path: []const u8) ?[]const u8 {
-    if (!std.mem.startsWith(u8, path, prefix) or !std.mem.endsWith(u8, path, "/cancel")) return null;
-    const id = path[prefix.len .. path.len - "/cancel".len];
+    if (!std.mem.startsWith(u8, path, prefix)) return null;
+    // the suffix follows the prefix: /v1/images/jobs/cancel shares its slash with the prefix and names no job
+    const rest = path[prefix.len..];
+    if (!std.mem.endsWith(u8, rest, "/cancel")) return null;
+    const id = rest[0 .. rest.len - "/cancel".len];
     if (!store.validId(id)) return null;
     return id;
 }

@@ -73,7 +73,8 @@ function roomPlanSnapshot({
   const nextTicket = leftToWork[0]
   const latestQuestion = latestRoomEvent(events, (event) => event.kind === 'ask' && event.target !== 'all')
   const latestDecision = latestRoomEvent(events, (event) => ['final', 'vote', 'claim', 'check', 'object'].includes(event.kind) && !isFinalBlockEvent(event))
-  const handoff = buildRoomHandoffQueue(events, 1).find((item) => item.status === 'pending')
+  // Look past the newest handoff: once it is answered, an older open ask is still next, as the queue shows.
+  const handoff = buildRoomHandoffQueue(events).find((item) => item.status === 'pending')
   const phase = roomSupervisorPhase(leftToWork, activeWorkers, ticketJobsByTicket, totalTickets)
   const nextAction = conflictBlockers.length
     ? `Resolve ${conflictBlockers.length} conflict blocker${conflictBlockers.length === 1 ? '' : 's'}`

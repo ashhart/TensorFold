@@ -125,6 +125,10 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         if (!assemble) return @as(Launch, undefined);
         return .{ .decl = d, .function = fun, .here = sources.dsv41.fp8_rows, .pre_m5 = sources.dsv41.fp8_rows };
     }
+    if (std.mem.startsWith(u8, d.name, "dsv41 exl3 fast decode ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = sources.core_exl3_fast_decode, .pre_m5 = sources.core_exl3_fast_decode };
+    }
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 fast ")) {
         if (!assemble) return @as(Launch, undefined);
         return .{ .decl = d, .function = fun, .here = sources.core_exl3_fast, .pre_m5 = sources.core_exl3_fast };

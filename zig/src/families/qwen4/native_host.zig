@@ -150,6 +150,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     // the reader layout the engine will use: packed TFP6 shared experts where the device takes them
                     h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, has_draft, p);
                 }
+            } else if (c.experts > 0 and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) {
+                try @import("mtp_config.zig").check(&c, p);
             };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;

@@ -16,6 +16,35 @@ def integer(value, name, minimum=0):
     return value
 
 
+def _ceil_div(num, den):
+    return (num + den - 1) // den if num > 0 else 0
+
+
+def _loads_strict(line):
+    def reject(_):
+        raise TraceError("nonfinite JSON number")
+    return json.loads(line, parse_constant=reject)
+
+
+def _finite_ratio(num, den):
+    if num is None or den is None or den <= 0:
+        return None
+    try:
+        value = num / den
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _serialized_tps(tokens, compute, storage_s, latency_s):
+    if compute is None or storage_s is None or latency_s is None:
+        return None
+    total = compute + storage_s + latency_s
+    if not math.isfinite(total) or total <= 0:
+        return None
+    return _finite_ratio(tokens, total)
+
+
 def read_requests(jobs, parts):
     count = 0
     for size in parts:
@@ -25,15 +54,18 @@ def read_requests(jobs, parts):
             if adjacent and length + size <= 4 * 1024 * 1024:
                 length += size
             else:
-                count += math.ceil(length / (4 * 1024 * 1024))
+                count += _ceil_div(length, 4 * 1024 * 1024)
                 length = size
             previous = (key, slot)
-        count += math.ceil(length / (4 * 1024 * 1024))
+        count += _ceil_div(length, 4 * 1024 * 1024)
     return count
 
 
 def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_tps=None, read_latency_ns=0):
-    records = [json.loads(line) for line in lines if line.strip()]
+    try:
+        records = [_loads_strict(line) for line in lines if line.strip()]
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise TraceError("malformed JSON trace line") from exc
     if any(not isinstance(record, dict) for record in records):
         raise TraceError("every trace record must be an object")
     if len(records) < 4 or records[0].get("format") != "tensorfold-fsr-v1":
@@ -49,13 +81,20 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
             raise TraceError("component_bytes needs six or nine stored widths")
         if sum(integer(n, "component bytes", 1) for n in parts) != stride:
             raise TraceError("component bytes must sum to slot_bytes")
-    uncoalesced = sum(math.ceil(n / (4 * 1024 * 1024)) for n in parts) if parts is not None else 9
+    uncoalesced = sum(_ceil_div(n, 4 * 1024 * 1024) for n in parts) if parts is not None else 9
     if tokens is not None:
         integer(tokens, "generated or prompt tokens", 1)
     integer(read_latency_ns, "read latency ns")
-    if resident_tps is not None and (isinstance(resident_tps, bool) or not math.isfinite(resident_tps) or resident_tps <= 0):
-        raise TraceError("invalid resident tokens/second")
-    if not header.get("workload") or not header.get("checkpoint"):
+    ssd_rate = integer(ssd_bytes_per_second, "measured SSD bytes/second", 1) if ssd_bytes_per_second is not None else None
+    if resident_tps is not None:
+        try:
+            valid_tps = type(resident_tps) in (int, float) and math.isfinite(resident_tps) and resident_tps > 0
+        except OverflowError:
+            valid_tps = False
+        if not valid_tps:
+            raise TraceError("invalid resident tokens/second")
+    if (not isinstance(header.get("workload"), str) or not header["workload"].strip()
+            or not isinstance(header.get("checkpoint"), str) or not header["checkpoint"].strip()):
         raise TraceError("workload and checkpoint identity are required")
     modes = header.get("modes", {})
     if not isinstance(modes, dict) or not modes:
@@ -89,7 +128,7 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
                 if key in event:
                     current[key] = integer(event[key], key, 1)
         elif kind == "route":
-            if current is None or event.get("window") != current["id"]:
+            if current is None or type(event.get("window")) is not int or event["window"] != current["id"]:
                 raise TraceError("route outside its window")
             layer = integer(event.get("layer"), "layer")
             ids = event.get("ids")
@@ -105,7 +144,7 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
                     union.append(eid)
             current["routes"].append((layer, union))
         elif kind == "end":
-            if current is None or event.get("window") != current["id"]:
+            if current is None or type(event.get("window")) is not int or event["window"] != current["id"]:
                 raise TraceError("unmatched window end")
             actual = [x[0] for x in current["routes"]]
             if actual != modes[current["mode"]]:
@@ -114,7 +153,8 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
             current = None
         else:
             raise TraceError("unknown event; forecasts must not masquerade as actual routes")
-    if current is not None or not windows or records[-1].get("windows") != len(windows):
+    if (current is not None or not windows or type(records[-1].get("windows")) is not int
+            or records[-1]["windows"] != len(windows)):
         raise TraceError("incomplete window count")
     active, growth = set(), []
     max_union = 0
@@ -174,7 +214,7 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
                 if parts is not None:
                     route_calls = read_requests(jobs, parts)
                     calls += route_calls
-                    groups += math.ceil(route_calls / 9)
+                    groups += _ceil_div(route_calls, 9)
             misses += window_misses
             cold.append({"window": window["id"], "misses": window_misses,
                          "cold_bytes": window_misses * stride})
@@ -184,21 +224,21 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
                    hit_rate=1 - misses / demands, component_reads_without_coalescing=uncoalesced * misses)
         if parts is not None:
             row.update(coalesced_read_requests=calls, bounded_read_groups=groups,
-                       mean_read_bytes=misses * stride / calls if calls else 0,
+                       mean_read_bytes=_finite_ratio(misses * stride, calls) if calls else 0,
                        coalescing_assumption="stored tensor components and slot strides match the declared uniform recipe")
         if tokens is not None:
-            row.update(tokens=tokens, cold_bytes_per_token=misses * stride / tokens)
-        if ssd_bytes_per_second is not None:
-            rate = integer(ssd_bytes_per_second, "measured SSD bytes/second", 1)
-            row["storage_seconds_lower_bound"] = misses * stride / rate
+            row.update(tokens=tokens, cold_bytes_per_token=_finite_ratio(misses * stride, tokens))
+        if ssd_rate is not None:
+            storage_s = _finite_ratio(misses * stride, ssd_rate)
+            row["storage_seconds_lower_bound"] = storage_s
             if tokens is not None:
-                row["storage_tokens_per_second_ceiling"] = tokens / row["storage_seconds_lower_bound"] if misses else None
+                row["storage_tokens_per_second_ceiling"] = _finite_ratio(tokens, storage_s) if misses and storage_s else None
                 if resident_tps is not None and parts is not None:
-                    compute = tokens / resident_tps
-                    baseline_io = row["storage_seconds_lower_bound"] + uncoalesced * misses * read_latency_ns / 1e9
-                    batched_io = row["storage_seconds_lower_bound"] + groups * read_latency_ns / 1e9
-                    row.update(serialized_baseline_tps=tokens / (compute + baseline_io),
-                               serialized_batched_tps=tokens / (compute + batched_io),
+                    compute = _finite_ratio(tokens, resident_tps)
+                    baseline_lat = _finite_ratio(uncoalesced * misses * read_latency_ns, 1e9)
+                    batched_lat = _finite_ratio(groups * read_latency_ns, 1e9)
+                    row.update(serialized_baseline_tps=_serialized_tps(tokens, compute, storage_s, baseline_lat),
+                               serialized_batched_tps=_serialized_tps(tokens, compute, storage_s, batched_lat),
                                prediction="synthetic planning estimate; added request latency is conservative and uncalibrated")
         frontier.append(row)
     return {"format": "tensorfold-fsr-profile-v1", "workload": header["workload"],
@@ -219,12 +259,12 @@ def main():
     parser.add_argument("--read-latency-ns", type=int, default=0)
     args = parser.parse_args()
     try:
-        result = analyze(args.trace.read_text().splitlines(), args.budget_bytes,
+        result = analyze(args.trace.read_text(encoding="utf-8").splitlines(), args.budget_bytes,
                          args.ssd_bytes_per_second, tokens=args.tokens, resident_tps=args.resident_tps,
                          read_latency_ns=args.read_latency_ns)
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
         parser.exit(2, f"FSR profile refused: {exc}\n")
-    print(json.dumps(result, indent=2))
+    print(json.dumps(result, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":

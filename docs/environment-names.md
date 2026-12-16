@@ -595,6 +595,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_ERNIE55_PDL` | release, tool, test | other |
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |
+| `TF_EXL3_FAST_DECODE` | tool, test | other |
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
 | `TF_EXL3_METAL_SMALL_M` | release, tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
@@ -851,7 +852,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_LORA_DIR` | release, tool, test | loads |
 | `TF_LORA_ZERO_SKIP` | release, tool, test | other |
 | `TF_METAL4` | release, tool, test | other |
+| `TF_METAL4_SPIN_US` | release, tool, test | other |
 | `TF_METAL4_TIMELINE` | release, tool, test | logs |
+| `TF_METAL_IDLE_RESIDENCY_HOLD` | release, tool, test | other |
 | `TF_MINIMAX_COPIES` | release, tool, test | other |
 | `TF_MINIMAX_GRAPHS` | release, tool, test | other |
 | `TF_MINIMAX_Q8_GROUPED` | release, tool, test | other |
@@ -942,6 +945,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN35_CUDA_INLINE` | release, tool, test | other |
 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | release, tool, test | other |
 | `TF_QWEN35_CUDA_TAIL` | release, tool, test | other |
+| `TF_QWEN35_CUDA_THOR_W4A16` | release, tool, test | other |
 | `TF_QWEN35_FORK_PREFILL` | release, tool, test | other |
 | `TF_QWEN35_GPU_ACCEPT` | release, tool, test | other |
 | `TF_QWEN35_HEAD_PAIR` | release, tool, test | other |

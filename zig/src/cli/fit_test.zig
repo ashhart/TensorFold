@@ -137,7 +137,20 @@ test "auto fit: A01 typed reasons exit 2 before any capacity: bad flags, checkpo
     var rec: Recorder = .{};
     const Case = struct { flags: core.fit_request.Flags = .{}, reason: fit_receipt.Reason };
     try std.testing.expect(fit.parse(&.{ dir, "--wat", "1" }) == null and fit.parse(&.{ dir, "--context" }) == null and fit.parse(&.{}) == null);
-    for ([_]Case{ .{ .flags = .{ .parallel = "0", .parallel_named = true }, .reason = .usage }, .{ .flags = .{ .kv_cache = "fp8" }, .reason = .usage }, .{ .reason = .fits } }) |case|
+    for ([_][]const u8{ "abc", "-1" }) |text| {
+        const r = try fit.receipt(a, io, dir, .{ .parallel = text, .parallel_named = true }, rec.source());
+        try std.testing.expectEqual(fit_receipt.Reason.usage, r.reason);
+        try std.testing.expectEqual(@as(u8, 2), r.exit());
+    }
+    try std.testing.expectEqual(@as(u32, 0), rec.measures);
+    for ([_][]const u8{ "0", "auto", "unlimited" }) |text| {
+        const flags = fit.parse(&.{ dir, "--parallel", text }).?.flags;
+        const r = try fit.receipt(a, io, dir, flags, rec.source());
+        try std.testing.expectEqual(fit_receipt.Reason.fits, r.reason);
+        try std.testing.expectEqual(@as(u8, 0), r.exit());
+        try std.testing.expectEqual(core.fit_request.Provenance.auto, r.request.lanes.provenance);
+    }
+    for ([_]Case{ .{ .flags = .{ .kv_cache = "fp8" }, .reason = .usage }, .{ .reason = .fits } }) |case|
         try std.testing.expectEqual(case.reason, (try fit.receipt(a, io, dir, case.flags, rec.source())).reason);
     rec.priced = false;
     try std.testing.expectEqual(fit_receipt.Reason.unpriced_component, (try fit.receipt(a, io, dir, .{}, rec.source())).reason);

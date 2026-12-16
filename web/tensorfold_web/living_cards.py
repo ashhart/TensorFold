@@ -9,6 +9,29 @@ import httpx
 
 from . import living
 
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the supported depth")
+        elif char in "]}":
+            depth -= 1
+
 
 def _read_events(r: httpx.Response, it: living.Item) -> bool:
 
@@ -23,8 +46,11 @@ def _read_events(r: httpx.Response, it: living.Item) -> bool:
         if data == "[DONE]":
             continue
         try:
+            _check_json_depth(data)
             payload = json.loads(data)
         except ValueError:
+            continue
+        if not isinstance(payload, dict):
             continue
         if kind == "learning" and payload.get("id") is not None and \
                 all(f["id"] != payload.get("id") for f in it.found):

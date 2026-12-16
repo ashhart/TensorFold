@@ -150,7 +150,9 @@ export class ClusterManager {
     return { baseUrl: `${client.baseUrl}/v1`, ...credentials }
   }
   async use(id: string) {
-    const value = await this.credentials(id), deployment = (await this.options.store.get()).deployments.find(row => row.id === id)!
+    const value = await this.credentials(id), deployment = (await this.options.store.get()).deployments.find(row => row.id === id)
+    // A stop or failed reconcile can settle while credentials() awaits the node; never promote that endpoint.
+    if (!deployment || deployment.state !== 'ready' || !deployment.endpoint?.ready) throw new Error('Reconcile and pass its inference canary before using this endpoint.')
     this.current(); return this.options.useEndpoint({ id, label: deployment.name, ...value })
   }
   async idle() { const state = await this.options.store.get(); return this.running.size === 0 && !state.jobs.some(job => ['queued', 'running', 'reconciling', 'needs-review'].includes(job.phase)) && !state.deployments.some(item => !['stopped', 'failed'].includes(item.state)) }

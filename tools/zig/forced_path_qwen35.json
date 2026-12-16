@@ -20,7 +20,8 @@
     "zig/src/cuda/experts.zig",
     "zig/src/cuda/qmmf_half.zig",
     "zig/src/cuda/sm120_test_override.zig",
-    "zig/src/cuda/nvfp4_prefill.zig"
+    "zig/src/cuda/nvfp4_prefill.zig",
+    "zig/src/cuda/nvfp4_thor.zig"
   ],
   "switches": [
     {
@@ -1875,6 +1876,29 @@
       ]
     },
     {
+      "name": "TF_QWEN35_CUDA_THOR_W4A16",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host strict flag and shape admission; Thor device contract compares Plan.projectPair and the MLP activation",
+      "selector": "zig/src/cuda/nvfp4_thor.zig:requested/projectPair",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail"
+      }
+    },
+    {
       "name": "TF_DFLASH2_PRUNED_VOCAB",
       "kind": "environment",
       "backends": [
@@ -2246,6 +2270,11 @@
       "name": "TF_X_DECODE_FEEDBACK",
       "kind": "environment",
       "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path."
+    },
+    {
+      "name": "TF_METAL_IDLE_RESIDENCY_HOLD",
+      "kind": "environment",
+      "reason": "Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse a nonzero hold window by name until live Metal serving is wired; residency never changes weight bytes or tokens."
     }
   ]
 }

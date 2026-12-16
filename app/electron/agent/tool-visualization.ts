@@ -23,6 +23,13 @@ export function filterNonSensitiveRetrievalKinds(value: unknown): string[] {
   return next.length ? [...new Set(next)] : ['code', 'artifact']
 }
 
+// Grid slot 0-8 from a number or numeric text; null, '' or a boolean leaves the node to the automatic layout.
+function gridSlot(value: unknown): number | undefined {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return undefined
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.max(0, Math.min(8, Math.floor(n))) : undefined
+}
+
 function finiteNumber(value: unknown, fallback = 0): number {
   const n = Number(value)
   return Number.isFinite(n) ? n : fallback
@@ -45,8 +52,8 @@ export function normalizeVisualizationSpec(args: Record<string, any>): Visualiza
       title: cleanText(n?.title ?? n?.label, `Node ${i + 1}`, 80) || `Node ${i + 1}`,
       subtitle: cleanText(n?.subtitle ?? n?.detail, '', 100) || undefined,
       tone: cleanTone(n?.tone),
-      column: Number.isFinite(Number(n?.column)) ? Math.max(0, Math.min(8, Math.floor(Number(n.column)))) : undefined,
-      row: Number.isFinite(Number(n?.row)) ? Math.max(0, Math.min(8, Math.floor(Number(n.row)))) : undefined,
+      column: gridSlot(n?.column),
+      row: gridSlot(n?.row),
     }))
   }
 

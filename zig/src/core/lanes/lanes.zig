@@ -115,6 +115,8 @@ test {
     _ = @import("drafted_chances_test.zig");
     _ = @import("drafted_copy_test.zig");
     _ = @import("root_copy_test.zig");
+    _ = @import("suffix_index_test.zig");
+    _ = @import("indexed_copy_test.zig");
     _ = @import("suffix_vote_test.zig");
     _ = @import("adaptive_depth_test.zig");
     _ = @import("json_copy_test.zig");
@@ -159,6 +161,7 @@ test {
     _ = @import("lone_copy_price_test.zig");
     _ = @import("lone_copy_sampled_test.zig");
     _ = @import("copy_price_test.zig");
+    _ = @import("unbounded_streams_test.zig");
     _ = @import("copy_edges_test.zig");
     _ = @import("copy_scope_test.zig");
     _ = @import("sampling_row.zig");

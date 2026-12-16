@@ -14,6 +14,7 @@ pub fn steps(b: *std.Build, family: *std.Build.Module, native: *std.Build.Module
         "Parts.takeKv",
         "openPooled",
         "Parts.kept",
+        "Flash Next KV parts:",
         "carveout.open refuses tp 2",
         "the open path opens the carveout",
         "carved planes:",

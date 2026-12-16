@@ -89,7 +89,8 @@ function budgetSummary(provider: Provider, accountId: string | null | undefined)
 function routeSummary(provider: Provider, accountId: string | null | undefined, model: string | null | undefined, snapshot: ModelRouterSnapshot | null | undefined) {
   const cooldown = snapshot?.activeCooldowns.find((entry) => (
     entry.providerId === provider.id &&
-    (accountId == null || entry.accountId === accountId) &&
+    // A null account is the provider's own login or key, which the host router keeps cooldowns for separately.
+    (entry.accountId ?? null) === (accountId ?? null) &&
     (!model || normalizeUsageModel(entry.model) === normalizeUsageModel(model))
   ))
   if (!cooldown) return { label: 'Ready', detail: 'No active failover cooldown', tone: 'good' as Tone }
@@ -105,8 +106,11 @@ export function relativeUsageTime(ts: number, now = Date.now()) {
   const hour = 60 * minute
   const day = 24 * hour
   if (abs < minute) return delta >= 0 ? 'soon' : 'just now'
-  if (abs < hour) return `${Math.round(abs / minute)}m ${suffix}`
-  if (abs < day) return `${Math.round(abs / hour)}h ${suffix}`
+  // Pick the unit from the rounded count, so 59.6 minutes reads "1h" rather than "60m".
+  const minutes = Math.round(abs / minute)
+  if (minutes < 60) return `${minutes}m ${suffix}`
+  const hours = Math.round(abs / hour)
+  if (hours < 24) return `${hours}h ${suffix}`
   return `${Math.round(abs / day)}d ${suffix}`
 }
 

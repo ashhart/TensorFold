@@ -48,6 +48,12 @@ fn roundedTiles(rows: usize) usize {
 fn routedTiles(rows: usize) usize {
     return roundedTiles(rows * moe.top) + moe.experts;
 }
+/// Rows one expert pass takes: the widest TF_QWEN4_TFP6_PREFILL_ROWS prompt pass (verify batches stop at 128).
+pub const max_rows = 256;
+/// Whether Experts.load takes `rows`: bucketing, routing and mixing are per row, the projections per 16-row tile.
+pub fn launchable(rows: usize, hidden: usize, inter: usize) bool {
+    return rows > 0 and rows <= max_rows and hidden % 128 == 0 and inter % 128 == 0;
+}
 pub fn scratchBytes(rows: usize) usize {
     return routedTiles(rows) * @sizeOf(Tile) + rows * moe.top * @sizeOf(u32);
 }
@@ -106,7 +112,7 @@ pub fn Experts(comptime M: type) type {
 
         pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, g: anytype, rows: usize, budget: usize, problem: *cfg.Problem) !Self {
             try moe.geometry(g.c);
-            if (rows == 0 or rows > 128 or g.c.hidden % 128 != 0 or g.c.intermediate % 128 != 0)
+            if (!launchable(rows, g.c.hidden, g.c.intermediate))
                 return problem.reject("TFP6 expert launch geometry");
             const device = g.backend.device;
             const on = try blocksEnabled();
