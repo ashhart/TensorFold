@@ -143,3 +143,34 @@ test "HTTP receive source contract: the serving handler uses the checked transpo
     try t.expect(std.mem.indexOf(u8, source, "http.parseRequestHead(request.items, max_bytes)") != null);
     try t.expect(std.mem.indexOf(u8, source, "http.checkedTotalRequestBytes(request.items.len, n, max_bytes)") != null);
 }
+
+test "HTTP reception: a trickling client past the overall receive deadline fails with RequestTimeout" {
+    const FakeClock = struct {
+        ms: f64 = 0.0,
+        step: f64,
+        fn now(self: *@This()) f64 {
+            const cur = self.ms;
+            self.ms += self.step;
+            return cur;
+        }
+    };
+    const raw = try wire("/v1/chat/completions", "{\"messages\":[]}");
+    defer t.allocator.free(raw);
+
+    var slow_feed: Feed = .{ .bytes = raw, .chunk = 1 };
+    var slow_clock: FakeClock = .{ .step = 100.0 };
+    var slow_route: Route = .{};
+    defer slow_route.deinit();
+    try t.expectError(
+        error.RequestTimeout,
+        server.receiveAndDispatchWithDeadline(t.allocator, &slow_feed, Feed.recv, raw.len, 250.0, &slow_clock, FakeClock.now, &slow_route, Route.dispatch),
+    );
+    try t.expectEqual(@as(usize, 0), slow_route.calls);
+
+    var fast_feed: Feed = .{ .bytes = raw, .chunk = 16 };
+    var fast_clock: FakeClock = .{ .step = 10.0 };
+    var fast_route: Route = .{};
+    defer fast_route.deinit();
+    try server.receiveAndDispatchWithDeadline(t.allocator, &fast_feed, Feed.recv, raw.len, 5000.0, &fast_clock, FakeClock.now, &fast_route, Route.dispatch);
+    try t.expectEqual(@as(usize, 1), fast_route.calls);
+}
