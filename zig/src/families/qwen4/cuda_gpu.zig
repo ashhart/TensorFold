@@ -47,6 +47,7 @@ pub fn Gpu(comptime C: type) type {
         gdn: ?Gdn = null,
         prompt: ?Prompt = null,
         last_state_only: bool = false,
+        verify_projection: bool = false,
 
         attention: ?Attention = null,
         lexical: ?Ple = null,
@@ -131,7 +132,11 @@ pub fn Gpu(comptime C: type) type {
             const ctx = g.backend.context orelse return;
             if (!try @import("cuda_fast_projection.zig").qualified(g.c, ctx)) return;
             const ready = try projection.prepareBf16Decode();
+            std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=2..8 {s}", .{if (projection.verifyFastReady()) "enabled" else "scalar (fast image unavailable)"});
             std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 M=1 {s}", .{if (ready) "enabled" else "scalar (fast image unavailable)"});
+        }
+        pub fn setVerifyProjection(g: *@This(), enabled: bool) void {
+            g.verify_projection = enabled;
         }
         pub fn usesTfp6(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
@@ -259,7 +264,14 @@ pub fn Gpu(comptime C: type) type {
                 const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
                 return exl3.project(g.backend.stream, w, x, y);
             }
-            try g.projection.?.encode(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y));
+            const input = try view(Projection.View, &x);
+            const weight = raw(Projection.View, &w.weight);
+            const scales = raw(Projection.View, &w.scales);
+            const biases = raw(Projection.View, &w.biases);
+            const out = try view(Projection.View, &y);
+            const proj = &g.projection.?;
+            if (g.verify_projection) return proj.encodeVerify(g.backend.stream, p, input, weight, scales, biases, out);
+            return proj.encode(g.backend.stream, p, input, weight, scales, biases, out);
         }
         fn hcnWeight(w: Model.Matrix) bool {
             const p = w.params;

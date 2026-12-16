@@ -9,6 +9,8 @@ pub const B = struct {
     held: usize = 0,
     allocs: usize = 0,
     fail_drain: bool = false,
+    verify_projection: bool = false,
+    saw_verify_projection: bool = false,
     fail_alloc: usize = 0, // tests: the allocation that would be number `fail_alloc` fails (0: none)
     copies: usize = 0,
     writes: usize = 0,
@@ -90,6 +92,9 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
             g.ops += 1;
             g.order = g.order *% 1099511628211 +% id;
         }
+        pub fn setVerifyProjection(g: *@This(), enabled: bool) void {
+            g.b.verify_projection = enabled;
+        }
         pub fn profileNow(g: *@This()) f64 {
             g.clock += 1;
             return g.clock;
@@ -136,6 +141,7 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
                 return error.WeightOnlyShape;
             }
             g.projects += 1;
+            if (g.b.verify_projection) g.b.saw_verify_projection = true;
             if (g.fail_rows != 0 and x.rows >= g.fail_rows) {
                 g.fail_rows = 0;
                 return error.PlantedProjection;

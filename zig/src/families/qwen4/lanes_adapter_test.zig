@@ -105,7 +105,10 @@ test "Qwen4 lanes: shared verify, prefix rejection, stale handles and cold-cut p
     bad[1].positions = &.{99};
     try t.expectError(error.Qwen4DrawPosition, b.verify(&bad, &verified));
     try t.expectEqual(begins, f.e.gpu.begins);
+    try t.expect(!f.b.saw_verify_projection);
     try b.verify(&windows, &verified);
+    try t.expectEqual(E.Gpu.kind == .cuda, f.b.saw_verify_projection);
+    try t.expect(!f.b.verify_projection);
     try t.expectEqualSlices(u32, if (E.Gpu.kind == .metal) &.{ 3, 3 } else &.{}, left.prefill_widths.items);
     try t.expectEqualSlices(u32, if (E.Gpu.kind == .metal) &.{2} else &.{}, right.prefill_widths.items);
     try t.expectEqual(@as(usize, 4), f.e.gpu.project_rows);
