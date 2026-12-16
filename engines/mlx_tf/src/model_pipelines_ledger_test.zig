@@ -144,3 +144,7 @@ test "the last mandatory pipeline after NAX libraries fails with every NAX resou
     try std.testing.expect(!r.ok);
     try std.testing.expectEqual(last, r.f.released);
 }
+
+test {
+    _ = @import("model_qk.zig");
+}
