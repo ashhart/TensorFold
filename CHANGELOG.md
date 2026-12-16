@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- rooms: count changes/fixed/modified finals as implement change evidence (#8979)
+
 - command-policy: decode \NNN octal escapes inside $'...' (#8978)
 
 - workspace: create missing write parents with the umask mode, not 0700 (#8977)
