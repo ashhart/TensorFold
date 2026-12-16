@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import math
 import statistics
 import time
@@ -25,6 +26,29 @@ from .bench_stream import (
     thought,
 )
 
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds 128 levels")
+        elif char in "]}":
+            depth -= 1
+
 
 class BenchModes:
     def _prefill(self, run: dict, sizes: list[int], client: httpx.Client, base: str, headers: dict,
@@ -37,10 +61,14 @@ class BenchModes:
         try:
             r = client.post(base + "/tokenize", json={"model": run["model"], "prompt": filler}, headers=headers)
             if r.status_code == 200:
-                body = r.json()
-                per_filler = body.get("count") or None
-                window = body.get("max_model_len") if isinstance(body.get("max_model_len"), int) else None
-        except (httpx.HTTPError, ValueError):
+                text = r.content.decode(json.detect_encoding(r.content))
+                _check_json_depth(text)
+                body = json.loads(text)
+                if isinstance(body, dict):
+                    count, limit = body.get("count"), body.get("max_model_len")
+                    per_filler = count if type(count) is int and count > 0 else None
+                    window = limit if type(limit) is int and limit > 0 else None
+        except (httpx.HTTPError, ValueError, UnicodeError):
             pass
         if not per_filler:
             per_filler = max(1, len(filler) // 4)
