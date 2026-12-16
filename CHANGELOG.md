@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- document-library: skip dot-files in folder scans (#8781)
+
 - rooms: report a refused room merge as an error, not a conflict (#8780)
 
 - project skills: keep a revoke made while a trust rescans (#8779)
