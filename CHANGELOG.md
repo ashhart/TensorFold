@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rejected zero-sized DFlash2 drafter buffer allocations cleanly in `vulkan_tf`.
+
 - Fixed shared-memory variance sum race in `vulkan_tf` vision LayerNorm.
 
 - Clamped out-of-domain rotary factors within `head_dim` in `mlx_tf` config parsing.
