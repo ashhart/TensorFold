@@ -58,26 +58,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): refuse tf-rewind --gen 0 before sizing the token buffer (#8912)
 
-- app: keep model drawers open while Escape cancels IME input (#8872)
-
-- fix(mlx_tf): refuse a TFQ head width with no encoder (#8883)
-
-
-
-
-
-
-
-
-
-
-
-- fix(vulkan_tf): refuse tap layers the target cannot capture (#8868)
-
-- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
-
-
-
 - app: IMAP email conversations get their source's channel prompt (#8897)
 
 - app: in-channel approval falls back to the app when the prompt send throws (#8896)
@@ -93,26 +73,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - web: write small energy costs as decimals in Bench reports (#8891)
 
 - web: refuse a saved chat message without text (#8890)
-
-- main: read Slack and Discord routine grants as the connectors do (#8882)
-
-- main: apply the selected account only to the active provider (#8881)
-
-- main: settle a cluster setup receipt cancelled at its start write (#8880)
-
-- main: refuse a restore that overfills managed attachments (#8879)
-
-- main: keep a live run's job lease across a tool approval (#8878)
-
-- app: wait for IME composition in the SSH folder field (#8874)
-
-- app: leave IME Escape to the model settings profile name (#8873)
-
-- app: ignore IME-settling keys in the model picker search (#8871)
-
-- app: show a Google Chat verification only under its space (#8870)
-
-- app: ignore IME-settling keys in the command palette query (#8869)
 
 - fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
 
