@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- document library: read self-closing workbook cells and rows (#8858)
+
 - tickets: judge a test run by its output, not its command text (#8857)
 
 - threads: a failover that cannot start leaves the run failed (#8856)
