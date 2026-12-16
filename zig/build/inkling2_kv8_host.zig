@@ -15,4 +15,5 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         }
     }
     test_step.dependOn(step);
+    @import("inkling2_cuda_plan_host.zig").tests(b, target, test_step);
 }
