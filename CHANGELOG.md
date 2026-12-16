@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mobile: read native QA host commands line by line (#9024)
 
-- mobile: refill the pairing form when the same link arrives again (#9023)
-
-- mobile: keep the HTTP status of error responses that are not JSON (#9022)
-
 - mobile: resolve the watch build output folder before the source check (#9021)
 
 - mlx_tf: refuse verify rows whose token id is past the target vocab (#9020)
