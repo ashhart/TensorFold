@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
 
-- app: a plain /approve answers the newest approval in its thread (#8940)
-
-- app: llama.cpp and Gemini context overflows compact instead of failing (#8939)
-
 - app: clear benchmark loading when an action supersedes a refresh (#8929)
 
 - threads: a start that fails after its turn is added is not left running (#8928)
