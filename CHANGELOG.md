@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: escape every < in the JSON embedded in Bench reports (#9205)
+
 - visualize: leave null grid slots to the automatic layout (#9204)
 
 - Require observed reasoning for helpers that request it (#9203)
