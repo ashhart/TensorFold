@@ -336,6 +336,27 @@ class CompareTests(unittest.TestCase):
                 b.write_text('{"broken": true}')
                 self.assertEqual(bench.main(["compare", str(a), str(b), "--output", str(out)]), 2)
 
+    def test_compare_does_not_claim_token_exact_on_truncated_schedule_or_crash_on_huge_ttft(self):
+        truncated = copy.deepcopy(self.b)
+        truncated["rows"] = truncated["rows"][:1]
+        truncated["completed_schedule"] = False
+        truncated["fixture_sha256"] = bench.digest([r["request_sha256"] for r in truncated["rows"]])
+        res = compare.compare(self.a, truncated)
+        self.assertIsNone(res["token_exact"])
+        self.assertFalse(res["qualified"])
+
+        huge = copy.deepcopy(self.b)
+        huge["rows"][0]["ttft_s"] = 10**400
+        self.assertFalse(compare.seconds(10**400))
+        res_huge = compare.compare(self.a, huge)
+        self.assertFalse(res_huge["qualified"])
+        with tempfile.TemporaryDirectory() as directory:
+            a, b = Path(directory) / "a.json", Path(directory) / "b.json"
+            a.write_text(json.dumps(self.a))
+            b.write_text(json.dumps(huge))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(bench.main(["compare", str(a), str(b)]), 1)
+
 
 class LoopbackTests(unittest.TestCase):
     def check(self, mode):
