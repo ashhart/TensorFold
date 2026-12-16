@@ -128,7 +128,8 @@ function textFromEvent(event: any, alreadyStreamed: boolean): string {
   if (type.endsWith('.delta') && typeof event.delta === 'string') return event.delta
   if (type === 'item.completed') {
     const item = event.item || {}
-    if (alreadyStreamed) return ''
+    // A reasoning item is the model's thinking summary, not the answer; statusFromEvent already reports it.
+    if (alreadyStreamed || item.type === 'reasoning') return ''
     if (item.type === 'agent_message' && typeof item.text === 'string') return item.text
     if (typeof item.text === 'string') return item.text
     if (typeof item.content === 'string') return item.content
