@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): read procfs and sysfs files to EOF in readFileAlloc (#8863)
+
 - fix(vulkan_tf): accept only decimal digits in IPv4 listen hosts (#8862)
 
 - fix(vulkan_tf): refuse non-float tensors in the BF16 and F32 converters (#8861)
