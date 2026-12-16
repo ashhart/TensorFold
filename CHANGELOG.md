@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/lfm3/synthetic_image: guard JSON depth, uint32 encoding, pin validation, and atomic writes
+
+- tools/bench_cache_fanout: guard reply shapes, overflow-safe medians, token counts, and CLI inputs
+
 - tools/bench/mtp2485/bench_openai_ordered: guard JSON depth, numeric types, URLs, and atomic writes
 
 - tools/boxq/ek_run: guard preflight CLI inputs, dflash2 drafter, health probe, and campaign saves
