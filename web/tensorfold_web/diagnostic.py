@@ -109,18 +109,30 @@ def _port_answers(host: str, port: int) -> bool:
 
 
 def port_check(engine_url: str, status: str, remote: bool) -> Check:
-    parts = urlsplit(engine_url)
-    host, port = parts.hostname or "127.0.0.1", parts.port or 8080
-    label = f"Engine port {port}"
-    if status in ("running", "starting", "unauthorized"):
-        return Check("port", label, "pass", f"TensorFold answers at {engine_url}")
-    if remote:
-        return Check("port", label, "fail", f"nothing answers at {engine_url}",
-                     "start the engine on that machine, or correct its address in Settings")
-    if _port_answers(host, port):
-        return Check("port", label, "fail", f"another program holds port {port}",
-                     f"stop it, or give the engine another port in Settings (Engine address, e.g. http://127.0.0.1:{port + 1})")
-    return Check("port", label, "pass", f"free for the engine at {engine_url}")
+    try:
+        if not isinstance(engine_url, str) or any(ord(c) <= 32 or ord(c) == 127 for c in engine_url):
+            raise ValueError("invalid address")
+        parts = urlsplit(engine_url)
+        host = parts.hostname
+        port = parts.port
+        if parts.scheme not in ("http", "https") or not host or parts.netloc.endswith(":") or port == 0:
+            raise ValueError("invalid address")
+        host = host.encode("idna").decode("ascii")
+        if port is None:
+            port = 443 if parts.scheme == "https" else 80
+        label = f"Engine port {port}"
+        if status in ("running", "starting", "unauthorized"):
+            return Check("port", label, "pass", f"TensorFold answers at {engine_url}")
+        if remote:
+            return Check("port", label, "fail", f"nothing answers at {engine_url}",
+                         "start the engine on that machine, or correct its address in Settings")
+        if _port_answers(host, port):
+            return Check("port", label, "fail", f"another program holds port {port}",
+                         f"stop it, or give the engine another port in Settings (Engine address, e.g. http://127.0.0.1:{port + 1})")
+        return Check("port", label, "pass", f"free for the engine at {engine_url}")
+    except ValueError:
+        return Check("port", "Engine port", "fail", "the engine address is not a valid HTTP or HTTPS URL",
+                     "correct the engine address in Settings")
 
 
 def folder_check(root: Path, remote: bool) -> Check:
