@@ -192,8 +192,9 @@ function parseYamlishFields(text: string): Partial<Record<'name' | 'description'
     if (key !== 'name' && key !== 'description') continue
 
     let value = match[2].trim()
-    if (value === '|' || value === '>') {
-      const folded = value === '>'
+    // A block scalar header may add chomping (+/-) and indentation (1-9) indicators, as in "description: >-".
+    if (/^[|>](?:[1-9][+-]?|[+-][1-9]?)?$/.test(value)) {
+      const folded = value.startsWith('>')
       const block: string[] = []
       for (let j = i + 1; j < lines.length; j++) {
         if (/^[A-Za-z][A-Za-z0-9_-]*\s*:/.test(lines[j])) break
