@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: harden image_cache_turns SSE parsing, flags, and cache checks.
+
 - web: a start that fails leaves the saved settings as they were.
 
 - web: a restore that fails serves the living copy again.
