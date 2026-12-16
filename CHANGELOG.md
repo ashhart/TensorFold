@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- rooms: keep the provider key a project chose for new seats.
+
 - models: hide a preview failure only after a confirmed cancel.
 
 - thread-panel: list files changed by apply_patch as outputs.
