@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop memory source validation to accept safe filenames containing double dots.
+
 - Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
 
 - Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
@@ -79,6 +81,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
 
 - **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
+
+
 
 
 
