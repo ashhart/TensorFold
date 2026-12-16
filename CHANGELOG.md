@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- telegram-remote: do not cut a target label inside a surrogate pair.
+
 - bounded-file-read: do not cut a long line inside a surrogate pair.
 
 - provider-credential-privacy: hold back a split lower-case escape.
