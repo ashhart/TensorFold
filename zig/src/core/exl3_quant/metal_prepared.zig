@@ -130,12 +130,12 @@ pub fn prepareHessian(
         enc.end();
         try metal_engine.finishCommandBuffer(cmd);
         var h_for_ldl = h_rot_f32.slice(f32, kk);
-        if (opts.block_actorder and k_pad > params.hadamard_dim) {
-            const p = try block_order.computeBlockPerm(gpa, null, h_for_ldl, k_pad);
+        if (opts.block_actorder and k_pad > params.tile_dim) {
+            const p = try block_order.computeStripPerm(gpa, null, h_for_ldl, k_pad);
             if (block_order.isNonTrivialPerm(p)) {
                 perm_owned = p;
                 const hp = try q.ensureBuf(&q.h_perm_buf, kk * @sizeOf(f32), mtl.ResourceOptions.shared);
-                block_order.permuteSymmetricBlocks(f32, h_for_ldl, hp.slice(f32, kk), p, k_pad);
+                block_order.permuteSymmetricStrips(f32, h_for_ldl, hp.slice(f32, kk), p, k_pad);
                 h_for_ldl = hp.slice(f32, kk);
             } else gpa.free(p);
         }
@@ -176,12 +176,12 @@ pub fn prepareHessian(
         const h_rot_buf = try q.ensureBuf(&q.h_rot_buf, kk * @sizeOf(f64), mtl.ResourceOptions.shared);
         var h_rot_slice = h_rot_buf.slice(f64, kk);
         blas_metrics.rotateHessianParallel(h_pad, suh, k_pad, h_rot_slice);
-        if (opts.block_actorder and k_pad > params.hadamard_dim) {
-            const p = try block_order.computeBlockPerm(gpa, h_rot_slice, null, k_pad);
+        if (opts.block_actorder and k_pad > params.tile_dim) {
+            const p = try block_order.computeStripPerm(gpa, h_rot_slice, null, k_pad);
             if (block_order.isNonTrivialPerm(p)) {
                 perm_owned = p;
                 const hp = try q.ensureBuf(&q.h_perm_buf, kk * @sizeOf(f64), mtl.ResourceOptions.shared);
-                block_order.permuteSymmetricBlocks(f64, h_rot_slice, hp.slice(f64, kk), p, k_pad);
+                block_order.permuteSymmetricStrips(f64, h_rot_slice, hp.slice(f64, kk), p, k_pad);
                 h_rot_slice = hp.slice(f64, kk);
             } else gpa.free(p);
         }
@@ -251,14 +251,18 @@ pub fn quantizeWithPrepared(
     const w_rot_buf = try q.ensureBuf(&q.w_rot_buf, total * @sizeOf(f32), mtl.ResourceOptions.shared);
     blas_metrics.memcpyF32Parallel(w_rot_buf.slice(f32, total), w_src);
 
-    {
-        const cmd = q.queue.commandBuffer();
-        const enc = cmd.compute(.serial);
-        md.encodeFwhtRows(&q.pipes, enc, w_rot_buf, w_rot_buf, svh_buf, k_pad, n_pad, 2);
-        md.encodeFwhtCols(&q.pipes, enc, w_rot_buf, w_rot_buf, suh_buf, k_pad, n_pad, 2);
-        enc.end();
-        try metal_engine.finishCommandBuffer(cmd);
-    }
+    const ldlq_active = !prep.data_free;
+    const cmd = q.queue.commandBuffer();
+    const enc = cmd.compute(.serial);
+    md.encodeFwhtRows(&q.pipes, enc, w_rot_buf, w_rot_buf, svh_buf, k_pad, n_pad, 2);
+    md.encodeFwhtCols(&q.pipes, enc, w_rot_buf, w_rot_buf, suh_buf, k_pad, n_pad, 2);
+    enc.end();
+    cmd.commit();
+    const ldlq_drift: f32 = if (ldlq_active and prep.u_buf != null)
+        hessian_fast.computeLdlqDriftFactor(prep.u_buf.?.slice(f32, k_pad * k_pad), k_pad, opts.width)
+    else
+        1.0;
+    try metal_engine.waitCommandBuffer(cmd);
 
     const q_stride: usize = if (opts.fast_sram) 4096 else @as(usize, 1) << @intCast(16 - @as(u6, params.minStepBits(opts.width)));
     const raw_q_bytes = q_stride >> @intCast(md.predPackShift(opts.width));
@@ -267,10 +271,10 @@ pub fn quantizeWithPrepared(
     const tiles_k = k_pad / params.tile_dim;
     const tiles_n = n_pad / params.tile_dim;
     const total_tiles = tiles_k * tiles_n;
-    const ldlq_active = !prep.data_free;
     const batch = q.chooseTileBatch(if (ldlq_active) tiles_n else total_tiles, cost_elem, q_stride_bytes, opts);
-    const no_dram_cost = opts.fast_sram or md.sramExactIndex(opts.width.halves) != null;
-    try q.ensureWorkspace(batch, cost_elem, q_stride_bytes, no_dram_cost);
+    const no_dram_cost = opts.fast_sram or md.hasSramExact(opts.width.halves);
+    const ws_tiles = q.chooseWorkspaceTiles(batch, q_stride_bytes, opts, no_dram_cost);
+    try q.ensureWorkspace(ws_tiles, cost_elem, q_stride_bytes, no_dram_cost);
 
     const w_hat_buf = try q.ensureBuf(&q.w_hat_buf, total * @sizeOf(f32), mtl.ResourceOptions.shared);
     const trellis_len = total_tiles * opts.width.tileWords();
@@ -298,7 +302,10 @@ pub fn quantizeWithPrepared(
         .q_stride = q_stride,
         .batch = batch,
         .ldlq_active = ldlq_active,
+        .ldlq_drift = ldlq_drift,
         .use_gpu_refit = use_gpu_refit,
+        .allow_suh_refit = false, // Preserve shared-suh invariant across sibling projections.
+        .need_w_hat = w_hat_out != null,
         .h_pad_slice = prep.h_pad_f64,
         .opts = opts,
     };
@@ -447,7 +454,7 @@ pub fn probeDistortion(
         const qs: usize = if (opts.fast_sram) 4096 else @as(usize, 1) << @intCast(16 - @as(u6, params.minStepBits(w)));
         const qb = qs >> @intCast(md.predPackShift(w));
         max_q_bytes = @max(max_q_bytes, qb);
-        if (!opts.fast_sram and md.sramExactIndex(h) == null) need_dram_cost = true;
+        if (!opts.fast_sram and !md.hasSramExact(h)) need_dram_cost = true;
         max_cost_elem = @max(max_cost_elem, md.costElemBytes(w));
     }
     try q.ensureWorkspace(64, max_cost_elem, max_q_bytes, !need_dram_cost);
@@ -462,12 +469,14 @@ pub fn probeDistortion(
         q.pred_buf.?,
         w_rot_buf.slice(f32, total),
         row_diag,
+        null,
         k_pad,
         n_pad,
         64,
         widths,
         opts.codebook,
         opts.fast_sram,
+        q.wide_gpu,
         out_proxy,
         out_snr,
     );
