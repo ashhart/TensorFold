@@ -56,7 +56,8 @@ export function harvestPostRunMemoryCandidates(
     if (!key) continue
     let duplicate = false
     for (const known of existing) {
-      if (known.includes(key) || key.includes(known)) {
+      // Keys are space-joined words; pad them so "rust" never matches inside "trust" or "go" inside "google".
+      if (` ${known} `.includes(` ${key} `) || ` ${key} `.includes(` ${known} `)) {
         duplicate = true
         break
       }
