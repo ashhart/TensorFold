@@ -145,7 +145,8 @@ pub const Methods = struct {
         var val: u32 = 0;
         var digits: usize = 0;
         while (i < text.len and text[i] >= '0' and text[i] <= '9') : (i += 1) {
-            val = val * 10 + (text[i] - '0');
+            val = std.math.mul(u32, val, 10) catch return null;
+            val = std.math.add(u32, val, text[i] - '0') catch return null;
             digits += 1;
         }
         if (digits > 0 and (val == 16 or val == 32 or val == 64)) return val;
@@ -396,4 +397,15 @@ test "pipeline ISA optional allocation failure releases output" {
     var no_alloc = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
     try std.testing.expect(Methods.dumpPipelineIsa(&ctx, pipe, no_alloc.allocator()) == null);
     try std.testing.expect(!no_alloc.has_induced_failure);
+}
+
+test "gpu_pipeline: ISA wave sizes refuse decimal overflow" {
+    for ([_][]const u8{
+        "wavefront_size: 4294967296",                     "wavefront_size: 4294967312",
+        "wavefront_size: 999999999999999999999999999999", "wavefront_size: 128",
+        "wavefront_size:",                                "unrelated text",
+    }) |text| try std.testing.expectEqual(@as(?u32, null), Methods.parseIsaWavefrontSize(text));
+    try std.testing.expectEqual(@as(?u32, 16), Methods.parseIsaWavefrontSize("wavefront_size: 16"));
+    try std.testing.expectEqual(@as(?u32, 32), Methods.parseIsaWavefrontSize("x wavefront_size:\t32\n"));
+    try std.testing.expectEqual(@as(?u32, 64), Methods.parseIsaWavefrontSize("wavefront_size: 64 suffix"));
 }
