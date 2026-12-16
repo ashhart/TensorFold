@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- commands: require the operator role to dismiss a suggestion (#9218)
+
 - provider: require the operator role to discover oMLX (#9217)
 
 - cluster-node: remove the engine token when a native start fails early (#9216)
