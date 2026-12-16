@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- channels: let a CJK sentence end at the cap close the chunk (#9199)
+
 - app: name an older open handoff as the room plan's next action (#9198)
 
 - artifacts: do not end a capped text prefix in a split character (#9197)
