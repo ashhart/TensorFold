@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop board generation so resolving an earlier request does not overwrite newer idea input.
 
-- Fixed desktop new-project modal so late git-init results only update the currently selected folder.
-
-- Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
-
 - Fixed vulkan_tf Ergo weight loader to enforce embedding row and count validation on the raw FP32 bypass.
 
 - Fixed vulkan_tf TFQ shard loader to reject unaligned row-block metadata before GPU upload.
