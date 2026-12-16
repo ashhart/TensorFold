@@ -7,9 +7,32 @@ import threading
 import time
 from pathlib import Path
 
+_MAX_JSON_DEPTH = 128
+
 KEEP_DAYS = 400
 HOUR = 3600
 KINDS = ("prompt", "completion", "cached", "requests")
+
+
+def _json_depth_ok(text: str) -> bool:
+    depth, quoted, escaped = 0, False, False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                return False
+        elif char in "]}":
+            depth -= 1
+    return True
 
 
 class Usage:
@@ -29,8 +52,13 @@ class Usage:
     def _get(self, db: sqlite3.Connection, k: str) -> dict | None:
         row = db.execute("select v from state where k = ?", (k,)).fetchone()
         try:
-            value = json.loads(row[0]) if row else None
-        except ValueError:
+            text = row[0] if row else None
+            if isinstance(text, bytes):
+                text = text.decode(json.detect_encoding(text))
+            if not isinstance(text, str) or not _json_depth_ok(text):
+                return None
+            value = json.loads(text)
+        except (ValueError, RecursionError):
             return None
         return value if isinstance(value, dict) else None
 
