@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: add GPU split Gumbel-Max proposal path with host-authoritative exact sampling (#9937; carries #9805). Thanks to @micachi.
+
 - deepseek_v41(metal): load 1214 EXL3 dense f16/bf16 siblings, markov aliases, and ENGRAM_DIR token map (#9932; carries #9911). Thanks to @EugeneClaw.
 
 - deepseek_v41: enable zero-contention idle warm_turns with O(1) deferred yield unwind (#9919)
