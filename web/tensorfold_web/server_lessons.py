@@ -98,6 +98,8 @@ def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng,
     @app.put("/api/living/copies/{name}/checks")
     def living_checks_set(name: str, body: dict[str, Any]):
         copy_name(name)
+        if not living.folder(name).is_dir():           # kept for no copy, they would greet one made later
+            raise HTTPException(404, f"no living copy named {name}")
         qs = body.get("questions")
         if not isinstance(qs, list):
             raise HTTPException(400, "questions must be a list of {q, kind}")
