@@ -159,3 +159,28 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
         }
     };
 }
+
+test {
+    _ = @import("qwen4_vision.zig");
+}
+
+test "Clef-2 Metal admission checks the joint head before loading weights" {
+    const F = @import("qwen4").family;
+    const E = F.engine.Engine(F.metal_gpu.Gpu(@import("metal")));
+    const D = Decision(E, @import("tensorfold").lanes);
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(dir);
+    var o = Api.Open{ .dir = dir, .model_type = "qwen4_exp", .lanes = 1, .drafts = true };
+    try std.testing.expectEqual(@as(u64, 0), try D.admission(a, io, o, 8192, false));
+    try tmp.dir.writeFile(io, .{ .sub_path = "joint_head_config.json", .data = "{}" });
+    try std.testing.expectError(error.Clef2NeedsOneLaneWithoutDrafts, D.admission(a, io, o, 8192, false));
+    o.drafts = false;
+    o.lanes = 2;
+    try std.testing.expectError(error.Clef2NeedsOneLaneWithoutDrafts, D.admission(a, io, o, 8192, false));
+    o.lanes = 1;
+    try std.testing.expectError(error.Clef2MetalRequiresBf16, D.admission(a, io, o, 8192, true));
+}
