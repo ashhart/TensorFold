@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server/media_job_routes: answer /v1/images/jobs/cancel instead of crashing.
+
 - Validate token digests before qualifying receipt equality.
 
 - Require valid token evidence before claiming Recall parity.
