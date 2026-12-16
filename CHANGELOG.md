@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/boxq/ek_parse: guard null or missing token_ids in gate() (#9041)
+
 - tools/exl3_quant/budget: scale bit-budget tolerance to total model bits (#9015)
 
 - tools/replay_request: handle null tool_calls and CRLF SSE streams (#9017)
