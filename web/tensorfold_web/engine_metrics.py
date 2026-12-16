@@ -196,7 +196,9 @@ def model_capabilities(body: object, model: str | None) -> dict | None:
 def apply_models_body(h: Health, body: object) -> None:
     """Populate model ids, active model, and model capabilities from a /v1/models payload."""
     if not h.model and isinstance(body, dict):
-        ids = [m.get("id") for m in body.get("data", []) if isinstance(m, dict) and m.get("id")]
+        data = body.get("data")
+        entries = data if isinstance(data, list) else []
+        ids = [m["id"] for m in entries if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
         h.model_ids = ids
         h.model = ids[0] if ids else None
     h.capabilities = model_capabilities(body, h.model)
