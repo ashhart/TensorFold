@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed Windows drive-letter and UNC path normalization in desktop thread change matching.
+
 - Fixed desktop browser connector to reject unsupported JSON export roots cleanly.
 
 - Cleaned up abort event listeners after completed desktop retry waits.
