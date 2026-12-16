@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: accept only ASCII letters as a currency code (#8903)
+
 - app: tool output excerpts keep an error after a long log line (#8901)
 
 
