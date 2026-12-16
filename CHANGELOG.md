@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web,app: add hardware capacity estimator and Desktop agent connect card
+
 - tools: add cross-backend exactness release receipt generator and verifier (#9875)
 
 - Added opt-in compensated-TwoSum fast decode for 1-8 row EXL3 on DeepSeek-V4.1 Metal (carries #7958). Thanks to @EugeneClaw.
