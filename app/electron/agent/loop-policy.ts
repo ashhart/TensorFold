@@ -2,7 +2,7 @@ import { isOpenCodeProtocol } from './opencode-engine'
 import { classifyApiError, jitteredBackoff, supportedEffort } from './api-error-classifier'
 import { executeTool, type ToolContext, type ToolResult } from './tools'
 import { resolveInstructionGraph } from './instruction-graph'
-import { commandApprovalReason, isStandalonePackageInstallCommand } from './command-policy'
+import { commandApprovalReason, commandCredentialApprovalReason, isStandalonePackageInstallCommand } from './command-policy'
 import { approvalPolicyScope, externalEffectApprovalReason } from './approval-policy'
 import { botToolBlockReason, isRestrictedBot } from '../../shared/bot-tool-policy'
 import { scopeBotToolContext } from './bot-tool-scope'
@@ -235,6 +235,8 @@ export function toolApprovalReasonForMode(tool: string, args: Record<string, any
     ? commandApprovalReason(rawCommand)
     : externalEffectApprovalReason(tool, args)
   if (approvalMode !== 'auto' || tool !== 'run_command') return reason
+  const credentialReason = commandCredentialApprovalReason(rawCommand)
+  if (credentialReason) return credentialReason
   const classification = approvalPolicyScope('tool', tool, args).classification ?? 'unknown'
   if (FULL_ACCESS_ASK_COMMAND_CLASSES.has(classification)) {
     return reason ?? `${classification.replace(/-/g, ' ')} commands ask even in Full access`
