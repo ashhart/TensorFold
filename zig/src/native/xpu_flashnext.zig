@@ -105,6 +105,7 @@ pub fn resolveTp(o: api.Open) !usize {
 /// The XPU backend's flag refusal for Flash Next, run before it reads the checkpoint or opens a device.
 pub fn refusal(o: anytype) ?[]const u8 {
     _ = o;
+    if (fn_xpu.head_mxfp8.refusal(fn_xpu.head_mxfp8.enabled())) |why| return why;
     return fn_xpu.mtp_weights.refusal("XPU", fn_xpu.mtp_weights.format());
 }
 
