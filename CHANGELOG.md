@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- session recall: use the default count for a null or zero
+
 - fix(mlx_tf): frame in-limit requests the same however their
 
 - fix(sidebar): show a failed source sync in the Assistant rows
