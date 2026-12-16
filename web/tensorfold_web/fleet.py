@@ -16,6 +16,7 @@ from . import settings as settings_mod
 TOKEN_HEADER = "x-studio-token"
 TIMEOUT = httpx.Timeout(4.0, connect=3.0)
 MAX_PEERS = 16
+_MAX_JSON_DEPTH = 128
 
 
 def normalize_url(value: object) -> str:
@@ -62,6 +63,28 @@ def summary(machine: dict | None, engine: dict | None) -> dict:
     }
 
 
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the limit")
+        elif char in "]}":
+            depth -= 1
+
+
 class Peers:
     """The machines added to this TensorFold Web's fleet, kept in `fleet.json`."""
 
@@ -71,10 +94,17 @@ class Peers:
 
     def _read(self) -> list[dict]:
         try:
-            data = json.loads(self.path.read_text())
+            text = self.path.read_text()
+            _check_json_depth(text)
+            data = json.loads(text)
         except (OSError, ValueError):
             return []
-        return [p for p in data.get("peers", []) if isinstance(p, dict) and p.get("id") and p.get("url")]
+        peers = data.get("peers") if isinstance(data, dict) else None
+        if not isinstance(peers, list):
+            return []
+        return [p for p in peers if isinstance(p, dict)
+                and all(isinstance(p.get(k), str) and p[k] for k in ("id", "name", "url"))
+                and (p.get("token") is None or isinstance(p["token"], str))]
 
     def _write(self, peers: list[dict]) -> None:
         # it holds the other machines' tokens
