@@ -14,14 +14,20 @@ export interface ProviderUsageSummary {
 }
 
 // Short token counts: 950, 1.2K, 340K, 3.4M, 12M.
-const TOKEN_UNITS = [{ size: 1_000_000, suffix: 'M', wholeFrom: 10 }, { size: 1_000, suffix: 'K', wholeFrom: 100 }] as const
+const TOKEN_UNITS = [{ size: 1_000, suffix: 'K', wholeFrom: 100 }, { size: 1_000_000, suffix: 'M', wholeFrom: 10 }] as const
 
 export function formatUsageTokens(value: number) {
   if (!Number.isFinite(value) || value <= 0) return '0'
-  const unit = TOKEN_UNITS.find((u) => value >= u.size)
-  if (!unit) return String(Math.round(value))
-  const scaled = value / unit.size
-  return `${scaled.toFixed(scaled >= unit.wholeFrom ? 0 : 1)}${unit.suffix}`
+  if (Math.round(value) < TOKEN_UNITS[0].size) return String(Math.round(value))
+  // Units follow the rounded text, so 999,950 reads 1.0M (not 1000K) and 99,960 reads 100K (not 100.0K).
+  for (const [index, unit] of TOKEN_UNITS.entries()) {
+    const scaled = value / unit.size
+    const tenths = scaled.toFixed(1)
+    const text = Number(tenths) >= unit.wholeFrom ? scaled.toFixed(0) : tenths
+    const next = TOKEN_UNITS[index + 1]
+    if (!next || Number(text) * unit.size < next.size) return `${text}${unit.suffix}`
+  }
+  return '0'
 }
 
 export function normalizeUsageModel(model: string | null | undefined) {
