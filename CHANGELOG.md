@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix: require integral tensor dimensions and dispatch identifiers (#9747).
+
 - fix: skip non-object learning event payloads (#9746).
 
 - fix: validate model list and identifier shapes during health discovery (#9744).
