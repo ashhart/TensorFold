@@ -242,7 +242,8 @@ fn launch(gpu: check.Gpu, s: cuda.Stream, k: Kernel, fun: cuda.Function, tab: bo
         var args: cuda.Args = .{};
         switch (k) {
             .pre => {
-                inline for (.{ geo, in[0], segs_d, in[1], par, @as(c_int, layer), in[2], in[3], in[4], in[5], in[6], y[0], y[1], y[2], y[3], y[4], p_d }) |x| args.add(x);
+                // main 65038e5585: dt_f32 0, the bf16 dt_bias as before
+                inline for (.{ geo, in[0], segs_d, in[1], par, @as(c_int, layer), in[2], in[3], in[4], in[5], in[6], @as(c_int, 0), y[0], y[1], y[2], y[3], y[4], p_d }) |x| args.add(x);
                 try cuda.launch.launch(fun, .{ .grid = .{ .x = 1, .y = 2 * nk + nv, .z = @intCast(total) }, .block = .{ .x = 32 } }, s, &args);
                 for (y, sizes) |o, n| try outs.append(a, try a.dupe(u8, try rig.bytes(o, n)));
             },
