@@ -230,8 +230,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
-                // A Clef recurrence tile is one numerical unit, with a short final tile only.
-                // Keep verification at 16 and let the normal prefill plan charge the wider scratch.
+                // Charge prefill for complete recurrence tiles, except the last. Verification stays at 16 rows.
                 const prefill_candidates: []const usize = if (clef_tiles) &.{clef.tile_rows} else if (wide_prefill) metal_pw[pw_start..] else &.{0};
                 var opened = false;
                 for (prefill_candidates) |pw| {
