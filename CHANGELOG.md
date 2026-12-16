@@ -16,14 +16,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- connectors: refuse a Mattermost verify result after its credentials change (#9124)
-
-- compute: keep the cluster runtime consistent across concurrent switches (#9122)
-
-- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
-
-
-
 - tools/startup_receipt: preserve interrupted status and exit 130 in main (#9094)
 
 
@@ -35,8 +27,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - fix(vulkan_tf): read 32-bit BMP bitfield pixels as opaque without an alpha mask (#9084)
 
 - app: leave the workspace label out of the thread recap's changed files (#9083)
-
-- thread runs: skip known facts in compaction memory proposals (#9123)
 
 - tools/bench_profile_guards: fail closed when compare_rows has empty stable list (#9091)
 
