@@ -149,6 +149,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("glm_dflash_records.zig").records ++
     @import("glm_mtp_records.zig").records ++
     @import("row_wide_records.zig").records ++
+    @import("gguf_row_records.zig").records ++
     @import("weight_only_records.zig").metal ++
     @import("weight_only_fast_records.zig").metal ++
     @import("grouped_records.zig").metal ++
@@ -301,4 +302,5 @@ test {
     _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
     _ = @import("mlx_tf_tfq5_records.zig");
+    _ = @import("gguf_row_records.zig");
 }

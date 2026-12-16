@@ -557,6 +557,9 @@ pub fn main(init: std.process.Init) !u8 {
     var zonos3: @import("metal_zonos3.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer zonos3.deinit();
     try zonos3.collect(o.only);
+    var gguf_row: @import("metal_gguf_row.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    defer gguf_row.deinit();
+    try gguf_row.collect(o.only);
     const mlx_tf_tfq5_moe = try @import("metal_tfq5_moe.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer mlx_tf_tfq5_moe.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
