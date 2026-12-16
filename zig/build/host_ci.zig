@@ -159,6 +159,7 @@ const linux_host = [_][]const u8{
     "test-dsv41-serve-host",
     "test-dsv41-serve-line-host",
     "test-dsv41-coal4-host",
+    "test-dsv41-drem-host",
     "test-dsv41-shared",
     "test-dsv41-sm-host",
     "test-dsv41-state",
