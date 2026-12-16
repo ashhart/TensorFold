@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - vulkan_tf: check GGUF attention bias lengths before loading (#9079)
 
-- mlx_tf: guard vision tensor alignment and bf16 upload byte overflow (#9078)
-
-- mlx_tf: validate dense TFQ per-rowblock metas before sizing their tables (#9077)
-
 - Eliminated duplicated Qwen4 CUDA expert activation scratch allocation (Fixes #6571).
 
 - Added standalone certified symmetric INT8 QSA contract module and host tests.
