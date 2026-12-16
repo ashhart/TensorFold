@@ -40,5 +40,7 @@ test {
     _ = @import("doctor.zig");
     _ = @import("update_test.zig");
     _ = @import("cluster_wizard_test.zig");
+    _ = @import("refusal_hints_test.zig");
+    _ = @import("fit_recommend_test.zig");
     _ = @import("cli.zig");
 }

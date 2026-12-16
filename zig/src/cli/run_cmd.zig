@@ -3,6 +3,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const catalog = @import("catalog.zig");
+const cli_hints = @import("cli_hints.zig");
+const interactive_picker = @import("interactive_picker.zig");
 const hub = @import("hub.zig");
 const model_ref = @import("model_ref.zig");
 const models = @import("models.zig");
@@ -111,6 +113,8 @@ pub const Deps = struct {
     exec_fn: ?*const fn (?*anyopaque, []const []const u8) anyerror!u8 = null,
     check_ctx: ?*anyopaque = null,
     check_fn: ?*const fn (?*anyopaque, []const []const u8, Plan) anyerror!u8 = null,
+    picker_ctx: ?*anyopaque = null,
+    picker_fn: ?*const fn (?*anyopaque, Allocator, std.Io, *std.Io.Writer, ?*const std.process.Environ.Map) anyerror!?[]const u8 = null,
 };
 
 /// Complete set of exclusive low-level runner flags across all engine runner entry points.
@@ -440,12 +444,19 @@ pub fn runWithDeps(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         try out.writeAll(usage);
         return 0;
     }
-    const plan = switch (try buildPlan(a, io, env, opts, deps)) {
+    var run_opts = opts;
+    if (run_opts.model == null and !run_opts.dry_run and !run_opts.json and !run_opts.check) {
+        if (deps.picker_fn) |pf| {
+            run_opts.model = (try pf(deps.picker_ctx, a, io, out, env)) orelse return 0;
+        } else if (interactive_picker.isInteractiveTty(io)) {
+            const mc = deps.machine orelse sys.machine.detect(a, io);
+            run_opts.model = (try interactive_picker.pickForLiveTty(a, io, out, &mc, hub.cachedRepos(a, io, env) catch &.{})) orelse return 0;
+        }
+    }
+    const plan = switch (try buildPlan(a, io, env, run_opts, deps)) {
         .ready => |p| p,
         .not_found => |nf| {
-            if (nf.suggestion) |s| {
-                try err_out.print("tensorfold run: unknown model '{s}'; did you mean '{s}'?\n", .{ nf.input, s });
-            } else try err_out.print("tensorfold run: unknown model '{s}'; run 'tensorfold models' to see available checkpoints\n", .{nf.input});
+            if (nf.suggestion) |s| try err_out.print("tensorfold run: unknown model '{s}'; did you mean '{s}'?\n", .{ nf.input, s }) else try err_out.print("tensorfold run: unknown model '{s}'; run 'tensorfold models' to see available checkpoints\n", .{nf.input});
             return 2;
         },
         .invalid => |why| {
@@ -454,17 +465,18 @@ pub fn runWithDeps(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         },
         .refused => |why| {
             try err_out.print("tensorfold run: {s}\n", .{why});
+            if (!run_opts.json) {
+                const mc = deps.machine orelse sys.machine.detect(a, io);
+                _ = try cli_hints.writeForMessage(a, err_out, why, cli_hints.contextFromMachine(&mc, run_opts.model orelse "", run_opts.context orelse 0));
+            }
             return 2;
         },
     };
-    if (opts.json) try writeJson(a, out, plan) else try writeSummary(out, plan);
-    if (opts.dry_run) return 0;
+    if (run_opts.json) try writeJson(a, out, plan) else try writeSummary(out, plan);
+    if (run_opts.dry_run) return 0;
     if (plan.needs_pull) {
         for (plan.pull_specs) |spec| {
-            const code = if (deps.pull_fn) |pf|
-                try pf(deps.pull_ctx, a, io, out, err_out, env, deps.cache_override, spec)
-            else
-                try pull.run(a, io, out, err_out, env, deps.cache_override, spec);
+            const code = if (deps.pull_fn) |pf| try pf(deps.pull_ctx, a, io, out, err_out, env, deps.cache_override, spec) else try pull.run(a, io, out, err_out, env, deps.cache_override, spec);
             if (code != 0) return code;
         }
     }
@@ -475,7 +487,7 @@ pub fn runWithDeps(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         const d_dir = if (plan.drafter) |d| try hub.cachedSnapshotRev(a, io, cache_root, d, plan.drafter_revision) else null;
         if (dir) |resolved_dir| {
             const exe = deps.exe orelse try defaultExe(a, io);
-            final_cmd = (try buildCommands(a, exe, plan.mode, opts, resolved_dir, d_dir, plan.repo)).exec;
+            final_cmd = (try buildCommands(a, exe, plan.mode, run_opts, resolved_dir, d_dir, plan.repo)).exec;
         }
     }
     if (plan.check and !plan.delegates_start_check) {
