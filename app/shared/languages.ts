@@ -25,7 +25,7 @@ export function normalizeLanguage(value: unknown): LanguageId {
   if (exact) return exact
   if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(tag)) return 'zh-Hant'
   if (tag === 'zh' || /^zh-(?:hans|cn|sg)(?:-|$)/.test(tag)) return 'zh-Hans'
-  if (/^es-(?:mx|ar|bo|cl|co|cr|cu|do|ec|gt|hn|ni|pa|pe|pr|py|sv|uy|ve)(?:-|$)/.test(tag)) return 'es-419'
+  if (/^es-(?:latn-)?(?:419|mx|ar|bo|cl|co|cr|cu|do|ec|gt|hn|ni|pa|pe|pr|py|sv|uy|ve)(?:-|$)/.test(tag)) return 'es-419'
   if (/^zh(?:-[a-z0-9]{1,8})+$/.test(tag)) return chineseScript(tag)
   return identifiers.get(tag.split('-')[0]) ?? 'en'
 }
