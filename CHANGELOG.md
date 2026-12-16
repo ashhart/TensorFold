@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- googlechat: keep a stored access token bound to its API host.
+
 - clusters: accept the node's full job list in jobs().
 
 - settings: reset the active account only when its own provider dropped it.
