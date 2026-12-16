@@ -26,12 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep unplaced flow nodes off explicitly placed rows (#8932)
 
-- app: close the export panel on Escape (#8931)
-
-- app: keep typed spaces in provider tool binary paths (#8930)
-
-
-
 - Hardened checkpoint format parsing and `config.json` nesting depth checks.
 
 - app: a 4k or 8k in a known model's name caps its context window (#8942)
