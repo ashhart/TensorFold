@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- desktop: count unpinned local threads before stopping the model.
+
 - sessions: give an imported CLI session its provider's own default account.
 
 - phone: resolve an unpinned chat through its chat route before granting access.
