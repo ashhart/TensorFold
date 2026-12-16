@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_trace_slo: reject boolean/non-numeric elapsed and non-finite ttft_ms (#9039)
+
 - app: give Latin callers a time when they ask for one (#9038)
 
 - app: explain a failed API key copy as a missing connection (#9066)
