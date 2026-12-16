@@ -14,10 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: compare the exact receipt's main plain cell with its partners (#8952)
 
-- tools: keep the end of long sandbox output for the model (#8951)
-
-- tools: keep every report entry when redaction renames a key (#8950)
-
 - web: skip Bench stream events whose JSON is not a chunk (#9058)
 
 - web: name a refused key only for an HTTP 401 in a failed Bench run (#9057)
