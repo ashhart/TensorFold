@@ -1,13 +1,154 @@
 """Compare sequential agent receipts without treating missing usage or token hashes as evidence."""
+import argparse
+import json
 import math
+import os
+from pathlib import Path
 import re
+import sys
+import tempfile
 
 from bench_agent_trace import MIDPOINT_TRACES, SHAPES, digest, request_schedule
 from bench_evidence import token_equal
 
+_MAX_JSON_DEPTH = 128
 SETTING_KEYS = {"trace", "conversations", "rounds", "prefix_tokens", "reply_tokens", "seed",
                 "temperature", "one_offs_per_turn", "history_mode"}
 IDENTITY = ("index", "trace", "conversation", "round", "turn", "kind", "request_seed", "request_sha256")
+
+
+def _check_json_depth(text: str, limit: int = _MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > limit:
+                raise ValueError("json_depth_exceeded")
+        elif ch in "}]":
+            depth -= 1
+
+
+def _finite_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("nonfinite_json")
+    return value
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"nonfinite_json: {token}")
+
+
+def _unique_pairs(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate_json_key")
+        out[key] = value
+    return out
+
+
+def loads_receipt(text: str) -> dict:
+    if not isinstance(text, str):
+        raise ValueError("invalid_receipt_text")
+    _check_json_depth(text)
+    doc = json.loads(text, parse_float=_finite_float, parse_constant=_reject_constant, object_pairs_hook=_unique_pairs)
+    if type(doc) is not dict:
+        raise ValueError("invalid_receipt_object")
+    return doc
+
+
+def load_receipt(path) -> dict:
+    try:
+        raw = Path(path).read_bytes()
+    except (OSError, TypeError, ValueError) as exc:
+        raise ValueError("unreadable_receipt") from exc
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("invalid_receipt_utf8") from exc
+    return loads_receipt(text)
+
+
+def _same_file(one, other) -> bool:
+    try:
+        if os.path.samefile(one, other):
+            return True
+    except (OSError, TypeError, ValueError):
+        pass
+    try:
+        return Path(one).resolve() == Path(other).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def write_json_atomic(path, payload) -> None:
+    out = Path(path)
+    if out.exists() and out.is_dir():
+        raise ValueError("output_is_directory")
+    text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=out.parent, prefix=f".{out.name}.",
+                                         suffix=".tmp", delete=False) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+        os.replace(tmp_path, out)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _valid_json_tree(value) -> bool:
+    stack = [(value, False)]
+    active = set()
+    while stack:
+        node, exiting = stack.pop()
+        if exiting:
+            active.remove(id(node))
+            continue
+        if node is None or type(node) in (bool, int, str):
+            continue
+        if type(node) is float:
+            if not math.isfinite(node):
+                return False
+            continue
+        if type(node) is dict:
+            nid = id(node)
+            if nid in active:
+                return False
+            active.add(nid)
+            stack.append((node, True))
+            for key, val in node.items():
+                if type(key) is not str:
+                    return False
+                stack.append((val, False))
+            continue
+        if type(node) is list:
+            nid = id(node)
+            if nid in active:
+                return False
+            active.add(nid)
+            stack.append((node, True))
+            for item in node:
+                stack.append((item, False))
+            continue
+        return False
+    return True
 
 
 def sha(value):
@@ -55,6 +196,8 @@ def _same_typed(left, right):
                 continue
             seen.add(pair)
             stack.extend(zip(a, b))
+        elif type(a) is float and (not math.isfinite(a) or not math.isfinite(b)):
+            return False
         elif a != b:
             return False
     return True
@@ -111,28 +254,37 @@ def validate(report):
         phases = 2 if settings["trace"] == "agent_cohorts" else 1
         if not isinstance(prefixes, list) or len(prefixes) != phases or not isinstance(report.get("thinking"), dict):
             raise ValueError("missing_fixture_evidence")
+        if not _valid_json_tree(report["thinking"]) or not _valid_json_tree(prefixes):
+            raise ValueError("invalid_fixture_evidence")
         for proof in prefixes:
             if (not isinstance(proof, dict) or type(proof.get("tokens")) is not int
                     or proof["tokens"] != settings["prefix_tokens"]
                     or not all(sha(proof.get(k)) for k in ("text_sha256", "ids_sha256"))):
                 raise ValueError("invalid_fixture_evidence")
+    elif report.get("thinking") is not None:
+        if not isinstance(report["thinking"], dict) or not _valid_json_tree(report["thinking"]):
+            raise ValueError("invalid_fixture_evidence")
     if report.get("fixture_sha256") != digest([r["request_sha256"] for r in rows]):
         raise ValueError("invalid_fixture_fingerprint")
     return settings, rows, expected
 
 
 def usage_verified(row):
+    if not isinstance(row, dict):
+        return False
     prompt, cached = row.get("prompt_tokens"), row.get("cached_tokens")
     return (row.get("complete") is True and row.get("error") is None and integer(prompt) and integer(cached)
             and cached <= prompt and row.get("cache_state") == ("cold" if cached == 0 else "reused"))
 
 
 def time_verified(row):
+    if not isinstance(row, dict):
+        return False
     return row.get("complete") is True and row.get("error") is None and sha(row.get("output_sha256")) and seconds(row.get("ttft_s"))
 
 
 def token_verified(row):
-    return time_verified(row) and integer(row.get("tokens")) and row["tokens"] > 0 and token_equal(row, row) is True
+    return isinstance(row, dict) and time_verified(row) and integer(row.get("tokens")) and row["tokens"] > 0 and token_equal(row, row) is True
 
 
 def qualify(report):
@@ -142,6 +294,8 @@ def qualify(report):
 
 
 def summarize(rows):
+    if not isinstance(rows, list):
+        raise ValueError("invalid_rows")
     return {"requests": len(rows), "usage_verified": sum(usage_verified(r) for r in rows),
             "cache_evidence": "verified" if rows and all(usage_verified(r) for r in rows) else "unverified",
             "rebuilt_rows": sum(r["prompt_tokens"] - r["cached_tokens"] for r in rows)
@@ -161,7 +315,7 @@ def compare(left, right):
         issues.append("incomplete_schedule")
     equal, per_request = [], []
     for x, y in zip(a, b):
-        aligned = all(x.get(k) == y.get(k) for k in IDENTITY)
+        aligned = all(type(x.get(k)) is type(y.get(k)) and x.get(k) == y.get(k) for k in IDENTITY)
         same = token_equal(x, y) if aligned and token_verified(x) and token_verified(y) else None
         output_equal = sha(x.get("output_sha256")) and x.get("output_sha256") == y.get("output_sha256")
         prompt_equal = usage_verified(x) and usage_verified(y) and x["prompt_tokens"] == y["prompt_tokens"]
@@ -195,3 +349,31 @@ def compare(left, right):
             "qualified": not issues and exact is True and qualify(left) and qualify(right),
             "issues": issues, "traces": traces, "per_request": per_request,
             "note": "Latency and rebuilt-row changes are reported; no performance threshold is imposed."}
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("a", help="first agent receipt JSON file")
+    parser.add_argument("b", help="second agent receipt JSON file")
+    parser.add_argument("--output", help="write comparison JSON atomically to this path")
+    args = parser.parse_args(argv)
+    if args.output and (_same_file(args.output, args.a) or _same_file(args.output, args.b)):
+        parser.error("--output must not overwrite an input receipt")
+    try:
+        report = compare(load_receipt(args.a), load_receipt(args.b))
+    except (OSError, ValueError, TypeError, KeyError):
+        report = {"qualified": False, "error": "invalid_comparison_receipt"}
+        code = 2
+    else:
+        code = 0 if report["qualified"] else 1
+    if args.output:
+        try:
+            write_json_atomic(args.output, report)
+        except (OSError, ValueError) as exc:
+            parser.error(f"cannot write output: {exc}")
+    print(json.dumps(report, indent=2, allow_nan=False), flush=True)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
