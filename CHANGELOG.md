@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: the event spine restores the first append after a crash (#8848)
+
 - app: shared room bullets keep a leading "-1", "--flag" or "*args" (#8847)
 
 - app: connector events match project and mission folders on Windows (#8846)
