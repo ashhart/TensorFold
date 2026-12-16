@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: read the first page for an empty Google page token (#9614).
+
 - electron: fail a Claude CLI run whose process was killed by a signal (#9613).
 
 - electron: launch the benchmark on the pinned model revision (#9612).
