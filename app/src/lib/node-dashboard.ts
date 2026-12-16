@@ -131,7 +131,7 @@ export function buildNodeDashboard(input: NodeDashboardInput): NodeDashboard {
     if (isCliSubscription) continue // CLI engines get their card from the installed-CLI probe below.
     const status = Object.values(statuses).find((entry) => entry.providerId === provider.id) ?? null
     const evidenceAge = status ? Math.max(0, input.now - status.updatedAt) : null
-    const exhausted = status ? rateWindowsExhausted(status.raw) : false
+    const exhausted = status ? rateWindowsExhausted(status.raw, status.updatedAt, input.now) : false
     nodes.push({
       id: `node:provider:${provider.id}`,
       kind: 'cloud-provider',
@@ -156,7 +156,7 @@ export function buildNodeDashboard(input: NodeDashboardInput): NodeDashboard {
     if (!cli.providerIds.length && !cli.builtin) continue
     const authState: NodeAuthState = cli.installed ? 'ok' : 'unknown'
     const exhausted = Object.values(statuses).some((status) =>
-      cli.providerIds.includes(status.providerId) && rateWindowsExhausted(status.raw))
+      cli.providerIds.includes(status.providerId) && rateWindowsExhausted(status.raw, status.updatedAt, input.now))
     nodes.push({
       id: `node:cli:${cli.id}`,
       kind: 'cli-subscription',
@@ -214,13 +214,16 @@ export function formatEvidenceAge(ageMs: number | null): string {
   return `${Math.floor(minutes / 60)}h ago`
 }
 
-function rateWindowsExhausted(raw: unknown): boolean {
+function rateWindowsExhausted(raw: unknown, updatedAt: number, now: number): boolean {
   if (!raw || typeof raw !== 'object') return false
   // A persisted codex snapshot carries windows with usedPercent (provider-status.ts) — 100 means exhausted.
   const candidates = Object.values(raw as Record<string, unknown>)
   return candidates.some((window) => {
-    const record = window as { usedPercent?: unknown; used_percent?: unknown } | null
+    const record = window as { usedPercent?: unknown; used_percent?: unknown; resetsAt?: unknown } | null
     const percent = record?.usedPercent ?? record?.used_percent
+    const resetsAt = record?.resetsAt
+    // A window that reset after the snapshot was taken is no longer exhausted, however long ago that snapshot is.
+    if (typeof resetsAt === 'number' && resetsAt > updatedAt && resetsAt <= now) return false
     return typeof percent === 'number' && percent >= 100
   })
 }
