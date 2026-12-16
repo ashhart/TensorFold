@@ -93,6 +93,12 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual([-1, -1, -1, 0], parents)
         self.assertTrue(replay.replay_recorded_order(recorded(row, tokens, parents, own)))
 
+    def test_recorded_order_sums_path_costs_from_the_root_as_grow_does(self):
+        own = [-0.1, -0.1, -1.0, -0.1, -1.3000000000000003]  # the sibling ties node 3 only if summed leaf first
+        self.assertLess((((0.0 - own[0]) - own[1]) - own[2]) - own[3], 0.0 - own[4])
+        row = {"offered": 5, "nodes": [11, 21, 31, 41, 12], "parents": [-1, 0, 1, 2, -1]}
+        self.assertTrue(replay.replay_recorded_order(recorded(row, row["nodes"], row["parents"], own)))
+
     def test_exact_current_scorer_with_zero_codebooks_is_the_unary_scorer(self):
         row = fixture()
         books = replay.Codebooks(bytes(2 * 34), bytes(2 * 34), 1)
