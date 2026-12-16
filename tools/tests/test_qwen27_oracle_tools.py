@@ -1,5 +1,6 @@
 """The 27B pair's oracle tools import together and refuse a pair serve or another GPU family from its own /health."""
 import contextlib
+import http.client
 import http.server
 import io
 import json
@@ -109,6 +110,55 @@ class OracleTools(unittest.TestCase):
             why = pair_accept.pair_refusal(ORACLE, zero, one, 5.0)
             self.assertIn("rank 1", why)
             self.assertIn("apple-m5", why)
+
+    def test_reply_and_health_helpers_tolerate_nulls_and_http_errors(self):
+        self.assertEqual(pair_accept.reply_text({"choices": [{"message": None}]}, "/v1/chat/completions"), "")
+        self.assertEqual(pair_accept.reply_text({"choices": [{"text": None}]}, "/v1/completions"), "")
+        self.assertEqual(pair_accept.reply_text({"choices": None}, "/v1/chat/completions"), "")
+        self.assertEqual(pair_accept.reply_text({"choices": []}, "/v1/chat/completions"), "")
+        self.assertIsNone(pair_accept.token_sha({"tensorfold": None}))
+        self.assertIsNone(pair_accept.token_sha({"tensorfold": "bad"}))
+        self.assertIsNone(pair_accept.cached_tokens({"usage": "bad"}))
+        self.assertIsNone(pair_accept.cached_tokens({"usage": {"prompt_tokens_details": "bad"}}))
+
+        with mock.patch.object(pair_accept.urllib.request, "urlopen", side_effect=http.client.RemoteDisconnected()):
+            self.assertIsNone(pair_accept.server_device("http://127.0.0.1:4100", 5.0))
+        with serving(["not-a-dict"]) as (base, _):
+            self.assertIsNone(pair_accept.server_device(base, 5.0))
+        with serving({"status": "ok", "device": ""}) as (base, _):
+            self.assertIsNone(pair_accept.server_device(base, 5.0))
+
+    def test_cold_and_run_reject_bool_cached_tokens_missing_sha_and_bad_args(self):
+        oracle = {
+            "gpu_family": "apple-m4",
+            "cases": [{
+                "name": "chat-1",
+                "endpoint": "/v1/chat/completions",
+                "prompt": "hello",
+                "max_tokens": 8,
+                "token_sha": None,
+            }],
+        }
+        with mock.patch.object(pair_accept, "pair_refusal", return_value=None):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(pair_accept.run("http://127.0.0.1:4100", oracle, "m", 0, 5.0, None, "http://127.0.0.1:4101"), 2)
+            with mock.patch.object(pair_accept, "post", return_value={"choices": [{"message": {"content": "ok"}}]}):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(pair_accept.run("http://127.0.0.1:4100", oracle, "m", 2, 5.0, None, "http://127.0.0.1:4101"), 1)
+            for bad_cached in (False, -1, "0"):
+                replies = [
+                    {"choices": [{"message": {"content": "turn 1"}}], "usage": {"prompt_tokens_details": {"cached_tokens": 0}}},
+                    {"choices": [{"message": {"content": "turn 2"}}], "usage": {"prompt_tokens_details": {"cached_tokens": bad_cached}}},
+                ]
+                with self.subTest(cached=bad_cached), mock.patch.object(pair_accept, "post", side_effect=replies):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(pair_accept.cold("http://127.0.0.1:4100", oracle, "m", 5.0, "http://127.0.0.1:4101"), 1)
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            with mock.patch.object(sys, "argv", ["pair_accept.py", "run", "--timeout", "nan"]):
+                with self.assertRaises(SystemExit) as caught:
+                    pair_accept.main()
+            self.assertEqual(caught.exception.code, 2)
 
 
 if __name__ == "__main__":
