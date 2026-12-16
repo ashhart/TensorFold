@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: preserve literal arrows in patch file paths (#9101)
+
 - app: settle restored mitigation missions on terminal updates (#9099)
 
 - app: verify the audit suffix before accepting a lagging anchor (#9098)
