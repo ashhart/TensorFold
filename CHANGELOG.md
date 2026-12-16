@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- shared: United States, Belize and Brazil Spanish select es-419 (#9074)
+
 
 
 
