@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Stopped active desktop audio playback cleanly when starting browser speech synthesis.
+
 - Prevented desktop remote pairing from reporting success when session token storage fails.
 
 - Preserved active login cancellation handles when an earlier cancelled login completes.
