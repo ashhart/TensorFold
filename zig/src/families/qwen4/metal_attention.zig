@@ -237,8 +237,7 @@ pub fn Kernels(comptime metal: type) type {
                 if (if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len) return error.Qwen4AttentionAlias;
             };
             if (comptime has_clef) if (k.decision) |*c| {
-                // The Qwen4 tracer requires 16-part softmax temporaries. Clef
-                // uses one pass over absolute key tiles and never creates them.
+                // The tracer needs 16 softmax partials. Clef's single pass over absolute key tiles has none.
                 if (need_scores) return error.Clef2AttentionTraceUnsupported;
                 return c.encode(try session.encoder(), k.pipes[3], &plan, z.score_stride, try g.ids(), v, gated_out, mrope);
             };

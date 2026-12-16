@@ -1,9 +1,7 @@
-//! Clef-2 uses the shared Qwen-VL weights, grid tables and scratch, but adds
-//! each projection bias in FP32 before rounding and carries BF16 residuals.
+//! Use shared Qwen-VL weights and scratch, add bias in FP32 and carry BF16 residuals.
 const std = @import("std");
 
-// GB10 cuBLASLt 130101 BF16 inputs, FP32 output. Rows are patch rows
-// (multiples of four) in the tower and merged rows in the last two products.
+// GB10 cuBLASLt 130101. Count patch rows in the tower and merged rows in the final two products.
 fn plan(rows: u32, n: u32, k: u32) [2]u32 {
     if (n == 1152 and rows >= 20 and rows <= 64) {
         const alt = (k == 1536 and rows != 28) or (k == 1152 and rows <= 28) or
@@ -34,11 +32,8 @@ pub fn Kernels(comptime M: type, comptime Tower: type, comptime Ref: type) type 
             if (c.depth != 27 or c.hidden != 1152 or c.heads != 16 or c.intermediate != 4304 or
                 c.patch != 16 or c.temporal != 2 or c.merge != 2 or c.out_hidden != 2048 or
                 c.taps().len != 0) return error.Clef2VisionGeometry;
-            var opts = M.CompileOptions.mlx();
-            opts.math_functions = .precise;
-            const source = @import("core").joint_schema.exp.metal ++ "\n" ++ @embedFile("clef_rsqrt.metal") ++ "\n" ++
-                @embedFile("clef_mma.metal") ++ @embedFile("clef_projection.metal") ++ @embedFile("clef_rope.metal") ++ @embedFile("clef_vision.metal");
-            const lib = try M.Library.fromSource(device, source, opts);
+            const src = @import("metal_clef_sources.zig");
+            const lib = try M.Library.fromSource(device, src.vision, src.options(M));
             defer lib.deinit();
             var self: Self = .{};
             errdefer self.deinit();
