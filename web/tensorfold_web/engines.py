@@ -121,8 +121,12 @@ def identify(url: str, *, key: str | None = None, client: httpx.Client | None = 
         if r.status_code != 200:
             return Endpoint(base, error=f"/v1/models answered {r.status_code}")
         try:
-            data = r.json().get("data") or []
+            data = r.json().get("data")
         except (ValueError, AttributeError):
+            return Endpoint(base, error="/v1/models is not OpenAI-compatible")
+        if data is None:  # No "data", or null: the server lists no models.
+            data = []
+        if not isinstance(data, list):
             return Endpoint(base, error="/v1/models is not OpenAI-compatible")
         ep = Endpoint(base, models=[m.get("id") for m in data if isinstance(m, dict) and m.get("id")])
         owners = {str(m.get("owned_by", "")).lower() for m in data if isinstance(m, dict)}
