@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mobile: keep the HTTP status of error responses that are not JSON (#9022)
+
 - app: cancel voice responses refused for their content type (#8986)
 
 - app: register one backup teardown listener per window (#8985)
