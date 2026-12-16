@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop automation provider selection to resolve the default account consistently.
+
 - Fixed desktop automation completion parser to match exact verdict markers.
 
 - Fixed desktop thread agent tree to preserve nested subagent failure state.
