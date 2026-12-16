@@ -26,14 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: enforce u32 affine codes and checked tensor spans in weights_pack (#8841)
 
-- whatsapp: shred plaintext left by an interrupted credential migration (#9065)
-
-
-
-- workspace-backup: keep a restored image's stored data URL type (#9061)
-
-- workspace-backup: accept a bot chat's captured reasoning effort (#9060)
-
 - app: take a file badge's extension from the file name (#8967)
 
 
@@ -43,12 +35,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - tools: keep the end of long sandbox output for the model (#8951)
 
 - tools: keep every report entry when redaction renames a key (#8950)
-
-- thread-runtime: file no post-run memory proposals for phone chats (#9064)
-
-- connectors: refuse a Matrix verify result after its credentials change (#9063)
-
-- message-edit: let unapplied guidance stop blocking history edits (#9062)
 
 - app: leave an open thread or room when archiving its project (#8966)
 
