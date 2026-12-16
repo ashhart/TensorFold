@@ -36,10 +36,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: wait for IME composition in the room prompt (#8803)
 
-- app: sub-agent presets ignore names inherited from Object.prototype (#8849)
-
-- app: the event spine restores the first append after a crash (#8848)
-
 - vulkan_tf: validate full vision geometry and Gemma3 grid divisibility (#8844)
 
 - vulkan_tf: keep earliest duplicate BPE merge rank and preserve UTF-8 tails (#8843)
@@ -81,8 +77,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - fix(mlx_tf): refuse sliding windows past u32 when a layer slides (#8807)
 
 - fix(mlx_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8806)
-
-- app: shared room bullets keep a leading "-1", "--flag" or "*args" (#8847)
 
 - app: connector events match project and mission folders on Windows (#8846)
 
