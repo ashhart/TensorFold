@@ -9,6 +9,13 @@ const vk = owner_mod.vk;
 const max_cmd_buffers = owner_mod.Context.max_cmd_buffers;
 const max_timestamp_queries = owner_mod.Context.max_timestamp_queries;
 
+/// Ticks times a fractional period in whole ns, saturating where a float-to-int cast would trap.
+fn scaledTicksNs(ticks: u64, period: f64) u64 {
+    const ns = @as(f64, @floatFromInt(ticks)) * period;
+    if (!(ns < 18446744073709551616.0)) return if (ns > 0.0) ~@as(u64, 0) else 0;
+    return if (ns > 0.0) @intFromFloat(ns) else 0;
+}
+
 pub const Methods = struct {
     pub fn beginCommandBuffer(self: *Context) CommandBuffer {
         self.stats.command_buffers += 1;
@@ -125,17 +132,19 @@ pub const Methods = struct {
             for (raw, 0..) |t, i| out_ns[i] = t *% mul;
         } else {
             const base = raw[0];
-            const base_ns: u64 = @intFromFloat(@as(f64, @floatFromInt(base)) * period);
+            const base_ns = scaledTicksNs(base, period);
             for (raw, 0..) |t, i| {
-                const delta = t -% base;
-                out_ns[i] = base_ns +% @as(u64, @intFromFloat(@as(f64, @floatFromInt(delta)) * period));
+                const later = t >= base;
+                const step = scaledTicksNs(if (later) t - base else base - t, period);
+                out_ns[i] = if (later) base_ns +| step else base_ns -| step;
             }
         }
     }
 
     pub fn readTimestampNs(self: *Context, first: u32, count: u32, out_ns: []u64) Error!void {
         if (count == 0) return;
-        if (count > out_ns.len or first + count > max_timestamp_queries) return error.Unsupported;
+        if (count > out_ns.len or first > max_timestamp_queries or count > max_timestamp_queries - first)
+            return error.Unsupported;
 
         var raw: [max_timestamp_queries]u64 = @splat(0);
         const res = self.dev.getQueryPoolResults(
@@ -241,3 +250,64 @@ pub const Methods = struct {
         return @as(f64, @floatFromInt(ns[1] -| ns[0])) / @as(f64, @floatFromInt(iters));
     }
 };
+
+test "timestamp query ranges past the pool refuse without overflow or dispatch" {
+    const std = @import("std");
+    const t = std.testing;
+    const Fake = struct {
+        var calls: usize = 0;
+        fn query(
+            _: vk.VkDevice,
+            _: vk.VkQueryPool,
+            first: u32,
+            count: u32,
+            size: usize,
+            data: *anyopaque,
+            stride: vk.VkDeviceSize,
+            _: vk.VkQueryResultFlags,
+        ) callconv(vk.VKAPI_CALL) vk.VkResult {
+            calls += 1;
+            if (first != max_timestamp_queries - 1 or count != 1 or size != 8 or stride != 8) return vk.VK_TIMEOUT;
+            const out: *u64 = @ptrCast(@alignCast(data));
+            out.* = 42;
+            return vk.VK_SUCCESS;
+        }
+    };
+    Fake.calls = 0;
+    var dummy_dev: u8 = 0;
+    var ctx: Context = undefined;
+    ctx.device = @ptrCast(&dummy_dev);
+    ctx.query_pool = 1;
+    ctx.dev.getQueryPoolResults = Fake.query;
+    ctx.caps = .{ .timestamp_period_ns = 1.0 };
+    var out = [_]u64{ 55, 66 };
+    try t.expectError(error.Unsupported, Methods.readTimestampNs(&ctx, std.math.maxInt(u32), 1, &out));
+    try t.expectError(error.Unsupported, Methods.readTimestampNs(&ctx, max_timestamp_queries, 1, &out));
+    try t.expectError(error.Unsupported, Methods.readTimestampNs(&ctx, max_timestamp_queries - 1, 2, &out));
+    try t.expectError(error.Unsupported, Methods.readTimestampNs(&ctx, 0, 3, &out));
+    try t.expectEqual(@as(usize, 0), Fake.calls);
+    try t.expectEqualSlices(u64, &.{ 55, 66 }, &out);
+    try Methods.readTimestampNs(&ctx, std.math.maxInt(u32), 0, &out);
+    try t.expectEqual(@as(usize, 0), Fake.calls);
+    try Methods.readTimestampNs(&ctx, max_timestamp_queries - 1, 1, out[0..1]);
+    try t.expectEqual(@as(usize, 1), Fake.calls);
+    try t.expectEqualSlices(u64, &.{ 42, 66 }, &out);
+}
+
+test "fractional timestamp periods convert ticks below the first one without trapping" {
+    const t = @import("std").testing;
+    var ctx: Context = undefined;
+    var out: [3]u64 = undefined;
+    ctx.caps = .{ .timestamp_period_ns = 1.5 };
+    Methods.convertTicksToNs(&ctx, &.{ 10, 4, 12 }, &out);
+    try t.expectEqualSlices(u64, &.{ 15, 6, 18 }, &out);
+    ctx.caps = .{ .timestamp_period_ns = 0.5 };
+    Methods.convertTicksToNs(&ctx, &.{ 10, 4, 12 }, &out);
+    try t.expectEqualSlices(u64, &.{ 5, 2, 6 }, &out);
+    ctx.caps = .{ .timestamp_period_ns = 52.5 };
+    Methods.convertTicksToNs(&ctx, &.{ 1 << 62, 0, (1 << 62) + 2 }, &out);
+    try t.expectEqualSlices(u64, &.{ ~@as(u64, 0), 0, ~@as(u64, 0) }, &out);
+    ctx.caps = .{ .timestamp_period_ns = 4.0 };
+    Methods.convertTicksToNs(&ctx, &.{ 10, 4 }, out[0..2]);
+    try t.expectEqualSlices(u64, &.{ 40, 16 }, out[0..2]);
+}

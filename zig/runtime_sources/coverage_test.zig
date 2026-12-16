@@ -44,6 +44,11 @@ const Checker = struct {
         "kernel_sources.core_shared_attention",
         "kernel_sources.dory_glue",
         "kernel_sources.flint_glue",
+        "kernel_sources.glm32_draw",
+        "kernel_sources.glm32_hc",
+        "kernel_sources.glm32_kda",
+        "kernel_sources.glm32_linear",
+        "kernel_sources.glm32_mla",
         "kernel_sources.glm_draft_attention",
         "kernel_sources.llama_glue",
         "kernel_sources.minimax_m3_dflash2",
@@ -280,6 +285,38 @@ test "Metal runtime source coverage: simulated macOS 26 and 27 gate tensor-unit 
         try std.testing.expectEqual(@as(usize, @intFromBool(case.eligible)), entries);
         try std.testing.expectEqual(@as(usize, @intFromBool(case.eligible)), origins);
     }
+}
+
+test "Metal runtime source coverage: Qwen4 NAX q8 HC is emitted whole with its loader's options only for tensor units" {
+    const nax = @import("../src/families/qwen4/metal_nax_q8.zig");
+    const mtl = @import("metal");
+    for ([_]u32{ 13, 14, 15, 16, 17 }) |generation| for ([_]bool{ false, true }) |units| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const device = mtl.Device{ .units = units, .gen = generation };
+        const set = try inventory.generate(arena.allocator(), units, generation);
+        const options = nax.compileOptions(mtl);
+        try std.testing.expectEqual(mtl.types.languageVersion(4, 0), options.language);
+        try std.testing.expect(options.math_functions == .precise);
+        var entries: usize = 0;
+        for (set.entries.items) |entry| if (std.mem.eql(u8, entry.name, "nax-q8-hc")) {
+            entries += 1;
+            try std.testing.expectEqualStrings("qwen4", entry.family);
+            try std.testing.expectEqualStrings(nax.source, entry.text);
+            try std.testing.expect(std.meta.eql(entry.options, options));
+            try std.testing.expectEqual(nax.pipe_names.len, std.mem.count(u8, entry.text, "[[kernel]] void "));
+            for (nax.pipe_names) |name| {
+                const head = try std.fmt.allocPrint(arena.allocator(), "[[kernel]] void {s}(", .{name});
+                try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, entry.text, head));
+            }
+        };
+        var origins: usize = 0;
+        for (set.origins.items) |origin| if (std.mem.eql(u8, origin.text, nax.source) and std.meta.eql(origin.options, options)) {
+            origins += 1;
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(nax.available(device))), entries);
+        try std.testing.expectEqual(entries, origins);
+    };
 }
 
 test "Metal runtime source emitter argument contracts" {

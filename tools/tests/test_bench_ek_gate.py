@@ -141,6 +141,27 @@ class Startup(unittest.TestCase):
                 self.assertEqual(result["cells"][0]["accepted_proposals"], 2)
                 self.assertEqual(result["cells"][0]["startup"]["drafter_in_use"], "copies only" if off else "MTP + copies")
 
+    def test_gate_marks_null_or_missing_token_ids_as_error_without_crashing(self):
+        spec = [{"id": "x0", "check": "drafted == plain", "left": ["c0", "p", 0], "right": ["c1", "p", 0]}]
+        right = sample(cell_id="c1", probe="p", stream=0)
+        for bad_left in (
+            {"cell_id": "c0", "probe": "p", "stream": 0, "token_ids": None},
+            {"cell_id": "c0", "probe": "p", "stream": 0},
+        ):
+            with self.subTest(bad_left=bad_left):
+                out = ek_parse.gate([bad_left, right], specs=spec)
+                self.assertEqual(len(out), 1)
+                self.assertEqual(out[0]["status"], "error")
+                self.assertIsNone(out[0]["first_difference"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = [sample(cell_id="c0", token_ids=None), sample(label="solo-draft", cell_id="c1", draft="on")]
+            write_run(root, rows, manifest_for(rows))
+            doc = ek_parse.summarise(root, None, 0)
+            self.assertEqual(len(doc["cells"]), 2)
+            self.assertTrue(any(g["status"] == "error" for g in doc["gate"]))
+
 
 if __name__ == "__main__":
     unittest.main()

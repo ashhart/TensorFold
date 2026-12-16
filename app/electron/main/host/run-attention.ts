@@ -60,9 +60,19 @@ export function createRunAttention(deps: RunAttentionDeps) {
     if (!shouldNotify({ enabled: deps.enabled(), focused: deps.focused(), supported: deps.supported(), knownThread: title !== undefined })) return
     try { deps.notify(notice) } catch { /* notifications are best effort */ }
   }
+  // A waiting thread that turned private or was deleted gets no more events here; drop it on the next one.
+  const dropPrivate = () => {
+    let changed = false
+    for (const threadId of needsYou) {
+      if (!deps.isIncognito?.(threadId)) continue
+      needsYou.delete(threadId); pendingQuestions.delete(threadId); pendingApprovals.delete(threadId); changed = true
+    }
+    if (changed) publishBadge()
+  }
 
   return {
     observe(event: AgentEvent) {
+      dropPrivate()
       if (deps.isIncognito?.(event.threadId)) return
       if (event.type === 'item_update' && event.patch.question) {
         const question = event.patch.question
@@ -107,6 +117,7 @@ export function createRunAttention(deps: RunAttentionDeps) {
     },
     // Fired only when an approval is genuinely waiting (not auto-resolved by a saved rule).
     approvalPending(meta: { threadId: string; tool: string }) {
+      dropPrivate()
       if (deps.isIncognito?.(meta.threadId)) return
       pendingApprovals.add(meta.threadId)
       if (!needsYou.has(meta.threadId)) { needsYou.add(meta.threadId); publishBadge() }

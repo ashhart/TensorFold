@@ -36,8 +36,9 @@ PLAIN = re.compile(r"[A-Z][A-Z0-9_]*=[A-Za-z0-9_.:+-]{0,64}\Z")  # K=V a launche
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD", "FILE")
 
 
-def options(p, arms):
-    p.add_argument("--pack", type=Path, help="pinned pack; run pins one on the reference server when absent")
+def options(p, arms, require_pack=False):
+    p.add_argument("--pack", type=Path, required=require_pack,
+                   help="pinned pack; run pins one on the reference server when absent")
     p.add_argument("--paths", default="prompt,decode", help="prompt, decode or both (default)")
     p.add_argument("--top-k", type=int, default=20, help="alternatives a row lists, 2-20 (default 20)")
     p.add_argument("--bin", help="server binary to launch, one arm at a time")
@@ -137,8 +138,8 @@ def fill(a, arm, doc, other, pack, out, log):
 
 def paths_of(a):
     paths = [p for p in a.paths.split(",") if p]
-    if not paths or set(paths) - set(qr_receipt.PATHS) or not 2 <= a.top_k <= 20:
-        raise QualityError("--paths takes prompt and/or decode; --top-k 2 to 20")
+    if not paths or len(paths) != len(set(paths)) or set(paths) - set(qr_receipt.PATHS) or not 2 <= a.top_k <= 20:
+        raise QualityError("--paths takes prompt and/or decode, each once; --top-k 2 to 20")
     return paths
 
 
@@ -219,7 +220,7 @@ def main(argv=None):
                              "reference as it goes)")
     fill_ = sub.add_parser("fill", help="score on an arm's server the tokens only the other arm lists")
     for p in (collect, fill_):
-        options(p, ARMS)
+        options(p, ARMS, require_pack=True)
         p.add_argument("--arm", choices=ARMS, required=True)
         p.add_argument("--out", type=Path, required=True)
     collect.add_argument("--reference", type=Path, help="the reference arm's file (the opt-in arm needs it)")

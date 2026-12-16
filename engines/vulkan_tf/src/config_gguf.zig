@@ -11,6 +11,7 @@ const max_layers = config.max_layers;
 const max_eos = config.max_eos;
 const addEos = config.addEos;
 const gguf = @import("gguf.zig");
+const values = @import("config_values.zig");
 
 pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
     _ = a;
@@ -102,8 +103,10 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
     const final_logit_softcap: f32 = ggufF32(gf, arch_str, "final_logit_softcapping") orelse (if (is_gemma2) @as(f32, 30.0) else @as(f32, 0.0));
     const sliding_window: usize = ggufUsize(gf, arch_str, "attention.sliding_window") orelse (if (is_gemma2) 4096 else if (is_gemma3) 1024 else 0);
     const rope_local_theta: f64 = ggufF64(gf, arch_str, "rope.local_freq_base") orelse 10_000.0;
+    // Gemma 2 and Gemma 3 27B scale queries by hidden / heads (144 and 168), which their GGUFs do not record.
+    const gemma_27b = num_heads == 32 and ((is_gemma2 and hidden_size == 4608) or (is_gemma3 and hidden_size == 5376));
     const query_pre_attn_scalar: f32 = ggufF32(gf, arch_str, "attention.query_pre_attn_scalar") orelse
-        (if (is_gemma2 and hidden_size == 4608 and num_heads == 32) @as(f32, 144.0) else @as(f32, 0.0));
+        (if (gemma_27b) @as(f32, @floatFromInt(hidden_size / num_heads)) else @as(f32, 0.0));
 
     const has_qk_norm = gf.getTensor("blk.0.attn_q_norm.weight") != null;
     const has_qkv_bias = gf.getTensor("blk.0.attn_q.bias") != null;
@@ -204,9 +207,13 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
         if (cfg.eos_count == 0) addEos(&cfg, 2);
     } else if (is_gemma) {
         if (cfg.eos_count == 0) addEos(&cfg, 1);
-        if (cfg.vocab_size > 106) addEos(&cfg, 106);
+        // <end_of_turn> is 107 in Gemma and Gemma 2, where 106 is <start_of_turn>, and 106 in Gemma 3
+        const turn_end: u32 = if (is_gemma3) 106 else 107;
+        if (cfg.vocab_size > turn_end) addEos(&cfg, turn_end);
     }
 
+    // the checks config.json's loader runs: a rotary width past the head, a zero context, a bad epsilon or scale
+    values.validateParsedConfig(&cfg, 1.0) catch return error.InvalidMetadata;
     return cfg;
 }
 
@@ -274,5 +281,66 @@ test "GGUF config: key/value heads must divide the query heads, as config.json r
         var gf = try llamaMeta(a, kv);
         defer gf.close();
         try std.testing.expectError(error.InvalidMetadata, parse(a, &gf));
+    }
+}
+
+test "GGUF config: values config.json refuses are refused here too" {
+    const a = std.testing.allocator;
+    const nan = std.math.nan(f32);
+    const bad = [_]struct { []const u8, gguf.MetaValue }{
+        .{ "llama.rope.dimension_count", .{ .u64_val = 64 } },
+        .{ "llama.context_length", .{ .u64_val = 0 } },
+        .{ "llama.attention.layer_norm_rms_epsilon", .{ .f32_val = nan } },
+        .{ "llama.attention.layer_norm_rms_epsilon", .{ .f32_val = 0 } },
+        .{ "llama.attention.layer_norm_rms_epsilon", .{ .f32_val = -1e-5 } },
+        .{ "llama.rope.freq_base", .{ .f64_val = 0 } },
+        .{ "llama.rope.freq_base", .{ .f64_val = std.math.inf(f64) } },
+        .{ "llama.rope.scaling.factor", .{ .f32_val = 0 } },
+        .{ "llama.final_logit_softcapping", .{ .f32_val = nan } },
+        .{ "llama.attn_logit_softcapping", .{ .f32_val = -30 } },
+        .{ "llama.attention.query_pre_attn_scalar", .{ .f32_val = nan } },
+    };
+    for (bad) |kv| {
+        var gf = try llamaMeta(a, 8);
+        defer gf.close();
+        try putMeta(&gf, kv[0], kv[1]);
+        try std.testing.expectError(error.InvalidMetadata, parse(a, &gf));
+    }
+    // head_dim is 256 / 32 = 8: a partial or full rotary width and a real context length stay accepted
+    for ([_]u64{ 4, 8 }) |dims| {
+        var gf = try llamaMeta(a, 8);
+        defer gf.close();
+        try putMeta(&gf, "llama.rope.dimension_count", .{ .u64_val = dims });
+        try putMeta(&gf, "llama.context_length", .{ .u64_val = 4096 });
+        const cfg = try parse(a, &gf);
+        try std.testing.expectEqual(@as(usize, dims), cfg.rope_dims);
+        try std.testing.expectEqual(@as(usize, 4096), cfg.max_position);
+    }
+}
+
+test "GGUF config: both 27B Gemma shapes scale queries by hidden / heads, other Gemma sizes by head width" {
+    const a = std.testing.allocator;
+    const cases = [_]struct { arch: []const u8, hidden: u64, heads: u64, key_len: u64, scalar: ?f32, want: f32 }{
+        .{ .arch = "gemma3", .hidden = 5376, .heads = 32, .key_len = 128, .scalar = null, .want = 168.0 },
+        .{ .arch = "gemma2", .hidden = 4608, .heads = 32, .key_len = 128, .scalar = null, .want = 144.0 },
+        .{ .arch = "gemma3", .hidden = 3840, .heads = 16, .key_len = 256, .scalar = null, .want = 0.0 },
+        .{ .arch = "gemma2", .hidden = 5376, .heads = 32, .key_len = 128, .scalar = null, .want = 0.0 },
+        .{ .arch = "gemma3", .hidden = 4608, .heads = 32, .key_len = 128, .scalar = null, .want = 0.0 },
+        .{ .arch = "gemma3", .hidden = 5376, .heads = 32, .key_len = 128, .scalar = 256.0, .want = 256.0 },
+    };
+    var kbuf: [128]u8 = undefined;
+    for (cases) |c| {
+        var gf: gguf.GgufFile = .{ .a = a, .file = .{} };
+        defer gf.close();
+        try putMeta(&gf, "general.architecture", .{ .string_val = try a.dupe(u8, c.arch) });
+        const ints = [_]struct { []const u8, u64 }{
+            .{ "block_count", 2 },                .{ "embedding_length", c.hidden },  .{ "feed_forward_length", 512 },
+            .{ "attention.head_count", c.heads }, .{ "attention.head_count_kv", 16 }, .{ "attention.key_length", c.key_len },
+            .{ "vocab_size", 1000 },
+        };
+        for (ints) |kv| try putMeta(&gf, ggufKey(&kbuf, c.arch, kv[0]), .{ .u64_val = kv[1] });
+        if (c.scalar) |v| try putMeta(&gf, ggufKey(&kbuf, c.arch, "attention.query_pre_attn_scalar"), .{ .f32_val = v });
+        const cfg = try parse(a, &gf);
+        try std.testing.expectEqual(c.want, cfg.query_pre_attn_scalar);
     }
 }

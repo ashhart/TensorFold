@@ -362,7 +362,10 @@ function isCodeChangeEvidence(item: TicketEvidence): boolean {
 
 function isGreenEvidence(item: TicketEvidence): boolean {
   const text = evidenceText(item)
-  if (/\b(failed|failure|error|blocked|not ok|non[- ]?zero|exit(?:ed)?(?:\s+with)?(?:\s+code)?\s+[1-9])\b/i.test(text)) return false
+  if (/\b(?:non[- ]?zero|(?:not|no)\s+(?:0|zero|no)\s+(?:failed|failures?|errors?))\b/i.test(text)) return false
+  // A zero count such as `42 passed; 0 failed` or `no error` reports success, so it is not a failure word.
+  const failureText = text.replace(/\b(?:0|no|zero)\s+(?:failed|failures?|errors?)\b/gi, '')
+  if (/\b(failed|failures?|errors?|blocked|not ok|non[- ]?zero|exit(?:ed)?(?:\s+with)?(?:\s+code)?\s+[1-9])\b/i.test(failureText)) return false
   if (item.kind === 'test') return true
   if (item.kind !== 'command') return false
   return /\b(test|tsx|vitest|jest|playwright|tsc|lint|typecheck)\b/i.test(text)

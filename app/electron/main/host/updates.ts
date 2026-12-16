@@ -202,6 +202,8 @@ export async function downloadAppUpdate(): Promise<{ ok: boolean }> {
   const support = await automaticInstallSupport(status)
   if (!support.supported || !status.automaticUpdate) return openUpdateDownload()
   if (updateDownloadInFlight) return updateDownloadInFlight
+  // A check or settings reset that replaced the status during codesign wins, as in installAppUpdate.
+  if (store.updateStatus !== status) return { ok: false }
   const controller = new AbortController()
   downloadController = controller
   const timeout = setTimeout(() => controller.abort(), 15 * 60_000)

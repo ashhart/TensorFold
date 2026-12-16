@@ -68,7 +68,9 @@ export function ChangesTab({ thread, cwd, workspace, turns }: { thread: Thread; 
   const toggle = (path: string) => setCollapsed((c) => { const next = new Set(c); if (next.has(path)) next.delete(path); else next.add(path); return next })
 
   const fileBody = (file: ChangedFile) => {
-    const diff = diffs?.get(file.path) ?? file.editDiff
+    // Binary and mode-only changes give git output with no hunks, which parses to an empty list.
+    const fromGit = diffs?.get(file.path)
+    const diff = fromGit?.length ? fromGit : file.editDiff
     if (!diff) return <div className="px-4 py-3 text-[13px] text-ink-3">{diffs ? tx("No text diff for this file.") : tx("Loading diff…")}</div>
     if (diff.length > BIG_DIFF_LINES && !expandedBig.has(file.path)) {
       return (

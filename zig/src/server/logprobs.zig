@@ -46,7 +46,7 @@ fn byText(a: Allocator, alternatives: []const Value) Allocator.Error!Value {
 }
 
 /// vLLM's ``prompt_logprobs``: null, then ``{id: {logprob, rank, decoded_token}}`` a token, the prompt token first.
-pub fn promptValue(srv: *Server, a: Allocator, rows: []const api.LogprobRow, limit: u8) Allocator.Error!Value {
+pub fn promptValue(srv: *Server, a: Allocator, rows: []const api.LogprobRow, limit: u8) error{ Failed, OutOfMemory }!Value {
     const out = try a.alloc(Value, rows.len + 1);
     out[0] = .null;
     for (out[1..], rows) |*slot, r| {
@@ -59,7 +59,8 @@ pub fn promptValue(srv: *Server, a: Allocator, rows: []const api.LogprobRow, lim
     return .{ .array = out };
 }
 
-fn promptEntry(srv: *Server, a: Allocator, o: *json.Object, id: u32, logprob: f32, rank: usize) Allocator.Error!void {
+fn promptEntry(srv: *Server, a: Allocator, o: *json.Object, id: u32, logprob: f32, rank: usize) error{ Failed, OutOfMemory }!void {
+    if (!std.math.isFinite(logprob)) return error.Failed;
     const e = try json.newObject(a);
     try e.put(a, "logprob", .{ .float = logprob });
     try e.put(a, "rank", try json.intValue(a, rank));
@@ -72,11 +73,14 @@ fn entries(srv: *Server, a: Allocator, tokens: []const u32, rows: []const api.Lo
     for (content, tokens, rows) |*slot, id, r| {
         if (r.token != id) return error.Failed;
         // Forced budget/close tokens are deterministic (p = 1 => logprob 0.0) when absent from top-k (e.g. count == 0).
-        const lp: f32 = if (std.math.isNan(r.logprob)) (if (r.forced) 0.0 else return error.Failed) else r.logprob;
+        const lp: f32 = if (std.math.isNan(r.logprob) and r.forced) 0.0 else if (std.math.isFinite(r.logprob)) r.logprob else return error.Failed;
         const o = try entry(srv, a, id, lp);
         const shown = @min(r.count, opts.shown);
         const top = try a.alloc(Value, shown);
-        for (top, r.ids[0..shown], r.logprobs[0..shown]) |*t, alt, alt_lp| t.* = .{ .object = try entry(srv, a, alt, alt_lp) };
+        for (top, r.ids[0..shown], r.logprobs[0..shown]) |*t, alt, alt_lp| {
+            if (!std.math.isFinite(alt_lp)) return error.Failed;
+            t.* = .{ .object = try entry(srv, a, alt, alt_lp) };
+        }
         try o.put(a, "top_logprobs", .{ .array = top });
         if (opts.kept) try o.put(a, "kept_probs", try kept_probs.value(srv, a, r, opts.sampling));
         slot.* = .{ .object = o };
@@ -140,4 +144,8 @@ fn validText(a: Allocator, bytes: []const u8) Allocator.Error![]const u8 {
         i += 1;
     }
     return out.items;
+}
+
+test {
+    _ = @import("logprobs_nonfinite_test.zig");
 }

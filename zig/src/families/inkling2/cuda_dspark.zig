@@ -5,6 +5,8 @@ const lanes = @import("lanes");
 const dspark = @import("dspark.zig");
 const dsp = @import("dspark_ops.zig");
 const ops = @import("ops.zig");
+const dm = @import("core").draft_metadata;
+const drafter_meta = @import("drafter_metadata.zig");
 const engine = @import("loop_engine.zig");
 
 const dr = lanes.drafter;
@@ -29,16 +31,33 @@ pub const Drafter = struct {
     head: dspark.Head,
     entries: std.AutoHashMapUnmanaged(*Stream, *Entry) = .empty,
 
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, target: *engine.Model, kernels: *engine.Kernels, s: cuda.Stream, target_dir: []const u8, dir: []const u8) !*Drafter {
-        const out = try gpa.create(Drafter);
-        errdefer gpa.destroy(out);
-        const mtp = target.w.c.mtp orelse return error.DSparkNotConfigured;
+    pub fn validateBeforeLoad(
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        target: *const @import("config.zig").Config,
+        target_dir: ?[]const u8,
+        dir: []const u8,
+        diag: ?*dm.Diagnostic,
+    ) !dm.ResolvedMetadata {
+        const resolved = try drafter_meta.validateDSpark(gpa, io, target, target_dir, dir, diag);
+        const mtp = target.mtp orelse return error.DSparkNotConfigured;
         if (mtp.layers != 3 or mtp.q_heads != 24 or mtp.kv_heads != 8 or mtp.head_dim != 128 or
             mtp.inter != dspark.inter or mtp.window != 1024 or mtp.block != dspark.rows or
             mtp.rank != dspark.rank or mtp.rope_theta != 1e6 or mtp.taps_n != dspark.taps.len or
             !std.mem.eql(u32, mtp.taps[0..mtp.taps_n], &dspark.taps) or
             !mtp.local[0] or mtp.local[1] or !mtp.local[2])
             return error.UnsupportedDSparkConfig;
+        return resolved;
+    }
+
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, target: *engine.Model, kernels: *engine.Kernels, s: cuda.Stream, target_dir: []const u8, dir: []const u8) !*Drafter {
+        var diag: dm.Diagnostic = .{};
+        _ = validateBeforeLoad(gpa, io, &target.w.c, target_dir, dir, &diag) catch |err| {
+            if (diag.len > 0) std.log.err("inkling2 CUDA DSpark metadata refused ({s}): {s}", .{ @errorName(err), diag.text() });
+            return err;
+        };
+        const out = try gpa.create(Drafter);
+        errdefer gpa.destroy(out);
         const d = target.d;
         var weights = try dspark.load(gpa, io, d, target_dir, dir, target.w.c.text.vocab, target.w.c.text.unpadded_vocab);
         errdefer weights.deinit(gpa);

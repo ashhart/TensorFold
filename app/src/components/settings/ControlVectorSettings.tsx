@@ -51,7 +51,8 @@ export function ControlVectorSettings() {
       setError(tx('The strength must be above 0 and at most {value0}.', { value0: String(CONTROL_VECTOR_ALPHA_MAX) }))
       return
     }
-    if (vector && parsed === vector.alpha) return
+    // The live strength needs no engine call, but it is valid, so an earlier refusal message no longer applies.
+    if (vector && parsed === vector.alpha) { setError(''); return }
     void run(() => api.engineSetControlVector({ alpha: parsed }))
   }
 

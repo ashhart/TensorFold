@@ -35,6 +35,15 @@ pub const WaveStats = host.WaveStats;
 
 pub const StreamTokenCallback = *const fn (ctx: ?*anyopaque, stream_idx: usize, tok_id: u32) void;
 
+/// The forked kernels run gated 256-wide attention heads and dense MLPs over GDN or full-attention layers only.
+pub fn checkForkGeometry(c: model_mod.ModelConfig) error{UnsupportedArchitecture}!void {
+    if (c.arch != .qwen35_hybrid or c.head_dim != 256 or !c.attn_output_gate) return error.UnsupportedArchitecture;
+    if (c.use_mla or c.moe_style != .none) return error.UnsupportedArchitecture;
+    for (c.layer_kinds[0..c.num_layers], c.layer_is_moe[0..c.num_layers]) |kind, is_moe| {
+        if ((kind != .linear and kind != .full) or is_moe) return error.UnsupportedArchitecture;
+    }
+}
+
 pub const ForkBatchEngine = struct {
     a: std.mem.Allocator,
     m: *Model,
@@ -57,6 +66,7 @@ pub const ForkBatchEngine = struct {
     }
 
     pub fn init(a: std.mem.Allocator, m: *Model, num_streams: usize, max_suffix: u32) !ForkBatchEngine {
+        try checkForkGeometry(m.c);
         try host.admit(0, num_streams);
         const cap = num_streams;
         const n_lin = m.c.numLinearLayers();
@@ -207,3 +217,44 @@ pub const ForkBatchEngine = struct {
     // Share the prefix and retain separate state for every admitted stream.
     pub const runWave = @import("batch_wave.zig").runWave;
 };
+
+test "fork batch: only gated 256-wide dense hybrid layers reach the forked kernels" {
+    const base: model_mod.ModelConfig = .{
+        .hidden_size = 1024,
+        .intermediate_size = 3584,
+        .num_layers = 4,
+        .vocab_size = 248320,
+        .num_heads = 8,
+        .num_kv_heads = 2,
+        .head_dim = 256,
+        .rms_eps = 1e-6,
+        .rope_dims = 64,
+        .rope_theta = 1e7,
+    };
+    var hybrid = base;
+    hybrid.layer_kinds[3] = .full;
+    try checkForkGeometry(hybrid);
+    var dense = base;
+    dense.arch = .qwen2_dense;
+    dense.head_dim = 128;
+    dense.attn_output_gate = false;
+    @memset(dense.layer_kinds[0..4], .full);
+    try std.testing.expectError(error.UnsupportedArchitecture, checkForkGeometry(dense));
+    var narrow = hybrid;
+    narrow.head_dim = 128;
+    try std.testing.expectError(error.UnsupportedArchitecture, checkForkGeometry(narrow));
+    var ungated = hybrid;
+    ungated.attn_output_gate = false;
+    try std.testing.expectError(error.UnsupportedArchitecture, checkForkGeometry(ungated));
+    var moe = hybrid;
+    moe.moe_style = .swiglu_softmax;
+    moe.layer_is_moe[0] = true;
+    try std.testing.expectError(error.UnsupportedArchitecture, checkForkGeometry(moe));
+    var mamba = hybrid;
+    mamba.arch = .nemotron_h;
+    mamba.layer_kinds[1] = .mamba;
+    try std.testing.expectError(error.UnsupportedArchitecture, checkForkGeometry(mamba));
+    var ergo = hybrid;
+    ergo.arch = .ergo;
+    try std.testing.expectError(error.UnsupportedArchitecture, checkForkGeometry(ergo));
+}

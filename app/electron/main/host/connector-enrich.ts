@@ -244,9 +244,11 @@ export function whatsappContactObservations(events: ConnectorEvent[]): ContactOb
   for (const event of events) {
     if (event.connectorId !== 'whatsapp' || event.direction !== 'inbound') continue
     const jid = stringField(event.payload?.jid)
-    if (!jid || jid.endsWith('@g.us')) continue
+    // Only a user JID carries the phone number; groups, @lid ids and broadcast lists do not.
+    if (!jid || !jid.endsWith('@s.whatsapp.net')) continue
     const name = stringField(event.actor)
-    if (!name) continue
+    // With no pushName the bridge falls back to the JID itself as the actor; that is not a name.
+    if (!name || name.includes('@')) continue
     out.push({ platform: 'phone', handle: jid, name, source: 'whatsapp' })
   }
   return out

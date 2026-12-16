@@ -45,10 +45,32 @@ export class InstalledModels {
     return this.localRepos.get(id)
   }
 
-  async info(repo: string): Promise<ModelInfo> {
-    const result = await runEngineCli(this.deps.requireBinary(), ['info', await this.argument(repo)], this.deps.env())
+  async info(repo: string, settings = this.deps.modelSettings(repo)): Promise<ModelInfo> {
+    const binary = this.deps.requireBinary()
+    const argument = await this.argument(repo)
+    const env = this.deps.env()
+    const result = await runEngineCli(binary, ['info', argument], env)
     if (result.code !== 0) throw new Error((result.stdout || result.stderr).trim().split(/\r?\n/)[0] || `tensorfold-native info ${repo} failed.`)
-    return parseInfoOutput(result.stdout)
+    const info = parseInfoOutput(result.stdout)
+    if (info.qwen27StartupFits === undefined) return info
+
+    const drafter = settings?.speculativeDecoding === 'off' ? null : drafterFor(this.canonical(repo) ?? repo)
+    const drafterBytes = drafter ? await this.cachedBytes(drafter) : null
+    const limit = this.deps.memoryLimitFor(info.modelType)
+    if (info.memoryFloorBytes + (drafterBytes ?? 0) <= limit) return info
+
+    // Price the fallback with the same stream count and context that serve will use.
+    const args = ['info', argument, '--parallel', '1']
+    if (settings) args.push('--context', String(settings.contextTokens))
+    try {
+      const single = await runEngineCli(binary, args, env)
+      if (single.code !== 0) return info
+      const quote = parseInfoOutput(single.stdout)
+      if (quote.qwen27StartupFits && quote.memoryFloorBytes + (drafterBytes ?? 0) <= limit) return { ...quote, serveParallel: 1 }
+    } catch {
+      // Keep the original estimate if the runtime cannot price the fallback.
+    }
+    return info
   }
 
   async argument(repo: string): Promise<string> {

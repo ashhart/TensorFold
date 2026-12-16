@@ -82,9 +82,12 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
             with fleet.client() as c:
                 h = {fleet.TOKEN_HEADER: peer["token"]} if peer.get("token") else {}
                 info = c.get(peer["url"] + "/api/engine", headers=h).raise_for_status().json()
-                key = c.get(peer["url"] + "/api/connect", headers=h).raise_for_status().json().get("api_key")
+                connect = c.get(peer["url"] + "/api/connect", headers=h).raise_for_status().json()
         except (httpx.HTTPError, ValueError) as exc:
             raise HTTPException(502, f"{peer['name']} did not answer: {exc}") from exc
+        if not isinstance(info, dict) or not isinstance(connect, dict):      # a list or null is no TensorFold Web
+            raise HTTPException(502, f"{peer['name']} did not answer with its engine and connection")
+        key = connect.get("api_key")
         model = info.get("model")
         if info.get("status") != "running" or not model:
             raise HTTPException(409, f"{peer['name']} serves nothing now; serve the untaught model there")
@@ -234,8 +237,11 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
                 v = c.get(peer["url"] + "/api/living", headers=h).raise_for_status().json()
         except (httpx.HTTPError, ValueError) as exc:
             raise HTTPException(502, f"{peer['name']} did not answer: {exc}") from exc
+        copies = (v.get("copies") if isinstance(v, dict) else None) or []
+        if not isinstance(v, dict) or not isinstance(copies, list):
+            raise HTTPException(502, f"{peer['name']} did not answer with its living copies")
         return {"copies": [{"name": x.get("name"), "base": x.get("base"), "bytes": x.get("bytes") or 0,
-                            "taught": x.get("taught") or 0} for x in v.get("copies") or [] if x.get("name")]}
+                            "taught": x.get("taught") or 0} for x in copies if isinstance(x, dict) and x.get("name")]}
 
     @app.post(VIEW + "/session")
     def living_view_session(request: Request):

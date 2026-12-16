@@ -49,3 +49,21 @@ test "config refuses a model_type it does not know, instead of serving it as Qwe
 test {
     _ = @import("pack_cache_validate.zig");
 }
+
+test "config ends a Gemma 2 turn at <end_of_turn> 107, not at <start_of_turn> 106, and a Gemma 3 turn at 106" {
+    const a = std.testing.allocator;
+    const dims = "\"hidden_size\":1024,\"intermediate_size\":2816,\"num_hidden_layers\":4,\"vocab_size\":256000," ++
+        "\"num_attention_heads\":8,\"num_key_value_heads\":4,\"head_dim\":128,\"rms_norm_eps\":1e-6";
+    const gemma2 = try config_json.Methods.parseJson(a, "{\"model_type\":\"gemma2\",\"eos_token_id\":1," ++ dims ++ "}");
+    try std.testing.expect(gemma2.isEos(1));
+    try std.testing.expect(gemma2.isEos(107));
+    try std.testing.expect(!gemma2.isEos(106));
+    const gemma3 = try config_json.Methods.parseJson(a, "{\"model_type\":\"gemma3_text\",\"eos_token_id\":[1,106]," ++ dims ++ "}");
+    try std.testing.expect(gemma3.isEos(106));
+    try std.testing.expect(!gemma3.isEos(107));
+    // A vocabulary too small for the turn token adds none, as before.
+    const tiny = "\"hidden_size\":1024,\"intermediate_size\":2816,\"num_hidden_layers\":4,\"vocab_size\":107," ++
+        "\"num_attention_heads\":8,\"num_key_value_heads\":4,\"head_dim\":128,\"rms_norm_eps\":1e-6";
+    try std.testing.expect(!(try config_json.Methods.parseJson(a, "{\"model_type\":\"gemma2\"," ++ tiny ++ "}")).isEos(107));
+    try std.testing.expect((try config_json.Methods.parseJson(a, "{\"model_type\":\"gemma3_text\"," ++ tiny ++ "}")).isEos(106));
+}

@@ -44,7 +44,13 @@ export function WebhooksPanel() {
   useEffect(reload, [])
 
   const run = async (fn: () => Promise<WebhookSnapshot>) => { setBusy(true); try { setSnap(await fn()) } finally { setBusy(false) } }
-  const save = async () => { if (!draft) return; await run(() => api.saveWebhook(draft)); setDraft(null) }
+  const save = async () => {
+    const submitted = draft
+    if (!submitted) return
+    await run(() => api.saveWebhook(submitted))
+    // Close the editor only if it still holds the submitted draft; newer edits or another endpoint stay open.
+    setDraft((current) => current === submitted ? null : current)
+  }
   const genSecret = () => setDraft((d) => ({ ...d, secretRef: Array.from(crypto.getRandomValues(new Uint8Array(24))).map((b) => b.toString(16).padStart(2, '0')).join('') }))
   const toggleDraftEvent = (kind: WebhookEventKind) => setDraft((d) => {
     if (!d) return d

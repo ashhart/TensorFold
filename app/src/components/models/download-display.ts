@@ -21,9 +21,11 @@ export function downloadEstimate(pull: PullProgress, now: number): string | null
   if (rate == null || !Number.isFinite(rate) || rate <= 0) return null
   const speed = `${formatBytes(rate)}/s`
   if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return speed
-  const remaining = seconds < 60 ? `${Math.max(10, Math.ceil(seconds / 10) * 10)} sec`
-    : seconds < 3600 ? `${Math.ceil(seconds / 60)} min`
-      : `${Math.floor(seconds / 3600)} hr ${Math.ceil((seconds % 3600) / 60)} min`
+  // Round to whole minutes once, so 59.5 minutes reads as 1 hr 0 min rather than 60 min or 1 hr 60 min.
+  const minutes = Math.ceil(seconds / 60)
+  const remaining = seconds <= 50 ? `${Math.max(10, Math.ceil(seconds / 10) * 10)} sec`
+    : minutes < 60 ? `${minutes} min`
+      : `${Math.floor(minutes / 60)} hr ${minutes % 60} min`
   return `${speed} · about ${remaining} left`
 }
 

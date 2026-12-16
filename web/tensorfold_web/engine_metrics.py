@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import math
+import re
 from dataclasses import asdict, dataclass
 
 COUNTERS = ("completion_tokens_total", "decode_seconds_total", "prompt_tokens_total", "prefill_seconds_total",
@@ -48,14 +50,28 @@ class Health:
     generation: int | None = None              # the engine target it was read under (Engine.target)
 
     def to_dict(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if k != "generation"}
+        def clean(value):
+            if isinstance(value, float) and not math.isfinite(value):
+                return None
+            if isinstance(value, dict):
+                return {k: clean(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [clean(v) for v in value]
+            return value
+
+        return clean({k: v for k, v in asdict(self).items() if k != "generation"})
 
 
 def _num(body: dict, *keys: str) -> float | None:
     for k in keys:
         v = body.get(k)
         if isinstance(v, (int, float)) and not isinstance(v, bool):
-            return float(v)
+            try:
+                value = float(v)
+            except OverflowError:
+                continue
+            if math.isfinite(value):
+                return value
     return None
 
 
@@ -67,7 +83,7 @@ def parse_health(body: dict) -> Health:
         return Health(ok=False, status="error", raw=body, error=f"engine reports status {status!r}")
     live = body.get("live") if isinstance(body.get("live"), dict) else None
     ctx = _num(body, "context_length", "max_model_len")
-    counters = {k: float(body[k]) for k in COUNTERS if isinstance(body.get(k), (int, float))} or None
+    counters = {k: value for k in COUNTERS if (value := _num(body, k)) is not None} or None
     return Health(ok=True, status="starting" if body.get("warming") else "running", model=body.get("model"),
                   model_ids=body.get("model_ids"), warming=bool(body.get("warming")),
                   connections=int(_num(live or {}, "connections") or _num(body, "requests_running") or 0),
@@ -97,18 +113,17 @@ def parse_metrics(text: str) -> dict[str, float]:
 
     out: dict[str, float] = {}
     for line in text.splitlines():
-        if not line.startswith("tensorfold:"):
+        sample = re.fullmatch(r"tensorfold:([a-zA-Z_:][a-zA-Z0-9_:]*)(\{.*\})?[ \t]+(\S+)(?:[ \t]+[+-]?\d+)?[ \t]*", line)
+        if sample is None:
             continue
-        name, _, value = line[len("tensorfold:"):].partition(" ")
-        if "{" in name:
-            # a labelled series (per key, per stream, histogram buckets): only the KV fill is wanted, its largest pool
-            base = name.split("{", 1)[0]
-            if base in KV_FILL:
-                with contextlib.suppress(ValueError):
-                    out[base] = max(out.get(base, 0.0), float(value.strip()))
+        name, labels, value = sample.groups()
+        if labels and name not in KV_FILL:
             continue
         with contextlib.suppress(ValueError):
-            out[name] = float(value.strip())
+            number = float(value)
+            if not math.isfinite(number):
+                continue
+            out[name] = max(out.get(name, 0.0), number) if labels else number
     return out
 
 
@@ -132,7 +147,7 @@ def streams_of(body: dict) -> dict[str, int] | None:
     if not st:
         return None
     pick = {"decoding": ("decoding",), "prefilling": ("prefilling", "filling"), "paused": ("paused",)}
-    out = {k: int(next((st[n] for n in names if isinstance(st.get(n), (int, float))), 0)) for k, names in pick.items()}
+    out = {k: int(_num(st, *names) or 0) for k, names in pick.items()}
     return out
 
 
@@ -195,7 +210,9 @@ def model_capabilities(body: object, model: str | None) -> dict | None:
 def apply_models_body(h: Health, body: object) -> None:
     """Populate model ids, active model, and model capabilities from a /v1/models payload."""
     if not h.model and isinstance(body, dict):
-        ids = [m.get("id") for m in body.get("data", []) if isinstance(m, dict) and m.get("id")]
+        data = body.get("data")
+        entries = data if isinstance(data, list) else []
+        ids = [m["id"] for m in entries if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
         h.model_ids = ids
         h.model = ids[0] if ids else None
     h.capabilities = model_capabilities(body, h.model)

@@ -268,6 +268,14 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(result[0]["state"], "rejected")
         self.assertEqual(self.client.delete_count, 0)
 
+    def test_unsaved_lesson_keeps_unrecovered_deletion_reason(self):
+        self.client.saved = False
+        self.client.answer_anchors_after = "6"
+        result = self.controller.teach(manifest(fact()))[0]
+        self.assertEqual(result["state"], "needs_recovery")
+        self.assertEqual(self.client.delete_count, 1)
+        self.assertEqual(result["reason"], "deletion completed but baseline output was not recovered")
+
     def test_conflicting_answer_same_subject_rejected(self):
         self.client.reply = "Sheffield"
         self.assertEqual(self.controller.teach(manifest(fact()))[0]["state"], "committed")

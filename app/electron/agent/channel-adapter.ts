@@ -352,6 +352,10 @@ export async function requestApprovalViaChannel(
   }
   // Plain-text fallback: post the prompt so the user sees it in-channel, then defer the
   // actual decision to the in-app gate (the channel can't block synchronously here).
-  const posted = await adapter.send(address, { text: plainTextApprovalPrompt(request), inReplyTo: address.message ?? null })
-  return { ok: false, error: posted.ok ? undefined : posted.error, fallbackToApp: true }
+  try {
+    const posted = await adapter.send(address, { text: plainTextApprovalPrompt(request), inReplyTo: address.message ?? null })
+    return { ok: false, error: posted.ok ? undefined : posted.error, fallbackToApp: true }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e), fallbackToApp: true }
+  }
 }

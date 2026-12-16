@@ -139,17 +139,12 @@ export function formatReplyContext(reply: ConnectorReplyContext | null | undefin
 // duplicate quote lines) and so a downstream reader can strip it if needed.
 const REPLY_MARKER = 'In reply to'
 
-/**
- * Fold the quoted context into a message summary so the assistant sees what's being
- * replied to. The reply line is PREPENDED (the model reads the context before the new
- * message). Idempotent: a summary that already begins with the reply marker is left
- * alone so re-deriving an event doesn't stack duplicate quote lines.
- */
+// Prepend the reply line so the model reads it first; a summary already starting with that line is kept.
 export function injectReplyContext(summary: string, reply: ConnectorReplyContext | null | undefined, maxChars = 200): string {
   const line = formatReplyContext(reply, maxChars)
   if (!line) return summary
   const body = (summary ?? '').trim()
-  if (body.startsWith(REPLY_MARKER)) return summary // already injected
+  if (body.startsWith(line)) return summary // already injected
   return body ? `${line}\n${body}` : line
 }
 

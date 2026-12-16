@@ -90,6 +90,26 @@ class LeaderboardVerifyTests(unittest.TestCase):
             rc = lv.main(["--trusted-keys", str(keys_file), str(tmp / "bad_json.json"), str(tmp / "list_json.json")])
             self.assertEqual(rc, 1)
 
+    def test_huge_json_integers_reject_without_overflow_crash(self) -> None:
+        trusted = {"ci-key": "-----BEGIN PUBLIC KEY-----\nINVALID\n-----END PUBLIC KEY-----\n"}
+        huge = 10**400
+        for field in ("decode_tps", "ttft_ms"):
+            with self.subTest(field=field):
+                rec = {**_sample_receipt("ci-key"), field: huge, "signature_b64": "x"}
+                ok, reason = lv.verify_receipt(rec, trusted)
+                self.assertFalse(ok)
+                self.assertIn(field, reason)
+                with tempfile.TemporaryDirectory() as td:
+                    tmp = Path(td)
+                    rec_path = tmp / f"huge_{field}.json"
+                    keys_path = tmp / "keys.json"
+                    rec_path.write_text(json.dumps(rec), encoding="utf-8")
+                    keys_path.write_text(json.dumps(trusted), encoding="utf-8")
+                    ok_f, reason_f = lv.verify_file(rec_path, trusted)
+                    self.assertFalse(ok_f)
+                    self.assertIn(field, str(reason_f))
+                    self.assertEqual(lv.main(["--trusted-keys", str(keys_path), str(rec_path)]), 1)
+
     @unittest.skipUnless(lv.openssl_supports_ed25519(), "OpenSSL 3+ with Ed25519 -rawin required")
     def test_allowlist_signature_tamper_and_parity_gates(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -3,10 +3,12 @@ const std = @import("std");
 const quiet = @import("builtin").is_test; // a test's stderr is the build runner's channel
 const named = @import("named.zig");
 const pack_mod = @import("pack.zig");
+const digests = @import("core").digest_cache;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const magic = "TFDSV41P";
+// the image layout; the pack identity's v3 framing moves every key's folder, so old folders are never read
 const version: u32 = 2;
 const page: u64 = 4096;
 
@@ -52,7 +54,7 @@ pub const Cache = struct {
     root: []u8,
     write: bool,
     verify: bool,
-    /// The pack's content identity the key holds, for the other owners that need it (``packDigest`` reads every byte)
+    /// The pack's content identity the key holds for other owners (``packDigest`` reuses verified digests)
     pack_digest: [32]u8,
     stats: Stats = .{},
 
@@ -147,35 +149,56 @@ pub const Cache = struct {
     }
 };
 
-/// Content identity includes shard names, lengths, headers and all tensor bytes. Stat equality is insufficient.
+/// Content identity through the shared per-file digest cache: names, lengths, verified headers and tensor bytes.
 pub fn packDigest(io: Io, p: *const pack_mod.Pack) ![32]u8 {
+    const a = p.arena.child_allocator;
+    const root = try digests.environmentRoot(a);
+    defer if (root) |r| a.free(r);
+    return packDigestWithCache(io, p, .{ .root = root }, ShardReader{ .io = io });
+}
+
+fn packDigestWithCache(io: Io, p: *const pack_mod.Pack, cache: digests.Cache, reader: anytype) ![32]u8 {
+    const a = p.arena.child_allocator;
     var h = std.crypto.hash.sha2.Sha256.init(.{});
-    var path: [std.fs.max_path_bytes]u8 = undefined;
-    var chunk: [65536]u8 = undefined;
-    for (p.files.items) |name| {
-        const file = try Io.Dir.cwd().openFile(io, try std.fmt.bufPrint(&path, "{s}/{s}", .{ p.dir, name }), .{});
-        defer file.close(io);
-        defer @import("core").checkpoint.cache.drop(file);
-        const stat = try file.stat(io);
-        h.update(std.mem.asBytes(&@as(u64, name.len)));
+    h.update("TensorFold dsv41 pack v3");
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var size_buf: [8]u8 = undefined;
+    for (p.files.items, 0..) |name, i| {
+        const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ p.dir, name });
+        const result = try cache.get(a, io, path, false, reader);
+        if (i < p.handles.items.len) {
+            const held = try digests.Key.of(p.handles.items[i], io);
+            if (!result.key.equal(held)) return error.CheckpointChanged;
+        }
+        std.mem.writeInt(u64, &size_buf, @intCast(name.len), .little);
+        h.update(&size_buf);
         h.update(name);
-        h.update(std.mem.asBytes(&stat.size));
+        std.mem.writeInt(u64, &size_buf, result.key.size, .little);
+        h.update(&size_buf);
+        h.update(&result.value.sha256);
+    }
+    return h.finalResult();
+}
+
+const ShardReader = struct {
+    io: Io,
+
+    pub fn read(r: @This(), file: Io.File, size: u64) !digests.Value {
+        defer @import("core").checkpoint.cache.drop(file);
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        var chunk: [65536]u8 = undefined;
         var off: u64 = 0;
-        while (off < stat.size) {
-            const want: usize = @intCast(@min(chunk.len, stat.size - off));
-            if (try file.readPositionalAll(io, chunk[0..want], off) != want) return error.ShortRead;
+        while (off < size) {
+            const want: usize = @intCast(@min(chunk.len, size - off));
+            if (try file.readPositionalAll(r.io, chunk[0..want], off) != want) return error.ShortRead;
             h.update(chunk[0..want]);
             off += want;
         }
-        const after = try file.stat(io);
-        if (after.size != stat.size or !std.meta.eql(after.mtime, stat.mtime)) return error.CheckpointChanged;
+        return .{ .sha256 = h.finalResult() };
     }
-    var digest: [32]u8 = undefined;
-    h.final(&digest);
-    return digest;
-}
+};
 
-/// The pack's content digest: an open cache's, else read here (``packDigest`` reads every byte).
+/// The pack's content digest: an open cache's, else reuse verified per-file digests here.
 pub fn packIdentity(io: Io, p: *const pack_mod.Pack, cache: ?*const Cache) ![32]u8 {
     if (cache) |c| return c.pack_digest;
     return packDigest(io, p);
@@ -482,6 +505,64 @@ test "Pack identity: a boot with the prepared cache reads the pack's bytes once,
     const want: [32]u8 = @splat(7);
     try std.testing.expectEqualSlices(u8, &want, &try packIdentity(io, &pack, &cache));
     try std.testing.expectError(error.FileNotFound, packIdentity(io, &pack, null));
+}
+
+test "prepared digest: cold reads every shard and warm reads none" {
+    try @import("prepared_digest_test.zig").reuse(packDigestWithCache, ShardReader);
+}
+
+test "prepared digest: restored mtime invalidates only the rewritten shard" {
+    try @import("prepared_digest_test.zig").invalidate(packDigestWithCache, ShardReader);
+}
+
+test "prepared digest: disabled cache rehashes and broken indexes fail closed" {
+    try @import("prepared_digest_test.zig").disabled(packDigestWithCache, ShardReader);
+}
+
+test "prepared digest: v3 identity moves the folder and images keep their version 2 bytes" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    try std.testing.expectEqual(@as(u32, 2), version);
+    try @import("prepared_digest_test.zig").identity(packDigestWithCache, ShardReader, sources);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    var p = pack_mod.Pack.init(a);
+    defer p.deinit();
+    const key: Key = .{ .rank = 0, .world = 1, .o_groups = 1, .blocks = &.{}, .dspark = false };
+    var c = try Cache.open(a, io, root, @splat(1), key, true, false);
+    defer c.deinit();
+    var b: named.Builder = .{ .gpa = a, .io = io, .pack = &p };
+    defer b.deinit();
+    const bytes = try a.alignedAlloc(u8, .@"16", 2);
+    @memset(bytes, 9);
+    try b.out.append(a, .{ .name = try a.dupe(u8, "q"), .kind = .bf16, .shape = .{ 1, 1, 1, 1 }, .rank = 1, .bytes = bytes });
+    try c.put(&b, "L0");
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try c.path(&pbuf, "L0", "");
+    var v: [4]u8 = undefined;
+    {
+        const f = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+        defer f.close(io);
+        try std.testing.expectEqual(@as(usize, 4), try f.readPositionalAll(io, &v, 8));
+        try std.testing.expectEqual(@as(u32, 2), std.mem.readInt(u32, &v, .little));
+        std.mem.writeInt(u32, &v, 3, .little);
+        try f.writePositionalAll(io, &v, 8);
+    }
+    var back: named.Builder = .{ .gpa = a, .io = io, .pack = &p };
+    defer back.deinit();
+    {
+        const f = try Io.Dir.cwd().openFile(io, path, .{});
+        defer f.close(io);
+        try std.testing.expectError(error.BadVersion, readInto(a, io, f, &back, false, b.out.items));
+    }
+    try std.testing.expectEqual(@as(usize, 0), back.out.items.len);
+    c.verify = false;
+    var miss: named.Builder = .{ .gpa = a, .io = io, .pack = &p };
+    defer miss.deinit();
+    try std.testing.expect(!try c.get(&miss, "L0", b.out.items));
+    try std.testing.expectEqual(@as(usize, 0), miss.out.items.len);
 }
 
 test "prepared: a release key moves with its resolved cuts, even at the same shape" {

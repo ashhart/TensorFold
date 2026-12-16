@@ -39,6 +39,11 @@ pub fn prefillWithEmbeddings(self: *Model, prompt: []const u32, vis_embs_f32: []
     if (prompt.len == 0) return error.EmptyPrompt;
     if (@as(usize, self.pos) + prompt.len > self.max_context) return error.ContextLengthExceeded;
     if (vis_embs_f32.len == 0) return self.prefill(prompt);
+    // One placeholder per image row: prompt text that spells the placeholder would shift every row after it.
+    var placeholders: usize = 0;
+    for (prompt) |tid| placeholders += @intFromBool(tid == image_token_id);
+    if (self.c.hidden_size == 0 or vis_embs_f32.len % self.c.hidden_size != 0) return error.ImageTokenMismatch;
+    if (placeholders != vis_embs_f32.len / self.c.hidden_size) return error.ImageTokenMismatch;
 
     if (self.p.splice_embs_f32 == null) {
         const sp_spv = try buildSpliceEmbeddingsF32(self.a);
@@ -199,4 +204,16 @@ pub fn generate(
     const next_tok = try self.prefill(prompt_ids);
     const prefill_ms = os.nowMs() - tp0;
     return self.generateFromFirstToken(prompt_ids, next_tok, 0, prefill_ms, opts, cb, user_data, null);
+}
+
+test "model: image placeholders must match the image embedding rows before any device work" {
+    var m: Model = undefined;
+    m.pos = 0;
+    m.max_context = 64;
+    m.c.hidden_size = 2;
+    const one_row = [_]f32{ 1, 2 };
+    const two_rows = [_]f32{ 1, 2, 3, 4 };
+    try std.testing.expectError(error.ImageTokenMismatch, m.prefillWithEmbeddings(&.{ 1, 999, 999, 2 }, &one_row, 999));
+    try std.testing.expectError(error.ImageTokenMismatch, m.prefillWithEmbeddings(&.{ 1, 999, 2 }, &two_rows, 999));
+    try std.testing.expectError(error.ImageTokenMismatch, m.prefillWithEmbeddings(&.{ 1, 999, 2 }, two_rows[0..3], 999));
 }

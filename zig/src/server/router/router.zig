@@ -43,6 +43,8 @@ pub fn main(init: std.process.Init, argv: []const []const u8, checkpoints: Check
     var store = auth.Store.init(gpa, settings.api_keys, env.get("TENSORFOLD_API_KEY") orelse "", settings.api_key_file, false, &problem) catch
         return fail(if (problem.len > 0) problem else "API key file cannot be opened safely");
     defer store.deinit();
+    const auth_decision = auth.loopback_policy.evaluateValidated(.{ .host = settings.host, .port = settings.port, .key_store_enabled = store.enabled(), .require_api_key = settings.require_api_key });
+    if (auth_decision == .refuse) return fail(try auth.loopback_policy.formatRefusal(a, settings.host, auth_decision.refuse));
     const capacity = std.process.totalSystemMemory() catch 0;
     for (entries) |e| note(e, capacity);
     const pool = try pool_mod.Pool.init(gpa, io, entries, env, .{
@@ -56,7 +58,7 @@ pub fn main(init: std.process.Init, argv: []const []const u8, checkpoints: Check
     serve.installSignals(store.enabled());
     // without keys a hangup stops the router as a TERM does, so its children never outlive the terminal
     if (!store.enabled()) serve.stopOnHangup();
-    if (!store.enabled() and !auth.loopback(settings.host)) log.line("warning: non-loopback router has no API key; requests are open", .{});
+    if (auth_decision == .allow) if (auth.loopback_policy.formatBannerLine(a, settings.host, lis.port(), false, auth_decision.allow)) |b| log.line("{s}", .{b}) else |_| {};
     var f: front.Front = .{
         .gpa = gpa,
         .io = io,

@@ -6,10 +6,32 @@ const hc = @import("hc_layout.zig");
 const wo = @import("core").weight_only;
 pub const names = [_][]const u8{ "qwen4_ple_gate", "qwen4_ple_conv" };
 pub const BatchStream = extern struct { tail: u64, tail_out: u64, stride_el: u64, row0: i32, rows: i32 };
+const prelude = "#include <metal_stdlib>\nusing namespace metal;\ntypedef bfloat bfloat16_t;\n";
+/// Float to BF16 on the bits, nearest even, NaN kept quiet: no GPU generation's implicit conversion is trusted.
+pub const rounding_helper =
+    \\inline bfloat q4_bf16(float x) {
+    \\  const uint u = as_type<uint>(x);
+    \\  if ((u & 0x7fffffffu) > 0x7f800000u) return as_type<bfloat>(uint16_t((u >> 16) | 0x40u));
+    \\  return as_type<bfloat>(uint16_t((u + 0x7fffu + ((u >> 16) & 1u)) >> 16));
+    \\}
+    \\
+;
 pub fn source(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
     return from(a, c, @embedFile("../../../kernels/metal/flashnext/q4_ple_gate_6b4b48a5b2338042.metal"), @embedFile("../../../kernels/metal/flashnext/q4_ple_conv_f30f7bbf4be76b4e.metal"));
 }
-fn batchBody(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
+/// `text` with every implicit `bfloat(x)` cast spelled q4_bf16(x): the same operands and order, one rounding each.
+pub fn explicitRounding(a: std.mem.Allocator, text: []const u8) ![]u8 {
+    if (std.mem.indexOf(u8, text, "q4_bf16(") != null or std.mem.indexOf(u8, text, "bfloat(") == null) return error.Qwen4PleRounding;
+    return std.mem.replaceOwned(u8, a, text, "bfloat(", "q4_bf16(");
+}
+/// The direct and batched convolutions with explicit rounding; the helper comes from the library's prelude.
+pub fn batchBody(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
+    const implicit = try batchBodyImplicit(a, c);
+    defer a.free(implicit);
+    return explicitRounding(a, implicit);
+}
+/// The direct and batched convolutions as written, implicit casts kept: the contract test's arithmetic reference.
+pub fn batchBodyImplicit(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
     try (hc.Geometry{ .hidden = c.hidden, .streams = c.streams }).validate();
     if (c.ple_conv < 1 or c.ngram < 2) return error.Qwen4PleGeometry;
     return std.fmt.allocPrint(a,
@@ -80,9 +102,18 @@ fn batchBody(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
 pub fn batchSource(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
     const body = try batchBody(a, c);
     defer a.free(body);
-    return std.mem.concat(a, u8, &.{ "#include <metal_stdlib>\nusing namespace metal;\ntypedef bfloat bfloat16_t;\n", body });
+    return std.mem.concat(a, u8, &.{ prelude, rounding_helper, body });
 }
+/// The gate and convolution library with every BF16 rounding through q4_bf16, defined once after the prelude.
 pub fn from(a: std.mem.Allocator, c: *const cfg.Config, original: []const u8, conv: []const u8) ![]u8 {
+    const implicit = try fromImplicit(a, c, original, conv);
+    defer a.free(implicit);
+    const explicit = try explicitRounding(a, implicit);
+    defer a.free(explicit);
+    return edit.once(a, explicit, prelude, prelude ++ rounding_helper);
+}
+/// `from` with the shared bodies' implicit casts kept: the arithmetic the explicit spelling must match token for token.
+pub fn fromImplicit(a: std.mem.Allocator, c: *const cfg.Config, original: []const u8, conv: []const u8) ![]u8 {
     try (hc.Geometry{ .hidden = c.hidden, .streams = c.streams }).validate();
     if (c.ple_conv < 1 or c.ngram < 2) return error.Qwen4PleGeometry;
     var arena: std.heap.ArenaAllocator = .init(a);
@@ -102,7 +133,7 @@ pub fn from(a: std.mem.Allocator, c: *const cfg.Config, original: []const u8, co
     gate = try edit.once(mem, gate, "float(bfloat(gd)) / float(bfloat(metal::precise::sqrt(float(D))))", "float(bfloat(gd)) / metal::precise::sqrt(float(D))");
     // torch SiLU reads the BF16 convolution result and rounds the activation once.
     body = try edit.once(mem, body, "float(bfloat(yb * bsig(yb)))", "float(bfloat(yb >= 0.0f ? yb / (1.0f + metal::precise::exp(-yb)) : (yb * metal::precise::exp(yb)) / (1.0f + metal::precise::exp(yb))))");
-    return std.mem.concat(a, u8, &.{ "#include <metal_stdlib>\nusing namespace metal;\ntypedef bfloat bfloat16_t;\n", try edit.function(original, "inline float bsig("), "\n", gate, "\n", body, "\n" });
+    return std.mem.concat(a, u8, &.{ prelude, try edit.function(original, "inline float bsig("), "\n", gate, "\n", body, "\n" });
 }
 pub fn Kernels(comptime metal: type) type {
     return struct {

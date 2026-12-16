@@ -314,7 +314,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps): ThreadRuntime {
   }
 
   function proposePostRunMemory(thread: Thread, memoryPolicy: import('../../agent/types').ThreadMemoryPolicy, memoryRevision: number, signal: AbortSignal): void {
-    if (thread.googleLocalOnly || !store.threads.includes(thread) || !canContributeThreadMemory(thread, memoryPolicy, memoryRevision, signal) || !thread.projectId) return
+    if (thread.phoneLocalOnly || thread.googleLocalOnly || !store.threads.includes(thread) || !canContributeThreadMemory(thread, memoryPolicy, memoryRevision, signal) || !thread.projectId) return
     const activeEntries = scopeProjectMemoryEntries(store.projectMemory, thread.projectId)
     const existingTexts = [
       ...activeEntries.map((entry) => entry.text),

@@ -354,20 +354,21 @@ function slackMessageFromRaw(raw: any, source: SlackSourceConfig, file: string, 
 }
 
 function slackText(value: string, metadata: SlackExportMetadata): string {
-  return decodeSlackEntities(value)
+  // Markup first: a typed `<` arrives as `&lt;`, so decoding earlier would strip user text as markup.
+  return decodeSlackEntities(value
     .replace(/<@([A-Z0-9]+)>/g, (_m, id) => metadata.users.get(id) ? `@${metadata.users.get(id)}` : `@${id}`)
     .replace(/<#([A-Z0-9]+)\|([^>]+)>/g, (_m, _id, name) => `#${name}`)
     .replace(/<([^|>]+)\|([^>]+)>/g, '$2')
-    .replace(/<([^>]+)>/g, '$1')
+    .replace(/<([^>]+)>/g, '$1'))
     .replace(/\s+/g, ' ')
     .trim()
 }
 
 function decodeSlackEntities(value: string): string {
   return value
-    .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
 }
 
 function channelNameFromPath(root: string, file: string): string {

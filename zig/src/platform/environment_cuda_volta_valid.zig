@@ -8,6 +8,6 @@ fn Cases(comptime Case: type) type {
         const all = [_]Case{
             .{ .name = "TF_CUDA_VOLTA_FP16", .raw = "0", .n = 0 },
             .{ .name = "TF_CUDA_VOLTA_FP16", .raw = "1", .n = 1 },
-        };
+        } ++ @import("environment_cuda_vmm_sleep_valid.zig").cases(Case);
     };
 }

@@ -366,6 +366,7 @@ fn lanesOf(gpa: std.mem.Allocator, dev: hip.Device, o: anytype, p: Prepared, str
 /// The HIP backend's flag refusal for Flash Next, run on every rank before it reads the checkpoint or opens a device.
 pub fn refusal(o: anytype) ?[]const u8 {
     _ = o;
+    if (@import("../head_mxfp8.zig").refusal(@import("../head_mxfp8.zig").enabled())) |why| return why;
     return @import("../mtp_weights.zig").refusal("HIP", @import("../mtp_weights.zig").format());
 }
 

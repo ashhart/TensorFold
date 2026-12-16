@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import platform
+import re
 import secrets
 import threading
 import unicodedata
@@ -120,7 +121,7 @@ def validate(patch: dict) -> dict:
             out[key] = value
         elif key == "budget_fraction":
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
-                                      or not 0.3 <= float(value) <= 0.95):
+                                      or not 0.3 <= value <= 0.95):
                 raise ValueError("budget_fraction must be between 0.3 and 0.95, or null")
             out[key] = None if value is None else float(value)
         elif key == "context":
@@ -133,11 +134,12 @@ def validate(patch: dict) -> dict:
             out[key] = value
         elif key == "energy_price":
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
-                                      or not 0 < float(value) <= 10):
+                                      or not 0 < value <= 10):
                 raise ValueError("energy_price must be a price per kWh above 0 and at most 10, or null")
             out[key] = None if value is None else float(value)
         elif key == "currency":
-            if not isinstance(value, str) or len(value.strip()) != 3 or not value.strip().isalpha():
+            # ASCII letters only: isalpha() takes "ÄÖÜ" too, a code the page cannot format a price in
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z]{3}", value.strip()):
                 raise ValueError("currency must be a three-letter code, such as EUR or USD")
             out[key] = value.strip().upper()
         elif key == "theme":
@@ -187,9 +189,33 @@ def path() -> Path:
     return config_dir() / "settings.json"
 
 
+def _bounded_json(text: str, limit: int = 64) -> bool:
+    depth, quoted, escaped = 0, False, False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > limit:
+                return False
+        elif char in "]}":
+            depth -= 1
+    return True
+
+
 def load() -> Settings:
     try:
-        data = json.loads(path().read_text())
+        text = path().read_text()
+        if not _bounded_json(text):
+            return Settings()
+        data = json.loads(text)
     except (OSError, ValueError):
         return Settings()
     if not isinstance(data, dict):

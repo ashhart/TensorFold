@@ -26,7 +26,8 @@ def connect_ctx(engine_url: str, model: str | None, *, share: bool, api_key: str
 
     parts = urlsplit(engine_url)
     port = parts.port or 8080
-    base = f"http://{lan_hostname()}:{port}" if share and parts.hostname in ("127.0.0.1", "localhost") else engine_url.rstrip("/")
+    # shared, a loopback engine (::1 too) is reached from other machines by this one's name, as lan_url says
+    base = f"http://{lan_hostname()}:{port}" if share and parts.hostname in LOOPBACK_NAMES else engine_url.rstrip("/")
     docker_base = f"http://host.docker.internal:{port}" if parts.hostname in LOOPBACK_NAMES else ""
     # an engine started with a key wants it from every client, shared or not
     return recipes.Ctx(base=base, key=api_key or "local", model=model or "the served model",
@@ -42,8 +43,8 @@ def _site(netloc: str, scheme: str) -> tuple[str, int] | None:
     netloc = netloc.strip().lower()
     if not netloc:
         return None
-    parts = urlsplit(f"//{netloc}")
     try:
+        parts = urlsplit(f"//{netloc}")
         port = parts.port
     except ValueError:
         return None

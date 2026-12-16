@@ -15,11 +15,11 @@ from .server_http import (
 )
 from .server_security import probes
 
-OWNER_ONLY = ("Myelin's kernel changes reach the engine through this relay from this machine only (not a share link"
-              " or a proxy); a tool holding the engine's own API key may call them")
+OWNER_ONLY = ("Myelin's kernel changes reach the engine through this relay from this machine only (not a share link,"
+              " a proxy, or a remote engine API key); call the engine directly with an admin key")
 
 
-def install(app, proxy, engine_key_given=lambda _request: False) -> None:
+def install(app, proxy) -> None:
     @app.api_route("/engine/{path:path}", methods=["GET", "POST", "DELETE"])
     @probes
     async def relay(request: Request, path: str):
@@ -31,8 +31,8 @@ def install(app, proxy, engine_key_given=lambda _request: False) -> None:
         if refused:
             return JSONResponse({"detail": refused}, status_code=403 if "teach" in refused else 400)
         raw_path = request.url.path.removeprefix("/engine")
-        if (myelin_change(raw_path) or myelin_change(path)) and not (
-                owner_request(request.client.host if request.client else None, request.headers)
-                or engine_key_given(request)):
+        # An engine key proves nothing here: /api/connect gives the key in use to whoever holds Web's token.
+        if (myelin_change(raw_path) or myelin_change(path)) and not owner_request(
+                request.client.host if request.client else None, request.headers):
             return JSONResponse({"detail": OWNER_ONLY}, status_code=403)
         return await proxy.handle(request, path)

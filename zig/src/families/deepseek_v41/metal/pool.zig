@@ -97,10 +97,12 @@ pub const Pool = struct {
     }
 
     /// Seat `seat`'s run of `tokens` positions: first fit, else the live runs slide down; LaneMemory: not now.
-    pub fn take(p: *Pool, seat: u32, tokens: u64) error{ PastPool, SeatHeld, LaneMemory }!Plan {
+    pub fn take(p: *Pool, seat: u32, tokens: u64) error{ PastPool, SeatHeld, LaneMemory, PoolTooLarge }!Plan {
         if (seat >= p.runs.len or p.runs[seat] != null) return error.SeatHeld;
         if (tokens == 0 or tokens > p.capacity()) return error.PastPool;
-        const n: u32 = @intCast(blocksFor(tokens));
+        const n64 = blocksFor(tokens);
+        if (n64 > std.math.maxInt(u32)) return error.PoolTooLarge;
+        const n: u32 = @intCast(n64);
         var moves: []const Move = &.{};
         const at = p.firstFit(n) orelse blk: {
             if (p.free() < n) return error.LaneMemory;
@@ -187,7 +189,7 @@ pub const Setting = struct {
 };
 
 /// The setting checked against `--parallel` seats of `context` positions; null: unset (a window a seat, as before).
-pub fn setting(tokens: ?u64, seats: u32, context: u32, problem: *[]const u8, buf: []u8) error{BadPoolTokens}!?Setting {
+pub fn setting(tokens: ?u64, seats: u32, context: u32, problem: *[]const u8, buf: []u8) error{ BadPoolTokens, PoolTooLarge }!?Setting {
     const t = tokens orelse return null;
     const all = @as(u64, seats) * context;
     const words: ?[]const u8 = if (t < block)
@@ -200,7 +202,15 @@ pub fn setting(tokens: ?u64, seats: u32, context: u32, problem: *[]const u8, buf
         problem.* = w;
         return error.BadPoolTokens;
     }
-    return .{ .tokens = t, .blocks = @intCast(blocksFor(t)), .window = @intCast(@min(context, t)) };
+    const window: u32 = @intCast(@min(context, t));
+    var blocks = blocksFor(t);
+    // Every seat needs its full window rounded to its own run: 4 x 1,048,576 is 16,388 blocks, not 16,385.
+    if (t + slack >= all) blocks = @max(blocks, @as(u64, seats) * blocksFor(@as(u64, window)));
+    if (blocks > std.math.maxInt(u32)) {
+        problem.* = std.fmt.bufPrint(buf, "{s}={d} needs {d} blocks, past the pool's 32-bit block count; lower it", .{ name, t, blocks }) catch name;
+        return error.PoolTooLarge;
+    }
+    return .{ .tokens = t, .blocks = @intCast(blocks), .window = window };
 }
 
 /// The startup line's seat words: "N slots of C positions" unset (as before), else the pool's size and bytes.

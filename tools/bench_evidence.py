@@ -87,8 +87,8 @@ class Evidence:
         token_sha256 = runtime.get("token_sha256")
         if not isinstance(token_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", token_sha256):
             token_sha256 = None
-        if token_sha and token_sha256 and not token_sha256.startswith(token_sha[:12]):
-            token_sha256 = None
+        if token_sha and token_sha256 and not token_sha256.startswith(token_sha):
+            token_sha = token_sha256 = None
         verified_output = complete and self.observed_output
         return {"prompt_tokens": prompt, "cached_tokens": cached, "tokens": tokens, "cache_state": state,
                 "complete": complete, "token_sha": token_sha if verified_output else None,

@@ -69,7 +69,9 @@ def _sh(value: str) -> str:
 def _yaml(value: str) -> str:
     """A YAML scalar: plain when it reads the same, quoted otherwise."""
 
-    return value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@ ()+-]*", value) and ": " not in value \
+    plain = re.fullmatch(r"[A-Za-z][A-Za-z0-9._/:@ ()+-]*", value)
+    reserved = value.lower() in {"true", "false", "null", "yes", "no", "on", "off", "y", "n"}
+    return value if plain and not reserved and ": " not in value \
         and not value.endswith(" ") else json.dumps(value)
 
 
@@ -315,6 +317,8 @@ def _stream_text(r: httpx.Response) -> tuple[str, list[str]]:
             msg = json.loads(data)
         except ValueError:
             continue
+        if not isinstance(msg, dict):                   # a keep-alive number or list is no event of the reply
+            continue
         for ch in msg.get("choices") or []:
             d = ch.get("delta") or {}
             text += (d.get("content") or "") + (d.get("reasoning_content") or d.get("reasoning") or "")
@@ -335,7 +339,7 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
             if r.status_code == 401:
                 return _out(check, False, "the engine wants a key this recipe does not give", t0)
             r.raise_for_status()
-            ids = [m.get("id") for m in r.json().get("data", [])]
+            ids = [m["id"] for m in _rows(r.json()) if isinstance(m.get("id"), str)]
             ok = c.model in ids
             return _out(check, ok, f"lists {', '.join(ids) or 'nothing'}" if not ok else f"{c.model} is listed", t0)
         if check == "context":
@@ -421,6 +425,8 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
         return _out(check, False, f"nothing answers: {exc}"[:200], t0)
     except ValueError as exc:
         return _out(check, False, f"not the expected JSON: {exc}"[:200], t0)
+    except (AttributeError, KeyError, IndexError, TypeError) as exc:     # a list or text where an object belongs
+        return _out(check, False, f"not the expected JSON: {type(exc).__name__}: {exc}"[:200], t0)
     return _out(check, False, "unknown check", t0)
 
 
@@ -430,15 +436,33 @@ def _out(check: str, ok: bool, detail: str, t0: float, *, skipped: bool = False)
             "seconds": round(time.perf_counter() - t0, 2)}
 
 
+def _rows(models: object) -> list[dict]:
+    """The model rows of a /v1/models reply: none for `"data": null`, as an engine serving no model may answer."""
+
+    rows = models.get("data") if isinstance(models, dict) else None
+    return [m for m in rows if isinstance(m, dict)] if isinstance(rows, list) else []
+
+
 def _window(client: httpx.Client, base: str, c: Ctx, models: dict) -> int | None:
     """The window the engine serves ``c.model`` with: its /v1/models row, else what /tokenize says."""
 
-    row = next((m for m in models.get("data", []) if m.get("id") == c.model), {})
+    row = next((m for m in _rows(models) if m.get("id") == c.model), {})
     window = row.get("context_length") or row.get("max_model_len")
     if not window:
         t = client.post(base + "/tokenize", json={"model": c.model, "prompt": ""}, headers=_headers(c.key))
-        window = t.json().get("max_model_len") if t.status_code == 200 else None
-    return int(window) if window else None
+        body = t.json() if t.status_code == 200 else {}
+        if not isinstance(body, dict):
+            raise ValueError("tokenize response must be an object")
+        window = body.get("max_model_len")
+    if window is None:
+        return None
+    try:
+        value = int(window)
+        if isinstance(window, bool) or value <= 0 or isinstance(window, float) and window != value:
+            raise ValueError("invalid window")
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("served window must be a positive integer") from exc
+    return value
 
 
 def served_window(c: Ctx) -> int | None:

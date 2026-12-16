@@ -122,6 +122,17 @@ pub fn kvPages(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     test_step.dependOn(step);
 }
 
+/// test-realtime-voice-host: the realtime voice protocol's admission, events, bounds and allocation failures.
+pub fn realtimeVoiceHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/realtime_voice_test.zig"),
+        .target = target,
+        .optimize = .Debug,
+    }) }));
+    b.step("test-realtime-voice-host", "Realtime voice WebSocket protocol: admission, client events, server frames and bounds").dependOn(&run.step);
+    test_step.dependOn(&run.step);
+}
+
 /// Host tests for the exactness-gated per-device autotuner (catalog, profile, runner, and CLI).
 pub fn tuneHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .link_libc = true });
@@ -170,6 +181,14 @@ pub fn verifyHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_ste
     }) }));
     const step = b.step("test-verify-host", "Bit-exactness seal CLI, diff localization, tamper checks and HTTP");
     step.dependOn(&verify_tests.step);
+    test_step.dependOn(step);
+}
+
+/// test-fused-epilogue-host: fused softcap and clamped-SwiGLU stores against the unfused graph's bf16 bits.
+pub fn fusedEpilogueHost(b: *std.Build, test_step: *std.Build.Step) void {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/src/core/fused_epilogue_test.zig"), .target = b.graph.host });
+    const step = b.step("test-fused-epilogue-host", "Fused softcap, clamped SwiGLU and split-K stores keep every unfused bf16 rounding");
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
     test_step.dependOn(step);
 }
 

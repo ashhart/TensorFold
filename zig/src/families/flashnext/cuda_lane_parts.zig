@@ -19,7 +19,7 @@ pub const Parts = struct {
         return cuda.DeviceBuffer.alloc(d, len);
     }
 
-    /// Best-fit reuse for variable-sized contiguous KV blocks (evicts idle blocks once if alloc fails).
+    /// Best-fit reuse of variable-sized KV blocks; a miss first frees the idle blocks shorter than `len`.
     pub fn takeKv(list: *std.ArrayList(cuda.DeviceBuffer), d: *cuda.Driver, len: usize) !cuda.DeviceBuffer {
         var best: ?usize = null;
         for (list.items, 0..) |b, i| {
@@ -28,14 +28,35 @@ pub const Parts = struct {
             }
         }
         if (best) |i| return list.swapRemove(i);
+        const shorter = dropShorter(list, len);
         return cuda.DeviceBuffer.alloc(d, len) catch |err| {
-            if (list.items.len == 0) return err;
-            while (list.pop()) |b| {
-                var x = b;
-                x.free();
-            }
+            if (list.items.len == 0 and shorter == 0) return err;
+            freeAll(list);
             return cuda.DeviceBuffer.alloc(d, len);
         };
+    }
+
+    /// Frees the idle blocks shorter than `len`, in order; every block left is longer than twice `len`.
+    fn dropShorter(list: *std.ArrayList(cuda.DeviceBuffer), len: usize) usize {
+        var n: usize = 0;
+        var i: usize = 0;
+        while (i < list.items.len) {
+            if (list.items[i].len >= len) {
+                i += 1;
+                continue;
+            }
+            var x = list.orderedRemove(i);
+            x.free();
+            n += 1;
+        }
+        return n;
+    }
+
+    fn freeAll(list: *std.ArrayList(cuda.DeviceBuffer)) void {
+        while (list.pop()) |b| {
+            var x = b;
+            x.free();
+        }
     }
 
     pub fn give(list: *std.ArrayList(cuda.DeviceBuffer), gpa: std.mem.Allocator, b: cuda.DeviceBuffer) void {

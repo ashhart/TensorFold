@@ -220,6 +220,11 @@ fn streamTokCb(raw_ctx: ?*anyopaque, tok_id: u32) void {
     writeStdout(tok.decodeToken(tok_id));
 }
 
+/// The cross-draft model prefills and steps every target token, so it needs the target's context, not 8192.
+fn crossDraftOptions(target_max_context: u32) model_mod.Options {
+    return .{ .max_context = target_max_context };
+}
+
 fn cmdGenerate(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
     var prompt: []const u8 = "Explain how a GPU tensor core multiplies two matrices in clear, concise technical terms.";
     var max_tokens: usize = 256;
@@ -362,7 +367,7 @@ fn cmdGenerate(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, r
     max_tokens = @min(max_tokens, @as(usize, m.max_context) - prompt_ids.len);
 
     if (cross_draft_dir) |cdir| {
-        var dm = try Model.init(a, ctx, cdir, .{ .max_context = 8192 });
+        var dm = try Model.init(a, ctx, cdir, crossDraftOptions(m.max_context));
         defer dm.deinit();
         const load_ms = nowMs() - t0;
         var dec = try cross_mod.CrossModelDecoder.init(a, &m, &dm, 5);
@@ -550,4 +555,13 @@ fn cmdServe(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest
     defer srv.deinit();
     try srv.serveHost(host, port);
     return 0;
+}
+
+test "cross draft: the drafter model gets the target's --max-context, not a fixed 8192" {
+    for ([_]u32{ 2048, 8192, 32768, 131072 }) |n| {
+        const opts = crossDraftOptions(n);
+        try std.testing.expectEqual(n, opts.max_context);
+        try std.testing.expectEqual(@as(u32, 128), opts.max_rows);
+        try std.testing.expectEqual(false, opts.capture_taps);
+    }
 }

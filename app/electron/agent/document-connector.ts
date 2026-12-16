@@ -56,12 +56,26 @@ export async function scanDocumentItems(settings: DocumentConnectorSettings, opt
       .map(item => {
         const matchingSection = complete.find(doc => doc.id === item.id)?.sections?.find(section => section.text.normalize('NFKC').toLowerCase().includes(q))
         if (!matchingSection) return item
-        const index = matchingSection.text.normalize('NFKC').toLowerCase().indexOf(q)
-        return { ...item, excerpt: matchingSection.text.slice(Math.max(0, index - 80), index + 200).replace(/\s+/g, ' ') }
+        const text = matchingSection.text.normalize('NFKC')
+        const index = normalizedMatchIndex(text, q)
+        return { ...item, excerpt: text.slice(Math.max(0, index - 80), index + 200).replace(/\s+/g, ' ') }
       })
   }
   const limit = Math.max(1, Math.min(Number(opts.limit) || maxDocuments, maxDocuments))
   return { documents: filtered.slice(0, limit), sources }
+}
+
+/// Where `q` starts in `text`: found lower-cased, then mapped back, as lower-casing can lengthen it (U+0130).
+function normalizedMatchIndex(text: string, q: string): number {
+  const lower = text.toLowerCase()
+  const index = lower.indexOf(q)
+  if (index <= 0 || lower.length === text.length) return index
+  let lowerLength = 0
+  for (let i = 0; i < text.length; i++) {
+    if (lowerLength >= index) return i
+    lowerLength += text[i].toLowerCase().length
+  }
+  return text.length
 }
 
 export async function readDocumentItem(settings: DocumentConnectorSettings, id: string): Promise<DocumentReadResult> {

@@ -150,6 +150,14 @@ export async function mergeRoomWorktreeBranches(
       .split('\n').map((line) => line.trim()).filter(Boolean)
     const inMerge = (await runner.exec('git rev-parse -q --verify MERGE_HEAD', { cwd: repoTop })).code === 0
     if (inMerge) await runner.exec('git merge --abort', { cwd: repoTop })
+    // git refused before merging (unknown branch, unrelated histories, no identity): nothing conflicted
+    if (!inMerge && !files.length) {
+      const reason = (r.stderr || r.stdout).trim().split('\n')[0]?.slice(0, 300) || `exit code ${r.code}`
+      return {
+        ...mergeError(`Could not merge ${branch} into ${baseBranch}: ${reason}`, baseBranch, branches.slice(merged.length)),
+        merged,
+      }
+    }
     return {
       ok: false,
       status: 'conflict',

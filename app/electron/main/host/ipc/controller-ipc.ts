@@ -1,12 +1,13 @@
 import { buildControllerStatus, captureControllerSnapshot, requestControllerAccess } from '../../../agent/controller'
 import { recordConnectorInteraction } from '../../../agent/connector-spine'
 import type { ControllerSnapshot, ControllerStatus } from '../../../agent/types'
-import { auditPreview } from '../../../agent/security'
+import { auditPreview, redactSettings } from '../../../agent/security'
 import { saveSettings } from '../../../store'
 import { store } from '../../state'
 import { auditEvent, requireSecurityRole } from '../audit'
 import { handle } from '../ipc'
 import { persistSettings } from '../persistence'
+import { sendToRenderer } from '../renderer-events'
 
 export interface ControllerIpcDeps {
   appName: string
@@ -27,6 +28,8 @@ handle('controller:enable', async (): Promise<ControllerStatus> => {
   if (!status.canCapture && status.supported) store.settings.controller = { ...store.settings.controller, lastError: status.message }
   await auditEvent('controller.enable', { supported: status.supported, accessibilityTrusted: status.accessibilityTrusted })
   await saveSettings(store.settings)
+  // Refresh the renderer so a stale full settings save from the composer cannot turn Controller back off.
+  sendToRenderer('desktop:modeChanged', redactSettings(store.settings))
   return status
 })
 

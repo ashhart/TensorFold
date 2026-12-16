@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const lanes = @import("lanes");
 const iface = @import("iface.zig");
 const dspark = @import("dspark.zig");
+const headk4 = @import("headk4.zig");
 
 extern "c" fn exp(x: f64) f64;
 
@@ -339,6 +340,7 @@ pub const Drafter = struct {
     passes: u64 = 0,
     ingests: u64 = 0, // ingest calls (tests)
     check_ring: bool = false, // each context row must equal the target's committed taps at its position (tests)
+    head4: ?*const headk4.Head = null, // HeadK4 (tests): chains on this 4-bit Markov head, and no trees
     /// `begin` / `collect` (passAsync): the pass reads rings at `begin`, the host takes results at `collect`; all slots
     stash_drafts: []u32,
     stash_conf: []f32,
@@ -453,6 +455,7 @@ pub const Drafter = struct {
     }
 
     fn markovFn(ptr: *anyopaque) ?dspark.Markov {
+        if (self(ptr).head4 != null) return null;
         return self(ptr).markovHeads();
     }
 
@@ -517,7 +520,21 @@ pub const Drafter = struct {
             }
             if (o.cand) |c| @memcpy(c[0 .. n * v], cand);
             if (o.base) |b| @memcpy(b[0 .. n * v], base);
-            try dspark.chain(a, x.markovHeads(), cand, base, v, ask.anchor, ask.params, hid, o.drafts[0..n], o.conf[0..n]);
+            if (x.head4) |h| {
+                const hp = try a.alloc(f32, n);
+                defer a.free(hp);
+                x.markovHeads().hidDots(hid, n, hp);
+                try headk4.chain(a, h.*, cand, base, v, ask.anchor, hp, d, o.drafts[0..n], o.conf[0..n], Keyed{ .params = ask.params });
+            } else try dspark.chain(a, x.markovHeads(), cand, base, v, ask.anchor, ask.params, hid, o.drafts[0..n], o.conf[0..n]);
         }
+    }
+};
+
+/// dspark.chain's keyed pick of row i at pos0 + i, for headk4.chain.
+const Keyed = struct {
+    params: dspark.Params,
+
+    pub fn pick(k: Keyed, scratch: Allocator, ids: []const i32, z: []const f32, i: usize) !?u32 {
+        return dspark.pick(scratch, ids, z, k.params.pos0 + i, k.params.sampling());
     }
 };

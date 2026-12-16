@@ -77,7 +77,7 @@ fn threshold(window: i64, f: f64) i64 {
 
 /// Whether a prompt and the reply it asks for pass the --compact-at threshold, so its run compacts first.
 pub fn over(prompt: usize, max_out: i64, window: i64, at: CompactAt) bool {
-    const sum = @as(i64, @intCast(prompt)) + @max(0, max_out);
+    const sum = @as(i64, @intCast(prompt)) +| @max(0, max_out);
     return switch (at) {
         .auto => sum > window - reserveInWindow(window, at),
         .fraction => |f| sum > threshold(window, f),

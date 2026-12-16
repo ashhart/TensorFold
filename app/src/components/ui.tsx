@@ -91,6 +91,8 @@ export function Menu({
     }
     const onEsc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
+      // Escape that cancels an IME candidate inside the menu (model search, filters) must not close it.
+      if (e.isComposing || e.keyCode === 229) return
       e.preventDefault()
       setOpen(false)
       ref.current?.querySelector<HTMLButtonElement>('button')?.focus()

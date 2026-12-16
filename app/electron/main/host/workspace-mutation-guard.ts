@@ -31,7 +31,9 @@ export function sshWorkspaceKey(hostId: string | null | undefined, cwd: string |
   const host = String(hostId ?? '').trim()
   const raw = String(cwd ?? '').trim()
   if (!host || !raw) return null
-  return `ssh:${host}:${path.posix.normalize(raw)}`
+  const normalized = path.posix.normalize(raw)
+  // One remote folder has one key: a trailing slash (or "/.") must not bypass restore and run-start leases.
+  return `ssh:${host}:${normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized}`
 }
 
 /**

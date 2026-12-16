@@ -444,7 +444,7 @@ pub const State = struct {
 
     /// Blocks until the queue's event reaches `v`, or `ms` ran out (false).
     fn reach(q: *State, v: u64, ms: u64) bool {
-        if (objc.msg(u64, q.event, "signaledValue", .{}) >= v) return true;
+        if (@import("metal4_wait.zig").spinReach(q.event, v)) return true;
         var seconds: u64 = 0;
         while (!objc.msg(bool, q.event, "waitUntilSignaledValue:timeoutMS:", .{ v, @as(u64, 1000) })) {
             seconds += 1;

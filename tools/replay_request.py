@@ -75,8 +75,11 @@ def output_of(raw, stream):
         for key, value in delta.items():
             if key in ('id', 'role'):
                 continue
-            if key == 'tool_calls':
-                calls = into.setdefault('tool_calls', {})
+            if key == 'tool_calls' and isinstance(value, list):
+                calls = into.get('tool_calls')
+                if not isinstance(calls, dict):
+                    calls = {}
+                    into['tool_calls'] = calls
                 for call in value:
                     merge(calls.setdefault(str(call.get('index', len(calls))), {}), call)
             elif isinstance(value, str) and isinstance(into.get(key), str):
@@ -101,7 +104,17 @@ def output_of(raw, stream):
             out['token_sha256'] = runtime['token_sha256']
 
     out, choices = {}, {}
-    payloads = [json.loads(line[6:]) for line in raw.split(b'\n') if line.startswith(b'data: ') and line != b'data: [DONE]'] if stream else [json.loads(raw)]
+    if stream:
+        payloads = []
+        for raw_line in raw.split(b'\n'):
+            line = raw_line.rstrip(b'\r')
+            if not line.startswith(b'data:'):
+                continue
+            data = line[5:].strip()
+            if data and data != b'[DONE]':
+                payloads.append(json.loads(data))
+    else:
+        payloads = [json.loads(raw)]
     for payload in payloads:
         for choice in payload.get('choices') or []:
             body = {k: v for k, v in choice.items() if k not in ('delta', 'message', 'index')}

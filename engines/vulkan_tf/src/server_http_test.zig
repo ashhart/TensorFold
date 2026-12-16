@@ -190,6 +190,7 @@ test "parseRequestHead and checkedTotalRequestBytes reject overflow and malforme
     try std.testing.expectError(error.InvalidRequestLine, http.parseRequestHead("POST /a /b HTTP/1.1\r\n\r\n", max_bytes));
     try std.testing.expectError(error.InvalidRequestLine, http.parseRequestHead("POST /a HTTP/2.0\r\n\r\n", max_bytes));
     try std.testing.expectError(error.InvalidHeader, http.parseRequestHead("POST /a HTTP/1.1\r\nHost: x\nContent-Length: 5\r\n\r\n", max_bytes));
+    try std.testing.expectError(error.InvalidHeader, http.parseRequestHead("POST /a HTTP/1.1\r\nHost: x\x00y\r\n\r\n", max_bytes));
     try std.testing.expectError(error.InvalidHeader, http.parseRequestHead("POST /a HTTP/1.1\r\nBadHeaderNoColon\r\n\r\n", max_bytes));
     try std.testing.expectError(error.RequestTooLarge, http.parseRequestHead("POST /a HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\n", max_bytes));
 }
@@ -209,4 +210,62 @@ test "server_request bounds JSON recursion depth and sanitizes non-finite floats
     defer parsed.deinit();
     const obj = parsed.value.object;
     try std.testing.expectError(error.JsonTooDeep, req.formatInkling2ChatRequest(a, obj, obj.get("messages").?.array.items));
+}
+
+test "formatErrorBody escapes quotes, backslashes, and control bytes into valid JSON" {
+    const a = std.testing.allocator;
+    var buf: [512]u8 = undefined;
+
+    const plain = http.formatErrorBody(&buf, "invalid_request_error", "missing messages");
+    try std.testing.expectEqualStrings(
+        "{\"error\":{\"message\":\"missing messages\",\"type\":\"invalid_request_error\"}}",
+        plain,
+    );
+
+    const tricky_msg = "bad \"key\" \\ line1\nline2\r\t\x00\x1f";
+    const tricky_type = "err\"type\\x";
+    const escaped = http.formatErrorBody(&buf, tricky_type, tricky_msg);
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, escaped, .{});
+    defer parsed.deinit();
+    const err_obj = parsed.value.object.get("error").?.object;
+    try std.testing.expectEqualStrings(tricky_msg, err_obj.get("message").?.string);
+    try std.testing.expectEqualStrings(tricky_type, err_obj.get("type").?.string);
+
+    var tiny: [32]u8 = undefined;
+    const fb = http.formatErrorBody(&tiny, "invalid_request_error", "too long for tiny buffer");
+    try std.testing.expectEqualStrings(
+        "{\"error\":{\"message\":\"request error\",\"type\":\"invalid_request_error\"}}",
+        fb,
+    );
+}
+
+test "server_http: a failure after a stream's SSE header is an SSE error event and [DONE], not a second HTTP response" {
+    const a = std.testing.allocator;
+    var body_buf: [512]u8 = undefined;
+    const kv_body = http.formatErrorBody(&body_buf, "stream_kv_budget_exceeded", "stream delta exceeds suffix KV capacity");
+    var plain = SendSpy{ .a = a };
+    defer plain.deinit();
+    http.sendRequestFailureWith(&plain, SendSpy.send, a, false, error.StreamKvBudgetExceeded);
+    const want_plain = try expectedWire(a, 400, kv_body);
+    defer a.free(want_plain);
+    try std.testing.expectEqualStrings(want_plain, plain.wire.items);
+    const cases = [_]struct { err: anyerror, body: []const u8 }{
+        .{ .err = error.StreamKvBudgetExceeded, .body = "{\"error\":{\"message\":\"stream delta exceeds suffix KV capacity\",\"type\":\"stream_kv_budget_exceeded\"}}" },
+        .{ .err = error.OutOfMemory, .body = "{\"error\":{\"message\":\"stream memory/KV admission failed\",\"type\":\"stream_memory_budget_exceeded\"}}" },
+        .{ .err = error.EmptyPrompt, .body = "{\"error\":{\"message\":\"internal server error\",\"type\":\"internal_error\"}}" },
+    };
+    for (cases) |c| {
+        var spy = SendSpy{ .a = a };
+        defer spy.deinit();
+        http.sendRequestFailureWith(&spy, SendSpy.send, a, true, c.err);
+        const want = try std.fmt.allocPrint(a, "data: {s}\n\ndata: [DONE]\n\n", .{c.body});
+        defer a.free(want);
+        try std.testing.expectEqualStrings(want, spy.wire.items);
+        try std.testing.expectEqual(@as(usize, 1), spy.calls);
+    }
+    var slots = SendSpy{ .a = a };
+    defer slots.deinit();
+    http.sendFailureWith(&slots, SendSpy.send, a, true, 503, "engine_unavailable", "all context slots are bound to other sessions");
+    try std.testing.expect(std.mem.startsWith(u8, slots.wire.items, "data: {\"error\":{\"message\":\"all context slots"));
+    try std.testing.expect(std.mem.indexOf(u8, slots.wire.items, "HTTP/1.1") == null);
 }

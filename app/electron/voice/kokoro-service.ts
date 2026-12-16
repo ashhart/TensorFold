@@ -30,6 +30,7 @@ export class KokoroService {
   private fingerprints = new Map<string, string>()
   private checking: Promise<boolean> | null = null
   private removing = false
+  private disposed = false
   private cancelledRequests = new Set<string>()
 
   constructor(private readonly options: KokoroServiceOptions) {
@@ -132,7 +133,8 @@ export class KokoroService {
           if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(`Download returned HTTP ${response.status}.`) }
           const declared = Number(response.headers.get('content-length'))
           if (declared && declared !== asset.bytes) { await response.body.cancel(); throw new Error('The Kokoro download size did not match its manifest.') }
-          const handle = await open(partial, 'wx', 0o600)
+          // Like the refusals above, a partial file that cannot be created releases the response body.
+          const handle = await open(partial, 'wx', 0o600).catch(async (error: unknown) => { await response.body?.cancel().catch(() => {}); throw error })
           const reader = response.body.getReader()
           const hash = createHash('sha256')
           let bytes = 0
@@ -212,6 +214,7 @@ export class KokoroService {
   }
 
   private async generate(input: KokoroSynthesisInput, onChunk?: (wav: Buffer, index: number) => Promise<void>, signal?: AbortSignal): Promise<VoiceSynthesisResult> {
+    if (this.disposed) return { ok: false, error: 'Speech cancelled.' }
     if (!input || typeof input.text !== 'string' || !input.text.trim()) return { ok: false, error: 'Nothing to read.' }
     if (input.text.length > 5000) return { ok: false, error: 'Read up to 5,000 characters at a time, or turn on Brief before reading.' }
     if (typeof input.requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(input.requestId)) return { ok: false, error: 'Invalid speech request.' }
@@ -219,7 +222,7 @@ export class KokoroService {
     if (!KOKORO_VOICES.some((item) => item.id === voice)) return { ok: false, error: 'Choose a supported Kokoro voice in Voice settings.' }
     if (this.removing || this.installTask || !await this.checkInstalled()) return { ok: false, error: 'Download or repair Kokoro in Settings > Voice before reading.' }
     if (this.cancelledRequests.delete(input.requestId)) return { ok: false, error: 'Speech cancelled.' }
-    if (signal?.aborted) return { ok: false, error: 'Speech cancelled.' }
+    if (this.disposed || signal?.aborted) return { ok: false, error: 'Speech cancelled.' }
     // A watch read never interrupts desktop playback, including an overlapping install check.
     if (onChunk && this.active) return { ok: false, error: 'Kokoro is already reading. Wait for playback to finish.' }
     this.stopWorker()
@@ -239,6 +242,7 @@ export class KokoroService {
         resolve(result)
       }
       this.active = { id: input.requestId, finish }
+      const arm = () => { clearTimeout(timeout); timeout = setTimeout(() => { finish({ ok: false, error: 'Kokoro took too long. Try a shorter passage.' }) }, this.options.synthesisTimeoutMs ?? 120_000) }
       let chunkInFlight = false, nextChunk = 0
       worker.on('message', (result: VoiceSynthesisResult & { requestId?: string; chunk?: boolean; index?: number }) => {
         if (result.requestId !== input.requestId || this.active?.finish !== finish) return
@@ -249,9 +253,12 @@ export class KokoroService {
           const wav = Buffer.from(result.audioBase64, 'base64')
           if (wav.length < 44 || wav.length > 3 * 1024 * 1024 || wav.toString('ascii', 0, 4) !== 'RIFF') { finish({ ok: false, error: 'Kokoro returned an invalid audio chunk.' }); return }
           chunkInFlight = true
+          // A consumer holding a chunk is playback backpressure, not synthesis, so the timer waits for the ack.
+          clearTimeout(timeout)
           void onChunk(wav, nextChunk).then(() => {
             if (this.active?.finish !== finish || signal?.aborted) return
             chunkInFlight = false; nextChunk++
+            arm()
             worker.postMessage({ requestId: input.requestId, ack: result.index })
           }).catch(() => finish({ ok: false, error: 'Speech playback stopped.' }))
           return
@@ -260,10 +267,10 @@ export class KokoroService {
       })
       worker.once('error', () => finish({ ok: false, error: 'Kokoro could not start. Reinstall its model and retry.' }))
       worker.once('exit', () => finish({ ok: false, error: 'Kokoro stopped before speech was ready. Retry the read.' }))
-      timeout = setTimeout(() => { finish({ ok: false, error: 'Kokoro took too long. Try a shorter passage.' }) }, this.options.synthesisTimeoutMs ?? 120_000)
+      arm()
       worker.postMessage({ ...input, text: input.text.trim(), voice, rate, ...(onChunk ? { stream: true } : {}) })
     })
   }
 
-  dispose(): void { this.installAbort?.abort(); this.stopWorker() }
+  dispose(): void { this.disposed = true; this.installAbort?.abort(); this.stopWorker() }
 }

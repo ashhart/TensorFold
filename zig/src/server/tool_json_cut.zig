@@ -76,6 +76,7 @@ fn members(a: Allocator, body: []const u8) Allocator.Error![]const Member {
             try out.append(a, .{ .key = key, .value = body[i..], .cut = true });
             break;
         };
+        if (end == 0) break; // `"name":,` or `"name":}` writes no value: not JSON, so no member from here
         try out.append(a, .{ .key = key, .value = body[i..][0..end], .cut = false });
         i = skip(body, i + end);
         if (i >= body.len or body[i] != ',') break;
@@ -235,4 +236,18 @@ test "a custom call cut inside raw input stays custom, unlike a same-name functi
     const function = (try cutCalls(a, "<tool_call>{\"name\":\"shared\",\"arguments\":{\"x\":1}}", tools)).?;
     try std.testing.expectEqualStrings("function", function[0].strField("type").?);
     try std.testing.expect(try cutCalls(a, "<tool_call>{\"name\":\"freeform\",\"arguments\":{\"x\":", tools) == null);
+}
+
+test "a cut JSON call whose name or function member has no value stays text instead of indexing an empty value" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parseText(a, weather)).ok.array;
+    const args = "\"arguments\": {\"city\": \"Syd";
+    try std.testing.expect(try cutCalls(a, "<tool_call>\n{\"name\":," ++ args, tools) == null);
+    try std.testing.expect(try cutCalls(a, "<tool_call>\n{\"name\": , \"tool\": \"get_weather\", " ++ args, tools) == null);
+    try std.testing.expect(try cutCalls(a, "<tool_call>\n{\"function\":, " ++ args, tools) == null);
+    try std.testing.expect(try cutCalls(a, "<tool_call>\n{\"type\": \"function\", \"function\": {\"name\":]," ++ args, tools) == null);
+    const whole = (try cutCalls(a, "<tool_call>\n{\"name\": \"get_weather\", " ++ args, tools)).?;
+    try std.testing.expectEqualStrings("{\"city\": \"Syd", whole[0].get("function").?.strField("arguments").?);
 }

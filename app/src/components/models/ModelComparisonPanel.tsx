@@ -52,7 +52,7 @@ export function ModelComparisonPanel({ models, activeModel, locked, onClose }: {
     if (locked || job.current || !valid) return
     const id = `compare_${crypto.randomUUID().replaceAll('-', '')}`
     job.current = id; lastPrompt.current = prompt; setRunning(true); setCancelling(false); setSnapshot(null); setError(null)
-    try { const result = await api.engineCompareModels({ id, models: [left, right], prompt }); if (mounted.current && job.current === id) setSnapshot(result) }
+    try { const result = await api.engineCompareModels({ id, models: [left, right], prompt }); if (mounted.current && job.current === id) { setSnapshot(result); setError(null) } }
     catch (value) { if (mounted.current && job.current === id) setError(message(value)) }
     finally { if (job.current === id) { job.current = null; if (mounted.current) { setRunning(false); setCancelling(false) } } }
   }

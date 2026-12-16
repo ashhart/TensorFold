@@ -28,7 +28,7 @@ function dirname(path: string): string {
 export function EditedFilesCard({ thread, turn, canUndo, onChanged }: { thread: Thread; turn: TurnSummary; canUndo: boolean; onChanged: () => void }) {
   const tx = useAuthoredText()
   const project = useStore((s) => thread.projectId ? s.projects.find((candidate) => candidate.id === thread.projectId) ?? null : null)
-  const [review, setReview] = useState<{ files: GitDiffFile[]; active: string | null; loading: boolean; error: string | null } | null>(null)
+  const [review, setReview] = useState<{ files: GitDiffFile[]; active: string | null; loading: boolean; error: string | null; request?: object } | null>(null)
   const [undoing, setUndoing] = useState(false)
   const [note, setNote] = useState<{ tone: 'error' | 'warn'; text: string } | null>(null)
   const totals = editTotals(turn.edits)
@@ -41,12 +41,15 @@ export function EditedFilesCard({ thread, turn, canUndo, onChanged }: { thread: 
     if (guestFiles) return
     const pane = workPaneOpener()
     if (pane) { pane('changes', path ? { path } : undefined); return }
-    setReview({ files: [], active: path ?? null, loading: true, error: null })
+    const request: object = {}
+    setReview({ files: [], active: path ?? null, loading: true, error: null, request })
+    // Closing the modal or opening another review retires this request, so its late diff is dropped.
+    const settle = (next: { files: GitDiffFile[]; active: string | null; error: string | null }) => setReview((current) => current?.request === request ? { ...next, loading: false, request } : current)
     try {
       const files = await api.gitDiff(cwd, turn.edits.map((edit) => edit.path), workspace)
-      setReview({ files, active: path ?? files[0]?.path ?? null, loading: false, error: null })
+      settle({ files, active: path ?? files[0]?.path ?? null, error: null })
     } catch (err) {
-      setReview({ files: [], active: null, loading: false, error: err instanceof Error ? err.message : tx("Could not load the diff.") })
+      settle({ files: [], active: null, error: err instanceof Error ? err.message : tx("Could not load the diff.") })
     }
   }
 

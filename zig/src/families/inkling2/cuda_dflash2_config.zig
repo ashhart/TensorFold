@@ -1,5 +1,7 @@
 //! Supported Inkling2 Mini DFlash2 checkpoint layouts accepted by the CUDA drafter.
 const std = @import("std");
+const dm = @import("core").draft_metadata;
+const drafter_meta = @import("drafter_metadata.zig");
 const target_config = @import("config.zig");
 const engine = @import("loop_engine.zig");
 
@@ -119,17 +121,29 @@ pub fn isDFlash2Dir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     return true;
 }
 
-pub fn readConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, target: *const target_config.Config) !Config {
+pub fn readConfigForTarget(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    target_dir: ?[]const u8,
+    dir: []const u8,
+    target: *const target_config.Config,
+    diag: ?*dm.Diagnostic,
+) !Config {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
     defer gpa.free(bytes);
+    _ = try drafter_meta.validateDFlash2Json(gpa, io, target, target_dir, dir, bytes, diag);
     const c = try Config.parse(gpa, bytes);
     if (target.text.hidden != hidden or target.text.visitCount() != 48 or target.text.vocab != padded_vocab or target.text.unpadded_vocab != valid_vocab)
         return error.DFlash2TargetMismatch;
     const mtp = target.mtp orelse return error.DFlash2TargetMismatch;
     if (mtp.taps_n != taps_n or !std.mem.eql(u32, mtp.taps[0..mtp.taps_n], &c.taps)) return error.DFlash2TargetMismatch;
     return c;
+}
+
+pub fn readConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, target: *const target_config.Config) !Config {
+    return readConfigForTarget(gpa, io, null, dir, target, null);
 }
 
 const valid =
@@ -186,4 +200,47 @@ test "CUDA DFlash2 target compatibility counts scheduled visits, not physical la
     defer std.testing.allocator.free(dir);
     const c = try readConfig(std.testing.allocator, std.testing.io, dir, &target);
     try std.testing.expectEqual(engine.tap_layers, c.taps);
+
+    var target_tmp = std.testing.tmpDir(.{});
+    defer target_tmp.cleanup();
+    try target_tmp.dir.writeFile(std.testing.io, .{ .sub_path = "tokenizer.json", .data = "{\"vocab\":{\"a\":0}}" });
+    const target_dir = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}", .{target_tmp.sub_path});
+    defer std.testing.allocator.free(target_dir);
+    var diag: dm.Diagnostic = .{};
+    const borrowed = try readConfigForTarget(std.testing.allocator, std.testing.io, target_dir, dir, &target, &diag);
+    try std.testing.expectEqual(engine.tap_layers, borrowed.taps);
+
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "tokenizer.json", .data = "{\"vocab\":{\"other\":0}}" });
+    try std.testing.expectError(error.TokenizerIdentityMismatch, readConfigForTarget(std.testing.allocator, std.testing.io, target_dir, dir, &target, &diag));
+    try std.testing.expect(diag.len > 0);
+
+    try tmp.dir.deleteFile(std.testing.io, "tokenizer.json");
+    try tmp.dir.createDirPath(std.testing.io, "tokenizer.json");
+    try std.testing.expectError(error.TokenizerReadFailed, readConfigForTarget(std.testing.allocator, std.testing.io, target_dir, dir, &target, &diag));
+    try tmp.dir.deleteDir(std.testing.io, "tokenizer.json");
+
+    const bad_hidden = try std.mem.replaceOwned(u8, std.testing.allocator, valid, "\"hidden_size\":2304", "\"hidden_size\":4096");
+    defer std.testing.allocator.free(bad_hidden);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = bad_hidden });
+    try std.testing.expectError(error.HiddenSizeMismatch, readConfigForTarget(std.testing.allocator, std.testing.io, target_dir, dir, &target, &diag));
+    try std.testing.expect(diag.len > 0);
+
+    // Unsupported rotary declarations (partial rotary, M-RoPE, non-default scaling) fail closed before weights.
+    for ([_]struct { repl: []const u8, err: anyerror }{
+        .{ .repl = "\"rope_theta\":10000.0,\"partial_rotary_factor\":0.5", .err = error.RopeScalingMismatch },
+        .{ .repl = "\"rope_theta\":10000.0,\"mrope_section\":[24,20,20]", .err = error.MropeSectionMismatch },
+        .{ .repl = "\"rope_theta\":10000.0,\"rope_type\":\"linear\",\"factor\":2.0", .err = error.RopeScalingMismatch },
+    }) |case| {
+        const bad_rot = try std.mem.replaceOwned(u8, std.testing.allocator, valid, "\"rope_theta\":10000.0", case.repl);
+        defer std.testing.allocator.free(bad_rot);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = bad_rot });
+        try std.testing.expectError(case.err, readConfigForTarget(std.testing.allocator, std.testing.io, target_dir, dir, &target, &diag));
+        try std.testing.expect(diag.len > 0);
+    }
+
+    // Canonical full-width explicit RoPE declaration remains accepted.
+    const full_rot = try std.mem.replaceOwned(u8, std.testing.allocator, valid, "\"rope_theta\":10000.0", "\"rope_theta\":10000.0,\"rope_type\":\"default\",\"factor\":1.0,\"partial_rotary_factor\":1.0");
+    defer std.testing.allocator.free(full_rot);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = full_rot });
+    _ = try readConfigForTarget(std.testing.allocator, std.testing.io, target_dir, dir, &target, &diag);
 }

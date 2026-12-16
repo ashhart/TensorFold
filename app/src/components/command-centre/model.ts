@@ -337,5 +337,6 @@ export const LIVE_JOB_TERMINAL_STATUSES = new Set(['failed', 'dead letter', 'pau
 
 /** Only genuinely in-progress jobs should render with a pulsing "Active" indicator (LOW #30). */
 export function liveJobIsActive(status: string): boolean {
-  return !LIVE_JOB_TERMINAL_STATUSES.has(status)
+  // Rows can append a qualifier such as " · unverifiable"; the job's own state is the part before it.
+  return !LIVE_JOB_TERMINAL_STATUSES.has(status.split(' · ')[0])
 }

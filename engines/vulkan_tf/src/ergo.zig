@@ -289,7 +289,8 @@ pub const ErgoPipelines = struct {
             .relu2 = r2_p,
             .expert_rmsnorm_sum = es_p,
         };
-        errdefer out.deinit();
+        // The six errdefers above already own the base pipelines, so a TFQ5 failure releases only its own.
+        errdefer out.destroyTfq5();
 
         if (need_tfq5) {
             const gv_spv = try ktfq5.spvTfq5Gemv(a);
@@ -320,13 +321,17 @@ pub const ErgoPipelines = struct {
         return out;
     }
 
-    pub fn deinit(self: *ErgoPipelines) void {
+    fn destroyTfq5(self: *ErgoPipelines) void {
         if (self.tfq5_dequant_bf16) |p| self.ctx.destroyPipeline(p);
         if (self.tfq5_dequant_f16) |p| self.ctx.destroyPipeline(p);
         if (self.tfq5_moe_down_rmsnorm_sum) |p| self.ctx.destroyPipeline(p);
         if (self.tfq5_moe_down) |p| self.ctx.destroyPipeline(p);
         if (self.tfq5_moe_up_relu2) |p| self.ctx.destroyPipeline(p);
         if (self.tfq5_gemv) |p| self.ctx.destroyPipeline(p);
+    }
+
+    pub fn deinit(self: *ErgoPipelines) void {
+        self.destroyTfq5();
         self.ctx.destroyPipeline(self.expert_rmsnorm_sum);
         self.ctx.destroyPipeline(self.relu2);
         self.ctx.destroyPipeline(self.sigmoid_topk_router);
@@ -408,7 +413,8 @@ pub fn sigmoidTopkRouterRef(
     var probs: [kergo.MAX_ROUTER_EXPERTS]f32 = undefined;
     var sel: [kergo.MAX_ROUTER_EXPERTS]f32 = undefined;
     for (0..n_exp) |e| {
-        const p: f32 = 1.0 / (1.0 + @exp(-logits[e]));
+        const em = @exp(-logits[e]); // inf below about -88.72, where exp(x) / (1 + exp(x)) keeps the representable tail
+        const p: f32 = if (std.math.isInf(em)) @exp(logits[e]) / (1.0 + @exp(logits[e])) else 1.0 / (1.0 + em);
         probs[e] = p;
         sel[e] = p + router_bias[e];
     }
@@ -481,4 +487,75 @@ pub fn expertRmsNormCombineRef(
 // ============================================================================
 test {
     _ = @import("ergo_math_test.zig");
+}
+
+test "router reference keeps representable negative-tail probability" {
+    var ids: [1]u32 = undefined;
+    var weights: [1]f32 = undefined;
+    for ([_]f32{ -88.5, -89, -90, -95 }) |logit| {
+        sigmoidTopkRouterRef(&.{logit}, &.{0}, 1.0, &ids, &weights);
+        const p = @exp(@as(f64, logit)) / (1.0 + @exp(@as(f64, logit)));
+        try std.testing.expectEqual(@as(u32, 0), ids[0]);
+        try std.testing.expect(std.math.isFinite(weights[0]) and weights[0] > 0);
+        try std.testing.expectApproxEqRel(p / (p + 1e-20), @as(f64, weights[0]), 0.01);
+    }
+    sigmoidTopkRouterRef(&.{0}, &.{0}, 1.0, &ids, &weights);
+    try std.testing.expectEqual(@as(f32, 1), weights[0]);
+}
+
+test "ergo pipeline bundle releases each pipeline exactly once when a TFQ5 pipeline fails" {
+    const vk = @import("vk.zig");
+    const Mock = struct {
+        created: u64 = 0,
+        fail_at: u64 = std.math.maxInt(u64),
+        destroyed: [16]u8 = @splat(0),
+
+        fn of(dev: vk.VkDevice) *@This() {
+            return @ptrCast(@alignCast(dev));
+        }
+        fn features(_: vk.VkPhysicalDevice, out: *vk.VkPhysicalDeviceFeatures2) callconv(vk.VKAPI_CALL) void {
+            out.features.shaderFloat64 = 1;
+        }
+        fn createModule(_: vk.VkDevice, _: *const vk.VkShaderModuleCreateInfo, _: ?*const anyopaque, out: *vk.VkShaderModule) callconv(vk.VKAPI_CALL) vk.VkResult {
+            out.* = 1;
+            return vk.VK_SUCCESS;
+        }
+        fn destroyModule(_: vk.VkDevice, _: vk.VkShaderModule, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {}
+        fn create(dev: vk.VkDevice, _: vk.VkPipelineCache, _: u32, _: [*]const vk.VkComputePipelineCreateInfo, _: ?*const anyopaque, out: [*]vk.VkPipeline) callconv(vk.VKAPI_CALL) vk.VkResult {
+            const self = of(dev);
+            if (self.created == self.fail_at) return vk.VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            self.created += 1;
+            out[0] = self.created;
+            return vk.VK_SUCCESS;
+        }
+        fn destroy(dev: vk.VkDevice, p: vk.VkPipeline, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {
+            of(dev).destroyed[@intCast(p)] += 1;
+        }
+    };
+    for ([_]u64{ 6, 9, std.math.maxInt(u64) }) |fail_at| {
+        var mock = Mock{ .fail_at = fail_at };
+        var ctx: gpu.Context = undefined;
+        ctx.device = @ptrCast(&mock);
+        ctx.phys = @ptrCast(&mock);
+        ctx.pipeline_cache = vk.VK_NULL_HANDLE;
+        ctx.pipeline_layout = vk.VK_NULL_HANDLE;
+        ctx.has_full_subgroups = false;
+        ctx.capture_isa = false;
+        ctx.caps = .{};
+        ctx.inst.getPhysicalDeviceFeatures2 = &Mock.features;
+        ctx.dev.createShaderModule = &Mock.createModule;
+        ctx.dev.destroyShaderModule = &Mock.destroyModule;
+        ctx.dev.createComputePipelines = &Mock.create;
+        ctx.dev.destroyPipeline = &Mock.destroy;
+        if (ErgoPipelines.compile(std.testing.allocator, &ctx, true)) |bundle| {
+            var pipes = bundle;
+            try std.testing.expectEqual(@as(u64, 12), mock.created);
+            pipes.deinit();
+        } else |err| {
+            try std.testing.expectEqual(error.PipelineFailed, err);
+            try std.testing.expectEqual(fail_at, mock.created);
+        }
+        for (mock.destroyed[1 .. mock.created + 1]) |n| try std.testing.expectEqual(@as(u8, 1), n);
+        for (mock.destroyed[mock.created + 1 ..]) |n| try std.testing.expectEqual(@as(u8, 0), n);
+    }
 }

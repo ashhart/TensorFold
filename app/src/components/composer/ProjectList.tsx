@@ -17,7 +17,7 @@ export function ProjectList({ value, projects, onSelect, onAdd, close }: { value
       </div>
       <div className="max-h-[200px] overflow-y-auto scroll-thin">
         {filtered.map((p) => <MenuItem key={p.id} icon="folder" active={p.id === value} onClick={() => { onSelect(p.id); close() }}>{p.name}</MenuItem>)}
-        {filtered.length === 0 && <div className="px-2.5 py-1.5 text-[13px] text-ink-3">{tx("No projects yet")}</div>}
+        {filtered.length === 0 && <div className="px-2.5 py-1.5 text-[13px] text-ink-3">{q && projects.length ? tx("No matches.") : tx("No projects yet")}</div>}
       </div>
       <div className="my-1 border-t border-line" />
       <MenuItem icon="plus" onClick={async () => { close(); const p = await onAdd('scratch'); if (p) onSelect(p.id) }}>{tx("New project")}</MenuItem>

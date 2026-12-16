@@ -43,9 +43,13 @@ void main() {
     const uint lid = gl_LocalInvocationID.x;
     float best = -3.4028234663852886e38;
     uint best_idx = 0xffffffffu;
-    if (lid < params.matrix_n) {
-        best = pbuf.v[lid].val;
-        best_idx = pbuf.v[lid].idx;
+    for (uint i = lid; i < params.matrix_n; i += 256u) {
+        float val = pbuf.v[i].val;
+        uint idx = pbuf.v[i].idx;
+        if (val > best || (val == best && idx < best_idx)) {
+            best = val;
+            best_idx = idx;
+        }
     }
 #ifdef SUBGROUP_FOLD
     float sg_val = subgroupMax(best);

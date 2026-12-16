@@ -21,6 +21,17 @@ const gsFromIndex = model.gsFromIndex;
 const gsIndex = model.gsIndex;
 const tfq3BitIndex = model.tfq3BitIndex;
 
+/// Experts, picks and expert groups moe_router_topk ranks in workgroup memory; it clamps larger counts.
+pub const router_max_experts: usize = 512;
+pub const router_max_top_k: usize = 64;
+pub const router_max_groups: usize = 64;
+
+/// Past the clamps experts would never be picked and the expert GEMVs would read ids the router never wrote.
+pub fn checkRouterGeometry(c: ModelConfig) error{UnsupportedMoeGeometry}!void {
+    if (c.n_routed_experts > router_max_experts or c.num_experts_per_tok > router_max_top_k or
+        c.n_group > router_max_groups) return error.UnsupportedMoeGeometry;
+}
+
 pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *const ModelWeights, force_simd: bool, want_taps: bool) !Pipelines {
     var need_f16 = false;
     var need_bf16 = false;
@@ -153,6 +164,8 @@ pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *cons
             markLinear(lw.down_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
         }
     }
+
+    if (need_moe) try checkRouterGeometry(c);
 
     const embed_spv = try kops.buildEmbedLookup(a, w.embed.mode);
     defer a.free(embed_spv);
@@ -506,4 +519,40 @@ pub fn deinit(self: *Pipelines) void {
     if (self.f32_to_f16) |x| self.ctx.destroyPipeline(x);
     if (self.f32_to_bf16) |x| self.ctx.destroyPipeline(x);
     if (self.logit_softcap) |x| self.ctx.destroyPipeline(x);
+}
+
+test "MoE configs past the router's expert, pick or group clamps refuse before any pipeline is built" {
+    var c = std.mem.zeroInit(ModelConfig, .{
+        .hidden_size = 2048,
+        .intermediate_size = 6144,
+        .num_layers = 4,
+        .vocab_size = 1000,
+        .num_heads = 16,
+        .num_kv_heads = 2,
+        .head_dim = 128,
+        .n_routed_experts = 512,
+        .num_experts_per_tok = 64,
+        .n_group = 64,
+        .topk_group = 4,
+        .rms_eps = 1e-6,
+        .rope_dims = 128,
+        .rope_theta = 1e6,
+    });
+    try checkRouterGeometry(c);
+    const Case = struct { experts: usize, top_k: usize, groups: usize };
+    for ([_]Case{
+        .{ .experts = 513, .top_k = 8, .groups = 0 },
+        .{ .experts = 1024, .top_k = 8, .groups = 8 },
+        .{ .experts = 256, .top_k = 65, .groups = 0 },
+        .{ .experts = 512, .top_k = 8, .groups = 128 },
+    }) |case| {
+        c.n_routed_experts = case.experts;
+        c.num_experts_per_tok = case.top_k;
+        c.n_group = case.groups;
+        try std.testing.expectError(error.UnsupportedMoeGeometry, checkRouterGeometry(c));
+    }
+    c.n_routed_experts = 128;
+    c.num_experts_per_tok = 8;
+    c.n_group = 0;
+    try checkRouterGeometry(c);
 }

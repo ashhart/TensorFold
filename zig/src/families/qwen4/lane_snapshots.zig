@@ -29,7 +29,9 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
             if (at == 0 or at > l.e.o.capacity) return std.math.maxInt(u64);
             var state = l.e.slots[0].state;
             state.pos = at;
-            return Snap.charge(&state) catch std.math.maxInt(u64);
+            const target = Snap.charge(&state) catch return std.math.maxInt(u64);
+            const head = if (l.mtp) |m| m.bytes(m.ptr, at) else 0;
+            return std.math.add(u64, target, head) catch std.math.maxInt(u64);
         }
         fn save(p: *anyopaque, owner: ?*anyopaque, at: u32) !*anyopaque {
             const l = self(p).adapter;
@@ -51,6 +53,7 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
             try l.e.gpu.submit();
             // The cache publishes only completed states; failures leave the destination with this owner.
             try l.e.backend.drain();
+            if (l.mtp) |m| try m.capture(m.ptr, stream, slot, snap);
             return snap;
         }
         fn restore(p: *anyopaque, owner: ?*anyopaque, saved: *anyopaque) !void {

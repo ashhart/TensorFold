@@ -12,7 +12,7 @@ import type { SettingsHookDeps } from './types'
 // Settings.tsx and borrows flashConnectorStatus from the connector hook so
 // iMessage sync results show the same transient confirmation.
 export function useBotConnectors(
-  { draft, setDraft, commit }: SettingsHookDeps,
+  { draft, setDraft, commit, draftRef }: SettingsHookDeps,
   flashConnectorStatus: (key: string, msg: string, state?: ConnectorStatus['state']) => void,
 ) {
   const [botBusy, setBotBusy] = useState('')
@@ -41,7 +41,9 @@ export function useBotConnectors(
     try {
       const result = await api.pollTelegram()
       setBotStatus(result.ok ? `Processed ${result.processed}, skipped ${result.skipped}` : (result.error || 'Telegram poll failed'))
-      commitTelegram({ ...draft.botControl.telegram, lastPollAt: Date.now(), lastError: result.error, lastUpdateId: result.lastUpdateId })
+      // Merge into the draft as it is now, so settings changed while the poll was running are not reverted.
+      const latest = draftRef?.current ?? draft
+      commit({ ...latest, botControl: { ...latest.botControl, telegram: { ...latest.botControl.telegram, lastPollAt: Date.now(), lastError: result.error, lastUpdateId: result.lastUpdateId } } })
     } catch (e: any) {
       setBotStatus(String(e?.message || e || 'Telegram poll failed').replace(/^Error invoking remote method '[^']+':\s*/, '').replace(/^Error:\s*/, ''))
     } finally {

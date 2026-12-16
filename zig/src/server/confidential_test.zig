@@ -75,6 +75,19 @@ test "confidential: each flag that keeps or sends request content names itself" 
     // GPU-only flags use direct Args here: this native host build does not serve all of them.
     try t.expectEqualStrings("--checkpoint-slots", confidential.kept(.{ .confidential = true, .checkpoint_slots = 1 }).?);
     try t.expectEqualStrings("--fsr-route-trace", confidential.kept(.{ .confidential = true, .fsr_trace = "/tmp/trace" }).?);
+    // security: workspaces, media jobs and the remote prefill links keep or send request content as well
+    const sent = [_]struct { []const u8, cli.Args }{
+        .{ "--workspace or --workspace-state", .{ .confidential = true, .workspace = "/tmp/workspace" } },
+        .{ "--workspace or --workspace-state", .{ .confidential = true, .workspace_state = "/tmp/workspace-state" } },
+        .{ "--media-jobs-dir", .{ .confidential = true, .media_jobs_dir = "/tmp/jobs" } },
+        .{ "--prefill-from or --mcdma-link", .{ .confidential = true, .remote_prefill = .{ .url = "http://127.0.0.1:9" } } },
+        .{ "--prefill-from or --mcdma-link", .{ .confidential = true, .remote_prefill = .{ .link = "en7" } } },
+        .{ "--mcdma-produce", .{ .confidential = true, .remote_prefill = .{ .produce = "en7" } } },
+    };
+    for (sent) |c| {
+        try t.expectEqualStrings(c[0], confidential.kept(c[1]).?);
+        try t.expect(std.mem.indexOf(u8, (try confidential.refusal(a, c[1], &env)).?, c[0]) != null);
+    }
 }
 
 test "confidential: every TensorFold and loader variable set is named, sorted, and its value never shown" {

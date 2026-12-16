@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -13,6 +14,7 @@ from . import fit
 from .machine import Machine
 
 DATA = Path(__file__).parent / "data" / "catalog.json"
+_MAX_JSON_DEPTH = 128
 CACHE_TTL = 24 * 3600
 
 FACTS_RETRY_S = 300            # a checkpoint the engine's `info` refused is asked again after this long
@@ -66,11 +68,51 @@ def _sizes_cache_path() -> Path:
     return config_dir() / "sizes.json"
 
 
+def _json_depth_ok(text: str) -> bool:
+    depth, quoted, escaped = 0, False, False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                return False
+        elif char in "]}":
+            depth -= 1
+    return True
+
+
 def _read_sizes_cache() -> dict[str, Any]:
     try:
-        return json.loads(_sizes_cache_path().read_text())
-    except (OSError, ValueError):
+        text = _sizes_cache_path().read_text()
+        if not _json_depth_ok(text):
+            return {}
+        data = json.loads(text)
+    except (OSError, ValueError, RecursionError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for repo, record in data.items():
+        if not isinstance(record, dict):
+            continue
+        size, at = record.get("bytes"), record.get("at")
+        if type(size) is not int or size <= 0 or type(at) not in (int, float):
+            continue
+        try:
+            valid = math.isfinite(size) and math.isfinite(at)
+        except OverflowError:
+            valid = False
+        if valid:
+            out[repo] = {"bytes": size, "at": at}
+    return out
 
 
 def _write_sizes_cache(cache: dict[str, Any]) -> None:
@@ -103,6 +145,12 @@ def installed(repo_id: str, expected_bytes: int | None = None) -> bool:
         from . import pull
 
         snapshot = Path(snapshot_download(repo_id, local_files_only=True))
+        for pattern in ("*.safetensors.index.json", "*.bin.index.json"):
+            for index in snapshot.glob(pattern):
+                weight_map = json.loads(index.read_text()).get("weight_map")
+                if not isinstance(weight_map, dict) or not weight_map or not all(
+                        isinstance(shard, str) and (snapshot / shard).is_file() for shard in set(weight_map.values())):
+                    return False
         if expected_bytes:
             have = 0
             for f in snapshot.rglob("*"):

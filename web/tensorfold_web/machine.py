@@ -88,7 +88,9 @@ def card_memory(m: Machine) -> dict | None:
     out = _run(["nvidia-smi", "--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits", "-i", "0"])
     try:
         total, used = (int(float(x)) * 1024**2 for x in out.split(","))
-    except ValueError:
+    except (ValueError, OverflowError):
+        return None
+    if total <= 0 or not 0 <= used <= total:
         return None
     return {"name": m.gpus[0].name, "total": total, "used": used}
 

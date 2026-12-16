@@ -71,6 +71,15 @@ pub fn loadGgufLinear(
     };
 }
 
+/// A present bias is added across its linear's output rows on the device: it must hold exactly that many values.
+fn requireGgufBiasRows(gf: *const gguf.GgufFile, li: usize, names: []const []const u8, rows: []const usize) !void {
+    var nb: [160]u8 = undefined;
+    for (names, rows) |name, n| {
+        const t = gf.getTensor(std.fmt.bufPrint(&nb, "blk.{d}.{s}", .{ li, name }) catch return error.NameTooLong) orelse continue;
+        if ((t.elemCountChecked() orelse return error.ShapeMismatch) != n) return error.ShapeMismatch;
+    }
+}
+
 pub fn loadGgufFullAttnLayer(
     arena: *WeightArena,
     pctx: *PackContext,
@@ -83,6 +92,7 @@ pub fn loadGgufFullAttnLayer(
     const l_q_out = c.layerQProjOut(li);
     const l_kv_out = c.layerKvProjOut(li);
     const l_o_k = c.num_heads * c.layerHeadDim(li);
+    try requireGgufBiasRows(gf, li, &.{ "attn_q.bias", "attn_k.bias", "attn_v.bias" }, &.{ l_q_out, l_kv_out, l_kv_out });
 
     const q_proj = try loadGgufLinear(
         arena,
@@ -345,4 +355,40 @@ pub fn loadGgufMoeLayer(
         .up = up,
         .down = down,
     };
+}
+
+fn putTestGgufBias(gf: *gguf.GgufFile, name: []const u8, len: u64) !void {
+    const dims: [4]u64 = .{ len, 1, 1, 1 };
+    try gf.tensors.put(gf.a, name, .{ .name = name, .n_dims = 1, .dims = dims, .ggml_type = .f32, .data_offset = 0, .byte_len = len * 4 });
+}
+
+test "GGUF attention loader refuses a q/k/v bias that does not match its linear's output rows before loading" {
+    var gf: gguf.GgufFile = .{ .a = std.testing.allocator, .file = undefined };
+    defer gf.tensors.deinit(gf.a);
+    // hidden 16, 4 query heads and 2 KV heads of 8: q_proj is 32 rows (64 with the output gate) and k/v_proj 16.
+    var c: ModelConfig = .{ .hidden_size = 16, .intermediate_size = 32, .num_layers = 1, .vocab_size = 8, .num_heads = 4, .num_kv_heads = 2, .head_dim = 8, .rms_eps = 1e-6, .rope_dims = 8, .rope_theta = 1e4, .attn_output_gate = false };
+    const Bad = struct { name: []const u8, len: u64, gate: bool = false };
+    const bad = [_]Bad{
+        .{ .name = "blk.0.attn_q.bias", .len = 16 },
+        .{ .name = "blk.0.attn_q.bias", .len = 64 },
+        .{ .name = "blk.0.attn_q.bias", .len = 32, .gate = true },
+        .{ .name = "blk.0.attn_k.bias", .len = 8 },
+        .{ .name = "blk.0.attn_v.bias", .len = 32 },
+    };
+    for (bad) |b| {
+        c.attn_output_gate = b.gate;
+        gf.tensors.clearRetainingCapacity();
+        try putTestGgufBias(&gf, b.name, b.len);
+        try std.testing.expectError(error.ShapeMismatch, loadGgufFullAttnLayer(undefined, undefined, &gf, 0, c));
+    }
+}
+
+test "requireGgufBiasRows accepts absent biases and biases of exactly their rows" {
+    var gf: gguf.GgufFile = .{ .a = std.testing.allocator, .file = undefined };
+    defer gf.tensors.deinit(gf.a);
+    const names = [_][]const u8{ "attn_q.bias", "attn_k.bias", "attn_v.bias" };
+    try requireGgufBiasRows(&gf, 0, &names, &.{ 32, 16, 16 });
+    try putTestGgufBias(&gf, "blk.0.attn_q.bias", 32);
+    try putTestGgufBias(&gf, "blk.0.attn_v.bias", 16);
+    try requireGgufBiasRows(&gf, 0, &names, &.{ 32, 16, 16 });
 }

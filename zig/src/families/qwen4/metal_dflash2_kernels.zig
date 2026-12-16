@@ -49,7 +49,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             errdefer b.release(result);
             const scores = try b.allocate(source.score_bytes);
             const quant: if (Q != void) ?Q else void = if (comptime Q != void)
-                if (b.queue.isMetal4()) Q.load(a, b) catch null else null
+                if (b.metal4_kernels) Q.load(a, b) catch null else null
             else {};
             k.* = .{ .scores = scores, .a = a, .b = b, .pipes = pipes, .conv_ops = conv_ops, .top = top, .inverse = inverse, .result = result, .quant = quant };
             return k;

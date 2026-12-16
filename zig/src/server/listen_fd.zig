@@ -9,7 +9,7 @@ pub fn check(u: *cli.Usage, a: std.mem.Allocator, out: cli.Args, repeated: *cons
     const fd = out.listen_fd orelse return;
     if (builtin.os.tag == .windows) return cli.fail(u, a, "argument --listen-fd: not served on Windows", .{});
     if (fd < 0 or fd > std.math.maxInt(i32)) return cli.fail(u, a, "argument --listen-fd: expected a descriptor number from 0: '{d}'", .{fd});
-    const other: ?[]const u8 = if (out.unix_socket != null) "--unix-socket" else if (tcp_flag) |t| t else if (repeated.keys.items.len > 0) "--api-key" else if (out.api_key_file != null) "--api-key-file" else null;
+    const other: ?[]const u8 = if (out.unix_socket != null) "--unix-socket" else if (tcp_flag) |t| t else if (repeated.keys.items.len > 0) "--api-key" else if (out.api_key_file != null) "--api-key-file" else if (out.require_api_key) "--require-api-key" else null;
     if (other) |o| return cli.fail(u, a, "argument --listen-fd: not allowed with {s}", .{o});
 }
 

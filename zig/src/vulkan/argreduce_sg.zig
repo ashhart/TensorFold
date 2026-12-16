@@ -269,3 +269,83 @@ test "argreduce_chunk.comp and argreduce_combine.comp gate 1-barrier subgroup fo
         try testing.expect(std.mem.indexOf(u8, tree_branch, "for (uint st = 128u; st > 0u; st >>= 1u)") != null);
     }
 }
+
+fn scanCombineLanes(partials: []const Pair) [256]Pair {
+    var lanes: [256]Pair = @splat(sentinel);
+    for (&lanes, 0..) |*best, lid| {
+        var i = lid;
+        while (i < partials.len) : (i += 256) {
+            if (beats(partials[i], best.*)) best.* = partials[i];
+        }
+    }
+    return lanes;
+}
+
+test "argreduce combine striding covers more than 256 partials with exact tree and subgroup ties" {
+    var identity: [256]usize = undefined;
+    var shuffled: [256]usize = undefined;
+    for (0..256) |i| {
+        identity[i] = i;
+        shuffled[i] = (i * 37 + 13) % 256;
+    }
+    const widths = [_]usize{ 1, 4, 8, 16, 32, 64, 128, 256 };
+    const perms = [_]*const [256]usize{ &identity, &shuffled };
+    var storage: [1025]Pair = undefined;
+    for ([_]usize{ 0, 1, 255, 256, 257, 511, 512, 513, 769, 1025 }) |n| {
+        const partials = storage[0..n];
+        for (0..5) |scenario| {
+            @memset(partials, sentinel);
+            if (n != 0) switch (scenario) {
+                0 => {
+                    for (partials, 0..) |*p, i| p.* = .{ .val = @floatFromInt(i % 19), .idx = @intCast(n - i) };
+                    partials[n - 1] = .{ .val = 100.0, .idx = 900 };
+                },
+                1, 2 => {
+                    const value: f32 = if (scenario == 1) 0.0 else std.math.inf(f32);
+                    partials[0] = .{ .val = value, .idx = 800 };
+                    partials[n - 1] = .{ .val = value, .idx = 7 };
+                    if (scenario == 1) partials[n - 1].val = -0.0;
+                },
+                3 => {
+                    @memset(partials, .{ .val = std.math.nan(f32), .idx = 0 });
+                    partials[n - 1] = .{ .val = neg_flt_max, .idx = 3 };
+                },
+                else => {},
+            };
+            var want = sentinel;
+            for (partials) |p| {
+                if (beats(p, want)) want = p;
+            }
+            const lanes = scanCombineLanes(partials);
+            const tree = reduceTree(&lanes);
+            try testing.expectEqual(want.idx, tree.idx);
+            try testing.expectEqual(want.val, tree.val);
+            for (widths) |width| for (perms) |perm| {
+                const got = reduceSubgroup(&lanes, width, perm, false, false);
+                try testing.expectEqual(want.idx, got.idx);
+                try testing.expectEqual(want.val, got.val);
+            };
+            if (n > 256 and scenario < 3) {
+                const truncated = scanCombineLanes(partials[0..256]);
+                try testing.expect(reduceTree(&truncated).idx != want.idx);
+                for (widths) |width| {
+                    try testing.expect(reduceSubgroup(&truncated, width, &identity, false, false).idx != want.idx);
+                }
+            }
+        }
+    }
+}
+
+test "argreduce_combine.comp scans strided partials before either reduction branch" {
+    const src = @import("vulkan_comp_sources").argreduce_combine;
+    const loop = std.mem.indexOf(u8, src, "for (uint i = lid; i < params.matrix_n; i += 256u)") orelse
+        return error.MissingCombineStride;
+    const split = std.mem.indexOfPos(u8, src, loop, "#ifdef SUBGROUP_FOLD") orelse return error.MissingFold;
+    const scan = src[loop..split];
+    for ([_][]const u8{
+        "pbuf.v[i].val",                                 "pbuf.v[i].idx",
+        "val > best || (val == best && idx < best_idx)", "best = val;",
+        "best_idx = idx;",
+    }) |needle| try testing.expect(std.mem.indexOf(u8, scan, needle) != null);
+    try testing.expect(std.mem.indexOf(u8, src, "pbuf.v[lid]") == null);
+}

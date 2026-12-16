@@ -108,6 +108,9 @@ export function useComposerSubmit(state: ComposerState & ComposerWorkspace) {
     if (!provider) { setView({ name: thread?.bot ? 'bots' : 'models' }); return }
     const o = objective.trim()
     if (!o) { taRef.current?.focus(); return }
+    if (submittingRef.current) return
+    submittingRef.current = true
+    setSubmitting(true)
     const submitted = draft.capture()
     try {
       await api.createMission({
@@ -122,6 +125,7 @@ export function useComposerSubmit(state: ComposerState & ComposerWorkspace) {
       await draft.clearAccepted(submitted)
       setView({ name: 'commandCentre' })
     } catch { /* surfaced by the global IPC toast */ }
+    finally { submittingRef.current = false; setSubmitting(false) }
   }
   const submit = () => {
     if (quoteEditingRef.current) return

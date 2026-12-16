@@ -526,6 +526,10 @@ fn startupWith(a: std.mem.Allocator, env: anytype, o: api.Open, problem: *[]cons
         problem.* = why;
         return true;
     }
+    if (@import("sys").metal_idle_hold.refusal(env.get("TF_METAL_IDLE_RESIDENCY_HOLD"), .non_metal)) |why| {
+        problem.* = why;
+        return true;
+    }
     if (o.fsrRefusal("cuda")) |why| {
         problem.* = why;
         return true;
@@ -535,6 +539,10 @@ fn startupWith(a: std.mem.Allocator, env: anytype, o: api.Open, problem: *[]cons
         return true;
     }
     return false;
+}
+
+test "metal idle hold startup: native CUDA uses the injected environment" {
+    try @import("metal_idle_hold_startup_test.zig").check(startupWith);
 }
 
 test "a rank outside its world and a world the family does not serve refuse by name before admission" {

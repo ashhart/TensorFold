@@ -1,5 +1,6 @@
 """Collection and comparison helpers for tools/exact_restarts.py's public exact receipt."""
 import hashlib
+import http.client
 import json
 import re
 import time
@@ -8,6 +9,13 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 PUBLIC = re.compile(r"[A-Za-z0-9_.:+@-]{1,128}\Z")
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+
+def _loads_strict(raw):
+    def reject(_):
+        raise ValueError("nonfinite JSON number")
+    return json.loads(raw.decode("utf-8"), parse_constant=reject)
 
 
 def public_id(value, field):
@@ -89,35 +97,70 @@ def fetch(base, spec, api_key, timeout):
     started = time.perf_counter()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
-            reply = json.load(response)
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
         wall = time.perf_counter() - started
-        runtime = reply.get("tensorfold") or {}
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ValueError("reply exceeded size limit")
+        reply = _loads_strict(raw)
+        if not isinstance(reply, dict):
+            raise ValueError("reply must be a JSON object")
+        runtime = reply.get("tensorfold")
+        if not isinstance(runtime, dict):
+            raise ValueError("reply carried no valid tensorfold metadata")
         if runtime.get("drafts") is not body["draft"]:
             raise ValueError("reply did not acknowledge the requested draft mode")
-        ids = reply.get("tensorfold", {}).get("token_ids")
-        usage = reply.get("usage") or {}
-        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+        ids = runtime.get("token_ids")
+        usage = reply.get("usage")
+        if not isinstance(usage, dict):
+            raise ValueError("reply carried no valid usage object")
+        details = usage.get("prompt_tokens_details")
+        if not isinstance(details, dict):
+            raise ValueError("reply carried no valid cached/prompt token counts")
+        cached = details.get("cached_tokens")
         prompt = usage.get("prompt_tokens")
         if not isinstance(ids, list) or any(type(x) is not int or x < 0 or x >= 2**32 for x in ids):
             raise ValueError("reply carried no valid tensorfold.token_ids")
         if type(cached) is not int or type(prompt) is not int or not 0 <= cached <= prompt:
             raise ValueError("reply carried no valid cached/prompt token counts")
-        if usage.get("completion_tokens") != len(ids):
+        completion = usage.get("completion_tokens")
+        if type(completion) is not int or completion != len(ids):
             raise ValueError("reply completion token count did not match tensorfold.token_ids")
-        choice = (reply.get("choices") or [{}])[0]
+        choices = reply.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("reply carried no valid choice")
+        choice = choices[0]
         finish = choice.get("finish_reason")
         if finish not in ("stop", "length"):
             raise ValueError("reply carried no valid finish reason")
-        speculative = reply.get("speculative") or {}
-        content = ((choice.get("message") or {}).get("content") if "messages" in body else choice.get("text")) or ""
+        speculative = reply.get("speculative")
+        if speculative is None:
+            speculative = {}
+        elif not isinstance(speculative, dict):
+            raise ValueError("reply carried no valid speculative counters")
+        drafted = 0 if speculative.get("drafted") is None else speculative.get("drafted")
+        accepted = 0 if speculative.get("accepted") is None else speculative.get("accepted")
+        if type(drafted) is not int or drafted < 0 or type(accepted) is not int or accepted < 0:
+            raise ValueError("reply carried no valid speculative counters")
+        if "messages" in body:
+            message = choice.get("message")
+            if message is None:
+                raw_content = None
+            elif isinstance(message, dict):
+                raw_content = message.get("content")
+            else:
+                raise ValueError("reply carried no valid message")
+        else:
+            raw_content = choice.get("text")
+        if raw_content is not None and not isinstance(raw_content, str):
+            raise ValueError("reply carried non-string content")
+        content = raw_content or ""
         return {"ok": True, "ids": ids, "cached": cached, "prompt": prompt, "finish": finish, "wall": wall,
-                "drafted": speculative.get("drafted") or 0, "accepted": speculative.get("accepted") or 0,
-                "content": content}
+                "drafted": drafted, "accepted": accepted, "content": content}
     except urllib.error.HTTPError as e:
         return {"ok": False, "request": request, "reason": f"HTTP {e.code}"}
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
         return {"ok": False, "request": request, "reason": "request transport failure"}
-    except (ValueError, TypeError, KeyError, IndexError, json.JSONDecodeError) as e:
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError, json.JSONDecodeError) as e:
         reason = str(e) if isinstance(e, ValueError) and str(e).startswith("reply ") else "invalid response"
         return {"ok": False, "request": request, "reason": reason}
 
@@ -235,15 +278,18 @@ def run_matrix(base, prompts, args, fresh_base=None):
 
 def add_cross_cell_comparisons(out):
     results = out["results"]
+    # the greedy budget plain single-stream cell names its phases cold/warm; every partner cell uses first/repeat
+    alias = {k.replace("/cold/", "/first/").replace("/warm/", "/repeat/"): k for k in results}
     for key, value in list(results.items()):
         if value["draft"]:
-            plain = key.replace("/draft/", "/plain/")
-            if plain in results:
+            plain = alias.get(key.replace("/draft/", "/plain/"))
+            if plain is not None:
                 out["comparisons"].append(comparison("drafted_vs_plain", value["prompt"], plain, results[plain],
                                                      key, value))
         if value["streams"] > 1:
             solo = key.replace(f"/s{value['streams']}/", "/s1/").replace(f"/peer{value['peer']}", "/peer0")
-            if solo in results:
+            solo = alias.get(solo)
+            if solo is not None:
                 out["comparisons"].append(comparison("solo_vs_concurrent", value["prompt"], solo, results[solo],
                                                      key, value))
 

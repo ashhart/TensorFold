@@ -119,7 +119,7 @@ async function appendAuditEvent(base: Record<string, unknown>): Promise<void> {
     const anchorHash = await readAnchorHash(anchorFile)
     let prevHash: string | null
     if (tail.unreadable) prevHash = anchorHash ? `unreadable:${anchorHash}` : 'unreadable'
-    else if (tail.hash) prevHash = anchorHash && anchorHash !== tail.hash ? `rewound:${anchorHash}` : tail.hash
+    else if (tail.hash) prevHash = anchorHash && anchorHash !== tail.hash && !logExtendsAnchor(tail.lines, anchorHash) ? `rewound:${anchorHash}` : tail.hash
     else if (!tail.exists) prevHash = anchorHash ? `missing:${anchorHash}` : null
     else prevHash = anchorHash ? `truncated:${anchorHash}` : null
     const event = { ...base, prevHash }
@@ -135,25 +135,45 @@ async function appendAuditEvent(base: Record<string, unknown>): Promise<void> {
   }
 }
 
-interface LogTail { exists: boolean; hash: string | null; unreadable: boolean }
+interface LogTail { exists: boolean; hash: string | null; unreadable: boolean; lines: string[] }
 
 async function readLogTail(file: string): Promise<LogTail> {
   let raw: string
   try {
     raw = await fs.readFile(file, 'utf8')
   } catch (e: any) {
-    if (e?.code === 'ENOENT') return { exists: false, hash: null, unreadable: false } // no log
-    return { exists: true, hash: null, unreadable: true } // exists but unreadable
+    if (e?.code === 'ENOENT') return { exists: false, hash: null, unreadable: false, lines: [] } // no log
+    return { exists: true, hash: null, unreadable: true, lines: [] } // exists but unreadable
   }
-  const last = raw.trimEnd().split('\n').filter(Boolean).pop()
-  if (!last) return { exists: true, hash: null, unreadable: false } // empty/truncated
+  const lines = raw.trimEnd() ? raw.trimEnd().split('\n') : []
+  const last = lines.at(-1)
+  if (!last) return { exists: true, hash: null, unreadable: false, lines } // empty/truncated
   try {
-    const parsed = JSON.parse(last)
-    const hash = typeof parsed?.hash === 'string' && parsed.hash ? parsed.hash : hashAuditEvent(parsed)
-    return { exists: true, hash, unreadable: false }
+    return { exists: true, hash: lineHash(last), unreadable: false, lines }
   } catch {
-    return { exists: true, hash: null, unreadable: true } // corrupt last line
+    return { exists: true, hash: null, unreadable: true, lines } // corrupt last line
   }
+}
+
+function lineHash(line: string): string {
+  const parsed = JSON.parse(line)
+  return typeof parsed?.hash === 'string' && parsed.hash ? parsed.hash : hashAuditEvent(parsed)
+}
+
+// Accept a lagging anchor only when every record back from the tail verifies and links to it.
+function logExtendsAnchor(lines: string[], anchorHash: string): boolean {
+  let expectedHash: string | null = null
+  for (let index = lines.length - 1; index >= 0; index--) {
+    try {
+      const record = JSON.parse(lines[index])
+      if (!record || typeof record.hash !== 'string' || record.hash !== hashAuditEvent(record)) return false
+      if (expectedHash !== null && record.hash !== expectedHash) return false
+      if (record.hash === anchorHash) return true
+      if (typeof record.prevHash !== 'string' || !record.prevHash) return false
+      expectedHash = record.prevHash
+    } catch { return false }
+  }
+  return false
 }
 
 async function readAnchorHash(anchorFile: string): Promise<string | null> {

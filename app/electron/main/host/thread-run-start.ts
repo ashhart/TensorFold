@@ -111,6 +111,7 @@ export function createThreadRunStarter(deps: ThreadRuntimeDeps, support: ThreadR
     try { if (botVm) releaseBotVmRun = reserveBotVmRun(thread.bot!.presetId, thread.id) } catch (error) { runLease.release(); throw error }
     const controller = new AbortController()
     aborters.set(thread.id, controller)
+    let markedRunning = false
     try {
     admission?.onController(controller)
     admission?.assertAllowed()
@@ -270,6 +271,7 @@ export function createThreadRunStarter(deps: ThreadRuntimeDeps, support: ThreadR
     thread.timeline.push(userItem)
     thread.apiMessages.push({ role: 'user', content: userContent })
     thread.status = 'running'
+    markedRunning = true
     thread.updatedAt = Date.now()
     emitToRenderer({ runId: '', threadId: thread.id, type: 'item_add', item: userItem })
 
@@ -439,6 +441,12 @@ export function createThreadRunStarter(deps: ThreadRuntimeDeps, support: ThreadR
     return { runId }
     } catch (err) {
       if (aborters.get(thread.id) === controller) aborters.delete(thread.id)
+      // A start that fails after marking the thread running settles it as failed; no run is left to stop.
+      if (markedRunning && thread.status === 'running') {
+        thread.status = 'error'
+        thread.updatedAt = Date.now()
+        persistThreads()
+      }
       runLease.release()
       releaseBotVmRun()
       throw err

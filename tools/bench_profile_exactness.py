@@ -123,7 +123,11 @@ def gates_check(doc: dict, arm: str, verdict: Verdict) -> None:
         if not isinstance(gate, dict) or not isinstance(gate.get("gate"), str):
             verdict.fail("conformance", f"{arm}: a gate record is not an object with a string gate name")
             continue
-        recorded[gate["gate"]] = gate
+        name = gate["gate"]
+        if name in recorded:
+            verdict.fail("conformance", f"{arm}: duplicate {described(name)} gate record")
+            continue
+        recorded[name] = gate
     for name in EXACTNESS_GATES:
         gate = recorded.get(name)
         if gate is None:
@@ -137,12 +141,19 @@ def gates_check(doc: dict, arm: str, verdict: Verdict) -> None:
 def keyed(rows, kind: str, label: str, verdict: Verdict) -> dict | None:
     """One row kind grouped by its key, keeping repeats; None when a row carries no usable key."""
     groups: dict[tuple, list] = defaultdict(list)
+    seen_types: dict[tuple, tuple[type, ...]] = {}
     for row in rows:
         key = row.get("key") if isinstance(row, dict) else None
         if not isinstance(key, list) or not key or any(type(part) not in (str, int, bool) for part in key):
             verdict.fail("conformance", f"{label}: {kind} row has no usable key ({described(key)})")
             return None
-        groups[tuple(key)].append(row)
+        tuple_key = tuple(key)
+        part_types = tuple(type(part) for part in key)
+        if tuple_key in seen_types and seen_types[tuple_key] != part_types:
+            verdict.fail("conformance", f"{label}: {kind} key {list(key)} collides across int and bool types")
+            return None
+        seen_types[tuple_key] = part_types
+        groups[tuple_key].append(row)
     return groups
 
 
@@ -179,9 +190,10 @@ def cache_check(arm: str, kinds: dict, verdict: Verdict) -> None:
             if count(row.get("cached")) != 0:
                 verdict.fail("conformance", f"{arm}: fresh turn {list(key)} reports cached {described(row.get('cached'))}, "
                                             "so it did not run cold")
-    for key in sorted(set(fresh) | set(resumed), key=repr):
-        if type(key[-1]) is not int or key[-1] < 0:
-            verdict.fail("conformance", f"{arm}: turn {list(key)} has no nonnegative turn index")
+    for side_keys in (fresh, resumed):
+        for key in sorted(side_keys, key=repr):
+            if type(key[-1]) is not int or key[-1] < 0:
+                verdict.fail("conformance", f"{arm}: turn {list(key)} has no nonnegative turn index")
     unpaired = sorted(set(fresh) ^ set(resumed), key=repr)
     for key in unpaired[:3]:
         side = "fresh" if key in fresh else "resumed"

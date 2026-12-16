@@ -27,7 +27,7 @@ const device_cli = @import("device_cli.zig");
 const mcp = @import("mcp.zig");
 
 const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
-    " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--metrics-open] [--dashboard] [--log-json]" ++
+    " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--require-api-key] [--metrics-open] [--dashboard] [--log-json]" ++
     " [--max-inflight N] [--max-inflight-per-key N] [--requests-per-second N] [--request-burst N] [--auto-fit]" ++
     " [--max-connections N] [--max-connections-per-address N] [--trusted-proxy ADDRESS]" ++
     " [--vision] [--vision-urls] [--vision-pdf] [--vision-max-images N] [--vision-max-videos N] [--vision-image-tokens N] [--vision-image-share {request,fixed}] [--vision-video-tokens N] [--vision-image-cache-mib N] [--vision-max-side PX] [--vision-max-pixels PX] [--vision-max-image-bytes BYTES]" ++
@@ -172,6 +172,12 @@ pub fn main(init: std.process.Init) !u8 {
     }
     if (@import("listen_fd.zig").keyRefusal(args, init.environ_map.get("TENSORFOLD_API_KEY") orelse "")) |why| {
         std.debug.print("tensorfold: {s}\n", .{why});
+        return 2;
+    }
+    const env_keys = init.environ_map.get("TENSORFOLD_API_KEY") orelse "";
+    const early_auth = @import("auth.zig").loopback_policy.evaluateInputs(args.host, args.port, args.api_key, env_keys, args.api_key_file, args.require_api_key, args.listen_fd != null or args.unix_socket != null);
+    if (early_auth == .refuse) {
+        std.debug.print("tensorfold: {s}\n", .{try @import("auth.zig").loopback_policy.formatRefusal(a, args.host, early_auth.refuse)});
         return 2;
     }
     // taken once, before the load: serving keeps the parent recorded now, so an exit during the load stops it

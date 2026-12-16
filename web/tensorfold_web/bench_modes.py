@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import math
 import statistics
 import time
@@ -25,6 +26,29 @@ from .bench_stream import (
     thought,
 )
 
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds 128 levels")
+        elif char in "]}":
+            depth -= 1
+
 
 class BenchModes:
     def _prefill(self, run: dict, sizes: list[int], client: httpx.Client, base: str, headers: dict,
@@ -37,10 +61,14 @@ class BenchModes:
         try:
             r = client.post(base + "/tokenize", json={"model": run["model"], "prompt": filler}, headers=headers)
             if r.status_code == 200:
-                body = r.json()
-                per_filler = body.get("count") or None
-                window = body.get("max_model_len") if isinstance(body.get("max_model_len"), int) else None
-        except (httpx.HTTPError, ValueError):
+                text = r.content.decode(json.detect_encoding(r.content))
+                _check_json_depth(text)
+                body = json.loads(text)
+                if isinstance(body, dict):
+                    count, limit = body.get("count"), body.get("max_model_len")
+                    per_filler = count if type(count) is int and count > 0 else None
+                    window = limit if type(limit) is int and limit > 0 else None
+        except (httpx.HTTPError, ValueError, UnicodeError):
             pass
         if not per_filler:
             per_filler = max(1, len(filler) // 4)
@@ -58,7 +86,8 @@ class BenchModes:
         for size in sizes:
             if self._cancel.is_set():
                 raise InterruptedError
-            if results and spent + bench.GROWTH * results[-1]["m"]["wall_s"] > bench.SWEEP_LIMIT_S:
+            last = results[-1]["m"] if results else None      # every try of the last size, as `spent` counts them
+            if last and spent + bench.GROWTH * (last.get("tries_wall_s") or last["wall_s"]) > bench.SWEEP_LIMIT_S:
                 run["notes"].append(f"stopped before {size:,} tokens: the sweep would pass {int(bench.SWEEP_LIMIT_S)} s")
                 break
             run["progress"]["current"] = f"{size:,} tokens"
@@ -281,7 +310,8 @@ class BenchModes:
                 for i, rep in enumerate(replies):
                     r = {"suite": "load", "prompt": f"{c}x{wave}.{i}", "asked": asked[i], "concurrency": c, "wave": wave,
                          "wave_s": wall,
-                         "draft": True, "m": measure(rep), "error": rep.error, "text": rep.text[:200]}
+                         "draft": True, "m": measure(rep), "error": rep.error, "text": rep.text[:200],
+                         "text_sha": text_digest(rep.text)}            # Compare reads the whole reply, not the cut
                     results.append(r)
                     level.append(r)
                     self.store.add_result(run["id"], len(results) - 1, r)
@@ -304,7 +334,8 @@ class BenchModes:
         times = []
         for _ in range(3):
             body = {"model": run["model"], "messages": [{"role": "user", "content": f"Ref {uuid.uuid4().hex[:8]}. Say ok."}],
-                    "max_tokens": 1, "temperature": 0.0, "stream": True, **off}
+                    "max_tokens": 1, "temperature": 0.0, "stream": True, **off,
+                    **({} if run.get("drafts", True) else {"draft": False})}
             got = stream_once(client, url, headers, body, self._cancel)
             if got.error == "cancelled":
                 raise InterruptedError
@@ -373,7 +404,7 @@ class BenchModes:
                     run["notes"].append(f"{prompt['id']}: the model reasoned although thinking was turned off")
                 if draft:
                     first = rep
-                cached = (rep.usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+                cached = r["m"]["cached_tokens"] or 0
                 note = ("some drafts-off replies read their prompt from the cache the drafts-on request left: their "
                         "first token and prefill are not comparable with drafts on (speeds still are)")
                 if not draft and cached > 0 and note not in run["notes"]:

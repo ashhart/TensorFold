@@ -267,11 +267,21 @@ pub fn loadLinearLayer(
     return loadLinearFromTensors(arena, pctx, canon, w_t, s_opt, b_opt, expected_n, expected_k);
 }
 
+/// A present bias is added across its linear's output rows on the device: it must hold exactly that many values.
+fn requireBiasRows(ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, names: []const []const u8, rows: []const usize) !void {
+    var nb: [160]u8 = undefined;
+    for (names, rows) |name, n| {
+        const t = getLayerOpt(ckpt, &nb, prefix, li, name) orelse continue;
+        if ((t.checkedElemCount() catch return error.ShapeMismatch) != n) return error.ShapeMismatch;
+    }
+}
+
 pub fn loadFullAttnLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !FullAttnWeights {
     var nb: [160]u8 = undefined;
     const l_q_out = c.layerQProjOut(li);
     const l_kv_out = c.layerKvProjOut(li);
     const l_o_k = c.num_heads * c.layerHeadDim(li);
+    try requireBiasRows(ckpt, prefix, li, &.{ "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias" }, &.{ l_q_out, l_kv_out, l_kv_out });
 
     const q_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "self_attn.q_proj", l_q_out, c.hidden_size);
     const k_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "self_attn.k_proj", l_kv_out, c.hidden_size);
@@ -363,6 +373,8 @@ pub fn loadLinearAttnLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const
     const nk = c.gdn_k_heads;
     const dk = c.gdn_k_dim;
     const dv = c.gdn_v_dim;
+    // The conv kernel reads four taps per qkv channel; A_log and dt_bias one per value head; the norm dv values.
+    try requireBiasRows(ckpt, prefix, li, &.{ "linear_attn.conv1d.weight", "linear_attn.A_log", "linear_attn.dt_bias", "linear_attn.norm.weight" }, &.{ qkv_dim * 4, nv, nv, dv });
 
     var in_proj_qkv: LinearWeight = undefined;
     var in_proj_z: LinearWeight = undefined;
@@ -450,6 +462,7 @@ pub fn loadLinearAttnLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const
 
 pub fn loadShortConvLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !ShortConvLayerWeights {
     var nb: [160]u8 = undefined;
+    try requireBiasRows(ckpt, prefix, li, &.{ "conv.in_proj.bias", "conv.conv.bias", "conv.out_proj.bias" }, &.{ 3 * c.hidden_size, c.hidden_size, c.hidden_size });
     var out = ShortConvLayerWeights{};
     out.in_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "conv.in_proj", 3 * c.hidden_size, c.hidden_size);
     out.out_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "conv.out_proj", c.hidden_size, c.hidden_size);
@@ -472,4 +485,82 @@ pub fn loadShortConvLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const 
     if (getLayerOpt(ckpt, &nb, prefix, li, "conv.conv.bias")) |cb| out.conv_bias = try loadNorm(arena, cb);
     if (getLayerOpt(ckpt, &nb, prefix, li, "conv.out_proj.bias")) |ob| out.out_bias = try loadNorm(arena, ob);
     return out;
+}
+
+const test_raw: [512]u8 = @splat(0);
+
+fn putTestBias(ck: *st.Checkpoint, key: []const u8, dt: st.DType, len: usize) !void {
+    try ck.tensors.put(ck.a, key, .{ .bytes = test_raw[0 .. len * dt.byteSize()], .dtype = dt, .shape = .{ len, 0, 0, 0, 0, 0 }, .rank = 1 });
+}
+
+test "attention and short-conv loaders refuse a bias that does not match its linear's output rows before loading" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    // hidden 16, 4 query heads and 2 KV heads of 8: q_proj is 32 rows (64 with the output gate) and k/v_proj 16.
+    var c: ModelConfig = .{ .hidden_size = 16, .intermediate_size = 32, .num_layers = 1, .vocab_size = 8, .num_heads = 4, .num_kv_heads = 2, .head_dim = 8, .rms_eps = 1e-6, .rope_dims = 8, .rope_theta = 1e4, .attn_output_gate = false };
+    const Bad = struct { key: []const u8, dt: st.DType = .bf16, len: usize, gate: bool = false };
+    const attn = [_]Bad{
+        .{ .key = "m.layers.0.self_attn.q_proj.bias", .len = 16 },
+        .{ .key = "m.layers.0.self_attn.q_proj.bias", .dt = .f32, .len = 64 },
+        .{ .key = "m.layers.0.self_attn.q_proj.bias", .len = 32, .gate = true },
+        .{ .key = "m.layers.0.self_attn.k_proj.bias", .len = 8 },
+        .{ .key = "m.layers.0.self_attn.v_proj.bias", .dt = .f16, .len = 32 },
+    };
+    for (attn) |b| {
+        c.attn_output_gate = b.gate;
+        ck.tensors.clearRetainingCapacity();
+        try putTestBias(&ck, b.key, b.dt, b.len);
+        try std.testing.expectError(error.ShapeMismatch, loadFullAttnLayer(undefined, undefined, &ck, "m.", 0, c));
+    }
+    const conv = [_]Bad{
+        .{ .key = "m.layers.0.conv.in_proj.bias", .len = 16 },
+        .{ .key = "m.layers.0.conv.conv.bias", .len = 8 },
+        .{ .key = "m.layers.0.conv.out_proj.bias", .dt = .f32, .len = 48 },
+    };
+    for (conv) |b| {
+        ck.tensors.clearRetainingCapacity();
+        try putTestBias(&ck, b.key, b.dt, b.len);
+        try std.testing.expectError(error.ShapeMismatch, loadShortConvLayer(undefined, undefined, &ck, "m.", 0, c));
+    }
+}
+
+test "requireBiasRows accepts absent biases and biases of exactly their rows" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    const names = [_][]const u8{ "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias" };
+    try requireBiasRows(&ck, "m.", 0, &names, &.{ 32, 16, 16 });
+    try putTestBias(&ck, "m.layers.0.self_attn.q_proj.bias", .bf16, 32);
+    try putTestBias(&ck, "m.layers.0.self_attn.v_proj.bias", .f32, 16);
+    try requireBiasRows(&ck, "m.", 0, &names, &.{ 32, 16, 16 });
+}
+
+test "linear attention loader refuses conv, A_log, dt_bias and norm vectors that miss their kernel widths" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    var pctx: PackContext = .{ .a = std.testing.allocator, .ctx = undefined, .allow_pack = false, .writer = undefined };
+    // One key head and two value heads of 4: qkv is 16 channels of 4 taps, A_log and dt_bias 2 and the norm 4.
+    const c: ModelConfig = .{ .hidden_size = 16, .intermediate_size = 32, .num_layers = 1, .vocab_size = 8, .num_heads = 4, .num_kv_heads = 2, .head_dim = 8, .rms_eps = 1e-6, .rope_dims = 8, .rope_theta = 1e4, .gdn_k_heads = 1, .gdn_v_heads = 2, .gdn_k_dim = 4, .gdn_v_dim = 4 };
+    const Vec = struct { key: []const u8, dt: st.DType = .bf16, len: usize };
+    const good = [_]Vec{
+        .{ .key = "m.layers.0.linear_attn.conv1d.weight", .len = 64 },
+        .{ .key = "m.layers.0.linear_attn.A_log", .dt = .f32, .len = 2 },
+        .{ .key = "m.layers.0.linear_attn.dt_bias", .len = 2 },
+        .{ .key = "m.layers.0.linear_attn.norm.weight", .dt = .f16, .len = 4 },
+    };
+    const bad = [_]Vec{
+        .{ .key = "m.layers.0.linear_attn.conv1d.weight", .len = 48 },
+        .{ .key = "m.layers.0.linear_attn.conv1d.weight", .dt = .f32, .len = 16 },
+        .{ .key = "m.layers.0.linear_attn.A_log", .dt = .f32, .len = 1 },
+        .{ .key = "m.layers.0.linear_attn.dt_bias", .len = 4 },
+        .{ .key = "m.layers.0.linear_attn.norm.weight", .dt = .f16, .len = 8 },
+    };
+    for (bad) |b| {
+        ck.tensors.clearRetainingCapacity();
+        for (good) |g| try putTestBias(&ck, g.key, g.dt, g.len);
+        try putTestBias(&ck, b.key, b.dt, b.len);
+        try std.testing.expectError(error.ShapeMismatch, loadLinearAttnLayer(undefined, &pctx, &ck, "m.", 0, c));
+    }
+    ck.tensors.clearRetainingCapacity();
+    for (good) |g| try putTestBias(&ck, g.key, g.dt, g.len);
+    try std.testing.expectError(error.MissingTensor, loadLinearAttnLayer(undefined, &pctx, &ck, "m.", 0, c));
 }

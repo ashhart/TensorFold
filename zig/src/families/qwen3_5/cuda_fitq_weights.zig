@@ -5,6 +5,7 @@ const core = @import("core");
 const engine = @import("cuda_engine.zig");
 const b16 = @import("cuda_bf16_rows.zig");
 const t5 = @import("cuda_tfq5_weights.zig");
+const contract = @import("cuda_fitq_contract.zig");
 
 const fq = cuda.fitq;
 const fdense = fq.dense;
@@ -166,16 +167,18 @@ fn pack(k: *const fq.Kernels, s: cuda.Stream, r: *const Record, dst: *cuda.Devic
     };
 }
 
-/// Planned FITQ projection `name` (prefix `m`, or "lm_head"), shape checked; dry runs charge it via cuda_fitq_storage.
+/// Planned FITQ projection `name` (prefix `m`, or "lm_head"), shape checked; a dry run checks only its record.
 pub fn proj(s: *t5.Sink, m: []const u8, name: []const u8, n: usize, k: usize) !Proj {
-    const zero: Weight = .{ .t = undefined, .n = n, .k = k };
-    if (s.measure) return .{ .fq = zero };
-    const kit = s.e.fitq.?;
     var buf: [200]u8 = undefined;
     const full = if (std.mem.eql(u8, name, "lm_head"))
         "lm_head.weight"
     else
         try std.fmt.bufPrint(&buf, "{s}{s}.weight", .{ m, name });
+    if (s.measure) {
+        if (s.fitq) |index| try contract.projection(index, full, n, k);
+        return .{ .fq = .{ .t = undefined, .n = n, .k = k } };
+    }
+    const kit = s.e.fitq.?;
     const i = kit.names.get(full) orelse {
         std.log.err("FITQ: no packed projection {s}", .{full});
         return error.MissingTensor;
@@ -197,7 +200,7 @@ pub fn embed(s: *t5.Sink, ck: *core.Checkpoint, m: []const u8) !void {
     var buf: [200]u8 = undefined;
     const name = try std.fmt.bufPrint(&buf, "{s}embed_tokens.weight", .{m});
     const r = index.find(name) orelse return error.MissingTensor;
-    if (r.rank != 2 or r.shape[0] != g.vocab or r.shape[1] != g.hidden) return error.UnexpectedTensor;
+    try contract.embedding(r, g.vocab, g.hidden);
     const bytes = g.vocab * g.hidden * 2;
     if (s.measure) {
         if (e.host_embed == null) _ = try s.alloc(bytes);
