@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/startup_receipt: preserve interrupted status and exit 130 in main (#9094)
+
 - tools/bench_profile_guards: fail closed when compare_rows has empty stable list (#9091)
 
 - tools/bench_evidence: validate full token_sha against token_sha256 (#9090)
