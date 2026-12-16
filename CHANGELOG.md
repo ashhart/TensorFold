@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 Server prompt checkpoint boundaries now avoid splitting multi-byte UTF-8 sequences across token boundaries.
 
+
+
 DeepSeek-V4.1: add opt-in 2-bit latent KV cache quantization (default off).
 
 Qwen4 Metal: allow 256-row opt-in TFQ prefill via TF_QWEN4_TFP6_PREFILL_ROWS (refs #6671).
