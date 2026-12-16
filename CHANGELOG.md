@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a refused update check no longer stays on "Checking" (#8791)
+
 - app: strip common terminal escapes from composer terminal references (#8790)
 
 - app: a remote room start keeps its Orchestrator origin (#8789)
