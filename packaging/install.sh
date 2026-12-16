@@ -214,6 +214,7 @@ detect_gpu() {
     TF_GPU_GUIDANCE=""
     TF_ROCM_GFX=""
     if [ "$TF_OS" = "macos" ]; then
+        [ "$TF_REQUESTED_BACKEND" = "cuda" ] && die "--backend cuda is supported on Linux only; macOS Apple Silicon uses Metal."
         TF_BACKEND="metal"
         TF_GPU_SUMMARY="Apple Silicon Metal"
         return
@@ -236,7 +237,14 @@ detect_gpu() {
         esac
         return
     fi
-    if command -v rocminfo >/dev/null 2>&1 || [ -e /dev/kfd ]; then
+    if [ "$TF_REQUESTED_BACKEND" = "cuda" ]; then
+        TF_BACKEND="cuda"
+        TF_GPU_SUMMARY="Linux CUDA requested explicitly via --backend cuda (no local NVIDIA GPU probed)"
+        TF_GPU_GUIDANCE="Runtime inference requires an NVIDIA GPU with driver R580+ (CUDA 13.0) and glibc 2.28+."
+        return
+    fi
+    tf_kfd_path=${INSTALL_KFD_PATH-/dev/kfd}
+    if command -v rocminfo >/dev/null 2>&1 || { [ -n "$tf_kfd_path" ] && [ -e "$tf_kfd_path" ]; }; then
         TF_BACKEND="rocm"
         if command -v rocminfo >/dev/null 2>&1; then
             TF_ROCM_GFX=$(rocminfo 2>/dev/null | sed -n 's/.*\(gfx[0-9][0-9][0-9][0-9a-z]*\).*/\1/p' | grep -v '^gfx000$' | head -n 1 || true)
@@ -253,13 +261,7 @@ detect_gpu() {
         fi
         return
     fi
-    if [ "$TF_REQUESTED_BACKEND" = "cuda" ]; then
-        TF_BACKEND="cuda"
-        TF_GPU_SUMMARY="Linux CUDA requested explicitly via --backend cuda (no local GPU probed)"
-        TF_GPU_GUIDANCE="Runtime inference requires an NVIDIA GPU with driver R580+ (CUDA 13.0) and glibc 2.28+."
-    else
-        TF_GPU_GUIDANCE="Prebuilt Linux archives require an NVIDIA GPU with driver R580+ (CUDA 13.0); no prebuilt CPU inference archive is published. Pass --backend cuda only when staging for a CUDA host."
-    fi
+    TF_GPU_GUIDANCE="Prebuilt Linux archives require an NVIDIA GPU with driver R580+ (CUDA 13.0); no prebuilt CPU inference archive is published. Pass --backend cuda only when staging for a CUDA host."
 }
 
 ensure_supported_release_backend() {
