@@ -28,26 +28,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: only treat a whole-word "me" after "send" as email delivery (#8830)
 
-- app: post-run memory dedup compares whole words (#8811)
-
-
-
-
-
-- fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
-
-- app: wait for IME composition in the room prompt (#8803)
-
-- fix(vulkan_tf): refuse stream delta ids past the vocabulary before staging (#8810)
-
-- fix(vulkan_tf): refuse a NULL prompt with a length in vktf_generate (#8809)
-
-- fix(vulkan_tf): refuse token ids past the vocabulary before the forward (#8808)
-
-- fix(mlx_tf): refuse sliding windows past u32 when a layer slides (#8807)
-
-- fix(mlx_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8806)
-
 - app: keep the transcript review open while Escape cancels IME input (#8838)
 
 - app: merge a provider Connect result into the latest draft (#8837)
