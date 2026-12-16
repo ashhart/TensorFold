@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- phone: accept only fc00::/7 IPv6 for iOS Wi-Fi endpoints (#9110)
+
 - tools/bench_metrics: reject non-finite and boolean timing values (#9109)
 
 - google-workspace: accept calendar ids that contain '#' (#9107)
