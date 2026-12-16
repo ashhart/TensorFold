@@ -144,6 +144,24 @@ fn request(h: *Host, prompt: []const u32, mode: Mode, max_toks: usize, out: *std
     return pf;
 }
 
+/// One cached vktf_generate call: its bridge keeps the EOS that ends the run, then it commits via `cacheCommit`.
+fn capiRequest(h: *Host, prompt: []const u32, mode: Mode, max_toks: usize, out: *std.ArrayList(u32)) !void {
+    const greedy = mode == .greedy;
+    const pf = try Hybrid.prefillCachedOn(h, prompt, !greedy);
+    var seen: std.ArrayList(u32) = .empty;
+    defer seen.deinit(h.a);
+    try seen.appendSlice(h.a, prompt);
+    var next = if (greedy) pf.next_tok else pick(mode, h.m.argmax(), seen.items);
+    while (out.items.len < max_toks) {
+        try out.append(h.a, next);
+        try seen.append(h.a, next);
+        if (next == eos or out.items.len >= max_toks) break;
+        next = pick(mode, try h.m.prefill(&.{next}), seen.items);
+    }
+    const cc = @import("c_api_generate.zig").cacheCommit(prompt.len, h.m.pos, out.items, greedy) orelse return;
+    try Hybrid.commitGeneratedOn(h, cc.fed, cc.next);
+}
+
 fn fresh(a: std.mem.Allocator, recurrent: bool, prompt: []const u32, max_toks: usize, out: *std.ArrayList(u32)) !void {
     var ctx: FakeCtx = .{ .arena = .init(a) };
     defer ctx.arena.deinit();
@@ -201,4 +219,36 @@ test "prefix cache reader: a greedy prompt equal to an earlier generation's save
     };
     for (std.enums.values(Mode)) |mode| for (seen.get(mode)) |n| try std.testing.expect(n > 0);
     try std.testing.expect(zero_next > 0);
+}
+
+test "prefix cache reader: a greedy C API run after a sampled one on the same prefix decodes as fresh" {
+    const a = std.testing.allocator;
+    var checked = std.EnumArray(Mode, usize).initFill(0);
+    for ([_]bool{ false, true }) |recurrent| for ([_]Mode{ .sampled, .penalized, .greedy }) |mode| for (0..48) |seed| {
+        var ctx: FakeCtx = .{ .arena = .init(a) };
+        defer ctx.arena.deinit();
+        var m = try FakeModel.init(&ctx, recurrent);
+        var h = try Host.init(a, &m, 4);
+        defer h.deinit();
+        const prompt = [_]u32{ @intCast(seed % 7), @intCast(seed / 7 % 7), 1 };
+        var gen: std.ArrayList(u32) = .empty;
+        defer gen.deinit(a);
+        try capiRequest(&h, &prompt, mode, 5, &gen);
+        const fed = @as(usize, m.pos) - prompt.len;
+        if (fed == 0) continue;
+        var p2: std.ArrayList(u32) = .empty;
+        defer p2.deinit(a);
+        try p2.appendSlice(a, &prompt);
+        try p2.appendSlice(a, gen.items[0..fed]);
+        var want: std.ArrayList(u32) = .empty;
+        defer want.deinit(a);
+        try fresh(a, recurrent, p2.items, 4, &want);
+        if (want.items.len < 4) try want.append(a, eos);
+        var got: std.ArrayList(u32) = .empty;
+        defer got.deinit(a);
+        try capiRequest(&h, p2.items, .greedy, 4, &got);
+        try std.testing.expectEqualSlices(u32, want.items, got.items);
+        checked.getPtr(mode).* += 1;
+    };
+    for (std.enums.values(Mode)) |mode| try std.testing.expect(checked.get(mode) >= 16);
 }

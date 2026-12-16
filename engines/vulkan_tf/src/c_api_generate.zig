@@ -98,7 +98,7 @@ pub fn vktf_generate(
                 &bridge,
                 &gen_toks,
             ) catch return -4;
-            if (cacheCommit(prompt_ids.len, m.pos, gen_toks.items)) |cc| pc.commitGenerated(cc.fed, cc.next) catch {};
+            if (cacheCommit(prompt_ids.len, m.pos, gen_toks.items, is_greedy)) |cc| pc.commitGenerated(cc.fed, cc.next) catch {};
             break :blk st;
         } else blk: {
             break :blk m.generate(prompt_ids, gen_opts, zig_cb, &bridge) catch return -4;
@@ -137,14 +137,14 @@ const Bridge = struct {
     }
 };
 
-const CacheCommit = struct { fed: []const u32, next: u32 };
+pub const CacheCommit = struct { fed: []const u32, next: ?u32 };
 
-// Fed generated tokens and the token after them; null when every token was fed, since the next one is unknown.
-fn cacheCommit(prompt_len: usize, pos: u32, gen: []const u32) ?CacheCommit {
+// Fed generated tokens and the greedy token after them (none if sampled); null when every token was fed.
+pub fn cacheCommit(prompt_len: usize, pos: u32, gen: []const u32, greedy: bool) ?CacheCommit {
     if (pos <= prompt_len or gen.len == 0) return null;
     const fed = @min(gen.len, @as(usize, pos) - prompt_len);
     if (fed == gen.len) return null;
-    return .{ .fed = gen[0..fed], .next = gen[fed] };
+    return .{ .fed = gen[0..fed], .next = if (greedy) gen[fed] else null };
 }
 
 test "c api generate: an EOS-stopped cached run keeps its EOS as the next token, never token 0" {
@@ -158,11 +158,14 @@ test "c api generate: an EOS-stopped cached run keeps its EOS as the next token,
     try std.testing.expect(Bridge.onTok(&b, 7));
 
     const gen = [_]u32{ 11, 12, 13, 7 };
-    const cc = cacheCommit(4, 7, &gen).?;
+    const cc = cacheCommit(4, 7, &gen, true).?;
     try std.testing.expectEqualSlices(u32, &.{ 11, 12, 13 }, cc.fed);
-    try std.testing.expectEqual(@as(u32, 7), cc.next);
-    try std.testing.expectEqual(@as(u32, 12), cacheCommit(4, 5, gen[0..2]).?.next);
-    try std.testing.expect(cacheCommit(4, 7, gen[0..3]) == null);
-    try std.testing.expect(cacheCommit(4, 4, &gen) == null);
-    try std.testing.expect(cacheCommit(4, 5, gen[0..0]) == null);
+    try std.testing.expectEqual(@as(?u32, 7), cc.next);
+    try std.testing.expectEqual(@as(?u32, 12), cacheCommit(4, 5, gen[0..2], true).?.next);
+    try std.testing.expect(cacheCommit(4, 7, gen[0..3], true) == null);
+    try std.testing.expect(cacheCommit(4, 4, &gen, true) == null);
+    try std.testing.expect(cacheCommit(4, 5, gen[0..0], true) == null);
+    const sampled = cacheCommit(4, 7, &gen, false).?;
+    try std.testing.expectEqualSlices(u32, &.{ 11, 12, 13 }, sampled.fed);
+    try std.testing.expectEqual(@as(?u32, null), sampled.next);
 }
