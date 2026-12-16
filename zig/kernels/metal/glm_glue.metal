@@ -14,43 +14,11 @@ kernel void glm_cast_f32(const device bfloat* x [[buffer(0)]], device float* y [
   if (i < n) y[i] = float(x[i]);
 }
 
-// MLX's rms_single_row on a row: thread t squares 4t..4t+3, simd_sum, a 32-slot simd_sum, precise rsqrt.
+// MLX's rms_single_row on a row: the shared tf_rms_row (rms_row.metal); pointers arrive pre-offset (row 0).
+#include "rms_row.metal"
 inline void glm_rms_row(const device bfloat* src, const device bfloat* gain, device bfloat* dst, uint width, float eps,
                         threadgroup float* sg_sums, threadgroup float* inv_rms, uint t, uint sg, uint lane) {
-  const uint lo = 4 * t;
-  src += lo;
-  dst += lo;
-  gain += lo;
-  const bool whole = lo + 4 <= width;
-  float v[4];
-  float sq = 0.0f;
-  if (whole) {
-    for (int j = 0; j < 4; ++j) {
-      v[j] = src[j];
-      sq += v[j] * v[j];
-    }
-  } else {
-    for (int j = 0; j < 4; ++j) {
-      v[j] = lo + j < width ? float(src[j]) : 0.0f;
-      sq += v[j] * v[j];
-    }
-  }
-  sq = simd_sum(sq);
-  if (sg == 0) sg_sums[lane] = 0.0f;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (lane == 0) sg_sums[sg] = sq;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (sg == 0) {
-    const float all = simd_sum(sg_sums[lane]);
-    if (lane == 0) inv_rms[0] = metal::precise::rsqrt(all / float(width) + eps);
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (whole) {
-    for (int j = 0; j < 4; ++j) dst[j] = gain[j] * static_cast<bfloat>(v[j] * inv_rms[0]);
-  } else {
-    for (int j = 0; j < 4; ++j)
-      if (lo + j < width) dst[j] = gain[j] * static_cast<bfloat>(v[j] * inv_rms[0]);
-  }
+  tf_rms_row(src, gain, dst, eps, width, 0, t, sg, lane, sg_sums, inv_rms);
 }
 
 kernel void glm_rms(const device bfloat* x [[buffer(0)]], const device bfloat* w [[buffer(1)]],
