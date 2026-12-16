@@ -335,7 +335,7 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
             if r.status_code == 401:
                 return _out(check, False, "the engine wants a key this recipe does not give", t0)
             r.raise_for_status()
-            ids = [m.get("id") for m in r.json().get("data", [])]
+            ids = [m["id"] for m in _rows(r.json()) if isinstance(m.get("id"), str)]
             ok = c.model in ids
             return _out(check, ok, f"lists {', '.join(ids) or 'nothing'}" if not ok else f"{c.model} is listed", t0)
         if check == "context":
@@ -430,10 +430,17 @@ def _out(check: str, ok: bool, detail: str, t0: float, *, skipped: bool = False)
             "seconds": round(time.perf_counter() - t0, 2)}
 
 
+def _rows(models: object) -> list[dict]:
+    """The model rows of a /v1/models reply: none for `"data": null`, as an engine serving no model may answer."""
+
+    rows = models.get("data") if isinstance(models, dict) else None
+    return [m for m in rows if isinstance(m, dict)] if isinstance(rows, list) else []
+
+
 def _window(client: httpx.Client, base: str, c: Ctx, models: dict) -> int | None:
     """The window the engine serves ``c.model`` with: its /v1/models row, else what /tokenize says."""
 
-    row = next((m for m in models.get("data", []) if m.get("id") == c.model), {})
+    row = next((m for m in _rows(models) if m.get("id") == c.model), {})
     window = row.get("context_length") or row.get("max_model_len")
     if not window:
         t = client.post(base + "/tokenize", json={"model": c.model, "prompt": ""}, headers=_headers(c.key))
