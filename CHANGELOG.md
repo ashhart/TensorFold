@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: skip a Hive tick whose engine status is no JSON object (#9134)
+
 - app: refuse a cleared daily time when saving a bot routine (#9133)
 
 - app: colour diff lines starting with --- or +++ as changes (#9132)
