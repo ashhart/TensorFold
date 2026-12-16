@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_fill: guard empty pieces, thread errors, and CLI numeric bounds.
+
 - App: clear the preview error when a listed candidate is chosen.
 
 - App: show one delivery status on a sent message card.
