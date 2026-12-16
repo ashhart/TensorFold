@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
+
 
 
 - tools/startup_receipt: preserve interrupted status and exit 130 in main (#9094)
