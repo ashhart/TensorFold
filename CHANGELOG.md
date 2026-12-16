@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: leave the workspace label out of the thread recap's changed files (#9083)
+
 - thread runs: skip known facts in compaction memory proposals (#9123)
 
 - compute: keep the cluster runtime consistent across concurrent switches (#9122)
