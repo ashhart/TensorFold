@@ -20,8 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: let an IME composition keep Escape inside a dialog (#8752)
 
-- app: stop Controller capture after its prompt is cancelled (#8751)
-
 - app: round readiness ages before choosing their unit (#8747)
 
 - app: keep a configured provider's settings when discovery finds it again (#8746)
