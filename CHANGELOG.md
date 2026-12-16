@@ -12,10 +12,6 @@ FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. 
 
 - native: add hardware-first bit-exact auto-serve defaults planner
 
-- packaging: add cross-OS one-line installers and local-only verification suite
-
-FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. Thanks to @ThinkOffApp.
-
 - tools/bench_prose: guard HTTP/SSE JSON depth, URLs, response shapes, and atomic output writes
 
 - web: bound JSON depth in engine discovery responses
