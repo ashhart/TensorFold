@@ -59,6 +59,8 @@ python3 -m pip install -e ./python --no-build-isolation --no-deps
 python3 tests/test_suite.py
 ```
 
+Non-editable Python SDK installs do not search the current working directory for `libmlxtf.dylib`; set `MLX_TF_LIB=/path/to/libmlxtf.dylib` when loading a library outside the package tree.
+
 ---
 
 ## Usage
