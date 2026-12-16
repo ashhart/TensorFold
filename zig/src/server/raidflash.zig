@@ -22,36 +22,94 @@ const Allocator = std.mem.Allocator;
 pub const path = "/v1/raidflash/complete";
 const stripe_cap: u32 = 8192;
 
-/// Switcher users in flight (one per POST /v1/raidflash/complete): who shares the seats now.
-/// Each run joins (n_users = active, user_index = its arrival order among them) and leaves on exit.
-pub const Users = struct {
+/// Switcher seats: reparto justo de los lanes del engine entre los jobs de /v1/raidflash/complete en vuelo.
+/// Seats = seatsOf(srv) (--parallel). Busy = lo que ve el ledger del engine (requests.running + requests.waiting:
+/// todas las rutas, chat incluido). free = seats - max(granted por el switcher, busy del ledger).
+/// Los jobs en espera (claimants: held con granted == 0) se reparten free con occupancy.splitLanes.
+/// Sin seat libre -> espera en esta cola (como la del prefill) hasta que se libere uno o el cliente se vaya.
+pub const Seats = struct {
     pub const capacity = 64;
+    const Slot = struct { held: bool = false, granted: u32 = 0 };
+
     mutex: std.Io.Mutex = .init,
-    held: [capacity]bool = @splat(false),
-    active: u32 = 0,
+    slots: [capacity]Slot = @splat(.{}),
 
-    pub const Seat = struct { slot: usize, n_users: u32, user_index: u32 };
+    pub const Lease = struct { slot: usize, granted: u32, n_users: u32, user_index: u32 };
 
-    pub fn join(u: *Users, io: std.Io) Seat {
-        u.mutex.lockUncancelable(io);
-        defer u.mutex.unlock(io);
-        var slot: usize = 0;
-        while (slot < capacity and u.held[slot]) slot += 1;
-        if (slot >= capacity) slot = capacity - 1;
-        u.held[slot] = true;
-        u.active += 1;
-        return .{ .slot = slot, .n_users = u.active, .user_index = u.active - 1 };
+    /// Con el mutex tomado: reparte los seats libres entre los claimants (los que esperan, granted == 0).
+    /// null = a `me` le toca esperar (no hay seat libre o mi indice de claimant queda fuera del reparto).
+    fn grantLocked(s: *Seats, me: usize, parallel: u32, busy: u32, codo: u32) ?Lease {
+        if (me >= capacity or !s.slots[me].held or s.slots[me].granted != 0) return null;
+        var committed: u32 = 0;
+        for (s.slots) |x| committed += x.granted;
+        const occupied = @max(committed, busy);
+        const free: u32 = if (parallel > occupied) parallel - occupied else 0;
+        if (free == 0) return null;
+        var claimants: u32 = 0;
+        var my_index: u32 = 0;
+        var active: u32 = 0;
+        var my_active: u32 = 0;
+        for (s.slots, 0..) |x, i| {
+            if (!x.held) continue;
+            if (i == me) my_active = active;
+            active += 1;
+            if (x.granted == 0) {
+                if (i == me) my_index = claimants;
+                claimants += 1;
+            }
+        }
+        if (claimants == 0) return null;
+        const ks = occupancy.splitLanes(claimants, free, codo);
+        const mine: u32 = if (my_index < ks.len) ks[my_index] else 0;
+        if (mine == 0) return null;
+        s.slots[me].granted = mine;
+        return .{ .slot = me, .granted = mine, .n_users = active, .user_index = my_active };
     }
 
-    pub fn leave(u: *Users, io: std.Io, seat: Seat) void {
-        u.mutex.lockUncancelable(io);
-        defer u.mutex.unlock(io);
-        if (seat.slot < capacity) u.held[seat.slot] = false;
-        if (u.active > 0) u.active -= 1;
+    /// Toma lugar en la cola del switcher y espera hasta que haya seats para mi (cola como el prefill).
+    /// Sin disponibilidad (free == 0) duerme y reintenta; si el cliente se fue (gone), sale con Cancelled.
+    pub fn acquire(s: *Seats, srv: *Server, gone: Cancel) error{Cancelled}!Lease {
+        const io = srv.io;
+        const codo: u32 = occupancy.k_codo_packer;
+        while (true) {
+            s.mutex.lockUncancelable(io);
+            var slot: usize = 0;
+            while (slot < capacity and s.slots[slot].held) slot += 1;
+            if (slot < capacity) {
+                s.slots[slot] = .{ .held = true, .granted = 0 };
+                while (true) {
+                    const parallel = seatsOf(srv);
+                    const snap = srv.load.read();
+                    const busy: u32 = if (snap.requests) |q| q.running + q.waiting else 0;
+                    if (s.grantLocked(slot, parallel, busy, codo)) |lease| {
+                        s.mutex.unlock(io);
+                        return lease;
+                    }
+                    s.mutex.unlock(io);
+                    if (gone.check()) {
+                        s.mutex.lockUncancelable(io);
+                        s.slots[slot] = .{};
+                        s.mutex.unlock(io);
+                        return error.Cancelled;
+                    }
+                    io.sleep(.fromMilliseconds(50), .awake) catch {};
+                    s.mutex.lockUncancelable(io);
+                }
+            }
+            s.mutex.unlock(io);
+            if (gone.check()) return error.Cancelled;
+            io.sleep(.fromMilliseconds(50), .awake) catch {};
+        }
+    }
+
+    pub fn release(s: *Seats, io: std.Io, lease: Lease) void {
+        s.mutex.lockUncancelable(io);
+        s.slots[lease.slot] = .{};
+        s.mutex.unlock(io);
     }
 };
 
-pub var users: Users = .{};
+pub var seats: Seats = .{};
 
 pub fn isRoute(route: []const u8) bool {
     return std.mem.eql(u8, route, path) or std.mem.eql(u8, route, "/raidflash/complete");
@@ -358,14 +416,16 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     const causal = json.truthyField(rf, "causal") or json.truthyField(raw, "causal");
     const vote_field = rf.get("vote") orelse raw.get("vote");
     const vote = if (vote_field) |v| v.truthy() else std.ascii.eqlIgnoreCase(kind, "cot");
-    const seat = users.join(srv.io);
-    defer users.leave(srv.io, seat);
-    const parallel = seatsOf(srv);
     const stripe = clampU32(intOr(rf, "stripe_tokens", intOr(raw, "max_tokens", 256)), 1, stripe_cap);
     const k_ask = intOr(rf, "k", intOr(raw, "k", 0));
-    const k_explicit: ?u32 = if (k_ask > 0) clampU32(k_ask, 1, parallel) else null;
     const sections = try sectionsOf(a, rf, raw);
-    const decision = decideOf(kind, sections, prefixBytes(document.len), stripe, causal, vote, parallel, k_explicit, seat.n_users, seat.user_index);
+    // Switcher: cola + reparto justo. Espera hasta que haya seats libres (ledger: running+waiting de todos
+    // los usuarios, chat incluido) y se queda con el share que le toca entre los claimants.
+    const lease = try seats.acquire(srv, gone);
+    defer seats.release(srv.io, lease);
+    const mine = lease.granted;
+    const k_explicit: ?u32 = if (k_ask > 0) clampU32(k_ask, 1, mine) else null;
+    const decision = decideOf(kind, sections, prefixBytes(document.len), stripe, causal, vote, mine, k_explicit, 1, 0);
     var live = sections;
     if (decision.raid and live.len < 2) {
         const n = @min(@max(decision.k, 2), occupancy.parteN.len);
@@ -424,7 +484,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     }
     const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
     const nixl = json.truthyField(rf, "nixl") or json.truthyField(raw, "nixl");
-    return finish(srv, a, raw, decision, kind, live, seed, sisters, merged, judged, t0, skip_seed, nixl, seat.n_users, seat.user_index);
+    return finish(srv, a, raw, decision, kind, live, seed, sisters, merged, judged, t0, skip_seed, nixl, lease.n_users, lease.user_index);
 }
 
 fn finish(
