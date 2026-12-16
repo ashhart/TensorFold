@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: keep a blank suite system message as none.
+
 - app: split multi-file patch diffs only for unambiguous paths.
 
 - fix(vulkan_tf): keep split characters whole in streamed thought text.
