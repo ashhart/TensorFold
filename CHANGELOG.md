@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Keep corrupt comparison metadata from blocking cleanup
+
 - server: add zero-config multi-model auto-router and LRU eviction policy
 
 - Validate cached copy file hashes before reuse
