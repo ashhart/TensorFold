@@ -28,6 +28,14 @@ export function settleThreadExecution(pending: Promise<void>, input: ThreadSettl
   let { provider, providerAccountId } = activeRoute
   const { aborters, sshManager, emitToRenderer, persistThreads, patchJob, settleThreadRunJob, effectiveContextLimit } = deps
   const { addThreadNotice, timelineErrorSince, markRouteErrorRecovered, markUndrainedCues, injectThreadRouteHandoff, availableModelsFromProviderError, compactThreadJournalTail, reviewViewedSkills, proposePostRunMemory } = support
+  // A route that throws before the agent loop starts leaves no error item, so the run would settle as completed.
+  const reportRunError = (error: unknown) => {
+    const message = String((error as any)?.message ?? error)
+    if (!controller.signal.aborted && !timelineErrorSince(thread, runTimelineStart)) {
+      emit({ runId, threadId: thread.id, type: 'item_add', item: { id: randomUUID(), kind: 'error', text: message, createdAt: Date.now() } })
+    }
+    emitToRenderer({ runId, threadId: thread.id, type: 'error', message })
+  }
   void pending
     .catch(async (err) => {
       const liveModels = availableModelsFromProviderError(err)
@@ -56,7 +64,7 @@ export function settleThreadExecution(pending: Promise<void>, input: ThreadSettl
         try {
           await runWithRoute(activeRoute, fallbackModel)
         } catch (retryErr) {
-          emitToRenderer({ runId, threadId: thread.id, type: 'error', message: String((retryErr as any)?.message ?? retryErr) })
+          reportRunError(retryErr)
         }
         return
       }
@@ -111,14 +119,14 @@ export function settleThreadExecution(pending: Promise<void>, input: ThreadSettl
           try {
             await runWithRoute(activeRoute)
           } catch (retryErr) {
-            emitToRenderer({ runId, threadId: thread.id, type: 'error', message: String((retryErr as any)?.message ?? retryErr) })
+            reportRunError(retryErr)
           }
           return
         }
-        emitToRenderer({ runId, threadId: thread.id, type: 'error', message: String(err?.message ?? err) })
+        reportRunError(err)
       } catch (recoveryErr) {
         // Recovery setup itself failed — surface the original error plus the recovery failure.
-        emitToRenderer({ runId, threadId: thread.id, type: 'error', message: String((recoveryErr as any)?.message ?? recoveryErr) })
+        reportRunError(recoveryErr)
       }
     })
     .finally(() => {
