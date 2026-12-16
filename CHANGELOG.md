@@ -4,13 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: hide embeddinggemma and numbered embed models from chat models.
+
 - App: refuse binary attachments whose MIME type starts like a text type.
 
 - Desktop app prices single-stream (`--parallel 1`) Qwen memory floor when the automatic multi-stream estimate exceeds the app budget, fixing #8452. Thanks to @jamesadcock.
 
 - fix(tools): harden rank-group assembly and verification checks in perf_receipt_multi (#9224)
-
-
 
 - fix(tools): guard SSE null error, malformed payloads, and pack schema in bench_suite (#9220)
 
@@ -31,17 +31,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Infer update artifact architecture from its basename (#9208)
 
 - web: AMD GPU temperature reads the hotspot, not the edge sensor (#9207)
-- cluster-node: remove the engine token when a native start fails early (#9216)
-
-- cluster-node: let a timed-out native stop be retried (#9215)
-
-- workspace: refuse Git pathspec magic in selected workspace paths (#9214)
 
 - whatsapp: ingest text from disappearing-message chats (#9206)
 
 - web: escape every < in the JSON embedded in Bench reports (#9205)
-
-
 
 - tools/pipeline/pipe_receipt: isolate remote base64 stream and reject empty tokens (#9016)
 
@@ -50,12 +43,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - commands: require the operator role to dismiss a suggestion (#9218)
 
 - provider: require the operator role to discover oMLX (#9217)
-
-- cluster-node: remove the engine token when a native start fails early (#9216)
-
-- cluster-node: let a timed-out native stop be retried (#9215)
-
-- workspace: refuse Git pathspec magic in selected workspace paths (#9214)
 
 - visualize: leave null grid slots to the automatic layout (#9204)
 
@@ -167,8 +154,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools/bench_profile_qualify: fail closed on JSON null receipt files (#9147)
 
-
-
 - tools/boxq/ek_stream: guard malformed types, huge ints, and bool timestamps in row_errors (#9141)
 
 - tools/bench_image_session: handle compact SSE DONE and null error/choices fields (#9140)
@@ -215,15 +200,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
 
-
-
 - tools/startup_receipt: preserve interrupted status and exit 130 in main (#9094)
-
-
-
-
-
-
 
 - fix(vulkan_tf): read 32-bit BMP bitfield pixels as opaque without an alpha mask (#9084)
 
@@ -257,8 +234,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - phone: accept only fc00::/7 IPv6 for iOS Wi-Fi endpoints (#9110)
 
-
-
 - agent: drop the bracketed trunk 0 from international phone numbers (#9105)
 
 - agent: do not read a BEL that ends an OSC sequence as a terminal bell (#9104)
@@ -279,8 +254,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: label a run of patches as patches, not as its first file (#9082)
 
-
-
 - mlx_tf: guard vision tensor alignment and bf16 upload byte overflow (#9078)
 
 - mlx_tf: validate dense TFQ per-rowblock metas before sizing their tables (#9077)
@@ -296,8 +269,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Added standalone certified symmetric INT8 QSA contract module and host tests.
 
 - Added opt-in lossless host vision embedding LRU cache foundation.
-
-
 
 - app: leave reservation notes out of room ticket evidence counts (#8976)
 
@@ -335,10 +306,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - shared: United States, Belize and Brazil Spanish select es-419 (#9074)
 
-
-
-
-
 - app: show release-note labels ending in a colon as section titles (#9068)
 
 - app: keep leading decimals in Command Centre brief lines (#9067)
@@ -358,8 +325,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: label the chat summary quick action as Summarize (#9069)
 
 - app: restore a thread's title when the host refuses the rename (#9044)
-
-
 
 - tools/bench_trace_slo: reject boolean/non-numeric elapsed and non-finite ttft_ms (#9039)
 
@@ -410,10 +375,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - tools/exl3_quant/budget: scale bit-budget tolerance to total model bits (#9015)
 
 - tools/replay_request: handle null tool_calls and CRLF SSE streams (#9017)
-
-
-
-
 
 - web: answer a Myelin Hive body it cannot read with a refusal (#9009)
 
