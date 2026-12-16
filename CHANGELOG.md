@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: turn Telegram remote access off without saving draft edits.
+
 - app: report a failed Slack export read in Settings.
 
 - web: refuse Myelin Hive publish and activate when the engine gives no answer.
