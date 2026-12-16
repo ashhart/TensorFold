@@ -6,6 +6,7 @@ import { parseAnnotations, serializeAnnotations, togglePinnedDone, unpinMessage 
 import { Icon } from '../../lib/icons'
 import type { Thread } from '../../lib/types'
 import { PanelSection } from './primitives'
+import { revealConversationItem } from '../search/search-events'
 
 // Pinned messages (VST-040): the user marks key turns; this lists them with a done toggle
 // and scroll-to. Persisted in the serialized thread.annotations blob.
@@ -31,7 +32,7 @@ export function PinsSection({ thread }: { thread: Thread }) {
               <button onClick={() => persist(togglePinnedDone(annotations, pin.itemId))} className={clsx('flex h-4 w-4 shrink-0 items-center justify-center rounded border', pin.done ? 'border-positive bg-positive/10 text-positive' : 'border-line text-transparent')} title={pin.done ? tx("Done") : tx("Mark done")}>
                 <Icon name="check" size={11} />
               </button>
-              <button onClick={() => { setView({ name: 'thread', id: thread.id }); requestAnimationFrame(() => document.getElementById(`ti-${pin.itemId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })) }} className={clsx('min-w-0 flex-1 truncate text-left', pin.done ? 'text-ink-4 line-through' : 'text-ink-2 hover:text-ink')}>
+              <button onClick={() => { setView({ name: 'thread', id: thread.id }); revealConversationItem({ threadId: thread.id, itemId: pin.itemId }) }} className={clsx('min-w-0 flex-1 truncate text-left', pin.done ? 'text-ink-4 line-through' : 'text-ink-2 hover:text-ink')}>
                 {pin.label || label(pin.itemId)}
               </button>
               <button onClick={() => persist(unpinMessage(annotations, pin.itemId))} className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-ink-4 transition-colors hover:bg-ink-5 hover:text-ink group-hover:flex" title={tx("Unpin")} aria-label={tx("Unpin")}>
