@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - release: refuse a smoke-tested archive that lacks a legal file (#9160)
 
-- tools/release/standalone: default zero ZIP Unix mode instead of chmod 000 (#9093)
-
-- tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
-
 - tools: validate quality_receipt prompt packs and bound needle fitting.
 
 
