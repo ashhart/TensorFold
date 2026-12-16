@@ -259,6 +259,7 @@ pub fn Gpu(comptime C: type) type {
             try b.enter();
             if (out.buffer.d != b.driver or y.buffer.d != b.driver) return error.Qwen4DeviceContext;
             const copy = try packedCopy(C.abi.Memcpy2D, out, col, y);
+            if (g.copy_cols != null) return g.copyCols(out, col, y);
             try b.driver.check(b.driver.api.cuMemcpy2DAsync_v2(&copy, b.stream.handle), "qwen4 projection pack");
         }
         /// Group two compatible EXL3 projections. A refusal queues no work.
