@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rejected zero-sized DFlash2 drafter buffer allocations cleanly in `vulkan_tf`.
+
 - **DeepSeek-V4.1 Metal SSD macro-prefill contract:** Add opt-in layer-major SSD prompt planner and bit-exact host oracle.
 
 - Hardened `mlx_tf` and `vulkan_tf` HTTP servers to refuse non-`data:` chat image sources.
