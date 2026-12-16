@@ -5,6 +5,7 @@ const tok_mod = @import("tokenizer.zig");
 const Tokenizer = tok_mod.Tokenizer;
 const ChatStyle = tok_mod.ChatStyle;
 const ChatMessage = Tokenizer.ChatMessage;
+const DeepSeekSystem = @import("tokenizer_chat.zig").DeepSeekSystem;
 
 test "tokenizer ws/chat: WsRuns handles pos >= text.len, token ID 0, and exact longest-run parity" {
     var runs = ws.WsRuns{};
@@ -111,6 +112,7 @@ test "tokenizer ws/chat: formatChatStyleMessages and formatChatMessages pre-size
         .{ .role = "system", .content = "You are concise." },
         .{ .role = "user", .content = big },
         .{ .role = "assistant", .content = big },
+        .{ .role = "system", .content = big },
         .{ .role = "user", .content = "Summarize." },
     };
 
@@ -119,7 +121,9 @@ test "tokenizer ws/chat: formatChatStyleMessages and formatChatMessages pre-size
         var tok: Tokenizer = undefined;
         tok.chat_style = style;
         tok.has_think_token = true;
-        for ([_]bool{ false, true }) |think| {
+        for (0..6) |i| {
+            const think = i % 2 == 1;
+            tok.deepseek_system = std.enums.values(DeepSeekSystem)[i / 2];
             var counting = std.testing.FailingAllocator.init(a, .{});
             const out = try tok.formatChatStyleMessages(counting.allocator(), &msgs, true, think);
             defer counting.allocator().free(out);
@@ -133,4 +137,103 @@ test "tokenizer ws/chat: formatChatStyleMessages and formatChatMessages pre-size
     defer counting2.allocator().free(out2);
     try std.testing.expectEqual(@as(usize, 1), counting2.alloc_index);
     try std.testing.expect(std.mem.endsWith(u8, out2, "<|im_start|>assistant\n<think>\n\n</think>\n\n"));
+}
+
+const ds_bos = "<\xEF\xBD\x9Cbegin\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>";
+const ds_eos = "<\xEF\xBD\x9Cend\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>";
+const ds_user = "<\xEF\xBD\x9CUser\xEF\xBD\x9C>";
+const ds_asst = "<\xEF\xBD\x9CAssistant\xEF\xBD\x9C>";
+const ds_tokenizer = "{\"pre_tokenizer\":{\"type\":\"ByteLevel\"},\"model\":{\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[]}," ++
+    "\"added_tokens\":[{\"id\":1,\"content\":\"" ++ ds_bos ++ "\",\"special\":true},{\"id\":2,\"content\":\"" ++ ds_eos ++
+    "\",\"special\":true},{\"id\":3,\"content\":\"" ++ ds_user ++ "\"},{\"id\":4,\"content\":\"" ++ ds_asst ++ "\"}]}";
+// System handling as the DeepSeek-V3 and R1 templates write it: every system message, joined by a blank line.
+const full_template = "{%- for message in messages %}{%- if message['role'] == 'system' %}{%- if ns.is_first_sp %}" ++
+    "{% set ns.system_prompt = ns.system_prompt + message['content'] %}{% set ns.is_first_sp = false %}{%- else %}" ++
+    "{% set ns.system_prompt = ns.system_prompt + '\\n\\n' + message['content'] %}{%- endif %}{%- endif %}{%- endfor %}" ++
+    "{{ bos_token }}{{ ns.system_prompt }}";
+// System handling as the R1 distill templates write it: each system message replaces the one before it.
+const distill_template = "{%- for message in messages %}{%- if message['role'] == 'system' %}" ++
+    "{% set ns.system_prompt = message['content'] %}{%- endif %}{%- endfor %}{{bos_token}}{{ns.system_prompt}}";
+// System handling as older DeepSeek templates write it: each system message in place, then a blank line.
+const inline_template = "{{ bos_token }}{% for message in messages %}{% if message['role'] == 'user' %}" ++
+    "{{ '" ++ ds_user ++ "' + message['content'] }}{% elif message['role'] == 'system' %}{{ message['content'] + '\\n\\n' }}" ++
+    "{% endif %}{% endfor %}";
+
+fn loadDeepSeek(a: std.mem.Allocator, config_template: ?[]const u8, jinja: ?[]const u8) !Tokenizer {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer.json", .data = ds_tokenizer });
+    if (config_template) |t| {
+        const escaped = try std.mem.replaceOwned(u8, a, t, "\\", "\\\\");
+        defer a.free(escaped);
+        const body = try std.mem.concat(a, u8, &.{ "{\"add_bos_token\":true,\"chat_template\":\"", escaped, "\"}" });
+        defer a.free(body);
+        try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer_config.json", .data = body });
+    }
+    if (jinja) |t| try tmp.dir.writeFile(io, .{ .sub_path = "chat_template.jinja", .data = t });
+    return Tokenizer.load(a, dir);
+}
+
+const DsCase = struct { msgs: []const ChatMessage, gen: bool, full: []const u8, distill: []const u8, inline_: []const u8 };
+const ds_cases = [_]DsCase{
+    .{ .msgs = &.{ .{ .role = "system", .content = "A" }, .{ .role = "system", .content = "B" }, .{ .role = "user", .content = "Q" } }, .gen = false, .full = ds_bos ++ "A\n\nB" ++ ds_user ++ "Q", .distill = ds_bos ++ "B" ++ ds_user ++ "Q", .inline_ = ds_bos ++ "A\n\nB\n\n" ++ ds_user ++ "Q" },
+    .{ .msgs = &.{
+        .{ .role = "system", .content = "Be brief." },
+        .{ .role = "user", .content = "Hi" },
+        .{ .role = "assistant", .content = "Hello" },
+        .{ .role = "system", .content = "Use English." },
+        .{ .role = "user", .content = "Bye" },
+    }, .gen = true, .full = ds_bos ++ "Be brief.\n\nUse English." ++ ds_user ++ "Hi" ++ ds_asst ++ "Hello" ++ ds_eos ++ ds_user ++ "Bye" ++ ds_asst, .distill = ds_bos ++ "Use English." ++ ds_user ++ "Hi" ++ ds_asst ++ "Hello" ++ ds_eos ++ ds_user ++ "Bye" ++ ds_asst, .inline_ = ds_bos ++ "Be brief.\n\n" ++ ds_user ++ "Hi" ++ ds_asst ++ "Hello" ++ ds_eos ++ "Use English.\n\n" ++ ds_user ++ "Bye" ++ ds_asst },
+    .{ .msgs = &.{ .{ .role = "system", .content = "" }, .{ .role = "system", .content = "B" }, .{ .role = "user", .content = "Q" } }, .gen = true, .full = ds_bos ++ "\n\nB" ++ ds_user ++ "Q" ++ ds_asst, .distill = ds_bos ++ "B" ++ ds_user ++ "Q" ++ ds_asst, .inline_ = ds_bos ++ "\n\nB\n\n" ++ ds_user ++ "Q" ++ ds_asst },
+    .{ .msgs = &.{ .{ .role = "system", .content = "A" }, .{ .role = "user", .content = "Q" }, .{ .role = "system", .content = "" } }, .gen = true, .full = ds_bos ++ "A\n\n" ++ ds_user ++ "Q" ++ ds_asst, .distill = ds_bos ++ ds_user ++ "Q" ++ ds_asst, .inline_ = ds_bos ++ "A\n\n" ++ ds_user ++ "Q\n\n" ++ ds_asst },
+    .{ .msgs = &.{ .{ .role = "system", .content = "Be brief." }, .{ .role = "user", .content = "Hi" } }, .gen = true, .full = ds_bos ++ "Be brief." ++ ds_user ++ "Hi" ++ ds_asst, .distill = ds_bos ++ "Be brief." ++ ds_user ++ "Hi" ++ ds_asst, .inline_ = ds_bos ++ "Be brief.\n\n" ++ ds_user ++ "Hi" ++ ds_asst },
+    .{ .msgs = &.{.{ .role = "user", .content = "Hi" }}, .gen = false, .full = ds_bos ++ ds_user ++ "Hi", .distill = ds_bos ++ ds_user ++ "Hi", .inline_ = ds_bos ++ ds_user ++ "Hi" },
+};
+
+fn expectDeepSeek(tok: *const Tokenizer, policy: DeepSeekSystem) !void {
+    const a = std.testing.allocator;
+    try std.testing.expectEqual(ChatStyle.deepseek, tok.chat_style);
+    try std.testing.expectEqual(policy, tok.deepseek_system);
+    for (ds_cases) |c| {
+        const out = try tok.formatChatStyleMessages(a, c.msgs, c.gen, false);
+        defer a.free(out);
+        try std.testing.expectEqualStrings(switch (policy) {
+            .join => c.full,
+            .last => c.distill,
+            .in_place => c.inline_,
+        }, out);
+    }
+}
+
+test "tokenizer ws/chat: DeepSeek V3/R1 templates join every system message right after BOS" {
+    const a = std.testing.allocator;
+    var tok = try loadDeepSeek(a, full_template, null);
+    defer tok.deinit();
+    try expectDeepSeek(&tok, .join);
+    var jinja = try loadDeepSeek(a, distill_template, full_template);
+    defer jinja.deinit();
+    try expectDeepSeek(&jinja, .join);
+}
+
+test "tokenizer ws/chat: DeepSeek R1 distill templates keep only the last system message" {
+    const a = std.testing.allocator;
+    var tok = try loadDeepSeek(a, distill_template, null);
+    defer tok.deinit();
+    try expectDeepSeek(&tok, .last);
+    var jinja = try loadDeepSeek(a, full_template, distill_template);
+    defer jinja.deinit();
+    try expectDeepSeek(&jinja, .last);
+}
+
+test "tokenizer ws/chat: DeepSeek templates that write system messages in place, or no template, render as before" {
+    const a = std.testing.allocator;
+    var tok = try loadDeepSeek(a, inline_template, null);
+    defer tok.deinit();
+    try expectDeepSeek(&tok, .in_place);
+    var bare = try loadDeepSeek(a, null, null);
+    defer bare.deinit();
+    try expectDeepSeek(&bare, .in_place);
 }
