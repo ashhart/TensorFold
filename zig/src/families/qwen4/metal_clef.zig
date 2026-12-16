@@ -12,7 +12,12 @@ pub fn check(c: *const Config) !void {
     if (c.layers != 40 or c.hidden != 2048 or c.streams != 4 or c.lowrank != 256 or
         c.top_k != 8 or c.experts != 256 or c.intermediate != 512 or c.quant.mode != .bf16 or
         c.ple_count != 1 or !c.ple[1] or c.ple_dim != 2048 or c.ple_conv != 4 or c.ngram != 3 or
-        c.eps != 1e-6) return error.Clef2IncompatibleBackbone;
+        c.eps != 1e-6 or c.norm_weights != .hf_gamma or c.vocab != 248320) return error.Clef2IncompatibleBackbone;
+    if (c.heads != 16 or c.kv_heads != 2 or c.head_dim != 256 or c.rotary != 64 or
+        c.theta != 10000000) return error.Clef2IncompatibleBackbone;
+    if (c.index_heads != 4 or c.index_dim != 128 or c.index_ratio != 4 or
+        c.index_budget != 2048) return error.Clef2IncompatibleBackbone;
+    if (c.ple_eos != 248044 or c.ngram_heads != 8 or c.ngram_parts != 128) return error.Clef2IncompatibleBackbone;
     for (c.kinds[0..c.layers], 0..) |kind, i| {
         if ((kind == .indexed_attention) != (i % 4 == 3)) return error.Clef2IncompatibleBackbone;
     }
@@ -229,6 +234,17 @@ test "Clef-2 Metal locks carry kernels to the expected hidden, lexical and exper
     var c = try cfg.parse(std.testing.allocator, @embedFile("fixtures/ultra-pinned.json"), &problem);
     defer c.deinit();
     try check(&c);
+    inline for (.{ "vocab", "heads", "kv_heads", "head_dim", "rotary", "index_heads", "index_dim", "index_ratio", "index_budget", "ple_eos", "ngram_heads", "ngram_parts" }) |field| {
+        @field(c, field) += 1;
+        try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
+        @field(c, field) -= 1;
+    }
+    c.theta = 1000000;
+    try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
+    c.theta = 10000000;
+    c.norm_weights = .scale;
+    try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
+    c.norm_weights = .hf_gamma;
     c.kinds[0] = .indexed_attention;
     try std.testing.expectError(error.Clef2IncompatibleBackbone, check(&c));
     c.kinds[0] = .linear_attention;
