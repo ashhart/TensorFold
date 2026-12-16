@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: cap partial KV prefix match and prefer exact ties (#8742)
+
 
 
 
