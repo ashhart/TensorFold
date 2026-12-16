@@ -173,3 +173,24 @@ def test_hive_daemon_stops_when_settings_turn_hive_off(home, monkeypatch) -> Non
     assert events[-2:] == ["start", "wake"]
     assert local.post("/api/myelin/hive/config", json={"auto_pull": False}).status_code == 200
     assert events[-1] == "stop"
+
+
+def test_guest_cannot_retarget_engine_while_hive_is_on(home, monkeypatch) -> None:
+    app = create_app(settings=Settings(engine_url="http://127.0.0.1:18080", myelin_hive=True), token=None)
+    hive = app.state.myelin_hive
+    monkeypatch.setattr(hive._daemon, "start", lambda: None)
+    monkeypatch.setattr(hive._daemon, "wake", lambda: None)
+    monkeypatch.setattr(hive._daemon, "stop", lambda: None)
+
+    guest = TestClient(app, client=("203.0.113.20", 50000))
+    assert guest.put(
+        "/api/settings",
+        json={"engine_url": "http://203.0.113.9:8080", "remote": True},
+    ).status_code == 403
+    assert guest.put("/api/settings", json={"api_key": "attacker-key"}).status_code == 403
+
+    local = TestClient(app, **LOCAL)
+    assert local.put(
+        "/api/settings",
+        json={"engine_url": "http://203.0.113.9:8080", "remote": True},
+    ).status_code == 200
