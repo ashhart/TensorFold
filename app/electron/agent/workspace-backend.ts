@@ -349,7 +349,7 @@ export class SshBackend implements WorkspaceBackend {
   }
 
   async readdir(absPath: string): Promise<WorkspaceFileEntry[]> {
-    await this.assertContained(absPath)
+    await this.assertContained(absPath, 'read')
     const sftp = await this.getSftp()
     const entries = await sftp.readdir(absPath)
     return entries.map((e) => ({
@@ -361,7 +361,11 @@ export class SshBackend implements WorkspaceBackend {
   }
 
   async stat(absPath: string): Promise<WorkspaceStat> {
-    await this.assertContained(absPath)
+    await this.assertContained(absPath, 'read')
+    return this.statContained(absPath)
+  }
+
+  private async statContained(absPath: string): Promise<WorkspaceStat> {
     const sftp = await this.getSftp()
     const s = await sftp.stat(absPath)
     return { isDirectory: s.isDirectory, isFile: s.isFile, size: s.size, mtimeMs: s.mtime * 1000 }
@@ -386,8 +390,9 @@ export class SshBackend implements WorkspaceBackend {
     if (res.code !== 0) throw new Error(res.stderr || `rm -rf failed for ${absPath}`)
   }
 
+  // As in the local backend, exists() skips the read policy, so the ifExists guard still sees a .env file.
   async exists(absPath: string) {
-    try { await this.stat(absPath); return true } catch { return false }
+    try { await this.assertContained(absPath); await this.statContained(absPath); return true } catch { return false }
   }
 
   async exec(command: string, options: WorkspaceExecOptions = {}): Promise<WorkspaceExecResult> {
