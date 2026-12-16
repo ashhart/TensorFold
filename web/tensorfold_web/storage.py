@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -68,8 +69,13 @@ def clean(conf: Path, kind: str, older_than_days: float | None, *, dry_run: bool
     k = BY_ID.get(kind)
     if k is None:
         raise ValueError(f"unknown kind {kind!r}; one of {', '.join(BY_ID)}")
-    if older_than_days is not None and older_than_days <= 0:
-        raise ValueError("older_than_days must be above 0, or null for everything")
+    if older_than_days is not None:
+        try:
+            valid = older_than_days > 0 and math.isfinite(older_than_days * DAY)
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise ValueError("older_than_days must be positive and finite in seconds, or null for everything")
     cutoff = None if older_than_days is None else (time.time() if now is None else now) - older_than_days * DAY
     p = conf / k.file
     if not p.exists():
