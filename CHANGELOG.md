@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: apply the selected account only to the active provider (#8881)
+
 - main: settle a cluster setup receipt cancelled at its start write (#8880)
 
 - main: refuse a restore that overfills managed attachments (#8879)
