@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
+
 
 
 - tools/bench_agent_compare: guard truncated token_exact and huge int seconds (#9089)
