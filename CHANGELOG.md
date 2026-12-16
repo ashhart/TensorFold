@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a plain /approve answers the newest approval in its thread (#8940)
+
 - app: llama.cpp and Gemini context overflows compact instead of failing (#8939)
 
 - fix(mlx_tf): refuse roofline flags the warmup and decode timing cannot hold (#8911)
