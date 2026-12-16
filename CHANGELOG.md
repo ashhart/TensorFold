@@ -37,6 +37,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - web: fleet test fails a check when a peer answers JSON that is not an object (#9210)
 
 - Check the effective ignore-scripts setting in npmrc (#9209)
+- commands: require the operator role to dismiss a suggestion (#9218)
+
+- provider: require the operator role to discover oMLX (#9217)
+
+- cluster-node: remove the engine token when a native start fails early (#9216)
+
+- cluster-node: let a timed-out native stop be retried (#9215)
+
+- workspace: refuse Git pathspec magic in selected workspace paths (#9214)
 
 - Infer update artifact architecture from its basename (#9208)
 
@@ -47,6 +56,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - web: escape every < in the JSON embedded in Bench reports (#9205)
 
 - tools/pipeline/pipe_receipt: isolate remote base64 stream and reject empty tokens (#9016)
+
+
+- web: AMD GPU temperature reads the hotspot, not the edge sensor (#9207)
 
 - deepseek_v41: DREM draft-row masking contract, opt-in and off by default (Refs #7504) (#9004)
 
