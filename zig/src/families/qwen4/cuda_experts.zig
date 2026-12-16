@@ -92,7 +92,7 @@ pub fn Experts(comptime C: type) type {
             errdefer tables.deinit();
             var kernels = try T.Kernels.load(d);
             errdefer kernels.unload();
-            var out: Self = .{ .a = a, .tables = tables, .kernels = kernels, .route = try g.activation.?.module.function("q4_route"), .mix = try g.activation.?.module.function("q4_mix") };
+            var out: Self = .{ .a = a, .tables = tables, .kernels = kernels, .route = try g.activation.?.module.function("q4_route_ranked"), .mix = try g.activation.?.module.function("q4_mix") };
             errdefer out.dropLayers();
             try out.layers.ensureTotalCapacity(a, g.c.layers);
             for (0..g.c.layers) |i| {
