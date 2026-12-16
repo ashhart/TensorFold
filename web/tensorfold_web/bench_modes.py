@@ -376,7 +376,7 @@ class BenchModes:
                     run["notes"].append(f"{prompt['id']}: the model reasoned although thinking was turned off")
                 if draft:
                     first = rep
-                cached = (rep.usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+                cached = r["m"]["cached_tokens"] or 0
                 note = ("some drafts-off replies read their prompt from the cache the drafts-on request left: their "
                         "first token and prefill are not comparable with drafts on (speeds still are)")
                 if not draft and cached > 0 and note not in run["notes"]:
