@@ -21,6 +21,10 @@ pub fn runWave(
         if (lists.len != n) return error.InvalidBatchSize;
     }
     for (specs) |spec| if (spec.delta_tokens.len >= self.max_suffix) return error.StreamKvBudgetExceeded;
+    // No shared prefix and an empty delta leave no logits for a first token: refuse instead of emitting token 0.
+    if (shared_prefix.len == 0) {
+        for (specs) |spec| if (spec.max_tokens > 0 and spec.delta_tokens.len == 0) return error.EmptyPrompt;
+    }
     const m = self.m;
 
     var state = try host.State.init(self.a, n);
@@ -138,4 +142,59 @@ pub fn runWave(
     }
     stats.decode_ms = self.timeMs() - t3;
     return stats;
+}
+
+test "stream wave: an empty shared prefix with an empty delta refuses before any reset or token" {
+    const Model = struct {
+        const Config = struct {
+            fn isEos(_: @This(), _: u32) bool {
+                return false;
+            }
+        };
+        c: Config = .{},
+        pos: u32 = 0,
+        max_rows: u32 = 16,
+        resets: usize = 0,
+        fn reset(self: *@This()) !void {
+            self.resets += 1;
+        }
+        fn prefill(self: *@This(), tokens: []const u32) !u32 {
+            self.pos = @intCast(tokens.len);
+            return 5;
+        }
+        fn sampleLogits(_: *@This(), _: samp_mod.SamplingParams, _: *samp_mod.Rng, _: ?*anyopaque) !u32 {
+            return 7;
+        }
+    };
+    const Engine = struct {
+        a: std.mem.Allocator,
+        m: *Model,
+        capacity_streams: usize = 2,
+        max_suffix: u32 = 8,
+        fn timeMs(_: *const @This()) f64 {
+            return 0;
+        }
+        fn forkGdnState(_: *@This(), _: usize) !void {}
+        fn prefillStreamDelta(_: *@This(), _: usize, _: u32, _: []const u32, _: samp_mod.SamplingParams, _: *samp_mod.Rng) !u32 {
+            return 6;
+        }
+        fn forwardBatch(_: *@This(), _: u32, _: []const u32, _: []const u32, _: []const u32) !void {}
+        fn sampleRow(_: *@This(), _: usize, _: samp_mod.SamplingParams, _: *samp_mod.Rng) !u32 {
+            return 6;
+        }
+    };
+    const a = std.testing.allocator;
+    var model: Model = .{};
+    var eng = Engine{ .a = a, .m = &model };
+    var outs: [2]std.ArrayList(u32) = .{ .empty, .empty };
+    defer for (&outs) |*o| o.deinit(a);
+    var specs = [_]StreamSpec{ .{ .delta_tokens = &.{3}, .max_tokens = 2 }, .{ .delta_tokens = &.{}, .max_tokens = 2 } };
+    try std.testing.expectError(error.EmptyPrompt, runWave(&eng, &.{}, &specs, &outs, a, null, null));
+    try std.testing.expectEqual(@as(usize, 0), model.resets);
+    try std.testing.expectEqual(@as(usize, 0), outs[1].items.len);
+    specs[1].max_tokens = 0;
+    var stats = try runWave(&eng, &.{}, &specs, &outs, a, null, null);
+    defer stats.deinit(a);
+    try std.testing.expectEqualSlices(u32, &.{ 6, 6 }, outs[0].items);
+    try std.testing.expectEqual(@as(usize, 0), outs[1].items.len);
 }
