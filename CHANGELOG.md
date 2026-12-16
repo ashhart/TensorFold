@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA warm-turn handling fix (Fixes #6628):** Fixes GLM CUDA warm-turn snapshot/cache reuse with host snapshot regression coverage.
+
 - **Opt-in guarded async PLE staging ring (`zig/src/core/fsr/ple_stage.zig`):** Adds a default-off, unwired two-slot async PLE staging ring with generation tickets, single-borrower wakeup guards, public capability parity, and pre-open refusal.
 
 - Add opt-in bit-exact Metal batched DFlash2 verification scaffolding (`TF_METAL_BATCHED_DFLASH2_VERIFY`, default off, explicit `RowMeta` wire layout, strict startup refusal while unwired).
