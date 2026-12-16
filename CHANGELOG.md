@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Validated GGUF config parameters before allocation in `vulkan_tf`.
+
 - Fixed stale prefix-cache slot invalidation in `vulkan_tf`.
 
 - Rolled back partially created drafter pipeline resources on `vulkan_tf` init failure.
