@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: stop outbound webhook retries when the endpoint changes (#9035)
+
 - app: rank only searchable threads in the session index (#9034)
 
 - app: cancel a Kokoro download whose partial file cannot be created (#9033)
