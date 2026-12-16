@@ -1,6 +1,7 @@
 //! The engine a server drives (`Engine`), and `LaneHost`: the lane core served on one thread, rounds left to it.
 const std = @import("std");
 const lanes = @import("lanes");
+pub const occupancy = lanes.occupancy;
 const Allocator = std.mem.Allocator;
 pub const profile = @import("profile");
 /// Memory-paced reads share the prompt cache's module owner.

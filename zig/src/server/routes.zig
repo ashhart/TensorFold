@@ -208,6 +208,7 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/oecp/capabilities")) return oecp.capabilities(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/oecp/stats")) return oecp.stats(srv, conn, a);
     if (route.len == 0 or std.mem.eql(u8, route, "/health")) return status.health(srv, conn, a) catch {};
+    if (@import("raidflash.zig").isHealthRoute(route)) return @import("raidflash.zig").health(srv, conn, a);
     if (videos.looksLike(conn.path)) {
         if (videos.path(conn.path)) |node| return videos.get(srv, conn, a, node);
         return videos.reject(conn, a);
@@ -243,6 +244,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, flush.path)) { // an admin action outside admission: it waits for requests, holding no slot
         return flush.post(srv, conn, a);
     }
+    if (@import("raidflash.zig").isRoute(route)) return @import("raidflash.zig").post(srv, conn, a);
     if (media_jobs.cancelPath(route)) |id| {
         discardBody(conn, a);
         return media_jobs.post(srv, conn, a, id);

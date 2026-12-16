@@ -79,8 +79,8 @@ const inference_routes = [_][]const u8{
     "/responses",      "/v1/messages", "/messages",            "/messages/count_tokens", "/v1/messages/count_tokens",
     "/v1/tokenize",    "/tokenize",    "/v1/detokenize",       "/detokenize",            "/v1/audio/speech",
     "/v1/embeddings",  "/decisions",   "/v1/decisions",        "/systemone",             "/v1/systemone",
-} ++ [_][]const u8{ "/apply-template", "/v1/apply-template", "/rerank", "/v1/rerank", "/v2/rerank", "/score", "/v1/score" };
-const read_routes = [_][]const u8{ "/metrics", "/v1/metrics", "/v1/load", "/memory", "/v1/memory", "/stats", "/dashboard", "/v1/benchmark/manifest" };
+} ++ [_][]const u8{ "/apply-template", "/v1/apply-template", "/rerank", "/v1/rerank", "/v2/rerank", "/score", "/v1/score", "/v1/raidflash/complete", "/raidflash/complete" };
+const read_routes = [_][]const u8{ "/metrics", "/v1/metrics", "/v1/load", "/memory", "/v1/memory", "/stats", "/dashboard", "/v1/benchmark/manifest", "/health.raidflash", "/v1/health/raidflash" };
 const private_routes = [_][]const u8{
     "/v1/slide/learn",     "/v1/slide/graph",   "/v1/slide/fact/1",    "/v1/recall",        "/v1/imprint",
     "/v1/imprint/forget",  "/v1/imprint/load",  "/v1/imprint/resume",  "/v1/responses/id",  "/responses/id",
