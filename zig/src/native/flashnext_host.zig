@@ -8,6 +8,7 @@ const snap = api.prompt_cache.status;
 const FsrRun = @FieldType(@typeInfo(@FieldType(fx.Engine, "r")).pointer.child, "fsr");
 const tf = @import("tensorfold");
 const fx = tf.flashnext_engine;
+const dflash = @import("flashnext_dflash.zig");
 const pc = api.prompt_cache;
 const cache_fit = @import("cache_fit.zig");
 const cache_setup = @import("flashnext_cache_setup.zig");
@@ -37,6 +38,7 @@ pub const Host = struct {
     gpa: Allocator,
     io: std.Io,
     eng: *fx.Engine,
+    external: ?*dflash.Adapter = null,
     shared_gdn_pipe: @FieldType(tf.flashnext_replay.Run, "gdn_pipe") = null,
     warm: mtl.keepalive.Target = undefined, // the engine's queue, for the server's idle ticker
     resident: ?Resident = null, // the engine's buffers, kept wired between requests
@@ -360,6 +362,7 @@ pub const Host = struct {
             .marked = Ctx.marked,
             .sampling = sampled,
             .retain_prompt_mtp = h.cache != null,
+            .external_draft = if (r.drafts) if (h.external) |d| d.draft() else null else null,
         };
         const depth: ?usize = if (r.drafts) null else 0;
         const budget: fx.Think = if (r.think_budget > 0) .{ .budget = r.think_budget, .close = r.think_close, .end = r.think_end } else .{};
@@ -435,11 +438,12 @@ const rows_image: api.prompt_cache.rows.Image = disk.image(Host);
 
 /// Flash Next engine over `dump`'s kernels/packs. `cache_gib`: null = 70% of RAM, cap 16 GiB; `why`: over-cap reason.
 pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, dump: ?[]const u8, window: i64, speed_up: ?[]const u8, cache_gib: ?f64, over_cap: bool, learn: ?Learn, vision: ?api.VisionOpen, a: Allocator, why: *[]const u8) !*Host {
-    return openConfigured(gpa, io, dir, dump, window, speed_up, cache_gib, over_cap, learn, vision, a, why, try tf.flashnext_replay.window_config.request(window, tf.flashnext_replay.TRAINED, fx.MARGIN, speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null, why));
+    return openConfigured(gpa, io, dir, dump, window, speed_up, cache_gib, over_cap, learn, vision, a, why, null, try tf.flashnext_replay.window_config.request(window, tf.flashnext_replay.TRAINED, fx.MARGIN, speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null, why));
 }
 
-pub fn openConfigured(gpa: Allocator, io: std.Io, dir: []const u8, dump: ?[]const u8, window: i64, speed_up: ?[]const u8, cache_gib: ?f64, over_cap: bool, learn: ?Learn, vision: ?api.VisionOpen, a: Allocator, why: *[]const u8, settings: tf.flashnext_replay.WindowSettings) !*Host {
-    const budget_settings = try images.budgetSettings(io, dir, vision, speed_up != null or std.c.getenv("TF_FLASHNEXT_TP") != null, a, why, try @import("flashnext_memory").withCache(settings, cache_gib));
+pub fn openConfigured(gpa: Allocator, io: std.Io, dir: []const u8, dump: ?[]const u8, window: i64, speed_up: ?[]const u8, cache_gib: ?f64, over_cap: bool, learn: ?Learn, vision: ?api.VisionOpen, a: Allocator, why: *[]const u8, external: ?dflash.Options, settings: tf.flashnext_replay.WindowSettings) !*Host {
+    var budget_settings = try images.budgetSettings(io, dir, vision, speed_up != null or std.c.getenv("TF_FLASHNEXT_TP") != null, a, why, try @import("flashnext_memory").withCache(settings, cache_gib));
+    if (external != null) budget_settings.startup_extra += dflash.startup_bytes;
     const eng = try fx.Engine.loadConfigured(gpa, io, dir, dump, speed_up, budget_settings);
     errdefer eng.deinit();
     if (learn != null and eng.r.tp != null) {
@@ -454,13 +458,18 @@ pub fn openConfigured(gpa: Allocator, io: std.Io, dir: []const u8, dump: ?[]cons
     };
     const vis: ?*images.Vision = if (vision) |o| try images.open(gpa, io, eng, dir, o, a, why) else null;
     errdefer if (vis) |v| v.deinit();
-    const h = try openWarmed(gpa, io, dir, eng, window, cache_gib, over_cap, learn, eng.r.load_limit, vis, a, why);
+    const adapter = if (external) |o| try dflash.Adapter.load(gpa, io, eng, o) else null;
+    errdefer if (adapter) |d| d.deinit();
+    const h = try openWarmedWithDraft(gpa, io, dir, eng, window, cache_gib, over_cap, learn, eng.r.load_limit, vis, a, why, adapter);
     h.shared_gdn_pipe = shared_gdn_pipe;
     return h;
 }
 
 /// Takes a warmed engine and its image tower, if any, without loading or warming; the caller keeps both on error.
 pub fn openWarmed(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, window: i64, cache_gib: ?f64, over_cap: bool, learn: ?Learn, limit: ?u64, vis: ?*images.Vision, a: Allocator, why: *[]const u8) !*Host {
+    return openWarmedWithDraft(gpa, io, dir, eng, window, cache_gib, over_cap, learn, limit, vis, a, why, null);
+}
+fn openWarmedWithDraft(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, window: i64, cache_gib: ?f64, over_cap: bool, learn: ?Learn, limit: ?u64, vis: ?*images.Vision, a: Allocator, why: *[]const u8, external: ?*dflash.Adapter) !*Host {
     const cache_plan = try cache_setup.cacheBudget(eng, cache_gib, over_cap, limit, a, why);
     const budget = cache_plan.budget_bytes;
     eng.peer_budget = budget; // rank 1: its kept states and free buffers stay inside the same budget
@@ -477,7 +486,12 @@ pub fn openWarmed(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, 
     h.shared_gdn_pipe = eng.r.gdn_pipe;
     h.fsr = eng.r.fsr;
     h.warm = .{ .queue = eng.r.queue };
-    h.info_.structures = eng.r.tp == null;
+    h.external = external;
+    if (external) |d| {
+        h.info_.draft_sources = .{ .drafter = .{ .kind = "DFlash2", .name = d.name } };
+        h.info_.draft_kv = null;
+    }
+    h.info_.structures = eng.r.tp == null and external == null;
     if (vis) |v| h.info_.vision = images.offer(v, h, images.Prepare(Host).image, images.Prepare(Host).video);
     // macOS unwires idle GPU memory within seconds: the engine's buffers join one set the idle keepalive's ticks use
     if (std.c.getenv("FLASHNEXT_NO_RESIDENCY") == null) holdResident(h) catch |err| std.log.warn("flash next: no residency set ({s}): the first request after an idle second waits for the model's memory", .{@errorName(err)});
@@ -522,6 +536,7 @@ pub fn close(ctx: *anyopaque) void {
     if (rows) |r| r.deinit(); // after the store: its entries leave the write queue as they go
     if (h.learned) |*m| m.deinit();
     dropResident(h);
+    if (h.external) |d| d.deinit();
     if (h.vis) |v| v.deinit(); // out of the residency set first
     h.saved.deinit(h.gpa);
     h.eng.deinit();
