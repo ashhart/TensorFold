@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/boxq: harden ek_stream JSON depth, speculative, and row guards (#9738).
+
 Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
 
 - web: reject non-finite and overflowing storage cleanup ages (#9733).
