@@ -2,14 +2,16 @@
 
 ## Decode on the updated branch
 
-Compared `b6aea67e` with `8be65fda` on one GB10 using TFQ Ultra at `4671d4bc`, one lane and 1,048,576 tokens of context capacity. Each ABBA run used the same projection setting on both builds. The launcher pinned the loopback port to 8888.
+Compared `6c1032fb` with `4831bcbe` on one GB10 using TFQ Ultra at `4671d4bc`, one lane and 1,048,576 tokens of context capacity. Each ABBA run used the same projection setting on both builds. The launcher pinned the loopback port to 8888.
 
 | Mode | Main tok/s | Candidate tok/s | Change | Baseline variation | Speed check |
 |---|---:|---:|---:|---:|---|
-| [Default](default-receipt.json) | 23.146 | 23.294 | +0.64% | 0.24% | Pass |
-| [TF_QWEN4_FAST_PROJ=1](perf-receipt.json) | 36.611 | 39.138 | +6.90% | 0.05% | Pass |
+| [Default](default-receipt.json) | 22.620 | 23.101 | +2.12% | 0.22% | Pass |
+| [TF_QWEN4_FAST_PROJ=1](perf-receipt.json) | 36.208 | 38.650 | +6.74% | 1.16% | Pass |
 
-The default gain cleared the speed check in this run but was within noise in earlier tests. Both runs matched all four supported prompt pairs and the plain versus drafted check. The different-seed control diverged. Both builds skipped the unsupported logprob case.
+Both runs matched all four supported prompt pairs and the plain versus drafted check. The different-seed control diverged. Both builds skipped the unsupported logprob case.
+
+The speed claim applies to fast projections. Default results have varied across runs. These measurements ran after compilation finished. The [previous comparison](https://github.com/aakaash9/TensorFold/tree/22e157a593191e6911c6a7b7f792ce708b097e82/docs/receipts/qwen4-cuda-hcn) used an earlier main.
 
 ## Earlier qualification
 
