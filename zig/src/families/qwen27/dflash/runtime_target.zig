@@ -5,7 +5,7 @@ const projection = @import("../projection.zig");
 pub const Target = struct {
     device: mtl.Device,
     queue: mtl.Queue,
-    checkpoint: *core.checkpoint_metal.Checkpoint,
+    checkpoint: ?*core.checkpoint_metal.Checkpoint = null,
     config: struct { hidden: usize, vocab: usize, layers: usize },
     weights: struct { embed: projection.Triple, head: projection.Linear, embed_bf16: ?core.checkpoint_metal.Tensor = null, exlr8: bool = false },
     kernels: *@import("../quant_gpu.zig").Kernels,

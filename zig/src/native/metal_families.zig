@@ -76,7 +76,7 @@ pub const entries = [_]Entry{
     .{ .model_type = "zonos3", .formats = &.{"bf16"} },
     .{ .model_type = "nemotron_h", .formats = affine_widths, .name = "Nemotron", .one_mac = true, .v3_slide = true },
     .{ .model_type = "nemotron_h_puzzle", .formats = affine_widths, .name = "Nemotron 3.5 Bolt", .one_mac = true },
-    .{ .model_type = "qwen4_exp", .formats = &flashnext_formats, .vision = true, .refuses_recall = true },
+    .{ .model_type = "qwen4_exp", .formats = &flashnext_formats, .vision = true, .drafter = true, .refuses_recall = true },
     .{ .model_type = "glm5_next", .formats = glm_flash_formats, .drafter = true, .vision = true },
     .{
         .model_type = "qwen3_5",

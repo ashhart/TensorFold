@@ -8,6 +8,7 @@ const segments = @import("../../core/segments.zig");
 const tpm = @import("tp.zig");
 const mark_slots = @import("marks.zig");
 const verdict_kernels = @import("verdict.zig");
+pub const external_draft = @import("external_draft.zig");
 pub const split = @import("split.zig");
 pub const dense = @import("dense.zig");
 pub const lane_w = @import("lane_w.zig");

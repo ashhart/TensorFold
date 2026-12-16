@@ -123,15 +123,18 @@ pub const Config = struct {
         _ = try std.math.mul(u32, c.hidden, c.tap_count);
         if (q % 64 != 0) return error.BadDraftConfig;
     }
-    /// Published Qwen, Ornith, Flint and Nanbeige shapes admitted by draft runtimes (each binds its target).
+    /// Published Qwen, Ornith, Flint, Flash Next and Nanbeige shapes admitted by draft runtimes.
     pub fn requireStock(c: Config) !void {
         try c.check();
         if (c.causal) return error.NotStockDFlash2;
         const stock = c.hidden == 5120 and c.intermediate == 17408 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 64 and c.mask == 248070 and c.block == 8 and c.tap_count == 5;
         const ornith = c.hidden == 3072 and c.intermediate == 9216 and c.layers == 6 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 48 and c.mask == 248077 and c.block == 16 and c.tap_count == 8 and std.mem.eql(u32, c.tapIds(), ornith_tap_ids[0..8]);
         const flint = c.hidden == 2048 and c.intermediate == 6144 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 49 and c.vocab == 150144 and c.mask == 150019 and c.block == 8 and c.tap_count == 5 and c.theta == 10000 and std.mem.eql(u32, c.tapIds(), flint_tap_ids[0..5]);
-        if (flint and c.head_dim == 128 and c.window == 2048 and c.group == 16 and c.conv == 2 and c.rank == 256 and c.topk == 16 and c.eps == 1e-6) return;
+        const sliding = c.head_dim == 128 and c.window == 2048 and c.group == 16 and c.conv == 2 and c.rank == 256 and c.topk == 16 and c.eps == 1e-6;
+        if (flint and sliding) return;
         if (c.allFull() or std.mem.indexOfScalar(bool, &c.full, true) != null) return c.requireNanbeige();
+        const flashnext = c.hidden == 2560 and c.intermediate == 7680 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 48 and c.vocab == 248320 and c.mask == 248077 and c.block == 8 and c.theta == 10000 and std.mem.eql(u32, c.tapIds(), flashnext_tap_ids[0..5]);
+        if (flashnext and sliding) return;
         if (c.vocab != 248320 or c.head_dim != 128 or c.window != 2048 or c.group != 16 or c.conv != 2 or c.rank != 256 or c.topk != 16 or c.eps != 1e-6 or c.theta != 10000000 or !(stock or ornith)) return error.NotStockDFlash2;
     }
     /// The one published full-attention shape: Nanbeige4.3-3B's draft, every field pinned.
@@ -440,6 +443,24 @@ pub const v1_fixture =
     \\"rope_parameters":{"rope_theta":10000000,"rope_type":"default"},"sliding_window":4096,"tie_word_embeddings":false,
     \\"transformers_version":"5.7.0","use_cache":true,"use_sliding_window":true,"vocab_size":248320}
 ;
+test "Flash Next DFlash2 requires the published completed-layer taps" {
+    var c: Config = .{
+        .hidden = 2560,
+        .intermediate = 7680,
+        .target_layers = 48,
+        .mask = 248077,
+        .theta = 10000,
+        .taps = flashnext_tap_ids,
+    };
+    try c.requireStock();
+    try std.testing.expectEqual(@as(u32, 12800), c.tapWidth());
+    var bad = c;
+    bad.taps[0] = 6;
+    try std.testing.expectError(error.NotStockDFlash2, bad.requireStock());
+    c.full[0] = true;
+    try std.testing.expectError(error.NotStockDFlash2, c.requireStock());
+}
+
 test "a DFlash v1 config reads its own taps, layer kinds, block and window" {
     const c = try parse(std.testing.allocator, v1_fixture);
     try std.testing.expectEqual(Variant.v1, c.variant);

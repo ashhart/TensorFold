@@ -81,7 +81,9 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     for (marks, 0..) |mk, i| if (mk <= from or mk >= prompt.len or (i > 0 and mk <= marks[i - 1])) return error.Marks;
     if (out.sampling != null and r.tp != null) return error.SpeedUpGreedyOnly; // each Mac holds half the logits
     const plan = DecodePlan.select(e, depth, max_tokens, null);
-    const prompt_mtp = plan.promptKeys(out.retain_prompt_mtp, from, marks.len, r.tp != null);
+    const draft = out.external_draft;
+    if (draft != null and from != 0) return error.ExternalDraftNeedsFreshPrompt;
+    const prompt_mtp = draft == null and plan.promptKeys(out.retain_prompt_mtp, from, marks.len, r.tp != null);
     var watch = try think.Watch.init(budget);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -94,6 +96,8 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     e.hostMode();
     defer e.hostMode();
     if (from == 0) m.reset();
+    if (draft) |d| m.draft_taps = try d.begin(d.ctx, prompt.len);
+    defer m.draft_taps = null;
     if (m.has_mtp) {
         m.mtp.pos = 0;
         m.mtp.drafted = 0;
@@ -179,13 +183,14 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
         at += c.rows;
         dr.after(out, at, n_in);
     }
+    if (draft) |d| m.draft_taps = d.decode(d.ctx, prompt.len);
     out.prefilled(out.ctx);
     pick = watch.first(pick);
     const first_stop = out.tokens(out.ctx, &.{pick}) or isEos(eos, pick);
     try dr.flush(e, out); // after the first token: the slots, rows and tail stay put till the rounds
     if (e.call_log) calls.log(if (r.tp) |tp| tp.rank else 0);
     if (try e.agree(first_stop)) {
-        plan.observe(e, 1);
+        if (draft == null) plan.observe(e, 1);
         return .{ .reason = .stop };
     }
     if (max_tokens <= 1) return .{ .reason = .length };
@@ -204,6 +209,7 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     defer e.hostMode();
     var res: Result = .{ .reason = .length };
     const depth = plan.depth;
+    const draft = out.external_draft;
     var emitted: usize = 1;
     const ar = r.ar.b.slice(i32, fz.AR_WORDS);
     if (m.state == 1) { // the state into the rounds' state buffers
@@ -231,7 +237,7 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     var head_rate: f64 = 0.6;
     const long = prompt.len + max_tokens + 8 > 4 * TOP;
     // tree rounds (FZ_TREE) for drafted greedy replies without a thinking budget, below the indexer's selection
-    const drafted = m.has_mtp and (if (depth) |d| d > 0 else true);
+    const drafted = draft == null and m.has_mtp and (if (depth) |d| d > 0 else true);
     const tr: ?*tree_mod.Tree = if (e.tree) |t| (if (drafted and out.sampling == null and !watch.armed and r.tp == null and !long) t else null) else null;
     r.tree = tr;
     defer r.tree = null;
@@ -239,13 +245,13 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     // gated lanes (FZ_GATE), greedy or sampled, at any context: the head's confidence sets each round's width
     const gt: ?*gate_mod.Gate = if (e.gate) |g| (if (tr == null and drafted and !watch.armed and r.tp == null) g else null) else null;
     const gfix: ?usize = if (platform.c.getenv("FZ_GATE_FIX")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch null else null; // dev: a fixed host window
-    const fixed: ?usize = if (!m.has_mtp) 0 else if (tr) |t| t.a + t.b else if (gt != null) (gfix orelse gate_mod.WMAX_FIRST) - 1 else depth;
+    const fixed: ?usize = if (draft) |d| d.depth else if (!m.has_mtp) 0 else if (tr) |t| t.a + t.b else if (gt != null) (gfix orelse gate_mod.WMAX_FIRST) - 1 else depth;
     const depth0 = fixed orelse if (by_cost) |*c| c.pick() else rule.pick();
     var next_depth: usize = depth0; // the rule's drafts for the next round to encode (rank 0's in speed-up mode)
     var gw: usize = gfix orelse gate_mod.WMAX_FIRST; // a gated reply's window, rows (up to the gate's width)
     const w = e.wids.b.slice(u32, 16);
     w[0] = pick;
-    if (depth0 > 0) { // the head: the last prompt row with the first token, then its chain
+    if (draft == null and depth0 > 0) { // the head: the last prompt row with the first token, then its chain
         m.mtp.pos = prompt.len - 1;
         w[1] = try m.mtpRun(&.{pick}, streams);
         for (2..(if (tr) |t| t.a else depth0) + 1) |j| w[j] = try m.mtpChain(w[j - 1]);
@@ -308,6 +314,10 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     var kv_len: usize = m.pos; // the cache's rows after the rounds landed so far
     while (true) {
         const wr = widths[round % 4];
+        if (draft) |d| d.propose(d.ctx, w[0], w[1..wr]) catch |err| {
+            failed = err;
+            break;
+        };
         const cb = r.queue.commandBuffer();
         if (round > 0) cb.waitForEvent(r.event, base + round);
         r.begin(cb, .serial);
@@ -324,7 +334,7 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
             } else e.statesCopy(r.gdn_kept == null); // kept states replay the kept rows themselves
             const wide = r.shape.wide();
             r.copyKept(e.cins[(round - 1) % 2], e.cins[round % 2], PLE_TAIL * wide / 2, wide / 2, 0, 0, 1, 0);
-            if (wr > 1 and m.has_mtp) {
+            if (draft == null and wr > 1 and m.has_mtp) {
                 const kd: ?sample.HeadDraw = if (out.sampling) |p| (if (sample.keyed()) .{ .s = p, .pos = e.draw_at } else null) else null;
                 if (kd != null) {
                     sample.positions(r.enc, r.positions_pipe, r.ar, e.draw_at, MAXR);
@@ -398,7 +408,8 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
         } else final.commit();
         cbs[round % 4] = final;
         round += 1;
-        if (round < 2) continue;
+        // An external draft needs the verdict and accepted taps before it can build the next window.
+        if (round < 2 and draft == null) continue;
         const prev = cbs[done % 4].?;
         if (r.tp == null or r.tp.?.sync.event == null) prev.wait();
         cbs[done % 4] = null;
@@ -474,6 +485,10 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
             res.reason = if (stop) .stop else if (emitted >= max_tokens) .length else .cancelled;
             break;
         }
+        if (draft) |d| d.keep(d.ctx, keep) catch |err| {
+            failed = err;
+            break;
+        };
     }
     for (&cbs) |*c| if (c.*) |cb| {
         if (r.tp == null or r.tp.?.sync.event == null) cb.wait();
@@ -482,7 +497,7 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     r.event_value = base + round + 1;
     if (failed) |err| return err;
     if (handoff) |h| if (res.reason == .cancelled) try e.handOver(h, round, kv_len);
-    if (res.reason != .cancelled) plan.observe(e, emitted);
+    if (draft == null and res.reason != .cancelled) plan.observe(e, emitted);
     return res;
 }
 
