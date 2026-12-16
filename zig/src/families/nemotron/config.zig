@@ -215,7 +215,8 @@ pub fn int(obj: std.json.ObjectMap, key: []const u8) !usize {
         std.log.err("config.json has no {s}", .{key});
         return error.BadConfig;
     };
-    return @intCast(v.integer);
+    if (v != .integer) return error.BadConfig;
+    return std.math.cast(usize, v.integer) orelse error.BadConfig;
 }
 
 fn number(v: std.json.Value) !f64 {
@@ -395,6 +396,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, why: *Why) !Config 
 pub fn parseWith(allocator: std.mem.Allocator, text: []const u8, why: *Why, allow: Allow) !Config {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, text, .{});
     defer parsed.deinit();
+    if (parsed.value != .object) return error.BadConfig;
     const root = parsed.value.object;
     // nemotron_h_omni (Bolt, quantization at the top) and nemo_speechlm (Transcribe) wrap theirs in llm_config
     const wrapped = isType(root, "nemotron_h_omni");
@@ -425,13 +427,19 @@ pub fn parseWith(allocator: std.mem.Allocator, text: []const u8, why: *Why, allo
         why.set("config.json declares {d} attention and {d} key/value heads; both must be positive", .{ c.heads, c.kv_heads });
         return error.BadConfig;
     }
-    c.head_dim = if (o.get("head_dim")) |v| @intCast(v.integer) else c.hidden / c.heads;
+    c.head_dim = if (o.get("head_dim")) |v| blk: {
+        if (v != .integer) return error.BadConfig;
+        break :blk std.math.cast(usize, v.integer) orelse return error.BadConfig;
+    } else c.hidden / c.heads;
     if (o.get(pocket_key)) |v| {
-        if (v != .integer or v.integer < 0 or @as(usize, @intCast(v.integer)) >= c.shared_width or @mod(v.integer, 64) != 0) return error.BadConfig;
+        if (v != .integer or v.integer < 0 or (std.math.cast(usize, v.integer) orelse return error.BadConfig) >= c.shared_width or @mod(v.integer, 64) != 0) return error.BadConfig;
         c.pocket = @intCast(v.integer);
         c.shared_width -= c.pocket;
     }
-    if (o.get("norm_topk_prob")) |v| c.norm_topk = v.bool;
+    if (o.get("norm_topk_prob")) |v| {
+        if (v != .bool) return error.BadConfig;
+        c.norm_topk = v.bool;
+    }
     c.omni = wrapped;
     if (o.get("moe_latent_size")) |v| if (v == .integer) {
         if (v.integer < 0) return error.BadConfig; // a width: refused before the cast, as the latent checks below would
@@ -445,14 +453,19 @@ pub fn parseWith(allocator: std.mem.Allocator, text: []const u8, why: *Why, allo
         c.layers = v.string.len;
     };
     if (c.layers == 0) {
-        const blocks = (o.get("layers_block_type") orelse return error.BadConfig).array.items;
+        const bv = o.get("layers_block_type") orelse return error.BadConfig;
+        if (bv != .array) return error.BadConfig;
+        const blocks = bv.array.items;
         if (blocks.len > max_layers) return error.BadConfig;
-        for (blocks, 0..) |b, i| c.kinds[i] = try kindOf(b.string);
+        for (blocks, 0..) |b, i| {
+            if (b != .string) return error.BadConfig;
+            c.kinds[i] = try kindOf(b.string);
+        }
         c.layers = blocks.len;
     }
     // generation_config's [2, 11] is the omni wrapper's eos plus the language model's
-    if (wrapped or salm) if (root.get("eos_token_id")) |e| eos(&c, e);
-    if (o.get("eos_token_id")) |e| eos(&c, e);
+    if (wrapped or salm) if (root.get("eos_token_id")) |e| try eos(&c, e);
+    if (o.get("eos_token_id")) |e| try eos(&c, e);
     if (o.get("time_step_limit")) |v| if (v == .array and v.array.items.len == 2) {
         c.dt_min = @floatCast(try number(v.array.items[0]));
         c.dt_max = @floatCast(try number(v.array.items[1]));
@@ -529,16 +542,21 @@ fn llmConfig(o: std.json.ObjectMap) ?std.json.ObjectMap {
 }
 
 /// An eos id, or a list of them, added once each.
-fn eos(c: *Config, e: std.json.Value) void {
+fn eos(c: *Config, e: std.json.Value) !void {
     const items: []const std.json.Value = switch (e) {
         .integer => &.{e},
         .array => |a| a.items,
-        else => &.{},
+        .null => &.{},
+        else => return error.BadConfig,
     };
-    for (items) |x| if (x == .integer and !c.isEos(@intCast(x.integer)) and c.eos_count < c.eos.len) {
-        c.eos[c.eos_count] = @intCast(x.integer);
-        c.eos_count += 1;
-    };
+    for (items) |x| {
+        if (x != .integer) return error.BadConfig;
+        const id = std.math.cast(u32, x.integer) orelse return error.BadConfig;
+        if (!c.isEos(id) and c.eos_count < c.eos.len) {
+            c.eos[c.eos_count] = id;
+            c.eos_count += 1;
+        }
+    }
 }
 
 pub fn checkShapes(c: Config) !void {
