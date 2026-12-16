@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: give a shared IPv6 loopback engine by this machine's name in Connect (#8892)
+
 - web: write small energy costs as decimals in Bench reports (#8891)
 
 - web: refuse a saved chat message without text (#8890)
