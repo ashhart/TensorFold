@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import math
 import time
+from decimal import Decimal
 from pathlib import Path
 
 from . import bench
@@ -83,7 +84,7 @@ def _money(x: float | None, cur: str) -> str:
     if x is None:
         return "—"
     sym = {"EUR": "€", "USD": "$", "GBP": "£"}.get(cur)
-    v = f"{x:.2g}" if x < 1 else f"{x:,.2f}"
+    v = format(Decimal(f"{x:.2g}"), "f") if x < 1 else f"{x:,.2f}"     # 0.000063, never 6.3e-05
     return f"{v} {sym}" if sym == "€" else f"{sym}{v}" if sym else f"{v} {cur}"
 
 def _gb(b: float | None) -> str:
