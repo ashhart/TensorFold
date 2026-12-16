@@ -71,4 +71,25 @@ await assert.rejects(
   (error: any) => error?.name === 'AbortError',
 )
 
-console.log('remote SSE MIME, frame-bound, idle, and cancellation tests passed')
+const expected = { id: 'split-frame', kind: 'thread', createdAt: 1, data: { id: 't' } }
+const encoder = new TextEncoder()
+for (const ending of ['\r\n\r\n', '\n\n']) {
+  const wire = `data: ${JSON.stringify(expected)}${ending}`
+  for (let cut = 1; cut < wire.length; cut++) {
+    const received: unknown[] = []
+    const body = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        streamController.enqueue(encoder.encode(wire.slice(0, cut)))
+        streamController.enqueue(encoder.encode(wire.slice(cut)))
+        streamController.close()
+      },
+    })
+    await readRemoteControlSse(
+      new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+      (event) => received.push(event),
+    )
+    assert.deepEqual(received, [expected], `ending=${JSON.stringify(ending)} cut=${cut}`)
+  }
+}
+
+console.log('remote SSE MIME, frame-bound, split-CRLF, idle, and cancellation tests passed')
