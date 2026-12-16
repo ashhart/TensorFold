@@ -92,8 +92,20 @@ pub fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) !TensorSpec {
         }
         return .{ .affine = as };
     }
-    if (keep_bf16 or k % qk_gs != 0) return .bf16;
-    return .qk4;
+    const w = rq.w orelse return error.InvalidCheckpoint;
+    if (rq.s != null or rq.b != null or w.rank != 2 or w.shape[0] != rq.n or w.shape[1] != k)
+        return error.InvalidCheckpoint;
+    const width: usize = switch (w.dtype) {
+        .bf16, .f16 => 2,
+        .f32 => 4,
+        else => return error.InvalidCheckpoint,
+    };
+    const count = std.math.mul(usize, rq.n, k) catch return error.InvalidCheckpoint;
+    // pack_validate checks the qk4 byte span; packBf16Concat copies whatever bytes the tensor holds.
+    if (!keep_bf16 and k % qk_gs == 0) return .qk4;
+    const bytes = std.math.mul(usize, count, width) catch return error.InvalidCheckpoint;
+    if (w.bytes.len != bytes) return error.InvalidCheckpoint;
+    return .bf16;
 }
 
 /// Null when the source has no affine metadata; present but malformed metadata refuses instead of falling back.
@@ -438,4 +450,31 @@ test "affineSpecOf refuses scale dtypes and group counts the packed layout canno
     // 48 groups over k = 64 is no whole group size: affineByteSize would read 64 groups a row.
     const s48 = testTensor(&sb, .bf16, 2, 48);
     try expectAffineRefused(.{ .w = w, .s = s48, .b = s48, .n = 2 }, 64);
+}
+
+test "raw packing refuses model and payload geometry mismatches before sizing a copy" {
+    const t = std.testing;
+    const bytes: [128]u8 = @splat(0);
+    const bad = [_]st.Tensor{
+        testTensor(&bytes, .bf16, 1, 64),
+        testTensor(bytes[0..4], .bf16, 2, 1),
+        testTensor(bytes[0..2], .bf16, 1, 2),
+        testTensor(bytes[0..4], .u32, 1, 2),
+    };
+    for (bad) |w| {
+        const rq = RawQuant{ .w = w, .n = 1 };
+        try t.expectError(error.InvalidCheckpoint, measureLinear(&.{rq}, 1, 2, true));
+    }
+    const half = testTensor(bytes[0..4], .bf16, 1, 2);
+    try t.expectError(error.InvalidCheckpoint, detectTensorSpec(.{ .w = half, .s = half, .n = 1 }, 2, true));
+    try t.expectError(error.InvalidCheckpoint, detectTensorSpec(.{ .n = 1 }, 2, true));
+    for ([_]st.DType{ .bf16, .f16, .f32 }) |dtype| {
+        const len: usize = if (dtype == .f32) 8 else 4;
+        const rq = RawQuant{ .w = testTensor(bytes[0..len], dtype, 1, 2), .n = 1 };
+        try t.expect((try detectTensorSpec(rq, 2, true)) == .bf16);
+        try t.expectEqual(@as(usize, 64), try measureLinear(&.{rq}, 1, 2, true));
+    }
+    const wide = RawQuant{ .w = testTensor(&bytes, .bf16, 1, 64), .n = 1 };
+    try t.expect((try detectTensorSpec(wide, 64, false)) == .qk4);
+    try t.expect((try detectTensorSpec(wide, 64, true)) == .bf16);
 }
