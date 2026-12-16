@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(tools): harden rank-group assembly and verification checks in perf_receipt_multi (#9224)
+
 
 
 - fix(tools): guard SSE null error, malformed payloads, and pack schema in bench_suite (#9220)
