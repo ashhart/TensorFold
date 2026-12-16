@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: ignore the old host's tombstone when moving a project off it (#9042)
+
 - app: translate built-in model details that start with the engine format (#9040)
 
 - tools/bench_trace_slo: reject boolean/non-numeric elapsed and non-finite ttft_ms (#9039)
