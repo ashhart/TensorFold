@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep build output artifacts from invalidating run receipt checks (#9026)
+
 - app: isolate recovered login PATH from shell startup output (#9025)
 
 - mobile: read native QA host commands line by line (#9024)
