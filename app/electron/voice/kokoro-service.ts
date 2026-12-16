@@ -239,6 +239,7 @@ export class KokoroService {
         resolve(result)
       }
       this.active = { id: input.requestId, finish }
+      const arm = () => { clearTimeout(timeout); timeout = setTimeout(() => { finish({ ok: false, error: 'Kokoro took too long. Try a shorter passage.' }) }, this.options.synthesisTimeoutMs ?? 120_000) }
       let chunkInFlight = false, nextChunk = 0
       worker.on('message', (result: VoiceSynthesisResult & { requestId?: string; chunk?: boolean; index?: number }) => {
         if (result.requestId !== input.requestId || this.active?.finish !== finish) return
@@ -249,9 +250,12 @@ export class KokoroService {
           const wav = Buffer.from(result.audioBase64, 'base64')
           if (wav.length < 44 || wav.length > 3 * 1024 * 1024 || wav.toString('ascii', 0, 4) !== 'RIFF') { finish({ ok: false, error: 'Kokoro returned an invalid audio chunk.' }); return }
           chunkInFlight = true
+          // A consumer holding a chunk is playback backpressure, not synthesis, so the timer waits for the ack.
+          clearTimeout(timeout)
           void onChunk(wav, nextChunk).then(() => {
             if (this.active?.finish !== finish || signal?.aborted) return
             chunkInFlight = false; nextChunk++
+            arm()
             worker.postMessage({ requestId: input.requestId, ack: result.index })
           }).catch(() => finish({ ok: false, error: 'Speech playback stopped.' }))
           return
@@ -260,7 +264,7 @@ export class KokoroService {
       })
       worker.once('error', () => finish({ ok: false, error: 'Kokoro could not start. Reinstall its model and retry.' }))
       worker.once('exit', () => finish({ ok: false, error: 'Kokoro stopped before speech was ready. Retry the read.' }))
-      timeout = setTimeout(() => { finish({ ok: false, error: 'Kokoro took too long. Try a shorter passage.' }) }, this.options.synthesisTimeoutMs ?? 120_000)
+      arm()
       worker.postMessage({ ...input, text: input.text.trim(), voice, rate, ...(onChunk ? { stream: true } : {}) })
     })
   }
