@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep unplaced flow nodes off explicitly placed rows (#8932)
+
 - app: close the export panel on Escape (#8931)
 
 - app: keep typed spaces in provider tool binary paths (#8930)
