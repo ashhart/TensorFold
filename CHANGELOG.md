@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop model folders settings to ignore out-of-order library reads and recover initial state on cancelled pickers.
 
-- Fixed desktop Git tools so remote and SSH workspaces do not call the local worktree setter.
-
-- Fixed desktop webhook settings so completing a save only closes the submitted draft object.
-
 - Fixed vulkan_tf GGUF reader to reject non-finite F32/F16/BF16 scalar batches before quantizer dispatch.
 
 
