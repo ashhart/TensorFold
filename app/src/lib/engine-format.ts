@@ -15,7 +15,10 @@ export function formatBytes(bytes: number | null | undefined): string {
 
 export function pullPercent(pull: PullProgress): number | null {
   if (!pull.totalBytes) return null
-  return Math.max(0, Math.min(100, Math.round((pull.receivedBytes / pull.totalBytes) * 100)))
+  const percent = Math.max(0, Math.min(100, Math.round((pull.receivedBytes / pull.totalBytes) * 100)))
+  // Rounding never shows 100% while bytes are missing; a verifying or done pull has finished its transfer.
+  const missing = pull.receivedBytes < pull.totalBytes && pull.state !== 'verifying' && pull.state !== 'done'
+  return missing ? Math.min(99, percent) : percent
 }
 
 export interface VerdictBadge {
