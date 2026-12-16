@@ -12,6 +12,7 @@ const Reply = struct {
     ids: std.ArrayList(u32) = .empty,
     cached: u32 = 0,
     at: usize = 0,
+    warm_at_end: usize = 0,
     reason: api.Reason = .failed,
     done: std.atomic.Value(bool) = .init(false),
     fn event(ptr: *anyopaque, _: api.Id, e: *const api.Event) void {
@@ -23,6 +24,7 @@ const Reply = struct {
             },
             .tokens => |ids| r.ids.appendSlice(a, ids) catch @panic("test allocation failed"),
             .finished => |f| {
+                r.warm_at_end = r.driver.warm_chunks;
                 r.reason = f.reason;
                 r.done.store(true, .release);
             },
@@ -155,14 +157,16 @@ fn run(warming: bool, sampled: bool, options: Options) !Result {
     if (warming) {
         try host.engine().submit(1, &pass, .{ .ctx = &warm, .event = Reply.event });
         if (options.reserved) {
-            try t.expect(host.admitOne());
-            try warm.wait();
+            try t.expect(!host.admitOne());
             before_work = d.completed;
             before_promise = host.filling.items[0].cache_promise.bytes;
             before_held = store.held;
         }
     }
-    if (options.reserved and !d.arrived) try host.engine().submit(2, &request, .{ .ctx = &real, .event = Reply.event });
+    if (options.reserved and !d.arrived) {
+        d.arrived = true;
+        try host.engine().submit(2, &request, .{ .ctx = &real, .event = Reply.event });
+    }
     try host.start();
     defer host.stop();
     if (!options.reserved) {
@@ -173,19 +177,19 @@ fn run(warming: bool, sampled: bool, options: Options) !Result {
     }
     try real.wait();
     try t.expectEqual(api.Reason.length, real.reason);
-    if (warming) {
-        try warm.wait();
-        try t.expectEqual(api.Reason.cancelled, warm.reason);
-        if (!options.image and !options.reserved) try t.expect(d.arrived);
-    }
     if (options.reserved) {
         try other.wait();
         try t.expectEqual(@as(usize, 0), before_work);
         try t.expectEqual(@as(u64, 120), before_promise);
         try t.expectEqual(@as(u64, 104), before_held);
     }
+    if (warming) {
+        try warm.wait();
+        try t.expectEqual(if (options.reserved) api.Reason.length else api.Reason.cancelled, warm.reason);
+        if (!options.image and !options.reserved) try t.expect(d.arrived);
+    }
     try t.expectEqual(@as(usize, 8), real.ids.items.len);
-    var out: Result = .{ .ids = undefined, .cached = real.cached, .completed = real.at, .restored = d.restored, .warm_chunks = d.warm_chunks };
+    var out: Result = .{ .ids = undefined, .cached = real.cached, .completed = real.at, .restored = d.restored, .warm_chunks = if (options.reserved) real.warm_at_end else d.warm_chunks };
     @memcpy(&out.ids, real.ids.items);
     return out;
 }

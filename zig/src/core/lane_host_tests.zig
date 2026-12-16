@@ -61,4 +61,5 @@ test {
 
 test {
     _ = @import("lane_host_backend_why_test.zig");
+    _ = @import("lane_host_idle_warm_test.zig");
 }

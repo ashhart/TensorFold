@@ -232,3 +232,57 @@ test "Qwen4 lanes: yielded warm fills stop before the next chunk and keep comple
     try b.prefill(&fg);
     b.release(&fg);
 }
+
+test "Qwen4 lanes: yielded or cancelled warm stream returns before acquire and snapshot restore" {
+    const Api = @import("core").api;
+    const Hooks = @import("lane_snapshots.zig").Hooks(A, Api.prompt_cache);
+    var f = try Fixture.open();
+    defer f.close();
+    const b = f.adapter.backend();
+    var seed = try L.Stream.init(a, .{ .id = "seed", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 4 });
+    defer seed.deinit(a);
+    try b.prefill(&seed);
+    var hooks: Hooks = .{ .adapter = f.adapter };
+    defer hooks.reclaimDrained();
+    const family = hooks.snapshots();
+    const saved = try family.vtable.save(family.ptr, &seed, 4);
+    defer family.vtable.drop(family.ptr, saved);
+    b.release(&seed);
+
+    const Always = struct {
+        fn yes(_: *anyopaque) bool {
+            return true;
+        }
+    };
+    var dummy: u8 = 0;
+    const submits_before = f.e.gpu.submits;
+    const copies_before = f.b.copies;
+
+    var yielded = try L.Stream.init(a, .{
+        .id = "warm-yield-first",
+        .prompt = &.{ 1, 2, 3, 4, 5, 6 },
+        .max_new = 0,
+        .yield_check = .{ .ptr = &dummy, .check = Always.yes },
+        .reuse = .{ .saved = saved, .at = 4 },
+    });
+    defer yielded.deinit(a);
+    try t.expectError(error.Yielded, b.prefill(&yielded));
+    try t.expectError(error.Qwen4ForeignStream, f.adapter.find(&yielded));
+    try t.expectEqual(submits_before, f.e.gpu.submits);
+    try t.expectEqual(copies_before, f.b.copies);
+    b.release(&yielded);
+
+    var cancelled = try L.Stream.init(a, .{
+        .id = "warm-cancel-first",
+        .prompt = &.{ 1, 2, 3, 4, 5, 6 },
+        .max_new = 0,
+        .cancel_check = .{ .ptr = &dummy, .check = Always.yes },
+        .reuse = .{ .saved = saved, .at = 4 },
+    });
+    defer cancelled.deinit(a);
+    try t.expectError(error.Cancelled, b.prefill(&cancelled));
+    try t.expectError(error.Qwen4ForeignStream, f.adapter.find(&cancelled));
+    try t.expectEqual(submits_before, f.e.gpu.submits);
+    try t.expectEqual(copies_before, f.b.copies);
+    b.release(&cancelled);
+}

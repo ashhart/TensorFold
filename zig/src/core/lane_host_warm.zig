@@ -5,6 +5,15 @@ const Store = @import("prompt_cache.zig").Store;
 
 /// A prompt-only pass on a `warm_turns` engine: the backend prefills, the cache keeps its end (a mark, if keyed on)
 pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
+    if (job.request.background) {
+        h.lock();
+        const busy = otherWork(h, job);
+        h.unlock();
+        if (busy) {
+            @import("lane_host_load.zig").yielded(h);
+            return h.cancel(job);
+        }
+    }
     const be = h.core.backend;
     h.core.settleOrKeep(); // no prompt work beside a pipelined round in flight
     if (job.promptStore()) |store| if (job.marks.len == 0 and !keepsEnd(store, job)) return h.cancel(job); // it would keep nothing
@@ -52,8 +61,19 @@ fn keepsEnd(store: *const Store, job: *const Job) bool {
         (!store.rules.warm_usable or store.usable(@intCast(job.request.prompt.len), job.request.chunks));
 }
 
-/// Work a background pass gives way to: a queued foreground request, another prompt filling, a decoding stream.
+/// Whether `job` is an idle-only background warm pass (`background` with `max_tokens == 0`).
+pub fn isWarm(job: *const Job) bool {
+    return job.request.background and job.request.max_tokens == 0;
+}
+
+/// Whether an idle-only warm pass must stay queued until no active, filling, admitted or waiting work exists.
+pub fn held(h: *const LaneHost, job: *const Job) bool {
+    return isWarm(job) and otherWork(h, job);
+}
+
+/// Work a background pass gives way to: another admitted or filling job, a queued foreground request, or decoding.
 pub fn otherWork(h: *const LaneHost, job: *const Job) bool {
-    for (h.filling.items) |j| if (j != job) return true; // the lane thread's own list: the pass runs on it
+    for (h.admitted.items) |j| if (j != job) return true;
+    for (h.filling.items) |j| if (j != job) return true;
     return h.foregroundWaiting() or h.core.activeCount() > 0;
 }
