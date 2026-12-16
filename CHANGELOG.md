@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next `qwen4_moe` opt-in FP8 KV cache contract (refs #8042):** Adds pre-open admission and host contract validation for opt-in `e4m3` attention KV caches without altering default serving.
+
 - Refused paired expert CUDA grids exceeding 2^31 - 1 blocks with host regression coverage.
 
 - **CUDA NVFP4 rounding safety fix:** cuda: check nvfp4_round kv's grid and cache arguments before.
