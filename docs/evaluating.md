@@ -64,9 +64,10 @@ docker run --rm tensorfold capabilities --json
 ```
 
 `--build-arg TENSORFOLD_VERSION=1.3.5` picks the release; Docker picks the `linux-x86_64` or `linux-aarch64`
-archive from the build platform. The CUDA base is pinned by its multi-platform digest; cuBLAS and NCCL are pinned
-by package version for both architectures. NCCL is 2.30.7, the tested minimum for tensor-parallel ranks; NVIDIA
-ships it for CUDA 13 only as a CUDA 13.3 build, which the R580 driver runs under CUDA minor-version compatibility.
+archive from the build platform. Both the fetch and final CUDA/Ubuntu 24.04 stages are pinned by the same multi-platform
+digest; cuBLAS and NCCL are pinned by package version for both architectures. NCCL is 2.30.7, the tested minimum for
+tensor-parallel ranks; NVIDIA ships it for CUDA 13 only as a CUDA 13.3 build, which the R580 driver runs under CUDA
+minor-version compatibility.
 To serve, the host still needs NVIDIA driver R580 or newer and the NVIDIA Container Toolkit, which supplies
 `libcuda.so.1` to the container. Do not install the host driver in the image. Listen on all addresses inside the
 container, publish on host loopback, and mount a `0600` (non-symlink) API key file owned by the container user:
