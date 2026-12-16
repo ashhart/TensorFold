@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fabric: validate pulled frame byte counts and pin active KV exports (#9710).
+
 - inkling2: refuse moe_L*.tffp6 TFQ expert packs by name, not as a missing w13 (#9677).
 
 
