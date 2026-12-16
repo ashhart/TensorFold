@@ -28,10 +28,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: a refused update check no longer stays on "Checking" (#8791)
 
-- fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
-
-- app: wait for IME composition in the room prompt (#8803)
-
 - **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
 
 - fix(vulkan_tf): require vision biases to hold the length the encoder reads (#8775)
