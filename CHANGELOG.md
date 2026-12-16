@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- shared: preserve Latin American Spanish in extended locale tags (#8936)
+
 - voice: cancel pending model checks when the service is disposed (#8935)
 
 - main: stop a run_each catch-up batch once it is cancelled (#8934)
