@@ -255,8 +255,15 @@ pub const Methods = struct {
             (sampling.temperature > 1e-6 and self.cross_dec == null));
 
         if (self.qwen4) |q| {
+            var at_stop: Qwen4Stop(Tokenizer, SseCtx) = .{ .a = self.a, .tok = self.tok, .stops = stop_matcher, .sse = if (stream) &sse_ctx else null };
+            defer at_stop.text.deinit(self.a);
             var sink: qwen4.Sink = .{ .a = self.a, .out = &out_ids, .emit = cb, .ctx = &sse_ctx };
+            if (stop_matcher.count > 0) sink.stop = @TypeOf(at_stop).reached;
+            sink.stop_ctx = &at_stop;
             stats = try q.generate(q.ctx, prompt_ids, max_tokens_clamped, &sink);
+            hit_stop_seq = at_stop.hit;
+            // The backend does not count the id its sink refused, which the direct loop counts as generated.
+            if (hit_stop_seq) stats.tokens_generated = out_ids.items.len;
         } else if (!use_direct_loop and sampling.temperature <= 1e-6) {
             if (self.dflash_dec) |dd| {
                 if (self.prefix_cache) |*pc| pc.invalidate();
@@ -416,6 +423,30 @@ pub const Methods = struct {
     }
 };
 
+/// A Qwen4 reply's stop check: the stream's match when streaming, else its decoded text's, as in the direct loop.
+fn Qwen4Stop(comptime Tok: type, comptime Stream: type) type {
+    return struct {
+        a: std.mem.Allocator,
+        tok: *Tok,
+        stops: StopMatcher,
+        sse: ?*Stream,
+        text: std.ArrayList(u8) = .empty,
+        hit: bool = false,
+
+        fn reached(raw: ?*anyopaque, id: u32) anyerror!bool {
+            const s: *@This() = @ptrCast(@alignCast(raw.?));
+            if (s.sse) |sse| {
+                s.hit = sse.hit_stop;
+            } else {
+                const old_len = s.text.items.len;
+                try s.text.appendSlice(s.a, s.tok.decodeToken(id));
+                s.hit = s.stops.endsAfter(s.text.items, old_len);
+            }
+            return s.hit;
+        }
+    };
+}
+
 const CutReply = struct {
     var bytes = [_][]u8{ @constCast("x"), @constCast("ok"), @constCast("\xE2\x82"), @constCast("\xAC") };
     extern "c" fn pipe(fds: *[2]c_int) c_int;
@@ -428,12 +459,12 @@ const CutReply = struct {
     fn encode(_: *anyopaque, a: std.mem.Allocator, _: qwen4.Prompt) anyerror![]u32 {
         return a.dupe(u32, &.{0});
     }
-    // Emits "ok", then the euro sign as two tokens (E2 82 | AC), as byte-level BPE splits it.
+    // Emits "ok", then the euro sign split over two tokens (E2 82 | AC); a refused id ends it uncounted.
     fn generate(_: *anyopaque, _: []const u32, max_tokens: usize, sink: *qwen4.Sink) anyerror!spec_mod.SpecStats {
         var n: usize = 0;
         for ([_]u32{ 1, 2, 3 }) |id| {
             if (n == max_tokens) break;
-            _ = try sink.token(id);
+            if (!try sink.token(id)) break;
             n += 1;
         }
         return .{ .tokens_generated = n, .rounds = n };
@@ -481,4 +512,47 @@ test "completion: a reply cut inside a character by max_tokens is still valid UT
         try std.testing.expectEqualStrings(want, choice.get("text").?.string);
         try std.testing.expectEqualStrings("length", choice.get("finish_reason").?.string);
     }
+}
+
+test "completion: a Qwen4 stop sequence ends the reply at the id that completes it, streamed or not" {
+    const a = std.testing.allocator;
+    const Tok = struct {
+        fn decodeToken(_: *const @This(), id: u32) []const u8 {
+            return CutReply.bytes[id];
+        }
+    };
+    const Stream = struct {
+        hit_stop: bool = false,
+        fn emit(raw: ?*anyopaque, id: u32) void {
+            const sse: *@This() = @ptrCast(@alignCast(raw.?));
+            if (id == 2) sse.hit_stop = true;
+        }
+    };
+    const Stop = Qwen4Stop(Tok, Stream);
+    var tok: Tok = .{};
+    var dummy: u8 = 0;
+    for ([_][]const u8{ "ok", "\u{20ac}", "" }, [_]usize{ 0, 2, 3 }) |stop, counted| {
+        var stops: StopMatcher = .{};
+        stops.stops[0] = stop;
+        stops.count = @intFromBool(stop.len > 0);
+        stops.max_len = stop.len;
+        var at_stop: Stop = .{ .a = a, .tok = &tok, .stops = stops, .sse = null };
+        defer at_stop.text.deinit(a);
+        var out: std.ArrayList(u32) = .empty;
+        defer out.deinit(a);
+        var sink: qwen4.Sink = .{ .a = a, .out = &out, .emit = null, .ctx = null, .stop = Stop.reached, .stop_ctx = &at_stop };
+        const stats = try CutReply.generate(&dummy, &.{}, 3, &sink);
+        try std.testing.expectEqual(counted, stats.tokens_generated);
+        try std.testing.expectEqualSlices(u32, (&[_]u32{ 1, 2, 3 })[0..@min(counted + 1, 3)], out.items);
+        try std.testing.expectEqual(stop.len > 0, at_stop.hit);
+    }
+    var sse: Stream = .{};
+    var at_stop: Stop = .{ .a = a, .tok = &tok, .stops = .{}, .sse = &sse };
+    var out: std.ArrayList(u32) = .empty;
+    defer out.deinit(a);
+    var sink: qwen4.Sink = .{ .a = a, .out = &out, .emit = Stream.emit, .ctx = &sse, .stop = Stop.reached, .stop_ctx = &at_stop };
+    const stats = try CutReply.generate(&dummy, &.{}, 3, &sink);
+    try std.testing.expectEqual(@as(usize, 1), stats.tokens_generated);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, out.items);
+    try std.testing.expect(at_stop.hit);
 }
