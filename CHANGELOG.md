@@ -10,8 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: bound request JSON nesting before framework decoding
 
-- web: skip release versions with oversized numeric components
-
 - web: treat malformed bracketed HTTP authorities as absent
 
 - web: omit oversized integer rates from benchmark summaries
