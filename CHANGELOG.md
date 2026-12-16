@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA warm-turn handling fix (Fixes #6628):** Fixes GLM CUDA warm-turn snapshot/cache reuse with host snapshot regression coverage.
+
 - Fixed Qwen4 Metal 4 exactness drift under `TF_METAL4=1` with regression coverage.
 
 - platform: match chip bandwidth rows only as whole words.
