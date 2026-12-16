@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: propose new memory after known facts fill the cap.
+
 - electron: apply tool-call limits to JSON provider replies.
 
 - electron: bind the Google Chat access token to its API host on save.
