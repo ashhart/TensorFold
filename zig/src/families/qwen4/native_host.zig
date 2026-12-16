@@ -169,8 +169,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     if (o.vision) |vo| try platform.visionBytes(a, io, o.dir, c.hidden, streams, vo, p) else 0
                 else
                     0;
-                const draw = try D.bytes(c.vocab, rows, streams) + drafterBytes(h, streams, o.drafts) + vis_bytes;
-                if (draw > room - cache) {
+                const base_draw = try D.bytes(c.vocab, rows, streams) + vis_bytes;
+                if (base_draw + drafterBytes(h, streams, o.drafts, 0) > room - cache) {
                     if (o.lanes_fixed) {
                         if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
                         return error.Qwen4PathDoesNotFit;
@@ -181,12 +181,16 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
                 const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
                 const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and c.quant.mode == .exl3 and !uses_tfp6;
+                const cuda_wide = (comptime E.Gpu.kind == .cuda) and @import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6);
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
-                const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(if (wide_prefill) metal_pw[pw_start..] else null, if (is_metal4) tfp6_rows else 0);
+                const wide_slice: ?[]const usize = if (wide_prefill) metal_pw[pw_start..] else if (cuda_wide) &@import("prompt_rows.zig").cuda_wide_windows else null;
+                const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(wide_slice, if (is_metal4) tfp6_rows else 0);
                 var opened = false;
                 for (prefill_candidates) |pw| {
+                    const draw = base_draw + drafterBytes(h, streams, o.drafts, @min(pw, cap));
+                    if (draw > room - cache) continue;
                     const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
                     h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                         if (err == error.Qwen4PathDoesNotFit) continue;
@@ -287,11 +291,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
             return if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations";
         }
-        fn drafterBytes(h: *Self, streams: usize, drafts: bool) usize {
+        fn drafterBytes(h: *Self, streams: usize, drafts: bool, prefill_window: usize) usize {
             if (!has_draft or !drafts) return 0;
             const b = if (h.bound) |*b| b else return 0;
             const extra = if (@hasDecl(P, "draftExtraBytes")) h.p.?.draftExtraBytes(b.graph.config.vocab, b.graph.config.hidden) else 0;
-            return Dflash.deviceBytes(&b.graph, streams) + extra;
+            return Dflash.deviceBytesFor(&b.graph, streams, prefill_window) + extra;
         }
         fn healthy(p: *anyopaque) bool {
             const h: *Self = @ptrCast(@alignCast(p));
