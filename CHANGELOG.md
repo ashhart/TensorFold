@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: keep a stalled mission waiting while approvals are pending.
+
 - electron: match omp resume paths at a folder boundary.
 
 - electron: keep the Google Chat space id's case in token sends.
