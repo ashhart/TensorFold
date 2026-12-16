@@ -20,8 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
 
-- **GLM Metal explicit F32 activations (carries #7946):** Adds explicit F32 activation plumbing cleanly on current main while keeping default execution byte-identical.
-
 - **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
 
 - Fixed desktop diff utility to short-circuit large identical text inputs cleanly.
