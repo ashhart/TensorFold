@@ -123,6 +123,7 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
         p.probe_rows = @intCast(@min(rows, @as(i64, @intCast(p.count()))));
         st.probe = null;
     };
+    try cut.applyDraftBudget(a, s, &p);
     try trail.event(e, &.{ f("ev", trail.str("plan")), f("stream", trail.str(s.id)), f("kind", trail.str(@tagName(p.kind))), f("n", trail.int(p.count())), f("tree", .{ .bool = p.parents != null }) });
     return p;
 }
@@ -340,7 +341,7 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         // a depth probe asks one draft past the priced width: keep it, or the acceptance it explores never moves
         keepProbe(&plans[0], counts);
         var expected: f64 = 1;
-        for (probs[0][0..counts[0]]) |chance| expected += chance;
+        for (probs[0][0..@min(counts[0], probs[0].len)]) |chance| expected += chance;
         const ms = own.get(1 + @as(i64, counts[0]));
         try trail.event(e, &.{ f("ev", trail.str("lone-price")), f("stream", trail.str(plans[0].stream.id)), f("rows", trail.int(counts[0] + 1)), f("expected", ev.bits(expected)), f("ms", if (ms) |value| ev.bits(value) else .null), f("probe", .{ .bool = trial != null }) });
     } else @import("shared_reprobe.zig").keep(e, plans, counts, probs);
@@ -384,7 +385,8 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
 /// A depth probe asks one draft past the priced width: this round verifies it, so its estimate can move.
 pub fn keepProbe(p: *const Plan, counts: []u32) void {
     if (p.probe_rows) |rows| {
-        if (rows > counts[0]) counts[0] = rows;
+        const clamped = @min(rows, @as(u32, @intCast(p.count())));
+        if (clamped > counts[0]) counts[0] = clamped;
     }
 }
 
