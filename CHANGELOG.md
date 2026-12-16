@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal MTP prompt-cache resume (Fixes #7212):** Preserves MTP head rows across prompt-cache snapshots so MTP drafting stays active after cache resumes, with clean preflight/catch-up failure separation.
+
 - mlx_tf: validate batch attention and MLP geometry before allocation (#9027)
 
 
