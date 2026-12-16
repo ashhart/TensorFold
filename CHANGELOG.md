@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(tests): let ctime leave its tick in the same-size digest rewrite test.
+
 - telegram-remote: do not cut a long reply inside a surrogate pair.
 
 - rooms: accept a colon after the action verb.
