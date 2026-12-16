@@ -39,8 +39,10 @@ async function runtime() {
   requireSecurityRole('owner', 'manage compute machines')
   if (!configured || !accepting) throw new Error('Compute management is paused while this workspace stops.')
   const options = configured, root = vontraHomeDir()
-  if (active?.root !== root) {
-    if (active) { await active.manager.close(); await active.network.close() }
+  const previous = active
+  if (previous && previous.root !== root) { await previous.manager.close(); await previous.network.close() }
+  // A concurrent call may have built this profile's runtime while the previous one closed; build it only once.
+  if (active === previous && previous?.root !== root) {
     const current = () => { requireSecurityRole('owner', 'manage compute machines'); if (vontraHomeDir() !== root || !accepting) throw new Error('The compute profile changed or paused.') }
     const protectedStore = new ClusterWorkspaceStore({ profile: root, assertCurrent: current, observe })
     let manager: ClusterManager
@@ -58,7 +60,9 @@ async function runtime() {
     }, persistPreview: record => protectedStore.savePreview(record.preview, record as unknown as Record<string, unknown>), loadPreview: async id => (await protectedStore.getPreview(id))?.internal as unknown as ClusterBootstrapRecord ?? null, markApplied: (id, commandId, result) => protectedStore.markPreview(id, commandId, result), verifyAgent: input => network.verify({ ...input, session: input.session as Awaited<ReturnType<SshManager['sessionForHost']>> }) })
     active = { root, manager, network, setup, initialized: protectedStore.recover() }
   }
-  const captured = active!; await captured.initialized
+  const captured = active
+  if (!captured || captured.root !== root) throw new Error('The compute workspace changed during initialization.')
+  await captured.initialized
   if (active !== captured || root !== vontraHomeDir()) throw new Error('The compute workspace changed during initialization.')
   return captured
 }
@@ -75,7 +79,8 @@ export function assertClusterWorkspaceIdle() {
 export async function quiesceClusterWorkspace() {
   // Remote services are independent; closing the GUI only closes its local connections.
   discovery.cancel()
-  if (active) { await active.manager.close(); await active.network.close(); active = null }
+  // Close the runtime that was open, then any a concurrent profile switch built meanwhile.
+  for (let closing = active; closing; closing = active) { await closing.manager.close(); await closing.network.close(); if (active === closing) active = null }
   await discovery.settle()
 }
 export function registerClusterRuntime(options: RuntimeOptions) {
