@@ -83,28 +83,30 @@ class Usage:
 
         now = time.time() if now is None else now
         start = int((now - days * 86400) // HOUR * HOUR)
+        hour_start = int((now - hours * HOUR) // HOUR * HOUR)
         with self._db() as db:
             rows = db.execute("select hour, model, prompt, completion, cached, requests, peak_decode, peak_prefill "
-                              "from usage where hour >= ? order by hour", (start,)).fetchall()
+                              "from usage where hour >= ? order by hour", (min(start, hour_start),)).fetchall()
             last = self._get(db, "last_served")
             first = db.execute("select min(hour) from usage").fetchone()[0]     # kept since, whatever the window
         by_day: dict[str, dict] = {}
         by_hour: dict[int, dict] = {}
         models: dict[str, dict] = {}
         for hour, model, prompt, completion, cached, requests, pd, pp in rows:
-            day = time.strftime("%Y-%m-%d", time.localtime(hour))      # this machine's own dates
-            d = by_day.setdefault(day, {"day": day, "models": {}, "peak_decode": 0.0, "peak_prefill": 0.0,
-                                        "requests": 0})
-            dm = d["models"].setdefault(model, {"prompt": 0, "completion": 0})
-            dm["prompt"] += prompt
-            dm["completion"] += completion
-            d["requests"] += requests
-            d["peak_decode"] = max(d["peak_decode"], pd or 0.0)
-            d["peak_prefill"] = max(d["peak_prefill"], pp or 0.0)
-            m = models.setdefault(model, {"model": model, "prompt": 0, "completion": 0, "cached": 0, "requests": 0})
-            for k, v in (("prompt", prompt), ("completion", completion), ("cached", cached), ("requests", requests)):
-                m[k] += v
-            if hour >= now - hours * HOUR:
+            if hour >= start:
+                day = time.strftime("%Y-%m-%d", time.localtime(hour))      # this machine's own dates
+                d = by_day.setdefault(day, {"day": day, "models": {}, "peak_decode": 0.0, "peak_prefill": 0.0,
+                                            "requests": 0})
+                dm = d["models"].setdefault(model, {"prompt": 0, "completion": 0})
+                dm["prompt"] += prompt
+                dm["completion"] += completion
+                d["requests"] += requests
+                d["peak_decode"] = max(d["peak_decode"], pd or 0.0)
+                d["peak_prefill"] = max(d["peak_prefill"], pp or 0.0)
+                m = models.setdefault(model, {"model": model, "prompt": 0, "completion": 0, "cached": 0, "requests": 0})
+                for k, v in (("prompt", prompt), ("completion", completion), ("cached", cached), ("requests", requests)):
+                    m[k] += v
+            if hour >= hour_start:
                 h = by_hour.setdefault(hour, {"hour": hour, "models": {}})
                 hm = h["models"].setdefault(model, {"prompt": 0, "completion": 0})
                 hm["prompt"] += prompt
