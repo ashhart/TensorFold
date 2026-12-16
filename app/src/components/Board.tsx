@@ -429,7 +429,8 @@ export function Board({ projectId }: { projectId: string }) {
     const text = idea.trim()
     if (!text || generating) return
     setGenerating(true)
-    try { await generateTickets(projectId, text, workOptionsFor(draftModel)); setIdea('') } finally { setGenerating(false) }
+    // The field stays editable while tickets generate, so only clear it if it still holds the submitted idea.
+    try { await generateTickets(projectId, text, workOptionsFor(draftModel)); setIdea((current) => current.trim() === text ? '' : current) } finally { setGenerating(false) }
   }
   // Build routes by the ticket's chosen execution mode (#55): room → multi-agent
   // room; frontier → solo on the best cloud model; solo → the configured build
