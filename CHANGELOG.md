@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: report a failed Slack export read in Settings.
 
-- app: turn Telegram remote access off without saving draft edits.
-
-- app: report a failed Slack export read in Settings.
-
-
-
 - app: keep unsaved interface preference edits when other settings change.
 
 - app: let a Google event cancellation be prepared again for guests.
