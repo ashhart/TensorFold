@@ -185,7 +185,8 @@ export async function scanIMessageMessages(settings: IMessageConnectorSettings):
   if (names.size) {
     items = items.map((m) => {
       const name = m.handle ? names.get(m.handle) : undefined
-      return name ? { ...m, chatName: m.chatName || name } : m
+      // A 1:1 chat has no display name and uses the handle as its identifier, so the contact name replaces it.
+      return name && (!m.chatName || m.chatName === m.handle) ? { ...m, chatName: name } : m
     })
   }
   if (allowed.size) items = items.filter((m) => isAllowedMessage(m, allowed))
