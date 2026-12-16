@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- whatsapp: shred plaintext left by an interrupted credential migration (#9065)
+
 - thread-runtime: file no post-run memory proposals for phone chats (#9064)
 
 - connectors: refuse a Matrix verify result after its credentials change (#9063)
