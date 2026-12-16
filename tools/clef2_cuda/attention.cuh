@@ -301,7 +301,18 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool 
     CUDA_TRY(cudaGetLastError());
     c.rewind(mark);
     B* y = c.alloc<B>(n * 4096);
-    if (c.split.on()) {
+    if (c.split.on() && fused) {
+        // Fast tier: rank r attends with KV group r % 2; four ranks halve each group's queries by cost (`cut`).
+        const int world = c.split.world, cut = world == 4 ? full_attn::flash_impl::cut(n) : 0;
+        Block blocks[Split::max_world] = {};
+        for (int r = 0; r < world; ++r) {
+            const int lo = r < 2 ? cut : 0, hi = r < 2 ? n : cut;
+            blocks[r] = {lo, hi - lo, size_t(r % 2) * 4096, 4096};
+        }
+        const Block& mine = blocks[c.split.rank];
+        full_attn::flash(c, q, k, v, qg, mask, y, n, c.split.rank % 2, mine.row, mine.row + mine.rows);
+        c.gather_blocks(y, 8192, blocks);
+    } else if (c.split.on()) {
         // Ranks 0 and 1 each attend with one KV group's eight heads (later ranks none), then all gather y's halves.
         const int g = c.split.rank;
         if (g < 2) full_attn::sdpa(c, q, k, v, qg, mask, y, n, g);
