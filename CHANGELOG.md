@@ -46,17 +46,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- vulkan_tf: validate Llama3 and YaRN RoPE scaling divisors in config parser (#8842)
-
-- mlx_tf: enforce u32 affine codes and checked tensor spans in weights_pack (#8841)
-
-
-
 - checkpoints: revert a turn whose file snapshot was undone (#8853)
-
-- app: an empty export message names attachments only when it had some (#8840)
-
-- app: keep a menu open while Escape cancels IME composition (#8836)
 
 - app: end a read aloud when a newer read or Stop replaces it (#8833)
 
