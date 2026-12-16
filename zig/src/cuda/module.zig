@@ -46,6 +46,15 @@ pub const Module = struct {
         return .{ .d = self.d, .handle = f };
     }
 
+    /// Optional accelerators may be absent from older images; a broken driver or context still fails the load.
+    pub fn optionalFunction(self: Module, name: [:0]const u8) Error!?Function {
+        var f: abi.Function = null;
+        const rc = self.d.api.cuModuleGetFunction(&f, self.handle, name.ptr);
+        if (rc == abi.error_not_found) return null;
+        try self.d.check(rc, "cuModuleGetFunction");
+        return .{ .d = self.d, .handle = f };
+    }
+
     pub const Global = struct { ptr: abi.DevicePtr, len: usize };
 
     pub fn global(self: Module, name: [:0]const u8) Error!Global {

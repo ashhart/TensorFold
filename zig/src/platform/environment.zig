@@ -264,7 +264,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN_LAZY_SAVE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_LAZY_SAVE_VERIFY", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_STARTS_MERGE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
-    .{ .name = "TF_QWEN4_FAST_PROJ", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables exact-order vectorized Qwen4 weight-only projection kernels on Metal and CUDA)" },
+    .{ .name = "TF_QWEN4_FAST_PROJ", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (unset enables eligible GB10 FP8 Qwen4 BF16 decode only, 0 or blank keeps scalar, 1 requires fast projection)" },
     .{ .name = "TF_QWEN4_FUSED_ARGMAX", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables exact fused BF16 LM-head greedy argmax on Metal and CUDA)" },
     .{ .name = "TF_GLM_PROMPT_STEPS", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_SHARED", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
