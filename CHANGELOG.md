@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bulk_json: guard deep nesting, strict origins, and payload redaction (#9678).
+
 - tools/comfyui_runtime: validate build timeouts, log bounds, and source paths (#9679).
 
 - tools/bulk_json: guard deep nesting, strict origins, and payload redaction (#9678).
