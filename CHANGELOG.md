@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+DeepSeek-V4.1: align packed split-KV exchanges on rank 0's selection across every rank. Thanks to @abliter8-ai.
+
 - Ignore non-finite samples in engine metrics scrapes (#9685).
 
 - Read hourly usage independently of the daily window (#9684).
