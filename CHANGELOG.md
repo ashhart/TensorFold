@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rejected invalid normalization epsilon values in Vulkan engine vision config loading.
+
 - Fixed vulkan_tf timestamp range read to guard out-of-pool start indices against underflow.
 
 
