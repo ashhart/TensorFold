@@ -504,5 +504,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             parts.deinit(a);
             try std.testing.expectEqual(PoolMock.allocs, PoolMock.frees);
         }
+
+        test {
+            _ = @import("cuda_kv_parts_test.zig").NS(S);
+        }
     };
 }
