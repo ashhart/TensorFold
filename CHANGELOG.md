@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: match omp resume paths at a folder boundary.
+
 - electron: keep the Google Chat space id's case in token sends.
 
 - electron: refresh renderer settings after enabling Controller.
