@@ -159,7 +159,7 @@ pub const PrefixIndex = struct {
             if (slen <= max_usable) {
                 const sub = tokens[0..slen];
                 if (fnv1aTokens(sub) == s.hash.fnv and wyhashTokens(sub) == s.hash.wy and std.mem.eql(u32, sub, s.tokens.items[0..slen])) {
-                    if (best == null or s.kv_len > best.?.matched_len) {
+                    if (best == null or s.kv_len > best.?.matched_len or (s.kv_len == best.?.matched_len and !best.?.exact_slot)) {
                         best = .{ .slot_idx = i, .matched_len = s.kv_len, .exact_slot = true };
                     }
                     continue;
@@ -167,7 +167,7 @@ pub const PrefixIndex = struct {
             }
             if (allow_partial_kv and !s.has_recurrent) {
                 var lcp: usize = 0;
-                const lim = @min(max_usable, slen);
+                const lim = @min(tokens.len - 1, slen);
                 while (lcp < lim and tokens[lcp] == s.tokens.items[lcp]) : (lcp += 1) {}
                 if (lcp > 0 and (best == null or lcp > best.?.matched_len)) {
                     best = .{ .slot_idx = i, .matched_len = @intCast(lcp), .exact_slot = (lcp == slen) };
@@ -258,4 +258,34 @@ test "prefix index: invalidate drops a slot before its buffers are rewritten" {
     idx.invalidate(slot);
     try std.testing.expectEqual(@as(?IndexMatch, null), idx.findLongest(&p, true, false));
     try std.testing.expect(idx.selectSlotForSave(&p, hashTokenPrefix(&p)) == slot);
+}
+
+test "prefix index: partial KV match leaves a suffix token and never shadows exact hits" {
+    var idx = try PrefixIndex.init(std.testing.allocator, 2);
+    defer idx.deinit();
+
+    const long = [_]u32{ 1, 2, 3, 4, 5 };
+    const short = [_]u32{ 1, 2, 3 };
+    const single = [_]u32{1};
+    const ext = [_]u32{ 1, 2, 3, 9 };
+
+    try idx.commitMeta(0, &long, hashTokenPrefix(&long), false, 6);
+
+    const partial = idx.findLongest(&short, true, true).?;
+    try std.testing.expectEqual(@as(usize, 0), partial.slot_idx);
+    try std.testing.expectEqual(@as(u32, 2), partial.matched_len);
+    try std.testing.expect(!partial.exact_slot);
+    try std.testing.expectEqual(@as(?IndexMatch, null), idx.findLongest(&single, true, true));
+
+    try idx.commitMeta(1, &short, hashTokenPrefix(&short), false, 7);
+
+    const exact = idx.findLongest(&short, true, true).?;
+    try std.testing.expectEqual(@as(usize, 1), exact.slot_idx);
+    try std.testing.expectEqual(@as(u32, 3), exact.matched_len);
+    try std.testing.expect(exact.exact_slot);
+
+    const tie = idx.findLongest(&ext, false, true).?;
+    try std.testing.expectEqual(@as(usize, 1), tie.slot_idx);
+    try std.testing.expectEqual(@as(u32, 3), tie.matched_len);
+    try std.testing.expect(tie.exact_slot);
 }
