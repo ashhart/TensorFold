@@ -91,6 +91,7 @@ fn engine(d: *cuda.Driver) E {
     e.g.layers = 0; // no linear layer: a lane's state table holds only the log rows' entries
     e.g.first = 0; // one engine, the whole model: Geometry.deltas reads first
     e.g.whole = 0;
+    e.g.loop = null; // main's SenseNova loop geometry: off, deltas() counts the physical layers
     return e;
 }
 
