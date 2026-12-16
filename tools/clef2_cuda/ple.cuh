@@ -81,7 +81,8 @@ inline void apply(Ctx& c,const Weights& w,const float* h,const B* embed,float* c
     c.rewind(start);
 }
 
-inline void gather(const Weights& w,const uint32_t* tokens,B* dest,int n){
+// Rows [from, n) into dest: the n-gram history still runs from the first token.
+inline void gather(const Weights& w,const uint32_t* tokens,B* dest,int n,int from=0){
     const std::string base="ple.ple_embedding.";
     auto metadata=[&](const std::string& name,int64_t* values,size_t count){
         const Entry& e=w.get(base+name);
@@ -103,6 +104,11 @@ inline void gather(const Weights& w,const uint32_t* tokens,B* dest,int n){
     // Match the signed int64 hash and nonnegative remainder used in training.
     uint32_t prev=248044, older=248044;
     for(int t=0;t<n;t++){
+        if(t<from){
+            older=tokens[t]==248044?248044:prev;
+            prev=tokens[t];
+            continue;
+        }
         uint64_t pair=(tokens[t]*uint64_t(multiplier[0]))^(prev*uint64_t(multiplier[1]));
         uint64_t triple=pair^(older*uint64_t(multiplier[2]));
         for(int j=0;j<16;j++){
@@ -110,7 +116,7 @@ inline void gather(const Weights& w,const uint32_t* tokens,B* dest,int n){
                 throw std::runtime_error("Invalid n-gram range");
             int64_t idx=int64_t(j<8?pair:triple)%sizes[j];
             size_t row=offsets[j]+(idx<0?idx+sizes[j]:idx);
-            std::memcpy(dest+(t*16+j)*128,shards[row/rows]+(row%rows)*128,128*sizeof(B));
+            std::memcpy(dest+((t-from)*16+j)*128,shards[row/rows]+(row%rows)*128,128*sizeof(B));
         }
         older=tokens[t]==248044?248044:prev;
         prev=tokens[t];
