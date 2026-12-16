@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
+
+
 - app: stop Controller capture after its prompt is cancelled (#8751)
 
 - incidents: delete incidents on the host, not only in the list (#8767)
