@@ -146,6 +146,7 @@ kernel void clef_act(device const bfloat *x [[buffer(0)]], device const bfloat *
     y[i] = bfloat(gate * (kind == 2 ? float(up[i]) : kind == 1 ? 2.0f : 1.0f));
 }
 
+[[max_total_threads_per_threadgroup(128)]]
 kernel void clef_linear(device const ushort *x [[buffer(0)]], device const ushort *w [[buffer(1)]],
                         device bfloat *out [[buffer(2)]], constant uint *p [[buffer(3)]],
                         uint2 pos [[thread_position_in_grid]]) {
@@ -153,6 +154,7 @@ kernel void clef_linear(device const ushort *x [[buffer(0)]], device const ushor
     out[row*p[1]+p[2]+col] = p[4] == 10 || p[4] == 11 ? bfloat(clef_mv(x+row*k,w+col*k,k,p[3],p[4] == 11)) : bfloat(clef_dot(x+row*k, w+col*k, k, p[3], p[4], row+p[5], col));
 }
 
+[[max_total_threads_per_threadgroup(128)]]
 kernel void clef_head(device const ushort *x [[buffer(0)]], device const ushort *w [[buffer(1)]],
                       device const bfloat *bias [[buffer(2)]], device bfloat *out [[buffer(3)]],
                       constant uint *p [[buffer(4)]], uint2 pos [[thread_position_in_grid]]) {
