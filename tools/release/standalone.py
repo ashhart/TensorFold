@@ -162,7 +162,8 @@ def unpack_checked(archive, version, platform, destination, companion=True):
         target = destination / name / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-        target.chmod(modes[path] & 0o777)
+        mode = modes[path] & 0o777
+        target.chmod(mode if mode else (0o755 if path == binary else 0o644))
     return destination / name, engine, binary
 
 
