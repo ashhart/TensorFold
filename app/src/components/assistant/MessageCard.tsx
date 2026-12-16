@@ -104,7 +104,6 @@ function MessageCard({ item, onApprove, onEdit, onDiscard, onRedraft }: { item: 
             )}
           </div>
         )}
-        {item.status === 'sent' && <div className="mt-1 flex items-center gap-1 text-[12px] text-ink-4"><Icon name="check" size={11} /> {tx("Sent")}</div>}
       </div>
     </div>
   )
