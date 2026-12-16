@@ -132,14 +132,16 @@ def card(name: str, *, graph: dict, versions: list[dict], runs: list[dict], engi
               "share this folder if a fact is personal or confidential."), "",
              f"## Facts ({sum(1 for f in facts if f['state'] == 'learned')} kept of {len(facts)} tried)", "",
              "| Fact | State | Source | Neurons |", "|---|---|---|---|"]
-    lines += [f"| {f['text']} | {f['state']} | {f.get('source') or '—'} | {f['neurons']} |" for f in facts]
+    # one table cell: a "|" would start another column and a line break would end the row
+    cell = lambda s: " ".join(str(s or "—").split()).replace("|", "/")
+    lines += [f"| {cell(f['text'])} | {f['state']} | {cell(f.get('source'))} | {f['neurons']} |" for f in facts]
     lines += ["", f"## Lessons sent by TensorFold Web ({len(record)})", "", "| When | Fact | Outcome | Answer before | After |",
               "|---|---|---|---|---|"]
-    clip = lambda s: " ".join(str(s or "—").split())[:80].replace("|", "/")
+    clip = lambda s: cell(s)[:80]
     lines += [f"| {when(x.get('at'))} | {clip(x['fact'])} | {x.get('outcome')} | {clip(x.get('before'))} | "
               f"{clip(x.get('after'))} |" for x in record]
     lines += ["", f"## Versions ({len(versions)})", "", "| When | Version | Facts kept |", "|---|---|---|"]
-    lines += [f"| {when(v['at'])} | {v['label']} | {v.get('kept', '—')} |" for v in versions]
+    lines += [f"| {when(v['at'])} | {cell(v['label'])} | {v.get('kept', '—')} |" for v in versions]
     if runs:
         lines += ["", "## Measured (Bench)", "", "| When | Run | Facts kept | Speed | Same tokens drafts off | KL |",
                   "|---|---|---|---|---|---|"]
