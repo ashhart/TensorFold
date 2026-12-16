@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- shared: bound search highlights after ordering matches by position (#8938)
+
 - shared: refuse model profile saves that exceed storage capacity (#8937)
 
 - shared: preserve Latin American Spanish in extended locale tags (#8936)
