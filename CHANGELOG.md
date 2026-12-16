@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: let a raised local model threshold apply above 24k (#9699).
+
 - inkling2: CUDA FP8 KV pages and image tower scratch and launch plan (#9625).
 
 - tools/draft_parity_native: harden JSON bounds, atomic saves, and server lifecycle (#9680).
