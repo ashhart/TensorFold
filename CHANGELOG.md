@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - cli: shorten the home folder only where a path segment ends (#9114)
 
-- skills: keep headings inside code fences in their section (#9113)
-
-- loop: read the critic verdict when prose around it has braces (#9111)
-
 - phone: accept only fc00::/7 IPv6 for iOS Wi-Fi endpoints (#9110)
 
 
