@@ -171,6 +171,81 @@ class ThinkingDiscovery(unittest.TestCase):
                 self.assertFalse(comparisons[0]["thinking_comparable"])
                 self.assertEqual(comparisons[0]["comparison_thinking"], ["unknown"])
 
+    def test_discover_handles_http_exception_without_crashing(self):
+        import http.client
+        for err in (http.client.IncompleteRead(b"partial"), http.client.BadStatusLine("bad")):
+            with self.subTest(err=type(err).__name__), patch.object(
+                bench_thinking.urllib.request, "urlopen", side_effect=err
+            ):
+                self.assertEqual(
+                    bench_thinking.discover("http://unused", "fixture"),
+                    {"thinking_switch": None, "thinking_applicable": None},
+                )
+
+    def test_configure_and_mode_guard_unexpected_and_missing_keys(self):
+        items = [{"name": "chat", "kind": "chat", "prompt": "hello"}]
+        configured = bench_thinking.configure(
+            items, {"thinking_switch": True, "thinking_applicable": True, "kind": "completion", "prompt": "evil"}
+        )
+        self.assertEqual(configured[0]["kind"], "chat")
+        self.assertEqual(configured[0]["prompt"], "hello")
+        self.assertIs(configured[0]["thinking_switch"], True)
+        self.assertEqual(bench_thinking.mode({}), "not applicable")
+        self.assertIs(bench_thinking.request_off({}), False)
+
+    def test_load_comparison_rejects_nonfinite_json_and_bad_utf8(self):
+        with tempfile.TemporaryDirectory() as directory:
+            nan_path = Path(directory) / "nan.json"
+            nan_path.write_text('[{"prompt": "gpu-chat", "temperature": NaN, "thinking": "off"}]', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                bench_thinking.load_comparison(str(nan_path))
+            bad_utf8 = Path(directory) / "bad.json"
+            bad_utf8.write_bytes(b"\xff\xfe")
+            with self.assertRaises(ValueError):
+                bench_thinking.load_comparison(str(bad_utf8))
+
+    def test_comparison_guards_null_labels_empty_modes_and_bool_keys(self):
+        row = {"prompt": "gpu-chat-no-think", "temperature": 0, "streams": 1, "thinking": "off"}
+        prev_null_and_str = [
+            {"prompt": "gpu-chat", "temperature": 0, "streams": 1, "thinking": None},
+            {"prompt": "gpu-chat", "temperature": 0, "streams": 1, "thinking": "off requested (unverified)"},
+        ]
+        compared = bench_thinking.comparison(row, prev_null_and_str)
+        self.assertIs(compared["thinking_comparable"], False)
+        self.assertEqual(compared["comparison_thinking"], ["off requested (unverified)", "unknown"])
+        empty_modes = [{"prompt": "gpu-chat", "temperature": 0, "streams": 1, "thinking_modes": []}]
+        self.assertEqual(bench_thinking.comparison(row, empty_modes)["comparison_thinking"], ["unknown"])
+        bool_prev = [{"prompt": "gpu-chat", "temperature": False, "streams": True, "thinking": "different"}]
+        self.assertNotIn("thinking_comparable", bench_thinking.comparison(row, bool_prev))
+
+    def test_comparison_preserves_large_and_high_precision_integer_keys(self):
+        huge = 10 ** 400
+        with tempfile.TemporaryDirectory() as directory:
+            receipt_path = Path(directory) / "huge.json"
+            receipt_path.write_text(json.dumps([
+                {"prompt": "other-prompt", "temperature": huge, "streams": huge, "thinking": "off"},
+                {"prompt": "gpu-chat", "temperature": huge, "streams": 1, "thinking": "off"},
+                {"prompt": "gpu-chat", "temperature": 2 ** 53, "streams": 1, "thinking": "different"},
+                {"prompt": "gpu-chat", "temperature": 0.0, "streams": 1.0, "thinking": "off"},
+            ]), encoding="utf-8")
+            previous = bench_thinking.load_comparison(str(receipt_path))
+
+        non_matching = {"prompt": "gpu-chat-no-think", "temperature": 0, "streams": 1, "thinking": "off"}
+        matched_zero = bench_thinking.comparison(non_matching, previous)
+        self.assertIs(matched_zero["thinking_comparable"], True)
+        self.assertNotIn("comparison_thinking", matched_zero)
+
+        matched_huge = bench_thinking.comparison(
+            {"prompt": "gpu-chat-no-think", "temperature": huge, "streams": 1, "thinking": "off"},
+            previous,
+        )
+        self.assertIs(matched_huge["thinking_comparable"], True)
+
+        high_prec_row = {"prompt": "gpu-chat-no-think", "temperature": 2 ** 53 + 1, "streams": 1, "thinking": "off"}
+        self.assertNotIn("thinking_comparable", bench_thinking.comparison(high_prec_row, previous))
+        exact_prec_row = {"prompt": "gpu-chat-no-think", "temperature": 2 ** 53, "streams": 1, "thinking": "off"}
+        self.assertIs(bench_thinking.comparison(exact_prec_row, previous)["thinking_comparable"], False)
+
 
 if __name__ == "__main__":
     unittest.main()
