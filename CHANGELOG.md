@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mobile: refuse an empty certificate pin in pairing links (#8825)
+
+- search filters: end a DST-gap day at the next midnight (#8824)
+
 - main: keep the builder's claim when a room review worker starts (#8823)
 
 - main: roll back path reservations when a room worker launch fails (#8822)
