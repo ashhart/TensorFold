@@ -225,6 +225,20 @@ class MultiRankReceiptTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prm.record_rank_group(args)
 
+    def test_concurrent_round_counts_a_stream_without_usage_as_no_tokens(self):
+        cut = {"tokens": None, "prompt_tokens": None, "cached_tokens": None, "complete": False,
+               "token_sha256": "", "output_sha256": "", "tok_s": 0.0, "ttft_s": 0.1, "wall_s": 1.0}
+        whole = dict(cut, tokens=64, prompt_tokens=32, cached_tokens=0, complete=True)
+        orig = pr._stream_chat
+        pr._stream_chat = lambda url, model, prompt, *rest, **kw: dict(cut if prompt["id"] == "b" else whole)
+        try:
+            out = prm._run_concurrent_round("http://127.0.0.1:9", "m", [{"id": "a"}, {"id": "b"}], False, "", 2)
+        finally:
+            pr._stream_chat = orig
+        self.assertFalse(out["prompts"]["b"]["complete"])
+        self.assertGreater(out["agg_tok_s"], 0)
+        self.assertGreater(out["prefill_tok_s"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
