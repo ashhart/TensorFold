@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA:** Add opt-in Thor W4A16 gate/up prefill for dense Qwen3.8-27B NVFP4, expanding one packed weight matrix at a time and running the two BF16 GEMMs via cuBLASLt with FP32 accumulation. Thanks to @yguanrong.
+
 - App: stop flagging CLI-login providers as needing an API key.
 
 - App: drop a capability's setup check when it is toggled.
