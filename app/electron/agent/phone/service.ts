@@ -34,7 +34,7 @@ export const PHONE_MAX_OBSERVATION_AGE_MS = 30_000
 export const PHONE_GRANT_LIFETIME_MS = 15 * 60_000
 const MAX_NODES = 240
 const MAX_IMAGE_CHARS = 12 * 1024 * 1024
-const SENSITIVE_TARGET = /\b(send|pay|purchase|buy|checkout|transfer|delete|erase|remove account|confirm|submit|sign in|log in|authorize|approve|allow|trust|accept|subscribe|post|publish)\b/i
+const SENSITIVE_TARGET = /\b(send|pay|purchase|buy|checkout|transfer|delete|erase|remove account|confirm|submit|sign[\s-]?in|log[\s-]?in|authorize|approve|allow|trust|accept|subscribe|post|publish)\b/i
 const text = (value: unknown, max = 500): string => typeof value === 'string' ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, max) : ''
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 function errorText(error: unknown): string {
