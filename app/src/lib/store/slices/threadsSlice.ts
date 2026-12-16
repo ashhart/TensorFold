@@ -11,6 +11,13 @@ import type { RunStatus } from '../types'
 import type { AgentEvent, Attachment, Thread, WorkspaceLocation } from '../../types'
 import type { GetState, SetState, Slice, View } from '../types'
 
+// A refused write undoes only the fields it set, where they still hold its value; items streamed meanwhile stay.
+function undoFields(thread: Thread, applied: Partial<Thread>, prior: Thread): Thread {
+  const next: Record<string, unknown> = { ...thread }
+  for (const key of Object.keys(applied) as (keyof Thread)[]) if (thread[key] === applied[key]) next[key] = prior[key]
+  return next as unknown as Thread
+}
+
 export const threadsSlice: Slice = (set, get) => ({
   threads: [] as Thread[],
   status: {} as Record<string, RunStatus>,
@@ -73,17 +80,14 @@ export const threadsSlice: Slice = (set, get) => ({
     const project = projectId ? get().projects.find((p) => p.id === projectId) ?? null : null
     const defaults = projectDefaults(project)
     const prev = get().threads.find((t) => t.id === threadId)
+    const applied: Partial<Thread> = { projectId, ...(project ? { cwd: defaults.cwd, workspace: defaults.workspace } : {}) }
     set((st) => ({
-      threads: st.threads.map((t) => (t.id === threadId ? {
-        ...t,
-        projectId,
-        ...(project ? { cwd: defaults.cwd, workspace: defaults.workspace } : {}),
-      } : t)),
+      threads: st.threads.map((t) => (t.id === threadId ? { ...t, ...applied } : t)),
     }))
     try {
       await api.setThreadProject(threadId, projectId)
     } catch (e) {
-      if (prev) set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? prev : t)) }))
+      if (prev) set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? undoFields(t, applied, prev) : t)) }))
       throw e
     }
   },
@@ -142,7 +146,7 @@ export const threadsSlice: Slice = (set, get) => ({
       const updated = await api.setThreadWorkspace(threadId, workspace, targetCwd)
       set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? updated : t)) }))
     } catch (error) {
-      if (prior) set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? prior : t)) }))
+      if (prior) set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? undoFields(t, { workspace, cwd: targetCwd }, prior) : t)) }))
       throw error
     }
   },
@@ -228,7 +232,7 @@ export const threadsSlice: Slice = (set, get) => ({
     try {
       await api.patchThread(id, patch)
     } catch (e) {
-      if (prev) set((st) => ({ threads: st.threads.map((t) => (t.id === id ? prev : t)) }))
+      if (prev) set((st) => ({ threads: st.threads.map((t) => (t.id === id ? undoFields(t, patch, prev) : t)) }))
       throw e
     }
   },
