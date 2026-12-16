@@ -22,6 +22,7 @@ pub fn attach(h: *LaneHost) void {
 
 /// Restore the original `h.core.backend` after the engine thread stops (or if startup fails).
 pub fn detach(h: *LaneHost) void {
+    @import("lane_remote.zig").drainShadow(h);
     if (h.reply_hook.host == null) return;
     h.core.backend, h.reply_hook.host = .{ h.reply_hook.inner, null };
 }
