@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- project skills: keep a revoke made while a trust rescans (#8779)
+
 - remote control: keep Google-local chats out of the doctor count (#8778)
 
 - settings: show Matrix verification only under its account (#8768)
