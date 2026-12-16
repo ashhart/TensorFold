@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: keep every report entry when redaction renames a key (#8950)
+
 - shared: a bot name with dots can be exported as a recipe (#9073)
 
 - app: validate JSONC trailing commas after complete values (#9072)
