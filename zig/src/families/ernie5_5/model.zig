@@ -82,6 +82,7 @@ pub const Model = struct {
     /// Two virtual ranks in place of one (#3476's definition of the split): each rank's rows, where they meet.
     split: bool = false,
     bf16_prompt: ?cuda.qmmf.Lane = null,
+    bulk: ?@import("qmmf_bulk.zig").Bulk = null,
     /// The real rank a split process is, meeting the other over NCCL; none runs both virtual ranks.
     peer: ?Peer = null,
     /// The DSA layers' latent rows on a pool's pages (page); none: each stream's own buffer.
@@ -379,6 +380,7 @@ pub const Model = struct {
         var k = m.kernels();
         if (m.split and ids.len >= cuda.qmmf.prompt_rows) {
             if (m.bf16_prompt) |*lane| k.bf16_prompt = lane;
+            if (m.bulk) |*b| k.bulk = b;
         }
         const s = m.s;
         const n = ids.len;
