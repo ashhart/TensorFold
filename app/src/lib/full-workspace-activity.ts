@@ -39,7 +39,8 @@ export function fullWorkspaceActivity(input: ActivityState): FullWorkspaceActivi
   }
   for (const job of input.jobs) {
     if (!['queued', 'running', 'waiting_approval', 'stalled'].includes(job.status)) continue
-    const threadId = job.threadId ?? job.currentThreadId
+    // A pr_loop or mission job moves on to a review or step thread; its original thread may already be done.
+    const threadId = job.currentThreadId ?? job.threadId
     const thread = threadId ? threadsById.get(threadId) : null
     const room = job.roomId ? roomsById.get(job.roomId) : null
     const routine = job.automationId ? routinesById.get(job.automationId) : null
