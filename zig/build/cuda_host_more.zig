@@ -8,7 +8,7 @@ const kolibri1Module = @import("kolibri.zig").module;
 const checkpointCli = @import("cuda.zig").checkpointCli;
 
 /// Remaining CUDA host registrations, called in their original order after native startup checks.
-pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, native_modules: anytype, native: *std.Build.Module, skip_drafts: *std.Build.Step, windows_port: *std.Build.Step, server_steps: bool, build_options: *std.Build.Step.Options, step: *std.Build.Step) void {
+pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, native_modules: anytype, native: *std.Build.Module, skip_drafts: *std.Build.Step, windows_port: *std.Build.Step, server_steps: bool, build_options: *std.Build.Step.Options, step: *std.Build.Step, test_optimize: std.builtin.OptimizeMode) void {
     @import("flashnext_carveout_host.zig").steps(b, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), native, step);
     const h3_checkpoint = b.createModule(.{ .root_source_file = b.path("zig/src/families/h3/checkpoint.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = @import("h3_host.zig").coreModule(b, host) }} });
     // the checkpoint maps its file with mmap: not Windows
@@ -17,7 +17,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-cuda-experts-pair-host", "Paired NVFP4 prompt experts: B's rows and the split checked before any launch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"experts pair:"} })).step);
     b.step("test-save-reopen-host", "Unresolved save through actual checkpoint admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.core, .filters = &.{"Save recovery:"} })).step);
     b.step("test-trainer-close-host", "Actual native close and real Flash Next trainer ownership sentinels").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Save recovery:"} })).step);
-    const template, const server_tests = @import("cuda_server_host.zig").steps(b, host, cuda, mods, native_modules, build_options, windows_port, step, server_steps);
+    const template, const server_tests = @import("cuda_server_host.zig").steps(b, host, cuda, mods, native_modules, build_options, windows_port, step, server_steps, test_optimize);
     @import("living_policy_host.zig").steps(b, host, server_tests, mods.core, mods.living, native_modules.api, mods.nemotron, step);
     // the tokenizer's and chat template's own tests run here: no other test binary reaches them
     for ([_]*std.Build.Module{ cuda, mods.core, mods.lanes, mods.nemotron, mods.qwen35, mods.qwen_vision, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), lfm2Module(b, host, .debug, cuda, mods.core), mods.radio, mods.nemo_audio, mods.heat, mods.tokenizer, template, native_modules.api, native, stagger(b, host, .debug) }) |m| {

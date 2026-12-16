@@ -187,13 +187,87 @@ pub const Link = struct {
 pub const TwoSided = struct {
     x: fabric.sendrecv.Exchange,
     control: fabric.sendrecv.Link,
+    data_recovery: ?*fabric.link_recovery.RecoveringLink = null,
+    control_recovery: ?*fabric.link_recovery.RecoveringLink = null,
+    collective_epoch: u64 = 0,
+    completed_steps: u64 = 0,
+    collective_dirty: bool = false,
     /// The largest control message (the membership's receive buffer).
     limit_bytes: usize = 1 << 20,
     /// Inbound messages refused as too large (released, so neither end waits on them).
     refused: u64 = 0,
 
+    const epoch_magic: [4]u8 = .{ 'T', 'F', 'E', 'R' };
+    const epoch_frame_bytes = 24;
+
     pub fn init(data: fabric.sendrecv.Link, control: fabric.sendrecv.Link) TwoSided {
         return .{ .x = fabric.sendrecv.Exchange.init(data), .control = control };
+    }
+
+    /// Initializes TwoSided with epoch-framed recovering data and control links for coordinated recovery.
+    pub fn initRecovering(data: *fabric.link_recovery.RecoveringLink, control: *fabric.link_recovery.RecoveringLink) TwoSided {
+        data.enableEpochFraming(0, 0);
+        return .{
+            .x = fabric.sendrecv.Exchange.init(data.link()),
+            .control = control.link(),
+            .data_recovery = data,
+            .control_recovery = control,
+        };
+    }
+
+    /// Fences this rank, reconnects the epoch-framed data link, and requires all-rank epoch/step agreement.
+    pub fn coordinateRecovery(t: *TwoSided, target_epoch: u64, target_step: u64, timeout_ns: u64) exchange.Error!void {
+        t.collective_dirty = true;
+        if (target_epoch <= t.collective_epoch) return error.Corrupt;
+        const dr = t.data_recovery orelse return error.Corrupt;
+        if (!dr.epoch_framed) return error.Corrupt;
+        const me = t.x.myRank();
+        const n = t.x.ranks();
+        if (n > 64) return error.Corrupt;
+        t.x.abortStep();
+        dr.recoverAtBoundary() catch |rec_err| {
+            return if (rec_err == error.Protocol) error.Corrupt else error.PeerTimeout;
+        };
+        var frame: [epoch_frame_bytes]u8 = undefined;
+        @memcpy(frame[0..4], &epoch_magic);
+        std.mem.writeInt(u32, frame[4..8], me, .little);
+        std.mem.writeInt(u64, frame[8..16], target_epoch, .little);
+        std.mem.writeInt(u64, frame[16..24], target_step, .little);
+        for (0..n) |i| {
+            const p: u32 = @intCast(i);
+            if (p == me) continue;
+            t.control.send(p, &frame) catch return error.PeerTimeout;
+        }
+        t.control.flush() catch return error.PeerTimeout;
+        var agreed_mask: u64 = @as(u64, 1) << @intCast(me);
+        const full_mask: u64 = if (n == 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(n)) - 1;
+        const deadline = fabric.words.nowNs() + timeout_ns;
+        while (agreed_mask != full_mask) {
+            var progressed = false;
+            for (0..n) |i| {
+                const bit = @as(u64, 1) << @intCast(i);
+                if ((agreed_mask & bit) != 0) continue;
+                const p: u32 = @intCast(i);
+                const msg = (t.control.next(p) catch return error.PeerTimeout) orelse continue;
+                defer t.control.release(p) catch {};
+                progressed = true;
+                if (msg.len != epoch_frame_bytes or !std.mem.eql(u8, msg[0..4], &epoch_magic)) return error.Corrupt;
+                const from = std.mem.readInt(u32, msg[4..8], .little);
+                const peer_epoch = std.mem.readInt(u64, msg[8..16], .little);
+                const peer_step = std.mem.readInt(u64, msg[16..24], .little);
+                if (from != p) return error.Corrupt;
+                if (peer_epoch < target_epoch) continue;
+                if (peer_epoch != target_epoch or peer_step != target_step) return error.Corrupt;
+                agreed_mask |= bit;
+            }
+            if (agreed_mask == full_mask) break;
+            if (fabric.words.nowNs() > deadline) return error.PeerTimeout;
+            if (!progressed) std.atomic.spinLoopHint();
+        }
+        t.collective_epoch = target_epoch;
+        t.completed_steps = target_step;
+        dr.setEpochStep(target_epoch, target_step);
+        t.collective_dirty = false;
     }
 
     /// Exchange steps; a step's lockstep is the round barrier, since a peer can be at most one step ahead.
@@ -218,11 +292,19 @@ pub const TwoSided = struct {
     }
 
     fn exchange2(ptr: *anyopaque, chunks: []const []const u8, out: [][]const u8) exchange.Error!void {
-        of(ptr).x.exchange(chunks, out) catch |err| return switch (err) {
-            error.TooLarge => error.TooLarge,
-            error.PeerTimeout, error.PeerDown => error.PeerTimeout,
-            else => error.Corrupt,
+        const t = of(ptr);
+        if (t.collective_dirty) return error.PeerTimeout;
+        if (t.data_recovery) |dr| dr.setEpochStep(t.collective_epoch, t.completed_steps);
+        t.x.exchange(chunks, out) catch |err| {
+            t.x.abortStep();
+            t.collective_dirty = true;
+            return switch (err) {
+                error.TooLarge => error.TooLarge,
+                error.PeerDown, error.PeerTimeout => error.PeerTimeout,
+                else => error.Corrupt,
+            };
         };
+        t.completed_steps += 1;
     }
 
     fn send2(ptr: *anyopaque, link: tr.LinkId, bytes: []const u8) tr.Error!void {
@@ -253,10 +335,13 @@ pub const TwoSided = struct {
 
     fn links2(ptr: *anyopaque, out: []tr.Link) usize {
         const t = of(ptr);
+        const healthy = !t.collective_dirty and
+            (t.data_recovery == null or t.data_recovery.?.controller.state != .quarantined) and
+            (t.control_recovery == null or t.control_recovery.?.controller.state != .quarantined);
         var k: usize = 0;
         for (0..t.control.size()) |i| {
             if (i == t.control.rank() or k == out.len) continue;
-            out[k] = .{ .id = @intCast(i), .up = true, .kind = .tb5, .gbps = 80 };
+            out[k] = .{ .id = @intCast(i), .up = healthy, .kind = .tb5, .gbps = 80 };
             k += 1;
         }
         return k;

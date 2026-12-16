@@ -7,6 +7,7 @@ const engines = @import("engines.zig");
 const server_mod = @import("server.zig");
 const wait_reason = @import("wait_reason.zig");
 const admission = @import("model_switch_admission.zig");
+const sleep_bridge = @import("sleep_wake_bridge.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -24,7 +25,10 @@ pub const Reopen = struct {
 };
 
 /// The engine's lifetime: resident serves; unloading closes; unloaded waits; loading reopens; stopped ends the server.
-pub const State = enum { resident, unloading, unloaded, loading, stopped };
+pub const State = enum { resident, unloading, unloaded, loading, rolling_back, stopped };
+
+/// Client disconnect probe polled during wake waits and before publishing a reloaded engine.
+pub const WakeCancel = struct { ctx: *anyopaque, gone: *const fn (ctx: *anyopaque) bool };
 
 /// The state `serve.run` keeps across unload/reload cycles; one mutex guards the engine's lifetime.
 pub const Manager = struct {
@@ -70,13 +74,19 @@ pub const Manager = struct {
     persistent: api.Owned = .{},
     /// Allocates the parked stand-in; null allocates one (`--allow-switch` host tests make it fail).
     stub_make: ?StubMake = null,
+    load_gen: u64 = 0,
+    lifecycle: sleep_bridge.Bridge = .{},
 
     /// A request starts engine work: raises `active` and refreshes the idle deadline; the route's `end` must follow.
     pub fn begin(m: *Manager) void {
         m.mutex.lockUncancelable(m.io);
         defer m.mutex.unlock(m.io);
-        if (m.state == .unloading and !m.parked and !m.switch_claim) m.state = .resident;
+        if (m.state == .unloading and !m.parked and !m.switch_claim) {
+            m.state = .resident;
+            m.lifecycle.onUnloadCancelled();
+        }
         m.active += 1;
+        m.lifecycle.onRequestBegin();
         m.last_activity_ns = now(m.io);
     }
 
@@ -85,8 +95,19 @@ pub const Manager = struct {
         m.mutex.lockUncancelable(m.io);
         defer m.mutex.unlock(m.io);
         m.active -= 1;
+        m.lifecycle.onRequestEnd();
         m.last_activity_ns = now(m.io);
         m.cond.broadcast(m.io);
+    }
+
+    /// Returns the live sleep/wake lifecycle health and invariant snapshot.
+    pub fn lifecycleHealth(m: *Manager) sleep_bridge.HealthStatus {
+        return m.lifecycle.lockedHealth(&m.mutex, m.io);
+    }
+
+    /// Returns cumulative sleep/wake transition counters.
+    pub fn lifecycleStats(m: *Manager) sleep_bridge.LifecycleStats {
+        return m.lifecycle.lockedStats(&m.mutex, m.io);
     }
 
     /// Whether the server's engine is the parked stub; this check alone does not lease the engine.
@@ -141,12 +162,19 @@ fn now(io: std.Io) i64 {
     return @intCast(std.Io.Clock.awake.now(io).toNanoseconds());
 }
 
+fn nowMs(io: std.Io) u64 {
+    const ns = now(io);
+    return if (ns <= 0) 0 else @intCast(@divTrunc(ns, std.time.ns_per_ms));
+}
+
 /// Starts the idle timer for `args.idle_unload` seconds; null and 0 keep the manager off.
 pub fn start(gpa: Allocator, io: std.Io, args: cli.Args, re: Reopen, dir: []const u8, model_type: []const u8, srv: ?*server_mod.Server, baseline: ?api.Owned, owned: ?*const fn () api.Owned, stub_make: ?StubMake) ?*Manager {
     if (args.idle_unload <= 0 or srv == null) return null;
     const m = gpa.create(Manager) catch return null;
-    m.* = .{ .gpa = gpa, .io = io, .args = args, .re = re, .dir = dir, .model_type = model_type, .idle_s = args.idle_unload, .last_activity_ns = now(io), .srv = srv, .baseline = baseline, .owned = owned, .stub_make = stub_make };
+    m.* = .{ .gpa = gpa, .io = io, .args = args, .re = re, .dir = dir, .model_type = model_type, .idle_s = args.idle_unload, .last_activity_ns = now(io), .srv = srv, .baseline = baseline, .owned = owned, .stub_make = stub_make, .lifecycle = sleep_bridge.Bridge.init(gpa, .{}) };
+    m.lifecycle.attachDefaultSpillGuard(gpa);
     m.thread = std.Thread.spawn(.{}, timer, .{m}) catch {
+        m.lifecycle.deinit();
         gpa.destroy(m);
         return null;
     };
@@ -185,6 +213,7 @@ fn timer(m: *Manager) void {
             continue; // work arrived or a reload runs: `end` re-arms the deadline and wakes this loop
         }
         m.state = .unloading;
+        m.lifecycle.onUnloadStart(false);
         m.mutex.unlock(m.io);
         park(m);
     }
@@ -209,6 +238,7 @@ fn park(m: *Manager) void {
         };
         const made = stub orelse {
             m.state = .resident; // out of memory: stay resident and try the next window
+            m.lifecycle.onUnloadCancelled();
             m.park_ok = false;
             m.mutex.unlock(m.io);
             m.cond.broadcast(m.io);
@@ -222,7 +252,9 @@ fn park(m: *Manager) void {
     srv.engine = m.stub.?.engine();
     srv.stopKeepalive(); // each resident cycle owns a fresh ticker; it must stop before this engine closes
     const allowance = m.persistent;
+    const park_dir, const park_mt = .{ m.dir, m.model_type };
     m.mutex.unlock(m.io);
+    m.lifecycle.captureServerMemo(&m.mutex, m.io, srv, park_dir, park_mt);
     m.re.close_held(m.re.ctx); // the weights leave here, outside the lock: the reload opens with them gone
     const after = if (m.owned) |read| read() else api.Owned{};
     m.mutex.lockUncancelable(m.io);
@@ -232,6 +264,7 @@ fn park(m: *Manager) void {
     if (m.park_ok) m.release_refused = false else if (!m.switch_claim) m.release_refused = true;
     if (m.state == .unloading) {
         m.state = .unloaded;
+        m.lifecycle.onUnloadComplete(m.park_ok, m.switch_claim);
         srv.load.markParked(); // a request can reload from here, so a shaper may send its wake from here
     }
     m.mutex.unlock(m.io);
@@ -251,7 +284,7 @@ pub const CloseResult = enum { closed, nothing_resident, stay_resident };
 /// Closes the resident engine for a switch; `persistent`: the pools the candidate's plan lets its close keep.
 pub fn closeForSwitch(m: *Manager, persistent: api.Owned) CloseResult {
     m.mutex.lockUncancelable(m.io);
-    while (m.state == .unloading) m.cond.waitUncancelable(m.io, &m.mutex); // the timer is parking: let it finish
+    while (m.state == .unloading or m.state == .rolling_back) m.cond.waitUncancelable(m.io, &m.mutex);
     // nothing resident (an earlier park closed it), or the manager is loading/stopped: no engine for this switch
     if (m.parked or m.state != .resident) {
         m.mutex.unlock(m.io);
@@ -259,6 +292,7 @@ pub fn closeForSwitch(m: *Manager, persistent: api.Owned) CloseResult {
     }
     m.switch_claim = true;
     m.state = .unloading;
+    m.lifecycle.onUnloadStart(true);
     m.persistent = persistent;
     m.mutex.unlock(m.io);
     park(m);
@@ -282,7 +316,7 @@ pub fn notePersistent(m: *Manager, bytes: api.Owned) void {
 pub fn parkedSettled(m: *Manager) bool {
     m.mutex.lockUncancelable(m.io);
     defer m.mutex.unlock(m.io);
-    while (m.state == .unloading) m.cond.waitUncancelable(m.io, &m.mutex);
+    while (m.state == .unloading or m.state == .rolling_back) m.cond.waitUncancelable(m.io, &m.mutex);
     return m.parked;
 }
 
@@ -304,15 +338,30 @@ pub fn reload(m: *Manager, srv: *server_mod.Server, reply: Allocator, problem_ou
 
 /// `reload` for another checkpoint too; `outcome` says whether THIS call opened its candidate or found one published.
 pub fn reloadAt(m: *Manager, srv: *server_mod.Server, reply: Allocator, dir: []const u8, model_type: []const u8, problem_out: *[]const u8, verify: ?Verify, outcome: *ReloadOutcome) error{ OutOfMemory, ReloadFailed, EngineOpenFailed }!void {
+    return reloadAtWithCancel(m, srv, reply, dir, model_type, problem_out, verify, outcome, null);
+}
+/// `reloadAt` wired to an optional client-disconnect probe so disconnected wake waiters trigger rollback.
+pub fn reloadAtWithCancel(m: *Manager, srv: *server_mod.Server, reply: Allocator, dir: []const u8, model_type: []const u8, problem_out: *[]const u8, verify: ?Verify, outcome: *ReloadOutcome, cancel: ?WakeCancel) error{ OutOfMemory, ReloadFailed, EngineOpenFailed }!void {
     m.mutex.lockUncancelable(m.io);
-    while (m.state == .loading) {
-        m.cond.waitUncancelable(m.io, &m.mutex); // one reload at a time: the others wait for publish or failure
+    var joined_waiter: ?u64 = null;
+    while (m.state == .loading or m.state == .rolling_back) {
+        if (joined_waiter == null and m.state == .loading) joined_waiter = m.lifecycle.onWakeJoin();
+        if (cancel) |c| {
+            if (c.gone(c.ctx)) {
+                if (joined_waiter) |wid| _ = m.lifecycle.onWakeDisconnect(wid);
+                m.mutex.unlock(m.io);
+                outcome.* = .not_parked;
+                problem_out.* = "client disconnected while waiting for wake";
+                return error.ReloadFailed;
+            }
+            m.cond.waitTimeout(m.io, &m.mutex, .{ .duration = .{ .raw = .fromMilliseconds(10), .clock = .awake } }) catch {};
+        } else m.cond.waitUncancelable(m.io, &m.mutex);
         if (m.state == .resident) {
             m.mutex.unlock(m.io);
             outcome.* = .already_resident; // a concurrent reload won, its engine is not this caller's candidate
             return;
         }
-        if (m.state == .unloaded) break; // the winner failed: this request retries the reload
+        if (m.state == .unloaded) break; // the winner failed or rolled back cleanly: this request retries
     }
     if (m.release_refused) {
         m.mutex.unlock(m.io);
@@ -331,11 +380,20 @@ pub fn reloadAt(m: *Manager, srv: *server_mod.Server, reply: Allocator, dir: []c
         outcome.* = .not_parked;
         return error.ReloadFailed; // the route returns the retry reason with Retry-After
     }
+    const my_client_id = m.lifecycle.onWakeBegin(nowMs(m.io)) catch |err| {
+        m.mutex.unlock(m.io);
+        return err;
+    };
+    m.load_gen = if (m.load_gen +% 1 == 0) 1 else m.load_gen +% 1;
+    const my_gen = m.load_gen;
     m.state = .loading;
     m.mutex.unlock(m.io); // `parked` stays true: the server's engine is the stub until the swap below publishes
     errdefer {
         m.mutex.lockUncancelable(m.io);
-        if (m.state == .loading) m.state = .unloaded; // still parked: the next request retries the reload
+        if (m.state == .loading and m.load_gen == my_gen) {
+            m.state = .unloaded; // still parked: the next request retries the reload
+            m.lifecycle.onWakeFailed();
+        }
         m.mutex.unlock(m.io);
         m.cond.broadcast(m.io);
     }
@@ -376,9 +434,25 @@ pub fn reloadAt(m: *Manager, srv: *server_mod.Server, reply: Allocator, dir: []c
     };
     m.mutex.lockUncancelable(m.io);
     if (m.state == .stopped) { // the server stopped while the weights loaded: close the candidate at once
+        m.lifecycle.onWakeFailed();
         m.mutex.unlock(m.io);
         if (keepalive) |k| k.stop();
         opened.close(opened.ctx);
+        return error.ReloadFailed;
+    }
+    if (cancel) |c| {
+        if (c.gone(c.ctx)) _ = m.lifecycle.onWakeDisconnect(my_client_id);
+    }
+    if (m.lifecycle.onWakeComplete(nowMs(m.io)) == .rolled_back) {
+        m.state = .rolling_back;
+        m.mutex.unlock(m.io);
+        if (keepalive) |k| k.stop();
+        opened.close(opened.ctx);
+        m.mutex.lockUncancelable(m.io);
+        if (m.state == .rolling_back and m.load_gen == my_gen) m.state = .unloaded;
+        m.mutex.unlock(m.io);
+        m.cond.broadcast(m.io);
+        problem_out.* = "wake rolled back after waiting clients disconnected";
         return error.ReloadFailed;
     }
     const old_stub = m.stub;
@@ -399,14 +473,20 @@ pub fn reloadAt(m: *Manager, srv: *server_mod.Server, reply: Allocator, dir: []c
     outcome.* = .opened; // this call's own candidate is the engine now serving
     m.mutex.unlock(m.io);
     m.cond.broadcast(m.io);
+    m.lifecycle.restoreServerMemo(&m.mutex, m.io, srv, info, dir, model_type);
     if (old_stub) |s| m.gpa.destroy(s);
     log.line("idle reload: the model is resident again", .{});
 }
 
 /// A request's wake: reloads the parked server; the only error is OutOfMemory, a failure returns its reason.
 pub fn wakeReload(m: *Manager, srv: *server_mod.Server, reply: Allocator) error{OutOfMemory}![]const u8 {
+    return wakeReloadWithCancel(m, srv, reply, null);
+}
+/// `wakeReload` wired to a live client-disconnect check (HTTP socket or custom hook).
+pub fn wakeReloadWithCancel(m: *Manager, srv: *server_mod.Server, reply: Allocator, cancel: ?WakeCancel) error{OutOfMemory}![]const u8 {
     var problem: []const u8 = "";
-    reload(m, srv, reply, &problem) catch |e| {
+    var outcome: ReloadOutcome = .opened;
+    reloadAtWithCancel(m, srv, reply, m.dir, m.model_type, &problem, null, &outcome, cancel) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         if (problem.len == 0) problem = "the engine could not reload; send the request again";
         log.line("idle reload failed: {s}", .{problem});
@@ -419,7 +499,7 @@ pub fn wakeReload(m: *Manager, srv: *server_mod.Server, reply: Allocator) error{
 pub fn haltHeld(m: *Manager, reason: []const u8) void {
     m.mutex.lockUncancelable(m.io);
     defer m.mutex.unlock(m.io);
-    while (m.state == .loading or m.state == .unloading)
+    while (m.state == .loading or m.state == .unloading or m.state == .rolling_back)
         m.cond.waitUncancelable(m.io, &m.mutex);
     if (m.state != .resident or m.parked or m.halt_sent) return;
     if (m.re.halt_held) |halt| {
@@ -452,6 +532,7 @@ pub fn stop(m: *Manager) void {
     m.mutex.unlock(m.io);
     if (m.thread) |t| t.join();
     if (stub) |s| m.gpa.destroy(s);
+    m.lifecycle.deinit();
     m.gpa.destroy(m);
 }
 
