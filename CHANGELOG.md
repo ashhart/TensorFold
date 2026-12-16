@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: connectors: learn WhatsApp names only from a user JID with a pushName.
+
 - fix(mlx_tf): refuse Ergo norms and router tensors that overrun buffers.
 
 - App: webhooks: keep an approval valid when a delivery is recorded during its DNS check.
