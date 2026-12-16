@@ -8,6 +8,11 @@ const nowMs = owner_mod.nowMs;
 const verify_exec = @import("verify_tree_exec.zig");
 const keep_stage = @import("commit_keep_stage.zig");
 
+/// Verify rows index the embedding table on the GPU like prefill rows, so a draft id past the vocab refuses first.
+fn checkVerifyTokens(self: anytype, tokens: []const u32) error{TokenOutOfRange}!void {
+    for (tokens) |tok| if (tok >= self.c.vocab_size) return error.TokenOutOfRange;
+}
+
 pub const Methods = struct {
     pub fn verifyChain(self: *Model, tokens: []const u32) ![]const u32 {
         if (tokens.len == 0) return error.EmptyPrompt;
@@ -19,6 +24,7 @@ pub const Methods = struct {
     }
 
     pub fn verifyTree(self: *Model, tokens: []const u32, parents: []const i32, is_tree: bool) ![]const u32 {
+        try checkVerifyTokens(self, tokens);
         try @import("owner_lifecycle.zig").admitStaging(self);
         return verify_exec.verifyTree(self, tokens, parents, is_tree, nowMs());
     }
@@ -121,3 +127,11 @@ pub const Methods = struct {
         self.pos += keep_len;
     }
 };
+
+test "verify: a drafted id past the target vocab refuses before any row is staged" {
+    const Fake = struct { c: struct { vocab_size: usize } };
+    const m: Fake = .{ .c = .{ .vocab_size = 16 } };
+    try checkVerifyTokens(&m, &.{ 0, 7, 15 });
+    try @import("std").testing.expectError(error.TokenOutOfRange, checkVerifyTokens(&m, &.{ 1, 16 }));
+    try @import("std").testing.expectError(error.TokenOutOfRange, checkVerifyTokens(&m, &.{0xFFFF_FFFF}));
+}
