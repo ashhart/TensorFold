@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Keep effective stop sequences in replay request records (#9682).
+
 - tools/quality_receipt: guard oversized logprobs, threshold types, and malformed arm shapes (#9676).
 
 - tools/bench_trace_run: preserve HTTP/stream errors, completion state, and concurrency bounds (#9675).
