@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(core): add bounded indexed suffix copy drafting (Fixes #8045) (#8798)
+
 - mlx_tf: validate dense TFQ per-rowblock metas before sizing their tables (#9077)
 
 - Eliminated duplicated Qwen4 CUDA expert activation scratch allocation (Fixes #6571).
