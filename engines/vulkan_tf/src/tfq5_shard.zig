@@ -285,7 +285,7 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
                     hidden_size = m.C;
                     orig_inter = m.orig_R;
                     orig_hidden = m.orig_C;
-                } else if (m.R != moe_inter or m.C != hidden_size) {
+                } else if (m.R != moe_inter or m.C != hidden_size or m.orig_R != orig_inter or m.orig_C != orig_hidden) {
                     return error.Tfq5InvalidMoeLayout;
                 }
                 em.gate_rate_x2 = m.rate_x2;
@@ -302,7 +302,7 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
                     hidden_size = m.C;
                     orig_inter = m.orig_R;
                     orig_hidden = m.orig_C;
-                } else if (m.R != moe_inter or m.C != hidden_size) {
+                } else if (m.R != moe_inter or m.C != hidden_size or m.orig_R != orig_inter or m.orig_C != orig_hidden) {
                     return error.Tfq5InvalidMoeLayout;
                 }
                 em.up_rate_x2 = m.rate_x2;
@@ -319,7 +319,7 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
                     moe_inter = m.C;
                     orig_hidden = m.orig_R;
                     orig_inter = m.orig_C;
-                } else if (m.R != hidden_size or m.C != moe_inter) {
+                } else if (m.R != hidden_size or m.C != moe_inter or m.orig_R != orig_hidden or m.orig_C != orig_inter) {
                     return error.Tfq5InvalidMoeLayout;
                 }
                 em.down_rate_x2 = m.rate_x2;
@@ -349,4 +349,48 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
 
 test {
     _ = @import("tfq5_shard_test.zig");
+}
+
+fn readMoeTestShard(a: std.mem.Allocator, metas: []const Tfp5TensorMeta) !void {
+    const words: [3 * 1536]u32 = @splat(0);
+    const bytes = try writeTfp5ShardBytes(a, metas, &.{ 0, 0, 0 }, &.{}, &words, &.{}, &.{});
+    defer a.free(bytes);
+    const parsed = try parseTfp5Bytes(bytes, true);
+    const layout = try parseMoeShardMetas(a, parsed);
+    defer a.free(layout.metas);
+}
+
+test "MoE projections agree on original dimensions" {
+    const a = std.testing.allocator;
+    var metas: [3]Tfp5TensorMeta = undefined;
+    for (&metas, 0..) |*m, i| {
+        m.* = .{
+            .R = 128,
+            .C = 128,
+            .orig_R = if (i == 2) 64 else 96,
+            .orig_C = if (i == 2) 96 else 64,
+            .rate_x2 = 6,
+            .word_off = i * 1536,
+            .word_count = 1536,
+            .sc_off = @intCast(i),
+        };
+    }
+    try metas[0].setName("e0.gate");
+    try metas[1].setName("e0.up");
+    try metas[2].setName("e0.down");
+    try readMoeTestShard(a, &metas);
+    for (0..metas.len) |i| {
+        var wrong_rows = metas;
+        wrong_rows[i].orig_R -= 1;
+        try std.testing.expectError(error.Tfq5InvalidMoeLayout, readMoeTestShard(a, &wrong_rows));
+        var wrong_cols = metas;
+        wrong_cols[i].orig_C -= 1;
+        try std.testing.expectError(error.Tfq5InvalidMoeLayout, readMoeTestShard(a, &wrong_cols));
+    }
+    var rev = [3]Tfp5TensorMeta{ metas[2], metas[1], metas[0] };
+    rev[2].orig_R -= 1;
+    try std.testing.expectError(error.Tfq5InvalidMoeLayout, readMoeTestShard(a, &rev));
+    rev = .{ metas[2], metas[1], metas[0] };
+    rev[2].orig_C -= 1;
+    try std.testing.expectError(error.Tfq5InvalidMoeLayout, readMoeTestShard(a, &rev));
 }
