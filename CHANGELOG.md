@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: harden JSON, phase, and pairing validation in startup_receipt_format.
+
 - tools: guard large ints, boolean metrics, and ratio overflow in bench_trace_compare.
 
 - tools: guard strict types, compare-file validation, and large ints in bench_long_decode.
