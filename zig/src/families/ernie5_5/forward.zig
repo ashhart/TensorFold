@@ -16,6 +16,7 @@ const Config = @import("config.zig").Config;
 pub const Kernels = struct {
     d: *const cuda.Driver,
     lane: *const cuda.qmmf.Lane,
+    bf16_prompt: ?*const cuda.qmmf.Lane = null,
     norms: *const cuda.norms.Norms,
     mla: *const cuda.mla.Mla,
     attn: ?*const hca_cuda.Attn = null, // the HCA attention, not loaded where only DSA runs
@@ -25,7 +26,8 @@ pub const Kernels = struct {
     part: u64,
 
     pub fn mm(k: Kernels, s: cuda.Stream, x: u64, ldx: usize, m: usize, w: cuda.qmmf.Weight, y: u64, out: cuda.qmmf.Out) !void {
-        try k.lane.matmulOut(s, x, ldx, m, w, y, out, k.part);
+        const lane = @import("qmmf_bf16.zig").laneFor(k.lane, k.bf16_prompt, m, w, out, ldx);
+        try lane.matmulOut(s, x, ldx, m, w, y, out, k.part);
     }
 
     /// Rows `height` of `width` bytes from src (pitch sp) to dst (pitch dp), on s.
