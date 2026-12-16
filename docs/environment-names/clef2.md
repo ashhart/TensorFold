@@ -8,4 +8,6 @@ and the [inventory](../environment-names.md) for scopes and auditing.
 | Name | Scope | Tags |
 | --- | --- | --- |
 | `TF_CLEF_FAST_ATTENTION` | release, tool, test | other, logs |
+| `TF_CLEF_FAST_DELTA` | release, tool, test | other, logs |
 | `TF_CLEF_FAST_EXPERTS` | release, tool, test | other, logs |
+| `TF_CLEF_FAST_MIX` | release, tool, test | other, logs |
