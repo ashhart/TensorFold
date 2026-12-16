@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix: reject out-of-range settings before float conversion (#9716).
+
 - mlx_tf: guard long-context KV cache geometry and forward bounds (#9709).
 
 - vulkan_tf: refuse a MoE router bias that is not one value per expert (#9706).
