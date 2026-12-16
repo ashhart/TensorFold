@@ -162,6 +162,8 @@ test {
     _ = @import("drafted_lanes_test.zig");
     _ = @import("mtp_host.zig");
     _ = @import("mtp_drafter_test.zig");
+    _ = @import("cuda_acceptance_batch_test.zig");
+    _ = @import("cuda_acceptance_regression_test.zig");
     _ = @import("mtp_resume_test.zig");
     _ = @import("mtp_prompt_test.zig");
     _ = @import("numeric_engine_test.zig");
