@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: include patch move targets in the apply_patch approval key.
+
 - web: answer a page path with a name too long for the file system.
 
 
