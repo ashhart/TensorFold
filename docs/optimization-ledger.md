@@ -116,6 +116,10 @@ last two hold the families with only a Metal, HIP or scoring backend.
 Flash Next Metal's SSD expert forecast, rolling reads and reply-level draft-depth selection are under review
 ([#5879], Refs [#3667]); the matched one-stream M6 comparison is in [the draft receipt](receipts/flashnext-ssd-3667/README.md).
 This is inference-time SSD read-ahead, separate from row 21's checkpoint load read-ahead.
+
+Flash Next Metal DFlash2 is under evaluation in [#1484](https://github.com/ashhart/TensorFold/issues/1484). The
+[one-stream M6 receipt](receipts/flashnext-metal-dflash2/README.md) has exact greedy output and a missed decode speed gate.
+
 | 42. Parallel routing | ? | done M[#5506] | ? | ? | ? |
 
 | Optimization | kol1 | spk25 | dory | mm3 | dsv41 |
