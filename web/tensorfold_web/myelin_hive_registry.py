@@ -11,10 +11,21 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request          # module level: the routes' annotations are strings, read from here
+from fastapi import FastAPI, Request  # module level: the routes' annotations are strings, read from here
 from fastapi.responses import JSONResponse
 
 from .myelin_hive import SCHEMA, normalize_backend, normalize_chip, pinned_keys, verify_pckg, vote_message
+
+NOT_JSON = (400, {"ok": False, "error": "the body is not JSON"})
+
+
+async def _body(request: Request) -> dict[str, Any] | None:
+    """The JSON object sent ({} for other JSON), or None for an empty body or one that is not JSON or not UTF-8."""
+    try:
+        body = json.loads(await request.body())
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else {}
 
 
 def _gain(g: dict[str, Any]) -> float | None:
@@ -167,14 +178,14 @@ def create_registry_app(store_path: Path | None = None, publishers: Iterable[str
 
     @app.post("/v1/genomes")
     async def publish(request: Request) -> JSONResponse:
-        body = await request.json()
-        code, payload = store.publish(body if isinstance(body, dict) else {})
+        body = await _body(request)
+        code, payload = NOT_JSON if body is None else store.publish(body)
         return JSONResponse(payload, status_code=code)
 
     @app.post("/v1/votes")
     async def vote(request: Request) -> JSONResponse:
-        body = await request.json()
-        code, payload = store.vote(body if isinstance(body, dict) else {})
+        body = await _body(request)
+        code, payload = NOT_JSON if body is None else store.vote(body)
         return JSONResponse(payload, status_code=code)
 
     return app
