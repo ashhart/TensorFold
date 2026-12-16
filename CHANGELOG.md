@@ -46,14 +46,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- app: reflect exhausted Codex windows on CLI nodes (#8916)
-
-- fix(vulkan_tf): refuse a stream wave with no shared prefix and an empty delta (#8915)
-
-- app: pair replacement diff blocks by line position (#8913)
-
-
-
 - web: keep a copy's check questions whole when their types are off (#8906)
 
 - web: refuse a Hive genome whose parts are not objects (#8905)
@@ -65,8 +57,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - web: accept only ASCII letters as a currency code (#8903)
 
 - web: refuse a fleet address whose port is not a port (#8889)
-
-- fix(mlx_tf): refuse tf-rewind --gen 0 before sizing the token buffer (#8912)
 
 - app: IMAP email conversations get their source's channel prompt (#8897)
 
