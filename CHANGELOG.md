@@ -88,10 +88,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8806)
 
-- fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
-
-- app: wait for IME composition in the room prompt (#8803)
-
 - app: end a read aloud when a newer read or Stop replaces it (#8833)
 
 - app: name Windows drive and UNC paths by their last segment (#8831)
