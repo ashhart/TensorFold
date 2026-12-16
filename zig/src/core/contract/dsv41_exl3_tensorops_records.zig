@@ -1,4 +1,4 @@
-//! The opt-in Metal 4 tensor-unit EXL3 prefill: the rotated prepass, its ten matmul2d kernels, the MoE's nine.
+//! The opt-in Metal 4 tensor-unit EXL3 prefill: the rotated prepass, its ten matmul2d kernels, the MoE's sixteen.
 const std = @import("std");
 const M = @import("limits.zig").MetalLaunch;
 
@@ -6,7 +6,7 @@ const base = "dsv41 exl3 tensorops ";
 
 /// A dense kernel's declaration: 128 threads, its simdgroups' 8 KiB of fp16 weights, the two BM x 64 fp32 sums.
 fn dense(comptime name: []const u8, comptime bm: u32) M {
-    return .{ .name = base ++ name, .threads = 128, .tg_memory = 8192 + bm * 512, .reserved = 128, .offline = false };
+    return .{ .name = base ++ name, .threads = 128, .tg_memory = @max(@as(u32, 8192), bm * 512), .reserved = 128, .offline = false };
 }
 
 pub const records = [_]M{
@@ -23,11 +23,18 @@ pub const records = [_]M{
     dense("tf_exl3_to_dense_h12_bm32", 32),
     .{ .name = base ++ "moe tf_exl3_to_moe_plan", .threads = 512, .tg_memory = 2048, .reserved = 512, .offline = false },
     .{ .name = base ++ "moe tf_exl3_to_moe_rot_in", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
-    .{ .name = base ++ "moe tf_exl3_to_moe_h4_bm16", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
-    .{ .name = base ++ "moe tf_exl3_to_moe_h6_bm16", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
-    .{ .name = base ++ "moe tf_exl3_to_moe_h8_bm16", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
-    .{ .name = base ++ "moe tf_exl3_to_moe_h10_bm16", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
-    .{ .name = base ++ "moe tf_exl3_to_moe_h12_bm16", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h4_bm16", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h5_bm16", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h6_bm16", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h8_bm16", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h10_bm16", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h12_bm16", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h4_bm32", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h5_bm32", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h6_bm32", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h8_bm32", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h10_bm32", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_h12_bm32", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
     .{ .name = base ++ "moe tf_exl3_to_swiglu_actq", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
     .{ .name = base ++ "moe tf_exl3_to_moe_combine", .threads = 256, .tg_memory = 4144, .reserved = 256, .offline = false },
 };
