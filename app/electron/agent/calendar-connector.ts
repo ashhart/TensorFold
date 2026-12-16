@@ -60,7 +60,8 @@ export async function scanCalendarEvents(settings: CalendarConnectorSettings, op
 
   const window = calendarWindow(opts)
   let filtered: CalendarEvent[] = events.sort((a, b) => (a.startAt ?? Number.MAX_SAFE_INTEGER) - (b.startAt ?? Number.MAX_SAFE_INTEGER))
-  if (window.from != null) filtered = filtered.filter((event) => (event.endAt ?? event.startAt ?? 0) >= window.from!)
+  // DTEND is exclusive; an event with no DTEND (or no DTSTART) is placed by the time it has, never by the epoch.
+  if (window.from != null) filtered = filtered.filter((event) => (event.endAt != null && event.endAt > window.from!) || (event.startAt != null && event.startAt >= window.from!))
   if (window.to != null) filtered = filtered.filter((event) => (event.startAt ?? 0) < window.to!)
   if (opts.query?.trim()) {
     const q = opts.query.trim().toLowerCase()
