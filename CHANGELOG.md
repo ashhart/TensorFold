@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Preserved existing skill ID and enabled state when opening a suggestion edit in desktop Skills.
+
 - Aligned Vulkan Ergo RoPE64 shader quadrant conversion with host behavior outside u32.
 
 - Validated image embedding rows against placeholder token counts in MLX engine prefill.
