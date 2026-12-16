@@ -22,26 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - rooms: link RE: #<id> replies for every verb (#9169)
 
-- tickets: file generated tickets only into a still active project (#9178)
-
-
-
-
-
-- artifacts: redact into the record's current slot after the file read (#9171)
-
-- rooms: link RE: #<id> replies for every verb (#9169)
-
-- bench_profile_exactness: reject duplicate gates and int/bool key collisions (#9176)
-
-- projects: refuse a disabled provider account as a project route (#9175)
-
-- email: bind a kept IMAP password to its server in updateSource (#9174)
-
-- bot VMs: check that a bot may start before rebuilding its VM (#9173)
-
-- workspace-backup: keep a bot chat's captured reasoning effort (#9172)
-
 - bench_burst_client: handle compact SSE framing and null optional fields (#9187)
 
 - Fixed shared-row reciprocal overflow in Flash Next CUDA FP8 KV quantization (Refs #7688).
