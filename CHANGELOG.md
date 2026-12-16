@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep leading decimals in Command Centre brief lines (#9067)
+
 - app: mark refused and failed room delegations as failed (#8969)
 
 
