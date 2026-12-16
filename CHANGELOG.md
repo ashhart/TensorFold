@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
+
 
 
 - connectors: refuse a Mattermost verify result after its credentials change (#9124)
