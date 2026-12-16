@@ -79,7 +79,7 @@ def check_reference(url, support):
     return int(bool(changes or crossings))
 
 
-def prefill_check(url, route, invoice):
+def prefill_check(url, route, invoice, cuda_parity=False):
     """Print comparable response hashes across full chunks and one-, two- and three-row tails."""
     digest = hashlib.sha256()
     for tokens in (2048, 2049, 2050, 2051, 8192):
@@ -95,6 +95,8 @@ def prefill_check(url, route, invoice):
         digest.update(json.dumps(reply, sort_keys=True, allow_nan=False).encode())
         print(f"{tokens} input tokens in {elapsed:.3f}s including the decision head", flush=True)
     print(f"Clef-2 response SHA-256 {digest.hexdigest()}")
+    if cuda_parity and digest.hexdigest() != "1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc":
+        raise ValueError("Chunk boundary responses differ from the BF16 CUDA controls")
 
 
 def solid_png(rgb):
@@ -249,7 +251,7 @@ def run(url, reference=False, prefill=False, vision=False, video=False, cuda_par
     if vision or video or cuda_parity:
         check_vision(url, route, model, video, cuda_parity)
     if prefill:
-        prefill_check(url, route, invoice)
+        prefill_check(url, route, invoice, cuda_parity)
     return check_reference(url, outage["questions"]) if reference else 0
 
 
@@ -265,7 +267,7 @@ if __name__ == "__main__":
     parser.add_argument("--check-video", action="store_true",
                         help="also test reversed and mixed VP8 WebM clips using GStreamer or FFmpeg")
     parser.add_argument("--check-cuda-vision", action="store_true",
-                        help="require the exact GB10 BF16 response hash for the text, image and video controls")
+                        help="require exact GB10 BF16 text, image and video hashes, plus boundaries with --prefill")
     args = parser.parse_args()
     raise SystemExit(run(args.url, args.check_reference, args.prefill, args.check_vision, args.check_video,
                          args.check_cuda_vision))
