@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Reused the shared digest cache for DeepSeek V4.1 prepared pack identity (Fixes #8510). Thanks to @Haki0x.
+
 - app: stop Controller capture after its prompt is cancelled (#8751)
 
 - vulkan_tf: guard SPIR-V word count overflow and OOM atomicity (#8743)
