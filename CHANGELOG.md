@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ssh: keep a disconnect made while a host is still connecting (#8765)
+
 - cluster-node: decode native CLI output across pipe chunk boundaries (#8745)
 
 - app: roll context token labels over to the next unit (#8744)
