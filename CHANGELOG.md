@@ -8,6 +8,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
+
+
 - fix(vulkan_tf): read 32-bit BMP bitfield pixels as opaque without an alpha mask (#9084)
 
 - app: leave the workspace label out of the thread recap's changed files (#9083)
