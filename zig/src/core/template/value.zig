@@ -175,8 +175,16 @@ fn floatEqInt(f: f64, i: i64) bool {
     return @as(i64, @intFromFloat(f)) == i;
 }
 
+/// The deepest nesting one walk of a value follows: request JSON reaches 1001 levels, a template's loop any depth.
+pub const max_nesting = 1100;
+
 /// Python ==; Undefined equals only Undefined, and bool compares as an int.
 pub fn eql(x: Value, y: Value) bool {
+    return eqlAt(x, y, 0);
+}
+
+/// `eql` at `depth` containers down: a container equals itself, and one nested past max_nesting equals no other.
+fn eqlAt(x: Value, y: Value, depth: usize) bool {
     if (isUndef(x) or isUndef(y)) return isUndef(x) and isUndef(y);
     if (num(x)) |a| if (num(y)) |b| return switch (a) {
         .int => |ai| switch (b) {
@@ -192,8 +200,8 @@ pub fn eql(x: Value, y: Value) bool {
         .none => y == .none,
         .big => |a| y == .big and std.mem.eql(u8, a, y.big),
         .str => |a| y == .str and std.mem.eql(u8, a.s, y.str.s),
-        .list => |a| y == .list and seqEql(a, y.list),
-        .dict => |a| y == .dict and dictEql(&a.map, &y.dict.map),
+        .list => |a| y == .list and (a == y.list or (depth < max_nesting and seqEql(a, y.list, depth + 1))),
+        .dict => |a| y == .dict and (a == y.dict or (depth < max_nesting and dictEql(&a.map, &y.dict.map, depth + 1))),
         .ns => |a| y == .ns and a == y.ns,
         .macro => |a| y == .macro and a == y.macro,
         .loop => |a| y == .loop and a == y.loop,
@@ -204,7 +212,7 @@ pub fn eql(x: Value, y: Value) bool {
     };
 }
 
-fn seqEql(a: *const List, b: *const List) bool {
+fn seqEql(a: *const List, b: *const List, depth: usize) bool {
     const kind = struct {
         fn of(s: Seq) u8 {
             return switch (s) {
@@ -216,22 +224,27 @@ fn seqEql(a: *const List, b: *const List) bool {
         }
     };
     if (kind.of(a.seq) != kind.of(b.seq) or a.count() != b.count()) return false;
-    for (0..a.count()) |i| if (!eql(a.at(i), b.at(i))) return false;
+    for (0..a.count()) |i| if (!eqlAt(a.at(i), b.at(i), depth)) return false;
     return true;
 }
 
-fn dictEql(a: *const Map, b: *const Map) bool {
+fn dictEql(a: *const Map, b: *const Map, depth: usize) bool {
     if (a.count() != b.count()) return false;
     var it = a.iterator();
     while (it.next()) |e| {
         const other = b.get(e.key_ptr.*) orelse return false;
-        if (!eql(e.value_ptr.*, other)) return false;
+        if (!eqlAt(e.value_ptr.*, other, depth)) return false;
     }
     return true;
 }
 
 /// Python ordering for <, <=, >, >= and sorting; null means unordered (NaN), mismatched types raise TypeError.
 pub fn order(rt: *Rt, op: []const u8, x: Value, y: Value) Error!?std.math.Order {
+    return orderAt(rt, op, x, y, 0);
+}
+
+/// `order` at `depth` lists down; lists nested past max_nesting are refused.
+fn orderAt(rt: *Rt, op: []const u8, x: Value, y: Value, depth: usize) Error!?std.math.Order {
     if (isUndef(x) or isUndef(y)) return rt.fail("{s}", .{undefMsg(if (isUndef(x)) x else y)});
     if (num(x)) |a| if (num(y)) |b| {
         const af: f64 = switch (a) {
@@ -248,9 +261,10 @@ pub fn order(rt: *Rt, op: []const u8, x: Value, y: Value) Error!?std.math.Order 
     };
     if (x == .str and y == .str) return std.mem.order(u8, x.str.s, y.str.s);
     if (x == .list and y == .list and x.list.seq == y.list.seq and (x.list.seq == .list or x.list.seq == .tuple)) {
+        if (depth >= max_nesting) return rt.fail("a value is nested more than {d} levels deep", .{max_nesting});
         const a = try x.list.values(rt.a);
         const b = try y.list.values(rt.a);
-        for (a[0..@min(a.len, b.len)], b[0..@min(a.len, b.len)]) |p, q| if (!eql(p, q)) return order(rt, op, p, q);
+        for (a[0..@min(a.len, b.len)], b[0..@min(a.len, b.len)]) |p, q| if (!eqlAt(p, q, depth + 1)) return orderAt(rt, op, p, q, depth + 1);
         return std.math.order(a.len, b.len);
     }
     return rt.fail("'{s}' not supported between instances of '{s}' and '{s}'", .{ op, typeName(x), typeName(y) });
@@ -317,7 +331,7 @@ pub fn toStr(rt: *Rt, v: Value) Error![]const u8 {
         .str => |s| s.s,
         else => {
             var out: std.ArrayList(u8) = .empty;
-            try write(rt, &out, v, false);
+            try write(rt, &out, v, false, 0);
             return out.items;
         },
     };
@@ -362,7 +376,7 @@ pub fn key(rt: *Rt, d: *const Dict, text: []const u8) Error!Value {
 
 pub fn repr(rt: *Rt, v: Value) Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    try write(rt, &out, v, true);
+    try write(rt, &out, v, true, 0);
     return out.items;
 }
 
@@ -394,14 +408,14 @@ fn writeQuoted(out: *std.ArrayList(u8), a: Allocator, s: []const u8) !void {
     try out.append(a, quote);
 }
 
-fn writeItems(rt: *Rt, out: *std.ArrayList(u8), items: []const Value) Error!void {
+fn writeItems(rt: *Rt, out: *std.ArrayList(u8), items: []const Value, depth: usize) Error!void {
     for (items, 0..) |item, i| {
         if (i > 0) try out.appendSlice(rt.a, ", ");
-        try write(rt, out, item, true);
+        try write(rt, out, item, true, depth + 1);
     }
 }
 
-fn writeMap(rt: *Rt, out: *std.ArrayList(u8), map: *const Map) Error!void {
+fn writeMap(rt: *Rt, out: *std.ArrayList(u8), map: *const Map, depth: usize) Error!void {
     try out.append(rt.a, '{');
     var it = map.iterator();
     var first = true;
@@ -410,13 +424,14 @@ fn writeMap(rt: *Rt, out: *std.ArrayList(u8), map: *const Map) Error!void {
         first = false;
         try writeQuoted(out, rt.a, e.key_ptr.*);
         try out.appendSlice(rt.a, ": ");
-        try write(rt, out, e.value_ptr.*, true);
+        try write(rt, out, e.value_ptr.*, true, depth + 1);
     }
     try out.append(rt.a, '}');
 }
 
-fn write(rt: *Rt, out: *std.ArrayList(u8), v: Value, quoted: bool) Error!void {
+fn write(rt: *Rt, out: *std.ArrayList(u8), v: Value, quoted: bool, depth: usize) Error!void {
     const a = rt.a;
+    if (depth > max_nesting) return rt.fail("a value is nested more than {d} levels deep", .{max_nesting});
     switch (v) {
         .missing, .undef => if (quoted) try out.appendSlice(a, "Undefined"),
         .none => try out.appendSlice(a, "None"),
@@ -432,26 +447,26 @@ fn write(rt: *Rt, out: *std.ArrayList(u8), v: Value, quoted: bool) Error!void {
         .list => |l| switch (l.seq) {
             .list => {
                 try out.append(a, '[');
-                try writeItems(rt, out, try l.values(a));
+                try writeItems(rt, out, try l.values(a), depth);
                 try out.append(a, ']');
             },
             .tuple => {
                 try out.append(a, '(');
-                try writeItems(rt, out, try l.values(a));
+                try writeItems(rt, out, try l.values(a), depth);
                 if (l.count() == 1) try out.append(a, ',');
                 try out.append(a, ')');
             },
             .range => if (l.range[2] == 1) try out.print(a, "range({d}, {d})", .{ l.range[0], l.range[1] }) else try out.print(a, "range({d}, {d}, {d})", .{ l.range[0], l.range[1], l.range[2] }),
             .items, .keys, .values => {
                 try out.print(a, "dict_{s}([", .{@tagName(l.seq)});
-                try writeItems(rt, out, try l.values(a));
+                try writeItems(rt, out, try l.values(a), depth);
                 try out.appendSlice(a, "])");
             },
         },
-        .dict => |d| try writeMap(rt, out, &d.map),
+        .dict => |d| try writeMap(rt, out, &d.map, depth),
         .ns => |n| {
             try out.appendSlice(a, "<Namespace ");
-            try writeMap(rt, out, &n.map);
+            try writeMap(rt, out, &n.map, depth);
             try out.append(a, '>');
         },
         .macro => |m| {

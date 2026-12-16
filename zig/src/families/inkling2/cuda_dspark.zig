@@ -3,6 +3,8 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const dspark = @import("dspark.zig");
+const dsp = @import("dspark_ops.zig");
+const ops = @import("ops.zig");
 const engine = @import("loop_engine.zig");
 
 const dr = lanes.drafter;
@@ -237,4 +239,128 @@ test "Mini DSpark startup: unpriced heads draft only lone rounds at one and four
         defer invalid.deinit(a);
         try std.testing.expectError(error.UnpricedSharedDrafts, invalid.checkSharedPrices());
     }
+}
+
+test "Drafter.reserve sizes the partials the server's stream count asks for, with rollback" {
+    const Sync = struct {
+        const abi = cuda.abi;
+        var calls: usize = 0;
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            calls += 1;
+            return abi.success;
+        }
+        fn name(_: abi.Result, out: *?[*:0]const u8) callconv(.c) abi.Result {
+            out.* = "mock";
+            return 0;
+        }
+    };
+    const Hook = struct {
+        allocs: usize = 0,
+        frees: usize = 0,
+        bytes: usize = 0,
+        live: i64 = 0,
+        next: u64 = 1 << 32,
+        fn alloc(ctx: *anyopaque, len: usize) ?u64 {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            h.allocs += 1;
+            h.bytes += len;
+            h.live += 1;
+            const p = h.next;
+            h.next += std.mem.alignForward(u64, len, 512);
+            return p;
+        }
+        fn free(ctx: *anyopaque, _: u64) bool {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            h.frees += 1;
+            h.live -= 1;
+            return true;
+        }
+    };
+    var driver: cuda.Driver = undefined;
+    driver.api.cuStreamSynchronize = Sync.sync;
+    driver.api.cuGetErrorName = Sync.name;
+    driver.api.cuGetErrorString = Sync.name;
+    const w_proj: dspark.Proj = .{
+        .qkv = cuda.modelopt.bf16Weight(0, dspark.query + 2 * dspark.kv, dspark.hidden),
+        .ctx_kv = cuda.modelopt.bf16Weight(0, 2 * dspark.kv, dspark.hidden),
+        .o = cuda.modelopt.bf16Weight(0, dspark.hidden, dspark.query),
+        .gu = cuda.modelopt.bf16Weight(0, 2 * dspark.inter, dspark.hidden),
+        .down = cuda.modelopt.bf16Weight(0, dspark.hidden, dspark.inter),
+    };
+    const w: dspark.Weights = .{
+        .proj = .{ w_proj, w_proj, w_proj },
+        .norms = undefined,
+        .alpha = 0,
+        .dflare = 0,
+        .mask = 0,
+        .norm = 0,
+        .hidden_w = 0,
+        .hidden_b = 0,
+        .markov = 0,
+        .rnn = 0,
+        .rnn_b = 0,
+        .unembed = cuda.modelopt.bf16Weight(0, 200_058, dspark.hidden),
+    };
+    var tw: @import("loop_weights.zig").Weights = undefined;
+    tw.c.text.unpadded_vocab = 200_058;
+    var lane: cuda.qmmf.Lane = undefined;
+    lane.clusters = false;
+    const drv: *const cuda.Driver = @ptrFromInt(0x1000);
+    const dk: *const dsp.Kernels = @ptrFromInt(0x2000);
+    const glue: *const ops.Kernels = @ptrFromInt(0x3000);
+    const target: dspark.Target = .{ .w = &tw, .lane = &lane, .unembed = w.unembed };
+    var rec: Hook = .{};
+    const prev = cuda.memory.currentHook();
+    cuda.memory.setHook(.{ .ctx = &rec, .alloc = Hook.alloc, .free = Hook.free });
+    defer cuda.memory.setHook(prev);
+    {
+        var d: Drafter = undefined;
+        d.gpa = std.testing.allocator;
+        d.d = &driver;
+        d.s = .{ .d = &driver, .handle = @ptrFromInt(16) };
+        d.kernels = undefined;
+        d.target = undefined;
+        d.context = 8192;
+        d.lane = lane;
+        d.weights = w;
+        d.entries = .empty;
+        d.head = try dspark.Head.init(std.testing.allocator, drv, &w, dk, glue, target, 8192);
+        defer {
+            d.head.deinit(std.testing.allocator);
+            d.entries.deinit(d.gpa);
+        }
+        try std.testing.expectEqual(@as(usize, 1), d.head.po_streams);
+        const partials = dspark.Head.partialsPerStream(8192);
+        const one = Drafter.streamBytes(8192);
+        try std.testing.expectEqual(partials, one - (one - partials));
+        // The first grow past the reserved stream synchronizes the stream, then replaces the buffers.
+        const bytes_before = rec.bytes;
+        const frees_before = rec.frees;
+        try d.reserve(4);
+        try std.testing.expectEqual(@as(usize, 1), Sync.calls);
+        try std.testing.expectEqual(@as(usize, 4), d.head.po_streams);
+        try std.testing.expectEqual(4 * partials, rec.bytes - bytes_before);
+        try std.testing.expectEqual(frees_before + 2, rec.frees);
+        // A re-reserve at or below the count is a no-op; a stream count past the cap is refused by name.
+        const allocs_after = rec.allocs;
+        try d.reserve(1);
+        try d.reserve(4);
+        try std.testing.expectEqual(allocs_after, rec.allocs);
+        try std.testing.expectError(error.Inkling2TooManyStreams, d.reserve(engine.max_slots + 1));
+        // A failed growth rolls back: the prior buffers stay, and no allocation leaks.
+        const live_before = rec.live;
+        const used_before = cuda.memory.usage(false).device;
+        const maxc = d.head.cap / dsp.chunk + 2;
+        const grow_bytes: u64 = @as(u64, engine.max_slots) * maxc * dspark.rows * 24 * dsp.head_dim * 4;
+        const prev_lim = try cuda.memory.setAllocationLimit(used_before + grow_bytes);
+        defer _ = cuda.memory.setAllocationLimit(prev_lim) catch {};
+        try std.testing.expectError(error.OutOfDeviceMemory, d.reserve(engine.max_slots));
+        try std.testing.expectEqual(@as(usize, 4), d.head.po_streams);
+        try std.testing.expectEqual(live_before, rec.live);
+        _ = try cuda.memory.setAllocationLimit(prev_lim);
+        // The cap itself fits, so the whole server range reserves.
+        try d.reserve(engine.max_slots);
+        try std.testing.expectEqual(@as(usize, engine.max_slots), d.head.po_streams);
+    }
+    try std.testing.expectEqual(rec.allocs, rec.frees);
 }

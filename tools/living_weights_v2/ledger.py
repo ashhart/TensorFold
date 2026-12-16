@@ -101,13 +101,17 @@ def exclusive_file(path: Path) -> Iterator[None]:
     except ImportError as exc:
         raise LedgerError("exclusive locking requires a POSIX host") from exc
     private_dir(path.parent)
-    descriptor = os.open(str(path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        import fcntl
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        descriptor = os.open(str(path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise LedgerError(f"{path} must be a regular file you own with mode 600, not a link") from exc
+    try:
+        _check_file(path, os.fstat(descriptor))
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LedgerError("another Living Weights v2 writer is active") from exc
         yield
-    except BlockingIOError as exc:
-        raise LedgerError("another Living Weights v2 writer is active") from exc
     finally:
         os.close(descriptor)
 

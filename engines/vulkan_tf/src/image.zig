@@ -14,6 +14,16 @@ pub const Error = error{
     OutOfMemory,
 };
 
+/// Decoded images hold at most 8192 x 8192 pixels (192 MiB of RGB); larger headers are refused before allocating.
+pub const max_pixels: u64 = 1 << 26;
+
+/// RGB bytes of a `w` x `h` image, or null past `max_pixels`; each decoder refuses with its own format error.
+pub fn rgbBytes(w: u32, h: u32) ?usize {
+    const n = @as(u64, w) * h;
+    if (n > max_pixels) return null;
+    return @intCast(n * 3);
+}
+
 pub const RgbImage = struct {
     width: u32,
     height: u32,
@@ -26,6 +36,7 @@ pub const RgbImage = struct {
 
 pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
+    if ((u & 0x7fffffff) > 0x7f800000) return @intCast((u >> 16) | 0x0040);
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
 }
@@ -53,9 +64,20 @@ fn decodeBase64Payload(a: std.mem.Allocator, payload: []const u8, url_safe: bool
     return out;
 }
 
+// Whether a source carries its own bytes: loadImageSource opens every other source as a local path.
+pub fn isInlineSource(source: []const u8) bool {
+    return std.mem.startsWith(u8, source, "data:");
+}
+
+// Whether every image of a network request is inline: a server never opens a path its client names.
+pub fn allInline(sources: []const []const u8) bool {
+    for (sources) |source| if (!isInlineSource(source)) return false;
+    return true;
+}
+
 // Load raw image bytes from a local path, file:// URI, or data:image/...;base64,... URI.
 pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
-    if (std.mem.startsWith(u8, source, "data:")) {
+    if (isInlineSource(source)) {
         const comma = std.mem.indexOfScalar(u8, source, ',') orelse return error.InvalidDataUri;
         const b64 = source[comma + 1 ..];
         if (std.mem.indexOfAny(u8, b64, "\n\r \t") == null) {
@@ -189,4 +211,25 @@ pub const appendPngChunk = @import("image_test.zig").appendPngChunk;
 pub const buildStoredZlib = @import("image_test.zig").buildStoredZlib;
 test {
     _ = @import("image_test.zig");
+}
+
+test "image: f32ToBf16 retains NaNs without wrapping to infinities or zeros" {
+    const Case = struct { in_bits: u32, out_bits: u16 };
+    const cases = [_]Case{
+        .{ .in_bits = 0x7f800001, .out_bits = 0x7fc0 },
+        .{ .in_bits = 0xff800001, .out_bits = 0xffc0 },
+        .{ .in_bits = 0x7fffffff, .out_bits = 0x7fff },
+        .{ .in_bits = 0xffffffff, .out_bits = 0xffff },
+        .{ .in_bits = 0x00000000, .out_bits = 0x0000 },
+        .{ .in_bits = 0x80000000, .out_bits = 0x8000 },
+        .{ .in_bits = 0x7f800000, .out_bits = 0x7f80 },
+        .{ .in_bits = 0xff800000, .out_bits = 0xff80 },
+        .{ .in_bits = 0x3f808000, .out_bits = 0x3f80 },
+        .{ .in_bits = 0x3f818000, .out_bits = 0x3f82 },
+        .{ .in_bits = 0xbf808000, .out_bits = 0xbf80 },
+        .{ .in_bits = 0xbf818000, .out_bits = 0xbf82 },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqual(c.out_bits, f32ToBf16(@bitCast(c.in_bits)));
+    }
 }

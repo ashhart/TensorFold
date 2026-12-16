@@ -48,6 +48,8 @@ pub fn loadErgoLinear(
         std.debug.print("Missing Ergo linear tensor: {s}\n", .{ckpt_names[0]});
         return error.MissingTensor;
     };
+    // The buffer holds [expected_n, expected_k] and copyRawAsBf16 copies the whole tensor: the shapes must match.
+    if (t.rank != 2 or t.shape[0] != expected_n or t.shape[1] != expected_k) return error.InvalidShape;
     const byte_len = align64(expected_n * expected_k * 2);
     const buf = try allocTracked(w, ctx, byte_len);
     try copyRawAsBf16(buf.ptr, t);
@@ -119,6 +121,7 @@ pub fn loadErgo(
         "model."
     else
         "";
+    try checkErgoSmallSources(c, ckpt, prefix);
 
     // 1. Token embeddings (F32 -> kept F32 so residual stream stays FP32!)
     {
@@ -254,4 +257,108 @@ pub fn loadErgo(
             }
         }
     }
+}
+
+test "loadErgoLinear refuses a BF16 tensor whose shape is not [n, k] before it allocates" {
+    const a = std.testing.allocator;
+    var raw: [5 * 8 * 4]u8 = @splat(0);
+    var ck: st.Checkpoint = .{ .a = a };
+    defer ck.tensors.deinit(a);
+    const names = [_][]const u8{ "output.weight", "lm_head.weight" };
+    // n = 4, k = 8: extra rows, extra columns, transposed, flattened, and an F32 tensor with extra rows.
+    const cases = [_]st.Tensor{
+        .{ .bytes = raw[0 .. 5 * 8 * 2], .dtype = .bf16, .shape = .{ 5, 8, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0 .. 4 * 9 * 2], .dtype = .bf16, .shape = .{ 4, 9, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0 .. 8 * 4 * 2], .dtype = .bf16, .shape = .{ 8, 4, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0 .. 32 * 2], .dtype = .bf16, .shape = .{ 32, 0, 0, 0, 0, 0 }, .rank = 1 },
+        .{ .bytes = raw[0 .. 5 * 8 * 4], .dtype = .f32, .shape = .{ 5, 8, 0, 0, 0, 0 }, .rank = 2 },
+    };
+    for (cases, 0..) |t, i| {
+        try ck.tensors.put(a, names[i % 2], t);
+        defer _ = ck.tensors.remove(names[i % 2]);
+        try std.testing.expectError(error.InvalidShape, loadErgoLinear(undefined, undefined, &ck, null, "output", &names, 4, 8));
+    }
+}
+
+fn requireErgoElems(t: st.Tensor, want: usize) !void {
+    if (t.dtype != .bf16 and t.dtype != .f16 and t.dtype != .f32) return error.InvalidCheckpoint;
+    if ((t.checkedElemCount() catch return error.InvalidCheckpoint) != want) return error.InvalidCheckpoint;
+}
+
+// The final norm and layer small buffers are sized from config.json, and their copies write every source element.
+fn checkErgoSmallSources(c: ModelConfig, ckpt: *const st.Checkpoint, prefix: []const u8) !void {
+    const h = c.hidden_size;
+    const eh = std.math.mul(usize, c.n_routed_experts, h) catch return error.InvalidCheckpoint;
+    try requireErgoElems(getPrefixedOpt(ckpt, prefix, "norm.weight") orelse try ckpt.get("norm.weight"), h);
+    const per_h = [_][]const u8{ "attention_norm.weight", "post_attention_norm.weight", "post_attention_residual.scale", "ffn_norm.weight", "post_ffn_norm.weight", "post_ffn_residual.scale" };
+    var nb: [160]u8 = undefined;
+    for (0..c.num_layers) |li| {
+        for (per_h) |sfx| try requireErgoElems(try getLayer(ckpt, &nb, prefix, li, sfx), h);
+        try requireErgoElems(try getLayer(ckpt, &nb, prefix, li, "attention.q_norm.weight"), c.head_dim);
+        try requireErgoElems(try getLayer(ckpt, &nb, prefix, li, "attention.k_norm.weight"), c.head_dim);
+        if (!c.isErgoMoeLayer(li)) continue;
+        const gk = getLayerOpt(ckpt, &nb, prefix, li, "feed_forward.gate_kernel") orelse
+            try getLayer(ckpt, &nb, prefix, li, "feed_forward.gate_kernel.weight");
+        try requireErgoElems(gk, eh);
+        try requireErgoElems(try getLayer(ckpt, &nb, prefix, li, "feed_forward.router_bias"), c.n_routed_experts);
+        try requireErgoElems(try getLayer(ckpt, &nb, prefix, li, "feed_forward.expert_output_norm.scale"), eh);
+        try requireErgoElems(try getLayer(ckpt, &nb, prefix, li, "feed_forward.shared_expert_output_norm.scale"), h);
+    }
+}
+
+const test_raw: [512]u8 = @splat(0);
+
+fn putTest(ck: *st.Checkpoint, key: []const u8, dt: st.DType, shape: []const usize) !void {
+    var t: st.Tensor = .{ .bytes = undefined, .dtype = dt, .rank = shape.len };
+    var n: usize = dt.byteSize();
+    for (shape, 0..) |d, i| {
+        t.shape[i] = d;
+        n *= d;
+    }
+    t.bytes = test_raw[0..n];
+    try ck.tensors.put(ck.a, key, t);
+}
+
+// Hidden 8, head_dim 2, 2 experts, dense layer 0 and MoE layer 1; no embedding, so loadErgo never allocates.
+fn putTestErgo(ck: *st.Checkpoint) !ModelConfig {
+    ck.tensors.clearRetainingCapacity();
+    try putTest(ck, "model.norm.weight", .f32, &.{8});
+    inline for (.{ "model.layers.0.", "model.layers.1." }) |p| {
+        inline for (.{ "attention_norm.weight", "post_attention_norm.weight", "post_attention_residual.scale", "ffn_norm.weight", "post_ffn_norm.weight", "post_ffn_residual.scale" }) |s| {
+            try putTest(ck, p ++ s, .f32, &.{8});
+        }
+        try putTest(ck, p ++ "attention.q_norm.weight", .f32, &.{2});
+        try putTest(ck, p ++ "attention.k_norm.weight", .f32, &.{2});
+    }
+    try putTest(ck, "model.layers.1.feed_forward.gate_kernel", .bf16, &.{ 8, 2 });
+    try putTest(ck, "model.layers.1.feed_forward.router_bias", .f32, &.{2});
+    try putTest(ck, "model.layers.1.feed_forward.expert_output_norm.scale", .bf16, &.{ 2, 8 });
+    try putTest(ck, "model.layers.1.feed_forward.shared_expert_output_norm.scale", .f32, &.{8});
+    return .{ .arch = .ergo, .hidden_size = 8, .intermediate_size = 8, .num_layers = 2, .vocab_size = 4, .num_heads = 1, .num_kv_heads = 1, .head_dim = 2, .rms_eps = 1e-12, .rope_dims = 2, .rope_theta = 1e4, .n_routed_experts = 2, .num_dense_blocks = 1 };
+}
+
+test "loadErgo refuses norm, scale and router tensors that overrun their small buffers before it allocates" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    const Bad = struct { key: []const u8, dt: st.DType = .f32, shape: []const usize };
+    const bad = [_]Bad{
+        .{ .key = "model.norm.weight", .shape = &.{64} },
+        .{ .key = "model.layers.0.attention_norm.weight", .shape = &.{16} },
+        .{ .key = "model.layers.1.post_ffn_residual.scale", .shape = &.{4} },
+        .{ .key = "model.layers.0.attention.q_norm.weight", .shape = &.{32} },
+        .{ .key = "model.layers.1.attention.k_norm.weight", .dt = .bf16, .shape = &.{3} },
+        .{ .key = "model.layers.1.feed_forward.gate_kernel", .shape = &.{ 8, 3 } },
+        .{ .key = "model.layers.1.feed_forward.gate_kernel", .dt = .u32, .shape = &.{ 8, 2 } },
+        .{ .key = "model.layers.1.feed_forward.router_bias", .shape = &.{64} },
+        .{ .key = "model.layers.1.feed_forward.expert_output_norm.scale", .dt = .bf16, .shape = &.{ 4, 8 } },
+        .{ .key = "model.layers.1.feed_forward.shared_expert_output_norm.scale", .shape = &.{9} },
+    };
+    for (bad) |b| {
+        const c = try putTestErgo(&ck);
+        try putTest(&ck, b.key, b.dt, b.shape);
+        try std.testing.expectError(error.InvalidCheckpoint, loadErgo(undefined, undefined, c, &ck, null));
+    }
+    // Matching sources pass every check and stop at the absent embedding.
+    const c = try putTestErgo(&ck);
+    try std.testing.expectError(error.MissingTensor, loadErgo(undefined, undefined, c, &ck, null));
 }

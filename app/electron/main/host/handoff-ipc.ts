@@ -49,7 +49,8 @@ export function registerThreadHandoffIpc(deps: HandoffIpcDeps) {
     const toProvider = store.settings.providers.find((p) => p.id === String(input?.toProviderId ?? ''))
     if (!toProvider) throw new Error('Choose a target engine for the handoff.')
     if (toProvider.id === source.providerId) throw new Error('Handoff requires a different target engine.')
-    const accountId = selectedProviderAccountId(toProvider as Provider, store.settings.activeProviderAccountId ?? undefined)
+    // The active account belongs to the active provider only; another target keeps its own default account.
+    const accountId = selectedProviderAccountId(toProvider as Provider)
     const targetProvider = runtimeProvider(toProvider as Provider, accountId)
     assertGoogleContextTransport(source, targetProvider)
     if (source.phoneLocalOnly && (source.orchestratorHostId || classifyProvider(targetProvider) !== 'trusted-local')) throw new Error('Phone conversations can only hand off to an API model running on this Mac; external, remote and CLI engines cannot receive their copied context.')

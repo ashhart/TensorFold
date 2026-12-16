@@ -46,6 +46,32 @@ fn checkSpan(t: st.Tensor, elem_bytes: usize) st.Error!void {
     if (t.bytes.len != need) return error.InvalidCheckpoint;
 }
 
+/// Recover `(bits, group_size)` and output bounds for declared `(rows, packed_cols, groups)`.
+pub fn recoverParams(rows: usize, packed_cols: usize, groups: usize) st.Error!Geom {
+    if (rows == 0 or packed_cols == 0 or groups == 0) return error.InvalidCheckpoint;
+    for (cand_gs) |cg| {
+        const k_cand = std.math.mul(usize, groups, cg) catch continue;
+        for (cand_bits) |cb| {
+            const row_bits = std.math.mul(usize, k_cand, cb) catch continue;
+            const words = std.math.add(usize, row_bits, 31) catch continue;
+            if (words / 32 == packed_cols) {
+                const out_len = std.math.mul(usize, rows, k_cand) catch return error.InvalidCheckpoint;
+                _ = std.math.mul(usize, out_len, @sizeOf(u16)) catch return error.InvalidCheckpoint;
+                return .{
+                    .rows = rows,
+                    .packed_cols = packed_cols,
+                    .groups = groups,
+                    .bits = cb,
+                    .gs = cg,
+                    .k_dim = k_cand,
+                    .out_len = out_len,
+                };
+            }
+        }
+    }
+    return error.InvalidCheckpoint;
+}
+
 /// Validate a `.weight`/`.scales`/`.biases` triple and recover its quantization
 /// geometry. Refuses any header whose declared shape its payload cannot cover.
 pub fn checkQuantWeight(w: st.Tensor, sc: st.Tensor, bi: st.Tensor) st.Error!Geom {
@@ -63,25 +89,7 @@ pub fn checkQuantWeight(w: st.Tensor, sc: st.Tensor, bi: st.Tensor) st.Error!Geo
     try checkSpan(sc, sbElemBytes(sc.dtype) orelse return error.InvalidCheckpoint);
     try checkSpan(bi, sbElemBytes(bi.dtype) orelse return error.InvalidCheckpoint);
 
-    for (cand_gs) |cg| {
-        const k_cand = std.math.mul(usize, groups, cg) catch return error.InvalidCheckpoint;
-        for (cand_bits) |cb| {
-            const row_bits = std.math.mul(usize, k_cand, cb) catch return error.InvalidCheckpoint;
-            const words = std.math.add(usize, row_bits, 31) catch return error.InvalidCheckpoint;
-            if (words / 32 == packed_cols) {
-                return .{
-                    .rows = rows,
-                    .packed_cols = packed_cols,
-                    .groups = groups,
-                    .bits = cb,
-                    .gs = cg,
-                    .k_dim = k_cand,
-                    .out_len = std.math.mul(usize, rows, k_cand) catch return error.InvalidCheckpoint,
-                };
-            }
-        }
-    }
-    return error.InvalidCheckpoint;
+    return recoverParams(rows, packed_cols, groups);
 }
 
 fn tOf(dtype: st.DType, shape: []const usize, bytes: []const u8) st.Tensor {
@@ -268,4 +276,19 @@ test "checkQuantWeight refuses overflowing shapes and out-of-range rank" {
     const bad_rank_sb = st.Tensor{ .bytes = &sb_buf, .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 7 };
     try std.testing.expectError(error.InvalidCheckpoint, checkQuantWeight(ok_w, bad_rank_sb, ok_sb));
     try std.testing.expectError(error.InvalidCheckpoint, checkQuantWeight(ok_w, ok_sb, bad_rank_sb));
+}
+
+test "recoverParams continues past overflowing candidates and guards BF16 out_len byte overflow" {
+    const groups = std.math.maxInt(usize) / 256 + 1;
+    // (gs=64, bits=4) overflows groups*256, so probe must continue to valid (gs=32, bits=2).
+    const g = try recoverParams(1, groups * 2, groups);
+    try std.testing.expectEqual(@as(usize, 32), g.gs);
+    try std.testing.expectEqual(@as(usize, 2), g.bits);
+    try std.testing.expectEqual(groups * 32, g.out_len);
+
+    // rows=4 produces out_len=groups*128 which fits usize, but out_len * @sizeOf(u16) overflows.
+    try std.testing.expectError(error.InvalidCheckpoint, recoverParams(4, groups * 2, groups));
+    try std.testing.expectError(error.InvalidCheckpoint, recoverParams(0, 8, 1));
+    try std.testing.expectError(error.InvalidCheckpoint, recoverParams(1, 0, 1));
+    try std.testing.expectError(error.InvalidCheckpoint, recoverParams(1, 8, 0));
 }

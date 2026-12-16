@@ -23,10 +23,17 @@ async function main() {
     assert.equal((await submit('{}', { 'content-encoding': 'gzip' })).status, 415)
     assert.equal((await submit('{}', { 'content-type': 'text/plain' })).status, 415)
     assert.equal(engine.ensureCalls + engine.startCalls + engine.requestCalls, 0)
-    for (let i = 0; i < 12; i++) assert.equal((await fetch(status, { headers: { authorization: 'Bearer ' + '0'.repeat(64) } })).status, 401)
-    assert.equal((await fetch(status, { headers: { authorization: `Bearer ${token}` } })).status, 429)
+    const rejected = { authorization: 'Bearer ' + '0'.repeat(64) }, accepted = { authorization: `Bearer ${token}` }
+    for (let i = 0; i < 12; i++) assert.equal((await fetch(status, { headers: rejected })).status, 401)
+    assert.equal((await fetch(status, { headers: rejected })).status, 429, 'further rejected credentials are throttled')
+    assert.equal((await fetch(status, { headers: accepted })).status, 200, 'rejected attempts from a shared address never lock out the valid credential')
     now += 60_001
-    assert.equal((await fetch(status, { headers: { authorization: `Bearer ${token}` } })).status, 200)
+    assert.equal((await fetch(status, { headers: rejected })).status, 401, 'the throttle window expires')
+    now += 60_001
+    const inference = () => fetch(endpoint.url + '/v1/models', { headers: { authorization: 'Bearer ' + 'f'.repeat(64) } })
+    for (let i = 0; i < 12; i++) assert.equal((await inference()).status, 401)
+    assert.equal((await inference()).status, 429, 'stale inference keys are throttled')
+    assert.equal((await fetch(status, { headers: accepted })).status, 200, 'stale inference keys never lock out management')
     await node.close()
     const linked = path.join(base, 'linked'); await fs.symlink(root, linked)
     await assert.rejects(createClusterNodeServer({ config: { schema: 1, dataDir: linked, host: '127.0.0.1', port: 0 }, engine }), /real directories/)

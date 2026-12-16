@@ -18,6 +18,7 @@ export function QuestionCard({ item }: { item: TimelineItem }) {
   const fieldId = useId(), groupId = useId()
   useEffect(() => { setQuestion(recorded); setSelected(null); setWritten(''); setError(null); setChecked(recorded?.state !== 'pending') }, [recorded?.id])
   useEffect(() => { if (recorded && recorded.state !== 'pending') { setQuestion(recorded); setChecked(true) } }, [recorded?.state, recorded?.answer])
+  // A recorded answer, skip or interrupt supersedes the check, so its late result must not reopen the form.
   useEffect(() => {
     if (!recorded || recorded.state !== 'pending') return
     let alive = true
@@ -26,7 +27,7 @@ export function QuestionCard({ item }: { item: TimelineItem }) {
       setQuestion(latest ?? { ...recorded, state: 'interrupted', answer: null, resolvedAt: Date.now() }); setChecked(true)
     }).catch((cause) => { if (alive) setError(cause instanceof Error ? cause.message : tx("Could not check this question.")) })
     return () => { alive = false }
-  }, [recorded?.id, checkTick])
+  }, [recorded?.id, recorded?.state, checkTick])
   if (!question) return <div role="status" className="rounded-xl border border-line bg-card p-4 text-[13px] text-ink-2">{['pending', 'running', 'awaiting'].includes(item.state ?? '') ? tx("Preparing the question…") : item.output || tx("This question ended before it could be saved.")}</div>
   const waiting = question.state === 'pending', remote = api.platform === 'web-remote'
   const answer = written.trim() || (selected == null ? '' : question.choices[selected])

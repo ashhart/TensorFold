@@ -20,6 +20,8 @@ const qwen38_span1_start = drafter.qwen38_span1_start;
 const topk_k = drafter.topk_k;
 
 pub fn proposeBlock(self: *DFlashDrafter, pending: u32, max_drafts: u32) !DraftBlock {
+    // Mask rows index the target's embedding table: a mask id past the target vocabulary would read past it.
+    if (self.c.mask_token_id >= self.target.c.vocab_size) return error.InvalidConfig;
     const t0 = os.nowMs();
     try self.flushBacklog();
 
@@ -524,4 +526,15 @@ pub fn edgeScore(self: *const DFlashDrafter, parent_tok: u32, child_tok: u32, de
         acc += @as(f64, pv) * @as(f64, h_row[r]) * @as(f64, sv);
     }
     return acc;
+}
+
+test "drafter: a mask token id past the target vocabulary refuses before any device work" {
+    var target: drafter.Model = undefined;
+    target.c.vocab_size = 151936;
+    var d: DFlashDrafter = undefined;
+    d.target = &target;
+    d.c = .{};
+    try std.testing.expectError(error.InvalidConfig, proposeBlock(&d, 1, 4));
+    d.c.mask_token_id = 151936;
+    try std.testing.expectError(error.InvalidConfig, proposeBlock(&d, 1, 4));
 }

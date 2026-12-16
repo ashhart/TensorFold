@@ -121,6 +121,21 @@ test "the identity reads headers, not tensor bytes or the folder's name: another
     try std.testing.expect(!std.mem.eql(u8, &a, &try identity(gpa, io, path[2])));
 }
 
+test "the identity digests config.json in one fixed form: each JSON kind under its tag, a split's rank left out" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cfg = "{\"model_type\":\"llama\",\"hidden_size\":8,\"rms_norm_eps\":1e-05,\"tie_word_embeddings\":true,\"use_cache\":false," ++
+        "\"bos_token_id\":null,\"eos_token_id\":[1,[2,3]],\"big\":123456789012345678901234567890," ++
+        "\"tensorfold_tp\":{\"rank\":1,\"world\":2},\"rank\":7,\"scale\":-2.5}";
+    try write(io, tmp.dir, "a", cfg, 9, null, null);
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/a", .{tmp.sub_path});
+    defer gpa.free(path);
+    const frozen = "0efef7e0ddfac6a09809c35e38cd43e8c78b1fc6bee41c34ab303e607d74079d";
+    try std.testing.expectEqualStrings(frozen, &std.fmt.bytesToHex(try identity(gpa, io, path), .lower));
+}
+
 fn fixturePaths(a: std.mem.Allocator, tmp: *const std.testing.TmpDir, sub: []const u8) ![]u8 {
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
     defer a.free(root);

@@ -16,7 +16,8 @@ export type BrowserInspection = {
   diagnostics: string[]
 }
 
-const LOCAL_URL_RE = /\b(?:https?:\/\/)?(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1)(?::\d{2,5})?(?:\/[^\s"'<>)]*)?/gi
+// Markdown around a URL (`url`, [url](url)) ends it, but balanced brackets such as ?tags[]=red stay in the URL.
+const LOCAL_URL_RE = /\b(?:https?:\/\/)?(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1)(?::\d{2,5})?(?:\/(?:[^\s"'`<>)[\]]|\[[^\s"'`<>)[\]]*\])*)?/gi
 export const ALLOWED_PREVIEW_PORTS = [5173, 3000, 4173] as const
 
 function basename(path: string): string {
@@ -24,7 +25,7 @@ function basename(path: string): string {
 }
 
 export function normalizeLocalPreviewUrl(raw: string): string | null {
-  let value = String(raw || '').trim().replace(/[),.;]+$/g, '')
+  let value = String(raw || '').trim().replace(/[),.;*]+$/g, '')
   if (!value) return null
   if (!/^https?:\/\//i.test(value)) value = `http://${value}`
   try {

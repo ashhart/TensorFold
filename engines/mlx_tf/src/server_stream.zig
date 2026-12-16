@@ -12,6 +12,7 @@ const sendError = server.sendError;
 const sendJson = server.sendJson;
 const writeAll = server.writeAll;
 const shape = @import("server_request_shape.zig");
+const WaveSseCtx = @import("server_wave_sse.zig").WaveSse(Tokenizer, writeAll);
 
 pub const handleStreamParallel = Methods.handleStreamParallel;
 
@@ -111,28 +112,8 @@ pub const Methods = struct {
         if (self.prefix_cache) |*pc| pc.invalidate();
         const fe = try self.ensureForkEngine(n);
 
-        const WaveSseCtx = struct {
-            a: std.mem.Allocator,
-            fd: c_int,
-            tok: *Tokenizer,
-            labels: []const []const u8,
-            fn emit(raw: ?*anyopaque, sidx: usize, tok_id: u32) void {
-                const s: *@This() = @ptrCast(@alignCast(raw.?));
-                const piece = s.tok.decodeToken(tok_id);
-                var buf: std.ArrayList(u8) = .empty;
-                defer buf.deinit(s.a);
-                const hdr = std.fmt.allocPrint(s.a, "data: {{\"stream_index\":{d},\"id\":\"", .{sidx}) catch return;
-                defer s.a.free(hdr);
-                buf.appendSlice(s.a, hdr) catch return;
-                appendJsonEscaped(s.a, &buf, s.labels[sidx]) catch return;
-                buf.appendSlice(s.a, "\",\"delta\":\"") catch return;
-                appendJsonEscaped(s.a, &buf, piece) catch return;
-                buf.appendSlice(s.a, "\"}\n\n") catch return;
-                _ = writeAll(s.fd, buf.items);
-            }
-        };
-
         var ws_ctx = WaveSseCtx{ .a = self.a, .fd = fd, .tok = self.tok, .labels = stream_labels };
+        defer ws_ctx.deinit();
         if (stream_sse) {
             _ = writeAll(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
         }
@@ -149,6 +130,8 @@ pub const Methods = struct {
         defer stats.deinit(self.a);
 
         if (stream_sse) {
+            ws_ctx.finish();
+            if (ws_ctx.broken) return;
             const summary = try std.fmt.allocPrint(self.a, "data: {{\"done\":true,\"num_streams\":{d},\"prefix_tokens\":{d},\"cached_tokens\":{d},\"total_generated\":{d},\"decode_tok_per_sec\":{d:.1},\"e2e_tok_per_sec\":{d:.1}}}\n\ndata: [DONE]\n\n", .{
                 stats.num_streams, stats.prefix_tokens, stats.cached_tokens, stats.total_generated, stats.decodeTokPerSec(), stats.e2eTokPerSec(),
             });

@@ -2,7 +2,6 @@
 const owner = @import("tokenizer.zig");
 const std = @import("std");
 const gguf = @import("gguf.zig");
-const SpecialToken = owner.SpecialToken;
 const packPair = owner.packPair;
 const isExplicitInkling2Special = owner.isExplicitInkling2Special;
 const Tokenizer = owner.Tokenizer;
@@ -142,7 +141,8 @@ pub const Methods = struct {
         errdefer tok.deinit();
 
         tok.initByteTables();
-        try tok.piece_to_id.ensureTotalCapacity(a, @intCast(vocab_size));
+        const vocab_cap = std.math.cast(u32, vocab_size) orelse return error.InvalidMetadata;
+        try tok.piece_to_id.ensureTotalCapacity(a, vocab_cap);
 
         var has_inkling2 = false;
         for (td.tokens, 0..) |piece, idx| {
@@ -192,11 +192,7 @@ pub const Methods = struct {
         else
             !(tok.chat_style == .gemma or tok.chat_style == .gemma4);
 
-        std.mem.sort(SpecialToken, tok.specials.items, {}, struct {
-            fn lessThan(_: void, lhs: SpecialToken, rhs: SpecialToken) bool {
-                return lhs.content.len > rhs.content.len;
-            }
-        }.lessThan);
+        try tok.indexSpecials();
 
         const arch = gf.getString("general.architecture") orelse "";
         if (tok.chat_style == .inkling2 or
@@ -235,7 +231,8 @@ pub const Methods = struct {
         }
 
         if (td.merges.len > 0) {
-            try tok.merges.ensureTotalCapacity(a, @intCast(td.merges.len));
+            const merges_cap = std.math.cast(u32, td.merges.len) orelse return error.InvalidMetadata;
+            try tok.merges.ensureTotalCapacity(a, merges_cap);
             for (td.merges, 0..) |line, rank| {
                 const sp = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
                 const left_s = line[0..sp];

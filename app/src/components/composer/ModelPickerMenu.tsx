@@ -94,7 +94,8 @@ function ModelPickerBody({ close, ...props }: ModelPickerMenuProps & { close: ()
     } finally { pickLock.current = false; setPending(null) }
   }
   const navigate = (event: React.KeyboardEvent) => {
-    if (event.nativeEvent.isComposing) return
+    // WebKit can report an IME-settling Enter or Escape as keyCode 229 after isComposing clears.
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.nativeEvent.keyCode === 229) return
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return }
     if (event.key === 'Enter' && event.target === input.current && !event.nativeEvent.isComposing) {
       event.preventDefault()

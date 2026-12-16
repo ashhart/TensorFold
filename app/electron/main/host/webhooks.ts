@@ -73,6 +73,8 @@ export function recordWebhookDelivery(endpointId: string, record: WebhookDeliver
   persistWebhooks()
 }
 
+const deliveryTarget = (w: WebhookEndpoint) => JSON.stringify([w.enabled, w.url, w.secretRef, w.approvalRequired, w.approvedAt])
+
 export async function deliverOutboundWebhook(endpoint: WebhookEndpoint, kind: WebhookEventKind, data: unknown): Promise<WebhookDeliveryRecord> {
   const now = Date.now()
   const idempotencyKey = `whdel_${randomUUID()}`
@@ -120,8 +122,14 @@ export async function deliverOutboundWebhook(endpoint: WebhookEndpoint, kind: We
   } catch (e: any) {
     return { ...baseRecord, status: 'failed', error: String(e?.message || e || 'Outbound webhook URL is invalid.'), finishedAt: Date.now() }
   }
+  const target = deliveryTarget(endpoint)
   let last: WebhookDeliveryRecord = baseRecord
   for (let attempt = 1; attempt <= 3; attempt++) {
+    if (attempt > 1) {
+      const current = store.webhooks.find((w) => w.id === endpoint.id)
+      // A delete, disable, new URL, revoked approval or new secret since the first attempt stops the retries.
+      if (!current || deliveryTarget(current) !== target) return { ...last, error: 'Webhook endpoint was removed or changed; remaining retries were not sent.', finishedAt: Date.now() }
+    }
     const timestamp = String(Math.floor(Date.now() / 1000))
     try {
       const res = await pinnedFetch(pinnedTarget, {

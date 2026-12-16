@@ -18,7 +18,8 @@ pub const Error = error{
     MissingTensor,
 };
 
-pub fn mapFile(a: std.mem.Allocator, path: []const u8) ![]const u8 {
+pub fn mapFile(a: std.mem.Allocator, path: []const u8) (Error || std.mem.Allocator.Error)![]const u8 {
+    if (comptime @import("builtin").os.tag == .windows) return error.MapFailed;
     const zpath = try a.dupeSentinel(u8, path, 0);
     defer a.free(zpath);
     const fd = open(zpath.ptr, 0);
@@ -32,7 +33,7 @@ pub fn mapFile(a: std.mem.Allocator, path: []const u8) ![]const u8 {
 }
 
 pub fn unmapFile(bytes: []const u8) void {
-    _ = munmap(@ptrCast(@constCast(bytes.ptr)), bytes.len);
+    if (comptime @import("builtin").os.tag != .windows) _ = munmap(@ptrCast(@constCast(bytes.ptr)), bytes.len);
 }
 
 pub const DType = enum {
@@ -176,12 +177,8 @@ pub const Checkpoint = struct {
             if (shape_arr.len > t.shape.len) return error.InvalidCheckpoint;
             for (shape_arr, 0..) |dim, i| t.shape[i] = uint(dim) orelse return error.InvalidCheckpoint;
             t.rank = shape_arr.len;
-            if (dt.byteSize() != 0) {
-                // the shape times the dtype width must be the data_offsets span exactly
-                var need: usize = dt.byteSize();
-                for (t.shape[0..t.rank]) |d| need = std.math.mul(usize, need, d) catch return error.InvalidCheckpoint;
-                if (t.bytes.len != need) return error.InvalidCheckpoint;
-            }
+            // Any whole-byte dtype, not only the four this engine reads, must span shape x width exactly.
+            try @import("safetensors_dtype.zig").checkSpan(dt_str, t.shape[0..t.rank], t.bytes.len);
 
             if (self.tensors.getPtr(entry.key_ptr.*)) |existing| {
                 existing.* = t;
@@ -243,7 +240,7 @@ pub fn checkPackedEmbed(ew: Tensor, es: Tensor, eb: Tensor, vocab: usize, hidden
     if (row_bits % hidden != 0) return error.InvalidCheckpoint;
     const bits_raw = row_bits / hidden;
     if (bits_raw == 0 or bits_raw > 31) return error.InvalidCheckpoint;
-    if (es.rank == 0) return error.InvalidCheckpoint;
+    if (es.rank == 0 or es.rank > es.shape.len or eb.rank > eb.shape.len) return error.InvalidCheckpoint;
     if (es.dtype != .bf16 and es.dtype != .f16 and es.dtype != .f32) return error.InvalidCheckpoint;
     // The loader reads biases with the scales' dtype and grouping.
     if (eb.dtype != es.dtype or eb.rank != es.rank) return error.InvalidCheckpoint;
@@ -591,4 +588,13 @@ test "safetensors: duplicate keys, OOM, bad index, and extra offsets refuse clea
     const pbad = try tmp.dir.realPathFileAlloc(io, "bad.safetensors", a);
     defer a.free(pbad);
     try std.testing.expectError(error.InvalidCheckpoint, Checkpoint.openFile(a, pbad));
+}
+
+test "mapFile refuses a missing path, and maps nothing on Windows" {
+    const want: anyerror = if (@import("builtin").os.tag == .windows) error.MapFailed else error.FileNotFound;
+    try std.testing.expectError(want, mapFile(std.testing.allocator, "tf-no-such-dir/model.safetensors"));
+}
+
+test {
+    _ = @import("packed_embed_rank_test.zig");
 }

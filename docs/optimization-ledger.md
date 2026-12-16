@@ -32,6 +32,9 @@ Shared helpers that hold the cross-family parts:
 Flash Next CUDA sampled reductions: one check in top-k and batched verify/draft completions prepared (#2920);
 CUDA candidate bytes, parity and served/speed qualification are pending.
 
+Qwen3.8-27B on Thor has an experimental cuBLASLt path for 4,096-row NVFP4 gate/up prefill ([#7431](https://github.com/ashhart/TensorFold/issues/7431)).
+Operator byte equality and timing were measured on Thor. Served token identity and prompt latency are pending.
+
 Qwen4 CUDA can fuse the two hyper-connection projection stages for 1–16 rows with `TF_QWEN4_FAST_PROJ=1`.
 
 Qwen4 CUDA EXL3 can batch selected expert pairs in groups of 16 during prefill. [#7520](https://github.com/ashhart/TensorFold/pull/7520)

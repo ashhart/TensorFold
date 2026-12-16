@@ -20,19 +20,30 @@ export function ModelFoldersSettings({ compact = false }: { compact?: boolean })
   const statuses = useStore((s) => s.status)
   const activeRuns = threads.some((t) => t.providerId === ENGINE_PROVIDER_ID && !t.orchestratorHostId && t.workspace?.kind !== 'ssh' && ['thinking', 'streaming', 'tool', 'awaiting'].includes(statuses[t.id] ?? (t.status === 'running' ? 'thinking' : 'idle')))
   const modelLocked = activeRuns || learningBusy(learning) || engine?.status.state === 'starting'
+  // Each read or change takes a new generation; only the newest one on a mounted panel may publish.
+  const generation = useRef(0)
+  const loaded = useRef(false)
+  const owns = (request: number) => mounted.current && generation.current === request
+  const show = (request: number, next: EngineModelLibrarySnapshot) => { if (owns(request)) { loaded.current = true; setLibrary(next) } }
   useEffect(() => {
     mounted.current = true
-    api.engineLibrary().then((next) => { if (mounted.current) setLibrary(next) }).catch((e) => { if (mounted.current) setError(String(e?.message ?? e)) })
-    return () => { mounted.current = false }
+    const request = ++generation.current
+    api.engineLibrary().then((next) => show(request, next)).catch((e) => { if (owns(request)) setError(String(e?.message ?? e)) })
+    return () => { mounted.current = false; generation.current++ }
   }, [])
   const update = async (name: string, fn: () => Promise<EngineModelLibrarySnapshot | null>) => {
+    const request = ++generation.current
     setBusy(name); setError('')
     try {
       const next = await fn()
-      if (mounted.current && next) setLibrary(next)
+      if (next) show(request, next)
       await refreshEngine()
-    } catch (e) { if (mounted.current) setError(String((e as Error)?.message ?? e)) }
-    finally { if (mounted.current) setBusy(null) }
+    } catch (e) { if (owns(request)) setError(String((e as Error)?.message ?? e)) }
+    finally {
+      if (owns(request)) setBusy(null)
+      // A change that returned no snapshot may have superseded the first read, so read the library once more.
+      if (owns(request) && !loaded.current) api.engineLibrary().then((next) => show(request, next)).catch(() => {})
+    }
   }
   const scan = (includeHuggingFace?: boolean) => update('scan', () => api.engineScanLibrary(includeHuggingFace == null ? undefined : { includeHuggingFace }))
   const scanning = busy === 'scan' || !!library?.scanning

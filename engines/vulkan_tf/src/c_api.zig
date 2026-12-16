@@ -118,13 +118,13 @@ pub export fn vktf_version() callconv(.c) [*:0]const u8 {
     return "0.1.0";
 }
 pub export fn vktf_load(
-    model_dir_c: [*:0]const u8,
+    model_dir_c: ?[*:0]const u8,
     max_context: u32,
 ) callconv(.c) ?*VkTfEngine {
     return vktf_load_full(model_dir_c, null, max_context, -1, 0, 0);
 }
 pub export fn vktf_load_ex(
-    model_dir_c: [*:0]const u8,
+    model_dir_c: ?[*:0]const u8,
     max_context: u32,
     device_index: i32,
     force_simd: u8,
@@ -210,7 +210,7 @@ fn loadFullInternal(
     return eng;
 }
 pub export fn vktf_load_full(
-    model_dir_c: [*:0]const u8,
+    model_dir_c: ?[*:0]const u8,
     draft_dir_c: ?[*:0]const u8,
     max_context: u32,
     device_index: i32,
@@ -218,7 +218,7 @@ pub export fn vktf_load_full(
     no_pack: u8,
 ) callconv(.c) ?*VkTfEngine {
     return loadFullInternal(
-        std.mem.span(model_dir_c),
+        std.mem.span(model_dir_c orelse return null),
         cSliceOpt(draft_dir_c),
         max_context,
         device_index,
@@ -287,9 +287,10 @@ pub export fn vktf_set_draft_depth(eng: ?*VkTfEngine, draft_depth: u32) callconv
 }
 pub export fn vktf_device_info_json(
     device_index: i32,
-    out_buf: [*]u8,
+    out_buf_c: ?[*]u8,
     out_cap: usize,
 ) callconv(.c) i32 {
+    const out_buf = out_buf_c orelse return -2;
     if (out_cap < 2) return -2;
     const a = std.heap.c_allocator;
     const dev_opt: ?u32 = if (device_index >= 0) @intCast(device_index) else null;
@@ -329,37 +330,40 @@ pub export fn vktf_device_info_json(
 }
 pub export fn vktf_encode_image(
     eng: ?*VkTfEngine,
-    path_or_uri_c: [*:0]const u8,
-    out_f32: [*]f32,
+    path_or_uri_c: ?[*:0]const u8,
+    out_f32: ?[*]f32,
     max_elems: usize,
     out_num_tokens: ?*u32,
     out_hidden: ?*u32,
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
     const vis = if (e.vision) |*v| v else return -10;
-    const src = std.mem.span(path_or_uri_c);
+    const src = std.mem.span(path_or_uri_c orelse return -3);
     var enc = vis.encodeImage(e.a, src) catch return -3;
     defer enc.deinit(e.a);
     if (out_num_tokens) |p| p.* = enc.num_tokens;
     if (out_hidden) |p| p.* = enc.hidden_size;
     if (enc.embs.len > max_elems) return -2;
-    @memcpy(out_f32[0..enc.embs.len], enc.embs);
+    if (enc.embs.len > 0) @memcpy((out_f32 orelse return -2)[0..enc.embs.len], enc.embs);
     return 0;
 }
 pub export fn vktf_generate(
     eng: ?*VkTfEngine,
-    prompt_ptr: [*]const u8,
+    prompt_ptr: ?[*]const u8,
     prompt_len: usize,
     opts_ptr: ?*const VkTfGenOptions,
     cb: VkTfTokenCb,
     user_data: ?*anyopaque,
     out_stats: ?*VkTfStats,
 ) callconv(.c) i32 {
-    return @import("c_api_generate.zig").vktf_generate(eng, prompt_ptr, prompt_len, opts_ptr, cb, user_data, out_stats);
+    if (eng == null) return -1;
+    // The header declares a plain char pointer: NULL with a length refuses as vktf_generate_with_images does.
+    if (prompt_len > 0 and prompt_ptr == null) return -5;
+    return @import("c_api_generate.zig").vktf_generate(eng, prompt_ptr orelse "".ptr, prompt_len, opts_ptr, cb, user_data, out_stats);
 }
 pub export fn vktf_generate_with_images(
     eng: ?*VkTfEngine,
-    prompt_ptr: [*]const u8,
+    prompt_ptr: ?[*]const u8,
     prompt_len: usize,
     image_paths: ?[*]const [*:0]const u8,
     num_images: u32,
@@ -375,8 +379,8 @@ pub export fn vktf_stream_parallel(
     shared_ptr: ?[*]const u8,
     shared_len: usize,
     n_streams: u32,
-    deltas_ptrs: [*]const [*]const u8,
-    delta_lens: [*]const usize,
+    deltas_ptrs: ?[*]const ?[*]const u8, // NULL lists and NULL entries refuse with -5
+    delta_lens: ?[*]const usize,
     max_tokens_arr: ?[*]const u32,
     temps_arr: ?[*]const f32,
     cb: VkTfWaveTokenCb,
@@ -386,30 +390,30 @@ pub export fn vktf_stream_parallel(
     return @import("c_api_parallel.zig").vktf_stream_parallel(eng, shared_ptr, shared_len, n_streams, deltas_ptrs, delta_lens, max_tokens_arr, temps_arr, cb, user_data, out_stats);
 }
 pub export fn vktf_convert(
-    src_dir_c: [*:0]const u8,
-    dst_dir_c: [*:0]const u8,
+    src_dir_c: ?[*:0]const u8,
+    dst_dir_c: ?[*:0]const u8,
     bits: u32,
     group_size: u32,
 ) callconv(.c) i32 {
     const a = std.heap.c_allocator;
-    const src_dir = std.mem.span(src_dir_c);
-    const dst_dir = std.mem.span(dst_dir_c);
+    const src_dir = std.mem.span(src_dir_c orelse return -1);
+    const dst_dir = std.mem.span(dst_dir_c orelse return -1);
     const b: usize = if (bits == 0) 4 else bits;
     const gs: usize = if (group_size == 0) 64 else group_size;
     conv_mod.convertToAffine(a, src_dir, dst_dir, b, gs) catch return -1;
     return 0;
 }
 pub export fn vktf_convert_tfq3(
-    src_dir_c: [*:0]const u8,
-    dst_dir_c: [*:0]const u8,
+    src_dir_c: ?[*:0]const u8,
+    dst_dir_c: ?[*:0]const u8,
     bits: u32,
     profile_c: ?[*:0]const u8,
     head_bits: u32,
     quantize_head: u8,
 ) callconv(.c) i32 {
     const a = std.heap.c_allocator;
-    const src_dir = std.mem.span(src_dir_c);
-    const dst_dir = std.mem.span(dst_dir_c);
+    const src_dir = std.mem.span(src_dir_c orelse return -1);
+    const dst_dir = std.mem.span(dst_dir_c orelse return -1);
     var ctx = gpu.Context.init(a, null) catch return -2;
     defer ctx.deinit();
     tfq3_conv.convertToTfq3(a, &ctx, src_dir, dst_dir, .{
@@ -439,6 +443,9 @@ pub export fn vktf_serve_host(eng: ?*VkTfEngine, host_c: ?[*:0]const u8, port: u
     srv.serveHost(host, port) catch return -3;
     return 0;
 }
+test {
+    _ = @import("c_api_null_test.zig");
+}
 test "c abi struct layout and null safety" {
     try std.testing.expectEqual(@as(usize, 56), @sizeOf(VkTfGenOptions));
     try std.testing.expectEqual(@as(usize, 24), @offsetOf(VkTfGenOptions, "seed"));
@@ -452,6 +459,13 @@ test "c abi struct layout and null safety" {
     vktf_set_draft_depth(null, 5);
     var dummy_out: [1]f32 = .{0.0};
     try std.testing.expectEqual(@as(i32, -1), vktf_encode_image(null, "img.png", &dummy_out, 1, null, null));
+}
+test "c api: vktf_generate refuses a NULL prompt with a length before touching the engine" {
+    var fake: VkTfEngine = undefined;
+    const Generate = *const fn (?*VkTfEngine, ?[*]const u8, usize, ?*const VkTfGenOptions, VkTfTokenCb, ?*anyopaque, ?*VkTfStats) callconv(.c) i32;
+    const generate: Generate = @ptrCast(&vktf_generate);
+    try std.testing.expectEqual(@as(i32, -5), generate(&fake, null, 4, null, null, null, null));
+    try std.testing.expectEqual(@as(i32, -1), generate(null, null, 4, null, null, null, null));
 }
 test "dspark mtp.safetensors path resolution and gguf detection" {
     const a = std.testing.allocator;

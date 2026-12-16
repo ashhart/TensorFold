@@ -24,6 +24,7 @@ pub const Methods = struct {
         const c = m.c;
         const rows: u32 = @intCast(active_sids.len);
         if (rows == 0 or rows > @min(@as(u32, 16), m.max_rows)) return error.InvalidBatchSize;
+        try @import("owner_lifecycle.zig").admitStaging(m);
 
         const tok_dst = m.tokens_buf.slice(u32, rows);
         const pos_dst = m.positions_buf.slice(u32, rows);

@@ -93,7 +93,7 @@ function parseArgs(argv) {
 }
 
 function inferArch(file) {
-  const lower = file.toLowerCase()
+  const lower = path.basename(file).toLowerCase()
   if (lower.includes('arm64') || lower.includes('aarch64')) return 'arm64'
   if (lower.includes('x64') || lower.includes('x86_64') || lower.includes('amd64')) return 'x64'
   return 'universal'

@@ -26,6 +26,39 @@ class SpeculativeReceipt(unittest.TestCase):
         reply.speculative = {"rounds": 3, "tokens_per_round": 2.5}
         self.assertEqual(reply.speculative, reply.receipt()["speculative"])
 
+    def test_collector_handles_compact_done_null_choices_and_null_error(self):
+        compact = bench_stream.Collector(0.0)
+        compact.read([
+            b'data:{"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n',
+            b'data:[DONE]\n',
+        ])
+        self.assertEqual(compact.end, "done")
+        self.assertEqual(compact.completion(), "finished")
+
+        null_choices = bench_stream.Collector(0.0)
+        null_choices.read([
+            b'data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n',
+            b'data: {"choices":null,"usage":{"prompt_tokens":5,"completion_tokens":1}}\n',
+            b'data: [DONE]\n',
+        ])
+        self.assertEqual(null_choices.end, "done")
+        self.assertEqual(null_choices.completion(), "finished")
+        self.assertEqual(null_choices.usage["completion_tokens"], 1)
+
+        null_error = bench_stream.Collector(0.0)
+        null_error.read([
+            b'data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],"error":null}\n',
+            b'data: [DONE]\n',
+        ])
+        self.assertEqual(null_error.end, "done")
+        self.assertIsNone(null_error.error)
+        self.assertEqual(null_error.completion(), "finished")
+
+        real_error = bench_stream.Collector(0.0)
+        real_error.read([b'data: {"error":{"message":"boom"}}\n', b'data: [DONE]\n'])
+        self.assertEqual(real_error.end, "error")
+        self.assertEqual(real_error.error, {"message": "boom"})
+
 
 def content(*words, choice=0):
     return [(choice, "content", w) for w in words]

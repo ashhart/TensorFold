@@ -112,7 +112,10 @@ export async function readRemoteControlSse(
     while (true) {
       const { done, value } = await readRemoteSseChunk(reader, idleTimeoutMs, signal)
       if (done) { complete = true; break }
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+      let chunk = decoder.decode(value, { stream: true })
+      // A CRLF split across reads leaves its CR at the buffer end; rejoin it so the pair still becomes one LF.
+      if (buffer.endsWith('\r')) { buffer = buffer.slice(0, -1); chunk = `\r${chunk}` }
+      buffer += chunk.replace(/\r\n/g, '\n')
       if (buffer.length > maxFrameChars && !buffer.includes('\n\n')) {
         throw new Error('Orchestrator event stream frame exceeded the safety limit.')
       }

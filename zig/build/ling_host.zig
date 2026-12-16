@@ -17,6 +17,14 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     });
     avx2Body(b, cpu, target);
     const cpu_run = b.addRunArtifact(b.addTest(.{ .root_module = cpu }));
+    const sme2_run = b.addRunArtifact(b.addTest(.{ .root_module = cpu, .filters = &.{"SME2 CPU"} }));
+    b.step("test-ling-sme2-host", "SME2 admission, exact portable contract and real GGUF pre-open refusals").dependOn(&sme2_run.step);
+    const arm = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .gnu });
+    const arm_weights = b.createModule(.{ .root_source_file = b.path("zig/src/core/cpu_weights.zig"), .target = arm });
+    const arm_cpu = b.createModule(.{ .root_source_file = b.path("zig/src/families/ling/cpu.zig"), .target = arm, .imports = &.{.{ .name = "core", .module = arm_weights }} });
+    const arm_tests = b.addTest(.{ .root_module = arm_cpu, .filters = &.{"SME2 CPU"}, .emit_object = true });
+    _ = arm_tests.getEmittedBin();
+    b.step("compile-ling-sme2-aarch64", "Compile the baseline aarch64 Linux capability and projection entry without execution").dependOn(&arm_tests.step);
     b.step("test-ling-cpu-host", "Ling CPU GGUF reader: names, views, metadata refusals, exact Q4_K/Q6_K/Q5_0 decode and projections").dependOn(&cpu_run.step);
     test_step.dependOn(&cpu_run.step);
     const release_weights = b.createModule(.{ .root_source_file = b.path("zig/src/core/cpu_weights.zig"), .target = target, .optimize = .ReleaseSafe });

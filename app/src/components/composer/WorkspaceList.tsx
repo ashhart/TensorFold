@@ -42,7 +42,11 @@ export function WorkspaceList({ workspace, hosts, statusMap, onLocal, onHost, on
             autoFocus
             value={remotePath}
             onChange={(e) => setRemotePath(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && remotePath.startsWith('/')) use(pending) }}
+            onKeyDown={(e) => {
+              // Enter that confirms an IME candidate in a folder name must not connect with the half-typed path.
+              if (e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229) return
+              if (e.key === 'Enter' && remotePath.startsWith('/')) use(pending)
+            }}
             placeholder="/home/you/project"
             className="w-full rounded-md border border-line bg-canvas px-2 py-1.5 text-[13px] text-ink outline-none focus:border-line-strong"
           />

@@ -335,7 +335,7 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
             if r.status_code == 401:
                 return _out(check, False, "the engine wants a key this recipe does not give", t0)
             r.raise_for_status()
-            ids = [m.get("id") for m in r.json().get("data", [])]
+            ids = [m["id"] for m in _rows(r.json()) if isinstance(m.get("id"), str)]
             ok = c.model in ids
             return _out(check, ok, f"lists {', '.join(ids) or 'nothing'}" if not ok else f"{c.model} is listed", t0)
         if check == "context":
@@ -401,10 +401,22 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
             if r.status_code != 200:
                 return _out(check, False, f"{r.status_code}: {r.text[:160]}", t0)
             d = r.json()
+            # A failed or interrupted response can still contain partial output.
+            status = d.get("status")
+            if status != "completed":
+                error, incomplete = d.get("error"), d.get("incomplete_details")
+                reason = None
+                if status == "failed" and isinstance(error, dict):
+                    reason = error.get("code")
+                elif status == "incomplete" and isinstance(incomplete, dict):
+                    reason = incomplete.get("reason")
+                detail = f"response {status}" if status else "missing status in response"
+                return _out(check, False, (f"{detail} ({reason})" if reason else detail)[:200], t0)
             text = d.get("output_text") or "".join(
                 p.get("text", "") for o in d.get("output", []) for p in (o.get("content") or []) if isinstance(p, dict))
-            return _out(check, bool(text.strip()),
-                        f"{len(text)} characters" if text else "no output text", t0)
+            if not text.strip():
+                return _out(check, False, "no output text", t0)
+            return _out(check, True, f"{len(text)} characters", t0)
     except httpx.HTTPError as exc:
         return _out(check, False, f"nothing answers: {exc}"[:200], t0)
     except ValueError as exc:
@@ -418,10 +430,17 @@ def _out(check: str, ok: bool, detail: str, t0: float, *, skipped: bool = False)
             "seconds": round(time.perf_counter() - t0, 2)}
 
 
+def _rows(models: object) -> list[dict]:
+    """The model rows of a /v1/models reply: none for `"data": null`, as an engine serving no model may answer."""
+
+    rows = models.get("data") if isinstance(models, dict) else None
+    return [m for m in rows if isinstance(m, dict)] if isinstance(rows, list) else []
+
+
 def _window(client: httpx.Client, base: str, c: Ctx, models: dict) -> int | None:
     """The window the engine serves ``c.model`` with: its /v1/models row, else what /tokenize says."""
 
-    row = next((m for m in models.get("data", []) if m.get("id") == c.model), {})
+    row = next((m for m in _rows(models) if m.get("id") == c.model), {})
     window = row.get("context_length") or row.get("max_model_len")
     if not window:
         t = client.post(base + "/tokenize", json={"model": c.model, "prompt": ""}, headers=_headers(c.key))

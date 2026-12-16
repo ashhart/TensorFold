@@ -39,6 +39,20 @@ pub fn chunkRows(bytes: usize, top_k: u32, inter: u32) usize {
     return bytes / (@as(usize, top_k) * pairFloats(inter) * 4);
 }
 
+/// fp32 scratch a routed pair needs when its activations live in the caller's Pass.act: its gate and up sums.
+pub fn sumFloats(inter: u32) usize {
+    return 2 * @as(usize, inter);
+}
+
+/// Rows a chunk can hold when `scratch_bytes` keeps only the sums and `act` the activations.
+pub fn splitRows(scratch_bytes: usize, act: Act, top_k: u32, inter: u32, act_f32: bool) usize {
+    const act_elem: usize = if (act_f32) 4 else 2;
+    return @min(scratch_bytes / (@as(usize, top_k) * sumFloats(inter) * 4), act.bytes / (@as(usize, top_k) * inter * act_elem));
+}
+
+/// Caller-owned activations act[pair][inter]: bf16, or fp32 when the pass sets act_f32.
+pub const Act = struct { addr: u64, bytes: usize };
+
 pub const Grouped = struct {
     gu: Function,
     finish: Function,
@@ -77,6 +91,8 @@ pub const Pass = struct {
     act_f32: bool = true,
     /// Opt-in FP16 MMA tile (TF_FLASHNEXT_TFQ5_MMA): not the per-pair bytes, but the same ones at every width and BM.
     mma: ?Tile = null,
+    /// Activations in a caller buffer instead of after the sums in scratch; null keeps them in scratch.
+    act: ?Act = null,
 };
 
 /// Runs `p` in row chunks that fit `scratch`: plan by expert, gate/up sums, finish, down.
@@ -85,7 +101,7 @@ pub fn launch(g: Grouped, router: grouped.Router, plan: grouped.Plan, s: Stream,
     if (l.dims % 128 != 0 or l.inter % 128 != 0 or p.x_stride < l.dims or p.split == 0 or (l.dims / 128) % p.split != 0) return error.InvalidTfq5Geometry;
     if (l.experts > grouped.max_experts) return error.InvalidTfq5Geometry;
     if (!p.act_f32 and p.mma != null) return error.InvalidTfq5Geometry;
-    const cap = chunkRows(scratch_bytes, p.top_k, l.inter);
+    const cap = if (p.act) |a| splitRows(scratch_bytes, a, p.top_k, l.inter, p.act_f32) else chunkRows(scratch_bytes, p.top_k, l.inter);
     if (cap == 0) return error.Tfq5ScratchNotReserved;
     const in_elem: usize = if (p.in_f32) 4 else 2;
     const out_elem: usize = if (p.out_f32) 4 else 2;
@@ -97,7 +113,7 @@ pub fn launch(g: Grouped, router: grouped.Router, plan: grouped.Plan, s: Stream,
         const picks = p.picks + done * @as(usize, p.pick_stride) * 4;
         const ey = p.ey + done * @as(usize, p.out_slot_stride) * l.dims * out_elem;
         const pairs = take * p.pick_stride;
-        const act = scratch + cap * p.top_k * 2 * @as(usize, l.inter) * 4;
+        const act = if (p.act) |a| a.addr else scratch + cap * p.top_k * 2 * @as(usize, l.inter) * 4;
         const t: usize = if (p.mma) |m| @backingInt(m) else tile;
         const at: usize = if (p.mma) |m| std.math.log2(@backingInt(m)) - 4 else 0;
         try router.route(s, picks, pairs, l.experts, t, plan);
@@ -134,6 +150,15 @@ test "CUDA TFQ5: grouped MoE threshold and chunk rows" {
     try std.testing.expectEqual(@as(usize, 0), chunkRows(8 * 3 * 512 * 4 - 1, 8, 512));
     try std.testing.expectEqual(@as(usize, 256 + 32), grouped.maxItems(8 * 64, 256, tile));
     try std.testing.expect(grouped.maxItems(8 * 1024, 256, 64) <= grouped.maxItems(8 * 1024, 256, tile));
+}
+
+test "CUDA TFQ5: caller activations leave only the sums in scratch, chunked by the smaller room" {
+    const act: Act = .{ .addr = 0, .bytes = 1024 * 8 * 512 * 2 };
+    try std.testing.expectEqual(@as(usize, 1024), splitRows(1024 * 8 * sumFloats(512) * 4, act, 8, 512, false));
+    try std.testing.expectEqual(@as(usize, 1024), splitRows(1024 * 8 * pairFloats(512) * 4, act, 8, 512, false));
+    try std.testing.expectEqual(@as(usize, 512), splitRows(1024 * 8 * sumFloats(512) * 4, act, 8, 512, true));
+    try std.testing.expectEqual(@as(usize, 0), splitRows(8 * sumFloats(512) * 4 - 1, act, 8, 512, false));
+    try std.testing.expectEqual(@as(usize, 2 * 512), sumFloats(512));
 }
 
 test "CUDA TFQ5: the MMA switch takes every width, decode included, at TFQ3's tile rule" {

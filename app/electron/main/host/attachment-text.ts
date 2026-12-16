@@ -102,7 +102,11 @@ export function createAttachmentTextService(options: AttachmentTextServiceOption
         const raw = await execute(['--attachment-text-capability'], undefined, Math.min(options.timeoutMs ?? 5_000, 5_000)) as Record<string, unknown>
         if (raw.available !== true || raw.method !== 'apple-vision' || raw.maxBytes !== ATTACHMENT_TEXT_MAX_BYTES || raw.maxPages !== ATTACHMENT_TEXT_MAX_PAGES) return failure('The installed native helper does not support text extraction. Reinstall the app or rebuild its native helper.')
         return { ...capabilityBase, available: true }
-      } catch { return failure('The native text-extraction helper is unavailable. Reinstall the app or rebuild its native helper.') }
+      } catch {
+        // A probe that timed out or answered badly is retried by the next request, not kept until restart.
+        capabilityPromise = null
+        return failure('The native text-extraction helper is unavailable. Reinstall the app or rebuild its native helper.')
+      }
     })()
     return capabilityPromise
   }

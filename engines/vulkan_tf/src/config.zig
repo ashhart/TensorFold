@@ -269,7 +269,9 @@ pub const ModelConfig = struct {
     }
 
     pub fn parseJsonBytes(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
-        return @import("config_json.zig").parse(a, bytes);
+        const c = try @import("config_json.zig").parse(a, bytes);
+        try checkShaderGeometry(c);
+        return c;
     }
 
     pub fn loadAuto(a: std.mem.Allocator, path: []const u8) !ModelConfig {
@@ -286,6 +288,16 @@ pub const ModelConfig = struct {
     }
 };
 
+/// buildShortConvStep holds 8 taps a channel and strides weights by that clamped count, so longer caches misread.
+pub const max_short_conv_cache = 8;
+/// buildMlaDecodeAttn stages Q in 1024 floats and four waves of V partials in 4096.
+pub const max_mla_head_dim = 1024;
+
+pub fn checkShaderGeometry(c: ModelConfig) !void {
+    if (c.numShortConvLayers() > 0 and (c.conv_l_cache == 0 or c.conv_l_cache > max_short_conv_cache)) return error.UnsupportedScanGeometry;
+    if (c.use_mla and (c.mlaQHeadDim() > max_mla_head_dim or c.v_head_dim > max_mla_head_dim)) return error.UnsupportedHeadGeometry;
+}
+
 pub fn addEos(cfg: *ModelConfig, id: u32) void {
     if (cfg.isEos(id) or cfg.eos_count >= max_eos) return;
     cfg.eos_ids[cfg.eos_count] = id;
@@ -297,4 +309,18 @@ test {
     _ = @import("config_sliding_pattern_test.zig");
     _ = @import("ergo_config_test.zig");
     _ = @import("config_types_test.zig");
+}
+
+test "config: LFM2 short-conv caches past 8 taps and MLA heads past the decode stages refuse at load" {
+    const a = std.testing.allocator;
+    const lfm = "{\"model_type\":\"lfm2\",\"hidden_size\":1024,\"num_hidden_layers\":2,\"vocab_size\":32000,\"num_attention_heads\":16,\"num_key_value_heads\":8,\"layer_types\":[\"conv\",\"full_attention\"],\"conv_L_cache\":";
+    _ = try ModelConfig.parseJsonBytes(a, lfm ++ "3}");
+    _ = try ModelConfig.parseJsonBytes(a, lfm ++ "8}");
+    try std.testing.expectError(error.UnsupportedScanGeometry, ModelConfig.parseJsonBytes(a, lfm ++ "10}"));
+    try std.testing.expectError(error.UnsupportedScanGeometry, ModelConfig.parseJsonBytes(a, lfm ++ "0}"));
+    const mla = "{\"model_type\":\"deepseek_v3\",\"hidden_size\":1024,\"num_hidden_layers\":2,\"vocab_size\":32000,\"num_attention_heads\":8,\"num_key_value_heads\":8,\"q_lora_rank\":256,\"kv_lora_rank\":512,\"qk_rope_head_dim\":64,";
+    _ = try ModelConfig.parseJsonBytes(a, mla ++ "\"qk_nope_head_dim\":128,\"v_head_dim\":128}");
+    _ = try ModelConfig.parseJsonBytes(a, mla ++ "\"qk_nope_head_dim\":960,\"v_head_dim\":1024}");
+    try std.testing.expectError(error.UnsupportedHeadGeometry, ModelConfig.parseJsonBytes(a, mla ++ "\"qk_nope_head_dim\":1024,\"v_head_dim\":128}"));
+    try std.testing.expectError(error.UnsupportedHeadGeometry, ModelConfig.parseJsonBytes(a, mla ++ "\"qk_nope_head_dim\":128,\"v_head_dim\":2048}"));
 }

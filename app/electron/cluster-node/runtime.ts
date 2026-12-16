@@ -152,7 +152,8 @@ export class ClusterNodeRuntime {
           await this.runCanary(controller.signal, active.model.repo)
           await this.write(state => { if (state.active?.id !== active.id) throw new NodeHttpError(409, 'The canary deployment changed.'); state.active.canaryPassed = true })
         }
-        if (controller.signal.aborted) throw new NodeHttpError(409, 'The owned operation was cancelled.')
+        // A stop never reads its signal, so by now the process is stopped and a late cancel cannot undo it
+        if (controller.signal.aborted && work.kind !== 'stop') throw new NodeHttpError(409, 'The owned operation was cancelled.')
         this.inspectionEpoch++; this.inspection = null; this.inspecting = null
         await this.write(state => { const job = state.jobs.find(job => job.id === id)!; job.phase = 'completed'; job.step = 'finished'; job.message = work.kind === 'start' ? 'Model readiness confirmed; a separate canary must pass before inference is exposed.' : 'Owned operation completed.'; job.updatedAt = this.now() })
       } catch (error) {

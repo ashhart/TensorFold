@@ -96,6 +96,7 @@ pub const DeviceCaps = struct {
     has_bf16: bool = false,
     has_sparse_buffers: bool = false,
     has_subgroup_size_ctrl: bool = false,
+    has_compute_subgroup_arithmetic: bool = false,
     has_exec_props: bool = false,
     has_ray_query: bool = false,
     has_atomic_float32_add: bool = false,
@@ -125,6 +126,12 @@ pub const DeviceCaps = struct {
 
 pub const amd_vendor_id: u32 = 0x1002;
 
+pub fn supportsComputeSubgroupArithmetic(stages: vk.VkShaderStageFlags, ops: vk.VkSubgroupFeatureFlags) bool {
+    const need_stage = vk.VK_SHADER_STAGE_COMPUTE_BIT;
+    const need_ops = vk.VK_SUBGROUP_FEATURE_BASIC_BIT | vk.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    return (stages & need_stage) == need_stage and (ops & need_ops) == need_ops;
+}
+
 fn cStrEql(buf: []const u8, target: []const u8) bool {
     const s = std.mem.sliceTo(buf, 0);
     return std.mem.eql(u8, s, target);
@@ -144,12 +151,28 @@ pub fn chainPNext(head: *?*anyopaque, node: anytype) void {
 
 pub fn deviceLocalHeapBytes(mp: *const vk.VkPhysicalDeviceMemoryProperties) u64 {
     var total: u64 = 0;
-    for (0..mp.memoryHeapCount) |i| {
-        if ((mp.memoryHeaps[i].flags & vk.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
-            total += mp.memoryHeaps[i].size;
-        }
+    for (mp.memoryHeaps[0..@min(mp.memoryHeapCount, mp.memoryHeaps.len)]) |heap| {
+        if ((heap.flags & vk.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) total +|= heap.size;
     }
     return total;
+}
+
+pub const HostHeapBytes = struct { visible_local: u64 = 0, cached: u64 = 0 };
+
+/// Largest heaps behind host-visible device-local and host-cached types, read only within the filled arrays.
+pub fn hostHeapBytes(mp: *const vk.VkPhysicalDeviceMemoryProperties) HostHeapBytes {
+    var out: HostHeapBytes = .{};
+    const heap_count = @min(mp.memoryHeapCount, mp.memoryHeaps.len);
+    for (mp.memoryTypes[0..@min(mp.memoryTypeCount, mp.memoryTypes.len)]) |mt| {
+        if (mt.heapIndex >= heap_count) continue;
+        const h_size = mp.memoryHeaps[mt.heapIndex].size;
+        const is_dl = (mt.propertyFlags & vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+        const is_hv = (mt.propertyFlags & vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+        const is_hc = (mt.propertyFlags & vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
+        if (is_dl and is_hv and h_size > out.visible_local) out.visible_local = h_size;
+        if (is_hv and is_hc and h_size > out.cached) out.cached = h_size;
+    }
+    return out;
 }
 
 pub const Context = struct {
@@ -300,6 +323,11 @@ pub const Context = struct {
 
     pub const allocDeviceBuffer = @import("gpu_memory.zig").Methods.allocDeviceBuffer;
 
+    /// A copy's operands outlive a submit that may have run: reserve before queue work, record after it.
+    pub const reserveTransfer = @import("gpu_dma_lifetime.zig").reserve;
+
+    pub const transferSubmitted = @import("gpu_dma_lifetime.zig").submitted;
+
     pub const allocBuffer = @import("gpu_memory.zig").Methods.allocBuffer;
 
     pub const tryImportHostHandle = @import("gpu_host_memory.zig").Methods.tryImportHostHandle;
@@ -369,4 +397,23 @@ pub const Encoder = @import("gpu_commands.zig").Encoder;
 test {
     _ = @import("gpu_test.zig");
     _ = @import("gpu_prime_test.zig");
+}
+
+test "memory heap and type scans stay inside the arrays whatever counts the driver reports" {
+    var mp = vk.VkPhysicalDeviceMemoryProperties{};
+    mp.memoryHeapCount = vk.VK_MAX_MEMORY_HEAPS + 1;
+    mp.memoryTypeCount = vk.VK_MAX_MEMORY_TYPES + 1;
+    mp.memoryHeaps[0] = .{ .size = std.math.maxInt(u64), .flags = vk.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT };
+    mp.memoryHeaps[1] = .{ .size = 1 << 30, .flags = vk.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT };
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), deviceLocalHeapBytes(&mp));
+    const hv = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    mp.memoryTypes[0] = .{ .propertyFlags = hv | vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT, .heapIndex = vk.VK_MAX_MEMORY_HEAPS };
+    mp.memoryTypes[1] = .{ .propertyFlags = hv | vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, .heapIndex = 1 };
+    try std.testing.expectEqual(HostHeapBytes{ .visible_local = 1 << 30 }, hostHeapBytes(&mp));
+    mp.memoryHeapCount = 2;
+    mp.memoryTypeCount = 2;
+    mp.memoryHeaps[0].size = 1 << 34;
+    try std.testing.expectEqual(@as(u64, (1 << 34) + (1 << 30)), deviceLocalHeapBytes(&mp));
+    mp.memoryTypes[0].heapIndex = 0;
+    try std.testing.expectEqual(HostHeapBytes{ .visible_local = 1 << 30, .cached = 1 << 34 }, hostHeapBytes(&mp));
 }

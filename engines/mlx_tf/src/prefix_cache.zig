@@ -32,6 +32,7 @@ pub const HybridPrefixCache = struct {
 
     /// Allocate `max_slots` GPU GDN+conv checkpoint slots (e.g. 4 on 27B, 8 on 0.8B/2B).
     pub fn init(a: std.mem.Allocator, m: *Model, max_slots: usize, im_end_id: u32) !HybridPrefixCache {
+        if (m.c.is_lfm) return error.UnsupportedModel; // a slot holds GDN state, not the LFM2 short-conv history
         const cap = @max(2, max_slots);
         var state = try PrefixCacheState.init(a, cap, im_end_id);
         errdefer state.deinit();
@@ -122,6 +123,7 @@ pub const HybridPrefixCache = struct {
     pub fn prefillCached(self: *HybridPrefixCache, prompt: []const u32, chunk_size: u32, need_logits_buf: bool) !PrefillResult {
         const plan = try self.state.planPrefill(prompt, need_logits_buf);
         const m = self.m;
+        try @import("owner_lifecycle.zig").admitStaging(m);
 
         const t_rest0 = nowMs();
         if (plan.hit_idx) |hi| {
@@ -132,7 +134,7 @@ pub const HybridPrefixCache = struct {
             m.pos = self.state.applyRestore(hi);
         } else {
             _ = self.state.applyRestore(null);
-            m.reset();
+            try m.resetChecked();
         }
         const restore_ms = nowMs() - t_rest0;
 
@@ -175,3 +177,11 @@ pub const HybridPrefixCache = struct {
         };
     }
 };
+
+test "prefix cache refuses LFM2 before allocating: no slot keeps the short-conv history that a hit resumes from" {
+    var m: Model = undefined;
+    m.c.is_lfm = true;
+    try std.testing.expectError(error.UnsupportedModel, HybridPrefixCache.init(std.testing.failing_allocator, &m, 4, 7));
+    m.c.is_lfm = false;
+    try std.testing.expectError(error.OutOfMemory, HybridPrefixCache.init(std.testing.failing_allocator, &m, 4, 7));
+}

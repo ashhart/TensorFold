@@ -96,6 +96,15 @@ pub fn hostSteps(b: *std.Build) void {
     b.step("test-dsv41-exl3-experts-host", "DeepSeek-V4.1 EXL3: Metal-free slot, dot and activation bit oracle").dependOn(&x3_host_run.step);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "a branched tree launch books", "drafter timings drained after", "fp8 projection shapes" } }));
     b.step("test-dsv41-round-prof-host", "DeepSeek-V4.1 Metal: deterministic round profile host regressions").dependOn(&run.step);
+    const macro = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 ssd macro"} }));
+    b.step("test-dsv41-ssd-macro-host", "DeepSeek-V4.1 Metal: layer-major SSD prompt plan, refusals and order oracle").dependOn(&macro.step);
+    const funnel = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 shared nax funnel"} }));
+    b.step("test-dsv41-shared-nax-funnel-host", "DeepSeek-V4.1 Metal: opt-in decode funnel plan and its bit oracle").dependOn(&funnel.step);
+    const mv_dir = "zig/src/families/deepseek_v41/metal/";
+    const fake = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv_fake_metal.zig"), .target = b.graph.host });
+    const mv = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fake }, .{ .name = "kernel_sources", .module = sources } } });
+    const mv_root = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "mv", .module = mv }, .{ .name = "metal", .module = fake } } });
+    b.step("test-dsv41-metal-mv-host", "DeepSeek-V4.1 Metal mv pipeline loading releases what it made when a later pipeline fails").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mv_root })).step);
     const tail = b.step("test-deepseek-v41-tail", "DeepSeek-V4.1 3-node disaggregated stage, C1 KV sync, C2 idle reconnect, A3 headless prefill, and Metal tail checks");
     tail.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "EXL3 tail", "EXL3 stage" } })).step);
     tail.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = @import("dsv41_cuda.zig").module(b, b.graph.host, "cuda_test.zig", false), .filters = &.{ "EXL3 tail", "EXL3 stage" } })).step);
@@ -168,6 +177,16 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     step.dependOn(&serve_run.step);
     const serve_step = b.step("test-dsv41-metal-serve", "DeepSeek-V4.1 Metal served through LaneHost: concurrent, drafted, cached, seeded, cancelled, in steps");
     serve_step.dependOn(&serve_run.step);
+    const prompt_rows_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/prompt_rows_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = p.host } },
+    });
+    const prompt_rows_run = b.addRunArtifact(b.addTest(.{ .root_module = prompt_rows_mod }));
+    prompt_rows_run.has_side_effects = true;
+    b.step("test-dsv41-metal-prompt-rows", "DeepSeek-V4.1 Metal: prompt_logprobs capability, exact prompt rows, single-token prompt and cache bypass").dependOn(&prompt_rows_run.step);
     // the slots over one shared pool (TF_DSV41_POOL_TOKENS): runs slide down, a full pool waits, replies equal serial
     const pool_mod = b.createModule(.{
         .root_source_file = b.path("zig/tests/dsv41_metal/pool_serve_test.zig"),

@@ -67,7 +67,7 @@ export function normalizeIosEndpoint(input: string, transport: 'usb' | 'wifi' = 
   const octets = family === 4 ? host.split('.').map(Number) : []
   const loopback = host === '::1' || family === 4 && octets[0] === 127
   const privateAddress = family === 4 && (octets[0] === 10 || octets[0] === 192 && octets[1] === 168 || octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31)
-    || family === 6 && /^f[cd]/i.test(host) && !host.includes('.')
+    || family === 6 && /^f[cd][0-9a-f]{2}:/i.test(host) && !host.includes('.')
   if (!family || !loopback && !privateAddress || transport === 'usb' && !loopback) throw new IosPhoneError('endpoint', transport === 'usb' ? 'USB requires an existing loopback forward to your signed WebDriverAgent runner.' : 'Wi-Fi requires your paired phone on a private numeric IP; public and link-local endpoints are blocked.')
   return `${match[1]}://${family === 6 ? `[${host}]` : host}:${port}`
 }

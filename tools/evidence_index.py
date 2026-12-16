@@ -156,7 +156,7 @@ def extract_commits(text):
     all_commits = list(dict.fromkeys(COMMIT_RE.findall(text)))
     if not all_commits:
         return None, []
-    for m in re.finditer(r"([^\n:]*?)\b([0-9a-f]{40})\b", text):
+    for m in re.finditer(r"([^\n]*?)\b([0-9a-f]{40})\b", text):
         if any(w in m.group(1).lower() for w in _SOURCE_WORDS):
             return m.group(2), all_commits
     return all_commits[0], all_commits

@@ -324,8 +324,9 @@ class AmdSmi(Source):
                 self._throttle = False
             else:
                 throttled = status.lower() not in ("unthrottled", "false", "0", "no")
+        hot = _find(data, ("hotspot",))                     # amd-smi lists the cooler edge sensor first
         return Reading(watts=_find(data, ("socket_power", "current_socket_power", "average_socket_power")),
-                       gpu_c=_find(data, ("hotspot", "edge")), throttled=throttled,
+                       gpu_c=hot if hot is not None else _find(data, ("edge",)), throttled=throttled,
                        reasons=("amd-smi throttle status",) if throttled else ())
 
 

@@ -182,6 +182,9 @@ test "the logprobs capability follows scored_prompt, as serve_lanes publishes it
         fn scored(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64, _: u8, _: *lanes.logprob.Row, _: bool) anyerror!u32 {
             return 0;
         }
+        fn promptRows(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64, _: u8, _: *std.ArrayList(lanes.logprob.Row), _: ?*lanes.logprob.Row, _: u8) anyerror!u32 {
+            return 0;
+        }
         fn prefill(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64) anyerror!u32 {
             return 0;
         }
@@ -207,6 +210,16 @@ test "the logprobs capability follows scored_prompt, as serve_lanes publishes it
     // serve_lanes.zig:182 publishes exactly this expression
     try std.testing.expectEqual(false, without.vtable.scored_prompt != null);
     try std.testing.expectEqual(true, with.vtable.scored_prompt != null);
+    // serve_lanes.zig publishes prompt_logprobs from prompt_rows without touching lane_host.zig
+    var prompt_table = base;
+    prompt_table.prompt_rows = Fixture.promptRows;
+    const with_rows: iface.Target = .{ .ptr = &ptr, .vtable = &prompt_table };
+    try std.testing.expectEqual(false, without.vtable.prompt_rows != null);
+    try std.testing.expectEqual(true, with_rows.vtable.prompt_rows != null);
+    var rows: std.ArrayList(lanes.logprob.Row) = .empty;
+    defer rows.deinit(std.testing.allocator);
+    _ = try with_rows.promptRows(0, &.{ 1, 2 }, null, 0, 20, &rows, null, 0);
+    try std.testing.expectError(error.LogprobsUnsupported, without.promptRows(0, &.{1}, null, 0, 20, &rows, null, 0));
     // and a prompt_logprobs ask reaches the scored path rather than failing unsupported
     var row: lanes.logprob.Row = undefined;
     _ = try with.scoredPrompt(0, &.{ 1, 2 }, null, 0, 20, &row, false);

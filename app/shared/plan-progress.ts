@@ -23,13 +23,16 @@ export interface PlanProgress {
 }
 
 export function planProgress(plan: PlanStepLike[]): PlanProgress {
-  const total = plan.length
+  let total = 0
   let done = 0
   let credit = 0
   let blocked = 0
   let inProgress = 0
   for (const step of plan) {
-    if (step.done || step.status === 'done') { done++; credit += 1; continue }
+    if (step.done || step.status === 'done') { total++; done++; credit += 1; continue }
+    // A dropped step was abandoned as unnecessary, so it is neither open work nor part of the total.
+    if (step.status === 'dropped') continue
+    total++
     if (step.status === 'blocked') { blocked++; continue }
     if (step.status === 'in_progress') { inProgress++; credit += 0.5; continue }
   }

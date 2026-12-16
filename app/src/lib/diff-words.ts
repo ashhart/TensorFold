@@ -55,25 +55,24 @@ export function diffWordsInLine(oldLine: string, newLine: string): LineWordDiff 
   return { removed, added }
 }
 
-/**
- * Walk a DiffLine[] and pair adjacent del+add lines so the renderer can
- * highlight intra-line word changes. Returns a map keyed by the del/add line
- * index (in the input array) to its word-level spans. Lines not in the map get
- * plain rendering. A del followed by an add is paired; lone dels/adds (pure
- * insertions or deletions) are skipped (no pairing partner to diff against).
- */
+// Pair del/add runs by position, keyed by both line indices; leave unmatched lines plain.
 export function pairWordDiffs(diff: DiffLine[]): Map<number, LineWordDiff> {
   const out = new Map<number, LineWordDiff>()
-  for (let i = 0; i < diff.length; i++) {
-    const cur = diff[i]
-    const next = diff[i + 1]
-    if (cur.type === 'del' && next?.type === 'add') {
-      const wd = diffWordsInLine(cur.text, next.text)
+  for (let i = 0; i < diff.length;) {
+    if (diff[i].type !== 'del') { i++; continue }
+    let addStart = i
+    while (addStart < diff.length && diff[addStart].type === 'del') addStart++
+    let end = addStart
+    while (end < diff.length && diff[end].type === 'add') end++
+    // A replaced block lists all of its removed lines before its added ones: the k-th del pairs with the k-th add.
+    for (let k = 0; k < Math.min(addStart - i, end - addStart); k++) {
+      const wd = diffWordsInLine(diff[i + k].text, diff[addStart + k].text)
       if (wd) {
-        out.set(i, wd)
-        out.set(i + 1, wd)
+        out.set(i + k, wd)
+        out.set(addStart + k, wd)
       }
     }
+    i = end
   }
   return out
 }

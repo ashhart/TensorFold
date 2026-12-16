@@ -6,6 +6,7 @@ test {
     _ = @import("config.zig");
     _ = @import("convert.zig");
     _ = @import("dflash2_ink2.zig");
+    _ = @import("argmax_spv_test.zig");
     _ = @import("drafter.zig");
     _ = @import("drafter_test.zig");
     _ = @import("drafter_topk_spv_test.zig");
@@ -17,8 +18,11 @@ test {
     _ = @import("gguf.zig");
     _ = @import("gdn_chunk_test.zig");
     _ = @import("gpu.zig");
+    _ = @import("gpu_dma_lifetime_test.zig");
+    _ = @import("device_memory_test.zig");
     _ = @import("pipeline_owner_test.zig");
     _ = @import("image.zig");
+    _ = @import("image_safety_test.zig");
     _ = @import("inkling2.zig");
     _ = @import("inkling2_memory_test.zig");
     _ = @import("kernels_dspark.zig");
@@ -36,8 +40,11 @@ test {
     _ = @import("pack_cache.zig");
     _ = @import("paged_kv.zig");
     _ = @import("prefix_cache.zig");
+    _ = @import("prefix_index.zig");
     _ = @import("safetensors.zig");
     _ = @import("server.zig");
+    _ = @import("server_completion.zig");
+    _ = @import("server_emit_test.zig");
     _ = @import("server_http_test.zig");
     _ = @import("server_slots.zig");
     _ = @import("speculate.zig");
@@ -45,12 +52,18 @@ test {
     _ = @import("tfq3.zig");
     _ = @import("tfq3_convert.zig");
     _ = @import("tfq5.zig");
+    _ = @import("tfq5_load_cleanup_test.zig");
     _ = @import("tfq5_barrier_spv_test.zig");
     _ = @import("tokenizer.zig");
+    _ = @import("tokenizer_safety_test.zig");
+    _ = @import("tokenizer_bpe_test.zig");
     _ = @import("vision.zig");
+    _ = @import("vision_safety_test.zig");
+    _ = @import("vision_spv_barrier_test.zig");
     _ = @import("vk.zig");
     _ = @import("weights.zig");
     _ = @import("weights_test.zig");
+    _ = @import("weights_moe_safety_test.zig");
     _ = @import("xdna_npu.zig");
     _ = @import("think_budget.zig");
 }

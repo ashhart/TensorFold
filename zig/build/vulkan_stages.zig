@@ -415,11 +415,13 @@ pub fn stage5(ctx: *Context) void {
 
     // The greedy contract: the composed draw through gates 1-4 plus the NaN control; the probe reuses stage 5 images.
     const greedy_files = b.addWriteFiles();
-    const greedy_ctl_cmd = b.addSystemCommand(&.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-o" });
-    const greedy_ctl_spv = greedy_ctl_cmd.addOutputFileArg("contract_controls_greedy.spv");
-    greedy_ctl_cmd.addFileArg(b.path("zig/kernels/vulkan/contract_controls_greedy.comp"));
-    _ = greedy_files.addCopyFile(greedy_ctl_spv, "contract_controls_greedy.spv");
-    const greedy_controls = b.createModule(.{ .root_source_file = greedy_files.add("greedy_controls.zig", "pub const fmax_max align(4) = @embedFile(\"contract_controls_greedy.spv\").*;\n") });
+    inline for (.{ .{ "contract_controls_greedy.spv", false }, .{ "contract_controls_greedy_sg.spv", true } }) |pair| {
+        const cmd = b.addSystemCommand(if (pair[1]) &.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-DSUBGROUP_FOLD", "-o" } else &.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-o" });
+        const spv = cmd.addOutputFileArg(pair[0]);
+        cmd.addFileArg(b.path("zig/kernels/vulkan/contract_controls_greedy.comp"));
+        _ = greedy_files.addCopyFile(spv, pair[0]);
+    }
+    const greedy_controls = b.createModule(.{ .root_source_file = greedy_files.add("greedy_controls.zig", "pub const fmax_max align(4) = @embedFile(\"contract_controls_greedy.spv\").*;\npub const fmax_max_sg align(4) = @embedFile(\"contract_controls_greedy_sg.spv\").*;\n") });
     const greedy_contract_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/vulkan/contract_greedy.zig"),
         .target = b.graph.host,

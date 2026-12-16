@@ -129,6 +129,27 @@ class LedgerPrivacyTests(unittest.TestCase):
             with self.assertRaisesRegex(LedgerError, "mode 600"):
                 Ledger(self.path)
 
+    def test_exclusive_file_preserves_caller_blocking_io_and_enforces_lock_privacy(self):
+        self.journal.mkdir(mode=0o700)
+        lock = self.journal / "writer.lock"
+        with self.assertRaises(BlockingIOError):
+            with ledger_module.exclusive_file(lock):
+                raise BlockingIOError("caller socket EAGAIN")
+
+        bad_lock = self.journal / "shared.lock"
+        plant(bad_lock)
+        with self.assertRaisesRegex(LedgerError, "mode 600"):
+            with ledger_module.exclusive_file(bad_lock):
+                pass
+
+        target = self.journal / "target.lock"
+        target.write_text("")
+        link_lock = self.journal / "link.lock"
+        link_lock.symlink_to(target)
+        with self.assertRaises(LedgerError):
+            with ledger_module.exclusive_file(link_lock):
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()

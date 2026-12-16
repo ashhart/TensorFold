@@ -3,6 +3,7 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    b.step("test-first-draw-ownership-host", "First-token handles drain on forced admission and failure unwind").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "first draw ownership:", "open_first_test" } })).step);
     b.step("test-shared-price-config-host", "Shared draft price predicate accepts every measured or nonshared shape").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"checkSharedPrices:"} })).step);
     b.step("test-path-b-admit-host", "Path B shared admission and priced windows; main's plain-copy rule without majority proposers").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "path b:", "a shared minority yields" } })).step);
     const path_b = b.createModule(.{ .root_source_file = b.path("zig/src/native/path_b_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
@@ -16,6 +17,7 @@ pub fn steps(b: *std.Build) void {
     const lone_copy = b.step("test-lone-copy-host", "Lone-copy pricing and all existing lane depth/verification regressions without devices");
     b.step("test-lanes-host", "All core lane regressions without devices").dependOn(lone_copy);
     b.step("test-suffix-vote-host", "Suffix agreement, inactive callback and verifier regressions").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"suffix vote:"} })).step);
+    b.step("test-copy-index-host", "Indexed verbatim-suffix copy drafter against a brute-force scan, its caps and skip bar").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"copy index:"} })).step);
     _ = @import("shard_helper.zig").attach(b, lone_copy, b.addTest(.{ .root_module = lanes }), 4);
     b.step("test-draft-replay-host", "MTP and DFlash2-style drafting replayed from kept states mid-reply, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"draft replay:"} })).step);
     b.step("test-draft-hint-host", "Non-binding grammar draft hint exactness, zero-masking and miss-bypass checks without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"draft hint:"} })).step);

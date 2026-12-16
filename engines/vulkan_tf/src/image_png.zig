@@ -1,4 +1,4 @@
-//! Operations moved from image.zig; bodies are unchanged.
+//! PNG decoding: chunks, bounded zlib inflate, scanline filters and Adam7 interlace.
 const owner = @import("image.zig");
 const std = @import("std");
 const Error = owner.Error;
@@ -96,12 +96,16 @@ pub fn writePngRowToRgb(
                     dst_rgb[d + 1] = if (is_trans) 255 else g;
                     dst_rgb[d + 2] = if (is_trans) 255 else b;
                 } else {
-                    const r = scan[px * 6 + 0];
-                    const g = scan[px * 6 + 2];
-                    const b = scan[px * 6 + 4];
-                    dst_rgb[d + 0] = r;
-                    dst_rgb[d + 1] = g;
-                    dst_rgb[d + 2] = b;
+                    const r16 = std.mem.readInt(u16, scan[px * 6 + 0 ..][0..2], .big);
+                    const g16 = std.mem.readInt(u16, scan[px * 6 + 2 ..][0..2], .big);
+                    const b16 = std.mem.readInt(u16, scan[px * 6 + 4 ..][0..2], .big);
+                    const is_trans = (trns.len >= 6 and
+                        r16 == std.mem.readInt(u16, trns[0..2], .big) and
+                        g16 == std.mem.readInt(u16, trns[2..4], .big) and
+                        b16 == std.mem.readInt(u16, trns[4..6], .big));
+                    dst_rgb[d + 0] = if (is_trans) 255 else @intCast(r16 >> 8);
+                    dst_rgb[d + 1] = if (is_trans) 255 else @intCast(g16 >> 8);
+                    dst_rgb[d + 2] = if (is_trans) 255 else @intCast(b16 >> 8);
                 }
             },
             3 => {
@@ -153,7 +157,22 @@ fn isValidPngBitDepth(color_type: u8, bit_depth: u8) bool {
     };
 }
 
-const max_inflate_hint_bytes: usize = 16 * 1024 * 1024;
+const adam7_x0 = [7]u32{ 0, 4, 0, 2, 0, 1, 0 };
+const adam7_y0 = [7]u32{ 0, 0, 4, 0, 2, 0, 1 };
+const adam7_xs = [7]u32{ 8, 8, 4, 4, 2, 2, 1 };
+const adam7_ys = [7]u32{ 8, 8, 8, 4, 4, 2, 2 };
+
+/// Filtered bytes of an Adam7 image: each pass's rows, a filter byte each; called within the pixel cap only.
+fn adam7Bytes(w: u32, h: u32, bits_per_pix: usize) usize {
+    var total: usize = 0;
+    for (0..7) |pass| {
+        if (adam7_x0[pass] >= w or adam7_y0[pass] >= h) continue;
+        const pw: usize = (w - adam7_x0[pass] + adam7_xs[pass] - 1) / adam7_xs[pass];
+        const ph: usize = (h - adam7_y0[pass] + adam7_ys[pass] - 1) / adam7_ys[pass];
+        total += ph * (1 + (pw * bits_per_pix + 7) / 8);
+    }
+    return total;
+}
 
 pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     if (!isPng(bytes)) return error.InvalidPng;
@@ -209,6 +228,7 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         6 => 4,
         else => return error.InvalidPng,
     };
+    const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidPng;
     const bits_per_pix = channels * bit_depth;
     const filter_bpp: usize = @max(@as(usize, 1), (bits_per_pix + 7) / 8);
     const w_bits = std.math.mul(usize, @as(usize, w), bits_per_pix) catch return error.InvalidPng;
@@ -216,12 +236,11 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     const full_stride: usize = w_bits_pad / 8;
     const row_bytes = std.math.add(usize, full_stride, 1) catch return error.InvalidPng;
     const expected_raw = std.math.mul(usize, row_bytes, @as(usize, h)) catch return error.InvalidPng;
-    const npix = std.math.mul(usize, @as(usize, w), @as(usize, h)) catch return error.InvalidPng;
-    const rgb_len = std.math.mul(usize, npix, 3) catch return error.InvalidPng;
-
-    const raw = try inflateZlib(a, idat.items, @min(expected_raw, max_inflate_hint_bytes));
+    // Inflate only the bytes the image reads: a stream holding more stops there instead of growing without bound.
+    const needed = if (interlace == 0) expected_raw else adam7Bytes(w, h, bits_per_pix);
+    const raw = try inflateZlib(a, idat.items, needed);
     defer a.free(raw);
-    if (interlace == 0 and raw.len < expected_raw) return error.InvalidPng;
+    if (raw.len < needed) return error.InvalidPng;
 
     const rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(rgb);
@@ -245,11 +264,6 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         }
         return .{ .width = w, .height = h, .pixels = rgb };
     }
-
-    const adam7_x0 = [7]u32{ 0, 4, 0, 2, 0, 1, 0 };
-    const adam7_y0 = [7]u32{ 0, 0, 4, 0, 2, 0, 1 };
-    const adam7_xs = [7]u32{ 8, 8, 4, 4, 2, 2, 1 };
-    const adam7_ys = [7]u32{ 8, 8, 8, 4, 4, 2, 2 };
 
     const cur = try a.alloc(u8, full_stride);
     defer a.free(cur);
@@ -280,4 +294,14 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         }
     }
     return .{ .width = w, .height = h, .pixels = rgb };
+}
+
+test "image_png: RGB16 PNG transparency compares every sample bit" {
+    const scan = [_]u8{ 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0x12, 0x35, 0x56, 0x78, 0x9a, 0xbc };
+    const key = [_]u8{ 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc };
+    var out: [6]u8 = undefined;
+    writePngRowToRgb(&out, 2, 0, 0, 1, 2, &scan, 2, 16, &.{}, &key);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 255, 255, 0x12, 0x56, 0x9a }, &out);
+    writePngRowToRgb(&out, 2, 0, 0, 1, 2, &scan, 2, 16, &.{}, &.{});
+    try std.testing.expectEqualSlices(u8, &.{ 0x12, 0x56, 0x9a, 0x12, 0x56, 0x9a }, &out);
 }

@@ -4,6 +4,15 @@ const http = @import("server_http.zig");
 
 const http_src = @embedFile("server_http.zig");
 
+test {
+    _ = @import("server_receive_test.zig");
+}
+
+test "request-line query colons preserve the declared body length" {
+    const headers = "POST /v1/chat/completions?foo=a:b HTTP/1.1\r\nContent-Length: 7";
+    try std.testing.expectEqual(@as(usize, 7), try http.parseContentLengthChecked(headers));
+}
+
 const SendSpy = struct {
     a: std.mem.Allocator,
     calls: usize = 0,
@@ -107,4 +116,125 @@ test "planted negative control detects uncoalesced two-write HTTP response" {
     _ = legacy_spy.send(body);
     try std.testing.expectEqual(@as(usize, 2), legacy_spy.calls);
     try std.testing.expect(legacy_spy.calls != 1);
+}
+
+test "parseContentLength fails closed on conflicting headers, Transfer-Encoding, and non-digit values" {
+    // Valid requests preserve exact Content-Length parsing.
+    try std.testing.expectEqual(
+        @as(usize, 42),
+        http.parseContentLength("POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 42"),
+    );
+    try std.testing.expectEqual(
+        @as(usize, 0),
+        http.parseContentLength("GET /health HTTP/1.1\r\nHost: localhost"),
+    );
+
+    // Conflicting Content-Length headers, Transfer-Encoding smuggling, and non-digit syntax must fail closed.
+    try std.testing.expectEqual(
+        @as(usize, 0),
+        http.parseContentLength("POST /v1/chat HTTP/1.1\r\nContent-Length: 10\r\nContent-Length: 20"),
+    );
+    try std.testing.expectEqual(
+        @as(usize, 0),
+        http.parseContentLength("POST /v1/chat HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 10"),
+    );
+    try std.testing.expectEqual(
+        @as(usize, 0),
+        http.parseContentLength("POST /v1/chat HTTP/1.1\r\nContent-Length: +10"),
+    );
+    try std.testing.expectEqual(
+        @as(usize, 0),
+        http.parseContentLength("POST /v1/chat HTTP/1.1\r\nContent-Length: 1_0"),
+    );
+
+    // Checked variants report distinct smuggling, framing, and overflow errors.
+    try std.testing.expectError(
+        error.ConflictingContentLength,
+        http.parseContentLengthChecked("POST /v1/chat HTTP/1.1\r\nContent-Length: 10\r\nContent-Length: 20"),
+    );
+    try std.testing.expectError(
+        error.TransferEncodingNotSupported,
+        http.parseContentLengthChecked("POST /v1/chat HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 10"),
+    );
+    try std.testing.expectError(
+        error.InvalidHeader,
+        http.parseContentLengthChecked("POST /v1/chat HTTP/1.1\r\nContent-Length : 10"),
+    );
+    try std.testing.expectError(
+        error.RequestTooLarge,
+        http.parseContentLengthChecked("POST /v1/chat HTTP/1.1\r\nContent-Length: 99999999999999999999999999"),
+    );
+}
+
+test "parseRequestHead and checkedTotalRequestBytes reject overflow and malformed framing" {
+    const max_bytes: usize = 1024 * 1024;
+    try std.testing.expectError(error.RequestTooLarge, http.checkedTotalRequestBytes(64, std.math.maxInt(usize) - 10, max_bytes));
+    try std.testing.expectError(error.RequestTooLarge, http.checkedTotalRequestBytes(64, max_bytes, max_bytes));
+    try std.testing.expectEqual(@as(usize, 100), try http.checkedTotalRequestBytes(64, 36, max_bytes));
+
+    // Incomplete header returns null when within limit and RequestTooLarge beyond limit.
+    try std.testing.expect((try http.parseRequestHead("POST /v1/chat HTTP/1.1\r\nHost: x", max_bytes)) == null);
+    try std.testing.expectError(error.RequestTooLarge, http.parseRequestHead("POST /v1/chat HTTP/1.1\r\nHost: x", 16));
+
+    // Valid POST with query string parses cleanly.
+    const raw = "POST /v1/chat/completions?stream=true HTTP/1.1\r\nHost: localhost\r\nContent-Length: 12\r\n\r\n{\"ok\":true} ";
+    const head = (try http.parseRequestHead(raw, max_bytes)).?;
+    try std.testing.expectEqualStrings("POST", head.method);
+    try std.testing.expectEqualStrings("/v1/chat/completions?stream=true", head.target);
+    try std.testing.expectEqualStrings("/v1/chat/completions", head.path);
+    try std.testing.expectEqualStrings("HTTP/1.1", head.version);
+    try std.testing.expectEqual(@as(usize, 12), head.content_length);
+    try std.testing.expectEqual(head.header_end + 12, head.total_bytes);
+
+    // Malformed request lines, bare LF, missing colon, and CL overflow must fail cleanly.
+    try std.testing.expectError(error.InvalidRequestLine, http.parseRequestHead("POST /a /b HTTP/1.1\r\n\r\n", max_bytes));
+    try std.testing.expectError(error.InvalidRequestLine, http.parseRequestHead("POST /a HTTP/2.0\r\n\r\n", max_bytes));
+    try std.testing.expectError(error.InvalidHeader, http.parseRequestHead("POST /a HTTP/1.1\r\nHost: x\nContent-Length: 5\r\n\r\n", max_bytes));
+    try std.testing.expectError(error.InvalidHeader, http.parseRequestHead("POST /a HTTP/1.1\r\nHost: x\x00y\r\n\r\n", max_bytes));
+    try std.testing.expectError(error.InvalidHeader, http.parseRequestHead("POST /a HTTP/1.1\r\nBadHeaderNoColon\r\n\r\n", max_bytes));
+    try std.testing.expectError(error.RequestTooLarge, http.parseRequestHead("POST /a HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\n", max_bytes));
+}
+
+test "server_request bounds JSON recursion depth and sanitizes non-finite floats" {
+    const req = @import("server_request.zig");
+    const a = std.testing.allocator;
+
+    // 70-deep nested array in tool parameters must return JsonTooDeep instead of overflowing the stack.
+    var deep_json: std.ArrayList(u8) = .empty;
+    defer deep_json.deinit(a);
+    try deep_json.appendSlice(a, "{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"parameters\":");
+    for (0..70) |_| try deep_json.append(a, '[');
+    for (0..70) |_| try deep_json.append(a, ']');
+    try deep_json.appendSlice(a, "}}],\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, deep_json.items, .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try std.testing.expectError(error.JsonTooDeep, req.formatInkling2ChatRequest(a, obj, obj.get("messages").?.array.items));
+}
+
+test "formatErrorBody escapes quotes, backslashes, and control bytes into valid JSON" {
+    const a = std.testing.allocator;
+    var buf: [512]u8 = undefined;
+
+    const plain = http.formatErrorBody(&buf, "invalid_request_error", "missing messages");
+    try std.testing.expectEqualStrings(
+        "{\"error\":{\"message\":\"missing messages\",\"type\":\"invalid_request_error\"}}",
+        plain,
+    );
+
+    const tricky_msg = "bad \"key\" \\ line1\nline2\r\t\x00\x1f";
+    const tricky_type = "err\"type\\x";
+    const escaped = http.formatErrorBody(&buf, tricky_type, tricky_msg);
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, escaped, .{});
+    defer parsed.deinit();
+    const err_obj = parsed.value.object.get("error").?.object;
+    try std.testing.expectEqualStrings(tricky_msg, err_obj.get("message").?.string);
+    try std.testing.expectEqualStrings(tricky_type, err_obj.get("type").?.string);
+
+    var tiny: [32]u8 = undefined;
+    const fb = http.formatErrorBody(&tiny, "invalid_request_error", "too long for tiny buffer");
+    try std.testing.expectEqualStrings(
+        "{\"error\":{\"message\":\"request error\",\"type\":\"invalid_request_error\"}}",
+        fb,
+    );
 }

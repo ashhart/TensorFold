@@ -17,4 +17,5 @@ pub fn steps(b: *std.Build, family: *std.Build.Module, all: *std.Build.Step) voi
     dflash_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dflash, .filters = &.{"Flash Next CUDA DFlash2 contract"} })).step);
     step.dependOn(dflash_step);
     all.dependOn(step);
+    @import("flashnext_head_mxfp8_host.zig").steps(b, family, all);
 }

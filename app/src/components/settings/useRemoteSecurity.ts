@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/ipc'
 import type { ControllerStatus, RemoteConnectionTestResult, RemoteControlPairingInfo, RemoteControlStatus, RemoteOrchestratorProfile, SecurityControlSnapshot, Settings as TSettings } from '../../lib/types'
 import type { SettingsHookDeps } from './types'
+
+type RemoteClientIdentity = Pick<TSettings['remoteClient'], 'serverUrl' | 'authToken'>
+const sameRemoteClient = (a: RemoteClientIdentity, b: RemoteClientIdentity) => a.serverUrl === b.serverUrl && a.authToken === b.authToken
 
 // Remote-control + Security logic. Remote owns the Orchestrator pairing/token/
 // client-test flow; security owns the local-memory purge + control snapshot.
@@ -18,13 +21,18 @@ export function useRemoteSecurity(
   const [remoteBusy, setRemoteBusy] = useState<'status' | 'pair' | 'regen' | 'test' | ''>('')
   const [remoteStatus, setRemoteStatus] = useState<RemoteControlStatus | null>(null)
   const [remotePairing, setRemotePairing] = useState<RemoteControlPairingInfo | null>(null)
-  const [remoteTest, setRemoteTest] = useState<RemoteConnectionTestResult | null>(null)
+  const [ownedRemoteTest, setOwnedRemoteTest] = useState<{ client: RemoteClientIdentity; result: RemoteConnectionTestResult } | null>(null)
   const [remoteNotice, setRemoteNotice] = useState('')
   const [securityControls, setSecurityControls] = useState<SecurityControlSnapshot | null>(null)
   const [securityBusy, setSecurityBusy] = useState('')
   const [securityNotice, setSecurityNotice] = useState('')
+  // Handlers that await the host must build on the newest draft, not the one captured when they were clicked.
+  const latest = useRef(draft)
+  latest.current = draft
+  // A connection result belongs to the URL and token it tested, so it is hidden once either one is edited.
+  const remoteTest = ownedRemoteTest && sameRemoteClient(ownedRemoteTest.client, draft.remoteClient) ? ownedRemoteTest.result : null
 
-  const commitController = (controller: TSettings['controller']) => commit({ ...draft, controller })
+  const commitController = (controller: TSettings['controller']) => commit({ ...latest.current, controller })
   const commitRemoteControl = (remoteControl: TSettings['remoteControl']) => {
     commit({ ...draft, remoteControl })
     window.setTimeout(() => refreshRemoteStatus().catch(() => {}), 250)
@@ -96,29 +104,32 @@ export function useRemoteSecurity(
     }
   }
   const testRemoteClient = async () => {
+    const tested = draft.remoteClient
     setRemoteBusy('test')
     setRemoteNotice('')
     try {
-      const result = await api.testRemoteClient(draft.remoteClient)
-      setRemoteTest(result)
+      const result = await api.testRemoteClient(tested)
       const now = Date.now()
-      const serverUrl = draft.remoteClient.serverUrl.trim().replace(/\/+$/, '')
+      const current = latest.current
+      const serverUrl = tested.serverUrl.trim().replace(/\/+$/, '')
+      const sameClient = sameRemoteClient(current.remoteClient, tested)
+      if (sameClient) setOwnedRemoteTest({ client: { serverUrl: tested.serverUrl, authToken: tested.authToken }, result })
       const nextSettings = {
-        ...draft,
-        remoteClient: {
-          ...draft.remoteClient,
-          lastConnectedAt: result.ok ? now : draft.remoteClient.lastConnectedAt,
+        ...current,
+        remoteClient: sameClient ? {
+          ...current.remoteClient,
+          lastConnectedAt: result.ok ? now : current.remoteClient.lastConnectedAt,
           lastError: result.ok ? null : (result.error ?? 'Connection failed.'),
-        },
-        remoteOrchestrators: draft.remoteOrchestrators,
+        } : current.remoteClient,
+        remoteOrchestrators: current.remoteOrchestrators,
       }
       if (result.ok && serverUrl) {
-        const existing = draft.remoteOrchestrators.find((host) => host.serverUrl.replace(/\/+$/, '') === serverUrl)
+        const existing = current.remoteOrchestrators.find((host) => host.serverUrl.replace(/\/+$/, '') === serverUrl)
         const host: RemoteOrchestratorProfile = {
           id: existing?.id ?? 'orch_' + Math.random().toString(36).slice(2, 9),
           name: result.snapshot?.serverName ?? existing?.name ?? 'TensorFold Orchestrator',
           serverUrl,
-          authToken: draft.remoteClient.authToken,
+          authToken: tested.authToken,
           enabled: true,
           lastConnectedAt: now,
           lastError: null,
@@ -126,8 +137,8 @@ export function useRemoteSecurity(
           updatedAt: now,
         }
         nextSettings.remoteOrchestrators = existing
-          ? draft.remoteOrchestrators.map((item) => item.id === existing.id ? host : item)
-          : [...draft.remoteOrchestrators, host]
+          ? current.remoteOrchestrators.map((item) => item.id === existing.id ? host : item)
+          : [...current.remoteOrchestrators, host]
         setRemoteNotice(existing ? 'Orchestrator updated.' : 'Orchestrator saved.')
       }
       commit(nextSettings)
@@ -140,7 +151,7 @@ export function useRemoteSecurity(
     try {
       const status = await api.enableController()
       setControllerStatus(status)
-      commitController({ ...draft.controller, enabled: true, lastError: status.canCapture ? null : status.message })
+      commitController({ ...latest.current.controller, enabled: true, lastError: status.canCapture ? null : status.message })
     } finally {
       setControllerBusy(false)
     }

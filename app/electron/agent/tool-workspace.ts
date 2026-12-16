@@ -40,7 +40,8 @@ export function isRemote(ctx: WorkspaceToolContext): boolean {
 export function safeResolveRemote(cwd: string, relPath: string | undefined): string {
   const base = cwd.replace(/\/+$/, '') || '/'
   const target = path.posix.resolve(base, (relPath || '.').replace(/\\/g, '/'))
-  if (target !== base && !target.startsWith(base + '/')) {
+  const prefix = base === '/' ? '/' : base + '/'
+  if (target !== base && !target.startsWith(prefix)) {
     throw new Error(`Path "${relPath}" escapes the workspace.`)
   }
   return target

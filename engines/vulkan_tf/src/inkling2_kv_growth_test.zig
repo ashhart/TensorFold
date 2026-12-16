@@ -26,6 +26,22 @@ const Context = struct {
     commit_err: ?anyerror = null,
     wait_err: ?anyerror = null,
     required: u64 = 0,
+    uncertain_submission: bool = false,
+    /// As gpu_dma_lifetime: a recorded operand's free waits for a confirmed wait.
+    held: [32]struct { buf: Buffer, release: bool } = undefined,
+    held_len: usize = 0,
+    reserved: usize = 0,
+    pub fn reserveTransfer(self: *Context, buffers: []const Buffer) !void {
+        if (self.held_len + buffers.len > self.held.len) return error.AllocFailed;
+        self.reserved = buffers.len;
+    }
+    pub fn transferSubmitted(self: *Context, buffers: []const Buffer) void {
+        std.debug.assert(buffers.len <= self.reserved);
+        for (buffers) |b| {
+            self.held[self.held_len] = .{ .buf = b, .release = false };
+            self.held_len += 1;
+        }
+    }
     pub fn requireDeviceMemory(self: *Context, _: anytype, _: u32, bytes: u64) !void {
         self.required = bytes;
         if (bytes > self.budget -| self.live) return error.OutOfDeviceMemory;
@@ -40,6 +56,10 @@ const Context = struct {
         return .{ .data = data };
     }
     pub fn freeBuffer(self: *Context, buf: Buffer) void {
+        for (self.held[0..self.held_len]) |*h| if (h.buf.data.ptr == buf.data.ptr) {
+            h.release = true;
+            return;
+        };
         self.live -= buf.data.len;
         a.free(buf.data);
     }
@@ -58,6 +78,9 @@ const Context = struct {
     }
     pub fn waitIdle(self: *Context) !void {
         if (self.wait_err) |err| return err;
+        const held = self.held[0..self.held_len];
+        self.held_len = 0;
+        for (held) |h| if (h.release) self.freeBuffer(h.buf);
     }
 };
 const Model = struct {
@@ -199,11 +222,32 @@ test "Inkling memory: submit or wait failure during slack growth propagates with
         try std.testing.expectEqual(calls + 4, ctx.calls); // the slack buffers only: no second allocation pass
         try std.testing.expectEqual(@as(u64, 4 * 100 * 256), ctx.required);
         try std.testing.expectEqual(@as(u32, 4), model.global_ring);
+        // A copy a failed wait did not confirm may still write the new buffers: they wait for a confirmed wait.
+        try std.testing.expectEqual(@as(usize, if (fault.wait != null) 4096 + 4 * 25600 else 4096), ctx.live);
+        ctx.wait_err = null;
+        try ctx.waitIdle();
         try std.testing.expectEqual(@as(usize, 4096), ctx.live);
         for (model.global_kv_bufs.items, 0..) |buf, i| for (buf.data, 0..) |v, index| {
             try std.testing.expectEqual(@as(u8, @truncate(index * 37 + i * 53)), v);
         };
     }
+}
+
+test "Inkling memory: a submit that may have run keeps the new KV buffers until a confirmed wait, then frees them" {
+    var ctx: Context = .{ .commit_err = error.SubmitFailed, .uncertain_submission = true };
+    var model = try Model.init(&ctx);
+    defer model.deinit();
+    try std.testing.expectError(error.SubmitFailed, growth.grow(&model, 5, Shape));
+    try std.testing.expectEqual(@as(usize, 4096 + 4 * 1280), ctx.live);
+    try std.testing.expectEqual(@as(usize, 8), ctx.held_len); // four new buffers and the four old ones they copy from
+    ctx.uncertain_submission = false;
+    try ctx.waitIdle();
+    try std.testing.expectEqual(@as(usize, 4096), ctx.live);
+    try std.testing.expectEqual(@as(u32, 4), model.global_ring);
+    ctx.commit_err = null;
+    try growth.grow(&model, 5, Shape);
+    try std.testing.expectEqual(@as(usize, 5120), ctx.live);
+    try std.testing.expectEqual(@as(usize, 0), ctx.held_len);
 }
 
 test "Inkling memory: a slack allocation failure still falls back to the exact rows" {

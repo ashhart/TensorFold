@@ -4,6 +4,7 @@ import type { KokoroSynthesisInput, VoiceSettings, VoiceSynthesisResult } from '
 const pending = new Map<string, (result: VoiceSynthesisResult) => void>()
 const cancelled: string[] = []
 const audios: FakeAudio[] = []
+const spoken: string[] = []
 let lastRequest = ''
 class FakeAudio {
   volume = 1
@@ -20,7 +21,7 @@ Object.defineProperty(globalThis, 'window', { configurable: true, value: {
     synthesizeKokoroVoice: (input: KokoroSynthesisInput) => { lastRequest = input.requestId; return new Promise<VoiceSynthesisResult>((resolve) => pending.set(input.requestId, resolve)) },
     cancelKokoroVoice: async (requestId: string) => { cancelled.push(requestId); return { cancelled: true } },
   },
-  speechSynthesis: { cancel() {}, getVoices() { return [] } },
+  speechSynthesis: { cancel() {}, getVoices() { return [] }, speak(utterance: { text: string }) { spoken.push(utterance.text) } },
   dispatchEvent: () => true,
 } })
 const { speakText, stopSpeaking } = await import('./voice')
@@ -62,4 +63,34 @@ pending.get(lastRequest)!({ ok: false, error: 'Download Kokoro in Voice settings
 await flush()
 assert.match(error, /Download Kokoro/)
 assert.equal(audios.length, 2, 'missing Kokoro must display the real error instead of silently switching providers')
-console.log('Voice Stop, late-result, latest-read and missing-model feedback checks passed')
+
+const utteranceDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'SpeechSynthesisUtterance')
+Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { configurable: true, value: class { text: string; constructor(text: string) { this.text = text } } })
+try {
+  stopSpeaking()
+  const browserSettings = { ...settings, ttsProvider: 'browser' as const }
+  const before = audios.length
+  speakText('Pending synthesized reply', settings)
+  const pendingRequest = lastRequest
+  assert.equal(speakText('New system reply', browserSettings), true)
+  assert.equal(spoken.at(-1), 'New system reply')
+  assert.ok(cancelled.includes(pendingRequest), 'a system read must cancel a pending synthesis')
+  pending.get(pendingRequest)!(success)
+  await flush()
+  assert.equal(audios.length, before, 'a synthesis superseded by a system read must never play')
+
+  speakText('Playing synthesized reply', settings)
+  pending.get(lastRequest)!(success)
+  await flush()
+  const playing = audios.at(-1)!
+  assert.equal(playing.paused, false)
+  assert.equal(speakText('Replacement system reply', browserSettings), true)
+  assert.equal(spoken.at(-1), 'Replacement system reply')
+  assert.equal(playing.paused, true, 'a system read must stop audio that is already playing')
+  assert.equal(audios.length, before + 1)
+} finally {
+  stopSpeaking()
+  if (utteranceDescriptor) Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', utteranceDescriptor)
+  else delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance
+}
+console.log('Voice Stop, late-result, latest-read, cross-provider ownership and missing-model feedback checks passed')

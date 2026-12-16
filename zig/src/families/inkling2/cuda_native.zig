@@ -20,6 +20,8 @@ pub const prompt_rows: u32 = engine.pass_rows;
 pub const window_rows: u32 = engine.window_rows;
 pub const explains_open = true;
 pub const takes_drafter = true;
+/// `--kv-cache fp8` is refused before any checkpoint read until Mini's CUDA attention reads FP8 rows (cuda_kv8.zig).
+pub const kvHostRefusal = @import("cuda_kv8.zig").refusal;
 
 pub const VisionOptions = struct { image_tokens: u32, max_images: u32 };
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
@@ -302,6 +304,7 @@ test {
     _ = dspark;
     _ = cuda_dspark;
     _ = @import("dspark_head.zig");
+    _ = @import("cuda_kv8.zig");
 }
 
 test "clearing target taps frees the tap buffer and restores plain state" {

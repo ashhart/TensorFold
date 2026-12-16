@@ -94,7 +94,8 @@ handle('sessions:import', async (_e, input: { sessionId: string; source: ImportS
     cwd,
     workspace: null,
     providerId: provider?.id ?? null,
-    providerAccountId: provider ? selectedProviderAccountId(provider, store.settings.activeProviderAccountId ?? undefined) : null,
+    // The active account belongs to the active provider only; the importing CLI provider keeps its own default.
+    providerAccountId: provider ? selectedProviderAccountId(provider) : null,
     model: input?.model?.trim() || (provider ? resolveProviderModel(provider, null, store.settings.activeModel) : store.settings.activeModel),
     createdAt: Date.now(),
     updatedAt: Date.now(),

@@ -274,7 +274,7 @@ def html_report(a: dict, b: dict, c: dict) -> str:
                 f"{' · suites ' + _e(sv.get('digest')) if sv else ''}</dd>")
 
     data = json.dumps({"kind": "tensorfold-studio-bench-comparison", "a": a, "b": b},
-                      ensure_ascii=False).replace("</", "<\\/")
+                      ensure_ascii=False).replace("<", "\\u003c")    # no markup in script data
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'

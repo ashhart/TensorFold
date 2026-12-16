@@ -47,22 +47,39 @@ export function ThreadPanel({ thread, git, onChanged }: { thread: Thread; git: G
   const narrow = useNarrowWindow()
   const widthRef = useRef(width)
   widthRef.current = width
+  const endDragRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => endDragRef.current?.(), [])
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault()
+    endDragRef.current?.()
     const startX = e.clientX
     const startW = widthRef.current
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
+    const body = document.body.style
+    const previous = { cursor: body.cursor, userSelect: body.userSelect }
+    body.cursor = 'col-resize'
+    body.userSelect = 'none'
     const onMove = (ev: PointerEvent) => setWidth(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startW - (ev.clientX - startX))))
-    const onUp = () => {
+    // Pointerup, pointercancel, window blur, a new drag and unmount all release the drag exactly once.
+    const endDrag = () => {
+      if (endDragRef.current !== endDrag) return false
+      endDragRef.current = null
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
+      window.removeEventListener('pointercancel', endDrag)
+      window.removeEventListener('blur', endDrag)
+      body.cursor = previous.cursor
+      body.userSelect = previous.userSelect
+      return true
+    }
+    const onUp = () => {
+      if (!endDrag()) return
       try { localStorage.setItem(WIDTH_KEY, String(widthRef.current)) } catch { /* ignore */ }
     }
+    endDragRef.current = endDrag
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', endDrag)
+    window.addEventListener('blur', endDrag)
   }
 
   if (!workPaneOpen({ threadId: thread.id, hasFolder, rightPanelHidden, chatPaneOpenId })) return null

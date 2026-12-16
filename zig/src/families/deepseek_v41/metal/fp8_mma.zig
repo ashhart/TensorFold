@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
+pub const shape = @import("fp8_mma_shape.zig");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 pub const Out = enum { f32, bf16 };
@@ -29,17 +30,17 @@ pub const Pipelines = struct {
     }
 
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
-        const qualified = std.mem.indexOf(u8, text, "#define TF_DSV41_NAX_QUALIFIED 1") != null;
-        const units = qualified and useUnits(device) and std.mem.indexOf(u8, text, "#define TF_SIMD_FRAGS") == null;
+        const units = shape.qualified(text) and useUnits(device);
         var buf: [32768]u8 = undefined;
+        const prefix = "#define TF_SIMD_FRAGS 1\n";
+        const count = if (units) text.len else try std.math.add(usize, prefix.len, text.len);
         const src: []const u8 = if (units) text else blk: {
-            const prefix = "#define TF_SIMD_FRAGS 1\n";
-            if (prefix.len + text.len <= buf.len) {
+            if (count <= buf.len) {
                 @memcpy(buf[0..prefix.len], prefix);
                 @memcpy(buf[prefix.len..][0..text.len], text);
-                break :blk buf[0 .. prefix.len + text.len];
+                break :blk buf[0..count];
             }
-            const alloc = try std.heap.page_allocator.alloc(u8, prefix.len + text.len);
+            const alloc = try std.heap.page_allocator.alloc(u8, count);
             @memcpy(alloc[0..prefix.len], prefix);
             @memcpy(alloc[prefix.len..], text);
             break :blk alloc;
@@ -47,8 +48,10 @@ pub const Pipelines = struct {
         defer if (!units and src.ptr != &buf) std.heap.page_allocator.free(src);
         const lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
         defer lib.deinit();
+        const f32_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_fp8_mma_f32", false);
+        errdefer f32_pipe.deinit();
         return .{
-            .f32 = try mtl.Pipeline.init(device, lib, "tf_dsv41_fp8_mma_f32", false),
+            .f32 = f32_pipe,
             .bf16 = try mtl.Pipeline.init(device, lib, "tf_dsv41_fp8_mma_bf16", false),
             .units = units,
         };
@@ -61,12 +64,19 @@ pub const Pipelines = struct {
 };
 
 pub fn check(c: Call) !void {
-    if (c.rows == 0 or c.k == 0 or c.k % 32 != 0 or c.n == 0 or c.n % 32 != 0) return error.BadFp8Shape;
+    _ = try shape.Layout.init(c.k, c.n, c.rows, c.out == .bf16, false);
 }
 
 /// X [rows][K] bf16, W [N][K] E4M3, S [N/32][K/32] E8M0, Y [rows][N]; each output depends only on its own row and K.
 pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, s: Ref, y: Ref, c: Call) !void {
-    try check(c);
+    const layout = try shape.Layout.init(c.k, c.n, c.rows, c.out == .bf16, p.units);
+    try shape.span(x.off, x.buf.length(), layout.x, 16);
+    try shape.span(w.off, w.buf.length(), layout.w, 16);
+    try shape.span(s.off, s.buf.length(), layout.s, 1);
+    try shape.span(y.off, y.buf.length(), layout.y, if (c.out == .f32) 4 else 2);
+    try disjoint(y, layout.y, x, layout.x);
+    try disjoint(y, layout.y, w, layout.w);
+    try disjoint(y, layout.y, s, layout.s);
     const args = Args{ .K = c.k, .N = c.n, .R = c.rows };
     e.setPipeline(if (c.out == .f32) p.f32 else p.bf16);
     e.setBuffer(x.buf, x.off, 0);
@@ -74,7 +84,12 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, s: Ref
     e.setBuffer(s.buf, s.off, 2);
     e.setBuffer(y.buf, y.off, 3);
     e.setValue(args, 4);
-    const gx = if (p.units) (c.n + nax_tile - 1) / nax_tile else c.n / 32;
-    const gy = if (p.units) (c.rows + nax_tile - 1) / nax_tile else (c.rows + row_tile - 1) / row_tile;
-    e.dispatchGroups(mtl.Size.of(gx, gy, 1), mtl.Size.of(threads, 1, 1));
+    e.dispatchGroups(mtl.Size.of(layout.gx, layout.gy, 1), mtl.Size.of(threads, 1, 1));
+}
+
+fn disjoint(a: Ref, an: usize, b: Ref, bn: usize) !void {
+    if (a.buf.id != b.buf.id) return;
+    if (a.off <= b.off) {
+        if (b.off - a.off < an) return error.BadFp8Alias;
+    } else if (a.off - b.off < bn) return error.BadFp8Alias;
 }

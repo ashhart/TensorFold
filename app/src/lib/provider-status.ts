@@ -34,7 +34,8 @@ export function codexWindowToUsageWindow(
     id,
     label,
     kind,
-    used: Math.max(0, Math.min(100, Math.round(window.usedPercent))),
+    // Rounding must not turn 99.5-99.99% into 100: the usage views treat 100 as "Limit reached".
+    used: window.usedPercent >= 100 ? 100 : Math.max(0, Math.min(99, Math.round(window.usedPercent))),
     limit: 100,
     resetsAt,
     startedAt,
@@ -70,7 +71,9 @@ export function providerStatusView(
 ): ProviderStatusView | null {
   if (!snapshot || !snapshot.raw) return null
   if (now - snapshot.updatedAt > staleAfterMs) return null
-  const views = usageWindowViews(codexRateLimitsToWindows(snapshot.raw), now)
+  // A window that reset after the snapshot was taken no longer has the usage the snapshot reported.
+  const current = codexRateLimitsToWindows(snapshot.raw).filter((w) => w.resetsAt == null || w.resetsAt <= snapshot.updatedAt || w.resetsAt > now)
+  const views = usageWindowViews(current, now)
   if (!views.length) return null
   return {
     providerId: snapshot.providerId,

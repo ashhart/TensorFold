@@ -364,3 +364,7 @@ test "a kept setting whose later A2 fails the hash with an unusable rate still i
     var ctx: LaterDrift = .{ .fail_on = 4, .flip_tokens = false, .invalid_rate = true };
     try expectSweepInvalidated(&ctx, .logit_hash_mismatch);
 }
+
+test {
+    _ = @import("tune_select.zig");
+}

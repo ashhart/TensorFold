@@ -14,7 +14,11 @@ const PAIRING_JSON_MAX_BYTES = 64 * 1024
 
 export type PairedBootMode = 'desktop' | 'paired' | 'needs-pairing' | 'demo'
 
+// Page-session pairing when storage refuses a write or removal; null defers to storage, null fields mean signed out.
+let sessionPairing: { token: string | null; label: string | null } | null = null
+
 export function pairedToken(): string | null {
+  if (sessionPairing) return sessionPairing.token
   try {
     return localStorage.getItem(TOKEN_KEY)
   } catch {
@@ -23,6 +27,7 @@ export function pairedToken(): string | null {
 }
 
 export function pairedLabel(): string | null {
+  if (sessionPairing) return sessionPairing.label
   try {
     return localStorage.getItem(LABEL_KEY)
   } catch {
@@ -34,14 +39,16 @@ export function clearPairedToken(): void {
   try {
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(LABEL_KEY)
-  } catch { /* private mode */ }
+    sessionPairing = null
+  } catch { sessionPairing = { token: null, label: null } }
 }
 
 function storePairedToken(token: string, label: string): void {
   try {
     localStorage.setItem(TOKEN_KEY, token)
     localStorage.setItem(LABEL_KEY, label)
-  } catch { /* private mode: the session lasts until reload only */ }
+    sessionPairing = null
+  } catch { sessionPairing = { token, label } }
 }
 
 async function cancelBody(response: Response): Promise<void> {
@@ -106,6 +113,13 @@ async function servedByTensorFoldStudioHost(fetchImpl: typeof fetch): Promise<bo
   }
 }
 
+// The host blocks a source after repeated failed codes and refuses even a correct one until retry-after passes.
+function pairingRateLimitedError(res: Response): string {
+  const seconds = Math.ceil(Number(res.headers?.get?.('retry-after') ?? ''))
+  const wait = Number.isFinite(seconds) && seconds > 0 ? `${seconds} second${seconds === 1 ? '' : 's'}` : 'a minute'
+  return `Too many pairing attempts — wait ${wait}, then try again.`
+}
+
 export async function redeemPairingCredential(credential: string, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; error?: string }> {
   try {
     const res = await fetchImpl('/v1/auth/pair', {
@@ -116,6 +130,7 @@ export async function redeemPairingCredential(credential: string, fetchImpl: typ
       signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(10_000) : undefined,
     })
     const body = await boundedPairingJson<{ token?: string; label?: string; error?: string }>(res)
+    if (res.status === 429 || body?.error === 'pairing_rate_limited') return { ok: false, error: pairingRateLimitedError(res) }
     if (!res.ok || !body?.token) return { ok: false, error: body?.error === 'already_consumed' ? 'That pairing link was already used — issue a new one on the host.' : body?.error === 'expired' ? 'That pairing link expired — issue a new one on the host.' : 'Pairing failed — check the code and try again.' }
     storePairedToken(body.token, body.label || 'This browser')
     return { ok: true }
@@ -135,7 +150,8 @@ function takePairCredentialFromUrl(): string | null {
     const credential = fromSearch || (fromHash ? decodeURIComponent(fromHash) : null)
     if (!credential) return null
     url.searchParams.delete('pair')
-    url.hash = url.hash.replace(/(?:^|[#&])pair=[^&]*/g, '').replace(/^#&/, '#').replace(/^#$/, '')
+    // Rebuild the fragment from its other parameters, so "#pair=…&pin=…" leaves "#pin=…" rather than "#&pin=…".
+    url.hash = url.hash.replace(/^#/, '').split('&').filter((part) => part && !part.startsWith('pair=')).join('&')
     window.history.replaceState(null, '', url.toString())
     return credential
   } catch {

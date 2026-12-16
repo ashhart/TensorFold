@@ -17,6 +17,7 @@ pub const mv_mma = impl.mv_mma;
 pub const gate_fast = impl.gate_fast;
 pub const weights = impl.weights;
 pub const fsr = impl.fsr;
+pub const ssd_macro = impl.ssd_macro;
 pub const mapped = impl.mapped;
 pub const model_weights = impl.model_weights;
 pub const kv = impl.kv;

@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import math
 import pathlib
 import sys
 import time
@@ -30,10 +32,24 @@ def ask(base: str, model: str, it: dict, off: dict, timeout: float) -> dict:
     body = {"model": model, "messages": it["messages"], "max_tokens": it["max_tokens"], "temperature": 0.0,
             "top_p": 1.0, "stream": False, **off}
     try:
-        choice = call(base + "/v1/chat/completions", body, timeout)["choices"][0]
-    except (urllib.error.URLError, OSError, KeyError, IndexError, ValueError) as e:
+        payload = call(base + "/v1/chat/completions", body, timeout)
+        if not isinstance(payload, dict):
+            raise ValueError("response must be a JSON object")
+        if payload.get("error") is not None:
+            raise ValueError(str(payload["error"]))
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("missing choice object")
+        choice = choices[0]
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            raise ValueError("missing message object")
+        content = message.get("content")
+        if content is not None and not isinstance(content, str):
+            raise ValueError("message content must be a string or null")
+        text = content or ""
+    except (urllib.error.URLError, http.client.HTTPException, OSError, KeyError, IndexError, ValueError) as e:
         return {"category": it["category"], "id": it["id"], "passed": None, "read": f"error: {e}"[:200], "text": ""}
-    text = choice.get("message", {}).get("content") or ""
     passed, read = quality.score(it["category"], it["item"], text)
     if not passed and choice.get("finish_reason") == "length":
         read = f"cut at {it['max_tokens']} tokens ({read})"
@@ -58,9 +74,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--machine", default="", help="the chip it ran on, kept in the receipt")
     p.add_argument("--timeout", type=float, default=900, help="seconds a request may take (900)")
     a = p.parse_args(argv)
+    if not math.isfinite(a.timeout) or a.timeout <= 0:
+        p.error("--timeout must be finite and positive")
     base = a.url.rstrip("/")
     entry = call(base + "/v1/models")["data"][0]
-    off = OFF if (entry.get("capabilities") or {}).get("thinking_switch") else {}
+    caps = entry.get("capabilities")
+    off = OFF if isinstance(caps, dict) and caps.get("thinking_switch") is True else {}
     data = quality.load()
     water = json.loads((WEB / "tensorfold_web" / "data" / "suites.json").read_text(encoding="utf-8"))["passages"]["water"]
     work = quality.items(data, water + "\n\n")

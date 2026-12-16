@@ -199,10 +199,12 @@ def dump_prose_loss(
             raise ValueError("--tf-file must contain non-empty integer prefix_ids and continuation_ids")
     else:
         md_full = load_book(prose_dir, "moby_dick")
-        prefix_text = "Continue the following Melville passage verbatim:\n\n" + (
-            md_full[50000:136000] if len(md_full) > 50000 else md_full[: max(1, len(md_full) // 2)]
-        )
-        cont_text = md_full[136000:137500] if len(md_full) > 136000 else md_full[max(1, len(md_full) // 2) :]
+        if len(md_full) > 136000:
+            prefix_body, cont_text = md_full[50000:136000], md_full[136000:137500]
+        else:
+            split = max(1, len(md_full) // 2)
+            prefix_body, cont_text = md_full[:split], md_full[split:]
+        prefix_text = "Continue the following Melville passage verbatim:\n\n" + prefix_body
         prefix_ids = _tokenize_text(post_json, base_url, prefix_text, add_special_tokens=True)
         cont_ids = _tokenize_text(post_json, base_url, cont_text, add_special_tokens=False)[:tf_tokens]
 
@@ -227,7 +229,15 @@ def _cond_intersection_step(t16: dict, t8: dict) -> dict:
     if not common or z16 <= 0.5 or z8 <= 0.5:
         return {"kl": None, "tvd": None, "common_mass_ref": z16, "common_mass_cand": z8,
                 "missing_support_ref": missing_ref, "missing_support_cand": missing_cand}
-    kl = max(0.0, sum((math.exp(t16[k]) / z16) * math.log((math.exp(t16[k]) / z16) / (math.exp(t8[k]) / z8)) for k in common))
+    log_z16, log_z8 = math.log(z16), math.log(z8)
+    kl = max(
+        0.0,
+        sum(
+            p16 * ((t16[k] - log_z16) - (t8[k] - log_z8))
+            for k in common
+            if (p16 := math.exp(t16[k]) / z16) > 0.0
+        ),
+    )
     tvd = 0.5 * sum(abs(math.exp(t16[k]) / z16 - math.exp(t8[k]) / z8) for k in common)
     return {"kl": kl, "tvd": tvd, "common_mass_ref": z16, "common_mass_cand": z8,
             "missing_support_ref": missing_ref, "missing_support_cand": missing_cand}

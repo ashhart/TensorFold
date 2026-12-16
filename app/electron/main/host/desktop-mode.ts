@@ -128,7 +128,7 @@ export function createDesktopModeRuntime(deps: DesktopModeDeps) {
       : 'Local server stopped'
     const locale = settings?.uiPreferences?.locale
     const text = (source: string) => nativeUiText(locale, source)
-    const signature = JSON.stringify([locale, stateLabel, status?.model, selected, modelOperation, runs > 0, learningBusy])
+    const signature = JSON.stringify([locale, stateLabel, status?.model, selected, modelOperation, runs > 0, learningBusy, status?.available !== false])
     if (signature === lastMenuSignature) return
     const items: MenuItemConstructorOptions[] = [
       { label: text(stateLabel), enabled: false },

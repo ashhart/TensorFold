@@ -36,7 +36,10 @@ export async function cachedModelPath(cacheDir: string, input: ClusterModel): Pr
 export async function readCachedConfig(cacheDir: string, model: ClusterModel): Promise<{ directory: string; config: Record<string, any> } | null> {
   const directory = await cachedModelPath(cacheDir, model)
   if (!directory) return null
-  const configFile = path.join(directory, 'config.json'), real = await fs.realpath(configFile)
+  // An interrupted pull can leave the revision directory without config.json: that revision is not staged yet.
+  const configFile = path.join(directory, 'config.json')
+  const real = await fs.realpath(configFile).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error })
+  if (!real) return null
   const root = await fs.realpath(cacheDir)
   if (!real.startsWith(root + path.sep)) throw new Error('Model metadata resolves outside the approved cache.')
   return { directory, config: await boundedJson(configFile) }

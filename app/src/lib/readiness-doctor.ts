@@ -95,8 +95,10 @@ function ago(from: number | null | undefined, now: number): string {
   const delta = Math.max(0, now - from)
   if (delta < 45_000) return 'just now'
   if (delta < 90_000) return '1m ago'
-  if (delta < 60 * 60_000) return `${Math.round(delta / 60_000)}m ago`
-  if (delta < 48 * 60 * 60_000) return `${Math.round(delta / (60 * 60_000))}h ago`
+  // Round before choosing the unit so 59m30s reads 1h ago and 47h30m reads 2d ago, never 60m or 48h.
+  const minutes = Math.round(delta / 60_000), hours = Math.round(delta / (60 * 60_000))
+  if (minutes < 60) return `${minutes}m ago`
+  if (hours < 48) return `${hours}h ago`
   return `${Math.round(delta / (24 * 60 * 60_000))}d ago`
 }
 

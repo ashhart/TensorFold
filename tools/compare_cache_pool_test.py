@@ -76,6 +76,64 @@ class ReceiptTest(unittest.TestCase):
         self.records[-1]["observed_reserved_mib"] = 0
         self.read()
 
+    def test_rejects_bool_and_non_list_fields(self):
+        def check_bad(mutate):
+            saved = copy.deepcopy(self.records)
+            try:
+                mutate(self.records)
+                with self.assertRaises(ValueError):
+                    self.read()
+            finally:
+                self.records = saved
+
+        check_bad(lambda rs: rs[0].__setitem__("variants", "ab"))
+        check_bad(lambda rs: rs[0].__setitem__("rounds", True))
+        check_bad(lambda rs: rs[1]["usage"].__setitem__("completion_tokens", True))
+        check_bad(lambda rs: rs[1]["usage"]["prompt_tokens_details"].__setitem__("cached_tokens", False))
+        check_bad(lambda rs: rs[1].__setitem__("seconds", True))
+        check_bad(lambda rs: rs[1].update(ids="a", token_sha256=check.digest(b'"a"')))
+        check_bad(lambda rs: rs[1].__setitem__("request_sha", [0] * 64))
+
+        def bad_closed_bool(rs):
+            rs[0]["shared"] = True
+            rs.append(dict(event="sample", phase="opened", observed_reserved_mib=128, total_mib=192))
+            rs.append(dict(event="sample", phase="closed", observed_reserved_mib=False, total_mib=192))
+
+        check_bad(bad_closed_bool)
+
+        def bad_fanout_first_bool(rs):
+            setup, sample = copy.deepcopy(rs[0]), copy.deepcopy(rs[1])
+            setup.update(workload="fanout", serial=False)
+            rs[:] = [setup]
+            for server in ("a", "b"):
+                group = "0-" + server
+                for item in (17, 43, 75, 96):
+                    rs.append(dict(sample, server=server, phase=f"{group}-{item}", first=True, correct=True))
+                rs.append(dict(event="group", phase=group, seconds=1.4, correct=4))
+
+        check_bad(bad_fanout_first_bool)
+
+    def test_rejects_non_dict_records_and_nonfinite_json(self):
+        self.receipt.write_text("123\n")
+        with self.assertRaises(ValueError):
+            check.read(self.receipt)
+        self.records[1]["seconds"] = float("nan")
+        self.receipt.write_text("".join(json.dumps(r) + "\n" for r in self.records))
+        with self.assertRaises(ValueError):
+            check.read(self.receipt)
+
+    def test_rejects_invalid_active_worst_gap(self):
+        setup = dict(event="setup", binary="0" * 64, variants=["a", "b"], total_mib=192, shared=False)
+        sample = copy.deepcopy(self.records[1])
+        phases = ("first", "active", "contender", "protected", "restored", "changed", "after-recovery")
+        for bad_gap in (True, -0.1, float("inf"), None):
+            with self.subTest(worst_gap=bad_gap):
+                self.records = [setup] + [
+                    dict(sample, phase=p, **({"worst_gap": bad_gap} if p == "active" else {})) for p in phases
+                ]
+                with self.assertRaises(ValueError):
+                    self.read()
+
 
 if __name__ == "__main__":
     unittest.main()

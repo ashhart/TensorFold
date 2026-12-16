@@ -490,3 +490,32 @@ test "tokenizer.json malformed shapes refuse instead of panicking" {
 test {
     _ = @import("tokenizer_gguf_test.zig");
 }
+
+fn loadAddedTokensWithFailures(a: std.mem.Allocator, dir: []const u8) !void {
+    var tok = try Tokenizer.load(a, dir);
+    defer tok.deinit();
+    try std.testing.expectEqualStrings("<s>", tok.decodeToken(0));
+    try std.testing.expectEqualStrings("<|im_end|>", tok.decodeToken(3));
+    const ids = try tok.encode(a, "ab<|im_end|>");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ 2, 3 }, ids);
+}
+
+test "tokenizer.json added-token ownership survives every allocation failure" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "tokenizer.json",
+        .data = "{\"model\":{\"vocab\":{\"a\":0,\"b\":1,\"ab\":2},\"merges\":[\"a b\"]}," ++
+            "\"added_tokens\":[{\"id\":0,\"content\":\"<s>\"},{\"id\":3,\"content\":\"<|im_end|>\"}]}",
+    });
+    try std.testing.checkAllAllocationFailures(a, loadAddedTokensWithFailures, .{dir});
+}
+
+test {
+    _ = @import("tokenizer_scratch_test.zig");
+}

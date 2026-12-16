@@ -107,6 +107,8 @@ def load_manifest(path: Path) -> Manifest:
             questions=_questions(entry["questions"], "questions", 2),
             near_misses=_questions(entry["near_misses"], "near_misses", 1),
         )
+        if set(map(normalized, fact.questions)) & set(map(normalized, fact.near_misses)):
+            raise ManifestError(f"fact[{i}] positive and near-miss questions overlap")
         if normalized(fact.answer) not in normalized(fact.text):
             raise ManifestError(f"fact[{i}] answer must occur in text")
         if fact.key in keys:

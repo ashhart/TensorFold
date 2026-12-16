@@ -47,19 +47,20 @@ class Collector:
             now = None
             if self.payload is None:
                 now = self.payload = self.clock()
-            if line == "data: [DONE]":
-                self.end = "done"
-                return
             if not line.startswith("data:"):
                 continue
-            chunk = self.json_decoder(line[5:])
-            if "error" in chunk:
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                self.end = "done"
+                return
+            chunk = self.json_decoder(payload)
+            if chunk.get("error") is not None:
                 self.end, self.error = "error", chunk["error"]
                 return
             self.usage = chunk.get("usage") or self.usage
             self.runtime = chunk.get("tensorfold") or self.runtime
             self.speculative = chunk.get("speculative") or self.speculative
-            for choice in chunk.get("choices", []):
+            for choice in chunk.get("choices") or []:
                 kinds = self.evidence.add(choice)
                 index = choice.get("index", 0)
                 self.finish[index] = choice.get("finish_reason") or self.finish.get(index)

@@ -15,9 +15,26 @@ const sendError = server.sendError;
 const sendJson = server.sendJson;
 const writeAll = server.writeAll;
 const qwen4 = @import("server_qwen4.zig");
+const SseCtx = @import("server_sse.zig").SseCtx(Tokenizer, writeAll);
 const shape = @import("server_request_shape.zig");
 
 pub const handleCompletion = Methods.handleCompletion;
+
+pub fn collectTextParts(a: std.mem.Allocator, strings: *std.ArrayList([]u8), parts: []const std.json.Value) ![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    errdefer text.deinit(a);
+    for (parts) |part| {
+        if (part == .object) {
+            if (part.object.get("text")) |value| {
+                if (value == .string) try text.appendSlice(a, value.string);
+            }
+        }
+    }
+    const owned = try text.toOwnedSlice(a);
+    errdefer a.free(owned);
+    try strings.append(a, owned);
+    return owned;
+}
 
 pub const Methods = struct {
     pub fn handleCompletion(self: *ServerEngine, fd: c_int, body: []const u8, is_chat: bool) !void {
@@ -110,18 +127,7 @@ pub const Methods = struct {
                         if (cv == .string) {
                             content = cv.string;
                         } else if (cv == .array) {
-                            var txt_acc: std.ArrayList(u8) = .empty;
-                            errdefer txt_acc.deinit(self.a);
-                            for (cv.array.items) |part| {
-                                if (part == .object) {
-                                    if (part.object.get("text")) |tv| {
-                                        if (tv == .string) try txt_acc.appendSlice(self.a, tv.string);
-                                    }
-                                }
-                            }
-                            const owned = try txt_acc.toOwnedSlice(self.a);
-                            try tmp_strs.append(self.a, owned);
-                            content = owned;
+                            content = try collectTextParts(self.a, &tmp_strs, cv.array.items);
                         }
                     }
                     msgs[i] = .{ .role = role, .content = content };
@@ -164,19 +170,9 @@ pub const Methods = struct {
                             const po = part.object;
                             const pt = if (po.get("type")) |tv| (if (tv == .string) tv.string else "") else "";
                             if (std.mem.eql(u8, pt, "image_url") or std.mem.eql(u8, pt, "image")) {
-                                var url_opt: ?[]const u8 = null;
-                                if (po.get("image_url")) |iu| {
-                                    if (iu == .object) {
-                                        if (iu.object.get("url")) |uv| if (uv == .string) {
-                                            url_opt = uv.string;
-                                        };
-                                    } else if (iu == .string) {
-                                        url_opt = iu.string;
-                                    }
-                                } else if (po.get("image")) |iv| {
-                                    if (iv == .string) url_opt = iv.string;
-                                }
+                                const url_opt = shape.imageSource(po);
                                 if (url_opt) |url| {
+                                    if (!shape.inlineImage(url)) return error.InvalidImageSource;
                                     const enc_img = try ve.encodeImage(self.a, url);
                                     defer enc_img.deinit(self.a);
                                     try all_vis_embs.appendSlice(self.a, enc_img.embs);
@@ -228,72 +224,6 @@ pub const Methods = struct {
         const avail_tokens: usize = @as(usize, self.maxContext()) - prompt_ids.len;
         const max_tokens_clamped: usize = @min(max_tokens, avail_tokens);
 
-        const SseCtx = struct {
-            a: std.mem.Allocator,
-            fd: c_int,
-            tok: *Tokenizer,
-            model_name: []const u8,
-            is_chat: bool,
-            stops: StopMatcher,
-            pending: std.ArrayList(u8) = .empty,
-            hit_stop: bool = false,
-
-            fn deinit(s: *@This()) void {
-                s.pending.deinit(s.a);
-            }
-
-            fn writeDelta(s: *@This(), text: []const u8) void {
-                if (text.len == 0) return;
-                var buf: std.ArrayList(u8) = .empty;
-                defer buf.deinit(s.a);
-                if (s.is_chat) {
-                    buf.appendSlice(s.a, "data: {\"id\":\"mlx_tf\",\"object\":\"chat.completion.chunk\",\"model\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, s.model_name) catch return;
-                    buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, text) catch return;
-                    buf.appendSlice(s.a, "\"},\"finish_reason\":null}]}\n\n") catch return;
-                } else {
-                    buf.appendSlice(s.a, "data: {\"id\":\"mlx_tf\",\"object\":\"text_completion\",\"model\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, s.model_name) catch return;
-                    buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"text\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, text) catch return;
-                    buf.appendSlice(s.a, "\",\"finish_reason\":null}]}\n\n") catch return;
-                }
-                if (!writeAll(s.fd, buf.items)) s.hit_stop = true;
-            }
-
-            fn emit(raw: ?*anyopaque, tok_id: u32) void {
-                const s: *@This() = @ptrCast(@alignCast(raw.?));
-                if (s.hit_stop) return;
-                const piece = s.tok.decodeToken(tok_id);
-                if (s.stops.count == 0) {
-                    s.writeDelta(piece);
-                    return;
-                }
-                s.pending.appendSlice(s.a, piece) catch return;
-                if (s.stops.findEarliest(s.pending.items)) |pos| {
-                    s.writeDelta(s.pending.items[0..pos]);
-                    s.pending.clearRetainingCapacity();
-                    s.hit_stop = true;
-                    return;
-                }
-                const hold = s.stops.max_len - 1;
-                if (s.pending.items.len > hold) {
-                    const flush_n = s.pending.items.len - hold;
-                    s.writeDelta(s.pending.items[0..flush_n]);
-                    std.mem.copyForwards(u8, s.pending.items[0..hold], s.pending.items[flush_n..]);
-                    s.pending.items.len = hold;
-                }
-            }
-
-            fn flushRemainder(s: *@This()) void {
-                if (!s.hit_stop and s.pending.items.len > 0) {
-                    s.writeDelta(s.pending.items);
-                    s.pending.clearRetainingCapacity();
-                }
-            }
-        };
-
         var sse_ctx = SseCtx{ .a = self.a, .fd = fd, .tok = self.tok, .model_name = self.model_name, .is_chat = is_chat, .stops = stop_matcher };
         defer sse_ctx.deinit();
         if (stream) {
@@ -308,7 +238,7 @@ pub const Methods = struct {
         var cached_tokens: usize = 0;
         var hit_stop_seq = false;
 
-        // Use token-by-token loop whenever images, stop sequences, penalties, Nemotron-H, or sampling without cross-draft are active
+        // Use direct decoding for images, stops, penalties, recurrent models, or sampling without cross-draft.
         const use_direct_loop = self.qwen4 == null and (has_images or (self.model.?.c.arch == .nemotron_h) or (self.model.?.c.arch == .ergo) or has_penalties or (stop_matcher.count > 0) or
             (sampling.temperature > 1e-6 and self.cross_dec == null));
 
@@ -328,7 +258,7 @@ pub const Methods = struct {
                 stats = try self.copy_dec.generateFromPrefilled(self.model.?, prompt_ids, pr.next_tok, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
                 try pc.commitGenerated(out_ids.items, 0);
             } else {
-                self.model.?.reset();
+                try self.model.?.resetChecked();
                 stats = try self.copy_dec.generate(self.model.?, prompt_ids, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
             }
         } else if (!use_direct_loop and self.cross_dec != null) {
@@ -350,14 +280,14 @@ pub const Methods = struct {
             var next_tok: u32 = 0;
             if (has_images) {
                 if (self.prefix_cache) |*pc| pc.invalidate();
-                self.model.?.reset();
+                try self.model.?.resetChecked();
                 next_tok = try self.model.?.prefillWithEmbeddings(prompt_ids, all_vis_embs.items, self.vision.?.c.image_token_id, 128);
             } else if (self.prefix_cache) |*pc| {
                 const pr = try pc.prefillCached(prompt_ids, 128, need_logits);
                 cached_tokens = pr.cached_tokens;
                 next_tok = pr.next_tok;
             } else {
-                self.model.?.reset();
+                try self.model.?.resetChecked();
                 next_tok = try self.model.?.prefill(prompt_ids, if (self.model.?.c.arch == .nemotron_h or self.model.?.c.arch == .ergo) 64 else 128);
             }
             if (need_logits) {
@@ -382,8 +312,9 @@ pub const Methods = struct {
                     break;
                 }
                 if (!stream and stop_matcher.count > 0) {
+                    const old_len = running_text.items.len;
                     try running_text.appendSlice(self.a, self.tok.decodeToken(next_tok));
-                    if (stop_matcher.findEarliest(running_text.items) != null) {
+                    if (stop_matcher.endsAfter(running_text.items, old_len)) {
                         hit_stop_seq = true;
                         break;
                     }

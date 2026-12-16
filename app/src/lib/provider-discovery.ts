@@ -64,14 +64,22 @@ export function mergeDiscoveredProvider(
 ): { providers: Provider[]; target: Provider; created: boolean } {
   const existing = findDiscoveryTarget(providers, built, providerId)
   if (existing) {
-    const merged: Provider = { ...built, id: existing.id, name: existing.name?.trim() || built.name }
+    // Add-flow builds carry no seed: keep the matched provider's accounts, budget and flags under the refresh.
+    const merged: Provider = { ...existing, ...built, id: existing.id, name: existing.name?.trim() || built.name, models: discoveredModels(built, existing) }
     return {
       providers: providers.map((p) => (p.id === existing.id ? merged : p)),
       target: merged,
       created: false,
     }
   }
-  return { providers: [...providers, built], target: built, created: true }
+  const added: Provider = built.models.length ? built : { ...built, models: discoveredModels(built, null) }
+  return { providers: [...providers, added], target: added, created: true }
+}
+
+// An endpoint that lists no models keeps the matched provider's saved list, as a seeded build does.
+function discoveredModels(built: Provider, existing: Provider | null): string[] {
+  if (built.models.length) return built.models
+  return existing?.models?.length ? existing.models : ['local-model']
 }
 
 /** Build the Provider record a discovery result describes (without dedup). */
@@ -90,6 +98,6 @@ export function buildDiscoveredProvider(
     source: discovered.source,
     baseUrl: discovered.baseUrl,
     apiKey: discovered.apiKey,
-    models: discovered.models.length ? discovered.models : (existing?.models?.length ? existing.models : ['local-model']),
+    models: discovered.models.length ? discovered.models : (existing?.models ?? []),
   }
 }

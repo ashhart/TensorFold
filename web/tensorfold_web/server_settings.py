@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -13,8 +14,17 @@ from .server_http import (
     owner_request,
 )
 
-# the Myelin Hive's trust: who may sign the kernels this machine accepts, and whether it listens at all
-OWNER_SETTINGS = ("myelin_hive", "myelin_hive_publishers", "myelin_synth_external", "myelin_synth_endpoint")
+# whether Myelin changes kernels at all, and the Hive's trust: who may sign the kernels this machine accepts
+OWNER_SETTINGS = ("myelin", "myelin_hive", "myelin_hive_publishers", "myelin_synth_external", "myelin_synth_endpoint")
+
+
+def _engine_flags(native, binary: str) -> dict[str, dict]:
+    try:
+        return native.serve_flags(binary)
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        # the engine's fault, not the caller's: answered as /api/engine/flags answers it
+        raise HTTPException(502, "the engine did not describe its flags, so extra_args cannot be checked: "
+                                 f"{exc}") from exc
 
 
 def install(app, eng, gate, s, save_settings, user_settings) -> None:
@@ -28,13 +38,13 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
             patch = settings_mod.validate(body)
             if any(k in patch for k in OWNER_SETTINGS) and not owner_request(
                     request.client.host if request.client else None, request.headers):
-                raise HTTPException(403, "the Myelin Hive's settings change from this machine only, not through a share"
-                                         " link or a proxy")
+                raise HTTPException(403, "Myelin's and its Hive's settings change from this machine only, not through a"
+                                         " share link or a proxy")
             if patch.get("extra_args"):
                 from . import native
                 binary = native.find_binary()
                 if binary:                               # checked against the flags this engine offers
-                    patch["extra_args"] = native.check_extra(patch["extra_args"], native.serve_flags(binary))
+                    patch["extra_args"] = native.check_extra(patch["extra_args"], _engine_flags(native, binary))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         held = False

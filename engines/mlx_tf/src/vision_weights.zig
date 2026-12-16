@@ -155,9 +155,9 @@ pub const Methods = struct {
             defer self.a.free(kw);
             const vw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.v_proj.weight", .{ vp, li }));
             defer self.a.free(vw);
-            @memcpy(qkv_w_tmp[0..mat_elems], qw);
-            @memcpy(qkv_w_tmp[mat_elems .. 2 * mat_elems], kw);
-            @memcpy(qkv_w_tmp[2 * mat_elems .. 3 * mat_elems], vw);
+            try copyVisionBf16(qkv_w_tmp[0..mat_elems], qw);
+            try copyVisionBf16(qkv_w_tmp[mat_elems .. 2 * mat_elems], kw);
+            try copyVisionBf16(qkv_w_tmp[2 * mat_elems .. 3 * mat_elems], vw);
 
             @memset(qkv_b_tmp, 0);
             inline for (.{ "q_proj", "k_proj", "v_proj" }, 0..) |proj_n, pi| {
@@ -165,7 +165,7 @@ pub const Methods = struct {
                 if (ckpt.getOptional(bn)) |bt| {
                     const bv = try dequantOrConvertToBf16(self.a, ckpt, bn, bt);
                     defer self.a.free(bv);
-                    @memcpy(qkv_b_tmp[pi * c.hidden_size ..][0..c.hidden_size], bv);
+                    try copyVisionBf16(qkv_b_tmp[pi * c.hidden_size ..][0..c.hidden_size], bv);
                 }
             }
 
@@ -218,3 +218,21 @@ pub const Methods = struct {
         }
     }
 };
+
+fn copyVisionBf16(dst: []u16, src: []const u16) error{InvalidCheckpoint}!void {
+    if (dst.len != src.len) return error.InvalidCheckpoint;
+    @memcpy(dst, src);
+}
+
+test "vision QKV copies refuse unequal lengths without writing" {
+    const t = std.testing;
+    var dst = [_]u16{ 0x1111, 0x2222, 0x3333, 0x4444 };
+    const original = dst;
+    try t.expectError(error.InvalidCheckpoint, copyVisionBf16(dst[1..3], &.{0x3f80}));
+    try t.expectEqualSlices(u16, &original, &dst);
+    try t.expectError(error.InvalidCheckpoint, copyVisionBf16(dst[1..3], &.{ 1, 2, 3 }));
+    try t.expectEqualSlices(u16, &original, &dst);
+    try copyVisionBf16(dst[1..3], &.{ 0x3f80, 0xbf80 });
+    try t.expectEqualSlices(u16, &.{ 0x1111, 0x3f80, 0xbf80, 0x4444 }, &dst);
+    try copyVisionBf16(dst[0..0], &.{});
+}

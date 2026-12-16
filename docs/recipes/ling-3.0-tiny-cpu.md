@@ -119,3 +119,21 @@ A reference must pin model bytes, build, prompt IDs and runtime settings. Matchi
 chosen tokens. A mismatch diagnoses a difference; it does not establish which implementation is correct. After a
 generated token differs, the histories differ too: compare identical forced histories to isolate arithmetic changes.
 This flag does not promise equality between different engines, checkpoints, or hardware backends.
+
+## SME2 projection foundation
+
+`TF_CPU_AARCH64_SME2=1` selects a contract scaffold for the existing F32 GGUF projection entry and persistent
+workers. Setup requires aarch64 Linux and runtime OS HWCAP2 SME, SME2 and SME_F32F32. Other architectures,
+operating systems and missing capabilities refuse before file opening. Malformed flags and a simultaneous
+`TF_LING_AVX2=1` also refuse. Unset or `0` preserves the previous selector and never probes SME2 capabilities.
+
+The label is `SME2 contract scaffold (exact portable arithmetic)`: it executes the existing eight-lane FMA
+reduction and BF16 rounding, with no SME instructions, streaming-state changes or new weight packs. Quantized
+GGUF projections retain their existing path. BF16 dense operator fixtures share the same contract; the actual
+GGUF dispatch uses it only for F32 matrices. There is no hardware acceleration or model-performance claim.
+
+`zig build test-ling-sme2-host test-ling-cpu-host -j2` checks strict admission, actual pre-open refusals, disabled
+entry identity, finite reference bounds, tails, nonfinite classes, guards and persistent-worker byte equality.
+`zig build compile-ling-sme2-aarch64 -j2` compiles the runtime probe for baseline aarch64 Linux without running it.
+A native SME2 kernel needs separate arithmetic, ABI/streaming-state, device and model receipts before replacing
+this portable contract entry. This foundation does not qualify any physical SME2 processor or macOS CPU path.

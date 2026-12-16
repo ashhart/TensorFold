@@ -1,11 +1,13 @@
 //! Device buffer placement, budget checks and memory diagnostics.
+const std = @import("std");
 const gpu = @import("gpu.zig");
 const vk = @import("vk.zig");
 const os = @import("os.zig");
 const memory_status = @import("memory_status.zig");
 
 pub fn allocBufferWithMemMask(self: *gpu.Context, byte_len: usize, required: u32, preferred: u32, forbidden: u32, memory_types: u32, usage: vk.VkBufferUsageFlags, comptime findMemoryType: anytype) gpu.Error!gpu.Buffer {
-    const aligned_len = @max((byte_len + 15) & ~@as(usize, 15), 16);
+    const bumped = std.math.add(usize, byte_len, 15) catch return error.AllocFailed;
+    const aligned_len = @max(bumped & ~@as(usize, 15), 16);
     if (self.caps.max_alloc_bytes > 0 and aligned_len > self.caps.max_alloc_bytes) {
         return error.AllocFailed;
     }
@@ -24,11 +26,22 @@ pub fn allocBufferWithMemMask(self: *gpu.Context, byte_len: usize, required: u32
         }
         return error.AllocFailed;
     }
-    errdefer self.dev.destroyBuffer(self.device, handle, null);
+    var memory: vk.VkDeviceMemory = vk.VK_NULL_HANDLE;
+    var mapped_ptr: ?[*]u8 = null;
+    errdefer {
+        self.dev.destroyBuffer(self.device, handle, null);
+        if (memory != vk.VK_NULL_HANDLE) {
+            if (mapped_ptr != null) self.dev.unmapMemory(self.device, memory);
+            self.dev.freeMemory(self.device, memory, null);
+        }
+    }
 
     var req = vk.VkMemoryRequirements{};
     self.dev.getBufferMemoryRequirements(self.device, handle, &req);
     const mem_idx = findMemoryType(self, req.memoryTypeBits & memory_types, required, preferred, forbidden) orelse return error.AllocFailed;
+    if (mem_idx >= self.mem_props.memoryTypeCount or mem_idx >= self.mem_props.memoryTypes.len) {
+        return error.AllocFailed;
+    }
 
     const flags_info = vk.VkMemoryAllocateFlagsInfo{
         .flags = vk.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
@@ -38,7 +51,6 @@ pub fn allocBufferWithMemMask(self: *gpu.Context, byte_len: usize, required: u32
         .allocationSize = req.size,
         .memoryTypeIndex = mem_idx,
     };
-    var memory: vk.VkDeviceMemory = vk.VK_NULL_HANDLE;
     const allocated = self.dev.allocateMemory(self.device, &alloc_info, null, &memory);
     if (allocated != vk.VK_SUCCESS) {
         if (allocated == vk.VK_ERROR_OUT_OF_DEVICE_MEMORY) {
@@ -47,12 +59,10 @@ pub fn allocBufferWithMemMask(self: *gpu.Context, byte_len: usize, required: u32
         }
         return error.AllocFailed;
     }
-    errdefer self.dev.freeMemory(self.device, memory, null);
 
     if (self.dev.bindBufferMemory(self.device, handle, memory, 0) != vk.VK_SUCCESS) {
         return error.AllocFailed;
     }
-    self.device_bytes_allocated += req.size;
 
     const mt_flags = self.mem_props.memoryTypes[mem_idx].propertyFlags;
     const host_visible = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
@@ -60,7 +70,6 @@ pub fn allocBufferWithMemMask(self: *gpu.Context, byte_len: usize, required: u32
     const coherent = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     const host_cached = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
 
-    var mapped_ptr: ?[*]u8 = null;
     if (host_visible) {
         var raw: ?*anyopaque = null;
         if (self.dev.mapMemory(self.device, memory, 0, vk.VK_WHOLE_SIZE, 0, &raw) != vk.VK_SUCCESS or raw == null) {
@@ -72,10 +81,10 @@ pub fn allocBufferWithMemMask(self: *gpu.Context, byte_len: usize, required: u32
     const addr_info = vk.VkBufferDeviceAddressInfo{ .buffer = handle };
     const gpu_addr = self.dev.getBufferDeviceAddress(self.device, &addr_info);
     if (gpu_addr == 0) {
-        if (mapped_ptr != null) self.dev.unmapMemory(self.device, memory);
         return error.AllocFailed;
     }
 
+    self.device_bytes_allocated += req.size;
     return .{
         .handle = handle,
         .memory = memory,

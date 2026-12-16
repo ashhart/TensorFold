@@ -91,11 +91,16 @@ def group_rss_kib(pgid: int) -> int:
 
 def cut(text: str, limit: int) -> str:
     """Keep the head and the tail of text that is longer than limit, where a traceback ends."""
+    if limit <= 0:
+        return f"[... {len(text)} characters cut ...]" if text else ""
     if len(text) <= limit:
         return text
     tail = limit // 3
     head = limit - tail
-    return f"{text[:head]}\n[... {len(text) - head - tail} characters cut ...]\n{text[-tail:]}"
+    notice = f"[... {len(text) - head - tail} characters cut ...]"
+    if not tail:
+        return f"{text[:head]}\n{notice}"
+    return f"{text[:head]}\n{notice}\n{text[-tail:]}"
 
 
 def signal_name(code: int) -> str:
@@ -160,7 +165,13 @@ class Sandbox:
                 proc = subprocess.Popen([*self.command(work), sys.executable, "-I", "main.py"], cwd=work,
                                         env={"PATH": os.environ.get("PATH", os.defpath)}, stdin=subprocess.DEVNULL,
                                         stdout=out, stderr=err, preexec_fn=self.limits, start_new_session=True)
-                ended = self.watch(proc, start)
+                try:
+                    ended = self.watch(proc, start)
+                except BaseException:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                    raise
                 stdout, stderr = self.read(out), self.read(err)
         code = proc.returncode
         return {"stdout": stdout, "stderr": stderr, "exit": code, "ended": ended, "error": ended != "exit" or code != 0,
@@ -188,7 +199,7 @@ class Sandbox:
 
     def read(self, handle) -> str:
         handle.seek(0)
-        return handle.read(self.output_chars * 4).decode("utf-8", errors="replace")
+        return handle.read(FILE_BYTES).decode("utf-8", errors="replace")  # whole capture, so cut() keeps its tail
 
     def report(self, stdout: str, stderr: str, ended: str, code: int) -> str:
         """The tool result the model sees: output, errors and why the program stopped, cut to the output limit."""
