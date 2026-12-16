@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: bounded-response: end a byte-capped prefix on a whole character.
+
 - App: pi-cli: decode stdout as a UTF-8 stream.
 
 - App: local-providers: match OpenRouter by host, not by name suffix.
