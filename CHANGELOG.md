@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rejected invalid normalization epsilon values in Vulkan engine vision config loading.
+
 - Fixed vulkan_tf drafter config parser to reject non-finite or non-positive eps and theta values.
 
 - Fixed mlx_tf vision weight loader to validate QKV projection and bias span lengths before copying.
