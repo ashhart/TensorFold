@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- command-centre: drop completed urgent tickets from attention.
+
 - vulkan: refuse DFlash drafter geometry its kernels index past.
 
 - assistant: keep focus inside the outbound review dialog.
