@@ -28,16 +28,58 @@ function mapStatusCode(xy: string): GitFileChange['status'] {
   return 'M'
 }
 
+const GIT_QUOTED_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
+
+// Index just past the closing quote of the C-quoted token starting at `start`, or -1 when it is unterminated.
+function quotedTokenEnd(text: string, start = 0): number {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++
+    else if (text[i] === '"') return i + 1
+  }
+  return -1
+}
+
+// Decode a Git C-quoted path ("caf\303\251.txt" is café.txt): octal escapes are UTF-8 bytes; plain names are kept.
+function unquoteGitPath(token: string): string {
+  if (token.length < 2 || !token.startsWith('"') || quotedTokenEnd(token) !== token.length) return token
+  const encoder = new TextEncoder()
+  const bytes: number[] = []
+  for (let i = 1; i < token.length - 1; i++) {
+    const ch = String.fromCodePoint(token.codePointAt(i)!)
+    if (ch !== '\\') {
+      bytes.push(...encoder.encode(ch))
+      i += ch.length - 1
+      continue
+    }
+    const octal = token.slice(i + 1, i + 4)
+    if (/^[0-3][0-7]{2}$/.test(octal)) {
+      bytes.push(parseInt(octal, 8))
+      i += 3
+    } else {
+      const escaped = token[++i]
+      bytes.push(GIT_QUOTED_ESCAPES[escaped] ?? escaped.charCodeAt(0))
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes))
+}
+
+// Destination of `old <separator> new`; a quoted old path is skipped whole so a separator inside it never splits.
+function renameDestination(field: string, separator: string): string | null {
+  const from = field.startsWith('"') ? quotedTokenEnd(field) : 0
+  const at = from < 0 ? -1 : field.indexOf(separator, from)
+  return at < 0 ? null : field.slice(at + separator.length)
+}
+
 /** Parse `git status --porcelain=v1` into path + change-kind, resolving renames. */
 export function parsePorcelain(stdout: string): Array<{ path: string; status: GitFileChange['status'] }> {
   const out: Array<{ path: string; status: GitFileChange['status'] }> = []
   for (const line of stdout.split('\n')) {
     if (line.length < 4) continue
     const xy = line.slice(0, 2)
-    let path = line.slice(3)
-    const arrow = path.indexOf(' -> ')
-    if (arrow >= 0) path = path.slice(arrow + 4) // renames: keep the new path
-    out.push({ path: path.replace(/^"|"$/g, ''), status: mapStatusCode(xy) })
+    const field = line.slice(3)
+    // Only renames and copies carry `old -> new`; any other filename containing ` -> ` is kept intact.
+    const path = /[RC]/.test(xy) ? (renameDestination(field, ' -> ') ?? field) : field
+    out.push({ path: unquoteGitPath(path), status: mapStatusCode(xy) })
   }
   return out
 }
@@ -48,6 +90,8 @@ export function parsePorcelain(stdout: string): Array<{ path: string; status: Gi
  * new path, so numstat must too or rename counts are dropped (lookup miss → 0/0).
  */
 function numstatNewPath(field: string): string {
+  // Git never uses the brace form when either side needs quoting: it prints `"old" => "new"` or one quoted path.
+  if (field.startsWith('"') || field.endsWith('"')) return unquoteGitPath(renameDestination(field, ' => ') ?? field)
   if (field.includes('{') && field.includes('=>')) {
     return field.replace(/\{[^{}]*=>\s*([^{}]*)\}/g, '$1').replace(/\/\//g, '/').replace(/\/$/, '')
   }
