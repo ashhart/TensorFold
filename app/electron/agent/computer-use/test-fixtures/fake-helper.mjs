@@ -21,6 +21,8 @@ function reply(message, then) {
 const app = { name: 'Notes', bundleId: 'com.apple.Notes', pid: 4242 }
 const window = { title: 'Groceries', frame: { x: 0, y: 25, width: 800, height: 600 } }
 
+const NEEDS_PID = new Set(['click', 'move', 'drag', 'scroll', 'type', 'key'])
+
 function answer(request) {
   switch (request.cmd) {
     case 'permissions': return { accessibility: true, screenRecording: false }
@@ -61,6 +63,10 @@ lines.on('line', (line) => {
   setTimeout(() => {
     if (env.FAKE_HELPER_FAIL_CMD === request.cmd) {
       reply({ id: request.id, ok: false, code: env.FAKE_HELPER_FAIL_CODE || 'bad_request', error: `fake ${request.cmd} refused` })
+      return
+    }
+    if (NEEDS_PID.has(request.cmd) && !(Number.isInteger(request.pid) && request.pid > 0)) {
+      reply({ id: request.id, ok: false, code: 'bad_request', error: 'This command needs pid, the process id of the app it was approved for.' })
       return
     }
     const body = answer(request)

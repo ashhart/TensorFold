@@ -17,19 +17,19 @@ func logLine(_ message: String) {
     FileHandle.standardError.write(Data("tensorfold-computer: \(message)\n".utf8))
 }
 
-func execute(_ command: Command) throws -> [String: Any] {
+func execute(_ command: Command, app: pid_t? = nil) throws -> [String: Any] {
     switch command {
     case .permissions: return permissionsJSON()
     case .requestPermissions(let accessibility, let screenRecording): return requestPermissions(accessibility: accessibility, screenRecording: screenRecording)
     case .apps: return appsJSON()
     case .frontmost: return try frontmostNow()
     case .observe(let maxElements, let pid): return try observe(maxElements: maxElements, pid: pid)
-    case .click(let target, let button, let count): return try click(target, button, count)
-    case .move(let point): return try move(to: point)
-    case .drag(let from, let to): return try drag(from: from, to: to)
-    case .scroll(let target, let dx, let dy): return try scroll(at: target, dx: dx, dy: dy)
-    case .type(let text): return try typeText(text)
-    case .key(let combo): return try pressKeys(combo)
+    case .click(let target, let button, let count): return try click(target, button, count, app: try approved(app))
+    case .move(let point): return try move(to: point, app: try approved(app))
+    case .drag(let from, let to): return try drag(from: from, to: to, app: try approved(app))
+    case .scroll(let target, let dx, let dy): return try scroll(at: target, dx: dx, dy: dy, app: try approved(app))
+    case .type(let text): return try typeText(text, app: try approved(app))
+    case .key(let combo): return try pressKeys(combo, app: try approved(app))
     case .openApp(let name, let bundleId): return try openApp(name: name, bundleId: bundleId)
     case .phoneStatus: return phoneStatus()
     case .phoneConnect: return try phoneConnect()
@@ -48,7 +48,7 @@ func handle(_ line: String) {
     case .success(let command):
         let id = parsed.id ?? 0
         do {
-            writeLine(okReply(id, try execute(command)))
+            writeLine(okReply(id, try execute(command, app: parsed.app)))
         } catch let error as HelperError {
             writeLine(errorReply(id, error))
         } catch {
