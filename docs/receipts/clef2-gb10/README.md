@@ -40,6 +40,31 @@ The table gives one end-to-end loopback measurement in seconds per length from `
 | `8f9a66a9d` | `f0b14bd22cafa2446a7787419e158ac8ebad02e66bf1c0566c52d80ab30fa32c` | `55ec8a2ccc7a91c78577e367de992adc66ae92984e8be80f13ea7e12b586d421` |
 | `4731241e7` | `9272e75fa86036170e7f8a2298eacd22ec593a0df4177e51dff2d79abae85524` | `12c70b36a2c8105ab5af682742380cf5d7747491926dbf51ded364bb5526226b` |
 
+## Comparing Metal decisions to GB10
+
+The Metal comparison uses the same BF16 checkpoint at `0fe0dd34` on an Apple M5 Max with 128 GiB unified memory. Set `MODEL` to the existing snapshot path. Start the native macOS build with the video decoder installed beside it.
+
+```sh
+TF_METAL4=1 zig-out/native/bin/tensorfold-native serve "$MODEL" \
+  --name Cloudflare/clef-2 --host 127.0.0.1 --port 8888 --no-update-check \
+  --parallel 1 --context 8192 --no-drafts --vision
+```
+
+Run these clients from the repository root in a second terminal. The VP8 fixtures use GStreamer or FFmpeg locally.
+
+```sh
+python3 -I -B tools/clef2_smoke.py --check-reference --check-cuda-vision
+python3 -I -B docs/receipts/clef2-gb10/clef_replay.py
+```
+
+The optional `--check-cuda-vision` check compares the complete text control and eight visual responses against GB10 at `0a2500466`. Both backends returned SHA-256 `f4d1b769a1b9e730fbca30ff464a0bc8e92f3b2c4cded53b0b11ca52b2f12eea` for the ordered array serialized with `json.dumps(replies, sort_keys=True, allow_nan=False)`. The largest visual shift from the publisher's BF16 probabilities was 0.000222474. The ordinary image and video checks still use the tolerance and replay checks above.
+
+The Metal build at `90b206c45` reproduced all three GB10 response checksums across 96 records, 281 questions and 722 options. All nine repeats were stable. No top choice changed or probability crossed 0.5 relative to the publisher reference. The largest absolute difference was 0.004191935. The five boundary responses reproduced `1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc`. After a client disconnected during an 8,192-token request, the 258-token control repeated exactly.
+
+The ReleaseFast executable had SHA-256 `1f55123666e0f742962488dead51b91eea4846cd0cfb36a8b438cc05c97a4537`. A single warmed loopback replay took 25.75, 24.15, 25.12, 24.29 and 104.48 seconds respectively for 2,048, 2,049, 2,050, 2,051 and 8,192 input tokens. These times include the decision head. No tokens were generated.
+
+These checks cover the System One responses for the pinned synthetic inputs. Intermediate tensors can differ despite identical replies. This comparison does not establish parity for quantized checkpoints, generation, arbitrary media or other GPU and library versions.
+
 ## Reproduce the 96-record BF16 check
 
 Run the server as shown below with the pinned BF16 checkpoint and the library from the same build. In another shell, run the following command from the repository root with Python 3.10 or later.
