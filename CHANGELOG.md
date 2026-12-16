@@ -14,14 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(vulkan_tf): render DeepSeek system prompts as the chat
 
-- google: keep the event description when an update leaves it
-
-- fix(vulkan_tf): stop Qwen4 chat at added-only <|im_end|>
-
-- fix(vulkan_tf): render DeepSeek system prompts as the chat
-
-- security: mask a quoted secret value whole in audit previews
-
 - session recall: use the default count for a null or zero
 
 - fix(mlx_tf): frame in-limit requests the same however their
