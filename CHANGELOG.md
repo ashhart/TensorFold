@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
+
 
 
 - web: skip a Hive tick whose engine status is no JSON object (#9134)
