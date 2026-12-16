@@ -511,10 +511,11 @@ model card's reference `systemone` does. The native server serves it on one HIP 
 engine serves no chat, and `--tp` is refused. On every other engine the route keeps llama-server's System One request. `capabilities --json`
 lists such formats under `decisions` (`"qwen3_5": ["bf16"]`), apart from the `families` formats that serve chat.
 
-Cloudflare's Clef-2 BF16 uses the same endpoint on a single DGX Spark. Start with one CUDA lane and
-`--no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
+Cloudflare's Clef-2 BF16 uses the same endpoint on CUDA and Metal. Start with
+`--parallel 1 --context 8192 --no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
 then the videos in order, then the state. Only the state can be truncated to fit the 8,192-token record.
-See the [Clef-2 setup and checks](receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda).
+See the setup and checks for [DGX Spark](receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda)
+and [Apple Silicon](receipts/clef2-gb10/README.md#comparing-metal-decisions-to-gb10).
 
 ```json
 {"model": "clef-flash",
