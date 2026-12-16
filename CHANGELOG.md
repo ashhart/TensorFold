@@ -26,25 +26,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - attachments: do not cut an emoji in half in attachment names.
 
-- Require valid token evidence before claiming Recall parity.
-
-
-
-- tools: harden qwen27 pair_accept reply, health, and cold-cache checks.
-
-- tools/comfyui_runtime: clean up partial downloads and guard network errors.
-
 - tool-labels: do not cut an emoji in half on approval cards and labels.
 
 - rooms: keep room memory cuts within their caps and off emoji halves.
 
 - engine: name a proxy set without a scheme correctly in pull errors.
-
-- Require first-turn token evidence for resumed exactness receipts.
-
-- Parse quoted GPU process names as CSV.
-
-- tools: harden runtime_release archive extraction and package verification.
 
 - electron: keep a stalled mission waiting while approvals are pending.
 
