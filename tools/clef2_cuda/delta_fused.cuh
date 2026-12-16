@@ -66,10 +66,11 @@ template <bool Pre>  // Pre (unused): `packed` holds conv + SiLU outputs made be
 static __global__ void __launch_bounds__(threads, 1)
 chunks(const B* __restrict__ packed, const B* __restrict__ kernel, const B* __restrict__ bq,
        const B* __restrict__ aq, const B* __restrict__ bias, const B* __restrict__ log_rate,
-       const B* __restrict__ weight, B* __restrict__ z, int n) {
+       const B* __restrict__ weight, B* __restrict__ z, int n, int h0) {
     extern __shared__ __align__(1024) unsigned char sm[];
     const uint32_t sb = static_cast<uint32_t>(__cvta_generic_to_shared(sm));
-    const int h = blockIdx.x, kh = h >> 1, tid = threadIdx.x;
+    // Value heads h0 .. h0 + gridDim.x - 1 (a token split's head share; all 32 from 0 otherwise).
+    const int h = h0 + blockIdx.x, kh = h >> 1, tid = threadIdx.x;
     const int warp = tid >> 5, lane = tid & 31, g = lane >> 2, t4 = lane & 3;
     float* cum = reinterpret_cast<float*>(sm + off_sc);
     float* betas = cum + rows;
@@ -470,8 +471,9 @@ inline const B* aligned_conv(Ctx& c, const Weights& w) {
 } // namespace fused_delta_detail
 
 // Replaces delta()'s chunk loop: from the four projections, gates z in place exactly where finish() writes it.
-static inline void fused_delta(Ctx& c, const Weights& w, const B* packed, B* z, const B* b, const B* a, int n) {
-    using namespace fused_delta_detail;  // one launch per layer, no scratch, no host sync
+static inline void fused_delta(Ctx& c, const Weights& w, const B* packed, B* z, const B* b, const B* a, int n,
+                               int h0 = 0, int count = fused_delta_detail::heads) {
+    using namespace fused_delta_detail;  // one launch, no scratch, no host sync; heads h0.. read only their own columns
     static bool configured = false;
     if (!configured) {
         CUDA_TRY(cudaFuncSetAttribute(chunks<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_bytes));
@@ -481,21 +483,49 @@ static inline void fused_delta(Ctx& c, const Weights& w, const B* packed, B* z, 
     if ((reinterpret_cast<uintptr_t>(packed) | reinterpret_cast<uintptr_t>(z)) & 7)
         throw std::runtime_error("fused_delta: packed and z must be 8-byte aligned");
     const B* kernel = aligned_conv(c, w);
-    chunks<false><<<heads, threads, smem_bytes>>>(packed, kernel, b, a, w("linear_attn.dt_bias"),
-                                                  w("linear_attn.A_log"), w("linear_attn.norm.weight"), z, n);
+    if (h0 < 0 || count < 1 || h0 + count > heads) throw std::runtime_error("fused_delta: heads out of range");
+    // One launch, no scratch or host sync; value heads [h0, h0 + count), each reading only its columns of packed and z.
+    chunks<false><<<count, threads, smem_bytes>>>(packed, kernel, b, a, w("linear_attn.dt_bias"),
+                                                  w("linear_attn.A_log"), w("linear_attn.norm.weight"), z, n, h0);
     CUDA_TRY(cudaGetLastError());
 }
 
-// Drop-in for delta(): same projections and out_proj, fused chunk recurrence.
-static inline void delta_fused(Ctx& c, const Weights& w, const B* x, B* out, int n) {
+// Drop-in for delta(): same projections and out_proj, fused chunk recurrence; with `tokens`, split by heads.
+static inline void delta_fused(Ctx& c, const Weights& w, const B* x, B* out, int n, int out_row = 0, int out_rows = -1,
+                               const Tokens* tokens = nullptr) {
     B *packed = c.alloc<B>(size_t(n) * 8192), *z = c.alloc<B>(size_t(n) * 4096);
     B *b = c.alloc<B>(size_t(n) * 32), *a = c.alloc<B>(size_t(n) * 32);
+    if (tokens) {
+        // This rank projects only its share of the value heads (and their key heads) and runs their recurrence.
+        using namespace fused_delta_detail;
+        const int count = heads / c.split.world, h0 = c.split.rank * count;
+        const B* qkv = w("linear_attn.in_proj_qkv.weight");
+        const B* zw = w("linear_attn.in_proj_z.weight");
+        // Queries and keys of value heads h0.. are key heads h0/2..; then the values: three bands of packed's columns.
+        const int from[3] = {h0 / 2 * dim, 2048 + h0 / 2 * dim, 4096 + h0 * dim};
+        const int width[3] = {count / 2 * dim, count / 2 * dim, count * dim};
+        for (int i = 0; i < 3; ++i)
+            c.linear(x, qkv + size_t(from[i]) * 2048, packed + from[i], n, width[i], 2048, 0, 0, 8192);
+        c.linear(x, zw + size_t(h0) * dim * 2048, z + h0 * dim, n, count * dim, 2048, 0, 0, 4096);
+        c.linear(x, w("linear_attn.in_proj_b.weight"), b, n, 32, 2048);
+        c.linear(x, w("linear_attn.in_proj_a.weight"), a, n, 32, 2048);
+        fused_delta(c, w, packed, z, b, a, n, h0, count);
+        // Its z columns by its out_proj slice, every row; a BF16 reduce-scatter sums those into each rank's own rows.
+        auto* partial = c.alloc<B>(size_t(tokens->padded) * 2048);
+        c.linear(z + h0 * dim, w("linear_attn.out_proj.weight") + h0 * dim, partial, n, 2048, count * dim, 4096, 4096, 2048);
+        c.split.reduce_scatter(partial, out + size_t(tokens->row) * 2048, size_t(tokens->shard) * 2048);
+        return;
+    }
+    // Exact split: all heads on every rank; one block walks each head's chunks in turn, so fewer would not be faster.
     c.linear(x, w("linear_attn.in_proj_qkv.weight"), packed, n, 8192, 2048);
     c.linear(x, w("linear_attn.in_proj_z.weight"), z, n, 4096, 2048);
     c.linear(x, w("linear_attn.in_proj_b.weight"), b, n, 32, 2048);
     c.linear(x, w("linear_attn.in_proj_a.weight"), a, n, 32, 2048);
     // Split ranks each run it whole: one block walks a head's chunks in turn, so fewer heads would not finish sooner.
     fused_delta(c, w, packed, z, b, a, n);
-    c.linear(z, w("linear_attn.out_proj.weight"), out, n, 2048, 4096);
+    // The output projection writes only rows [out_row, out_row + out_rows): a token split's own rows, all n by default.
+    if (out_rows < 0) out_rows = n;
+    c.linear(z + size_t(out_row) * 4096, w("linear_attn.out_proj.weight"), out + size_t(out_row) * 2048, out_rows, 2048,
+             4096);
 }
 } // namespace clef

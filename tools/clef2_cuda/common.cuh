@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <type_traits>
 
 #define CUDA_TRY(expr) do { cudaError_t err_=(expr); if (err_!=cudaSuccess) throw std::runtime_error(std::string(#expr ": ")+cudaGetErrorString(err_)); } while(0)
 #define BLAS_TRY(expr) do { cublasStatus_t err_=(expr); if (err_!=CUBLAS_STATUS_SUCCESS) throw std::runtime_error(std::string(#expr ": ")+cublasGetStatusString(err_)); } while(0)
@@ -45,9 +46,9 @@ struct Weights {
     }
     bool packed(const std::string& name) const {return get(name).packed;}
 };
-// `gather` makes each rank's part r (`parts[r]`, `bytes[r]`, same offsets on all ranks) whole on all ranks on `stream`.
-using Gather=int (*)(void* ctx,void* const* parts,const uint64_t* bytes,void* stream);  // own part already in place
-// Ranks split one record: each runs its share of the routed experts, attention and gated-delta heads, then all gather.
+// Gather ops, ordered on `stream`: 0 gather, 1 all-gather, 2/3 FP32/BF16 reduce-scatter.
+using Gather=int (*)(void* ctx,int op,void* const* parts,const uint64_t* bytes,void* stream);
+// Ranks split one record (shares of routed experts and attention heads) and exchange rows through the server's Gather.
 struct Split {
     // Expert rows go out in this many pieces, each as soon as its experts finish, on the gather stream.
     static constexpr int pieces=4, max_world=4;
@@ -69,8 +70,22 @@ struct Split {
         for(auto e:ready) if(e)cudaEventDestroy(e);
         if(stream)cudaStreamDestroy(stream);
     }
+    // Op 0: part r (`parts[r]`, `bytes[r]`, same offsets on all ranks; this rank's own in place) whole on every rank.
     void gather(void* const* parts,const uint64_t* bytes,cudaStream_t on_stream=nullptr) const {
-        if(gather_fn(ctx,parts,bytes,on_stream)!=0)throw std::runtime_error("Clef-2 rank exchange failed");
+        if(gather_fn(ctx,0,parts,bytes,on_stream)!=0)throw std::runtime_error("Clef-2 rank exchange failed");
+    }
+    // Op 1: every rank's `bytes` at buf + r * bytes, from each rank's own (in place).
+    void all_gather(void* buf,size_t bytes) const {
+        void* parts[max_world]={buf};
+        uint64_t sizes[max_world]={bytes};
+        if(gather_fn(ctx,1,parts,sizes,nullptr)!=0)throw std::runtime_error("Clef-2 rank exchange failed");
+    }
+    // Ops 2 (FP32), 3 (BF16): the sum over ranks of send's part `rank` (`count` values a part) into recv.
+    template<class T> void reduce_scatter(const T* send,T* recv,size_t count) const {
+        static_assert(std::is_same_v<T,float> || std::is_same_v<T,__nv_bfloat16>, "FP32 or BF16 sums");
+        void* parts[max_world]={const_cast<T*>(send),recv};
+        uint64_t sizes[max_world]={count};
+        if(gather_fn(ctx,(std::is_same_v<T,float>)?2:3,parts,sizes,nullptr)!=0)throw std::runtime_error("Clef-2 rank exchange failed");
     }
     // Gather `piece` on the gather stream once the library's stream has reached this point.
     void gather_after(int piece,void* const* parts,const uint64_t* bytes) const {
@@ -82,6 +97,21 @@ struct Split {
     void join() const {
         CUDA_TRY(cudaEventRecord(ready[pieces],stream));
         CUDA_TRY(cudaStreamWaitEvent(nullptr,ready[pieces],0));
+    }
+};
+// The token split's shards: rank r owns rows [r * shard, (r + 1) * shard) of each per-token buffer (fast tier).
+struct Tokens {
+    bool on=false;
+    int shard=0, row=0, rows=0, padded=0;
+    // From layer 1 on, when every rank owns at least four rows (a mix needs four to fold its inject).
+    static Tokens of(int n,int rank,int world){
+        Tokens t;
+        t.shard=(n+world-1)/world;
+        t.row=rank*t.shard;
+        t.rows=std::max(0,std::min(t.shard,n-t.row));
+        t.padded=world*t.shard;
+        t.on=world>1 && n-(world-1)*t.shard>=4;
+        return t;
     }
 };
 // One rank's block of a row-major matrix: `rows` rows from `row`, `width` bytes from byte column `col`.
@@ -136,10 +166,11 @@ struct Ctx {
             CUDA_TRY(cudaMemcpy2DAsync(bytes+blocks[r].row*pitch+blocks[r].col,pitch,parts[r],blocks[r].width,
                                        blocks[r].width,blocks[r].rows,cudaMemcpyDeviceToDevice));
     }
-    void linear(const B* x,const B* weight,B* out,int m,int n,int k){
+    // out = x weight^T (m x k by n x k). Dense row strides by default; head shares pass full strides for a column band.
+    void linear(const B* x,const B* weight,B* out,int m,int n,int k,int ldx=0,int ldw=0,int ldo=0){
         const float alpha=1, beta=0;
         BLAS_TRY(cublasGemmEx(blas,CUBLAS_OP_T,CUBLAS_OP_N,n,m,k,&alpha,
-            weight,CUDA_R_16BF,k,x,CUDA_R_16BF,k,&beta,out,CUDA_R_16BF,n,
+            weight,CUDA_R_16BF,ldw?ldw:k,x,CUDA_R_16BF,ldx?ldx:k,&beta,out,CUDA_R_16BF,ldo?ldo:n,
             CUBLAS_COMPUTE_32F,CUBLAS_GEMM_DEFAULT_TENSOR_OP));
     }
 };
