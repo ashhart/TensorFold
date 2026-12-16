@@ -15,6 +15,8 @@
 #define CUDA_TRY(expr) do { cudaError_t err_=(expr); if (err_!=cudaSuccess) throw std::runtime_error(std::string(#expr ": ")+cudaGetErrorString(err_)); } while(0)
 #define BLAS_TRY(expr) do { cublasStatus_t err_=(expr); if (err_!=CUBLAS_STATUS_SUCCESS) throw std::runtime_error(std::string(#expr ": ")+cublasGetStatusString(err_)); } while(0)
 
+#include "dense.cuh"
+
 namespace clef {
 using B = __nv_bfloat16;
 // A record every rank refuses at the same point of its exchanges (its ids, its router scores): the ranks skip it alike.
@@ -130,6 +132,7 @@ struct Tokens {
 // One rank's block of a row-major matrix: `rows` rows from `row`, `width` bytes from byte column `col`.
 struct Block {int row=0, rows=0; size_t col=0, width=0;};
 struct Ctx {
+    dense::Engine dense;
     Split split;
     cublasHandle_t blas=nullptr;
     unsigned char *base=nullptr;
@@ -144,11 +147,11 @@ struct Ctx {
         if(bytes<=capacity)return;
         if(base){CUDA_TRY(cudaFree(base));base=nullptr;capacity=0;}
         // Match the 32 MiB cuBLAS workspace because its size affects algorithm choice and BF16 rounding.
-        constexpr size_t workspace=32ull<<20;
         CUDA_TRY(cudaMalloc(&base,bytes+workspace));
         BLAS_TRY(cublasSetWorkspace(blas,base+bytes,workspace));
         capacity=bytes;
     }
+    static constexpr size_t workspace=32ull<<20;
     size_t mark() const {return used;}
     void rewind(size_t m) {
         if(m>used)throw std::runtime_error("Invalid scratch offset");
@@ -185,6 +188,14 @@ struct Ctx {
         BLAS_TRY(cublasGemmEx(blas,CUBLAS_OP_T,CUBLAS_OP_N,n,m,k,&alpha,
             weight,CUDA_R_16BF,ldw?ldw:k,x,CUDA_R_16BF,ldx?ldx:k,&beta,out,CUDA_R_16BF,ldo?ldo:n,
             CUBLAS_COMPUTE_32F,CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+    }
+    // Consecutive projections of one input use a single pack, valid until the next project() on this stream.
+    auto project(const B* x,int m,int k,int ldx=0){
+        if(dense.lt)dense.x.pack(x,m,k,ldx?ldx:k);
+        return [=](const B* weight,B* out,int n,int ldw=0,int ldo=0){
+            if(dense.lt)dense.multiply(weight,out,m,n,k,ldo?ldo:n,base+capacity,workspace);
+            else linear(x,weight,out,m,n,k,ldx,ldw,ldo);
+        };
     }
 };
 }

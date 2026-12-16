@@ -42,6 +42,7 @@ pub fn fastBits() !u32 {
     if (try env.read(bool, "TF_CLEF_FAST_ATTENTION", false)) bits |= 2;
     if (try env.read(bool, "TF_CLEF_FAST_DELTA", false)) bits |= 4;
     if (try env.read(bool, "TF_CLEF_FAST_MIX", false)) bits |= 8;
+    if (try env.read(bool, "TF_CLEF_FAST_DENSE", false)) bits |= 64;
     // Bit 5, the opt-in token split, takes the fast experts; without it a split is the exact gather-based one.
     if (bits & 1 != 0 and try env.read(bool, "TF_CLEF_FAST_TOKEN_SPLIT", false)) bits |= 32;
     return bits;
@@ -78,6 +79,11 @@ pub const Precision = struct {
 
     // Keep the scratch and auxiliary bounds in sync with the CUDA module.
     const max_aux_bytes: u64 = 256 << 20;
+    pub fn denseBytes(bits: u32) u64 {
+        // 30 delta and 10 attention blocks, at most half again for rank slices, and one input, all with scales.
+        return if (bits & 64 == 0) 0 else (((30 * 32 + 10 * 24) * 3 / 2 + 32) << 20) * 33 / 32;
+    }
+
     pub fn bytes(cap: usize) !u64 {
         if (cap == 0 or cap > 8192) return error.UnsupportedClefCapacity;
         return max_aux_bytes + (96 << 20) + cap * ((192 + 4) << 10);
@@ -227,6 +233,8 @@ test "Clef-2 excludes the Spark library loader on other operating systems" {
 }
 
 test "Clef-2 admission covers fixed costs and per-token scratch through the largest record" {
+    try std.testing.expectEqual(@as(u64, 0), Precision.denseBytes(63));
+    try std.testing.expectEqual(@as(u64, 1832 * 33 * 32768), Precision.denseBytes(64));
     try std.testing.expectError(error.UnsupportedClefCapacity, Precision.bytes(0));
     try std.testing.expectEqual(@as(u64, (352 << 20) + (196 << 10)), try Precision.bytes(1));
     try std.testing.expectEqual(@as(u64, 1920 << 20), try Precision.bytes(8192));

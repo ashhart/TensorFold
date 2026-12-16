@@ -298,10 +298,10 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool 
         clef_query_share(n, c.split.rank, c.split.world, &lo, &hi);
         // Only its flash share's queries: group g's query and gate columns, q_proj rows g * 4096..; others stay unset.
         if (hi > lo)
-            c.linear(x + size_t(lo) * 2048, w("self_attn.q_proj.weight") + size_t(g) * 4096 * 2048,
-                     qg + size_t(lo) * 8192 + g * 4096, hi - lo, 4096, 2048, 0, 0, 8192);
+            c.project(x + size_t(lo) * 2048, hi - lo, 2048)(w("self_attn.q_proj.weight") + size_t(g) * 4096 * 2048,
+                                                            qg + size_t(lo) * 8192 + g * 4096, 4096, 0, 8192);
     } else {
-        c.linear(x, w("self_attn.q_proj.weight"), qg, n, 8192, 2048);
+        c.project(x, n, 2048)(w("self_attn.q_proj.weight"), qg, 8192);
     }
     size_t mark = c.mark();
     B* k0 = c.alloc<B>(n * 512);
@@ -322,8 +322,8 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool 
         if (lo) CUDA_TRY(cudaMemsetAsync(partial, 0, size_t(lo) * 4096));
         if (hi < n) CUDA_TRY(cudaMemsetAsync(partial + size_t(hi) * 2048, 0, size_t(n - hi) * 4096));
         if (hi > lo)
-            c.linear(y + size_t(lo) * 4096 + g * 2048, w("self_attn.o_proj.weight") + g * 2048,
-                     partial + size_t(lo) * 2048, hi - lo, 2048, 2048, 4096, 4096, 2048);
+            c.project(y + size_t(lo) * 4096 + g * 2048, hi - lo, 2048, 4096)(
+                w("self_attn.o_proj.weight") + g * 2048, partial + size_t(lo) * 2048, 2048, 4096);
         c.split.reduce_scatter(partial, out + size_t(tokens->row) * 2048, size_t(tokens->shard) * 2048);
         return;
     }
@@ -352,7 +352,7 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool 
     }
     // The output projection writes only rows [out_row, out_row + out_rows): a token split's own rows, all n by default.
     if (out_rows < 0) out_rows = n;
-    c.linear(y + size_t(out_row) * 4096, w("self_attn.o_proj.weight"), out + size_t(out_row) * 2048, out_rows, 2048,
-             4096);
+    c.project(y + size_t(out_row) * 4096, out_rows, 4096)(w("self_attn.o_proj.weight"),
+                                                         out + size_t(out_row) * 2048, 2048);
 }
 } // namespace clef

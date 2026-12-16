@@ -33,6 +33,7 @@ pub const Set = struct {
     delta: Cases(@import("contract_clef_delta.zig").Case) = .{},
     experts: Cases(@import("contract_clef_experts.zig").Case) = .{},
     inject: Cases(@import("contract_clef_inject.zig").Case) = .{},
+    dense: Cases(@import("contract_clef_dense.zig").Case) = .{},
     mx8: Cases(@import("contract_clef_mx8.zig").Case) = .{},
     mx8_gemm: Cases(@import("contract_clef_mx8_gemm.zig").Case) = .{},
     flash: Cases(@import("contract_clef_flash.zig").Case) = .{},
@@ -58,6 +59,7 @@ pub const Set = struct {
         try set.delta.append(gpu, s, module, a, list);
         try set.experts.append(gpu, s, module, a, list);
         try set.inject.append(gpu, s, module, a, list);
+        try set.dense.append(gpu, s, module, a, list);
         try set.mx8.append(gpu, s, module, a, list);
         try set.mx8_gemm.append(gpu, s, module, a, list);
         try set.flash.append(gpu, s, module, a, list);
@@ -74,6 +76,7 @@ pub const Set = struct {
         set.flash.deinit();
         set.mx8_gemm.deinit();
         set.mx8.deinit();
+        set.dense.deinit();
         set.inject.deinit();
         set.experts.deinit();
         set.delta.deinit();

@@ -163,8 +163,9 @@ inline void delta(Ctx& c, const Weights& w, const B* x, B* out, int n, int out_r
     using namespace delta_detail;
     B *packed = c.alloc<B>(size_t(n) * 8192), *z = c.alloc<B>(size_t(n) * 4096);
     B *b = c.alloc<B>(size_t(n) * heads), *a = c.alloc<B>(size_t(n) * heads);
-    c.linear(x, w("linear_attn.in_proj_qkv.weight"), packed, n, 8192, 2048);
-    c.linear(x, w("linear_attn.in_proj_z.weight"), z, n, 4096, 2048);
+    auto input = c.project(x, n, 2048);
+    input(w("linear_attn.in_proj_qkv.weight"), packed, 8192);
+    input(w("linear_attn.in_proj_z.weight"), z, 4096);
     c.linear(x, w("linear_attn.in_proj_b.weight"), b, n, heads, 2048);
     c.linear(x, w("linear_attn.in_proj_a.weight"), a, n, heads, 2048);
 
@@ -248,7 +249,7 @@ inline void delta(Ctx& c, const Weights& w, const B* x, B* out, int n, int out_r
         c.gather_blocks(z, 8192, blocks);
     }
     if (out_rows < 0) out_rows = n;
-    c.linear(z + size_t(out_row) * 4096, w("linear_attn.out_proj.weight"), out + size_t(out_row) * 2048, out_rows, 2048,
-             4096);
+    c.project(z + size_t(out_row) * 4096, out_rows, 4096)(w("linear_attn.out_proj.weight"),
+                                                         out + size_t(out_row) * 2048, 2048);
 }
 } // namespace clef

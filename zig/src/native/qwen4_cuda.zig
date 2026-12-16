@@ -53,7 +53,8 @@ const P = struct {
         const cfg = hd.weights.cfg;
         if (cfg.hidden_size != 2048 or cfg.width != 1024 or cfg.heads != 16 or cfg.layers != 4 or cfg.routing_layers != 2 or cfg.feedforward != 4096) return error.UnknownDecisionShape;
         const extra: u64 = try Precision.admission(cap, uses_tfp6, C.kernels.built_sm, @import("builtin").os.tag == .linux);
-        return (try schema.device.bytes(arena.allocator(), &hd.weights)) + JS.plan.bytes(cfg, limits(cap), 1) + extra;
+        const dense = if (uses_tfp6) 0 else Precision.denseBytes(try @import("clef_precision.zig").fastBits());
+        return (try schema.device.bytes(arena.allocator(), &hd.weights)) + JS.plan.bytes(cfg, limits(cap), 1) + extra + dense;
     }
 
     const Precision = @import("clef_precision.zig").Precision;

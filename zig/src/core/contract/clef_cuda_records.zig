@@ -54,6 +54,7 @@ const entries = [_]Entry{
     .{ .name = "residual.inject_f32", .symbol = "_ZN4clef8residual6injectIfEEvPfPKT_PK13__nv_bfloat16b", .threads = 256, .regs = 16 },
     .{ .name = "expert.inject_normalize_bf16", .symbol = "_ZN4clef13expert_detail16inject_normalizeI13__nv_bfloat16EEvPfPKT_PKS2_bS8_S3_PS2_iS8_S9_", .threads = 256, .regs = 96, .static = 1024 },
     .{ .name = "expert.inject_normalize_f32", .symbol = "_ZN4clef13expert_detail16inject_normalizeIfEEvPfPKT_PK13__nv_bfloat16bS8_S2_PS6_iS8_S9_", .threads = 256, .regs = 96, .static = 1024 },
+    .{ .name = "dense.quantize", .symbol = "_ZN4clef5dense8quantizeEPK13__nv_bfloat16PhS4_iii", .threads = 256, .regs = 24 },
     .{ .name = "mx8.quantize", .symbol = "_ZN4clef3mx88quantizeEPK13__nv_bfloat16PhS4_iibb", .threads = 256, .regs = 20 },
     .{ .name = "mx8.plan", .symbol = "_ZN4clef3mx84planILi256EEEvPKiPiP4int4S4_iS4_ii", .threads = 256, .regs = 34, .static = 3072 },
     .{ .name = "mx8.positions", .symbol = "_ZN4clef3mx89positionsEPKiS2_PiS3_S3_i", .threads = 256, .regs = 18 },

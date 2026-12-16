@@ -50,7 +50,7 @@ struct Model {
     size_t bound_bytes=0;
     bool busy=false;
     // Fast tier (clef_configure): bit 0 MXFP8 experts (own copies), 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
-    uint32_t fast=0;  // bit 5 (with 0): a rank split runs the opt-in token split, not the exact gather-based split
+    uint32_t fast=0;  // bit 5 (with 0): the opt-in token split, not the exact split; bit 6: MXFP8 dense
     // The rank share the fast experts are prepared for (clef_share): rank `share` of `shares` keeps only its experts.
     int share=0, shares=1;
     std::vector<mx8::Experts> mx8=std::vector<mx8::Experts>(40);
@@ -294,8 +294,10 @@ extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}
 // Fast tier, set before binding (0: exact): bit 0 MXFP8 experts, 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
 extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
     return protect([&]{
-        if(!m || !m->table.empty() || (fast&~63u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");
-        m->fast=fast;  // bit 5: a rank split runs the opt-in token split (approximate), not the exact split
+        if(!m || m->c.dense.lt || !m->table.empty() || (fast&~127u) || ((fast&16) && !(fast&1)))
+            throw std::runtime_error("Invalid Clef-2 configuration");
+        m->fast=fast;  // bit 5: the opt-in token split (approximate); bit 6: MXFP8 dense projections
+        if(fast&64)m->c.dense.open();
         if(fast&1){
             CUDA_TRY(cudaMalloc(&m->error,sizeof(int)));
             CUDA_TRY(cudaMemset(m->error,0,sizeof(int)));
@@ -313,7 +315,7 @@ extern "C" int clef_share(Model* m,int rank,int world) noexcept{
 // 1 when the library keeps its own copies of the routed experts, so the engine may free the BF16 originals.
 extern "C" uint32_t clef_copies_experts(Model* m) noexcept{return m && (m->fast&1)?1:0;}
 // Two or four ranks split every record from here on: all bind the whole checkpoint and run the same ids in order.
-constexpr uint32_t split_fast=1|2|4|8|16|32;  // fast-tier bits a split allows: kernels that know their rank's share
+constexpr uint32_t split_fast=1|2|4|8|16|32|64;  // fast-tier bits a split allows: kernels that know their rank's share
 extern "C" int clef_split(Model* m,int rank,int world,Gather gather,void* ctx) noexcept{
     return protect([&]{
         if(!m||m->busy||(world!=2&&world!=4)||rank<0||rank>=world||!gather)throw std::runtime_error("Invalid Clef-2 rank split");
@@ -394,6 +396,10 @@ extern "C" int clef_bind(Model* m,const char* key,int64_t length,void* ptr,
             m->host.push_back({lo,(reinterpret_cast<uintptr_t>(ptr)+bytes+page-1)&~(page-1)});
         }
         const std::string name(key,length);
+        if((m->fast&64) && rank==2 && dtype==0){
+            const bool token_split=(m->fast&1) && (m->fast&32);
+            m->c.dense.bind(name,static_cast<const B*>(ptr),shape[0],shape[1],m->share,token_split?m->shares:1);
+        }
         const bool up=name.size()>24 && name.compare(name.size()-24,24,"mlp.experts.gate_up_proj")==0;
         const bool down=name.size()>21 && name.compare(name.size()-21,21,"mlp.experts.down_proj")==0;
         if((m->fast&1) && (up||down)){

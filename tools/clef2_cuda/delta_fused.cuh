@@ -84,12 +84,10 @@ static inline void delta_fused(Ctx& c, const Weights& w, const B* x, B* out, int
         // x holds only this rank's rows: their projections run while the other rows arrive on the gather stream.
         auto project = [&](int row, int rows) {
             if (rows <= 0) return;
-            const B* xr = x + size_t(row) * 2048;
+            auto input = c.project(x + size_t(row) * 2048, rows, 2048);
             for (int i = 0; i < 3; ++i)
-                c.linear(xr, qkv + size_t(from[i]) * 2048, packed + size_t(row) * 8192 + from[i], rows, width[i], 2048, 0,
-                         0, 8192);
-            c.linear(xr, zw + size_t(h0) * dim * 2048, z + size_t(row) * 4096 + h0 * dim, rows, count * dim, 2048, 0, 0,
-                     4096);
+                input(qkv + size_t(from[i]) * 2048, packed + size_t(row) * 8192 + from[i], width[i], 0, 8192);
+            input(zw + size_t(h0) * dim * 2048, z + size_t(row) * 4096 + h0 * dim, count * dim, 0, 4096);
         };
         c.split.begin();
         c.split.all_gather(const_cast<B*>(x), size_t(tokens->shard) * 4096, c.split.stream);
@@ -102,20 +100,20 @@ static inline void delta_fused(Ctx& c, const Weights& w, const B* x, B* out, int
         fused_delta(c, w, packed, z, b, a, n, h0, count);
         // Its z columns by its out_proj slice, every row; a BF16 reduce-scatter sums those into each rank's own rows.
         auto* partial = c.alloc<B>(size_t(tokens->padded) * 2048);
-        c.linear(z + h0 * dim, w("linear_attn.out_proj.weight") + h0 * dim, partial, n, 2048, count * dim, 4096, 4096, 2048);
+        c.project(z + h0 * dim, n, count * dim, 4096)(w("linear_attn.out_proj.weight") + h0 * dim, partial, 2048, 4096);
         c.split.reduce_scatter(partial, out + size_t(tokens->row) * 2048, size_t(tokens->shard) * 2048);
         return;
     }
-    // Exact split: all heads on every rank; one block walks each head's chunks in turn, so fewer would not be faster.
-    c.linear(x, w("linear_attn.in_proj_qkv.weight"), packed, n, 8192, 2048);
-    c.linear(x, w("linear_attn.in_proj_z.weight"), z, n, 4096, 2048);
+    auto input = c.project(x, n, 2048);
+    input(w("linear_attn.in_proj_qkv.weight"), packed, 8192);
+    input(w("linear_attn.in_proj_z.weight"), z, 4096);
     c.linear(x, w("linear_attn.in_proj_b.weight"), b, n, 32, 2048);
     c.linear(x, w("linear_attn.in_proj_a.weight"), a, n, 32, 2048);
     // Split ranks each run it whole: one block walks a head's chunks in turn, so fewer heads would not finish sooner.
     fused_delta(c, w, packed, z, b, a, n);
     // The output projection writes only rows [out_row, out_row + out_rows): a token split's own rows, all n by default.
     if (out_rows < 0) out_rows = n;
-    c.linear(z + size_t(out_row) * 4096, w("linear_attn.out_proj.weight"), out + size_t(out_row) * 2048, out_rows, 2048,
-             4096);
+    c.project(z + size_t(out_row) * 4096, out_rows, 4096)(w("linear_attn.out_proj.weight"),
+                                                         out + size_t(out_row) * 2048, 2048);
 }
 } // namespace clef
