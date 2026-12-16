@@ -46,9 +46,15 @@ pub fn runWave(
 
     m.reset();
     const t0 = self.timeMs();
+    for (0..n) |sid| rngs[sid] = samp_mod.Rng.init(specs[sid].sampling.seed +% sid);
     var prefix_next_tok: u32 = 0;
     if (shared_prefix.len > 0) {
         prefix_next_tok = try m.prefill(shared_prefix, 128);
+        // Delta prefills overwrite these logits: empty-delta streams sample their first token from them now.
+        for (specs, 0..) |spec, sid| {
+            if (spec.max_tokens == 0 or spec.delta_tokens.len > 0 or !(spec.sampling.temperature > 1e-6)) continue;
+            pending[sid] = try m.sampleRow(0, spec.sampling, &rngs[sid]);
+        }
     }
     stats.prefill_ms = self.timeMs() - t0;
     const prefix_len: u32 = m.pos;
@@ -59,7 +65,6 @@ pub fn runWave(
 
     const t2 = self.timeMs();
     for (0..n) |sid| {
-        rngs[sid] = samp_mod.Rng.init(specs[sid].sampling.seed +% sid);
         if (specs[sid].max_tokens == 0) {
             done[sid] = true;
             continue;
@@ -69,7 +74,7 @@ pub fn runWave(
             suffix_pos[sid] = @intCast(specs[sid].delta_tokens.len);
             break :blk ft;
         } else blk: {
-            break :blk prefix_next_tok;
+            break :blk if (specs[sid].sampling.temperature > 1e-6) pending[sid] else prefix_next_tok;
         };
 
         if (m.c.isEos(first_tok)) {
@@ -186,4 +191,58 @@ test "stream wave: an empty shared prefix with an empty delta refuses before any
     var shared = try runWave(&eng, &.{9}, &specs, &outs, a, null, null);
     defer shared.deinit(a);
     try std.testing.expectEqualSlices(u32, &.{ 5, 6 }, outs[1].items);
+}
+
+test "stream wave: empty-delta streams sample their first token from the prefix logits" {
+    const Model = struct {
+        const Config = struct {
+            fn isEos(_: @This(), _: u32) bool {
+                return false;
+            }
+        };
+        c: Config = .{},
+        pos: u32 = 0,
+        max_rows: u32 = 16,
+        logits_from: u32 = 0,
+        fn reset(_: *@This()) void {}
+        fn prefill(self: *@This(), tokens: []const u32, _: u32) !u32 {
+            self.pos = @intCast(tokens.len);
+            self.logits_from = 100;
+            return 5;
+        }
+        fn sampleRow(self: *@This(), _: usize, p: samp_mod.SamplingParams, _: *samp_mod.Rng) !u32 {
+            return if (p.temperature > 1e-6) self.logits_from + 1000 else 5;
+        }
+    };
+    const Engine = struct {
+        a: std.mem.Allocator,
+        m: *Model,
+        capacity_streams: usize = 3,
+        max_suffix: u32 = 8,
+        fn timeMs(_: *const @This()) f64 {
+            return 0;
+        }
+        fn forkGdnState(_: *@This(), _: usize) !void {}
+        fn prefillStreamDelta(self: *@This(), _: usize, _: u32, _: []const u32, _: samp_mod.SamplingParams, _: *samp_mod.Rng) !u32 {
+            self.m.logits_from = 200;
+            return 40;
+        }
+        fn stepBatch(_: *@This(), _: u32, _: []const u32, _: []const u32, _: []const u32) !void {}
+    };
+    const a = std.testing.allocator;
+    var model: Model = .{};
+    var eng = Engine{ .a = a, .m = &model };
+    var outs: [3]std.ArrayList(u32) = .{ .empty, .empty, .empty };
+    defer for (&outs) |*o| o.deinit(a);
+    const warm: samp_mod.SamplingParams = .{ .temperature = 0.7 };
+    const specs = [_]StreamSpec{
+        .{ .delta_tokens = &.{3}, .max_tokens = 1, .sampling = warm },
+        .{ .delta_tokens = &.{}, .max_tokens = 1, .sampling = warm },
+        .{ .delta_tokens = &.{}, .max_tokens = 1 },
+    };
+    var stats = try runWave(&eng, &.{9}, &specs, &outs, a, null, null);
+    defer stats.deinit(a);
+    try std.testing.expectEqualSlices(u32, &.{40}, outs[0].items);
+    try std.testing.expectEqualSlices(u32, &.{1100}, outs[1].items);
+    try std.testing.expectEqualSlices(u32, &.{5}, outs[2].items);
 }
