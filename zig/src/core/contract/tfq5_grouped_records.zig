@@ -4,7 +4,7 @@ const U = @FieldType(reg.CudaRecord, "usage");
 const measured = [_]struct { []const u8, u32, U }{
     .{ "tf_tfq5_moe_gu_grouped", 256, .{ .{ .regs = 179, .static = 28804, .bound = 256 }, .{ .regs = 191, .static = 28804, .bound = 256 }, .{ .regs = 191, .static = 28804, .bound = 256 }, .{ .regs = 128, .static = 28804, .bound = 256 }, .{ .regs = 128, .static = 28804, .bound = 256 } } },
     .{ "tf_tfq5_moe_finish_grouped", 32, .{ .{ .regs = 31, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 }, .{ .regs = 31, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 } } },
-    .{ "tf_tfq5_moe_down_grouped", 256, .{ .{ .regs = 182, .static = 20612, .bound = 256 }, .{ .regs = 183, .static = 20612, .bound = 256 }, .{ .regs = 183, .static = 20612, .bound = 256 }, .{ .regs = 163, .static = 20612, .bound = 256 }, .{ .regs = 163, .static = 20612, .bound = 256 } } },
+    .{ "tf_tfq5_moe_down_grouped", 256, .{ .{ .regs = 191, .static = 20612, .bound = 256 }, .{ .regs = 187, .static = 20612, .bound = 256 }, .{ .regs = 187, .static = 20612, .bound = 256 }, .{ .regs = 163, .static = 20612, .bound = 256 }, .{ .regs = 163, .static = 20612, .bound = 256 } } },
 };
 pub const cuda = blk: {
     var out: [measured.len]reg.CudaRecord = undefined;

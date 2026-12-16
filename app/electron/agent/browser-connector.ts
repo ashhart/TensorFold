@@ -183,7 +183,7 @@ async function itemsFromHistoryExport(source: BrowserSourceConfig, maxItems: num
         ? parsed.history
         : Array.isArray(parsed?.visits)
           ? parsed.visits
-          : []
+          : null
   if (!Array.isArray(records)) throw new Error('Browser history export must be a JSON array or object with items/history/visits.')
   const items: BrowserItem[] = []
   // Walk the full export (not a pre-sliced prefix): invalid entries (no url/href) must not

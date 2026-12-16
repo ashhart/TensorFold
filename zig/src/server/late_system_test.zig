@@ -159,49 +159,30 @@ fn exchangeFrom(srv: *server.Server, method: []const u8, path: []const u8, body:
     if (@import("builtin").os.tag == .windows) try platform.posix.socketpair(&pair) else if (platform.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0) return error.SocketPair;
     defer _ = platform.posix.system.close(pair[0]);
     defer _ = platform.posix.system.close(pair[1]);
-    const request_line = "{s} {s} HTTP/1.1\r\nHost: t\r\nContent-Length: {d}\r\n\r\n";
-    const head = try std.fmt.allocPrint(std.testing.allocator, request_line, .{ method, path, body.len });
-    defer std.testing.allocator.free(head);
-    try writeAll(pair[0], head);
-    try writeAll(pair[0], body);
-    var conn = try Conn.init(std.testing.allocator, pair[1], peer);
+    const request = "{s} {s} HTTP/1.1\r\nHost: t\r\nContent-Length: {d}\r\n\r\n{s}";
+    const input = try std.fmt.allocPrint(std.testing.allocator, request, .{ method, path, body.len, body });
+    var conn: Conn = .{ .fd = pair[1], .peer = peer, .buf = input, .end = input.len, .gpa = std.testing.allocator };
     defer conn.deinit();
     conn.timeouts = .{ .idle_ms = 2000, .read_ms = 2000, .write_ms = 2000 };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     if (try conn.readRequest(a, false) != .ready) return error.BadRequest;
+    var wire: std.ArrayList(u8) = .empty;
+    defer wire.deinit(std.testing.allocator);
+    conn.write_hooks = .{ .ctx = &wire, .write = captureReply };
     routes.dispatch(srv, &conn, a);
-    const raw = try readReady(std.testing.allocator, pair[0]);
-    errdefer std.testing.allocator.free(raw);
+    if (conn.broken) return error.Closed;
+    const raw = wire.items;
     const split = std.mem.indexOf(u8, raw, "\r\n\r\n") orelse return error.BadReply;
     const status = std.fmt.parseInt(u16, raw["HTTP/1.1 ".len..][0..3], 10) catch return error.BadReply;
     const payload = try std.testing.allocator.dupe(u8, raw[split + 4 ..]);
-    std.testing.allocator.free(raw);
     return .{ .status = status, .body = payload };
 }
 
-fn writeAll(fd: platform.posix.socket_t, data: []const u8) !void {
-    var sent: usize = 0;
-    while (sent < data.len) {
-        const n = platform.posix.system.write(fd, data[sent..].ptr, data.len - sent);
-        if (n <= 0) return error.Closed;
-        sent += @intCast(n);
-    }
-}
-
-fn readReady(a: std.mem.Allocator, fd: platform.posix.socket_t) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(a);
-    var tmp: [4096]u8 = undefined;
-    while (true) {
-        var pollfd = [_]platform.posix.pollfd{.{ .fd = fd, .events = platform.posix.POLL.IN, .revents = 0 }};
-        if (try platform.posix.poll(&pollfd, 200) == 0) break;
-        const n = platform.posix.read(fd, &tmp) catch |e| return e;
-        if (n == 0) break;
-        try out.appendSlice(a, tmp[0..n]);
-    }
-    return out.toOwnedSlice(a);
+fn captureReply(ctx: *anyopaque, data: []const u8) error{Closed}!void {
+    const wire: *std.ArrayList(u8) = @ptrCast(@alignCast(ctx));
+    wire.appendSlice(std.testing.allocator, data) catch return error.Closed;
 }
 
 fn promptText(ids: []const u32) ![]u8 {

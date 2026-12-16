@@ -152,6 +152,21 @@ class Cli(unittest.TestCase):
                 self.assertIn("cannot reach it", err)
         self.assertEqual((self.main(*fill)[0], filled.exists()), (0, True))
 
+    def test_collect_and_fill_require_pack_with_exit_two(self):
+        cases = (
+            ["collect", "--arm", "ref", "--out", str(self.tmp / "ref.json")],
+            ["fill", "--arm", "ref", "--in", str(self.tmp / "in.json"),
+             "--against", str(self.tmp / "opt.json"), "--out", str(self.tmp / "out.json")],
+        )
+        for argv in cases:
+            with self.subTest(command=argv[0]):
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as cm:
+                        qr_main.main(argv)
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn("--pack", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

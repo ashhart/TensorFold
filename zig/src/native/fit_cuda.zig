@@ -27,9 +27,27 @@ pub fn domain(p: budget.Pool, held: u64, rank: u32) fit_domains.Domain {
     };
 }
 
-/// A card's free bytes need a CUDA context, which `fit` does not open; the plan stays unmeasured rather than guessed.
-pub fn measure(_: std.mem.Allocator, _: std.Io) !fit_contract.Measured {
-    return .{ .backend = "cuda", .blocked = .{ .reason = .measurement_unavailable, .detail = "CUDA counts device memory when an engine opens its context; fit opens none" } };
+/// Admission's current pool, from a temporary context view with no model or device-buffer allocation.
+pub const measure = @import("fit_cuda_probe.zig").measure;
+
+/// CUDA families that only a load prices today, each naming the allocation no unloaded function counts.
+pub const unpriced = [_][3][]const u8{
+    .{ "gemma4", "Gemma 4 CUDA", "Gemma 4 on CUDA: the paged KV count (openPagedBytes) reads the loaded weights" },
+    .{ "gemma4_unified", "Gemma 4 CUDA", "Gemma 4 on CUDA: the paged KV count (openPagedBytes) reads the loaded weights" },
+    .{ "qwen3_5", "Qwen3.5 CUDA", "Qwen3.5 on CUDA: a stream's bytes (streamBytesWithTaps) read the loaded engine's scratch and pending buffers" },
+    .{ "qwen3_5_moe", "Qwen3.5 CUDA", "Qwen3.5 on CUDA: a stream's bytes (streamBytesWithTaps) read the loaded engine's scratch and pending buffers" },
+    .{ "glm5_next", "GLM CUDA", "GLM on CUDA: the rooms and each stream's sequence bytes (seqBytes) need the loaded engine on every rank" },
+    .{ "llama", "Llama", "Llama on CUDA: no CUDA engine serves this model type; Llama is priced on Metal" },
+    .{ "mistral", "Llama", "Llama on CUDA: no CUDA engine serves this model type; Llama is priced on Metal" },
+};
+
+/// No CUDA family is priced yet: the families in `unpriced` are refused by name, others by the registry.
+pub fn family(_: std.mem.Allocator, _: std.Io, _: []const u8, meta: core.fit_checkpoint.Metadata) !?fit_contract.Family {
+    return fit_contract.named(&unpriced, meta.model_type, meta.trained_context);
+}
+
+test {
+    _ = @import("fit_cuda_probe.zig");
 }
 
 const GiB = fit_domains.GiB;
@@ -51,7 +69,8 @@ test "auto fit: A05 the CUDA adapter's room is live admission's Pool.room for ev
     }
     try std.testing.expectError(error.BadReserve, pool(GiB, GiB, false, "nan", null));
     try std.testing.expectError(error.BadLimit, pool(GiB, GiB, false, null, "-1"));
-    try std.testing.expectEqual(core.fit_receipt.Reason.measurement_unavailable, (try measure(std.testing.allocator, std.testing.io)).blocked.?.reason);
+    const probe: *const fn (std.mem.Allocator, std.Io) anyerror!fit_contract.Measured = measure;
+    _ = probe;
 }
 
 test "auto fit: A05 the CUDA adapter prices the oracle's discrete and shared 16 GiB cells exactly" {
@@ -66,4 +85,18 @@ test "auto fit: A05 the CUDA adapter prices the oracle's discrete and shared 16 
         try std.testing.expectEqual(cell[1], r.context);
         try std.testing.expectEqual(cell[2], r.peaks.?.device_total);
     }
+}
+
+test "auto fit: CUDA names the allocation it cannot price for Gemma 4, Qwen3.5, GLM and Llama on a card and a GB10 pool" {
+    for ([_]bool{ false, true }) |shared| {
+        const domains = [_]fit_domains.Domain{domain(try pool(120 * GiB, 128 * GiB, shared, null, null), 0, 0)};
+        for (unpriced) |row| {
+            const f = fit_contract.named(&unpriced, row[0], 8192).?;
+            const r = fit_contract.decide(.{ .identity = .{ .checkpoint = @splat(1), .format = "safetensors", .family = "", .backend = "cuda", .architecture = "sm_121" }, .request = .{}, .family = f, .domains = &domains });
+            try std.testing.expectEqual(core.fit_receipt.Reason.unpriced_component, r.reason);
+            try std.testing.expectEqualStrings(row[2], r.detail);
+            try std.testing.expect(r.peaks == null);
+        }
+    }
+    try std.testing.expect(fit_contract.named(&unpriced, "qwen4", 8192) == null);
 }

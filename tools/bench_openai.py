@@ -127,7 +127,8 @@ def main() -> None:
                    "ttft_s_median": statistics.median(ttfts) if ttfts else None,
                    **{k + "_median": median(r[k] for r in runs) for k in METRICS},
                    "evidence": [{k: r[k] for k in ("prompt_tokens", "cached_tokens", "tokens", "cache_state",
-                                "complete", "token_sha", "output_sha256", "completion", "tool_sha256")} for r in runs],
+                                "complete", "token_sha", "token_sha256", "output_sha256", "completion", "tool_sha256")}
+                                for r in runs],
                    "sample": redact(runs[0]["text"], api_key)[:160], "deprecated_keys": bench_metrics.NOTE}
             row = bench_thinking.comparison(redact(row, api_key), previous)
             shown = ("label", "prompt", "temperature", "thinking", "thinking_off_requested", "decode_tps_median", "decode_tps_all", "ttft_s_median",

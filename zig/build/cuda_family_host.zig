@@ -153,6 +153,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const late_run = b.addRunArtifact(b.addTest(.{ .root_module = late, .filters = &.{"EXL3 late init:"} }));
     b.step("test-qwen35-exl3-owner-host", "Real EXL3 owners survive no late allocation or warm failure").dependOn(&late_run.step);
     step.dependOn(&late_run.step);
+    const fitq_owner = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda_fitq_owner_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "engine_api", .module = mods.qwen35.import_table.get("engine_api").? } } });
+    const fitq_owner_run = b.addRunArtifact(b.addTest(.{ .root_module = fitq_owner, .filters = &.{"FITQ "} }));
+    b.step("test-qwen35-fitq-owner-host", "The real FITQ kit through late startup failures and its shared storage plan").dependOn(&fitq_owner_run.step);
+    step.dependOn(&fitq_owner_run.step);
     const formats = b.createModule(.{ .root_source_file = b.path("zig/qwen35_formats_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "qwen_vision", .module = mods.qwen_vision } } });
     const formats_run = b.addRunArtifact(b.addTest(.{ .root_module = formats, .filters = &.{"format coexistence:"} }));
     b.step("test-qwen35-formats-host", "MLX, ModelOpt and EXL3 admission and actual embedding dispatch without devices").dependOn(&formats_run.step);
@@ -390,6 +394,7 @@ pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std
     b.step("test-qwen35-loop-refusal-host", "SenseNova Loop startup refusals without a device").dependOn(&loop_refusals.step);
     step.dependOn(&loop_refusals.step);
     const adapter_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{ "--loop-adapter keeps", "--loop-cd-", "--learn-conversations opens" } }));
+    b.step("test-verify-sink-refusal-host", "The native CUDA startup refuses TF_VERIFY_SINK_AUDIT by name, malformed or unwired").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"verify sink startup:"} })).step);
     b.step("test-flashnext-loop-refusal-host", "Flash Next --loop-adapter startup refusals (prompt cache, disk states) without a device").dependOn(&adapter_refusals.step);
     step.dependOn(&adapter_refusals.step);
     b.step("test-glm-formats-host", "CUDA GLM EXL3 offer reaches the published family registry without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"GLM capabilities:"} })).step);

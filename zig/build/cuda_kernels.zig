@@ -241,6 +241,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "inkling2_dspark", .src = "inkling2/dspark", .flags = glue },
     .{ .name = "inkling2_dflash2", .src = "inkling2/dflash2", .flags = glue }, // Mini's external DFlash2 block, attention and selector
     .{ .name = "flashnext_dflash2", .flags = glue }, // Flash Next (Qwen4-35B-A3B) external DFlash2 block, attention and selector
+    .{ .name = "flashnext_gdn_vsplit", .flags = glue, .min_sm = 80 }, // parallel-V bit-exact GDN prefill chain (fn_gdn_chain_v8)
     .{ .name = "ricursive_dflash2_attn", .flags = glue, .min_sm = 80 }, // ours: Ripple's DFlash2 draft attention (split over keys, merged) and top-32
     .{ .name = "ricursive", .flags = glue }, // ours: Ripple's glue (embed, add-norms, output gate, FFN activation), glue.metal step for step
     .{ .name = "ricursive_prep", .flags = glue }, // ours: Ripple's attention prep (q/k head norms, RoPE, K and V into rings or pages)
@@ -260,6 +261,8 @@ pub const kernels = [_]Kernel{
     .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ3 routed MoE 3/4/5-bit HeatAlloc kernels.
     .{ .name = "tfq3_moe", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    // Opt-in TFQ3 grouped MoE, fused dense SwiGLU and PDL prefill copies (TF_GLM_TFQ3_GROUPED_MOE=1 loads it).
+    .{ .name = "tfq3_grouped", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ4 dense 2/2.25-bit 8D E8P and hybrid 2/2.25/3/4/5-bit TFPW MoE kernels.
     .{ .name = "tfq4", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ5 1.5..5.0 bpw Weyl-Golden-Angle Gaussian Trellis Split-K decode and FP16/FP8 MMA prefill kernels.
@@ -277,6 +280,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "torch_movement", .src = "torch_ops/movement", .flags = torch_ops },
     .{ .name = "torch_nemotron_constants", .src = "torch_ops/nemotron_constants", .flags = torch_ops },
     .{ .name = "roce_gather", .src = "roce_gather", .flags = glue }, // b12x's one-shot RoCE all-gather, any world on a mesh
+    .{ .name = "roce_bulk", .src = "roce_bulk", .flags = glue },
     .{ .name = "l2pf", .src = "deepseek_v41/l2pf", .flags = &.{"-O3"} }, // DeepSeek V4.1's L2 prefetch of a weight table, as GLM's too (records: glm_l2pf_pending.zig)
     .{ .name = "l2pace", .src = "deepseek_v41/l2pace", .flags = &.{"-O3"} }, // and its paced form
     .{ .name = "muse_dflash", .src = "muse_spark/dflash", .flags = glue }, // Muse Spark: DFlash2 drafter glue

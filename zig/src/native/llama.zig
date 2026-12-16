@@ -82,7 +82,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     }
     var ram: u64 = 0;
     var len: usize = @sizeOf(u64);
-    if (std.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
+    if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
     const text: ?[]const u8 = if (std.c.getenv("LLAMA_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     // the decode window's and the prompt chunk's buffers
     const chunk = fl.state.promptRows(&model.config); // a row-prompt model's chunks are decode windows

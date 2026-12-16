@@ -61,6 +61,7 @@ fn reply(h: *LaneHost, a: *api.ImprintAsk, keys: @import("rows_ask.zig").Keys) v
         std.debug.assert(answered);
         return;
     };
+    if (a.op == .load) if (h.elastic) |pool| pool.prepare(h, a.prompt.len);
     a.answer(h.cache, keys);
 }
 
@@ -100,6 +101,7 @@ pub fn idle(h: *LaneHost) bool {
             return true;
         }
     };
+    if (h.elastic) |pool| pool.idle(h);
     if (!ready(h)) return false;
     h.unlock();
     step(h);

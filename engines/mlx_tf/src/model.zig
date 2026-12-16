@@ -187,6 +187,7 @@ pub const Model = struct {
     p: Pipelines,
     fence: mtl.Fence,
     max_rows: u32,
+    verify_rows: u32,
     max_context: u32,
     sums_stride: u32,
     gu_parts: u32,
@@ -226,6 +227,9 @@ pub const Model = struct {
     // Per-linear-layer verify cache (holds q, k, v, decay, mix, raw qkv for fast commitKeep)
     gdn_verify_buf: Buffer,
     gdn_vl: GdnVerifyLayout,
+    // Single-layer prefill GDN scratch sized for full max_rows (512/1024) without bloating verify cache
+    gdn_prefill_buf: Buffer,
+    gdn_pf_vl: GdnVerifyLayout,
 
     // Optional 5-layer hidden taps for DFlash2 drafter ([5][max_rows][hidden] bf16)
     taps_buf: ?Buffer = null,
@@ -281,12 +285,15 @@ pub const Model = struct {
     ergo_local_kv_stride: usize = 0,
     ergo_tap_layers: [5]u32 = .{ 1, 16, 31, 46, 61 },
     ergo_tap_count: usize = 5,
+    ergo_inv_freq: [256]f32 = @splat(0),
     // Multimodal VLM embedding splice state (active only during prefillWithEmbeddings)
     splice_idx_buf: Buffer,
     splice_embs_ref: ?BufferRef = null,
+    retained_splice_buf: ?Buffer = null,
     mamba_state_stride: usize,
     mamba_hist_stride: usize,
     pos: u32 = 0,
+    reset_owed: bool = false,
     tape_capture: bool = false,
     auto_api: bool = true,
     last_timing: PassTiming = .{},
@@ -295,20 +302,17 @@ pub const Model = struct {
     pub var use_qmv_1: bool = true;
     pub var use_fused_1: bool = true;
     pub var use_split_k: bool = true;
+    pub var use_nosplit: bool = false;
+    pub var use_batched_moe: bool = false;
 
     pub const init = @import("model_init.zig").Methods.init;
 
     pub fn deinit(self: *Model) void {
-        self.freeScratch();
-        self.fence.deinit();
-        self.p.deinit();
-        self.w.deinit();
+        _ = @import("owner_lifecycle.zig").deinitModel(self, 30_000);
     }
 
     pub fn allocScratch(self: *Model, len: usize) !Buffer {
-        const b = try self.ctx.allocBuffer(len);
-        try self.scratch_bufs.append(self.a, b);
-        return b;
+        return allocTrackedScratch(self.a, self.ctx, &self.scratch_bufs, len);
     }
 
     pub fn freeScratch(self: *Model) void {
@@ -316,7 +320,12 @@ pub const Model = struct {
         self.scratch_bufs.deinit(self.a);
     }
 
+    pub fn prefillChunkSize(self: *const Model) u32 {
+        return self.max_rows;
+    }
+
     pub const reset = @import("model_io.zig").Methods.reset;
+    pub const resetChecked = @import("model_io.zig").Methods.resetChecked;
 
     /// Prefill prompt tokens in chunks up to `chunk_size` (<= max_rows).
     /// Returns the greedy next token ID predicted from the final prompt position (and populates `logits_buf`).
@@ -336,7 +345,7 @@ pub const Model = struct {
     /// Returns the slice of target greedy picks `picks[0..rows]` (in shared memory, valid until next call).
     pub const verifyChain = @import("model_verify.zig").Methods.verifyChain;
 
-    /// Speculatively verify an arbitrary tree (`parents[0] == -1`, `parents[r] < r`) without committing GDN state or `pos`.
+    /// Speculatively verify a draft tree (`parents[0] == -1`, `parents[r] < r`) without committing GDN state or `pos`.
     /// Returns greedy picks `picks[0..rows]`. Call `commitKeep` afterwards with the accepted row indices!
     pub const verifyTree = @import("model_verify.zig").Methods.verifyTree;
 
@@ -415,7 +424,50 @@ pub const Model = struct {
 /// GDN scan schedule (`steps[i] = row | (restore_slot << 16) | (save_slot << 24)`).
 /// Returns the maximum number of concurrent threadgroup state slots needed (1..8).
 pub const compileTreeSteps = @import("tree_steps.zig").compileTreeSteps;
+pub const checkTreeParents = @import("tree_steps.zig").checkParents;
 
 pub fn align256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);
+}
+
+fn allocTrackedScratch(a: std.mem.Allocator, ctx: anytype, bufs: *std.ArrayList(Buffer), len: usize) !Buffer {
+    const b = try ctx.allocBuffer(len);
+    errdefer ctx.freeBuffer(b);
+    try bufs.append(a, b);
+    return b;
+}
+
+test "scratch registration owns or releases each buffer" {
+    const t = std.testing;
+    const Fake = struct {
+        bytes: [16]u8 = @splat(0x5a),
+        live: usize = 0,
+        freed: usize = 0,
+        pub fn allocBuffer(ctx: *@This(), len: usize) !Buffer {
+            ctx.live += 1;
+            return .{ .id = @ptrCast(&ctx.bytes), .gpu_addr = 1, .ptr = &ctx.bytes, .len = len };
+        }
+        pub fn freeBuffer(ctx: *@This(), _: Buffer) void {
+            std.debug.assert(ctx.live > 0);
+            ctx.live -= 1;
+            ctx.freed += 1;
+        }
+    };
+    var ctx: Fake = .{};
+    var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    var refused: std.ArrayList(Buffer) = .empty;
+    defer refused.deinit(failing.allocator());
+    try t.expectError(error.OutOfMemory, allocTrackedScratch(failing.allocator(), &ctx, &refused, 16));
+    try t.expect(failing.has_induced_failure);
+    try t.expectEqual(@as(usize, 0), refused.items.len);
+    try t.expectEqual(@as(usize, 0), ctx.live);
+    try t.expectEqual(@as(usize, 1), ctx.freed);
+    var kept: std.ArrayList(Buffer) = .empty;
+    defer kept.deinit(t.allocator);
+    const b = try allocTrackedScratch(t.allocator, &ctx, &kept, 16);
+    try t.expectEqual(@as(usize, 1), kept.items.len);
+    try t.expectEqual(@as(usize, 1), ctx.live);
+    try t.expectEqual(@as(u8, 0x5a), b.ptr[0]);
+    ctx.freeBuffer(b);
+    try t.expectEqual(@as(usize, 0), ctx.live);
 }

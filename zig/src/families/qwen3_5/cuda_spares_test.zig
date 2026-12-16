@@ -125,6 +125,8 @@ const Fixture = struct {
         Mock.reset();
         f.* = .{ .d = Mock.driver(), .e = undefined, .cache = undefined };
         f.e.kit = null;
+        f.e.checkpoint = null;
+        f.e.inline_anchor = false;
         f.e.gpa = t.allocator;
         f.e.d = &f.d;
         f.e.g = testGeometry();
@@ -381,4 +383,40 @@ test "Qwen kept spares: both Qwen entry points hand the prompt cache every spare
         try t.expect(@hasDecl(F, "snap_spare") and @hasDecl(F, "snap_trim") and @hasDecl(F, "snap_reuses"));
         try t.expect(&F.snap_trim == &spares.trim and &F.snap_reuses == &spares.reuses and &F.snap_spare == &spares.spare);
     }
+}
+
+test "Qwen kept spares: borrowed checkpoint requires every layer and leaves the live cache advanced" {
+    var f: Fixture = undefined;
+    try f.init(false, false);
+    defer f.deinit();
+    f.fill(64, 17);
+    f.cache.written = 64;
+    const bytes = try t.allocator.alloc(u8, f.state.len);
+    defer t.allocator.free(bytes);
+    @memset(bytes, 99);
+    var mid: @import("cuda_inline_anchor.zig").Capture = .{
+        .cache = &f.cache,
+        .at = 48,
+        .prefix = 48,
+        .end = 64,
+        .lease = undefined,
+        .state = .{ .d = &f.d, .ptr = @intFromPtr(bytes.ptr), .len = bytes.len, .borrowed = true },
+    };
+    try t.expectError(error.IncompleteCheckpoint, mid.view(&f.e));
+    mid.layers = f.e.g.deltas();
+    f.cache.pend = 1;
+    try t.expectError(error.IncompleteCheckpoint, mid.view(&f.e));
+    f.cache.pend = 0;
+    f.cache.len = 63;
+    try t.expectError(error.IncompleteCheckpoint, mid.view(&f.e));
+    f.cache.len = 64;
+    const view = try mid.view(&f.e);
+    try t.expectEqual(@as(usize, 48), view.len);
+    try t.expectEqual(view.len, view.written);
+    try t.expectEqual(@intFromPtr(bytes.ptr), view.state.ptr);
+    try t.expectEqual(f.cache.kv.ptr, view.kv.ptr);
+    try t.expectEqual(@as(usize, 64), f.cache.len);
+    try t.expectEqual(@intFromPtr(f.state.ptr), f.cache.state.ptr);
+    f.e.checkpoint = &mid;
+    try t.expectError(error.NotAtMark, reuse.save(&f.t, Fixture.owner, 48));
 }

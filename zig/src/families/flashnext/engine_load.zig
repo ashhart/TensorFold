@@ -78,7 +78,7 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     const existing = device.allocated();
     var base_extra = try std.math.add(u64, requested, existing);
     var plain = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, base_extra, existing, selected.sibling(paired));
-    const ram = std.process.totalSystemMemory() catch null;
+    const ram = mtl.ResidencySet.totalRam();
     const limit_text: ?[]const u8 = if (platform.c.getenv("FLASHNEXT_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     const cache = @import("rotary_cache.zig");
     var pool_fitted = false;
@@ -194,6 +194,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     var fit = files.keyIterator();
     while (fit.next()) |name| try r.indexFile(try std.fmt.allocPrintSentinel(arena, "{s}/{s}", .{ model_dir, name.* }, 0));
     e.identity_hash = std.hash.Wyhash.hash(0x6964, identity);
+    e.supplied_pack = if (dump_dir) |d| try arena.dupe(u8, d) else null; // the cold disk tier's advice names it
     const pack_path = try std.fmt.allocPrintSentinel(arena, "{s}/pack.safetensors", .{pack_dir}, 0);
     {
         const pack_file = try mtl.MappedFile.open(pack_path);

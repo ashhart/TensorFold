@@ -82,3 +82,54 @@ test "Ergo rounding: qk_scale is sqrt(global_attention_scale) in bf16, Q and K t
     try t.expectEqual(@as(f32, 4.09375), ref.bf16Round(2.9 * @as(f32, @floatCast(@sqrt(2.0)))));
     try t.expectEqual(ref.bf16Round(1.3), ref.qkScaled(1.3, 0)); // local layers: the rotated value's bf16 alone
 }
+
+test "Ergo router bounds: top_k > logits.len never duplicates experts or corrupts weights, and NaN/short bias stay safe" {
+    const logits = [_]f32{ 1.0, 2.0 };
+    var ids: [4]u32 = .{ 99, 99, 99, 99 };
+    var wts: [4]f32 = .{ -1.0, -1.0, -1.0, -1.0 };
+    ref.sigmoidTopkRouterCpu(&logits, &.{0.5}, 4, rsf, &ids, &wts);
+    try t.expectEqual(@as(u32, 0), ids[0]);
+    try t.expectEqual(@as(u32, 1), ids[1]);
+    try t.expectEqual(@as(u32, 0), ids[2]);
+    try t.expectEqual(@as(u32, 0), ids[3]);
+    try t.expectEqual(@as(f32, 0.0), wts[2]);
+    try t.expectEqual(@as(f32, 0.0), wts[3]);
+    const p0 = sigmoid(logits[0]);
+    const p1 = sigmoid(logits[1]);
+    const sum = p0 + p1;
+    try t.expectEqual(ref.bf16Round(p0 / (sum + 1e-20) * rsf), wts[0]);
+    try t.expectEqual(ref.bf16Round(p1 / (sum + 1e-20) * rsf), wts[1]);
+
+    // All-NaN logits still pick distinct expert indices rather than repeating expert 0.
+    const nans = [_]f32{ std.math.nan(f32), std.math.nan(f32), std.math.nan(f32) };
+    var nan_ids: [3]u32 = undefined;
+    var nan_wts: [3]f32 = undefined;
+    ref.sigmoidTopkRouterCpu(&nans, null, 3, rsf, &nan_ids, &nan_wts);
+    try t.expect(nan_ids[0] != nan_ids[1] and nan_ids[1] != nan_ids[2] and nan_ids[0] != nan_ids[2]);
+
+    // Empty logits zero-fills outputs cleanly without reading uninitialized stack state.
+    var empty_ids: [2]u32 = .{ 7, 8 };
+    var empty_wts: [2]f32 = .{ 1.0, 2.0 };
+    ref.sigmoidTopkRouterCpu(&.{}, null, 2, rsf, &empty_ids, &empty_wts);
+    try t.expectEqualSlices(u32, &.{ 0, 0 }, &empty_ids);
+    try t.expectEqualSlices(f32, &.{ 0.0, 0.0 }, &empty_wts);
+}
+
+test "Ergo RoPE bounds: dim=0, head_dim>512, and short output buffers never panic or overwrite" {
+    try t.expectEqual(@as(f32, 0.0), ref.invFreq(0, 0, 1_000_000.0));
+    var tiny_inv: [2]f32 = .{ -1.0, -1.0 };
+    ref.fillInvFreq(&tiny_inv, 128, 1_000_000.0);
+    try t.expectEqual(ref.invFreq(0, 128, 1_000_000.0), tiny_inv[0]);
+    try t.expectEqual(ref.invFreq(1, 128, 1_000_000.0), tiny_inv[1]);
+
+    var tiny_tbl: [4][2]f32 = @splat(.{ -1.0, -1.0 });
+    ref.ropeTableWithInvFreq(&tiny_tbl, &.{ 0, 1, 2 }, &tiny_inv);
+    try t.expectEqual([2]f32{ 1.0, 0.0 }, tiny_tbl[0]);
+    try t.expectEqual([2]f32{ 1.0, 0.0 }, tiny_tbl[1]);
+
+    // head_dim > 512 clamps safely to the 256-entry stack frequency table.
+    var wide_tbl: [256][2]f32 = @splat(.{ 0.0, 0.0 });
+    ref.ropeTable(&wide_tbl, &.{0}, 1024, 1_000_000.0);
+    try t.expectEqual([2]f32{ 1.0, 0.0 }, wide_tbl[0]);
+    try t.expectEqual([2]f32{ 1.0, 0.0 }, wide_tbl[255]);
+}

@@ -18,6 +18,7 @@ const open = @import("open.zig");
 const handover = @import("handover.zig");
 const trim = @import("trim.zig");
 const stage_rounds = @import("stage_rounds.zig");
+const land = @import("land.zig").land;
 const Stream = sm.Stream;
 const Feed = be.Feed;
 const LogRow = @import("logprob.zig").Row;
@@ -254,7 +255,7 @@ pub const Engine = struct {
                 try e.askDrafts(&.{.{ .stream = s, .follow = o.follow, .rows = o.path, .start = plan.position, .position = s.cache_len + 1, .depth = d, .early = true }});
             } else {
                 if (early) if (e.backend.vtable.unspeculate) |undo| try undo(e.backend.ptr, s);
-                try e.draftLate(s, plan.position, o.follow, o.path, null);
+                _ = try e.draftLate(s, plan.position, o.follow, o.path, null);
             }
             if (e.cfg.timed and (plan.kind == .head or (plan.kind == .none and e.cfg.plain_guard))) {
                 const ms = e.clock.elapsedMs(.cost);
@@ -419,12 +420,13 @@ pub const Engine = struct {
         return .{ .got = got, .path = path, .cut = cut, .follow = committed.items[0..keep] };
     }
 
-    /// Read the kept rows with their following tokens and ask the head for the next round's drafts.
-    pub fn draftLate(e: *Engine, s: *Stream, start: u64, follow: []const u32, path: []const u32, budget: ?i64) !void {
+    /// Ask the head for the next round's drafts; returns the resolved depth (0: a copy ahead under copy_first).
+    pub fn draftLate(e: *Engine, s: *Stream, start: u64, follow: []const u32, path: []const u32, budget: ?i64) !u32 {
         var w = win.who(s);
         const d: u32 = @intCast(try e.rule.headDepth(&w, budget, win.probe(e)));
         const request: be.DraftRequest = .{ .stream = s, .follow = follow, .rows = path, .start = start, .position = s.cache_len + 1, .depth = d };
         if (!e.late.put(e.backend.defer_lone_draft and e.alone, request)) try e.askDrafts(&.{request});
+        return d;
     }
 
     pub const testing = if (@import("builtin").is_test) struct {
@@ -500,17 +502,8 @@ pub const Engine = struct {
             try trail.pipe(e, s, before, result.got);
             return result;
         }
-        var current: Feed = .{ .handle = s.inflight.? };
-        s.inflight = null;
-        if (try e.forcedNext(s)) |t| current = .{ .value = t };
-        var token: u32 = undefined;
-        if (mode == .drain) {
-            token = try e.readFeed(current); // the last queued step: no new one
-            s.mode = .verify;
-        } else {
-            try e.queueNext(s, current); // the GPU starts the next step first
-            token = try e.readFeed(current);
-        }
+        const token = try land(e, s, mode != .drain); // the GPU starts the next step first; a drain queues none
+        if (mode == .drain) s.mode = .verify;
         s.rounds += 1;
         const landed = try s.commit(e.gpa, &.{token}, &.{});
         s.pending = token;
@@ -526,10 +519,7 @@ pub const Engine = struct {
 
     /// Land the queued token without queuing another (a shared round is synchronous).
     pub fn landInflight(e: *Engine, s: *Stream) !void {
-        var current: Feed = .{ .handle = s.inflight.? };
-        s.inflight = null;
-        if (try e.forcedNext(s)) |t| current = .{ .value = t };
-        const token = try e.readFeed(current);
+        const token = try land(e, s, false);
         s.rounds += 1;
         const landed = try s.commit(e.gpa, &.{token}, &.{});
         s.pending = token;

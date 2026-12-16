@@ -7,9 +7,12 @@ import { useStore } from '../lib/store'
 import { api } from '../lib/ipc'
 import { Icon } from '../lib/icons'
 import { FileGlyph } from '../lib/fileicon'
+import { OriginalDiagnostic } from './OriginalDiagnostic'
 import type { GitFileChange, GitStatus, WorkspaceLocation } from '../lib/types'
 
 interface Node { name: string; path: string; dir: boolean; children: Node[]; status?: GitFileChange['status'] }
+interface Listing { owner: string; files: string[]; git: GitStatus | null; error: string | null }
+const NO_FILES: string[] = []
 
 const STATUS_TINT: Record<string, string> = { A: 'text-positive', M: 'text-warn', D: 'text-danger', R: 'text-accent', '?': 'text-positive' }
 const STATUS_CH: Record<string, string> = { get A() { return authoredText(useLocaleStore.getState().settings?.uiPreferences?.locale, "A") }, get M() { return authoredText(useLocaleStore.getState().settings?.uiPreferences?.locale, "M") }, get D() { return authoredText(useLocaleStore.getState().settings?.uiPreferences?.locale, "D") }, get R() { return authoredText(useLocaleStore.getState().settings?.uiPreferences?.locale, "R") }, get '?'() { return authoredText(useLocaleStore.getState().settings?.uiPreferences?.locale, "A") } }
@@ -73,21 +76,26 @@ function Row({ node, depth, defaultOpen }: { node: Node; depth: number; defaultO
 
 export function FileExplorer({ cwd, workspace = null }: { cwd: string; workspace?: WorkspaceLocation | null }) {
   const tx = useAuthoredText()
-  const [files, setFiles] = useState<string[]>([])
-  const [git, setGit] = useState<GitStatus | null>(null)
+  // A listing belongs to the folder that produced it; another cwd/workspace never shows or acts on its rows.
+  const owner = JSON.stringify([cwd, workspace])
+  const [listing, setListing] = useState<Listing | null>(null)
   const [query, setQuery] = useState('')
   const [changedOnly, setChangedOnly] = useState(false)
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    if (!cwd) { setFiles([]); setGit(null); return }
+    if (!cwd) { setListing(null); return }
     let alive = true
     setLoading(true)
     Promise.all([api.listFiles(cwd, workspace), api.gitStatus(cwd, workspace).catch(() => null)])
-      .then(([f, g]) => { if (alive) { setFiles(f); setGit(g) } })
+      .then(([f, g]) => { if (alive) setListing({ owner, files: f, git: g, error: null }) },
+        (e: any) => { if (alive) setListing({ owner, files: [], git: null, error: String(e?.message ?? e) }) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
   }, [cwd, workspace])
+  const current = listing?.owner === owner ? listing : null
+  const files = current?.files ?? NO_FILES
+  const git = current?.git ?? null
 
   const statusByPath = useMemo(() => {
     const m = new Map<string, GitFileChange['status']>()
@@ -123,7 +131,9 @@ export function FileExplorer({ cwd, workspace = null }: { cwd: string; workspace
         </button>
       </div>
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        {loading && files.length === 0 ? (
+        {current?.error ? (
+          <div role="alert" className="px-3 py-4 text-[13px] text-danger"><OriginalDiagnostic>{current.error}</OriginalDiagnostic></div>
+        ) : (loading || !current) && files.length === 0 ? (
           <div className="px-3 py-4 text-[13px] text-ink-3">{tx("Loading…")}</div>
         ) : tree.length === 0 ? (
           <div className="px-3 py-4 text-[13px] text-ink-3">{changedOnly ? tx("No changes.") : tx("No files.")}</div>

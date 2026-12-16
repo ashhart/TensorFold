@@ -83,6 +83,11 @@ pub const knobs = [_]Knob{
     .{ .name = "TF_DSV41_ROWS_CAP", .exactness = .order_affecting, .backend = .cuda, .candidates = &.{ "8", "16", "32", "64" }, .summary = "Forward bucket row cap changes batching arithmetic" },
     .{ .name = "TF_Q27_GEMM", .exactness = .order_affecting, .backend = .cuda, .candidates = &.{"narrow"}, .summary = "Narrow GEMM tiling alters accumulation order" },
     .{ .name = "TF_ANE_COLUMNS", .exactness = .order_affecting, .backend = .metal, .candidates = &.{ "0", "64", "128" }, .summary = "FP16 Neural Engine prompt offload changes precision" },
+    // default-off, reviewed identical, with forced-path or host byte-equality evidence (core/tune_enroll_test.zig)
+    .{ .name = "TF_QWEN_MERGE_WIDE", .exactness = .order_preserving, .backend = .cuda, .candidates = flag_candidates, .summary = "One thread per head value in Qwen decode attention chunk merges" },
+    .{ .name = "TF_QWEN_MLP_SEG", .exactness = .order_preserving, .backend = .cuda, .candidates = flag_candidates, .summary = "Segmented dense MLP gate/up launch for Qwen decode windows off GB10" },
+    .{ .name = "TF_QWEN_STARTS_MERGE", .exactness = .order_preserving, .backend = .cuda, .candidates = flag_candidates, .summary = "Neighbouring message-start prompt chunks run as one Qwen forward" },
+    .{ .name = "TF_QWEN4_FAST_PROJ", .exactness = .order_preserving, .backend = .all, .candidates = flag_candidates, .summary = "Exact-order vectorized Qwen4 weight-only projections on Metal and CUDA" },
 };
 
 comptime {
@@ -146,6 +151,19 @@ pub fn orderPreservingCount(scope: BackendScope) usize {
         if (k.exactness == .order_preserving and matchesBackend(k, scope)) n += 1;
     }
     return n;
+}
+
+/// `tensorfold tune --catalog --json`'s document, shared with the MCP tune_catalog tool so both print the same bytes.
+pub fn catalogJson(a: std.mem.Allocator, scope: BackendScope, include_order_affecting: bool) ![]u8 {
+    const JsonKnob = struct { name: []const u8, exactness: []const u8, backend: []const u8, candidates: []const []const u8, summary: []const u8 };
+    var list: std.ArrayList(JsonKnob) = .empty;
+    defer list.deinit(a);
+    for (knobs) |k| {
+        if (!matchesBackend(k, scope)) continue;
+        if (!include_order_affecting and k.exactness != .order_preserving) continue;
+        try list.append(a, .{ .name = k.name, .exactness = k.exactness.label(), .backend = k.backend.label(), .candidates = k.candidates, .summary = k.summary });
+    }
+    return std.json.Stringify.valueAlloc(a, .{ .knobs = list.items }, .{ .whitespace = .indent_2 });
 }
 
 /// Validates an override against the catalog, exactness policy, and platform/environment.zig rules.

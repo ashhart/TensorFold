@@ -131,8 +131,8 @@ export function validateProjectProviderDefaults(current: Project, patch: Partial
     const provider = providers.find((candidate) => candidate.id === next.defaultProviderId)
     if (!provider) throw new Error('Choose a configured project provider.')
     if (next.localOnly && provider.kind !== 'local') throw new Error('A local-only project must use a local provider.')
-    const account = next.defaultProviderAccountId ? provider.accounts?.find((candidate) => candidate.id === next.defaultProviderAccountId) : null
-    if (next.defaultProviderAccountId && !account) throw new Error('Choose an account that belongs to the project provider.')
+    const account = next.defaultProviderAccountId ? provider.accounts?.find((candidate) => candidate.id === next.defaultProviderAccountId && candidate.enabled !== false) : null
+    if (next.defaultProviderAccountId && !account) throw new Error('Choose an enabled account that belongs to the project provider.')
     const models = account?.models?.length ? account.models : provider.models
     if (next.defaultModel && models.length && !models.includes(next.defaultModel)) throw new Error('Choose a model offered by the project provider/account.')
   }
@@ -151,8 +151,8 @@ function validateKanbanProviderRoutes(project: Project, providers: readonly Prov
     const provider = providers.find((candidate) => candidate.id === route.providerId)
     if (!provider) throw new Error(`Choose a configured provider for project kanban ${field}.`)
     if (project.localOnly && provider.kind !== 'local') throw new Error(`A local-only project must use a local provider for project kanban ${field}.`)
-    const account = route.providerAccountId ? provider.accounts?.find((candidate) => candidate.id === route.providerAccountId) : null
-    if (route.providerAccountId && !account) throw new Error(`Choose an account that belongs to the project kanban ${field} provider.`)
+    const account = route.providerAccountId ? provider.accounts?.find((candidate) => candidate.id === route.providerAccountId && candidate.enabled !== false) : null
+    if (route.providerAccountId && !account) throw new Error(`Choose an enabled account that belongs to the project kanban ${field} provider.`)
     const models = account?.models?.length ? account.models : provider.models
     if (models.length && !models.includes(route.model)) throw new Error(`Choose a model offered by the project kanban ${field} provider/account.`)
   }

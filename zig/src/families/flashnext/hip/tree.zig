@@ -275,7 +275,7 @@ pub fn sparse(
         );
         const nb = in.bound;
         const scores = try o.arena.of(f32, n * nb);
-        try o.l.fn_idx_scores_tree(
+        try o.l.fn_idx_scores_tree_bf16(
             @ptrFromInt(iq + off * d.index_heads * di * 4),
             @ptrFromInt(kv.pooled),
             @ptrFromInt(row_pooled.ptr),

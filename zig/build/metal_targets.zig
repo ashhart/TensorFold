@@ -65,6 +65,21 @@ pub fn kimiMetallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath
     return out;
 }
 
+pub fn nemotronPackedMetallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
+    const link = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metallib", "-o" });
+    const out = link.addOutputFileArg("nemotron_packed.metallib");
+    for (nemotron_packed) |src| {
+        const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
+        cc.addArgs(flags);
+        for (metal_lists.nemotron_packed_deps) |dep| cc.addFileInput(b.path(dep));
+        cc.addArg("-c");
+        cc.addFileArg(b.path(src));
+        cc.addArg("-o");
+        link.addFileArg(cc.addOutputFileArg(b.fmt("{s}.air", .{std.fs.path.stem(src)})));
+    }
+    return out;
+}
+
 pub fn embedded(b: *std.Build, lib: std.Build.LazyPath, file: []const u8) *std.Build.Module {
     const wf = b.addWriteFiles();
     _ = wf.addCopyFile(lib, file);
@@ -72,7 +87,7 @@ pub fn embedded(b: *std.Build, lib: std.Build.LazyPath, file: []const u8) *std.B
     return b.createModule(.{ .root_source_file = src });
 }
 
-pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, draft_ids: *std.Build.Module, build_options: *std.Build.Step.Options, test_step: *std.Build.Step) void {
+pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, draft_ids: *std.Build.Module, build_options: *std.Build.Step.Options, test_step: *std.Build.Step, metal_lib: ?[]const u8) void {
     const metal_std = b.option([]const u8, "metal-std", "Metal language version (default: MLX's for this macOS)") orelse mlxMetalStd(b);
     // Without the offline compiler the tests embed empty metallibs; the programs that load them stop instead.
     const shaders = hasMetalCompiler(b);
@@ -92,6 +107,10 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
 
     const mods = metalEngineModules(b, target, optimize, draft_ids);
     const metal = mods.metal;
+    if (metal_lib) |lib_path| {
+        metal.addObjectFile(.{ .cwd_relative = lib_path });
+        metal.link_libcpp = true;
+    }
     const kernels_mod = embedded(b, if (shaders) lib else no_shaders, "tensorfold.metallib");
     counters_build.targets(b, target, optimize, metal, mods.sources, test_step);
 
@@ -187,7 +206,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     // The engine: kernel sources compiled at run time (MLX's options), the families, the lane core.
     const sources = mods.sources;
     // Nemotron's packed kernels, compiled offline and embedded: the runtime fallback when this macOS's compiler...
-    const packed_lib = metallib(b, "nemotron_packed", &nemotron_packed, &mlx_flags);
+    const packed_lib = nemotronPackedMetallib(b, &mlx_flags);
     b.getInstallStep().dependOn(&b.addInstallFile(packed_lib, "lib/nemotron_packed.metallib").step);
     sources.addImport("nemotron_packed_metallib", embedded(b, if (shaders) packed_lib else no_shaders, "nemotron_packed.metallib"));
     const engine = mods.engine;
@@ -325,6 +344,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     b.step("test-row-projection-host", "Row projection shapes and the kernel chosen at each window width").dependOn(&row_tests.step);
     core_checks.tileQmm(b, target, optimize, metal, sources, test_step);
     core_checks.kvPages(b, target, optimize, metal, sources, test_step);
+    core_checks.w4a8Nax(b, target, optimize, metal, sources, test_step);
     exl3_build.targets(b, target, optimize, metal, test_step);
     exlr8_build.metalTargets(b, target, optimize, metal, mods.sources, test_step);
     exlr8_build.glmTargets(b, target, optimize, metal, mods.engine);
@@ -432,6 +452,13 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     b.step("test-lfm2", "The LFM2-MoE family's tests: config, draws, state and its shared rounds on this Mac's GPU").dependOn(&lfm2_tests.step);
     const lfm2_dspark = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"lfm2 dspark:"} }));
     b.step("test-lfm2-dspark", "LFM2's taps for a drafter: the tap kernel on this Mac's GPU").dependOn(&lfm2_dspark.step);
+    const exl3_start = b.addTest(.{
+        .root_module = engine,
+        .filters = &.{"Inkling EXL3 startup:"},
+        .test_runner = .{ .path = b.path("zig/lane_start_runner.zig"), .mode = .simple },
+    });
+    b.step("test-inkling2-exl3-startup-host", "Metal EXL3 startup with a drafter, without a device")
+        .dependOn(&b.addRunArtifact(exl3_start).step);
     const inkling2_small = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"inkling2 small:"} }));
     b.step("test-inkling2-small-metal", "Inkling 2 Small EXL3 Metal forward bit-exactness on a synthetic 6-layer model").dependOn(&inkling2_small.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes })).step);
@@ -509,7 +536,7 @@ pub fn distMetalServer(b: *std.Build, target: std.Build.ResolvedTarget, draft_id
     const m = metalEngineModules(b, target, .fast, draft_ids);
     // the release binary embeds the same prebuilt packed-kernel metallib as the development build
     const flags = [_][]const u8{ b.fmt("-std={s}", .{mlxMetalStd(b)}), "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast" };
-    m.sources.addImport("nemotron_packed_metallib", embedded(b, metallib(b, "nemotron_packed", &nemotron_packed, &flags), "nemotron_packed.metallib"));
+    m.sources.addImport("nemotron_packed_metallib", embedded(b, nemotronPackedMetallib(b, &flags), "nemotron_packed.metallib"));
     // An explicit deployment target is a cross-build even on macOS. Supply the SDK search paths.
     m.metal.addSystemFrameworkPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "System/Library/Frameworks" })));
     m.metal.addLibraryPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/lib" })));

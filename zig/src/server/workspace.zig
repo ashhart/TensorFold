@@ -106,6 +106,7 @@ fn hashModelAsset(a: Allocator, io: std.Io, dir: []const u8, name: []const u8, h
 fn cacheIdentity(info: api.Info, args: cli.Args) [32]u8 {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     hash.update("TensorFold raw workspace cache v1");
+    if (info.prefill_anchor) hash.update("aligned suffix v1");
     var buffer: [128]u8 = undefined;
     for ([_][]const u8{ info.name, args.backend, args.kv_cache, args.prompt_precision, args.policy }) |part| {
         const length = std.fmt.bufPrint(&buffer, "{d}:", .{part.len}) catch unreachable;

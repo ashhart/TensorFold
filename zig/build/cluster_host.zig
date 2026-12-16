@@ -56,4 +56,13 @@ pub fn steps(b: *std.Build) void {
     const ergo_run = b.addRunArtifact(b.addTest(.{ .root_module = ergo_mod }));
     b.step("test-ergo-host", "Ergo 1.1T MXFP4 config, layout, row invariance, and 176/80 canonical pair tests, without a GPU").dependOn(&ergo_run.step);
     peers.dependOn(&ergo_run.step);
+    const sp_plan_mod = b.createModule(.{ .root_source_file = b.path("zig/src/cluster/sp_plan.zig"), .target = host });
+    const sp_plan_run = b.addRunArtifact(b.addTest(.{ .root_module = sp_plan_mod }));
+    const mcdma_sp_mod = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/mcdma_sp.zig"), .target = host, .link_libc = true });
+    const mcdma_sp_run = b.addRunArtifact(b.addTest(.{ .root_module = mcdma_sp_mod }));
+    const sp_step = b.step("test-sp-plan-host", "Sequence-parallel prefill planner conservation and lossless BF16 MCDMA collectives, without a GPU");
+    sp_step.dependOn(&sp_plan_run.step);
+    sp_step.dependOn(&mcdma_sp_run.step);
+    peers.dependOn(&sp_plan_run.step);
+    peers.dependOn(&mcdma_sp_run.step);
 }

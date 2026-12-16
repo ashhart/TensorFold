@@ -73,7 +73,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const count = std.mem.endsWith(u8, auth.routePath(conn.path), "/count_tokens");
     var cx: Cx = .{ .a = a };
     const prepared = blk: {
-        const raw = switch (http_body.read(conn, a, http_body.limit) catch return) {
+        const raw = switch (http_body.read(conn, a, srv.requestBodyLimit(http_body.limit)) catch return) {
             .ok => |b| b,
             .refused => |m| return sendError(conn, a, m, 400),
         };
@@ -94,7 +94,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     reply.init() catch return;
     var wire: Wire = .{ .reply = &reply };
     const format_name = translate_mod.formatName(prepared[1]);
-    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, prepared[0], format_name, translate_mod.thinkingSent(prepared[1]), false);
+    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, prepared[0], format_name, translate_mod.thinkingSent(prepared[1]), false, false);
     if (wire.opened or wire.status == null or conn.broken) return;
     const payload = wire.payload;
     if (wire.status.? != 200) {

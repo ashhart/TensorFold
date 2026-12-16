@@ -8,13 +8,14 @@ const Fence = @import("../../core/fence.zig").Fence;
 const Ref = @import("weights.zig").Ref;
 const eng = @import("engine.zig");
 const Engine = eng.Engine;
+const round_fence = @import("round_fence.zig");
 
-/// A committed plain round: its command buffer and when its encoding began.
-const Pending = struct { cb: mtl.CommandBuffer, t_enc: u64, committed: u64 };
+/// A committed plain round: its command buffer, when its encoding began and the event counter it signals.
+const Pending = struct { cb: mtl.CommandBuffer, t_enc: u64, committed: u64, ev: u64 };
 
 /// Token from `from` (null: the ids as set), pick into `to`; after a round it waits on the fence, not the event.
 fn plainRound(e: *Engine, x: *fwd.Ctx, from: ?Ref, to: Ref, pos: u32) Pending {
-    const t_enc = platform.c.mach_absolute_time();
+    const t_enc = platform.machAbsoluteTime();
     const fence = e.round_fence.?;
     const cb = e.queue.commandBuffer();
     if (from == null and e.ev > 0) cb.waitFor(e.event, e.ev);
@@ -37,15 +38,17 @@ fn plainRound(e: *Engine, x: *fwd.Ctx, from: ?Ref, to: Ref, pos: u32) Pending {
     e.ev += 1;
     b.cb.signal(e.event, e.ev);
     b.cb.commit();
-    e.committed = platform.c.mach_absolute_time();
-    return .{ .cb = b.cb, .t_enc = t_enc, .committed = e.committed };
+    e.committed = platform.machAbsoluteTime();
+    return .{ .cb = b.cb, .t_enc = t_enc, .committed = e.committed, .ev = e.ev };
 }
 
-fn waitRound(e: *Engine, p: Pending) !void {
+/// Round `p` finished; on its failure `later`, committed after it, is waited out before `p`'s own counter is released.
+fn waitRound(e: *Engine, p: Pending, later: ?Pending) !void {
     p.cb.wait();
     e.gpu = .{ p.cb.gpuStart(), p.cb.gpuEnd() };
     if (p.cb.failure()) |msg| {
-        e.event.set(e.ev);
+        const queued = [_]?mtl.CommandBuffer{if (later) |n| n.cb else null};
+        round_fence.release(e.event, p.ev, queued, &.{if (later) |n| n.ev else 0});
         std.log.err("glm: command buffer failed: {s}", .{msg});
         return error.GpuFailed;
     }
@@ -63,7 +66,7 @@ pub fn run(e: *Engine, x: *fwd.Ctx, first: u32, max_tokens: usize, eos: []const 
         const ahead = emitted + 1 < max_tokens and e.s.pos + 3 <= e.s.cap;
         if (ahead) fwd.flipKda(x); // the next round reads this one's states, as the serial loop's next round would
         const next: ?Pending = if (ahead) plainRound(e, x, e.pick_ring.at((round % 2) * 4), e.pick_ring.at(((round + 1) % 2) * 4), e.s.pos + 1) else null;
-        try waitRound(e, cur);
+        try waitRound(e, cur, next);
         res.encode_seconds += @as(f64, @floatFromInt(cur.committed - cur.t_enc)) / 24e6;
         res.gpu_seconds += e.gpu[1] - e.gpu[0];
         if (last_end > 0) res.gap_seconds += @max(e.gpu[0] - last_end, 0);
@@ -78,7 +81,7 @@ pub fn run(e: *Engine, x: *fwd.Ctx, first: u32, max_tokens: usize, eos: []const 
         const quit: ?eng.Reason = if (stop) .stop else if (emitted >= max_tokens) .length else if (out.cancelled(out.ctx)) .cancelled else if (e.s.pos + 2 > e.s.cap) .length else null;
         if (quit) |q| {
             if (next) |n| {
-                try waitRound(e, n);
+                try waitRound(e, n, null);
                 fwd.flipKda(x);
             }
             res.reason = q;

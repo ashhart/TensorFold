@@ -144,11 +144,15 @@ pub const Served = struct {
         }
         // draft trees (TF_DSV41_TREE / _DUP_MS / _ROWS; off by default): first-position siblings
         const trees = if (m.pass != null) try tree.Settings.fromEnv() else tree.Settings{};
+        const gs = if (m.rows) |b| b.settings else try @import("graphs.zig").Settings.fromEnvOr(m.f.graphs_default);
+        const forward_rows: usize = if (m.rows) |b| b.cap else m.f.planned_rows;
+        const dsettings = try calib_env.bootDepthSettings(&calib_env.env, forward_rows, @min(forward_rows, gs.rows_max), gs.on, trees.siblings);
         // Only rank 0 allocates; its explicit row plans keep every TP follower on the same windows.
         const lane_alloc = try @import("sys").environment.read(bool, "TF_DSV41_LANE_ALLOC", false);
-        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = try calib_env.depthSettings(&calib_env.env), .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
+        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dsettings, .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
         s.arena = std.heap.ArenaAllocator.init(gpa);
-        s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), 16, 15);
+        const slot_cap: u32 = if (s.x.policy.depth.set.hybrid.enabled) @intCast(s.x.policy.depth.set.hybrid.max_rows) else 16;
+        s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), slot_cap, slot_cap - 1);
         s.x.policy.depth.forward_rows = if (m.rows) |b| b.cap else 16;
         // Table pricing keeps HTTP == CLI replay; lane allocation and TF_DSV41_DRAFT_TIMED enable live timing.
         s.cfg.timed = lane_alloc or try @import("sys").environment.read(bool, "TF_DSV41_DRAFT_TIMED", false);

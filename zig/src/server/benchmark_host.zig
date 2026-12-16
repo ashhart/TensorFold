@@ -373,13 +373,13 @@ fn sysctlString(comptime name: [:0]const u8) ?[]const u8 {
         var buf: [256]u8 = undefined;
     };
     var len: usize = S.buf.len;
-    if (std.c.sysctlbyname(name, &S.buf, &len, null, 0) != 0 or len == 0) return null;
+    if (@import("sys").sysctlByName(name, &S.buf, &len, null, 0) != 0 or len == 0) return null;
     return std.mem.trimEnd(u8, S.buf[0..len], "\x00");
 }
 
 fn sysctlU64(comptime name: [:0]const u8) ?u64 {
     var v: u64 = 0;
     var len: usize = @sizeOf(u64);
-    if (std.c.sysctlbyname(name, &v, &len, null, 0) != 0 or v == 0) return null;
+    if (@import("sys").sysctlByName(name, &v, &len, null, 0) != 0 or v == 0) return null;
     return v;
 }

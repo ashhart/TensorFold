@@ -73,7 +73,12 @@ const P = struct {
         return .{};
     }
     pub fn drawer(p: *Self, a: std.mem.Allocator, vocab: usize, rows: usize, streams: usize) !Drawer {
-        return Drawer.load(a, &p.storage, vocab, rows, streams);
+        var d = try Drawer.load(a, &p.storage, vocab, rows, streams);
+        errdefer d.deinitDrained();
+        if (try @import("sys").environment.read(bool, F.metal_coupled_verify.switch_name, false)) {
+            try d.enableCoupledVerify();
+        }
+        return d;
     }
     pub fn visionBytes(_: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !u64 {
         return Vision.planBytes(a, io, dir, hidden, slots, vo, prob);
@@ -89,6 +94,7 @@ const P = struct {
     }
     pub fn close(p: *Self) !void {
         try p.commands.deinit();
+        p.storage.deinit();
         p.storage.queue.deinit();
         p.storage.device.deinit();
         const a = p.a;
@@ -116,6 +122,10 @@ fn profileEvery() ?u64 {
     return F.profile.every(@import("sys").environment.read(u64, "TF_QWEN4_PROFILE", 0) catch return null);
 }
 pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Open, problem: *[]const u8) !?Api.Opened {
+    if (try F.ssd_sparse_state.liveRefusalProcess(a)) |why| {
+        problem.* = why;
+        return null;
+    }
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
         return null;

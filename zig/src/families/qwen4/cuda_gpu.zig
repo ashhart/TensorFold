@@ -84,6 +84,9 @@ pub fn Gpu(comptime C: type) type {
             if (c.ple_count > 0) out.lexical = try Ple.load(b.driver, images.ple, c);
             return out;
         }
+        pub fn tfq5ScratchBytes(c: *const cfg.Config, rows: usize) !usize {
+            return Routed.scratchBytes(c, rows);
+        }
         pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
             if (Routed == void) return error.Qwen4RoutedLayer;
             g.experts = try Routed.load(a, io, dir, g, rows, p);
@@ -140,6 +143,7 @@ pub fn Gpu(comptime C: type) type {
             try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
         }
         fn drop(g: *Self) void {
+            g.backend.checkHealthy() catch @panic("CUDA completion unproved; owner retained");
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
@@ -193,6 +197,23 @@ pub fn Gpu(comptime C: type) type {
         }
         fn raw(comptime V: type, b: *const C.DeviceBuffer) V {
             return .{ .buffer = b, .len = b.len };
+        }
+        /// Group two compatible EXL3 projections. A refusal queues no work.
+        pub fn pairedExperts(g: *Self, arena: *Scratch, layer: usize, l: *const Model.Layer, x: Tensor, logits: Tensor) !?Tensor {
+            try g.backend.checkHealthy();
+            if (Exl3 == void or g.trace != null or g.profile != null) return null;
+            const e = if (g.exl3) |*v| v else return null;
+            if (e.lane == null or x.rows == 0 or x.rows > 16) return null;
+            const dense = l.dense orelse return null;
+            const router = l.shared_router orelse return null;
+            return e.parallel(g, arena, layer, dense, router, x, logits);
+        }
+        pub fn projectPair(g: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor, ya: Tensor, yb: Tensor) !bool {
+            if (Exl3 == void) return false;
+            if (a.exl3_halves == 0 or b.exl3_halves == 0 or x.rows > 16) return false;
+            if (ya.rows != x.rows or yb.rows != x.rows or ya.width != a.params.n or yb.width != b.params.n) return false;
+            const exl3 = if (g.exl3) |*v| v else return false;
+            return exl3.projectPair(g.backend.stream, a, b, x, ya, yb);
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
             var p = w.params;

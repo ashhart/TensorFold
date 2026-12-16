@@ -7,6 +7,8 @@ const net = std.Io.net;
 const auth = platform.rank_auth;
 
 pub const max_payload = 1 << 20;
+pub const max_world: usize = 4;
+pub const max_peers: usize = max_world - 1;
 pub const Kind = enum(u32) { hello = 1, ready, create, forward, round, drop_seq, save, restore, drop_snap, stop, ack, verify, keep, media, verify_many };
 pub const Header = struct {
     kind: Kind,
@@ -88,6 +90,10 @@ fn shortPoll(fds: []p.pollfd) !usize {
 
 pub const Link = struct {
     fd: p.socket_t,
+    pub const invalid: Link = .{ .fd = if (builtin.os.tag == .windows) @ptrFromInt(std.math.maxInt(usize)) else -1 };
+    pub fn isValid(l: Link) bool {
+        return if (builtin.os.tag == .windows) l.fd != invalid.fd else l.fd >= 0;
+    }
 
     pub fn close(l: Link) void {
         _ = std.c.shutdown(l.fd, p.SHUT.RDWR);
@@ -96,53 +102,8 @@ pub const Link = struct {
 
     /// Exactly two rank processes, each proving `secret` first. Retry only the connect, never an accepted command.
     pub fn open(io: std.Io, host: []const u8, port: u16, rank: usize, timeout_ms: u64, secret: *const auth.Secret) !Link {
-        if (builtin.os.tag != .linux) return error.RankPlatform;
-        if (rank > 1 or port == 0) return error.BadRank;
-        const address = net.IpAddress.parse(host, port) catch try net.IpAddress.resolve(io, host, port);
-        var storage: std.Io.Threaded.PosixAddress = undefined;
-        const len = std.Io.Threaded.addressToPosix(&address, &storage);
-        const family: u32 = if (address == .ip4) p.AF.INET else p.AF.INET6;
-        const until = deadline(timeout_ms);
-        if (rank == 0) {
-            const fd = try socket(family);
-            defer _ = std.c.close(fd);
-            const one: c_int = 1;
-            try p.setsockopt(fd, p.SOL.SOCKET, p.SO.REUSEADDR, std.mem.asBytes(&one));
-            if (std.c.bind(fd, &storage.any, len) != 0) return error.RankBind;
-            if (std.c.listen(fd, 1) != 0) return error.RankListen;
-            while (true) {
-                try wait(fd, p.POLL.IN, until);
-                const peer = std.c.accept4(fd, null, null, p.SOCK.NONBLOCK | p.SOCK.CLOEXEC);
-                switch (p.errno(peer)) {
-                    .SUCCESS => {
-                        if (proven(peer, secret, until)) return .{ .fd = peer };
-                        _ = std.c.close(peer);
-                    },
-                    .INTR, .AGAIN => continue,
-                    else => return error.RankAccept,
-                }
-            }
-        }
-        while (now() < until) {
-            const fd = try socket(family);
-            const rc = std.c.connect(fd, &storage.any, len);
-            if (rc == 0) return prove(fd, secret, until);
-            const e = p.errno(rc);
-            if (e == .INPROGRESS or e == .INTR) {
-                wait(fd, p.POLL.OUT, until) catch |err| {
-                    _ = std.c.close(fd);
-                    if (err == error.RankTimeout) return err;
-                    pause();
-                    continue;
-                };
-                var status: c_int = 0;
-                var size: p.socklen_t = @sizeOf(c_int);
-                if (std.c.getsockopt(fd, p.SOL.SOCKET, p.SO.ERROR, &status, &size) == 0 and status == 0) return prove(fd, secret, until);
-            }
-            _ = std.c.close(fd);
-            pause();
-        }
-        return error.RankTimeout;
+        const peers = try Peers.openWorld(io, host, port, 2, rank, timeout_ms, secret);
+        return peers.leader();
     }
 
     pub fn send(l: Link, bytes: []const u8, until: u64) !void {
@@ -207,26 +168,115 @@ pub const Link = struct {
     }
 };
 
+/// Authenticated control links for one rank in a TP=2 or TP=4 group (rank 0 holds followers 1..world-1 in rank order).
+pub const Peers = struct {
+    fds: [max_peers]Link = @splat(Link.invalid),
+    len: usize = 0,
+
+    pub fn single(link: Link) Peers {
+        var out: Peers = .{ .len = 1 };
+        out.fds[0] = link;
+        return out;
+    }
+
+    pub fn slice(self: *const Peers) []const Link {
+        return self.fds[0..self.len];
+    }
+
+    pub fn leader(self: *const Peers) Link {
+        return self.fds[0];
+    }
+
+    pub fn closeAll(self: Peers) void {
+        for (self.fds[0..self.len]) |l| if (l.isValid()) l.close();
+    }
+
+    /// Opens an authenticated star topology for `world` in {2, 4}: rank 0 accepts ranks 1..world-1; followers dial 0.
+    pub fn openWorld(io: std.Io, host: []const u8, port: u16, world: usize, rank: usize, timeout_ms: u64, secret: *const auth.Secret) !Peers {
+        if (builtin.os.tag != .linux) return error.RankPlatform;
+        if ((world != 2 and world != 4) or rank >= world or port == 0) return error.BadRank;
+        const address = net.IpAddress.parse(host, port) catch try net.IpAddress.resolve(io, host, port);
+        var storage: std.Io.Threaded.PosixAddress = undefined;
+        const len = std.Io.Threaded.addressToPosix(&address, &storage);
+        const family: u32 = if (address == .ip4) p.AF.INET else p.AF.INET6;
+        const until = deadline(timeout_ms);
+        if (rank == 0) {
+            const fd = try socket(family);
+            defer _ = std.c.close(fd);
+            const one: c_int = 1;
+            try p.setsockopt(fd, p.SOL.SOCKET, p.SO.REUSEADDR, std.mem.asBytes(&one));
+            if (std.c.bind(fd, &storage.any, len) != 0) return error.RankBind;
+            if (std.c.listen(fd, @intCast(world - 1)) != 0) return error.RankListen;
+            var out: Peers = .{ .len = world - 1 };
+            var seen: [max_world]bool = @splat(false);
+            var joined: usize = 0;
+            errdefer out.closeAll();
+            while (joined < world - 1) {
+                try wait(fd, p.POLL.IN, until);
+                const peer = std.c.accept4(fd, null, null, p.SOCK.NONBLOCK | p.SOCK.CLOEXEC);
+                switch (p.errno(peer)) {
+                    .SUCCESS => {
+                        if (provenRank(peer, world, secret, until)) |peer_rank| {
+                            if (!seen[peer_rank]) {
+                                seen[peer_rank] = true;
+                                out.fds[peer_rank - 1] = .{ .fd = peer };
+                                joined += 1;
+                                continue;
+                            }
+                        }
+                        _ = std.c.close(peer);
+                    },
+                    .INTR, .AGAIN => continue,
+                    else => return error.RankAccept,
+                }
+            }
+            return out;
+        }
+        while (now() < until) {
+            const fd = try socket(family);
+            const rc = std.c.connect(fd, &storage.any, len);
+            if (rc == 0) return single(try proveRank(fd, rank, world, secret, until));
+            const e = p.errno(rc);
+            if (e == .INPROGRESS or e == .INTR) {
+                wait(fd, p.POLL.OUT, until) catch |err| {
+                    _ = std.c.close(fd);
+                    if (err == error.RankTimeout) return err;
+                    pause();
+                    continue;
+                };
+                var status: c_int = 0;
+                var size: p.socklen_t = @sizeOf(c_int);
+                if (std.c.getsockopt(fd, p.SOL.SOCKET, p.SO.ERROR, &status, &size) == 0 and status == 0)
+                    return single(try proveRank(fd, rank, world, secret, until));
+            }
+            _ = std.c.close(fd);
+            pause();
+        }
+        return error.RankTimeout;
+    }
+};
+
 /// Whole milliseconds from now to `until`.
 fn msLeft(until: u64) u64 {
     return (until -| now()) / std.time.ns_per_ms;
 }
 
-/// Rank 0: whether the connection `peer` proved the key as rank 1 of 2. One that did not is the caller's to close.
-fn proven(peer: p.socket_t, secret: *const auth.Secret, until: u64) bool {
-    noDelay(peer) catch return false;
+/// Rank 0: returns the authenticated follower rank in 1..world-1, or null when authentication or world fails.
+fn provenRank(peer: p.socket_t, world: usize, secret: *const auth.Secret, until: u64) ?usize {
+    noDelay(peer) catch return null;
     const who = auth.accept(peer, secret, &.{.flashnext}, msLeft(until)) catch |e| {
         var at: [64]u8 = undefined;
         std.log.warn("flashnext: a connection from {s} proved no key and is ignored: {s}", .{ auth.peerText(peer, &at), auth.explain(e) orelse @errorName(e) });
-        return false;
+        return null;
     };
-    return who.rank == 1 and who.world == 2;
+    if (who.world != world or who.rank == 0 or who.rank >= world) return null;
+    return who.rank;
 }
 
-/// Rank 1: proves the key to rank 0 over the connected `fd`, which closes when the proof fails.
-fn prove(fd: p.socket_t, secret: *const auth.Secret, until: u64) !Link {
-    _ = auth.connect(fd, secret, .flashnext, 1, 2, msLeft(until)) catch |e| {
-        std.log.warn("flashnext: rank 1 and rank 0 did not prove the group's key: {s}", .{auth.explain(e) orelse @errorName(e)});
+/// Follower rank: proves the key and (rank, world) to rank 0 over `fd`, closing on failure.
+fn proveRank(fd: p.socket_t, rank: usize, world: usize, secret: *const auth.Secret, until: u64) !Link {
+    _ = auth.connect(fd, secret, .flashnext, @intCast(rank), @intCast(world), msLeft(until)) catch |e| {
+        std.log.warn("flashnext: rank {d} and rank 0 did not prove the group's key: {s}", .{ rank, auth.explain(e) orelse @errorName(e) });
         _ = std.c.close(fd);
         return error.RankUnproven;
     };

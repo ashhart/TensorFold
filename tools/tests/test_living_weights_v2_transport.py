@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import http.client
 from pathlib import Path
 
 import sys
@@ -78,6 +79,12 @@ class TransportTests(unittest.TestCase):
         for url in ("https://example.org", "http://localhost:8080", "http://127.0.0.1/x", "file:///etc/passwd", "http://user:pass@127.0.0.1"):
             with self.subTest(url=url), self.assertRaises(TransportError):
                 Client(url, self.key)
+
+    def test_empty_user_or_password_only_credentials_refused(self):
+        for url in ("http://:pass@127.0.0.1:8080", "http://@127.0.0.1:8080", "https://:pass@example.org"):
+            for remote in (False, True):
+                with self.subTest(url=url, remote=remote), self.assertRaises(TransportError):
+                    Client(url, self.key, allow_remote=remote)
 
     def test_allow_remote_explicit(self):
         client = Client("https://example.org", self.key, allow_remote=True)
@@ -263,6 +270,60 @@ class TransportTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=5)
+
+    def test_http_exceptions_and_midstream_errors_raise_transport_error(self):
+        client = Client(self.base, self.key)
+        with mock.patch.object(client._opener, "open", side_effect=http.client.RemoteDisconnected("closed")):
+            with self.assertRaises(TransportError):
+                client.json("/v1/models")
+
+        class BrokenJsonResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit=-1):
+                raise http.client.IncompleteRead(b'{"partial":')
+
+        with mock.patch.object(client, "_open", return_value=BrokenJsonResponse()):
+            with self.assertRaises(TransportError):
+                client.json("/v1/models")
+
+        class BrokenSseResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def readline(self, _limit=-1):
+                raise OSError("connection reset")
+
+        with mock.patch.object(client, "_open", return_value=BrokenSseResponse()):
+            with self.assertRaises(TransportError):
+                client.teach("x")
+
+    def test_invalid_utf8_key_invalid_port_and_malformed_models_rejected(self):
+        bad_key = Path(self.dir.name) / "bad_key"
+        bad_key.write_bytes(b"\xff\xfe\x00")
+        with self.assertRaises(TransportError):
+            Client(self.base, bad_key)
+        with self.assertRaises(TransportError):
+            Client("http://127.0.0.1:99999", self.key)
+
+        client = Client(self.base, self.key)
+        for bad_payload in ({"data": {}}, {"data": ""}, {"data": [{"id": None}]}, {"data": [{"id": 123}]}, {"data": [{"id": ""}]}):
+            with self.subTest(payload=bad_payload), mock.patch.object(client, "json", return_value=bad_payload):
+                with self.assertRaises(TransportError):
+                    client.models()
+
+    def test_sse_null_event_field_falls_back_to_message_kind(self):
+        client, _ = self._stream(b'data: {"event": null, "ok": true}\n\ndata: [DONE]\n\n')
+        events = client.teach("x")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].kind, "message")
 
 if __name__ == "__main__":
     unittest.main()

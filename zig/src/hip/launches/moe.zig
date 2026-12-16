@@ -55,7 +55,7 @@ pub fn routerWindow(l: *const Launcher, x: C, kind: c_int, rows: CF, logits: F, 
 
 /// A lane round's router over the stored bf16 rows, which are the fp32 rows' values held narrower.
 pub fn routerBf16(l: *const Launcher, x: C, bf16: C, kind: c_int, logits: F, r: c_int, d: c_int, e: c_int, s: S) Error!bool {
-    if (!l.fuse or r < 1 or r > 16 or @rem(d, 4) != 0 or ad(x) % 8 != 0 or ad(bf16) % 8 != 0) return false;
+    if (!l.fuse or r < 1 or r > 64 or @rem(d, 4) != 0 or ad(x) % 8 != 0 or ad(bf16) % 8 != 0) return false;
     var a: Args = .{};
     try a.add(ad(x));
     try a.add(ad(bf16));
@@ -153,4 +153,30 @@ pub fn tf_moe_route(l: *const Launcher, picks: CI, pairs: c_int, experts: c_int,
     // and the block's scan of two ints a thread, past the segments (4-byte aligned)
     const seg_bytes = std.mem.alignForward(usize, segs * ex * 2, 4);
     try l.go(l.op.moe_route, dim(1, 1, 1), dim(256, 1, 1), @intCast(3 * ex * 4 + seg_bytes + 2 * 256 * 4), s, &a);
+}
+
+/// Fused 1-WG 512T top-k select + bf16 softmax + shared gate + stable expert grouping + tile item plan (r <= 64).
+pub fn tf_moe_select_route(
+    l: *const Launcher,
+    logits: CF,
+    pick: I,
+    wts: F,
+    members: I,
+    items: I,
+    capacity: c_int,
+    r: c_int,
+    experts: c_int,
+    top_k: c_int,
+    tile: c_int,
+    shared: c_int,
+    shared_tile: c_int,
+    s: S,
+) Error!void {
+    if (r < 1 or r > 64 or experts < 1 or experts > 256 or top_k < 1 or top_k > 8 or tile < 1 or shared_tile < 1)
+        return invalid("moe_select_route");
+    var a: Args = .{};
+    inline for (.{
+        ad(logits), ad(pick), ad(wts), ad(members), ad(items), capacity, r, experts, top_k, tile, shared, shared_tile,
+    }) |v| try a.add(v);
+    try l.go(l.dec.select_route, dim(1, 1, 1), dim(512, 1, 1), 0, s, &a);
 }

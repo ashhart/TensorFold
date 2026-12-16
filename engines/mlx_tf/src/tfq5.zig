@@ -368,6 +368,7 @@ pub fn allocOrCopySlice(ctx: *mtl.Context, comptime T: type, items: []const T) !
 test {
     _ = @import("tfq5_test.zig");
     _ = @import("tfq5_gpu_test.zig");
+    _ = @import("tfq5_moe_barrier_test.zig");
 }
 
 test {

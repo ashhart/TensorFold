@@ -142,8 +142,11 @@ pub fn modelValue(a: Allocator, id: []const u8, info: api.Info, created: i64, re
     try m.put(a, "created", try json.intValue(a, created));
     try m.put(a, "owned_by", .{ .string = "tensorfold" });
     const capabilities = try json.newObject(a);
-    inline for (@typeInfo(api.Info.Capability).@"enum".field_names) |name|
-        try capabilities.put(a, name, .{ .bool = info.capability(@field(api.Info.Capability, name)) });
+    inline for (@typeInfo(api.Info.Capability).@"enum".field_names) |name| {
+        const enabled = info.capability(@field(api.Info.Capability, name));
+        if (!std.mem.eql(u8, name, "prefill_anchor") or enabled)
+            try capabilities.put(a, name, .{ .bool = enabled });
+    }
     try m.put(a, "capabilities", .{ .object = capabilities });
     const window = info.reported_context_window orelse info.context_window;
     if (window > 0) {

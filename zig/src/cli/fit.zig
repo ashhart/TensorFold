@@ -6,6 +6,8 @@ const fit_contract = core.fit_contract;
 const fit_receipt = core.fit_receipt;
 const fit_checkpoint = core.fit_checkpoint;
 
+pub const runtime = @import("fit_runtime.zig");
+
 pub const usage = "       tensorfold fit MODEL [--json] [--context N] [--parallel N|auto] [--prompt-cache-gib GIB] [--kv-cache bf16|fp8]\n";
 
 pub const Parsed = struct { model: []const u8, json: bool = false, flags: fit_request.Flags = .{} };
@@ -45,7 +47,7 @@ pub const Source = struct {
     measure: *const fn (ctx: *const anyopaque, a: std.mem.Allocator, io: std.Io) anyerror!fit_contract.Measured,
 };
 
-/// The receipt for `dir` under `flags`: metadata read, one measurement, one decision; nothing loads or uploads.
+/// One receipt from metadata, native family validation and a measurement; no model engine or device weights.
 pub fn receipt(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: fit_request.Flags, source: Source) !fit_receipt.Receipt {
     var identity: fit_receipt.Identity = .{ .checkpoint = @splat(0), .format = "", .family = "", .backend = "", .architecture = "" };
     const request = fit_request.fromFlags(flags) catch |e| return stopped(identity, .{}, .usage, flagProblem(e));
@@ -117,4 +119,5 @@ pub fn serveContext(r: fit_receipt.Receipt) ?i64 {
 
 test {
     _ = @import("fit_test.zig");
+    _ = runtime;
 }

@@ -66,6 +66,8 @@ pub const Kernels = struct {
     exl3: ?(if (@hasDecl(@import("core"), "exl3_projection")) @import("exl3.zig").Gpu else void) = null,
     /// qk's pipelines, made at the first plain matrix's quant.
     qks: ?qk.Pipelines = null,
+    /// TF_Q27_PATH_ROWS: qk.Pipelines.single for decode dispatches; prompts keep the shared pipeline.
+    single_qk: u2 = 0,
     /// Optional --myelin hot-swap dispatch hook; null leaves static baseline execution byte-for-byte unchanged.
     myelin: ?MyelinHook = null,
     myelin_open: ?MyelinOpenHook = null,
@@ -360,6 +362,7 @@ pub const Kernels = struct {
     /// qk on a plain matrix, 128 rows a dispatch, on the producer's group sums or else the reg entry's tf_lane_sums.
     fn quantQk(k: *Kernels, e: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, y: Ref, rows: u32, sk: u32) !void {
         if (k.qks == null) k.qks = qk.Pipelines.init(k.allocator, k.device);
+        k.qks.?.single = if (k.prompt) 0 else k.single_qk;
         const own = if (xs == null) try k.laneEntry(p, sk, 0, .{ 0, 0 }, false, false, false) else null;
         return @import("quant_qk.zig").encode(&k.qks.?, e, p, x, xs, y, rows, sk, own);
     }

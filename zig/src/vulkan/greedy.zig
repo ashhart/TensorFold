@@ -14,12 +14,14 @@ const View = tensor.View;
 
 pub const Error = dispatch.Error || error{NonFinite};
 
-// finite_logits scans; argreduce_chunk/combine reduce; -DUSE_BF16 on both; scan also builds -DSUBGROUP_FOLD.
+// finite_logits scans; argreduce_chunk/combine reduce; -DUSE_BF16 on both; all three also build -DSUBGROUP_FOLD.
 pub const Shaders = struct {
     finite_logits: []align(4) const u8,
     finite_logits_sg: ?[]align(4) const u8 = null,
     argreduce_chunk: []align(4) const u8,
+    argreduce_chunk_sg: ?[]align(4) const u8 = null,
     argreduce_combine: []align(4) const u8,
+    argreduce_combine_sg: ?[]align(4) const u8 = null,
 };
 
 // Each workgroup covers 256 lanes x 16 prefetched values, matching the argreduce chunk kernel.
@@ -109,9 +111,9 @@ pub const Greedy = struct {
         const scan = scanImage(dev.v11, shaders);
         g.finite_logits = try dispatch.Pipeline.init(dev, scan, .{ .bindings = 2, .push_bytes = @sizeOf(FiniteParams), .writes = 1 << 1 });
         errdefer g.finite_logits.deinit();
-        g.chunk = try dispatch.Pipeline.init(dev, shaders.argreduce_chunk, .{ .bindings = 2, .push_bytes = greedy_push_bytes, .writes = 1 << 1 });
+        g.chunk = try dispatch.Pipeline.init(dev, chunkImage(dev.v11, shaders), .{ .bindings = 2, .push_bytes = greedy_push_bytes, .writes = 1 << 1 });
         errdefer g.chunk.deinit();
-        g.combine = try dispatch.Pipeline.init(dev, shaders.argreduce_combine, .{ .bindings = 2, .push_bytes = greedy_push_bytes, .writes = 1 << 1 });
+        g.combine = try dispatch.Pipeline.init(dev, combineImage(dev.v11, shaders), .{ .bindings = 2, .push_bytes = greedy_push_bytes, .writes = 1 << 1 });
         return g;
     }
 
@@ -192,6 +194,14 @@ pub fn scanImage(v11: c.VkPhysicalDeviceVulkan11Properties, shaders: Shaders) []
     return if (scanFolds(v11)) shaders.finite_logits_sg orelse shaders.finite_logits else shaders.finite_logits;
 }
 
+pub fn chunkImage(v11: c.VkPhysicalDeviceVulkan11Properties, shaders: Shaders) []align(4) const u8 {
+    return if (scanFolds(v11)) shaders.argreduce_chunk_sg orelse shaders.argreduce_chunk else shaders.argreduce_chunk;
+}
+
+pub fn combineImage(v11: c.VkPhysicalDeviceVulkan11Properties, shaders: Shaders) []align(4) const u8 {
+    return if (scanFolds(v11)) shaders.argreduce_combine_sg orelse shaders.argreduce_combine else shaders.argreduce_combine;
+}
+
 /// Unset or 0 keeps the tree; TF_VULKAN_FINITE_LOGITS_SG=1 admits the compute basic/arithmetic subgroup image.
 pub fn scanOptIn(raw: ?[]const u8) error{InvalidEnvironment}!bool {
     return environment.value(bool, "TF_VULKAN_FINITE_LOGITS_SG", raw, false);
@@ -201,6 +211,12 @@ pub fn scanOptIn(raw: ?[]const u8) error{InvalidEnvironment}!bool {
 pub fn scanOptInProcess() bool {
     return scanOptIn(environment.rawText("TF_VULKAN_FINITE_LOGITS_SG")) catch @panic("TF_VULKAN_FINITE_LOGITS_SG must be 0 or 1");
 }
+
+/// Unset or 0 keeps the argreduce trees; TF_VULKAN_ARGREDUCE_SG=1 admits the subgroup-folded argreduce images.
+pub const argreduceOptIn = @import("argreduce_sg.zig").enabled;
+
+/// The process's argreduce opt-in, read once per shader bundle; malformed text is refused by name.
+pub const argreduceOptInProcess = @import("argreduce_sg.zig").fromProcess;
 
 /// Only the opt-in publishes a subgroup image; scanImage retains capability and null-image fallback.
 pub fn bundleScan(sg: ?[]align(4) const u8, opt_in: bool) ?[]align(4) const u8 {

@@ -52,7 +52,7 @@ def eligible(row):
     return row.get("complete") is True and row.get("error") is None \
         and row.get("completion") in ("finished", "truncated") \
         and type(row.get("tokens")) is int and row["tokens"] > 0 \
-        and type(row.get("ttft_ms")) in (int, float) and row["ttft_ms"] >= 0
+        and type(row.get("ttft_ms")) in (int, float) and math.isfinite(row["ttft_ms"]) and row["ttft_ms"] >= 0
 
 
 def passes(row, limits):
@@ -63,7 +63,7 @@ def passes(row, limits):
 
 
 def summarize(rows, elapsed, limits, interrupted=False):
-    if not math.isfinite(elapsed) or elapsed <= 0:
+    if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed <= 0:
         raise ValueError("elapsed workload time must be positive")
     succeeded = [row for row in rows if eligible(row)]
     qualified = [row for row in rows if passes(row, limits)]

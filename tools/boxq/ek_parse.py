@@ -158,7 +158,8 @@ def gate(rows: list[dict], specs: list[dict] | None = None, prompts: dict | None
             bad = ids is None or ek_prompts.digest(ids + left["token_ids"][:offset]) != right.get("prompt_sha256")
         elif not bad:
             bad = left.get("prompt_sha256") != right.get("prompt_sha256")
-        diff = first_difference(left["token_ids"][offset:], right["token_ids"])
+        left_ids, right_ids = left.get("token_ids"), right.get("token_ids")
+        diff = first_difference(left_ids[offset:], right_ids) if isinstance(left_ids, list) and isinstance(right_ids, list) else None
         out[-1].update(status="error" if bad else "equal" if diff is None else "differs", first_difference=diff)
     return out
 

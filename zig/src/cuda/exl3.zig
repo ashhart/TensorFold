@@ -578,7 +578,9 @@ test "candidate selection refuses layouts it cannot represent" {
 }
 
 pub const block = @import("exl3_block.zig");
+pub const proj_group = @import("exl3_group.zig");
 
 test {
+    _ = proj_group;
     _ = @import("exl3_dense_test.zig");
 }

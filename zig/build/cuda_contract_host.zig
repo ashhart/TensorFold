@@ -3,6 +3,15 @@ const std = @import("std");
 
 /// Each contract reference joins test-cuda-host and its own step; none needs a GPU.
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
+    const grouped = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/contract_tfq5_grouped.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+    }) }));
+    b.step("test-tfq5-grouped-contract-host", "TFQ5 native BF16 contract hooks, rate coverage and input bytes").dependOn(&grouped.step);
+    step.dependOn(&grouped.step);
     @import("qmmf_exact_host.zig").steps(b, cuda, mods.core, step);
     const mhc = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/cuda/mhc_ref.zig"),
@@ -124,6 +133,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     }) }));
     b.step("test-tfq3-mma-contract-host", "TFQ3 MMA MoE contract decode, plans, intervals and stress sums without a GPU").dependOn(&tfq3_mma.step);
     step.dependOn(&tfq3_mma.step);
+    step.dependOn(@import("tfq3_grouped_cuda_host.zig").step(b, host, cuda, mods.core));
     const reference_step = b.step("test-cuda-reference", "CUDA's FP64 comparison with CPU-only readback (no GPU)");
     const projection_step = b.step("test-cuda-projection-fixture", "Projection fixture dispatch controls with CPU-only CUDA calls");
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {

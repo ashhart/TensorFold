@@ -214,3 +214,35 @@ test "assembleMlaKvBFromMlx refuses malformed scale and weight shapes" {
 test {
     _ = @import("weights_mla_test.zig");
 }
+
+test "shouldImportZeroCopyShards skips Intel UMA unless force_zero_copy" {
+    const gpu = @import("gpu.zig");
+    const weights_load = @import("weights_load.zig");
+    const intel_uma = gpu.DeviceCaps{
+        .vendor_id = 0x8086,
+        .is_uma = true,
+        .has_ext_host_mem = true,
+    };
+    const amd_uma = gpu.DeviceCaps{
+        .vendor_id = gpu.amd_vendor_id,
+        .is_uma = true,
+        .has_ext_host_mem = true,
+    };
+    const discrete_amd = gpu.DeviceCaps{
+        .vendor_id = gpu.amd_vendor_id,
+        .is_uma = false,
+        .has_ext_host_mem = true,
+    };
+    const no_host_mem = gpu.DeviceCaps{
+        .vendor_id = gpu.amd_vendor_id,
+        .is_uma = true,
+        .has_ext_host_mem = false,
+    };
+
+    try std.testing.expect(!weights_load.shouldImportZeroCopyShards(false, intel_uma));
+    try std.testing.expect(weights_load.shouldImportZeroCopyShards(true, intel_uma));
+    try std.testing.expect(weights_load.shouldImportZeroCopyShards(false, amd_uma));
+    try std.testing.expect(weights_load.shouldImportZeroCopyShards(true, amd_uma));
+    try std.testing.expect(!weights_load.shouldImportZeroCopyShards(false, discrete_amd));
+    try std.testing.expect(!weights_load.shouldImportZeroCopyShards(false, no_host_mem));
+}

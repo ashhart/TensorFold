@@ -24,7 +24,9 @@ pub const dflashCachePath = drafter_cache.dflashCachePath;
 pub const loadParamU32 = drafter_spv.loadParamU32;
 pub const loadParamF32 = drafter_spv.loadParamF32;
 pub const emitWave32Sum = drafter_spv.emitWave32Sum;
+pub const WgSumOptions = drafter_spv.WgSumOptions;
 pub const emitWgSum = drafter_spv.emitWgSum;
+pub const emitWgSumWithOptions = drafter_spv.emitWgSumWithOptions;
 pub const emitWgMax = drafter_spv.emitWgMax;
 pub const buildDflashBf16ToF32 = drafter_spv.buildDflashBf16ToF32;
 pub const DFlashConfig = drafter_config.DFlashConfig;
@@ -314,7 +316,12 @@ pub const DFlashDrafter = struct {
     cand_proj: [max_block_size * 256]f32 = @splat(0.0),
     last_draft_ms: f64 = 0.0,
 
-    pub const init = @import("drafter_init.zig").init;
+    pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, target: *Model, drafter_dir: []const u8) !DFlashDrafter {
+        var d = try @import("drafter_init.zig").init(a, ctx, target, drafter_dir);
+        errdefer d.deinit();
+        try drafter_kernels.checkGeometry(d.c, d.has_dyn_conv);
+        return d;
+    }
 
     pub fn deinit(self: *DFlashDrafter) void {
         self.ctx.waitIdle() catch {};

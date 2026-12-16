@@ -315,6 +315,10 @@ pub fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
     const b = self(ptr);
     b.gpu_ring.drain() catch {};
     if (b.slotOf(s)) |slot| {
+        if (b.runner.path_b) |p| if (p.audit != null) {
+            b.settle() catch |err| std.log.err("Bsettle failed {s}", .{@errorName(err)});
+            b.runner.auditSlot(slot) catch |err| std.log.err("Bstate failed {s}", .{@errorName(err)});
+        };
         b.features_state.clearSlot(slot);
         dropFirstRow(b, slot);
     }

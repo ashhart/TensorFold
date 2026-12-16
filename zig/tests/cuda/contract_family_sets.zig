@@ -140,7 +140,7 @@ pub const Sets = struct {
         grouped.* = Grouped.init(gpu, s, affine4);
         errdefer grouped.deinit();
         try grouped.append(cap, a, list);
-        const flashnext = try @import("contract_flashnext_more.zig").Set.init(gpu, s, a, list);
+        const flashnext = try @import("contract_flashnext_more.zig").Set.init(gpu, s, a, list, controls);
         errdefer flashnext.deinit();
         const flashnext_dflash2 = try @import("contract_flashnext_dflash2.zig").Set.init(gpu, s, controls, a, list);
         errdefer flashnext_dflash2.deinit();

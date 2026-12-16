@@ -1,4 +1,4 @@
-//! Regression tests for the checkpoint audit findings CKPT-1 to CKPT-3; each fails without its fix.
+//! Regression tests for checkpoint audit findings (CKPT-1 to CKPT-3, config.json nesting); each fails without its fix.
 const std = @import("std");
 const testing = std.testing;
 const ckpt_id = @import("checkpoint_identity.zig");
@@ -78,6 +78,37 @@ test "CKPT-1: without model.safetensors or an index, only the numbered shards ar
     const names = try ckpt_id.shardNames(arena.allocator(), io, dir);
     try testing.expectEqual(@as(usize, 2), names.len);
     try testing.expectEqualStrings("model-00002-of-00002.safetensors", names[1]);
+}
+
+/// A config.json whose extra key holds `depth` arrays, each inside the last, beside one shard.
+fn writeNestedConfig(dir: std.Io.Dir, io: std.Io, depth: usize) !void {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "{\"model_type\":\"llama\",\"nested\":");
+    try text.appendNTimes(testing.allocator, '[', depth);
+    try text.appendNTimes(testing.allocator, ']', depth);
+    try text.append(testing.allocator, '}');
+    try dir.writeFile(io, .{ .sub_path = "config.json", .data = text.items });
+    try writeMinimalSafetensors(dir, io, "model.safetensors", "AAAA");
+}
+
+fn refusesNestedConfig(dir: []const u8) !void {
+    try testing.expectError(error.BadConfig, ckpt_id.identity(testing.allocator, testing.io, dir));
+}
+
+test "checkpoint_identity refuses a config.json nested past 64 levels instead of walking it off the stack" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fs.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer testing.allocator.free(dir);
+    try writeNestedConfig(tmp.dir, io, 200_000);
+    // in a child: a walk without a depth bound overruns the stack there, and only this test fails
+    try testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(refusesNestedConfig, .{dir}));
+    try writeNestedConfig(tmp.dir, io, 65);
+    try refusesNestedConfig(dir);
+    try writeNestedConfig(tmp.dir, io, 64);
+    _ = try ckpt_id.identity(testing.allocator, io, dir);
 }
 
 const Dfloat11 = dfloat11.Config;

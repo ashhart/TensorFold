@@ -3,6 +3,7 @@ const cfg_mod = @import("config.zig");
 
 pub const config = cfg_mod;
 pub const cache = @import("hip/cache.zig");
+pub const kv_pages = @import("hip/kv_pages.zig");
 pub const gdn_replay = @import("hip/gdn_replay.zig");
 pub const forward = @import("hip/forward.zig");
 pub const mixers = @import("hip/mixers.zig");

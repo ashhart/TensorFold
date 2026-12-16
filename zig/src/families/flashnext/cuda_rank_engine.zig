@@ -8,6 +8,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const prompt = @import("cuda_prompt.zig").NS(S);
         const snaps = @import("cuda_snap.zig").NS(S);
         const wire = @import("cuda_rank_wire.zig");
+        const group = @import("cuda_rank_group.zig");
         const Collective = @import("cuda_collective.zig").NS(S).Collective;
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
@@ -26,14 +27,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             image_tokens: u64 = 0,
             max_images: u64 = 0,
             dense_split: u64 = 0,
+            world: u64 = 2,
         };
 
         fn fileHash(io: std.Io, path: []const u8) ![32]u8 {
             return @import("sys").file_identity.hash(io, path, std.math.maxInt(u64));
         }
 
-        /// The checkpoint's bytes as both ranks see them: the pinned digest.
+        /// The checkpoint's bytes as every rank sees them: the pinned digest.
         pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, context: usize, chunk: usize) !Identity {
+            return identityWorld(a, io, dir, context, chunk, 2);
+        }
+
+        /// The checkpoint's bytes and execution settings bound to `world` ranks (2 or 4).
+        pub fn identityWorld(a: std.mem.Allocator, io: std.Io, dir: []const u8, context: usize, chunk: usize, world: usize) !Identity {
             var checkpoint: [32]u8 = undefined;
             const env = @import("sys").environment;
             const digest = try env.path("TENSORFOLD_CHECKPOINT_SHA256", (env.Process{}).get("TENSORFOLD_CHECKPOINT_SHA256"));
@@ -47,7 +54,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer a.free(index);
             const program = try std.process.executablePathAlloc(io, a);
             defer a.free(program);
-            return .{ .config = try fileHash(io, config), .index = try fileHash(io, index), .program = try fileHash(io, program), .checkpoint = checkpoint, .context = context, .chunk = chunk, .decode_graph = @intFromBool(@import("cuda_round_graph.zig").NS(S).enabled()), .head_sharded = @intFromBool(try @import("cuda_head.zig").enabled()), .dense_split = @intFromBool(try @import("cuda_dense_split.zig").NS(S).appliesDir(a, io, dir, 2)) };
+            return .{ .config = try fileHash(io, config), .index = try fileHash(io, index), .program = try fileHash(io, program), .checkpoint = checkpoint, .context = context, .chunk = chunk, .decode_graph = @intFromBool(@import("cuda_round_graph.zig").NS(S).enabled()), .head_sharded = @intFromBool(try @import("cuda_head.zig").enabled()), .dense_split = @intFromBool(try @import("cuda_dense_split.zig").NS(S).appliesDir(a, io, dir, world)), .world = world };
         }
 
         /// How long a rank waits for its peer: a minute, or 30 while hashing.
@@ -58,9 +65,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub const Session = struct {
             gpa: std.mem.Allocator,
+            world: usize = 2,
             rank: usize,
             benchmark_group: ?[]const u8 = null,
             link: wire.Link,
+            extra_links: [wire.max_peers - 1]wire.Link = @splat(wire.Link.invalid),
+            extra_count: usize = 0,
             collective: Collective,
             engine: *prompt.Engine = undefined,
             next: u64 = 1,
@@ -72,42 +82,39 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             stopped: bool = false,
             available: std.atomic.Value(bool) = .init(true),
 
-            /// `wait_ms` bounds the link and the hello.
+            /// `wait_ms` bounds the link and the hello (two-rank wrapper).
             pub fn init(a: std.mem.Allocator, io: std.Io, host: []const u8, port: u16, rank: usize, mine: Identity, wait_ms: u64) !*Session {
-                if (rank > 1) return error.BadRank;
+                return initWorld(a, io, host, port, 2, rank, mine, wait_ms);
+            }
+
+            /// Multi-rank (TP=2 or TP=4) session startup; `wait_ms` bounds authentication and hello exchange.
+            pub fn initWorld(a: std.mem.Allocator, io: std.Io, host: []const u8, port: u16, world: usize, rank: usize, mine: Identity, wait_ms: u64) !*Session {
+                if ((world != 2 and world != 4) or rank >= world or mine.world != world) return error.BadRank;
                 const s = try a.create(Session);
                 errdefer a.destroy(s);
-                if (wait_ms > 60_000) std.log.info("flashnext: rank {d} waits up to {d} min for rank {d} and its checkpoint digest", .{ rank, wait_ms / 60_000, 1 - rank });
+                if (wait_ms > 60_000) std.log.info("flashnext: rank {d}/{d} waits up to {d} min for peers and checkpoint digests", .{ rank, world, wait_ms / 60_000 });
                 const secret = @import("sys").rank_auth.Secret.fromEnv() catch |e| {
                     std.log.err("flashnext: {s}", .{@import("sys").rank_auth.explain(e) orelse @errorName(e)});
                     return error.RankSecret;
                 };
-                const link = try wire.Link.open(io, host, port, rank, wait_ms, &secret);
-                errdefer link.close();
-                const until = wire.deadline(wait_ms);
-                var peer: Identity = undefined;
-                const hello: wire.Header = .{ .kind = .hello, .arg = rank, .bytes = @sizeOf(Identity) };
-                if (rank == 0) {
-                    try link.sendHeader(hello, until);
-                    try link.send(std.mem.asBytes(&mine), until);
-                    const h = try link.receiveHeader(until);
-                    if (h.kind != .hello or h.sequence != 0 or h.arg != 1 or h.bytes != @sizeOf(Identity) or h.flags != 0 or h.object != 0) return error.RankIdentity;
-                    try link.receive(std.mem.asBytes(&peer), until);
-                } else {
-                    const h = try link.receiveHeader(until);
-                    if (h.kind != .hello or h.sequence != 0 or h.arg != 0 or h.bytes != @sizeOf(Identity) or h.flags != 0 or h.object != 0) return error.RankIdentity;
-                    try link.receive(std.mem.asBytes(&peer), until);
-                    try link.sendHeader(hello, until);
-                    try link.send(std.mem.asBytes(&mine), until);
-                }
-                if (!sameIdentity(mine, peer)) return error.RankIdentity;
-                s.* = .{ .gpa = a, .rank = rank, .link = link, .collective = try Collective.init(link, rank, 30_000), .drafting = mine.mtp == 1 };
+                const peers = try wire.Peers.openWorld(io, host, port, world, rank, wait_ms, &secret);
+                errdefer peers.closeAll();
+                try group.exchangeHello(Identity, peers, world, rank, mine, wire.deadline(wait_ms));
+                s.* = .{ .gpa = a, .world = world, .rank = rank, .link = peers.fds[0], .extra_count = peers.len - 1, .collective = try Collective.initWorld(peers, world, rank, 30_000), .drafting = mine.mtp == 1 };
+                for (0..s.extra_count) |i| s.extra_links[i] = peers.fds[i + 1];
                 return s;
+            }
+
+            fn peerBuf(s: *const Session, out: *[wire.max_peers]wire.Link) []const wire.Link {
+                out[0] = s.link;
+                for (0..s.extra_count) |i| out[i + 1] = s.extra_links[i];
+                return out[0 .. 1 + s.extra_count];
             }
 
             pub fn healthy(s: *const Session) bool {
                 if (!s.available.load(.acquire)) return false;
-                s.link.checkPeer() catch return false;
+                var buf: [wire.max_peers]wire.Link = undefined;
+                for (s.peerBuf(&buf)) |l| l.checkPeer() catch return false;
                 return true;
             }
 
@@ -115,7 +122,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.stopped = true;
                 s.available.store(false, .release);
                 s.collective.abort();
-                _ = std.c.shutdown(s.link.fd, std.posix.SHUT.RDWR);
+                var buf: [wire.max_peers]wire.Link = undefined;
+                for (s.peerBuf(&buf)) |l| if (l.isValid()) {
+                    _ = std.c.shutdown(l.fd, std.posix.SHUT.RDWR);
+                };
             }
 
             pub fn deinit(s: *Session) void {
@@ -137,30 +147,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var si = s.saved.valueIterator();
                 while (si.next()) |saved| snaps.drop(s.gpa, s.engine.stream.*, saved.*);
                 s.saved.deinit(s.gpa);
-                s.link.close();
+                var buf: [wire.max_peers]wire.Link = undefined;
+                for (s.peerBuf(&buf)) |l| if (l.isValid()) l.close();
                 s.gpa.destroy(s);
             }
 
             /// Every rank's host budgets the same number of streams and cache bytes, using the least local room.
             pub fn room(s: *Session, local: u64) !u64 {
-                const until = wire.deadline(600_000);
                 errdefer s.poison();
-                const mine: wire.Header = .{ .kind = .ready, .arg = local };
-                const peer = if (s.rank == 0) peer: {
-                    try s.link.sendHeader(mine, until);
-                    break :peer try s.link.receiveHeader(until);
-                } else peer: {
-                    const h = try s.link.receiveHeader(until);
-                    try s.link.sendHeader(mine, until);
-                    break :peer h;
-                };
-                if (peer.kind != .ready or peer.sequence != 0 or peer.object != 0 or peer.bytes != 0 or peer.flags != 0) return error.BadRankFrame;
-                return @min(local, peer.arg);
+                var buf: [wire.max_peers]wire.Link = undefined;
+                return group.exchangeRoom(s.peerBuf(&buf), s.world, s.rank, local, wire.deadline(600_000));
             }
 
             /// The first collective once the peer has loaded: the load-ready exchange.
             pub fn afterLoad(s: *Session, io: std.Io, ctx: *const cuda.Context, stream: cuda.Stream) !void {
                 _ = try s.room(std.math.maxInt(u64));
+                const comm = try s.collective.benchmarkShape();
+                if (comm.rank != s.rank) return error.BadRank;
+                _ = try cuda.peer_fabric_nccl.verify(ctx.d, &s.collective.lib, s.collective.comm, comm.rank, comm.world);
                 s.benchmark_group = try @import("core").benchmark_group.cuda(s.gpa, io, ctx, &s.collective, stream);
                 const cap = try @import("cuda_collective.zig").NS(S).roceBytes((@import("sys").environment.Process{}).get("TF_ROCE_MAX_KB"));
                 try s.collective.openRoce(s.gpa, io, ctx.d, stream, cap);
@@ -173,18 +177,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var h = input;
                 h.sequence = s.next;
                 s.next = std.math.add(u64, s.next, 1) catch return error.BadRankFrame;
-                const until = wire.deadline(30_000);
-                try s.link.sendHeader(h, until);
-                try s.link.send(payload, until);
+                var buf: [wire.max_peers]wire.Link = undefined;
+                try group.sendCommand(s.peerBuf(&buf), h, payload, wire.deadline(30_000));
                 return h;
             }
 
             pub fn ack(s: *Session, sent: wire.Header) !void {
                 errdefer s.poison();
-                const h = try s.link.receiveHeader(wire.deadline(30_000));
-                if (h.kind != .ack or h.sequence != sent.sequence or h.object != sent.object or h.bytes != 0 or h.arg != 0) return error.BadRankFrame;
-                if (h.flags == 1) return error.OutOfDeviceMemory;
-                if (h.flags != 0) return error.RemoteRank;
+                var buf: [wire.max_peers]wire.Link = undefined;
+                try group.receiveAcks(s.peerBuf(&buf), sent, wire.deadline(30_000));
             }
 
             pub fn create(s: *Session, cap: usize) !prompt.Seq {
@@ -305,7 +306,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub fn follow(s: *Session, comptime Tri: type, tri: Tri, logits: u64) !void {
-                if (s.rank != 1) return error.BadRank;
+                if (s.rank == 0 or s.rank >= s.world) return error.BadRank;
                 errdefer s.poison();
                 const payload = try s.gpa.alloc(u8, wire.max_payload);
                 defer s.gpa.free(payload);

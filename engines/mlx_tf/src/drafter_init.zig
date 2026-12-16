@@ -36,8 +36,15 @@ const deinit = owner_mod.Drafter.deinit;
 const max_ctx_batch = owner_mod.Drafter.max_ctx_batch;
 const sums_stride = owner_mod.Drafter.sums_stride;
 
+/// The drafter taps a `hidden`-wide target and copies its packed qk4 head rows up to `span1_end` by raw pointer.
+pub fn checkTargetGeometry(hidden_size: usize, head_n: usize, head_k: usize) error{UnsupportedDFlashTarget}!void {
+    if (hidden_size != hidden or head_k != hidden or head_n < span1_end) return error.UnsupportedDFlashTarget;
+}
+
 pub const Methods = struct {
     pub fn init(a: std.mem.Allocator, ctx: *mtl.Context, target: *Model, drafter_dir: []const u8) !Drafter {
+        if (target.w.lm_head != .qk4) return error.UnsupportedDFlashLmHead;
+        try checkTargetGeometry(target.c.hidden_size, target.w.lm_head.qk4.n, target.w.lm_head.qk4.k);
         var ckpt = try st.Checkpoint.openDir(a, drafter_dir);
         defer ckpt.close();
 
@@ -188,7 +195,6 @@ pub const Methods = struct {
             const t1_count = (span1_end - span1_start) / w_mod.qk_nt;
             const t1_src_tile = span1_start / w_mod.qk_nt;
             const hbuf = try d.allocBuf(QkMatrix.byteSize(head_width, hidden));
-            if (target.w.lm_head != .qk4) return error.UnsupportedDFlashLmHead;
             const src_ptr = target.w.lm_head.qk4.ref.ptr;
             @memcpy(hbuf.ptr[0 .. t0_count * tile_bytes], src_ptr[0 .. t0_count * tile_bytes]);
             @memcpy(hbuf.ptr[t0_count * tile_bytes ..][0 .. t1_count * tile_bytes], src_ptr[t1_src_tile * tile_bytes ..][0 .. t1_count * tile_bytes]);
@@ -230,3 +236,13 @@ pub const Methods = struct {
         return d;
     }
 };
+
+test "DFlash drafter refuses a target whose width or packed head the trimmed head copy would overrun" {
+    try checkTargetGeometry(5120, 248320, 5120);
+    try checkTargetGeometry(5120, span1_end, 5120);
+    const bad = [_][3]usize{
+        .{ 4096, 248320, 4096 },         .{ 4096, 248320, 5120 }, .{ 5120, 248320, 4096 },
+        .{ 5120, span1_end - 32, 5120 }, .{ 5120, 151936, 5120 }, .{ 0, 0, 0 },
+    };
+    for (bad) |g| try std.testing.expectError(error.UnsupportedDFlashTarget, checkTargetGeometry(g[0], g[1], g[2]));
+}

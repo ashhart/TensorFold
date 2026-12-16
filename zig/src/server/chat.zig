@@ -72,8 +72,10 @@ pub const Input = struct {
     eos: ?[]const u32 = null,
     /// The client's own name for the grammar field (text.format, output_config.format); null on chat and completions.
     format: ?[]const u8 = null,
-    /// The encoded image bytes the request may send; chat's limits unless a route (OCR) sets its own.
-    image_bytes: images.ByteLimits = .{},
+    /// Route-specific encoded image byte override (OCR); null uses the server's configured vision limits.
+    image_bytes: ?images.ByteLimits = null,
+    /// Route-specific decoded image limit override (OCR); null uses the server's configured vision limits.
+    image_picture: ?@import("core").picture.Limits = null,
     /// With a known window, the reply may fill all the room the prompt leaves; max_tokens otherwise.
     fill_room: bool = false,
     /// ``"execution_witness": true``: the reply binds the witness, its prompt, resolved request and tokens.
@@ -494,6 +496,12 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     const id = srv.next_id.fetchAdd(1, .monotonic);
     if (srv.keepalive) |k| k.begin(); // the GPU is busy: the idle ticker holds its commits
     defer if (srv.keepalive) |k| k.end();
+    const gate = if (srv.chunks.anchor and input.prompt != null and input.workspace == null)
+        srv.suffix_gate.enter(io, &request)
+    else
+        @import("suffix_gate.zig").Decision.ordinary;
+    defer if (gate == .lead) srv.suffix_gate.leave(io);
+    if (gate == .skip) request.chunks = try srv.chunks.starts(a, request.prompt);
     const bound = if (input.execution_witness and srv.witness != null) try witness_reply.admit(srv, a, &request, stops_opt.strings) else null;
     srv.engine.submit(id, &request, .{ .ctx = &box, .event = Mailbox.onEvent }) catch |e| return switch (e) {
         error.Busy => refusals.count(srv, .engine_busy, cx.wait(wait.engine_busy, "the engine is busy; retry shortly", .{})),

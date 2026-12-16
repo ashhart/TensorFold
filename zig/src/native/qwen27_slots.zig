@@ -72,9 +72,9 @@ pub fn closing(b: *Metal, s: *const lanes.Stream) void {
     if (b.image_fill == s) b.image_fill = null;
 }
 
-/// With TF_Q27_PROFILE on, the target's passes since `before` count whole toward `s`'s reply (`gpu_seconds`).
+/// The target's passes since `before` count whole toward `s`'s reply (`gpu_seconds`).
 pub fn charge(b: *const Metal, s: *lanes.Stream, before: f64) void {
-    if (b.runner.trace != null) s.chargeGpu(b.runner.gpu_seconds - before);
+    s.chargeGpu(b.runner.gpu_seconds - before);
 }
 
 /// The pass's next chunk, its drafter's absorb before its marks; true once the prompt is in. `_: u32` keeps its grid.

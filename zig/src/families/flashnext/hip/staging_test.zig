@@ -99,6 +99,7 @@ fn promptOnce(bytes: []u8, sync_fails: bool, upload_fails: bool) !void {
     var c: @import("cache.zig").Caches = undefined;
     c.len = 0;
     c.history = .{ 99, 99 };
+    c.paged = null;
     Fake.fail_sync = sync_fails;
     Fake.fail_upload = upload_fails;
     Fake.syncs = 0;

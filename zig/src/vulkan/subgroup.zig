@@ -29,6 +29,12 @@ test "lanes32 admits a pinned or fixed-width 32-lane subgroup only" {
     // A variable-width device the pipeline can pin to 32 admits even when the driver default is narrower.
     try std.testing.expect(lanes32(features, v11, v13, .{ 32, 1, 1 }));
     try std.testing.expect(lanes32(features, v11, v13, .{ 256, 1, 1 }));
+    // The PLE gate's 512 pins only while 16 subgroups fit a workgroup; with 15 this device runs it SIMD16.
+    try std.testing.expect(lanes32(features, v11, v13, .{ 512, 1, 1 }));
+    v13.maxComputeWorkgroupSubgroups = 15;
+    try std.testing.expect(!lanes32(features, v11, v13, .{ 512, 1, 1 }));
+    try std.testing.expect(lanes32(features, v11, v13, .{ 256, 1, 1 }));
+    v13.maxComputeWorkgroupSubgroups = 32;
     // When pinning is unavailable the same device would schedule SIMD16/8.
     try std.testing.expect(!lanes32(.{ .subgroup_size_control = true }, v11, v13, .{ 32, 1, 1 }));
     v13.requiredSubgroupSizeStages = 0;

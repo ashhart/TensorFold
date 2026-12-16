@@ -67,7 +67,7 @@ pub const Stamps = struct {
     }
 };
 fn ticks() u64 {
-    return @import("sys").c.mach_absolute_time();
+    return @import("sys").machAbsoluteTime();
 }
 /// The frame's GPU span: its first command buffer's start to its last one's end.
 fn span(f: *const Frame) [2]f64 {

@@ -29,6 +29,7 @@ pub const State = struct {
     predictors: []Predictor = &.{},
     seen: []u64 = &.{},
     depth_rounds: u64 = 0,
+    adjusted: u64 = 0, // TF_ADAPTIVE_DEPTH's forecasts in place of the fixed-rate step (#8034's adjusted_estimates)
     reprobe: @import("shared_reprobe.zig").Track = .{},
 
     pub fn deinit(st: *State, gpa: Allocator) void {
@@ -63,6 +64,7 @@ pub const Who = struct {
     lone: bool = false, // a lone round priced from the stream's own times (lone_costs), whatever plain_guard says
     ctx_bucket: u8 = 0,
     ctx_pos: ?u64 = null,
+    first_costs: ?*const Table = null,
 };
 
 /// Whether a copied continuation is ahead of a stream (the round loop proposes; Python `_copy_proposal`).
@@ -153,9 +155,8 @@ pub const Rule = struct {
             const at: usize = @intCast(j);
             if (at < st.predictors.len) {
                 p[at] = st.predictors[at].observe(hit, r.k.depth_rate);
-            } else {
-                p[at] += r.k.depth_rate * (hit - p[at]);
-            }
+                st.adjusted += 1;
+            } else p[at] += r.k.depth_rate * (hit - p[at]);
             if (at < st.seen.len) st.seen[at] = st.depth_rounds;
         }
     }
@@ -204,7 +205,9 @@ pub const Rule = struct {
             } else if (w.sampled) r.round_ms_ctx.nearestGet(r.round_ms, w.ctx_bucket, drafts) else r.greedy_ms_ctx.nearestGet(r.greedy_ms, w.ctx_bucket, drafts);
             return ctx.estimateCtx(table.*, fallback, r.family_costs, drafts, r);
         };
-        const forward = r.family_costs.get(drafts + 1) orelse return null;
+        const first = if (who) |w| w.first_costs else null;
+        const opening = if (drafts > 0 and first != null) first.?.get(drafts + 1) else null;
+        const forward = opening orelse r.family_costs.get(drafts + 1) orelse return null;
         var modeled = forward + r.draftHeadMs(drafts);
         if (r.plain_guard) {
             // untimed: its model plus the least time a row of a timed round took beyond its model
@@ -543,7 +546,17 @@ pub const Rule = struct {
         return r.headCost(depths, r.batched_heads and pricedBatched());
     }
 
+    /// The depths a round's head cost is read from: a timed fixed block's resolved holds, else the budgets as before.
+    pub fn heldDepths(r: *const Rule, asked: []const i64, held: []const i64) []const i64 {
+        return if (r.k.fixed_draft_block and r.k.hold_costs.len > 0) held else asked;
+    }
+
     fn headCost(r: *const Rule, depths: []const i64, batched: bool) f64 {
+        if (r.k.fixed_draft_block and r.k.hold_costs.len > 0) { // a whole block a holding stream, as timed
+            var holds: usize = 0;
+            for (depths) |d| holds += @intFromBool(d > 0);
+            return if (holds == 0) 0 else hold_price.holdMs(r.k.hold_costs, holds, r.most_drafts);
+        }
         var steps: i64 = 0;
         for (depths) |d| steps = if (batched) @max(steps, d) else steps + d;
         return r.sharedStepMs() * @as(f64, @floatFromInt(steps));
@@ -583,8 +596,5 @@ test {
     _ = @import("shared_price_modes_test.zig");
     _ = @import("shared_hold_pass_test.zig");
     _ = @import("shared_reprobe.zig");
-}
-
-test {
     _ = @import("shared_step_test.zig");
 }

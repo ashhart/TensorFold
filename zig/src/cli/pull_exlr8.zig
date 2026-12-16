@@ -9,6 +9,7 @@ const ranged = @import("pull_parts.zig");
 const single = @import("pull_file.zig");
 const runs = @import("pull_runs.zig");
 const plan = @import("pull_exlr8_plan.zig");
+const Manifest = exlr8.manifest.Manifest;
 
 pub const Options = struct { profile: []const u8, node: exlr8.node.Node, dir: []const u8 };
 
@@ -39,9 +40,12 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     const manifest_rel = try std.fmt.allocPrint(a, "manifests/exlr8-manifest-{s}.json", .{o.profile});
     var whole: std.ArrayList(single.Entry) = .empty;
     var widths: std.StringHashMapUnmanaged(u64) = .empty;
-    var has_manifest = false;
+    var selected: ?single.Entry = null;
     for (entries) |e| {
-        if (std.mem.eql(u8, e.path, manifest_rel)) has_manifest = true;
+        if (std.mem.eql(u8, e.path, manifest_rel)) {
+            selected = e;
+            continue;
+        }
         if (plan.isWidthFile(e.path)) {
             try widths.put(a, e.path, e.size);
             continue;
@@ -49,24 +53,37 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
         if (std.mem.startsWith(u8, e.path, "index-slices/") or std.mem.startsWith(u8, e.path, "assets/")) continue;
         try whole.append(a, e);
     }
-    if (!has_manifest) {
+    const entry = selected orelse {
         try err_out.print("{s}@{s}: no {s}; a node pull needs an EXLR8 release and one of its profiles\n", .{ repo, sha, manifest_rel });
         return 1;
-    }
+    };
     try out.print("[tensorfold] EXLR8 {s}, profile {s}, node {d}/{d} (halves {d}-{d} of every expert) into {s}\n", .{ repo, o.profile, o.node.rank, o.node.ranks, o.node.first(), o.node.end() - 1, o.dir });
     try out.flush();
-    const files = fetchWhole(a, io, &client, out, err_out, auth, repo, sha, o.dir, whole.items) catch |e| {
+    var manifest = fetchManifest(a, io, &client, out, auth, repo, sha, o.dir, entry) catch |e| {
+        if (e == error.HubDenied) return auth.refuse(err_out, repo);
+        try err_out.print("{s}@{s}: EXLR8 profile {s}: ", .{ repo, sha, o.profile });
+        switch (e) {
+            error.UnsupportedExlr8ManifestFormat => try err_out.writeAll("unsupported manifest format; node pull requires " ++ Manifest.format),
+            error.ManifestTooLarge => try err_out.print("manifest exceeds {d} MiB", .{Manifest.max_bytes >> 20}),
+            else => try err_out.print("cannot verify or read the manifest ({t})", .{e}),
+        }
+        try err_out.writeAll("; refusing before bulk downloads\n");
+        return 1;
+    };
+    defer manifest.deinit();
+    const bulk_files = fetchWhole(a, io, &client, out, err_out, auth, repo, sha, o.dir, whole.items) catch |e| {
         if (e == error.HubDenied) return auth.refuse(err_out, repo);
         try err_out.print("  a whole file failed ({t}); pull again to resume\n", .{e});
         return 1;
     };
-    const set_id = plan.checkPublished(a, io, o.dir, entries, manifest_rel) catch |e| {
+    const files = bulk_files + 1; // Includes the preflighted manifest.
+    const set_id = plan.checkPublished(a, io, o.dir, entries, manifest.set_id) catch |e| {
         try err_out.print("  the release's hashes do not hold together ({t}); refusing\n", .{e});
         return 1;
     };
     try out.print("  {d} whole files equal their sha256; set_id {s}\n", .{ files, set_id });
     try out.flush();
-    var p = plan.Plan.build(a, io, o.dir, manifest_rel, o.node, widths) catch |e| {
+    var p = plan.Plan.build(a, io, o.dir, &manifest, o.node, widths) catch |e| {
         try err_out.print("  planning the expert halves failed ({t})\n", .{e});
         return 1;
     };
@@ -93,6 +110,28 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     try (exlr8.node.Record{ .repo = repo, .revision = sha, .set_id = set_id, .profile = o.profile, .node = o.node, .expert_bytes = p.expert_bytes, .whole_files = files }).write(io, a, o.dir);
     try out.print("stored node {d}/{d} of {s}@{s} ({s}): every half equals its xxhash64, {d:.2} GiB of experts\n", .{ o.node.rank, o.node.ranks, repo, sha, o.profile, gib(p.expert_bytes) });
     return 0;
+}
+
+/// Verify the selected profile against the pinned tree and parse it before fetching any other file.
+fn fetchManifest(a: Allocator, io: std.Io, client: *std.http.Client, out: *std.Io.Writer, auth: Auth, repo: []const u8, sha: []const u8, dir: []const u8, entry: single.Entry) !Manifest {
+    if (!single.snapshotPathOk(entry.path)) return error.SnapshotPath;
+    if (entry.size > Manifest.max_bytes) return error.ManifestTooLarge;
+    if (entry.sha256 == null and entry.git_sha1 == null) return error.ManifestMissingHash;
+    const final = try std.fs.path.join(a, &.{ dir, entry.path });
+    if (try present(a, io, final, entry, auth)) return Manifest.load(a, io, final);
+
+    const tmp = try std.fs.path.join(a, &.{ dir, ".pull" });
+    try hub.ensureDirPath(io, tmp);
+    const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, entry.path });
+    const name = try single.downloadRetrying(a, io, client, auth, out, url, tmp, entry);
+    const staged = try std.fs.path.join(a, &.{ tmp, name });
+    const cwd = std.Io.Dir.cwd();
+    errdefer cwd.deleteFile(io, staged) catch {};
+    var manifest = try Manifest.load(a, io, staged);
+    errdefer manifest.deinit();
+    if (std.fs.path.dirname(final)) |parent| try hub.ensureDirPath(io, parent);
+    try cwd.rename(staged, cwd, final, io);
+    return manifest;
 }
 
 /// Index maps, connections and scans pass the default 256 descriptors: raise this process's own limit.

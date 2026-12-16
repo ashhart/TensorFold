@@ -3,7 +3,7 @@ const std = @import("std");
 const limits = @import("limits.zig");
 
 /// One kernel's metadata: its name (the symbol launches resolve) and its usage.
-pub const Kernel = struct { name: []const u8, usage: limits.HipUsage };
+pub const Kernel = struct { name: []const u8, usage: limits.HipUsage, agprs: u32 = 0 };
 
 pub const Error = error{ NotACodeObject, BadMetadata, OutOfMemory };
 
@@ -180,6 +180,13 @@ fn kernel(r: *Reader) Error!Kernel {
             continue;
         }
         const v = try r.next();
+        if (std.mem.eql(u8, key, ".agpr_count")) {
+            k.agprs = switch (v) {
+                .uint => |x| std.math.cast(u32, x) orelse return error.BadMetadata,
+                else => return error.BadMetadata,
+            };
+            continue;
+        }
         inline for (fields) |f| if (std.mem.eql(u8, key, f[0])) {
             @field(k.usage, f[1]) = switch (v) {
                 .uint => |x| @intCast(x),
@@ -311,4 +318,30 @@ test "a code object's metadata gives each kernel's VGPRs, SGPRs, LDS, scratch, b
     defer a.free(again);
     try std.testing.expectEqualDeep(got[1].usage, again[1].usage);
     try std.testing.expectError(error.NotACodeObject, elf("not a code object"));
+}
+
+test "CDNA code object keeps raw AGPR count separate from compiler VGPR high-water mark" {
+    const a = std.testing.allocator;
+    var p = Pack{ .a = a };
+    defer p.out.deinit(a);
+    try p.map(1);
+    try p.str("amdhsa.kernels");
+    try p.array(1);
+    try p.map(8);
+    try p.str(".name");
+    try p.str("cdna_accumulator_fixture");
+    const keys = [_][]const u8{ ".vgpr_count", ".sgpr_count", ".agpr_count", ".group_segment_fixed_size", ".private_segment_fixed_size", ".wavefront_size", ".max_flat_workgroup_size" };
+    for (keys, [_]u32{ 512, 76, 256, 8192, 0, 64, 128 }) |key, value| {
+        try p.str(key);
+        try p.uint(value);
+    }
+    const elf_bytes = try testElf(a, p.out.items);
+    defer a.free(elf_bytes);
+    const found = try kernels(a, elf_bytes);
+    defer a.free(found);
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expectEqual(@as(u32, 512), found[0].usage.vgprs);
+    try std.testing.expectEqual(@as(u32, 256), found[0].agprs);
+    try std.testing.expectEqual(@as(u32, 64), found[0].usage.wave);
+    try std.testing.expectEqual(@as(u32, 128), found[0].usage.bound);
 }

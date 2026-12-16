@@ -223,9 +223,13 @@ function redactRoomEventForPaired(event: RoomEventItem): RoomEventItem {
   return { ...event, text: '', args: undefined, path: undefined, finalBlock: isFinalBlockRoomEvent(event) || undefined }
 }
 
+// Pick paired room fields explicitly so new Room fields (like sharedMemory) stay on the host by default.
 function redactRoomForPaired(room: Room): Room {
-  return {
-    ...room,
+  const projected: Room = {
+    id: room.id,
+    projectId: room.projectId,
+    name: room.name,
+    seats: room.seats,
     rootCwd: null,
     workspaceCwd: null,
     scratchpadCwd: null,
@@ -233,9 +237,17 @@ function redactRoomForPaired(room: Room): Room {
     memory: [],
     memorySummary: '',
     problem: '',
+    state: room.state,
     events: (room.events ?? []).map(redactRoomEventForPaired),
     finalText: '',
+    createdAt: room.createdAt,
+    updatedAt: room.updatedAt,
   }
+  // optional fields keep their presence, so a projection lists exactly the keys the room has
+  const optional = ['mode', 'collaborationMode', 'deliberationEffort', 'workerBudget', 'seatHeartbeats', 'archivedAt', 'orchestratorHostId'] as const
+  const target = projected as unknown as Record<string, unknown>
+  for (const key of optional) if (key in room) target[key] = room[key]
+  return projected
 }
 
 function redactTicketForPaired(ticket: Ticket): Ticket {
@@ -304,7 +316,7 @@ export function remoteControlDoctorSnapshot(runtime: RemoteSnapshotRuntime): Rem
     appVersion: runtime.appVersion,
     headless: runtime.headless,
     counts: {
-      threads: store.threads.filter((thread) => isActive(thread) && !thread.incognito).length,
+      threads: store.threads.filter((thread) => isActive(thread) && !thread.incognito && !thread.googleLocalOnly).length,
       projects: store.projects.filter(isActive).length,
       rooms: store.rooms.filter(isActive).length,
       tickets: store.tickets.filter((ticket) => isActive(ticket) && !isPrivateTicket(ticket)).length,

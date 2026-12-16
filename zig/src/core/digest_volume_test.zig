@@ -265,6 +265,50 @@ test "digest volume: a record survives a remount that renumbers st_dev under the
     try t.expect(!(try c.get(null, false)).hit and c.calls == 3);
 }
 
+test "digest volume: source and generated records survive restart without crossing namespaces or volumes" {
+    if (!descriptor.persistent) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try Case.init(a, &tmp);
+    defer c.file.close(t.io);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "pack", .data = "other" });
+    const pack_path = try tmp.dir.realPathFileAlloc(t.io, "pack", a);
+    const pack = try tmp.dir.openFile(t.io, "pack", .{});
+    defer pack.close(t.io);
+    const generated = try cache.generatedRoot(a, c.root);
+    const roots = [_][]const u8{ c.root, generated };
+    const paths = [_][]const u8{ c.path, pack_path };
+    const files = [_]Io.File{ c.file, pack };
+    var original: [2]cache.Result = undefined;
+    for (roots, paths, &original) |root, path, *result| {
+        const before: cache.Cache = .{ .root = root, .pin = .{ .id = one } };
+        result.* = try before.get(a, t.io, path, false, Reader{ .calls = &c.calls });
+        try t.expect(!result.hit);
+    }
+    defer descriptor.renumber = 0;
+    descriptor.renumber = 17;
+    for (roots, files, original, 0..) |root, file, before, i| {
+        const restarted: cache.Cache = .{ .root = root, .pin = .{ .id = one } };
+        const hit = (try restarted.checkedFile(a, t.io, file)).?;
+        try t.expectEqual(before.value.sha256, hit.value.sha256);
+        try t.expectEqual(before.key.device + 17, hit.key.device);
+        try t.expect(hit.key.equal(try cache.Key.of(file, t.io)));
+        try t.expect(try restarted.checkedFile(a, t.io, files[1 - i]) == null);
+        const other: cache.Cache = .{ .root = root, .pin = .{ .id = two } };
+        try t.expect(try other.checkedFile(a, t.io, file) == null);
+        const unscoped: cache.Cache = .{ .root = root, .pin = .{ .id = null } };
+        try t.expect(try unscoped.checkedFile(a, t.io, file) == null);
+    }
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "file", .data = "changed" });
+    try t.expectError(error.DigestFileChanged, c.on(one).checkedFile(a, t.io, c.file));
+    const pack_cache: cache.Cache = .{ .root = generated, .pin = .{ .id = one } };
+    try t.expect((try pack_cache.checkedFile(a, t.io, pack)) != null);
+    try t.expectEqual(@as(usize, 2), c.calls);
+}
+
 test "digest volume: a failed volume probe is an error, not a file without a volume" {
     if (!descriptor.persistent) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(t.allocator);

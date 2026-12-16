@@ -43,10 +43,14 @@ const aid = () => `att_${++_seq}_${Math.random().toString(36).slice(2, 8)}`
 
 const TEXT_EXT = /\.(txt|md|markdown|mdx|csv|tsv|json|ya?ml|toml|ini|cfg|conf|xml|html?|css|scss|less|js|jsx|ts|tsx|mjs|cjs|py|rb|go|rs|java|kt|kts|c|h|cpp|cc|hpp|cs|php|sh|bash|zsh|fish|sql|swift|mm?|r|lua|pl|pm|dart|ex|exs|erl|clj|vue|svelte|astro|gradle|properties|dockerfile|env|log|diff|patch|tex|rst|org)$/i
 
+// Build files that are named rather than extended: a plain Dockerfile or Makefile has no extension for TEXT_EXT.
+const TEXT_NAME = /^(?:dockerfile|containerfile|(?:gnu)?makefile)$/i
+
 export function isTextLike(file: File): boolean {
   if (file.type.startsWith('text/')) return true
-  if (/^application\/(json|xml|x-yaml|yaml|javascript|x-sh|toml|x-toml)/i.test(file.type)) return true
-  return TEXT_EXT.test(file.name)
+  // The subtype must end after the name, or x-sh would also take binaries such as x-sharedlib (.so).
+  if (/^application\/(json|xml|x-yaml|yaml|javascript|x-sh|x-shellscript|toml|x-toml)\b/i.test(file.type)) return true
+  return TEXT_EXT.test(file.name) || TEXT_NAME.test(file.name)
 }
 
 async function readDataUrl(file: Blob): Promise<string> {

@@ -343,6 +343,7 @@ pub const State = struct {
 
     /// A Metal 4 queue on `device` with its slots and its residency set, or null where Metal 4 is missing.
     pub fn open(device: Id, timeline_rounds: u32) ?*State {
+        if (comptime !darwin) return null;
         const queue = objc.msg(?Id, device, "newMTL4CommandQueue", .{}) orelse return null;
         const q = heap.create(State) catch @panic("metal 4: out of memory");
         q.* = .{

@@ -55,11 +55,13 @@ pub const Modules = struct {
     packs: ?*const mm_mod.Packed = null, // the linears packed to 4, 6 or 8 bits (TF_GLM_DENSE_BITS, _HEAD_BITS)
     copy_rows: cuda.Function,
     put_slot: cuda.Function,
+    tfq3_grouped: bool, // TF_GLM_TFQ3_GROUPED_MOE (default off): opt-in TFQ3 grouped MoE and fused dense SwiGLU prefill
     pack_dense: cuda.Function,
     quant: quant.Kernels,
     q4: q4.Kernels,
     mla: ?cuda.mla.Mla, // `roped` (Config.rope: full GLM-5.3's 576-wide latent rows): the roped MLA image
     tfq3: ?cuda.tfq3.Kernels = null,
+    tfq3_prompt: ?cuda.tfq3.Prompt.Kernels = null,
     tfq5: ?cuda.tfq5.Kernels = null,
     tfq5_prefill: cuda.tfq5.PrefillKind = .fp16,
 
@@ -96,6 +98,7 @@ pub const Modules = struct {
         errdefer if (m.mla) |*x| x.unload();
         m.mul1 = null;
         m.tfq3 = null;
+        m.tfq3_prompt = null;
         m.tfq5 = null;
         m.tfq5_prefill = if ((try ctx.capability()) >= 89) .fp8 else .fp16;
         errdefer if (m.tfq3) |*x| x.unload();
@@ -103,7 +106,8 @@ pub const Modules = struct {
         if (with_tfq3) {
             var tk = try cuda.tfq3.Kernels.load(d);
             errdefer tk.unload();
-            try tk.reserve(512 * 16384, 64 * 34816 * 8, 64 * 8 * 2048);
+            try tk.reserve(512 * 16384, 64 * 34816 * 8, prefill_rows * 8 * 2048);
+            m.tfq3_prompt = try cuda.tfq3.Prompt.Kernels.resolve(tk.mod_moe);
             m.tfq3 = tk;
             var tk5 = try cuda.tfq5.Kernels.load(d);
             errdefer tk5.unload();
@@ -131,6 +135,11 @@ pub const Modules = struct {
         } else std.log.warn("TF_GLM_DSCORES=0: a decode window's index scores keep tf_glm_scores", .{});
         m.moe_direct = try @import("sys").environment.read(bool, "TF_GLM_MOE_DIRECT", false);
         if (m.moe_direct) std.log.info("TF_GLM_MOE_DIRECT=1: a decode window's EXL3 experts read flat picks, one slot sum", .{});
+        m.tfq3_grouped = try @import("sys").environment.read(bool, "TF_GLM_TFQ3_GROUPED_MOE", false);
+        if (m.tfq3_grouped) {
+            std.log.info("TF_GLM_TFQ3_GROUPED_MOE=1: opt-in TFQ3 grouped MoE and fused dense SwiGLU prefill", .{});
+            if (m.tfq3) |*x| try x.loadOpt(false);
+        }
         m.tiled = false;
         m.packs = null; // `m` starts undefined: the field default does not apply
         return m;
@@ -206,7 +215,7 @@ pub const Forward = struct {
         return if (f.ranks.len == 1 and !f.ranks[0].b.prefill) f.l2pf else null;
     }
     pub fn set(f: *const Forward) glue.Set {
-        return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill, .mul1 = if (f.m.mul1) |*r| r else null };
+        return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq3_grouped = f.m.tfq3_grouped, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill, .mul1 = if (f.m.mul1) |*r| r else null };
     }
     /// The layer sums' boundary (cuda_boundary.zig): every rank's fp32 partial into every gathered buffer.
     pub fn resolve(f: *const Forward, rows: usize) !void {
@@ -301,7 +310,7 @@ pub const Forward = struct {
     }
 
     pub fn moeKernels(f: *const Forward) moe.Kernels {
-        return .{ .set = f.set(), .experts = &f.m.experts, .exl3 = &f.m.exl3, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .put_slot = f.m.put_slot, .prof = f.prof, .direct = f.m.moe_direct };
+        return .{ .set = f.set(), .experts = &f.m.experts, .exl3 = &f.m.exl3, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq3_prompt = f.m.tfq3_prompt, .tfq3_grouped = f.m.tfq3_grouped, .tfq5 = if (f.m.tfq5) |*x| x else null, .put_slot = f.m.put_slot, .prof = f.prof, .direct = f.m.moe_direct };
     }
 
     pub const Site = enum { mixer, ffn };

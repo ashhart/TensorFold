@@ -14,6 +14,53 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     b.installArtifact(exe);
     const about = "GLM-5.3-Flash's products at every MLX width on synthetic weights against float64, each row's bits in every launch";
     b.step("tf-glm-rows-check", about).dependOn(&b.addInstallArtifact(exe, .{}).step);
+    const act32 = b.addExecutable(.{ .name = "tf-glm-activation32", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/glm_activation32.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "tensorfold", .module = engine },
+            .{ .name = "kernel_sources", .module = sources },
+            .{ .name = "lanes", .module = engine.import_table.get("lanes").? },
+        },
+    }) });
+    b.step("tf-glm-activation32", "Build the GLM-5.3-Flash opt-in float32 activation synthetic GPU check").dependOn(&b.addInstallArtifact(act32, .{}).step);
+    const act32_run = b.addRunArtifact(act32);
+    act32_run.has_side_effects = true;
+    b.step("test-glm-activation32", "Run GLM-5.3-Flash opt-in float32 activation config, bf16 invariance and Metal GPU checks").dependOn(&act32_run.step);
+    const api = engine.import_table.get("engine_api").?;
+    const lanes = engine.import_table.get("lanes").?;
+    const glm_host = b.createModule(.{
+        .root_source_file = b.path("zig/src/native/glm_host.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "tensorfold", .module = engine },
+            .{ .name = "engine_api", .module = api },
+        },
+    });
+    const act32_life = b.addExecutable(.{ .name = "tf-glm-activation32-lifecycle", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/glm_activation32_lifecycle.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "tensorfold", .module = engine },
+            .{ .name = "kernel_sources", .module = sources },
+            .{ .name = "lanes", .module = lanes },
+            .{ .name = "engine_api", .module = api },
+            .{ .name = "glm_host", .module = glm_host },
+        },
+    }) });
+    b.step("tf-glm-activation32-lifecycle", "Build the GLM-5.3-Flash opt-in float32 lifecycle and pressure suite").dependOn(&b.addInstallArtifact(act32_life, .{}).step);
+    const act32_life_run = b.addRunArtifact(act32_life);
+    act32_life_run.has_side_effects = true;
+    b.step("test-glm-activation32-lifecycle", "Run GLM-5.3-Flash opt-in float32 lifecycle, slots, cache, store and pressure suite").dependOn(&act32_life_run.step);
     const speed = b.addExecutable(.{ .name = "tf-glm-rows-speed", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/glm_rows_speed.zig"),
         .target = target,

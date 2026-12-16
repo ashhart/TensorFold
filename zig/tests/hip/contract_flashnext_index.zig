@@ -18,10 +18,11 @@ const idx_rule = "integer block keys ordered by fn_order bits, larger first, tie
 // shape.k is the number of complete blocks, shape.n the ratio, shape.rows the rows.
 const held = [_]c.Shape{
     .{ .rows = 1, .n = 4, .k = 512 },
-    .{ .rows = 4, .n = 2, .k = 32768 },
+    .{ .rows = 4, .n = 2, .k = 65536 },
 };
 const global = [_]c.Shape{
-    .{ .rows = 1, .n = 1, .k = 65536 },
+    // Non-multiple-of-4 stride exercises both aligned float4+tail (row 0) and unaligned !sc_aligned (row 1).
+    .{ .rows = 2, .n = 1, .k = 65539 },
     .{ .rows = 2, .n = 2, .k = 98304 },
 };
 const served = held ++ global;

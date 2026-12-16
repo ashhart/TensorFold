@@ -373,6 +373,51 @@ test "memory info sees a new allocation" {
     try std.testing.expect(after.free + len <= before.free);
 }
 
+test "VMM reserves a range, maps physical pages, flushes TLB on remap, and accounts device bytes" {
+    const vmm = @import("vmm.zig");
+    const memory = @import("memory.zig");
+    var r = try Runtime.open();
+    defer r.close();
+    var ctx = try Context.init(&r, 0);
+    defer ctx.deinit();
+    const v = vmm.Vmm.open(&r, 0) orelse return error.SkipZigTest;
+    try std.testing.expect(v.page >= vmm.page_bytes and v.page % vmm.page_bytes == 0);
+    const before = memory.usage(false).device;
+    var hs: [2]vmm.Handle = undefined;
+    try v.create(&hs);
+    defer {
+        v.release(&hs) catch unreachable;
+        std.testing.expectEqual(before, memory.usage(false).device) catch unreachable;
+    }
+    try std.testing.expectEqual(before + 2 * v.page, memory.usage(false).device);
+    const base = try v.reserve(2 * v.page);
+    defer v.free(base, 2 * v.page) catch unreachable;
+    try v.map(base, hs[0]);
+    var mapped0 = true;
+    defer if (mapped0) v.unmap(base) catch unreachable;
+    try @import("runtime.zig").check(r.api.hipMemsetD32Async(@ptrFromInt(base), 0x11223344, v.page / 4, null));
+    try ctx.synchronize();
+    var word: u32 = 0;
+    try @import("runtime.zig").check(r.api.hipMemcpyDtoH(std.mem.asBytes(&word).ptr, @ptrFromInt(base), @sizeOf(u32)));
+    try std.testing.expectEqual(@as(u32, 0x11223344), word);
+    try v.unmap(base);
+    mapped0 = false;
+    var flush = try DeviceBuffer.alloc(&r, vmm.page_bytes);
+    try flush.fill32(0);
+    flush.free();
+    try ctx.synchronize();
+    try v.map(base, hs[1]);
+    defer v.unmap(base) catch unreachable;
+    try @import("runtime.zig").check(r.api.hipMemsetD32Async(@ptrFromInt(base), 0x55667788, v.page / 4, null));
+    try ctx.synchronize();
+    try @import("runtime.zig").check(r.api.hipMemcpyDtoH(std.mem.asBytes(&word).ptr, @ptrFromInt(base), @sizeOf(u32)));
+    try std.testing.expectEqual(@as(u32, 0x55667788), word);
+    try v.map(base + v.page, hs[0]);
+    defer v.unmap(base + v.page) catch unreachable;
+    try @import("runtime.zig").check(r.api.hipMemcpyDtoH(std.mem.asBytes(&word).ptr, @ptrFromInt(base + v.page), @sizeOf(u32)));
+    try std.testing.expectEqual(@as(u32, 0x11223344), word);
+}
+
 test {
     _ = @import("engine_runtime_tests.zig");
 }

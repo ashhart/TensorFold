@@ -13,11 +13,9 @@ pub fn finish(e: *Engine, cb: mtl.CommandBuffer, enc: mtl.ComputeEncoder, spin: 
     const committed = if (boundary) |t| t.now() else 0;
     cb.commit();
     if (e.ep) |ep| ep.submit();
-    e.committed = if (builtin.os.tag.isDarwin()) platform.c.mach_absolute_time() else monotonicNs();
+    e.committed = if (builtin.os.tag.isDarwin()) platform.machAbsoluteTime() else monotonicNs();
     const waiting = if (boundary) |t| t.now() else 0;
-    if (spin) {
-        while (@backingInt(cb.status()) < @backingInt(mtl.types.CommandBufferStatus.completed)) std.atomic.spinLoopHint();
-    } else cb.wait();
+    @import("finish_wait.zig").wait(cb, spin);
     const returned = if (boundary) |t| t.now() else 0;
     e.gpu = .{ cb.gpuStart(), cb.gpuEnd() };
     if (boundary) |t| t.emit(kind.?, committed, e.gpu, returned - waiting);

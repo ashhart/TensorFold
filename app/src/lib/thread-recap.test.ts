@@ -61,4 +61,34 @@ const item = (p: Partial<TimelineItem>): TimelineItem => ({ id: Math.random().to
   ok('recap: headline skips fenced code')
 }
 
+{
+  for (const tool of ['edit_file', 'write_file', 'apply_patch', 'str_replace', 'create_file']) {
+    const recap = buildThreadRecap([
+      item({ kind: 'user', text: 'change the blocked file' }),
+      item({ kind: 'tool', tool, path: 'src/blocked.ts', state: 'denied' }),
+    ])
+    assert.deepEqual(recap.filesChanged, [], `${tool}: a denied edit is not a changed file`)
+    assert.equal(recap.turns, 1)
+    assert.doesNotMatch(recap.text, /src\/blocked\.ts/)
+    assert.doesNotMatch(recap.text, /\*\*Changed:\*\*/)
+    assert.doesNotMatch(recap.text, /changed/)
+  }
+  ok('recap: a denied edit is not reported as a completed file change')
+}
+
+{
+  const recap = buildThreadRecap([
+    item({ kind: 'user', text: 'edit two files' }),
+    item({ kind: 'tool', tool: 'edit_file', path: 'src/kept.ts', state: 'ok' }),
+    item({ kind: 'tool', tool: 'edit_file', path: 'src/kept.ts', state: 'denied' }),
+    item({ kind: 'tool', tool: 'edit_file', path: 'src/blocked.ts', state: 'denied' }),
+    item({ kind: 'tool', tool: 'write_file', path: 'src/legacy.ts' }),
+  ])
+  assert.deepEqual(recap.filesChanged, ['src/kept.ts', 'src/legacy.ts'], 'a later denial keeps an earlier successful edit')
+  assert.equal(recap.text.match(/\*\*Changed:\*\*/g)?.length, 1)
+  assert.match(recap.text, /2 files changed/)
+  assert.doesNotMatch(recap.text, /blocked\.ts/)
+  ok('recap: denials are per item; successful and state-less edits still count')
+}
+
 console.log(`  ${passed} passed`)

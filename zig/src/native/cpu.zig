@@ -17,7 +17,7 @@ pub fn chip(a: Allocator) ?[]const u8 {
         .macos => {
             var buf: [256]u8 = undefined;
             var n: usize = buf.len;
-            if (std.c.sysctlbyname("machdep.cpu.brand_string", &buf, &n, null, 0) != 0 or n == 0) return null;
+            if (@import("sys").sysctlByName("machdep.cpu.brand_string", &buf, &n, null, 0) != 0 or n == 0) return null;
             return a.dupe(u8, std.mem.trimEnd(u8, buf[0..n], "\x00\n ")) catch null;
         },
         .linux => {

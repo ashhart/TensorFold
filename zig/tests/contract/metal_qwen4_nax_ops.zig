@@ -280,9 +280,12 @@ const QsaIdxCase = struct {
 
 const GdnMode = enum { fast_split, chunk_nax, chunk_nax_bad_shapes };
 const gdn_fast_shapes = [_]spec.Shape{
+    .{ .rows = 1, .n = 256, .k = 128 },
     .{ .rows = 8, .n = 256, .k = 128 },
     .{ .rows = 16, .n = 256, .k = 128 },
 };
+/// Main's GDN fast library before the 512-thread rows=1 split: the frozen byte oracle for that path.
+const gdn_fast_main = @embedFile("baselines/qwen4_gdn_fast_main.metal.txt");
 const gdn_chunk_shapes = [_]spec.Shape{
     .{ .rows = 64, .n = 256, .k = 128 },
 };
@@ -293,6 +296,7 @@ const GdnNaxCase = struct {
     mode: GdnMode,
     kernels: family.metal_gdn.Kernels(mtl),
     bad_recur: ?mtl.Pipeline = null,
+    frozen: ?[2]mtl.Pipeline = null, // main's rows=1 split and norm gate, fast_split only
     shape: spec.Shape = gdn_fast_shapes[0],
     views: [10]family.metal_gdn.Kernels(mtl).View = undefined,
     arena: ?std.heap.ArenaAllocator = null,
@@ -301,6 +305,7 @@ const GdnNaxCase = struct {
     fn deinit(c: *GdnNaxCase) void {
         if (c.arena) |*ar| ar.deinit();
         if (c.bad_recur) |p| p.deinit();
+        if (c.frozen) |f| for (f) |p| p.deinit();
         c.kernels.deinit();
         c.rig.deinit();
     }
@@ -340,6 +345,46 @@ const GdnNaxCase = struct {
             try c.kernels.encodeLastOnly(pass.e, p, c.views, true);
         }
         try c.rig.finish(pass);
+        if (c.frozen) |old| if (c.shape.rows == 1) try c.sameAsMain(old);
+    }
+
+    /// The rows=1 split's output, conv state and recurrent state equal main's 256-thread split byte for byte.
+    fn sameAsMain(c: *GdnNaxCase, old: [2]mtl.Pipeline) !void {
+        var main = c.views;
+        for (7..10) |i| {
+            const ref = try c.rig.scratch(c.views[i].len);
+            main[i] = .{ .buffer = ref.buf, .offset = ref.off, .len = c.views[i].len };
+        }
+        try c.runMain(old, main);
+        for (7..10) |i| if (!std.mem.eql(u8, viewBytes(c.views[i]), viewBytes(main[i]))) return error.Qwen4GdnR1NotMainBytes;
+        const state = try c.rig.scratch(c.views[2].len); // planted control: private state, outside the input transcript
+        @memcpy(c.rig.bytes(state, c.views[2].len), viewBytes(c.views[2]));
+        c.rig.bytes(state, c.views[2].len)[3] ^= 0x40;
+        main[2] = .{ .buffer = state.buf, .offset = state.off, .len = c.views[2].len };
+        try c.runMain(old, main);
+        if (std.mem.eql(u8, viewBytes(c.views[9]), viewBytes(main[9]))) return error.Qwen4GdnR1ControlBlind;
+    }
+
+    /// Main's rows=1 encoding: the split at 256 threads, then the norm gate, on the views encodeLastOnly binds.
+    fn runMain(c: *GdnNaxCase, old: [2]mtl.Pipeline, v: [10]family.metal_gdn.Kernels(mtl).View) !void {
+        const args: family.metal_gdn.FastArgs = .{ .nk = 1, .nv = 2, .rows = 1, .is_sigmoid = 0, .norm_round = 1, .conv_round = 0, .eps = 1e-6, .last_only = 1, .state_stride = 0 };
+        const pass = c.rig.begin();
+        pass.e.setPipeline(old[0]);
+        for ([_]usize{ 0, 1, 2, 3, 4, 5, 7, 8, 9 }, 0..) |vi, bi| pass.e.setBuffer(v[vi].buffer, v[vi].offset, bi);
+        pass.e.setBytes(std.mem.asBytes(&args), 9);
+        pass.e.dispatchGroups(mtl.Size.of(2, 4, 1), mtl.Size.of(256, 1, 1));
+        pass.e.barrier();
+        pass.e.setPipeline(old[1]);
+        pass.e.setBuffer(v[0].buffer, v[0].offset, 0);
+        pass.e.setBuffer(v[6].buffer, v[6].offset, 1);
+        pass.e.setBuffer(v[7].buffer, v[7].offset, 2);
+        pass.e.setBytes(std.mem.asBytes(&args), 3);
+        pass.e.dispatchGroups(mtl.Size.of(2, 1, 1), mtl.Size.of(32, 1, 1));
+        try c.rig.finish(pass);
+    }
+
+    fn viewBytes(v: family.metal_gdn.Kernels(mtl).View) []const u8 {
+        return v.buffer.contents()[v.offset..][0..v.len];
     }
 
     pub fn count(c: *GdnNaxCase) usize {
@@ -429,6 +474,16 @@ pub const Suite = struct {
                 var k = try family.metal_gdn.Kernels(mtl).loadMetal4(device, text, 1, 2, .silu, true);
                 errdefer k.deinit();
                 var bad: ?mtl.Pipeline = null;
+                var frozen: ?[2]mtl.Pipeline = null;
+                if (mode == .fast_split) { // a tensor-unit Metal 4 device takes the 512-thread rows=1 split
+                    const r1 = k.fast_r1 orelse return error.Qwen4GdnR1Missing;
+                    if (r1.maxThreads() < 512 or k.fast_norm == null) return error.Qwen4GdnR1Missing;
+                    const flib = try mtl.Library.fromSource(device, gdn_fast_main, mtl.CompileOptions.mlx());
+                    defer flib.deinit();
+                    const old_r1 = try mtl.Pipeline.init(device, flib, "qwen4_gdn_step_r1_split", false);
+                    errdefer old_r1.deinit();
+                    frozen = .{ old_r1, try mtl.Pipeline.init(device, flib, "qwen4_gdn_norm_gate", false) };
+                }
                 if (mode == .chunk_nax_bad_shapes) {
                     const base = family.metal_gdn.chunk_nax_source;
                     const needle = "op.run(left, right, o_acc);";
@@ -440,7 +495,7 @@ pub const Suite = struct {
                     bad = try mtl.Pipeline.init(device, mlib, "qwen4_gdn_chunk_recur_nax", false);
                 }
                 const c = &s.gdn[s.gdn_made];
-                c.* = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .mode = mode, .kernels = k, .bad_recur = bad };
+                c.* = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .mode = mode, .kernels = k, .bad_recur = bad, .frozen = frozen };
                 s.gdn_made += 1;
                 try out.append(a, c.kernel(label));
             }

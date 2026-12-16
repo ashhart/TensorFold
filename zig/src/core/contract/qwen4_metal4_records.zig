@@ -47,7 +47,20 @@ const gdn_fast = [_]M{
     .{ .name = "qwen4-native gdn-fast qwen4_gdn_step_split", .threads = 256, .reserved = 256, .tg_memory = 9472 },
     .{ .name = "qwen4-native gdn-fast qwen4_gdn_norm_gate", .threads = 32, .reserved = 32, .tg_memory = 0 },
     .{ .name = "qwen4-native gdn-fast qwen4_gdn_norm_gate_b4", .threads = 128, .reserved = 128, .tg_memory = 0 },
-    .{ .name = "qwen4-native gdn-fast qwen4_gdn_step_r1_split", .threads = 256, .reserved = 256, .tg_memory = 592 },
+    .{ .name = "qwen4-native gdn-fast qwen4_gdn_step_r1_split", .threads = 512, .reserved = 512, .tg_memory = 592 },
+    .{ .name = "qwen4-native gdn-fast qwen4_gdn_batch_r1_split", .threads = 512, .reserved = 512, .tg_memory = 592 },
+    .{ .name = "qwen4-native gdn-fast qwen4_gdn_step_batch", .threads = 256, .reserved = 256, .tg_memory = 9472 },
+};
+
+const ple_batch = [_]M{
+    .{ .name = "qwen4-native ple-batch qwen4_ple_conv_direct", .threads = 256, .reserved = 256, .tg_memory = 0 },
+    .{ .name = "qwen4-native ple-batch qwen4_ple_conv_batch", .threads = 256, .reserved = 256, .tg_memory = 0 },
+};
+
+const qsa_batch = [_]M{
+    .{ .name = "qwen4-native qsa-batch qwen4_attn_prep_cache_batch", .threads = 256, .reserved = 256, .tg_memory = 1056 },
+    .{ .name = "qwen4-native qsa-batch qwen4_attn_batch_p16", .threads = 256, .reserved = 256, .tg_memory = 17152 },
+    .{ .name = "qwen4-native qsa-batch qwen4_attn_batch_h1", .threads = 256, .reserved = 256, .tg_memory = 8384 },
 };
 
 const gdn_nax = [_]M{
@@ -71,7 +84,7 @@ const exl3_base = [_]M{
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_down_matmul", .threads = 128, .reserved = 128, .tg_memory = 512 },
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_rot_out_combine", .threads = 256, .reserved = 256, .tg_memory = 4096 },
     .{ .name = "qwen4-native exl3-bucket qwen4_moe_exl3_bucket", .threads = 256, .reserved = 256, .tg_memory = 4160 },
-    .{ .name = "qwen4-native exl3-bucket qwen4_moe_exl3_route_bucket", .threads = 256, .reserved = 256, .tg_memory = 2624 },
+    .{ .name = "qwen4-native exl3-bucket qwen4_moe_exl3_route_bucket", .threads = 256, .reserved = 256, .tg_memory = 4160 },
 };
 
 const exl3_nax = blk: {
@@ -116,6 +129,27 @@ const exl3_nax_fused = blk: {
             .name = "qwen4-native nax exl3 qwen4_moe_exl3_nax_gu_" ++ s.shape ++ "_" ++ cb ++ "_fused",
             .threads = 128,
             .reserved = 128,
+            .tg_memory = s.tg,
+            .offline = false,
+        };
+        at += 1;
+    };
+    break :blk out;
+};
+
+const exl3_nax_r1_fused = blk: {
+    const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
+    const specs = [_]struct { op: []const u8, threads: u32, tg: u32 }{
+        .{ .op = "gu_swiglu_m1", .threads = 256, .tg = 4112 },
+        .{ .op = "down_comb_m1", .threads = 128, .tg = 4112 },
+    };
+    var out: [cbs.len * specs.len]M = undefined;
+    var at: usize = 0;
+    for (cbs) |cb| for (specs) |s| {
+        out[at] = .{
+            .name = "qwen4-native nax exl3 qwen4_moe_exl3_nax_" ++ s.op ++ "_" ++ cb,
+            .threads = s.threads,
+            .reserved = s.threads,
             .tg_memory = s.tg,
             .offline = false,
         };
@@ -182,7 +216,7 @@ const dflash2_nax = [_]M{
     .{ .name = "qwen4-native dflash2 nax qwen4_df_q6_nax_head_topk", .threads = 128, .reserved = 128, .tg_memory = 3584, .offline = false },
 };
 
-pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax;
+pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ ple_batch ++ qsa_batch ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ exl3_nax_r1_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax;
 
 test "Qwen4 Metal 4 fast/NAX records: each record is registered once and fits M1-M5 declarations" {
     for (metal) |record| {

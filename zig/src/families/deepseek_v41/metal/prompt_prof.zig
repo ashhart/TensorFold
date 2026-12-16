@@ -4,6 +4,10 @@ const host = @import("dsv41");
 const forward = @import("forward.zig");
 
 const Config = host.config.Config;
+const tensorops = @import("exl3_proj").exl3_tensorops;
+const tensorops_moe = @import("exl3_proj").exl3_tensorops_moe;
+var reported: tensorops.Stats = .{};
+var moe_reported: tensorops_moe.Stats = .{};
 
 /// Where a prompt's time went: host fills, host encoding, host waits, GPU time, the Engram rows (TF_DSV41_PROMPT_PROF).
 pub const Prof = struct {
@@ -77,6 +81,13 @@ fn logLines(f: *const Prof, c: *const Config, rows: usize, total_ns: u64) void {
     const log = std.log.scoped(.dsv41);
     log.info("prompt {d} rows: {d:.0} ms, encoder {d} chunks: gpu {d:.0} ms, host fill {d:.0} ms, host encode {d:.0} ms, host wait {d:.0} ms, buffers started {d:.1} ms late", .{ rows, ms(total_ns), f.chunks, f.gpu_s * 1e3, ms(f.prep_ns), ms(f.enc_ns), ms(f.stall_ns), f.enc_late_s * 1e3 });
     log.info("prompt {d} rows: first commit at {d:.1} ms, Engram reads queued in {d:.1} ms; decoder {d:.0} ms, gpu {d:.0} ms, started {d:.1} ms after its commit", .{ rows, ms(f.first_ns), ms(f.issue_ns), ms(f.dec_ns), f.dec_gpu_s * 1e3, f.dec_late_s * 1e3 });
+    if (tensorops.loaded()) {
+        const got = tensorops.stats();
+        const moe = tensorops_moe.stats();
+        log.info("prompt {d} rows: exl3 tensorops launches {d}, exact fallbacks {d}; moe launches {d}, fallbacks {d} since the last report", .{ rows, got.tensorops -| reported.tensorops, got.fallback -| reported.fallback, moe.tensorops -| moe_reported.tensorops, moe.fallback -| moe_reported.fallback });
+        reported = got;
+        moe_reported = moe;
+    }
     for (c.engram_layers.items(), 0..) |layer, li| {
         const e = f.eng[li];
         log.info("prompt Engram layer {d}: {d} lookups, unique rows {d} cached, {d} read ahead, {d} read late; host {d:.1} ms: waited {d:.1}, decoded {d:.1}, settled {d:.1}", .{ layer, e.lookups, e.hits, e.waited, e.misses, ms(e.ns), ms(e.wait_ns), ms(e.decode_ns), ms(e.settle_ns) });

@@ -260,3 +260,29 @@ test "EXL3 indexed dispatch: encodeIndexed keeps matmul while encodeIndexedRoute
         try t.expectEqual(matmul.id, ds[1].pipeline.?);
     }
 }
+
+test "EXL3 small-M dispatch: exact legacy defaults, eligible bounds and routed/indexed exclusion" {
+    const row_pipes = [_]mtl.Pipeline{ fakePipeline(0x5000), fakePipeline(0x6000), fakePipeline(0x7000), fakePipeline(0x8000) };
+    var p: proj.Pipelines = .{ .rotate_in = fakePipeline(0x1000), .matmul = fakePipeline(0x2000), .rotate_out = fakePipeline(0x3000), .row = fakePipeline(0x4000), .rows = row_pipes, .prefill = fakePipeline(0xa000), .lut = fakeBuffer(0x9000), .gpu_cores = 0 };
+    const v: proj.View = .{ .buffer = fakeBuffer(0xb000) };
+    for ([_]bool{ false, true }) |on| for (1..34) |rows| for (0..3) |route| {
+        p.small_rows = if (on) fakePipeline(0xc000) else null;
+        var args = sampleArgs();
+        args.rows = @intCast(rows);
+        args.indexed = @intFromBool(route == 1);
+        args.routed = @intFromBool(route == 2);
+        args.repeat = 1;
+        var encoder: MockEncoder = .{};
+        const r: proj.Rows = .{ .count = rows, .x_stride = args.k, .y_stride = args.n };
+        proj.stagesOn(&p, &encoder, args, v, v, v, v, v, v, v, v, r, .{ .indexed = route == 1 });
+        const expected = if (route != 0) p.matmul else if (rows == 1) p.row.? else if ((on and rows <= 32) or rows == 2) (if (rows > 16) p.small_rows.? else row_pipes[proj.rowsGroup(rows)]) else if (rows >= 32) p.prefill.? else p.matmul;
+        const dot = encoder.dispatched()[1];
+        try std.testing.expectEqual(expected.id, dot.pipeline.?);
+        if (on and route == 0 and rows >= 2 and rows <= 32) {
+            const grid = proj.groups.group(rows).groups(args.n, rows);
+            try std.testing.expectEqual(grid.width, dot.grid_w);
+            try std.testing.expectEqual(grid.height, dot.grid_h);
+        }
+        try expectNoBackToBackBarriers(encoder.slice());
+    };
+}

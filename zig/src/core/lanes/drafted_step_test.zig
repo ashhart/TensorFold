@@ -1,5 +1,6 @@
 //! A stepping target's prompt through the drafter wrapper: a step at a time, each step's rows absorbed.
 const std = @import("std");
+const be = @import("backend.zig");
 const Config = @import("config.zig").Config;
 const Engine = @import("engine.zig").Engine;
 const sm = @import("stream.zig");
@@ -67,6 +68,56 @@ test "a stepping target's prompt goes in a step at a time through the wrapper: t
     try std.testing.expectEqual(@as(u32, 2), opened_on_lane);
     while (engine.activeCount() > 0) try engine.step();
     for (whole.tokens, &streams) |want, *s| try std.testing.expectEqualSlices(u32, want, s.emitted());
+}
+
+test "whole image prefill streams each chunk's taps to the drafter" {
+    const ImagePrefill = struct {
+        const chunk_rows = 4;
+
+        fn wholeStep(ptr: *anyopaque, s: *sm.Stream, _: u32) anyerror!bool {
+            const target: *fake.Fake = @ptrCast(@alignCast(ptr));
+            try target.backend().prefill(s);
+            return true;
+        }
+
+        fn features(ptr: *anyopaque, s: *sm.Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+            if (count > chunk_rows) return error.RowsNotHeld;
+            const target: *fake.Fake = @ptrCast(@alignCast(ptr));
+            return target.backend().features(s, taps, start, count);
+        }
+
+        fn streamed(ptr: *anyopaque, s: *sm.Stream, taps: []const u32, sink: be.FeatureSink) anyerror!void {
+            _ = try wholeStep(ptr, s, 0);
+            var at: u32 = 0;
+            while (at < s.prompt_len) {
+                const count = @min(chunk_rows, s.prompt_len - at);
+                try sink.take(sink.ptr, s, try features(ptr, s, taps, at, count), at);
+                at += count;
+            }
+        }
+    };
+    var target: fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var backend = target.stepped();
+    var table = backend.vtable.*;
+    table.prefill_step = ImagePrefill.wholeStep;
+    table.features = ImagePrefill.features;
+    table.prefill_features = ImagePrefill.streamed;
+    table.prefill_whole_images = true;
+    backend.vtable = &table;
+    var head: FakeDrafter = .{};
+    defer head.deinit();
+    var wrapped = try Drafted.init(gpa, backend, head.drafter());
+    defer wrapped.deinit();
+    const drafted = wrapped.backend();
+    const images: []const sm.Image = &.{.{ .pixels = &.{0}, .gh = 1, .gw = 1, .at = 4, .tokens = 1 }};
+    var s = try sm.Stream.init(gpa, .{ .id = "image", .prompt = &long, .images = images, .max_new = 8 });
+    defer s.deinit(gpa);
+    defer drafted.release(&s);
+    try std.testing.expect(try drafted.vtable.prefill_step.?(drafted.ptr, &s, ImagePrefill.chunk_rows));
+    try std.testing.expectEqual(@as(u32, 1), head.opens);
+    try std.testing.expectEqual(@as(u64, long.len - 1), head.rows);
+    try std.testing.expect(head.absorbs > 1);
 }
 
 const Stop = struct {

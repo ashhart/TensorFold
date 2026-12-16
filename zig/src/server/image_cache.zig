@@ -26,7 +26,7 @@ pub const Cache = struct {
     mutex: std.Io.Mutex = .init,
     entries: std.ArrayList(Entry) = .empty, // least recently used first
 
-    const Key = struct { digest: [Sha256.digest_length]u8, max_tokens: u32 };
+    const Key = struct { digest: [Sha256.digest_length]u8, max_tokens: u32, max_side: u64 = 0, max_pixels: u64 = 0, side_set: bool = false, pixels_set: bool = false };
     const Entry = struct { key: Key, arena: std.heap.ArenaAllocator, image: api.PreparedImage, bytes: usize };
 
     pub fn create(gpa: Allocator, io: std.Io, budget: usize) !*Cache {
@@ -46,7 +46,15 @@ pub const Cache = struct {
         h.update(model);
         h.update(&.{0});
         h.update(bytes);
-        const key: Key = .{ .digest = h.finalResult(), .max_tokens = max_tokens };
+        const active = @import("sys").picture_limits.current();
+        const key: Key = .{
+            .digest = h.finalResult(),
+            .max_tokens = max_tokens,
+            .max_side = if (active) |l| l.side else 0,
+            .max_pixels = if (active) |l| l.pixels else 0,
+            .side_set = if (active) |l| l.side_set else false,
+            .pixels_set = if (active) |l| l.pixels_set else false,
+        };
         if (try c.take(a, key)) |image| return image;
         const image = try v.prepare(v.ctx, a, bytes, max_tokens);
         c.keep(key, image);

@@ -188,7 +188,7 @@ pub fn all(c: *const config.Config, prec: []const plan.Precision, file: File, si
     switch (file) {
         .model => {
             try backbone(&c.text, prec, sink);
-            try vision(c.vision, sink);
+            if (c.has_vision) try vision(c.vision, sink);
         },
         .dense_text => try backbone(&c.text, null, sink),
         .mtp => try draft(c.mtp orelse return error.NoDraftHead, &c.text, sink),

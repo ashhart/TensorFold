@@ -14,12 +14,11 @@ const kept_state = @import("kept_state.zig");
 
 /// An attention call's rows at most: a prompt pass's attention runs in calls cut on this grid (loop_round.zig).
 pub const prompt_rows: usize = 2048;
-/// A prompt pass's rows: the row-wise kernels read each weight once for all of them (a drafter's taps keep 2048).
+/// A prompt pass's rows: the row-wise kernels read each weight once for all of them (DSpark's taps keep 2048).
 pub const pass_rows: usize = 8192;
 pub const window_rows: usize = 16;
 /// A shared forward's rows at most: several streams' windows in one pass (loop_round.zig).
 pub const round_rows: usize = 128;
-
 pub const Kernels = struct {
     glue: ops.Kernels,
     attn: attention.Kernels,
@@ -27,6 +26,7 @@ pub const Kernels = struct {
     loop: loop_math.Kernels,
     sample_mod: cuda.Module,
     draws: cuda.sample.Draws,
+    grammar_mask: cuda.Function,
     tfq3: ?cuda.tfq3.Kernels = null,
     tfq5: ?cuda.tfq5.Kernels = null,
     draft: ?dspark.Kernels = null,
@@ -69,6 +69,7 @@ pub const Kernels = struct {
             .loop = lm,
             .sample_mod = sample_mod,
             .draws = try cuda.sample.Draws.resolve(sample_mod),
+            .grammar_mask = try sample_mod.function("tf_grammar_mask"),
             .tfq3 = tfq3,
             .tfq5 = tfq5,
         };
@@ -177,7 +178,7 @@ pub const Model = struct {
     /// The current forward's four normalized hidden-state taps, packed [row][tap][hidden] BF16.
     pub fn prepareDFlashTaps(m: *Model) !void {
         if (m.taps != 0) return error.TapsAlreadyPrepared;
-        m.dflash2_taps_buf = try cuda.DeviceBuffer.alloc(m.d, prompt_rows * tap_layers.len * m.w.c.text.hidden * 2);
+        m.dflash2_taps_buf = try cuda.DeviceBuffer.alloc(m.d, m.pass_rows * tap_layers.len * m.w.c.text.hidden * 2);
         m.taps = m.dflash2_taps_buf.?.ptr;
     }
     pub fn clearDFlashTaps(m: *Model) void {
@@ -191,7 +192,7 @@ pub const Model = struct {
     }
     /// One pitched copy leaves all four taps in the drafter's row-major layout on the target stream.
     pub fn captureTap(m: *Model, s: cuda.Stream, src: u64, rows: usize, row0: usize, channel: usize) !void {
-        if (m.taps == 0 or channel >= tap_layers.len or rows == 0 or row0 > prompt_rows or rows > prompt_rows - row0) return error.BadTapCapture;
+        if (m.taps == 0 or channel >= tap_layers.len or rows == 0 or row0 > m.pass_rows or rows > m.pass_rows - row0) return error.BadTapCapture;
         const width = m.w.c.text.hidden * 2;
         const transfer: cuda.abi.Memcpy2D = .{
             .src = src,

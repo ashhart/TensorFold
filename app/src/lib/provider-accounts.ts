@@ -53,9 +53,8 @@ function localGroupLabel(provider: Provider): string {
   return /\blocal\b/i.test(name) ? name : `${name} (local)`
 }
 
-// Utility/non-chat models (e.g. oMLX's MarkItDown, embedding/rerank/whisper models)
-// aren't usable for chat/coding — hide them from selectable model lists.
-const NON_CHAT_MODEL = /^markitdown$|(^|[-_/ ])(embed(ding)?s?|rerank(er)?|whisper|moderation)([-_/ ]|$)/i
+// Hide utility and non-chat models, including tagged ("name:tag", "name.v2") and numbered ("arctic-embed2") names.
+const NON_CHAT_MODEL = /^markitdown$|(^|[-_/ ])(embed(ding)?s?\d*|embeddinggemma|rerank(er)?|whisper|moderation)([-_/ :.@]|$)/i
 function providerModels(provider: Provider, models: string[] | undefined): string[] {
   return cliModelCatalog(provider.transport, models?.length ? models : provider.models).filter((m) => !NON_CHAT_MODEL.test(m))
 }

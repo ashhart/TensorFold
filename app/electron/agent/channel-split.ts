@@ -87,7 +87,8 @@ function lastIndexOfBreak(text: string, start: number, hardEnd: number, seqs: st
 
 function lastSentenceBreak(text: string, start: number, hardEnd: number): number {
   let best = -1
-  for (let i = Math.min(hardEnd, text.length) - 1; i > start; i--) {
+  // Start at hardEnd so a CJK stop in the window's last unit is seen; the ASCII guard keeps i + 1 in range.
+  for (let i = Math.min(hardEnd, text.length); i > start; i--) {
     const ch = text[i]
     const prev = text[i - 1]
     // ASCII sentence punctuation followed by whitespace -> break after the whitespace.

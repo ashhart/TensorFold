@@ -13,6 +13,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | LightOnOCR-3 | [Native HIP OCR, BF16, 0.8B, 1B and 4B; native CUDA, 0.8B and 4B](lighton-ocr.md) |
 | Cosmos3 | [Host operator groundwork: typed geometry and FP64 spatial projector](cosmos3.md) |
 | GigaChat 4 | [Host admission only: config, weight map, layer plan](gigachat4.md) |
+| Cohere Transcribe 2.0 | [Host only: config and tensor admission, the BF16 forward at torch's rounding points](cohere-asr-v2.md) |
 | Kimi K3 / K3.1 | [Native Metal bring-up, synthetic only, resident budget refusal](kimi-k3-metal.md) |
 | Nemotron 3.5 Lightning | [MLX](nemotron-3.5.md), [Intel Arc, experimental](xpu-arc.md) |
 | Nemotron 3.5 Parse | [Native HIP OCR, validation and qualification limits](nemotron-parse.md) |
@@ -21,6 +22,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Qwen3.8-27B | [MLX, quantization and CUDA](qwen3.8-27b.md), [two Macs over Thunderbolt](qwen3.8-27b-pair.md) |
 | Qwen3-Embedding | [Native Metal](qwen3-embedding-metal.md), [HIP](qwen3-embedding-hip.md) |
 | Qwen3.5-2B | [Native Metal preview and CUDA, tied affine 4-bit](qwen3.5-2b-native.md) |
+| Inkling 2 Mini Derisked | [Native Metal, NVFP4](inkling-2-mini-metal.md) |
 | Qwen3.8 Flash Next | [MLX prefill and CUDA](qwen3.8-flash-next.md), [native CUDA](flash-next-cuda.md), [native HIP](flash-next-hip.md), [CUDA images](flash-next-vision.md), [exact SSD residency on Metal](fluid-subgraph-residency.md) |
 | Qwen4 dense | [Native preparation, device qualification pending](qwen4-dense.md) |
 | Ternary Bonsai 2 27B | [MLX](ternary-bonsai-2.md) |
@@ -45,6 +47,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Ripple-65B-Preview | [Native CUDA, the publisher's NVFP4 release](ripple-65b-cuda.md), [native CUDA, the 5.0 bpw EXL3 pack](ripple-65b-cuda.md#exl3-pack), [native Metal, the publisher's NVFP4 and bf16 releases](ripple-65b-metal.md) |
 | Ling-3.0-tiny | [Native CPU on aarch64 Linux, the Q4_K_M GGUF, exact greedy decode from token IDs](ling-3.0-tiny-cpu.md) |
 | SenseNova-Loop-9B | [Native Metal with BF16/AWQ and images; CUDA BF16 text with opt-in MTP](sensenova-loop-9b.md) |
+| Qwen4-35B-A3B | [Which CUDA build serves `qwen4_moe`, measured on one GB10](qwen4-35b-a3b-cuda.md) |
 
 [Persisted serving-state identities](persisted-serving-keys.md) lists the disk owners, their compatibility keys and stale-state host checks.
 

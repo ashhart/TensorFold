@@ -30,6 +30,18 @@ function coercibleNumber(value: string): number | undefined {
   return Number.isFinite(n) ? n : undefined
 }
 
+// A whole array sent as its JSON text ('["a","b"]'), which must not be wrapped into ['["a","b"]'].
+function jsonEncodedArray(value: string): unknown[] | undefined {
+  const trimmed = value.trim()
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return undefined
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function coercibleBoolean(value: string): boolean | undefined {
   const lower = value.trim().toLowerCase()
   if (lower === 'true') return true
@@ -66,7 +78,7 @@ export function coerceToolArgs(args: Record<string, any>, schema: Record<string,
     }
 
     if (type === 'array' && !Array.isArray(value) && (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')) {
-      out[key] = [value]
+      out[key] = (typeof value === 'string' ? jsonEncodedArray(value) : undefined) ?? [value]
       continue
     }
   }

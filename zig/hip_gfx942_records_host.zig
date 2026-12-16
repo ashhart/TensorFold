@@ -1,0 +1,66 @@
+//! Real measured CDNA3 rows must cover every existing launch, preserve RDNA and keep resource controls red.
+const std = @import("std");
+const core = @import("core");
+const records = core.contract.hip_records;
+const cdna = records.gfx942;
+const t = std.testing;
+test "gfx942 resources: every receiving main launch is measured and supported resources fit" {
+    try t.expectEqual(@as(usize, 477), records.records.len);
+    try t.expectEqual(@as(usize, 884), cdna.rows.len);
+    try t.expectEqual(@as(usize, 0), try cdna.check(t.allocator, &records.records, false));
+    var unavailable: usize = 0;
+    for (records.records) |r| {
+        const row = cdna.find(cdna.launchSymbol(r.launch)) orelse return error.MissingMeasurement;
+        if (cdna.isUnserved(row.symbol)) unavailable += 1;
+    }
+    try t.expectEqual(@as(usize, 16), unavailable);
+    var unmeasured = records.records[0];
+    unmeasured.launch.symbol = "tf_gfx942_unmeasured";
+    unmeasured.launch.symbols = null;
+    try t.expectError(error.MissingGfx942Measurement, cdna.check(t.allocator, &[_]records.Record{unmeasured}, true));
+    try t.expectEqual(@as(usize, 0), try records.check(t.allocator, &records.records, false));
+}
+test "gfx942 resources: bounds, 72 KiB LDS, native32 and bad combined allocation controls fail" {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    for (records.controls) |r| {
+        const row = cdna.find(r.launch.symbol) orelse return error.MissingControl;
+        try t.expect(try cdna.problems(t.allocator, r.launch, row.*, &out) > 0);
+        out.clearRetainingCapacity();
+    }
+    const launch = records.records[0].launch;
+    var row = cdna.find(cdna.launchSymbol(launch)).?.*;
+    row.usage.wave = 32;
+    try t.expect(try cdna.problems(t.allocator, launch, row, &out) > 0);
+    row = cdna.find(cdna.launchSymbol(launch)).?.*;
+    row.usage.vgprs = 513;
+    try t.expect(try cdna.problems(t.allocator, launch, row, &out) > 0);
+    row.usage.vgprs = 300;
+    row.agprs = 100;
+    try t.expect(try cdna.problems(t.allocator, launch, row, &out) > 0);
+}
+test "gfx942 resources: input measurements remain byte-pinned" {
+    try cdna.validate();
+}
+
+const hip = @import("hip");
+const gate5 = @import("tests/hip/contract_limits.zig");
+var native_wave: c_int = 64;
+fn attribute(out: *c_int, key: hip.abi.DeviceAttribute, _: hip.abi.Device) callconv(.c) hip.abi.Result {
+    out.* = switch (key) {
+        .max_threads_per_block => 1024,
+        .max_shared_memory_per_block => 65536,
+        .warp_size => native_wave,
+        else => return 1,
+    };
+    return 0;
+}
+test "gfx942 resources: actual live gate accepts the measured architecture before kernel loading" {
+    var runtime: hip.Runtime = undefined;
+    runtime.api.hipDeviceGetAttribute = attribute;
+    const ctx: hip.Context = .{ .r = &runtime, .device = 0, .handle = null };
+    try t.expectEqual(@as(usize, 0), try gate5.liveOf(t.allocator, &runtime, ctx, "gfx942:sramecc+:xnack-", &.{}));
+    native_wave = 32;
+    defer native_wave = 64;
+    try t.expect(try gate5.liveOf(t.allocator, &runtime, ctx, "gfx942", &.{}) > 0);
+}

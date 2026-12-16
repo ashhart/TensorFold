@@ -130,6 +130,15 @@ lower bound, a decode seeing the key before its window, a prompt attention seein
 wrap 64 slots early, nibbles read high first, a scale's exponent bias off by one, the global applied after the sum
 rounds, a dequantization leaving out a block's scale, and a GEMM never taking the global. Their launches are in
 `ricursive_records.zig`.
+Metal also checks mlx_tf's fused Ergo down-projection, `tfq5_moe_down_rmsnorm_sum_bf16` (`metal_tfq5_moe.zig`), at
+uniform and mixed TFQ5 rates. Without the residual add, and with a residual of zeros, it must equal the bytes of the
+two kernels serving runs, `tfq5_moe_down_f32` then `ergo_expert_rmsnorm_weighted_sum_f32`, each compiled as its loader
+compiles it. Those kernels take no residual, so a random residual is checked twice: against float64 in place, and for
+bytes against a test-only copy of the second kernel whose store adds its fp32 sum onto the residual before rounding to
+bf16. Seven controls go red at `shapes`: one drops the slot accumulation, one the cross-lane RMS sum, two the residual
+add, one rounds the sum to bf16 before adding the residual, and two flip a bit of the two kernels' bytes at K = 4,096.
+Seeds 15 and 29 at 2 x 8,192 x 256 are pinned, with a control that restores the unqualified `rsqrt` and must differ on
+both (`metal_tfq5_moe_checks.zig`).
 CUDA: the RMS norm rows (16-byte form and the fp32-out tree), the bf16 residual's norm tails (MLX's rounded rows and
 the once-rounded ones, each checked on its residual and its output, with four controls each dropping a rounding point), Nemotron's router logits (and their 128-row tiles,
 bit-equal to them) and top-k, the latent top-k's decode form (bit-equal to `tf_super_topk`), the latent combine and

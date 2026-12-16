@@ -24,7 +24,10 @@ def guard(request: Request, hive: MyelinHive) -> None:
 
 async def _body(request: Request) -> Any:
     raw = await request.body()
-    return await request.json() if raw else {}
+    try:
+        return await request.json() if raw else {}
+    except ValueError as exc:                         # JSONDecodeError and UnicodeDecodeError: a client's mistake
+        raise HTTPException(400, "the body is not JSON") from exc
 
 
 def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> MyelinHive:
@@ -61,8 +64,11 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> Mye
             return {"ok": False, "error": "expected JSON object"}
         if body.get("all"):
             return await asyncio.to_thread(hive.publish_all_winners)
-        sid = int(body.get("shape_id") or 0)
-        oid = int(body.get("open_id") or 0)
+        try:
+            sid = int(body.get("shape_id") or 0)
+            oid = int(body.get("open_id") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "error": "shape_id and open_id must be whole numbers"}
         if sid <= 0 and oid <= 0:
             return {"ok": False, "error": "expected shape_id, open_id, or all=true"}
         return await asyncio.to_thread(hive.publish_from_engine, shape_id=sid, open_id=oid)

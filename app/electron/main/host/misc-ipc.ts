@@ -110,7 +110,10 @@ export function registerMiscIpc(deps: MiscIpcDeps) {
     const next = result.content != null && artifact.path
       ? { ...result.artifact, inlineText: result.content.slice(0, MAX_INLINE_ARTIFACT_CHARS), path: null, provenance: { ...result.artifact.provenance, sourceRef: result.artifact.provenance.sourceRef ?? artifact.path } }
       : result.artifact
-    store.artifacts[at] = next
+    // The file read can yield to new, deleted or purged artifacts, so the saved index may name another record.
+    const live = store.artifacts.findIndex((a) => a.id === id)
+    if (live < 0 || store.artifacts[live] !== artifact) throw new Error('The artifact changed during redaction; redact it again.')
+    store.artifacts[live] = next
     deps.persistArtifacts()
     await auditEvent('artifact.redacted', { artifactId: auditPreview(id), status: next.redaction, hits: next.redactionReport.reduce((sum, r) => sum + r.count, 0) })
     return next

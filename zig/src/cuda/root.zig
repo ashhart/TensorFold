@@ -32,7 +32,13 @@ pub const graph = @import("graph.zig");
 pub const cublaslt = @import("cublaslt.zig");
 pub const one_row = @import("one_row.zig");
 pub const nccl = @import("nccl.zig");
+pub const peer_fabric = @import("peer_fabric.zig");
+pub const peer_fabric_roce = @import("peer_fabric_roce.zig");
+pub const peer_fabric_nccl = @import("peer_fabric_nccl.zig");
+pub const peer_fabric_policy = @import("peer_fabric_policy.zig");
+pub const peer_fabric_deadline = @import("peer_fabric_deadline.zig");
 pub const roce = @import("roce.zig");
+pub const roce_bulk = @import("roce_bulk.zig");
 pub const roce_pair_rule = @import("roce_pair_rule.zig");
 pub const host_wait = @import("host_wait.zig");
 pub const triton = @import("triton.zig");
@@ -50,6 +56,7 @@ pub const mxfp8 = @import("mxfp8.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const experts_tile = @import("experts_tile.zig");
 pub const nvfp4 = @import("nvfp4.zig");
+pub const nvfp4_prefill = @import("nvfp4_prefill.zig");
 pub const segments = @import("segments.zig");
 pub const grouped = @import("grouped.zig");
 pub const qlinear = @import("qlinear.zig");
@@ -162,6 +169,7 @@ test {
     _ = int4;
     _ = @import("sample.zig");
     _ = @import("roce.zig");
+    _ = @import("roce_bulk.zig");
     _ = @import("roce_nap.zig");
     _ = @import("roce_layout.zig");
     _ = @import("roce_pairs.zig");
@@ -260,6 +268,7 @@ pub const qwen35_bf16_rows = @import("qwen35_bf16_rows.zig");
 
 test {
     _ = @import("tfq3_lifecycle_test.zig");
+    _ = @import("tfq3_prompt.zig");
 }
 
 test {

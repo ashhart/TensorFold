@@ -172,7 +172,7 @@ pub fn build(v: *Vision, eng: *fx.Engine, a: Allocator, images: []const api.Imag
         rows = storage.rows;
         const out = storage.temporary;
         defer out.deinit();
-        const t0 = std.c.mach_absolute_time();
+        const t0 = @import("sys").machAbsoluteTime();
         for (images, spans) |img, s| { // one image a pass: the tower's host-written tables are one image's
             if (s.at + s.n <= from) continue; // a restored state holds its rows
             try v.tower.image(eng.r.queue, img.pixels, img.gh, img.gw, .{ .buf = out });
@@ -180,7 +180,7 @@ pub fn build(v: *Vision, eng: *fx.Engine, a: Allocator, images: []const api.Imag
             const dst = rows.?.contents();
             for (0..s.n) |k| for (0..4) |stream| @memcpy(dst[((s.row + k) * 4 + stream) * row ..][0..row], src[k * row ..][0..row]);
         }
-        std.log.info("flash next vision: {d} images, {d} tokens through the tower in {d:.1} ms", .{ images.len, uncached_total, @as(f64, @floatFromInt(std.c.mach_absolute_time() - t0)) / 24e3 });
+        std.log.info("flash next vision: {d} images, {d} tokens through the tower in {d:.1} ms", .{ images.len, uncached_total, @as(f64, @floatFromInt(@import("sys").machAbsoluteTime() - t0)) / 24e3 });
     }
     const p = try a.create(vp.VisPrompt);
     const last = spans[spans.len - 1];

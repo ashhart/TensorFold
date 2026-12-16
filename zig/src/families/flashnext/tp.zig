@@ -160,6 +160,7 @@ pub const Tp2 = struct {
     trace: bool = false, // TF_TP_TRACE: log every job the host serves
     local: bool = false, // TF_TP_LOCAL: serve every job at once, nothing sent (the GPU side's cost alone; wrong replies)
     stats: bool = false, // TF_TP_STATS: the host's time from a job's post to its serve, every 4096 jobs
+    host_nap: bool = false, // TF_FLASHNEXT_TP_HOST_NAP: idle request waits nap up to 1 ms, the step spins 1 ms
     held_ns: u64 = 0,
     held_max: u64 = 0,
     held_kind: [4][2]u64 = @splat(.{ 0, 0 }), // by job kind: total ticks, jobs
@@ -204,6 +205,7 @@ pub const Tp2 = struct {
             .one = try owned.keep(gpa, try device.buffer(16, opts)),
             .pick_tmp = try owned.keep(gpa, try device.buffer(16, opts)),
             .ids_pipe = try owned.keep(gpa, try mtl.Pipeline.init(device, lib_m, "tp_ids", false)),
+            .host_nap = try platform.environment.read(bool, "TF_FLASHNEXT_TP_HOST_NAP", false),
             .jobs = try gpa.alloc(Job, JOBS),
         };
         if (host_sync) {
@@ -451,7 +453,7 @@ pub const Tp2 = struct {
     }
     /// Each posted sequence: decode exchange (send part, wait for peer) or prefill send; idle: 10s no peer fails link.
     fn service(t: *Tp2, first: u32) void {
-        _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0); // busy CPUs must not hold back a send
+        if (comptime @import("builtin").os.tag == .macos) _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
         const posted = t.word32(SYNC + GPU * 4);
         const flag = t.word64(FLAG);
         var seq = first;
@@ -462,12 +464,12 @@ pub const Tp2 = struct {
             var w = @atomicLoad(u32, posted, .acquire);
             while (!postReached(w, seq) or !reached(t.queued.load(.acquire), seq)) {
                 if (t.stop.load(.acquire)) return;
-                const now = platform.c.mach_absolute_time();
+                const now = platform.machAbsoluteTime();
                 if (now -% probe_at >= 24_000) {
                     probe_at = now;
                     if (failure.poll(t, flag, @truncate(want))) |err| t.fail(seq, err);
                 }
-                if (want_at > 0 and !reached(@truncate(@atomicLoad(u64, flag, .acquire)), @truncate(want)) and !t.failed.load(.acquire) and platform.c.mach_absolute_time() - want_at > 240_000_000) { // 10 s of 24 MHz ticks
+                if (want_at > 0 and !reached(@truncate(@atomicLoad(u64, flag, .acquire)), @truncate(want)) and !t.failed.load(.acquire) and platform.machAbsoluteTime() - want_at > 240_000_000) {
                     t.fail(seq, error.TpPeerSilent);
                     t.land(want);
                 }
@@ -475,7 +477,7 @@ pub const Tp2 = struct {
                 w = @atomicLoad(u32, posted, .acquire);
             }
             const job = t.jobs[seq % JOBS];
-            const seen = if (t.stats) platform.c.mach_absolute_time() else 0;
+            const seen = if (t.stats) platform.machAbsoluteTime() else 0;
             if ((t.local and job.kind != .send) or t.failed.load(.acquire)) { // a failed link drains: the GPU never hangs
                 if (job.kind != .send) t.land(job.value);
                 seq +%= 1;
@@ -486,11 +488,11 @@ pub const Tp2 = struct {
             t.relay(job) catch |err| t.fail(seq, err);
             if (job.kind != .send) {
                 want = x;
-                want_at = platform.c.mach_absolute_time();
+                want_at = platform.machAbsoluteTime();
                 if (t.failed.load(.acquire)) t.land(x);
             }
             if (t.stats) {
-                const held = platform.c.mach_absolute_time() - seen; // ticks: 41.67 ns each on Apple silicon
+                const held = platform.machAbsoluteTime() - seen; // ticks: 41.67 ns each on Apple silicon
                 t.held_ns += held;
                 t.held_max = @max(t.held_max, held);
                 t.held_kind[@backingInt(job.kind)][0] += held;
@@ -563,9 +565,9 @@ test "the host service follows the GPU's posts across the 27-bit post wrap and t
             _ = platform.c.nanosleep(&ts, null);
             try std.testing.expect(@as(u32, @truncate(@atomicLoad(u64, t.word64(FLAG), .acquire))) != x); // not before its post
             @atomicStore(u32, t.word32(SYNC + GPU * 4), (seq << 5) | 4, .release);
-            const t0 = platform.c.mach_absolute_time();
+            const t0 = platform.machAbsoluteTime();
             while (@as(u32, @truncate(@atomicLoad(u64, t.word64(FLAG), .acquire))) != x) {
-                if (platform.c.mach_absolute_time() - t0 > 24_000_000) return error.ServiceStuck; // 1 s
+                if (platform.machAbsoluteTime() - t0 > 24_000_000) return error.ServiceStuck; // 1 s
                 std.atomic.spinLoopHint();
             }
         }

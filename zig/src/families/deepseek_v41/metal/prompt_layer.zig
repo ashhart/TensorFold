@@ -267,6 +267,7 @@ fn indexer(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: 
         const keys = (t + rows) / ratio;
         if (keys > s.keys) return error.PastLimit;
         const vis = x.byRatio(s.rec.vis, ratio, t);
+        // Layer 20 writes every row's candidate mask; layers 24/28/32/36 read it, so cmask is not a ring.
         const cmask = x.at(s.cmask, t, s.blocks);
         if (keys > 0) {
             try ix.encode(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, t, IX / 2)), cv(ix.Ref, x.at(s.ixqs, t, IX / 32)), cv(ix.Ref, x.at(s.ixw, t, 2 * c.index_heads)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, s.scores), cv(ix.Ref, if (masked) cmask else s.scores), .{
@@ -346,7 +347,19 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
     const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
     try cl.actqRows(x.p, e, x.at(s.hn2, o, 2 * H), x.at(s.hq2, o, 2 * H), R, H);
     const sh = m.m.shared;
-    if (p.fast) |*fp| {
+    if (p.tensorops_moe != null) {
+        if (R >= 16 and pipelines.exl3.canTensorOpsMoE(p, m.experts, H, W, K, R)) {
+            try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
+            try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
+            // one call: encodeMoE chunks rows by itself, so a short tail never re-enters the exact path
+            if (try pipelines.exl3.expertsTensorOps(p, e, x.at(s.hq2, o, 2 * H), m.experts, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), s.act, s.eout, R, H, W, K, c.swiglu_limit, true)) {
+                try cut(x, .shared);
+                return;
+            }
+        }
+        pipelines.exl3.noteMoeFallback();
+    }
+    if (!x.expert_loop) if (p.fast) |*fp| {
         const chunk_cap = pipelines.exl3.fastMaxRows(K);
         if (pipelines.exl3.canFastExperts(m.experts, H, W, K, @min(chunk_cap, R))) {
             try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
@@ -359,7 +372,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
             try cut(x, .shared);
             return;
         }
-    }
+    };
     try exactExpertCalls(ExactExpert{ .x = x, .e = e, .m = m }, o, x.b, .{ .rows = 0, .k = H, .n = W, .experts = c.experts, .topk = K });
     try cut(x, .experts);
     try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);

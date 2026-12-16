@@ -113,7 +113,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     // refusals that return null free what they hold themselves: errdefer runs only for errors
     var ram: u64 = 0;
     var len: usize = @sizeOf(u64);
-    if (std.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
+    if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
     const text: ?[]const u8 = if (std.c.getenv("MINIMAX_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     const c = &model.config; // the decode window's and the prompt chunk's buffers
     const tower: u64 = if (model.vision) |v| v.bytes() else 0;

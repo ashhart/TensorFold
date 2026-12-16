@@ -1,4 +1,4 @@
-//! Operations moved from pack_cache.zig; bodies are unchanged.
+//! Fingerprints and cache paths moved from pack_cache.zig.
 const owner = @import("pack_cache.zig");
 const std = @import("std");
 const os = @import("os.zig");
@@ -89,20 +89,23 @@ pub fn computeGgufFingerprint(gguf_path: []const u8, file_size: u64, c: cfg_mod.
 }
 
 pub fn cacheFilePath(a: std.mem.Allocator, fingerprint: u64) ![]u8 {
-    var base_owned: ?[]u8 = null;
-    defer if (base_owned) |b| a.free(b);
+    return packCachePath(a, "", fingerprint);
+}
 
-    const pack_dir: []u8 = if (os.getEnv("VULKAN_TF_CACHE_DIR")) |ev|
-        try std.fs.path.join(a, &.{ ev, "pack_cache" })
-    else blk: {
-        const cdir = try os.getCacheDir(a);
-        base_owned = cdir;
-        break :blk try std.fs.path.join(a, &.{ cdir, "pack_cache" });
-    };
+/// The pack cache file for `fingerprint` under VULKAN_TF_CACHE_DIR, else the user cache directory.
+pub fn packCachePath(a: std.mem.Allocator, comptime prefix: []const u8, fingerprint: u64) ![]u8 {
+    if (os.getEnv("VULKAN_TF_CACHE_DIR")) |ev| return fileIn(a, ev, prefix, fingerprint);
+    const cdir = try os.getCacheDir(a);
+    defer a.free(cdir);
+    return fileIn(a, cdir, prefix, fingerprint);
+}
+
+/// `root`/pack_cache/`prefix`<16 hex digits>.vktf; error.DirUnavailable when that directory cannot be made.
+pub fn fileIn(a: std.mem.Allocator, root: []const u8, comptime prefix: []const u8, fingerprint: u64) ![]u8 {
+    const pack_dir = try std.fs.path.join(a, &.{ root, "pack_cache" });
     defer a.free(pack_dir);
-    os.ensureDir(a, pack_dir);
-
-    var fname_buf: [32]u8 = undefined;
-    const fname = std.fmt.bufPrint(&fname_buf, "{x:0>16}.vktf", .{fingerprint}) catch unreachable;
+    try os.makeDirs(a, pack_dir);
+    var fname_buf: [prefix.len + 16 + ".vktf".len]u8 = undefined;
+    const fname = try std.fmt.bufPrint(&fname_buf, prefix ++ "{x:0>16}.vktf", .{fingerprint});
     return std.fs.path.join(a, &.{ pack_dir, fname });
 }

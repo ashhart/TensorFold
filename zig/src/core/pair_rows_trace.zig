@@ -9,9 +9,9 @@ var warned = false;
 pub fn ticksPerMs() u64 {
     const known = ticks_cache.load(.monotonic);
     if (known != 0) return known;
-    var info: platform.c.mach_timebase_info_data = .{ .numer = 0, .denom = 0 };
+    var info: platform.MachTimebaseInfo = .{ .numer = 0, .denom = 0 };
     // the one 24 MHz fallback, uncached on a transient failure so a later call retries the real timebase
-    if (platform.c.mach_timebase_info(&info) != 0 or info.numer == 0 or info.denom == 0) {
+    if (platform.machTimebaseInfo(&info) != 0 or info.numer == 0 or info.denom == 0) {
         if (!warned) {
             warned = true; // a trace at the assumed rate says so once: mis-scaled microseconds stay diagnosable
             std.log.warn("pair rows trace: mach_timebase_info failed; assuming 24 MHz until it recovers", .{});
@@ -51,8 +51,8 @@ pub const Trace = struct {
 
 test "the trace's milliseconds follow the host clock, not a 24 MHz assumption" {
     // a 40 ms sleep reads as 40 ms: the conversion is pinned to the host timer, not to the counter's advertised rate
-    const start = platform.c.mach_absolute_time();
+    const start = platform.machAbsoluteTime();
     std.Io.sleep(std.testing.io, .fromMilliseconds(40), .awake) catch {};
-    const ms = (platform.c.mach_absolute_time() - start) / ticksPerMs();
+    const ms = (platform.machAbsoluteTime() - start) / ticksPerMs();
     try std.testing.expect(ms >= 20 and ms <= 200);
 }

@@ -63,6 +63,11 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
 
 fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool) !Launch {
     const fun = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
+    if (std.mem.startsWith(u8, d.name, "w4a8 prefill ")) {
+        if (!assemble) return undefined;
+        const raw = sources.core_w4a8_nax;
+        return .{ .decl = d, .function = fun, .here = try @import("w4a8_nax").source(device, a), .pre_m5 = try preM5(a, "", raw) };
+    }
     if (std.mem.startsWith(u8, d.name, "q27 cache ") or std.mem.startsWith(u8, d.name, "q27 stack ") or std.mem.startsWith(u8, d.name, "q27 qk ") or std.mem.startsWith(u8, d.name, "q27 mixed ")) {
         if (!assemble) return undefined;
         const resolved = try @import("metal_q27_limits.zig").resolve(a, device, d.name, d.offline);
@@ -460,6 +465,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (std.mem.startsWith(u8, d.name, "qwen27 ")) {
         if (!assemble) return undefined;
         text = if (std.mem.eql(u8, d.name, "qwen27 copy q27_stack")) tf.qwen27.quant_stack.stack_source else if (has(d.name, " copy ")) tf.qwen27.runtime_sources.copy else if (has(d.name, " norm steer ")) try @import("metal_q27_limits.zig").specialize(a, tf.qwen27.runtime_sources.norm_steer, "constexpr int K=5120;") else if (has(d.name, " moe rows ")) tf.qwen27.moe_gpu.rows_source else if (has(d.name, " moe ")) tf.qwen27.runtime_sources.moe else tf.qwen27.runtime_sources.glue;
+    } else if (std.mem.startsWith(u8, d.name, "metal mlx_tf tfq5 ")) {
+        if (!assemble) return undefined;
+        const text_tfq5 = @import("mlx_tf_kernels").tfq5;
+        return .{ .decl = d, .function = fun, .here = text_tfq5, .pre_m5 = text_tfq5, .language = .{ 3, 1 } };
     } else if (std.mem.startsWith(u8, d.name, "metal pair ")) {
         if (!assemble) return undefined;
         text = sources.core_pair_rows;

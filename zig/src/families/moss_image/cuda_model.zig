@@ -5,6 +5,7 @@ const cfg = @import("config.zig");
 const host = @import("host.zig");
 const wts = @import("cuda_weights.zig");
 const ks = @import("cuda_kernels.zig");
+const tf = @import("transformer.zig");
 const lora = @import("lora.zig");
 
 const H = cfg.hidden;
@@ -47,7 +48,7 @@ pub const Scratch = struct {
     }
 };
 
-pub const Timing = struct { wall: f64, gpu: f64, host: f64 };
+pub const Timing = tf.Timing;
 
 pub fn seconds() f64 {
     const c = @import("sys").c;
@@ -272,9 +273,7 @@ pub const Model = struct {
 
     /// A prompt's rows (rows, 4096) bf16, the text encoder's last hidden states, through the refiner; with its tables.
     pub fn prompt(t: *Model, embeds: []const u16) !Prompt {
-        if (embeds.len == 0 or embeds.len % cfg.context != 0) return error.PromptRows;
-        const T = embeds.len / cfg.context;
-        if (T > t.max_text) return error.PromptTooLong;
+        const T = try tf.validatePrompt(embeds.len, t.max_text);
         var p: Prompt = .{ .rows = T, .text = try cuda.DeviceBuffer.alloc(t.d, T * H * 2), .rope = undefined };
         errdefer p.text.free();
         const table = (t.image + T) * half;
@@ -287,9 +286,8 @@ pub const Model = struct {
         var ones: [H]u16 = undefined;
         @memset(&ones, host.bf16(1.0));
         try t.upload(t.vec(.ones), std.mem.sliceAsBytes(&ones));
-        try t.linearBias(t.ctx, t.w.text_in, t.w.text_in_b, t.x, T, H, cfg.context);
-        const rope = t.image * half * 4;
-        for (t.w.text) |b| try t.textBlock(b, T, p.cos() + rope, p.sin(t.image) + rope);
+        var pass: Pass = .{ .t = t, .p = &p };
+        try tf.promptPass(&pass, T);
         try t.d.check(t.d.api.cuMemcpyDtoDAsync_v2(p.text.ptr, t.x, T * H * 2, t.stream.handle), "cuMemcpyDtoDAsync");
         try t.stream.synchronize();
         return p;
@@ -298,8 +296,7 @@ pub const Model = struct {
     /// The velocity of `latents` (image rows, 128) at `timestep` under prompt `p`, skipping block `skip` if given.
     pub fn forward(t: *Model, p: *const Prompt, latents: []const f32, timestep: f32, skip: ?usize, velocity: []f32) !Timing {
         const R = t.image;
-        if (latents.len != R * cfg.channels or velocity.len != latents.len) return error.LatentRows;
-        if (skip) |s| if (s >= cfg.layers) return error.BadSkipLayer;
+        try tf.validateForward(R, latents.len, velocity.len, skip);
         const started = seconds();
         const spent = try t.modulate(timestep);
         const halves = try t.gpa.alloc(u16, latents.len);
@@ -308,10 +305,8 @@ pub const Model = struct {
         const N = R + p.rows;
         try t.marks[0].record(t.stream);
         try t.d.check(t.d.api.cuMemcpyDtoDAsync_v2(t.x + R * H * 2, p.text.ptr, p.rows * H * 2, t.stream.handle), "cuMemcpyDtoDAsync");
-        try t.linearBias(t.lat, t.w.video_in, t.w.video_in_b, t.x, R, H, cfg.channels);
-        for (t.w.blocks, 0..) |b, i| if (skip != i) try t.block(b, N, p.cos(), p.sin(R));
-        try t.norm(R, t.w.final_norm, .{ .scale = .scale_out, .shift = .shift_out });
-        try t.linear(t.xn, t.w.final_out, t.vel, R, cfg.channels, H);
+        var pass: Pass = .{ .t = t, .p = p };
+        try tf.forwardPass(&pass, R, N, skip);
         try t.marks[1].record(t.stream);
         try t.d.check(t.d.api.cuMemcpyDtoHAsync_v2(halves.ptr, t.vel, halves.len * 2, t.stream.handle), "cuMemcpyDtoHAsync");
         try t.stream.synchronize();
@@ -323,27 +318,14 @@ pub const Model = struct {
     pub fn steps(t: *Model, p: *const Prompt, latents: []const f32, timestep: f32, skip: ?usize, inputs: []const u16, rows: []u16, velocity: []f32) !void {
         const R = t.image;
         const N = R + p.rows;
-        const kept: usize = cfg.layers - @as(usize, @intFromBool(skip != null));
-        if (latents.len != R * cfg.channels or velocity.len != latents.len) return error.LatentRows;
-        if (skip) |s| if (s >= cfg.layers) return error.BadSkipLayer;
-        if (inputs.len != (kept + 1) * N * H or rows.len != inputs.len) return error.StreamRows;
+        _ = try tf.validateSteps(R, p.rows, latents.len, velocity.len, skip, inputs.len, rows.len);
         _ = try t.modulate(timestep);
         const halves = try t.gpa.alloc(u16, latents.len);
         defer t.gpa.free(halves);
         try t.embed(latents, halves);
         try t.d.check(t.d.api.cuMemcpyDtoDAsync_v2(t.x + R * H * 2, p.text.ptr, p.rows * H * 2, t.stream.handle), "cuMemcpyDtoDAsync");
-        try t.linearBias(t.lat, t.w.video_in, t.w.video_in_b, t.x, R, H, cfg.channels);
-        try t.download(rows[0 .. N * H], t.x);
-        var k: usize = 0;
-        for (t.w.blocks, 0..) |b, i| if (skip != i) {
-            try t.upload(t.x, std.mem.sliceAsBytes(inputs[k * N * H ..][0 .. N * H]));
-            try t.block(b, N, p.cos(), p.sin(R));
-            k += 1;
-            try t.download(rows[k * N * H ..][0 .. N * H], t.x);
-        };
-        try t.upload(t.x, std.mem.sliceAsBytes(inputs[kept * N * H ..][0 .. N * H]));
-        try t.norm(R, t.w.final_norm, .{ .scale = .scale_out, .shift = .shift_out });
-        try t.linear(t.xn, t.w.final_out, t.vel, R, cfg.channels, H);
+        var pass: Pass = .{ .t = t, .p = p };
+        try tf.stepsPass(&pass, R, N, skip, inputs, rows);
         try t.download(halves, t.vel);
         for (velocity, halves) |*o, v| o.* = host.widen(v);
     }
@@ -371,52 +353,123 @@ pub const Model = struct {
         try t.stream.synchronize();
     }
 
-    const Modulated = struct { scale: host.Vector, shift: host.Vector };
-
-    /// xn = the RMSNorm of the stream's `rows` rows with weight `w`, then modulated when given.
-    fn norm(t: *const Model, rows: usize, w: u64, m: ?Modulated) !void {
-        const s = if (m) |v| t.vec(v.scale) else t.vec(.ones);
-        const b = if (m) |v| t.vec(v.shift) else t.vec(.ones);
-        try ks.norm(&t.k, t.stream, t.x, w, s, b, t.xn, rows, H, cfg.eps, m != null);
-    }
-
     /// The heads of q, k, v rows `stride` apart normed, rotated and packed, then full attention into o.
     fn attend(t: *const Model, qr: u64, kr: u64, vr: u64, stride: usize, nq: u64, nk: u64, cos: u64, sin: u64, rows: usize) !void {
         try ks.qk(&t.k, t.stream, qr, kr, vr, nq, nk, cos, sin, t.qkv, rows, cfg.heads, stride, cfg.eps);
         try t.att.full(t.stream, t.qkv, t.o, rows, cfg.heads, D, 1.0 / @sqrt(@as(f32, D)));
     }
 
-    /// One joint block over the image and prompt rows (`rows` in all), under the shared modulation.
-    fn block(t: *Model, b: wts.Block, rows: usize, cos: u64, sin: u64) !void {
-        try t.norm(rows, b.norm1, .{ .scale = .scale_a, .shift = .shift_a });
-        try t.linear(t.xn, b.q, t.qr, rows, H, H);
-        try t.linear(t.xn, b.k, t.kr, rows, H, H);
-        try t.linear(t.xn, b.v, t.vr, rows, H, H);
-        try t.attend(t.qr, t.kr, t.vr, H, b.q_norm, b.k_norm, cos, sin, rows);
-        try t.linear(t.o, b.o, t.y, rows, H, H);
-        try ks.gateAdd(&t.k, t.stream, t.x, t.y, t.vec(.gate_a), rows, H);
-        try t.norm(rows, b.norm2, .{ .scale = .scale_f, .shift = .shift_f });
-        try t.linear(t.xn, b.up_gate, t.ug, rows, 2 * F, H);
-        try ks.situ(&t.k, t.stream, t.ug, t.ug + F * 2, t.s, rows, F, 2 * F);
-        try t.linear(t.s, b.down, t.y, rows, H, F);
-        try ks.gateAdd(&t.k, t.stream, t.x, t.y, t.vec(.gate_f), rows, H);
-    }
+    const Pass = struct {
+        t: *Model,
+        p: *const Prompt,
 
-    /// One refiner block over the prompt's `rows` rows: plain norms and residuals, biased projections.
-    fn textBlock(t: *Model, b: wts.TextBlock, rows: usize, cos: u64, sin: u64) !void {
-        try t.norm(rows, b.norm1, null);
-        try t.linearBias(t.xn, b.qkv, b.qkv_b, t.ug, rows, 3 * H, H);
-        try t.attend(t.ug, t.ug + H * 2, t.ug + 2 * H * 2, 3 * H, b.q_norm, b.k_norm, cos, sin, rows);
-        try t.linearBias(t.o, b.proj, b.proj_b, t.y, rows, H, H);
-        try ks.gateAdd(&t.k, t.stream, t.x, t.y, t.vec(.ones), rows, H);
-        try t.norm(rows, b.norm2, null);
-        const gate = t.ug + rows * F * 2;
-        try t.linearBias(t.xn, b.up, b.up_b, t.ug, rows, F, H);
-        try t.linearBias(t.xn, b.gate, b.gate_b, gate, rows, F, H);
-        try ks.situ(&t.k, t.stream, t.ug, gate, t.s, rows, F, F);
-        try t.linearBias(t.s, b.down, b.down_b, t.y, rows, H, F);
-        try ks.gateAdd(&t.k, t.stream, t.x, t.y, t.vec(.ones), rows, H);
-    }
+        fn slot(ps: *const Pass, which: tf.Slot, rows: usize) u64 {
+            const t = ps.t;
+            return switch (which) {
+                .x => t.x,
+                .xn => t.xn,
+                .qr => t.qr,
+                .kr => t.kr,
+                .vr => t.vr,
+                .att => t.o,
+                .y => t.y,
+                .ug => t.ug,
+                .ug_gate => t.ug + rows * F * 2,
+                .ug_pair => t.ug + F * 2,
+                .s => t.s,
+                .lat => t.lat,
+                .vel => t.vel,
+                .ctx => t.ctx,
+            };
+        }
+
+        fn normW(ps: *const Pass, which: tf.NormWeight) u64 {
+            const w = ps.t.w;
+            return switch (which) {
+                .block_norm1 => |i| w.blocks[i].norm1,
+                .block_norm2 => |i| w.blocks[i].norm2,
+                .text_norm1 => |i| w.text[i].norm1,
+                .text_norm2 => |i| w.text[i].norm2,
+                .final_norm => w.final_norm,
+            };
+        }
+
+        fn weight(ps: *const Pass, which: tf.Weight) u64 {
+            const w = ps.t.w;
+            return switch (which) {
+                .block_q => |i| w.blocks[i].q,
+                .block_k => |i| w.blocks[i].k,
+                .block_v => |i| w.blocks[i].v,
+                .block_o => |i| w.blocks[i].o,
+                .block_up_gate => |i| w.blocks[i].up_gate,
+                .block_down => |i| w.blocks[i].down,
+                .final_out => w.final_out,
+            };
+        }
+
+        fn biasedW(ps: *const Pass, which: tf.BiasedWeight) struct { u64, u64 } {
+            const w = ps.t.w;
+            return switch (which) {
+                .text_in => .{ w.text_in, w.text_in_b },
+                .video_in => .{ w.video_in, w.video_in_b },
+                .text_qkv => |i| .{ w.text[i].qkv, w.text[i].qkv_b },
+                .text_proj => |i| .{ w.text[i].proj, w.text[i].proj_b },
+                .text_up => |i| .{ w.text[i].up, w.text[i].up_b },
+                .text_gate => |i| .{ w.text[i].gate, w.text[i].gate_b },
+                .text_down => |i| .{ w.text[i].down, w.text[i].down_b },
+            };
+        }
+
+        pub fn beginStep(_: *Pass) !void {}
+        pub fn endStep(_: *Pass) !void {}
+
+        pub fn loadStream(ps: *Pass, input: []const u16) !void {
+            try ps.t.upload(ps.t.x, std.mem.sliceAsBytes(input));
+        }
+
+        pub fn saveStream(ps: *Pass, out: []u16) !void {
+            try ps.t.download(out, ps.t.x);
+        }
+
+        pub fn norm(ps: *Pass, w: tf.NormWeight, rows: usize, m: ?tf.Modulated) !void {
+            const t = ps.t;
+            const s = if (m) |v| t.vec(v.scale) else t.vec(.ones);
+            const b = if (m) |v| t.vec(v.shift) else t.vec(.ones);
+            try ks.norm(&t.k, t.stream, t.x, ps.normW(w), s, b, t.xn, rows, H, cfg.eps, m != null);
+        }
+
+        pub fn linear(ps: *Pass, src: tf.Slot, w: tf.Weight, dst: tf.Slot, rows: usize, n: usize, k: usize) !void {
+            try ps.t.linear(ps.slot(src, rows), ps.weight(w), ps.slot(dst, rows), rows, n, k);
+        }
+
+        pub fn linearBias(ps: *Pass, src: tf.Slot, w: tf.BiasedWeight, dst: tf.Slot, rows: usize, n: usize, k: usize) !void {
+            const wb = ps.biasedW(w);
+            try ps.t.linearBias(ps.slot(src, rows), wb[0], wb[1], ps.slot(dst, rows), rows, n, k);
+        }
+
+        pub fn jointAttend(ps: *Pass, layer: usize, rows: usize) !void {
+            const t = ps.t;
+            const b = t.w.blocks[layer];
+            try t.attend(t.qr, t.kr, t.vr, H, b.q_norm, b.k_norm, ps.p.cos(), ps.p.sin(t.image), rows);
+        }
+
+        pub fn textAttend(ps: *Pass, layer: usize, rows: usize) !void {
+            const t = ps.t;
+            const b = t.w.text[layer];
+            const rope = t.image * half * 4;
+            try t.attend(t.ug, t.ug + H * 2, t.ug + 2 * H * 2, 3 * H, b.q_norm, b.k_norm, ps.p.cos() + rope, ps.p.sin(t.image) + rope, rows);
+        }
+
+        pub fn gateAdd(ps: *Pass, rows: usize, gate: host.Vector) !void {
+            const t = ps.t;
+            try ks.gateAdd(&t.k, t.stream, t.x, t.y, t.vec(gate), rows, H);
+        }
+
+        pub fn situ(ps: *Pass, hidden: tf.Slot, gate: tf.Slot, rows: usize, stride: usize) !void {
+            const t = ps.t;
+            try ks.situ(&t.k, t.stream, ps.slot(hidden, rows), ps.slot(gate, rows), t.s, rows, F, stride);
+        }
+    };
 };
 
 test "scratch: Metal's sums, refusals, and every part inside the c_int range the kernels index" {

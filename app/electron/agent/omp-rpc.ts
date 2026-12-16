@@ -137,6 +137,8 @@ export class OmpRpcClient {
     this.child.once('exit', () => this.finish())
     options.signal?.addEventListener('abort', () => this.dispose(), { once: true })
     this.armSilenceTimer()
+    // An abort event never fires again for a signal that was already aborted before construction.
+    if (options.signal?.aborted) this.dispose()
   }
 
   onEvent(listener: (event: OmpSessionEvent) => void): () => void {
@@ -202,6 +204,8 @@ export class OmpRpcClient {
 
   private armSilenceTimer(): void {
     if (this.silenceTimer) clearTimeout(this.silenceTimer)
+    // Output that arrives after close must not re-arm the timer and keep the process alive.
+    if (this.closed) return
     this.silenceTimer = setTimeout(() => this.dispose(), this.silenceTimeoutMs)
   }
 

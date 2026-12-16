@@ -14,6 +14,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     // the checkpoint maps its file with mmap: not Windows
     if (host.result.os.tag != .windows) step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = h3_checkpoint })).step);
     @import("pull_tests.zig").add(b, host, .debug, native_modules.engines, mods.core, step);
+    b.step("test-cuda-experts-pair-host", "Paired NVFP4 prompt experts: B's rows and the split checked before any launch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"experts pair:"} })).step);
     b.step("test-save-reopen-host", "Unresolved save through actual checkpoint admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.core, .filters = &.{"Save recovery:"} })).step);
     b.step("test-trainer-close-host", "Actual native close and real Flash Next trainer ownership sentinels").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Save recovery:"} })).step);
     const template, const server_tests = @import("cuda_server_host.zig").steps(b, host, cuda, mods, native_modules, build_options, windows_port, step, server_steps);
@@ -82,6 +83,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     cli.addImport("core", mods.core);
     cli.addImport("lanes", mods.lanes);
     cli.addImport("nemotron", mods.nemotron);
+    cli.addImport("native_engines", native_modules.engines);
     cli.addOptions("build_options", build_options);
     const checkpoint_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     cli.addImport("checkpoint_cli", checkpoint_cli);
@@ -112,6 +114,8 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-info-config", "Info shares the checkpoint config reader and diagnostics").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"issue 934:"} })).step);
     b.step("test-info-start-host", "Info prices omitted and automatic parallel exactly as serve requests them").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "info --context", "info prices a Qwen3.8-27B" } })).step);
     const cli_run = b.addRunArtifact(b.addTest(.{ .root_module = cli }));
+    const cli_feedback = b.addRunArtifact(b.addTest(.{ .root_module = cli, .filters = &.{"the decode feedback switch"} }));
+    if (b.top_level_steps.get("test-cuda-decode-feedback-host")) |feedback| feedback.step.dependOn(&cli_feedback.step);
     const models_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     models_cli.root_source_file = b.path("zig/src/cli/models.zig");
     const models_run = b.addRunArtifact(b.addTest(.{ .root_module = models_cli }));

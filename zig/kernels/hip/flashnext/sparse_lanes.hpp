@@ -302,7 +302,13 @@ __device__ void sparse_lanes(const float* __restrict__ q, const void* __restrict
     }
 }
 
-extern "C" __global__ void __launch_bounds__(64, 4)
+#if defined(__gfx942__)
+#define TF_FN_LANES_BOUND64 __launch_bounds__(64)
+#else
+#define TF_FN_LANES_BOUND64 __launch_bounds__(64, 4)
+#endif
+
+extern "C" __global__ void TF_FN_LANES_BOUND64
 tf_fn_sparse_lanes6_f16(const float* q, const void* k, const void* v, const int* ids, long long id_stride,
                         const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
                         int dims, long long cap, float scale, int parts) {
@@ -310,7 +316,7 @@ tf_fn_sparse_lanes6_f16(const float* q, const void* k, const void* v, const int*
                        parts);
 }
 
-extern "C" __global__ void __launch_bounds__(64, 4)
+extern "C" __global__ void TF_FN_LANES_BOUND64
 tf_fn_sparse_lanes6_bf16(const float* q, const void* k, const void* v, const int* ids, long long id_stride,
                          const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
                          int dims, long long cap, float scale, int parts) {
@@ -318,7 +324,7 @@ tf_fn_sparse_lanes6_bf16(const float* q, const void* k, const void* v, const int
                        parts);
 }
 
-extern "C" __global__ void __launch_bounds__(64, 4)
+extern "C" __global__ void TF_FN_LANES_BOUND64
 tf_fn_sparse_lanes8_f16(const float* q, const void* k, const void* v, const int* ids, long long id_stride,
                         const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
                         int dims, long long cap, float scale, int parts) {
@@ -326,13 +332,15 @@ tf_fn_sparse_lanes8_f16(const float* q, const void* k, const void* v, const int*
                        parts);
 }
 
-extern "C" __global__ void __launch_bounds__(64, 4)
+extern "C" __global__ void TF_FN_LANES_BOUND64
 tf_fn_sparse_lanes8_bf16(const float* q, const void* k, const void* v, const int* ids, long long id_stride,
                          const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
                          int dims, long long cap, float scale, int parts) {
     sparse_lanes<8, 2>(q, k, v, ids, id_stride, count, sparse, parts_o, parts_ms, heads, kv_heads, dims, cap, scale,
                        parts);
 }
+
+#undef TF_FN_LANES_BOUND64
 
 extern "C" __global__ void __launch_bounds__(128, 4)
 tf_fn_sparse_lanes12_f16(const float* q, const void* k, const void* v, const int* ids, long long id_stride,

@@ -159,6 +159,9 @@ test "Flash Next PDL: shared router stays plain by default, guarded logits shape
         .mod = undefined,
         .logits_fn = f,
         .few_fn = f,
+        .w1_fn = f,
+        .eb2_k256_fn = f,
+        .eb4_k128_fn = f,
         .wide_fn = f,
         .mid32_fn = f,
         .mid64_fn = f,
@@ -168,6 +171,8 @@ test "Flash Next PDL: shared router stays plain by default, guarded logits shape
         .topk_fn = f,
         .topk_warp_fn = f,
         .topk_warp_ep_fn = f,
+        .topk_plan_r8_fn = f,
+        .logits_topk_bm128_fn = f,
     };
     try t.expect(!router.pdl);
     Mock.sizes = &.{ 8, 4, 8, 8, 4, 4, 4 };
@@ -236,5 +241,124 @@ test "Flash Next PDL: full and half GDN fused and norm preserve bytes and shared
         const norm = Mock.got;
         try gdn.norm(f, true, s, 1, 2, 3, 4, 5, 17, h);
         try same(norm);
+    }
+}
+
+/// A router whose kernels are each their own handle, so a recorded launch names the kernel it took.
+fn router121(d: *const cuda.Driver) cuda.route_rows.RouteRows {
+    const h = struct {
+        fn at(dr: *const cuda.Driver, v: usize) cuda.Function {
+            return .{ .d = dr, .handle = @ptrFromInt(v) };
+        }
+    }.at;
+    return .{
+        .mod = undefined,
+        .sm = 121,
+        .logits_fn = h(d, 0x100),
+        .few_fn = h(d, 0x110),
+        .w1_fn = h(d, 0x120),
+        .eb2_k256_fn = h(d, 0x130),
+        .eb4_k128_fn = h(d, 0x140),
+        .wide_fn = h(d, 0x150),
+        .mid32_fn = h(d, 0x160),
+        .mid64_fn = h(d, 0x170),
+        .slice_fn = h(d, 0x180),
+        .fused_fn = h(d, 0x190),
+        .fused_v2_fn = h(d, 0x1a0),
+        .topk_fn = h(d, 0x1b0),
+        .topk_warp_fn = h(d, 0x1c0),
+        .topk_warp_ep_fn = h(d, 0x1d0),
+        .topk_plan_r8_fn = h(d, 0x1e0),
+        .logits_topk_bm128_fn = h(d, 0x1f0),
+    };
+}
+
+fn took(r: Record) usize {
+    return @intFromPtr(r.function);
+}
+
+test "Flash Next PDL: sm_121 router logits take EB2 through 8 rows and EB4 through 32, then sm 0's launch" {
+    const d = driver();
+    const s = stream(&d);
+    const rr = cuda.route_rows;
+    var router = router121(&d);
+    var base = router;
+    base.sm = 0;
+    Mock.sizes = &.{ 8, 4, 8, 8, 4, 4, 4 };
+    const Want = struct { rows: usize, f: usize, grid: [3]u32, shared: u32 };
+    for ([_]Want{
+        .{ .rows = 1, .f = 0x130, .grid = .{ 1, 129, 1 }, .shared = rr.eb2_k256_shared },
+        .{ .rows = 8, .f = 0x130, .grid = .{ 1, 129, 1 }, .shared = rr.eb2_k256_shared },
+        .{ .rows = 9, .f = 0x140, .grid = .{ 1, 65, 1 }, .shared = rr.eb4_k128_shared },
+        .{ .rows = 32, .f = 0x140, .grid = .{ 2, 65, 1 }, .shared = rr.eb4_k128_shared },
+    }) |w| {
+        router.pdl = false;
+        try router.logits(s, 0x1000, 2560, 0x2000, 0x3000, w.rows, 2560, 257);
+        const off = Mock.got;
+        try t.expectEqual(w.f, took(off));
+        try t.expectEqual(w.grid, off.grid);
+        try t.expectEqual([3]u32{ 32, 1, 1 }, off.block);
+        try t.expectEqual(w.shared, off.shared);
+        router.pdl = true;
+        try router.logits(s, 0x1000, 2560, 0x2000, 0x3000, w.rows, 2560, 257);
+        try same(off);
+        // sm 0 takes neither split at those rows, with the same argument bytes
+        try base.logits(s, 0x1000, 2560, 0x2000, 0x3000, w.rows, 2560, 257);
+        try t.expectEqualSlices(u8, &off.bytes, &Mock.got.bytes);
+        try t.expect(took(Mock.got) != 0x130 and took(Mock.got) != 0x140);
+    }
+    for ([_]usize{ 33, 64, 300 }) |rows| for ([_]bool{ false, true }) |pdl| {
+        router.pdl = pdl;
+        base.pdl = pdl;
+        try base.logits(s, 0x1000, 2560, 0x2000, 0x3000, rows, 2560, 257);
+        const want = Mock.got;
+        try router.logits(s, 0x1000, 2560, 0x2000, 0x3000, rows, 2560, 257);
+        try t.expectEqualDeep(want, Mock.got);
+    };
+}
+
+test "Flash Next PDL: the fused plan and BM128 router refuse unsupported shapes before any launch" {
+    const d = driver();
+    const s = stream(&d);
+    const router = router121(&d);
+    const calls = Mock.calls;
+    // rows, experts, picks, slots: 1-8 rows, 1-256 experts, 1-8 picks within them, the picks and the shared slot
+    for ([_][4]usize{
+        .{ 0, 256, 8, 9 },  .{ 9, 256, 8, 9 }, .{ 8, 257, 8, 9 },  .{ 8, 0, 1, 2 },   .{ 8, 256, 0, 1 },
+        .{ 8, 256, 9, 10 }, .{ 8, 4, 5, 6 },   .{ 8, 256, 8, 10 }, .{ 8, 256, 8, 8 },
+    }) |v| try t.expectError(error.RowShape, router.topkPlanR8(s, 0x1000, v[1] + 1, v[1], v[2], v[0], v[3], 1, 2, 3, 4, 5));
+    try t.expectError(error.RowShape, router.topkPlanR8(s, 0x1000, 256, 256, 8, 8, 9, 1, 2, 3, 4, 5)); // no gate column
+    const Bm = struct { x: u64 = 0x1000, x_ld: usize = 2560, w: u64 = 0x2000, rows: usize = 256, d: usize = 2560, e: usize = 256, k: usize = 8, slots: usize = 9, shared: bool = true };
+    for ([_]Bm{
+        .{ .rows = 255 },    .{ .d = 2576 },  .{ .d = 0 },                      .{ .x_ld = 2564 }, .{ .x = 0x1008 },
+        .{ .w = 0x2008 },    .{ .e = 0 },     .{ .e = 257 },                    .{ .k = 0 },       .{ .k = 9, .slots = 10 },
+        .{ .e = 4, .k = 5 }, .{ .slots = 8 }, .{ .shared = false, .slots = 7 },
+    }) |v| try t.expect(!try router.logitsTopkBm128(s, v.x, v.x_ld, v.w, 3, 4, v.rows, v.d, v.e, v.k, v.slots, v.shared));
+    try t.expectEqual(calls, Mock.calls);
+}
+
+test "Flash Next PDL: the fused plan follows the router's PDL, BM128 stays a plain launch at an odd 37 experts" {
+    const d = driver();
+    const s = stream(&d);
+    var router = router121(&d);
+    Mock.sizes = &.{ 8, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8 };
+    router.pdl = false;
+    try router.topkPlanR8(s, 0x1000, 257, 256, 8, 8, 9, 1, 2, 3, 4, 5);
+    const off = Mock.got;
+    try t.expectEqual(@as(usize, 0x1e0), took(off));
+    try t.expectEqual([3]u32{ 1, 1, 1 }, off.grid);
+    try t.expectEqual([3]u32{ 256, 1, 1 }, off.block);
+    router.pdl = true;
+    try router.topkPlanR8(s, 0x1000, 257, 256, 8, 8, 9, 1, 2, 3, 4, 5);
+    try same(off);
+    Mock.sizes = &.{ 8, 4, 8, 8, 8, 4, 4, 4, 4, 4, 4 };
+    for ([_]bool{ false, true }) |pdl| {
+        router.pdl = pdl;
+        try t.expect(try router.logitsTopkBm128(s, 0x1000, 2560, 0x2000, 3, 4, 300, 2560, 37, 6, 7, true));
+        try t.expect(!Mock.got.pdl);
+        try t.expectEqual(@as(usize, 0x1f0), took(Mock.got));
+        try t.expectEqual([3]u32{ 3, 1, 1 }, Mock.got.grid);
+        try t.expectEqual([3]u32{ 512, 1, 1 }, Mock.got.block);
+        try t.expectEqual(cuda.route_rows.fused_bm128_shared, Mock.got.shared);
     }
 }

@@ -30,6 +30,7 @@ pub fn open(s: anytype, d: *const cuda.Driver, b: *Bootstrap, image: []const u8)
         return error.ChunkAbiMissing;
     }
     s.route = .{ .small = .{ .roce_multi = r }, .nccl = &s.nccl, .max_bytes = cfg.mailbox_max_bytes, .chunked_bytes = cfg.roce_chunked_bytes };
+    try @import("peer_probe.zig").verify(s, d);
     try keepIfAll(s, b, r, probe(s, d) catch false);
 }
 

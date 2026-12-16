@@ -42,6 +42,29 @@ __device__ __forceinline__ uint4 ld_nc(const uint4* p) {
     return r;
 }
 
+__device__ __forceinline__ uint64_t ld_nc_evict_pol() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    uint64_t p;
+    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;\n" : "=l"(p));
+    return p;
+#else
+    return 0ull;
+#endif
+}
+
+__device__ __forceinline__ uint4 ld_nc_evict(const uint4* p, uint64_t pol) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    uint4 r;
+    asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v4.u32 {%0, %1, %2, %3}, [%4], %5;\n"
+                 : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+                 : "l"(p), "l"(pol));
+    return r;
+#else
+    (void)pol;
+    return __ldg(p);
+#endif
+}
+
 #endif
 
 __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
@@ -64,6 +87,39 @@ __device__ __forceinline__ uint32_t ld_nc32(const void* p) {
     uint32_t r;
     asm volatile("ld.global.nc.L1::no_allocate.u32 %0, [%1];\n" : "=r"(r) : "l"(p));
     return r;
+}
+
+__device__ __forceinline__ uint4 ld_nc_evict_first(const uint4* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    return ld_nc_evict(p, ld_nc_evict_pol());
+#else
+    return ld_nc(p);
+#endif
+}
+
+__device__ __forceinline__ uint32_t ld_nc_evict_first32(const uint32_t* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    uint32_t r;
+    const uint64_t pol = ld_nc_evict_pol();
+    asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.u32 %0, [%1], %2;\n" : "=r"(r) : "l"(p), "l"(pol));
+    return r;
+#else
+    return ld_nc32(p);
+#endif
+}
+
+__device__ __forceinline__ uint32_t ld_nc_evict_last32(const void* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    uint64_t pol;
+    asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;\n" : "=l"(pol));
+    uint32_t r;
+    asm volatile("ld.global.nc.L2::cache_hint.u32 %0, [%1], %2;\n" : "=r"(r) : "l"(p), "l"(pol));
+    return r;
+#else
+    uint32_t r;
+    asm volatile("ld.global.nc.u32 %0, [%1];\n" : "=r"(r) : "l"(p));
+    return r;
+#endif
 }
 
 #endif

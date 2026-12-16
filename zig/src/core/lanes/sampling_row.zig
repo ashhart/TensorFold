@@ -3,6 +3,7 @@ const std = @import("std");
 const sampling = @import("sampling.zig");
 const grammar = @import("grammar.zig");
 const topk = @import("sampling_row_topk.zig");
+pub const drawBounded = topk.drawBounded;
 const Sampling = sampling.Sampling;
 
 /// A bf16 word as the f64 the keyed sampler reads.

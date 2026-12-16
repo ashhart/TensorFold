@@ -29,3 +29,38 @@ test "tail cache: a raw prompt keeps its last chunk start, and its repeat and a 
     store.rules.tail = false;
     try std.testing.expectEqual(@as(usize, 0), (try store.marks(arena.allocator(), raw, 0, 0, &.{}, &.{}, &.{})).len);
 }
+
+test "tail cache: raw Qwen grid resumes independent suffixes but rejects an earlier edit and another salt" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var f: fake.Fake = .{ .gpa = t.allocator };
+    var store = pc.Store.init(t.allocator, f.snapshots(), .{ .planned = true, .grid = 128, .chunk = 128, .tail = true }, 4 << 20);
+    defer store.deinit();
+    var prompt: [2048]u32 = undefined;
+    for (&prompt, 0..) |*token, i| token.* = @intCast(i + 1);
+    const first = try store.begin(arena.allocator(), &prompt, 0, &.{}, &.{}, null, &.{});
+    try t.expectEqualSlices(u32, &.{1920}, first.marks);
+    _ = f.pass(&store, &prompt, first);
+    prompt[1950] += 1;
+    try t.expectEqual(1920, store.find(&prompt, &.{}, &.{}).?.at);
+    prompt[1919] += 1;
+    try t.expect(store.find(&prompt, &.{}, &.{}) == null);
+    prompt[1919] -= 1;
+    store.salt = 17;
+    try t.expect(store.find(&prompt, &.{}, &.{}) == null);
+}
+
+test "tail cache: Qwen CUDA never splits an ordinary prefill chunk to make a checkpoint" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var f: fake.Fake = .{ .gpa = t.allocator };
+    var store = pc.Store.init(t.allocator, f.snapshots(), .{ .planned = true, .grid = 4096, .chunk = 4096, .tail = true }, 4 << 20);
+    defer store.deinit();
+    const prompt: [6144]u32 = @splat(27);
+    for ([_]usize{ 2048, 4096, 4097, 6144 }) |n| {
+        const marks = try store.marks(arena.allocator(), prompt[0..n], 0, 0, &.{}, &.{}, &.{});
+        try t.expectEqualSlices(u32, if (n > 4096) &.{4096} else &.{}, marks);
+    }
+}

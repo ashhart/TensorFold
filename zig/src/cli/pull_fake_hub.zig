@@ -77,7 +77,7 @@ pub const FakeHub = struct {
         };
     }
 
-    fn gitHex(body: []const u8) [40]u8 {
+    pub fn gitHex(body: []const u8) [40]u8 {
         var git = std.crypto.hash.Sha1.init(.{});
         var head: [32]u8 = undefined;
         git.update(std.fmt.bufPrint(&head, "blob {d}\x00", .{body.len}) catch unreachable);

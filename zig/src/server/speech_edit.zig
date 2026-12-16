@@ -393,7 +393,7 @@ fn run(srv: *Server, c: *Conn, cx: *Cx, st: *const zonos.State, sp: api.SpeechIn
     const base_seed = sampling.seedFor(&.{ @intCast(codes.len), @intCast(target.len), std.hash.Crc32.hash(target) }, srv.config.seed_salt, 0);
     const pcm_len = sp.max_frames * sp.frame_length;
     for (takes, 0..) |*take, k| {
-        take.* = .{ .fills = try a.alloc([]const [C]i32, plan.spans.len), .stopped = try a.alloc(bool, plan.spans.len), .seed = base_seed + k };
+        take.* = .{ .fills = try a.alloc([]const [C]i32, plan.spans.len), .stopped = try a.alloc(bool, plan.spans.len), .seed = speech_sampling.Options.takeSeed(base_seed, k) };
         for (plan.windows) |window| {
             const spoken = zonos.spokenText(a, window.text, lang, normalize) catch |e| return switch (e) {
                 error.OutOfMemory => error.OutOfMemory,

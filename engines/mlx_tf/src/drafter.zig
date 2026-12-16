@@ -267,7 +267,7 @@ pub const HybridDFlashDecoder = struct {
             const is_last = (offset + n == prompt.len);
             // Use verifyChain-free prefillChunk by calling prefill on each slice
             pending = try m.prefill(prompt[offset..][0..n], n);
-            self.drafter.absorbContiguous(n);
+            try self.drafter.absorbContiguous(n);
             offset += n;
             if (is_last) break;
         }
@@ -365,7 +365,7 @@ pub const HybridDFlashDecoder = struct {
             if (want_nodes == 0) {
                 try self.suffix.append(pending);
                 const next_tok = try m.step(pending);
-                self.drafter.absorbContiguous(1);
+                try self.drafter.absorbContiguous(1);
                 if (stop_on_eos and m.c.isEos(next_tok)) break;
                 if (out_ids) |list| try list.append(out_alloc, next_tok);
                 if (on_token) |cb| cb(cb_ctx, next_tok);

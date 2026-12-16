@@ -148,6 +148,8 @@ pub const Model = struct {
     ple: Ple,
     mtp: ?Head = null,
     /// The cache slots' DeltaNet plans (null: the per-row snapshot path, which keeps the state a row).
+    anchor: ?*@import("anchor.zig").State = null,
+    idx_work: u64 = 0,
     gdn: ?*@import("gdn_replay.zig").Slots = null,
     /// A drafter's tapped layers: each tapped layer's attention-entry mix lands in the stream's tap ring.
     taps: serve.draft_config.Taps = .{},

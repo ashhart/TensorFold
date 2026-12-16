@@ -43,7 +43,19 @@ pub fn place(t: *Target, slot: u32, n: usize) !void {
     t.max_new[slot] = null;
     giveBack(t, slot);
     const want = @min(t.opt.limit, @as(u64, n) +| (mn orelse t.opt.limit) +| pipelines.max_rows);
-    const plan = p.take(slot, want) catch |e| return if (e == error.LaneMemory) error.LaneMemory else error.PastLimit;
+    const plan = p.take(slot, want) catch |e| {
+        if (e != error.LaneMemory) return error.PastLimit;
+        const need = pool_.blocksFor(want);
+        const free = p.free();
+        const total = @as(u64, p.blocks) + (need -| free);
+        const hint: u64 = if (total <= std.math.maxInt(u32)) pool_.tokensOf(@intCast(total)) else total * 256 - 2;
+        if (!@import("builtin").is_test) std.log.warn(
+            "dsv41 pool: slot {d} wants {d} tokens ({d} blocks), {d} free of {d}; " ++
+                "raise TF_DSV41_POOL_TOKENS to at least {d} (with --parallel {d} --context {d})",
+            .{ slot, want, need, free, p.blocks, hint, t.opt.slots, t.opt.limit },
+        );
+        return error.LaneMemory;
+    };
     const c = t.env.c;
     if (plan.moves.len > 0) {
         const t0 = mtl.clock.seconds();

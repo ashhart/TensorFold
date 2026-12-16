@@ -11,7 +11,7 @@ const at = rig.at;
 const had: f32 = 0.08838834764831845;
 
 /// The kernels' unscaled 128-point butterfly in fp32: stages 1 to 64 apart, a + b low and a - b high.
-fn fwht(v: *[128]f32) void {
+pub fn fwht(v: *[128]f32) void {
     var d: usize = 1;
     while (d < 128) : (d *= 2) {
         var base: usize = 0;
@@ -25,7 +25,7 @@ fn fwht(v: *[128]f32) void {
 }
 
 /// Random trellis words in the checkpoint's layout, [K/16, N/16, tile words].
-fn randomTrellis(rng: *rig.Rng, w: fmt.Width, k: usize, n: usize) ![]i16 {
+pub fn randomTrellis(rng: *rig.Rng, w: fmt.Width, k: usize, n: usize) ![]i16 {
     const tr = try gpa.alloc(i16, (k / 16) * (n / 16) * w.tileWords());
     for (tr) |*v| v.* = @bitCast(@as(u16, @truncate(rng.next())));
     return tr;
@@ -86,7 +86,7 @@ fn signedTile(rng: *rig.Rng, w: fmt.Width, neg: bool, words: []i16) void {
 }
 
 /// [K/16, N/16, tile words] from a pool of 16 one-signed tiles, a tile picked by its position.
-fn signedTrellis(rng: *rig.Rng, w: fmt.Width, neg: bool, k: usize, n: usize) ![]i16 {
+pub fn signedTrellis(rng: *rig.Rng, w: fmt.Width, neg: bool, k: usize, n: usize) ![]i16 {
     const words = w.tileWords();
     var pool: [16 * 128]i16 = undefined;
     for (0..16) |i| signedTile(rng, w, neg, pool[i * words ..][0..words]);
@@ -116,7 +116,7 @@ fn layout(w: fmt.Width, k: usize, n: usize, as_strips: bool) [2]u64 {
     return if (as_strips) .{ 8 * tw, (k / 16) * 8 * tw } else .{ (n / 16) * tw, 8 * tw };
 }
 
-fn randomHalves(rng: *rig.Rng, n: usize) ![]u16 {
+pub fn randomHalves(rng: *rig.Rng, n: usize) ![]u16 {
     const out = try gpa.alloc(u16, n);
     for (out) |*v| v.* = rig.f16Bits(rng.unit());
     return out;

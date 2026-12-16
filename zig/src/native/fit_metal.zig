@@ -25,6 +25,26 @@ pub fn measure(a: std.mem.Allocator, io: std.Io) !fit_contract.Measured {
     return .{ .backend = "metal", .architecture = "apple", .domains = domains, .measured_at_ns = std.math.cast(u64, now) orelse 0 };
 }
 
+/// Metal families that only a load prices today, each naming the allocation no unloaded function counts.
+pub const unpriced = [_][3][]const u8{
+    .{ "gemma4", "Gemma 4 Metal", "Gemma 4 on Metal: Scratch.init sizes its buffers inside Metal.init and no function prices them unloaded" },
+    .{ "gemma4_unified", "Gemma 4 Metal", "Gemma 4 on Metal: Scratch.init sizes its buffers inside Metal.init and no function prices them unloaded" },
+    .{ "qwen3_5", "Qwen3.5-2B Metal", "Qwen3.5-2B on Metal: admission takes the device's held bytes after Metal.init and the loaded model's share cache" },
+    .{ "glm5_next", "GLM Metal", "GLM on Metal: its streams fit beside the loaded weights', arena's, vision's and drafter's bytes, known only after load" },
+};
+
+/// Qwen4, Llama and Qwen3.8-27B priced by their own admission; the families in `unpriced` refused by name.
+pub fn family(a: std.mem.Allocator, io: std.Io, dir: []const u8, meta: core.fit_checkpoint.Metadata) !?fit_contract.Family {
+    if (try @import("fit_qwen4.zig").family(a, io, dir, meta)) |f| return f;
+    if (try @import("fit_llama.zig").family(a, io, dir, meta)) |f| return f;
+    if (try @import("fit_qwen27.zig").family(a, io, dir, meta)) |f| return f;
+    return fit_contract.named(&unpriced, meta.model_type, meta.trained_context);
+}
+
+test {
+    _ = @import("fit_qwen4.zig");
+}
+
 const GiB = fit_domains.GiB;
 
 test "auto fit: A05 the Metal adapter's room is the working set less held bytes and the 2 GiB margin, never the CUDA reserve" {
@@ -35,4 +55,16 @@ test "auto fit: A05 the Metal adapter's room is the working set less held bytes 
         try std.testing.expectEqual(fit_domains.Kind.unified, d.kind);
         try std.testing.expectEqual(fit_domains.Policy.metal_working_set, d.policy);
     }
+}
+
+test "auto fit: Metal names the allocation it cannot price for Gemma 4, Qwen3.5-2B and GLM before any measurement" {
+    const domains = [_]fit_domains.Domain{domain(128 * GiB, 0)};
+    for (unpriced) |row| {
+        const f = fit_contract.named(&unpriced, row[0], 8192).?;
+        const r = fit_contract.decide(.{ .identity = .{ .checkpoint = @splat(1), .format = "safetensors", .family = "", .backend = "metal", .architecture = "apple" }, .request = .{}, .family = f, .domains = &domains });
+        try std.testing.expectEqual(core.fit_receipt.Reason.unpriced_component, r.reason);
+        try std.testing.expectEqualStrings(row[2], r.detail);
+        try std.testing.expect(r.peaks == null);
+    }
+    try std.testing.expect(fit_contract.named(&unpriced, "llama", 8192) == null);
 }

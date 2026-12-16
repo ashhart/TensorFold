@@ -2,6 +2,8 @@
 const std = @import("std");
 const qsa = @import("cuda_attention.zig");
 const generation = @import("metal_attention_source.zig");
+const batch_qsa = @import("metal_attention_batch.zig");
+const stage = @import("metal_attention_stage.zig");
 const Plan = @import("attention_plan.zig").Plan;
 const wo = @import("core").weight_only;
 pub const source = generation.source;
@@ -33,6 +35,11 @@ pub fn Kernels(comptime metal: type) type {
         flash_nax: ?metal.Pipeline = null,
         sparse_nax: ?metal.Pipeline = null,
         idx_scores_nax: ?metal.Pipeline = null,
+        prep_cache_batch: ?metal.Pipeline = null,
+        batch_p16: ?metal.Pipeline = null,
+        batch_h1: ?metal.Pipeline = null,
+        /// TF_Q4_ROWPAR_QKN: prep that also writes the cache rows; null unless the switch is set.
+        stage_pipe: ?metal.Pipeline = null,
         count: usize = 0,
         mrope_count: usize = 0,
         pub fn load(a: std.mem.Allocator, device: metal.Device, g: qsa.Geometry) !Self {
@@ -60,6 +67,24 @@ pub fn Kernels(comptime metal: type) type {
                 out.mrope_count += 1;
                 if (out.mrope_pipes[i].maxThreads() < n or out.mrope_pipes[i].simdWidth() != 32) return error.Qwen4AttentionThreads;
             }
+            if (comptime @hasDecl(metal.ComputeEncoder, "useResources") and @hasField(metal.Buffer, "id")) {
+                if (batch_qsa.source(a, g)) |bsrc| {
+                    defer a.free(bsrc);
+                    if (metal.Library.fromSource(device, bsrc, metal.CompileOptions.mlx())) |blib| {
+                        defer blib.deinit();
+                        if (metal.Pipeline.init(device, blib, batch_qsa.prep_batch_name, false)) |p| {
+                            if (p.maxThreads() >= 256 and p.simdWidth() == 32) out.prep_cache_batch = p else p.deinit();
+                        } else |_| {}
+                        if (metal.Pipeline.init(device, blib, batch_qsa.attn_p16_name, false)) |p| {
+                            if (p.maxThreads() >= 256 and p.simdWidth() == 32) out.batch_p16 = p else p.deinit();
+                        } else |_| {}
+                        if (metal.Pipeline.init(device, blib, batch_qsa.attn_h1_name, false)) |p| {
+                            if (p.maxThreads() >= 256 and p.simdWidth() == 32) out.batch_h1 = p else p.deinit();
+                        } else |_| {}
+                    } else |_| {}
+                } else |_| {}
+            }
+            if (try stage.chosen()) try out.loadStage(a, g);
             if (metal4) if (comptime @hasDecl(metal.Device, "tensorUnits") and @hasDecl(metal.Library, "fromSourceNoLog") and @hasDecl(metal.Pipeline, "initOptional")) {
                 if (device.tensorUnits()) {
                     if (metal.Library.fromSourceNoLog(device, flash_nax_source, metal.CompileOptions.mlx())) |flib| {
@@ -78,8 +103,25 @@ pub fn Kernels(comptime metal: type) type {
             };
             return out;
         }
+        /// Compiles the staged prep for this geometry; a compile failure fails the load, as other prep kernels do.
+        pub fn loadStage(k: *Self, a: std.mem.Allocator, g: qsa.Geometry) !void {
+            const text = try stage.source(a, g);
+            defer a.free(text);
+            const lib = try metal.Library.fromSource(k.device, text, metal.CompileOptions.mlx());
+            defer lib.deinit();
+            const p = try metal.Pipeline.init(k.device, lib, stage.name, false);
+            if (p.maxThreads() < stage.threads or p.simdWidth() != 32) {
+                p.deinit();
+                return error.Qwen4AttentionThreads;
+            }
+            k.stage_pipe = p;
+        }
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.
         pub fn deinit(k: *Self) void {
+            if (k.stage_pipe) |p| p.deinit();
+            if (k.batch_h1) |p| p.deinit();
+            if (k.batch_p16) |p| p.deinit();
+            if (k.prep_cache_batch) |p| p.deinit();
             if (k.idx_scores_nax) |ip| ip.deinit();
             if (k.sparse_nax) |sp| sp.deinit();
             if (k.flash_nax) |fp| fp.deinit();
@@ -158,7 +200,8 @@ pub fn Kernels(comptime metal: type) type {
                 const y = ranges[j];
                 if (if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len) return error.Qwen4AttentionAlias;
             };
-            const direct_k = cache_pipe != null and !need_scores;
+            const staged = stage.applies(k.stage_pipe != null, cache_pipe != null, mrope != null, need_scores);
+            const direct_k = (cache_pipe != null and !need_scores) or staged;
             const k_dst: View = if (direct_k) .{
                 .buffer = v[8].buffer,
                 .offset = v[8].offset + p.start * g.kv * 256 * 2,
@@ -176,14 +219,20 @@ pub fn Kernels(comptime metal: type) type {
                 bind(e, &.{ v[0], v[1], v[2], v[3], v[5], v[6], k_dst, v[10] }, &.{ 0, 2, 3, 4, 6, 7, 8, 9 });
                 ints(e, mr.pos3[0 .. p.rows * 3], 1);
             } else {
-                e.setPipeline(k.pipes[0]);
+                e.setPipeline(if (staged) k.stage_pipe.? else k.pipes[0]);
                 bind(e, &.{ v[0], v[1], v[2], v[3], v[5], v[6], k_dst, v[10] }, &.{ 0, 2, 3, 4, 6, 7, 8, 9 });
                 try intsSlot(meta, p.rows, e, 0, plan.positions[0..p.rows], 1);
             }
+            const extra: usize = if (staged) stage.extraGroups(g) else 0;
+            if (staged) {
+                const kv_row = g.kv * 256 * 2;
+                e.setBuffer(v[9].buffer, v[9].offset + p.start * kv_row, 10);
+                e.setBuffer(v[11].buffer, v[11].offset + p.start * g.index_dim * 2, 11);
+            }
             e.setBytes(std.mem.asBytes(&p.eps), 5);
-            e.dispatchGroups(metal.Size.of(1, g.heads + g.kv + g.index_heads, p.rows), metal.Size.of(256, 1, 1));
-            if (!direct_k) e.barrier();
-            if (cache_pipe) |cp| {
+            e.dispatchGroups(metal.Size.of(1, g.heads + g.kv + g.index_heads + extra, p.rows), metal.Size.of(256, 1, 1));
+            if (!direct_k or staged) e.barrier();
+            if (staged) {} else if (cache_pipe) |cp| {
                 const ca: CacheArgs = .{
                     .rows = @intCast(p.rows),
                     .start = @intCast(p.start),

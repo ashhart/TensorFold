@@ -7,6 +7,9 @@ test {
     _ = @import("attn_test.zig");
     _ = @import("config.zig");
     _ = @import("config_test.zig");
+    _ = @import("cuda_vision_contract_test.zig");
+    _ = @import("cuda_kv8_layout_test.zig");
+    _ = @import("cuda_vision_tiles_test.zig");
     _ = @import("exl3_config.zig");
     _ = @import("exl3_pack.zig");
     _ = @import("exl3_pack_test.zig");

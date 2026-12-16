@@ -2,12 +2,15 @@
 const model = @import("model.zig");
 const ergo = @import("ergo.zig");
 const gpu = @import("gpu.zig");
+const kgdn_chunk = @import("kernels_gdn_chunk.zig");
 const kmath = @import("kernels_math.zig");
 const kmoe = @import("kernels_moe.zig");
 const kops = @import("kernels_ops.zig");
 const kpack = @import("kernels_pack.zig");
 const kprefill = @import("kernels_inkling2_prefill.zig");
 const ktfq5 = @import("kernels_tfq5.zig");
+const os = @import("os.zig");
+const owner = @import("pipeline_owner.zig");
 const std = @import("std");
 const LinearWeight = model.LinearWeight;
 const ModelConfig = model.ModelConfig;
@@ -17,6 +20,17 @@ const StackedExpertWeight = model.StackedExpertWeight;
 const gsFromIndex = model.gsFromIndex;
 const gsIndex = model.gsIndex;
 const tfq3BitIndex = model.tfq3BitIndex;
+
+/// Experts, picks and expert groups moe_router_topk ranks in workgroup memory; it clamps larger counts.
+pub const router_max_experts: usize = 512;
+pub const router_max_top_k: usize = 64;
+pub const router_max_groups: usize = 64;
+
+/// Past the clamps experts would never be picked and the expert GEMVs would read ids the router never wrote.
+pub fn checkRouterGeometry(c: ModelConfig) error{UnsupportedMoeGeometry}!void {
+    if (c.n_routed_experts > router_max_experts or c.num_experts_per_tok > router_max_top_k or
+        c.n_group > router_max_groups) return error.UnsupportedMoeGeometry;
+}
 
 pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *const ModelWeights, force_simd: bool, want_taps: bool) !Pipelines {
     var need_f16 = false;
@@ -151,26 +165,28 @@ pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *cons
         }
     }
 
+    if (need_moe) try checkRouterGeometry(c);
+
     const embed_spv = try kops.buildEmbedLookup(a, w.embed.mode);
     defer a.free(embed_spv);
-    const embed_pipe = try ctx.createPipeline(embed_spv, "embed_lookup", false);
-    errdefer ctx.destroyPipeline(embed_pipe);
+    var embed_slot = owner.Slot(gpu.Context, gpu.Pipeline).init(ctx, try ctx.createPipeline(embed_spv, "embed_lookup", false));
+    errdefer embed_slot.deinitIfOwned();
 
     const mlp_spv = if (c.use_geglu) try kops.buildGeGlu(a) else try kops.buildSwiGlu(a);
     defer a.free(mlp_spv);
-    const mlp_pipe = try ctx.createPipeline(mlp_spv, if (c.use_geglu) "geglu" else "swiglu", false);
-    errdefer ctx.destroyPipeline(mlp_pipe);
+    var mlp_slot = owner.Slot(gpu.Context, gpu.Pipeline).init(ctx, try ctx.createPipeline(mlp_spv, if (c.use_geglu) "geglu" else "swiglu", false));
+    errdefer mlp_slot.deinitIfOwned();
 
-    const argmax_spv = try kops.buildArgmaxF32(a);
+    const argmax_spv = try @import("kernels_head.zig").buildArgmaxF32ForCaps(a, ctx.caps);
     defer a.free(argmax_spv);
-    const argmax_pipe = try ctx.createPipeline(argmax_spv, "argmax_f32", false);
-    errdefer ctx.destroyPipeline(argmax_pipe);
+    var argmax_slot = owner.Slot(gpu.Context, gpu.Pipeline).init(ctx, try ctx.createPipeline(argmax_spv, "argmax_f32", false));
+    errdefer argmax_slot.deinitIfOwned();
 
     var p = Pipelines{
         .ctx = ctx,
-        .embed = embed_pipe,
-        .mlp_act = mlp_pipe,
-        .argmax_f32 = argmax_pipe,
+        .embed = embed_slot.move(),
+        .mlp_act = mlp_slot.move(),
+        .argmax_f32 = argmax_slot.move(),
     };
     errdefer p.deinit();
 
@@ -354,17 +370,7 @@ pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *cons
     }
 
     if (has_linear) {
-        const c_spv = try kops.buildGdnConv1dSilu(a);
-        defer a.free(c_spv);
-        p.gdn_conv1d_silu = try ctx.createPipeline(c_spv, "gdn_conv1d_silu", false);
-
-        const r_spv = try kops.buildGdnRecurrence(a);
-        defer a.free(r_spv);
-        p.gdn_recurrence = try ctx.createPipeline(r_spv, "gdn_recurrence", true);
-
-        const n_spv = try kops.buildGdnNormGate(a);
-        defer a.free(n_spv);
-        p.gdn_norm_gate = try ctx.createPipeline(n_spv, "gdn_norm_gate", true);
+        try owner.compileGdn(a, ctx, &p, os.getEnv(kgdn_chunk.env_name));
     }
 
     if (has_mamba) {
@@ -513,4 +519,40 @@ pub fn deinit(self: *Pipelines) void {
     if (self.f32_to_f16) |x| self.ctx.destroyPipeline(x);
     if (self.f32_to_bf16) |x| self.ctx.destroyPipeline(x);
     if (self.logit_softcap) |x| self.ctx.destroyPipeline(x);
+}
+
+test "MoE configs past the router's expert, pick or group clamps refuse before any pipeline is built" {
+    var c = std.mem.zeroInit(ModelConfig, .{
+        .hidden_size = 2048,
+        .intermediate_size = 6144,
+        .num_layers = 4,
+        .vocab_size = 1000,
+        .num_heads = 16,
+        .num_kv_heads = 2,
+        .head_dim = 128,
+        .n_routed_experts = 512,
+        .num_experts_per_tok = 64,
+        .n_group = 64,
+        .topk_group = 4,
+        .rms_eps = 1e-6,
+        .rope_dims = 128,
+        .rope_theta = 1e6,
+    });
+    try checkRouterGeometry(c);
+    const Case = struct { experts: usize, top_k: usize, groups: usize };
+    for ([_]Case{
+        .{ .experts = 513, .top_k = 8, .groups = 0 },
+        .{ .experts = 1024, .top_k = 8, .groups = 8 },
+        .{ .experts = 256, .top_k = 65, .groups = 0 },
+        .{ .experts = 512, .top_k = 8, .groups = 128 },
+    }) |case| {
+        c.n_routed_experts = case.experts;
+        c.num_experts_per_tok = case.top_k;
+        c.n_group = case.groups;
+        try std.testing.expectError(error.UnsupportedMoeGeometry, checkRouterGeometry(c));
+    }
+    c.n_routed_experts = 128;
+    c.num_experts_per_tok = 8;
+    c.n_group = 0;
+    try checkRouterGeometry(c);
 }

@@ -9,7 +9,7 @@ store.settings = {
 } as any
 store.projects = [{ id: 'project', name: 'Project', cwd: `/private/${secret}`, workspace: { kind: 'ssh', hostId: secret, cwd: '/srv' }, memory: secret, team: secret, defaultProviderAccountId: secret, createdAt: 1, updatedAt: 1 }] as any
 store.threads = [{ id: 'thread', title: 'Thread', kind: 'task', cwd: `/private/${secret}`, workspace: null, providerId: 'p', providerAccountId: secret, model: 'm', createdAt: 1, updatedAt: 1, status: 'idle', apiMessages: [{ role: 'user', content: secret }], timeline: [{ id: 'item', kind: 'tool', output: secret, args: { token: secret }, diff: [{ type: 'add', text: secret }], state: 'ok' }], goal: secret, notepad: secret, annotations: secret }] as any
-store.rooms = [{ id: 'room', projectId: 'project', name: 'Room', seats: [], rootCwd: `/private/${secret}`, problem: secret, state: 'idle', events: [{ id: 'event', tick: 1, kind: 'notice', seat: 'system', target: '', text: secret, args: { secret }, path: secret, createdAt: 1 }], memory: [{ id: 'memory', kind: 'finding', text: secret, source: 'room', createdAt: 1, updatedAt: 1 }], memorySummary: secret, finalText: secret, createdAt: 1, updatedAt: 1 }] as any
+store.rooms = [{ id: 'room', projectId: 'project', name: 'Room', seats: [], rootCwd: `/private/${secret}`, problem: secret, sharedMemory: { blocks: { plan: { name: 'plan', content: secret } } } as never, seatHeartbeats: { seat: { seatId: 'seat', seatName: 'Seat', intervalSeconds: 60, stallGraceSeconds: 30, required: false, count: 1, lastBeatAt: 1, nextDueAt: 61 } } as never, ...({ addedLater: secret } as object), state: 'idle', events: [{ id: 'event', tick: 1, kind: 'notice', seat: 'system', target: '', text: secret, args: { secret }, path: secret, createdAt: 1 }], memory: [{ id: 'memory', kind: 'finding', text: secret, source: 'room', createdAt: 1, updatedAt: 1 }], memorySummary: secret, finalText: secret, createdAt: 1, updatedAt: 1 }] as any
 store.tickets = [{ id: 'ticket', projectId: 'project', title: 'Ticket', body: secret, type: 'task', status: 'todo', priority: 'low', effort: 'small', tags: [], acceptanceCriteria: [secret], evidence: [{ id: 'e', kind: 'note', summary: secret, createdAt: 1 }], parentId: null, assignee: null, threadId: null, runState: null, order: 0, createdAt: 1, updatedAt: 1 }] as any
 store.automations = [{ id: 'automation', prompt: secret }] as any
 store.missions = [{ id: 'mission', objective: secret, pendingApprovals: [] }] as any
@@ -32,6 +32,8 @@ const paired = pairedRemoteControlSnapshot(runtime)
 assert.doesNotMatch(JSON.stringify(paired), new RegExp(secret), 'paired projection omits prompts, paths, memory, room text, job metadata, and credentials')
 assert.equal(paired.threads[0].apiMessages.length, 0)
 assert.equal(paired.rooms[0].events[0].text, '')
+assert.ok(!('sharedMemory' in paired.rooms[0]) && !('addedLater' in paired.rooms[0]), 'the shared scratchpad, and any room field not picked for a paired device, stays on the host')
+assert.equal(paired.rooms[0].seatHeartbeats?.seat.count, 1, 'seat liveness carries no text and still reaches a paired device')
 assert.equal(paired.automations.length, 0)
 assert.equal(paired.missions.length, 0)
 assert.equal(paired.connectorEvents.length, 0)

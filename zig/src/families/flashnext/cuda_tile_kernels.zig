@@ -23,6 +23,11 @@ pub const hcn_down_names = [_][:0]const u8{ "fn_hcn_down2", "fn_hcn_down3", "fn_
 pub const hcn_down_mt = [_]usize{ 2, 3, 4 };
 pub const hcn_up_name: [:0]const u8 = "fn_hcn_up3";
 pub const hcn_up_mt: usize = 3;
+/// Small-M (M <= 16) MXFP8 HC decode kernels (flashnext_hcn_dec_small.cuh) and max N/16 counter slots.
+pub const hcn_down_act_2w_sk8_name: [:0]const u8 = "fn_hcn_mxfp8_down_act_2w_sk8";
+pub const hcn_up_mix_dec16_k4_name: [:0]const u8 = "fn_hcn_mxfp8_up_mix_dec16_k4";
+pub const hcn_up_mix_dec16_k4_n16_name: [:0]const u8 = "fn_hcn_mxfp8_up_mix_dec16_k4_n16";
+pub const hcn_down_act_max_tiles: usize = 256;
 
 /// hcn::DnShape's shared bytes: three stages of 16 * mt rows of 64 columns, and the rows' scales.
 pub fn hcnDownSmem(mt: usize) u32 {
@@ -44,6 +49,10 @@ pub const TileKernels = struct {
     hcn_mod: cuda.Module,
     hcn_down: [hcn_down_names.len]cuda.Function,
     hcn_up: cuda.Function,
+    hcn_down_act_2w_sk8: cuda.Function,
+    hcn_up_mix_dec16_k4: cuda.Function,
+    hcn_up_mix_dec16_k4_n16: cuda.Function,
+    hc_cnt: cuda.DeviceBuffer,
     /// The device's SMs, over which the fused read-out picks its down tile.
     sms: usize,
     fexp_mod: cuda.Module,
@@ -85,6 +94,12 @@ pub const TileKernels = struct {
         }
         k.hcn_up = try k.hcn_mod.function(hcn_up_name);
         try k.hcn_up.allowDynamicShared(hcnUpSmem(hcn_up_mt));
+        k.hcn_down_act_2w_sk8 = try k.hcn_mod.function(hcn_down_act_2w_sk8_name);
+        k.hcn_up_mix_dec16_k4 = try k.hcn_mod.function(hcn_up_mix_dec16_k4_name);
+        k.hcn_up_mix_dec16_k4_n16 = try k.hcn_mod.function(hcn_up_mix_dec16_k4_n16_name);
+        k.hc_cnt = try cuda.DeviceBuffer.alloc(d, hcn_down_act_max_tiles * 4);
+        errdefer k.hc_cnt.free();
+        try k.hc_cnt.fill8(0, null);
         var dev: c_int = 0;
         var sms: c_int = 0;
         try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
@@ -94,6 +109,7 @@ pub const TileKernels = struct {
     }
 
     pub fn unload(k: *TileKernels) void {
+        k.hc_cnt.free();
         k.hcn_mod.unload();
         k.hcf_mod.unload();
         k.fexp_mod.unload();

@@ -55,6 +55,22 @@ fn emitWgSum(b: *Builder, val_f32: u32, wg_size: u32, lid: u32, shared_buf: u32)
     return b.loadWorkgroup(shared_buf, b.constU32(0));
 }
 
+// 1-barrier workgroup sum for admitted full-wave32 pipelines (256 threads = 8 full subgroups).
+fn emitWgSumWave32(b: *Builder, val_f32: u32, shared_buf: u32) u32 {
+    const sg_sum = b.subgroupFAdd(val_f32);
+    const if_l0 = b.ifBegin(b.iEqual(b.subgroupLocalId(), b.constU32(0)));
+    b.storeWorkgroup(shared_buf, b.subgroupId(), sg_sum);
+    b.ifEnd(if_l0);
+    b.workgroupBarrier();
+    var acc = b.constF32(0.0);
+    inline for (0..8) |s| acc = b.fadd(acc, b.loadWorkgroup(shared_buf, b.constU32(@intCast(s))));
+    return acc;
+}
+
+fn emitWgSumMode(b: *Builder, val_f32: u32, lid: u32, shared_buf: u32, comptime full_wave32: bool) u32 {
+    return if (full_wave32) emitWgSumWave32(b, val_f32, shared_buf) else emitWgSum(b, val_f32, 256, lid, shared_buf);
+}
+
 fn emitGeluTanh(b: *Builder, x: u32) u32 {
     const tf32 = b.typeF32();
     const x2 = b.fmul(x, x);
@@ -85,13 +101,21 @@ fn emitGeluExact(b: *Builder, x: u32) u32 {
 
 // Slots: 0=x_f32, 1=w_bf16, 2=b_bf16, 3=out_f32, 4=pack(rows, dim), 5=pack_f32_u32(eps, 0). Grid: (rows, 1, 1).
 pub fn buildVitLayerNorm(a: std.mem.Allocator) ![]u32 {
+    return buildVitLayerNormImpl(a, false);
+}
+
+pub fn buildVitLayerNormWave32(a: std.mem.Allocator) ![]u32 {
+    return buildVitLayerNormImpl(a, true);
+}
+
+fn buildVitLayerNormImpl(a: std.mem.Allocator, comptime full_wave32: bool) ![]u32 {
     var b = Builder.init(a, 256, 1, 1);
     defer b.deinit();
-
     const tu32 = b.typeU32();
     const tf32 = b.typeF32();
-    const shared_buf = b.declareWorkgroupArray(tf32, 64);
-
+    const shared_sum = b.declareWorkgroupArray(tf32, if (full_wave32) 8 else 64);
+    // Its own array: subgroup 0's first variance partial must not hit shared_sum[0] while lanes still read the mean.
+    const shared_var = b.declareWorkgroupArray(tf32, if (full_wave32) 8 else 64);
     const x_addr = b.loadSlot(0);
     const w_addr = b.loadSlot(1);
     const b_addr = b.loadSlot(2);
@@ -99,17 +123,14 @@ pub fn buildVitLayerNorm(a: std.mem.Allocator) ![]u32 {
     const rows = b.loadSlotU32Lo(4);
     const dim = b.loadSlotU32Hi(4);
     const eps = b.loadSlotF32Lo(5);
-
     const row = b.workgroupIdX();
     const lid = b.localIdX();
     const oob = b.ifBegin(b.uGe(row, rows));
     b.ret();
     b.ifEnd(oob);
-
     const row_off = b.shlU64(b.mulU64(b.u32ToU64(row), b.u32ToU64(dim)), 2);
     const x_row = b.addU64(x_addr, row_off);
     const y_row = b.addU64(out_addr, row_off);
-
     const sum_v = b.declVarInit(tf32, b.constF32(0.0));
     const d_v = b.declVarInit(tu32, lid);
     const lp1 = b.loopBegin();
@@ -119,10 +140,8 @@ pub fn buildVitLayerNorm(a: std.mem.Allocator) ![]u32 {
     b.loopContinue(lp1);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(256)));
     b.loopEnd(lp1);
-
     const dim_f = b.uToF(tf32, dim);
-    const mean = b.fdiv(emitWgSum(&b, b.loadVar(sum_v, tf32), 256, lid, shared_buf), dim_f);
-
+    const mean = b.fdiv(emitWgSumMode(&b, b.loadVar(sum_v, tf32), lid, shared_sum, full_wave32), dim_f);
     const var_v = b.declVarInit(tf32, b.constF32(0.0));
     b.storeVar(d_v, lid);
     const lp2 = b.loopBegin();
@@ -133,8 +152,7 @@ pub fn buildVitLayerNorm(a: std.mem.Allocator) ![]u32 {
     b.loopContinue(lp2);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(256)));
     b.loopEnd(lp2);
-
-    const total_var = emitWgSum(&b, b.loadVar(var_v, tf32), 256, lid, shared_buf);
+    const total_var = emitWgSumMode(&b, b.loadVar(var_v, tf32), lid, shared_var, full_wave32);
     const inv = b.inverseSqrt(b.fadd(b.fdiv(total_var, dim_f), eps));
 
     b.storeVar(d_v, lid);
@@ -481,12 +499,20 @@ pub fn buildVitBidirAttn(a: std.mem.Allocator) ![]u32 {
 
 // Slots: 0=x_f32, 1=norm_w_plus1_bf16, 2=out_f32, 3=VitPoolNormParams*. Grid: (out_grid * out_grid, 1, 1).
 pub fn buildVitGemma3PoolRmsNorm(a: std.mem.Allocator) ![]u32 {
+    return buildVitGemma3PoolRmsNormImpl(a, false);
+}
+
+pub fn buildVitGemma3PoolRmsNormWave32(a: std.mem.Allocator) ![]u32 {
+    return buildVitGemma3PoolRmsNormImpl(a, true);
+}
+
+fn buildVitGemma3PoolRmsNormImpl(a: std.mem.Allocator, comptime full_wave32: bool) ![]u32 {
     var b = Builder.init(a, 256, 1, 1);
     defer b.deinit();
 
     const tu32 = b.typeU32();
     const tf32 = b.typeF32();
-    const shared_sq = b.declareWorkgroupArray(tf32, 64);
+    const shared_sq = b.declareWorkgroupArray(tf32, if (full_wave32) 8 else 64);
 
     const x_addr = b.loadSlot(0);
     const w_addr = b.loadSlot(1);
@@ -554,7 +580,7 @@ pub fn buildVitGemma3PoolRmsNorm(a: std.mem.Allocator) ![]u32 {
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(256)));
     b.loopEnd(lp_d);
 
-    const total_sq = emitWgSum(&b, b.loadVar(sq_v, tf32), 256, lid, shared_sq);
+    const total_sq = emitWgSumMode(&b, b.loadVar(sq_v, tf32), lid, shared_sq, full_wave32);
     const inv = b.inverseSqrt(b.fadd(b.fdiv(total_sq, b.uToF(tf32, dim)), eps));
 
     b.storeVar(d_v, lid);

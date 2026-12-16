@@ -189,7 +189,7 @@ function aliasesForNode(node: ThreadAgentTreeNode, event: RichTimelineItem, args
 function summarizeRootStatus(threadStatus: Thread['status'], children: ThreadAgentTreeNode[]): ThreadAgentNodeStatus {
   if (threadStatus === 'error') return 'failed'
   if (children.some(hasActiveChild)) return 'running'
-  if (children.some((child) => child.status === 'failed')) return 'failed'
+  if (children.some(hasFailedDescendant)) return 'failed'
   if (children.length === 0) return threadStatus === 'running' ? 'running' : 'idle'
   return threadStatus === 'running' ? 'running' : 'succeeded'
 }
@@ -198,8 +198,13 @@ function hasActiveChild(node: ThreadAgentTreeNode): boolean {
   return node.status === 'queued' || node.status === 'running' || node.children.some(hasActiveChild)
 }
 
+function hasFailedDescendant(node: ThreadAgentTreeNode): boolean {
+  return node.status === 'failed' || node.children.some(hasFailedDescendant)
+}
+
 function subAgentStatus(event: RichTimelineItem, args: RichArgs): ThreadAgentNodeStatus {
-  const raw = firstCleanString(args.status, nestedValue(args.agent, 'status'), nestedValue(args.subAgent, 'status'), event.status, event.meta, event.output)
+  // A background launch later patches the item's own status and subAgent; its args keep the launch-time snapshot.
+  const raw = firstCleanString(nestedValue(event.subAgent, 'status'), event.status, args.status, nestedValue(args.agent, 'status'), nestedValue(args.subAgent, 'status'), event.meta, event.output)
   if (/cancel|denied/i.test(raw) || event.state === 'denied') return 'cancelled'
   if (/fail|error/i.test(raw) || event.state === 'error') return 'failed'
   if (/queued|pending|await/i.test(raw) || event.state === 'pending' || event.state === 'awaiting') return 'queued'

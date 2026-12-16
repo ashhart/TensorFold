@@ -156,6 +156,23 @@ class LocalityTests(unittest.TestCase):
         with self.assertRaises(TraceError):
             run(events)
 
+    def test_strict_types_bad_json_and_unfitted_ssd_rate_refuse_with_trace_error(self):
+        with self.assertRaises(TraceError):
+            analyze(["{not-json"], [40])
+        for bad_tps in ("fast", 10**400):
+            with self.subTest(resident_tps=bad_tps), self.assertRaises(TraceError):
+                analyze([json.dumps(x) for x in fixture()], [40], resident_tps=bad_tps)
+        with self.assertRaises(TraceError):
+            analyze([json.dumps(x) for x in fixture()], [10], ssd_bytes_per_second=0)
+        events = fixture()
+        events[2]["window"] = False
+        with self.assertRaises(TraceError):
+            run(events)
+        single = [fixture()[0], fixture()[1], fixture()[2], fixture()[3], fixture()[4],
+                  {"event": "closed", "windows": True}]
+        with self.assertRaises(TraceError):
+            run(single)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 pub const emit_args = @import("emit_args.zig");
 pub const Set = @import("set.zig").Set;
+const nax_q8 = @import("../src/families/qwen4/metal_nax_q8.zig");
 pub fn generate(a: std.mem.Allocator, units: bool, generation: u32) !Set {
     return generateInternal(a, units, generation, null);
 }
@@ -29,6 +30,8 @@ fn generateInternal(a: std.mem.Allocator, units: bool, generation: u32, os_major
             try s.raw("qwen4", e.name, e.text);
         } else if (std.mem.startsWith(u8, e.name, "dflash2-q")) {
             try s.add("qwen4", e.name, e.text, .{ .language = mtl.mlx().language, .math_functions = .precise });
+        } else if (std.mem.eql(u8, e.name, "nax-q8-hc") and nax_q8.available(device)) {
+            try s.add("qwen4", e.name, e.text, nax_q8.compileOptions(mtl));
         }
     }
     try @import("completion.zig").add(&s, device);

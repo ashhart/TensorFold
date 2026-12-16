@@ -9,6 +9,8 @@ pub const memory = @import("memory.zig");
 pub const DeviceBuffer = memory.DeviceBuffer;
 pub const HostBuffer = memory.HostBuffer;
 pub const usage = memory.usage;
+/// Reserved address ranges whose pages map physical allocations (paged caches).
+pub const vmm = @import("vmm.zig");
 pub const Usage = memory.Usage;
 pub const Stream = @import("stream.zig").Stream;
 pub const Event = @import("stream.zig").Event;
@@ -50,6 +52,7 @@ pub const tfq6 = @import("launches/tfq6.zig");
 pub const registry = @import("core").registry;
 pub const collective = @import("collective.zig");
 pub const moe = @import("moe.zig");
+pub const moe_exl3 = @import("moe_exl3.zig");
 pub const moe_nemotron = @import("moe_nemotron.zig");
 pub const reduce = @import("reduce.zig");
 /// Joins this rank's tensor-parallel group: RCCL's (comm/), behind collective.zig.
@@ -74,11 +77,14 @@ test {
     _ = dense_text;
     _ = joint_schema;
     _ = policy;
+    _ = vmm;
     _ = admission;
     _ = Device;
     _ = collective;
     _ = graph_cache;
     _ = moe;
+    _ = moe_exl3;
+    _ = @import("ops/exl3.zig");
     _ = moe_nemotron;
     _ = reduce;
     _ = @import("comm/rccl.zig");

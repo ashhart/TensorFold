@@ -3,6 +3,7 @@ const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
+const media = @import("cache_media.zig");
 
 const reserve = @import("prompt_cache_reserve.zig");
 /// Under test: this many of the next protection copies fail as an allocation would (lane_cache_lookup_fail_test.zig).
@@ -40,7 +41,7 @@ const Snapshot = struct {
             };
         };
         for (h.cache.?.by_position.items) |e| if (!e.expired and
-            h.cache.?.usable(e.at, job.request.chunks) and extends(current, job, e))
+            @import("prompt_cache_splice.zig").usableEntry(h.cache.?, e, job.request.chunks) and extends(current, job, e))
         {
             if (out.replacement) |at| if (at > e.at and takesPrefix(h, current, job, at)) continue;
             if (std.mem.indexOfScalar(*const pc.Entry, out.entries.items, e) == null) try out.entries.append(h.gpa, e);
@@ -76,7 +77,9 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     defer store.message_starts = previous_messages;
     const previous_gen = store.request_gen;
     defer store.request_gen = previous_gen;
-    const out = try store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame);
+    const query = try media.query(h.gpa, r.images, r.audios);
+    defer media.release(h.gpa, query, r.audios);
+    const out = try store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), query, job.frame);
     if (job.request_gen == 0) job.request_gen = store.next_request | (if (r.isWarmContinuation()) pc.Store.continuation_bit else 0);
     return out;
 }
@@ -109,7 +112,8 @@ fn takesPrefix(h: *const LaneHost, current: *const Job, next: *const Job, at: u3
     store.salt = r.cacheSalt();
     defer store.salt = previous_salt;
     if (next.started or r.background or r.promptOnly() or r.prompt_logprobs != null or r.untaught or
-        r.images.len != 0 or current.request.images.len != 0 or !store.usable(at, r.chunks)) return false;
+        r.images.len != 0 or current.request.images.len != 0 or r.audios.len != 0 or
+        current.request.audios.len != 0 or !store.usable(at, r.chunks)) return false;
     if (store.find(next.cacheKey(), r.chunks, h.spans(r))) |e| if (e.at >= at) return false;
     return store.wouldServe(next.cacheKey(), r.chunks, h.spans(r), current.cacheKey(), h.spans(current.request), at);
 }
@@ -159,7 +163,13 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
     const held = store.held;
     const slots = store.entries.items.len;
     const serials = store.serials;
-    _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, stream, job.request.chunks, h.spans(job.request), job.request.images, job.frame);
+    const query = media.query(h.gpa, job.request.images, job.request.audios) catch {
+        job.cache_promise = .{};
+        store.counts.failed += 1;
+        return;
+    };
+    defer media.release(h.gpa, query, job.request.audios);
+    _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, stream, job.request.chunks, h.spans(job.request), query, job.frame);
     if (store.confidential_keep) store.confine(serials, job.request.keep_s);
     if (!planned) return;
     job.cache_promise.bytes -|= store.held -| held;
@@ -174,7 +184,7 @@ fn extends(current: *const Job, job: *const Job, e: *const pc.Entry) bool {
     if (job.started and job.entry == null and job.lent == null) return false; // a lent state stays protected
     const key = job.cacheKey();
     if (e.at >= key.len or e.tokens.len == 0 or e.tokens.len > key.len) return false;
-    if (!@import("cache_images.zig").equal(e.images, r.images, @intCast(e.tokens.len))) return false;
+    if (!media.equal(e.images, r.images, r.audios, @intCast(e.tokens.len))) return false;
     if (!@import("cache_modes.zig").equal(e.decode_spans, job.host.spans(r), e.at)) return false;
     // A queued image job has not prepared its frame key yet; compare the same first word without allocating it.
     const frame = if (r.images.len > 0) if (job.host.frame_key) |f| f(r.images) else 0 else 0;
@@ -184,6 +194,20 @@ fn extends(current: *const Job, job: *const Job, e: *const pc.Entry) bool {
         return e.tokens[0] == first and std.mem.eql(u32, e.tokens[1..], key[1..e.tokens.len]);
     }
     return std.mem.eql(u32, e.tokens, key[0..e.tokens.len]);
+}
+
+test "media prefix: queued audio cannot extend a text-only state with colliding words" {
+    const api = @import("engine_api.zig");
+    const words = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    const request: api.Request = .{ .prompt = &words, .cache_key = &words, .max_tokens = 1, .audios = &.{.{ .samples = &.{1}, .at = 2, .tokens = 1, .hash = 17 }} };
+    var h: LaneHost = undefined;
+    h.frame_key = null;
+    h.decoded_rows = false;
+    var current: Job = .{ .host = &h, .id = 1, .request = &request, .sink = undefined };
+    var queued: Job = .{ .host = &h, .id = 2, .request = &request, .sink = undefined };
+    var prefix = [_]u32{ 1, 2, 3 };
+    const e: pc.Entry = .{ .tokens = &prefix, .at = 3, .saved = undefined, .bytes = 1, .born = 3, .used = 1, .last = &prefix };
+    try std.testing.expect(!extends(&current, &queued, &e));
 }
 
 test "queued cache: an image protects only its own prefix and exact frame before admission" {
@@ -252,6 +276,7 @@ test "queued cache: one snapshot protects each job's deepest usable prefix inclu
 
 test {
     _ = @import("lane_cache_promise_test.zig");
+    _ = @import("cache_media_test.zig");
 }
 
 test "queued cache: a lent job's own state stays protected when a longer prefix is kept after it lent" {

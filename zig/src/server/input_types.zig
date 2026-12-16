@@ -53,5 +53,6 @@ pub fn media(srv: anytype) @import("messages.zig").Media {
     result.videos = taken.video;
     result.audio = taken.audio;
     result.native_deepseek = srv.text.native_deepseek;
+    result.image_bytes = srv.config.vision_limits.byteLimits();
     return result;
 }

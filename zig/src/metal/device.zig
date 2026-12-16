@@ -17,6 +17,7 @@ pub const Error = error{ NoDevice, NoQueue, NoBuffer, NoEvent, NoResidencySet, U
 
 pub const Buffer = struct {
     id: Id,
+    gpu_addr: u64 = 0,
 
     pub fn contents(self: Buffer) [*]u8 {
         return objc.msg([*]u8, self.id, "contents", .{});
@@ -24,6 +25,11 @@ pub const Buffer = struct {
 
     pub fn length(self: Buffer) usize {
         return objc.msg(usize, self.id, "length", .{});
+    }
+
+    /// Notify Metal that CPU writes populated the full buffer range.
+    pub fn didModifyAll(self: Buffer) void {
+        objc.msg(void, self.id, "didModifyRange:", .{types.Range{ .location = 0, .length = self.length() }});
     }
 
     /// Let the OS discard this shared buffer's physical contents until the owner restores them (Volatile).
@@ -47,7 +53,7 @@ pub const Buffer = struct {
     }
 
     pub fn gpuAddress(self: Buffer) u64 {
-        return objc.msg(u64, self.id, "gpuAddress", .{});
+        return if (self.gpu_addr != 0) self.gpu_addr else objc.msg(u64, self.id, "gpuAddress", .{});
     }
 
     pub fn deinit(self: Buffer) void {
@@ -122,14 +128,14 @@ pub const Device = struct {
     /// A new buffer of `len` bytes; `options` from types.ResourceOptions (shared storage by default).
     pub fn buffer(self: Device, len: usize, options: usize) Error!Buffer {
         @import("pass_metrics.zig").buffer();
-        const id = objc.msg(?Id, self.id, "newBufferWithLength:options:", .{ len, options });
-        return .{ .id = id orelse return error.NoBuffer };
+        const id = objc.msg(?Id, self.id, "newBufferWithLength:options:", .{ len, options }) orelse return error.NoBuffer;
+        return .{ .id = id, .gpu_addr = objc.msg(u64, id, "gpuAddress", .{}) };
     }
 
     /// A buffer over caller memory with no copy: `ptr` page-aligned, `len` a whole number of pages.
     pub fn bufferNoCopy(self: Device, ptr: *anyopaque, len: usize, options: usize) Error!Buffer {
-        const id = objc.msg(?Id, self.id, "newBufferWithBytesNoCopy:length:options:deallocator:", .{ ptr, len, options, @as(?*anyopaque, null) });
-        return .{ .id = id orelse return error.NoBuffer };
+        const id = objc.msg(?Id, self.id, "newBufferWithBytesNoCopy:length:options:deallocator:", .{ ptr, len, options, @as(?*anyopaque, null) }) orelse return error.NoBuffer;
+        return .{ .id = id, .gpu_addr = objc.msg(u64, id, "gpuAddress", .{}) };
     }
 
     pub fn sharedEvent(self: Device) Error!sync.SharedEvent {
@@ -170,6 +176,11 @@ test "GPU generations from architecture names" {
     try std.testing.expectEqual(@as(u32, 13), generationOf("applegpu_g13g"));
     try std.testing.expectEqual(@as(u32, 0), generationOf("air64_v27"));
     try std.testing.expectEqual(@as(u32, 0), generationOf("applegpu_g"));
+}
+
+test "Metal Buffer returns cached GPU address without Objective-C dispatch" {
+    const fake: Buffer = .{ .id = @ptrFromInt(0x1000), .gpu_addr = 0x1234_5678_9000 };
+    try std.testing.expectEqual(@as(u64, 0x1234_5678_9000), fake.gpuAddress());
 }
 
 /// A read-only file mapped at a page boundary, its length rounded up to whole pages (the tail reads zero).

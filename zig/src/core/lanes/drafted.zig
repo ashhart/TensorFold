@@ -120,6 +120,7 @@ pub const Drafted = struct {
         m.draft_prior = d.prior;
         m.plain_guard = d.plain_guard;
         m.draft_streams = d.batched;
+        m.zero_streams = d.zero_streams;
         m.shared_heads = target.shared_heads and d.shared_heads;
         m.draft_probabilities = false;
         m.head_trees = d.trees;
@@ -189,6 +190,7 @@ pub const Drafted = struct {
     fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
         try refuseBusy(x, s); // admission, before any target launch: the second stream fails whole
+        errdefer if (!s.drafts) x.uncount(s);
         if (s.drafts) if (x.target.vtable.prefill_features) |streamed| { // chunk by chunk: no whole prompt's taps held
             try x.lanes.ensureUnusedCapacity(x.gpa, 1);
             try x.drafter.open(s);
@@ -218,7 +220,12 @@ pub const Drafted = struct {
     /// A step of the target's prompt pass, then the drafter absorbs its rows (as `take`); it opens at the first step.
     fn prefillStep(ptr: *anyopaque, s: *Stream, max_rows: u32) anyerror!bool {
         const x = self(ptr);
+        if (s.drafts and s.images.len != 0 and x.target.vtable.prefill_whole_images and x.target.vtable.prefill_features != null) {
+            try prefill(ptr, s);
+            return true;
+        }
         try refuseBusy(x, s); // admission, before the target's first step runs
+        errdefer if (!s.drafts) x.uncount(s);
         const step = x.target.vtable.prefill_step.?;
         if (!s.drafts) return step(x.target.ptr, s, max_rows);
         errdefer x.dropStream(s);
@@ -538,6 +545,11 @@ pub const Drafted = struct {
         if (x.lanes.count() + x.others.count() != 0) return error.DrafterBusy; // the pair refuses either way
         const got = try x.others.getOrPut(x.gpa, s); // counted so a drafted newcomer refuses the same way
         got.value_ptr.* = {};
+    }
+
+    /// A failed undrafted pass ends (a LaneMemory requeue releases nothing): the one-stream gate must not keep it.
+    fn uncount(x: *Drafted, s: *Stream) void {
+        _ = x.others.remove(s);
     }
 
     fn dropStream(x: *Drafted, s: *Stream) void {

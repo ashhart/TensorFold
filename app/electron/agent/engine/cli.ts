@@ -51,6 +51,8 @@ export interface ModelInfo {
   contextTokens: number | null
   weightsBytes: number
   memoryFloorBytes: number
+  qwen27StartupFits?: boolean
+  serveParallel?: 1
 }
 
 const GIB = 1024 ** 3
@@ -67,7 +69,12 @@ export function parseInfoOutput(text: string): ModelInfo {
   // The older line prints the margin; the current engine prints the whole startup budget on the same topic.
   const floor = /^([\d.]+) GiB \(weights plus a ([\d.]+) GiB runtime margin\)$/.exec(field('memory floor') ?? '')
   const budgetLine = field('startup budget') ?? ''
-  const startup = STARTUP_BUDGET_RE.exec(budgetLine) ?? STARTUP_BUDGET_AT_CONTEXT_RE.exec(budgetLine)
+  const contextualBudget = STARTUP_BUDGET_AT_CONTEXT_RE.exec(budgetLine)
+  const startup = STARTUP_BUDGET_RE.exec(budgetLine) ?? contextualBudget
+  const metalFit = field('this Mac')
+  const qwen27StartupFits = contextualBudget && metalFit?.includes('Metal working set')
+    ? !metalFit.includes('serve refuses:')
+    : undefined
   if (!family || !weights || (!floor && !startup)) throw new Error(text.trim().split(/\r?\n/)[0] || 'tensorfold-native info printed nothing.')
   const weightsBytes = Number(weights[1])
   const context = Number(field('context'))
@@ -81,6 +88,7 @@ export function parseInfoOutput(text: string): ModelInfo {
     weightsBytes,
     // Recompute legacy floor from exact bytes; startup budget already includes weights and runtime reserve.
     memoryFloorBytes,
+    ...(qwen27StartupFits === undefined ? {} : { qwen27StartupFits }),
   }
 }
 

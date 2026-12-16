@@ -44,8 +44,9 @@ function delimitedSections(content: string, delimiter: string): DocumentSection[
   for (let i = 0; i <= content.length; i++) {
     const ch = content[i]
     if (ch === '"') {
-      if (quoted && content[i + 1] === '"') i++
-      else quoted = !quoted
+      if (quoted) { if (content[i + 1] === '"') i++; else quoted = false }
+      // A quote opens a quoted field only at its start; elsewhere (12" pipe) it is literal text.
+      else if (i === start || content[i - 1] === delimiter) quoted = true
     }
     if (!quoted && ch === delimiter) columns++
     if ((!quoted && ch === '\n') || i === content.length) {

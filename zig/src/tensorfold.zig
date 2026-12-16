@@ -21,7 +21,11 @@ pub const checkpoint_file_cache = @import("core/checkpoint_file_cache.zig");
 pub const digest_cache = @import("core/digest_cache.zig");
 pub const disk_checkpoint_identity = @import("core/disk_checkpoint_identity.zig");
 pub const checkpoint_identity = @import("core/checkpoint_identity.zig");
+/// Pinned artifact tuples and drafter release manifests for the CLI's atomic publication, as core's root exports them.
+pub const artifact_resolution = @import("core/artifact_resolution.zig");
+pub const drafter_release = @import("core/drafter_release.zig");
 /// The non-loading fit contract `tensorfold fit` and `serve --auto-fit` share, as core's root exports it.
+pub const low_memory_plan = @import("core/low_memory_plan.zig");
 pub const fit_request = @import("core/fit_request.zig");
 pub const fit_domains = @import("core/fit_domains.zig");
 pub const fit_receipt = @import("core/fit_receipt.zig");
@@ -50,6 +54,7 @@ pub const dflash_metrics = @import("metal").pass_metrics;
 pub const shard_edit = @import("core/shard_edit.zig");
 pub const lora_merge = @import("core/lora_merge_dir.zig");
 pub const tune_profile = @import("core/tune_profile.zig");
+pub const tune_select = @import("core/tune_select.zig");
 pub const tune_runner = @import("core/tune_runner.zig");
 pub const npy = @import("core/npy.zig");
 pub const picture = @import("core/picture/picture.zig");
@@ -88,6 +93,8 @@ pub const exl3_load = @import("core/exl3_load.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
 pub const exl3_fast = @import("core/exl3_fast.zig");
 pub const exl3_nax = @import("core/exl3_nax.zig");
+pub const exl3_tensorops = @import("core/exl3_tensorops.zig");
+pub const exl3_tensorops_moe = @import("core/exl3_tensorops_moe.zig");
 pub const exl3_quant = @import("exl3_quant");
 pub const exl3_projection_row_ref = exl3_projection.row_ref;
 pub const exl3_projection_decode = exl3_projection.decoder;
@@ -204,6 +211,7 @@ test {
     _ = @import("families/inkling2/metal/small_dspark_state.zig");
     _ = @import("families/inkling2/metal/small_dspark.zig");
     _ = @import("native/inkling2_small.zig");
+    _ = @import("native/inkling2_exl3_test.zig");
 }
 
 pub const lane_projection = @import("core/lane_projection.zig");

@@ -14,7 +14,7 @@ const fmt = ex.format;
 const base = "dsv41 exl3 row tf_exl3_matmul_row ";
 
 /// A registration: the matrix's width and codebook, the output, and whether it is the planted control.
-pub const Variant = struct { halves: u16, book: fmt.Codebook, out: ex.Output = .bf16, ctl: bool = false, split: u32 = 0, cancel: bool = false, walk_ctl: bool = false };
+pub const Variant = struct { halves: u16, book: fmt.Codebook, out: ex.Output = .bf16, ctl: bool = false, split: u32 = 0, cancel: bool = false, walk_ctl: bool = false, signs: bool = false };
 
 const why = "the K sums of decoded fp16 weights: no input makes them exact in fp32, so gate 4 proves fp16's miss (an overflow) alone";
 const rule = "tf_exl3_matmul_hoisted's bytes on the same inputs: a NaN and both infinities in x reach the outputs as its do";
@@ -65,6 +65,8 @@ pub const Proj = struct {
     scratch_b: rig_.Ref = undefined,
     walk_saved: ?mtl.Pipeline = null,
     walk_mul1_saved: ?mtl.Pipeline = null,
+    walk_rot_saved: ?mtl.Pipeline = null,
+    walk_rot_mul1_saved: ?mtl.Pipeline = null,
     msg: [160]u8 = undefined,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
@@ -80,10 +82,18 @@ pub const Proj = struct {
                 const planted_walk = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk");
                 errdefer planted_walk.deinit();
                 const planted_mul1 = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk_mul1");
+                errdefer planted_mul1.deinit();
+                const planted_rot = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk_rot");
+                errdefer planted_rot.deinit();
+                const planted_rot_mul1 = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk_rot_mul1");
                 p.pipes.row_walk.?.deinit();
                 p.pipes.row_walk = planted_walk;
                 p.pipes.row_walk_mul1.?.deinit();
                 p.pipes.row_walk_mul1 = planted_mul1;
+                p.pipes.row_walk_rot.?.deinit();
+                p.pipes.row_walk_rot = planted_rot;
+                p.pipes.row_walk_rot_mul1.?.deinit();
+                p.pipes.row_walk_rot_mul1 = planted_rot_mul1;
             }
         } else if (v.ctl and v.split > 1) {
             const start = std.mem.indexOf(u8, sources.core_exl3_projection, "void tf_exl3_matmul_row_reduce(") orelse return error.ControlNotPlanted;
@@ -96,8 +106,12 @@ pub const Proj = struct {
             p.pipes.row_reduce = planted;
             p.walk_saved = p.pipes.row_walk;
             p.walk_mul1_saved = p.pipes.row_walk_mul1;
+            p.walk_rot_saved = p.pipes.row_walk_rot;
+            p.walk_rot_mul1_saved = p.pipes.row_walk_rot_mul1;
             p.pipes.row_walk = null;
             p.pipes.row_walk_mul1 = null;
+            p.pipes.row_walk_rot = null;
+            p.pipes.row_walk_rot_mul1 = null;
         } else if (v.ctl) {
             const at = std.mem.indexOf(u8, sources.core_exl3_projection, kept) orelse return error.ControlNotPlanted;
             const text = try std.mem.concat(a, u8, &.{ sources.core_exl3_projection[0..at], sources.core_exl3_projection[at + kept.len ..] });
@@ -112,6 +126,7 @@ pub const Proj = struct {
     fn requireSplit(p: *const Proj) !void {
         if (p.pipes.row == null or p.pipes.row_split == null or p.pipes.row_reduce == null or
             p.pipes.row_walk == null or p.pipes.row_walk_mul1 == null or
+            p.pipes.row_walk_rot == null or p.pipes.row_walk_rot_mul1 == null or
             (p.v.book == .mul1 and p.pipes.row_split_mul1 == null)) return error.SplitPipelinesUnavailable;
     }
 
@@ -119,6 +134,8 @@ pub const Proj = struct {
         p.drop();
         if (p.walk_saved) |w| p.pipes.row_walk = w;
         if (p.walk_mul1_saved) |w| p.pipes.row_walk_mul1 = w;
+        if (p.walk_rot_saved) |w| p.pipes.row_walk_rot = w;
+        if (p.walk_rot_mul1_saved) |w| p.pipes.row_walk_rot_mul1 = w;
         p.pipes.deinit();
         p.rig.deinit();
     }
@@ -201,6 +218,7 @@ pub const Proj = struct {
         const su = try p.rig.input(std.mem.sliceAsBytes(suh));
         const sv = try p.rig.input(std.mem.sliceAsBytes(p.svh));
         p.m = .{ .trellis = view(t, 0), .suh = view(su, 0), .svh = view(sv, 0), .k = shape.k, .n = shape.n, .width = width, .codebook = p.v.book };
+        p.m.suh_format = if (p.v.signs) .packed_signs else .f16;
         const out = shape.rows * shape.n * p.es();
         p.y = try p.rig.output(out);
         p.scratch = try p.rig.scratch(shape.rows * try ex.scratchBytes(shape.k, shape.n, 1));
@@ -483,7 +501,8 @@ test "dsv41 exl3 suite: TF_EXL3_ROW_SPLIT_K defaults to 0, so the default path i
     try std.testing.expectEqual(@as(u32, 0), p.pipes.split_k);
     try std.testing.expect(p.pipes.split_partials == null);
     try std.testing.expectEqual(@as(u32, 0), p.pipes.split_n);
-    try std.testing.expect(p.pipes.row_walk == null and p.pipes.row_walk_mul1 == null);
+    try std.testing.expect(p.pipes.row_walk == null and p.pipes.row_walk_mul1 == null and
+        p.pipes.row_walk_rot == null and p.pipes.row_walk_rot_mul1 == null);
 }
 
 test "dsv41 exl3 suite: no walk pipelines are created unless split-K is above 1" {
@@ -493,16 +512,19 @@ test "dsv41 exl3 suite: no walk pipelines are created unless split-K is above 1"
         var p = try ex.Pipelines.loadWith(device, .{ .split_k = k });
         defer p.deinit();
         try std.testing.expectEqual(@as(u32, 0), p.split_k);
-        try std.testing.expect(p.row_walk == null and p.row_walk_mul1 == null);
+        try std.testing.expect(p.row_walk == null and p.row_walk_mul1 == null and
+            p.row_walk_rot == null and p.row_walk_rot_mul1 == null);
         try std.testing.expect(p.split_partials == null);
     }
     var on = try ex.Pipelines.loadWith(device, .{ .split_k = 16 });
     defer on.deinit();
     try std.testing.expectEqual(@as(u32, 16), on.split_k);
-    try std.testing.expect(on.row_walk != null and on.row_walk_mul1 != null);
+    try std.testing.expect(on.row_walk != null and on.row_walk_mul1 != null and
+        on.row_walk_rot != null and on.row_walk_rot_mul1 != null);
     var off = try ex.Pipelines.load(device);
     defer off.deinit();
-    try std.testing.expect(off.row_walk == null and off.row_walk_mul1 == null);
+    try std.testing.expect(off.row_walk == null and off.row_walk_mul1 == null and
+        off.row_walk_rot == null and off.row_walk_rot_mul1 == null);
 }
 
 test "dsv41 exl3 suite: observed walk and two-pass pairs cover both kernels slice counts and outputs" {
@@ -536,16 +558,16 @@ test "dsv41 exl3 suite: the vocab head runs one-pass without split partials" {
     try p.run();
     try split_checks.requireExact(want, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
     for (part.contents()[0..bytes]) |v| try std.testing.expectEqual(@as(u8, 0xa5), v);
-    // Planting the walk reducer's store must change the output, proving the walk arm ran.
+    // Planting the walk reducer's store must change the output, proving the fused walk arm ran.
     const kept_walk = "sums[nb + lane] = high + low;";
     if (std.mem.indexOf(u8, sources.core_exl3_walk, kept_walk) == null) return error.ControlNotPlanted;
     const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_walk, kept_walk, "sums[nb + lane] = 0.0f;");
     defer a.free(text);
-    const planted = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk_mul1");
-    const orig = p.pipes.row_walk_mul1;
-    p.pipes.row_walk_mul1 = planted;
+    const planted = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk_rot_mul1");
+    const orig = p.pipes.row_walk_rot_mul1;
+    p.pipes.row_walk_rot_mul1 = planted;
     defer {
-        p.pipes.row_walk_mul1 = orig;
+        p.pipes.row_walk_rot_mul1 = orig;
         planted.deinit();
     }
     try p.run();

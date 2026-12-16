@@ -37,11 +37,13 @@ test "environment: every strict reader refuses bad text before opening a model, 
 }
 
 const valid_cases = @import("environment_valid_cases.zig").valid;
-const valid = valid_cases ++ [_]@TypeOf(valid_cases[0]){
+const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_cases[0])) ++ valid_cases ++ @import("environment_qwen35_fork_prefill_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_qwen35_head_pair_valid.zig").cases(@TypeOf(valid_cases[0])) ++ [_]@TypeOf(valid_cases[0]){
     .{ .name = "TF_GEMMA4_FORK_PREFILL", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_GRAMMAR_HISTORY", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_SHARED_GRAMMAR", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN35_CUDA_TAIL", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
+    .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .raw = "/tmp/tf-cache", .n = 0 },
 };
 
 /// An environment whose carveout flag and source are set by the test, for the settings a source owns.
@@ -528,4 +530,28 @@ test "environment: Qwen4 CUDA EXL3 item batching defaults off and accepts only 1
     try std.testing.expectEqual(@as(u64, 0), try e.value(u64, name, null, 0));
     try std.testing.expectEqual(@as(u64, 16), try e.value(u64, name, "16", 0));
     try std.testing.expectError(error.InvalidEnvironment, e.value(u64, name, "32", 0));
+}
+
+test "environment: Gemma cache pool is strictly default-off and paths retain named validation" {
+    const name = "TENSORFOLD_GEMMA_CACHE_POOL";
+    for ([_]?[]const u8{ null, "", " \t\r\n" }) |raw|
+        try std.testing.expect(try e.path(name, raw) == null);
+    try std.testing.expectEqualStrings("/tmp/tf-cache", (try e.path(name, " \t/tmp/tf-cache \r\n")).?);
+    try std.testing.expectError(error.InvalidEnvironment, e.path(name, "/tmp/a\nb"));
+}
+
+test "environment: the Qwen CUDA anchor and inline switches are exactly 0 or 1 and refuse blank text at startup" {
+    for ([_][:0]const u8{ "TF_QWEN35_CUDA_ANCHOR", "TF_QWEN35_CUDA_INLINE" }) |name| {
+        try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
+        try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
+        try t.expect(!try e.value(bool, name, null, false));
+        for ([_][]const u8{ "", " ", "\t", " \t\r\n", "2", "on" }) |raw| {
+            try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+            try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+            try t.expectError(error.InvalidEnvironment, e.checkScope(.cuda, Env{ .name = name, .raw = raw }));
+            const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, all)).?;
+            defer a.free(why);
+            try t.expect(std.mem.startsWith(u8, why, name));
+        }
+    }
 }

@@ -111,3 +111,11 @@ test "Qwen4 TFQ5 packs with MLX-quantised dense layers are told apart from Model
     try std.testing.expect(!mlxDenseText(a, "{\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"NVFP4\"}}"));
     try std.testing.expect(!mlxDenseText(a, "{\"model_type\":\"qwen4_moe\"}"));
 }
+
+/// Include the grouped prompt workspace only on backends that allocate it.
+pub fn residentBytes(comptime G: type, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: anytype, o: anytype, p: *cfg.Problem) !usize {
+    const packed_bytes = try bytes(a, io, dir, c, p);
+    if (!@hasDecl(G, "tfq5ScratchBytes")) return packed_bytes;
+    const rows = try @import("native_admission.zig").maxBatchRows(o);
+    return std.math.add(usize, packed_bytes, try G.tfq5ScratchBytes(c, rows));
+}

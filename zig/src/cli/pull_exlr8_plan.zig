@@ -26,7 +26,7 @@ pub fn profileOk(p: []const u8) bool {
 }
 
 /// The weight files' published hashes equal the hub's sha256 and sizes, and give the manifest's set_id; returns it.
-pub fn checkPublished(a: Allocator, io: std.Io, dir: []const u8, entries: []const single.Entry, manifest_rel: []const u8) ![]const u8 {
+pub fn checkPublished(a: Allocator, io: std.Io, dir: []const u8, entries: []const single.Entry, manifest_set_id: []const u8) ![]const u8 {
     var lines: std.ArrayList([]const u8) = .empty;
     var buf: [512]u8 = undefined;
     for (entries) |e| {
@@ -45,9 +45,7 @@ pub fn checkPublished(a: Allocator, io: std.Io, dir: []const u8, entries: []cons
         }
     }.lt);
     const id = std.fmt.bytesToHex(exlr8.node.setId(lines.items), .lower);
-    var m = try exlr8.manifest.Manifest.load(a, io, try std.fs.path.join(a, &.{ dir, manifest_rel }));
-    defer m.deinit();
-    if (!std.mem.eql(u8, m.set_id, &id)) return error.SetIdDiffers;
+    if (!std.mem.eql(u8, manifest_set_id, &id)) return error.SetIdDiffers;
     return a.dupe(u8, &id);
 }
 
@@ -62,11 +60,9 @@ pub const Plan = struct {
     expert_bytes: u64 = 0,
 
     /// The node's halves of every MoE layer the manifest names, at its widths, in runs of adjacent halves.
-    pub fn build(a: Allocator, io: std.Io, dir: []const u8, manifest_rel: []const u8, node: exlr8.node.Node, widths: std.StringHashMapUnmanaged(u64)) !Plan {
+    pub fn build(a: Allocator, io: std.Io, dir: []const u8, m: *const exlr8.manifest.Manifest, node: exlr8.node.Node, widths: std.StringHashMapUnmanaged(u64)) !Plan {
         var p: Plan = .{};
         errdefer p.deinit(io);
-        var m = try exlr8.manifest.Manifest.load(a, io, try std.fs.path.join(a, &.{ dir, manifest_rel }));
-        defer m.deinit();
         for (0..exlr8.manifest.layers) |li| {
             if (m.layers[li] == null) continue;
             const number: u16 = @intCast(li);

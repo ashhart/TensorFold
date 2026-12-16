@@ -27,7 +27,8 @@ export interface ChannelPromptSources {
 export function selectChannelPrompt(threadKey: string | null | undefined, sources: ChannelPromptSources): string | null {
   const address = parseThreadAddress(threadKey)
   if (!address) return null
-  const sourceId = address.account
+  // Email keys never name a source: an IMAP key such as email:INBOX:4812 starts with the mailbox, not a source id.
+  const sourceId = address.platform === 'email' ? null : address.account
   const list =
     address.platform === 'slack' ? sources.slack?.sources :
     address.platform === 'discord' ? sources.discord?.sources :

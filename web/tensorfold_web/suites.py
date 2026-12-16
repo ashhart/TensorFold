@@ -38,6 +38,7 @@ def validate(doc: object) -> dict:
         system = p.get("system") or None
         if system is not None and (not isinstance(system, str) or len(system) > MAX_TEXT):
             raise ValueError(f"prompt {i}: the system message must be text of at most {MAX_TEXT:,} characters")
+        system = (system.strip() or None) if system else None    # a blank one is not sent, so it is none
         history = _history(p.get("history"), i)
         tokens = p.get("max_tokens", DEFAULT_TOKENS)
         if isinstance(tokens, bool) or not isinstance(tokens, int) or not 16 <= tokens <= 4096:
@@ -47,7 +48,7 @@ def validate(doc: object) -> dict:
         while pid in seen:                     # a repeated id gets one not taken: two prompts never share a result
             pid, n = f"p{n}", n + 1
         seen.add(pid)
-        out.append({"id": pid, "user": user, "system": system.strip() if system else None, "max_tokens": tokens,
+        out.append({"id": pid, "user": user, "system": system, "max_tokens": tokens,
                     **({"history": history} if history else {})})
     about = doc.get("about") if isinstance(doc.get("about"), str) else ""
     return {"name": name.strip(), "about": about.strip()[:500], "prompts": out}

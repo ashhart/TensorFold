@@ -282,12 +282,12 @@ pub fn Xpu(comptime S: type) type {
                 f();
             }
             const ids = s.prompt();
-            if (ids.len == 0 or ids.len + s.max_new + 1 > e.max_len) return error.PromptTooLong;
             if (comptime has_head) if (self.sequenceLanes()) {
                 const l = try P.open(self, s, ids);
                 while (!try P.step(self, s, l, 0)) {}
                 return;
             };
+            try @import("xpu_lane_prompt.zig").checkLength(S, ids.len, s.max_new, e.max_len);
             try e.reset();
             const head = ids[0 .. ids.len - 1];
             if (head.len > 16) {

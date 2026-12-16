@@ -82,6 +82,7 @@ inline fn bf16ToF32(bits: u16) f32 {
 
 pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
+    if ((u & 0x7FFFFFFF) > 0x7F800000) return @truncate((u >> 16) | 0x0040); // NaN: keep sign, set quiet bit
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
 }
@@ -113,7 +114,6 @@ fn train2D(a: std.mem.Allocator, k_cnt: usize, seed: u64, n_iter: usize) ![]P2 {
     const ns: usize = 65536;
     const data = try a.alloc(P2, ns);
     defer a.free(data);
-
     var prng = std.Random.DefaultPrng.init(seed);
     const rand = prng.random();
     for (data) |*pt| {
@@ -123,8 +123,8 @@ fn train2D(a: std.mem.Allocator, k_cnt: usize, seed: u64, n_iter: usize) ![]P2 {
         const ang = 2.0 * std.math.pi * q2;
         pt.* = .{ .x = @floatCast(rad * @cos(ang)), .y = @floatCast(rad * @sin(ang)) };
     }
-
     const cen = try a.alloc(P2, k_cnt);
+    errdefer a.free(cen);
     const phi2: f64 = 1.3247179572447460;
     const a1: f64 = 1.0 / phi2;
     const a2: f64 = 1.0 / (phi2 * phi2);
@@ -133,14 +133,12 @@ fn train2D(a: std.mem.Allocator, k_cnt: usize, seed: u64, n_iter: usize) ![]P2 {
         const q2 = @mod(0.5 + (@as(f64, @floatFromInt(i)) + 0.5) * a2 + 0.067 * @as(f64, @floatFromInt(seed)), 1.0);
         cen[i] = .{ .x = @floatCast(invNormCdf(q1)), .y = @floatCast(invNormCdf(q2)) };
     }
-
     const sx = try a.alloc(f64, k_cnt);
     defer a.free(sx);
     const sy = try a.alloc(f64, k_cnt);
     defer a.free(sy);
     const cnt = try a.alloc(u32, k_cnt);
     defer a.free(cnt);
-
     for (0..n_iter) |_| {
         @memset(sx, 0);
         @memset(sy, 0);
@@ -189,7 +187,6 @@ fn fillC64(out: *[64][4]u16, alpha: f32, beta: f32) void {
 
 pub fn loadOrGenerateTables(a: std.mem.Allocator, out_dir: []const u8) !tfq3.PwV3TablesFile {
     var tbl: tfq3.PwV3TablesFile = std.mem.zeroes(tfq3.PwV3TablesFile);
-
     // 1. Check cached universal codebook (~/.cache/tensorfold/pw_v3_tables.bin)
     var cache_path_opt: ?[]u8 = null;
     defer if (cache_path_opt) |p| a.free(p);
@@ -209,7 +206,6 @@ pub fn loadOrGenerateTables(a: std.mem.Allocator, out_dir: []const u8) !tfq3.PwV
             }
         } else |_| {}
     }
-
     // 2. Generate deterministic 16 KiB PWV3 codebook (synthetic unit Gaussian, zero data)
     tbl = std.mem.zeroes(tfq3.PwV3TablesFile);
     tbl.magic = tfq3.magic_pwv3;
@@ -220,7 +216,6 @@ pub fn loadOrGenerateTables(a: std.mem.Allocator, out_dir: []const u8) !tfq3.PwV
     tbl.b4 = 0.30;
     tbl.a5 = 0.10;
     tbl.b5 = 0.18;
-
     for (0..4) |c| {
         const t3 = try train2D(a, 64, 10 + c, 24);
         defer a.free(t3);
@@ -234,11 +229,9 @@ pub fn loadOrGenerateTables(a: std.mem.Allocator, out_dir: []const u8) !tfq3.PwV
     const t5 = try train2D(a, 1024, 500, 16);
     defer a.free(t5);
     for (0..1024) |i| tbl.lut5[i] = packH2(t5[i].x, t5[i].y);
-
     fillC64(&tbl.c64_3, tbl.a3, tbl.b3);
     fillC64(&tbl.c64_4, tbl.a4, tbl.b4);
     fillC64(&tbl.c64_5, tbl.a5, tbl.b5);
-
     if (cache_path_opt) |cp| {
         if (std.fs.path.dirname(cp)) |parent| makeDirP(a, parent) catch {};
         writeFileBytes(a, cp, std.mem.asBytes(&tbl)) catch {};
@@ -253,16 +246,15 @@ pub fn buildGrid(a: std.mem.Allocator, lut_u32: []const u32, n_sym: usize, c_shi
     const n_cb = lut_u32.len / n_sym;
     const rmax: f32 = 3.2;
     const grid = try a.alloc(u16, n_cb * g_dim * g_dim * kc);
+    errdefer a.free(grid);
     const pts = try a.alloc(P2, lut_u32.len);
     defer a.free(pts);
     for (lut_u32, 0..) |u, i| {
         pts[i] = .{ .x = f16BitsToF32(@intCast(u & 0xFFFF)), .y = f16BitsToF32(@intCast(u >> 16)) };
     }
-
     const PairDist = struct { d: f32, idx: u16 };
     const dl = try a.alloc(PairDist, n_sym);
     defer a.free(dl);
-
     for (0..n_cb) |c| {
         for (0..g_dim) |gy| {
             const cy = -rmax + (@as(f32, @floatFromInt(gy)) + 0.5) * (2.0 * rmax / @as(f32, @floatFromInt(g_dim)));
@@ -379,6 +371,14 @@ pub const ResidualOut = struct {
     data: []u8,
 };
 
+/// Appends `s` as one quoted JSON string: quotes, backslashes and control bytes in a tensor name are escaped.
+fn appendJsonString(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    var w: std.Io.Writer.Allocating = .init(a);
+    defer w.deinit();
+    std.json.Stringify.encodeJsonString(s, .{}, &w.writer) catch return error.OutOfMemory;
+    try out.appendSlice(a, w.written());
+}
+
 pub fn writeSafetensors(a: std.mem.Allocator, path: []const u8, tensors: []const ResidualOut) !void {
     var hdr: std.ArrayList(u8) = .empty;
     defer hdr.deinit(a);
@@ -386,7 +386,9 @@ pub fn writeSafetensors(a: std.mem.Allocator, path: []const u8, tensors: []const
     var offset: usize = 0;
     for (tensors) |ot| {
         const end_off = offset + ot.data.len;
-        const pre = try std.fmt.allocPrint(a, ",\"{s}\":{{\"dtype\":\"{s}\",\"shape\":[", .{ ot.name, ot.dtype_str });
+        try hdr.append(a, ',');
+        try appendJsonString(a, &hdr, ot.name);
+        const pre = try std.fmt.allocPrint(a, ":{{\"dtype\":\"{s}\",\"shape\":[", .{ot.dtype_str});
         defer a.free(pre);
         try hdr.appendSlice(a, pre);
         for (0..ot.rank) |di| {
@@ -402,7 +404,6 @@ pub fn writeSafetensors(a: std.mem.Allocator, path: []const u8, tensors: []const
     }
     try hdr.append(a, '}');
     while (hdr.items.len % 8 != 0) try hdr.append(a, ' ');
-
     const zpath = try a.dupeSentinel(u8, path, 0);
     defer a.free(zpath);
     const fd = open(zpath.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_int, 0o644));
@@ -432,7 +433,6 @@ pub fn writeTfpnShard(
     const wt_bytes = weights.len * 4;
     const end_pos = off_weights + @max(wt_bytes, tfq3.page_size);
     const file_len = tfq3.align16K(end_pos);
-
     const hdr = tfq3.TfpnHeader{
         .magic = tfq3.magic_tfpn,
         .version = tfq3.format_version,
@@ -445,13 +445,11 @@ pub fn writeTfpnShard(
         .total_weight_words = @intCast(weights.len),
         .pad1 = 0,
     };
-
     const zpath = try a.dupeSentinel(u8, path, 0);
     defer a.free(zpath);
     const fd = open(zpath.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_int, 0o644));
     if (fd < 0) return error.FileCreateFailed;
     defer _ = close(fd);
-
     var zeros: [tfq3.page_size]u8 = @splat(0);
     try writeAllFd(fd, std.mem.asBytes(&hdr));
     try writeAllFd(fd, std.mem.sliceAsBytes(metas));
@@ -518,3 +516,84 @@ pub fn layerPrefixOf(name: []const u8) []const u8 {
 }
 
 pub const convertModelTfq3 = @import("tfq3_convert_model.zig").convertModelTfq3;
+test {
+    _ = @import("tfq3_convert_model.zig");
+}
+
+fn trainWithAllocationFailures(a: std.mem.Allocator, iterations: usize) !void {
+    const centroids = try train2D(a, 4, 17, iterations);
+    defer a.free(centroids);
+    try std.testing.expectEqual(@as(usize, 4), centroids.len);
+    for (centroids) |point| {
+        try std.testing.expect(std.math.isFinite(point.x));
+        try std.testing.expect(std.math.isFinite(point.y));
+    }
+}
+
+test "TFQ codebook training releases centroids on every allocation failure" {
+    for ([_]usize{ 0, 1 }) |iterations| {
+        try std.testing.checkAllAllocationFailures(std.testing.allocator, trainWithAllocationFailures, .{iterations});
+    }
+}
+
+fn buildGridWithAllocationFailures(a: std.mem.Allocator) !void {
+    const lut = [_]u32{ packH2(2, 2), packH2(-2, -2), packH2(2, -2), packH2(-2, 2) };
+    const grid = try buildGrid(a, &lut, 4, 0, 2, 1);
+    defer a.free(grid);
+    try std.testing.expectEqualSlices(u16, &.{ 1, 2, 3, 0 }, grid);
+}
+
+test "TFQ codebook training grid releases its table on every allocation failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, buildGridWithAllocationFailures, .{});
+}
+
+test "TFQ codebook training residual header keeps every tensor name one exact key" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const names = [_][]const u8{
+        "model.norm.weight",
+        "q\"k\\v\tw\n",
+        "x\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[0,1]},\"y",
+    };
+    var data: [names.len][4]u8 = undefined;
+    var outs: [names.len]ResidualOut = undefined;
+    for (names, 0..) |n, i| {
+        data[i] = @splat(@intCast(i + 1));
+        outs[i] = .{ .name = n, .dtype_str = "BF16", .rank = 1, .data = &data[i] };
+        outs[i].shape[0] = 2;
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "r.safetensors", .data = "" }); // macOS open flags: no create on Linux
+    const path = try tmp.dir.realPathFileAlloc(io, "r.safetensors", a);
+    defer a.free(path);
+    try writeSafetensors(a, path, outs[0..1]);
+    const want = "{\"__metadata__\":{\"format\":\"mlx_tf_tfq3\"},\"model.norm.weight\":" ++
+        "{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]}} ";
+    const plain = try tmp.dir.readFileAlloc(io, "r.safetensors", a, .unlimited);
+    defer a.free(plain);
+    try std.testing.expectEqualStrings(want, plain[8..][0..@intCast(std.mem.readInt(u64, plain[0..8], .little))]);
+    try writeSafetensors(a, path, &outs);
+    const file = try tmp.dir.readFileAlloc(io, "r.safetensors", a, .unlimited);
+    defer a.free(file);
+    const hlen: usize = @intCast(std.mem.readInt(u64, file[0..8], .little));
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, file[8..][0..hlen], .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, names.len + 1), parsed.value.object.count());
+    for (names, 0..) |n, i| {
+        const offs = parsed.value.object.get(n).?.object.get("data_offsets").?.array.items;
+        const lo: usize = @intCast(offs[0].integer);
+        try std.testing.expectEqualSlices(u8, &data[i], file[8 + hlen ..][lo..@intCast(offs[1].integer)]);
+    }
+}
+
+test "TFQ codebook training residual BF16 keeps NaN a NaN with its sign" {
+    for ([_]u32{ 0x7f800001, 0xff800001, 0x7fc00000, 0xffc00000, 0x7fffffff, 0xffffffff }) |bits| {
+        const got = f32ToBf16(@bitCast(bits));
+        try std.testing.expectEqual(@as(u16, @truncate(bits >> 16)) & 0xff80, got & 0xff80);
+        try std.testing.expect(got & 0x007f != 0);
+    }
+    const ins = [_]u32{ 0, 0x80000000, 0x3f800000, 0x7f7fffff, 0x7f800000, 0xff800000, 0x3f808000, 0x3f818000 };
+    const outs = [_]u16{ 0, 0x8000, 0x3f80, 0x7f80, 0x7f80, 0xff80, 0x3f80, 0x3f82 };
+    for (ins, outs) |in, out| try std.testing.expectEqual(out, f32ToBf16(@bitCast(in)));
+}

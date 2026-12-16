@@ -231,35 +231,45 @@ test "Qwen4 native host: public requests share the core and kept prompt state th
     try t.expectEqual(@as(u32, 0), plain.cached);
     try t.expectEqualSlices(u32, first.tokens[0..first.count], plain.tokens[0..plain.count]);
 }
-test "Qwen4 native host: a pack's MTP head drafts by default; --mtp-drafts 0 or a pack without one keeps copied drafts" {
+const MtpCase = struct { mtp: bool, depth: ?u32, drafting: bool };
+pub fn unpricedMtpStartup() !void {
+    try mtpCase(.{ .mtp = true, .depth = 2, .drafting = true });
+}
+fn mtpCase(case: MtpCase) !void {
     const H = @import("native_host.zig").Host(P, Api, L);
-    for ([_]struct { mtp: bool, depth: ?u32, drafting: bool }{
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try @import("mtp_fixture.zig").native(arena.allocator(), "\"mtp_num_hidden_layers\": 1");
+    var p: @import("config.zig").Problem = .{};
+    var c = try @import("config.zig").parse(a, text, &p);
+    defer c.deinit();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, case.mtp);
+    const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const options: Api.Open = .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = if (case.depth != null and case.depth.? > 0) 4 else 1, .lanes_fixed = true, .prompt_cache_gib = 0, .mtp_drafts = case.depth };
+    if (case.mtp and case.depth != null and case.depth.? > 0) {
+        try t.expectError(error.UnpricedSharedDrafts, H.open(a, t.io, options, &p));
+        try t.expect(P.live == null);
+        return;
+    }
+    const opened = try H.open(a, t.io, options, &p);
+    defer opened.close(opened.ctx);
+    const info = opened.engine.info();
+    try t.expectEqual(case.drafting, info.draft_sources.mtp);
+    try t.expect(info.draft_sources.copies);
+    if (case.drafting) {
+        const h: *H = @ptrCast(@alignCast(opened.ctx));
+        try t.expectEqual(@import("native_host.zig").mtpLoneOnly(case.depth, support.G.kind), h.mtp.?.lone_only);
+    }
+}
+test "Qwen4 native host: a pack's MTP head drafts by default; --mtp-drafts 0 or a pack without one keeps copied drafts" {
+    for ([_]MtpCase{
         .{ .mtp = true, .depth = null, .drafting = true },
-        .{ .mtp = true, .depth = 2, .drafting = true },
         .{ .mtp = true, .depth = 0, .drafting = false },
         .{ .mtp = false, .depth = null, .drafting = false },
-    }) |case| {
-        var arena: std.heap.ArenaAllocator = .init(a);
-        defer arena.deinit();
-        var tmp = t.tmpDir(.{});
-        defer tmp.cleanup();
-        const text = try @import("mtp_fixture.zig").native(arena.allocator(), "\"mtp_num_hidden_layers\": 1");
-        var p: @import("config.zig").Problem = .{};
-        var c = try @import("config.zig").parse(a, text, &p);
-        defer c.deinit();
-        try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
-        try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, case.mtp);
-        const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
-        const opened = try H.open(a, t.io, .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .mtp_drafts = case.depth }, &p);
-        defer opened.close(opened.ctx);
-        const info = opened.engine.info();
-        try t.expectEqual(case.drafting, info.draft_sources.mtp);
-        try t.expect(info.draft_sources.copies);
-        if (case.drafting) {
-            const h: *H = @ptrCast(@alignCast(opened.ctx));
-            try t.expectEqual(@import("native_host.zig").mtpLoneOnly(case.depth, support.G.kind), h.mtp.?.lone_only);
-        }
-    }
+    }) |case| try mtpCase(case);
     var refused: Api.Open = .{ .dir = "unused", .model_type = "qwen4_moe", .mtp_drafts = 16 };
     try t.expectEqualStrings("Qwen4: --mtp-drafts must be 0 (off) through 15", @import("native_host.zig").refusal(refused).?);
     refused.mtp_drafts = 15;
@@ -398,4 +408,39 @@ test "Qwen4 native host: --no-drafts never binds or refuses --drafter, missing o
     o.drafts = true; // drafting on: the malformed drafter is still refused by name
     try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
     try t.expect(std.mem.startsWith(u8, p.name(), "DFlash2 config.json ("));
+}
+
+test "Qwen4 native host: DFlash2 lone default and explicit priced shared-two policy" {
+    const configure = @import("native_host.zig").configureDflash;
+    const Fake = struct { lone_only: bool = false, pair_block: u32 = 0 };
+    const prices = [_]L.config.Cost{.{ .width = 1, .ms = 1 }};
+    for ([_]bool{ false, true }) |shared_two| for ([_]bool{ false, true }) |priced| {
+        var d: Fake = .{};
+        const model: L.Model = .{ .shared_costs = if (priced) &prices else &.{} };
+        configure(&d, model, shared_two);
+        try t.expectEqual(!shared_two and !priced, d.lone_only);
+        try t.expectEqual(if (shared_two) @as(u32, 4) else 0, d.pair_block);
+        for ([_]u32{ 1, 4 }) |streams| {
+            var resolved = model;
+            resolved.exact_width = 8;
+            resolved.hidden_rows = true;
+            resolved.streams_exact = streams > 1;
+            resolved.max_streams = streams;
+            resolved.mtp = true;
+            resolved.speculate = true;
+            resolved.drafts = 7;
+            resolved.shared_heads = !d.lone_only;
+            resolved.pair_drafts = if (shared_two) 3 else 0;
+            var cfg = try L.Config.init(a, resolved, 8, 7);
+            defer cfg.deinit(a);
+            if (shared_two and !priced and streams > 1) {
+                try t.expectError(error.UnpricedSharedDrafts, cfg.checkSharedPrices());
+            } else try cfg.checkSharedPrices();
+        }
+    };
+    var d: Fake = .{};
+    configure(&d, L.Model{ .window_costs = &prices, .window_costs_lone = true }, false);
+    try t.expect(d.lone_only);
+    configure(&d, L.Model{ .window_costs = &prices }, false);
+    try t.expect(!d.lone_only);
 }

@@ -256,6 +256,11 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                 _ = try routing.checked(y, x.rows, g.c.hidden, .bf16);
                 const enc = try g.backend.commands.?.encoder();
                 nax.encodePreMatmul(enc, g, layer, x, picks, true);
+                if (nax.canFusedR1(g, layer, x.rows)) {
+                    nax.encodeGuSwigluR1(enc, g, layer, picks, true);
+                    nax.encodeDownCombR1(enc, g, layer, y, y, picks, weights, y, false);
+                    return;
+                }
                 nax.encodeGu(enc, g, layer, x, picks, true);
                 nax.encodeSwigluRot(enc, g, layer, x.rows, picks, true);
                 nax.encodeDown(enc, g, layer, x.rows, picks, true);

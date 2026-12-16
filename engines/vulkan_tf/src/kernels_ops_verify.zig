@@ -323,7 +323,13 @@ pub fn verifyKernelModule(words: []const u32) !void {
                     ops_buf[0] = inst[3];
                     ops_len = 1;
                 },
-                spv.Op.group_non_uniform_f_add => {
+                spv.Op.group_non_uniform_f_add,
+                spv.Op.group_non_uniform_i_add,
+                spv.Op.group_non_uniform_f_max,
+                spv.Op.group_non_uniform_f_min,
+                spv.Op.group_non_uniform_u_max,
+                spv.Op.group_non_uniform_u_min,
+                => {
                     ops_buf[0] = inst[3];
                     ops_buf[1] = inst[5];
                     ops_len = 2;

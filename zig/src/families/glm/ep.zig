@@ -389,7 +389,7 @@ pub const Ep = struct {
 
     /// GPU post, write to peer, CPU arrival, then GPU release. One exchange at a time protects both parity slots.
     fn service(t: *Ep) void {
-        _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
+        if (comptime @import("builtin").os.tag == .macos) _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const flag = t.word64(FLAG);
@@ -402,7 +402,7 @@ pub const Ep = struct {
                 if (t.submitted.load(.acquire) < x) {
                     sleep(20_000);
                 } else {
-                    const now = platform.c.mach_absolute_time();
+                    const now = platform.machAbsoluteTime();
                     if (began == null) began = now;
                     if (now -% began.? > post_timeout) return t.fail(x, error.GpuPostTimeout);
                     std.atomic.spinLoopHint();
@@ -410,7 +410,7 @@ pub const Ep = struct {
             }
             if (t.failed.load(.acquire)) return;
             if (t.posted.value() != x) return t.fail(x, error.GpuPostOutOfStep);
-            const seen = platform.c.mach_absolute_time();
+            const seen = platform.machAbsoluteTime();
             const n: usize = @atomicLoad(u32, t.word32(COUNT + 4 * @as(usize, @intCast(x % 2))), .acquire);
             const bytes = n * ENTRY;
             if (bytes > SLOT) return t.fail(x, error.BadCount);
@@ -425,7 +425,7 @@ pub const Ep = struct {
             t.link.writeSignalFromUntil(t.peer, sendAt(x), recvAt(x), bytes, FLAG, x, deadline) catch |err| return t.fail(x, err);
             t.link.flushPeerUntil(t.peer, deadline) catch |err| return t.fail(x, err);
             if (t.armTransfer(x, arrival_budget_ns, error.PeerSilent) == null) return;
-            const sent_at = platform.c.mach_absolute_time();
+            const sent_at = platform.machAbsoluteTime();
             t.sent += 1;
             t.held_ticks += sent_at -% seen;
             if (bytes > 1 << 20) {
@@ -538,7 +538,7 @@ pub const Ep = struct {
         /// The flag's new value seen now; every exchange up to `upto` whose post and landing are both known is counted.
         fn watch(s: *Stats, flag: u64, upto: u64) void {
             if (flag > s.flag_seen) {
-                const now = platform.c.mach_absolute_time();
+                const now = platform.machAbsoluteTime();
                 var v = s.flag_seen + 1;
                 while (v <= flag) : (v += 1) s.flag_t[v % 64] = now;
                 s.flag_seen = flag;

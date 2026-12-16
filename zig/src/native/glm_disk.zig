@@ -126,10 +126,11 @@ test "GLM disk: resident and pooled snapshots stage before expiry; whole owned i
     try std.testing.expect(!must_stage(&dummy, &snap));
 }
 
-/// Extend a probe identity with the resolved execution policy; another chunk height (pr.rows) starts cold.
+/// Extend a probe identity with the resolved execution policy; another chunk height (pr.rows) or dtype starts cold.
 pub fn withPolicy(legacy: u64, eng: anytype) u64 {
     const c = eng.c;
-    return @import("persistence_policy.zig").extend(legacy, "glm-metal-policy-v1", &.{
+    const tag = if (c.isF32()) "glm-metal-policy-f32-v1" else "glm-metal-policy-v1";
+    const policy = @import("persistence_policy.zig").extend(legacy, tag, &.{
         c.run,
         c.tp,
         c.tp_rank,
@@ -146,6 +147,8 @@ pub fn withPolicy(legacy: u64, eng: anytype) u64 {
         if (eng.pr) |p| @intFromBool(p.sparse_nax) else 0,
         @intFromBool(ehTile(eng)),
     });
+    // TF_GLM_MIXED_NAX=1 sums mixed-width experts in another order: its own keys, the default's unchanged
+    return if (eng.k.mixed_nax) @import("persistence_policy.zig").extend(policy, "glm-metal-mixed-nax-v1", &.{1}) else policy;
 }
 
 test "GLM disk: whole images at default and native context exceed the default staging permit" {
@@ -167,4 +170,23 @@ test "GLM disk: whole images at default and native context exceed the default st
         try rows.image.blockRanges(ps.items, rows.block_tokens, 0, 0, &ranges, std.testing.allocator);
         try std.testing.expectEqual(@as(u64, 4915200), rows.image.total(ranges.items));
     }
+}
+
+test "GLM disk: withPolicy separates f32 from bf16 and preserves bf16 policy stability" {
+    const MockEng = struct {
+        c: glm.config.Config,
+        fused_route: bool = true,
+        pr: ?glm.prompt.Prompt = null,
+        w: struct { mtp: ?glm.weights.Mtp = null } = .{},
+        k: struct { wide: ?struct { bf16_nax: ?u8 = null } = null, mixed_nax: bool = false } = .{},
+    };
+    const legacy: u64 = 0x1122_3344_5566_7788;
+    var bf_eng: MockEng = .{ .c = .{} };
+    var f32_eng: MockEng = .{ .c = .{} };
+    f32_eng.c.activation = .f32;
+    const h_bf0 = withPolicy(legacy, &bf_eng);
+    const h_bf1 = withPolicy(legacy, &bf_eng);
+    const h_f32 = withPolicy(legacy, &f32_eng);
+    try std.testing.expectEqual(h_bf0, h_bf1);
+    try std.testing.expect(h_bf0 != h_f32);
 }

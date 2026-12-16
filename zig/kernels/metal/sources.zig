@@ -30,6 +30,7 @@ pub const qwen27_paged = @import("qwen27/paged.zig");
 pub const qwen27_dspine = @embedFile("qwen27/dspine.metal");
 
 pub const qwen35 = @import("qwen3_5/kernels.zig");
+pub const qwen35_head_pair = @embedFile("qwen3_5/head_pair.metal");
 pub const qwen35_layout = @embedFile("qwen3_5/layout.metal");
 pub const qwen35_fused = @embedFile("qwen3_5/fused.metal");
 /// The core KV pool's page address (core/metal_kv_pages.zig checks its page size).
@@ -85,8 +86,13 @@ pub const core_tile_qmm = @embedFile("core/tile_qmm.metal") ++ @embedFile("core/
     @embedFile("core/tile_qmv_rows.metal");
 pub const core_exl3_projection = @embedFile("core/exl3_projection.metal");
 pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
+/// Metal 4 tensor-unit dense prefill over the stored trellis, the opt-in TF_EXL3_PREFILL_TENSOROPS path.
+pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
+/// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
+pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
+pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
 /// Optional split-K walk library; never compiled by the default row or gate/up loader.
 pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal");
 /// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.
@@ -209,6 +215,12 @@ pub const glm = @import("glm/kernels.zig");
 pub const glm_glue = core_copy_u32 ++ @embedFile("glm_glue.metal");
 /// Fused MTP embedding+enorm+hnorm prep and fused 4-bit/64 greedy LM head+top1 kernels.
 pub const glm_mtp_opt = @embedFile("glm_mtp_opt.metal");
+/// GLM-5.3-Flash opt-in float32 activation kernels: linear, hyper-connections, KDA, MLA and draw.
+pub const glm32_linear = @embedFile("glm32_linear.metal");
+pub const glm32_hc = @embedFile("glm32_hc.metal");
+pub const glm32_kda = @embedFile("glm32_kda.metal");
+pub const glm32_mla = @embedFile("glm32_mla.metal");
+pub const glm32_draw = @embedFile("glm32_draw.metal");
 /// Its products at the widths the generated kernels do not read, after core_row_projection (glm/wide.zig).
 pub const glm_rows = @embedFile("glm_rows.metal");
 pub const glm_gather = @embedFile("glm_gather.metal");
@@ -331,7 +343,7 @@ pub const minimax_m3_index_nax = @embedFile("minimax_m3/index_nax.metal");
 /// Flint's glue at the reference's rounding points: embed, norms, q/k rotation, SwiGLU, residual and MoE adds.
 pub const flint_glue = @embedFile("flint/glue.metal");
 /// Flint's attention on the tensor units: prompt tiles, decode partials and their merge, with sinks.
-pub const flint_attention_nax = @embedFile("flint/attention_nax.metal");
+pub const flint_attention_nax = "#define TF_PROMPT_ATTENTION fl_prompt_attention\n#define TF_SINKS 1\n" ++ prompt_attention_nax;
 /// Step-5's sparse indexer (summaries, scores, top-k) and its sliding, sparse and dense attention.
 pub const step5_sparse = @embedFile("step5/sparse.metal");
 /// Step-5's prompt attention on the tensor units (a KV group's 16 heads one operand; nax.h inlined at load).
@@ -358,7 +370,7 @@ pub const ricursive_glue = @embedFile("ricursive/glue.metal");
 pub const ricursive_fp4 = @embedFile("ricursive/fp4.metal");
 pub const ricursive_fp4_gemm = gemm_nax ++ @embedFile("ricursive/fp4_gemm.metal");
 /// Ripple's prompt attention on the tensor units (llama's kernel over a window, keys in a ring; nax.h inlined at load).
-pub const ricursive_attention_nax = @embedFile("ricursive/attention_nax.metal");
+pub const ricursive_attention_nax = "#define TF_PROMPT_ATTENTION rc_prompt_attention\n#define TF_RUNTIME_WINDOW 1\n" ++ prompt_attention_nax;
 /// Ripple's DFlash2 drafter (norms, head prep, K-tap block convolution, block attention, selector) and its taps.
 pub const ricursive_dflash2 = df_norm ++ @embedFile("ricursive/dflash2.metal");
 /// The kernel contract's planted controls: one kernel breaking each gate (zig/tests/contract/).
@@ -459,3 +471,5 @@ pub const dory_fp8_head_nax = dory_src.fp8_head_nax;
 pub const dory_exl3_pre_m5 = dory_src.exl3_pre_m5;
 /// Dory 1.0 128x128 OCP E4M3FN Block-FP8 LM head Metal 3 simdgroup_matrix kernels for pre-M5 Apple GPUs.
 pub const dory_fp8_pre_m5 = dory_src.fp8_pre_m5;
+
+pub const core_w4a8_nax = @embedFile("core/w4a8_nax.metal");

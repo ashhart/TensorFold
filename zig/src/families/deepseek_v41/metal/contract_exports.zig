@@ -8,6 +8,7 @@ pub const attn = @import("csa2_attn.zig");
 pub const csa2_sgmm = @import("csa2_sgmm.zig");
 pub const experts = @import("experts.zig");
 pub const experts_exl3 = @import("experts_exl3.zig");
+pub const exl3_lane = @import("exl3_lane.zig");
 pub const mv = @import("mv.zig");
 pub const gate_fast = @import("gate_fast.zig");
 pub const mv_mma = @import("mv_mma.zig");

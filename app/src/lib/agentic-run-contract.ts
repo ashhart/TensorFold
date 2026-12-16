@@ -106,6 +106,9 @@ const CODE_SURFACES = new Set<AgenticSurface>(['code', 'ticket', 'room', 'automa
 const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'patch_file'])
 const TEST_COMMAND_RE =
   /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|typecheck|lint|build|verify|check)\b|\b(?:vitest|jest|mocha|ava|pytest|ruff|eslint|tsc|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test)\b/i
+// The generated outputs the host receipt accepts from a check; source writes and rewriting checks still count.
+const CHECK_OUTPUT_PATH_RE = /^(?:dist\/.+\.(?:[cm]?js|css|wasm)(?:\.map)?|coverage\/(?:lcov\.info|coverage-(?:final|summary)\.json)|test-results\/.+\/trace\.zip|playwright-report\/index\.html|[^/]+\.tsbuildinfo)$/
+const REWRITING_CHECK_RE = /\b(?:lint|eslint|ruff|prettier|biome)\b|--(?:fix|write)\b/
 
 export function buildAgenticRunContract(input: BuildAgenticRunContractInput): AgenticRunContract {
   const { thread, git = null, status = null, settings = null } = input
@@ -306,7 +309,9 @@ function collectTimelineEvidence(items: TimelineItem[]): TimelineEvidence {
     }
 
     if (item.state && ['ok', 'error', 'denied'].includes(item.state)) lastEvidenceAt = newestDate(lastEvidenceAt, item.createdAt ?? null)
-    if (item.diff?.length) diffCount++
+    // Only a write that ran changed files: a pending, awaiting or denied edit's diff is a proposal.
+    const settled = !item.state || item.state === 'ok' || item.state === 'error'
+    if (settled && item.diff?.length) diffCount++
     if (item.approval || item.state === 'awaiting') approvalCount++
     if (item.state === 'awaiting') pendingTimelineApprovals++
     // First-class artifacts (VST-011): a successful save_artifact registration is
@@ -317,9 +322,17 @@ function collectTimelineEvidence(items: TimelineItem[]): TimelineEvidence {
     }
 
     const path = filePathFromItem(item)
-    if ((item.tool && WRITE_TOOLS.has(item.tool)) || item.diff?.length) {
+    const wrote = item.state !== 'error' && Boolean(item.tool && WRITE_TOOLS.has(item.tool))
+    if (settled && (wrote || item.diff?.length)) {
       if (path) changedFiles.push(path)
       lastChangeOrder = Math.max(lastChangeOrder, order)
+    }
+    if (settled && item.changedPaths?.length) {
+      changedFiles.push(...item.changedPaths)
+      const command = item.command ?? String(item.args?.command ?? '')
+      const checkOutputsOnly = item.state === 'ok' && isTestCommand(command) && !REWRITING_CHECK_RE.test(command)
+        && item.changedPaths.every(isCheckOutputPath)
+      if (!checkOutputsOnly) lastChangeOrder = Math.max(lastChangeOrder, order)
     }
 
     if (item.tool === 'run_command' || item.command) {
@@ -427,6 +440,12 @@ function filePathFromItem(item: TimelineItem): string | null {
 
 function isTestCommand(command: string): boolean {
   return TEST_COMMAND_RE.test(command)
+}
+
+function isCheckOutputPath(changed: string): boolean {
+  const normalized = changed.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (normalized.split('/').includes('..')) return false
+  return CHECK_OUTPUT_PATH_RE.test(normalized.replace(/^(?:packages|apps)\/[^/]+\//, ''))
 }
 
 function isArtifactTool(item: TimelineItem): boolean {

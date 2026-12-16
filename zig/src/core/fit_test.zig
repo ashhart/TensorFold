@@ -156,6 +156,20 @@ test "auto fit: equality fits, one byte less takes the next candidate, and a fix
     try std.testing.expect(cache.recommendation == null);
 }
 
+test "auto fit: a family load limit caps the room exactly and a larger one leaves the measured room" {
+    const wide = [_]fit_domains.Domain{pool(false, 64 * GiB)};
+    const room = try pool(false, 16 * GiB).usable();
+    const placements = resident(12 * GiB);
+    var fam = family(mockModel(12 * GiB), &placements);
+    for ([_]u64{ room, room - 1, 80 * GiB }, [_]u32{ 12288, 12032, 65536 }) |most, context| {
+        fam.load_limit = most;
+        const r = contract.decide(.{ .identity = identity, .request = try request(.{}), .family = fam, .domains = &wide });
+        try std.testing.expectEqual(fit_receipt.Reason.fits, r.reason);
+        try std.testing.expectEqual(context, r.context);
+        try std.testing.expectEqual(@min(most, try wide[0].usable()), r.usable);
+    }
+}
+
 test "auto fit: an automatic cache shrinks to its floor before the omitted context does" {
     const domains = [_]fit_domains.Domain{pool(false, 16 * GiB)};
     var lim = limits;

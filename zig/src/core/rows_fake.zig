@@ -21,6 +21,7 @@ pub const Fault = struct { after: usize, err: anyerror };
 /// The family: the request in its pass (prompt, spans, starts), its position and running sum.
 pub const Fake = struct {
     gpa: Allocator,
+    padding: usize = 0, // allocated opaque state bytes for capacity-boundary fixtures; zero preserves existing images
     prompt: []const u32 = &.{},
     spans: []const Span = &.{},
     starts: []const u32 = &.{},
@@ -100,8 +101,8 @@ pub const Fake = struct {
         @memcpy(out[off..][0..12], "family words");
     }
 
-    fn bytesFn(_: *anyopaque, at: u32) u64 {
-        return imageBytes(at);
+    fn bytesFn(ptr: *anyopaque, at: u32) u64 {
+        return imageBytes(at) + of(ptr).padding;
     }
     fn saveFn(ptr: *anyopaque, _: ?*anyopaque, at: u32) anyerror!pc.Saved {
         const f = of(ptr);
@@ -109,7 +110,7 @@ pub const Fake = struct {
         if (f.slots) |n| if (f.live >= n) return error.NoSnapshotSlot;
         const k = try f.gpa.create(Kept);
         errdefer f.gpa.destroy(k);
-        k.* = .{ .at = at, .img = try f.gpa.alloc(u8, imageBytes(at)) };
+        k.* = .{ .at = at, .img = try f.gpa.alloc(u8, imageBytes(at) + f.padding) };
         f.build(at, k.img);
         f.live += 1;
         return k;
@@ -118,7 +119,7 @@ pub const Fake = struct {
         const f = of(ptr);
         if (f.refuse) return error.CopyFailed;
         const k: *Kept = @ptrCast(@alignCast(saved));
-        const want = try f.gpa.alloc(u8, imageBytes(k.at));
+        const want = try f.gpa.alloc(u8, imageBytes(k.at) + f.padding);
         defer f.gpa.free(want);
         f.build(k.at, want);
         f.restored_ok = f.restored_ok and std.mem.eql(u8, want, k.img);
@@ -132,8 +133,9 @@ pub const Fake = struct {
         f.gpa.destroy(k);
         f.live -= 1;
     }
-    fn partsFn(_: *anyopaque, at: u32, out: *std.ArrayList(image.Part), a: Allocator) anyerror!void {
+    fn partsFn(ptr: *anyopaque, at: u32, out: *std.ArrayList(image.Part), a: Allocator) anyerror!void {
         try layout(at, out, a);
+        if (of(ptr).padding != 0) try out.append(a, .{ .bytes = of(ptr).padding });
     }
     fn gatherFn(ptr: *anyopaque, saved: pc.Saved, ranges: []const image.Range, out: []u8) anyerror!void {
         const f = of(ptr);
@@ -153,7 +155,7 @@ pub const Fake = struct {
         if (f.slots) |n| if (f.live >= n) return error.NoSnapshotSlot;
         const k = try f.gpa.create(Kept);
         errdefer f.gpa.destroy(k);
-        k.* = .{ .at = at, .img = try f.gpa.alloc(u8, imageBytes(at)) };
+        k.* = .{ .at = at, .img = try f.gpa.alloc(u8, imageBytes(at) + f.padding) };
         @memset(k.img, 0xaa);
         f.live += 1;
         f.blanks += 1;

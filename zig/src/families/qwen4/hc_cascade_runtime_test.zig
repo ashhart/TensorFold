@@ -554,3 +554,38 @@ test "HC-Cascade v4.0 runtime: strict 1.00x KV/GDN, phase-gated Stock fast-path,
     const bad_combo: Api.Open = .{ .dir = "d", .model_type = "qwen4_moe", .hc_cascade = "adapter.safetensors", .loops = 2 };
     try t.expect(native_host.refusalFor(bad_combo, .metal) != null);
 }
+
+test "Qwen4 prompt rows (975-M1): a prefill window over the state window runs state-window passes without last-only" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const cfg_text = try buildMoeConfigJson(mem, 256, false, false);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = cfg_text });
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, cfg_text, &p);
+    defer c.deinit();
+    try reader_fixture.write(tmp, mem, &c, false);
+    // Metal without final-state-only kernels (pre-M5): an opted-in 32-row prefill over the 16-row serving window
+    const E = engine_mod.Engine(CascadeMockG);
+    var b: support.B = .{};
+    const opts: @import("native_admission.zig").Options = .{ .capacity = 64, .window = 16, .prefill_window = 32, .streams = 1, .budget = std.math.maxInt(u64), .hc_cascade = "off" };
+    const e = try E.open(a, std.testing.io, path, &b, opts, &p, CascadeMockLoader{});
+    defer e.close() catch unreachable;
+    try t.expect(!@import("prompt_rows.zig").lastOnly(e, true));
+    try t.expectEqual(@as(usize, 16), @import("prompt_rows.zig").rows(e));
+    const A = lanes_mod.Adapter(E, lanes_fixture.D, L);
+    var d: lanes_fixture.D = .{};
+    var ad = try A.init(a, e, &d);
+    defer ad.deinitDrained();
+    const prompt: [40]u32 = @splat(5);
+    var s = try L.Stream.init(a, .{ .id = "wide", .prompt = &prompt, .max_new = 4 });
+    defer s.deinit(a);
+    try ad.backend().prefill(&s); // a 32-row pass is refused here: Qwen4BatchWindow, then Qwen4StateCapacity
+    const state = &(try ad.find(&s)).slot.?.state;
+    try t.expectEqual(@as(usize, 40), state.pos);
+    try state.canBeginMode(16, false);
+    try t.expectError(error.Qwen4StateCapacity, state.canBeginMode(17, false)); // the frames hold 16 rows a pass
+}

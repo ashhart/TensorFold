@@ -81,6 +81,7 @@ pub fn Arena(comptime B: type) type {
             a.* = undefined;
         }
         pub fn take(a: *Self, rows: usize, width: usize, kind: Kind) !Tensor {
+            if (@hasDecl(B, "checkHealthy")) try a.backend.checkHealthy();
             if (rows == 0 or width == 0) return error.Qwen4TensorShape;
             const n = try std.math.mul(usize, try std.math.mul(usize, rows, width), kind.bytes());
             const mask = a.alignment - 1;
@@ -92,6 +93,7 @@ pub fn Arena(comptime B: type) type {
         }
         /// All earlier users must already be encoded on this owner's queue before their ranges are reused.
         pub fn rewind(a: *Self, mark: usize) !void {
+            if (@hasDecl(B, "checkHealthy")) try a.backend.checkHealthy();
             if (mark > a.used) return error.Qwen4ScratchMark;
             a.used = mark;
         }

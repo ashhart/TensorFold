@@ -62,6 +62,7 @@ pub const AudioOffer = vision_types.AudioOffer;
 pub const VisionOpen = vision_types.VisionOpen;
 pub const ImageShare = vision_types.ImageShare;
 pub const Size = vision_types.Size;
+pub const PictureLimits = vision_types.PictureLimits;
 pub const visionGate = vision_types.gate;
 pub const visionDeclared = vision_types.declared;
 pub const visionWords = vision_types.words;
@@ -177,6 +178,7 @@ pub const Info = struct {
     prefill_step: u32 = 0,
     /// The minimum distance between template message cuts; exact-start families may keep adjacent turns.
     prefill_min_chunk: u32 = 256,
+    prefill_anchor: bool = false,
     prompt_cache: bool = false, // the engine keeps prompt states between requests, so ``prefilled`` counts restored tokens
     cache_salt: bool = false, // requests may carry cache_salt: the prompt cache goes by Request.cacheKey() (the lane host's), apart per salt
     confidential_keep: bool = false, // --confidential-keep-seconds wires a bound, a wipe and a per-key salt into its kept states

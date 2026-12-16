@@ -37,5 +37,27 @@ pub const cuda = [_]registry.CudaRecord{
 };
 /// nvcc 13.2's, where it differs: none measured (no 13.2 compiler), so later_pending keeps every launch pending.
 pub const cuda_132 = [_]registry.Override{};
+/// GB10 measured combine_v2 with nvcc 13.0.88. The other four SMs still need cubin receipts.
+const combine_v2_usage = blk: {
+    var usage = registry.none;
+    usage[4] = .{ .regs = 36, .static = 260, .bound = 32 };
+    break :blk usage;
+};
+pub const pending = [_]registry.CudaRecord{
+    .{ .launch = .{ .name = "inkling2_modelopt tf_ink2moe_combine_v2", .symbol = "tf_ink2moe_combine_v2", .image = "inkling2_modelopt", .threads = 32, .min_sm = 80 }, .usage = combine_v2_usage, .later_pending = true },
+};
 /// nvcc 13.3's: none here, as later_pending reads 13.3 from measurements/pending_133.zig (all nine launches).
 pub const cuda_133 = [_]registry.Override{};
+
+test "Inkling 2 combine_v2 records only the measured sm_121 usage" {
+    const std = @import("std");
+    const limits = @import("limits.zig");
+    const r = for (pending) |entry| {
+        if (std.mem.eql(u8, entry.launch.symbol, "tf_ink2moe_combine_v2")) break entry;
+    } else return error.MissingCombine;
+    const usage = registry.usageFor(r, .{ .major = 13, .minor = 0 });
+    try std.testing.expectEqual(limits.Usage{ .regs = 36, .static = 260, .bound = 32 }, usage[4]);
+    for (usage[0..4]) |other| try std.testing.expectEqual(@as(u32, 0), other.regs);
+    try std.testing.expectEqual(@as(usize, 4), try registry.checkCuda(std.testing.allocator, &.{r}, true));
+    try std.testing.expectEqualDeep(registry.none, registry.usageFor(r, .{ .major = 13, .minor = 2 }));
+}

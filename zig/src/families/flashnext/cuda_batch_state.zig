@@ -399,10 +399,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 n += fused_rows * (idw + 2) * 4 + lanes_bytes;
                 n += cap * (experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (experts_n + 1) * 4 + pairs * 4;
                 n += cap * z.shared * 6 + cap * dims * 4;
-                n += sizes.moeActBytes(cap, z.slots) + (if (z.exl3) sizes.exl3Bytes(cap, z.slots) else 0) + (pairs + z.slots) * dims * 4 + cap * dims * 2;
+                n += sizes.moeActBytes(cap, z.slots) + (if (z.exl3) sizes.exl3Bytes(cap, z.slots) else 0) + (pairs + sizes.extraMoeRows(z.tp) * z.slots) * dims * 4 + cap * dims * 2;
                 n += cap * dims * 2 + cap * (dims / 32) * 4 + cap * wide * 2 + cap * dims * 2 + 4 * cap * dims * 4;
                 n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096;
-                n += (cap + 1) * dims * 4 + cap * pocket_stride * 4;
+                n += (cap + sizes.extraMoeRows(z.tp)) * dims * 4 + cap * pocket_stride * 4;
                 n += cap * out_k * 4 + cap * dims * 6;
                 return n;
             }
@@ -475,9 +475,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.shared_out = try s.add(gpa, d, cap * dims * 4);
                 s.moe_act = try s.add(gpa, d, sizes.moeActBytes(cap, z.slots));
                 if (z.exl3) s.exl3_scratch = try s.add(gpa, d, sizes.exl3Bytes(cap, z.slots));
-                s.y = try s.add(gpa, d, (pairs + z.slots) * dims * 4); // a spare row: the exchange's odd-row pad
+                s.y = try s.add(gpa, d, (pairs + sizes.extraMoeRows(z.tp) * z.slots) * dims * 4); // exchange pad rows
                 s.branch = try s.add(gpa, d, cap * dims * 2);
-                s.moe_f32 = try s.add(gpa, d, (cap + 1) * dims * 4);
+                s.moe_f32 = try s.add(gpa, d, (cap + sizes.extraMoeRows(z.tp)) * dims * 4);
                 s.pocket_act = try s.add(gpa, d, cap * pocket_stride * 4);
                 s.ple_emb = try s.add(gpa, d, cap * dims * 2);
                 s.ple_xs = try s.add(gpa, d, cap * (dims / 32) * 4);

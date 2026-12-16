@@ -38,6 +38,7 @@ test {
     _ = @import("inkling2_chat_test.zig");
     _ = @import("inkling2_call_ids_test.zig");
     _ = @import("inkling2_template_override_test.zig");
+    _ = @import("inkling2_tool_only_test.zig");
     _ = @import("inkling2_reply_test.zig");
     _ = @import("inkling2_boundary_test.zig");
     _ = @import("inkling2_utf8_test.zig");
@@ -52,6 +53,9 @@ test {
     _ = @import("responses_count_test.zig");
     _ = @import("admission_cli.zig");
     _ = @import("connection_cli.zig");
+    _ = @import("vision_limits_cli.zig");
+    _ = @import("images_limits_test.zig");
+    _ = @import("images_limits_routes_test.zig");
     _ = @import("request_admission_test.zig");
     _ = @import("request_admission_http_test.zig");
     _ = @import("vision_markers_test.zig");
@@ -59,6 +63,8 @@ test {
     _ = @import("embedding_service_test.zig");
     _ = @import("readout_service_test.zig");
     _ = @import("http_limits_test.zig");
+    _ = @import("http_deadline_test.zig");
+    _ = @import("speech_metadata_test.zig");
     _ = @import("env_defaults_test.zig");
     _ = @import("done_times_test.zig");
     _ = @import("unread_test.zig");
@@ -83,6 +89,7 @@ test {
     _ = @import("responses_ws_events.zig");
     _ = @import("responses_ws_turn.zig");
     _ = @import("responses_ws_test.zig");
+    _ = @import("realtime_voice_test.zig");
     @import("std").testing.refAllDecls(@This());
     _ = @import("json");
     _ = @import("std_options.zig");
@@ -115,6 +122,8 @@ test {
     _ = @import("structural_tag.zig");
     _ = @import("cache_salt.zig");
     _ = @import("cache_salt_test.zig");
+    _ = @import("wsp_fields.zig");
+    _ = @import("wsp_route_test.zig");
     _ = @import("share_served_test.zig");
     _ = @import("pyrepr.zig");
     _ = @import("metrics.zig");
@@ -219,6 +228,8 @@ test {
     _ = @import("media_fetch.zig");
     _ = @import("videos.zig");
     _ = @import("stream_preflight_test.zig");
+    _ = @import("parallel_tool_order_test.zig");
+    _ = @import("stream_context_http_test.zig");
     _ = @import("ids.zig");
     _ = @import("tool_call_ids_test.zig");
     _ = @import("tool_id_key.zig");
@@ -459,6 +470,7 @@ test {
     _ = @import("prompt_memo_test.zig");
     _ = @import("glm_warm_cuts_test.zig");
     _ = @import("thinking_request_test.zig");
+    _ = @import("reasoning_effort_auto_test.zig");
     _ = @import("multipart_test.zig");
     _ = @import("query_test.zig");
     _ = @import("voice_cli.zig");

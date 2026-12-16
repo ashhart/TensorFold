@@ -45,6 +45,7 @@ const f32ToBf16 = drafter.f32ToBf16;
 
 pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, target: *Model, drafter_dir: []const u8) !DFlashDrafter {
     const c = try DFlashConfig.load(a, drafter_dir);
+    try c.checkTarget(target.c.hidden_size);
     var ckpt = try st.Checkpoint.openDir(a, drafter_dir);
     defer ckpt.close();
 
@@ -94,6 +95,7 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, target: *Model, drafter_dir
     const tk2_spv = try buildDflashTopk16Merge(a);
     defer a.free(tk2_spv);
 
+    const base = try acquireBaseResources(a, ctx, c.num_layers, .{ embed_spv, rms_spv, arms_spv, swiglu_spv, f2h_spv, bf2f_spv, bf2h_spv, gv_qk4_spv, gm_qk4_m8_spv, gm_q4_spv, gv_q4_spv, gather_spv, dc_spv, dca_spv, qkr_spv, attn_spv, sel_spv, tk1_spv, tk2_spv });
     var d = DFlashDrafter{
         .a = a,
         .ctx = ctx,
@@ -103,28 +105,27 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, target: *Model, drafter_dir
         .has_selector = has_selector,
         .use_trimmed_head = use_trimmed,
         .use_wmma = use_wmma,
-        .p_embed = try ctx.createPipeline(embed_spv, "df_embed", false),
-        .p_rms_norm = try ctx.createPipeline(rms_spv, "df_rms", false),
-        .p_add_rms_norm = try ctx.createPipeline(arms_spv, "df_add_rms", false),
-        .p_swiglu = try ctx.createPipeline(swiglu_spv, "df_swiglu", false),
-        .p_f32_to_f16 = try ctx.createPipeline(f2h_spv, "df_f2h", false),
-        .p_bf16_to_f32 = try ctx.createPipeline(bf2f_spv, "df_bf2f", false),
-        .p_bf16_to_f16_safe = try ctx.createPipeline(bf2h_spv, "df_bf2h", false),
-        .p_gemv_qk4 = try ctx.createPipeline(gv_qk4_spv, "df_gemv_qk4", true),
-        .p_gemm_qk4_m8 = try ctx.createPipeline(gm_qk4_m8_spv, "df_gemm_qk4_m8", true),
-        .p_gemm_q4 = try ctx.createPipeline(gm_q4_spv, "df_gemm_q4", true),
-        .p_gemv_q4 = try ctx.createPipeline(gv_q4_spv, "df_gemv_q4", true),
-        .p_gather_taps = try ctx.createPipeline(gather_spv, "df_gather_taps", false),
-        .p_dyn_conv = try ctx.createPipeline(dc_spv, "df_dyn_conv", false),
-        .p_dyn_conv_add_rms = try ctx.createPipeline(dca_spv, "df_dyn_conv_rms", false),
-        .p_qk_rope_store = try ctx.createPipeline(qkr_spv, "df_qk_rope", false),
-        .p_attn = try ctx.createPipeline(attn_spv, "df_attn", true),
-        .p_sel_proj = try ctx.createPipeline(sel_spv, "df_sel_proj", true),
-        .p_topk_span = try ctx.createPipeline(tk1_spv, "df_topk_span", false),
-        .p_topk_merge = try ctx.createPipeline(tk2_spv, "df_topk_merge", false),
-        .layers = try a.alloc(DflashLayer, c.num_layers),
+        .p_embed = base.pipes[0],
+        .p_rms_norm = base.pipes[1],
+        .p_add_rms_norm = base.pipes[2],
+        .p_swiglu = base.pipes[3],
+        .p_f32_to_f16 = base.pipes[4],
+        .p_bf16_to_f32 = base.pipes[5],
+        .p_bf16_to_f16_safe = base.pipes[6],
+        .p_gemv_qk4 = base.pipes[7],
+        .p_gemm_qk4_m8 = base.pipes[8],
+        .p_gemm_q4 = base.pipes[9],
+        .p_gemv_q4 = base.pipes[10],
+        .p_gather_taps = base.pipes[11],
+        .p_dyn_conv = base.pipes[12],
+        .p_dyn_conv_add_rms = base.pipes[13],
+        .p_qk_rope_store = base.pipes[14],
+        .p_attn = base.pipes[15],
+        .p_sel_proj = base.pipes[16],
+        .p_topk_span = base.pipes[17],
+        .p_topk_merge = base.pipes[18],
+        .layers = base.layers,
     };
-    for (d.layers) |*l| l.* = .{};
     errdefer d.deinit();
 
     if (use_wmma) {
@@ -509,4 +510,84 @@ pub fn uploadTensorBf16(self: *DFlashDrafter, t: st.Tensor) !BufferRef {
     const b = try self.allocDevBuf(tmp.len * 2);
     try self.ctx.upload(b, 0, std.mem.sliceAsBytes(tmp));
     return b.view(0);
+}
+
+const base_pipeline_specs = [_]struct { name: []const u8, wave32: bool }{
+    .{ .name = "df_embed", .wave32 = false },      .{ .name = "df_rms", .wave32 = false },
+    .{ .name = "df_add_rms", .wave32 = false },    .{ .name = "df_swiglu", .wave32 = false },
+    .{ .name = "df_f2h", .wave32 = false },        .{ .name = "df_bf2f", .wave32 = false },
+    .{ .name = "df_bf2h", .wave32 = false },       .{ .name = "df_gemv_qk4", .wave32 = true },
+    .{ .name = "df_gemm_qk4_m8", .wave32 = true }, .{ .name = "df_gemm_q4", .wave32 = true },
+    .{ .name = "df_gemv_q4", .wave32 = true },     .{ .name = "df_gather_taps", .wave32 = false },
+    .{ .name = "df_dyn_conv", .wave32 = false },   .{ .name = "df_dyn_conv_rms", .wave32 = false },
+    .{ .name = "df_qk_rope", .wave32 = false },    .{ .name = "df_attn", .wave32 = true },
+    .{ .name = "df_sel_proj", .wave32 = true },    .{ .name = "df_topk_span", .wave32 = false },
+    .{ .name = "df_topk_merge", .wave32 = false },
+};
+
+const BaseResources = struct { pipes: [base_pipeline_specs.len]gpu.Pipeline, layers: []DflashLayer };
+
+fn acquireBaseResources(a: std.mem.Allocator, ctx: anytype, num_layers: usize, spvs: [base_pipeline_specs.len][]const u32) !BaseResources {
+    var pipes: [base_pipeline_specs.len]gpu.Pipeline = undefined;
+    var created: usize = 0;
+    errdefer for (pipes[0..created]) |p| ctx.destroyPipeline(p);
+    for (base_pipeline_specs, spvs, 0..) |spec, spv, i| {
+        pipes[i] = try ctx.createPipeline(spv, spec.name, spec.wave32);
+        created = i + 1;
+    }
+    const layers = try a.alloc(DflashLayer, num_layers);
+    for (layers) |*l| l.* = .{};
+    return .{ .pipes = pipes, .layers = layers };
+}
+
+test "drafter initial pipeline ownership rolls back" {
+    const N = base_pipeline_specs.len;
+    const FakeCtx = struct {
+        fail_at: ?usize = null,
+        created: usize = 0,
+        destroyed: [N]u64 = @splat(0),
+        destroyed_len: usize = 0,
+        names: [N][]const u8 = undefined,
+        waves: [N]bool = undefined,
+        fn createPipeline(self: *@This(), spv: []const u32, name: []const u8, wave32: bool) gpu.Error!gpu.Pipeline {
+            if (spv.len == 0) return error.ShaderFailed;
+            if (self.fail_at) |f| if (self.created + 1 == f) return error.PipelineFailed;
+            self.names[self.created] = name;
+            self.waves[self.created] = wave32;
+            self.created += 1;
+            return .{ .handle = @intCast(self.created), .wave32 = wave32 };
+        }
+        fn destroyPipeline(self: *@This(), p: gpu.Pipeline) void {
+            self.destroyed[self.destroyed_len] = p.handle;
+            self.destroyed_len += 1;
+        }
+    };
+    const dummy = [_]u32{1};
+    const spvs: [N][]const u32 = @splat(&dummy);
+    for (1..N + 1) |fail_ord| {
+        var fake = FakeCtx{ .fail_at = fail_ord };
+        try std.testing.expectError(error.PipelineFailed, acquireBaseResources(std.testing.allocator, &fake, 2, spvs));
+        try std.testing.expectEqual(fail_ord - 1, fake.created);
+        try std.testing.expectEqual(fail_ord - 1, fake.destroyed_len);
+        for (0..fail_ord - 1) |i| try std.testing.expectEqual(@as(u64, @intCast(i + 1)), fake.destroyed[i]);
+    }
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var oom_fake = FakeCtx{};
+    try std.testing.expectError(error.OutOfMemory, acquireBaseResources(failing.allocator(), &oom_fake, 2, spvs));
+    try std.testing.expectEqual(N, oom_fake.created);
+    try std.testing.expectEqual(N, oom_fake.destroyed_len);
+    for (0..N) |i| try std.testing.expectEqual(@as(u64, @intCast(i + 1)), oom_fake.destroyed[i]);
+    var ok_fake = FakeCtx{};
+    const res = try acquireBaseResources(std.testing.allocator, &ok_fake, 3, spvs);
+    defer std.testing.allocator.free(res.layers);
+    try std.testing.expectEqual(N, ok_fake.created);
+    try std.testing.expectEqual(@as(usize, 0), ok_fake.destroyed_len);
+    try std.testing.expectEqual(@as(usize, 3), res.layers.len);
+    for (base_pipeline_specs, 0..) |spec, i| {
+        try std.testing.expectEqualStrings(spec.name, ok_fake.names[i]);
+        try std.testing.expectEqual(spec.wave32, ok_fake.waves[i]);
+        try std.testing.expectEqual(@as(u64, @intCast(i + 1)), res.pipes[i].handle);
+        ok_fake.destroyPipeline(res.pipes[i]);
+    }
+    try std.testing.expectEqual(N, ok_fake.destroyed_len);
 }

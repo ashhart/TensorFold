@@ -56,7 +56,8 @@ export function resolveModelSelect(
   // group that lists this model (covers the dropped null-default-account case).
   const selectedGroup = model
     ? (modelGroups.find(({ provider: p, group }) => p.id === draft.providerId && group.accountId === accountId && group.models.includes(model))
-      ?? modelGroups.find(({ provider: p, group }) => p.id === draft.providerId && group.models.includes(model))
+      // Only the dropped default login may borrow another group; a removed or disabled account stays pinned.
+      ?? (accountId === null ? modelGroups.find(({ provider: p, group }) => p.id === draft.providerId && group.models.includes(model)) : undefined)
       ?? null)
     : null
 

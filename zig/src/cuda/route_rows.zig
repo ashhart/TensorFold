@@ -26,8 +26,16 @@ pub fn topkKernel(experts: usize, top_k: usize) TopkKernel {
 /// tf_route_logits' staged rows (16 inputs and 32 experts, padded by 8): two stages of 128, or three of 256.
 pub const many_shared: u32 = 2 * 48 * (128 + 8) * 2;
 pub const few_shared: u32 = 3 * 48 * (256 + 8) * 2;
+/// tf_route_logits_w1's: 16 inputs and 8 experts, three stages of 256 (38,016 B -> 2 CTAs/SM, 4x CTAs on small M).
+pub const w1_shared: u32 = 3 * 24 * (256 + 8) * 2;
+/// tf_route_logits_eb2_k256's: 16 inputs and 8-row W slot (2 active experts), two stages of 256 (25,344 B, SK=1).
+pub const eb2_k256_shared: u32 = 2 * 24 * (256 + 8) * 2;
+/// tf_route_logits_eb4_k128's: 16 inputs and 8-row W slot (4 active experts), three stages of 128 (19,584 B, SK=1).
+pub const eb4_k128_shared: u32 = 3 * 24 * (128 + 8) * 2;
 /// tf_route_logits_wide's: 128 inputs and 64 experts, two stages of 64.
 pub const wide_shared: u32 = 2 * 192 * (64 + 8) * 2;
+/// tf_route_logits_topk_bm128's: max(2 * (128+264) * 40 * 2, 64 * 260 * 4) = 66,560 B.
+pub const fused_bm128_shared: u32 = 64 * 260 * 4;
 /// tf_route_logits_m32's: 32 inputs and 16 experts, two stages of 512 (99,840 B <= 99 KiB).
 pub const mid32_shared: u32 = 2 * 48 * (512 + 8) * 2;
 /// tf_route_logits_m64's: 64 inputs and 16 experts, two stages of 256 (84,480 B <= 99 KiB).
@@ -57,9 +65,13 @@ pub const wide_from = 1 << 18;
 
 pub const RouteRows = struct {
     mod: Module,
+    sm: u32 = 0,
     pdl: bool = false,
     logits_fn: Function,
     few_fn: Function,
+    w1_fn: Function,
+    eb2_k256_fn: Function,
+    eb4_k128_fn: Function,
     wide_fn: Function,
     mid32_fn: Function,
     mid64_fn: Function,
@@ -69,12 +81,33 @@ pub const RouteRows = struct {
     topk_fn: Function,
     topk_warp_fn: Function,
     topk_warp_ep_fn: Function,
+    topk_plan_r8_fn: Function,
+    logits_topk_bm128_fn: Function,
 
     pub fn load(d: *const Driver) !RouteRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.route_rows);
         errdefer mod.unload();
-        const r: RouteRows = .{ .mod = mod, .logits_fn = try mod.function("tf_route_logits"), .few_fn = try mod.function("tf_route_logits_few"), .wide_fn = try mod.function("tf_route_logits_wide"), .mid32_fn = try mod.function("tf_route_logits_m32"), .mid64_fn = try mod.function("tf_route_logits_m64"), .slice_fn = try mod.function("tf_route_logits_slice"), .fused_fn = try mod.function("tf_route_fused_decode"), .fused_v2_fn = try mod.function("tf_route_fused_decode_v2"), .topk_fn = try mod.function("tf_route_topk"), .topk_warp_fn = try mod.function("tf_route_topk_warp"), .topk_warp_ep_fn = try mod.function("tf_route_topk_warp_ep") };
+        const r: RouteRows = .{
+            .mod = mod,
+            .sm = try d.currentCapability(),
+            .logits_fn = try mod.function("tf_route_logits"),
+            .few_fn = try mod.function("tf_route_logits_few"),
+            .w1_fn = try mod.function("tf_route_logits_w1"),
+            .eb2_k256_fn = try mod.function("tf_route_logits_eb2_k256"),
+            .eb4_k128_fn = try mod.function("tf_route_logits_eb4_k128"),
+            .wide_fn = try mod.function("tf_route_logits_wide"),
+            .mid32_fn = try mod.function("tf_route_logits_m32"),
+            .mid64_fn = try mod.function("tf_route_logits_m64"),
+            .slice_fn = try mod.function("tf_route_logits_slice"),
+            .fused_fn = try mod.function("tf_route_fused_decode"),
+            .fused_v2_fn = try mod.function("tf_route_fused_decode_v2"),
+            .topk_fn = try mod.function("tf_route_topk"),
+            .topk_warp_fn = try mod.function("tf_route_topk_warp"),
+            .topk_warp_ep_fn = try mod.function("tf_route_topk_warp_ep"),
+            .topk_plan_r8_fn = try mod.function("tf_route_topk_plan_r8"),
+            .logits_topk_bm128_fn = try mod.function("tf_route_logits_topk_bm128"),
+        };
         try r.few_fn.allowDynamicShared(few_shared);
         try r.wide_fn.allowDynamicShared(wide_shared);
         try r.mid32_fn.allowDynamicShared(mid32_shared);
@@ -82,6 +115,7 @@ pub const RouteRows = struct {
         try r.slice_fn.allowDynamicShared(slice_most);
         try r.fused_fn.allowDynamicShared(fused_most);
         try r.fused_v2_fn.allowDynamicShared(fused_most);
+        try r.logits_topk_bm128_fn.allowDynamicShared(fused_bm128_shared);
         return r;
     }
 
@@ -118,6 +152,17 @@ pub const RouteRows = struct {
         a.add(w);
         a.add(out);
         for ([_]usize{ rows, d, e }) |v| a.add(@as(i32, @intCast(v)));
+        // sm_121 (GB10): split expert blocks to 2 or 4 experts/CTA with weight-first PDL (exact SK=1 sums).
+        if (g.sm == 121) {
+            if (rows <= 8) {
+                try launch_.launch(g.eb2_k256_fn, .{ .pdl = g.pdl, .grid = .{ .x = 1, .y = @intCast((e + 1) / 2), .z = 1 }, .block = .{ .x = 32 }, .shared = eb2_k256_shared }, s, &a);
+                return;
+            }
+            if (rows <= 32) {
+                try launch_.launch(g.eb4_k128_fn, .{ .pdl = g.pdl, .grid = .{ .x = @intCast((rows + 15) / 16), .y = @intCast((e + 3) / 4), .z = 1 }, .block = .{ .x = 32 }, .shared = eb4_k128_shared }, s, &a);
+                return;
+            }
+        }
         // up to 16 rows: 8 experts and 8 input rows a CTA, the whole K slice in flight (the same sums)
         if (rows <= 16 and sliceShared(rows, d) <= slice_most) {
             try launch_.launch(g.slice_fn, .{ .grid = .{ .x = @intCast((rows + 7) / 8), .y = @intCast((e + 7) / 8), .z = 1 }, .block = .{ .x = 128 }, .shared = @intCast(sliceShared(rows, d)) }, s, &a);
@@ -200,7 +245,44 @@ pub const RouteRows = struct {
         const fn_ = g.fused_v2_fn;
         try launch_.launch(fn_, .{ .grid = .{ .x = @intCast((rows + 7) / 8), .y = @intCast((e + 7) / 8), .z = 1 }, .block = .{ .x = 256 }, .shared = @intCast(fusedShared(rows, d)) }, s, &a);
     }
+
+    /// Fused top-k + grouped MoE plan for <=8 rows, <=256 experts, <=8 top_k (shared slot omitted from plan).
+    pub fn topkPlanR8(g: *const RouteRows, s: Stream, l: u64, ld: usize, experts: usize, top_k: usize, rows: usize, slots: usize, picks: u64, wts: u64, members: u64, items: u64, counts: u64) !void {
+        if (rows == 0 or rows > 8 or experts == 0 or experts > 256 or top_k == 0 or top_k > 8 or top_k > experts or slots != top_k + 1 or ld < experts + 1) return error.RowShape;
+        var a: launch_.Args = .{};
+        a.add(l);
+        for ([_]usize{ ld, experts, top_k, rows, slots }) |v| a.add(@as(i32, @intCast(v)));
+        for ([_]u64{ picks, wts, members, items, counts }) |v| a.add(v);
+        try launch_.launch(g.topk_plan_r8_fn, .{ .pdl = g.pdl, .grid = .{ .x = 1, .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+    }
+
+    /// Single-read fused router logits + top-k for prompt passes (rows >= 256, d % 32 == 0, experts <= 256).
+    pub fn logitsTopkBm128(g: *const RouteRows, s: Stream, x: u64, x_ld: usize, w: u64, picks: u64, wts: u64, rows: usize, d: usize, experts: usize, top_k: usize, slots: usize, shared: bool) !bool {
+        if (rows < 256 or d == 0 or d % 32 != 0 or x_ld % 8 != 0 or x % 16 != 0 or w % 16 != 0) return false;
+        if (experts == 0 or experts > 256 or top_k == 0 or top_k > 8 or top_k > experts or slots < top_k + @intFromBool(shared)) return false;
+        var a: launch_.Args = .{};
+        a.add(x);
+        a.add(@as(i32, @intCast(x_ld)));
+        a.add(w);
+        a.add(picks);
+        a.add(wts);
+        for ([_]usize{ rows, d, experts, top_k, slots }) |v| a.add(@as(i32, @intCast(v)));
+        a.add(@as(i32, @intFromBool(shared)));
+        try launch_.launch(g.logits_topk_bm128_fn, .{ .grid = .{ .x = @intCast((rows + 127) / 128), .y = 1, .z = 1 }, .block = .{ .x = 512 }, .shared = fused_bm128_shared }, s, &a);
+        return true;
+    }
 };
+
+test "sm_121a router shared memory budgets fit opt-in and standard limits" {
+    try std.testing.expectEqual(@as(u32, 38_016), w1_shared);
+    try std.testing.expectEqual(@as(u32, 25_344), eb2_k256_shared);
+    try std.testing.expectEqual(@as(u32, 19_584), eb4_k128_shared);
+    try std.testing.expectEqual(@as(u32, 66_560), fused_bm128_shared);
+    try std.testing.expect(w1_shared <= 48 * 1024);
+    try std.testing.expect(eb2_k256_shared <= 48 * 1024);
+    try std.testing.expect(eb4_k128_shared <= 48 * 1024);
+    try std.testing.expect(fused_bm128_shared <= slice_most);
+}
 
 test "the top-k scratch holds a 512-expert router's ten picks" {
     try std.testing.expect(most_experts >= 513 and most_picks >= 11);

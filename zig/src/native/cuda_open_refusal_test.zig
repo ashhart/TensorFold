@@ -52,3 +52,20 @@ test "a family's own --tp reaches it, and an open without --tp reaches its model
         try std.testing.expect(takes(i, o));
     }
 }
+
+test "Inkling 2 Mini: --kv-cache fp8 is refused by its own reason before any read; without it nothing changes" {
+    const F = @import("inkling2").native;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const o: api.Open = .{ .dir = "/missing-refusal-test-checkpoint", .model_type = F.model_type, .kv8 = true };
+    const why = F.kvHostRefusal(o).?;
+    try std.testing.expectStringStartsWith(why, "--kv-cache fp8: Inkling 2 Mini on CUDA keeps BF16 KV caches");
+    try std.testing.expectEqualStrings(why, refusals.family(F, family_memory.familyOpen(F, o)).?);
+    var problem: []const u8 = "";
+    try std.testing.expect(try cuda.open(arena.allocator(), std.testing.allocator, std.testing.io, o, &problem) == null);
+    try std.testing.expectEqualStrings(why, problem);
+    var plain = o;
+    plain.kv8 = false;
+    try std.testing.expect(F.kvHostRefusal(plain) == null);
+    try std.testing.expect(refusals.family(F, family_memory.familyOpen(F, plain)) == null);
+}

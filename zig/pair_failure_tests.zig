@@ -89,6 +89,7 @@ test "pair failure: an older fabric library without a status hook retains the bo
 test {
     _ = @import("src/families/flashnext/tp_host_wait.zig");
     _ = @import("pair_failure_more_tests.zig");
+    _ = @import("pair_nap_tests.zig");
 }
 
 test "pair failure: progress releases an outstanding GPU exchange only after quarantine, including wrap" {

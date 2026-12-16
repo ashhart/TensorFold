@@ -56,7 +56,7 @@ pub const Processor = struct {
     pub fn prepareRgb(p: Processor, a: std.mem.Allocator, rgb: picture.Rgb, bytes_hash: u64, max_tokens: u32) Error!Prepared {
         const factor = p.patches.factor();
         if (rgb.height < factor or rgb.width < factor) return error.DotsImageSize;
-        try picture.fits(rgb.width, rgb.height);
+        try picture.effectiveLimits().fits(rgb.width, rgb.height);
         if (rgb.pixels.len != rgb.width * rgb.height * 3) return error.Invalid;
         if (max_tokens == 0) return error.DotsImageBudget;
         const result = try patches.prepareRgb(a, rgb, bytes_hash, p.patches, max_tokens);

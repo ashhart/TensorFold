@@ -1,11 +1,3 @@
-//! Native zero-dependency Zig OpenAI HTTP/SSE & `/v1/stream-parallel` server for TensorFold mlx_tf.
-//!
-//! Endpoints:
-//!   GET  /health
-//!   GET  /v1/models
-//!   POST /v1/chat/completions  (streaming SSE + non-streaming JSON, stop sequences, penalties, stream_options)
-//!   POST /v1/completions       (streaming SSE + non-streaming JSON, stop sequences, penalties, stream_options)
-//!   POST /v1/stream-parallel   (zero-copy prefix-forked lockstep multi-stream wave, SSE + JSON)
 const std = @import("std");
 const mtl = @import("metal4.zig");
 const model_mod = @import("model.zig");
@@ -18,6 +10,7 @@ const batch_mod = @import("batch.zig");
 const pcache_mod = @import("prefix_cache.zig");
 const vision_mod = @import("vision.zig");
 const qwen4 = @import("server_qwen4.zig");
+const http_frame = @import("server_http_frame.zig");
 
 const Model = model_mod.Model;
 pub const Tokenizer = tok_mod.Tokenizer;
@@ -88,12 +81,26 @@ pub const StopMatcher = struct {
     /// Return earliest index where any stop sequence occurs in `text`, or null.
     pub fn findEarliest(self: StopMatcher, text: []const u8) ?usize {
         var best: ?usize = null;
-        for (self.stops[0..self.count]) |st| {
+        const n = @min(self.count, self.stops.len);
+        for (self.stops[0..n]) |st| {
+            if (st.len == 0) continue;
             if (std.mem.indexOf(u8, text, st)) |pos| {
                 if (best == null or pos < best.?) best = pos;
             }
         }
         return best;
+    }
+
+    /// Whether a stop sequence ends past `old_len`, given none occurs in `text[0..old_len]`; scans only that tail.
+    pub fn endsAfter(self: StopMatcher, text: []const u8, old_len: usize) bool {
+        const n = @min(self.count, self.stops.len);
+        if (n == 0) return false;
+        var span = self.max_len;
+        if (span == 0) {
+            for (self.stops[0..n]) |st| span = @max(span, st.len);
+            if (span == 0) return false;
+        }
+        return self.findEarliest(text[@min(old_len, text.len) -| (span - 1)..]) != null;
     }
 };
 
@@ -114,7 +121,7 @@ pub const ServerEngine = struct {
     prefix_cache: ?pcache_mod.HybridPrefixCache = null,
     fork_engine: ?batch_mod.ForkBatchEngine = null,
     vision: ?*vision_mod.VisionEncoder = null,
-    max_streams: usize = 16,
+    max_streams: usize = 0,
     max_suffix: u32 = 2048,
 
     pub fn init(
@@ -152,7 +159,7 @@ pub const ServerEngine = struct {
             .copy_dec = try spec_mod.AdaptiveSpecDecoder.init(a, 127),
             .prefix_cache = pcache,
             .vision = vision,
-            .max_streams = @max(1, @min(max_streams, batch_mod.max_streams)),
+            .max_streams = max_streams,
         };
     }
 
@@ -183,10 +190,11 @@ pub const ServerEngine = struct {
         self.copy_dec.deinit();
     }
 
-    pub fn ensureForkEngine(self: *ServerEngine) !*batch_mod.ForkBatchEngine {
+    pub fn ensureForkEngine(self: *ServerEngine, n: usize) !*batch_mod.ForkBatchEngine {
         if (self.fork_engine == null) {
-            self.fork_engine = try batch_mod.ForkBatchEngine.init(self.a, self.model.?, self.max_streams, self.max_suffix);
+            self.fork_engine = try batch_mod.ForkBatchEngine.init(self.a, self.model.?, n, self.max_suffix);
         }
+        try self.fork_engine.?.ensureCapacity(n);
         return &self.fork_engine.?;
     }
 
@@ -195,6 +203,7 @@ pub const ServerEngine = struct {
     }
 
     pub fn serveHost(self: *ServerEngine, host: []const u8, port: u16) !void {
+        const ipv4 = try listenIpv4(host);
         _ = signal(SIGPIPE, SIG_IGN);
 
         const srv_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -204,7 +213,6 @@ pub const ServerEngine = struct {
         const one: c_int = 1;
         _ = setsockopt(srv_fd, SOL_SOCKET, SO_REUSEADDR, &one, @sizeOf(c_int));
 
-        const ipv4 = parseIpv4(host) orelse 0x7F000001;
         const addr = SockAddrIn{
             .sin_port = std.mem.nativeToBig(u16, port),
             .sin_addr = std.mem.nativeToBig(u32, ipv4),
@@ -223,7 +231,11 @@ pub const ServerEngine = struct {
             _ = setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &one, @sizeOf(c_int));
             self.handleClient(client_fd) catch |err| {
                 std.debug.print("HTTP request error: {}\n", .{err});
-                sendError(client_fd, 500, "internal_error", "internal server error");
+                if (err == error.OutOfMemory or err == error.BufferAllocFailed or err == error.StreamMemoryBudgetExceeded) {
+                    sendError(client_fd, 503, "stream_memory_budget_exceeded", "stream memory/KV admission failed");
+                } else if (err == error.StreamKvBudgetExceeded) {
+                    sendError(client_fd, 400, "stream_kv_budget_exceeded", "stream delta exceeds suffix KV capacity");
+                } else sendError(client_fd, 500, "internal_error", "internal server error");
             };
             _ = close(client_fd);
         }
@@ -233,36 +245,28 @@ pub const ServerEngine = struct {
         var req_buf: std.ArrayList(u8) = .empty;
         defer req_buf.deinit(self.a);
 
-        var chunk: [8192]u8 = undefined;
-        var header_end: ?usize = null;
-        var content_len: usize = 0;
-
-        while (true) {
-            const n = read(fd, &chunk, chunk.len);
-            if (n <= 0) break;
-            try req_buf.appendSlice(self.a, chunk[0..@intCast(n)]);
-            if (header_end == null) {
-                if (std.mem.indexOf(u8, req_buf.items, "\r\n\r\n")) |pos| {
-                    header_end = pos + 4;
-                    content_len = parseContentLength(req_buf.items[0..pos]);
-                }
+        const FdReader = struct {
+            fd: c_int,
+            pub fn readSome(r: @This(), dst: []u8) usize {
+                const n = read(r.fd, dst.ptr, dst.len);
+                return if (n <= 0) 0 else @intCast(n);
             }
-            if (header_end) |he| {
-                if (req_buf.items.len >= he + content_len) break;
+        };
+
+        const framed = (http_frame.readRequestWith(self.a, FdReader{ .fd = fd }, &req_buf, http_frame.max_request_bytes) catch |err| {
+            switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.PayloadTooLarge => sendError(fd, 413, "payload_too_large", "request body exceeds 16 MiB limit"),
+                error.RequestTooLarge => sendError(fd, 413, "payload_too_large", "request exceeds 16 MiB limit"),
+                error.UnsupportedTransferEncoding => sendError(fd, 400, "invalid_request_error", "Transfer-Encoding is not supported"),
+                else => sendError(fd, 400, "invalid_request_error", "malformed HTTP request head"),
             }
-            if (req_buf.items.len > 16 * 1024 * 1024) return error.RequestTooLarge;
-        }
+            return;
+        }) orelse return;
 
-        const he = header_end orelse return;
-        const header_text = req_buf.items[0..he];
-        const body = req_buf.items[he..@min(req_buf.items.len, he + content_len)];
-
-        const line_end = std.mem.indexOf(u8, header_text, "\r\n") orelse return;
-        const first_line = header_text[0..line_end];
-        var parts = std.mem.splitScalar(u8, first_line, ' ');
-        const method = parts.next() orelse return;
-        const raw_path = parts.next() orelse return;
-        const path = if (std.mem.indexOfScalar(u8, raw_path, '?')) |q| raw_path[0..q] else raw_path;
+        const body = framed.body(req_buf.items);
+        const method = framed.method(req_buf.items);
+        const path = framed.path(req_buf.items);
 
         if (std.mem.eql(u8, method, "OPTIONS")) {
             _ = writeAll(fd, "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n");
@@ -314,15 +318,8 @@ pub const ServerEngine = struct {
     pub const handleStreamParallel = @import("server_stream.zig").handleStreamParallel;
 };
 
-fn parseContentLength(headers: []const u8) usize {
-    var it = std.mem.splitSequence(u8, headers, "\r\n");
-    while (it.next()) |line| {
-        if (line.len >= 15 and std.ascii.eqlIgnoreCase(line[0..15], "content-length:")) {
-            const val = std.mem.trim(u8, line[15..], " \t");
-            return std.fmt.parseInt(usize, val, 10) catch 0;
-        }
-    }
-    return 0;
+fn listenIpv4(host: []const u8) error{InvalidHost}!u32 {
+    return parseIpv4(host) orelse error.InvalidHost;
 }
 
 fn parseIpv4(host: []const u8) ?u32 {
@@ -331,7 +328,8 @@ fn parseIpv4(host: []const u8) ?u32 {
     var out: u32 = 0;
     var count: usize = 0;
     while (parts.next()) |p| {
-        if (count >= 4) return null;
+        if (count >= 4 or p.len == 0 or p.len > 3) return null;
+        for (p) |ch| if (!std.ascii.isDigit(ch)) return null;
         const v = std.fmt.parseInt(u8, p, 10) catch return null;
         out = (out << 8) | @as(u32, v);
         count += 1;
@@ -351,24 +349,22 @@ pub fn writeAll(fd: c_int, data: []const u8) bool {
 
 pub fn sendError(fd: c_int, status: u16, err_type: []const u8, msg: []const u8) void {
     var buf: [512]u8 = undefined;
-    const body = std.fmt.bufPrint(&buf, "{{\"error\":{{\"message\":\"{s}\",\"type\":\"{s}\"}}}}", .{ msg, err_type }) catch
-        "{\"error\":{\"message\":\"request error\",\"type\":\"invalid_request_error\"}}";
+    const body = http_frame.formatErrorJson(&buf, err_type, msg);
     sendJson(fd, status, body);
 }
 
+const writeAllFd = writeAll;
+
+const FdWriter = struct {
+    fd: c_int,
+
+    pub fn writeAll(self: FdWriter, data: []const u8) bool {
+        return writeAllFd(self.fd, data);
+    }
+};
+
 pub fn sendJson(fd: c_int, status: u16, body: []const u8) void {
-    var hdr_buf: [256]u8 = undefined;
-    const status_txt = switch (status) {
-        200 => "OK",
-        400 => "Bad Request",
-        404 => "Not Found",
-        else => "Internal Server Error",
-    };
-    const hdr = std.fmt.bufPrint(&hdr_buf, "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", .{
-        status, status_txt, body.len,
-    }) catch return;
-    _ = writeAll(fd, hdr);
-    _ = writeAll(fd, body);
+    http_frame.sendJsonWith(std.heap.c_allocator, FdWriter{ .fd = fd }, status, body);
 }
 
 pub fn appendJsonEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
@@ -391,19 +387,12 @@ pub fn appendJsonEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []con
 
 pub fn getJsonUsize(obj: std.json.ObjectMap, key: []const u8, fallback: usize) usize {
     const v = obj.get(key) orelse return fallback;
-    return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else fallback,
-        else => fallback,
-    };
+    return http_frame.jsonSafeUsize(v, fallback);
 }
 
 pub fn getJsonF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) f32 {
     const v = obj.get(key) orelse return fallback;
-    return switch (v) {
-        .float => |f| @floatCast(f),
-        .integer => |i| @floatFromInt(i),
-        else => fallback,
-    };
+    return http_frame.jsonSafeF32(v, fallback);
 }
 
 pub fn getJsonBool(obj: std.json.ObjectMap, key: []const u8, fallback: bool) bool {
@@ -412,4 +401,13 @@ pub fn getJsonBool(obj: std.json.ObjectMap, key: []const u8, fallback: bool) boo
         .bool => |b| b,
         else => fallback,
     };
+}
+
+test "server: a listen host that is not dotted-decimal IPv4 or localhost refuses instead of binding" {
+    for ([_][]const u8{ "::", "example.local", "1.2.3", "1.2.3.", "", "+127.0.0.1", "127.0.0.1_0", "127.0.0.0001", "127.0.0.256" }) |host| {
+        try std.testing.expectEqual(@as(?u32, null), parseIpv4(host));
+        try std.testing.expectError(error.InvalidHost, listenIpv4(host));
+    }
+    try std.testing.expectEqual(@as(u32, 0x7F000001), try listenIpv4("localhost"));
+    try std.testing.expectEqual(@as(u32, 0x7F000001), try listenIpv4("127.0.0.1"));
 }

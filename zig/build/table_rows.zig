@@ -13,6 +13,7 @@ pub fn steps(b: *std.Build) void {
             .link_libc = true,
         }), .filters = &.{"table rows:"} }));
         step.dependOn(&run.step);
+        if (std.mem.endsWith(u8, path, "hip_records_table_test.zig")) b.step("test-hip-records-table", "Frozen base HIP records and appended EXL3 identities").dependOn(&run.step);
     }
     const ex = @import("exlr8.zig");
     const core = b.createModule(.{});

@@ -34,6 +34,22 @@ pub fn measure(_: std.mem.Allocator, _: std.Io) !fit_contract.Measured {
     return .{ .backend = "rocm", .blocked = .{ .reason = .measurement_unavailable, .detail = "HIP counts device memory when an engine starts its runtime; fit starts none" } };
 }
 
+/// HIP families that only a load prices today, or that no HIP engine serves, each refused by name.
+pub const unpriced = [_][3][]const u8{
+    .{ "qwen3_5", "Qwen3.5 HIP", "Qwen3.5 on HIP: planBytes reads a live engine's state, pages and snapshots" },
+    .{ "qwen3_5_moe", "Qwen3.5 HIP", "Qwen3.5 on HIP: planBytes reads a live engine's state, pages and snapshots" },
+    .{ "gemma4", "Gemma 4", "Gemma 4 on HIP: no HIP engine serves this model type" },
+    .{ "gemma4_unified", "Gemma 4", "Gemma 4 on HIP: no HIP engine serves this model type" },
+    .{ "glm5_next", "GLM", "GLM on HIP: no HIP engine serves this model type" },
+    .{ "llama", "Llama", "Llama on HIP: no HIP engine serves this model type; Llama is priced on Metal" },
+    .{ "mistral", "Llama", "Llama on HIP: no HIP engine serves this model type; Llama is priced on Metal" },
+};
+
+/// No HIP family is priced yet: the families in `unpriced` are refused by name, others by the registry.
+pub fn family(_: std.mem.Allocator, _: std.Io, _: []const u8, meta: core.fit_checkpoint.Metadata) !?fit_contract.Family {
+    return fit_contract.named(&unpriced, meta.model_type, meta.trained_context);
+}
+
 const GiB = fit_domains.GiB;
 const MiB: u64 = 1 << 20;
 const checkpoint: [32]u8 = @splat(7);
@@ -85,4 +101,17 @@ test "auto fit: A05 an integrated GPU plans on its carve-out when firmware VRAM 
     try std.testing.expectEqual(fit_domains.defaultReserve(.host_shared, 128 * GiB), host.reserve);
     try std.testing.expectEqual(120 * GiB - fit_domains.defaultReserve(.host_shared, 128 * GiB), try host.usable());
     try std.testing.expectEqual(fit_contract.Measured, @TypeOf(try measure(std.testing.allocator, std.testing.io)));
+}
+
+test "auto fit: HIP names what it cannot price on gfx1151, before its unmeasured probe and never as memory" {
+    const domains = [_]fit_domains.Domain{domain(try hip.admission.plan(false, .{ .total = 96 * GiB, .available = 90 * GiB }, null, null, .{}), 0)};
+    const unmeasured = (try measure(std.testing.allocator, std.testing.io)).blocked;
+    for (unpriced) |row| {
+        const f = fit_contract.named(&unpriced, row[0], 8192).?;
+        for ([_][]const fit_domains.Domain{ &domains, &.{} }) |d| {
+            const r = fit_contract.decide(.{ .identity = .{ .checkpoint = checkpoint, .format = "safetensors", .family = "", .backend = "rocm", .architecture = "gfx1151" }, .request = .{}, .blocked = architecture("gfx1151"), .unmeasured = if (d.len == 0) unmeasured else null, .family = f, .domains = d });
+            try std.testing.expectEqual(fit_receipt.Reason.unpriced_component, r.reason);
+            try std.testing.expectEqualStrings(row[2], r.detail);
+        }
+    }
 }

@@ -105,7 +105,6 @@ pub const Writer = struct {
         defer self.a.free(hdr_buf);
         @memset(hdr_buf, 0);
 
-        const entries_ptr: [*]TensorEntry = @ptrCast(@alignCast(hdr_buf.ptr + @sizeOf(FileHeader)));
         var cur_data_off: usize = 0;
         for (self.items.items, 0..) |it, i| {
             var e = TensorEntry{
@@ -116,18 +115,19 @@ pub const Writer = struct {
                 .format = it.format,
             };
             @memcpy(e.name[0..it.name.len], it.name);
-            entries_ptr[i] = e;
+            const entry_off = @sizeOf(FileHeader) + i * @sizeOf(TensorEntry);
+            @memcpy(hdr_buf[entry_off..][0..@sizeOf(TensorEntry)], std.mem.asBytes(&e));
             cur_data_off += align4K(it.data.len);
         }
 
-        const hdr: *FileHeader = @ptrCast(@alignCast(hdr_buf.ptr));
-        hdr.* = .{
+        const hdr = FileHeader{
             .fingerprint = fingerprint,
             .num_entries = @intCast(n_entries),
             .data_offset = @intCast(data_offset),
             .data_bytes = @intCast(cur_data_off),
             .total_file_bytes = @intCast(data_offset + cur_data_off),
         };
+        @memcpy(hdr_buf[0..@sizeOf(FileHeader)], std.mem.asBytes(&hdr));
 
         var f = try StreamFile.create(self.a, tmp_path);
         errdefer {
@@ -146,3 +146,36 @@ pub const Writer = struct {
         try atomicRename(self.a, tmp_path, dst_path);
     }
 };
+
+test "Writer.saveToPath handles non-8-byte-aligned header buffers from FixedBufferAllocator" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+
+    const names = [_][]const u8{ "a.vktf", "ab.vktf" };
+    const payload = [_]u8{ 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
+    const fp: u64 = 0xCAFEBABE_12345678;
+
+    for (names) |fname| {
+        var backing: [32 * 1024]u8 align(8) = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&backing);
+        const fa = fba.allocator();
+
+        const path = try std.fs.path.join(std.testing.allocator, &.{ dir, fname });
+        defer std.testing.allocator.free(path);
+
+        var w = Writer.init(fa);
+        defer w.deinit();
+        try w.addBytes("layers.0.q_proj", 4, 256, FORMAT_QK4_256, &payload);
+        try w.saveToPath(path, fp);
+
+        const mapped = try os.mapFile(std.testing.allocator, path);
+        defer os.unmapFile(mapped);
+        const parsed = try owner.validateMapped(mapped, fp);
+        try std.testing.expectEqual(@as(u32, 1), parsed.hdr.num_entries);
+        try std.testing.expectEqualStrings("layers.0.q_proj", parsed.entries[0].nameSlice());
+        const base: usize = @intCast(parsed.hdr.data_offset);
+        try std.testing.expectEqualSlices(u8, &payload, mapped[base..][0..payload.len]);
+    }
+}

@@ -134,3 +134,34 @@ test "tune --show, --verify-profile, and --reset round-trip against temporary HO
     const after_rc = try tune.run(a, io, &out.writer, &err.writer, &env, &.{ "--show", "--device", "sm120-gpu0", "--checkpoint", "qwen-27b" });
     try std.testing.expectEqual(@as(u8, 1), after_rc);
 }
+
+test "tune --json prints the shared catalog and verdict documents the MCP tune tools answer with" {
+    const a = std.testing.allocator;
+    var env: std.process.Environ.Map = .init(a);
+    defer env.deinit();
+    const tune_catalog = @import("sys").tune_catalog;
+    const cases = [_]struct { args: []const []const u8, scope: tune_catalog.BackendScope, all: bool }{
+        .{ .args = &.{ "--catalog", "--json" }, .scope = .all, .all = false },
+        .{ .args = &.{ "--catalog", "--backend", "metal", "--all", "--json" }, .scope = .metal, .all = true },
+    };
+    for (cases) |c| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        defer out.deinit();
+        var err: std.Io.Writer.Allocating = .init(a);
+        defer err.deinit();
+        try std.testing.expectEqual(@as(u8, 0), try tune.run(a, std.testing.io, &out.writer, &err.writer, &env, c.args));
+        const want = try tune_catalog.catalogJson(a, c.scope, c.all);
+        defer a.free(want);
+        try std.testing.expectEqualStrings(want, out.written()[0 .. out.written().len - 1]);
+        try std.testing.expectEqualStrings("\n", out.written()[out.written().len - 1 ..]);
+    }
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var err: std.Io.Writer.Allocating = .init(a);
+    defer err.deinit();
+    const missing = "/nonexistent-tune-profile.json";
+    try std.testing.expectEqual(@as(u8, 1), try tune.run(a, std.testing.io, &out.writer, &err.writer, &env, &.{ "--verify-profile", missing, "--json" }));
+    const want = try tune_profile.verdictJson(a, .{ .valid = false, .detail = "FileNotFound" }, missing);
+    defer a.free(want);
+    try std.testing.expectEqualStrings(want, std.mem.trimEnd(u8, out.written(), "\n"));
+}

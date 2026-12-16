@@ -4,7 +4,8 @@ export function boundedString(value: unknown, label: string, max: number, empty 
 }
 export function googleResourceId(value: unknown, label = 'resource ID'): string {
   const id = boundedString(value, label, 512)
-  if (/[\r\n\s/\\?#%]/.test(id) || id === '.' || id === '..') throw new Error(`Invalid ${label}.`)
+  // '#' is allowed: Google's own calendar ids carry it (addressbook#contacts@…), and it is percent-encoded below.
+  if (/[\r\n\s/\\?%]/.test(id) || id === '.' || id === '..') throw new Error(`Invalid ${label}.`)
   return encodeURIComponent(id)
 }
 export function googlePage(limit = 20, pageToken?: string): { maxResults: string; pageToken?: string } {

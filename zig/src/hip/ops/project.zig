@@ -9,6 +9,7 @@ pub const DenseTile = @import("../launches/dense.zig").Tile;
 const registry = @import("core").registry;
 const Ops = @import("ops.zig").Ops;
 const counting = @import("../launches/util.zig").counting;
+const exl3 = @import("exl3.zig");
 const Error = t.Error;
 const Tensor = t.Tensor;
 const Affine = t.Affine;
@@ -33,6 +34,7 @@ fn affineOf(proj: Projection, h: mlx.Matrix) Affine {
 pub fn project(o: Ops, x: Tensor, proj: Projection, m: usize, f32_out: bool) Error!Tensor {
     if (proj.nvfp4) |h| return nvfp4Project(o, x, proj, h, m, f32_out);
     if (proj.fp8) |h| return fp8Project(o, x, proj, h, m, f32_out);
+    if (proj.exl3) |h| return exl3.project(o, x, proj, h, m, f32_out);
     switch (proj.handle orelse {
         return error.BadShape;
     }) {
@@ -55,6 +57,8 @@ pub fn project(o: Ops, x: Tensor, proj: Projection, m: usize, f32_out: bool) Err
                 try denseGemm(o, o.l.dense.serve, x, h.weight, out, m, proj.n, proj.k);
                 return out;
             },
+            // an EXL3 checkpoint's unquantized linears, kept in the fp16 they are stored in
+            .f16 => return exl3.plain(o, x, proj, h.weight, m, f32_out),
             else => {
                 return error.BadShape;
             },

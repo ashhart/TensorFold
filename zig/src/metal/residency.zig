@@ -10,7 +10,26 @@ pub const ResidencySet = struct {
 
     pub const GiB: u64 = 1 << 30;
 
+    var cached_linux_ram: std.atomic.Value(u64) = .init(0);
+
+    /// Host unified RAM estimate from Metal's recommended working set (about 84% of RAM).
+    pub fn ramFromWorkingSet(working_set: u64) ?u64 {
+        if (working_set == 0) return null;
+        return (working_set / 84) * 100 + ((working_set % 84) * 100) / 84;
+    }
+
     pub fn totalRam() ?u64 {
+        if (comptime @import("builtin").os.tag == .linux and !@import("builtin").is_test) {
+            const cached = cached_linux_ram.load(.acquire);
+            if (cached != 0) return cached;
+            if (@import("device.zig").Device.init()) |dev| {
+                defer dev.deinit();
+                if (ramFromWorkingSet(dev.maxWorkingSet())) |est| {
+                    cached_linux_ram.store(est, .release);
+                    return est;
+                }
+            } else |_| {}
+        }
         return std.process.totalSystemMemory() catch null;
     }
 
@@ -22,6 +41,24 @@ pub const ResidencySet = struct {
     pub const share_percent = 70;
     /// Kept back inside that share for buffers that grow with long prompts.
     pub const margin: u64 = @import("sys").memory_policy.margin;
+    /// Kept below the GPU's recommended working set for what a submission binds beside a set attached to it.
+    pub const gpu_reserve: u64 = 8 << 30;
+
+    /// An attached set's `added` more beside `held`, the reserve and margin under `working` (null: no bound).
+    pub fn fitsWorking(held: u64, added: u64, working: ?u64) bool {
+        const cap = (working orelse return true) -| gpu_reserve;
+        return held <= cap and added <= cap - held and margin <= cap - held - added;
+    }
+
+    /// Why fitsWorking said no, logged for `name`: the bytes past the GPU's working set less the reserve.
+    pub fn refusedWorking(name: []const u8, held: u64, added: u64, working: u64) void {
+        const gib: f64 = 1 << 30;
+        const more = @as(f64, @floatFromInt(added)) / gib;
+        const most = @as(f64, @floatFromInt(working)) / gib;
+        if (held == 0) {
+            std.log.warn("{s}: no residency set: its {d:.1} GiB and a {d} GiB margin pass this GPU's {d:.1} GiB working set less {d} GiB for each submission's own buffers", .{ name, more, margin >> 30, most, gpu_reserve >> 30 });
+        } else std.log.info("{s}: {d:.1} GiB more would take its residency set past this GPU's {d:.1} GiB working set less {d} GiB: it stays out", .{ name, more, most, gpu_reserve >> 30 });
+    }
 
     /// Whether a set holding `held` bytes may take `added` more, the margin inside the share of `ram` (null: never).
     pub fn fits(held: u64, added: u64, ram: ?u64) bool {
@@ -110,3 +147,14 @@ pub const ResidencySet = struct {
         objc.release(self.id);
     }
 };
+
+test "ramFromWorkingSet rejects zero and scales working set to host RAM" {
+    try std.testing.expectEqual(@as(?u64, null), ResidencySet.ramFromWorkingSet(0));
+    const est = ResidencySet.ramFromWorkingSet(107_520_000_000).?;
+    try std.testing.expect(est >= 127_000_000_000 and est <= 129_000_000_000);
+}
+
+test "residency: Linux host RAM query needs no Metal device ABI" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    try std.testing.expectEqual(try std.process.totalSystemMemory(), ResidencySet.totalRam().?);
+}

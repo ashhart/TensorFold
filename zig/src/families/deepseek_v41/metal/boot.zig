@@ -126,7 +126,9 @@ pub const Boot = struct {
         const exl3_fast_on = try environment.read(bool, "TF_EXL3_FAST", true);
         const exl3_moe128 = try environment.read(?bool, "TF_EXL3_FAST_MOE128", null);
         const row_split_k = try environment.read(u32, "TF_EXL3_ROW_SPLIT_K", 0);
-        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k });
+        const prefill_tensorops = try environment.read(bool, "TF_EXL3_PREFILL_TENSOROPS", false);
+        const exl3_reglean = try environment.read(bool, "TF_DSV41_EXL3_REGLEAN", false);
+        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .exl3_reglean = exl3_reglean });
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();

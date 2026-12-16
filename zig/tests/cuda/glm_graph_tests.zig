@@ -38,7 +38,7 @@ pub fn graphCheck(gpu: Gpu, checkpoint: []const u8, rank: c_int, world: c_int) !
     var lib = try cuda.nccl.Library.open();
     defer lib.close();
     // the ranks meet as the server's do: TF_RANK_SECRET_FILE's key on NCCL_COMM_ID's port + 1 before NCCL starts
-    const comm = try glm.rank_meet.open(gpu.io, &lib, @intCast(rank), @intCast(world));
+    const comm = try glm.rank_meet.open(gpu.io, gpu.ctx.d, &lib, @intCast(rank), @intCast(world));
     defer _ = lib.api.ncclCommDestroy(comm);
     var problem: []const u8 = "";
     var set = glm.ranks.Settings.read(&glm.ranks.environment, &problem) catch |err| {

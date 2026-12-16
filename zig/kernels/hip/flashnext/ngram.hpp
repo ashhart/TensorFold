@@ -37,4 +37,33 @@ extern "C" __global__ void tf_fn_ngram_ids(const int* tokens, const long long* m
     ids[i] = static_cast<unsigned>(mod + offsets[head]);
 }
 
+
+// Shift the PLE tail by accepted rows, or reload tail_buf when prev_n is zero.
+extern "C" __global__ void __launch_bounds__(256)
+tf_fn_ple_shift(unsigned int* cin, unsigned int* tail_buf, const int* dev_prev_n, const int* dev_prev_idx, int slot,
+                int max_window, int tail_rows, int row_u32s, int flush_to_tail) {
+    const int col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (col >= row_u32s || tail_rows > 16) return;
+    const int prev_n = dev_prev_n[slot];
+    if (prev_n <= 0) {
+        if (flush_to_tail != 0) return;
+        for (int t = 0; t < tail_rows; ++t) {
+            cin[static_cast<long long>(t) * row_u32s + col] = tail_buf[static_cast<long long>(t) * row_u32s + col];
+        }
+        return;
+    }
+    const int* pidx = dev_prev_idx + static_cast<size_t>(slot) * max_window;
+    unsigned int tmp[16];
+    for (int t = 0; t < tail_rows; ++t) {
+        const int at = prev_n - tail_rows + t;
+        const int src_row = at < 0 ? (tail_rows + at) : (tail_rows + pidx[at]);
+        tmp[t] = cin[static_cast<long long>(src_row) * row_u32s + col];
+    }
+    for (int t = 0; t < tail_rows; ++t) {
+        const long long off = static_cast<long long>(t) * row_u32s + col;
+        cin[off] = tmp[t];
+        if (flush_to_tail != 0) tail_buf[off] = tmp[t];
+    }
+}
+
 }  // namespace

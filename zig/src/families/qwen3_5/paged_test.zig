@@ -52,12 +52,14 @@ test "paged keys and attention give the contiguous kernels' bits through shuffle
     defer keys_paged.deinit();
     const attn = try pipe(device, ap.source, ap.function);
     defer attn.deinit();
+    const pair = try pipe(device, sources.qwen35_head_pair, "qwen35_head_pair");
+    defer pair.deinit();
     const attn_paged = try pipe(device, sources.qwen35_paged, "qwen35_attn_partial_paged");
     defer attn_paged.deinit();
     var prng = std.Random.DefaultPrng.init(35);
     const rnd = prng.random();
     // a stream at 700 rows takes a window of 9 (past a page's end and a chunk's), its cache 3 rows longer
-    for ([_][2]u32{ .{ 700, 9 }, .{ 255, 2 }, .{ 0, 16 }, .{ 1024, 1 } }) |shape| {
+    for ([_][2]u32{ .{ 700, 9 }, .{ 255, 2 }, .{ 0, 16 }, .{ 1024, 1 }, .{ 127, 129 }, .{ 2048, 128 } }) |shape| {
         const len = shape[0];
         const rows = shape[1];
         const cap = len + rows + 3;
@@ -126,14 +128,14 @@ test "paged keys and attention give the contiguous kernels' bits through shuffle
         bf16s(rnd, q.slice(u16, query_heads * rows * D));
         const dims = [8]i32{ @intCast(len), @intCast(rows), @intCast(cap), @intCast(nch), 0, @intCast(rows), 0, 0 };
         const slots = query_heads * rows * nch;
-        var outs: [2][3]mtl.Buffer = undefined;
+        var outs: [3][3]mtl.Buffer = undefined;
         for (&outs) |*o| o.* = .{ try device.buffer(slots * 4, opts), try device.buffer(slots * 4, opts), try device.buffer(slots * D * 4, opts) };
         defer for (outs) |o| for (o) |b| b.deinit();
         {
             const cb = queue.commandBuffer();
             const e = cb.compute(.serial);
             for (outs, 0..) |o, paged| {
-                e.setPipeline(if (paged == 1) attn_paged else attn);
+                e.setPipeline(if (paged == 2) pair else if (paged == 1) attn_paged else attn);
                 e.setBuffer(q, 0, 0);
                 e.setBuffer(if (paged == 1) arena else kc, if (paged == 1) part(false) else 0, 1);
                 e.setBuffer(if (paged == 1) arena else vc, if (paged == 1) part(true) else 0, 2);
@@ -144,11 +146,13 @@ test "paged keys and attention give the contiguous kernels' bits through shuffle
                     e.setBuffer(table, 0, 8);
                     e.setValue(page_bytes, 9);
                 }
-                e.dispatchThreads(mtl.Size.of(512, nch, kv_heads * rows), mtl.Size.of(512, 1, 1));
+                if (paged == 2) {
+                    e.dispatchThreads(mtl.Size.of(128, rows, 4 * nch), mtl.Size.of(128, 1, 1));
+                } else e.dispatchThreads(mtl.Size.of(512, nch, kv_heads * rows), mtl.Size.of(512, 1, 1));
             }
             e.end();
             try finish(cb);
         }
-        for (outs[0], outs[1]) |want, got| try std.testing.expectEqualSlices(u8, want.slice(u8, want.length()), got.slice(u8, got.length()));
+        for (outs[1..]) |other| for (outs[0], other) |want, got| try std.testing.expectEqualSlices(u8, want.slice(u8, want.length()), got.slice(u8, got.length()));
     }
 }

@@ -48,10 +48,14 @@ pub const FastKind = enum {
 pub const KindPipes = struct {
     m8: mtl.Pipeline,
     m16: mtl.Pipeline,
+    m32: mtl.Pipeline,
+    m64: mtl.Pipeline,
     prefill: mtl.Pipeline,
 
     pub fn deinit(self: *KindPipes) void {
         self.prefill.deinit();
+        self.m64.deinit();
+        self.m32.deinit();
         self.m16.deinit();
         self.m8.deinit();
     }
@@ -94,15 +98,23 @@ pub const Pipelines = struct {
             var b0: [64]u8 = undefined;
             var b1: [64]u8 = undefined;
             var b2: [64]u8 = undefined;
+            var b3: [64]u8 = undefined;
+            var b4: [64]u8 = undefined;
             const n8 = try std.fmt.bufPrintSentinel(&b0, "tf_exl3_nax_{s}_m8", .{@tagName(k)}, 0);
             const n16 = try std.fmt.bufPrintSentinel(&b1, "tf_exl3_nax_{s}_m16", .{@tagName(k)}, 0);
-            const npf = try std.fmt.bufPrintSentinel(&b2, "tf_exl3_nax_{s}_prefill", .{@tagName(k)}, 0);
+            const n32 = try std.fmt.bufPrintSentinel(&b2, "tf_exl3_nax_{s}_m32", .{@tagName(k)}, 0);
+            const n64 = try std.fmt.bufPrintSentinel(&b3, "tf_exl3_nax_{s}_m64", .{@tagName(k)}, 0);
+            const npf = try std.fmt.bufPrintSentinel(&b4, "tf_exl3_nax_{s}_prefill", .{@tagName(k)}, 0);
             const m8 = try mtl.Pipeline.init(device, lib, n8, false);
             errdefer m8.deinit();
             const m16 = try mtl.Pipeline.init(device, lib, n16, false);
             errdefer m16.deinit();
+            const m32 = try mtl.Pipeline.init(device, lib, n32, false);
+            errdefer m32.deinit();
+            const m64 = try mtl.Pipeline.init(device, lib, n64, false);
+            errdefer m64.deinit();
             const pf = try mtl.Pipeline.init(device, lib, npf, false);
-            kinds[i] = .{ .m8 = m8, .m16 = m16, .prefill = pf };
+            kinds[i] = .{ .m8 = m8, .m16 = m16, .m32 = m32, .m64 = m64, .prefill = pf };
             built += 1;
         }
         return .{ .repack = repack, .kinds = kinds };
@@ -162,18 +174,12 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of(m.k / 128, r.count, 1), mtl.Size.of(32, 1, 1));
         e.barrier();
 
-        // Stage 2: Metal 4 NAX K-contiguous matmul (m8 for <=8 rows, m16 for 9..16, prefill for >16).
+        // Stage 2: Metal 4 NAX K-contiguous matmul (1x-W m8/m16/m32/m64 for <=64 rows, prefill for >64).
         const kp = &self.kinds[@backingInt(kind)];
         const na = NaxArgs{ .rows = @intCast(r.count), .k = @intCast(m.k), .n = @intCast(m.n) };
-        if (r.count <= 8) {
-            e.setPipeline(kp.m8);
-            exl3.bind(e, rotated, 0);
-            e.setBuffer(repacked, repacked_off, 1);
-            exl3.bind(e, sums, 2);
-            e.setValue(na, 3);
-            e.dispatchGroups(mtl.Size.of(m.n / 32, 1, 1), mtl.Size.of(256, 1, 1));
-        } else if (r.count <= 16) {
-            e.setPipeline(kp.m16);
+        if (r.count <= 64) {
+            const pipe = if (r.count <= 8) kp.m8 else if (r.count <= 16) kp.m16 else if (r.count <= 32) kp.m32 else kp.m64;
+            e.setPipeline(pipe);
             exl3.bind(e, rotated, 0);
             e.setBuffer(repacked, repacked_off, 1);
             exl3.bind(e, sums, 2);

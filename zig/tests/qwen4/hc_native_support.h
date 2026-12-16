@@ -47,6 +47,7 @@ template<class T,class X> T as_type(X x){static_assert(sizeof(T)==sizeof(X));T o
 struct alignas(16) float4 {
     float x,y,z,w;
     float4(float a,float b,float c,float d):x(a),y(b),z(c),w(d){}
+    explicit float4(float a):x(a),y(a),z(a),w(a){}
 };
 struct bfloat {
     uint16_t bits;

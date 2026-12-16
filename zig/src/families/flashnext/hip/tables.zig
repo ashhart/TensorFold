@@ -38,6 +38,8 @@ pub const Rows = struct {
     group: usize,
     /// Element type of each shard's scales and biases (`bf16` or `f16`).
     table_dtype: core.checkpoint.DType = .bf16,
+    /// BF16 rows as the source stores them (`bits` 16): no scales or biases.
+    raw: bool = false,
 
     /// Bytes of a row's packed words, and of its scales (as of its biases).
     pub fn wordBytes(r: *const Rows) usize {
@@ -45,7 +47,7 @@ pub const Rows = struct {
     }
 
     pub fn tableBytes(r: *const Rows) usize {
-        return r.dims / r.group * r.table_dtype.size();
+        return if (r.raw) 0 else r.dims / r.group * r.table_dtype.size();
     }
 
     /// The shard sizes the reference splits rows into: `wide` rows for the first `extra` shards, then `narrow`.
@@ -207,7 +209,8 @@ pub const Tables = struct {
         return if (t.fp8 != null) 0 else t.rows.tableBytes();
     }
 
-    fn finish(a: std.mem.Allocator, io: std.Io, c: *const config.Config, rows: Rows, fp8: ?tables_fp8.Rows, live: []const []const u8) !Tables {
+    /// The tables over `rows` (or `fp8`) and their resident `live` spans: hasher, workers and page advice.
+    pub fn finish(a: std.mem.Allocator, io: std.Io, c: *const config.Config, rows: Rows, fp8: ?tables_fp8.Rows, live: []const []const u8) !Tables {
         errdefer a.free(live);
         var t: Tables = .{ .rows = rows, .fp8 = fp8, .hasher = try ngram.Hasher.init(c), .workers = .{ .warmer = try host_pages.Warmer.init(a, live) }, .live = live };
         errdefer t.workers.warmer.deinit(a);

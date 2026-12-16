@@ -46,6 +46,34 @@ pub const Methods = struct {
         const n_parts = @max(1, parts);
 
         if (self.p.has_tensor_ops) {
+            if (rows >= 64 and Model.use_nosplit) {
+                if (self.p.qk_64_nosplit) |ns_pso| {
+                    const m_tiles: u32 = (rows + 63) / 64;
+                    enc.setPipeline(ns_pso);
+                    enc.setRef(x, 0);
+                    enc.setRef(w.ref, 1);
+                    enc.setRef(sums, 2);
+                    enc.setRef(y, 3);
+                    var part: u32 = 0;
+                    while (part < n_parts) : (part += 1) {
+                        const t0 = total_tiles * part / n_parts;
+                        const t1 = total_tiles * (part + 1) / n_parts;
+                        if (t1 <= t0) continue;
+                        const params = QkParams{
+                            .M = @intCast(rows),
+                            .K = @intCast(w.k),
+                            .N = @intCast(w.n),
+                            .G = @intCast(w.groups()),
+                            .first_row = 0,
+                            .sums_stride = @intCast(self.sums_stride),
+                            .tile_first = t0,
+                        };
+                        enc.setValue(params, 4);
+                        enc.dispatchGroups(.{ .width = m_tiles, .height = t1 - t0, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                    }
+                    return;
+                }
+            }
             // 2D L2-cached dispatch: grp.x = m_tile (inner), grp.y = n_tile (outer).
             // All M-tiles for each 32-col weight tile launch simultaneously and share the same weights in L2/SLC!
             const pso: Pipeline = if (rows <= 16)

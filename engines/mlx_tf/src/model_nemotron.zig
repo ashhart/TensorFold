@@ -148,8 +148,9 @@ pub const Methods = struct {
                     enc.barrier();
                 },
                 .moe => {
-                    // Shared expert: up_proj -> ReLU^2 -> down_proj -> delta_buf
-                    if (use_qmv_fused_1 and lw.moe.shared_up.isQk4()) {
+                    // Overlap shared expert stages with independent router / top-k / bucketing stages.
+                    const fused_shared_up = use_qmv_fused_1 and lw.moe.shared_up.isQk4();
+                    if (fused_shared_up) {
                         const su_qk = lw.moe.shared_up.qk4;
                         enc.setPipeline(self.p.qmv_1_relu2.?);
                         enc.setBuffer(self.normed_buf, 0, 0);
@@ -161,28 +162,10 @@ pub const Methods = struct {
                             .G = @intCast(su_qk.groups()),
                         }, 3);
                         enc.dispatchGroups(.{ .width = su_qk.tiles(), .height = 1, .depth = 1 }, .{ .width = 64, .height = 1, .depth = 1 });
-                        enc.barrier();
                     } else {
                         self.dispatchQk(&enc, self.normed_buf.view(0), lw.moe.shared_up, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
-                        enc.barrier();
-
-                        enc.setPipeline(self.p.relu2_sums.?);
-                        enc.setBuffer(self.proj_big_buf, 0, 0);
-                        enc.setBuffer(self.act_buf, 0, 1);
-                        enc.setBuffer(self.sums_buf, 0, 2);
-                        enc.setValue(Relu2Params{
-                            .rows = rows,
-                            .width = @intCast(c.moe_shared_intermediate_size),
-                            .sums_stride = norm_sums_stride,
-                        }, 3);
-                        enc.dispatchGroups(.{ .width = c.moe_shared_intermediate_size / 64, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-                        enc.barrier();
                     }
 
-                    self.dispatchQk(&enc, self.act_buf.view(0), lw.moe.shared_down, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
-                    enc.barrier();
-
-                    // Router logits -> Sigmoid + e_score_correction_bias top-K selection
                     enc.setPipeline(self.p.moe_gate_logits.?);
                     enc.setBuffer(self.normed_buf, 0, 0);
                     enc.setRef(lw.moe.gate_weight, 1);
@@ -208,6 +191,20 @@ pub const Methods = struct {
                         .routed_scaling_factor = c.routed_scaling_factor,
                     }, 4);
                     enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                    if (fused_shared_up) {
+                        self.dispatchQk(&enc, self.act_buf.view(0), lw.moe.shared_down, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
+                    } else {
+                        enc.setPipeline(self.p.relu2_sums.?);
+                        enc.setBuffer(self.proj_big_buf, 0, 0);
+                        enc.setBuffer(self.act_buf, 0, 1);
+                        enc.setBuffer(self.sums_buf, 0, 2);
+                        enc.setValue(Relu2Params{
+                            .rows = rows,
+                            .width = @intCast(c.moe_shared_intermediate_size),
+                            .sums_stride = norm_sums_stride,
+                        }, 3);
+                        enc.dispatchGroups(.{ .width = c.moe_shared_intermediate_size / 64, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+                    }
                     enc.barrier();
 
                     // Top-K routed experts: M5 tensor-unit batched GEMM (or SIMD batched fallback) on prefill, QMV on decode!
@@ -223,9 +220,12 @@ pub const Methods = struct {
                             .n_experts = @intCast(c.n_routed_experts),
                         }, 4);
                         enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                        if (!fused_shared_up) {
+                            self.dispatchQk(&enc, self.act_buf.view(0), lw.moe.shared_down, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
+                        }
                         enc.barrier();
 
-                        if (self.p.moe_expert_qk16_batched) |qk16_pso| {
+                        if ((if (Model.use_batched_moe) self.p.moe_expert_qk64_batched else null) orelse self.p.moe_expert_qk16_batched) |qk_moe_pso| {
                             const total_slots: u32 = rows * @as(u32, @intCast(c.num_experts_per_tok));
                             const moe_sums_stride: u32 = ((total_slots + 15) / 16) * 16;
 
@@ -246,7 +246,7 @@ pub const Methods = struct {
                             enc.barrier();
 
                             // M5 hardware tensor-unit fc1 + ReLU^2 -> moe_act_buf (contiguous bucketed order!)
-                            enc.setPipeline(qk16_pso);
+                            enc.setPipeline(qk_moe_pso);
                             enc.setBuffer(self.moe_x_buf, 0, 0);
                             enc.setRef(lw.moe.fc1_experts, 1);
                             enc.setBuffer(self.moe_sums_buf, 0, 2);
@@ -285,7 +285,7 @@ pub const Methods = struct {
                             enc.barrier();
 
                             // M5 hardware tensor-unit fc2 -> scatter directly to moe_out_buf[slot]!
-                            enc.setPipeline(qk16_pso);
+                            enc.setPipeline(qk_moe_pso);
                             enc.setBuffer(self.moe_act_buf, 0, 0);
                             enc.setRef(lw.moe.fc2_experts, 1);
                             enc.setBuffer(self.moe_sums_buf, 0, 2);
@@ -364,6 +364,9 @@ pub const Methods = struct {
                             .expert_stride = @intCast(lw.moe.fc1_expert_stride),
                         }, 4);
                         enc.dispatchGroups(.{ .width = c.moe_intermediate_size / 32, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 32, .height = 1, .depth = 1 });
+                        if (!fused_shared_up) {
+                            self.dispatchQk(&enc, self.act_buf.view(0), lw.moe.shared_down, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
+                        }
                         enc.barrier();
 
                         enc.setPipeline(self.p.moe_expert_qmv.?);

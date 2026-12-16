@@ -126,7 +126,9 @@ pub fn nodes(most_window: usize, no_trees: bool) !usize {
 pub const Landing = struct {
     counts: [2][16][2]f64 = @splat(@splat(.{ 0, 0 })),
 
+    /// NaN, -inf and log-chances at or below -8 take the last bin, so the cast only sees values in [0, 16).
     fn bin(own: f64) usize {
+        if (!(own > -8)) return 15;
         return @min(15, @as(usize, @intFromFloat(@max(0, @floor(-own / 0.5)))));
     }
 
@@ -140,7 +142,8 @@ pub const Landing = struct {
 
     pub fn chance(l: *const Landing, sampled: bool, own: f64) f64 {
         const x = l.counts[@intFromBool(sampled)][bin(own)];
-        return (x[1] + 2 * @exp(own)) / (x[0] + 2);
+        const prior: f64 = if (std.math.isNan(own)) 0 else @exp(own); // a NaN own chance adds no prior
+        return (x[1] + 2 * prior) / (x[0] + 2);
     }
 
     /// A verified window's offered nodes (the first `offered`, node i at row i + 1) against the rows it kept.
@@ -200,6 +203,8 @@ pub fn chain(c: Candidates, pending: u32, out: []u32) !void {
 
 /// The planner's lanes in order: lane i the rank-r candidate at its depth's row after its parent lane's token.
 pub fn lanesOf(c: Candidates, pending: u32, rows: usize, l: *const shape.Shape, out: []u32) !void {
+    const n = l.parents.len;
+    if (l.depths.len != n or l.ranks.len != n or out.len < n) return error.BadLanes;
     for (l.parents, l.depths, l.ranks, 0..) |par, depth, rank, i| {
         if (depth >= rows or rank >= c.topk or par >= @as(i32, @intCast(i))) return error.BadLanes;
         out[i] = try choice(c, depth, if (par < 0) pending else out[@intCast(par)], rank);
@@ -320,7 +325,7 @@ fn growImpl(
                 n_open += 1;
             }
         }
-        if (count == @min(most, tokens.len) or n_open == 0) break;
+        if (count == @min(most, tokens.len, parents.len, own.len) or n_open == 0) break;
         var best: usize = 0;
         for (open[1..n_open], 1..) |o, i| {
             const b = open[best];

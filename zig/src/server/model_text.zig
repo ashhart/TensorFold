@@ -153,8 +153,17 @@ pub const Text = struct {
     native_ernie: bool = false,
     /// The chat template renders ``defer_loading`` and ``tool_reference`` itself (deferred_tools.zig).
     deferred_native: bool = false,
+    /// A request without tools renders results without their call ids (Flash Next): the server sorts them by call.
+    positional_without_tools: bool = false,
+    /// As positional_without_tools, for a request offering tools: a --chat-template may render the two differently.
+    positional_with_tools: bool = false,
     ctx: *anyopaque,
     vtable: *const VTable,
+
+    /// Whether a request's results reach the template by position, in the render mode its tools select.
+    pub fn positionalResults(t: Text, with_tools: bool) bool {
+        return if (with_tools) t.positional_with_tools else t.positional_without_tools;
+    }
 
     pub const VTable = struct {
         format: enum { template, kimi } = .template,
