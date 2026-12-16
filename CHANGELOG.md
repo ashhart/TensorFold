@@ -16,10 +16,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed MLX engine vision RoPE table ownership order on sine allocation OOM.
 
-- Fixed MLX engine TFQ converter cleanup on OOM during tensor collection.
-
-- Fixed MLX engine scratch buffer cleanup on allocation ownership append OOM.
-
 - Fixed Vulkan engine dense TFQ store publication ordering on OOM.
 
 - Preserved newly typed desktop loop goal text when an earlier start request resolves.
