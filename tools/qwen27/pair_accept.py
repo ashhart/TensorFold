@@ -17,7 +17,9 @@ Every case is compared to its oracle token_sha and must match: no case is exempt
 different value would hide exactly the pair-only divergence this run exists to catch.
 """
 import argparse
+import http.client
 import json
+import math
 import sys
 import urllib.error
 import urllib.request
@@ -36,14 +38,26 @@ def post(base, path, body, timeout):
 
 
 def reply_text(reply, endpoint):
-    choice = reply["choices"][0]
+    if not isinstance(reply, dict):
+        return ""
+    choices = reply.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return ""
+    choice = choices[0]
     if endpoint.endswith("/chat/completions"):
-        return choice.get("message", {}).get("content") or ""
-    return choice.get("text", "")
+        message = choice.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        return content if isinstance(content, str) else ""
+    text = choice.get("text")
+    return text if isinstance(text, str) else ""
 
 
 def token_sha(reply):
-    return reply.get("tensorfold", {}).get("token_sha")
+    if not isinstance(reply, dict):
+        return None
+    meta = reply.get("tensorfold")
+    sha = meta.get("token_sha") if isinstance(meta, dict) else None
+    return sha if isinstance(sha, str) and sha else None
 
 
 def request_body(case, model):
@@ -77,8 +91,10 @@ def server_device(base, timeout):
         with urllib.request.urlopen(base.rstrip("/") + "/health", timeout=timeout) as reply:
             if reply.status != 200:
                 return None
-            return json.load(reply).get("device")
-    except (urllib.error.URLError, json.JSONDecodeError, OSError):
+            doc = json.load(reply)
+            device = doc.get("device") if isinstance(doc, dict) else None
+            return device if isinstance(device, str) and device else None
+    except (urllib.error.URLError, http.client.HTTPException, json.JSONDecodeError, UnicodeDecodeError, OSError):
         return None
 
 
@@ -110,6 +126,9 @@ def pair_refusal(oracle, base, peer, timeout):
 
 
 def run(base, oracle, model, repeat, timeout, only, peer):
+    if type(repeat) is not int or repeat < 1:
+        print("pair_accept: --repeat must be a positive integer", file=sys.stderr)
+        return 2
     refusal = pair_refusal(oracle, base, peer, timeout)
     if refusal is not None:
         print("pair_accept: " + refusal, file=sys.stderr)
@@ -129,15 +148,16 @@ def run(base, oracle, model, repeat, timeout, only, peer):
             reply = post(base, case["endpoint"], body, timeout)
             shas.append(token_sha(reply))
             texts.append(reply_text(reply, case["endpoint"]))
+        expected = case.get("token_sha")
         same = len(set(shas)) == 1 and len(set(texts)) == 1
-        if same and shas[0] == case["token_sha"]:
+        if same and isinstance(expected, str) and expected and shas[0] == expected:
             print("PASS {} token_sha={} ({} identical runs)".format(case["name"], shas[0], repeat))
         else:
             failures += 1
             if not same:
                 why = "the {} runs differ".format(repeat)
             else:
-                why = "token_sha {} != oracle {}".format(shas[0], case["token_sha"])
+                why = "token_sha {} != oracle {}".format(shas[0], expected)
             print("FAIL {} {} shas={}".format(case["name"], why, ",".join(str(s) for s in shas)))
     total = len(cases)
     print("pair_accept: {}/{} cases match the oracle on {}; {} did not".format(total - failures, total, base, failures))
@@ -145,9 +165,13 @@ def run(base, oracle, model, repeat, timeout, only, peer):
 
 
 def cached_tokens(reply):
-    usage = reply.get("usage") or {}
-    details = usage.get("prompt_tokens_details") or {}
-    value = details.get("cached_tokens")
+    if not isinstance(reply, dict):
+        return None
+    usage = reply.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("prompt_tokens_details")
+    value = details.get("cached_tokens") if isinstance(details, dict) else None
     return value if value is not None else usage.get("cached_tokens")
 
 
@@ -188,8 +212,8 @@ def cold(base, oracle, model, timeout, peer):
     second = post(base, case["endpoint"], second_body, timeout)
     cached = cached_tokens(second)
     print("cold: turn 1 prefill marked {}; turn 2 cached={}".format(used, cached))
-    if cached is None:
-        print("FAIL cold: the next turn reported no cached-token count")
+    if type(cached) is not int or cached < 0:
+        print("FAIL cold: the next turn reported no valid cached-token count")
         return 1
     if cached > 0:
         print("FAIL cold: the pair reused {} prompt tokens; a pair runs no prompt cache".format(cached))
@@ -212,12 +236,16 @@ def main():
             p.add_argument("--repeat", type=int, default=2)
             p.add_argument("--only", nargs="*", default=None)
     args = parser.parse_args()
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be finite and positive")
+    if args.command == "run" and args.repeat < 1:
+        parser.error("--repeat must be positive")
     oracle = load_oracle(args.oracle)
     try:
         if args.command == "run":
             return run(args.base_url, oracle, args.model, args.repeat, args.timeout, args.only, args.peer_url)
         return cold(args.base_url, oracle, args.model, args.timeout, args.peer_url)
-    except urllib.error.URLError as err:
+    except (urllib.error.URLError, http.client.HTTPException) as err:
         print("pair_accept: {} did not answer: {}".format(args.base_url, err), file=sys.stderr)
         return 2
 
