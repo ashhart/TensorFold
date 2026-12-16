@@ -21,6 +21,6 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_Q27_PATH_SHARE", .raw = "0", .n = 0 },
             .{ .name = "TF_Q27_PATH_SHARE", .raw = "8", .n = 8 },
             .{ .name = "TF_Q27_PATH_SHARE", .raw = "64", .n = 64 },
-        };
+        } ++ @import("environment_kv_sched_guard_valid.zig").cases(Case);
     };
 }
