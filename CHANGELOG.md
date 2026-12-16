@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: HotBP dual-plane expert plan and charge, opt-in
+
 - Reused the shared digest cache for DeepSeek V4.1 prepared pack identity (Fixes #8510). Thanks to @Haki0x.
 
 - threads: a run that fails before the agent loop settles as failed (#9659).
