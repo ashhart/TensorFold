@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: colour diff lines starting with --- or +++ as changes (#9132)
+
+- app: preserve later-page calendar selections on reload (#9131)
+
 - app: drop a cloud API key typed before choosing a local runtime (#9130)
 
 - web: return 502 when engine flag discovery times out (#9129)
