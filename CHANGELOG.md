@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
+
 - app: typeset a formula that follows a currency amount (#8933)
 
 - app: close the export panel on Escape (#8931)
