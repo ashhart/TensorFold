@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- bench: validate run options and bound suite JSON nesting
+
 - tools/bench_burst_test: guard SSE frame JSON depth, finite numbers, and fixture bounds
 
 - bench: validate run options and bound suite JSON nesting
