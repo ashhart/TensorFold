@@ -21,6 +21,7 @@ pub fn environment(a: Allocator, args: cli.Args) !?[]const u8 {
         if (std.mem.eql(u8, backend, "xpu")) flags.xpu = true;
         if (std.mem.eql(u8, backend, "cpu")) flags.cpu = true;
     }
+    if (@import("sys").kv_sched_guard.refusal(settings.rawText("TF_KV_SCHED_FUZZ_GUARD"))) |why| return why;
     return @import("sys").verify_sink.startup(a, settings.Process{}, flags);
 }
 

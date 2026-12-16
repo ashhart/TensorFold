@@ -230,6 +230,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_GLM_CONTEXT_CEILING` | GLM family context bound, not a Qwen path. |
 | qwen35 | `TF_GLM_RANK` | GLM distributed-rank configuration, not a Qwen path. |
 | qwen35 | `TF_GLM_WORLD` | GLM distributed-world configuration, not a Qwen path. |
+| qwen35 | `TF_KV_SCHED_FUZZ_GUARD` | Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse 1 by name until live serving is wired; the guard only checks the KV page pool's books and never changes KV bytes or tokens. |
 | qwen35 | `TF_LOAD_DIRECT` | Shared checkpoint I/O prefetch policy/performance setting, not a Qwen execution selector. |
 | qwen35 | `TF_MINIMAX_RANK` | MiniMax distributed-rank configuration, not a Qwen path. |
 | qwen35 | `TF_MINIMAX_WORLD` | MiniMax distributed-world configuration, not a Qwen path. |

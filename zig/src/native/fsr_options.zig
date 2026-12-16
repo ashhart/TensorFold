@@ -1,5 +1,6 @@
-//! Native Flash Next residency options at the Metal admission boundary.
+//! Native Flash Next residency options and startup gates at the Metal admission boundary.
 pub fn refuse(o: anytype, problem: *[]const u8) bool {
+    if (@import("sys").kv_sched_guard.refuse(problem)) return true;
     if (o.fsrRefusal("metal")) |why| {
         problem.* = why;
         return true;
