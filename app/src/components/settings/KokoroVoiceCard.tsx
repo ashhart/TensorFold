@@ -13,6 +13,7 @@ export function KokoroVoiceCard({ settings, onChange }: { settings: VoiceSetting
   const [removing, setRemoving] = useState(false)
   const [previewing, setPreviewing] = useState(false)
   const [notice, setNotice] = useState('')
+  const [checkFailed, setCheckFailed] = useState(false)
   const mounted = useRef(true)
   const installing = status?.state === 'downloading' || status?.state === 'verifying'
   const downloadBusy = !removing && (working || installing)
@@ -20,7 +21,7 @@ export function KokoroVoiceCard({ settings, onChange }: { settings: VoiceSetting
 
   useEffect(() => {
     mounted.current = true
-    void api.getKokoroStatus().then((next) => { if (mounted.current) setStatus(next) }).catch(() => { if (mounted.current) setNotice(tx("Could not check Kokoro. Reopen Voice settings to retry.")) })
+    void api.getKokoroStatus().then((next) => { if (mounted.current) setStatus(next) }).catch(() => { if (mounted.current) { setCheckFailed(true); setNotice(tx("Could not check Kokoro. Reopen Voice settings to retry.")) } })
     return () => { mounted.current = false; stopSpeaking() }
   }, [])
 
@@ -61,7 +62,7 @@ export function KokoroVoiceCard({ settings, onChange }: { settings: VoiceSetting
       </div>
       {status?.installed && <span className="shrink-0 rounded-full border border-line bg-card px-2 py-1 text-[12px] text-ink-2">{tx("Offline ready")}</span>}
     </div>
-    <div role="status" aria-live="polite" className="text-[13px] text-ink-2">{removing ? tx("Removing Kokoro...") : status?.message || tx("Checking Kokoro...")}</div>
+    <div role="status" aria-live="polite" className="text-[13px] text-ink-2">{removing ? tx("Removing Kokoro...") : status?.message || (checkFailed ? '' : tx("Checking Kokoro..."))}</div>
     {downloadBusy && <div className="space-y-1.5">
       <progress aria-label={tx("Kokoro model download")} value={status?.downloadedBytes || 0} max={status?.totalBytes || 92364770} className="h-2 w-full accent-[var(--accent)]" />
       <div className="flex justify-between gap-2 text-[12px] text-ink-2"><span>{status?.state === 'verifying' ? tx("Checking model integrity") : tx("Downloading model")}</span><span>{progress}%</span></div>
