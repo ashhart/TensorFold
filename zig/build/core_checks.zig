@@ -27,6 +27,34 @@ pub fn rowWidths(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
     b.step("tf-row-cutover", "Time the narrow and wide row kernels at 1 to 32 rows and print each width's cutover").dependOn(&b.addInstallArtifact(bench, .{}).step);
 }
 
+/// test-gguf-row-metal: FP32-metadata GGUF row projection on synthetic blocks, bit-equal strides, host refusals.
+pub fn ggufRow(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module, row_mod: *std.Build.Module, test_step: *std.Build.Step) void {
+    const gguf_row_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/gguf_row_projection.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const row_check = b.createModule(.{
+        .root_source_file = b.path("zig/tests/gguf_row_projection_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "gguf_row_projection", .module = gguf_row_mod },
+            .{ .name = "row_projection", .module = row_mod },
+        },
+    });
+    const metal_run = b.addRunArtifact(b.addTest(.{ .root_module = row_check }));
+    const unit_run = b.addRunArtifact(b.addTest(.{ .root_module = gguf_row_mod }));
+    const step = b.step("test-gguf-row-metal", "FP32-metadata GGUF row projection on Metal: all ten formats, strides, refusals");
+    step.dependOn(&metal_run.step);
+    step.dependOn(&unit_run.step);
+    test_step.dependOn(step);
+}
+
 /// tf-affine-ref: the prompt products (affine_mm, simd_qmm) against float64, every row's bits in every window.
 pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, engine: *std.Build.Module) void {
     const exe = b.addExecutable(.{ .name = "tf-affine-ref", .root_module = b.createModule(.{

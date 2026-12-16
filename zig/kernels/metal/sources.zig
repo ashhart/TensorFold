@@ -81,6 +81,7 @@ fn rowProjection(comptime text: []const u8) []const u8 {
     const helpers = inlined(text, "row_projection_helpers.metal", @embedFile("core/row_projection_helpers.metal"));
     return inlined(helpers, "row_projection_tail.metal", @embedFile("core/row_projection_tail.metal"));
 }
+pub const core_gguf_row_projection = inlined(@embedFile("core/gguf_row_projection.metal"), "row_projection_helpers.metal", @embedFile("core/row_projection_helpers.metal"));
 pub const core_binned_projection = @embedFile("core/binned_projection.metal");
 pub const core_tile_qmm = @embedFile("core/tile_qmm.metal") ++ @embedFile("core/tile_qmv.metal") ++
     @embedFile("core/tile_qmv_rows.metal");
