@@ -23,14 +23,16 @@ function candidate(label: string, host: string, port: number, now: number, via?:
   return { id: createHash('sha256').update(JSON.stringify([label, host, port])).digest('hex'), label, host, port, protocol: 1, expiresAt: now + TTL, trusted: false, ...(via ? { via } : {}) }
 }
 export function parseAvahiCandidates(output: string, now: number): ClusterDiscoveryCandidate[] {
-  const results: ClusterDiscoveryCandidate[] = []
+  const results: ClusterDiscoveryCandidate[] = [], seen = new Set<string>()
   for (const line of output.slice(0, 65_536).split(/\r?\n/)) {
     const fields = line.split(';')
     if (fields[0] !== '=' || fields[4] !== CLUSTER_BONJOUR_SERVICE || fields[5] !== 'local' || !/(?:^|[\s";])protocol=1(?:$|[\s";])/.test(fields.slice(9).join(';'))) continue
     // Escaped discovery names are deliberately omitted rather than interpreted as commands.
     if (fields[3].includes('\\')) continue
     const value = candidate(fields[3], fields[6], Number(fields[8]), now, /(?:^|[\s";])transport=ssh(?:$|[\s";])/.test(fields.slice(9).join(';')) ? 'ssh' : undefined)
-    if (value) results.push(value)
+    // Avahi prints one resolved line per interface and IP protocol; the cap counts machines, not lines.
+    if (!value || seen.has(value.id)) continue
+    seen.add(value.id); results.push(value)
     if (results.length === LIMIT) break
   }
   return results
