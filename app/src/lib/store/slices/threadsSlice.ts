@@ -103,7 +103,9 @@ export const threadsSlice: Slice = (set, get) => ({
     const remoteHostId = remoteHostIdForProject(get(), project)
     const requestedMemory = parseThreadMemoryPolicy(memoryPolicy)
     assertThreadMemoryTransport({ memoryPolicy: requestedMemory, incognito, orchestratorHostId: remoteHostId }, provider)
-    if (s && persistActiveModel) await get().saveSettings({ ...s, activeProviderId: providerId, activeProviderAccountId: accountId, activeModel: safeModel, defaultCwd: cwd, approvalMode }, { silent: true })
+    // The default folder is a local path: an SSH or Orchestrator launch's folder lives on another machine.
+    const defaultCwd = (remoteHostId || workspace?.kind === 'ssh') ? s?.defaultCwd ?? null : cwd
+    if (s && persistActiveModel) await get().saveSettings({ ...s, activeProviderId: providerId, activeProviderAccountId: accountId, activeModel: safeModel, defaultCwd, approvalMode }, { silent: true })
     const { thread: t } = await createThreadForProject(get, cwd, 'task', projectId, incognito)
     if (!remoteHostId) await api.configureThread(t.id, providerId, safeModel, accountId)
     if (!remoteHostId) {
