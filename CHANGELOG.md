@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: skip release versions with oversized numeric components
+
 - tools/bench_cache_fanout: guard reply shapes, overflow-safe medians, token counts, and CLI inputs
 
 - tools/bench/mtp2485/bench_openai_ordered: guard JSON depth, numeric types, URLs, and atomic writes
