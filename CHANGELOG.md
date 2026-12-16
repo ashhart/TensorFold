@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: drop the -MTP tag from a model's display name.
+
 - App: stop a reset rate-limit window from degrading its node card.
 
 - App: draw the seven icons components ask for but the set lacks.
