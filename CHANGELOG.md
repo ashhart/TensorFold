@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the SSH folder field (#8874)
+
 
 
 
