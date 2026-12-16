@@ -100,7 +100,8 @@ pub const Plan = struct {
         try p.runs.append(a, .{ .file = file, .first = 0, .end = header_bytes, .units = .{ unit0, unit0 } });
         const offs = try a.alloc([2]u64, units.len);
         for (units, offs, 0..) |u, *o, i| {
-            if (u.off < header_bytes or u.off + u.len > t.size) return error.BadExlr8Offset;
+            if (u.len == 0 or u.len > max_run) return error.BadExlr8Offset;
+            if (u.off < header_bytes or u.off > t.size or u.len > t.size - u.off) return error.BadExlr8Offset;
             if (i > 0 and u.off < units[i - 1].off + units[i - 1].len) return error.BadExlr8Offset;
             o.* = .{ u.off, u.len };
             p.expert_bytes += u.len;
@@ -200,6 +201,10 @@ const Scan = struct {
                 s.bad[i] = true;
                 continue;
             };
+            if (r.end < r.first or r.end - r.first > buf.len) {
+                s.bad[i] = true;
+                continue;
+            }
             const bytes = buf[0..@intCast(r.end - r.first)];
             const n = h.readPositionalAll(s.io, bytes, r.first) catch 0;
             s.bad[i] = n != bytes.len or !checkRun(s.p, r, bytes);
@@ -242,4 +247,25 @@ test "a width file's header run is refetched when its length word or its tensor 
         @memcpy(bytes[8 + meta.len ..][0..entry.len], entry);
         try std.testing.expect(!headerOk(t, &bytes));
     }
+}
+
+test "exlr8 plan refuses zero-length or oversized unit runs while accepting max_run" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const target: Target = .{ .rel = "experts/exlr8-layer-000.k4.safetensors", .size = header_bytes + max_run + 256, .layer = 0, .k = 4 };
+
+    var p_over: Plan = .{};
+    var over = [_]exlr8.experts.Entry{.{ .off = header_bytes, .len = max_run + 128, .chan = &.{}, .block = &.{}, .checksum = 0 }};
+    try std.testing.expectError(error.BadExlr8Offset, p_over.add(a, target, &over));
+
+    var p_zero: Plan = .{};
+    var zero = [_]exlr8.experts.Entry{.{ .off = header_bytes, .len = 0, .chan = &.{}, .block = &.{}, .checksum = 0 }};
+    try std.testing.expectError(error.BadExlr8Offset, p_zero.add(a, target, &zero));
+
+    var p_ok: Plan = .{};
+    var exact = [_]exlr8.experts.Entry{.{ .off = header_bytes, .len = max_run, .chan = &.{}, .block = &.{}, .checksum = 0 }};
+    try p_ok.add(a, target, &exact);
+    try std.testing.expectEqual(max_run, p_ok.expert_bytes);
+    try std.testing.expectEqual(@as(usize, 2), p_ok.runs.items.len);
 }
