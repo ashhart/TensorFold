@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Normalized split CRLF delimiters across chunk boundaries in remote SSE parsing.
+
 - Stopped active desktop audio playback cleanly when starting browser speech synthesis.
 
 - Prevented desktop remote pairing from reporting success when session token storage fails.
