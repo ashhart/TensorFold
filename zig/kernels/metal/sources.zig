@@ -229,7 +229,7 @@ pub const glm_attn = @embedFile("glm_attn.metal");
 /// A window's rows' dense-attention softmaxes in one launch, appended to ops/softmax.metal (tf_softmax_row).
 pub const glm_softmax_rows = @embedFile("glm_softmax_rows.metal");
 /// GLM-5.3-Flash's image tower: the prefill GEMM template's projections and attention products, then its own steps.
-pub const glm_vision = vision_glue ++ @embedFile("glm_vision.metal");
+pub const glm_vision = vision_head_glue ++ @embedFile("glm_vision.metal");
 /// The Qwen-VL image tower (core/qwen_vl): the prefill GEMM template's products, then its own steps.
 pub const core_qwen_vision = vision_glue ++ @embedFile("core/qwen_vision.metal");
 /// Qwen-Image-2.1's transformer: the prefill attention template, then its own steps (projections: core_qwen_vision).
