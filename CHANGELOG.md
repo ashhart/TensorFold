@@ -14,10 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- web: answer 502 when a fleet peer's living answer is not an
-
-- tools: guard quality_receipt math against overflow, NaN, and
-
 - electron: treat calendar DTEND as exclusive when filtering a
 
 - tools: harden cuda_round_attribution JSON, type, and header
