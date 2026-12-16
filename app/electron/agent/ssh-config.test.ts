@@ -121,4 +121,41 @@ const cyclic: SshIncludeResolver = {
 const cyclicExpanded = expandSshConfigIncludes('Include /h/.ssh/loop\n', cyclic)
 assert.ok(cyclicExpanded.length >= 0) // did not stack-overflow
 
+// --- inline comments end the line, never become aliases or connection arguments ---
+assert.deepEqual(tokenizeSshConfigLine('Port 2222 # alternate'), ['Port', '2222'])
+assert.deepEqual(tokenizeSshConfigLine('Port=2222 # alternate'), ['Port', '2222'])
+assert.deepEqual(tokenizeSshConfigLine('Port 2222 #alternate'), ['Port', '2222'])
+const COMMENTED = `
+Host fixture # primary
+  HostName fixture.example.test # address
+  User fixture-user # account
+  Port 2222 # alternate
+`
+assert.deepEqual(listSshConfigHosts(COMMENTED), ['fixture'])
+const commented = resolveSshHostSettings(COMMENTED, 'fixture')
+assert.equal(commented.hostName, 'fixture.example.test')
+assert.equal(commented.user, 'fixture-user')
+assert.equal(commented.port, 2222)
+assert.ok(Object.values(commented.values).every((value) => !value.includes('#')), 'no comment suffix remains')
+assert.deepEqual(
+  resolveSshHostSettings('Host fixture\n  IdentityFile "/workspace/identity#fixture" # note\n', 'fixture').identityFiles,
+  ['/workspace/identity#fixture'],
+)
+assert.deepEqual(
+  resolveSshHostSettings('Host fixture\n  IdentityFile /workspace/identity#fixture\n', 'fixture').identityFiles,
+  ['/workspace/identity#fixture'],
+)
+assert.deepEqual(tokenizeSshConfigLine('User "#fixture"'), ['User', '#fixture'])
+assert.deepEqual(tokenizeSshConfigLine('User a#b # note'), ['User', 'a#b'])
+const requested: string[] = []
+const commentResolver: SshIncludeResolver = {
+  homeDir: '/workspace',
+  baseDir: '/workspace/.ssh',
+  resolve: (pattern) => { requested.push(pattern); return pattern === 'fixture.conf' ? ['fixture.conf'] : [] },
+  read: (path) => (path === 'fixture.conf' ? 'Host included\n  HostName included.example.test\n' : null),
+}
+const includeExpanded = expandSshConfigIncludes('Include fixture.conf # note\n', commentResolver)
+assert.deepEqual(requested, ['fixture.conf'])
+assert.deepEqual(listSshConfigHosts(includeExpanded), ['included'])
+
 console.log('ssh-config tests passed')
