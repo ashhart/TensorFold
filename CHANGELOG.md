@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Aligned Vulkan Ergo RoPE64 shader quadrant conversion with host behavior outside u32.
+
 - Validated image embedding rows against placeholder token counts in MLX engine prefill.
 
 - Added explicit empty prompt validation in MLX engine wave prefill.
