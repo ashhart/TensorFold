@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): refuse a stream wave with no shared prefix and an empty delta (#8915)
+
 - app: pair replacement diff blocks by line position (#8913)
 
 - fix(mlx_tf): refuse tf-rewind --gen 0 before sizing the token buffer (#8912)
