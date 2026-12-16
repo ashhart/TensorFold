@@ -292,7 +292,8 @@ def read_optimization_ledger(root):
     fam_backend = {}
     for m in re.finditer(r"(\S+)\s+`([a-z0-9_]+)`\s*\(([^)]*)\)", text):
         code, canonical, btxt = m.group(1), m.group(2), m.group(3)
-        backends = [BACKEND_LETTERS[c] for c in re.findall(r"[CMHX]", btxt) if c in BACKEND_LETTERS]
+        found = re.findall(r"(?<![\w-])(CUDA|[CMHX])(?![\w-])", btxt)  # not the M of MoE or LFM2-VL
+        backends = list(dict.fromkeys(BACKEND_LETTERS[c[0]] for c in found))
         fam_backend[code] = (canonical, backends)
 
     lines = text.splitlines()
