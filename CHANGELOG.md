@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop context preview so switching projects clears prior memory entries and rejects stale reloads.
+
 - Fixed desktop conversation search keyboard navigation to ignore IME composition events.
 
 - Fixed desktop project skills trust controls to serialize mutations across awaited recovery reads.
