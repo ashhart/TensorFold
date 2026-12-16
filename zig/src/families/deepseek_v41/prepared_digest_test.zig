@@ -259,10 +259,17 @@ pub fn invalidate(comptime packDigestWithCache: anytype, comptime ShardReader: t
     try std.testing.expectEqual(@as(u64, 0), bytes);
     try std.testing.expectEqualSlices(u8, &changed_oracle, &warm_changed);
     var restored_byte = [1]u8{original_byte[0]};
-    try handle.writePositionalAll(io, &restored_byte, last);
-    try handle.setTimestamps(io, .{ .access_timestamp = .unchanged, .modify_timestamp = .{ .new = stat.mtime } });
+    var restored_key = new_key;
+    const restore_deadline: i96 = Io.Clock.awake.now(io).toNanoseconds() + 3 * std.time.ns_per_s;
+    while (true) {
+        try handle.writePositionalAll(io, &restored_byte, last);
+        try handle.setTimestamps(io, .{ .access_timestamp = .unchanged, .modify_timestamp = .{ .new = stat.mtime } });
+        restored_key = try digests.Key.of(handle, io);
+        if (restored_key.ctime != new_key.ctime) break;
+        if (Io.Clock.awake.now(io).toNanoseconds() >= restore_deadline) return error.CtimeDidNotAdvance;
+        try Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
     f.images[0][f.images[0].len - 1] = original_byte[0];
-    const restored_key = try digests.Key.of(handle, io);
     try std.testing.expect(restored_key.ctime != new_key.ctime);
     calls = 0;
     bytes = 0;
