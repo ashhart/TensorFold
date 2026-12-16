@@ -42,13 +42,17 @@ pub const VisionConfig = struct {
         if (!std.math.isFinite(self.layer_norm_eps) or self.layer_norm_eps < 0.0) return false;
         if (std.math.cast(u32, self.patch_size) == null) return false;
         const p2 = std.math.mul(usize, self.patch_size, self.patch_size) catch return false;
-        _ = std.math.mul(usize, 3, p2) catch return false;
+        const patch_rgb = std.math.mul(usize, 3, p2) catch return false;
 
         return switch (self.kind) {
             .qwen35_vl => blk: {
                 if (self.temporal_patch_size == 0 or self.spatial_merge_size == 0) break :blk false;
                 const factor = std.math.mul(usize, self.patch_size, self.spatial_merge_size) catch break :blk false;
                 if (std.math.cast(u32, factor) == null) break :blk false;
+                _ = std.math.mul(usize, patch_rgb, self.temporal_patch_size) catch break :blk false;
+                const ms2 = std.math.mul(usize, self.spatial_merge_size, self.spatial_merge_size) catch break :blk false;
+                const merged = std.math.mul(usize, self.hidden_size, ms2) catch break :blk false;
+                _ = std.math.mul(usize, merged, @sizeOf(u16)) catch break :blk false;
                 const side = exactSquareRoot(self.num_position_embeddings) orelse break :blk false;
                 break :blk side > 0;
             },
@@ -331,4 +335,41 @@ test "vision config: every head partitions the hidden width" {
         const cfg = (try VisionConfig.load(a, dir)).?;
         try std.testing.expectEqual(@as(usize, 8), cfg.headDim());
     }
+}
+
+test "vision config: refuses Qwen patch_k and merged_dim overflow geometries" {
+    const merger_overflow = VisionConfig{
+        .kind = .qwen35_vl,
+        .hidden_size = 24,
+        .num_heads = 3,
+        .patch_size = 1,
+        .spatial_merge_size = 4_000_000_000,
+    };
+    try std.testing.expect(!merger_overflow.hasValidGeometry());
+
+    const patch_overflow = VisionConfig{
+        .kind = .qwen35_vl,
+        .patch_size = 16,
+        .temporal_patch_size = 40_000_000_000_000_000,
+    };
+    try std.testing.expect(!patch_overflow.hasValidGeometry());
+
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    const rejected = [_][]const u8{
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"patch_size\":1,\"spatial_merge_size\":4000000000,\"hidden_size\":24,\"num_heads\":3}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"patch_size\":16,\"temporal_patch_size\":40000000000000000}}",
+    };
+    for (rejected) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expect((try VisionConfig.load(a, dir)) == null);
+    }
+
+    const qwen_ok = VisionConfig{ .kind = .qwen35_vl };
+    try std.testing.expect(qwen_ok.hasValidGeometry());
 }
