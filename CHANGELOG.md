@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: a project whose provider is gone runs on the fallback's account.
+
 - app: end a Preview URL at CJK punctuation, keeping URL data.
 
 - tickets: a passing node:test run is not judged failed by its summary.
