@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- observer hooks: keep emoji whole when a payload string is cut
+
 
 
 - fix(vulkan_tf): stop Qwen4 chat at added-only <|im_end|>
