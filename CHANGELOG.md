@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Core execution graph IR contract:** Add dormant graph IR, full-payload cache digest, and exact multi-row/head interpreter with host tests.
+
 - **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
 
 - **Exactness-gated recipe selector:** Add `core/tune_select.zig` per-device recipe selection contract with exhaustive verification tests.
