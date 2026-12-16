@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
+
 - Fixed desktop tray menu to reflect live engine availability accurately.
 
 - Fixed desktop SSH workspace key normalization to handle trailing slashes consistently.
