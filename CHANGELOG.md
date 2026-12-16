@@ -3404,7 +3404,7 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 
 - Clef-2 BF16 on a single DGX Spark accepts inline images and videos at `/v1/systemone` when started with `--vision`.
 
-- Metal serves single-lane Clef-2 BF16 decisions at `/v1/systemone`, including images and video with `--vision`.
+- Metal serves single-lane Clef-2 BF16 decisions at `/v1/systemone`, including images and video with `--vision` (#8630).
 
 ## 1.4.4
 
