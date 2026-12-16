@@ -18,20 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
 
-- Fixed desktop cluster plan peer proof validation to enforce strict verification.
-
-
-
-- Fixed desktop new-project modal so late git-init results only update the currently selected folder.
-
-- Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
-
-- Fixed desktop fanout winner selection when the winning branch is already committed locally.
-
-- Fixed desktop safe-segment validator to accept benign filenames containing internal dots while blocking traversal.
-
-- Fixed desktop board generation so resolving an earlier request does not overwrite newer idea input.
-
 - Fixed vulkan_tf Ergo weight loader to enforce embedding row and count validation on the raw FP32 bypass.
 
 - Fixed vulkan_tf TFQ shard loader to reject unaligned row-block metadata before GPU upload.
