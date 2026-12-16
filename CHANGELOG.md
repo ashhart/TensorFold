@@ -24,8 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
 
-- app: stop Controller capture after its prompt is cancelled (#8751)
-
 - vulkan_tf: guard SPIR-V word count overflow and OOM atomicity (#8743)
 
 - vulkan_tf: cap partial KV prefix match and prefer exact ties (#8742)
@@ -35,8 +33,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - mlx_tf: validate block size in rowScale before scale ceiling check (#8739)
 
 - mlx_tf: reject zero-length and overflowing ConstPages reservations (#8738)
-
-- fix(vulkan_tf): refuse sliding windows wider than u32 on sliding layers (#8737)
 
 - fix(vulkan_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8736)
 
