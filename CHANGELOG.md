@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: show calendar event times in outbound approval previews.
+
 
 
 - sandbox: keep every name of a shared system directory on Linux.
