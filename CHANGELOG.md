@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/draft_vocab: refuse a --size larger than the vocabulary
+
 - web: offer the stable release to users running its prerelease
 
 - web: use only the selected engine key for tool evaluation
