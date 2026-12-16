@@ -221,7 +221,9 @@ The [Clef-2 BF16 decision benchmark](receipts/clef2-gb10/README.md#cuda-bf16-dec
 covers the CUDA Qwen4 MoE readout with stacked experts kept in checkpoint order. Ordinary generation
 continues to use its existing packed layout. Its attention chunks launch only the positions with keys left, the
 mixer RMS runs a warp per item, and the host tables are prefaulted after binding, all bit for bit
-([receipt](receipts/clef2-gb10/README.md#exact-attention-chunks-warp-mixer-rms-and-resident-host-tables)).
+([receipt](receipts/clef2-gb10/README.md#exact-attention-chunks-warp-mixer-rms-and-resident-host-tables)). The residual inject now runs inside the next mix's
+normalization, and a decision's slot lease skips zeroing the state it never reads, both bit for bit
+([receipt](receipts/clef2-gb10/README.md#inject-folded-into-the-next-mix-and-decision-slots-leased-without-zeroing)).
 
 | Optimization | q27 | lfm2 | llama | step5 |
 | --- | --- | --- | --- | --- |
