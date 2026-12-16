@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: withhold total GPU power when a card has no reading
+
 - web: use only the selected engine key for tool evaluation
 
 - web: retain client latency when the engine reports null
