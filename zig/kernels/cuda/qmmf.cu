@@ -343,6 +343,40 @@ MODE_PROMPT_ALL(BF16)
 #undef MODE_PROMPT_ALL
 #undef MODE_PROMPT
 
+// ERNIE stages two packed slabs of FP8G weights and their fp32 scales with one barrier per stage.
+template <bool Fused>
+struct ErnieBulkTile : Tile<FP8G, 128, 128, 2, 4, 3> {
+    static constexpr int BARRIERS = 128;
+    static constexpr int READY = 3 * STAGE + (Fused ? 24 * THREADS * 4 : 0);
+    static constexpr int SMEM = READY + BARRIERS;
+    static_assert(W == 8192 && S == 512 && READY == (Fused ? 99840 : 75264));
+};
+
+template <bool Wide, bool Fused>
+__global__ void __launch_bounds__(256) ernie_bulk(
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs,
+        float scale, void* __restrict__ out, float* __restrict__ part, int M, int N, int K, int SK, int npad, int ldx,
+        int group) {
+    constexpr int MODE = FP8G, BM = 128, BN = 128, WM = 2, WN = 4, STAGES = 3;
+    constexpr bool F32 = Wide, CLUSTER = false, FUSE = Fused;
+    using CopyTile = ErnieBulkTile<Fused>;
+    qmm_frag::grid_launch();
+#define TF_QMMF_WFIRST
+#define TF_QMMF_ERNIE_BULK
+#include "qmmf_body.cuh"
+#undef TF_QMMF_ERNIE_BULK
+#undef TF_QMMF_WFIRST
+}
+
+#define ERNIE_BULK(WIDE, FUSED) \
+    template __global__ void ernie_bulk<WIDE, FUSED>( \
+        const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, \
+        void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+ERNIE_BULK(false, false)
+ERNIE_BULK(false, true)
+ERNIE_BULK(true, true)
+#undef ERNIE_BULK
+
 // Unsplit K32 needs no inter-slice partial buffer or bulk-copy barrier storage.
 struct PromptK32Tile {
     static constexpr int THREADS = 256, MT = 4, NT = 4;
