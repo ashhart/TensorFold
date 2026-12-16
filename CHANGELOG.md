@@ -12,12 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- Added standalone certified symmetric INT8 QSA contract module and host tests.
-
-- Added opt-in lossless host vision embedding LRU cache foundation.
-
-
-
 - app: leave reservation notes out of room ticket evidence counts (#8976)
 
 - app: keep "all" out of grouped final-gate block targets (#8975)
