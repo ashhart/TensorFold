@@ -30,16 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop usage token formatter to roll over K/M unit boundaries cleanly after rounding.
 
-- Fixed desktop memory source validation to accept safe filenames containing double dots.
-
-- Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
-
-- Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
-
-
-
-
-
 - Fixed desktop OMP RPC client to immediately close when given an already-aborted signal and prevent late stdout from rearming its silence timer.
 
 - Fixed desktop workspace Git status parser to decode C-quoted paths.
