@@ -26,6 +26,21 @@ def failed(index, arrival, error):
             "ttft_ms": None, "tpot_ms": None, "e2e_ms": None, "dispatch_lag_ms": None}
 
 
+def _tpot_ms(first, last, tokens):
+    if type(tokens) is not int or tokens <= 0 or first is None or last is None:
+        return None
+    if tokens == 1:
+        return 0.0
+    span = last - first
+    if not math.isfinite(span) or span <= 0.0:
+        return None
+    try:
+        value = (span * 1000.0) / (tokens - 1)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
 def request(client, index, item, arrival, started):
     sent = time.perf_counter()
     row = failed(index, arrival, None)
@@ -36,7 +51,9 @@ def request(client, index, item, arrival, started):
         value = loads(raw)
         if not isinstance(value, dict):
             raise ValueError("stream event must be an object")
-        choices = value.get("choices", [])
+        choices = value.get("choices")
+        if choices is None:
+            choices = []
         if not isinstance(choices, list) or len(choices) > 1:
             raise ValueError("one-choice requests allow at most one choice per event")
         for choice in choices:
@@ -65,7 +82,10 @@ def request(client, index, item, arrival, started):
         elif collector.end != "done":
             row["error"] = "stream_" + (collector.end or "incomplete")
         receipt = collector.receipt()
-        observed = collector.evidence.finish(collector.usage, collector.runtime, collector.end == "done")
+        if row["error"] is None and receipt["choices"] != 1:
+            row["error"] = "unverified_choice_count"
+        complete = row["error"] is None and collector.end == "done"
+        observed = collector.evidence.finish(collector.usage, collector.runtime, complete)
         row.update(observed, completion=receipt["completion"],
                    finish_reasons=redact_payload(receipt["finish_reasons"], client.key),
                    completed_s=completed - started, e2e_ms=(completed - started - arrival) * 1000)
@@ -73,13 +93,8 @@ def request(client, index, item, arrival, started):
         if first is not None:
             row["ttft_ms"] = (sent - started - arrival + first) * 1000
             row["request_ttft_ms"] = first * 1000
-        tokens = observed["tokens"]
-        if type(tokens) is int and tokens > 0 and first is not None and last is not None:
-            row["tpot_ms"] = (last - first) * 1000 / (tokens - 1) if tokens > 1 and last > first else \
-                0.0 if tokens == 1 else None
+        row["tpot_ms"] = _tpot_ms(first, last, observed["tokens"])
         row["timing_basis"] = "semantic_event_arrivals_and_reported_token_count"
-        if receipt["choices"] != 1:
-            row["error"] = "unverified_choice_count"
     except Exception as exc:
         row.update(error=type(exc).__name__, complete=False, completed_s=time.perf_counter() - started)
     return row
@@ -87,7 +102,7 @@ def request(client, index, item, arrival, started):
 
 def run(client, plan, offsets, concurrency, stop=None):
     """Offer every arrival on its scheduled clock; include dispatch lag and drain time in the receipt."""
-    if not 1 <= concurrency <= 64:
+    if type(concurrency) is not int or not 1 <= concurrency <= 64:
         raise ValueError("concurrency must be 1..64")
     stop = stop or threading.Event()
     slots = threading.BoundedSemaphore(concurrency)
