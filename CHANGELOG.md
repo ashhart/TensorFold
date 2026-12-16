@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(app): validate deep ticket dependency graphs without recursion.
+
 - fix(app): retain Hub failure categories through serialized error wrappers.
 
 - fix(app): preserve automatic context limits on partial settings saves.
