@@ -28,7 +28,7 @@ fn exec(x: Ctx, argv: []const []const u8) !void {
 }
 
 /// The source compiled as its loader does at run time (MLX's language unless given), in a metallib named by its hash.
-fn library(x: Ctx, source: []const u8, language: ?[2]u32, math_functions: @import("metal_launch_helpers.zig").MathFunctions) ![]const u8 {
+fn library(x: Ctx, source: []const u8, language: ?[2]u32, precise: bool) ![]const u8 {
     const flag = if (language) |v| try std.fmt.allocPrint(x.a, "-std=metal{d}.{d}", .{ v[0], v[1] }) else std_flag();
     const fp32_flag = switch (math_functions) {
         .fast => "-fmetal-math-fp32-functions=fast",
@@ -36,15 +36,15 @@ fn library(x: Ctx, source: []const u8, language: ?[2]u32, math_functions: @impor
     };
     var h = std.hash.Wyhash.init(0);
     h.update(source);
-    h.update(flag);
-    h.update(fp32_flag);
+    if (precise) h.update("precise");
+    if (language != null) h.update(flag);
     const stem = try std.fmt.allocPrint(x.a, "{s}/src_{x}", .{ x.dir, h.final() });
     const lib = try std.fmt.allocPrint(x.a, "{s}.metallib", .{stem});
     if (std.Io.Dir.cwd().access(x.io, lib, .{})) |_| return lib else |_| {}
     const src = try std.fmt.allocPrint(x.a, "{s}.metal", .{stem});
     const air = try std.fmt.allocPrint(x.a, "{s}.air", .{stem});
     try std.Io.Dir.cwd().writeFile(x.io, .{ .sub_path = src, .data = source });
-    try exec(x, &.{ "xcrun", "-sdk", "macosx", "metal", flag, "-fmetal-math-mode=safe", fp32_flag, "-c", src, "-o", air });
+    try exec(x, &.{ "xcrun", "-sdk", "macosx", "metal", flag, "-fmetal-math-mode=safe", if (precise) "-fmetal-math-fp32-functions=precise" else "-fmetal-math-fp32-functions=fast", "-c", src, "-o", air });
     try exec(x, &.{ "xcrun", "-sdk", "macosx", "metallib", air, "-o", lib });
     return lib;
 }
@@ -146,7 +146,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, list: []const limi
         }
         const safe = d.adapts or d.reserved >= d.threads or (!d.offline and d.threads <= 256);
         const got = blk: {
-            const lib = library(x, l.pre_m5, l.language, l.math_functions) catch |err| break :blk err;
+            const lib = library(x, l.pre_m5, l.language, l.precise) catch |err| break :blk err;
             const m1 = familyLimit(x, lib, l.function, &m1_archs, d.reserved) catch |err| break :blk err;
             const m2 = familyLimit(x, lib, l.function, &m2_archs, d.reserved) catch |err| break :blk err;
             break :blk [2]u32{ m1, m2 };
