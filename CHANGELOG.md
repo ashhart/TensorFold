@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop remote static server to validate canonical parent directories against the canonical renderer root.
+
 - Fixed desktop connector action previews to preserve omitted recipient counts within the 200-character budget.
 
 - Fixed desktop address guard so public DNS hostnames starting with hex prefixes are not misclassified as IPv6 literals.
