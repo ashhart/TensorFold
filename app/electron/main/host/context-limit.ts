@@ -40,14 +40,15 @@ function isLocalProvider(provider: Provider): boolean {
   return /(^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$))/.test(provider.baseUrl)
 }
 
-function inferredLocalContextTrigger(model: string | null): number {
+// A size in the model's name caps the trigger; with none, the local limit setting is the safety net.
+function inferredLocalContextTrigger(model: string | null): number | null {
   const m = (model ?? '').toLowerCase()
   if (/\b(4k|4096)\b/.test(m)) return 3_000
   if (/\b(8k|8192)\b/.test(m)) return 6_000
   if (/\b(16k|16384)\b/.test(m)) return 12_000
   if (/\b(32k|32768)\b/.test(m)) return 24_000
   if (/\b(64k|65536)\b/.test(m)) return 48_000
-  return 24_000
+  return null
 }
 
 export interface ContextLimitInputs {
@@ -100,7 +101,9 @@ export function computeContextLimit(provider: Provider, model: string | null, in
   }
 
   const localLimit = inputs.localLimit || DEFAULT_HOSTED_LOCAL_LIMIT
-  const candidates = [cloudLimit, localLimit, inferredLocalContextTrigger(model)]
+  const candidates = [cloudLimit, localLimit]
+  const nameTrigger = inferredLocalContextTrigger(model)
+  if (nameTrigger != null) candidates.push(nameTrigger)
   if (modelTrigger != null) candidates.push(modelTrigger)
   return Math.min(...candidates)
 }
