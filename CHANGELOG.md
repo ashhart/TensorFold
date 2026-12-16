@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: decode base64 data URIs with or without padding (#9629).
+
 - **GLM CUDA warm-turn handling fix (Fixes #6628):** Fixes GLM CUDA warm-turn snapshot/cache reuse with host snapshot regression coverage.
 
 - Flash Next CUDA: drain the stream before freeing held window-graph executables on eviction, topology refresh, and failed first launch.
