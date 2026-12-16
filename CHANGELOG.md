@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cli: reject invalid ports and unreadable token text before startup
+
 - bench: validate memory readings and bound telemetry JSON
 
 - bench: validate tokenization metadata before building prompts
