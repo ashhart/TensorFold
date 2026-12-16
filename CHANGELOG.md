@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse a fleet address whose port is not a port (#8889)
+
 - main: refuse a restore that overfills managed attachments (#8879)
 
 
