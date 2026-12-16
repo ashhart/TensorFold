@@ -48,12 +48,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - incidents: delete incidents on the host, not only in the list (#8767)
 
-- document-library: skip dot-files in folder scans (#8781)
-
-- project skills: keep a revoke made while a trust rescans (#8779)
-
-- remote control: keep Google-local chats out of the doctor count (#8778)
-
 - app: stop Markdown delimiters from joining local preview URLs (#8788)
 
 - app: search finds a boundary match that overlaps a rejected infix (#8760)
@@ -75,8 +69,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: let an IME composition keep Escape inside a dialog (#8752)
 
 - app: stop Controller capture after its prompt is cancelled (#8751)
-
-- rooms: report a refused room merge as an error, not a conflict (#8780)
 
 - app: a tool array argument sent as JSON text is decoded, not wrapped (#8763)
 
