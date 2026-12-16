@@ -32,12 +32,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: ignore IME-settling keys in the command palette query (#8869)
 
-- fix(vulkan_tf): refuse tap layers the target cannot capture (#8868)
-
-- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
-
-
-
 - web: write small energy costs as decimals in Bench reports (#8891)
 
 - fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
