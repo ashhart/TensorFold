@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): reject commitGenerated when live prefix state is empty (#8947)
+
 - shared: bound search highlights after ordering matches by position (#8938)
 
 - shared: refuse model profile saves that exceed storage capacity (#8937)
