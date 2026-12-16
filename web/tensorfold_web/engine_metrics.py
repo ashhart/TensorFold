@@ -50,14 +50,28 @@ class Health:
     generation: int | None = None              # the engine target it was read under (Engine.target)
 
     def to_dict(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if k != "generation"}
+        def clean(value):
+            if isinstance(value, float) and not math.isfinite(value):
+                return None
+            if isinstance(value, dict):
+                return {k: clean(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [clean(v) for v in value]
+            return value
+
+        return clean({k: v for k, v in asdict(self).items() if k != "generation"})
 
 
 def _num(body: dict, *keys: str) -> float | None:
     for k in keys:
         v = body.get(k)
         if isinstance(v, (int, float)) and not isinstance(v, bool):
-            return float(v)
+            try:
+                value = float(v)
+            except OverflowError:
+                continue
+            if math.isfinite(value):
+                return value
     return None
 
 
@@ -69,7 +83,7 @@ def parse_health(body: dict) -> Health:
         return Health(ok=False, status="error", raw=body, error=f"engine reports status {status!r}")
     live = body.get("live") if isinstance(body.get("live"), dict) else None
     ctx = _num(body, "context_length", "max_model_len")
-    counters = {k: float(body[k]) for k in COUNTERS if isinstance(body.get(k), (int, float))} or None
+    counters = {k: value for k in COUNTERS if (value := _num(body, k)) is not None} or None
     return Health(ok=True, status="starting" if body.get("warming") else "running", model=body.get("model"),
                   model_ids=body.get("model_ids"), warming=bool(body.get("warming")),
                   connections=int(_num(live or {}, "connections") or _num(body, "requests_running") or 0),
@@ -133,7 +147,7 @@ def streams_of(body: dict) -> dict[str, int] | None:
     if not st:
         return None
     pick = {"decoding": ("decoding",), "prefilling": ("prefilling", "filling"), "paused": ("paused",)}
-    out = {k: int(next((st[n] for n in names if isinstance(st.get(n), (int, float))), 0)) for k, names in pick.items()}
+    out = {k: int(_num(st, *names) or 0) for k, names in pick.items()}
     return out
 
 
