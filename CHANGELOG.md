@@ -18,12 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: llama.cpp and Gemini context overflows compact instead of failing (#8939)
 
-- app: close the export panel on Escape (#8931)
-
-- app: keep typed spaces in provider tool binary paths (#8930)
-
-
-
 - Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
 
 - app: clear benchmark loading when an action supersedes a refresh (#8929)
