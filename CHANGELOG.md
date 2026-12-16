@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ssh: keep a disconnect made while a host is still connecting (#8765)
+
 - fix(vulkan_tf): check attention and short-conv bias lengths before loading (#8773)
 
 - fix(mlx_tf): require vision biases to hold the length the encoder reads (#8772)
