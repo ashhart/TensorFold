@@ -201,6 +201,7 @@ export function createRoomTools(ctx: WorkspaceRuntimeIpcDeps, runtimeScope: Room
       // counts against the worker budget, and keeps the final gate open).
       const prevAssignee = tk.assignee
       const prevStatus = tk.status
+      const prevEvidence = tk.evidence
       runtimeScope.workerStarts++
       // Only a BUILD-phase start takes ownership of the ticket. A review-phase start must NOT
       // overwrite the builder's assignee with the reviewer — doing so erases the builder's claim and
@@ -257,6 +258,7 @@ export function createRoomTools(ctx: WorkspaceRuntimeIpcDeps, runtimeScope: Room
         tk.runState = null
         tk.status = prevStatus
         tk.assignee = prevAssignee
+        tk.evidence = prevEvidence
         tk.updatedAt = Date.now()
         persistTickets(); emitTicket(tk)
         runtimeScope.touchSupervisor({ phase: { phase, status: 'failed', ticketId: tk.id, ticketTitle: tk.title, seat, paths: declaredPaths, summary: `Worker launch failed: ${launchError?.message ?? launchError}` } })
