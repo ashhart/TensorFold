@@ -184,7 +184,11 @@ Make the SMALLEST change that implements the mitigation; do no unrelated work. A
           if (!mm) return
           const fin = deps.getMission(started.id)
           if (fin.status === 'completed') { mm.status = 'applied'; cur.timeline.push({ id: newIncidentEventId(), kind: 'mitigation', text: `Mitigation applied via mission ${started.id}.`, at: Date.now(), source: 'agent' }) }
-          else { cur.timeline.push({ id: newIncidentEventId(), kind: 'mitigation', text: `Mitigation mission ${fin.status}.`, at: Date.now(), source: 'agent' }) }
+          else {
+            // A failed or cancelled mission frees the mitigation to run again, as a restart already does.
+            if ((fin.status === 'failed' || fin.status === 'cancelled') && mm.missionId === started.id) mm.missionId = undefined
+            cur.timeline.push({ id: newIncidentEventId(), kind: 'mitigation', text: `Mitigation mission ${fin.status}.`, at: Date.now(), source: 'agent' })
+          }
           touchIncident(cur, deps.emitIncident)
         } catch { /* mission record gone */ }
       })
