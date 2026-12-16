@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop browser connector to reject unsupported JSON export roots cleanly.
+
 - Cleaned up abort event listeners after completed desktop retry waits.
 
 - Fixed vulkan_tf GGUF reader to reject non-finite F32/F16/BF16 scalar batches before quantizer dispatch.
