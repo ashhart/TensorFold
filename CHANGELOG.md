@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Filtered malformed and null persisted recent-model entries in the desktop model picker.
+
 - Rejected invalid explicit clock times in the desktop automation schedule parser.
 
 - Preserved desktop automation rows when a deletion request fails.
