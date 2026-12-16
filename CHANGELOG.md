@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tool-disclosure: let tool_search match queries in any script
+
 - tools/ci_scope: count a moved file under its old path too
 
 - mattermost: do not double /api/v4 in a pasted API URL
