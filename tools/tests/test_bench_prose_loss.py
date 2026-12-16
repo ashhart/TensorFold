@@ -65,6 +65,104 @@ class TestBenchProseLoss(unittest.TestCase):
         self.assertTrue(prefix_prompt.endswith("A" * 50000))
         self.assertEqual(cont_prompt, "B" * 50000)
 
+    def test_finite_num_and_logprob_guards_handle_oversized_and_positive_values(self) -> None:
+        self.assertIsNone(bpl.finite_num(10**400))
+        self.assertIsNone(bpl.finite_num(-(10**400)))
+        self.assertIsNone(bpl.finite_num(True))
+        res = bpl._cond_intersection_step({"1": 1000.0, "2": -0.1}, {"1": 1000.0, "2": -0.1})
+        self.assertIsNotNone(res["kl"])
+        self.assertAlmostEqual(res["kl"], 0.0, places=12)
+        huge_int = bpl._cond_intersection_step({"1": -0.1, "2": -(10**400)}, {"1": -0.1, "2": -(10**400)})
+        self.assertIsNotNone(huge_int["kl"])
+        self.assertAlmostEqual(huge_int["kl"], 0.0, places=12)
+        non_dict = bpl._cond_intersection_step([], {})
+        self.assertIsNone(non_dict["kl"])
+
+    def test_teacher_forced_rank_precedence_and_extreme_nll_perplexity(self) -> None:
+        def fake_post(_url, _body):
+            return {
+                "choices": [{
+                    "prompt_logprobs": [
+                        None,
+                        {
+                            "10": {"logprob": -0.5, "rank": 1, "decoded_token": "ten"},
+                            "20": {"logprob": -0.1, "rank": 2, "decoded_token": "twenty"},
+                            "30": {"logprob": -0.05, "rank": True, "decoded_token": "thirty"},
+                        },
+                    ]
+                }]
+            }
+
+        scored = bpl.score_teacher_forced_continuation(fake_post, "http://127.0.0.1:1", "m", [1], [10])
+        self.assertEqual(scored["steps"][0]["top1_token_id"], "10")
+
+        def extreme_post(_url, _body):
+            return {
+                "choices": [{
+                    "prompt_logprobs": [
+                        None,
+                        {"10": {"logprob": -1000.0, "rank": 1, "decoded_token": "ten"}},
+                    ]
+                }]
+            }
+
+        extreme = bpl.score_teacher_forced_continuation(extreme_post, "http://127.0.0.1:1", "m", [1], [10])
+        self.assertEqual(extreme["mean_gt_nll"], 1000.0)
+        self.assertIsNone(extreme["gt_perplexity"])
+
+        def positive_post(_url, _body):
+            return {
+                "choices": [{
+                    "prompt_logprobs": [
+                        None,
+                        {"10": {"logprob": 1000.0, "rank": 1, "decoded_token": "ten"}},
+                    ]
+                }]
+            }
+
+        with self.assertRaises(ValueError):
+            bpl.score_teacher_forced_continuation(positive_post, "http://127.0.0.1:1", "m", [1], [10])
+
+    def test_compare_prose_loss_guards_malformed_steps_bool_ids_and_extreme_tf_nll(self) -> None:
+        seq_bool = bpl._compare_sequences(
+            {"steps": [{"token": "a"}], "token_ids": [True], "text": "a", "reasoning": ""},
+            {"steps": [{"token": "a"}], "token_ids": [1], "text": "a", "reasoning": ""},
+        )
+        self.assertFalse(seq_bool["identical"])
+        seq_bad = bpl._compare_sequences({"steps": ["bad"]}, {"steps": [{"token": "a"}]})
+        self.assertFalse(seq_bad["identical"])
+
+        with tempfile.TemporaryDirectory() as td:
+            p1, p2 = Path(td) / "ref.json", Path(td) / "cand.json"
+            tf = {
+                "prefix_token_count": 2,
+                "prefix_sha256": bpl.sha256_token_ids([1, 2]),
+                "continuation_token_ids": [10],
+                "continuation_sha256": bpl.sha256_token_ids([10]),
+                "steps": [{"gt_token_id": 10, "gt_logprob": -1000.0, "top1_token_id": "10", "top": {"10": -1000.0}}],
+            }
+            doc = {
+                "case_bad": {"prompt_tokens": 8, "steps": [{"token": None, "top": [1, 2]}]},
+                "_tf_moby_dick_16k": tf,
+            }
+            p1.write_text(json.dumps(doc), encoding="utf-8")
+            p2.write_text(json.dumps(doc), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                report = bpl.compare_prose_loss(str(p1), str(p2))
+            self.assertEqual(report["chapters"]["top1_agree"], 0)
+            self.assertTrue(report["teacher_forced"]["available"])
+            self.assertIsNone(report["teacher_forced"]["gt_ppl_ref"])
+            self.assertIsNone(report["teacher_forced"]["gt_ppl_ratio"])
+
+            pos_doc = json.loads(json.dumps(doc))
+            pos_doc["_tf_moby_dick_16k"]["steps"][0]["gt_logprob"] = 1000.0
+            p1.write_text(json.dumps(pos_doc), encoding="utf-8")
+            p2.write_text(json.dumps(pos_doc), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                pos_report = bpl.compare_prose_loss(str(p1), str(p2))
+            self.assertFalse(pos_report["teacher_forced"]["available"])
+            self.assertEqual(pos_report["teacher_forced"]["reason"], "invalid_gt_logprob")
+
 
 if __name__ == "__main__":
     unittest.main()
