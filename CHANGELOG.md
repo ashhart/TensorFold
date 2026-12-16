@@ -60,12 +60,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: ignore IME-settling keys in the command palette query (#8869)
 
-- fix(vulkan_tf): refuse tap layers the target cannot capture (#8868)
-
-- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
-
-
-
 - web: keep a copy's check questions whole when their types are off (#8906)
 
 - web: refuse a Hive genome whose parts are not objects (#8905)
