@@ -48,10 +48,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: let an IME composition keep Escape inside a dialog (#8752)
 
-- project skills: keep a revoke made while a trust rescans (#8779)
-
-- remote control: keep Google-local chats out of the doctor count (#8778)
-
 - app: a tool array argument sent as JSON text is decoded, not wrapped (#8763)
 
 - app: a plan step without text is dropped, not shown as [object Object] (#8762)
