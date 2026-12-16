@@ -18,20 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Rejected invalid normalization epsilon values in Vulkan engine vision config loading.
 
-- Fixed mlx_tf vision weight loader to validate QKV projection and bias span lengths before copying.
-
-
-
-- Preserved quiet BF16 NaN encodings in the MLX engine TFQ converter.
-
-- Rejected invalid normalization epsilon values in Vulkan engine vision config loading.
-
-- Fixed mlx_tf MLA affine weight loader to refuse non-U32 storage before reading packed words.
-
-- Preserved OutOfMemory error mapping in Vulkan engine parallel stream setup.
-
-- Fixed Vulkan engine HTTP listener to refuse unparseable bind hosts cleanly.
-
 - Fixed desktop timeline-toolcard unit test CommonJS default-import mocks under esModuleInterop.
 
 - Added checked bounds validation to Vulkan engine TFQ reference helper.
