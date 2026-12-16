@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Require valid token evidence before claiming Recall parity.
+
 - Require first-turn token evidence for resumed exactness receipts.
 
 - Parse quoted GPU process names as CSV.
