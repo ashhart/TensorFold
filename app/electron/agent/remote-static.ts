@@ -21,6 +21,7 @@ export interface StaticFs {
   readFile(filePath: string): Promise<Buffer>
   stat(filePath: string): Promise<{ isFile(): boolean }>
   lstat(filePath: string): Promise<{ isFile(): boolean }>
+  realpath?(filePath: string): Promise<string>
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -67,6 +68,14 @@ export function resolveStaticPath(root: string, requestPath: string): string | n
   return resolved
 }
 
+// lstat only guards the last component, so a symlinked folder between the root and the file must be refused too.
+async function insideRealRoot(realpath: (filePath: string) => Promise<string>, root: string, filePath: string): Promise<boolean> {
+  const lexicalRoot = path.resolve(root)
+  const parent = path.dirname(filePath)
+  const expected = path.join(await realpath(lexicalRoot), path.relative(lexicalRoot, parent))
+  return (await realpath(parent)) === expected
+}
+
 /**
  * Load a static file for the request path, with the SPA fallback: an unknown extensionless
  * path (a client-side route like /settings) serves index.html so a paired browser can deep
@@ -81,6 +90,7 @@ export async function loadStaticFile(root: string, requestPath: string, fs: Stat
       // target — the shell is pre-auth by design, so the file jail has to be absolute.
       const stat = await fs.lstat(filePath)
       if (!stat.isFile()) return null
+      if (fs.realpath && !(await insideRealRoot(fs.realpath, root, filePath))) return null
       const content = await fs.readFile(filePath)
       const isIndex = path.basename(filePath) === 'index.html'
       // Vite emits content-hashed asset filenames — safe to cache hard. index.html points
