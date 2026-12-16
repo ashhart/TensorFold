@@ -373,11 +373,16 @@ class MyelinHive:
             return {"ok": False, "error": OFF}
         q = f"open_id={open_id}" if open_id > 0 else f"id={shape_id}"
         root = self._engine_root().rstrip("/")
-        with httpx.Client(trust_env=False) as client:
-            r = client.get(f"{root}/v1/myelin/export-pckg?{q}", headers=self._engine_headers(), timeout=10.0)
-            if r.status_code != 200:
-                return {"ok": False, "error": f"engine export failed (HTTP {r.status_code})"}
-            pckg = r.json()
+        try:
+            with httpx.Client(trust_env=False) as client:
+                r = client.get(f"{root}/v1/myelin/export-pckg?{q}", headers=self._engine_headers(), timeout=10.0)
+                if r.status_code != 200:
+                    return {"ok": False, "error": f"engine export failed (HTTP {r.status_code})"}
+                pckg = r.json()
+        except (httpx.HTTPError, ValueError):             # an engine down, or an export that is not JSON
+            pckg = None
+        if not isinstance(pckg, dict):
+            return {"ok": False, "error": "engine unavailable"}
         if (pckg.get("proof") or {}).get("bit_exact") is not True:
             return {"ok": False, "error": "refused: only kernels whose output bytes matched their baseline publish"}
         pckg = self.sign_pckg(pckg)
@@ -392,11 +397,14 @@ class MyelinHive:
         if not self.enabled():
             return {"ok": False, "error": OFF}
         root = self._engine_root().rstrip("/")
-        with httpx.Client(trust_env=False) as client:
-            sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
-            if sr.status_code != 200:
-                return {"ok": False, "error": "engine status unavailable"}
-            st = sr.json()
+        try:
+            with httpx.Client(trust_env=False) as client:
+                sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
+                st = sr.json() if sr.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):             # an engine down, or a status that is not JSON
+            st = None
+        if not isinstance(st, dict):
+            return {"ok": False, "error": "engine status unavailable"}
         published: list[str] = []
         for s in st.get("shapes") or []:
             if (int(s.get("promotions", 0)) > 0 or s.get("custom")) and s.get("bit_exact"):
@@ -424,10 +432,13 @@ class MyelinHive:
 
         root = self._engine_root().rstrip("/")
         with httpx.Client(trust_env=False) as client:
-            sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
-            if sr.status_code != 200:
+            try:
+                sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
+                live = sr.json() if sr.status_code == 200 else None
+            except (httpx.HTTPError, ValueError):         # an engine down, or a status that is not JSON
+                live = None
+            if not isinstance(live, dict):
                 return {"ok": False, "error": "engine unavailable"}
-            live = sr.json()
             matched = target_matches_live(pckg, live)
             if not matched:
                 return {"ok": False, "error": "the genome's chip or geometry matches no active path on this engine"}
@@ -447,10 +458,16 @@ class MyelinHive:
                 inst_body["sg_m"] = int(pay.get("sg_m", 1) or 1)
                 inst_body["compact_m1"] = bool(pay.get("compact_m1", False))
                 inst_body["inline_sums"] = bool(pay.get("inline_sums", False))
-            ir = client.post(f"{root}/v1/myelin/install", json=inst_body, headers=self._engine_headers(), timeout=30.0)
+            try:
+                ir = client.post(f"{root}/v1/myelin/install", json=inst_body, headers=self._engine_headers(),
+                                 timeout=30.0)
+                res = ir.json() if ir.status_code == 200 else None
+            except (httpx.HTTPError, ValueError):         # an engine gone mid-install, or an answer not JSON
+                return {"ok": False, "error": "the engine did not answer the install"}
             if ir.status_code != 200:
                 return {"ok": False, "error": f"the engine refused the install (HTTP {ir.status_code})"}
-            res = ir.json()
+            if not isinstance(res, dict):
+                return {"ok": False, "error": "the engine did not answer the install"}
 
         rec = {
             "ts": int(time.time() * 1000),
