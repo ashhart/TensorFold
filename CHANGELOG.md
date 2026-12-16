@@ -48,14 +48,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: wait for IME composition in the room prompt (#8803)
 
-- rooms: parking a room never revives its finished job (#8855)
-
-- cluster-node: a cancelled stop that stopped the process completes (#8854)
-
-
-
-- checkpoints: revert a turn whose file snapshot was undone (#8853)
-
 - app: end a read aloud when a newer read or Stop replaces it (#8833)
 
 - app: name Windows drive and UNC paths by their last segment (#8831)
