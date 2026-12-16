@@ -18,20 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
 
-- App: imessage: apply the chat allowlist to imessage:read.
-
-
-
-- tools/release/standalone: default zero ZIP Unix mode instead of chmod 000 (#9093)
-
-- tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
-
-- App: handoff: give a non-active target provider its own default account.
-
-- App: clusters: re-check the deployment is ready before using its endpoint.
-
-- release: refuse a smoke-tested archive that lacks a legal file (#9160)
-
 - tools: validate quality_receipt prompt packs and bound needle fitting.
 
 
