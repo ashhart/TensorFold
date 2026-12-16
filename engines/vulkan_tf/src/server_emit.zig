@@ -7,6 +7,18 @@ const net = @import("server_net.zig").net;
 const parseInkling2ToolPayload = @import("server_request.zig").parseInkling2ToolPayload;
 const std = @import("std");
 
+/// Longest prefix of `text` that does not end inside a UTF-8 sequence; at most 3 trailing bytes are held.
+fn wholeUtf8Len(text: []const u8) usize {
+    var back: usize = 1;
+    while (back <= @min(text.len, 3)) : (back += 1) {
+        const b = text[text.len - back];
+        if (b & 0xC0 == 0x80) continue;
+        const need = std.unicode.utf8ByteSequenceLength(b) catch return text.len;
+        return if (need > back) text.len - back else text.len;
+    }
+    return text.len;
+}
+
 pub const Emitter = struct {
     pub fn Context() type {
         const Ink2Phase = enum { idle, after_model, thinking, text, tool_json };
@@ -103,6 +115,7 @@ pub const Emitter = struct {
             }
 
             fn emitContentText(s: *@This(), piece: []const u8) bool {
+                if (s.hit_stop) return false;
                 if (piece.len == 0) return true;
                 if (!s.stream) {
                     s.full_text.appendSlice(s.a, piece) catch return false;
@@ -115,23 +128,42 @@ pub const Emitter = struct {
                     }
                     return true;
                 }
-                if (s.stops.count == 0) {
-                    s.writeDelta(piece);
-                    return !s.hit_stop;
+                if (s.stops.count == 0 and s.pending.items.len == 0) {
+                    const whole = wholeUtf8Len(piece);
+                    s.writeDelta(piece[0..whole]);
+                    if (s.hit_stop) return false;
+                    if (whole < piece.len) s.pending.appendSlice(s.a, piece[whole..]) catch {
+                        s.pending.clearRetainingCapacity();
+                        s.hit_stop = true;
+                        return false;
+                    };
+                    return true;
                 }
-                s.pending.appendSlice(s.a, piece) catch return false;
-                if (s.stops.findEarliest(s.pending.items)) |pos| {
-                    s.writeDelta(s.pending.items[0..pos]);
+                s.pending.appendSlice(s.a, piece) catch {
                     s.pending.clearRetainingCapacity();
                     s.hit_stop = true;
                     return false;
+                };
+                if (s.stops.count > 0) {
+                    if (s.stops.findEarliest(s.pending.items)) |pos| {
+                        s.writeDelta(s.pending.items[0..pos]);
+                        s.pending.clearRetainingCapacity();
+                        s.hit_stop = true;
+                        return false;
+                    }
                 }
-                const hold = s.stops.max_len - 1;
+                const hold = if (s.stops.count > 0) s.stops.max_len -| 1 else 0;
                 if (s.pending.items.len > hold) {
-                    const flush_n = s.pending.items.len - hold;
+                    const flush_n = wholeUtf8Len(s.pending.items[0 .. s.pending.items.len - hold]);
+                    if (flush_n == 0) return true;
                     s.writeDelta(s.pending.items[0..flush_n]);
-                    std.mem.copyForwards(u8, s.pending.items[0..hold], s.pending.items[flush_n..]);
-                    s.pending.items.len = hold;
+                    if (s.hit_stop) {
+                        s.pending.clearRetainingCapacity();
+                        return false;
+                    }
+                    const rest = s.pending.items.len - flush_n;
+                    std.mem.copyForwards(u8, s.pending.items[0..rest], s.pending.items[flush_n..]);
+                    s.pending.items.len = rest;
                 }
                 return !s.hit_stop;
             }
@@ -221,7 +253,13 @@ pub const Emitter = struct {
                     s.ink2_phase = .idle;
                 }
                 if (!s.hit_stop and s.pending.items.len > 0) {
-                    s.writeDelta(s.pending.items);
+                    const whole = wholeUtf8Len(s.pending.items);
+                    if (whole == s.pending.items.len) {
+                        s.writeDelta(s.pending.items);
+                    } else {
+                        if (whole > 0) s.writeDelta(s.pending.items[0..whole]);
+                        if (!s.hit_stop) s.writeDelta("\xEF\xBF\xBD");
+                    }
                     s.pending.clearRetainingCapacity();
                 }
             }
@@ -229,3 +267,184 @@ pub const Emitter = struct {
         return EmitCtx;
     }
 };
+
+test "server emit: streams complete UTF-8 characters across chunks" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const Local = struct {
+        extern "c" fn socketpair(domain: c_int, kind: c_int, protocol: c_int, sv: *[2]c_int) c_int;
+        extern "c" fn shutdown(fd: c_int, how: c_int) c_int;
+    };
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |with_stop| {
+        var sv: [2]c_int = undefined;
+        if (Local.socketpair(1, 1, 0, &sv) != 0) return error.SocketPairFailed;
+        defer net.closeSock(sv[0]);
+        defer net.closeSock(sv[1]);
+        var stops = StopMatcher{};
+        if (with_stop) {
+            stops.stops[0] = "END";
+            stops.count = 1;
+            stops.max_len = 3;
+        }
+        var s: Emitter.Context() = .{
+            .a = a,
+            .sock = sv[0],
+            .tok = undefined,
+            .model_name = "m",
+            .is_chat = false,
+            .is_inkling2 = false,
+            .stream = true,
+            .stops = stops,
+        };
+        defer s.deinit();
+        try std.testing.expect(s.emitContentText("a\xF0\x9F"));
+        try std.testing.expect(s.emitContentText("\x98\x80b"));
+        s.flushRemainder();
+        try std.testing.expect(!s.hit_stop);
+        if (Local.shutdown(sv[0], 1) != 0) return error.ShutdownFailed;
+        var wire: std.ArrayList(u8) = .empty;
+        defer wire.deinit(a);
+        var buf: [2048]u8 = undefined;
+        while (true) {
+            const n = net.recvChunk(sv[1], &buf);
+            if (n < 0) return error.ReceiveFailed;
+            if (n == 0) break;
+            try wire.appendSlice(a, buf[0..@intCast(n)]);
+        }
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(a);
+        var chunks = std.mem.splitSequence(u8, wire.items, "\n\n");
+        while (chunks.next()) |chunk| {
+            if (chunk.len == 0) continue;
+            try std.testing.expect(std.unicode.utf8ValidateSlice(chunk));
+            var parsed = try std.json.parseFromSlice(std.json.Value, a, chunk["data: ".len..], .{});
+            defer parsed.deinit();
+            const choice = parsed.value.object.get("choices").?.array.items[0].object;
+            try joined.appendSlice(a, choice.get("text").?.string);
+        }
+        try std.testing.expectEqualStrings("a\xF0\x9F\x98\x80b", joined.items);
+    }
+}
+
+test "server emit: final flush replaces incomplete trailing UTF-8" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const Local = struct {
+        extern "c" fn socketpair(domain: c_int, kind: c_int, protocol: c_int, sv: *[2]c_int) c_int;
+        extern "c" fn shutdown(fd: c_int, how: c_int) c_int;
+    };
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |with_stop| {
+        var stops = StopMatcher{};
+        if (with_stop) {
+            stops.stops[0] = "END";
+            stops.count = 1;
+            stops.max_len = 3;
+        }
+        for ([_][]const u8{ "\xC3", "\xE2\x82", "\xF0\x9F\x98" }) |tail| {
+            var sv: [2]c_int = undefined;
+            if (Local.socketpair(1, 1, 0, &sv) != 0) return error.SocketPairFailed;
+            defer net.closeSock(sv[0]);
+            defer net.closeSock(sv[1]);
+            var s: Emitter.Context() = .{
+                .a = a,
+                .sock = sv[0],
+                .tok = undefined,
+                .model_name = "m",
+                .is_chat = false,
+                .is_inkling2 = false,
+                .stream = true,
+                .stops = stops,
+            };
+            defer s.deinit();
+            try std.testing.expect(s.emitContentText("ok"));
+            try std.testing.expect(s.emitContentText(tail));
+            s.flushRemainder();
+            try std.testing.expect(!s.hit_stop);
+            try std.testing.expectEqual(@as(usize, 0), s.pending.items.len);
+            if (Local.shutdown(sv[0], 1) != 0) return error.ShutdownFailed;
+            var wire: std.ArrayList(u8) = .empty;
+            defer wire.deinit(a);
+            var buf: [2048]u8 = undefined;
+            while (true) {
+                const n = net.recvChunk(sv[1], &buf);
+                if (n < 0) return error.ReceiveFailed;
+                if (n == 0) break;
+                try wire.appendSlice(a, buf[0..@intCast(n)]);
+            }
+            var joined: std.ArrayList(u8) = .empty;
+            defer joined.deinit(a);
+            var chunks = std.mem.splitSequence(u8, wire.items, "\n\n");
+            while (chunks.next()) |chunk| {
+                if (chunk.len == 0) continue;
+                try std.testing.expect(std.unicode.utf8ValidateSlice(chunk));
+                var parsed = try std.json.parseFromSlice(std.json.Value, a, chunk["data: ".len..], .{});
+                defer parsed.deinit();
+                const choice = parsed.value.object.get("choices").?.array.items[0].object;
+                try joined.appendSlice(a, choice.get("text").?.string);
+            }
+            try std.testing.expectEqualStrings("ok\xEF\xBF\xBD", joined.items);
+        }
+    }
+    {
+        var sv: [2]c_int = undefined;
+        if (Local.socketpair(1, 1, 0, &sv) != 0) return error.SocketPairFailed;
+        defer net.closeSock(sv[0]);
+        defer net.closeSock(sv[1]);
+        var complete: Emitter.Context() = .{
+            .a = a,
+            .sock = sv[0],
+            .tok = undefined,
+            .model_name = "m",
+            .is_chat = false,
+            .is_inkling2 = false,
+            .stream = true,
+            .stops = .{},
+        };
+        defer complete.deinit();
+        try std.testing.expect(complete.emitContentText("ok\xE2\x82"));
+        try std.testing.expect(complete.emitContentText("\xAC"));
+        complete.flushRemainder();
+        try std.testing.expect(!complete.hit_stop);
+        try std.testing.expectEqual(@as(usize, 0), complete.pending.items.len);
+        if (Local.shutdown(sv[0], 1) != 0) return error.ShutdownFailed;
+        var wire: std.ArrayList(u8) = .empty;
+        defer wire.deinit(a);
+        var buf: [2048]u8 = undefined;
+        while (true) {
+            const n = net.recvChunk(sv[1], &buf);
+            if (n < 0) return error.ReceiveFailed;
+            if (n == 0) break;
+            try wire.appendSlice(a, buf[0..@intCast(n)]);
+        }
+        try std.testing.expect(std.unicode.utf8ValidateSlice(wire.items));
+        try std.testing.expect(std.mem.indexOf(u8, wire.items, "\xE2\x82\xAC") != null);
+        try std.testing.expect(std.mem.indexOf(u8, wire.items, "\xEF\xBF\xBD") == null);
+    }
+    {
+        var sv: [2]c_int = undefined;
+        if (Local.socketpair(1, 1, 0, &sv) != 0) return error.SocketPairFailed;
+        defer net.closeSock(sv[0]);
+        defer net.closeSock(sv[1]);
+        var failing: Emitter.Context() = .{
+            .a = a,
+            .sock = -1,
+            .tok = undefined,
+            .model_name = "m",
+            .is_chat = false,
+            .is_inkling2 = false,
+            .stream = true,
+            .stops = .{},
+        };
+        defer failing.deinit();
+        try failing.pending.appendSlice(a, "ok\xC3");
+        failing.flushRemainder();
+        try std.testing.expect(failing.hit_stop);
+        try std.testing.expectEqual(@as(usize, 0), failing.pending.items.len);
+        failing.sock = sv[0];
+        try std.testing.expect(!failing.emitContentText("after"));
+        failing.flushRemainder();
+        if (Local.shutdown(sv[0], 1) != 0) return error.ShutdownFailed;
+        var buf: [64]u8 = undefined;
+        try std.testing.expectEqual(@as(isize, 0), net.recvChunk(sv[1], &buf));
+    }
+}
