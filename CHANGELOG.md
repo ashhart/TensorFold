@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep typed spaces in provider tool binary paths (#8930)
+
 - app: clear benchmark loading when an action supersedes a refresh (#8929)
 
 - threads: a start that fails after its turn is added is not left running (#8928)
@@ -20,15 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): refuse roofline flags the warmup and decode timing cannot hold (#8911)
 
-- web: refuse a Hive genome whose parts are not objects (#8905)
-
-
-
-- app: pair replacement diff blocks by line position (#8913)
-
-
-
-
 - web: accept only ASCII letters as a currency code (#8903)
 
 - fix(mlx_tf): give the generate cross-draft model the target's context (#8910)
@@ -41,19 +34,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: keep a copy's check questions whole when their types are off (#8906)
 
-- web: refuse a Hive genome whose parts are not objects (#8905)
-
 - web: let the self-hosted Hive registry accept publishes and votes (#8904)
 
 - app: tool output excerpts keep an error after a long log line (#8901)
-
-
-
-
-
-
-
-
 
 - web: refuse a saved chat message without text (#8890)
 
@@ -93,8 +76,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
 
-
-
 - app: skill front matter reads ">-" and "|-" block scalars (#8899)
 
 - app: git hygiene fixes keep a file's CRLF line endings (#8898)
@@ -115,10 +96,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep skill review verdicts outside failed JSON candidates (#8919)
 
-
-
-
-
 - app: keep Mattermost verification tied to source credentials (#8918)
 
 - app: preserve successful library purges across failed refreshes (#8917)
@@ -126,8 +103,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: reflect exhausted Codex windows on CLI nodes (#8916)
 
 - fix(vulkan_tf): refuse a stream wave with no shared prefix and an empty delta (#8915)
-
-- app: pair replacement diff blocks by line position (#8913)
 
 - fix(mlx_tf): refuse tf-rewind --gen 0 before sizing the token buffer (#8912)
 
@@ -196,10 +171,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: the event spine restores the first append after a crash (#8848)
 
 - app: shared room bullets keep a leading "-1", "--flag" or "*args" (#8847)
-
-
-
-
 
 - vulkan_tf: validate full vision geometry and Gemma3 grid divisibility (#8844)
 
@@ -395,10 +366,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop remote static server to validate canonical parent directories against the canonical renderer root.
 
-
-
-
-
 - Fixed desktop project tags normalization to preserve saved tag variants consistently.
 
 - Fixed desktop engine state refresh so stale snapshot responses do not overwrite newer push events.
@@ -414,10 +381,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
 
 - Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
-
-
-
-
 
 - Fixed desktop connector action previews to preserve omitted recipient counts within the 200-character budget.
 
@@ -445,29 +408,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Validated persisted desktop sidebar collapsed-project preferences before creating Set.
 
-
-
-
-
 - Fixed vulkan_tf host memory allocation to check alignment overflow and destroy buffers before freeing memory on error.
 
 - Fixed vulkan_tf GPU memory type loops, flush/invalidate alignment, and transfer span bounds against overflow.
 
 - Fixed mlx_tf TFQ metadata validation and writer to reject inverted offsets, zero dimensions, and invalid rates before writing.
 
-
-
 - Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
 
 - **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
-
-
-
-
-
-
-
-
 
 - Refused paired expert CUDA grids exceeding 2^31 - 1 blocks with host regression coverage.
 
