@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - app: ignore IME-settling keys in the command palette query (#8869)
 
 - fix(vulkan_tf): refuse tap layers the target cannot capture (#8868)
