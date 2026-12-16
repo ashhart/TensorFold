@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tickets: reject remaining plural failures after zero counts (#9162)
+
 - agent: support root SSH workspaces through canonical containment (#9161)
 
 - fix(vulkan_tf): refuse Nemotron-H vectors the kernels read at another length (#9159)
