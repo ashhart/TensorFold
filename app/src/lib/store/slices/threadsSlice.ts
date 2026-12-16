@@ -242,8 +242,15 @@ export const threadsSlice: Slice = (set, get) => ({
   },
   async renameThread(id, title) {
     const finalTitle = title.trim() || 'Untitled'
+    const previousTitle = get().threads.find((t) => t.id === id)?.title
     set((st) => ({ threads: st.threads.map((t) => (t.id === id ? { ...t, title: finalTitle } : t)) }))
-    await api.renameThread(id, finalTitle)
+    try {
+      await api.renameThread(id, finalTitle)
+    } catch (error) {
+      // The host refuses archived threads and non-operators and sends no update, so put the saved title back.
+      if (previousTitle !== undefined) set((st) => ({ threads: st.threads.map((t) => (t.id === id && t.title === finalTitle ? { ...t, title: previousTitle } : t)) }))
+      throw error
+    }
   },
   async setThreadEngine(id, engine) {
     const previousEngine = get().threads.find((thread) => thread.id === id)?.engine
