@@ -128,7 +128,9 @@ def identify(url: str, *, key: str | None = None, client: httpx.Client | None = 
             data = []
         if not isinstance(data, list):
             return Endpoint(base, error="/v1/models is not OpenAI-compatible")
-        ep = Endpoint(base, models=[m.get("id") for m in data if isinstance(m, dict) and m.get("id")])
+        # an id is the text a request names the model by: a number or an object there is no model name
+        ep = Endpoint(base, models=[m["id"] for m in data
+                                    if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]])
         owners = {str(m.get("owned_by", "")).lower() for m in data if isinstance(m, dict)}
         ep.engine = next((OWNED_BY[o] for o in owners if o in OWNED_BY), None)
         if ep.engine is None and (v := _json(own, base + "/api/version", headers)) and "version" in v:
