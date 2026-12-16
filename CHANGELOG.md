@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse vision patch-embed weights whose shape disagrees with the config.
+
 - fix(mlx_tf): tie split-MLA affine codes and scales to the config's rows.
 
 - fix(mlx_tf): keep a non-streamed reply valid UTF-8 when max_tokens cuts a character.
