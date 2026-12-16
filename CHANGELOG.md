@@ -4,8 +4,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- metal(nemotron): merge `expert_up.metal` and `expert_down.metal` into `expert_rows.metal` and share `rowdot.h` with `nemotron_experts.metal` (Refs #6895)
-
 - **Opt-in Vulkan fast-norm subgroup reduction (`TF_VULKAN_NORM_SUBGROUP`, Fixes #7305, carries #7307):** Adds default-off explicit subgroup-coordinate norm reduction while keeping default shaders byte-identical. Thanks to `@joshuaswarren`.
 
 - Added opt-in Qwen4 CUDA PLE host residency bound with safe load rollback (Refs #6570).
