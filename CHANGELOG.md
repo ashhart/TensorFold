@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
+
 - vulkan_tf: make ReadStreamFile.close idempotent on recycled fds (#8741)
 
 - mlx_tf: validate block size in rowScale before scale ceiling check (#8739)
