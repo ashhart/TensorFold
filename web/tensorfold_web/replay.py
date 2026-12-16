@@ -239,6 +239,7 @@ def compare_replies(a: dict, b: dict) -> dict:
         # a reply kept before tokens were told from stream events ("counted") has no token figure to compare
         sa, sb = (_measured(m.get("stats") or {}) for m in (ma, mb))
         ta, tb = sa.get("tps"), sb.get("tps")
+        complete = all(m.get("outcome", "done") in ("done", "length") for m in (ma, mb))
         text, rank = q
         rows.append({"question": (text if rank == 0 else f"{text} ({rank + 1})")[:200], "a": {"text": ma.get("content", ""), "tps": ta, "ttft": sa.get("ttft"),
                                                 "tokens": sa.get("tokens"), "sha": sa.get("sha"), "outcome": ma.get("outcome")},
@@ -246,7 +247,7 @@ def compare_replies(a: dict, b: dict) -> dict:
                            "sha": sb.get("sha"), "outcome": mb.get("outcome")},
                      "same_text": bool(ma.get("content")) and ma.get("content") == mb.get("content"),
                      "same_tokens": _same_tokens(ma, mb, (off_a, off_b)),
-                     "change": (tb / ta - 1) if ta and tb else None})
+                     "change": (tb / ta - 1) if complete and ta and tb else None})
     changes = [r["change"] for r in rows if r["change"] is not None]
     up, down = sum(1 for c in changes if c > 0), sum(1 for c in changes if c < 0)
     p = compare.binomial_two_sided(up, up + down)
