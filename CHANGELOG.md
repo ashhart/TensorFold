@@ -38,16 +38,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- app: preserve successful library purges across failed refreshes (#8917)
-
-- app: reflect exhausted Codex windows on CLI nodes (#8916)
-
-- fix(vulkan_tf): refuse a stream wave with no shared prefix and an empty delta (#8915)
-
-- app: pair replacement diff blocks by line position (#8913)
-
-- fix(mlx_tf): refuse tf-rewind --gen 0 before sizing the token buffer (#8912)
-
 - fix(vulkan_tf): match the added-token reference to encode at every byte (#8884)
 
 - fix(mlx_tf): refuse a TFQ head width with no encoder (#8883)
@@ -65,8 +55,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: wait for IME composition in the SSH folder field (#8874)
 
 - app: leave IME Escape to the model settings profile name (#8873)
-
-- app: keep model drawers open while Escape cancels IME input (#8872)
 
 - app: ignore IME-settling keys in the model picker search (#8871)
 
