@@ -44,8 +44,10 @@ class Store:
             summary = run["summary"]
             fresh = summarize(rows)
             blocks = [(summary["overall"], fresh["overall"])]
-            for suite, block in (summary.get("suites") or {}).items():
-                blocks.append((block, fresh["suites"].get(suite, {})))
+            suites = summary.get("suites")
+            for suite, block in (suites if isinstance(suites, dict) else {}).items():
+                if isinstance(block, dict):
+                    blocks.append((block, fresh["suites"].get(suite, {})))
             for block, source in blocks:
                 for key in ("tps_paired", "tps_no_drafts", "gain", "gain_pairs"):
                     block[key] = source.get(key, 0 if key == "gain_pairs" else None)
