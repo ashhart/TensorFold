@@ -26,8 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: accept only ASCII letters as a currency code (#8903)
 
-- web: refuse a fleet address whose port is not a port (#8889)
-
 - app: keep Mattermost verification tied to source credentials (#8918)
 
 - app: preserve successful library purges across failed refreshes (#8917)
@@ -99,8 +97,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - web: give a shared IPv6 loopback engine by this machine's name in Connect (#8892)
 
 - web: write small energy costs as decimals in Bench reports (#8891)
-
-- web: refuse a saved chat message without text (#8890)
 
 - fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
 
