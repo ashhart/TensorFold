@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools/evidence_index: match source commit labels separated by colons (#9142)
 
-- tools/boxq/ek_stream: guard malformed types, huge ints, and bool timestamps in row_errors (#9141)
-
-- tools/bench_image_session: handle compact SSE DONE and null error/choices fields (#9140)
-
 - web: date the Usage card's "kept since" from the first hour kept (#9138)
 
 - web: refuse an infinite or NaN preset number with its range (#9137)
