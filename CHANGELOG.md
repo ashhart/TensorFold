@@ -20,15 +20,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
 
-- electron: create a room worktree inside an enclosing repository.
-
-- electron: let a crashed renderer close without a draft flush ack.
-
-- electron: keep revoked approval rules revoked on a failed rule write.
-
 - vulkan_tf: decode percent escapes and localhost in file:// image URIs.
-
-- electron: count learned suggestions in local memory records.
 
 - google: select the first account once its sign-in completes.
 
