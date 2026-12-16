@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: preserve successful library purges across failed refreshes (#8917)
+
+- app: reflect exhausted Codex windows on CLI nodes (#8916)
+
 - fix(vulkan_tf): refuse a stream wave with no shared prefix and an empty delta (#8915)
 
 - app: pair replacement diff blocks by line position (#8913)
