@@ -24,28 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- app: accept spaces around sequence diagram arrows (#9128)
-
-
-
-
-
-- compute: keep the cluster runtime consistent across concurrent switches (#9122)
-
-- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
-
-
-
-- web: return 400 for an invalid relay path (#9127)
-
-- app: show Needs you when any bot chat awaits approval (#9126)
-
-- cluster node: remove a credential file whose write failed (#9125)
-
-- connectors: refuse a Mattermost verify result after its credentials change (#9124)
-
-- thread runs: skip known facts in compaction memory proposals (#9123)
-
 - tools/startup_receipt: preserve interrupted status and exit 130 in main (#9094)
 
 
