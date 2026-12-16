@@ -876,6 +876,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_NEMOTRON_WORLD` | release, tool, test | other |
 | `TF_NO_TREES` | release, tool, test | other |
 | `TF_NVFP4_DECODE_WARPS` | release, tool, test | other |
+| `TF_PEER_SHADOW_PREFILL` | release, tool, test | other |
 | `TF_PLE_READAHEAD` | release, tool, test | other |
 | `TF_POLICY` | tool, test | other |
 | `TF_PREFILL_AHEAD` | release, tool, test | other |

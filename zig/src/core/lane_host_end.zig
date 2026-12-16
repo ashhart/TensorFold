@@ -75,6 +75,7 @@ pub fn send(h: *LaneHost, job: *Job) void {
 fn sendAccum(h: *LaneHost, job: *Job, total: *usize, firsts: *usize) void {
     const emitted = job.stream.emitted();
     if (emitted.len > job.delivered) {
+        if (job.shadow) |sh| sh.enqueueTokens(emitted[job.delivered..]);
         if (job.stream.logprobs != null) LaneHost.emit(job, .{ .logprobs = job.stream.rows.items[job.delivered..emitted.len] });
         LaneHost.emit(job, .{ .tokens = emitted[job.delivered..] });
         status.traceDecoded(h, job, emitted.len);
@@ -111,6 +112,10 @@ fn finishDone(h: *LaneHost, job: *Job, total: *usize, firsts: *usize) bool {
         total.* = 0;
         firsts.* = 0;
     } else status.publish(h); // the job left the list before the event
+    if (job.shadow) |sh| {
+        job.shadow = null;
+        sh.finishAsync(job.stream.reason == .stop or job.stream.reason == .length);
+    }
     h.finish(job, switch (job.stream.reason) {
         .length => .length,
         .cancelled => .cancelled,

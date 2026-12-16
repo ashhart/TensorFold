@@ -17,6 +17,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-cuda-experts-pair-host", "Paired NVFP4 prompt experts: B's rows and the split checked before any launch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"experts pair:"} })).step);
     b.step("test-save-reopen-host", "Unresolved save through actual checkpoint admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.core, .filters = &.{"Save recovery:"} })).step);
     b.step("test-trainer-close-host", "Actual native close and real Flash Next trainer ownership sentinels").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Save recovery:"} })).step);
+    b.step("test-cuda-shadow-pair-host", "Production CUDA shadow-prefill pairing, exclusion, and teardown orders").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"CUDA shadow pair:"} })).step);
     const template, const server_tests = @import("cuda_server_host.zig").steps(b, host, cuda, mods, native_modules, build_options, windows_port, step, server_steps);
     @import("living_policy_host.zig").steps(b, host, server_tests, mods.core, mods.living, native_modules.api, mods.nemotron, step);
     // the tokenizer's and chat template's own tests run here: no other test binary reaches them
