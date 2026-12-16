@@ -94,7 +94,9 @@ test "verify sink startup: every opener calls the shared admission before checkp
     const cli_gate = try once(cli, "if (try startRefusal(init.arena.allocator(), init.environ_map, .{ .cuda = true,");
     const cli_start = try once(cli, "fn startRefusal(");
     const cli_sink = try once(cli, "if (try @import(\"sys\").verify_sink.startup(a, environment, flags)) |why| return why;");
-    try t.expect(cli_start < cli_sink and cli_sink < try once(cli, "return @import(\"native_engines\").decode_feedback.refusal();"));
+    const cli_feedback = try once(cli, "if (try @import(\"native_engines\").decode_feedback.refusal()) |why| return why;");
+    try t.expect(cli_start < cli_sink and cli_sink < cli_feedback);
+    try t.expect(cli_feedback < try once(cli, "return @import(\"native_engines\").flashnext_kv_fp8.cliRefusal();"));
     try t.expect(cli_gate < try once(cli, "var driver = try cuda.Driver.open();"));
     try t.expect(std.mem.indexOf(u8, cli, "settings.refusal(init.arena.allocator()") == null);
     const engines = @embedFile("../server/engines.zig");

@@ -40,6 +40,27 @@ pub fn message(comptime open: anytype, model: []const u8, want: []const u8) !voi
     try std.testing.expectEqualStrings(want, why);
 }
 
+pub fn checkFlashNextKvFp8(comptime open: anytype, comptime backend: []const u8, models: []const []const u8) !void {
+    const sys = @import("sys");
+    const kv8 = sys.flashnext_kv_fp8;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    defer _ = sys.env.unsetenv(kv8.env_name);
+    _ = sys.env.setenv(kv8.env_name, "1", 1);
+    for (models) |model| {
+        var why: []const u8 = "";
+        const o: api.Open = .{ .dir = "missing-kv8-checkpoint", .model_type = model };
+        try std.testing.expect((try open(a, std.testing.allocator, std.testing.io, o, &why)) == null);
+        try std.testing.expectEqualStrings(kv8.unavailable(backend), why);
+    }
+    _ = sys.env.setenv(kv8.env_name, "bad", 1);
+    var bad_why: []const u8 = "";
+    const o: api.Open = .{ .dir = "missing-kv8-checkpoint", .model_type = models[0] };
+    try std.testing.expect((try open(a, std.testing.allocator, std.testing.io, o, &bad_why)) == null);
+    try std.testing.expectStringStartsWith(bad_why, kv8.env_name);
+}
+
 pub fn qwen27RopeChecks(comptime open: anytype) !void {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

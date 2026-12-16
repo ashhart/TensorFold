@@ -186,6 +186,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | inkling2 | `TENSORFOLD_CUDA_KERNELS` | Global CUDA kernel-source override rejected by the Inkling native engine, not an Inkling family path selector |
 | inkling2 | `TF_EXL3_DISP` | Logs EXL3 dispatch and barrier totals; execution path unchanged. |
 | inkling2 | `TF_EXPLAIN` | Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged. |
+| inkling2 | `TF_FLASHNEXT_KV_FP8` | Dormant Flash Next qwen4_moe e4m3 KV foundation switch, refused by name on every backend until kernel wiring; not an Inkling 2 path. |
 | inkling2 | `TF_INK2_PROF` | Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path. |
 | inkling2 | `TF_INKLING2_CKPT` | Real checkpoint manifest fixture path used to exercise single-directory and split Small layouts, not kernel dispatch |
 | inkling2 | `TF_INKLING2_DIR` | Real Small reference model directory used by model and forward tests, not a production arithmetic selector |
@@ -224,6 +225,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_FLASHNEXT_GPU_TOPK` | Flash Next family setting, not a Qwen path. |
 | qwen35 | `TF_FLASHNEXT_HC_FUSE` | Flash Next family setting, not a Qwen path. |
 | qwen35 | `TF_FLASHNEXT_KEEP_INPASS` | Flash Next family setting, not a Qwen path. |
+| qwen35 | `TF_FLASHNEXT_KV_FP8` | Dormant Flash Next qwen4_moe e4m3 KV foundation switch, refused by name on every backend until kernel wiring; not a Qwen3.5 path. |
 | qwen35 | `TF_FLASHNEXT_PROMPT_BF16` | Flash Next family setting, not a Qwen path. |
 | qwen35 | `TF_FLASHNEXT_READOUT_FUSED` | Flash Next family setting, not a Qwen path. |
 | qwen35 | `TF_FLASHNEXT_READOUT_ROWS` | Flash Next family setting, not a Qwen path. |

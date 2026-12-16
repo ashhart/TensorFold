@@ -116,6 +116,8 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const cli_run = b.addRunArtifact(b.addTest(.{ .root_module = cli }));
     const cli_feedback = b.addRunArtifact(b.addTest(.{ .root_module = cli, .filters = &.{"the decode feedback switch"} }));
     if (b.top_level_steps.get("test-cuda-decode-feedback-host")) |feedback| feedback.step.dependOn(&cli_feedback.step);
+    const cli_fn_kv8 = b.addRunArtifact(b.addTest(.{ .root_module = cli, .filters = &.{"flashnext kv fp8 switch"} }));
+    if (b.top_level_steps.get("test-flashnext-kv-fp8-host")) |top| top.step.dependOn(&cli_fn_kv8.step);
     const models_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     models_cli.root_source_file = b.path("zig/src/cli/models.zig");
     const models_run = b.addRunArtifact(b.addTest(.{ .root_module = models_cli }));

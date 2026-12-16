@@ -962,6 +962,11 @@
       "name": "TF_INK_TAIL_HASH",
       "kind": "environment",
       "reason": "Logs prefill tail hidden hash for diagnostics."
+    },
+    {
+      "name": "TF_FLASHNEXT_KV_FP8",
+      "kind": "environment",
+      "reason": "Dormant Flash Next qwen4_moe e4m3 KV foundation switch, refused by name on every backend until kernel wiring; not an Inkling 2 path."
     }
   ]
 }

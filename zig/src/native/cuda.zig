@@ -165,6 +165,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
 };
 pub const refusals = @import("cuda_refusal.zig");
 pub const decode_feedback = @import("cuda_decode_feedback_refusal.zig"); // the direct CLI refuses by the same name
+pub const flashnext_kv_fp8 = @import("sys").flashnext_kv_fp8;
 pub const metal_spill = @import("metal_spill.zig");
 const open_family = @import("cuda_open.zig");
 pub const isSpecial = open_family.isSpecial;
@@ -540,6 +541,7 @@ test "Flash Next takes --vision at family admission" {
 test {
     _ = @import("cuda_decode_feedback_refusal.zig");
     _ = @import("cuda_decode_feedback_test.zig");
+    _ = @import("cuda_flashnext_kv_fp8_test.zig");
     _ = @import("cuda_health_test.zig");
     _ = @import("uocr_cuda.zig"); // test-uocr-cuda's "Unlimited-OCR-2 on CUDA" open tests
     _ = @import("cuda_ceiling_test.zig");

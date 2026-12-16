@@ -234,4 +234,7 @@ test "Metal capabilities: open refuses unsupported --variant, --drafter and --vi
     var why: []const u8 = "";
     try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = "qwen4_exp", .recall = true }, &why)) == null);
     try std.testing.expectStringStartsWith(why, "--recall drafts from a record in the lane engine's rounds;");
+    try @import("slide_open_test.zig").checkFlashNextKvFp8(open, "Metal", &.{ "qwen4_moe", "qwen4_moe_text", "qwen3_5" });
+    try @import("slide_open_test.zig").checkFlashNextKvFp8(@import("metal.zig").openFlashNext, "Metal", &.{"qwen4_exp"});
+    try @import("slide_open_test.zig").checkFlashNextKvFp8(@import("qwen4_metal.zig").open, "Metal", &.{ "qwen4_moe", "qwen4" });
 }

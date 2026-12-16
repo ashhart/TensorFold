@@ -36,6 +36,7 @@ pub fn refused(o: api.Open) ?[]const u8 {
     if (o.drafter != null) return "--drafter loads a DFlash2 drafter; the Vulkan engine drafts with no head: serve without --drafter";
     if (o.speed_up != null) return "--speed-up links two Macs: serve without --speed-up on Vulkan";
     if (o.kv8) return "--kv-cache fp8: the Vulkan engine keeps bf16 caches; serve without it";
+    if (@import("sys").flashnext_kv_fp8.refusal("Vulkan")) |why| return why;
     if (o.prompt_int8) return "--prompt-precision int8: the Vulkan engine's prompt matmuls take bf16 inputs; serve without it";
     if (o.learn != null) return "--learn keeps learned prompt states for the Mac engines; the Vulkan engine keeps none: serve without --learn";
     if (o.slide) return "--slide learns into the served weights on Metal; the Vulkan engine has no learner: serve without --slide";
@@ -258,6 +259,10 @@ test "flags nothing on this engine serves are refused, not ignored" {
     try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .hc_cascade_phase_gated = false }) orelse "", "--hc-cascade-mode:");
     try std.testing.expect(refused(.{ .dir = "d", .model_type = "qwen3_5", .hc_cascade = " off " }) == null);
     try std.testing.expect(refused(.{ .dir = "d", .model_type = "qwen3_5", .prompt_cache_gib = 0 }) == null);
+    const sys = @import("sys");
+    _ = sys.env.setenv(sys.flashnext_kv_fp8.env_name, "1", 1);
+    defer _ = sys.env.unsetenv(sys.flashnext_kv_fp8.env_name);
+    try std.testing.expectEqualStrings(sys.flashnext_kv_fp8.unavailable("Vulkan"), refused(base).?);
 }
 
 test "the context window clamps to the model's own and the arm's visible keys" {

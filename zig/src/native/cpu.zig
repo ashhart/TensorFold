@@ -49,6 +49,7 @@ pub fn refusal(a: Allocator, o: api.Open) !?[]const u8 {
     if (o.learn != null or o.spill != .off) return "--learn, --prompt-cache-disk and --spill-gib: the CPU engine keeps no states on disk yet; serve without them";
     if (o.recall) return "--recall: the CPU engine has no recall record yet; serve without --recall";
     if (o.kv8) return "--kv-cache fp8: the CPU engine keeps bf16 attention caches; serve without --kv-cache";
+    if (@import("sys").flashnext_kv_fp8.refusal("CPU")) |why| return why;
     if (o.prompt_int8) return "--prompt-precision int8: the CPU engine runs prompts in bf16; serve without --prompt-precision";
     if (o.rope_yarn != null) return "--rope-yarn: the CPU engine has no YaRN rope; serve without --rope-yarn";
     if (o.cfg_enabled or o.cfg_batched) return "--cfg-* guidance requires a Drama 3 speech model";
@@ -117,4 +118,8 @@ test "the CPU engine refuses device-only flags before reading a checkpoint" {
     var cascade_off = base;
     cascade_off.hc_cascade = " off ";
     try std.testing.expectEqual(@as(?[]const u8, null), try refusal(a, cascade_off));
+    const sys = @import("sys");
+    _ = sys.env.setenv(sys.flashnext_kv_fp8.env_name, "1", 1);
+    defer _ = sys.env.unsetenv(sys.flashnext_kv_fp8.env_name);
+    try std.testing.expectEqualStrings(sys.flashnext_kv_fp8.unavailable("CPU"), (try refusal(a, base)).?);
 }

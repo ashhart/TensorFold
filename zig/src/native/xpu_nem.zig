@@ -118,6 +118,7 @@ pub fn serves(model_type: []const u8) bool {
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (@import("sys").flashnext_kv_fp8.refused("XPU", problem)) return null;
     if (try o.slideRefusal(a, "XPU")) |why| {
         problem.* = why;
         return null;

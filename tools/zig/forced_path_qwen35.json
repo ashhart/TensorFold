@@ -2246,6 +2246,11 @@
       "name": "TF_X_DECODE_FEEDBACK",
       "kind": "environment",
       "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path."
+    },
+    {
+      "name": "TF_FLASHNEXT_KV_FP8",
+      "kind": "environment",
+      "reason": "Dormant Flash Next qwen4_moe e4m3 KV foundation switch, refused by name on every backend until kernel wiring; not a Qwen3.5 path."
     }
   ]
 }

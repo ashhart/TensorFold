@@ -100,6 +100,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (try @import("sys").flashnext_kv_fp8.cudaRefusal(o.model_type)) |why| {
+        problem.* = why;
+        return null;
+    }
     if (try o.slideRefusal(a, "CUDA")) |why| {
         problem.* = why;
         return null;

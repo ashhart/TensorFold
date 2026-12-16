@@ -425,10 +425,32 @@ fn run(gpa: std.mem.Allocator, io: std.Io, e: *nemotron.Engine, o: Options) !u8 
     return 0;
 }
 
-/// Refused before the CUDA driver opens: malformed settings and the unwired sink audit, then the decode feedback ring.
+/// Refused before the CUDA driver opens: malformed settings, the sink audit, decode feedback, then dormant switches.
 fn startRefusal(a: std.mem.Allocator, environment: anytype, flags: @import("sys").environment.Flags) !?[]const u8 {
     if (try @import("sys").verify_sink.startup(a, environment, flags)) |why| return why;
-    return @import("native_engines").decode_feedback.refusal();
+    if (try @import("native_engines").decode_feedback.refusal()) |why| return why;
+    return @import("native_engines").flashnext_kv_fp8.cliRefusal();
+}
+
+test "flashnext kv fp8 switch refuses on the direct CUDA CLI by cuda.open's name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const env = @import("sys").env;
+    const kv8 = @import("native_engines").flashnext_kv_fp8;
+    var environ: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try std.testing.expect(try startRefusal(a, &environ, .{ .cuda = true }) == null);
+    defer _ = env.unsetenv(kv8.env_name);
+    for ([_][:0]const u8{ "0", "1" }) |raw| {
+        try environ.put(kv8.env_name, raw);
+        _ = env.setenv(kv8.env_name, raw, 1);
+        const why = try startRefusal(a, &environ, .{ .cuda = true });
+        if (raw[0] == '0') try std.testing.expect(why == null) else try std.testing.expectEqualStrings(kv8.refused_cuda, why.?);
+    }
+    try environ.put(kv8.env_name, "fp8");
+    _ = env.setenv(kv8.env_name, "fp8", 1);
+    const malformed = (try startRefusal(a, &environ, .{ .cuda = true })).?;
+    try std.testing.expect(std.mem.startsWith(u8, malformed, "TF_FLASHNEXT_KV_FP8=\"fp8\": expected 0 or 1"));
 }
 
 test "the decode feedback switch refuses on the direct CUDA CLI by cuda.open's name" {
