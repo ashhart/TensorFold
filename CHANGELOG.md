@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - Fixed Vulkan engine SSE UTF-8 streaming flush and sink failure latching.
 
 - Fixed desktop work pane resize drag cleanup on cancel, blur, or unmount.
