@@ -40,32 +40,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep leading decimals in Command Centre brief lines (#9067)
 
-- app: mark refused and failed room delegations as failed (#8969)
-
-
-
-
-
-
-
-- tools: keep the end of long sandbox output for the model (#8951)
-
-- tools: keep every report entry when redaction renames a key (#8950)
-
-- app: show the OpenCode mark for OpenCode server providers (#8968)
-
-- app: take a file badge's extension from the file name (#8967)
-
-- app: leave an open thread or room when archiving its project (#8966)
-
-- tools: fail an untimed XPU context run instead of crashing (#8955)
-
-- tools: keep the unrecovered-deletion reason in living-weights receipts (#8954)
-
-- tools: refuse password-only and empty credentials in living-weights URLs (#8953)
-
-- tools: compare the exact receipt's main plain cell with its partners (#8952)
-
 - app: explain a failed API key copy as a missing connection (#9066)
 
 - whatsapp: shred plaintext left by an interrupted credential migration (#9065)
