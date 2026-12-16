@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: guard bench_thinking discovery, configure, and comparison.
+
 - electron: propose new memory after known facts fill the cap.
 
 - electron: apply tool-call limits to JSON provider replies.
