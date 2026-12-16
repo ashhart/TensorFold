@@ -15,7 +15,7 @@ fn std_flag() []const u8 {
     return if (major >= 27) "-std=metal4.1" else if (major >= 26) "-std=metal4.0" else if (major >= 15) "-std=metal3.2" else "-std=metal3.1";
 }
 
-const Ctx = struct { a: std.mem.Allocator, io: std.Io, dir: []const u8 };
+const Ctx = struct { a: std.mem.Allocator, io: std.Io, dir: []const u8, precise: bool };
 
 fn exec(x: Ctx, argv: []const []const u8) !void {
     const r = try std.process.run(x.a, x.io, .{ .argv = argv });
@@ -28,7 +28,7 @@ fn exec(x: Ctx, argv: []const []const u8) !void {
 }
 
 /// The source compiled as its loader does at run time (MLX's language unless given), in a metallib named by its hash.
-fn library(x: Ctx, source: []const u8, language: ?[2]u32, precise: bool) ![]const u8 {
+fn library(x: Ctx, source: []const u8, language: ?[2]u32) ![]const u8 {
     const flag = if (language) |v| try std.fmt.allocPrint(x.a, "-std=metal{d}.{d}", .{ v[0], v[1] }) else std_flag();
     const fp32_flag = switch (math_functions) {
         .fast => "-fmetal-math-fp32-functions=fast",
@@ -36,7 +36,7 @@ fn library(x: Ctx, source: []const u8, language: ?[2]u32, precise: bool) ![]cons
     };
     var h = std.hash.Wyhash.init(0);
     h.update(source);
-    if (precise) h.update("precise");
+    if (x.precise) h.update("precise");
     if (language != null) h.update(flag);
     const stem = try std.fmt.allocPrint(x.a, "{s}/src_{x}", .{ x.dir, h.final() });
     const lib = try std.fmt.allocPrint(x.a, "{s}.metallib", .{stem});
@@ -44,7 +44,7 @@ fn library(x: Ctx, source: []const u8, language: ?[2]u32, precise: bool) ![]cons
     const src = try std.fmt.allocPrint(x.a, "{s}.metal", .{stem});
     const air = try std.fmt.allocPrint(x.a, "{s}.air", .{stem});
     try std.Io.Dir.cwd().writeFile(x.io, .{ .sub_path = src, .data = source });
-    try exec(x, &.{ "xcrun", "-sdk", "macosx", "metal", flag, "-fmetal-math-mode=safe", if (precise) "-fmetal-math-fp32-functions=precise" else "-fmetal-math-fp32-functions=fast", "-c", src, "-o", air });
+    try exec(x, &.{ "xcrun", "-sdk", "macosx", "metal", flag, "-fmetal-math-mode=safe", if (x.precise) "-fmetal-math-fp32-functions=precise" else "-fmetal-math-fp32-functions=fast", "-c", src, "-o", air });
     try exec(x, &.{ "xcrun", "-sdk", "macosx", "metallib", air, "-o", lib });
     return lib;
 }
@@ -131,10 +131,11 @@ fn familyLimit(x: Ctx, lib: []const u8, fun: []const u8, archs: []const []const 
 /// Each launch's M1 and M2 limits compiled here: every one must fit, and no record may exceed what compiled here.
 pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, list: []const limits.MetalLaunch, comptime launchOf: anytype, device: mtl.Device) !usize {
     try std.Io.Dir.cwd().createDirPath(io, dir);
-    const x = Ctx{ .a = a, .io = io, .dir = dir };
     var n: usize = 0;
     for (list) |d| {
         const l = try launchOf(a, device, d);
+        const opts = @import("metal_clef.zig").options(d.name);
+        const x = Ctx{ .a = a, .io = io, .dir = dir, .precise = if (opts) |o| o.math_functions == .precise else false };
         const control = std.mem.startsWith(u8, d.name, "control");
         if (l.pre_m5.len == 0) {
             std.debug.print("UNSUPPORTED offline {s}: the loader has no M1/M2 library; coverage unchecked\n", .{d.name});
@@ -146,7 +147,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, list: []const limi
         }
         const safe = d.adapts or d.reserved >= d.threads or (!d.offline and d.threads <= 256);
         const got = blk: {
-            const lib = library(x, l.pre_m5, l.language, l.precise) catch |err| break :blk err;
+            const lib = library(x, l.pre_m5, l.language) catch |err| break :blk err;
             const m1 = familyLimit(x, lib, l.function, &m1_archs, d.reserved) catch |err| break :blk err;
             const m2 = familyLimit(x, lib, l.function, &m2_archs, d.reserved) catch |err| break :blk err;
             break :blk [2]u32{ m1, m2 };

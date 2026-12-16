@@ -72,7 +72,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     if (std.mem.startsWith(u8, d.name, "metal clef2 ")) {
         if (!assemble) return undefined;
         const text = @import("metal_clef.zig").source(fun);
-        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text, .precise = true };
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
     }
     if (std.mem.startsWith(u8, d.name, "w4a8 prefill ")) {
         if (!assemble) return undefined;
