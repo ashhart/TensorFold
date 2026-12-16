@@ -172,3 +172,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
     };
 }
+
+test {
+    _ = @import("cuda_fp8_switch_test.zig");
+}
