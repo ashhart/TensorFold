@@ -494,6 +494,7 @@ static inline void delta_fused(Ctx& c, const Weights& w, const B* x, B* out, int
     c.linear(x, w("linear_attn.in_proj_z.weight"), z, n, 4096, 2048);
     c.linear(x, w("linear_attn.in_proj_b.weight"), b, n, 32, 2048);
     c.linear(x, w("linear_attn.in_proj_a.weight"), a, n, 32, 2048);
+    // Split ranks each run it whole: one block walks a head's chunks in turn, so fewer heads would not finish sooner.
     fused_delta(c, w, packed, z, b, a, n);
     c.linear(z, w("linear_attn.out_proj.weight"), out, n, 2048, 4096);
 }

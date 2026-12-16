@@ -149,15 +149,16 @@ static __global__ void finish(const B* past, const B* cur, B* z, const B* weight
 
 // Round both products to BF16 before the FP32 triangular solve and keep recurrent state in FP32.
 inline void product(Ctx& c, const B* a, const B* b, B* out, int m, int n, int k,
-                    bool ta = false, bool tb = false) {
+                    bool ta = false, bool tb = false, int count = heads) {
     const float one = 1, zero = 0;
     BLAS_TRY(cublasGemmStridedBatchedEx(c.blas, tb ? CUBLAS_OP_T : CUBLAS_OP_N,
         ta ? CUBLAS_OP_T : CUBLAS_OP_N, n, m, k, &one,
         b, CUDA_R_16BF, tb ? k : n, n * k, a, CUDA_R_16BF, ta ? m : k, m * k,
-        &zero, out, CUDA_R_16BF, n, m * n, heads, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+        &zero, out, CUDA_R_16BF, n, m * n, count, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
 }
 } // namespace delta_detail
 
+// Split over ranks, each runs the recurrence for its share of value heads (and their key heads), then they gather z.
 inline void delta(Ctx& c, const Weights& w, const B* x, B* out, int n) {
     using namespace delta_detail;
     B *packed = c.alloc<B>(size_t(n) * 8192), *z = c.alloc<B>(size_t(n) * 4096);
@@ -167,45 +168,85 @@ inline void delta(Ctx& c, const Weights& w, const B* x, B* out, int n) {
     c.linear(x, w("linear_attn.in_proj_b.weight"), b, n, heads, 2048);
     c.linear(x, w("linear_attn.in_proj_a.weight"), a, n, heads, 2048);
 
-    float *cum = c.alloc<float>(heads * rows);
-    B *q = c.alloc<B>(cells), *k = c.alloc<B>(cells), *kb = c.alloc<B>(cells);
-    B *qd = c.alloc<B>(cells), *kd = c.alloc<B>(cells);
-    float *u = c.alloc<float>(cells), *read = c.alloc<float>(cells);
-    B *gram = c.alloc<B>(pairs), *local = c.alloc<B>(pairs);
-    float *system = c.alloc<float>(pairs);
+    // Per-head buffers are head-major: a rank's heads are its own smaller buffers; shared inputs are read at offsets.
+    const bool split = c.split.on();
+    const int count = heads / c.split.world, h0 = c.split.rank * count;
+    const int my_cells = count * rows * dim, my_pairs = count * rows * rows, my_states = count * dim * dim;
+    const B* conv_weight = w("linear_attn.conv1d.weight");
+    const B* mixed = packed;
+    if (h0) {  // a rank past the first copies its heads' convolution columns to where head 0's would be
+        // Queries and keys of value heads h0.. are key heads h0/2.., then the values: three column blocks.
+        B* cols = c.alloc<B>(size_t(n) * 8192);
+        B* kernel = c.alloc<B>(8192 * 4);
+        const int from[3] = {h0 / 2 * dim, 2048 + h0 / 2 * dim, 4096 + h0 * dim}, to[3] = {0, 2048, 4096};
+        const int width[3] = {count / 2 * dim, count / 2 * dim, count * dim};
+        for (int i = 0; i < 3; ++i) {
+            CUDA_TRY(cudaMemcpy2DAsync(cols + to[i], 16384, packed + from[i], 16384, width[i] * 2, n, cudaMemcpyDeviceToDevice));
+            CUDA_TRY(cudaMemcpyAsync(kernel + to[i] * 4, conv_weight + from[i] * 4, width[i] * 8, cudaMemcpyDeviceToDevice));
+        }
+        mixed = cols;
+        conv_weight = kernel;
+    }
+
+    float *cum = c.alloc<float>(count * rows);
+    B *q = c.alloc<B>(my_cells), *k = c.alloc<B>(my_cells), *kb = c.alloc<B>(my_cells);
+    B *qd = c.alloc<B>(my_cells), *kd = c.alloc<B>(my_cells);
+    float *u = c.alloc<float>(my_cells), *read = c.alloc<float>(my_cells);
+    B *gram = c.alloc<B>(my_pairs), *local = c.alloc<B>(my_pairs);
+    float *system = c.alloc<float>(my_pairs);
+    // triangular writes the 32-head solve's pointer tables; a split solve uses its own, set once here.
     const float** lhs = c.alloc<const float*>(2 * heads);
     float** rhs = c.alloc<float*>(2 * heads);
-    float* state = c.alloc<float>(states);
-    B *state_bf = c.alloc<B>(states), *change = c.alloc<B>(states);
-    CUDA_TRY(cudaMemsetAsync(state, 0, states * sizeof(float)));
-    CUDA_TRY(cudaMemsetAsync(state_bf, 0, states * sizeof(B)));
+    const float** my_lhs = lhs;
+    float** my_rhs = rhs;
+    if (split) {
+        my_lhs = c.alloc<const float*>(2 * count);
+        my_rhs = c.alloc<float*>(2 * count);
+        std::vector<const void*> table(4 * count);
+        for (int p = 0; p < 2 * count; ++p) {
+            table[p] = system + (p % count) * rows * rows;
+            table[2 * count + p] = (p < count ? u : read) + (p % count) * rows * dim;
+        }
+        CUDA_TRY(cudaMemcpyAsync(my_lhs, table.data(), 2 * count * sizeof(void*), cudaMemcpyHostToDevice));
+        CUDA_TRY(cudaMemcpyAsync(my_rhs, table.data() + 2 * count, 2 * count * sizeof(void*), cudaMemcpyHostToDevice));
+    }
+    float* state = c.alloc<float>(my_states);
+    B *state_bf = c.alloc<B>(my_states), *change = c.alloc<B>(my_states);
+    CUDA_TRY(cudaMemsetAsync(state, 0, my_states * sizeof(float)));
+    CUDA_TRY(cudaMemsetAsync(state_bf, 0, my_states * sizeof(B)));
 
     const float one = 1;
     for (int start = 0; start < n; start += rows) {
-        decay<<<heads, rows>>>(a, w("linear_attn.dt_bias"), w("linear_attn.A_log"), cum, start, n);
-        prepare<<<cells / (4 * 128), 128>>>(packed, w("linear_attn.conv1d.weight"), b,
-                                            cum, q, k, kb, qd, kd, u, read, start, n);
-        product(c, kb, k, gram, rows, rows, dim, false, true);
-        product(c, q, k, local, rows, rows, dim, false, true);
-        triangular<<<pairs / 256, 256>>>(gram, local, cum, system, u, read, lhs, rhs);
+        decay<<<count, rows>>>(a + h0, w("linear_attn.dt_bias") + h0, w("linear_attn.A_log") + h0, cum, start, n);
+        prepare<<<my_cells / (4 * 128), 128>>>(mixed, conv_weight, b + h0,
+                                               cum, q, k, kb, qd, kd, u, read, start, n);
+        product(c, kb, k, gram, rows, rows, dim, false, true, count);
+        product(c, q, k, local, rows, rows, dim, false, true, count);
+        triangular<<<my_pairs / 256, 256>>>(gram, local, cum, system, u, read, lhs, rhs);
         // Row-major L X = B is X^T L^T = B^T for column-major cuBLAS.
         BLAS_TRY(cublasStrsmBatched(c.blas, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_UPPER,
-            CUBLAS_OP_N, CUBLAS_DIAG_UNIT, dim, rows, &one, lhs, rows, rhs, dim, 2 * heads));
+            CUBLAS_OP_N, CUBLAS_DIAG_UNIT, dim, rows, &one, my_lhs, rows, my_rhs, dim, 2 * count));
 
         // Q, K and K-beta are dead after the pairwise products.
         B *past = q, *update = k, *cur = kb;
-        cast_read<<<cells / 256, 256>>>(read, cur);
-        product(c, cur, state_bf, update, rows, dim, dim);
-        correct<<<cells / 256, 256>>>(u, update);
-        product(c, qd, state_bf, past, rows, dim, dim);
-        product(c, local, update, cur, rows, dim, rows);
-        finish<<<cells / (4 * 128), 128>>>(past, cur, z, w("linear_attn.norm.weight"), start, n);
+        cast_read<<<my_cells / 256, 256>>>(read, cur);
+        product(c, cur, state_bf, update, rows, dim, dim, false, false, count);
+        correct<<<my_cells / 256, 256>>>(u, update);
+        product(c, qd, state_bf, past, rows, dim, dim, false, false, count);
+        product(c, local, update, cur, rows, dim, rows, false, false, count);
+        finish<<<my_cells / (4 * 128), 128>>>(past, cur, z + h0 * dim, w("linear_attn.norm.weight"), start, n);
         if (start + rows < n) {
-            product(c, kd, update, change, dim, dim, rows, true);
-            accumulate<<<states / 256, 256>>>(state, state_bf, change, cum);
+            product(c, kd, update, change, dim, dim, rows, true, false, count);
+            accumulate<<<my_states / 256, 256>>>(state, state_bf, change, cum);
         }
     }
     CUDA_TRY(cudaGetLastError());
-    c.linear(z, w("linear_attn.out_proj.weight"), out, n, 2048, 4096);
+    if (split) {
+        // Each rank's gated heads are one column block of z; gather them so every rank holds every head.
+        Block blocks[Split::max_world] = {};
+        for (int r = 0; r < c.split.world; ++r) blocks[r] = {0, n, size_t(r) * count * dim * 2, size_t(count) * dim * 2};
+        c.gather_blocks(z, 8192, blocks);
+    }
+    c.linear(z, w("linear_attn.out_proj.weight"), out, n, 2048, 4096);  // every rank runs the whole projection
 }
 } // namespace clef
