@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(thread): focus the composer from Adjust request in every language (#9671).
+
 - fix(run-recovery): do not record reviews for Orchestrator chats (#9670).
 
 - fix(rooms): do not add a second agent with an existing name (#9669).
