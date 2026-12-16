@@ -115,6 +115,8 @@ test {
     _ = @import("drafted_chances_test.zig");
     _ = @import("drafted_copy_test.zig");
     _ = @import("root_copy_test.zig");
+    _ = @import("suffix_index_test.zig");
+    _ = @import("indexed_copy_test.zig");
     _ = @import("suffix_vote_test.zig");
     _ = @import("adaptive_depth_test.zig");
     _ = @import("json_copy_test.zig");

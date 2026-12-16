@@ -8,6 +8,7 @@ const Target = struct {
     fake: lanes.fake.Fake = .{ .gpa = a, .probe_prompt = 120, .cycle_after = 0 },
     table: lanes.backend.Backend.VTable = undefined,
     positive: usize = 0,
+    absorbs: usize = 0,
 
     fn backend(t: *Target) lanes.backend.Backend {
         t.table = t.fake.backend().vtable.*;
@@ -18,7 +19,10 @@ const Target = struct {
     fn draft(ptr: *anyopaque, requests: []const lanes.backend.DraftRequest) !void {
         const inner: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
         const t: *Target = @fieldParentPtr("fake", inner);
-        for (requests) |r| t.positive += @intFromBool(r.depth > 0);
+        for (requests) |r| {
+            t.positive += @intFromBool(r.depth > 0);
+            t.absorbs += @intFromBool(r.depth == 0);
+        }
         try inner.backend().draft(requests);
     }
 };
@@ -62,9 +66,18 @@ const Box = struct {
 };
 
 test "root copy: the production lane host serves copied requests without positive head depths" {
+    try workerCopies(false);
+}
+
+test "indexed suffix: the production lane host constructs indexed proposers and skips positive MTP depths" {
+    try workerCopies(true);
+}
+
+fn workerCopies(indexed: bool) !void {
     var m: lanes.Model = .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true, .context_copies = true, .copy_match = 3, .mtp = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } }, .speculate = true, .speculate_early = true, .drafts = 6, .draft_streams = true };
     m.root_copies = true;
     var cfg = try lanes.Config.init(a, m, 16, 15);
+    cfg.indexed_suffix = indexed;
     defer cfg.deinit(a);
     var target: Target = .{};
     defer target.fake.deinit();
@@ -88,7 +101,10 @@ test "root copy: the production lane host serves copied requests without positiv
         try std.testing.expectEqual(@as(usize, 80), b.used);
         for (b.ids, 0..) |token, i| try std.testing.expectEqual(@as(u32, @intCast(11 + i % 3)), token);
     }
-    try std.testing.expectEqual(@as(usize, 0), target.positive);
+    if (indexed) {
+        try std.testing.expect(target.positive <= boxes.len);
+        try std.testing.expect(target.absorbs > boxes.len);
+    } else try std.testing.expectEqual(@as(usize, 0), target.positive);
 }
 
 test "root copy: edit-cache policy is frozen at startup before checkpoint planning" {
