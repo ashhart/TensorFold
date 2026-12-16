@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41(metal): load 1214 EXL3 dense f16/bf16 siblings, markov aliases, and ENGRAM_DIR token map (#9932; carries #9911). Thanks to @EugeneClaw.
+
 - deepseek_v41: enable zero-contention idle warm_turns with O(1) deferred yield unwind (#9919)
 
 - hip: probe mapped host memory visibility before admitting kv=host (#9918; refs #7974)
