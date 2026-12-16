@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: bind the Google Chat access token to its API host on save.
+
 - electron: include patch move targets in the apply_patch approval key.
 
 - Rename tools/comfyui_runtime/tests/test_archive.py to test_comfyui_archive.py to resolve pytest module collection collision.
