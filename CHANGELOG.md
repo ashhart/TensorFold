@@ -18,20 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - rooms: link RE: #<id> replies for every verb (#9169)
 
-- projects: refuse a disabled provider account as a project route (#9175)
-
-
-
-- artifacts: redact into the record's current slot after the file read (#9171)
-
-- rooms: link RE: #<id> replies for every verb (#9169)
-
-- email: bind a kept IMAP password to its server in updateSource (#9174)
-
-- bot VMs: check that a bot may start before rebuilding its VM (#9173)
-
-- workspace-backup: keep a bot chat's captured reasoning effort (#9172)
-
 - bench_burst_client: handle compact SSE framing and null optional fields (#9187)
 
 - Fixed shared-row reciprocal overflow in Flash Next CUDA FP8 KV quantization (Refs #7688).
