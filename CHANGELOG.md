@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: find a tag's colour when its saved spacing differs.
+
 - app: flag a live Slack workspace that has no bot token.
 
 - app: keep the local default folder after a remote launch.
