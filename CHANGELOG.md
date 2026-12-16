@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: email as an automation's subject does not set email delivery.
+
 - tools: guard bench_thinking discovery, configure, and comparison.
 
 - electron: propose new memory after known facts fill the cap.
