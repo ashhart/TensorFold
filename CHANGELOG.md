@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
+
 
 
 - web: refuse a saved chat message without text (#8890)
