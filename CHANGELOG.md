@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rebuild a cached computer helper without owner execute permission (#9200)
+
 - channels: let a CJK sentence end at the cap close the chunk (#9199)
 
 - app: name an older open handoff as the room plan's next action (#9198)
