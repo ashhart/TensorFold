@@ -481,27 +481,24 @@ pub fn collectLocal(backing: Allocator, io: std.Io, env: ?*const std.process.Env
             mem.available_ram_bytes = st.avail_phys;
         }
     }
+    var env_pairs: std.ArrayList([2][]const u8) = .empty;
+    if (env) |m| {
+        var it = m.iterator();
+        while (it.next()) |ent| try env_pairs.append(a, .{ ent.key_ptr.*, ent.value_ptr.* });
+    }
     if (backend == .cuda) {
         if (gpu.nvidia_vram_mib > 0) mem.vram_total_bytes = gpu.nvidia_vram_mib * (1 << 20);
         if (gpu.nvidia_vram_free_mib) |fm| mem.vram_available_bytes = fm * (1 << 20);
-        if (env) |m| if (m.get("TENSORFOLD_CUDA_MEMORY_LIMIT_GB")) |raw| {
-            mem.memory_cap_bytes = checks.parsePositiveGibBytes(raw, " ");
-        };
     } else if (backend == .rocm) {
         const hip_vis: ?[]const u8 = if (env) |m| m.get("HIP_VISIBLE_DEVICES") else null;
         const rv = probeRocmVram(a, io, hip_vis);
         mem.vram_total_bytes = rv.total;
         mem.vram_available_bytes = rv.avail;
-        if (env) |m| if (m.get("TENSORFOLD_HIP_MEMORY_LIMIT_GB")) |raw| {
-            mem.memory_cap_bytes = checks.parsePositiveGibBytes(raw, " ");
-        };
     }
     const pool_total: ?u64 = if (unified) mem.total_ram_bytes else if (backend == .cuda or backend == .rocm) mem.vram_total_bytes else mem.total_ram_bytes;
-    if (backend == .cuda or backend == .rocm) {
-        if (env) |m| if (m.get("TENSORFOLD_MEMORY_RESERVE_GIB")) |raw| {
-            mem.memory_reserve_bytes = checks.parseReserveGibBytes(raw, unified, pool_total);
-        };
-    }
+    const mem_ov = checks.env.memoryOverridesFromPairs(env_pairs.items, os, backend, unified, pool_total);
+    mem.memory_cap_bytes = mem_ov.cap_bytes;
+    mem.memory_reserve_bytes = mem_ov.reserve_bytes;
 
     const home: ?[]const u8 = if (env) |m| (if (m.get("HOME")) |h| h else m.get("USERPROFILE")) else null;
     const cache_dir: []const u8 = opts.cache_dir orelse blk: {
@@ -549,10 +546,7 @@ pub fn collectLocal(backing: Allocator, io: std.Io, env: ?*const std.process.Env
         env_info.all_proxy_set = ap.len > 0;
         env_info.no_proxy_value = np;
 
-        var pairs: std.ArrayList([2][]const u8) = .empty;
-        var it = m.iterator();
-        while (it.next()) |ent| try pairs.append(a, .{ ent.key_ptr.*, ent.value_ptr.* });
-        env_info.env_issues = try checks.inspectEnvEntries(a, os, backend, unified, pool_total, pairs.items);
+        env_info.env_issues = try checks.inspectEnvEntries(a, os, backend, unified, pool_total, env_pairs.items);
     }
 
     return .{

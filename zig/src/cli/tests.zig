@@ -35,5 +35,8 @@ test {
     _ = @import("setup_agents.zig");
     _ = @import("verify.zig");
     _ = @import("verify_test.zig");
+    _ = @import("doctor.zig");
+    _ = @import("update_test.zig");
+    _ = @import("cluster_wizard_test.zig");
     _ = @import("cli.zig");
 }
