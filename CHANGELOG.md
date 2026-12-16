@@ -40,14 +40,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: keep every report entry when redaction renames a key (#8950)
 
-- app: keep settings changed while a Telegram poll runs (#9070)
-
-- app: show release-note labels ending in a colon as section titles (#9068)
-
-- app: keep leading decimals in Command Centre brief lines (#9067)
-
-- app: label the chat summary quick action as Summarize (#9069)
-
 - app: restore a thread's title when the host refuses the rename (#9044)
 
 
