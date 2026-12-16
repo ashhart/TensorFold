@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Shared Metal pocket kernels (refs #6895):** Consolidate GLM, DeepSeek-V4.1, and Qwen3.5 Living Weights pocket Metal kernels onto `core/pocket.metal` with token-identical SHA-256 verification.
+
 - **Inkling 2 Metal 8-bit global KV contract:** Add dormant E4M3 global-layer KV cache layout and fail-closed admission tests.
 
 - **Inkling 2 EXL3 prefill chunk-mark binary search:** Replaces quadratic chunk/reuse-mark scans in `prefill_steps` with exact binary search while preserving identical chunk boundaries.
