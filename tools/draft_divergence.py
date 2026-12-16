@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import itertools
 import json
 import math
@@ -25,14 +26,25 @@ def ids(value):
     return value
 
 
+def _finite_num(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def top2(row, position):
     require(isinstance(row, dict), "missing raw top-two record")
     tokens, logits = ids(row.get("ids")), row.get("logits")
     require(len(tokens) == 2 and tokens[0] != tokens[1], "expected two distinct top-two IDs")
     require(isinstance(logits, list) and len(logits) == 2, "expected two raw logits, not logprobs")
-    require(all(type(x) in (int, float) and math.isfinite(x) for x in logits), "nonfinite raw logit")
+    require(all(_finite_num(x) for x in logits), "nonfinite raw logit")
     require(logits[0] >= logits[1], "top-two logits are not ordered")
-    require(row.get("position", position) == position, "raw-logit position is not aligned")
+    require(_finite_num(logits[0] - logits[1]), "nonfinite raw logit margin")
+    pos = row.get("position", position)
+    require(type(pos) is int and pos == position, "raw-logit position is not aligned")
     return {"ids": tokens, "logits": logits, "position": position}
 
 
@@ -103,8 +115,13 @@ def profiles_for(profiles, identity, depths):
         require(isinstance(p.get("model"), str) and p["model"], "profile model missing")
         require(isinstance(p.get("url"), str), "endpoint URL missing")
         u = urllib.parse.urlsplit(p["url"])
+        try:
+            port = u.port
+        except ValueError:
+            require(False, "invalid endpoint URL port")
         require(u.scheme in ("http", "https") and u.hostname and not u.username and not u.password
-                and not u.query and not u.fragment, "invalid endpoint URL or URL credentials")
+                and not u.query and not u.fragment and (port is None or 1 <= port <= 65535),
+                "invalid endpoint URL or URL credentials")
         endpoint = completion_url(p["url"])
         require(endpoint not in urls, "different depth caps need separately configured endpoints")
         seen.add(depth)
@@ -123,7 +140,7 @@ def request(case, profile, drafted):
 def observe(observation, body, case):
     require(isinstance(observation, dict) and isinstance(observation.get("response"), dict), "response missing")
     response = observation["response"]
-    require("error" not in response and response.get("model") == body["model"], "server error or model mismatch")
+    require(response.get("error") is None and response.get("model") == body["model"], "server error or model mismatch")
     choices = response.get("choices")
     require(isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict), "expected one completion")
     finish = choices[0].get("finish_reason")
@@ -237,7 +254,7 @@ def decode(data):
 
 
 def load(path):
-    return decode(Path(path).read_text())
+    return decode(Path(path).read_text(encoding="utf-8"))
 
 
 def summary(report):
@@ -269,6 +286,7 @@ def main(argv=None):
         recording, profiles = load(args.recording), load(args.profiles)
         if args.replay:
             replay = load(args.replay)
+            require(isinstance(replay, dict), "replay observations must be a JSON object")
 
             def fetch(profile, body, case_id, depth):
                 return replay[case_id + ":" + depth]
@@ -280,7 +298,7 @@ def main(argv=None):
         report["input_sha256"] = {"recording": hashlib.sha256(args.recording.read_bytes()).hexdigest(),
                                   "profiles": hashlib.sha256(args.profiles.read_bytes()).hexdigest()}
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, OSError,
-            urllib.error.URLError) as error:
+            urllib.error.URLError, http.client.HTTPException, RecursionError) as error:
         report = {"schema": 1, "status": "error", "passed": False, "error": str(error)}
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(summary(report))
