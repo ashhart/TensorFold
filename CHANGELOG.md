@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
+
 - **Opt-in paged KV schedule guard & fuzzer (`TF_KV_SCHED_FUZZ_GUARD`):** Adds a real `kv_pool`/slot invariant guard, seeded 24×10k-step schedule fuzzer, and fail-closed startup guards behind `TF_KV_SCHED_FUZZ_GUARD=1` (default off).
 
 - Fixed shared-row reciprocal overflow in Flash Next CUDA FP8 KV quantization (Refs #7688).
