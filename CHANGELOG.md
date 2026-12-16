@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: keep every report entry when redaction renames a key (#8950)
+
 - app: label the chat summary quick action as Summarize (#9069)
 
 - app: show release-note labels ending in a colon as section titles (#9068)
