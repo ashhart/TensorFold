@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop SSH config parser to strip unquoted inline comments cleanly.
 
+
+
 - Fixed desktop pinned-message jump to expand and scroll unmounted transcript pages.
 
 - Excluded explicitly denied edit tool calls from desktop thread change recaps.
