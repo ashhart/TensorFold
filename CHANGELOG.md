@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in CUDA expert-parallel shared-expert overlap scheduling (`TF_CUDA_EP_SHARED_OVERLAP`) with deterministic merge order, alias guards, and fail-closed stream drain.
+
 - Fixed server listener and speech-stream aborts on reset/pre-closed client connections.
 
 - Removed `trust_remote_code=True` from EXL3 quantizer tokenizer loading.
