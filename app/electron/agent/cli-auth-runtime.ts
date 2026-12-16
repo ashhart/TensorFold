@@ -101,7 +101,8 @@ export async function startCliLogin(provider: Provider, opts: StartLoginOptions 
       if (settled) return
       settled = true
       clearTimeout(timer)
-      activeLogins.delete(provider.id)
+      // A cancelled login can close after its retry took this slot; only release the slot this child still owns.
+      if (activeLogins.get(provider.id) === proc) activeLogins.delete(provider.id)
       opts.signal?.removeEventListener('abort', onAbort)
       const status = await checkCliAuth(provider).catch(() => null)
       const loggedIn = !!status?.loggedIn
