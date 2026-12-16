@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- automations: a run that ends after its delete does not publish it again.
+
 - app: read Codex rate-limit reset times as seconds.
 
 - app: email as an automation's subject does not set email delivery.
