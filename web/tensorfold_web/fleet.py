@@ -165,7 +165,7 @@ def probe(peer: dict) -> dict:
             rm.raise_for_status()
             re = _get(c, peer["url"], "/api/engine", peer.get("token"))
             re.raise_for_status()
-            out.update(summary(rm.json(), re.json()), reachable=True)
+            out.update(summary(_object(rm), _object(re)), reachable=True)
     except httpx.HTTPStatusError as exc:
         out["error"] = f"its TensorFold Web answered {exc.response.status_code}"
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:     # a peer kept before ports were checked too
