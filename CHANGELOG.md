@@ -44,12 +44,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - ssh: keep a disconnect made while a host is still connecting (#8765)
 
-- app: a remote room start keeps its Orchestrator origin (#8789)
-
-- app: a Codex window just under its limit is not shown as exhausted (#8787)
-
-- app: attach a plain Dockerfile or Makefile as text (#8786)
-
 - **CUDA keyed_graph (#8071):** Synchronize the active CUDA stream before cuGraphExecDestroy in clear, refresh, and failed first-launch teardown, failing closed when synchronization fails. Thanks to @jayleaton.
 
 - **Inkling 2 Metal EXL3 partial-init leak fix:** Unwinds initialized pipeline prefixes cleanly when `Pipelines.loadSource` fails mid-load, with 24-slot host failure tests.
@@ -65,8 +59,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - settings: show Matrix verification only under its account (#8768)
 
 - incidents: delete incidents on the host, not only in the list (#8767)
-
-- app: stop Markdown delimiters from joining local preview URLs (#8788)
 
 - app: search finds a boundary match that overlaps a rejected infix (#8760)
 
