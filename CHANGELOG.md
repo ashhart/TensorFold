@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: missions: abort the running pass when a mission is marked failed.
+
 - App: imessage: apply the chat allowlist to imessage:read.
 
 - App: handoff: give a non-active target provider its own default account.
