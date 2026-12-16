@@ -83,11 +83,18 @@ pub fn indexed(g: *n.G, w: n.Model.Indexed, state: anytype, layer: usize, x: n.T
     const l = state.layout.layers[layer];
     const keys = n.view(u16, try state.kv(l.key));
     const values = n.view(u16, try state.kv(l.value));
-    const raw = n.view(u16, try state.kv(l.index));
     const pool = n.view(u16, try state.kv(l.pooled));
     const hd = c.head_dim;
     const di = c.index_dim;
     const kw = c.kv_heads * hd;
+    const compact = state.layout.compact_index;
+    const tail = state.base_pos % c.index_ratio;
+    const tail_range = state.layout.indexTail(layer);
+    const raw = if (compact) try g.a.alloc(u16, (tail + x.rows) * di) else n.view(u16, try state.kv(state.layout.indexKv(layer)));
+    if (compact and tail > 0) {
+        const prior = n.view(u16, try state.current(tail_range));
+        @memcpy(raw[0 .. tail * di], prior[0 .. tail * di]);
+    }
     for (0..x.rows) |r| {
         const pos = state.base_pos + r;
         const p = n.row(x, r);
@@ -99,18 +106,32 @@ pub fn indexed(g: *n.G, w: n.Model.Indexed, state: anytype, layer: usize, x: n.T
         try trace.note(g, layer, "self_attn", "key", keys[pos * kw ..][0..kw], .bf16, r);
         @memcpy(values[pos * kw ..][0..kw], vr);
         if (g.probability_bf16) try trace.note(g, layer, "self_attn", "value", values[pos * kw ..][0..kw], .bf16, r);
-        @memcpy(raw[pos * di ..][0..di], ir[c.index_heads * di ..]);
+        const raw_pos = if (compact) tail + r else pos;
+        @memcpy(raw[raw_pos * di ..][0..di], ir[c.index_heads * di ..]);
         const blocks = (pos + 1) / c.index_ratio;
         if ((pos + 1) % c.index_ratio == 0) {
             const b = blocks - 1;
             const pooled = try g.a.alloc(u16, di);
+            const block_start = if (compact) tail + r + 1 - c.index_ratio else b * c.index_ratio;
             for (pooled, 0..) |*v, d| {
                 var sum: f32 = 0;
-                for (0..c.index_ratio) |j| sum += m.f(raw[(b * c.index_ratio + j) * di + d]);
+                for (0..c.index_ratio) |j| sum += m.f(raw[(block_start + j) * di + d]);
                 v.* = m.bf(sum / @as(f32, @floatFromInt(c.index_ratio)));
             }
             @memcpy(pool[b * di ..][0..di], try normalized(g, pooled, w.ikn, b * c.index_ratio));
             try trace.note(g, layer, "self_attn", "pooled", pool[b * di ..][0..di], .bf16, r);
+        }
+        if (compact and tail_range.bytes > 0) {
+            const last_only = @hasField(@TypeOf(state.*), "last_only_run") and state.last_only_run;
+            if (!last_only or r + 1 == x.rows) {
+                const dst = n.view(u16, try state.row(if (last_only) 0 else r, tail_range));
+                const end_tail = (pos + 1) % c.index_ratio;
+                if (end_tail > 0) {
+                    const src_row = tail + r + 1 - end_tail;
+                    @memcpy(dst[0 .. end_tail * di], raw[src_row * di ..][0 .. end_tail * di]);
+                }
+                if (end_tail * di < dst.len) @memset(dst[end_tail * di ..], 0);
+            }
         }
         const query_rows = try g.a.alloc(u16, c.heads * hd);
         const iq_rows = try g.a.alloc(u16, c.index_heads * di);

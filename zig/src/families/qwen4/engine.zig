@@ -241,7 +241,7 @@ pub fn Engine(comptime G: type) type {
             // A backend may round an allocation up to its word (Vulkan: 4 bytes); the budget allows that, nothing more.
             e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
-            const slot_layout = if (loop_plan) |lp| lp.layout else try state_layout_mod.Layout.of(&e.c, e.o.capacity);
+            const slot_layout = if (loop_plan) |lp| lp.layout else try state_layout_mod.Layout.ofMode(&e.c, e.o.capacity, G.kind == .cuda);
             e.slots = try a.alloc(Slot, e.o.streams);
             e.stage = .slots;
             for (e.slots) |*slot| {

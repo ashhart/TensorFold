@@ -178,7 +178,8 @@ test "Qwen4 KV pages: the paged plan keeps the lanes, rows, scratch, head and fr
         try t.expectEqual(reserved.scratch, roomy.scratch);
         try t.expectEqual(reserved.auxiliary, roomy.auxiliary);
         try t.expectEqual(reserved.last_logits, roomy.last_logits);
-        try t.expectEqual(reserved.state, roomy.frames + (try state_layout.Layout.of(&c, cap)).kv_bytes);
+        try t.expectEqual(reserved.state, try (try state_layout.Layout.ofCompact(&c, cap)).deviceBytes(16));
+        try t.expect(reserved.state < roomy.frames + (try state_layout.Layout.of(&c, cap)).kv_bytes);
         try t.expectEqual((cap + 16 + 255) / 256, roomy.lane_pages);
         try t.expectEqual(roomy.lane_pages * 4, roomy.table);
         // Every fixed byte, summed independently: nothing besides the pool is left out or counted twice.

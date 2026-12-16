@@ -17,6 +17,7 @@ pub fn Snapshot(comptime B: type) type {
         bytes: usize,
         payload_bytes: usize,
         charged: u64,
+        compact_index: bool = false,
         ready: bool = false,
         last_valid: bool = false,
         retained_next: ?*Self = null,
@@ -36,7 +37,7 @@ pub fn Snapshot(comptime B: type) type {
             const tokens = try a.dupe(u32, s.history());
             errdefer a.free(tokens);
             const n = try deviceBytes(s);
-            return .{ .a = a, .backend = s.backend, .c = s.c, .key = key, .buffer = try s.backend.allocate(n), .tokens = tokens, .at = s.pos, .bytes = n, .payload_bytes = n - s.c.vocab * 2, .charged = charged };
+            return .{ .a = a, .backend = s.backend, .c = s.c, .key = key, .buffer = try s.backend.allocate(n), .tokens = tokens, .at = s.pos, .bytes = n, .payload_bytes = n - s.c.vocab * 2, .charged = charged, .compact_index = s.layout.compact_index };
         }
         pub fn close(s: *Self) !void {
             try s.backend.drain();
@@ -56,6 +57,7 @@ pub fn Snapshot(comptime B: type) type {
         }
         fn valid(s: *const Self, state: *const State, key: [32]u8) !void {
             if (s.backend != state.backend or s.c != state.c or !std.mem.eql(u8, &s.key, &key)) return error.Qwen4SnapshotIdentity;
+            if (s.compact_index != state.layout.compact_index) return error.Qwen4SnapshotLayout;
             if (s.at > state.layout.capacity) return error.Qwen4SnapshotCapacity;
         }
         fn piece(s: *Self, state: *State, offset: usize, n: usize, cursor: *usize, save: bool) !void {
@@ -72,7 +74,7 @@ pub fn Snapshot(comptime B: type) type {
                 const kv = s.at * s.c.kv_heads * s.c.head_dim * 2;
                 try s.piece(state, layer.key.offset, kv, &cursor, save);
                 try s.piece(state, layer.value.offset, kv, &cursor, save);
-                try s.piece(state, layer.index.offset, s.at * s.c.index_dim * 2, &cursor, save);
+                if (!state.layout.compact_index) try s.piece(state, layer.index.offset, s.at * s.c.index_dim * 2, &cursor, save);
                 try s.piece(state, layer.pooled.offset, s.at / s.c.index_ratio * s.c.index_dim * 2, &cursor, save);
             }
             if (cursor != s.payload_bytes) return error.Qwen4SnapshotLayout;

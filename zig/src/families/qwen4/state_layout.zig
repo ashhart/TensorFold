@@ -31,7 +31,8 @@ pub const Layout = struct {
     state_bytes: usize = 0,
     kv_bytes: usize = 0,
     history_bytes: usize = 0,
-    ratio: usize,
+    ratio: u32,
+    compact_index: bool = false,
     fn reserveLayer(out: *Layout, c: *const cfg.Config, slot: usize, phys: usize, include_ple: bool) !void {
         const layer = &out.layers[slot];
         switch (c.kinds[phys]) {
@@ -42,7 +43,13 @@ pub const Layout = struct {
             .indexed_attention => {
                 layer.key = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.kv_heads, c.head_dim }), 2);
                 layer.value = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.kv_heads, c.head_dim }), 2);
-                layer.index = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.index_dim }), 2);
+                if (out.compact_index) {
+                    if (c.index_ratio > 1) {
+                        layer.index = try reserve(&out.state_bytes, try product(&.{ c.index_ratio - 1, c.index_dim }), 2);
+                    }
+                } else {
+                    layer.index = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.index_dim }), 2);
+                }
                 layer.pooled = try reserve(&out.kv_bytes, try product(&.{ @max(@as(usize, 1), out.capacity / c.index_ratio), c.index_dim }), 2);
             },
         }
@@ -52,15 +59,24 @@ pub const Layout = struct {
         }
     }
     pub fn of(c: *const cfg.Config, capacity: usize) !Layout {
-        if (capacity == 0 or capacity > c.context) return error.Qwen4StateCapacity;
-        var out: Layout = .{ .count = c.layers, .capacity = capacity, .ratio = c.index_ratio };
+        return ofMode(c, capacity, false);
+    }
+    /// CUDA persists only the incomplete QSA block tail per frame once completed blocks are pooled.
+    pub fn ofCompact(c: *const cfg.Config, capacity: usize) !Layout {
+        return ofMode(c, capacity, true);
+    }
+    pub fn ofMode(c: *const cfg.Config, capacity: usize, compact_index: bool) !Layout {
+        if (capacity == 0 or capacity > c.context or c.index_ratio == 0) return error.Qwen4StateCapacity;
+        const ratio = std.math.cast(u32, c.index_ratio) orelse return error.Qwen4StateCapacity;
+        var out: Layout = .{ .count = c.layers, .capacity = capacity, .ratio = ratio, .compact_index = compact_index };
         for (0..c.layers) |i| try out.reserveLayer(c, i, i, true);
         return out;
     }
     pub fn ofSchedule(c: *const cfg.Config, schedule: *const loop_cfg.Schedule, capacity: usize) !Layout {
-        if (capacity == 0 or capacity > c.context) return error.Qwen4StateCapacity;
+        if (capacity == 0 or capacity > c.context or c.index_ratio == 0) return error.Qwen4StateCapacity;
         if (schedule.len == 0 or schedule.len > cfg.max_layers) return error.Qwen4StateCapacity;
-        var out: Layout = .{ .count = schedule.len, .capacity = capacity, .ratio = c.index_ratio };
+        const ratio = std.math.cast(u32, c.index_ratio) orelse return error.Qwen4StateCapacity;
+        var out: Layout = .{ .count = schedule.len, .capacity = capacity, .ratio = ratio };
         for (schedule.slice(), 0..) |step, slot| {
             if (step.state_slot != slot or step.physical_layer >= c.layers) return error.Qwen4StateCapacity;
             if ((c.kinds[step.physical_layer] == .indexed_attention) != step.is_qsa) return error.Qwen4StateCapacity;
@@ -68,19 +84,39 @@ pub const Layout = struct {
         }
         return out;
     }
+    /// Incomplete-block raw QSA tail range inside state_bytes when compacted, or empty when full-context.
+    pub fn indexTail(l: Layout, layer: usize) Range {
+        return if (l.compact_index) l.layers[layer].index else .{};
+    }
+    /// Full-context raw QSA range inside kv_bytes when uncompacted, or empty when compacted.
+    pub fn indexKv(l: Layout, layer: usize) Range {
+        return if (l.compact_index) .{} else l.layers[layer].index;
+    }
     /// KV beyond the prefix and an incomplete pooled block never become part of a kept prompt state.
     pub fn savedBytes(l: Layout, c: *const cfg.Config, at: usize) !usize {
         if (at > l.capacity or l.count == 0 or l.count > cfg.max_layers) return error.Qwen4StateCapacity;
         var bytes = try std.math.add(usize, l.state_bytes, l.history_bytes);
-        for (l.layers[0..l.count], 0..) |layer, i| {
-            _ = i;
+        for (l.layers[0..l.count]) |layer| {
             if (layer.key.bytes == 0) continue;
             const keys = try product(&.{ at, c.kv_heads, c.head_dim, 4 });
-            const raw = try product(&.{ at, c.index_dim, 2 });
+            const raw = if (l.compact_index) @as(usize, 0) else try product(&.{ at, c.index_dim, 2 });
             const pool = try product(&.{ at / l.ratio, c.index_dim, 2 });
             bytes = try std.math.add(usize, bytes, try std.math.add(usize, keys, try std.math.add(usize, raw, pool)));
         }
         return bytes;
+    }
+    /// Persistent per-session raw QSA indexer history bytes across all indexed layers.
+    pub fn rawIndexBytes(l: Layout, window: usize) !usize {
+        if (window == 0 or window > 128) return error.Qwen4Window;
+        var total: usize = 0;
+        for (l.layers[0..l.count]) |layer| {
+            if (l.compact_index) {
+                total = try std.math.add(usize, total, try std.math.mul(usize, window + 2, layer.index.bytes));
+            } else {
+                total = try std.math.add(usize, total, layer.index.bytes);
+            }
+        }
+        return total;
     }
     pub fn deviceBytes(l: Layout, window: usize) !usize {
         if (window == 0 or window > 128) return error.Qwen4Window;

@@ -105,6 +105,7 @@ pub fn State(comptime B: type) type {
         /// A drafter's cache goes back to `to` rows; later writes replace the rows and pooled blocks past it.
         pub fn rewind(s: *Self, to: usize) !void {
             if (s.phase != .ready or to > s.pos) return error.Qwen4StatePhase;
+            if (s.layout.compact_index and to % s.layout.ratio != 0 and to / s.layout.ratio != s.pos / s.layout.ratio) return error.Qwen4StatePhase;
             s.pos = to;
         }
         pub fn canBegin(s: *const Self, rows: usize) !void {
@@ -140,7 +141,7 @@ pub fn State(comptime B: type) type {
         pub fn advanced(s: *Self, tokens: []const u32) !void {
             try s.admit(tokens.len);
             for (s.layout.layers[0..s.layout.count], 0..) |layer, i| {
-                if ((layer.conv.bytes != 0 or layer.ple.bytes != 0) and !s.recorded[i]) return error.Qwen4StateMissingRow;
+                if ((layer.conv.bytes != 0 or layer.ple.bytes != 0 or s.layout.indexTail(i).bytes != 0) and !s.recorded[i]) return error.Qwen4StateMissingRow;
             }
             for (tokens) |token| if (token >= s.c.vocab) return error.TokenOutOfRange;
             @memcpy(s.tokens[s.base_pos..][0..tokens.len], tokens);

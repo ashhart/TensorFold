@@ -69,6 +69,16 @@ fn sized(g: Geometry, p: Call, live_context: bool) !Sizes {
         query,                                            try mul(&.{ p.rows, g.heads, 8, 4 }),
     } };
 }
+pub fn compactRawBytes(g: Geometry, rows: usize) !usize {
+    try g.validate();
+    if (rows == 0 or rows > 8192) return error.Qwen4AttentionShape;
+    return mul(&.{ try std.math.add(usize, g.ratio - 1, rows), g.index_dim, 2 });
+}
+pub fn compactRawSpan(g: Geometry, start: usize, rows: usize) !usize {
+    try g.validate();
+    if (rows == 0 or rows > 8192) return error.Qwen4AttentionShape;
+    return mul(&.{ try std.math.add(usize, start % g.ratio, rows), g.index_dim, 2 });
+}
 pub fn Kernels(comptime cuda: type) type {
     return struct {
         const Self = @This();
@@ -77,6 +87,7 @@ pub fn Kernels(comptime cuda: type) type {
         attention: cuda.Module,
         batch: cuda.Module,
         f: [names.len]cuda.Function = undefined,
+        pool_media: ?cuda.Function = null,
         pub fn load(d: *const cuda.Driver, attention: []const u8, batch: []const u8) !Self {
             var a = try cuda.Module.load(d, attention);
             errdefer a.unload();
@@ -88,6 +99,10 @@ pub fn Kernels(comptime cuda: type) type {
                 out.f[i] = try (if (i == 3) b else a).function(name);
                 if (try out.f[i].attribute(.max_threads_per_block) < n) return error.Qwen4AttentionThreads;
             }
+            if (a.function("fn_qsa_pool_media")) |pm| {
+                if (try pm.attribute(.max_threads_per_block) < 128) return error.Qwen4AttentionThreads;
+                out.pool_media = pm;
+            } else |_| {}
             try out.f[4].allowDynamicShared(shared);
             return out;
         }
@@ -107,12 +122,11 @@ pub fn Kernels(comptime cuda: type) type {
         fn ptrs(a: *cuda.Args, pointers: []const u64) void {
             for (pointers) |v| a.add(v);
         }
-        pub fn encode(k: *const Self, s: cuda.Stream, g: Geometry, p: Call, views: [23]View) !void {
-            if (s.d != k.attention.d) return error.Qwen4AttentionContext;
-            const z = try sizes(g, p);
-            var pointers: [23]u64 = undefined;
-            var ranges: [23]wo.Range = undefined;
-            for (views, z.bytes, 0..) |v, need, i| {
+        fn overlap(x: wo.Range, y: wo.Range) bool {
+            return if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len;
+        }
+        fn validateViews(s: cuda.Stream, views: [23]View, needs: [23]usize, pointers: *[23]u64, ranges: *[23]wo.Range) !void {
+            for (views, needs, 0..) |v, need, i| {
                 if (v.buffer.d != s.d) return error.Qwen4AttentionContext;
                 if (v.offset > v.buffer.len or v.len > v.buffer.len - v.offset or v.len < need) return error.Qwen4AttentionBuffer;
                 const ptr = try std.math.add(usize, @intCast(v.buffer.ptr), v.offset);
@@ -123,22 +137,12 @@ pub fn Kernels(comptime cuda: type) type {
                 pointers[i] = ptr;
             }
             for (7..23) |i| for (0..i) |j| {
-                const x = ranges[i];
-                const y = ranges[j];
-                if (if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len) return error.Qwen4AttentionAlias;
+                if (overlap(ranges[i], ranges[j])) return error.Qwen4AttentionAlias;
             };
+        }
+        fn encodeRest(k: *const Self, s: cuda.Stream, g: Geometry, p: Call, z: Sizes, pointers: [23]u64) !void {
             var a: cuda.Args = .{};
-            ptrs(&a, &.{ pointers[0], pointers[1], pointers[2], pointers[3], pointers[4], pointers[6], pointers[7], pointers[8], pointers[9], pointers[10], pointers[11] });
-            a.add(p.eps);
-            ints(&a, &.{ g.projectionWidth(), g.heads, g.kv, g.index_heads, g.index_dim, g.rotary / 2 });
-            try k.go(s, 0, .{ p.rows, g.heads + g.kv + g.index_heads + 1, 1 }, 256, &a);
-            a = .{};
-            ptrs(&a, &.{ pointers[11], pointers[12], pointers[1], pointers[5], pointers[6] });
-            a.add(p.eps);
-            ints(&a, &.{ p.rows, g.index_dim, g.rotary / 2, g.ratio });
-            try k.go(s, 1, .{ p.rows / g.ratio + 2, 1, 1 }, 128, &a);
             if (z.sparse) {
-                a = .{};
                 ptrs(&a, &.{ pointers[10], pointers[12], pointers[1], pointers[13] });
                 ints(&a, &.{ z.score_stride, g.index_heads, g.ratio, g.top });
                 try k.go(s, 2, .{ p.rows, (z.score_stride + 63) / 64, 1 }, 256, &a);
@@ -162,6 +166,64 @@ pub fn Kernels(comptime cuda: type) type {
             ptrs(&a, &.{ pointers[20], pointers[0], pointers[21], pointers[22] });
             ints(&a, &.{ g.projectionWidth(), g.heads });
             try k.go(s, 6, .{ p.rows, (g.heads * 256 + 255) / 256, 1 }, 256, &a);
+        }
+        pub fn encode(k: *const Self, s: cuda.Stream, g: Geometry, p: Call, views: [23]View) !void {
+            if (s.d != k.attention.d) return error.Qwen4AttentionContext;
+            const z = try sizes(g, p);
+            var pointers: [23]u64 = undefined;
+            var ranges: [23]wo.Range = undefined;
+            try validateViews(s, views, z.bytes, &pointers, &ranges);
+            var a: cuda.Args = .{};
+            ptrs(&a, &.{ pointers[0], pointers[1], pointers[2], pointers[3], pointers[4], pointers[6], pointers[7], pointers[8], pointers[9], pointers[10], pointers[11] });
+            a.add(p.eps);
+            ints(&a, &.{ g.projectionWidth(), g.heads, g.kv, g.index_heads, g.index_dim, g.rotary / 2 });
+            try k.go(s, 0, .{ p.rows, g.heads + g.kv + g.index_heads + 1, 1 }, 256, &a);
+            a = .{};
+            ptrs(&a, &.{ pointers[11], pointers[12], pointers[1], pointers[5], pointers[6] });
+            a.add(p.eps);
+            ints(&a, &.{ p.rows, g.index_dim, g.rotary / 2, g.ratio });
+            try k.go(s, 1, .{ p.rows / g.ratio + 2, 1, 1 }, 128, &a);
+            try k.encodeRest(s, g, p, z, pointers);
+        }
+        /// Pools completed blocks from a compact staging slice in views[11] without full-context raw storage.
+        pub fn encodeCompact(k: *const Self, s: cuda.Stream, g: Geometry, p: Call, views: [23]View, local_pos: View) !void {
+            if (s.d != k.attention.d) return error.Qwen4AttentionContext;
+            const z = try sizes(g, p);
+            var needs = z.bytes;
+            needs[11] = try compactRawSpan(g, p.start, p.rows);
+            var pointers: [23]u64 = undefined;
+            var ranges: [23]wo.Range = undefined;
+            try validateViews(s, views, needs, &pointers, &ranges);
+            if (local_pos.buffer.d != s.d) return error.Qwen4AttentionContext;
+            if (local_pos.offset > local_pos.buffer.len or local_pos.len > local_pos.buffer.len - local_pos.offset or local_pos.len < 4) return error.Qwen4AttentionBuffer;
+            const local_ptr = try std.math.add(usize, @intCast(local_pos.buffer.ptr), local_pos.offset);
+            if (local_ptr == 0 or local_ptr % 4 != 0) return error.Qwen4AttentionAlignment;
+            _ = try std.math.add(usize, local_ptr, local_pos.len);
+            const local_range: wo.Range = .{ .address = local_ptr, .len = local_pos.len };
+            for (ranges) |r| if (overlap(local_range, r)) return error.Qwen4AttentionAlias;
+            const base_block = p.start / g.ratio;
+            const pool_count = (p.start + p.rows) / g.ratio - base_block;
+            const pooled_off = try mul(&.{ base_block, g.index_dim, 2 });
+            const pooled_need = try mul(&.{ pool_count, g.index_dim, 2 });
+            if (pool_count > 0) {
+                if (k.pool_media == null) return error.Qwen4AttentionPoolMedia;
+                if (pooled_off > views[12].len or pooled_need > views[12].len - pooled_off) return error.Qwen4AttentionBuffer;
+            }
+            var a: cuda.Args = .{};
+            ptrs(&a, &.{ pointers[0], pointers[1], pointers[2], pointers[3], pointers[4], pointers[6], pointers[7], pointers[8], pointers[9], pointers[10], pointers[11] });
+            a.add(p.eps);
+            ints(&a, &.{ g.projectionWidth(), g.heads, g.kv, g.index_heads, g.index_dim, g.rotary / 2 });
+            try k.go(s, 0, .{ p.rows, g.heads + g.kv + g.index_heads, 1 }, 256, &a);
+            if (pool_count > 0) {
+                a = .{};
+                ptrs(&a, &.{ pointers[11], pointers[12] + pooled_off, local_ptr, pointers[5], pointers[6] });
+                a.add(p.eps);
+                ints(&a, &.{ p.rows, g.index_dim, g.rotary / 2, g.ratio });
+                a.add(@as(u64, local_ptr));
+                ints(&a, &.{ 0, base_block * g.ratio });
+                try cuda.launch.launch(k.pool_media.?, .{ .grid = .{ .x = @intCast(pool_count), .y = 1, .z = 1 }, .block = .{ .x = 128 }, .shared = 0 }, s, &a);
+            }
+            try k.encodeRest(s, g, p, z, pointers);
         }
     };
 }

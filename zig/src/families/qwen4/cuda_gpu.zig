@@ -300,6 +300,27 @@ pub fn Gpu(comptime C: type) type {
             };
             for (0..y.rows) |r| try g.backend.copy(out.buffer, out.offset + (r * out.width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
         }
+        fn copyFromCols(g: *Self, dst: C.DeviceBuffer, dst_offset: usize, dst_stride: usize, src: Tensor, col: usize, width: usize) !void {
+            if (src.rows > 1 and src.kind == .bf16) if (g.copy_cols) |f| {
+                var args: C.Args = .{};
+                args.add(try src.buffer.at(src.offset + col * 2));
+                args.add(@as(c_longlong, @intCast(src.width)));
+                args.add(try dst.at(dst_offset));
+                args.add(@as(c_longlong, @intCast(dst_stride)));
+                args.add(@as(c_int, @intCast(width)));
+                return C.launch.launch(f, .{ .grid = .{ .x = @intCast((width + 255) / 256), .y = @intCast(src.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
+            };
+            for (0..src.rows) |r| try g.backend.copy(dst, dst_offset + r * dst_stride * 2, src.buffer, src.offset + (r * src.width + col) * 2, width * 2);
+        }
+        fn saveIndexTail(g: *Self, raw_buf: Tensor, tail: usize, row_idx: usize, base_pos: usize, ratio: usize, row_bytes: usize, dst: @import("state.zig").State(B).View) !void {
+            const end_tail = (base_pos + row_idx + 1) % ratio;
+            const keep_bytes = end_tail * row_bytes;
+            if (keep_bytes > 0) {
+                const src_row = tail + row_idx + 1 - end_tail;
+                try g.backend.copy(dst.buffer, dst.offset, raw_buf.buffer, raw_buf.offset + src_row * row_bytes, keep_bytes);
+            }
+            if (keep_bytes < dst.len) try g.backend.zero(dst.buffer, dst.offset + keep_bytes, dst.len - keep_bytes);
+        }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (!n.prepared) return error.Qwen4NormNotPrepared;
             var from: usize = 0;
@@ -422,14 +443,47 @@ pub fn Gpu(comptime C: type) type {
             buffers[5] = w.ikn.buffer;
             buffers[6] = g.rope.?;
             for (2..7) |i| views[i] = raw(Attention.View, &buffers[i]);
-            const kv = [_]@import("state.zig").State(B).View{ try state.kv(l.key), try state.kv(l.value), try state.kv(l.index), try state.kv(l.pooled) };
-            for (kv, [_]usize{ 8, 9, 11, 12 }) |span, i| {
+            const kv = [_]@import("state.zig").State(B).View{ try state.kv(l.key), try state.kv(l.value), try state.kv(l.pooled) };
+            for (kv, [_]usize{ 8, 9, 12 }) |span, i| {
                 buffers[i] = span.buffer;
                 views[i] = .{ .buffer = &buffers[i], .offset = span.offset, .len = span.len };
             }
             const start: i32 = @intCast(state.base_pos);
             try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&start));
-            try g.attention.?.encode(g.backend.stream, geometry, p, views);
+            if (state.layout.compact_index) {
+                const tail = state.base_pos % g.c.index_ratio;
+                const row_bytes = g.c.index_dim * 2;
+                const tail_range = state.layout.indexTail(layer);
+                const raw_span = try @import("cuda_attention.zig").compactRawSpan(geometry, state.base_pos, x.rows);
+                const raw_buf = try scratch.take(1, (raw_span + 3) / 4, .f32);
+                const local_span = try scratch.take(1, 1, .i32);
+                var local_buf = local_span.buffer;
+                buffers[11] = raw_buf.buffer;
+                views[11] = .{ .buffer = &buffers[11], .offset = raw_buf.offset, .len = try raw_buf.bytes() };
+                if (tail > 0) {
+                    const prior = try state.current(tail_range);
+                    try g.backend.copy(raw_buf.buffer, raw_buf.offset, prior.buffer, prior.offset, tail * row_bytes);
+                }
+                const ik_col = 2 * (geometry.heads + geometry.kv) * 256 + geometry.index_heads * geometry.index_dim;
+                try g.copyFromCols(raw_buf.buffer, raw_buf.offset + tail * row_bytes, g.c.index_dim, x, ik_col, g.c.index_dim);
+                const local_start: i32 = @intCast(tail);
+                try g.backend.write(local_buf, local_span.offset, std.mem.asBytes(&local_start));
+                const local_view: Attention.View = .{ .buffer = &local_buf, .offset = local_span.offset, .len = try local_span.bytes() };
+                try g.attention.?.encodeCompact(g.backend.stream, geometry, p, views, local_view);
+                if (tail_range.bytes > 0) {
+                    const last_only = @hasField(@TypeOf(state.*), "last_only_run") and state.last_only_run;
+                    if (last_only) {
+                        try g.saveIndexTail(raw_buf, tail, x.rows - 1, state.base_pos, g.c.index_ratio, row_bytes, try state.row(0, tail_range));
+                    } else for (0..x.rows) |r| {
+                        try g.saveIndexTail(raw_buf, tail, r, state.base_pos, g.c.index_ratio, row_bytes, try state.row(r, tail_range));
+                    }
+                }
+            } else {
+                const idx = try state.kv(state.layout.indexKv(layer));
+                buffers[11] = idx.buffer;
+                views[11] = .{ .buffer = &buffers[11], .offset = idx.offset, .len = idx.len };
+                try g.attention.?.encode(g.backend.stream, geometry, p, views);
+            }
             if (g.trace != null) {
                 try g.note(layer, "self_attn", "rotary_frequencies", views[6], 1, @max(@as(usize, 1), g.c.rotary / 2), .f32, 0);
                 try g.note(layer, "self_attn", "position_base", views[1], 1, 1, .i32, 0);

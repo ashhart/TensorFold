@@ -84,7 +84,7 @@ pub const Plan = struct {
         const call_rows = @min(@max(o.window, prefillWindow(o)), o.capacity);
         const logit_rows = try verifyRows(o);
         const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity }));
-        const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
+        const layout = layout_opt orelse try @import("state_layout.zig").Layout.ofMode(c, o.capacity, backend == .cuda);
         const state = try layout.deviceBytes(o.window);
         const logits = try std.math.mul(usize, c.vocab, 2);
         const slots = try std.math.mul(u64, o.streams, try std.math.add(usize, state, logits));
@@ -136,6 +136,8 @@ pub fn scratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: Backend, s: 
     } else {
         const z = try qsa.sizes(g, call);
         for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
+        scratch = try std.math.add(usize, scratch, try std.math.add(usize, try qsa.compactRawBytes(g, s.call_rows), 15));
+        scratch = try std.math.add(usize, scratch, 4 + 15);
     }
     return scratch;
 }

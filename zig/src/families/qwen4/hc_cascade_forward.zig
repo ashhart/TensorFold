@@ -127,7 +127,7 @@ pub fn makePlan(
     p: *cfg.Problem,
 ) !admission.Plan {
     // Strictly 1.00x KV cache and 1.00x GDN state layout (no extra layer slots).
-    const layout = try state_layout_mod.Layout.of(c, o.capacity);
+    const layout = try state_layout_mod.Layout.ofMode(c, o.capacity, backend_kind == .cuda);
     return admission.Plan.makeWithLayout(
         c,
         backend_kind,
