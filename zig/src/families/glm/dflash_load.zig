@@ -278,18 +278,31 @@ pub fn checkConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
     defer gpa.free(text);
     const p = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
     defer p.deinit();
-    const o = p.value.object;
-    const dc = (o.get("dflash_config") orelse return error.NotDFlash2).object;
-    const ok = o.get("hidden_size").?.integer == D and o.get("num_hidden_layers").?.integer == df.LAYERS and
-        o.get("num_attention_heads").?.integer == 32 and o.get("num_key_value_heads").?.integer == 8 and
-        o.get("intermediate_size").?.integer == FF and o.get("vocab_size").?.integer == df.VOCAB and
-        dc.get("block_size").?.integer == df.BLOCK and dc.get("mask_token_id").?.integer == df.MASK and
-        dc.get("selector_top_k").?.integer == df.TOPK and dc.get("selector_rank").?.integer == df.RANK and
-        dc.get("conv_kernel_size").?.integer == 2 and dc.get("conv_group_size").?.integer == 16;
+    return configValue(p.value);
+}
+
+/// Whether `key` is there and is the integer `want`: the file may hold any JSON in a field's place.
+fn is(o: std.json.ObjectMap, key: []const u8, want: i64) bool {
+    const v = o.get(key) orelse return false;
+    return v == .integer and v.integer == want;
+}
+
+fn configValue(root: std.json.Value) !void {
+    if (root != .object) return error.NotDFlash2;
+    const o = root.object;
+    const held = o.get("dflash_config") orelse return error.NotDFlash2;
+    if (held != .object) return error.NotDFlash2;
+    const dc = held.object;
+    const ok = is(o, "hidden_size", D) and is(o, "num_hidden_layers", df.LAYERS) and
+        is(o, "num_attention_heads", 32) and is(o, "num_key_value_heads", 8) and
+        is(o, "intermediate_size", FF) and is(o, "vocab_size", df.VOCAB) and
+        is(dc, "block_size", df.BLOCK) and is(dc, "mask_token_id", df.MASK) and
+        is(dc, "selector_top_k", df.TOPK) and is(dc, "selector_rank", df.RANK) and
+        is(dc, "conv_kernel_size", 2) and is(dc, "conv_group_size", 16);
     if (!ok) return error.DrafterConfigUnexpected;
-    const taps = dc.get("target_layer_ids").?.array.items;
-    if (taps.len != taps_mod.layers.len) return error.DrafterConfigUnexpected;
-    for (taps, taps_mod.layers) |t, w| if (t.integer != w) return error.DrafterConfigUnexpected;
+    const taps = dc.get("target_layer_ids") orelse return error.DrafterConfigUnexpected;
+    if (taps != .array or taps.array.items.len != taps_mod.layers.len) return error.DrafterConfigUnexpected;
+    for (taps.array.items, taps_mod.layers) |t, w| if (t != .integer or t.integer != w) return error.DrafterConfigUnexpected;
 }
 
 test "a malformed drafter header is refused with an error, and a range past the data is refused" {
@@ -325,4 +338,55 @@ test "GLM embedding: DFlash refuses a small target before checkpoint I/O" {
     try std.testing.expectError(error.TargetVocab, load(std.testing.allocator, std.testing.io, &e, "missing-dflash-small-target", 0, 1, 0));
     e.w.config.vocab = 154880;
     try std.testing.expectError(error.FileNotFound, load(std.testing.allocator, std.testing.io, &e, "missing-dflash-valid-target", 0, 1, 0));
+}
+
+test "GLM embedding: drafter checkConfig refuses missing fields and wrong JSON types" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const good = try std.json.Stringify.valueAlloc(a, .{
+        .hidden_size = D,
+        .num_hidden_layers = df.LAYERS,
+        .num_attention_heads = 32,
+        .num_key_value_heads = 8,
+        .intermediate_size = FF,
+        .vocab_size = df.VOCAB,
+        .dflash_config = .{
+            .block_size = df.BLOCK,
+            .mask_token_id = df.MASK,
+            .selector_top_k = df.TOPK,
+            .selector_rank = df.RANK,
+            .conv_kernel_size = 2,
+            .conv_group_size = 16,
+            .target_layer_ids = taps_mod.layers,
+        },
+    }, .{});
+    try configValue(try std.json.parseFromSliceLeaky(std.json.Value, a, good, .{}));
+    const swaps = [_][2][]const u8{
+        .{ "\"hidden_size\"", "\"hidden\"" },
+        .{ "\"num_attention_heads\":32", "\"num_attention_heads\":\"32\"" },
+        .{ "\"vocab_size\"", "\"vocab\"" },
+        .{ "\"conv_group_size\":16", "\"conv_group_size\":[16]" },
+        .{ "\"selector_rank\"", "\"rank\"" },
+        .{ "\"target_layer_ids\":", "\"target_layer_ids\":7,\"was\":" },
+        .{ "\"target_layer_ids\":", "\"target_layer_ids\":\"12345\",\"was\":" },
+        .{ "\"target_layer_ids\":[", "\"target_layer_ids\":[\"1\"," },
+        .{ "\"target_layer_ids\"", "\"targets\"" },
+    };
+    for (swaps) |swap| {
+        const bad = try std.mem.replaceOwned(u8, a, good, swap[0], swap[1]);
+        try std.testing.expect(!std.mem.eql(u8, bad, good));
+        try std.testing.expectError(error.DrafterConfigUnexpected, configValue(try std.json.parseFromSliceLeaky(std.json.Value, a, bad, .{})));
+    }
+    const str_dc = try std.mem.replaceOwned(u8, a, good, "\"dflash_config\":{", "\"dflash_config\":\"bad\",\"was\":{");
+    const arr_dc = try std.mem.replaceOwned(u8, a, good, "\"dflash_config\":{", "\"dflash_config\":[],\"was\":{");
+    for ([_][]const u8{ str_dc, arr_dc, "[1]", "7", "{}" }) |bad| {
+        try std.testing.expectError(error.NotDFlash2, configValue(try std.json.parseFromSliceLeaky(std.json.Value, a, bad, .{})));
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(path);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "[1]" });
+    try std.testing.expectError(error.NotDFlash2, checkConfig(std.testing.allocator, std.testing.io, path));
 }
