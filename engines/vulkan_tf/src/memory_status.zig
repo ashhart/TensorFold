@@ -2,6 +2,7 @@
 const std = @import("std");
 const vk = @import("vk.zig");
 const os = @import("os.zig");
+const origin = @import("server_origin.zig");
 
 pub const Operation = enum { load, cache, growth, buffer };
 pub const Failure = struct {
@@ -51,7 +52,7 @@ pub fn require(failure: Failure) error{OutOfDeviceMemory}!void {
 const fallback_body = "{\"error\":{\"message\":\"Out of device memory.\",\"type\":\"out_of_memory\",\"code\":\"out_of_memory\"}}";
 const fallback_sse = "data: " ++ fallback_body ++ "\n\ndata: [DONE]\n\n";
 const fallback_http = std.fmt.comptimePrint(
-    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{s}",
+    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}",
     .{ fallback_body.len, fallback_body },
 );
 
@@ -60,7 +61,7 @@ pub fn response(failure: Failure, streaming: bool, buf: []u8) []const u8 {
     var body_buf: [512]u8 = undefined;
     const body = std.fmt.bufPrint(&body_buf, "{{\"error\":{{\"message\":\"{s}\",\"type\":\"out_of_memory\",\"code\":\"out_of_memory\"}}}}", .{failure.message(&msg)}) catch fallback_body;
     if (streaming) return std.fmt.bufPrint(buf, "data: {s}\n\ndata: [DONE]\n\n", .{body}) catch fallback_sse;
-    return std.fmt.bufPrint(buf, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch fallback_http;
+    return std.fmt.bufPrint(buf, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ body.len, origin.corsLines(), body }) catch fallback_http;
 }
 
 test "Inkling memory: device budget counts local heaps once, excludes host heaps and saturates overuse" {
