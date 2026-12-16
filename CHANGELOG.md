@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
+
 
 
 
