@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ssh: keep a disconnect made while a host is still connecting (#8765)
+
 - app: a remote room start keeps its Orchestrator origin (#8789)
 
 - app: a Codex window just under its limit is not shown as exhausted (#8787)
