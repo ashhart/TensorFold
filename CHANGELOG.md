@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: mark refused and failed room delegations as failed (#8969)
+
 - app: show the OpenCode mark for OpenCode server providers (#8968)
 
 - app: take a file badge's extension from the file name (#8967)
