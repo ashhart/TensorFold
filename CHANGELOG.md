@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed vulkan_tf host memory allocation to check alignment overflow and destroy buffers before freeing memory on error.
+
 - Fixed vulkan_tf GPU memory type loops, flush/invalidate alignment, and transfer span bounds against overflow.
 
 - Fixed mlx_tf TFQ metadata validation and writer to reject inverted offsets, zero dimensions, and invalid rates before writing.
