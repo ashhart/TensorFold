@@ -50,10 +50,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - rooms: report a refused room merge as an error, not a conflict (#8780)
 
-- project skills: keep a revoke made while a trust rescans (#8779)
-
-- remote control: keep Google-local chats out of the doctor count (#8778)
-
 - settings: commit remote test results onto the newest draft (#8769)
 
 - settings: show Matrix verification only under its account (#8768)
