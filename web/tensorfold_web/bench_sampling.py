@@ -276,7 +276,7 @@ def on_this_machine(host: str) -> bool:
     for family, _type, _proto, _name, addr in infos:
         try:
             with socket.socket(family, socket.SOCK_STREAM) as sock:
-                sock.bind((addr[0], 0))          # only an address of this machine can be bound
+                sock.bind((addr[0], 0, *addr[2:]))
             return True
         except OSError:
             continue
