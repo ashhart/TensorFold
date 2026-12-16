@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
 
+
+
 Desktop onboarding now highlights a hardware-matched quick-start model with direct download and setup.
 
 - web: reject non-finite and overflowing storage cleanup ages (#9733).
