@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace-backup: keep a restored image's stored data URL type (#9061)
+
 - workspace-backup: accept a bot chat's captured reasoning effort (#9060)
 
 - tools: keep the unrecovered-deletion reason in living-weights receipts (#8954)
