@@ -36,6 +36,10 @@ def test_a_change_asked_by_another_sites_page_is_refused(tmp_path, monkeypatch):
     assert client.put("/api/settings", json={"theme": "light"}, headers=h).status_code == 200
     # reads are CORS's
     assert client.get("/api/settings", headers={**h, "origin": "https://evil.example"}).status_code == 200
+    # pull status and living copy checks are cross-site guarded probes
+    assert client.get("/api/pull/x/not-in-catalog", headers={**h, "sec-fetch-site": "cross-site"}).status_code == 403
+    assert client.get("/api/living/copies/nosuchcopy/checks",
+                      headers={**h, "sec-fetch-site": "cross-site"}).status_code == 403
 
 
 def test_behind_a_proxy_with_a_token_the_page_works_under_the_proxys_name(tmp_path, monkeypatch):
