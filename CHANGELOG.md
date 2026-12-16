@@ -22,14 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Preserved concurrent desktop settings edits when async connector sync commits complete.
 
-- Fixed desktop question-card race where stale async status checks reopened settled forms.
-
-- Validated persisted desktop sidebar collapsed-project preferences before creating Set.
-
-
-
-
-
 - Refused paired expert CUDA grids exceeding 2^31 - 1 blocks with host regression coverage.
 
 - **Inkling 2 Metal 8-bit global KV contract:** Add dormant E4M3 global-layer KV cache layout and fail-closed admission tests.
