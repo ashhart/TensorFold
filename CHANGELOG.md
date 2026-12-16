@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ssh: keep a disconnect made while a host is still connecting (#8765)
+
 - document-library: skip dot-files in folder scans (#8781)
 
 - project skills: keep a revoke made while a trust rescans (#8779)
