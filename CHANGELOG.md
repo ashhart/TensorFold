@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes(copy_index): add verify-outcome backoff to skip-chain proposals (#9646).
+
 - threads: a run that fails before the agent loop settles as failed (#9659).
 
 - rooms: start the ticket an ASSIGN names when its title contains another (#9658).
