@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ssh: keep a disconnect made while a host is still connecting (#8765)
+
 - remote control: keep Google-local chats out of the doctor count (#8778)
 
 - app: a match in a partly scanned message no longer fails as changed (#8756)
