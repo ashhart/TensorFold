@@ -14,14 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: replay recorded DFlash order with root-first path costs.
 
-- tools: read ledger backends from standalone letters, once each.
-
-- tools: accept named MTP heads and draft KV labels in --require-mtp.
-
-- tools: replay recorded DFlash order with root-first path costs.
-
-- tools/ernie5_5: refuse a cut folder inside the source checkpoint.
-
 - core: NVFP4 W4A16 gate/up prefill contract for Qwen3.8-27B (slice 1) (Refs #7431) (#8946)
 
 - feat(core): add bounded indexed suffix copy drafting (Fixes #8045) (#8798)
