@@ -20,6 +20,7 @@ const os = @import("os.zig");
 const runInkling2GenerateEx = @import("server_inkling.zig").runInkling2GenerateEx;
 const samp_mod = @import("sampler.zig");
 const sendError = @import("server_http.zig").sendError;
+const sendFailure = @import("server_http.zig").sendFailure;
 const sendJson = @import("server_http.zig").sendJson;
 const std = @import("std");
 const vision_mod = @import("vision.zig");
@@ -362,7 +363,7 @@ pub const Methods = struct {
                     };
                     prev_tokens = self.activateSlot(prompt_ids, session_id) catch |err| switch (err) {
                         error.SlotsExhausted => {
-                            sendError(sock, 503, "engine_unavailable", "all context slots are bound to other sessions");
+                            sendFailure(sock, stream, 503, "engine_unavailable", "all context slots are bound to other sessions");
                             return;
                         },
                         else => return err,

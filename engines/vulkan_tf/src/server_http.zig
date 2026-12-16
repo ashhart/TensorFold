@@ -206,6 +206,38 @@ pub fn sendError(sock: net.Socket, status: u16, err_type: []const u8, msg: []con
     sendJson(sock, status, formatErrorBody(&buf, err_type, msg));
 }
 
+/// After a stream's SSE header, a failure is an SSE error event and [DONE], never a second HTTP response.
+pub fn sendFailureWith(
+    ctx: anytype,
+    comptime sendFn: fn (@TypeOf(ctx), []const u8) bool,
+    a: std.mem.Allocator,
+    streaming: bool,
+    status: u16,
+    err_type: []const u8,
+    msg: []const u8,
+) void {
+    var buf: [512]u8 = undefined;
+    const body = formatErrorBody(&buf, err_type, msg);
+    if (!streaming) return sendJsonWith(ctx, sendFn, a, status, body);
+    var sse: [buf.len + 32]u8 = undefined;
+    _ = sendFn(ctx, std.fmt.bufPrint(&sse, "data: {s}\n\ndata: [DONE]\n\n", .{body}) catch return);
+}
+
+pub fn sendFailure(sock: net.Socket, streaming: bool, status: u16, err_type: []const u8, msg: []const u8) void {
+    sendFailureWith(sock, net.sendAll, std.heap.c_allocator, streaming, status, err_type, msg);
+}
+
+/// The reply for a handler error; device-memory failures with recorded details are reported by the caller.
+pub fn sendRequestFailureWith(ctx: anytype, comptime sendFn: fn (@TypeOf(ctx), []const u8) bool, a: std.mem.Allocator, streaming: bool, err: anyerror) void {
+    const r: struct { u16, []const u8, []const u8 } = switch (err) {
+        error.OutOfDeviceMemory => .{ 503, "out_of_memory", "device memory exhausted; allocation details unavailable" },
+        error.OutOfMemory, error.StreamMemoryBudgetExceeded => .{ 503, "stream_memory_budget_exceeded", "stream memory/KV admission failed" },
+        error.StreamKvBudgetExceeded => .{ 400, "stream_kv_budget_exceeded", "stream delta exceeds suffix KV capacity" },
+        else => .{ 500, "internal_error", "internal server error" },
+    };
+    sendFailureWith(ctx, sendFn, a, streaming, r[0], r[1], r[2]);
+}
+
 pub const stack_coalesce_cap: usize = 4096;
 
 pub fn sendJsonWith(
