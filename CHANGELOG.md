@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop pinned-message jump to expand and scroll unmounted transcript pages.
+
 - Fixed MLX engine speculative draft backoff clamp and saturating subtraction.
 
 - Fixed Vulkan engine pack cache writer to serialize structs without unaligned casts.
