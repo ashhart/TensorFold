@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
+
 - Fixed desktop question-card race where stale async status checks reopened settled forms.
 
 - Validated persisted desktop sidebar collapsed-project preferences before creating Set.
