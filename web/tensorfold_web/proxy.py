@@ -58,7 +58,7 @@ class Proxy:
             resp = await self._client.send(upstream, stream=True)
         except httpx.InvalidURL as exc:  # InvalidURL is not an HTTPError.
             return JSONResponse({"error": {"message": f"not a path the relay can send: {exc}"}}, status_code=400)
-        except httpx.HTTPError as exc:
+        except httpx.HTTPError as exc:  # the reason can quote the engine's bytes: encoded, not pasted into JSON
             return JSONResponse({"error": {"message": f"engine unreachable: {exc}"}}, status_code=502)
         out_headers = {k: v for k, v in resp.headers.items() if k.lower() not in HOP}
 
