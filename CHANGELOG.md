@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: give Latin callers a time when they ask for one (#9038)
+
 - app: follow a durable job's current thread in the work activity list (#8970)
 
 - app: mark refused and failed room delegations as failed (#8969)
