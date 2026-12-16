@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): skip a pack cache whose layer kinds differ from the config (#8959)
 
-- app: keep a clean fragment after scrubbing a pairing credential (#8958)
-
-- app: hide tagged embedding models from chat model lists (#8957)
-
 - app: count only writes that ran as changed files in the run receipt (#8956)
 
 - fix(vulkan_tf): handle null rope_parameters and reject invalid rope objects (#8949)
