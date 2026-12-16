@@ -195,11 +195,23 @@ pub fn computeScratchLayout(c: ModelConfig, layers: []const LayerWeights, max_ro
     };
 }
 
+/// The GDN recurrence holds a key head in four slots of 32 lanes; a wider head would scan only its first 128 dims.
+pub const max_gdn_key_dim: usize = 128;
+/// The GDN and Mamba-2 conv kernels read four taps per channel and keep three rows of conv state.
+pub const scan_conv_kernel: usize = 4;
+
+pub fn checkScanGeometry(c: ModelConfig) error{UnsupportedScanGeometry}!void {
+    const has_gdn = c.numLinearLayers() > 0;
+    if (has_gdn and c.gdn_k_dim > max_gdn_key_dim) return error.UnsupportedScanGeometry;
+    if ((has_gdn or c.numMambaLayers() > 0) and c.conv_kernel != scan_conv_kernel) return error.UnsupportedScanGeometry;
+}
+
 pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, opts: Options) !Model {
     const loaded: struct { c: ModelConfig, w: ModelWeights } = if (gguf.isGgufPath(model_dir)) blk: {
         var gf = try gguf.GgufFile.open(a, model_dir);
         defer gf.close();
         const gc = try ModelConfig.loadFromGguf(a, &gf);
+        try checkScanGeometry(gc);
         const gw = try ModelWeights.loadFromGguf(a, ctx, gc, &gf, model_dir, .{
             .force_zero_copy = opts.force_zero_copy,
             .no_pack = opts.no_pack,
@@ -207,6 +219,7 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, opts
         break :blk .{ .c = gc, .w = gw };
     } else blk: {
         const sc = try ModelConfig.load(a, model_dir);
+        try checkScanGeometry(sc);
         const sw = try ModelWeights.loadEx(a, ctx, sc, model_dir, .{
             .force_zero_copy = opts.force_zero_copy,
             .no_pack = opts.no_pack,
@@ -369,4 +382,40 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, opts
 
     try m.reset();
     return m;
+}
+
+test "GDN key heads past 128 lanes and scan conv widths other than 4 refuse before any weight loads" {
+    var c = std.mem.zeroInit(ModelConfig, .{
+        .hidden_size = 2048,
+        .intermediate_size = 6144,
+        .num_layers = 4,
+        .vocab_size = 1000,
+        .num_heads = 16,
+        .num_kv_heads = 2,
+        .head_dim = 256,
+        .gdn_k_heads = 16,
+        .gdn_v_heads = 32,
+        .rms_eps = 1e-6,
+        .rope_dims = 64,
+        .rope_theta = 1e7,
+    });
+    c.layer_kinds[3] = .full;
+    try checkScanGeometry(c);
+    c.gdn_k_dim = 64;
+    try checkScanGeometry(c);
+    c.gdn_k_dim = 192;
+    try std.testing.expectError(error.UnsupportedScanGeometry, checkScanGeometry(c));
+    c.gdn_k_dim = 256;
+    try std.testing.expectError(error.UnsupportedScanGeometry, checkScanGeometry(c));
+    c.gdn_k_dim = 128;
+    for ([_]usize{ 2, 3, 5 }) |width| {
+        c.conv_kernel = width;
+        try std.testing.expectError(error.UnsupportedScanGeometry, checkScanGeometry(c));
+    }
+    for (c.layer_kinds[0..c.num_layers]) |*kind| kind.* = .full;
+    try checkScanGeometry(c);
+    c.layer_kinds[1] = .mamba;
+    try std.testing.expectError(error.UnsupportedScanGeometry, checkScanGeometry(c));
+    c.conv_kernel = 4;
+    try checkScanGeometry(c);
 }
