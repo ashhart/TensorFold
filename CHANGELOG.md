@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): refuse Qwen vision head dims the 2D RoPE tables leave partly unset.
+
 - fix(vulkan_tf): refuse GGUF norms whose length is not hidden_size.
 
 - fix(vulkan_tf): keep cached greedy continuations exact after EOS and sampled runs.
