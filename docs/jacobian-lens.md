@@ -203,7 +203,9 @@ bit-equivalence or model quality claim; the logit lens is the identity-Jacobian 
 ## Errors
 
 Errors are short single-line stderr messages with a category, path and offending key/layer or expected and
-actual values, with no traceback for malformed inputs. Categories include:
+actual values, with no traceback for malformed inputs. All input JSON (configs, shard indexes, safetensors
+headers and recording summaries) refuses duplicate keys, nonstandard constants and JSON nesting deeper than
+128 under the corresponding input error category. Categories include:
 
 - Config and identity: `BadModelConfig`, `UnsupportedModel`, `BadTiedHead`, `MissingModelIdentity`,
   `ModelIdentityConflict`.
