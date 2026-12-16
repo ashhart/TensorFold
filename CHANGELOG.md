@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- bots: stop saying Checking this VM after the status check fails.
+
 - assistant: keep approvals as their own attention rows.
 
 - assistant: show approval errors after a reviewed approval leaves.
