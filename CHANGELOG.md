@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: do not resend a connector POST that may have been
+
 
 
 - web: refuse checks for a living copy that does not exist
