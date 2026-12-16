@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Keep prefill overhead probes on the measured draft policy (#9650).
+
 - Read native startup metrics for served model names containing spaces (#9649).
 
 - Hash current checkpoint bytes when saving a living version (#9648).
