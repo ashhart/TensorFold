@@ -63,6 +63,7 @@ pub fn refusal(a: Allocator, o: api.Open) !?[]const u8 {
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (@import("metal_batched_dflash2_refusal.zig").refuse(problem)) return null;
     if (try refusal(a, o)) |why| {
         problem.* = why;
         return null;

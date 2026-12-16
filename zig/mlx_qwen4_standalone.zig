@@ -21,6 +21,8 @@ const Loader = struct {
 };
 
 pub const Options = struct { context: usize, budget: ?u64 = null };
+/// TF_METAL_BATCHED_DFLASH2_VERIFY: unset or 0 passes; 1 or other text is refused by name before any device work.
+pub const refusal = M.batched_dflash2.env.processRefusal;
 pub const Stats = struct { generated: u32 = 0, prefill_ms: f64 = 0, decode_ms: f64 = 0 };
 
 /// One Metal device, queue and native engine with one lane; the HTTP listener serializes requests onto it.
@@ -34,6 +36,7 @@ pub const Session = struct {
     drawer: D,
 
     pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, opts: Options, p: *Problem) !*Session {
+        if (refusal()) |why| return p.reject(why);
         if (opts.context == 0) return error.Qwen4MetalPromptLength;
         const s = try a.create(Session);
         errdefer a.destroy(s);
