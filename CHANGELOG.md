@@ -22,18 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- Fixed desktop automation provider selection to resolve the default account consistently.
-
-
-
-- Fixed desktop question-card race where stale async status checks reopened settled forms.
-
-- Validated persisted desktop sidebar collapsed-project preferences before creating Set.
-
-
-
-
-
 - Fixed vulkan_tf host memory allocation to check alignment overflow and destroy buffers before freeing memory on error.
 
 - Fixed vulkan_tf GPU memory type loops, flush/invalidate alignment, and transfer span bounds against overflow.
@@ -41,12 +29,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Fixed mlx_tf TFQ metadata validation and writer to reject inverted offsets, zero dimensions, and invalid rates before writing.
 
 
-
-- Fixed desktop automation completion parser to match exact verdict markers.
-
-- Fixed desktop thread agent tree to preserve nested subagent failure state.
-
-- Preserved concurrent desktop settings edits when async connector sync commits complete.
 
 - Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
 
