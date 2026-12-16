@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop engine state refresh so stale snapshot responses do not overwrite newer push events.
+
 - Fixed desktop thread agent tree to preserve nested subagent failure state.
 
 - Fixed desktop question-card race where stale async status checks reopened settled forms.
