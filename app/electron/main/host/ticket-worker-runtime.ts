@@ -240,7 +240,9 @@ async function startTicketWork(input: TicketWorkerInput): Promise<Thread> {
   ticket.status = 'in_progress'
   ticket.runState = 'running'
   ticket.startedAt = Date.now()
-  ticket.assignee = input.source?.seat || bot?.name || (!existingThread?.bot && ticket.assignee) || model
+  // A room review worker must not take over the builder's claim; only a build start claims the ticket.
+  const keepRoomClaim = phase === 'review' && !!input.source?.roomId && !!ticket.assignee
+  if (!keepRoomClaim) ticket.assignee = input.source?.seat || bot?.name || (!existingThread?.bot && ticket.assignee) || model
   // Execution tracking (VST-018): branch / engine / run, stamped at start, settled below.
   ticket.execution = startTicketExecution({
     target: input.source?.roomId ? 'room' : (ticket.executionMode === 'frontier' || ticket.executionMode === 'cli') ? ticket.executionMode : 'solo',
