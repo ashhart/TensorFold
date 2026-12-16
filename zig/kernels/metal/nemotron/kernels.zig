@@ -38,6 +38,10 @@ fn upRelu2(comptime name: []const u8, comptime args: []const u8) []const u8 {
     return packedSource(@embedFile("up_relu2.metal"), "nemotron_lane_up_relu2", name, args);
 }
 
+fn expertRows(comptime name: []const u8, comptime args: []const u8) []const u8 {
+    return packedSource(@embedFile("rowdot.h") ++ "\n" ++ @embedFile("expert_rows.metal") ++ "\n", "nemotron_rows_expert", name, args);
+}
+
 fn xsum(comptime name: []const u8, comptime k: []const u8) []const u8 {
     return packedSource(@embedFile("xsum.metal"), "nemotron_lane_qmm_xsum", name, "<" ++ k ++ ">");
 }
@@ -114,8 +118,8 @@ pub const all = [_]Kernel{
     .{ .key = "group_norm_xs_bolt_128", .function = "tf_nemotron_group_norm_xs_bolt_128", .source = group_norm_bolt },
     .{ .key = "mamba_conv", .function = "custom_kernel_nemotron_mamba_conv_83552c1c128bdbca__4096_8_128_4_10304_4096_bfloat16_t_bfloat16_t_float_float_int32_t_int32_t_int32_t_int32_t_bfloat16_t_bfloat16_t", .source = @embedFile("mamba_conv.metal") },
     .{ .key = "mamba_scan", .function = "custom_kernel_nemotron_mamba_scan_52242b2ed609b53e__64_64_8_128_4096_10304_10240_524288_bfloat16_t_bfloat16_t_float_float_float_float_floatc_int32_tc_int32_t_int32_t_int32_t_bfloat16_t_float", .source = @embedFile("mamba_scan.metal") },
-    .{ .key = "expert_up", .function = "custom_kernel_nemotron_rows_expert_up_3c904b6b27dccc2b__2688_1856_64_4_2_6_bfloat16_t_uint32_t_int32_t_int32_t_int32_t_int32_tc_uint32_t_bfloat16_t_bfloat16_t_bfloat16_t", .source = @embedFile("expert_up.metal") },
-    .{ .key = "expert_down", .function = "custom_kernel_nemotron_rows_expert_down_7cd919f2cf068abd__1856_2688_64_4_2_bfloat16_t_uint32_t_int32_t_int32_t_int32_t_int32_tc_uint32_t_bfloat16_t_bfloat16_t_bfloat16_t", .source = @embedFile("expert_down.metal") },
+    .{ .key = "expert_up", .function = "custom_kernel_nemotron_rows_expert_up_3c904b6b27dccc2b__2688_1856_64_4_2_6_bfloat16_t_uint32_t_int32_t_int32_t_int32_t_int32_tc_uint32_t_bfloat16_t_bfloat16_t_bfloat16_t", .source = expertRows("custom_kernel_nemotron_rows_expert_up_3c904b6b27dccc2b__2688_1856_64_4_2_6_bfloat16_t_uint32_t_int32_t_int32_t_int32_t_int32_tc_uint32_t_bfloat16_t_bfloat16_t_bfloat16_t", "<2688, 1856, 64, 4, 2, 6>") },
+    .{ .key = "expert_down", .function = "custom_kernel_nemotron_rows_expert_down_7cd919f2cf068abd__1856_2688_64_4_2_bfloat16_t_uint32_t_int32_t_int32_t_int32_t_int32_tc_uint32_t_bfloat16_t_bfloat16_t_bfloat16_t", .source = expertRows("custom_kernel_nemotron_rows_expert_down_7cd919f2cf068abd__1856_2688_64_4_2_bfloat16_t_uint32_t_int32_t_int32_t_int32_t_int32_tc_uint32_t_bfloat16_t_bfloat16_t_bfloat16_t", "<1856, 2688, 64, 4, 2>") },
     .{ .key = "route_group", .function = "custom_kernel_nemotron_rows_route_group_128_6_4fa7b8da8d929d0d_bfloat16_t_float_floatc_int32_tc_uint32_t_float_uint32_t_int32_t_int32_t_int32_t_int32_t", .source = @embedFile("route_group.metal") },
     .{ .key = "sample", .function = "custom_kernel_tf_gpu_sample_8c4c58e786a0306b_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t", .source = sample("custom_kernel_tf_gpu_sample_8c4c58e786a0306b_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t", false) },
     .{ .key = "sample_ids", .function = "custom_kernel_tf_gpu_sample_ids_73b577bd038b04ad_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t_uint32_t", .source = sample("custom_kernel_tf_gpu_sample_ids_73b577bd038b04ad_bfloat16_t_uint32_t_uint32_t_float_uint32_t_uint32_t_uint32_t", true) },

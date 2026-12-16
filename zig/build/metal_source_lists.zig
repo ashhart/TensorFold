@@ -1,12 +1,16 @@
 /// Our Metal sources, compiled into one metallib that executables embed.
 pub const kernels = [_][]const u8{
     "zig/kernels/metal/runtime_tests.metal",
-    "zig/kernels/metal/nemotron/expert_up.metal",
-    "zig/kernels/metal/nemotron/expert_down.metal",
+    "zig/kernels/metal/nemotron/expert_rows_aot.metal",
     "zig/kernels/metal/nemotron/add_norm_moe_xs.metal", // for the hand-authored <4096,512,1> (add_norm_moe_xs_bolt) instantiation
 };
 
 /// Generated Nemotron kernels, also compiled under fast math as a control.
+pub const kernel_deps = [_][]const u8{
+    "zig/kernels/metal/nemotron/rowdot.h",
+    "zig/kernels/metal/nemotron/expert_rows.metal",
+};
+
 pub const generated = kernels[1..];
 
 /// Kimi K3's kernels: one metallib, sharing kimi_common.h.
