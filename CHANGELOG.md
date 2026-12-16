@@ -4,6 +4,12 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse a copy name or maker id that ends in a newline (#8908)
+
+- web: open Connect for an engine that lists no model (#8907)
+
+- web: keep a copy's check questions whole when their types are off (#8906)
+
 - web: refuse a Hive genome whose parts are not objects (#8905)
 
 - web: let the self-hosted Hive registry accept publishes and votes (#8904)
