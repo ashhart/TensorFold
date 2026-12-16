@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Shared Metal pocket kernels (refs #6895):** Consolidate GLM, DeepSeek-V4.1, and Qwen3.5 Living Weights pocket Metal kernels onto `core/pocket.metal` with token-identical SHA-256 verification.
+
 - App: clear the preview error when a listed candidate is chosen.
 
 - App: show one delivery status on a sent message card.
