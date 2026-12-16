@@ -138,8 +138,8 @@ def fill(a, arm, doc, other, pack, out, log):
 
 def paths_of(a):
     paths = [p for p in a.paths.split(",") if p]
-    if not paths or set(paths) - set(qr_receipt.PATHS) or not 2 <= a.top_k <= 20:
-        raise QualityError("--paths takes prompt and/or decode; --top-k 2 to 20")
+    if not paths or len(paths) != len(set(paths)) or set(paths) - set(qr_receipt.PATHS) or not 2 <= a.top_k <= 20:
+        raise QualityError("--paths takes prompt and/or decode, each once; --top-k 2 to 20")
     return paths
 
 
