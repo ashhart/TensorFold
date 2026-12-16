@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(google): show why a reviewed Google action failed
+
 - tools: bench_trace creates its output after the client
 
 - tools: bench_prompt16 leads each prompt with a word, not a
