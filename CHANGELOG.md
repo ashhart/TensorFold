@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: answer extra flags an engine cannot describe with a 502 (#9055)
+
 - controller: allow a space or tab keystroke (#9054)
 
 - codex: do not stream a reasoning item as the answer (#9053)
