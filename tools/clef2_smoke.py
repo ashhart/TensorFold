@@ -136,8 +136,10 @@ def color_clip(reverse):
     return "data:video/webm;base64," + base64.b64encode(clip).decode("ascii")
 
 
-def check_vision(url, route, model, video):
+def check_vision(url, route, model, video, cuda_parity=False):
     """Hold text constant while changing the visual evidence. Compare to BF16 at 0fe0dd34."""
+    replies = []
+
     def record(subject, colors, **media):
         question = "What is the " + ("" if subject == "image" else "final ") + "background color?"
         return dict(model=model, state=f"Inspect the {subject}.", raw=True, questions={
@@ -159,6 +161,7 @@ def check_vision(url, route, model, video):
         print(f"{tokens} tokens, {answer}, maximum probability shift {shift:.9g}", flush=True)
         if shift > 0.005:
             raise ValueError("Color probability outside the proposed fixture tolerance")
+        replies.append(reply)
         return reply
 
     red, blue = solid_png((255, 0, 0)), solid_png((0, 0, 255))
@@ -170,7 +173,7 @@ def check_vision(url, route, model, video):
     check(dict(plain, images=[blue]), 196, "blue", 0.997674048)
     check(record("images", colors, images=[red, blue]), 263, "blue", 0.998034298)
     check(record("images", colors, images=[blue, red]), 263, "red", 0.998055220)
-    if video:
+    if video or cuda_parity:
         for reverse, answer, alone, mixed in [(False, "white", 0.995027363, 0.996442378),
                                                (True, "black", 0.997088253, 0.996443212)]:
             body = record("video", ("black", "white"), videos=[color_clip(reverse)])
@@ -183,10 +186,17 @@ def check_vision(url, route, model, video):
         post(url, route, dict(plain, **extra), 400)
     if post(url, route, one, 200) != red_reply or post(url, route, plain, 200) != text_reply:
         raise ValueError("Color response changed after switching inputs")
+    if cuda_parity:
+        # GB10 BF16 at 0a2500466, 8192 tokens, one lane, no drafts.
+        # Include the text control followed by all eight visual replies in request order.
+        checksum = hashlib.sha256(json.dumps(replies, sort_keys=True, allow_nan=False).encode()).hexdigest()
+        print(f"Clef-2 text and visual response SHA-256 {checksum}")
+        if checksum != "f4d1b769a1b9e730fbca30ff464a0bc8e92f3b2c4cded53b0b11ca52b2f12eea":
+            raise ValueError("Responses differ from the BF16 CUDA text and visual controls")
     print("Clef-2 visual controls, refusals and exact replay passed.")
 
 
-def run(url, reference=False, prefill=False, vision=False, video=False):
+def run(url, reference=False, prefill=False, vision=False, video=False, cuda_parity=False):
     model = "Cloudflare/clef-2"
     route = "/v1/systemone"
     invoice = {
@@ -236,8 +246,8 @@ def run(url, reference=False, prefill=False, vision=False, video=False):
     if post(url, route, invoice, 200) != response:
         raise ValueError("Invoice changed after a different request and three refusals")
     print("Clef-2 text smoke passed with five decisions, three refusals and exact replay.")
-    if vision or video:
-        check_vision(url, route, model, video)
+    if vision or video or cuda_parity:
+        check_vision(url, route, model, video, cuda_parity)
     if prefill:
         prefill_check(url, route, invoice)
     return check_reference(url, outage["questions"]) if reference else 0
@@ -254,5 +264,8 @@ if __name__ == "__main__":
                         help="check two synthetic images and a text control on a BF16 --vision service")
     parser.add_argument("--check-video", action="store_true",
                         help="also test reversed and mixed VP8 WebM clips using GStreamer or FFmpeg")
+    parser.add_argument("--check-cuda-vision", action="store_true",
+                        help="require the exact GB10 BF16 response hash for the text, image and video controls")
     args = parser.parse_args()
-    raise SystemExit(run(args.url, args.check_reference, args.prefill, args.check_vision, args.check_video))
+    raise SystemExit(run(args.url, args.check_reference, args.prefill, args.check_vision, args.check_video,
+                         args.check_cuda_vision))
