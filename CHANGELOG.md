@@ -42,20 +42,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- app: let footnote links in chat scroll to their note (#8894)
-
-
-
-- web: refuse a saved chat message without text (#8890)
-
-- web: refuse a fleet address whose port is not a port (#8889)
-
-- app: show a finished background sub-agent's own status in the agent tree (#8893)
-
-- web: give a shared IPv6 loopback engine by this machine's name in Connect (#8892)
-
-- web: write small energy costs as decimals in Bench reports (#8891)
-
 - fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
 
 - mlx_tf: safetensors maps nothing on Windows, so its tests link there (#8865)
