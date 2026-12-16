@@ -85,29 +85,29 @@ for (const [key, en] of Object.entries(AGENT_CONNECT_STRINGS.en)) {
   const zigFlags = new Set(
     [...setupZig.matchAll(/std\.mem\.eql\(u8,\s*flag,\s*"(--[a-z-]+)"\)/g)].map((m) => m[1]),
   )
-  assert.ok(zigAgents.has('claude-code') && zigAgents.has('codex') && zigAgents.has('cursor') && zigAgents.has('opencode'))
-  assert.equal(zigAgents.has('continue'), false)
-  assert.deepEqual([...zigFlags].sort(), ['--json', '--model', '--url'])
+  for (const slug of AGENT_CONNECT_IDS) {
+    assert.ok(zigAgents.has(slug), `Agent not in setup_agents.zig: ${slug}`)
+  }
+  assert.ok(zigFlags.has('--url') && zigFlags.has('--model') && zigFlags.has('--apply'))
+  assert.match(setupZig, /\.aider,\s*\.cline\s*=>\s*null/)
 
   const model = buildAgentConnectModel({ serverReady: true, locale: 'en', model: 'TensorFold/Qwen3.8-27B-MLX-4bit' })
-  assert.deepEqual([...AGENT_CONNECT_IDS], ['claude-code', 'codex', 'cursor', 'opencode', 'continue'])
+  assert.deepEqual([...AGENT_CONNECT_IDS], ['claude-code', 'codex', 'cursor', 'opencode', 'continue', 'cline'])
   for (const agent of model.agents) {
     assert.ok(agent.previewSnippet.includes('TENSORFOLD_API_KEY'), `Missing env var reference for ${agent.id}`)
-    if (agent.id === 'continue') {
-      assert.equal(agent.cliSupported, false)
-      assert.equal(agent.cliCommand, null)
-      assert.equal(agent.applyMode, 'manual-config')
+    assert.equal(agent.cliSupported, true)
+    assert.ok(agent.cliCommand !== null)
+    const tokens = splitPosix(agent.cliCommand)
+    assert.equal(tokens[0], 'tensorfold')
+    assert.equal(tokens[1], 'setup')
+    assert.ok(zigAgents.has(tokens[2]), `Agent not in setup_agents.zig: ${tokens[2]}`)
+    for (const token of tokens.slice(3)) {
+      if (token.startsWith('--')) assert.ok(zigFlags.has(token), `Flag not in setup_agents.zig: ${token}`)
+    }
+    if (agent.id === 'cline') {
+      assert.ok(!tokens.includes('--apply'), 'Unmanaged Cline agent must not emit --apply')
     } else {
-      assert.equal(agent.cliSupported, true)
-      assert.ok(agent.cliCommand !== null)
-      const tokens = splitPosix(agent.cliCommand)
-      assert.equal(tokens[0], 'tensorfold')
-      assert.equal(tokens[1], 'setup')
-      assert.ok(zigAgents.has(tokens[2]), `Agent not in setup_agents.zig: ${tokens[2]}`)
-      assert.ok(!tokens.includes('--apply'), 'Receiving CLI rejects --apply')
-      for (let i = 3; i < tokens.length; i += 2) {
-        assert.ok(zigFlags.has(tokens[i]), `Flag not in setup_agents.zig: ${tokens[i]}`)
-      }
+      assert.ok(tokens.includes('--apply'), `Managed agent ${agent.id} emits --apply`)
     }
   }
 }
@@ -119,6 +119,10 @@ for (const [key, en] of Object.entries(AGENT_CONNECT_STRINGS.en)) {
   assert.deepEqual(sanitizeBaseUrl(badUrl), { url: 'http://127.0.0.1:9090/path', sanitized: true })
   assert.deepEqual(sanitizeApiKeyEnv(rawSecret), { envVar: 'TENSORFOLD_API_KEY', rejected: true })
   assert.deepEqual(sanitizeBaseUrl('javascript:alert(1)'), { url: 'http://127.0.0.1:8080', sanitized: true })
+  assert.deepEqual(sanitizeBaseUrl('http://127.0.0.1:9191/v1'), { url: 'http://127.0.0.1:9191', sanitized: false })
+  const fromV1 = buildAgentConnectModel({ baseUrl: 'http://127.0.0.1:9191/v1', serverReady: true })
+  assert.equal(fromV1.notices.length, 0)
+  assert.ok(!JSON.stringify(fromV1).includes('/v1/v1'), 'Trailing /v1 must never duplicate into /v1/v1')
 
   const model = buildAgentConnectModel({
     baseUrl: badUrl,
@@ -144,8 +148,9 @@ for (const [key, en] of Object.entries(AGENT_CONNECT_STRINGS.en)) {
   assert.match(htmlEn, /Connect Coding Agents/)
   assert.match(htmlEn, /tensorfold setup claude-code/)
   assert.match(htmlEn, /tensorfold setup codex/)
-  assert.doesNotMatch(htmlEn, /--apply/)
-  assert.doesNotMatch(htmlEn, /tensorfold setup continue/)
+  assert.match(htmlEn, /tensorfold setup claude-code --apply/)
+  assert.match(htmlEn, /tensorfold setup continue --apply/)
+  assert.match(htmlEn, /tensorfold setup cline/)
   assert.match(htmlEn, /aria-live="polite"/)
 
   localeRef.current = 'es'
@@ -197,7 +202,13 @@ async function runInteractiveChecks() {
   tree = renderCard()
   assert.equal(copied.length, 1)
   assert.equal(copied[0].id, 'continue')
-  assert.ok(copied[0].command.includes('provider: openai'), 'Manual Continue copy copies YAML config snippet')
+  assert.ok(copied[0].command.startsWith('tensorfold setup continue ') && copied[0].command.includes('--apply'), 'Continue copy emits managed setup --apply command')
+  const copyCline = find(tree, (n) => n.type === 'button' && n.props?.['data-testid'] === 'agent-copy-cline')
+  assert.ok(copyCline)
+  await copyCline.props.onClick()
+  await settle()
+  assert.equal(copied[1].id, 'cline')
+  assert.ok(copied[1].command.startsWith('tensorfold setup cline ') && !copied[1].command.includes('--apply'), 'Cline copy omits --apply')
 
   const claudeBtn = find(tree, (n) => n.type === 'button' && n.props?.['data-testid'] === 'agent-select-claude-code')
   claudeBtn.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
@@ -240,7 +251,7 @@ async function runInteractiveChecks() {
 }
 
 runInteractiveChecks().then(() => {
-  console.log('PASS agentConnectModel and AgentConnectCard (5 agents, CLI contract, EN/ES, secret safety, receipt invalidation)')
+  console.log('PASS agentConnectModel and AgentConnectCard (6 agents, CLI contract, EN/ES, secret safety, receipt invalidation)')
 }).catch((err) => {
   console.error(err)
   process.exit(1)

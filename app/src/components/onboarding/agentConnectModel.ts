@@ -1,4 +1,4 @@
-export type AgentConnectId = 'claude-code' | 'codex' | 'cursor' | 'opencode' | 'continue'
+export type AgentConnectId = 'claude-code' | 'codex' | 'cursor' | 'opencode' | 'continue' | 'cline'
 export type AgentConnectLocale = 'en' | 'es'
 export type AgentApplyMode = 'cli-snippet' | 'settings-ui' | 'manual-config'
 
@@ -8,6 +8,7 @@ export const AGENT_CONNECT_IDS: readonly AgentConnectId[] = [
   'cursor',
   'opencode',
   'continue',
+  'cline',
 ]
 
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:8080'
@@ -54,7 +55,8 @@ export const AGENT_CONNECT_STRINGS = {
     descCodex: 'OpenAI Responses API provider block for ~/.codex/config.toml.',
     descCursor: 'OpenAI-compatible base URL and custom model ID for Cursor Settings.',
     descOpenCode: 'Local OpenAI-compatible provider block for opencode.json.',
-    descContinue: 'Local OpenAI-compatible model block for ~/.continue/config.yaml.',
+    descContinue: 'Local OpenAI-compatible model block for ~/.continue/config.json.',
+    descCline: 'OpenAI-compatible endpoint settings and CLI auth for Cline.',
     modeCliSnippet: 'CLI setup',
     modeSettingsUi: 'Settings UI',
     modeManualConfig: 'Manual YAML',
@@ -94,7 +96,8 @@ export const AGENT_CONNECT_STRINGS = {
     descCodex: 'Proveedor de la API OpenAI Responses para ~/.codex/config.toml.',
     descCursor: 'URL base compatible con OpenAI e ID de modelo para los ajustes de Cursor.',
     descOpenCode: 'Proveedor local compatible con OpenAI para opencode.json.',
-    descContinue: 'Bloque de modelo local compatible con OpenAI para ~/.continue/config.yaml.',
+    descContinue: 'Bloque de modelo local compatible con OpenAI para ~/.continue/config.json.',
+    descCline: 'Ajustes de endpoint compatible con OpenAI y CLI auth para Cline.',
     modeCliSnippet: 'CLI setup',
     modeSettingsUi: 'Ajustes UI',
     modeManualConfig: 'YAML manual',
@@ -141,9 +144,10 @@ export function sanitizeBaseUrl(raw: string | null | undefined): { url: string; 
       return { url: DEFAULT_BASE_URL, sanitized: true }
     }
     const hadCredentialsOrQuery = Boolean(parsed.username || parsed.password || parsed.search || parsed.hash)
-    const cleanPath = parsed.pathname.replace(/\/+$/, '')
+    const cleanPath = parsed.pathname.replace(/\/+$/, '').replace(/\/v1$/i, '')
     const normalized = `${parsed.protocol}//${parsed.host}${cleanPath}`
-    const sanitized = hadCredentialsOrQuery || normalized !== trimmed.replace(/\/+$/, '')
+    const strippedInput = trimmed.replace(/\/+$/, '').replace(/\/v1$/i, '')
+    const sanitized = hadCredentialsOrQuery || normalized !== strippedInput
     return { url: normalized, sanitized }
   } catch {
     return { url: DEFAULT_BASE_URL, sanitized: true }
@@ -173,7 +177,8 @@ interface AgentDescriptor {
   configTarget: string
   applyMode: AgentApplyMode
   cliSupported: boolean
-  descKey: 'descClaudeCode' | 'descCodex' | 'descCursor' | 'descOpenCode' | 'descContinue'
+  managedApply: boolean
+  descKey: 'descClaudeCode' | 'descCodex' | 'descCursor' | 'descOpenCode' | 'descContinue' | 'descCline'
 }
 
 const AGENT_DESCRIPTORS: readonly AgentDescriptor[] = [
@@ -181,9 +186,10 @@ const AGENT_DESCRIPTORS: readonly AgentDescriptor[] = [
     id: 'claude-code',
     label: 'Claude Code',
     protocol: 'Anthropic Messages',
-    configTarget: 'Shell env / ~/.claude/settings.json',
+    configTarget: '~/.claude/settings.json, ~/.claude.json',
     applyMode: 'cli-snippet',
     cliSupported: true,
+    managedApply: true,
     descKey: 'descClaudeCode',
   },
   {
@@ -193,34 +199,48 @@ const AGENT_DESCRIPTORS: readonly AgentDescriptor[] = [
     configTarget: '~/.codex/config.toml',
     applyMode: 'cli-snippet',
     cliSupported: true,
+    managedApply: true,
     descKey: 'descCodex',
   },
   {
     id: 'cursor',
     label: 'Cursor',
     protocol: 'OpenAI Chat',
-    configTarget: 'Cursor Settings -> Models',
+    configTarget: 'Cursor Settings / ~/.cursor/mcp.json',
     applyMode: 'settings-ui',
     cliSupported: true,
+    managedApply: true,
     descKey: 'descCursor',
   },
   {
     id: 'opencode',
     label: 'OpenCode',
     protocol: 'OpenAI Compatible',
-    configTarget: 'opencode.json',
+    configTarget: '~/.config/opencode/opencode.json',
     applyMode: 'cli-snippet',
     cliSupported: true,
+    managedApply: true,
     descKey: 'descOpenCode',
   },
   {
     id: 'continue',
     label: 'Continue',
     protocol: 'OpenAI Compatible',
-    configTarget: '~/.continue/config.yaml',
-    applyMode: 'manual-config',
-    cliSupported: false,
+    configTarget: '~/.continue/config.json',
+    applyMode: 'cli-snippet',
+    cliSupported: true,
+    managedApply: true,
     descKey: 'descContinue',
+  },
+  {
+    id: 'cline',
+    label: 'Cline',
+    protocol: 'OpenAI Compatible',
+    configTarget: 'CLI / VS Code settings',
+    applyMode: 'settings-ui',
+    cliSupported: true,
+    managedApply: false,
+    descKey: 'descCline',
   },
 ]
 
@@ -229,6 +249,7 @@ function buildSetupCommand(desc: AgentDescriptor, baseUrl: string, model: string
   const parts = ['tensorfold', 'setup', desc.id]
   if (baseUrl !== DEFAULT_BASE_URL) parts.push('--url', shellQuoteArg(baseUrl))
   if (model !== DEFAULT_MODEL_NAME) parts.push('--model', shellQuoteArg(model))
+  if (desc.managedApply) parts.push('--apply')
   return parts.join(' ')
 }
 
@@ -280,13 +301,27 @@ function buildPreviewSnippet(agentId: AgentConnectId, baseUrl: string, model: st
         2,
       )
     case 'continue':
+      return JSON.stringify(
+        {
+          models: [
+            {
+              title: 'TensorFold',
+              provider: 'openai',
+              model,
+              apiBase: `${baseUrl}/v1`,
+              apiKey: `\${${envVar}}`,
+            },
+          ],
+        },
+        null,
+        2,
+      )
+    case 'cline':
       return [
-        'models:',
-        `  - name: "TensorFold (${escapedModel})"`,
-        '    provider: openai',
-        `    model: "${escapedModel}"`,
-        `    apiBase: "${escapedUrl}"`,
-        `    apiKey: "\${${envVar}}"`,
+        `Base URL: ${baseUrl}/v1`,
+        `API Key: $${envVar} (enter from your shell environment)`,
+        `Model ID: ${model}`,
+        `cline auth -p openai -b ${shellQuoteArg(`${baseUrl}/v1`)} -k "\${${envVar}}" -m ${shellQuoteArg(model)}`,
       ].join('\n')
   }
 }
