@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleaned up abort event listeners after completed desktop retry waits.
+
 - Fixed desktop conversation search keyboard navigation to ignore IME composition events.
 
 - Fixed desktop project skills trust controls to serialize mutations across awaited recovery reads.
