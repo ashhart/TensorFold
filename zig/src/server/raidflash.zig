@@ -22,6 +22,37 @@ const Allocator = std.mem.Allocator;
 pub const path = "/v1/raidflash/complete";
 const stripe_cap: u32 = 8192;
 
+/// Switcher users in flight (one per POST /v1/raidflash/complete): who shares the seats now.
+/// Each run joins (n_users = active, user_index = its arrival order among them) and leaves on exit.
+pub const Users = struct {
+    pub const capacity = 64;
+    mutex: std.Io.Mutex = .init,
+    held: [capacity]bool = @splat(false),
+    active: u32 = 0,
+
+    pub const Seat = struct { slot: usize, n_users: u32, user_index: u32 };
+
+    pub fn join(u: *Users, io: std.Io) Seat {
+        u.mutex.lockUncancelable(io);
+        defer u.mutex.unlock(io);
+        var slot: usize = 0;
+        while (slot < capacity and u.held[slot]) slot += 1;
+        if (slot >= capacity) slot = capacity - 1;
+        u.held[slot] = true;
+        u.active += 1;
+        return .{ .slot = slot, .n_users = u.active, .user_index = u.active - 1 };
+    }
+
+    pub fn leave(u: *Users, io: std.Io, seat: Seat) void {
+        u.mutex.lockUncancelable(io);
+        defer u.mutex.unlock(io);
+        if (seat.slot < capacity) u.held[seat.slot] = false;
+        if (u.active > 0) u.active -= 1;
+    }
+};
+
+pub var users: Users = .{};
+
 pub fn isRoute(route: []const u8) bool {
     return std.mem.eql(u8, route, path) or std.mem.eql(u8, route, "/raidflash/complete");
 }
@@ -277,6 +308,8 @@ fn decideOf(
     vote: bool,
     parallel: u32,
     k_explicit: ?u32,
+    n_users: u32,
+    user_index: u32,
 ) occupancy.PackerDecision {
     if (std.ascii.eqlIgnoreCase(kind, "tools"))
         return occupancy.decideReAct(sections, causal, document_len, parallel);
@@ -287,7 +320,7 @@ fn decideOf(
         return occupancy.decideCoT(n, vote, document_len, parallel);
     }
     const spine: occupancy.Spine = if (sections.len > 0) .explicit else .none;
-    return occupancy.decidePacker(prefixBytes(sections.len), spine, document_len, stripe, false, parallel, 1, 0, k_explicit);
+    return occupancy.decidePacker(prefixBytes(sections.len), spine, document_len, stripe, false, parallel, n_users, user_index, k_explicit);
 }
 
 fn needsJudge(why: []const u8) bool {
@@ -325,12 +358,14 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     const causal = json.truthyField(rf, "causal") or json.truthyField(raw, "causal");
     const vote_field = rf.get("vote") orelse raw.get("vote");
     const vote = if (vote_field) |v| v.truthy() else std.ascii.eqlIgnoreCase(kind, "cot");
+    const seat = users.join(srv.io);
+    defer users.leave(srv.io, seat);
     const parallel = seatsOf(srv);
     const stripe = clampU32(intOr(rf, "stripe_tokens", intOr(raw, "max_tokens", 256)), 1, stripe_cap);
     const k_ask = intOr(rf, "k", intOr(raw, "k", 0));
     const k_explicit: ?u32 = if (k_ask > 0) clampU32(k_ask, 1, parallel) else null;
     const sections = try sectionsOf(a, rf, raw);
-    const decision = decideOf(kind, sections, prefixBytes(document.len), stripe, causal, vote, parallel, k_explicit);
+    const decision = decideOf(kind, sections, prefixBytes(document.len), stripe, causal, vote, parallel, k_explicit, seat.n_users, seat.user_index);
     var live = sections;
     if (decision.raid and live.len < 2) {
         const n = @min(@max(decision.k, 2), occupancy.parteN.len);
@@ -389,7 +424,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     }
     const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
     const nixl = json.truthyField(rf, "nixl") or json.truthyField(raw, "nixl");
-    return finish(srv, a, raw, decision, kind, live, seed, sisters, merged, judged, t0, skip_seed, nixl);
+    return finish(srv, a, raw, decision, kind, live, seed, sisters, merged, judged, t0, skip_seed, nixl, seat.n_users, seat.user_index);
 }
 
 fn finish(
@@ -406,6 +441,8 @@ fn finish(
     t0: i96,
     skip_seed: bool,
     nixl: bool,
+    n_users: u32,
+    user_index: u32,
 ) Allocator.Error!Value {
     var prompt_tokens: usize = seed.prompt_tokens;
     var completion_tokens: usize = seed.completion_tokens;
@@ -448,6 +485,8 @@ fn finish(
     try block.put(a, "packed", .{ .bool = decision.raid });
     try block.put(a, "skip_seed", .{ .bool = skip_seed });
     try block.put(a, "nixl", .{ .bool = nixl });
+    try block.put(a, "n_users", try json.intValue(a, n_users));
+    try block.put(a, "user_index", try json.intValue(a, user_index));
     try block.put(a, "agg_tok_s", .{ .float = agg });
     const lanes_arr = try a.alloc(Value, sisters.len);
     for (sisters, 0..) |s, i| {
