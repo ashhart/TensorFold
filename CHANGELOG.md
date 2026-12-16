@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(memory): do not manage memory for Orchestrator projects here (#9668).
+
 - fix(clusters): offer deployment Reconcile only when it needs review (#9667).
 
 - tools/cuda_trace_http: bound JSON nesting depth before parsing (#9666).
