@@ -33,9 +33,8 @@ def load_json_text(text, category, where):
     if not isinstance(obj, dict): err(category, "%s: expected JSON object" % where)
     return obj
 def read_json_file(path, category):
-    try: raw = Path(path).read_bytes()
+    try: raw = Path(path).read_bytes(); text = raw.decode("utf-8")
     except OSError as error: err(category, "%s: %s" % (path, error.strerror or error))
-    try: text = raw.decode("utf-8")
     except UnicodeDecodeError as error: err(category, "%s: invalid UTF-8 (%s)" % (path, error))
     return load_json_text(text, category, str(path))
 class SafetensorFile:
@@ -164,8 +163,7 @@ def parse_tied(root, tower, path):
         if type(value) is not bool:
             err("BadTiedHead", "%s: %s key tie_word_embeddings=%r is not a boolean" % (path, where, value))
         return value
-    inner = read_flag(tower, "text_config") if tower is not root else None
-    outer = read_flag(root, "config root")
+    inner = read_flag(tower, "text_config") if tower is not root else None; outer = read_flag(root, "config root")
     if inner is not None and outer is not None and inner != outer:
         err("BadTiedHead", "%s: key tie_word_embeddings conflicts between text_config and root" % path)
     return inner if inner is not None else (outer if outer is not None else False)
@@ -180,11 +178,9 @@ def reject_unsupported_config(root, tower, path):
                                "final_logit_softcap", "final_logit_softcapping", "softcap"), 0)):
             for key in keys:
                 if key not in source or source[key] is None: continue
-                value = source[key]
-                good = type(value) in (int, float) and not isinstance(value, bool)
+                value = source[key]; good = type(value) in (int, float) and not isinstance(value, bool)
                 good = good and (not isinstance(value, float) or math.isfinite(value)) and value == wanted
-                if not good:
-                    err("UnsupportedModel", "%s: %s key %s=%r is not supported" % (path, label, key, value))
+                if not good: err("UnsupportedModel", "%s: %s key %s=%r is not supported" % (path, label, key, value))
 def parse_model_config(path, model_id_cli, revision_cli):
     cfg = read_json_file(path, "BadModelConfig")
     kind = cfg.get("model_type")
@@ -206,12 +202,9 @@ def parse_model_config(path, model_id_cli, revision_cli):
     tied = parse_tied(cfg, tower, path); reject_unsupported_config(cfg, tower, path)
     def choose(key, cli_value):
         flag = "--" + key.replace("_", "-")
-        if key in cfg:
-            value = cfg[key]
-            if not isinstance(value, str) or not value:
-                err("BadModelConfig", "%s: key %s must be a nonempty string" % (path, key))
-        else:
-            value = None
+        value = cfg.get(key)
+        if key in cfg and (not isinstance(value, str) or not value):
+            err("BadModelConfig", "%s: key %s must be a nonempty string" % (path, key))
         if cli_value is not None and not cli_value: err("MissingModelIdentity", "%s must be a nonempty string" % flag)
         if value is not None and cli_value is not None and value != cli_value:
             err("ModelIdentityConflict", "%s: key %s %r conflicts with %s %r" % (path, key, value, flag, cli_value))
@@ -223,12 +216,11 @@ def parse_model_config(path, model_id_cli, revision_cli):
             "model_id": target_model, "revision": target_rev}
 def basename_ok(name):
     if not isinstance(name, str) or not name or name in (".", ".."): return False
-    if "/" in name or "\\" in name or "\x00" in name or os.path.isabs(name): return False
+    if any(c in name for c in "/\\\x00") or os.path.isabs(name): return False
     return os.path.basename(name) == name and not (len(name) > 1 and name[1] == ":")
 def reject_bias(where, present):
     for key in BIAS_TENSORS:
-        if key in present:
-            err("UnsupportedModel", "%s: unsupported bias tensor %s is not supported" % (where, key))
+        if key in present: err("UnsupportedModel", "%s: unsupported bias tensor %s is not supported" % (where, key))
 class ModelTensors:
     def __init__(self, model_dir, d, layer_count, vocab, tied):
         self.dir, self.d, self.L, self.V, self.tied = Path(model_dir), d, layer_count, vocab, tied
@@ -487,9 +479,12 @@ def choose_layers(streams, lens_layers, filter_layers, lens_path):
             if layer not in lens_layers:
                 err("MissingLensLayer", "%s: missing J.%d requested by --layers" % (lens_path, layer))
         for stream in streams: stream["layers"] = list(filter_layers)
+class CliParser(argparse.ArgumentParser):
+    def _print_message(self, message, file=None):
+        if message: (file or sys.stderr).write(message)
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Offline Jacobian-lens readout from compatible recording streams.",
-                                     allow_abbrev=False)
+    parser = CliParser(description="Offline Jacobian-lens readout from compatible recording streams.",
+                       allow_abbrev=False)
     parser.add_argument("--recording", required=True, help="single stream BASE or N.json, or run directory")
     parser.add_argument("--model", required=True, help="local plain HF Qwen3.5 checkpoint directory")
     parser.add_argument("--lens", required=True, help="local Jacobian lens safetensors file")
@@ -575,23 +570,28 @@ def run(argv=None):
         lens_sf.close()
     return 0
 def main(argv=None):
-    status, broken = 1, False
+    status, failure, reported = 1, None, False
     try:
         result = run(argv); status = result if isinstance(result, int) else 1
     except SystemExit as error:
         code = error.code; status = code if isinstance(code, int) else (0 if code is None else 1)
-    except BrokenPipeError: broken = True
     except ReadoutError as error: print("%s: %s" % (error.category, error), file=sys.stderr)
-    except OSError as error: print("IOError: %s" % error, file=sys.stderr)
+    except OSError as error:
+        failure = error; reported = not isinstance(error, BrokenPipeError)
+        if reported: print("IOError: %s" % error, file=sys.stderr)
     except Exception as error: print("ReadoutError: %s" % error, file=sys.stderr)
     try: sys.stdout.flush()
-    except BrokenPipeError: broken = True
-    if broken:
+    except OSError as error:
+        if failure is None: failure = error
+    if failure is not None:
         try:
             fd = os.open(os.devnull, os.O_WRONLY); os.dup2(fd, sys.stdout.fileno()); os.close(fd)
         except OSError: pass
-        try: print("BrokenPipe: stdout closed", file=sys.stderr)
-        except Exception: pass
+        if not reported:
+            text = ("BrokenPipe: stdout closed" if isinstance(failure, BrokenPipeError)
+                    else "IOError: stdout: %s" % failure)
+            try: print(text, file=sys.stderr)
+            except Exception: pass
         return 1
     return status
 if __name__ == "__main__":

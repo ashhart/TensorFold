@@ -9,6 +9,8 @@ import sys
 import tempfile
 import types
 import unittest
+try: import resource
+except ImportError: resource = None
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 TOOL = Path(__file__).resolve().parents[1] / "jacobian_lens_readout.py"
 NO_METADATA = object()
@@ -55,17 +57,6 @@ def write_lens(path, entries=None, metadata=NO_METADATA):
     if metadata is NO_METADATA:
         metadata = META
     tensor_file(path, entries, metadata)
-def write_config(model, identity=True, tied=False, extra=None, tower=None):
-    text = {"hidden_size": 4, "num_hidden_layers": 3, "vocab_size": 6,
-            "rms_norm_eps": 0.75, "tie_word_embeddings": tied}
-    if tower:
-        text.update(tower)
-    cfg = {"model_type": "qwen3_5", "text_config": text}
-    if identity:
-        cfg.update(model_id="example/model", revision="abc123")
-    if extra:
-        cfg.update(extra)
-    (Path(model) / "config.json").write_text(json.dumps(cfg))
 def write_rec(base, *, rows, first_row, prompt_len, taps, tokens, positions, kinds, features,
               dtype="bf16", top_k=0, gap=NO_GAP, row_bytes=None, summary=None, extra=None):
     base = Path(base)
@@ -81,7 +72,7 @@ def write_rec(base, *, rows, first_row, prompt_len, taps, tokens, positions, kin
     raw = features if isinstance(features, bytes) else enc("BF16", features)
     Path(str(base) + ".st").write_bytes(raw)
 def build_base(root, *, identity=True, tied=False, norm=(-0.5, 1, 0, 0), head=HEAD, vocab=6,
-               eps=0.75, lens=None, lens_meta=NO_METADATA, config_extra=None, tower=None):
+               eps=0.75, lens=None, lens_meta=NO_METADATA, tower=None):
     root = Path(root)
     model = root / "example" / "model"
     model.mkdir(parents=True, exist_ok=True)
@@ -92,8 +83,6 @@ def build_base(root, *, identity=True, tied=False, norm=(-0.5, 1, 0, 0), head=HE
     cfg = {"model_type": "qwen3_5", "text_config": text}
     if identity:
         cfg.update(model_id="example/model", revision="abc123")
-    if config_extra:
-        cfg.update(config_extra)
     (model / "config.json").write_text(json.dumps(cfg))
     tensor_file(model / "model.safetensors", [
         ("model.language_model.norm.weight", "BF16", [4], enc("BF16", norm)),
@@ -579,15 +568,31 @@ class JacobianLensReadoutTests(unittest.TestCase):
         write_rec(c.base10, rows=1, first_row=20, prompt_len=21, taps=[0, 2], tokens=[1],
                   positions=[20], kinds=[0], features=[[big, big]])
         base = [sys.executable, "-B", str(TOOL)]
+        base_u = [sys.executable, "-B", "-u", str(TOOL)]
         args = ["--recording", str(c.rows), "--model", str(c.model), "--lens", str(c.lens)]
-        for argv in (base + ["--help"], base + args):
+        for argv in (base + ["--help"], base + args, base_u + ["--help"]):
             p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             p.stdout.close()
             code = p.wait(timeout=30); err = p.stderr.read(); p.stderr.close()
             self.assertEqual(code, 1, (argv, err))
+            self.assertIn("BrokenPipe", err)
             self.assertNotIn("Traceback", err)
             self.assertNotIn("Exception ignored in", err)
-        normal_help = self.cli("--help")
-        self.assertEqual((normal_help.returncode, normal_help.stderr), (0, ""))
+        normal_help = self.cli("--help"); self.assertEqual((normal_help.returncode, normal_help.stderr), (0, ""))
+    def test_stdout_file_size_oserror_for_help_and_readout(self):
+        if resource is None or not hasattr(resource, "RLIMIT_FSIZE"): self.skipTest("RLIMIT_FSIZE unavailable")
+        c = self.fresh()
+        limit = ('import os,sys,signal,resource; signal.signal(signal.SIGXFSZ,signal.SIG_IGN); '
+                 'resource.setrlimit(resource.RLIMIT_FSIZE,(1,1)); '
+                 'os.execv(sys.executable,[sys.executable,"-B"]+sys.argv[1:])')
+        base = [sys.executable, "-B", "-c", limit, str(TOOL)]
+        args = ["--recording", str(c.base10), "--model", str(c.model), "--lens", str(c.lens)]
+        for argv in (base + ["--help"], base + args):
+            with tempfile.TemporaryFile(dir=self.root) as out:
+                p = subprocess.run(argv, stdout=out, stderr=subprocess.PIPE, text=True, timeout=30)
+            self.assertEqual(p.returncode, 1, (argv, p.stderr))
+            self.assertIn("IOError", p.stderr)
+            self.assertNotIn("Traceback", p.stderr)
+            self.assertNotIn("Exception ignored in", p.stderr)
 if __name__ == "__main__":
     unittest.main()
