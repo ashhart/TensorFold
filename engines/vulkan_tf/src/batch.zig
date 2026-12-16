@@ -273,6 +273,8 @@ pub const WaveRunner = struct {
         sampling: samp_mod.SamplingParams,
         rng: *samp_mod.Rng,
     ) !u32 {
+        // The embedding lookup does not clamp delta ids: refuse one past the vocabulary before any work.
+        for (delta) |t| if (t >= self.m.c.vocab_size) return error.InvalidToken;
         const cap = self.m.max_rows;
         var offset: usize = 0;
         var suffix_pos: u32 = 0;
@@ -356,4 +358,16 @@ test "batch spirv kernels validate and lcp prefix split" {
     const p2 = [_]u32{ 1, 2, 3, 30 };
     const prompts = [_][]const u32{ &p0, &p1, &p2 };
     try std.testing.expectEqual(@as(usize, 3), longestCommonPrefix(&prompts));
+}
+
+test "wave: delta token ids past the vocabulary refuse before staging" {
+    var m: Model = undefined;
+    m.max_rows = 4;
+    m.c.vocab_size = 10;
+    var wr: WaveRunner = undefined;
+    wr.a = std.testing.allocator;
+    wr.m = &m;
+    var rng = samp_mod.Rng.init(1);
+    try std.testing.expectError(error.InvalidToken, wr.prefillStreamDelta(0, 0, &.{ 1, 10 }, .{}, &rng));
+    try std.testing.expectError(error.InvalidToken, wr.prefillStreamDelta(0, 0, &.{std.math.maxInt(u32)}, .{}, &rng));
 }
