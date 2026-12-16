@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed Vulkan argreduce_combine to stride across >256 partials while preserving exact tie-breaking.
+
 - **DeepSeek-V4.1 Metal Apple10 register-lean decode:** Add opt-in register-lean EXL3 Metal kernels with exact TwoSum reduction order.
 
 - **GLM Metal explicit F32 activations (carries #7946):** Adds explicit F32 activation plumbing cleanly on current main while keeping default execution byte-identical.
