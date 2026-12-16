@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
+
 - electron: create a room worktree inside an enclosing repository.
 
 - electron: let a crashed renderer close without a draft flush ack.
