@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop artifact preview race on rapid selection, close, or thread switches.
+
 
 
 - Fixed desktop work pane resize drag cleanup on cancel, blur, or unmount.
