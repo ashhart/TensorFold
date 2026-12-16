@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Handled incomplete trailing UTF-8 sequences cleanly on MLX engine SSE stream close.
+
 - Escaped tensor names and shard filenames in MLX engine converter JSON output.
 
 - Computed local calendar day windows using next local midnight across DST boundaries.
