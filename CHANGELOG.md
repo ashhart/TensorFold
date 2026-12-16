@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: show one delivery status on a sent message card.
+
 - App: judge email connector freshness by its last sync.
 
 
