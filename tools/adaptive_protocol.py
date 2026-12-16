@@ -20,7 +20,7 @@ SIZES = ("reps", "tokens", "context", "lanes", "cache_gib", "ram_gib")
 
 
 def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
 def cases(prefix, suffix):
@@ -59,7 +59,12 @@ def natural(value):
 
 
 def positive(value):
-    return type(value) in (float, int) and math.isfinite(value) and value > 0
+    if type(value) not in (float, int):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
 
 
 def check_features(row, features, label):
@@ -78,17 +83,22 @@ def check_features(row, features, label):
 
 def check_row(row, name, mode, rep, target, features):
     label = f"{name}/{mode}/{rep}"
-    require((row["name"], row["mode"], row["rep"]) == (name, mode, rep), "schedule mismatch " + label)
-    require((row["temperature"], row["seed"]) == settings(name, rep), "sampling mismatch " + label)
-    require(row["complete"] is True and not row.get("error") and row["finish"] in ("stop", "length"),
+    require(isinstance(row, dict), "invalid row " + label)
+    require(type(row.get("rep")) is int and (row.get("name"), row.get("mode"), row.get("rep")) == (name, mode, rep),
+            "schedule mismatch " + label)
+    require(type(row.get("temperature")) in (int, float) and type(row.get("seed")) is int
+            and (row["temperature"], row["seed"]) == settings(name, rep), "sampling mismatch " + label)
+    require(row.get("complete") is True and not row.get("error") and row.get("finish") in ("stop", "length"),
             "incomplete stream " + label)
-    require(all(valid_hash(row[k]) for k in IDENTITY if k.endswith("sha256")), "missing digest " + label)
-    require(natural(row["tokens"]) and row["tokens"] == target, "reply length mismatch " + label)
-    prompt, cached = row["prompt_tokens"], row["cached_tokens"]
+    require(all(valid_hash(row.get(k)) for k in IDENTITY if k.endswith("sha256")), "missing digest " + label)
+    require(natural(row.get("tokens")) and row["tokens"] == target, "reply length mismatch " + label)
+    prompt, cached = row.get("prompt_tokens"), row.get("cached_tokens")
     require(natural(prompt) and prompt > 0 and natural(cached) and cached <= prompt, "invalid usage " + label)
-    require(row["rendered"] == prompt and natural(row["rendered"]), "render length mismatch " + label)
-    require(positive(row["ttft_s"]) and positive(row["decode_tps"]), "missing timing " + label)
-    sent, first, last, completed = (row["times_s"][k] for k in TIMES)
+    require(row.get("rendered") == prompt and natural(row.get("rendered")), "render length mismatch " + label)
+    require(positive(row.get("ttft_s")) and positive(row.get("decode_tps")), "missing timing " + label)
+    times = row.get("times_s")
+    require(isinstance(times, dict), "invalid client timeline " + label)
+    sent, first, last, completed = (times.get(k) for k in TIMES)
     require(all(positive(x) for x in (sent, first, last, completed)) and sent < first < last <= completed,
             "invalid client timeline " + label)
     require(math.isclose(row["ttft_s"], first - sent) and math.isclose(row["decode_tps"], (target - 1) / (last - first)),
@@ -106,22 +116,26 @@ def check_row(row, name, mode, rep, target, features):
 
 
 def validate(report):
-    require(report["protocol"] == VERSION and report["slot"] in SLOTS, "unknown protocol or slot")
-    config = report["config"]
-    require(valid_hash(report["binary_sha256"]) and valid_hash(config["checkpoint"], 40), "unknown binary or weights")
-    require(config["drafter"] in ("none", "embedded") or valid_hash(config["drafter"], 40), "unknown drafter")
-    require(all(valid_hash(config[k]) for k in DIGESTS), "identity missing")
-    require(config["backend"] in ("metal", "cuda", "hip"), "unknown backend")
-    require(all(natural(config[k]) and config[k] > 0 for k in SIZES),
+    require(isinstance(report, dict) and report.get("protocol") == VERSION and report.get("slot") in SLOTS,
+            "unknown protocol or slot")
+    config = report.get("config")
+    require(isinstance(config, dict), "invalid configuration")
+    require(valid_hash(report.get("binary_sha256")) and valid_hash(config.get("checkpoint"), 40),
+            "unknown binary or weights")
+    require(config.get("drafter") in ("none", "embedded") or valid_hash(config.get("drafter"), 40), "unknown drafter")
+    require(all(valid_hash(config.get(k)) for k in DIGESTS), "identity missing")
+    require(config.get("backend") in ("metal", "cuda", "hip"), "unknown backend")
+    require(all(natural(config.get(k)) and config[k] > 0 for k in SIZES),
             "invalid configuration")
     require(2 <= config["reps"] <= 100 and config["lanes"] >= 2 and 16 <= config["tokens"] <= 4096 and
             config["context"] >= 13000 + config["tokens"], "invalid repetitions, context, tokens or lanes")
-    features = report["features"]
+    features = report.get("features")
     require(isinstance(features, list) and features == sorted(set(features)) and set(features) <= set(FEATURES)
             and bool(features) == report["slot"].startswith("B"), "arm settings mismatch")
-    require(positive(report["started_ns"]) and positive(report["ended_ns"]) and
-            report["started_ns"] < report["ended_ns"], "invalid capture interval")
-    require(len(report["rows"]) == len(SCHEDULE) * config["reps"], "missing or extra requests")
+    require(natural(report.get("started_ns")) and report["started_ns"] > 0 and natural(report.get("ended_ns"))
+            and report["started_ns"] < report["ended_ns"], "invalid capture interval")
+    require(isinstance(report.get("rows"), list) and len(report["rows"]) == len(SCHEDULE) * config["reps"],
+            "missing or extra requests")
     refs = {}
     previous = 0
     for index, row in enumerate(report["rows"]):
@@ -166,7 +180,9 @@ def metrics(reports, name, mode):
 
 
 def compare(reports):
-    require(tuple(r["slot"] for r in reports) == SLOTS, "expected A1 B1 B2 A2")
+    require(isinstance(reports, (list, tuple)) and len(reports) == len(SLOTS)
+            and all(isinstance(r, dict) for r in reports)
+            and tuple(r.get("slot") for r in reports) == SLOTS, "expected A1 B1 B2 A2")
     identities = [validate(r) for r in reports]
     for i, report in enumerate(reports):
         require(report["config"] == reports[0]["config"], "configuration mismatch")
@@ -185,10 +201,14 @@ def compare(reports):
         a = metrics(reports[::3], name, mode)
         b = metrics(reports[1:3], name, mode)
         early, late = (metrics([reports[i]], name, mode)["decode_median_tps"] for i in (0, 3))
+        drift = 100 * (late / early - 1)
+        decode_change = 100 * (b["decode_median_tps"] / a["decode_median_tps"] - 1)
+        ttft_change = 100 * (b["ttft_median_s"] / a["ttft_median_s"] - 1)
+        require(all(math.isfinite(x) for x in (drift, decode_change, ttft_change)), "non-finite comparison metric")
         cells[name + "/" + mode] = {"control": a, "candidate": b,
-            "control_decode_drift_pct": 100 * (late / early - 1),
-            "decode_change_pct": 100 * (b["decode_median_tps"] / a["decode_median_tps"] - 1),
-            "ttft_change_pct": 100 * (b["ttft_median_s"] / a["ttft_median_s"] - 1)}
+            "control_decode_drift_pct": drift,
+            "decode_change_pct": decode_change,
+            "ttft_change_pct": ttft_change}
     return {"protocol": VERSION, "paired_tokens_equal": True, "features": reports[1]["features"],
             "binary_sha256": reports[0]["binary_sha256"],
             "config": {k: reports[0]["config"][k] for k in (*DIGESTS, *SIZES, "backend", "checkpoint", "drafter")},
