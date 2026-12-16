@@ -102,3 +102,17 @@ def test_the_log_stream_opens_with_its_own_cookie_and_nothing_in_its_address(tmp
     # a method the route has not: 401 is the middleware's answer, 405 the router's (the stream itself never ends)
     assert client.request("PATCH", "/api/engine/logs/stream", cookies={"tfs_logs": "x" * 64}).status_code == 401
     assert client.request("PATCH", "/api/engine/logs/stream", cookies={"tfs_logs": cookie}).status_code == 405
+
+
+def test_token_gate_uses_scope_path_and_refuses_malformed_host_headers(tmp_path, monkeypatch):
+    from starlette.datastructures import URL
+    from starlette.requests import Request
+
+    client, _ = _client(tmp_path, monkeypatch, token="right")
+    for bad_host in ("127.0.0.1:8090/x?y", "127.0.0.1/other", "evil@127.0.0.1:8090", "127.0.0.1:8090#frag",
+                     "127.0.0.1:8090\\x", "127.0.0.1:bad"):
+        r = client.get("/api/settings", headers={"host": bad_host})
+        assert r.status_code in (400, 401), (bad_host, r.status_code)
+    assert client.get("/api/settings", headers={"host": "[::1]:8090", "x-studio-token": "right"}).status_code == 200
+    monkeypatch.setattr(Request, "url", property(lambda _self: URL("http://127.0.0.1/not-api")))
+    assert client.get("/api/settings", headers={"host": "127.0.0.1:8090"}).status_code == 401
