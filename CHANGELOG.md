@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: keep the Google Chat space id's case in token sends.
+
 - electron: refresh renderer settings after enabling Controller.
 
 - electron: syntax-check apply_patch updates that also move the file.
