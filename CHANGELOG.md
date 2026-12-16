@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Excluded explicitly denied edit tool calls from desktop thread change recaps.
+
 - Preserved representable negative-tail router probabilities in the Vulkan Ergo reference.
 
 - Preserved existing skill ID and enabled state when opening a suggestion edit in desktop Skills.
