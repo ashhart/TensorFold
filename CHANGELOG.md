@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: apply the selected account only to the active provider (#8881)
+
 
 
 
