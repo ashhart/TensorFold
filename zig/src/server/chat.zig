@@ -345,7 +345,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     const thinking = input.prompt == null and (fields_mod.flag(f, "enable_thinking") orelse (srv.config.enable_thinking and !input.prefill));
     const instruct = input.prompt == null and !thinking and !input.own; // a client's chat with thinking off may take --instruct-sampling's set
     const reasoning = (thinking or (srv.markers.optional and input.prompt == null)) and srv.info.capability(.reasoning) and (srv.text.vtable.format != .kimi or input.prompt == null); // the prompt renders `thinking`; the reply reads `reasoning`
-    const asked = if (f.get("reasoning_effort")) |e| (if (e == .string) e.string else null) else null;
+    const read_effort = @import("effort_auto.zig").read(srv, f); // "auto" renders the server's effort
+    const asked = read_effort.effort;
     const effort = srv.effortFor(asked);
     cx.named_effort = if (input.prompt == null) fields_mod.namedEffort(asked, srv.effort_levels) else null; // a raw prompt has no template
     cx.clear_thinking = fields_mod.flag(f, "clear_thinking");
@@ -445,6 +446,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         // The answer quota is separate only on engines that enforce it.
         if (srv.info.capability(.answer_limit)) @import("thinking_reserve.zig").apply(&request, srv.config.thinking_reserve, if (window > 0) window - n else std.math.maxInt(u32), srv.think_close_end);
     }
+    if (read_effort.auto) try @import("effort_auto.zig").arm(srv, cx, &request);
     request.logprobs = input.logprobs;
     request.prompt_logprobs = input.promptRows();
     if (input.kept_probs) request.logprobs = try @import("kept_probs.zig").admit(cx, &request);

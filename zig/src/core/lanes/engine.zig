@@ -390,7 +390,7 @@ pub const Engine = struct {
             cut = c;
             path = path[0 .. c + 1];
             committed.shrinkRetainingCapacity(c);
-            try committed.append(a, try s.startClose(e.gpa));
+            try committed.append(a, try s.startStage(e.gpa, c));
         }
         if (comptime @import("profile").round_attribution.enabled) if (e.backend.round_observer) |o| if (o.publish) |mark| mark(o.ptr, true);
         defer if (comptime @import("profile").round_attribution.enabled) if (e.backend.round_observer) |o| if (o.publish) |mark| mark(o.ptr, false);
@@ -549,7 +549,7 @@ pub const Engine = struct {
     /// The thinking budget's or a forced fix's token at the next position instead of the draw.
     pub fn forcedNext(e: *Engine, s: *Stream) !?u32 {
         if (s.popForce()) |t| return t;
-        if (s.cutsNext()) return try s.startClose(e.gpa);
+        if (s.cutsNext()) return try s.startStage(e.gpa, 0);
         return null;
     }
 

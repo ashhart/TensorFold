@@ -94,6 +94,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-myelin-server-host", "Myelin's flags off by default, Day-0 on its own flag and install for admin keys only").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"myelin server:"} })).step);
     b.step("test-share-served-host", "TF_KV_SHARE's store as the server sees it: a prompt cache, message starts, salts").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"share served:"} })).step);
     b.step("test-wait-reasons-server-host", "The ledger's wait, refusal and failure labels in /metrics and /v1/load").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"wait reason ledger:"} })).step);
+    b.step("test-effort-auto-host", "reasoning_effort auto's opt-in, parity off and refusals over the lane core").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"effort auto:"} })).step);
     b.step("test-inkling2-thinking-budget-host", "Inkling 2 CLI and request thinking budgets close thinking; no-budget tokens stay unchanged").dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = server_tests,
         .filters = &.{"Inkling 2 thinking budget:"},
