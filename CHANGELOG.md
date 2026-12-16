@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: stop Controller capture after its prompt is cancelled (#8751)
+
 - rooms: report a refused room merge as an error, not a conflict (#8780)
 
 - project skills: keep a revoke made while a trust rescans (#8779)
