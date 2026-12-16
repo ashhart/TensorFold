@@ -47,8 +47,9 @@ export function createRoomSupervisorHelpers(deps: RoomSupervisorHelperDeps): Roo
     return item
   }
 
+  // An archived ticket is off the board: it must not hold the final gate, park the room or be claimed by a seat
   function ticketsForRoom(room: Room): Ticket[] {
-    return store.tickets.filter((ticket) => ticket.projectId === room.projectId && ticket.roomId === room.id)
+    return store.tickets.filter((ticket) => ticket.projectId === room.projectId && ticket.roomId === room.id && !ticket.archivedAt)
   }
 
   function patchRoomSupervisorJob(job: Job | null, room: Room, project: Project | null, patch: RoomSupervisorMetadataPatch = {}): Job | null {
