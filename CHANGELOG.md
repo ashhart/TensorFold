@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - Fixed desktop project tags normalization to preserve saved tag variants consistently.
 
 - Fixed desktop engine state refresh so stale snapshot responses do not overwrite newer push events.
