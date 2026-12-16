@@ -2,31 +2,29 @@
 """Offline Jacobian-lens readout for compatible TensorFold recording streams."""
 import argparse, json, math, mmap, os, re, struct, sys
 from pathlib import Path
-
 DTYPE_SIZES = {"BOOL": 1, "U8": 1, "I8": 1, "U16": 2, "I16": 2, "F16": 2, "BF16": 2, "U32": 4, "I32": 4,
                "F32": 4, "U64": 8, "I64": 8, "F64": 8, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1}
 NO_META = object()
-STREAM_RE = re.compile(r"[0-9]+\Z", re.ASCII)
+STREAM_RE = re.compile(r"(0|[1-9][0-9]*)\Z", re.ASCII)
+DIGITS_RE = re.compile(r"[0-9]+\Z", re.ASCII)
 LAYER_RE = re.compile(r"J\.(0|[1-9][0-9]*)\Z", re.ASCII)
 MODEL_DTYPES = ("BF16", "F16", "F32")
-
+BIAS_TENSORS = ("lm_head.bias", "model.lm_head.bias", "model.language_model.lm_head.bias",
+                "language_model.lm_head.bias", "model.norm.bias", "model.language_model.norm.bias",
+                "language_model.norm.bias", "model.embed_tokens.bias", "model.language_model.embed_tokens.bias",
+                "language_model.embed_tokens.bias")
 class ReadoutError(Exception): pass
 class _DuplicateKey(Exception): pass
-
 def err(category, message):
     error = ReadoutError(message); error.category = category; raise error
-
 def _pairs(pairs):
     out = {}
     for key, value in pairs:
-        if key in out:
-            raise _DuplicateKey(key)
+        if key in out: raise _DuplicateKey(key)
         out[key] = value
     return out
-
 def _bad_constant(text):
     raise ValueError("invalid JSON constant %s" % text)
-
 def load_json_text(text, category, where):
     try: obj = json.loads(text, object_pairs_hook=_pairs, parse_constant=_bad_constant)
     except Exception as error:
@@ -34,14 +32,12 @@ def load_json_text(text, category, where):
         err(category, "%s: invalid JSON (%s)" % (where, error))
     if not isinstance(obj, dict): err(category, "%s: expected JSON object" % where)
     return obj
-
 def read_json_file(path, category):
     try: raw = Path(path).read_bytes()
     except OSError as error: err(category, "%s: %s" % (path, error.strerror or error))
     try: text = raw.decode("utf-8")
     except UnicodeDecodeError as error: err(category, "%s: invalid UTF-8 (%s)" % (path, error))
     return load_json_text(text, category, str(path))
-
 class SafetensorFile:
     def __init__(self, path):
         self.path = str(path)
@@ -100,14 +96,14 @@ class SafetensorFile:
         return data
     def close(self):
         self.fh.close()
-
-def lens_layer_id(name):
-    match = LAYER_RE.fullmatch(name)
-    if not match: err("BadLensLayerName", "lens tensor name %r is not J.<layer>" % name)
-    layer = int(match.group(1))
-    if layer > 0xFFFFFFFF: err("BadLensLayerName", "lens tensor name %r layer exceeds u32" % name)
-    return layer
-
+def lens_layer_id(name, where):
+    shown = name if len(name) <= 20 else name[:20] + "..."
+    if not LAYER_RE.fullmatch(name):
+        err("BadLensLayerName", "%s: lens tensor name %r is not J.<layer>" % (where, shown))
+    suffix = name[2:]
+    if len(suffix) > 10 or int(suffix) > 0xFFFFFFFF:
+        err("BadLensLayerName", "%s: lens tensor name %r layer exceeds u32" % (where, shown))
+    return int(suffix)
 def read_lens(path, target_model, target_rev, d, layer_count):
     sf = SafetensorFile(path)
     try:
@@ -134,7 +130,7 @@ def read_lens(path, target_model, target_rev, d, layer_count):
         sf.check_ranges(ranges)
         layers, entries = [], {}
         for name, dtype, shape, begin, end in parsed:
-            layer = lens_layer_id(name)
+            layer = lens_layer_id(name, path)
             if layer >= layer_count:
                 err("LensLayerOutOfRange", "%s: tensor %s layer %d, expected below %d"
                     % (path, name, layer, layer_count))
@@ -147,44 +143,41 @@ def read_lens(path, target_model, target_rev, d, layer_count):
         return sf, entries, layers
     except Exception:
         sf.close(); raise
-
 def decode_bf16(np, raw, count):
     words = np.frombuffer(raw, dtype="<u2", count=count).astype(np.uint32)
     words <<= np.uint32(16); return words.view(np.float32)
-
 def decode_tensor(np, raw, dtype, count):
     if dtype == "BF16": return decode_bf16(np, raw, count)
     if dtype == "F16": return np.frombuffer(raw, dtype="<f2", count=count).astype(np.float32)
     return np.frombuffer(raw, dtype="<f4", count=count).astype(np.float32)
-
 def finite(np, value, message):
     if not np.isfinite(value).all(): err("NonFiniteReadout", message)
-
 def load_matrix(np, sf, span, d, layer):
     begin, end = span
     matrix = decode_bf16(np, sf.read_at(sf.payload_base + begin, end - begin), d * d).reshape((d, d))
     finite(np, matrix, "%s: nonfinite Jacobian J.%d" % (sf.path, layer))
     return matrix
-
-def parse_tied(root, tower):
+def parse_tied(root, tower, path):
     def read_flag(source, where):
         if "tie_word_embeddings" not in source: return None
         value = source["tie_word_embeddings"]
-        if type(value) is not bool: err("BadTiedHead", "%s: tie_word_embeddings %r is not a boolean" % (where, value))
+        if type(value) is not bool:
+            err("BadTiedHead", "%s: %s key tie_word_embeddings=%r is not a boolean" % (path, where, value))
         return value
     inner = read_flag(tower, "text_config") if tower is not root else None
     outer = read_flag(root, "config root")
     if inner is not None and outer is not None and inner != outer:
-        err("BadTiedHead", "tie_word_embeddings conflicts between text_config and root")
+        err("BadTiedHead", "%s: key tie_word_embeddings conflicts between text_config and root" % path)
     return inner if inner is not None else (outer if outer is not None else False)
-
 def reject_unsupported_config(root, tower, path):
     for source, label in ((root, "root"), (tower, "text_config")):
         for key in ("quantization", "quantization_config"):
             if key in source and source[key] is not None:
                 err("UnsupportedModel", "%s: %s key %s is not supported" % (path, label, key))
-        for keys, wanted in ((("logit_scale", "logits_scaling", "output_multiplier"), 1),
-                             (("logit_softcap", "softcap", "final_logit_softcapping"), 0)):
+        for keys, wanted in ((("logit_scale", "logits_scale", "logit_scaling", "logits_scaling",
+                               "output_multiplier"), 1),
+                             (("logit_softcap", "logits_softcap", "logit_softcapping",
+                               "final_logit_softcap", "final_logit_softcapping", "softcap"), 0)):
             for key in keys:
                 if key not in source or source[key] is None: continue
                 value = source[key]
@@ -192,17 +185,13 @@ def reject_unsupported_config(root, tower, path):
                 good = good and (not isinstance(value, float) or math.isfinite(value)) and value == wanted
                 if not good:
                     err("UnsupportedModel", "%s: %s key %s=%r is not supported" % (path, label, key, value))
-
 def parse_model_config(path, model_id_cli, revision_cli):
     cfg = read_json_file(path, "BadModelConfig")
     kind = cfg.get("model_type")
     if not isinstance(kind, str): err("BadModelConfig", "%s: key model_type must be a string" % path)
     if kind != "qwen3_5": err("UnsupportedModel", "%s: key model_type %r, expected 'qwen3_5'" % (path, kind))
-    if "text_config" in cfg:
-        tower = cfg["text_config"]
-        if not isinstance(tower, dict): err("BadModelConfig", "%s: key text_config must be an object" % path)
-    else:
-        tower = cfg
+    tower = cfg.get("text_config", cfg)
+    if not isinstance(tower, dict): err("BadModelConfig", "%s: key text_config must be an object" % path)
     def positive_int(key):
         value = tower.get(key)
         if type(value) is not int or value <= 0:
@@ -214,7 +203,7 @@ def parse_model_config(path, model_id_cli, revision_cli):
     except OverflowError: eps_value = None
     if eps_value is None or not math.isfinite(eps_value) or eps_value <= 0:
         err("BadModelConfig", "%s: key rms_norm_eps=%r, expected finite positive number" % (path, eps))
-    tied = parse_tied(cfg, tower); reject_unsupported_config(cfg, tower, path)
+    tied = parse_tied(cfg, tower, path); reject_unsupported_config(cfg, tower, path)
     def choose(key, cli_value):
         flag = "--" + key.replace("_", "-")
         if key in cfg:
@@ -232,12 +221,14 @@ def parse_model_config(path, model_id_cli, revision_cli):
     target_model, target_rev = choose("model_id", model_id_cli), choose("revision", revision_cli)
     return {"d": d, "L": layer_count, "V": vocab, "eps": eps_value, "tied": tied,
             "model_id": target_model, "revision": target_rev}
-
 def basename_ok(name):
     if not isinstance(name, str) or not name or name in (".", ".."): return False
     if "/" in name or "\\" in name or "\x00" in name or os.path.isabs(name): return False
     return os.path.basename(name) == name and not (len(name) > 1 and name[1] == ":")
-
+def reject_bias(where, present):
+    for key in BIAS_TENSORS:
+        if key in present:
+            err("UnsupportedModel", "%s: unsupported bias tensor %s is not supported" % (where, key))
 class ModelTensors:
     def __init__(self, model_dir, d, layer_count, vocab, tied):
         self.dir, self.d, self.L, self.V, self.tied = Path(model_dir), d, layer_count, vocab, tied
@@ -258,12 +249,14 @@ class ModelTensors:
             for key, name in weight_map.items():
                 if not isinstance(key, str) or not basename_ok(name):
                     err("BadShardIndex", "%s: key %r has invalid shard basename %r" % (self.index_path, key, name))
+            reject_bias(self.index_path, weight_map)
             self.weight_map = weight_map; has = lambda key: key in self.weight_map
         else:
             single_path = self.dir / "model.safetensors"
             if not single_path.is_file():
                 err("MissingModelTensor", "%s: missing model.safetensors and index" % self.dir)
             self.single = self._shard(single_path, "MissingModelTensor")
+            reject_bias(self.single.path, self.single.entries)
             self.weight_map = None; has = lambda key: key in self.single.entries
         norm_a, norm_b = "model.language_model.norm.weight", "model.norm.weight"
         has_a, has_b = has(norm_a), has(norm_b)
@@ -281,6 +274,7 @@ class ModelTensors:
             if not has(key): err("MissingModelTensor", "%s: missing tensor key %s" % (self.dir, key))
         self.norm = self._entry(self.norm_key, self._for_key(self.norm_key), [self.d])
         self.head = self._entry(self.head_key, self._for_key(self.head_key), [self.V, self.d])
+        for shard in self.shards: reject_bias(shard.path, shard.entries)
         if self.norm["shard"] is self.head["shard"]:
             self.norm["shard"].check_ranges([(self.norm_key, self.norm["begin"], self.norm["end"]),
                                              (self.head_key, self.head["begin"], self.head["end"])])
@@ -338,7 +332,6 @@ class ModelTensors:
         for shard in self.shards:
             try: shard.close()
             except Exception: pass
-
 def select_recording(arg):
     path = Path(arg)
     if path.is_dir():
@@ -347,15 +340,19 @@ def select_recording(arg):
         except OSError as error: err("BadRecordingSummary", "%s: %s" % (path, error.strerror or error))
         for entry in entries:
             name = entry.name
-            if name.endswith(".json") and STREAM_RE.fullmatch(name[:-5]) and entry.is_file():
-                number = int(name[:-5])
-                if number in summaries: err("BadRecordingSummary", "%s: duplicate numeric stream %d" % (path, number))
-                summaries[number] = (name[:-5], path / name[:-5])
+            if name.endswith(".json"):
+                stem = name[:-5]
+                if DIGITS_RE.fullmatch(stem):
+                    if not STREAM_RE.fullmatch(stem):
+                        err("BadRecordingSummary", "%s: noncanonical numeric stream name %r" % (path, stem))
+                    if entry.is_file(): summaries[int(stem)] = (stem, path / stem)
             for suffix in (".st", ".tok", ".pos", ".kind"):
                 if name.endswith(suffix):
                     stem = name[:-len(suffix)]
-                    if STREAM_RE.fullmatch(stem) and entry.is_file():
-                        orphans.setdefault(int(stem), set()).add(name)
+                    if DIGITS_RE.fullmatch(stem):
+                        if not STREAM_RE.fullmatch(stem):
+                            err("BadRecordingSummary", "%s: noncanonical numeric sidecar %r" % (path, name))
+                        if entry.is_file(): orphans.setdefault(int(stem), set()).add(name)
                     break
         for number in sorted(orphans):
             if number not in summaries:
@@ -363,15 +360,11 @@ def select_recording(arg):
                     % (path, ", ".join(sorted(orphans[number])), number))
         if not summaries: err("BadRecordingSummary", "%s: no direct numeric stream summaries" % path)
         return [summaries[n] for n in sorted(summaries)]
-    name = path.name
-    if name.endswith(".json"):
-        stem, base = name[:-5], path.parent / name[:-5]
-    else:
-        stem, base = name, path
+    name = path.name; stem = name[:-5] if name.endswith(".json") else name
+    base = path.parent / stem if name.endswith(".json") else path
     if not STREAM_RE.fullmatch(stem):
-        err("BadRecordingSummary", "%s: stream basename %r is not numeric" % (path, stem))
+        err("BadRecordingSummary", "%s: stream basename %r is not canonical numeric" % (path, stem))
     return [(stem, base)]
-
 def validate_stream_files(np, base, rows, row_bytes, taps, first_row, prompt_len, vocab, d):
     def chunks(suffix, dtype):
         path = Path(str(base) + suffix)
@@ -419,7 +412,6 @@ def validate_stream_files(np, base, rows, row_bytes, taps, first_row, prompt_len
                 err("NonFiniteReadout", "%s: row %d tap slot %d has nonfinite values"
                     % (path, row + index // (len(taps) * d), (index // d) % len(taps)))
             row += count
-
 def load_stream(np, stream_id, base, cfg, vocab):
     d, layer_count = cfg["d"], cfg["L"]
     summary_path = Path(str(base) + ".json"); doc = read_json_file(summary_path, "BadRecordingSummary")
@@ -465,19 +457,19 @@ def load_stream(np, stream_id, base, cfg, vocab):
     return {"stream": stream_id, "base": base, "summary": str(summary_path), "rows": rows,
             "row_bytes": row_bytes, "first_row": first_row, "prompt_len": prompt_len, "taps": taps,
             "has_identity": "model_id" in doc and "revision" in doc}
-
 def parse_layers(text):
     if not isinstance(text, str) or not text:
         err("BadLayerFilter", "--layers requires a comma-separated list of layers")
     seen, layers = set(), []
     for part in text.split(","):
-        if not re.fullmatch(r"(0|[1-9][0-9]*)", part, re.ASCII):
-            err("BadLayerFilter", "--layers invalid index %r in %r" % (part, text))
+        if not re.fullmatch(r"(0|[1-9][0-9]*)", part, re.ASCII) or len(part) > 10:
+            shown = part if len(part) <= 20 else part[:20] + "..."
+            err("BadLayerFilter", "--layers invalid index %r" % shown)
         value = int(part)
+        if value > 0xFFFFFFFF: err("BadLayerFilter", "--layers index %d exceeds u32" % value)
         if value in seen: err("BadLayerFilter", "--layers duplicate layer %d" % value)
         seen.add(value); layers.append(value)
     layers.sort(); return layers
-
 def choose_layers(streams, lens_layers, filter_layers, lens_path):
     if filter_layers is None:
         for stream in streams:
@@ -495,7 +487,6 @@ def choose_layers(streams, lens_layers, filter_layers, lens_path):
             if layer not in lens_layers:
                 err("MissingLensLayer", "%s: missing J.%d requested by --layers" % (lens_path, layer))
         for stream in streams: stream["layers"] = list(filter_layers)
-
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="Offline Jacobian-lens readout from compatible recording streams.",
                                      allow_abbrev=False)
@@ -507,12 +498,16 @@ def parse_args(argv):
     parser.add_argument("--top-k", type=int, default=5, help="top-k predictions, default 5")
     parser.add_argument("--layers", help="comma-separated recorded layer indices, default all taps")
     return parser.parse_args(argv)
-
 def run(argv=None):
     args = parse_args(argv)
     try: import numpy as np
     except ImportError: err("MissingNumPy", "NumPy is required to run the offline readout")
+    np.seterr(all="ignore")
     cfg = parse_model_config(Path(args.model) / "config.json", args.model_id, args.revision)
+    eps = np.float32(cfg["eps"])
+    if not np.isfinite(eps) or eps <= 0:
+        err("BadModelConfig", "%s: key rms_norm_eps=%r is not a positive finite float32"
+            % (Path(args.model) / "config.json", cfg["eps"]))
     if args.top_k < 1 or args.top_k > cfg["V"]:
         err("BadTopK", "--top-k %d, expected 1..%d inclusive" % (args.top_k, cfg["V"]))
     filter_layers = parse_layers(args.layers) if args.layers is not None else None
@@ -524,13 +519,14 @@ def run(argv=None):
                        for stream_id, base in select_recording(args.recording)]
             choose_layers(streams, lens_layers, filter_layers, args.lens)
             norm_w = model.read_norm(np); gain = (np.float32(1.0) + norm_w).astype(np.float32)
+            finite(np, gain, "%s: nonfinite norm gain" % (Path(args.model) / "config.json"))
             model.scan_head_finite(np)
             for layer in sorted({layer for stream in streams for layer in stream["layers"]}):
                 load_matrix(np, lens_sf, lens_entries[layer], cfg["d"], layer)
             if any(not stream["has_identity"] for stream in streams):
                 print("warning: selected recordings lack recorded identity; verify checkpoint provenance",
                       file=sys.stderr)
-            d, eps, k = cfg["d"], np.float32(cfg["eps"]), args.top_k
+            d, k = cfg["d"], args.top_k
             out = sys.stdout
             for stream in streams:
                 files, maps = [], []
@@ -544,11 +540,17 @@ def run(argv=None):
                         matrix = load_matrix(np, lens_sf, lens_entries[layer], d, layer); slot = taps.index(layer)
                         for row in range(stream["rows"]):
                             offset = row * row_bytes + slot * 2 * d
+                            label = "%s: row %d layer %d" % (stream["summary"], row, layer)
                             h = decode_bf16(np, st_mm[offset:offset + 2 * d], d); x = np.matmul(matrix, h)
-                            finite(np, x, "%s: row %d layer %d nonfinite projection" % (stream["summary"], row, layer))
-                            mean_sq = np.float32(np.sum(x * x, dtype=np.float32) / np.float32(d))
-                            y = (x / np.sqrt(mean_sq + eps)) * gain
-                            finite(np, y, "%s: row %d layer %d nonfinite norm" % (stream["summary"], row, layer))
+                            finite(np, x, label + " nonfinite projection")
+                            squares = x * x; finite(np, squares, label + " nonfinite RMS square")
+                            mean_sq = np.float32(np.sum(squares, dtype=np.float32) / np.float32(d))
+                            if not np.isfinite(mean_sq): err("NonFiniteReadout", label + " nonfinite RMS mean")
+                            denom = np.sqrt(mean_sq + eps)
+                            if not np.isfinite(denom) or denom <= 0:
+                                err("NonFiniteReadout", label + " invalid RMS denominator")
+                            quotient = x / denom; finite(np, quotient, label + " nonfinite normalized quotient")
+                            y = quotient * gain; finite(np, y, label + " nonfinite norm")
                             logits = model.logits(np, y)
                             finite(np, logits, "%s: row %d layer %d nonfinite logits" % (stream["summary"], row, layer))
                             wide = logits.astype(np.float64); exp_values = np.exp(wide - np.max(wide))
@@ -572,16 +574,22 @@ def run(argv=None):
     finally:
         lens_sf.close()
     return 0
-
 def main(argv=None):
     try:
-        return run(argv)
+        result = run(argv); sys.stdout.flush(); return result
+    except BrokenPipeError:
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno()); os.close(devnull)
+        except OSError: pass
+        try: print("BrokenPipe: stdout closed", file=sys.stderr)
+        except Exception: pass
+        return 1
     except ReadoutError as error:
         print("%s: %s" % (error.category, error), file=sys.stderr); return 1
     except OSError as error:
         print("IOError: %s" % error, file=sys.stderr); return 1
     except Exception as error:
         print("ReadoutError: %s" % error, file=sys.stderr); return 1
-
 if __name__ == "__main__":
     sys.exit(main())
