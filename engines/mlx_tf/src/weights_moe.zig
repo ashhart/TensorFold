@@ -103,6 +103,58 @@ pub fn packQkExperts(dst: [*]u8, w_t: st.Tensor, s_opt: ?st.Tensor, b_opt: ?st.T
     dispatch_apply_f(n_experts * tiles, q, &job, packExpertTileWorker);
 }
 
+fn requireElems(t: st.Tensor, want: usize) !void {
+    if ((t.checkedElemCount() catch return error.InvalidCheckpoint) != want) return error.InvalidCheckpoint;
+}
+
+/// Raw and fused experts fill fixed E*I*H slots, affine experts copy at expert 0's strides: refuse misfits early.
+fn checkRoutedSources(ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, moe_pfx: []const u8, E: usize, I: usize, H: usize) !void {
+    var nb: [160]u8 = undefined;
+    var b1: [160]u8 = undefined;
+    const ih = std.math.mul(usize, I, H) catch return error.InvalidCheckpoint;
+    const e_ih = std.math.mul(usize, E, ih) catch return error.InvalidCheckpoint;
+    const sw_key = std.fmt.bufPrint(&b1, "{s}switch_mlp.gate_proj.weight", .{moe_pfx}) catch return error.NameTooLong;
+    if (getLayerOpt(ckpt, &nb, prefix, li, sw_key) != null) {
+        const projs = [_][]const u8{ "gate_proj", "up_proj", "down_proj" };
+        var quant = true;
+        for (projs) |p| for ([_][]const u8{ "scales", "biases" }) |kind| {
+            const key = std.fmt.bufPrint(&b1, "{s}switch_mlp.{s}.{s}", .{ moe_pfx, p, kind }) catch return error.NameTooLong;
+            if (getLayerOpt(ckpt, &nb, prefix, li, key) == null) quant = false;
+        };
+        if (quant) return;
+        for (projs) |p| {
+            const key = std.fmt.bufPrint(&b1, "{s}switch_mlp.{s}.weight", .{ moe_pfx, p }) catch return error.NameTooLong;
+            try requireElems(try getLayer(ckpt, &nb, prefix, li, key), e_ih);
+        }
+        return;
+    }
+    if (getLayerOpt(ckpt, &nb, prefix, li, "mlp.experts.gate_up_proj")) |gu| {
+        const dn = try getLayer(ckpt, &nb, prefix, li, "mlp.experts.down_proj");
+        if (dn.dtype != gu.dtype or (gu.dtype != .bf16 and gu.dtype != .f16 and gu.dtype != .f32)) return error.InvalidCheckpoint;
+        try requireElems(gu, std.math.mul(usize, 2, e_ih) catch return error.InvalidCheckpoint);
+        return requireElems(dn, e_ih);
+    }
+    const mixtral = (getLayerOpt(ckpt, &nb, prefix, li, "block_sparse_moe.experts.0.w1.weight") != null) or
+        (getLayerOpt(ckpt, &nb, prefix, li, "feed_forward.experts.0.w1.weight") != null);
+    const names: [3][]const u8 = if (mixtral) .{ "w1", "w3", "w2" } else .{ "gate_proj", "up_proj", "down_proj" };
+    var e0: [2][3]?st.Tensor = undefined;
+    for ([_]usize{ 0, 2 }, 0..) |j, r| for ([_][]const u8{ "weight", "scales", "biases" }, 0..) |kind, x| {
+        const key = std.fmt.bufPrint(&b1, "{s}experts.0.{s}.{s}", .{ moe_pfx, names[j], kind }) catch return error.NameTooLong;
+        e0[r][x] = getLayerOpt(ckpt, &nb, prefix, li, key);
+    };
+    const affine = e0[0][1] != null and e0[0][2] != null and e0[1][1] != null;
+    for (0..E) |e| for (names, 0..) |name, j| for ([_][]const u8{ "weight", "scales", "biases" }, 0..) |kind, x| {
+        const key = std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.{s}", .{ moe_pfx, e, name, kind }) catch return error.NameTooLong;
+        if (!affine) {
+            if (x == 0) try requireElems(try getLayer(ckpt, &nb, prefix, li, key), ih);
+            continue;
+        }
+        const t = (if (x == 0) try getLayer(ckpt, &nb, prefix, li, key) else getLayerOpt(ckpt, &nb, prefix, li, key)) orelse continue;
+        const want = e0[j / 2][@min(x, 1)] orelse return error.InvalidCheckpoint;
+        if (t.bytes.len != want.bytes.len) return error.InvalidCheckpoint;
+    };
+}
+
 pub fn loadSwigluMoeLayer(
     w: *ModelWeights,
     ctx: *mtl.Context,
@@ -126,6 +178,7 @@ pub fn loadSwigluMoeLayer(
         "feed_forward."
     else
         "mlp.";
+    try checkRoutedSources(ckpt, prefix, li, moe_pfx, E, I, H);
 
     // 1. Router weights (+ optional e_score_correction_bias / expert_bias + optional shared_expert_gate)
     const gate_t = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}gate.weight", .{moe_pfx}) catch return error.NameTooLong);
@@ -485,4 +538,63 @@ pub fn loadSwigluMoeLayer(
         out.down_codes = ebuf.view(d_base);
     }
     return out;
+}
+
+const test_raw: [512]u8 = @splat(0);
+
+fn putTest(ck: *st.Checkpoint, key: []const u8, dt: st.DType, shape: []const usize) !void {
+    var t: st.Tensor = .{ .bytes = undefined, .dtype = dt, .rank = shape.len };
+    var n: usize = dt.byteSize();
+    for (shape, 0..) |d, i| {
+        t.shape[i] = d;
+        n *= d;
+    }
+    t.bytes = test_raw[0..n];
+    try ck.tensors.put(ck.a, key, t);
+}
+
+/// Router plus one valid E=2, I=4, H=8 layout: 0 stacked 3D, 1 fused 3D, 2 per-expert raw, 3 per-expert affine.
+fn putTestLayout(ck: *st.Checkpoint, layout: u8) !void {
+    ck.tensors.clearRetainingCapacity();
+    try putTest(ck, "m.layers.0.mlp.gate.weight", .bf16, &.{ 2, 8 });
+    if (layout == 0) inline for (.{ "gate_proj", "up_proj", "down_proj" }, .{ 4, 4, 8 }) |p, n| try putTest(ck, "m.layers.0.mlp.switch_mlp." ++ p ++ ".weight", .bf16, &.{ 2, n, 12 - n });
+    if (layout == 1) inline for (.{ "gate_up_proj", "down_proj" }, .{ 8, 4 }) |p, k| try putTest(ck, "m.layers.0.mlp.experts." ++ p, .bf16, &.{ 2, 8, k });
+    if (layout >= 2) inline for (.{ "0.", "1." }) |e| inline for (.{ "gate_proj", "up_proj", "down_proj" }) |p| {
+        const key = "m.layers.0.mlp.experts." ++ e ++ p;
+        const rows: usize = if (comptime std.mem.eql(u8, p, "down_proj")) 8 else 4;
+        if (layout == 2) try putTest(ck, key ++ ".weight", .bf16, &.{ rows, 12 - rows });
+        if (layout == 3) inline for (.{ ".weight", ".scales", ".biases" }, .{ .u32, .bf16, .bf16 }) |kind, dt| try putTest(ck, key ++ kind, dt, &.{ rows, 1 });
+    };
+}
+
+test "loadSwigluMoeLayer refuses routed expert sources that do not fill their slots before it allocates" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    const c: ModelConfig = .{ .hidden_size = 8, .intermediate_size = 4, .num_layers = 1, .vocab_size = 8, .num_heads = 1, .num_kv_heads = 1, .head_dim = 8, .rms_eps = 1e-6, .rope_dims = 8, .rope_theta = 1e4, .n_routed_experts = 2, .moe_intermediate_size = 4 };
+    const Bad = struct { layout: u8, key: []const u8, dt: st.DType = .bf16, shape: []const usize };
+    const bad = [_]Bad{
+        .{ .layout = 0, .key = "m.layers.0.mlp.switch_mlp.up_proj.weight", .shape = &.{ 2, 5, 8 } },
+        .{ .layout = 0, .key = "m.layers.0.mlp.switch_mlp.down_proj.weight", .shape = &.{ 2, 8, 3 } },
+        .{ .layout = 1, .key = "m.layers.0.mlp.experts.gate_up_proj", .shape = &.{ 2, 6, 8 } },
+        .{ .layout = 1, .key = "m.layers.0.mlp.experts.down_proj", .dt = .f32, .shape = &.{ 2, 8, 4 } },
+        .{ .layout = 1, .key = "m.layers.0.mlp.experts.gate_up_proj", .dt = .u32, .shape = &.{ 2, 8, 8 } },
+        .{ .layout = 2, .key = "m.layers.0.mlp.experts.1.up_proj.weight", .shape = &.{ 4, 9 } },
+        .{ .layout = 2, .key = "m.layers.0.mlp.experts.1.down_proj.weight", .dt = .f32, .shape = &.{ 8, 5 } },
+        .{ .layout = 3, .key = "m.layers.0.mlp.experts.1.gate_proj.weight", .dt = .u32, .shape = &.{ 4, 2 } },
+        .{ .layout = 3, .key = "m.layers.0.mlp.experts.1.down_proj.biases", .shape = &.{ 8, 2 } },
+    };
+    for (bad) |b| {
+        try putTestLayout(&ck, b.layout);
+        try putTest(&ck, b.key, b.dt, b.shape);
+        try std.testing.expectError(error.InvalidCheckpoint, loadSwigluMoeLayer(undefined, undefined, c, &ck, null, "m.", 0, true));
+    }
+}
+
+test "checkRoutedSources accepts every valid routed expert layout" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    for (0..4) |layout| {
+        try putTestLayout(&ck, @intCast(layout));
+        try checkRoutedSources(&ck, "m.", 0, "mlp.", 2, 4, 8);
+    }
 }
