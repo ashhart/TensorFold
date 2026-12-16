@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 barrier-free HC & in-frame MTP foundation (`qwen4-godmode` slice):** Adds modular `<=600L` barrier-free HC encoder and in-frame MTP helpers with `test-qwen4-inframe-mtp-host` coverage and zero default serving changes.
+
 - vulkan_tf/model_init: refuse GDN and Mamba geometry the scan kernels ignore (#9186)
 
 - vulkan_tf/model_pipelines: refuse MoE routing the router kernel clamps (#9185)
