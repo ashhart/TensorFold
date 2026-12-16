@@ -74,22 +74,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: wait for IME composition in the room prompt (#8803)
 
-- app: connector events match project and mission folders on Windows (#8846)
-
-- vulkan_tf: validate full vision geometry and Gemma3 grid divisibility (#8844)
-
-
-
-- vulkan_tf: keep earliest duplicate BPE merge rank and preserve UTF-8 tails (#8843)
-
-- vulkan_tf: validate Llama3 and YaRN RoPE scaling divisors in config parser (#8842)
-
-- mlx_tf: enforce u32 affine codes and checked tensor spans in weights_pack (#8841)
-
-- app: an empty export message names attachments only when it had some (#8840)
-
-- app: keep a menu open while Escape cancels IME composition (#8836)
-
 - app: end a read aloud when a newer read or Stop replaces it (#8833)
 
 - app: name Windows drive and UNC paths by their last segment (#8831)
