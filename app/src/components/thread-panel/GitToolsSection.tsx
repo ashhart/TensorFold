@@ -73,7 +73,8 @@ export function GitToolsSection({
   }
 
   const switchWorktree = async (target: string) => {
-    if (!target || target === cwd) return
+    // Switching retargets the thread to a local folder, so it stays local-only like Create worktree.
+    if (!target || target === cwd || remote || workspace?.kind === 'ssh') return
     await setThreadWorkspace(thread.id, null, target)
     setWtOpen(false)
     onChanged()
@@ -205,7 +206,7 @@ export function GitToolsSection({
                     {wt.worktrees.map((w) => {
                       const here = w.path === cwd
                       return (
-                        <button key={w.path} onClick={() => switchWorktree(w.path)} disabled={here} title={w.path} className={clsx('flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[13px] transition-colors disabled:cursor-default', here ? 'text-ink' : 'text-ink-2 hover:bg-ink-5')}>
+                        <button key={w.path} onClick={() => switchWorktree(w.path)} disabled={here || remote} title={remote && !here ? tx("Worktrees are local-only for now — use Branch here.") : w.path} className={clsx('flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[13px] transition-colors disabled:cursor-default', here ? 'text-ink' : 'text-ink-2 hover:bg-ink-5')}>
                           <Icon name={here ? 'check' : 'folder'} size={12} className={here ? 'text-accent' : 'text-ink-4'} />
                           <span className="flex-1 truncate">{w.branch || (w.detached ? tx("detached") : basename(w.path))}</span>
                           {here && <span className="text-[11px] text-ink-4">{tx("here")}</span>}
