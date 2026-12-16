@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a "Not approved" review pass no longer counts as an approval (#8813)
+
 - app: resolving one approval keeps a paused mission paused (#8812)
 
 - app: post-run memory dedup compares whole words (#8811)
