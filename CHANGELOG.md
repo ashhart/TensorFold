@@ -30,16 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - workspace: refuse Git pathspec magic in selected workspace paths (#9214)
 
-- Infer update artifact architecture from its basename (#9208)
-
-- whatsapp: ingest text from disappearing-message chats (#9206)
-
-- web: escape every < in the JSON embedded in Bench reports (#9205)
-
-
-
-- web: AMD GPU temperature reads the hotspot, not the edge sensor (#9207)
-
 - visualize: leave null grid slots to the automatic layout (#9204)
 
 - Require observed reasoning for helpers that request it (#9203)
