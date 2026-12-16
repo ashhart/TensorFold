@@ -264,6 +264,7 @@ export class PluginRuntime {
           out.push({ pluginId: plugin.manifest.id, pluginName: plugin.manifest.name, schema: raw })
           continue
         }
+        const fn = raw?.function && typeof raw.function === 'object' ? raw.function : raw
         out.push({
           pluginId: plugin.manifest.id,
           pluginName: plugin.manifest.name,
@@ -271,9 +272,9 @@ export class PluginRuntime {
             type: 'function',
             function: {
               name,
-              description: typeof raw?.description === 'string' ? raw.description : `Plugin tool from ${plugin.manifest.name}.`,
-              parameters: raw?.parameters && typeof raw.parameters === 'object'
-                ? raw.parameters
+              description: typeof fn?.description === 'string' ? fn.description : `Plugin tool from ${plugin.manifest.name}.`,
+              parameters: fn?.parameters && typeof fn.parameters === 'object'
+                ? fn.parameters
                 : { type: 'object', properties: {} },
             },
           },
