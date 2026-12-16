@@ -38,10 +38,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: compare the exact receipt's main plain cell with its partners (#8952)
 
-- tools: keep the end of long sandbox output for the model (#8951)
-
-- tools: keep every report entry when redaction renames a key (#8950)
-
 - app: translate built-in model details that start with the engine format (#9040)
 
 - app: explain a failed API key copy as a missing connection (#9066)
