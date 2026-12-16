@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): keep a non-streamed reply valid UTF-8 when max_tokens cuts a character.
+
 - dsv41: test that a window's peers change neither its reply nor its row program (Refs #8506) (#9112)
 
 - telegram-remote: do not cut a long reply inside a surrogate pair.
