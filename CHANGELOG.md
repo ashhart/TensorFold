@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Resume Monitor history collection after an application lifecycle restart (#9652).
+
 - Reject custom suite text that cannot be encoded for engine requests (#9651).
 
 - Keep prefill overhead probes on the measured draft policy (#9650).
