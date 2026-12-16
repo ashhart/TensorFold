@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: fence a terminal reference past the backticks in its output.
+
 - App: list a room created on an Orchestrator once.
 
 - App: a rate-limited pairing says to wait, not to check the code.
