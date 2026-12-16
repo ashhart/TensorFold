@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 95, 51, 34, 51 }, counts);
+    try t.expectEqual([4]usize{ 95, 51, 34, 53 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
@@ -229,4 +229,34 @@ test "DeepSeek strict env: opening an Engram directory rejects a present blank c
     for ([_][]const u8{ "", " ", "\t", " \t\r\n" }) |raw| try t.expectError(error.InvalidEnvironment, env_validate.engramCache(raw));
     // Without ENGRAM_DIR the cache reader is not called and the shared startup blank default remains unchanged.
     try t.expectEqual(@as(?u64, null), try e.parse("TF_DSV41_ENGRAM_CACHE", ""));
+}
+
+test "DeepSeek strict env: TF_DSV41_DENSE_MXFP4 and TF_DSV41_HEAD_FP8 are opt-in default-off and refuse invalid text" {
+    try t.expectEqual(@as(?u64, null), try e.parse("TF_DSV41_DENSE_MXFP4", null));
+    try t.expectEqual(@as(u8, 0), try e.value(u8, "TF_DSV41_DENSE_MXFP4", null, 0));
+    for ([_]struct { raw: []const u8, want: u64 }{
+        .{ .raw = "0", .want = 0 },      .{ .raw = "false", .want = 0 }, .{ .raw = "off", .want = 0 },
+        .{ .raw = "shared", .want = 1 }, .{ .raw = "attn", .want = 2 },  .{ .raw = "1", .want = 3 },
+        .{ .raw = "true", .want = 3 },   .{ .raw = "on", .want = 3 },    .{ .raw = "all", .want = 3 },
+        .{ .raw = "ultra", .want = 4 },
+    }) |c| {
+        try check("TF_DSV41_DENSE_MXFP4", c.raw, true);
+        try t.expectEqual(c.want, (try e.parse("TF_DSV41_DENSE_MXFP4", c.raw)).?);
+    }
+    for ([_][]const u8{ "", " ", "\t", "2", "mxfp4", "ALL", "all ", "bad" }) |raw|
+        try check("TF_DSV41_DENSE_MXFP4", raw, false);
+
+    try t.expectEqual(@as(?u64, null), try e.parse("TF_DSV41_HEAD_FP8", null));
+    try t.expectEqual(@as(u8, 0), try e.value(u8, "TF_DSV41_HEAD_FP8", null, 0));
+    for ([_]struct { raw: []const u8, want: u64 }{
+        .{ .raw = "0", .want = 0 },    .{ .raw = "false", .want = 0 }, .{ .raw = "off", .want = 0 },
+        .{ .raw = "bf16", .want = 0 }, .{ .raw = "1", .want = 1 },     .{ .raw = "true", .want = 1 },
+        .{ .raw = "on", .want = 1 },   .{ .raw = "fp8", .want = 1 },   .{ .raw = "mxfp4", .want = 2 },
+        .{ .raw = "fp4", .want = 2 },  .{ .raw = "4", .want = 2 },
+    }) |c| {
+        try check("TF_DSV41_HEAD_FP8", c.raw, true);
+        try t.expectEqual(c.want, (try e.parse("TF_DSV41_HEAD_FP8", c.raw)).?);
+    }
+    for ([_][]const u8{ "", " ", "\t", "2", "8", "FP8", "mxfp4 ", "bad" }) |raw|
+        try check("TF_DSV41_HEAD_FP8", raw, false);
 }
