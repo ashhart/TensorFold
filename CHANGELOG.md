@@ -32,18 +32,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- app: git hygiene fixes keep a file's CRLF line endings (#8898)
-
-
-
-
-
-
-
-- web: refuse a saved chat message without text (#8890)
-
-- web: refuse a fleet address whose port is not a port (#8889)
-
 - web: open Connect for an engine that lists no model (#8907)
 
 - web: keep a copy's check questions whole when their types are off (#8906)
@@ -111,20 +99,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: show a Google Chat verification only under its space (#8870)
 
 - app: ignore IME-settling keys in the command palette query (#8869)
-
-- app: IMAP email conversations get their source's channel prompt (#8897)
-
-- app: in-channel approval falls back to the app when the prompt send throws (#8896)
-
-- app: list only completed edits in the thread recap (#8895)
-
-- app: let footnote links in chat scroll to their note (#8894)
-
-- app: show a finished background sub-agent's own status in the agent tree (#8893)
-
-- web: give a shared IPv6 loopback engine by this machine's name in Connect (#8892)
-
-- web: write small energy costs as decimals in Bench reports (#8891)
 
 - fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
 
