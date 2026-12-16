@@ -47,7 +47,7 @@ const kimiMetallib = metal_build.kimiMetallib;
 /// A module whose `bytes` is the metallib at `lib`, embedded at compile time.
 const embedded = metal_build.embedded;
 
-/// The page pool's own tests, and its checks under engine_api's paged store and lane host (kv_pool a module of its...
+/// The page pool's own tests, and its checks under engine_api's paged store and lane host
 fn poolChecks(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
     const pool = b.createModule(.{ .root_source_file = b.path("zig/src/core/kv_pool.zig"), .target = target, .optimize = .Debug });
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .Debug, .link_libc = true });
@@ -206,6 +206,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cosmos3_host.zig").tests(b, target, test_step);
     @import("zig/build/flashnext_loop_host.zig").tests(b, target, test_step);
     @import("zig/build/inkling2_host.zig").tests(b, target, test_step);
+    @import("zig/build/inkling2_kv8_host.zig").tests(b, target, test_step);
     @import("zig/build/forced_paths.zig").hosts(b, test_step, target, optimize);
     @import("zig/build/ernie5_5_host.zig").tests(b, target, test_step);
     @import("zig/build/gigachat4_host.zig").tests(b, target, test_step);
@@ -237,7 +238,7 @@ pub fn build(b: *std.Build) void {
     // every tracked path checks out on Windows too
     const names_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/portable_names.zig"), .target = target }) }));
     names_run.setCwd(b.path("."));
-    names_run.has_side_effects = true; // it lists the tracked trees, and a reused pass can't see a name added since
+    names_run.has_side_effects = true; // it lists tracked trees: a reused pass can't see a name added since
     test_step.dependOn(&names_run.step);
     // the XPU server's stream admission, a pure function of the card's memory
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/xpu_admit.zig"), .target = target }) })).step);
@@ -287,7 +288,7 @@ pub fn build(b: *std.Build) void {
     _ = server_build.addTo(b, voice_tool, target, optimize);
     const voice_exe = b.addExecutable(.{ .name = "drama3-voice", .root_module = voice_tool });
     b.step("drama3-voice", "Attested Drama voice files from reference WAVs, coded by drama3-generate --encode").dependOn(&b.addInstallArtifact(voice_exe, .{}).step);
-    // the dashboard page is text, so its test runs on every OS and Linux CI sees it (it ran only in the macOS suite)
+    // the dashboard page is text, so its test runs on every OS and Linux CI sees it (it ran only on macOS)
     const dashboard = b.createModule(.{ .root_source_file = b.path("zig/src/server/dashboard_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dashboard })).step);
     // the backend options are declared for every target, so one build script may pass the same flags on every OS
@@ -357,7 +358,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/inkling2_mini_base.zig").steps(b, test_step);
     @import("zig/build/cuda_vmm_sleep_host.zig").steps(b, test_step);
     if (target.result.os.tag == .linux or target.result.os.tag == .windows) {
-        // the engine seam's tests (lane_host.zig and its siblings), which the macOS branch runs from its own api module
+        // the engine seam's tests (lane_host.zig and its siblings); macOS runs them from its own api module
         const lanes_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .debug, .link_libc = true });
         const api_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes_mod }} });
         _ = @import("zig/build/shard_helper.zig").attach(b, test_step, b.addTest(.{ .root_module = api_mod }), 4);
@@ -432,7 +433,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cache_index_timing.zig").step(b);
     @import("zig/build/host_draw_timing.zig").step(b);
     @import("zig/build/gpu_draw_host.zig").step(b);
-    // the chat template's nesting, step, stack and memory limits (zig/src/core/template/limits_test.zig), on every host
+    // the chat template's nesting, step, stack and memory limits (core/template/limits_test.zig), on every host
     const template_limits = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
     b.step("test-template-limits-host", "Chat template nesting, render steps, stack and memory limits without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = template_limits, .filters = &.{"security:"} })).step);
     @import("zig/build/cuda_round_attribution_host.zig").wire(b, test_step);
