@@ -167,7 +167,11 @@ export function TerminalsTab({ projectId }: { projectId: string }) {
             autoFocus
             value={customCmd}
             onChange={(e) => setCustomCmd(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') submitCustom(); else if (e.key === 'Escape') cancelCustom() }}
+            onKeyDown={(e) => {
+              // Enter confirms and Escape dismisses an IME candidate; neither may run or discard the command.
+              if (e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229) return
+              if (e.key === 'Enter') submitCustom(); else if (e.key === 'Escape') cancelCustom()
+            }}
             onBlur={() => { if (!customCmd.trim()) cancelCustom() }}
             placeholder={tx("command to run (e.g. pi, gemini)")}
             className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-4"
