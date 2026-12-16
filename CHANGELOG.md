@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- controller: allow a space or tab keystroke (#9054)
+
 - codex: do not stream a reasoning item as the answer (#9053)
 
 - phone: accept only fc00::/7 IPv6 for Android wireless debugging (#9052)
