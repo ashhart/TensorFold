@@ -505,6 +505,76 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(PoolMock.allocs, PoolMock.frees);
         }
 
+        test "carved planes: newSeqInWithKv drains before destroying a held round graph and skips drain when none is held" {
+            const Ev = enum { sync, ctx_sync, destroy };
+            const Hook = struct {
+                var sync_fails = false;
+                var events: [8]Ev = undefined;
+                var len: usize = 0;
+                fn push(ev: Ev) void {
+                    if (len < events.len) {
+                        events[len] = ev;
+                        len += 1;
+                    }
+                }
+                fn streamSync(_: cuda.abi.Stream) callconv(.c) c_int {
+                    push(.sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn ctxSync() callconv(.c) c_int {
+                    push(.ctx_sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn execDestroy(_: cuda.abi.GraphExec) callconv(.c) c_int {
+                    push(.destroy);
+                    return 0;
+                }
+            };
+            const prev = cuda.copy_source.current();
+            cuda.copy_source.setCurrent(@ptrFromInt(0x7333));
+            defer cuda.copy_source.setCurrent(prev);
+            const a = std.testing.allocator;
+            var d = driver();
+            d.api.cuStreamSynchronize = Hook.streamSync;
+            d.api.cuCtxSynchronize = Hook.ctxSync;
+            d.api.cuGraphExecDestroy = Hook.execDestroy;
+            var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x33) };
+            var engine: prompt.Engine = undefined;
+            engine.gpa = a;
+            engine.driver = &d;
+            engine.stream = &stream;
+            engine.eos = 7;
+            engine.chunk = 16;
+            engine.round_graph = .{};
+            engine.heads = .full;
+            engine.carve = null;
+
+            const block: cuda.DeviceBuffer = .{ .d = &d, .ptr = 0x1000_0000, .len = seq_parts.seqPartsBytes(.full), .borrowed = true };
+            const kv_block: cuda.DeviceBuffer = .{ .d = &d, .ptr = 0x2000_0000, .len = seq_parts.kvPartsBytes(256, .full), .borrowed = true };
+
+            // Without a held round graph, opening skips stream sync completely.
+            Hook.len = 0;
+            var seq0 = try seq_parts.newSeqInWithKv(&engine, 256, block, kv_block);
+            try std.testing.expectEqual(@as(usize, 0), Hook.len);
+            seq0.deinit(a);
+
+            // Failed drain leaves the held round graph intact and refuses the open.
+            engine.round_graph.exec = .{ .d = &d, .handle = @ptrFromInt(0x9) };
+            Hook.sync_fails = true;
+            Hook.len = 0;
+            try std.testing.expectError(error.NotReady, seq_parts.newSeqInWithKv(&engine, 256, block, kv_block));
+            try std.testing.expectEqualSlices(Ev, &.{ .sync, .ctx_sync }, Hook.events[0..Hook.len]);
+            try std.testing.expect(engine.round_graph.exec != null);
+
+            // Successful drain destroys the held round graph strictly after synchronization.
+            Hook.sync_fails = false;
+            Hook.len = 0;
+            var seq1 = try seq_parts.newSeqInWithKv(&engine, 256, block, kv_block);
+            try std.testing.expectEqualSlices(Ev, &.{ .sync, .destroy }, Hook.events[0..Hook.len]);
+            try std.testing.expect(engine.round_graph.exec == null);
+            seq1.deinit(a);
+        }
+
         test {
             _ = @import("cuda_kv_parts_test.zig").NS(S);
         }

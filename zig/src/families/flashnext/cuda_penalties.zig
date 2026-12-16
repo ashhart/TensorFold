@@ -76,8 +76,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const draws = try self.kernels(d);
                 const len = self.bytes.items.len;
                 if (self.dev == null or self.dev.?.len < len) {
-                    if (self.dev) |*b| b.free();
-                    self.dev = null;
+                    if (self.dev) |*b| {
+                        const dr = cuda.keyed_graph.drain(stream);
+                        if (dr.drained) {
+                            b.free();
+                            self.dev = null;
+                        }
+                        if (dr.err) |err| return err;
+                    }
                     self.dev = try cuda.DeviceBuffer.alloc(d, @max(2 * len, 64 << 10));
                 }
                 // uploadAsync stages its own pinned copy until complete: the list may be reused at once
