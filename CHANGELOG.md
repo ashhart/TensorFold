@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: model-gateway: detect Vercel's gateway, not any "AI Gateway".
+
 - App: clear the preview error when a listed candidate is chosen.
 
 - App: show one delivery status on a sent message card.
