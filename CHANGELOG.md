@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/living_weights_v2: harden ledger JSON depth, input types, and query filtering
+
 - tools: harden cuda_round_device JSON depth, trace, overflow, and CLI guards
 
 DeepSeek-V4.1 Metal SSD macro plans now enforce ceiling_bytes on every enabled plan.
