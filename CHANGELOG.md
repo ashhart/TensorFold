@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): refuse sliding windows wider than u32 on sliding layers (#8737)
+
 - fix(vulkan_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8736)
 
 - fix(vulkan_tf): refuse short PNM and RLE TGA payloads before allocating the image (#8735)
