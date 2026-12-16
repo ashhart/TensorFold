@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Qwen4 MTP: draft sampled streams under the target's keyed draw (refs #7472).
+
 - metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9931; carries #9926; refs #6895). Thanks to @lxman.
 
 - qwen4(cuda): unlock wide prefill window ladder for ModelOpt NVFP4 MoE (#9916; refs #8040)
