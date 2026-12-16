@@ -337,7 +337,7 @@ pub fn Ops(comptime G: type) type {
             try o.note(o.trace_layer, "mlp", "act", out);
             return out;
         }
-        /// Different quantization recipes project separately; queue-ordered row copies form the kernel's input pack.
+        /// Different quantization recipes project separately; ordered row copies form the input pack.
         pub fn pack(o: *Self, x: Tensor, matrices: []const Model.Matrix) !Tensor {
             var width: usize = 0;
             for (matrices) |m| width = try std.math.add(usize, width, @intCast(m.params.n));
@@ -470,6 +470,7 @@ pub fn Ops(comptime G: type) type {
             return h;
         }
         fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
+            if (comptime @hasDecl(G, "stagePle")) return o.gpu.stagePle(o.host, o.model.weights, w, tokens, embedding, offset, o.problem);
             const c = o.model.c;
             const heads = (c.ngram - 1) * c.ngram_heads;
             const width = c.ple_dim / heads;
@@ -494,14 +495,7 @@ pub fn Ops(comptime G: type) type {
             try @import("ple_bound.zig").stage(o.host, o.gpu, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, sink, if (ahead) .{} else null);
             try o.scratch.backend.write(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, std.mem.sliceAsBytes(segment));
         }
-        const Staged = struct {
-            segment: []u16,
-            dim: usize,
-            width: usize,
-            pub fn put(s: Staged, r: usize, j: usize, row: []const u16) !void {
-                @memcpy(s.segment[r * s.dim + j * s.width ..][0..s.width], row);
-            }
-        };
+        const Staged = @import("ple_rows.zig").Staged;
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
             const rows = try o.head_rows.range(x.rows);

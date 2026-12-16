@@ -53,7 +53,7 @@ pub fn Engine(comptime G: type) type {
         taps: [8]u32 = undefined, // a drafter's tapped layers, ascending; none: the ring keeps the final streams
         tap_count: usize = 0,
         tap_readout: bool = false,
-        absorb_rows: usize = 0, // a drafter's longest pass over kept rows (0: a window); the ring holds it and a window
+        absorb_rows: usize = 0, // Longest kept-row draft pass (0: a window); the ring adds a window.
         expert_identity: ?[32]u8 = null,
         failed: std.atomic.Value(bool) = .init(false),
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
@@ -238,7 +238,7 @@ pub fn Engine(comptime G: type) type {
                         std.log.info("qwen4: the Neural Engine runs each prompt layer's first {d} gate/up rows", .{e.o.ane_columns});
                 }
             }
-            // A backend may round an allocation up to its word (Vulkan: 4 bytes); the budget allows that, nothing more.
+            // The budget allows allocation rounding to the backend's word (Vulkan: 4 bytes).
             e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
             const slot_layout = if (loop_plan) |lp| lp.layout else try state_layout_mod.Layout.of(&e.c, e.o.capacity);
@@ -363,8 +363,8 @@ pub fn Engine(comptime G: type) type {
             }
             var local: @import("verifier_plan.zig").Plan = .{};
             const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
-            const tokens = try verifier.gather(e.a, items, count);
-            defer verifier.release(e.a, tokens);
+            const tokens = try @import("ple_prefill.zig").gather(&e.gpu, verifier, e.a, items, count);
+            defer @import("ple_prefill.zig").release(&e.gpu, verifier, e.a, tokens);
             const geometry = try verifier.geometry(&e.c);
             const profile = e.profiled(count);
             e.gpu.begin() catch |err| {
@@ -438,13 +438,13 @@ pub fn Engine(comptime G: type) type {
                 off += item.tokens.len;
             }
         }
-        /// TF_QWEN4_PROFILE times decode tokens only: one-row forwards on a backend that can split its command buffer.
+        /// TF_QWEN4_PROFILE times one-row decode forwards on backends that can split command buffers.
         fn profiled(e: *Self, rows: usize) ?*@import("profile.zig").Profile {
             if (comptime !@hasDecl(G, "profileCut")) return null;
             if (rows != 1) return null;
             return if (e.gpu.profile) |*q| q else null;
         }
-        /// Kept positions a stream: the final streams (the residual before the readout) or each tapped layer's output.
+        /// Kept positions per stream: the final residual before readout, or each tapped layer's output.
         pub fn featureRows(e: *const Self) usize {
             return ringRows(@max(e.o.window, admission.prefillWindow(e.o)), e.absorb_rows);
         }
@@ -535,8 +535,8 @@ pub fn Engine(comptime G: type) type {
             }
             var local: @import("verifier_plan.zig").Plan = .{};
             const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
-            const tokens = try verifier.gather(e.a, items, count);
-            defer verifier.release(e.a, tokens);
+            const tokens = try @import("ple_prefill.zig").gather(&e.gpu, verifier, e.a, items, count);
+            defer @import("ple_prefill.zig").release(&e.gpu, verifier, e.a, tokens);
             if (e.hc_cascade) |*rt| try cascade_fwd.admitGreedy(e, rt, items, count);
             const geometry = try verifier.geometry(&e.c);
             e.gpu.begin() catch |err| {
@@ -581,7 +581,7 @@ pub fn Engine(comptime G: type) type {
             if (!all) slot.has_logits = false;
             slot.phase.commit(count);
         }
-        /// Releasing a stream retains its stable allocation for another request; teardown alone frees device storage.
+        /// Release retains stable storage for the next request; teardown frees it.
         pub fn release(e: *Self, slot: *Slot) !void {
             _ = try e.own(&slot.state);
             if (slot.state.rows != 0) try e.keep(slot, 0);
