@@ -1,6 +1,7 @@
 """Prompt/TTFT rate, ITL, TPOT and round gaps from streamed chunk arrivals; docs/cache-benchmarks.md defines each."""
 import math
 import statistics
+import sys
 
 from bench_evidence import count
 
@@ -24,12 +25,17 @@ def arrivals(run: dict) -> list[float] | None:
     return [p[0] for p in run.get("pieces") or []]
 
 
+# A timing value is an int or float (not bool) within float range; NaN, infinity and larger ints are refused.
+def _finite(value) -> bool:
+    return type(value) in (int, float) and abs(value) <= sys.float_info.max
+
+
 def samples(run: dict) -> tuple[list[float], bool] | None:
     """A reply's chunk gaps in ms and whether each chunk is known to hold one token; None when unmatched."""
     times, n = arrivals(run), count(run.get("tokens"))
     if not run.get("complete") or times is None or n is None or n < 2 or len(times) < 2 or len(times) > n:
         return None
-    if any(b < a for a, b in zip(times, times[1:])):
+    if any(not _finite(t) for t in times) or any(b < a for a, b in zip(times, times[1:])):
         return None
     return [(b - a) * 1000 for a, b in zip(times, times[1:])], len(times) == n
 
@@ -48,7 +54,7 @@ def summary(itl: list[float], gaps: list[float], tokens: int, chunks: int, spans
 def prompt_ttft_tps(run: dict) -> float | None:
     """prompt_tokens / client TTFT of a cold request (not engine prefill time); None for a reused or unverified one."""
     prompt, ttft = count(run.get("prompt_tokens")), run.get("ttft_s")
-    if run.get("cache_state") != "cold" or not prompt or type(ttft) not in (int, float) or ttft <= 0:
+    if run.get("cache_state") != "cold" or not prompt or not _finite(ttft) or ttft <= 0:
         return None
     return prompt / ttft
 
@@ -81,8 +87,8 @@ def pooled(runs: list[dict]) -> dict:
         token_timed += got[1]
     out = {"streams_timed": timed, "streams_token_timed": token_timed, **summary(itl, gaps, tokens, chunks, spans),
            "aggregate_prompt_ttft_tps": None}
-    cold = [r for r in runs if prompt_ttft_tps(r) is not None and type(r.get("first")) in (int, float)
-            and type(r.get("sent")) in (int, float)]
+    cold = [r for r in runs if prompt_ttft_tps(r) is not None and _finite(r.get("first"))
+            and _finite(r.get("sent"))]
     if cold and len(cold) == len(runs):
         span = max(r["first"] for r in cold) - min(r["sent"] for r in cold)
         out["aggregate_prompt_ttft_tps"] = sum(r["prompt_tokens"] for r in cold) / span if span > 0 else None
