@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: harden bench_trace_run SSE and HTTP error JSON depth, timing jitter, and offset guards
+
 - app: use example.com placeholder domains in agent unit tests
 
 - cli: reject invalid ports and unreadable token text before startup
