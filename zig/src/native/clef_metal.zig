@@ -40,7 +40,8 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
             const cfg = hd.weights.cfg;
             if (cfg.hidden_size != width or cfg.width != 1024 or cfg.heads != 16 or cfg.layers != 4 or cfg.routing_layers != 2 or cfg.feedforward != 4096) return error.UnknownDecisionShape;
             const rows: usize = limit(cap);
-            return hd.file.map.memory.len + @sizeOf(Request) + rows * width * 2 + schema.accelerate.scratchBytes(rows, questions, options);
+            const head_bytes = hd.file.map.memory.len + @sizeOf(Request) + rows * width * 2 + schema.accelerate.scratchBytes(rows, questions, options);
+            return head_bytes + Engine.Gpu.decision_workspace;
         }
 
         pub fn attach(a: Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype, uses_tfp6: bool, vision: bool) !void {

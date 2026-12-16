@@ -185,9 +185,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
             const decision_bytes = if (@hasDecl(P, "decisionBytes")) try P.decisionBytes(a, io, o, cap, uses_tfp6) else 0;
-            const clef = @import("metal_clef.zig");
-            const clef_tiles = (comptime clef.tiled and @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) and decision_bytes != 0;
-            const room = (try platform.room(a, io)) -| decision_bytes -| (if (clef_tiles) clef.tile_scratch + @import("metal_clef_record.zig").bytes(8192) else 0);
+            const room = (try platform.room(a, io)) -| decision_bytes;
             var cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
             if (cache > room) {
                 if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
@@ -231,7 +229,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
                 // Charge prefill for complete recurrence tiles, except the last. Verification stays at 16 rows.
-                const prefill_candidates: []const usize = if (clef_tiles) &.{clef.tile_rows} else if (wide_prefill) metal_pw[pw_start..] else &.{0};
+                const decision_window = if (@hasDecl(E.Gpu, "decision_window")) E.Gpu.decision_window else 0;
+                const prefill_candidates: []const usize = if (decision_window != 0 and decision_bytes != 0)
+                    &.{decision_window}
+                else if (wide_prefill) metal_pw[pw_start..] else &.{0};
                 var opened = false;
                 for (prefill_candidates) |pw| {
                     const draw = base_draw + drafterBytes(h, streams, o.drafts, @min(pw, cap));
