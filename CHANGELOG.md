@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: only treat a whole-word "me" after "send" as email delivery (#8830)
+
 - fix(vulkan_tf): refuse stream delta ids past the vocabulary before staging (#8810)
 
 - fix(vulkan_tf): refuse a NULL prompt with a length in vktf_generate (#8809)
