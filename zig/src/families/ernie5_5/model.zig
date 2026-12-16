@@ -81,6 +81,7 @@ pub const Model = struct {
     fb: forward.DenseBufs = undefined,
     /// Two virtual ranks in place of one (#3476's definition of the split): each rank's rows, where they meet.
     split: bool = false,
+    bf16_prompt: ?cuda.qmmf.Lane = null,
     /// The real rank a split process is, meeting the other over NCCL; none runs both virtual ranks.
     peer: ?Peer = null,
     /// The DSA layers' latent rows on a pool's pages (page); none: each stream's own buffer.
@@ -375,7 +376,10 @@ pub const Model = struct {
     /// A call's rows; the last `logit_rows` of them folded, normed, through the head (or its halves) and MultiMax.
     fn chunk(m: *Model, st: *Stream, ids: []const u32, logit_rows: usize, call: hca_local.Call) !void {
         const c = &m.w.config;
-        const k = m.kernels();
+        var k = m.kernels();
+        if (m.split and ids.len >= cuda.qmmf.prompt_rows) {
+            if (m.bf16_prompt) |*lane| k.bf16_prompt = lane;
+        }
         const s = m.s;
         const n = ids.len;
         const p0 = st.len;
