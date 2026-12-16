@@ -322,6 +322,7 @@ pub fn loadAsF32(arena: *WeightArena, t: st.Tensor) !BufferRef {
     if (t.dtype == .f32) {
         return arena.uploadRaw(t.bytes);
     }
+    if (stToWeightDType(t.dtype) == null) return error.UnsupportedDType;
     const n = t.elemCount();
     const tmp = try arena.a.alloc(f32, n);
     defer arena.a.free(tmp);
@@ -334,6 +335,7 @@ const OwnedU16Bytes = ?[]align(2) u8;
 
 pub fn loadAsBf16Bytes(a: std.mem.Allocator, t: st.Tensor) !struct { bytes: []const u8, owned: OwnedU16Bytes } {
     if (t.dtype == .bf16) return .{ .bytes = t.bytes, .owned = null };
+    if (stToWeightDType(t.dtype) == null) return error.UnsupportedDType;
     const n = t.elemCount();
     const out = try a.alloc(u16, n);
     for (0..n) |i| out[i] = f32ToBf16(readScalarF32(t, i));
@@ -583,4 +585,14 @@ test "loadAsBf16Bytes and tensorAsScaleU16Bytes upload F32 NaNs as NaNs" {
     defer a.free(sc.owned.?);
     try std.testing.expect(sc.is_bf16);
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want), sc.bytes);
+}
+
+test "float converters refuse integer and unknown dtypes instead of zero-filling them" {
+    const bytes = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    for ([_]st.DType{ .u8, .i8, .u32, .other }) |dt| {
+        var t = st.Tensor{ .bytes = &bytes, .dtype = dt, .rank = 1 };
+        t.shape[0] = bytes.len / dt.byteSize();
+        try std.testing.expectError(error.UnsupportedDType, loadAsBf16Bytes(std.testing.allocator, t));
+        try std.testing.expectError(error.UnsupportedDType, loadAsF32(undefined, t));
+    }
 }
