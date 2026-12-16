@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(web): require complete load waves for total throughput.
+
 - fix(web): read timestamped Prometheus samples.
 
 - electron: match omp resume paths at a folder boundary.
