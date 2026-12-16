@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: fail an untimed XPU context run instead of crashing (#8955)
+
 - tools: keep the unrecovered-deletion reason in living-weights receipts (#8954)
 
 - tools: refuse password-only and empty credentials in living-weights URLs (#8953)
