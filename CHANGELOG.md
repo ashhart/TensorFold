@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Include experiment tests in the generated test command.
+
 - web: say so when a quality run graded nothing.
 
 
