@@ -20,10 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - server: add zero-config multi-model auto-router and LRU eviction policy
 
-- web: bound AMD telemetry JSON before searching sensors
-
-- web: bound tool evaluation progress and result JSON nesting
-
 - Exclude unusable replay rates from speed comparisons
 
 - Reject invalid engine log probabilities
