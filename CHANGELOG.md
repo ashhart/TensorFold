@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- rooms: link RE: #<id> replies for every verb (#9169)
+
 - flashnext(cuda): stage the TF_FLASHNEXT_HEAD_MXFP8 lm_head loader (Refs #7383) (#8900)
 
 - inkling2: CUDA FP8 KV row addresses and image tile framing contract (Refs #7448) (#8920)
