@@ -120,8 +120,11 @@ test {
 }
 
 pub const q27_stack_sums = @import("contract/q27_stack_sums.zig");
+/// TFQ sym-int8 QSA block selection: certified dropped-mass bound or exact fallback (see contract/sym_int8_qsa.zig).
+pub const sym_int8_qsa = @import("contract/sym_int8_qsa.zig");
 test {
     _ = @import("contract/register.zig");
     _ = @import("contract/text_pair.zig");
     _ = q27_stack_sums;
+    _ = sym_int8_qsa;
 }
