@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- remote control: keep Google-local chats out of the doctor count (#8778)
+
 - fix(mlx_tf): require vision biases to hold the length the encoder reads (#8772)
 
 
