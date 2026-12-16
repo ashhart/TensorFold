@@ -15,7 +15,8 @@ export function HandoffSection({ thread, busy }: { thread: Thread; busy: boolean
   const [toId, setToId] = useState('')
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  if (targets.length === 0) return null
+  // The host refuses to hand off a bot conversation, so the section is not offered for one.
+  if (targets.length === 0 || thread.bot !== undefined) return null
   const selected = targets.find((p) => p.id === toId) ?? null
 
   const go = async () => {
