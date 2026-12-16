@@ -24,14 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- **Core execution graph IR contract:** Add dormant graph IR, full-payload cache digest, and exact multi-row/head interpreter with host tests.
-
-- **Exactness-gated recipe selector:** Add `core/tune_select.zig` per-device recipe selection contract with exhaustive verification tests.
-
-- **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
-
-- **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
-
 - Fixed desktop diff utility to short-circuit large identical text inputs cleanly.
 
 - Fixed desktop context preview so switching projects clears prior memory entries and rejects stale reloads.
