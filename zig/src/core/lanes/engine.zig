@@ -135,6 +135,7 @@ pub const Engine = struct {
         const a = e.arena.allocator();
         try trail.event(e, &.{ f("ev", str("step")), f("index", int(e.steps)) });
         e.steps += 1;
+        e.preempt.step_committed = 0;
         try e.stage.take(); // a settle between steps that failed fails this round
         try @import("preempt.zig").readmit(e);
         var live: std.ArrayList(*Stream) = .empty;
@@ -169,6 +170,7 @@ pub const Engine = struct {
                 if (r.rows > 0) s.min_rows = if (s.min_rows == 0) r.rows else @min(s.min_rows, r.rows);
             }
         }
+        if (e.preempt.step_committed > 0) e.preempt.committed_rounds += 1;
         try trail.resolve(e);
         try e.sweep();
         try trail.state(e);
@@ -401,6 +403,7 @@ pub const Engine = struct {
             for (committed_rows, committed.items, path[0..committed.items.len]) |*r, t, row| r.* = rows_lp[row].forToken(t);
         }
         const landed = try s.commit(e.gpa, committed.items, committed_rows);
+        e.preempt.step_committed += landed;
         const got = committed.items[0..landed];
         if (s.finished and got.len < path.len) path = path[0 .. got.len + 1];
         const keep = path.len;
@@ -506,6 +509,7 @@ pub const Engine = struct {
         if (mode == .drain) s.mode = .verify;
         s.rounds += 1;
         const landed = try s.commit(e.gpa, &.{token}, &.{});
+        e.preempt.step_committed += landed;
         s.pending = token;
         if (s.recall) |r| r.noteHead(1); // a step lands one token: the bar a copy must beat
         if (e.cfg.root_copies) s.root_copy_miss = false;
@@ -522,6 +526,7 @@ pub const Engine = struct {
         const token = try land(e, s, false);
         s.rounds += 1;
         const landed = try s.commit(e.gpa, &.{token}, &.{});
+        e.preempt.step_committed += landed;
         s.pending = token;
         s.mode = .verify;
         try trail.event(e, &.{ f("ev", str("land")), f("stream", str(s.id)), f("got", .{ .u32s = s.emitted()[s.emitted().len - landed ..] }) });
