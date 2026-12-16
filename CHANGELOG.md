@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
+
 - browser automation: open one window for tab_new (#9120)
 
 - mobile: remove the native pinning check's scratch folder (#9117)
