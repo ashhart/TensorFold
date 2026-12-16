@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
+
 - App: handoff: give a non-active target provider its own default account.
 
 - App: clusters: re-check the deployment is ready before using its endpoint.
