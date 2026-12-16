@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed filename OOM leak when enumerating TFQ shards in the MLX engine.
+
 - Hardened desktop agent sandbox reads with rooted `openat(2)` traversal and gated unvetted `web_fetch` under Full access.
 
 - **Parallel TFQ layer quantization planner:** Add a bounded-memory layer queue with checked reservation math and 128-padded output sizing.
