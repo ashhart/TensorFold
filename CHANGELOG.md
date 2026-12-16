@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mobile: resolve the watch build output folder before the source check (#9021)
+
 - mlx_tf: refuse verify rows whose token id is past the target vocab (#9020)
 
 - mlx_tf: refuse ergo checkpoints whose attention head is not 128 wide (#9019)
