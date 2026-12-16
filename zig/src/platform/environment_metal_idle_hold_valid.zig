@@ -10,6 +10,6 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_METAL_IDLE_RESIDENCY_HOLD", .raw = "1", .n = 1 },
             .{ .name = "TF_METAL_IDLE_RESIDENCY_HOLD", .raw = "1500", .n = 1500 },
             .{ .name = "TF_METAL_IDLE_RESIDENCY_HOLD", .raw = "600000", .n = 600000 },
-        };
+        } ++ @import("environment_metal4_spin_valid.zig").cases(Case);
     };
 }
