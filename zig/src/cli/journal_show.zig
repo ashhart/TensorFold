@@ -1,19 +1,21 @@
 //! `tensorfold log show`: one journaled request as it was sent (redactions kept) and its reply decoded from base64.
 const std = @import("std");
 const log = @import("journal_log.zig");
+const term = @import("term_text.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const Writer = std.Io.Writer;
 const Entry = log.Entry;
 
 pub fn entry(a: Allocator, out: *Writer, e: Entry) !void {
-    try out.print("id        {s}\nstarted   ", .{e.id});
+    try out.print("id        {f}\nstarted   ", .{term.field(e.id)});
     try log.stamp(out, e.startedAt());
     try out.writeAll(" UTC\n");
-    try out.print("route     {s}\nmodel     {s}\n", .{ log.pathOf(e), log.modelOf(e) });
+    try out.print("route     {f}\nmodel     {f}\n", .{ term.field(log.pathOf(e)), term.field(log.modelOf(e)) });
     try out.writeAll("status    ");
     if (e.finish) |f| {
-        try out.print("{d} {s}{s}", .{ log.int(f, "status") orelse 0, log.str(f, "outcome") orelse "finished", if (stream(f)) " (stream)" else "" });
+        const outcome = term.field(log.str(f, "outcome") orelse "finished");
+        try out.print("{d} {f}{s}", .{ log.int(f, "status") orelse 0, outcome, if (stream(f)) " (stream)" else "" });
         if (e.quarantined) try out.writeAll(", quarantined");
     } else try out.writeAll(if (e.quarantined) "quarantined: it was in flight when the server crashed" else "in flight (no finish yet)");
     try out.writeAll("\n");
@@ -32,7 +34,7 @@ pub fn entry(a: Allocator, out: *Writer, e: Entry) !void {
         if (log.num(f, "decode_tps")) |v| try out.print("{d:.1} tok/s\n", .{v}) else try out.writeAll("-\n");
     }
     try out.writeAll("\nrequest\n");
-    try request(out, e);
+    try request(a, out, e);
     try out.writeAll("\nreply\n");
     const f = e.finish orelse return out.writeAll("  (none yet)\n");
     if (log.str(f, "reply_base64")) |encoded| {
@@ -41,7 +43,7 @@ pub fn entry(a: Allocator, out: *Writer, e: Entry) !void {
         codec.decode(bytes, encoded) catch return out.writeAll("  (its base64 is unreadable)\n");
         return reply(a, out, bytes, stream(f));
     }
-    if (f.object.get("kind") != null) return out.print("  not kept: {d} bytes, sha256 {s}, token sha256 {s}\n", .{ log.int(f, "reply_bytes") orelse 0, log.str(f, "reply_sha256") orelse "-", log.str(f, "token_sha256") orelse "-" });
+    if (f.object.get("kind") != null) return out.print("  not kept: {d} bytes, sha256 {f}, token sha256 {f}\n", .{ log.int(f, "reply_bytes") orelse 0, term.field(log.str(f, "reply_sha256") orelse "-"), term.field(log.str(f, "token_sha256") orelse "-") });
     return replyRecord(out, f); // a request-log reply record holds its own text
 }
 
@@ -67,7 +69,7 @@ fn replyRecord(out: *Writer, f: Value) !void {
 
 /// One `  label: value` line.
 fn one(out: *Writer, label: []const u8, value: []const u8) !void {
-    try out.print("  {s}: {s}\n", .{ label, value });
+    try out.print("  {s}: {f}\n", .{ label, term.block(value) });
 }
 
 fn stream(f: Value) bool {
@@ -76,18 +78,18 @@ fn stream(f: Value) bool {
 }
 
 /// The body as journaled: each message's role and text (other parts as JSON, redactions kept), or the prompt.
-fn request(out: *Writer, e: Entry) !void {
+fn request(a: Allocator, out: *Writer, e: Entry) !void {
     const s = e.start orelse return out.writeAll("  (its start record is not in the kept files)\n");
     const body = e.body() orelse return out.print("  not kept: {d} bytes (too large for one record)\n", .{log.int(s, "body_bytes") orelse 0});
     if (body != .object) return out.writeAll("  (unreadable body)\n");
     if (body.object.get("messages")) |messages| if (messages == .array) {
         for (messages.array.items) |m| {
             if (m != .object) continue;
-            try out.print("  [{s}] ", .{log.str(m, "role") orelse "?"});
-            try content(out, m.object.get("content") orelse .null);
+            try out.print("  [{f}] ", .{term.field(log.str(m, "role") orelse "?")});
+            try content(a, out, m.object.get("content") orelse .null);
             if (m.object.get("tool_calls")) |calls| {
                 try out.writeAll(" tool_calls ");
-                try std.json.Stringify.value(calls, .{}, out);
+                try jsonLine(a, out, calls);
             }
             try out.writeAll("\n");
         }
@@ -95,25 +97,30 @@ fn request(out: *Writer, e: Entry) !void {
     };
     if (body.object.get("prompt")) |prompt| {
         try out.writeAll("  [prompt] ");
-        try content(out, prompt);
+        try content(a, out, prompt);
         return out.writeAll("\n");
     }
     try out.writeAll("  ");
-    try std.json.Stringify.value(body, .{}, out);
+    try jsonLine(a, out, body);
     try out.writeAll("\n");
 }
 
-fn content(out: *Writer, v: Value) !void {
+/// A JSON value on one line: the encoder escapes the ASCII controls, and the filter takes the rest.
+fn jsonLine(a: Allocator, out: *Writer, v: Value) !void {
+    try out.print("{f}", .{term.field(try std.json.Stringify.valueAlloc(a, v, .{}))});
+}
+
+fn content(a: Allocator, out: *Writer, v: Value) !void {
     switch (v) {
-        .string => |text| try out.writeAll(text),
+        .string => |text| try out.print("{f}", .{term.block(text)}),
         .array => |parts| for (parts.items, 0..) |p, i| {
             if (i > 0) try out.writeAll(" ");
             if (p == .object and log.str(p, "type") != null and std.mem.eql(u8, log.str(p, "type").?, "text")) {
-                try out.writeAll(log.str(p, "text") orelse "");
-            } else try std.json.Stringify.value(p, .{}, out);
+                try out.print("{f}", .{term.block(log.str(p, "text") orelse "")});
+            } else try jsonLine(a, out, p);
         },
         .null => {},
-        else => try std.json.Stringify.value(v, .{}, out),
+        else => try jsonLine(a, out, v),
     }
 }
 
@@ -126,6 +133,9 @@ const Reply = struct {
     err: ?[]const u8 = null,
     const Call = struct { name: std.ArrayList(u8) = .empty, arguments: std.ArrayList(u8) = .empty };
 };
+
+/// The most tool calls one reply shows: a record names each call's place, and a list is built up to it.
+const max_calls = 256;
 
 fn reply(a: Allocator, out: *Writer, bytes: []const u8, streamed: bool) !void {
     var r: Reply = .{};
@@ -144,11 +154,11 @@ fn reply(a: Allocator, out: *Writer, bytes: []const u8, streamed: bool) !void {
         };
         try take(a, &r, v, false);
     }
-    if (r.err) |m| try out.print("  error: {s}\n", .{m});
-    if (r.reasoning.items.len > 0) try out.print("  reasoning: {s}\n", .{r.reasoning.items});
-    try out.print("  text: {s}\n", .{r.text.items});
-    for (r.calls.items) |c| try out.print("  tool call: {s}({s})\n", .{ c.name.items, c.arguments.items });
-    try out.print("  finish reason: {s}\n", .{r.finish orelse "-"});
+    if (r.err) |m| try out.print("  error: {f}\n", .{term.block(m)});
+    if (r.reasoning.items.len > 0) try out.print("  reasoning: {f}\n", .{term.block(r.reasoning.items)});
+    try out.print("  text: {f}\n", .{term.block(r.text.items)});
+    for (r.calls.items) |c| try out.print("  tool call: {f}({f})\n", .{ term.field(c.name.items), term.block(c.arguments.items) });
+    try out.print("  finish reason: {f}\n", .{term.field(r.finish orelse "-")});
 }
 
 /// One reply body or stream event: the first choice's message or delta, text for a completion.
@@ -169,7 +179,8 @@ fn take(a: Allocator, r: *Reply, v: Value, delta: bool) !void {
     if (calls != .array) return;
     for (calls.array.items, 0..) |call, i| {
         if (call != .object) continue;
-        const at: usize = if (log.int(call, "index")) |n| @intCast(@max(0, n)) else i;
+        const at: usize = if (log.int(call, "index")) |n| @intCast(std.math.clamp(n, 0, max_calls)) else i;
+        if (at >= max_calls) continue;
         while (r.calls.items.len <= at) try r.calls.append(a, .{});
         const fun = call.object.get("function") orelse continue;
         if (fun != .object) continue;

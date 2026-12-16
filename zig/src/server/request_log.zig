@@ -70,6 +70,8 @@ pub fn isBackground(body: Value) bool {
 /// Appends ``body`` to ``path`` unless it is background work (batch jobs are not client traffic).
 pub fn append(a: Allocator, path: []const u8, body: Value, limit: u64) void {
     if (isBackground(body)) return;
+    // readers tell record shapes apart by these keys, so a body carrying one goes inside a request record
+    if (body.get("type") != null or body.get("kind") != null) return appendRequest(a, path, null, body, limit);
     write(a, path, redact(a, body) catch return, limit);
 }
 
