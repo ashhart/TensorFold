@@ -134,7 +134,8 @@ def divergence(p: dict[bytes, float], q: dict[bytes, float]) -> float:
     q_left = max(0.0, 1.0 - sum(q[t] for t in shared))       # Q's mass on A and R together
     p_a = sum(p[t] for t in only_p)
     p_r = max(0.0, 1.0 - sum(p[t] for t in shared) - p_a)
-    cap = min(q_left, len(only_p) * min(q.values())) if q else q_left
+    q_b = sum(q[t] for t in q if t not in p)                 # Q's listed mass off P's list: never on A
+    cap = max(0.0, min(q_left - q_b, len(only_p) * min(q.values()))) if q else q_left
     x = q_left * p_a / (p_a + p_r) if p_a + p_r > 0 else 0.0  # the least divergence over the two cells...
     x = min(x, cap)                                           # ...within what Q's list allows on A
     if p_a > 0:
