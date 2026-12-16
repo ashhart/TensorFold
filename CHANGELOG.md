@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- store: keep a CLI default that only another provider dropped (#8782)
+
 - document-library: skip dot-files in folder scans (#8781)
 
 - rooms: report a refused room merge as an error, not a conflict (#8780)
