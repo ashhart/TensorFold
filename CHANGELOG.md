@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hash current checkpoint bytes when saving a living version (#9648).
+
 - Mark configuration comparisons failed when the original engine cannot be restored (#9647).
 
 - web: answer a Hive registry publish or vote that is not JSON with 400 (#9634).
