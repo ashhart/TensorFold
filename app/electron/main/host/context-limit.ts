@@ -8,7 +8,31 @@ import { engineContextWindow } from '../../agent/engine/context'
 import { DEFAULT_HOSTED_CLOUD_LIMIT, DEFAULT_HOSTED_LOCAL_LIMIT, explicitContextCaps, hostedContextIdentity, hostedContextWindow, hostedTrigger } from '../../agent/hosted-context'
 
 export function parseJsonLoose(s: string): any {
-  try { const m = s.match(/\{[\s\S]*\}/); return JSON.parse(m ? m[0] : s) } catch { return null }
+  try { return JSON.parse(s) } catch {}
+  // One span from the first { to the last } breaks on any brace in the prose; the reply's object comes last.
+  let found: any = null
+  for (let start = s.indexOf('{'); start >= 0;) {
+    const end = jsonObjectEnd(s, start)
+    if (end < 0) { start = s.indexOf('{', start + 1); continue }
+    try { found = JSON.parse(s.slice(start, end + 1)) } catch {}
+    start = s.indexOf('{', end + 1)
+  }
+  return found
+}
+
+function jsonObjectEnd(text: string, start: number): number {
+  let depth = 0
+  let inString = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === '\\') i++
+      else if (ch === '"') inString = false
+    } else if (ch === '"') inString = true
+    else if (ch === '{') depth++
+    else if (ch === '}' && --depth === 0) return i
+  }
+  return -1
 }
 
 function isLocalProvider(provider: Provider): boolean {
