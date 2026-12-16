@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: HotBP dual-plane expert plan and charge, opt-in
+
 - fix(sidebar): show a failed source sync in the Assistant rows
 
 
