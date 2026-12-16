@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: refresh renderer settings after enabling Controller.
+
 - electron: syntax-check apply_patch updates that also move the file.
 
 - tools: use exact integer ceiling and guard rate divisions in fsr_profile.
