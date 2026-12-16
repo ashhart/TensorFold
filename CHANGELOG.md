@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep a failed backup access check visible after a mode switch.
+
 - web: a restore that fails serves the living copy again.
 
 
