@@ -260,6 +260,189 @@ class TestQuantV3Helpers(unittest.TestCase):
             self.assertEqual(summary["quantized_layers"], 3)
             self.assertLessEqual(summary["effective_bpw"], 3.55)
 
+    @unittest.skipUnless(np is not None and _has_quant_lib(), "numpy and built libtf_exl3_quant required")
+    def test_convert_model_shared_hessian_sibling_groups_and_stacked_gate_up(self) -> None:
+        import json, tempfile
+        from tools.exl3_quant.convert import SafetensorsReader
+        from tools.exl3_quant.convert_cli import build_arg_parser
+
+        args = build_arg_parser().parse_args([
+            "src", "--out", "out", "--qep-alpha", "0.5", "--qep-damp", "0.02",
+            "--absorb-bias", "--finetune-scales", "--finetune-steps", "25",
+        ])
+        self.assertAlmostEqual(args.qep_alpha, 0.5)
+        self.assertAlmostEqual(args.qep_damp, 0.02)
+        self.assertTrue(args.absorb_bias)
+        self.assertTrue(args.finetune_scales)
+        self.assertEqual(args.finetune_steps, 25)
+
+        rng = np.random.default_rng(303)
+        k = 128
+        with tempfile.TemporaryDirectory() as td:
+            src, out, hdir = Path(td) / "src", Path(td) / "out", Path(td) / "hess"
+            src.mkdir()
+            hdir.mkdir()
+            (src / "config.json").write_text(json.dumps({"model_type": "qwen2"}))
+            wtr = ShardedSafetensorsWriter(src, shard_gib=1.0)
+            # GQA sibling group: different n (256, 128, 128), same k=128 -> prepare_hessian + quantize_prepared.
+            for proj, n_out in (("q_proj", 256), ("k_proj", 128), ("v_proj", 128)):
+                wtr.add_tensor(
+                    f"model.layers.0.self_attn.{proj}.weight", "F32", (n_out, k),
+                    (rng.standard_normal((n_out, k)) * 0.04).astype("<f4").tobytes(),
+                )
+            # Homogeneous MLP sibling group: same (k, n) -> prepare_hessian + quantize_batch_prepared.
+            for proj in ("gate_proj", "up_proj"):
+                wtr.add_tensor(
+                    f"model.layers.0.mlp.{proj}.weight", "F32", (128, k),
+                    (rng.standard_normal((128, k)) * 0.04).astype("<f4").tobytes(),
+                )
+            # Stacked MoE gate_up_proj with shared Hessian -> prepare_hessian + quantize_batch_prepared.
+            wtr.add_tensor(
+                "model.layers.0.mlp.experts.gate_up_proj", "F32", (2, 256, k),
+                (rng.standard_normal((2, 256, k)) * 0.04).astype("<f4").tobytes(),
+            )
+            wtr.finalize()
+
+            def _make_h(seed_val: int) -> np.ndarray:
+                x = np.random.default_rng(seed_val).standard_normal((128, k)).astype(np.float64)
+                return (x.T @ x) / 128.0 + 0.05 * np.eye(k, dtype=np.float64)
+
+            h_qkv = _make_h(1)
+            for proj in ("q_proj", "k_proj", "v_proj"):
+                np.save(hdir / f"model.layers.0.self_attn.{proj}.npy", h_qkv)
+            h_mlp = _make_h(2)
+            for proj in ("gate_proj", "up_proj"):
+                np.save(hdir / f"model.layers.0.mlp.{proj}.npy", h_mlp)
+            h_moe = _make_h(3)
+            np.save(hdir / "model.layers.0.mlp.experts.gate_up_proj.npy", h_moe)
+
+            summary = convert_model(
+                src, out, bpw=4.0, codebook="mul1", backend="none", hessian_cache=str(hdir),
+                fast_sram=True, batch_experts=2, verbose=False,
+            )
+            self.assertEqual(summary["quantized_layers"], 9)
+            by_name = {rep["name"]: rep for rep in summary["layers"]}
+            for proj in ("q_proj", "k_proj", "v_proj"):
+                rep = by_name[f"model.layers.0.self_attn.{proj}"]
+                self.assertFalse(rep["data_free"])
+                self.assertTrue(rep.get("shared_hessian"))
+                self.assertFalse(rep.get("prepared_batch"))
+            for proj in ("gate_proj", "up_proj"):
+                rep = by_name[f"model.layers.0.mlp.{proj}"]
+                self.assertFalse(rep["data_free"])
+                self.assertTrue(rep.get("shared_hessian"))
+                self.assertTrue(rep.get("prepared_batch"))
+            for e in (0, 1):
+                for proj in ("gate_proj", "up_proj"):
+                    rep = by_name[f"model.layers.0.mlp.experts.{e}.{proj}"]
+                    self.assertFalse(rep["data_free"])
+                    self.assertTrue(rep.get("shared_hessian"))
+                    self.assertTrue(rep.get("prepared_batch"))
+
+            rdr = SafetensorsReader(out)
+            # Siblings sharing one PreparedHessian must have identical suh vectors.
+            suh_q = rdr.read_bytes("model.layers.0.self_attn.q_proj.suh")
+            self.assertEqual(suh_q, rdr.read_bytes("model.layers.0.self_attn.k_proj.suh"))
+            self.assertEqual(suh_q, rdr.read_bytes("model.layers.0.self_attn.v_proj.suh"))
+            self.assertEqual(
+                rdr.read_bytes("model.layers.0.mlp.gate_proj.suh"),
+                rdr.read_bytes("model.layers.0.mlp.up_proj.suh"),
+            )
+            suh_e0 = rdr.read_bytes("model.layers.0.mlp.experts.0.gate_proj.suh")
+            self.assertEqual(suh_e0, rdr.read_bytes("model.layers.0.mlp.experts.1.up_proj.suh"))
+
+    @unittest.skipUnless(np is not None and _has_quant_lib(), "numpy and built libtf_exl3_quant required")
+    def test_convert_model_qep_bias_absorption_and_finetune_scales(self) -> None:
+        import json, tempfile
+        from tools.exl3_quant.convert import SafetensorsReader
+
+        rng = np.random.default_rng(409)
+        k, n = 128, 128
+        w = (rng.standard_normal((n, k)) * 0.05).astype(np.float32)
+        bias = (rng.standard_normal((n,)) * 0.02).astype(np.float32)
+        x_bf = (rng.standard_normal((256, k)) * 0.5 + 1.2).astype(np.float32)
+        x_q = (0.85 * x_bf + 0.015 * rng.standard_normal((256, k))).astype(np.float32)
+        acc = QepAccumulator(k)
+        acc.update(x_q, x_bf)
+        h_q, dc, mean_x = acc.finalize()
+        h_bf = (x_bf.astype(np.float64).T @ x_bf.astype(np.float64)) / float(x_bf.shape[0])
+        mean_x_bf = x_bf.mean(axis=0).astype(np.float32)
+        pfx = "model.layers.0.self_attn.o_proj"
+
+        def _deq_output(out_dir: Path, bits_val: float) -> tuple[np.ndarray, np.ndarray]:
+            r = SafetensorsReader(out_dir)
+            w_hat = dequantize_exl3(
+                r.read_bytes(f"{pfx}.trellis"), r.read_bytes(f"{pfx}.suh"), r.read_bytes(f"{pfx}.svh"),
+                k_pad=k, n_pad=n, bits=bits_val, codebook="mul1", transpose_nk=True,
+            )
+            b_hat = np.frombuffer(r.read_bytes(f"{pfx}.bias"), dtype="<f2").astype(np.float32)
+            return w_hat, b_hat
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            src.mkdir()
+            (src / "config.json").write_text(json.dumps({"model_type": "llama"}))
+            wtr = ShardedSafetensorsWriter(src, shard_gib=1.0)
+            wtr.add_tensor(f"{pfx}.weight", "F32", (n, k), w.astype("<f4").tobytes())
+            wtr.add_tensor(f"{pfx}.bias", "F32", (n,), bias.astype("<f4").tobytes())
+            wtr.finalize()
+
+            # 1. QEP cancels systematic input drift x_q -> x_bf.
+            h_qep = root / "h_qep"
+            h_qep.mkdir()
+            np.save(h_qep / f"{pfx}.npy", h_q)
+            np.save(h_qep / f"{pfx}.dc.npy", dc)
+            np.save(h_qep / f"{pfx}.mx.npy", mean_x)
+            out_base = root / "out_base"
+            out_qep = root / "out_qep"
+            convert_model(src, out_base, bpw=4.0, backend="none", hessian_cache=str(h_qep), fast_sram=True, seed=11, verbose=False)
+            sum_qep = convert_model(
+                src, out_qep, bpw=4.0, backend="none", hessian_cache=str(h_qep), fast_sram=True, seed=11,
+                qep_alpha=1.0, qep_damp=1e-3, verbose=False,
+            )
+            self.assertEqual(sum_qep["quantized_layers"], 1)
+            w_base, b_base = _deq_output(out_base, 4.0)
+            w_qep, b_qep = _deq_output(out_qep, 4.0)
+            y_ref = x_bf @ w.T + bias[None, :]
+            mse_base = float(np.mean((x_q @ w_base.T + b_base[None, :] - y_ref) ** 2))
+            mse_qep = float(np.mean((x_q @ w_qep.T + b_qep[None, :] - y_ref) ** 2))
+            self.assertLess(mse_qep, mse_base * 0.25)
+
+            # 2. DC bias absorption + post-quant scale fine-tuning at 2.0 bpw.
+            h_ft = root / "h_ft"
+            h_ft.mkdir()
+            np.save(h_ft / f"{pfx}.npy", h_bf)
+            np.save(h_ft / f"{pfx}.mx.npy", mean_x_bf)
+            np.save(h_ft / f"{pfx}.x.npy", x_bf)
+            out_2b = root / "out_2b"
+            out_abs = root / "out_abs"
+            out_ft = root / "out_ft"
+            convert_model(src, out_2b, bpw=2.0, backend="none", hessian_cache=str(h_ft), fast_sram=True, seed=17, verbose=False)
+            sum_abs = convert_model(
+                src, out_abs, bpw=2.0, backend="none", hessian_cache=str(h_ft), fast_sram=True, seed=17,
+                absorb_bias=True, verbose=False,
+            )
+            sum_ft = convert_model(
+                src, out_ft, bpw=2.0, backend="none", hessian_cache=str(h_ft), fast_sram=True, seed=17,
+                absorb_bias=True, finetune_scales=True, finetune_steps=40, verbose=False,
+            )
+            self.assertTrue(sum_abs["layers"][0].get("bias_absorbed"))
+            self.assertTrue(sum_ft["layers"][0].get("bias_absorbed"))
+            w_2b, b_2b = _deq_output(out_2b, 2.0)
+            w_abs, b_abs = _deq_output(out_abs, 2.0)
+            w_ft, b_ft = _deq_output(out_ft, 2.0)
+            dc_err_2b = float(np.linalg.norm((w_2b @ mean_x_bf + b_2b) - (w @ mean_x_bf + bias)))
+            dc_err_abs = float(np.linalg.norm((w_abs @ mean_x_bf + b_abs) - (w @ mean_x_bf + bias)))
+            self.assertLess(dc_err_abs, dc_err_2b * 0.1)
+            mse_2b = float(np.mean((x_bf @ w_2b.T + b_2b[None, :] - y_ref) ** 2))
+            mse_abs = float(np.mean((x_bf @ w_abs.T + b_abs[None, :] - y_ref) ** 2))
+            mse_ft = float(np.mean((x_bf @ w_ft.T + b_ft[None, :] - y_ref) ** 2))
+            self.assertLessEqual(mse_abs, mse_2b)
+            self.assertLessEqual(mse_ft, mse_abs)
+            if sum_ft["layers"][0].get("finetuned"):
+                self.assertLess(mse_ft, mse_abs)
+
 
 if __name__ == "__main__":
     unittest.main()

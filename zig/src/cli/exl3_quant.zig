@@ -1,5 +1,6 @@
 //! `tensorfold exl3 quant|inspect`: native Metal EXL3 checkpoint quantization and inspection.
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ.Map;
 const core = @import("core");
@@ -49,6 +50,36 @@ pub const StackedExpertInfo = struct {
     split_gate_up: bool,
     transpose_nk: bool = true,
 };
+
+pub const SiblingKind = enum { qkv, gate_up, w13 };
+
+pub const SiblingKey = struct {
+    parent: []const u8,
+    kind: SiblingKind,
+
+    pub fn eql(self: SiblingKey, other: SiblingKey) bool {
+        return self.kind == other.kind and std.mem.eql(u8, self.parent, other.parent);
+    }
+};
+
+/// Identifies dense linear projections sharing an identical input space within a layer.
+pub fn parseSiblingGroup(name: []const u8) ?SiblingKey {
+    if (!std.mem.endsWith(u8, name, ".weight")) return null;
+    const prefix = name[0 .. name.len - ".weight".len];
+    const dot = std.mem.lastIndexOfScalar(u8, prefix, '.');
+    const parent = if (dot) |d| prefix[0..d] else "";
+    const proj = if (dot) |d| prefix[d + 1 ..] else prefix;
+    if (std.mem.eql(u8, proj, "q_proj") or std.mem.eql(u8, proj, "k_proj") or std.mem.eql(u8, proj, "v_proj")) {
+        return .{ .parent = parent, .kind = .qkv };
+    }
+    if (std.mem.eql(u8, proj, "gate_proj") or std.mem.eql(u8, proj, "up_proj")) {
+        return .{ .parent = parent, .kind = .gate_up };
+    }
+    if (std.mem.eql(u8, proj, "w1") or std.mem.eql(u8, proj, "w3")) {
+        return .{ .parent = parent, .kind = .w13 };
+    }
+    return null;
+}
 
 /// Parses a bit-width string ("4", "3.5", "2.5", "1.5", ...) into EXL3 halves (2 * bits).
 pub fn parseBits(text: []const u8) ?u16 {
@@ -318,20 +349,153 @@ pub fn loadSliceDirectF32(a: Allocator, dt: st.DType, bytes: []const u8, elem_of
 }
 
 pub fn loadSliceTransposedF32(a: Allocator, dt: st.DType, bytes: []const u8, elem_offset: usize, n_orig: usize, k_orig: usize) ![]f32 {
-    const out = try a.alloc(f32, k_orig * n_orig);
-    for (0..n_orig) |row| {
-        for (0..k_orig) |col| {
-            out[col * n_orig + row] = decodeElementF32(dt, bytes, elem_offset + row * k_orig + col);
+    const total = try std.math.mul(usize, k_orig, n_orig);
+    const out = try a.alloc(f32, total);
+    if (total == 0) return out;
+    const tile: usize = 32;
+    const n_tiles = (n_orig + tile - 1) / tile;
+    const cpus = if (builtin.single_threaded or total < 262_144) 1 else (std.Thread.getCpuCount() catch 1);
+    const nt = @min(@min(cpus, 16), n_tiles);
+    const Ctx = struct {
+        dt: st.DType,
+        bytes: []const u8,
+        out: []f32,
+        elem_offset: usize,
+        n_orig: usize,
+        k_orig: usize,
+        n_tiles: usize,
+    };
+    const ctx = Ctx{
+        .dt = dt,
+        .bytes = bytes,
+        .out = out,
+        .elem_offset = elem_offset,
+        .n_orig = n_orig,
+        .k_orig = k_orig,
+        .n_tiles = n_tiles,
+    };
+    const worker = struct {
+        fn runTiled(comptime kind: st.DType, c: Ctx, tid: usize, n_t: usize) void {
+            var rt: usize = tid;
+            while (rt < c.n_tiles) : (rt += n_t) {
+                const r0 = rt * tile;
+                const r_end = @min(r0 + tile, c.n_orig);
+                var c0: usize = 0;
+                while (c0 < c.k_orig) : (c0 += tile) {
+                    const c_end = @min(c0 + tile, c.k_orig);
+                    var r = r0;
+                    while (r < r_end) : (r += 1) {
+                        const row_base = c.elem_offset + r * c.k_orig;
+                        var col = c0;
+                        while (col < c_end) : (col += 1) {
+                            c.out[col * c.n_orig + r] = decodeElementF32(kind, c.bytes, row_base + col);
+                        }
+                    }
+                }
+            }
         }
+
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            switch (c.dt) {
+                .bf16 => runTiled(.bf16, c, tid, n_t),
+                .f16 => runTiled(.f16, c, tid, n_t),
+                .f32 => runTiled(.f32, c, tid, n_t),
+                else => runTiled(.u8, c, tid, n_t),
+            }
+        }
+    }.run;
+    if (nt <= 1) {
+        worker(ctx, 0, 1);
+        return out;
     }
+    var threads: [16]std.Thread = undefined;
+    var spawned: usize = 0;
+    for (1..nt) |tid| {
+        threads[spawned] = std.Thread.spawn(.{}, worker, .{ ctx, tid, nt }) catch {
+            for (tid..nt) |rem| worker(ctx, rem, nt);
+            break;
+        };
+        spawned += 1;
+    }
+    worker(ctx, 0, nt);
+    for (threads[0..spawned]) |t| t.join();
     return out;
 }
 
-fn loadBiasF16(a: Allocator, t: st.Tensor) ![]f16 {
+pub fn loadBiasF16(a: Allocator, t: st.Tensor) ![]f16 {
     const n = t.numel();
     const out = try a.alloc(f16, n);
     for (0..n) |i| out[i] = @floatCast(decodeElementF32(t.dtype, t.bytes, i));
     return out;
+}
+
+fn readFileAllBounded(a: Allocator, io: std.Io, path: []const u8) !?[]u8 {
+    const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return e,
+    };
+    defer file.close(io);
+    const fsize: usize = @intCast((try file.stat(io)).size);
+    if (fsize > (8 << 30)) return error.StreamTooLong;
+    const raw = try a.alloc(u8, fsize);
+    errdefer a.free(raw);
+    var off: usize = 0;
+    while (off < fsize) {
+        const n = @min(fsize - off, 64 << 20);
+        if (try file.readPositionalAll(io, raw[off..][0..n], off) != n) return error.EndOfStream;
+        off += n;
+    }
+    return raw;
+}
+
+/// Loads an optional [k, k] Hessian directly as FP32 from .npy (<f4/<f8) or TFEXL3H1 .h.bin/.hessian.bin files.
+pub fn loadHessianF32Optional(a: Allocator, io: std.Io, dir: []const u8, prefix: []const u8, k: usize) !?[]f32 {
+    const elems = try std.math.mul(usize, k, k);
+    for ([_][]const u8{ ".npy", ".h.npy", ".h.bin", ".hessian.bin" }) |sfx| {
+        const filename = try std.fmt.allocPrint(a, "{s}{s}", .{ prefix, sfx });
+        defer a.free(filename);
+        const path = try std.fs.path.join(a, &.{ dir, filename });
+        defer a.free(path);
+        const raw = (try readFileAllBounded(a, io, path)) orelse continue;
+        defer a.free(raw);
+        if (std.mem.endsWith(u8, sfx, ".bin")) {
+            if (raw.len < 20 or !std.mem.eql(u8, raw[0..8], "TFEXL3H1")) return error.InvalidHessianFormat;
+            const h_k: usize = std.mem.readInt(u32, raw[8..12], .little);
+            if (h_k != k) return error.InvalidHessianShape;
+            const payload = raw[20..];
+            const out = try a.alloc(f32, elems);
+            errdefer a.free(out);
+            if (payload.len == elems * 8) {
+                for (0..elems) |i| {
+                    const v: f64 = @bitCast(std.mem.readInt(u64, payload[i * 8 ..][0..8], .little));
+                    out[i] = @floatCast(v);
+                }
+                return out;
+            }
+            if (payload.len == elems * 4) {
+                for (0..elems) |i| out[i] = @bitCast(std.mem.readInt(u32, payload[i * 4 ..][0..4], .little));
+                return out;
+            }
+            return error.InvalidHessianShape;
+        }
+        const arr = try core.npy.parse(raw);
+        if (arr.rank != 2 or arr.shape[0] != k or arr.shape[1] != k) return error.InvalidHessianShape;
+        const out = try a.alloc(f32, elems);
+        errdefer a.free(out);
+        if (std.mem.eql(u8, arr.descr, "<f4")) {
+            for (0..elems) |i| out[i] = @bitCast(std.mem.readInt(u32, arr.data[i * 4 ..][0..4], .little));
+            return out;
+        }
+        if (std.mem.eql(u8, arr.descr, "<f8")) {
+            for (0..elems) |i| {
+                const v: f64 = @bitCast(std.mem.readInt(u64, arr.data[i * 8 ..][0..8], .little));
+                out[i] = @floatCast(v);
+            }
+            return out;
+        }
+        return error.UnsupportedHessianDtype;
+    }
+    return null;
 }
 
 pub fn loadHessianOptional(a: Allocator, io: std.Io, dir: []const u8, prefix: []const u8, k: usize) !?[]f64 {
@@ -340,21 +504,8 @@ pub fn loadHessianOptional(a: Allocator, io: std.Io, dir: []const u8, prefix: []
         defer a.free(filename);
         const path = try std.fs.path.join(a, &.{ dir, filename });
         defer a.free(path);
-        const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch |e| switch (e) {
-            error.FileNotFound => continue,
-            else => return e,
-        };
-        defer file.close(io);
-        const fsize: usize = @intCast((try file.stat(io)).size);
-        if (fsize > (8 << 30)) return error.StreamTooLong;
-        const raw = try a.alloc(u8, fsize);
+        const raw = (try readFileAllBounded(a, io, path)) orelse continue;
         defer a.free(raw);
-        var off: usize = 0;
-        while (off < fsize) {
-            const n = @min(fsize - off, 64 << 20);
-            if (try file.readPositionalAll(io, raw[off..][0..n], off) != n) return error.EndOfStream;
-            off += n;
-        }
         const arr = try core.npy.parse(raw);
         if (arr.rank != 2 or arr.shape[0] != k or arr.shape[1] != k) return error.InvalidHessianShape;
         const elems = k * k;
@@ -477,6 +628,12 @@ fn runQuant(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, 
 
     var shard_names: std.ArrayList([]const u8) = .empty;
     defer shard_names.deinit(a);
+    var shard_done: std.ArrayList(bool) = .empty;
+    defer shard_done.deinit(a);
+    var sib_indices: std.ArrayList(usize) = .empty;
+    defer sib_indices.deinit(a);
+    var sib_names: std.ArrayList([]const u8) = .empty;
+    defer sib_names.deinit(a);
     var q_count: usize = 0;
     var snr_sum: f64 = 0.0;
     const exp_halves = o.expert_halves orelse o.halves;
@@ -489,16 +646,60 @@ fn runQuant(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, 
                 return std.mem.order(u8, lhs, rhs) == .lt;
             }
         }.lt);
-        for (shard_names.items) |name| {
-            if (paired_biases.contains(name)) continue;
+        shard_done.clearRetainingCapacity();
+        try shard_done.appendNTimes(a, false, shard_names.items.len);
+        for (shard_names.items, 0..) |name, idx| {
+            if (shard_done.items[idx] or paired_biases.contains(name)) continue;
             const t = try ck.get(name);
             if (parseStackedExpert(name, t)) |info| {
                 try exec.quantizeStackedExperts(eq, a, io, out, &quantizer, &writer, info, t, exp_halves, hess_dir, o, &q_count, &snr_sum);
+                shard_done.items[idx] = true;
                 continue;
             }
             if (!shouldQuantize(name, t)) {
                 try writer.addTensor(name, dtypeName(t.dtype), t.shape[0..t.rank], t.bytes);
+                shard_done.items[idx] = true;
                 continue;
+            }
+            if (hess_dir) |hd| {
+                if (parseSiblingGroup(name)) |skey| {
+                    sib_indices.clearRetainingCapacity();
+                    sib_names.clearRetainingCapacity();
+                    for (idx..shard_names.items.len) |j| {
+                        if (shard_done.items[j]) continue;
+                        const cand = shard_names.items[j];
+                        if (paired_biases.contains(cand)) continue;
+                        const ckey = parseSiblingGroup(cand) orelse continue;
+                        if (!ckey.eql(skey)) continue;
+                        const tj = try ck.get(cand);
+                        if (!shouldQuantize(cand, tj) or tj.shape[1] != t.shape[1]) continue;
+                        try sib_indices.append(a, j);
+                        try sib_names.append(a, cand);
+                    }
+                    if (sib_names.items.len >= 2) {
+                        const handled = try exec.quantizeSiblingGroup(
+                            eq,
+                            a,
+                            io,
+                            out,
+                            &quantizer,
+                            &writer,
+                            &ck,
+                            skey,
+                            sib_names.items,
+                            t.shape[1],
+                            exp_halves,
+                            hd,
+                            o,
+                            &q_count,
+                            &snr_sum,
+                        );
+                        if (handled) {
+                            for (sib_indices.items) |j| shard_done.items[j] = true;
+                            continue;
+                        }
+                    }
+                }
             }
             const prefix = name[0 .. name.len - ".weight".len];
             const w_kn = try loadSliceTransposedF32(a, t.dtype, t.bytes, 0, t.shape[0], t.shape[1]);
@@ -510,6 +711,7 @@ fn runQuant(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, 
             if (ck.has(bname)) bias_owned = try loadBiasF16(a, try ck.get(bname));
             const halves = if (std.mem.indexOf(u8, prefix, ".experts.") != null) exp_halves else o.halves;
             try exec.emitOneLinear(eq, a, io, out, &quantizer, &writer, prefix, w_kn, t.shape[1], t.shape[0], halves, bias_owned, hess_dir, o, &q_count, &snr_sum);
+            shard_done.items[idx] = true;
         }
         core.checkpoint_file_cache.release(f.file.handle);
     }
@@ -530,4 +732,138 @@ test "MTP linear and stacked expert tensors stay unquantized for native drafting
     try std.testing.expect(!shouldQuantize("mtp.layers.0.self_attn.o_proj.weight", t2d));
     try std.testing.expect(parseStackedExpert("mtp.layers.0.mlp.experts.gate_up_proj", t3d) == null);
     try std.testing.expect(parseStackedExpert("model.language_model.layers.0.mlp.experts.gate_up_proj", t3d) != null);
+}
+
+test "parseSiblingGroup groups shared-input projections and excludes independent projections" {
+    const q = parseSiblingGroup("model.layers.0.self_attn.q_proj.weight") orelse return error.TestUnexpectedResult;
+    const k = parseSiblingGroup("model.layers.0.self_attn.k_proj.weight") orelse return error.TestUnexpectedResult;
+    const v = parseSiblingGroup("model.layers.0.self_attn.v_proj.weight") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(q.eql(k) and k.eql(v) and q.kind == .qkv);
+    const g = parseSiblingGroup("model.layers.0.mlp.gate_proj.weight") orelse return error.TestUnexpectedResult;
+    const u = parseSiblingGroup("model.layers.0.mlp.up_proj.weight") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(g.eql(u) and g.kind == .gate_up);
+    try std.testing.expect(!q.eql(g));
+    const w1 = parseSiblingGroup("layers.1.ffn.w1.weight") orelse return error.TestUnexpectedResult;
+    const w3 = parseSiblingGroup("layers.1.ffn.w3.weight") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(w1.eql(w3) and w1.kind == .w13);
+    try std.testing.expect(parseSiblingGroup("model.layers.0.self_attn.o_proj.weight") == null);
+    try std.testing.expect(parseSiblingGroup("model.layers.0.mlp.down_proj.weight") == null);
+}
+
+test "loadSliceTransposedF32 tiled parallel transpose matches reference across dtypes" {
+    const a = std.testing.allocator;
+    // Small non-aligned BF16 slice with non-zero elem_offset.
+    {
+        const n_orig: usize = 37;
+        const k_orig: usize = 41;
+        const off: usize = 13;
+        const buf = try a.alloc(u8, (off + n_orig * k_orig) * 2);
+        defer a.free(buf);
+        @memset(buf, 0);
+        for (0..n_orig) |r| {
+            for (0..k_orig) |c| {
+                const v: f32 = @as(f32, @floatFromInt(r)) * 0.25 - @as(f32, @floatFromInt(c)) * 0.125;
+                const bits: u32 = @bitCast(v);
+                std.mem.writeInt(u16, buf[(off + r * k_orig + c) * 2 ..][0..2], @truncate(bits >> 16), .little);
+            }
+        }
+        const out = try loadSliceTransposedF32(a, .bf16, buf, off, n_orig, k_orig);
+        defer a.free(out);
+        for (0..n_orig) |r| {
+            for (0..k_orig) |c| {
+                const want = decodeElementF32(.bf16, buf, off + r * k_orig + c);
+                try std.testing.expectEqual(want, out[c * n_orig + r]);
+            }
+        }
+    }
+    // Large F32 tensor (>= 262,144 elems) exercising the multi-threaded 32x32 tiled path.
+    {
+        const n_orig: usize = 515;
+        const k_orig: usize = 521;
+        const buf = try a.alloc(u8, n_orig * k_orig * 4);
+        defer a.free(buf);
+        for (0..n_orig) |r| {
+            for (0..k_orig) |c| {
+                const v: f32 = @as(f32, @floatFromInt((r * 7 + c * 3) % 97)) * 0.5;
+                std.mem.writeInt(u32, buf[(r * k_orig + c) * 4 ..][0..4], @bitCast(v), .little);
+            }
+        }
+        const out = try loadSliceTransposedF32(a, .f32, buf, 0, n_orig, k_orig);
+        defer a.free(out);
+        for (0..n_orig) |r| {
+            for (0..k_orig) |c| {
+                const want: f32 = @as(f32, @floatFromInt((r * 7 + c * 3) % 97)) * 0.5;
+                try std.testing.expectEqual(want, out[c * n_orig + r]);
+            }
+        }
+    }
+}
+
+test "loadHessianF32Optional loads npy f4, npy f8, and TFEXL3H1 h.bin" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const cwd = std.Io.Dir.cwd();
+
+    // 1. Missing file returns null.
+    try std.testing.expect((try loadHessianF32Optional(a, io, dir, "missing", 2)) == null);
+
+    // 2. .npy <f4 (2x2).
+    {
+        const hdr = "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 2), }";
+        var raw = try a.alloc(u8, 10 + hdr.len + 16);
+        defer a.free(raw);
+        @memcpy(raw[0..6], "\x93NUMPY");
+        raw[6] = 1;
+        raw[7] = 0;
+        std.mem.writeInt(u16, raw[8..10], @intCast(hdr.len), .little);
+        @memcpy(raw[10..][0..hdr.len], hdr);
+        const vals = [_]f32{ 1.5, -0.25, -0.25, 2.0 };
+        for (vals, 0..) |v, i| std.mem.writeInt(u32, raw[10 + hdr.len + i * 4 ..][0..4], @bitCast(v), .little);
+        const p = try std.fs.path.join(a, &.{ dir, "layer_f4.npy" });
+        defer a.free(p);
+        try cwd.writeFile(io, .{ .sub_path = p, .data = raw });
+        const got = (try loadHessianF32Optional(a, io, dir, "layer_f4", 2)) orelse return error.TestUnexpectedResult;
+        defer a.free(got);
+        for (vals, got) |w, g| try std.testing.expectEqual(w, g);
+    }
+
+    // 3. .npy <f8 (2x2).
+    {
+        const hdr = "{'descr': '<f8', 'fortran_order': False, 'shape': (2, 2), }";
+        var raw = try a.alloc(u8, 10 + hdr.len + 32);
+        defer a.free(raw);
+        @memcpy(raw[0..6], "\x93NUMPY");
+        raw[6] = 1;
+        raw[7] = 0;
+        std.mem.writeInt(u16, raw[8..10], @intCast(hdr.len), .little);
+        @memcpy(raw[10..][0..hdr.len], hdr);
+        const vals = [_]f64{ 3.0, 0.5, 0.5, 4.0 };
+        for (vals, 0..) |v, i| std.mem.writeInt(u64, raw[10 + hdr.len + i * 8 ..][0..8], @bitCast(v), .little);
+        const p = try std.fs.path.join(a, &.{ dir, "layer_f8.npy" });
+        defer a.free(p);
+        try cwd.writeFile(io, .{ .sub_path = p, .data = raw });
+        const got = (try loadHessianF32Optional(a, io, dir, "layer_f8", 2)) orelse return error.TestUnexpectedResult;
+        defer a.free(got);
+        for (vals, got) |w, g| try std.testing.expectApproxEqAbs(@as(f32, @floatCast(w)), g, 1e-6);
+    }
+
+    // 4. TFEXL3H1 .h.bin (2x2 FP64).
+    {
+        var raw: [20 + 32]u8 = undefined;
+        @memcpy(raw[0..8], "TFEXL3H1");
+        std.mem.writeInt(u32, raw[8..12], 2, .little);
+        std.mem.writeInt(u64, raw[12..20], 128, .little);
+        const vals = [_]f64{ 5.0, 1.25, 1.25, 6.0 };
+        for (vals, 0..) |v, i| std.mem.writeInt(u64, raw[20 + i * 8 ..][0..8], @bitCast(v), .little);
+        const p = try std.fs.path.join(a, &.{ dir, "layer_bin.h.bin" });
+        defer a.free(p);
+        try cwd.writeFile(io, .{ .sub_path = p, .data = &raw });
+        const got = (try loadHessianF32Optional(a, io, dir, "layer_bin", 2)) orelse return error.TestUnexpectedResult;
+        defer a.free(got);
+        for (vals, got) |w, g| try std.testing.expectApproxEqAbs(@as(f32, @floatCast(w)), g, 1e-6);
+    }
 }

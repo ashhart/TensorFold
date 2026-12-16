@@ -1,23 +1,44 @@
 // 1-barrier 32-bit uint Bitonic Island Beam-Viterbi (M=1024, 16-bit full states, 2.0-5.0 bpw, all codebooks).
 
 template <uint Cb>
-inline half4 tf_exl3q_beam_diff4(uint base_x, uint4 e_mul4, half4 h_scale4, half4 h_off4, half target_h) {
-  (void)target_h;
+inline half4 tf_exl3q_beam_val4(uint base_x, uint4 e_mul4) {
   if (Cb == 2u) {
     const uint4 x = uint4(base_x) + e_mul4;
     const uint4 t = (x & 0x00FF00FFu) + ((x >> 8) & 0x00FF00FFu);
-    const ushort4 h = ushort4((t + (t >> 16)) & 0xFFFFu);
-    const half4 v = fma(as_type<half4>(ushort4(0x6400u) | h),
-                        half4(as_type<half>(ushort(0x1EEEu))),
-                        half4(as_type<half>(ushort(0xC931u))));
-    return fma(v, h_scale4, h_off4);
+    const ushort4 h = ushort4(t + (t >> 16));
+    return fma(as_type<half4>(ushort4(0x6400u) | h),
+               half4(as_type<half>(ushort(0x1EEEu))),
+               half4(as_type<half>(ushort(0xC931u))));
   }
   uint4 x = uint4(base_x) + e_mul4;
   if (Cb == 0u) x += 64248484u;
   x = (x & 0x8FFF8FFFu) ^ 0x3B603B60u;
-  const half4 lo = as_type<half4>(ushort4(x & 0xFFFFu));
+  return as_type<half4>(ushort4(x)) + as_type<half4>(ushort4(x >> 16));
+}
+
+template <uint Cb>
+inline half4 tf_exl3q_beam_diff4(uint base_x, uint4 e_mul4, half4 h_scale4, half4 h_off4) {
+  if (Cb == 2u) {
+    const uint4 x = uint4(base_x) + e_mul4;
+    const uint4 t = (x & 0x00FF00FFu) + ((x >> 8) & 0x00FF00FFu);
+    const ushort4 h = ushort4(t + (t >> 16));
+    return fma(as_type<half4>(ushort4(0x6400u) | h), h_scale4, h_off4);
+  }
+  uint4 x = uint4(base_x) + e_mul4;
+  if (Cb == 0u) x += 64248484u;
+  x = (x & 0x8FFF8FFFu) ^ 0x3B603B60u;
+  const half4 lo = as_type<half4>(ushort4(x));
   const half4 hi = as_type<half4>(ushort4(x >> 16));
   return fma(lo + hi, h_scale4, h_off4);
+}
+
+template <uint Cb>
+inline half4 tf_exl3q_beam_cost4_ob(uint base_x, uint4 e_mul4, half pc, float target, float sqrt_w, float ob) {
+  if (pc >= half(INFINITY)) return half4(INFINITY);
+  const float4 v = float4(tf_exl3q_beam_val4<Cb>(base_x, e_mul4));
+  const float4 d = fma(v, float4(sqrt_w), float4(-target * sqrt_w));
+  const float4 c = fma(d, d, float4(float(pc))) - float4(ob);
+  return half4(fmin(fmax(c, float4(0.0f)), float4(60000.0f)));
 }
 
 inline uint tf_exl3q_beam_pack32(half cost, uint meta) {
@@ -70,29 +91,34 @@ inline void tf_exl3q_beam_group4_top8(uint a0, uint a1, uint a2, uint a3,
   r1 = min(m1, simd_shuffle_xor(m2, ushort(3u)));
 }
 
+// 10,848 B total for TgThreads=256 (<= 10,922 B -> 3 TGs/core): aliases beam_at[buf_out] for dedup and stages pred_row.
 template <uint TgThreads>
-struct TfExl3qBeam1024Shared {
+struct alignas(16) TfExl3qBeam1024Shared {
   enum : uint { SgCount = TgThreads / 32u };
   union {
     struct {
       uint beam_cs[2][1024];
     } dp;
     struct {
+      atomic_uint beam_at[2][1024];
+    } at;
+    struct {
       ushort tg_emitted[256];
       uint tg_words32[64];
     } pk;
   } u;
-  atomic_uint dedup_ht[1024];
+  ushort tg_pred_stage[1024];
   half tg_target[256];
-  half tg_sqrt_w[256];
+  half tg_row_sw[16];
   float tg_sg_min[SgCount];
   uint tg_sg_arg[SgCount];
 };
 
 template <uint K, uint MetaShift, uint Cb, bool TailStep>
-inline void tf_exl3q_beam_expand_top4(uint pidx, uint cur_n, uint cs_word, half h_prev, half h_ob, bool has_ob,
+inline void tf_exl3q_beam_expand_top4(uint pidx, uint cur_n, uint cs_word, half h_prev,
+                                      bool has_ob, float target, float sqrt_w, float ob,
                                       uint fixed_mask, uint fixed_val,
-                                      half4 h_scale4, half4 h_off4, half target_h,
+                                      half4 h_scale4, half4 h_off4,
                                       thread uint& o0, thread uint& o1, thread uint& o2, thread uint& o3) {
   constexpr uint Mult = (Cb == 2u) ? 0x83DCD12Du : ((Cb == 1u) ? 0xCBAC1FEDu : 89226354u);
   constexpr uint Chunks = 1u << (K - 2u);
@@ -103,9 +129,13 @@ inline void tf_exl3q_beam_expand_top4(uint pidx, uint cur_n, uint cs_word, half 
   const uint p_hi = pidx << MetaShift;
   const uint4 e03 = uint4(0u, Mult, 2u * Mult, 3u * Mult);
 
-  const half4 d0 = tf_exl3q_beam_diff4<Cb>(base_x, e03, h_scale4, h_off4, target_h);
-  half4 t0 = fma(d0, d0, half4(pc));
-  if (has_ob) t0 = (pc < half(INFINITY)) ? fmin(fmax(t0 - half4(h_ob), half4(0.0h)), half4(60000.0h)) : half4(INFINITY);
+  half4 t0;
+  if (!has_ob) {
+    const half4 d0 = tf_exl3q_beam_diff4<Cb>(base_x, e03, h_scale4, h_off4);
+    t0 = fma(d0, d0, half4(pc));
+  } else {
+    t0 = tf_exl3q_beam_cost4_ob<Cb>(base_x, e03, pc, target, sqrt_w, ob);
+  }
   if (TailStep) {
     o0 = tf_exl3q_beam_pack32(((0u & fixed_mask) == fixed_val) ? t0.x : half(INFINITY), p_hi | 0u);
     o1 = tf_exl3q_beam_pack32(((1u & fixed_mask) == fixed_val) ? t0.y : half(INFINITY), p_hi | 1u);
@@ -122,9 +152,13 @@ inline void tf_exl3q_beam_expand_top4(uint pidx, uint cur_n, uint cs_word, half 
   #pragma unroll
   for (uint ch = 1u; ch < Chunks; ++ch) {
     const uint eb = ch * 4u;
-    const half4 dc = tf_exl3q_beam_diff4<Cb>(base_x + eb * Mult, e03, h_scale4, h_off4, target_h);
-    half4 tc = fma(dc, dc, half4(pc));
-    if (has_ob) tc = (pc < half(INFINITY)) ? fmin(fmax(tc - half4(h_ob), half4(0.0h)), half4(60000.0h)) : half4(INFINITY);
+    half4 tc;
+    if (!has_ob) {
+      const half4 dc = tf_exl3q_beam_diff4<Cb>(base_x + eb * Mult, e03, h_scale4, h_off4);
+      tc = fma(dc, dc, half4(pc));
+    } else {
+      tc = tf_exl3q_beam_cost4_ob<Cb>(base_x + eb * Mult, e03, pc, target, sqrt_w, ob);
+    }
     uint b0, b1, b2, b3;
     if (TailStep) {
       b0 = tf_exl3q_beam_pack32((((eb + 0u) & fixed_mask) == fixed_val) ? tc.x : half(INFINITY), p_hi | (eb + 0u));
@@ -167,43 +201,13 @@ inline void tf_exl3q_beam1024_step(
   const bool has_ob = (abs_t > 4.5f);
   const float ob = has_ob ? ((abs_t - 4.5f) * (abs_t - 4.5f) * sqrt_w * sqrt_w) : 0.0f;
   const half h_prev = half(fmin(prev_min, 60000.0f));
-  const half h_ob = half(fmin(ob, 60000.0f));
-  const half4 h_scale4 = half4(half(sqrt_w));
-  const half4 h_off4 = half4(half(clamp(-target * sqrt_w, -120.0f, 120.0f)));
+  const half4 h_scale4 = (Cb == 2u) ? half4(half(float(as_type<half>(ushort(0x1EEEu))) * sqrt_w))
+                                    : half4(half(sqrt_w));
+  const half4 h_off4 = (Cb == 2u) ? half4(half((float(as_type<half>(ushort(0xC931u))) - target) * sqrt_w))
+                                  : half4(half(-target * sqrt_w));
 
   if (!TailStep && cur_n * Branch <= M) {
-    // Deterministic zero-false-drop 1024-bucket dedup every 4th step kills duplicate 16-bit states before expansion.
-  if (cur_n == M && (step_p & 3u) == 0u) {
-    for (uint i = tid; i < 1024u; i += TgThreads) {
-      atomic_store_explicit(&sh.dedup_ht[i], 0xFFFFFFFFu, memory_order_relaxed);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    const uint h_salt = step_p * 0x9E3779B9u;
-    for (uint i = tid; i < M; i += TgThreads) {
-      const uint val = sh.u.dp.beam_cs[buf_in][i];
-      const uint c16 = val >> 16;
-      if (c16 < 0x7C00u) {
-        const uint h = ((((val & 0xFFFFu) * 40503u) ^ h_salt) >> 22) & 1023u;
-        atomic_fetch_min_explicit(&sh.dedup_ht[h], (c16 << 16) | i, memory_order_relaxed);
-      }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint i = tid; i < M; i += TgThreads) {
-      const uint val = sh.u.dp.beam_cs[buf_in][i];
-      if ((val >> 16) < 0x7C00u) {
-        const uint st = val & 0xFFFFu;
-        const uint h = (((st * 40503u) ^ h_salt) >> 22) & 1023u;
-        const uint win = atomic_load_explicit(&sh.dedup_ht[h], memory_order_relaxed);
-        const uint win_i = win & 0x3FFu;
-        if (i != win_i && (sh.u.dp.beam_cs[buf_in][win_i] & 0xFFFFu) == st) {
-          sh.u.dp.beam_cs[buf_in][i] = 0x7C000000u;
-        }
-      }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-
-  half lmin = half(INFINITY);
+    half lmin = half(INFINITY);
     const uint4 e03 = uint4(0u, Mult, 2u * Mult, 3u * Mult);
     for (uint i = 0u; i < PerThread; ++i) {
       const uint pidx = i * TgThreads + tid;
@@ -217,10 +221,13 @@ inline void tf_exl3q_beam1024_step(
         #pragma unroll
         for (uint ch = 0u; ch < Chunks; ++ch) {
           const uint eb = ch * 4u;
-          const half4 dc = tf_exl3q_beam_diff4<Cb>(base_x + eb * Mult, e03, h_scale4, h_off4, target_h);
-          const half4 tc = (pc < half(INFINITY))
-                               ? fmin(fmax(fma(dc, dc, half4(pc)) - half4(h_ob), half4(0.0h)), half4(60000.0h))
-                               : half4(INFINITY);
+          half4 tc;
+          if (!has_ob) {
+            const half4 dc = tf_exl3q_beam_diff4<Cb>(base_x + eb * Mult, e03, h_scale4, h_off4);
+            tc = (pc < half(INFINITY)) ? fmin(fma(dc, dc, half4(pc)), half4(60000.0h)) : half4(INFINITY);
+          } else {
+            tc = tf_exl3q_beam_cost4_ob<Cb>(base_x + eb * Mult, e03, pc, target, sqrt_w, ob);
+          }
           #pragma unroll
           for (uint e = 0u; e < 4u; ++e) {
             const uint ee = eb + e;
@@ -241,10 +248,10 @@ inline void tf_exl3q_beam1024_step(
     return;
   }
 
-  // Deterministic zero-false-drop 1024-bucket dedup every 4th step kills duplicate 16-bit states before expansion.
-  if (cur_n == M && (step_p & 3u) == 0u) {
+  // Deterministic zero-false-drop 1024-bucket dedup every 2nd step aliased onto unused beam_cs[buf_out].
+  if (cur_n == M && (step_p & 1u) == 0u) {
     for (uint i = tid; i < 1024u; i += TgThreads) {
-      atomic_store_explicit(&sh.dedup_ht[i], 0xFFFFFFFFu, memory_order_relaxed);
+      atomic_store_explicit(&sh.u.at.beam_at[buf_out][i], 0xFFFFFFFFu, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint h_salt = step_p * 0x9E3779B9u;
@@ -253,7 +260,7 @@ inline void tf_exl3q_beam1024_step(
       const uint c16 = val >> 16;
       if (c16 < 0x7C00u) {
         const uint h = ((((val & 0xFFFFu) * 40503u) ^ h_salt) >> 22) & 1023u;
-        atomic_fetch_min_explicit(&sh.dedup_ht[h], (c16 << 16) | i, memory_order_relaxed);
+        atomic_fetch_min_explicit(&sh.u.at.beam_at[buf_out][h], (c16 << 16) | i, memory_order_relaxed);
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -262,7 +269,7 @@ inline void tf_exl3q_beam1024_step(
       if ((val >> 16) < 0x7C00u) {
         const uint st = val & 0xFFFFu;
         const uint h = (((st * 40503u) ^ h_salt) >> 22) & 1023u;
-        const uint win = atomic_load_explicit(&sh.dedup_ht[h], memory_order_relaxed);
+        const uint win = atomic_load_explicit(&sh.u.at.beam_at[buf_out][h], memory_order_relaxed);
         const uint win_i = win & 0x3FFu;
         if (i != win_i && (sh.u.dp.beam_cs[buf_in][win_i] & 0xFFFFu) == st) {
           sh.u.dp.beam_cs[buf_in][i] = 0x7C000000u;
@@ -282,9 +289,11 @@ inline void tf_exl3q_beam1024_step(
     const uint p1 = p0 + 32u;
     uint a0, a1, a2, a3, b0, b1, b2, b3;
     tf_exl3q_beam_expand_top4<K, MetaShift, Cb, TailStep>(
-        p0, cur_n, sh.u.dp.beam_cs[buf_in][p0], h_prev, h_ob, has_ob, fixed_mask, fixed_val, h_scale4, h_off4, target_h, a0, a1, a2, a3);
+        p0, cur_n, sh.u.dp.beam_cs[buf_in][p0], h_prev, has_ob, target, sqrt_w, ob,
+        fixed_mask, fixed_val, h_scale4, h_off4, a0, a1, a2, a3);
     tf_exl3q_beam_expand_top4<K, MetaShift, Cb, TailStep>(
-        p1, cur_n, sh.u.dp.beam_cs[buf_in][p1], h_prev, h_ob, has_ob, fixed_mask, fixed_val, h_scale4, h_off4, target_h, b0, b1, b2, b3);
+        p1, cur_n, sh.u.dp.beam_cs[buf_in][p1], h_prev, has_ob, target, sqrt_w, ob,
+        fixed_mask, fixed_val, h_scale4, h_off4, b0, b1, b2, b3);
     tf_exl3q_beam_merge4(a0, a1, a2, a3, b0, b1, b2, b3);
 
     uint r0, r1;
@@ -306,8 +315,8 @@ inline void tf_exl3q_beam1024_step(
     sh.u.dp.beam_cs[buf_out][slot0] = (r0 & 0xFFFF0000u) | uint(s0);
     sh.u.dp.beam_cs[buf_out][slot1] = (r1 & 0xFFFF0000u) | uint(s1);
     if (RecordPred) {
-      pred_row[slot0] = ushort(meta0);
-      pred_row[slot1] = ushort(meta1);
+      sh.tg_pred_stage[slot0] = ushort(meta0);
+      sh.tg_pred_stage[slot1] = ushort(meta1);
     }
   }
 
@@ -317,6 +326,13 @@ inline void tf_exl3q_beam1024_step(
   threadgroup_barrier(mem_flags::mem_threadgroup);
   const float gmin = simd_min((lane < SgCount) ? sh.tg_sg_min[lane] : INFINITY);
   prev_min = isfinite(gmin) ? gmin : 0.0f;
+  if (RecordPred) {
+    uint4 pv;
+    if (tid < 128u) pv = ((const threadgroup uint4*)sh.tg_pred_stage)[tid];
+    // Odd steps are immediately followed by even-step dedup barrier (or loop end), so only even steps guard WAR.
+    if ((step_p & 1u) == 0u) threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < 128u) ((device uint4*)pred_row)[tid] = pv;
+  }
 }
 
 template <uint TgThreads, uint Halves, uint Cb>
@@ -365,7 +381,9 @@ inline void tf_exl3q_viterbi_beam1024_impl(
     p_row = 2u * (pl & 3u) + (pj & 1u) + 8u * ((pj >> 1) & 1u);
     p_col = (pl >> 2) + 8u * (pj >> 2);
     sh.tg_target[tid] = half(w_in[ulong(row_base + p_row) * ulong(a.n) + ulong(col_base + p_col)]);
-    sh.tg_sqrt_w[tid] = half((a.flags & 1u) ? sqrt(clamp(row_weights[row_base + p_row], 0.25f, 4.0f)) : 1.0f);
+  }
+  if (tid < 16u) {
+    sh.tg_row_sw[tid] = half((a.flags & 1u) ? sqrt(clamp(row_weights[row_base + tid], 0.25f, 4.0f)) : 1.0f);
   }
   for (uint i = tid; i < M; i += TgThreads) {
     sh.u.dp.beam_cs[0][i] = (i * 65536u) / M;
@@ -379,13 +397,14 @@ inline void tf_exl3q_viterbi_beam1024_impl(
   uint bi = 0u;
   float prev_min = 0.0f;
   for (uint p = 256u - Warmup; p < 256u; ++p) {
+    const uint pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
     uint nn = 0u;
     if (KEven == KOdd || (p & 1u) == 0u) {
       tf_exl3q_beam1024_step<TgThreads, KEven, MetaShift, Cb, false, false>(
-          sh, bi, bi ^ 1u, (device ushort*)pred_tile_b, sh.tg_target[p], sh.tg_sqrt_w[p], 0u, 0u, cur_n, nn, prev_min, p, tid, sg, lane);
+          sh, bi, bi ^ 1u, (device ushort*)pred_tile_b, sh.tg_target[p], sh.tg_row_sw[pr], 0u, 0u, cur_n, nn, prev_min, p, tid, sg, lane);
     } else {
       tf_exl3q_beam1024_step<TgThreads, KOdd, MetaShift, Cb, false, false>(
-          sh, bi, bi ^ 1u, (device ushort*)pred_tile_b, sh.tg_target[p], sh.tg_sqrt_w[p], 0u, 0u, cur_n, nn, prev_min, p, tid, sg, lane);
+          sh, bi, bi ^ 1u, (device ushort*)pred_tile_b, sh.tg_target[p], sh.tg_row_sw[pr], 0u, 0u, cur_n, nn, prev_min, p, tid, sg, lane);
     }
     bi ^= 1u;
     cur_n = nn;
@@ -423,6 +442,7 @@ inline void tf_exl3q_viterbi_beam1024_impl(
   uint bit_pos = 0u;
   for (uint p = 0u; p < 256u; ++p) {
     const uint k = (p & 1u) ? KOdd : KEven;
+    const uint pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
     uint fmask = 0u;
     uint fval = 0u;
     if (bit_pos + k > TailStart) {
@@ -443,18 +463,18 @@ inline void tf_exl3q_viterbi_beam1024_impl(
     if (fmask == 0u) {
       if (KEven == KOdd || (p & 1u) == 0u) {
         tf_exl3q_beam1024_step<TgThreads, KEven, MetaShift, Cb, true, false>(
-            sh, bi, bi ^ 1u, pred_row, sh.tg_target[p], sh.tg_sqrt_w[p], 0u, 0u, cur_n, nn, prev_min, p, tid, sg, lane);
+            sh, bi, bi ^ 1u, pred_row, sh.tg_target[p], sh.tg_row_sw[pr], 0u, 0u, cur_n, nn, prev_min, p, tid, sg, lane);
       } else {
         tf_exl3q_beam1024_step<TgThreads, KOdd, MetaShift, Cb, true, false>(
-            sh, bi, bi ^ 1u, pred_row, sh.tg_target[p], sh.tg_sqrt_w[p], 0u, 0u, cur_n, nn, prev_min, p, tid, sg, lane);
+            sh, bi, bi ^ 1u, pred_row, sh.tg_target[p], sh.tg_row_sw[pr], 0u, 0u, cur_n, nn, prev_min, p, tid, sg, lane);
       }
     } else {
       if (KEven == KOdd || (p & 1u) == 0u) {
         tf_exl3q_beam1024_step<TgThreads, KEven, MetaShift, Cb, true, true>(
-            sh, bi, bi ^ 1u, pred_row, sh.tg_target[p], sh.tg_sqrt_w[p], fmask, fval, cur_n, nn, prev_min, p, tid, sg, lane);
+            sh, bi, bi ^ 1u, pred_row, sh.tg_target[p], sh.tg_row_sw[pr], fmask, fval, cur_n, nn, prev_min, p, tid, sg, lane);
       } else {
         tf_exl3q_beam1024_step<TgThreads, KOdd, MetaShift, Cb, true, true>(
-            sh, bi, bi ^ 1u, pred_row, sh.tg_target[p], sh.tg_sqrt_w[p], fmask, fval, cur_n, nn, prev_min, p, tid, sg, lane);
+            sh, bi, bi ^ 1u, pred_row, sh.tg_target[p], sh.tg_row_sw[pr], fmask, fval, cur_n, nn, prev_min, p, tid, sg, lane);
       }
     }
     bi ^= 1u;
@@ -479,24 +499,33 @@ inline void tf_exl3q_viterbi_beam1024_impl(
       sh.u.pk.tg_emitted[p] = ushort(meta & EMask);
       idx = uint(meta >> MetaShift);
     }
-    constexpr uint n_u32 = Halves * 4u;
-    for (uint i = 0u; i < n_u32; ++i) sh.u.pk.tg_words32[i] = 0u;
-    uint bp = 0u;
-    for (uint p = 0u; p < 256u; ++p) {
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  constexpr uint n_u32 = Halves * 4u;
+  if (tid < n_u32) {
+    const uint w_start = tid << 5;
+    const uint w_end = w_start + 32u;
+    const uint p_first = (w_start / Halves) * 2u;
+    const uint p_last = min(255u, ((w_end - 1u) / Halves) * 2u + 1u);
+    uint w32 = 0u;
+    for (uint p = p_first; p <= p_last; ++p) {
       const uint k = (p & 1u) ? KOdd : KEven;
-      const uint ch = uint(sh.u.pk.tg_emitted[p]) & ((1u << k) - 1u);
-      for (uint b = 0u; b < k; ++b) {
-        const uint bit = (ch >> (k - 1u - b)) & 1u;
-        sh.u.pk.tg_words32[bp >> 5] |= bit << (31u - (bp & 31u));
-        bp += 1u;
+      const uint p_start = (p >> 1) * Halves + ((p & 1u) ? KEven : 0u);
+      const uint p_end = p_start + k;
+      if (p_end <= w_start || p_start >= w_end) continue;
+      const uint chunk = uint(sh.u.pk.tg_emitted[p]) & ((1u << k) - 1u);
+      if (p_start >= w_start) {
+        w32 |= (p_end <= w_end) ? (chunk << (w_end - p_end)) : (chunk >> (p_end - w_end));
+      } else {
+        const uint keep = p_end - w_start;
+        w32 |= (chunk & ((1u << keep) - 1u)) << (32u - keep);
       }
     }
+    sh.u.pk.tg_words32[tid] = w32;
     const ulong out_base = ulong(trellis_idx) * ulong(Halves * 8u);
-    for (uint i = 0u; i < n_u32; ++i) {
-      const uint w32 = sh.u.pk.tg_words32[i];
-      trellis_out[out_base + 2ul * i] = as_type<short>(ushort(w32 & 0xFFFFu));
-      trellis_out[out_base + 2ul * i + 1ul] = as_type<short>(ushort(w32 >> 16));
-    }
+    trellis_out[out_base + 2ul * tid] = as_type<short>(ushort(w32 & 0xFFFFu));
+    trellis_out[out_base + 2ul * tid + 1ul] = as_type<short>(ushort(w32 >> 16));
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -510,7 +539,7 @@ inline void tf_exl3q_viterbi_beam1024_impl(
     if (off <= 16u) {
       s16 = ushort(lo >> (16u - off));
     } else {
-      const uint hi = sh.u.pk.tg_words32[(wi + 1u) % (Halves * 4u)];
+      const uint hi = sh.u.pk.tg_words32[(wi + 1u) % n_u32];
       s16 = ushort((lo << (off - 16u)) | (hi >> (48u - off)));
     }
     w_hat[ulong(hat_row_base + p_row) * ulong(a.n) + ulong(col_base + p_col)] =

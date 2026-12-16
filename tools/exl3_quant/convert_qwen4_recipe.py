@@ -31,6 +31,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from tools.exl3_quant.block_finetune import finetune_linear_scales
 from tools.exl3_quant.bridge import CODEBOOK_MARKERS, Exl3MetalQuantizer
 from tools.exl3_quant.budget import LayerSpec, plan_weighted_mixed_bpw
 from tools.exl3_quant.quant_helpers import (
@@ -84,6 +85,15 @@ def _emit_marker(tensors: Dict[str, torch.Tensor], pfx: str, codebook: str) -> N
     mk = codebook_marker(codebook)
     if mk is not None:
         tensors[f"{pfx}.{mk[0]}"] = mk[1].clone()
+
+
+def _load_optional_act(path: Path, k: int) -> Optional[np.ndarray]:
+    if not path.is_file():
+        return None
+    arr = np.ascontiguousarray(np.load(path), dtype=np.float32)
+    if arr.ndim < 1 or int(arr.shape[-1]) != int(k) or arr.size == 0:
+        return None
+    return arr.reshape(-1, int(k))
 
 
 def plan_layer_bits(
@@ -147,6 +157,8 @@ def quantize_layer_experts(
     batch_down: int = 16,
     fast_sram: bool = True,
     seed: int = 0x5446_4558_4C33_0001,
+    finetune_scales: bool = False,
+    finetune_steps: int = 30,
 ) -> Tuple[str, List[str], Dict[str, float]]:
     if bits is not None:
         gu_bits = float(bits)
@@ -210,6 +222,11 @@ def quantize_layer_experts(
     tiles_inter = inter // 16
     gu_ref = np.ascontiguousarray(gu_all[0].reshape(two_inter, hidden), dtype=np.float32)
     h_gu_f32 = np.ascontiguousarray(h_gu, dtype=np.float32)
+    x_gu = (
+        _load_optional_act(hess_dir / f"layer_{layer:02d}_gate_up.x.npy", hidden)
+        if (finetune_scales and finetune_steps > 0) else None
+    )
+    need_gu_wq = x_gu is not None
     with quantizer.prepare_hessian(
         h_gu_f32, hidden, ref_weight=gu_ref, bits=gu_bits, codebook=cb, transpose_nk=True,
         out_scales=True, seed=seed + layer * 1009, suh_alpha=gu_suh_alpha,
@@ -223,67 +240,107 @@ def quantize_layer_experts(
                 qt = quantizer.quantize_prepared(
                     prep_gu, w_batch, bits=gu_bits, codebook=cb, transpose_nk=True, out_scales=True,
                     refit_svh=True, seed=seed + layer * 1009 + e0, fast_sram=fast_sram,
-                    refine_pass=refine_pass, per_group_g=per_group_g,
+                    return_weight_q=need_gu_wq, refine_pass=refine_pass, per_group_g=per_group_g,
                     intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
                 )
             else:
                 qt = quantize_best(
-                    quantizer, w_batch, h_gu, bits=gu_bits, codebooks=cbs, seeds=(seed + layer * 1009 + e0,),
+                    quantizer, w_batch, h_gu_f32, bits=gu_bits, codebooks=cbs, seeds=(seed + layer * 1009 + e0,),
                     transpose_nk=True, out_scales=True, refit_svh=True, fast_sram=fast_sram,
-                    suh_alpha=gu_suh_alpha, refine_pass=refine_pass, per_group_g=per_group_g,
-                    intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
+                    return_weight_q=need_gu_wq, suh_alpha=gu_suh_alpha, refine_pass=refine_pass,
+                    per_group_g=per_group_g, intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
                 )
             gu_snrs.append(qt.stats.snr_db)
             gu_proxies.append(qt.stats.proxy_err)
-            suh_t = torch.from_numpy(np.ascontiguousarray(qt.suh, dtype=np.float16))
+            suh_base = np.ascontiguousarray(qt.suh, dtype=np.float16)
             for i in range(cnt):
                 e = e0 + i
                 for part_idx, part_name in ((0, "gate_proj"), (1, "up_proj")):
                     slot = 2 * i + part_idx
                     t_slice = np.ascontiguousarray(qt.trellis[:, slot * tiles_inter : (slot + 1) * tiles_inter, :], dtype=np.int16)
                     svh_slice = np.ascontiguousarray(qt.svh[slot * inter : (slot + 1) * inter], dtype=np.float16)
+                    suh_out = suh_base
+                    if x_gu is not None and qt.weight_q is not None:
+                        w_orig_part = gu_all[e, part_idx * inter : (part_idx + 1) * inter, :]
+                        w_hat_part = qt.weight_q[slot * inter : (slot + 1) * inter, :]
+                        suh_ft, svh_ft, _, rep = finetune_linear_scales(
+                            w_hat_part, suh_base, svh_slice, x_gu, x_gu @ w_orig_part.T, steps=finetune_steps
+                        )
+                        if rep.accepted:
+                            suh_out = np.ascontiguousarray(suh_ft, dtype=np.float16)
+                            svh_slice = np.ascontiguousarray(svh_ft, dtype=np.float16)
                     pfx = f"{base_prefix}.{e}.{part_name}"
                     tensors[f"{pfx}.trellis"] = torch.from_numpy(t_slice)
-                    tensors[f"{pfx}.suh"] = suh_t.clone()
+                    tensors[f"{pfx}.suh"] = torch.from_numpy(suh_out.copy())
                     tensors[f"{pfx}.svh"] = torch.from_numpy(svh_slice)
                     _emit_marker(tensors, pfx, qt.codebook)
 
     t_gu = time.monotonic() - t0
     t_dn0 = time.monotonic()
-    if batch_down > 1 and not auto_codebook and not refine_pass:
+    if batch_down > 1 and not auto_codebook:
         for e0 in range(0, num_experts, batch_down):
             e1 = min(num_experts, e0 + batch_down)
             ws = [np.ascontiguousarray(dn_all[e], dtype=np.float32) for e in range(e0, e1)]
             hs = [np.ascontiguousarray(h_dn_all[e], dtype=np.float32) for e in range(e0, e1)]
+            x_dns = [
+                _load_optional_act(hess_dir / f"layer_{layer:02d}_down_{e}.x.npy", inter)
+                if (finetune_scales and finetune_steps > 0) else None
+                for e in range(e0, e1)
+            ]
+            need_dn_wq = any(x is not None for x in x_dns)
             qts = quantizer.quantize_batch(
                 ws, hessians=hs, bits=dn_bits, codebook=cb, transpose_nk=True, out_scales=True,
                 refit_svh=True, seed=seed + layer * 1009 + 500 + e0, fast_sram=fast_sram,
+                return_weight_q=need_dn_wq, refine_pass=refine_pass,
                 suh_alpha=dn_suh_alpha, per_group_g=per_group_g,
                 intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
             )
-            for e, qt in zip(range(e0, e1), qts):
+            for e, qt, x_dn in zip(range(e0, e1), qts, x_dns):
+                suh_out = np.ascontiguousarray(qt.suh, dtype=np.float16)
+                svh_out = np.ascontiguousarray(qt.svh, dtype=np.float16)
+                if x_dn is not None and qt.weight_q is not None:
+                    suh_ft, svh_ft, _, rep = finetune_linear_scales(
+                        qt.weight_q, suh_out, svh_out, x_dn, x_dn @ dn_all[e].T, steps=finetune_steps
+                    )
+                    if rep.accepted:
+                        suh_out = np.ascontiguousarray(suh_ft, dtype=np.float16)
+                        svh_out = np.ascontiguousarray(svh_ft, dtype=np.float16)
                 dn_snrs.append(qt.stats.snr_db)
                 dn_proxies.append(qt.stats.proxy_err)
                 pfx = f"{base_prefix}.{e}.down_proj"
                 tensors[f"{pfx}.trellis"] = torch.from_numpy(np.ascontiguousarray(qt.trellis, dtype=np.int16))
-                tensors[f"{pfx}.suh"] = torch.from_numpy(np.ascontiguousarray(qt.suh, dtype=np.float16))
-                tensors[f"{pfx}.svh"] = torch.from_numpy(np.ascontiguousarray(qt.svh, dtype=np.float16))
+                tensors[f"{pfx}.suh"] = torch.from_numpy(suh_out)
+                tensors[f"{pfx}.svh"] = torch.from_numpy(svh_out)
                 _emit_marker(tensors, pfx, qt.codebook)
     else:
         for e in range(num_experts):
             w_dn = np.ascontiguousarray(dn_all[e], dtype=np.float32)
-            qt = quantize_best(
-                quantizer, w_dn, h_dn_all[e], bits=dn_bits, codebooks=cbs, seeds=(seed + layer * 1009 + 500 + e,),
-                transpose_nk=True, out_scales=True, refit_svh=True, fast_sram=fast_sram,
-                suh_alpha=dn_suh_alpha, refine_pass=refine_pass, per_group_g=per_group_g,
-                intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
+            h_dn_f32 = np.ascontiguousarray(h_dn_all[e], dtype=np.float32)
+            x_dn = (
+                _load_optional_act(hess_dir / f"layer_{layer:02d}_down_{e}.x.npy", inter)
+                if (finetune_scales and finetune_steps > 0) else None
             )
+            qt = quantize_best(
+                quantizer, w_dn, h_dn_f32, bits=dn_bits, codebooks=cbs, seeds=(seed + layer * 1009 + 500 + e,),
+                transpose_nk=True, out_scales=True, refit_svh=True, fast_sram=fast_sram,
+                return_weight_q=(x_dn is not None), suh_alpha=dn_suh_alpha, refine_pass=refine_pass,
+                per_group_g=per_group_g, intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
+            )
+            suh_out = np.ascontiguousarray(qt.suh, dtype=np.float16)
+            svh_out = np.ascontiguousarray(qt.svh, dtype=np.float16)
+            if x_dn is not None and qt.weight_q is not None:
+                suh_ft, svh_ft, _, rep = finetune_linear_scales(
+                    qt.weight_q, suh_out, svh_out, x_dn, x_dn @ dn_all[e].T, steps=finetune_steps
+                )
+                if rep.accepted:
+                    suh_out = np.ascontiguousarray(suh_ft, dtype=np.float16)
+                    svh_out = np.ascontiguousarray(svh_ft, dtype=np.float16)
             dn_snrs.append(qt.stats.snr_db)
             dn_proxies.append(qt.stats.proxy_err)
             pfx = f"{base_prefix}.{e}.down_proj"
             tensors[f"{pfx}.trellis"] = torch.from_numpy(np.ascontiguousarray(qt.trellis, dtype=np.int16))
-            tensors[f"{pfx}.suh"] = torch.from_numpy(np.ascontiguousarray(qt.suh, dtype=np.float16))
-            tensors[f"{pfx}.svh"] = torch.from_numpy(np.ascontiguousarray(qt.svh, dtype=np.float16))
+            tensors[f"{pfx}.suh"] = torch.from_numpy(suh_out)
+            tensors[f"{pfx}.svh"] = torch.from_numpy(svh_out)
             _emit_marker(tensors, pfx, qt.codebook)
     t_dn = time.monotonic() - t_dn0
 
@@ -438,6 +495,8 @@ def main() -> int:
     ap.add_argument("--per-group-g", action="store_true", help="Per-128-col-group g-scale search.")
     ap.add_argument("--intra-tile-weights", action="store_true", help="Cholesky diagonal intra-tile row weighting.")
     ap.add_argument("--block-actorder", action="store_true", help="128-row Hadamard-block actorder.")
+    ap.add_argument("--finetune-scales", action="store_true", help="Post-quant Adam scale refinement when .x.npy exists.")
+    ap.add_argument("--finetune-steps", type=int, default=30, help="Adam steps for --finetune-scales (default: 30).")
     ap.add_argument("--ple", choices=("fp8", "bf16"), default="fp8")
     ap.add_argument("--batch-experts", type=int, default=16)
     ap.add_argument("--batch-down", type=int, default=16, help="Concurrent batch size for down_proj experts.")
@@ -473,6 +532,7 @@ def main() -> int:
                 refine_pass=args.refine_pass, per_group_g=args.per_group_g,
                 intra_tile_weights=args.intra_tile_weights, block_actorder=args.block_actorder,
                 fast_sram=not args.exact, batch_experts=args.batch_experts, batch_down=args.batch_down,
+                finetune_scales=args.finetune_scales, finetune_steps=args.finetune_steps,
             )
             for k in keys:
                 new_wm[k] = sh
