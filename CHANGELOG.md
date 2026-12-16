@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a refused update check no longer stays on "Checking" (#8791)
+
 - **Inkling 2 EXL3 prefill chunk-mark binary search:** Replaces quadratic chunk/reuse-mark scans in `prefill_steps` with exact binary search while preserving identical chunk boundaries.
 
 - **Indexed verbatim-suffix copy-drafter helper (refs #8045):** Adds O(1) hash-indexed verbatim-suffix copy matching and skip-chain eligibility reproducing `drafts.copyDrafts` byte-for-byte.
