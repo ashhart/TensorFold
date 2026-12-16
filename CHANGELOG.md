@@ -10,8 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - electron: treat calendar DTEND as exclusive when filtering a
 
-- tools: guard quality_receipt math against overflow, NaN, and
-
 - tools: harden cuda_round_attribution JSON, type, and header
 
 - tools: enforce integer dimensions and bounded layout reads in
