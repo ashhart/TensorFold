@@ -142,7 +142,7 @@ test "normal and dump load paths admit before any engine device or pack work and
     const wrapper = entryBody(source, "pub fn loadWith(").?;
     try std.testing.expect(std.mem.startsWith(u8, wrapper, "return loadConfigured(gpa, io, model_dir, dump_dir, speed_up, .{});"));
     try std.testing.expect(admissionFirst(source));
-    const native = @embedFile("../../native/metal.zig");
+    const native = @embedFile("../../native/flashnext_open.zig");
     const open = std.mem.indexOf(u8, native, "fn openFlashNext(").?;
     const mapping = std.mem.indexOfPos(u8, native, open, "tf.flashnext_engine.quantizationProblem(e)");
     try std.testing.expect(mapping != null);

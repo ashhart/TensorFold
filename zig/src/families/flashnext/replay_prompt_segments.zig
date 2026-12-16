@@ -124,6 +124,7 @@ pub fn segPre(s: *Seg, m: *Model, i: usize) !void {
         try r.callRows("q4_hc_norm_grouped#[10240]", rows, &.{ b.h[s.cur], b.inj_m, b.ydown, b.wts, b.lg }, &.{ b.h[1 - s.cur], b.ssp }, null);
     }
     s.cur = 1 - s.cur;
+    if (m.draft_taps) |taps| if (i > 0) taps.capture(r.enc, r.serial, i - 1, b.h[s.cur], s.pos, rows);
     p.hc(m, b.h[s.cur], L.ahc, rows, b.inj_a);
 }
 

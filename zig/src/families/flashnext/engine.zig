@@ -99,6 +99,7 @@ pub const Out = struct {
     sampling: ?lanes.Sampling = null,
     /// Retain prompt MTP history for snapshots and later drafted continuation.
     retain_prompt_mtp: bool = true,
+    external_draft: ?fz.external_draft.Draft = null,
 };
 
 pub const Engine = struct {

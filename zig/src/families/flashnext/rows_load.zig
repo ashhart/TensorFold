@@ -202,6 +202,14 @@ fn raw(r: *Run, stem: []const u8, n: usize, k: usize) !rows_w.Product {
     };
 }
 
+/// The full target output head in its stored MLX layout, also used by external drafters on tensor-unit Macs.
+pub fn rawHead(m: *Model) !rows_w.Product {
+    if (m.head.rows) |rows| if (rows.members.len == 1) return rows.members[0].p;
+    const r = m.r;
+    const stem = if (r.text_root.len == 0) "lm_head" else "language_model.lm_head";
+    return raw(r, stem, r.shape.vocab, r.shape.hidden);
+}
+
 fn single(r: *Run, sh: *rows_w.Shared, p: rows_w.Product) !*const rows_w.Dense {
     const one = try r.arena.alloc(rows_w.Member, 1);
     one[0] = .{ .p = p, .col = 0 };
@@ -315,7 +323,7 @@ pub fn attach(p: *const Prompt, m: *Model, mtp_root: []const u8) !void {
         );
     }
     m.ple.kv.rows = try fromPack(r, sh, p.ple_kv, "ple.kv", d);
-    const head = try raw(r, if (r.text_root.len == 0) "lm_head" else "language_model.lm_head", s.vocab, d);
+    const head = try rawHead(m);
     m.head.rows = try single(r, sh, head);
     if (m.has_mtp) if (p.mtp_w) |mw| {
         m.mtp.proj.rows = try fromPack(r, sh, mw[0], "mtp.att.proj", d);

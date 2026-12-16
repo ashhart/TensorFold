@@ -469,14 +469,13 @@ pub const Context = struct {
 
 pub fn loadGraph(a: std.mem.Allocator, b: *Backend) !weights.Graph {
     const target = b.target;
-    const prefix: []const u8 = if (target.checkpoint.has("language_model.model.embed_tokens.weight")) "language_model." else "";
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const local = arena.allocator();
     const embed: ck.Linear = if (target.weights.embed_bf16) |t|
         .{ .dense = Backend.cpu(t) }
     else
-        try binding(local, target, prefix, "model.embed_tokens", .{ .bits = target.weights.embed.bits, .group_size = target.weights.embed.group });
+        try binding(local, target);
     var names: std.ArrayList([]const u8) = .empty;
     var iterator = b.checkpoint.tensors.keyIterator();
     while (iterator.next()) |name| try names.append(local, name.*);
@@ -484,11 +483,19 @@ pub fn loadGraph(a: std.mem.Allocator, b: *Backend) !weights.Graph {
     while (later.next()) |name| try names.append(local, name.*);
     return weights.load(a, .{ .source = b.source(), .names = names.items }, b.config, embed);
 }
-fn binding(a: std.mem.Allocator, target: backend_mod.Target, prefix: []const u8, module: []const u8, format: @import("../affine.zig").Spec) !ck.Linear {
-    const stem = try std.mem.concat(a, u8, &.{ prefix, module });
-    const w = try @import("runtime_target.zig").wordView(Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".weight" }))));
-    const s = Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".scales" })));
-    const b = Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".biases" })));
-    if (target.shard) |sh| return ck.validate(w, s, b, format, sh.global.vocab, sh.global.hidden);
-    return ck.validate(w, s, b, format, target.config.vocab, target.config.hidden);
+fn binding(a: std.mem.Allocator, target: backend_mod.Target) !ck.Linear {
+    const embed = target.weights.embed;
+    var tensors = [3]core.checkpoint_metal.Tensor{ embed.weight, embed.scales, embed.biases };
+    if (target.checkpoint) |checkpoint| {
+        const prefix: []const u8 = if (checkpoint.has("language_model.model.embed_tokens.weight")) "language_model." else "";
+        for ([_][]const u8{ "weight", "scales", "biases" }, &tensors) |part, *tensor| {
+            tensor.* = try checkpoint.get(try std.fmt.allocPrint(a, "{s}model.embed_tokens.{s}", .{ prefix, part }));
+        }
+    }
+    const format: @import("../affine.zig").Spec = .{ .bits = embed.bits, .group_size = embed.group };
+    const w = try @import("runtime_target.zig").wordView(Backend.cpu(tensors[0]));
+    const scales = Backend.cpu(tensors[1]);
+    const biases = Backend.cpu(tensors[2]);
+    if (target.shard) |sh| return ck.validate(w, scales, biases, format, sh.global.vocab, sh.global.hidden);
+    return ck.validate(w, scales, biases, format, target.config.vocab, target.config.hidden);
 }

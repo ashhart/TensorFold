@@ -16,7 +16,7 @@ test "status after a reply finishes reads no freed job" {
             var st: api.Status = .{};
             var toks: [2]u32 = .{ 0, 0 };
             if (e.* == .finished) {
-                Host.statusFn(r.h, &st, &toks);
+                r.h.engine().status(&st, &toks);
                 r.running = st.running;
             }
         }
@@ -34,12 +34,12 @@ test "status after a reply finishes reads no freed job" {
     h.unlock();
     var st: api.Status = .{};
     var toks: [2]u32 = .{ 0, 0 };
-    Host.statusFn(&h, &st, &toks);
+    h.engine().status(&st, &toks);
     try std.testing.expectEqual(@as(u32, 1), st.running);
     try std.testing.expectEqual(@as(u32, 4), toks[0]);
     h.finish(job, .stop, .{}, ""); // serve's completion: the job is freed, serve has not returned
     try std.testing.expectEqual(@as(u32, 0), reader.running);
-    Host.statusFn(&h, &st, &toks); // a poll before run() clears its own pointer
+    h.engine().status(&st, &toks); // a poll before run() clears its own pointer
     try std.testing.expectEqual(@as(u32, 0), st.running);
     try std.testing.expectEqual(@as(usize, 0), st.streams);
 }
