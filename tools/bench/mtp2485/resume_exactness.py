@@ -131,7 +131,8 @@ def main(argv=None) -> int:
             print(f"BEGIN {run_label}: same conversation history", flush=True)
             cached = resumed_run(run_label, mtp, first_messages, second_messages, temperature, seed)
             warm, resumed = cached["warm"], cached["resumed"]
-            warm_equal = (warm.get("token_sha256") == reference["warm"].get("token_sha256")
+            warm_equal = (bool(warm.get("token_sha256"))
+                          and warm["token_sha256"] == reference["warm"].get("token_sha256")
                           and warm.get("content_sha256") == reference["warm"].get("content_sha256")
                           and warm.get("prompt_tokens") == reference["warm"].get("prompt_tokens")
                           and (warm.get("cached_tokens") or 0) == 0)
