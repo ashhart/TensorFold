@@ -188,7 +188,7 @@ class Sandbox:
 
     def read(self, handle) -> str:
         handle.seek(0)
-        return handle.read(self.output_chars * 4).decode("utf-8", errors="replace")
+        return handle.read(FILE_BYTES).decode("utf-8", errors="replace")  # whole capture, so cut() keeps its tail
 
     def report(self, stdout: str, stderr: str, ended: str, code: int) -> str:
         """The tool result the model sees: output, errors and why the program stopped, cut to the output limit."""
