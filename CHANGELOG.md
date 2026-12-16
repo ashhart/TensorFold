@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: carry download estimates into the next unit instead of 60 (#8971)
+
 - app: follow a durable job's current thread in the work activity list (#8970)
 
 - app: mark refused and failed room delegations as failed (#8969)
