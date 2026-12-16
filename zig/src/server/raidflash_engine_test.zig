@@ -158,7 +158,7 @@ test "RAIDFLASH engine: document required, hola k=1, N files RAID, judge debug/c
     try t.expect(engine.calls.load(.monotonic) >= 6);
 }
 
-test "RAIDFLASH switcher: seats repartidos por usuarios activos; saturado -> cola (k=1 vanilla)" {
+test "RAIDFLASH switcher: seats repartidos entre jobs; ledger busy -> espera en la cola del switcher" {
     var engine: Engine = .{};
     const srv = try server.Server.init(t.allocator, t.io, engine.engine(), Text.model(), .{
         .served_name = "m",
@@ -175,43 +175,52 @@ test "RAIDFLASH switcher: seats repartidos por usuarios activos; saturado -> col
     const blob_doc = try padDoc(a, "ENCARGO blob largo sin secciones");
     const blob_body = try std.fmt.allocPrint(a, "{{\"document\":\"{s}\",\"stripe_tokens\":256}}", .{blob_doc});
 
-    // solo: 1 usuario, k = k_codo (6) de los 8 seats
+    // solo: 1 job, k = k_codo (6) de los 8 seats
     const solo = try complete(srv, a, blob_body);
     const rf1 = solo.get("raidflash") orelse return error.NoRaidflashBlock;
     try t.expectEqual(@as(i64, 1), rf1.get("n_users").?.int64().?);
     try t.expectEqual(@as(i64, 0), rf1.get("user_index").?.int64().?);
     try t.expectEqual(@as(i64, 6), rf1.get("k").?.int64().?);
 
-    // otro usuario activo en el switcher: 2 usuarios comparten 8 seats -> 4 cada uno
-    var held: [8]raidflash.Users.Seat = undefined;
-    held[0] = raidflash.users.join(t.io);
-    defer raidflash.users.leave(t.io, held[0]);
-    const half = try complete(srv, a, blob_body);
-    const rf2 = half.get("raidflash") orelse return error.NoRaidflashBlock;
+    // otro job en vuelo (lease de 6 de 8): al mio le quedan los 2 libres -> share de 2
+    const held = try raidflash.seats.acquire(srv, .{});
+    defer raidflash.seats.release(t.io, held);
+    try t.expectEqual(@as(u32, 6), held.granted);
+    const rest = try complete(srv, a, blob_body);
+    const rf2 = rest.get("raidflash") orelse return error.NoRaidflashBlock;
     try t.expectEqual(@as(i64, 2), rf2.get("n_users").?.int64().?);
     try t.expectEqual(@as(i64, 1), rf2.get("user_index").?.int64().?);
-    try t.expectEqual(@as(i64, 4), rf2.get("k").?.int64().?);
+    try t.expectEqual(@as(i64, 2), rf2.get("k").?.int64().?);
 
-    // 7 usuarios mas (8 en total): 1 seat cada uno -> sin stripe, vanilla (cola del engine)
-    var n: usize = 1;
-    while (n < 7) : (n += 1) held[n] = raidflash.users.join(t.io);
-    defer for (held[1..7]) |s| raidflash.users.leave(t.io, s);
-    const full = try complete(srv, a, blob_body);
-    const rf8 = full.get("raidflash") orelse return error.NoRaidflashBlock;
-    try t.expectEqual(@as(i64, 8), rf8.get("n_users").?.int64().?);
-    try t.expectEqual(@as(i64, 7), rf8.get("user_index").?.int64().?);
-    try t.expectEqual(@as(i64, 1), rf8.get("k").?.int64().?);
-    try t.expectEqualStrings("vanilla", rf8.strField("mode") orelse "");
-    try t.expectEqualStrings("no_seats", rf8.strField("why") orelse "");
+    // ledger marcado busy (otros usuarios del engine: running+waiting = 8) -> sin seats: espera en la cola
+    srv.load.cur.requests = api.load_ledger.Requests{ .running = 8 };
+    defer srv.load.cur.requests = null;
+    var done = std.atomic.Value(bool).init(false);
+    const Waiter = struct {
+        fn run(s: *server.Server, body: []const u8, finished: *std.atomic.Value(bool)) void {
+            var arena2 = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer arena2.deinit();
+            const a2 = arena2.allocator();
+            var cx: Cx = .{ .a = a2 };
+            const parsed = json.parse(a2, body) catch return;
+            const val = switch (parsed) {
+                .ok => |v| v,
+                .err => return,
+            };
+            _ = raidflash.run(s, a2, val, .{}, &cx) catch return;
+            finished.store(true, .release);
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Waiter.run, .{ srv, blob_body, &done });
+    defer th.join();
 
-    // 9no usuario con 8 seats ocupados: sin share (0) -> cola como prefill (k=1 vanilla)
-    held[7] = raidflash.users.join(t.io);
-    defer raidflash.users.leave(t.io, held[7]);
-    const over = try complete(srv, a, blob_body);
-    const rf9 = over.get("raidflash") orelse return error.NoRaidflashBlock;
-    try t.expectEqual(@as(i64, 9), rf9.get("n_users").?.int64().?);
-    try t.expectEqual(@as(i64, 8), rf9.get("user_index").?.int64().?);
-    try t.expectEqual(@as(i64, 1), rf9.get("k").?.int64().?);
-    try t.expectEqualStrings("vanilla", rf9.strField("mode") orelse "");
-    try t.expectEqualStrings("no_seats", rf9.strField("why") orelse "");
+    var waited: usize = 0;
+    while (waited < 6) : (waited += 1) std.Io.sleep(t.io, .fromMilliseconds(50), .awake) catch {};
+    try t.expect(!done.load(.acquire)); // sigue en la cola: no hay seats
+
+    // se libera el engine (busy = 0) -> la cola lo despierta y corre con su share (2 seats libres)
+    srv.load.cur.requests = api.load_ledger.Requests{ .running = 0 };
+    var w2: usize = 0;
+    while (!done.load(.acquire) and w2 < 300) : (w2 += 1) std.Io.sleep(t.io, .fromMilliseconds(20), .awake) catch {};
+    try t.expect(done.load(.acquire));
 }
