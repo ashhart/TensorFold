@@ -200,7 +200,11 @@ def inspect(source):
         for start, end, name in sorted(ranges):
             if start < previous_end:
                 raise InspectionError(f'Overlapping tensor data: {name}')
+            if start != previous_end:
+                raise InspectionError(f'Unindexed tensor data before: {name}')
             previous_end = end
+        if previous_end != data_length:
+            raise InspectionError(f'Unindexed tensor data at end of shard: {shard}')
     if index is not None:
         if set(index['weight_map']) != set(tensors):
             raise InspectionError('Tensor index and shard headers disagree')
