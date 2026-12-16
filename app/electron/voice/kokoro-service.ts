@@ -30,6 +30,7 @@ export class KokoroService {
   private fingerprints = new Map<string, string>()
   private checking: Promise<boolean> | null = null
   private removing = false
+  private disposed = false
   private cancelledRequests = new Set<string>()
 
   constructor(private readonly options: KokoroServiceOptions) {
@@ -212,6 +213,7 @@ export class KokoroService {
   }
 
   private async generate(input: KokoroSynthesisInput, onChunk?: (wav: Buffer, index: number) => Promise<void>, signal?: AbortSignal): Promise<VoiceSynthesisResult> {
+    if (this.disposed) return { ok: false, error: 'Speech cancelled.' }
     if (!input || typeof input.text !== 'string' || !input.text.trim()) return { ok: false, error: 'Nothing to read.' }
     if (input.text.length > 5000) return { ok: false, error: 'Read up to 5,000 characters at a time, or turn on Brief before reading.' }
     if (typeof input.requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(input.requestId)) return { ok: false, error: 'Invalid speech request.' }
@@ -219,7 +221,7 @@ export class KokoroService {
     if (!KOKORO_VOICES.some((item) => item.id === voice)) return { ok: false, error: 'Choose a supported Kokoro voice in Voice settings.' }
     if (this.removing || this.installTask || !await this.checkInstalled()) return { ok: false, error: 'Download or repair Kokoro in Settings > Voice before reading.' }
     if (this.cancelledRequests.delete(input.requestId)) return { ok: false, error: 'Speech cancelled.' }
-    if (signal?.aborted) return { ok: false, error: 'Speech cancelled.' }
+    if (this.disposed || signal?.aborted) return { ok: false, error: 'Speech cancelled.' }
     // A watch read never interrupts desktop playback, including an overlapping install check.
     if (onChunk && this.active) return { ok: false, error: 'Kokoro is already reading. Wait for playback to finish.' }
     this.stopWorker()
@@ -269,5 +271,5 @@ export class KokoroService {
     })
   }
 
-  dispose(): void { this.installAbort?.abort(); this.stopWorker() }
+  dispose(): void { this.disposed = true; this.installAbort?.abort(); this.stopWorker() }
 }
