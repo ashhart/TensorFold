@@ -62,5 +62,5 @@ export function emailMime(email: GoogleWorkspaceEmailContent, from: string): str
 }
 export function googleEventBody(event: GoogleWorkspaceEventContent): Record<string, unknown> {
   const allDay = /^\d{4}-\d{2}-\d{2}$/.test(event.start)
-  return { summary: event.title, description: event.description ?? '', start: allDay ? { date: event.start } : { dateTime: event.start, timeZone: event.timeZone }, end: allDay ? { date: event.end } : { dateTime: event.end, timeZone: event.timeZone }, attendees: (event.attendees ?? []).map(email => ({ email })) }
+  return { summary: event.title, ...(event.description === undefined ? {} : { description: event.description }), start: allDay ? { date: event.start } : { dateTime: event.start, timeZone: event.timeZone }, end: allDay ? { date: event.end } : { dateTime: event.end, timeZone: event.timeZone }, attendees: (event.attendees ?? []).map(email => ({ email })) }
 }
