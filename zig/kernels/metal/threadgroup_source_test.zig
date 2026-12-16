@@ -198,3 +198,32 @@ test "FlashNext and GLM TFQ3 share common decoders and prefill tile helpers" {
         try std.testing.expect(std.mem.indexOf(u8, flashnext_tfq3.common, old) == null);
     }
 }
+
+test "Nemotron routed expert_up, expert_down, and nemotron_experts share rowdot.h and expert_rows.metal" {
+    const nemotron = @import("nemotron/kernels.zig");
+    const sources = @import("sources.zig");
+    const aot = @embedFile("nemotron/expert_rows_aot.metal");
+    var seen_up = false;
+    var seen_down = false;
+    for (nemotron.all) |kernel| {
+        if (std.mem.eql(u8, kernel.key, "expert_up")) {
+            seen_up = true;
+            try std.testing.expect(std.mem.indexOf(u8, kernel.source, "\ntemplate [[host_name") != null);
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, kernel.function));
+            try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, kernel.source, "nemotron_rows_expert<2688, 1856, 64, 4, 2, 6>"));
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, aot, kernel.function));
+        } else if (std.mem.eql(u8, kernel.key, "expert_down")) {
+            seen_down = true;
+            try std.testing.expect(std.mem.indexOf(u8, kernel.source, "\ntemplate [[host_name") != null);
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, kernel.function));
+            try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, kernel.source, "nemotron_rows_expert<1856, 2688, 64, 4, 2>"));
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, aot, kernel.function));
+        }
+    }
+    try std.testing.expect(seen_up and seen_down);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.nemotron_experts, "inline float tf_load16("));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.nemotron_experts, "inline float tf_qdot16("));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.nemotron_experts, "inline void tf_rowdot("));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/nemotron/expert_up.metal", .{}));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/nemotron/expert_down.metal", .{}));
+}
