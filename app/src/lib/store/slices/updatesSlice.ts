@@ -13,8 +13,14 @@ export const updatesSlice: Slice = (set, get) => ({
   async checkForUpdates() {
     if (['downloading', 'ready', 'installing'].includes(get().updateStatus?.state ?? '')) return
     set((st) => ({ updateStatus: st.updateStatus ? { ...st.updateStatus, state: 'checking', error: null } : st.updateStatus }))
-    const next = await api.checkForUpdates()
-    set({ updateStatus: next })
+    const checking = get().updateStatus
+    try {
+      set({ updateStatus: await api.checkForUpdates() })
+    } catch (e) {
+      // A refused check (no operator role) gets no host push, so swap the local 'checking' state for the error.
+      const error = String((e as any)?.message ?? e)
+      set((st) => ({ updateStatus: st.updateStatus && st.updateStatus === checking ? { ...st.updateStatus, state: 'error', error } : st.updateStatus }))
+    }
   },
   async openUpdateDownload() {
     await api.openUpdateDownload()
