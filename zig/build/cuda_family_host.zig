@@ -384,6 +384,17 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     step.dependOn(&mtp_memory.step);
     const probe_release = b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"the probe releases its stream once"} });
     b.step("test-qwen35-probe-release-host", "The Qwen CUDA disk probe frees its stream with the engine allocator on every path").dependOn(&b.addRunArtifact(probe_release).step);
+    const fn_kv8 = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/flashnext/cuda_kv_fp8_test.zig"),
+        .target = host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{.{ .name = "sys", .module = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = host, .link_libc = true }) }},
+    }) }));
+    fn_kv8.has_side_effects = true;
+    const fn_kv8_step = b.step("test-flashnext-kv-fp8-host", "Flash Next qwen4_moe e4m3 KV cache planner, oracle, budget and planted faults");
+    fn_kv8_step.dependOn(&fn_kv8.step);
+    step.dependOn(fn_kv8_step);
 }
 
 pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std.Build.Step) void {

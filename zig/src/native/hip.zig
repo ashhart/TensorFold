@@ -263,11 +263,11 @@ test "HIP optional family offers: image metadata comes from the loaded owner's o
     try std.testing.expectEqual(v.image_token, offered.image_token);
     try std.testing.expectEqual(v.image_tokens, offered.image_tokens);
 }
-
 /// The engine for `o.dir`, or null with `problem` when no HIP family reads it; under tensor parallelism, rank 0.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (@import("sys").flashnext_kv_fp8.refused("HIP", problem)) return null;
     if (try o.slideRefusal(a, "HIP")) |why| {
         problem.* = why;
         return null;
@@ -350,11 +350,11 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.O
     served = true;
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }
-
 /// A rank above 0: holds its share and runs rank 0's steps until rank 0 stops; false with `problem` if it cannot start.
 pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !bool {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (@import("sys").flashnext_kv_fp8.refused("HIP", problem)) return false;
     if (try o.slideRefusal(a, "HIP")) |why| {
         problem.* = why;
         return false;
@@ -584,6 +584,7 @@ test "slide admission: HIP followers refuse before joining ranks" {
         try std.testing.expect(!try follow(a, std.testing.allocator, std.testing.io, .{ .dir = "missing-slide-checkpoint", .model_type = f.model_type, .slide = true, .tp = 2, .rank = 1 }, &why));
         try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "--slide: {s} checkpoints do not learn on HIP yet", .{f.model_type}), why);
     }
+    try @import("slide_open_test.zig").checkFlashNextKvFp8(open, "HIP", &.{ "qwen3_5", "qwen4_exp" });
 }
 test "a family's offer names what it serves; one without an offer generates text in the asked window" {
     const p = fam.offerOf(.{ .streams = @as(usize, 1) });

@@ -36,6 +36,7 @@
     "TF_FLASHNEXT_GPU_TOPK",
     "TF_FLASHNEXT_HC_FUSE",
     "TF_FLASHNEXT_KEEP_INPASS",
+    "TF_FLASHNEXT_KV_FP8",
     "TF_FLASHNEXT_PROMPT_BF16",
     "TF_FLASHNEXT_READOUT_FUSED",
     "TF_FLASHNEXT_READOUT_ROWS",
@@ -3159,6 +3160,12 @@
       "family": "inkling2"
     },
     {
+      "name": "TF_FLASHNEXT_KV_FP8",
+      "kind": "environment",
+      "reason": "Dormant Flash Next qwen4_moe e4m3 KV foundation switch, refused by name on every backend until kernel wiring; not an Inkling 2 path.",
+      "family": "inkling2"
+    },
+    {
       "name": "TF_INK2_PROF",
       "kind": "environment",
       "reason": "Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path.",
@@ -3384,6 +3391,12 @@
       "name": "TF_FLASHNEXT_KEEP_INPASS",
       "kind": "environment",
       "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_KV_FP8",
+      "kind": "environment",
+      "reason": "Dormant Flash Next qwen4_moe e4m3 KV foundation switch, refused by name on every backend until kernel wiring; not a Qwen3.5 path.",
       "family": "qwen35"
     },
     {

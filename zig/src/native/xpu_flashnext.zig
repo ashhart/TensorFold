@@ -104,8 +104,9 @@ pub fn resolveTp(o: api.Open) !usize {
 
 /// The XPU backend's flag refusal for Flash Next, run before it reads the checkpoint or opens a device.
 pub fn refusal(o: anytype) ?[]const u8 {
-    _ = o;
-    return fn_xpu.mtp_weights.refusal("XPU", fn_xpu.mtp_weights.format());
+    if (@hasField(@TypeOf(o), "kv8") and o.kv8) return "--kv-cache fp8: Flash Next on XPU keeps bf16 caches; serve without it";
+    if (fn_xpu.mtp_weights.refusal("XPU", fn_xpu.mtp_weights.format())) |why| return why;
+    return @import("sys").flashnext_kv_fp8.refusal("XPU");
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {

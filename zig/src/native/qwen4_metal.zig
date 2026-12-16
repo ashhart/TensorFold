@@ -126,6 +126,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (@import("sys").flashnext_kv_fp8.refused("Metal", problem)) return null;
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
         return null;

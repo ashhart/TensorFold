@@ -53,6 +53,7 @@ fn refuseTfq3SsdExperts(io: Io, model_dir: []const u8, ssd_experts: ?u64) !void 
 pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_dir: ?[]const u8, speed_up: ?[]const u8, window: fz.WindowSettings) !*Engine {
     try @import("env_validate.zig").startup();
     try @import("mtp_weights.zig").refuse("Metal", try @import("mtp_weights.zig").format());
+    try @import("sys").flashnext_kv_fp8.refuse("Metal");
     const admitted = try load_admission.checkAdmitted(gpa, io, model_dir);
     try load_admission.checkFsr(admitted, window);
     const paired = speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null;

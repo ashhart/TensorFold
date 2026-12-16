@@ -89,5 +89,15 @@ test "draft sources: XPU refuses TF_FLASHNEXT_MTP_WEIGHTS=mxfp8 before checkpoin
         const call = if (at) |i| std.mem.indexOfPos(u8, src, i, "if (refusal(o)) |why|") else null;
         const load = if (at) |i| std.mem.indexOfPos(u8, src, i, "fn_xpu.Engine.init(") else null;
         try std.testing.expect(at != null and call != null and load != null and call.? < load.?);
+        try std.testing.expectEqualStrings("--kv-cache fp8: Flash Next on XPU keeps bf16 caches; serve without it", gate(.{ .kv8 = true }).?);
+        try std.testing.expectEqual(@as(c_int, 0), setters.unsetenv(name));
+        const kv8 = @import("sys").flashnext_kv_fp8;
+        try std.testing.expectEqual(@as(c_int, 0), setters.setenv(kv8.env_name, "1", 1));
+        defer _ = setters.unsetenv(kv8.env_name);
+        try std.testing.expectEqualStrings(kv8.unavailable("XPU"), gate(.{}).?);
+        if (comptime @import("builtin").os.tag != .windows) {
+            try @import("slide_open_test.zig").checkFlashNextKvFp8(native.open, "XPU", &.{ "qwen4_moe", "qwen3_5", "nemotron_h" });
+            try @import("slide_open_test.zig").checkFlashNextKvFp8(@import("xpu_nem.zig").open, "XPU", &.{ "nemotron_h", "lfm3" });
+        }
     }
 }

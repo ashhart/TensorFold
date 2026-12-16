@@ -9,6 +9,8 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-qwen35-probe-cache-host", "Actual startup probe cache identity parity, misses and verify controls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"probe cache:"} })).step);
     const feedback = b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"the decode feedback switch"} }));
     if (b.top_level_steps.get("test-cuda-decode-feedback-host")) |top| top.step.dependOn(&feedback.step);
+    const fn_kv8_open = b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"flashnext kv fp8 switch"} }));
+    if (b.top_level_steps.get("test-flashnext-kv-fp8-host")) |top| top.step.dependOn(&fn_kv8_open.step);
     const nanbeige = b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{ "Nanbeige4.3-3B on CUDA:", "keep others:" } }));
     b.step("test-nanbeige43-refusal-host", "Nanbeige4.3-3B CUDA flags refused by name and its host prompt cache row").dependOn(&nanbeige.step);
     step.dependOn(&nanbeige.step);
