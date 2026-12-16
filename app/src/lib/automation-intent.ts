@@ -133,7 +133,11 @@ export function parseAutomationIntent(input: string, defaultTimeZone?: string): 
   let deliverTo: IntentDeliver = 'inbox'
   // "send ... me" needs the whole word: the "me" ending "outcome", "some" or "home" is not a recipient.
   if (/\b(telegram|dm me|text me)\b/.test(lower)) { deliverTo = 'telegram'; matched.push('delivers to Telegram') }
-  else if (/\b(e-?mail|send.*\bme|to my inbox by email)\b/.test(lower)) { deliverTo = 'email'; matched.push('delivers by email') }
+  // "email" delivers only as a verb with a recipient or result, or "by email"; "check my email" is the subject.
+  else if (/\b(e-?mail\s+(?:it|the (?:result|summary|output)|(?:to\s+)?(?:me|my inbox))|send.*\bme|(?:by|via)\s+e-?mail)\b/.test(lower)) {
+    deliverTo = 'email'
+    matched.push('delivers by email')
+  }
 
   // Mode: a digest phrasing needs no model; "agent"/"run"/"fix"/"edit"/"open a PR" implies
   // the tool loop; otherwise a single chat completion.
