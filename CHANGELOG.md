@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep a failed backup access check visible after a mode switch.
+
 - web: engine log lines=0 gives no lines, not the whole log.
 
 - web: identify refuses a /v1/models whose data is not a list.
