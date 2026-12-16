@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): defer target tap schedule update until Ergo drafter init succeeds.
+
 - fix(mlx_tf): reserve list capacity before duplicating TFQ5 filenames.
 
 - Restricted web relay Myelin kernel changes to owner-only access (rejecting admin engine keys with 403).
