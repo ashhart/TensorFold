@@ -15,7 +15,7 @@ WORD_CHARS = 40
 LABEL_CHARS = 40
 LOGO_BYTES = 150 * 1024
 LOGO_TYPES = ("image/png", "image/jpeg", "image/webp", "image/svg+xml")
-ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")                 # \Z: "$" would let a final newline in
 # an SVG shown as an image runs no script, but one carrying any is refused all the same
 SVG_ACTIVE = re.compile(rb"<script|javascript:|\son[a-z]+\s*=|<foreignobject", re.IGNORECASE)
 
