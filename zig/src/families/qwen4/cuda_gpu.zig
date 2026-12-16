@@ -402,17 +402,18 @@ pub fn Gpu(comptime C: type) type {
         pub fn indexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
             var problem: cfg.Problem = .{};
             const geometry = try @import("cuda_attention.zig").Geometry.of(g.c, &problem);
-            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = state.base_pos, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false };
+            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = state.base_pos, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false, .phase_scratch = true, .retain_scratch = g.trace != null };
             const z = try @import("cuda_attention.zig").sizes(geometry, p);
             const l = state.layout.layers[layer];
             const mark = scratch.used;
             defer scratch.rewind(mark) catch unreachable;
             var buffers: [23]C.DeviceBuffer = undefined;
             var views: [23]Attention.View = undefined;
-            for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| {
-                const span = try scratch.take(1, (z.bytes[i] + 3) / 4, .f32);
-                buffers[i] = span.buffer;
-                views[i] = .{ .buffer = &buffers[i], .offset = span.offset, .len = try span.bytes() };
+            const layout = try @import("cuda_scratch.zig").layout(z, p);
+            const workspace = try scratch.take(1, (try std.math.add(usize, layout.stats.peak, 3)) / 4, .f32);
+            for (@import("cuda_scratch.zig").transient, layout.offsets, layout.requests) |i, offset, request| {
+                buffers[i] = workspace.buffer;
+                views[i] = .{ .buffer = &buffers[i], .offset = workspace.offset + offset, .len = request.bytes };
             }
             buffers[0] = x.buffer;
             views[0] = try view(Attention.View, &x);
