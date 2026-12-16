@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added standalone certified symmetric INT8 QSA contract module and host tests.
+
 - Added opt-in lossless host vision embedding LRU cache foundation.
 
 - **Verbatim-suffix copy index (refs #8045):** Add fixed-capacity verbatim-suffix lookup library and host oracle tests for future copy-drafting.
