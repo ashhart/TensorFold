@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: validate Llama3 and YaRN RoPE scaling divisors in config parser (#8842)
+
 - mlx_tf: enforce u32 affine codes and checked tensor spans in weights_pack (#8841)
 
 
