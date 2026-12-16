@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse a copy name or maker id that ends in a newline (#8908)
+
 
 
 - web: accept only ASCII letters as a currency code (#8903)
