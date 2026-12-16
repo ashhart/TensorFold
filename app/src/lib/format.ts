@@ -55,9 +55,13 @@ export function formatDuration(ms: number): string {
   return rm ? `${h}h ${rm}m` : `${h}h`
 }
 
+// A drive-letter or UNC path: its backslashes are separators, unlike a POSIX filename's.
+const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/
+
 export function basename(p: string): string {
   if (!p) return ''
-  const parts = p.replace(/\/+$/, '').split('/')
+  const path = WINDOWS_PATH.test(p) ? p.replace(/\\/g, '/') : p
+  const parts = path.replace(/\/+$/, '').split('/')
   return parts[parts.length - 1] || p
 }
 
