@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_prose_loss: guard JSON depth, uint32 token IDs, exact finite summaries, and atomic writes
+
 - tools: harden bench_trace_slo limits, identity, token overflow, and workload key guards
 
 - tools: harden bench_timing error, token overflow, and piece payload guards
