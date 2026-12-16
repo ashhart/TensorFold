@@ -30,6 +30,7 @@ __host__ __device__ inline size_t tile_value4(int row, int k, int K, int& shift)
 struct Experts {
     Matrix up, down;  // up rows interleave gate and up: row 2j is gate j, row 2j+1 is up j
     bool w4 = false;  // MXFP4 weights instead of MXFP8
+    int first = 0, count = 256;  // the experts held (a split rank holds only its own share)
 };
 
 // The smallest power of two that brings amax within E4M3's 448, as a UE8M0 byte.
@@ -361,22 +362,23 @@ template<bool gated, int BM = 256, bool W4 = false> inline void launch(const uin
 }
 } // namespace mx8
 
-// Quantize one expert matrix set [256][rows][k] (row-major, or the engine's packed 32 x 32 tiles) into `out`.
-inline void mx8_prepare(const B* src, bool packed, int rows, int k, bool interleave, mx8::Matrix& out, bool w4 = false) {
-    const size_t scales = size_t(256) * rows * k / 32, values = size_t(256) * rows * k / (w4 ? 2 : 1);
+// Quantize experts [first, first + count) of [256][rows][k] (row-major or packed 32 x 32 tiles) into out[e - first].
+inline void mx8_prepare(const B* src, bool packed, int rows, int k, bool interleave, mx8::Matrix& out, bool w4 = false,
+                        int first = 0, int count = 256) {
+    const size_t scales = size_t(count) * rows * k / 32, values = size_t(count) * rows * k / (w4 ? 2 : 1);
     CUDA_TRY(cudaMalloc(&out.values, values));
     CUDA_TRY(cudaMalloc(&out.scales, scales));
     B* plain = nullptr;
     if (packed) CUDA_TRY(cudaMalloc(&plain, size_t(rows) * k * sizeof(B)));
-    for (int e = 0; e < 256; ++e) {
-        const B* from = src + size_t(e) * rows * k;
+    for (int i = 0; i < count; ++i) {
+        const B* from = src + size_t(first + i) * rows * k;
         if (packed) {
             expert_detail::unpack<<<rows * k / 1024, 256>>>(from, plain, k);
             from = plain;
         }
         const long warps = long(rows) * (k / 32);
-        if (w4) mx8::quantize4<<<(warps + 7) / 8, 256>>>(from, out.values + size_t(e) * rows * k / 2, out.scales + size_t(e) * rows * (k / 32), rows, k, interleave);
-        else mx8::quantize<<<(warps + 7) / 8, 256>>>(from, out.values + size_t(e) * rows * k, out.scales + size_t(e) * rows * (k / 32), rows, k, interleave, true);
+        if (w4) mx8::quantize4<<<(warps + 7) / 8, 256>>>(from, out.values + size_t(i) * rows * k / 2, out.scales + size_t(i) * rows * (k / 32), rows, k, interleave);
+        else mx8::quantize<<<(warps + 7) / 8, 256>>>(from, out.values + size_t(i) * rows * k, out.scales + size_t(i) * rows * (k / 32), rows, k, interleave, true);
     }
     CUDA_TRY(cudaGetLastError());
     CUDA_TRY(cudaDeviceSynchronize());
@@ -387,18 +389,19 @@ inline void mx8_prepare(const B* src, bool packed, int rows, int k, bool interle
 template<class Out>
 inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* x, Out* out, int n, int* error) {
     namespace ex = expert_detail;
+    const bool split = c.split.on();  // rank r holds and runs experts [r * 256 / world, (r + 1) * 256 / world)
     const int pairs = n * 8, max_tiles = (pairs + mx8::ROUTED_BM - 1) / mx8::ROUTED_BM + 256;
     auto* shared = c.alloc<B>(n * 2048);
     auto* gate = c.alloc<B>(n);
     auto* logits = c.alloc<B>(n * 256);
     auto* weights = c.alloc<B>(pairs);
     auto* ids = c.alloc<int>(pairs);
-    auto* position = c.alloc<int>(pairs);
-    auto* token = c.alloc<int>(pairs);
+    auto* position = c.alloc<int>(2 * pairs);
+    auto* token = position + pairs;
     auto* counts = c.alloc<int>(512);
     auto* fill = counts + 256;
     auto* offsets = c.alloc<int>(256);
-    auto* ntiles = c.alloc<int>(1);
+    auto* ntiles = c.alloc<int>(1 + Split::pieces);
     auto* tiles = c.alloc<int4>(max_tiles);
     CUDA_TRY(cudaMemsetAsync(counts, 0, 512 * sizeof(int)));
     // A row the router rejects keeps id -1 and position 0: nothing goes out of bounds before the error is reported.
@@ -408,24 +411,88 @@ inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* 
     ex::route<<<n, 32>>>(logits, ids, weights, counts);
     mx8::plan<mx8::ROUTED_BM><<<1, 256>>>(counts, offsets, tiles, ntiles, pairs, error);
     // Rank 0 places the rows and broadcasts them: placement within an expert varies by run; all ranks must read alike.
-    mx8::positions<<<(pairs + 255) / 256, 256>>>(ids, offsets, fill, position, token, pairs);
+    if (!split || c.split.rank == 0)
+        mx8::positions<<<(pairs + 255) / 256, 256>>>(ids, offsets, fill, position, token, pairs);
+    if (split) {
+        void* parts[Split::max_world] = {position};
+        uint64_t bytes[Split::max_world] = {uint64_t(pairs) * 2 * sizeof(int)};
+        c.split.gather(parts, bytes);
+    }
     auto* xq = c.alloc<uint8_t>(size_t(n) * 2048);
     auto* xs = c.alloc<uint8_t>(size_t(n) * 64);
     mx8::quantize<<<(n * 64 + 7) / 8, 256>>>(x, xq, xs, n, 2048, false, false);
-    c.linear(x, w("mlp.shared_expert_gate.weight"), gate, n, 1, 2048);
-    auto* a = c.alloc<B>(n * 512);
-    auto* b = c.alloc<B>(n * 512);
-    c.linear(x, w("mlp.shared_expert.gate_proj.weight"), a, n, 512, 2048);
-    c.linear(x, w("mlp.shared_expert.up_proj.weight"), b, n, 512, 2048);
-    ex::gated<<<n, 512>>>(a, b, a, 512);
-    c.linear(a, w("mlp.shared_expert.down_proj.weight"), shared, n, 2048, 512);
+    auto shared_expert = [&] {
+        c.linear(x, w("mlp.shared_expert_gate.weight"), gate, n, 1, 2048);
+        auto* a = c.alloc<B>(n * 512);
+        auto* b = c.alloc<B>(n * 512);
+        c.linear(x, w("mlp.shared_expert.gate_proj.weight"), a, n, 512, 2048);
+        c.linear(x, w("mlp.shared_expert.up_proj.weight"), b, n, 512, 2048);
+        ex::gated<<<n, 512>>>(a, b, a, 512);
+        c.linear(a, w("mlp.shared_expert.down_proj.weight"), shared, n, 2048, 512);
+    };
     auto* act = c.alloc<uint8_t>(size_t(pairs) * 512);
     auto* act_s = c.alloc<uint8_t>(size_t(pairs) * 16);
     auto* rows = c.alloc<B>(size_t(pairs) * 2048);
-    if (ex8.w4) mx8::launch<true, mx8::ROUTED_BM, true>(xq, xs, token, ex8.up, tiles, ntiles, max_tiles, 1024, 2048, act, act_s, nullptr);
-    else mx8::launch<true>(xq, xs, token, ex8.up, tiles, ntiles, max_tiles, 1024, 2048, act, act_s, nullptr);
-    if (ex8.w4) mx8::launch<false, mx8::ROUTED_BM, true>(act, act_s, nullptr, ex8.down, tiles, ntiles, max_tiles, 2048, 512, nullptr, nullptr, rows);
-    else mx8::launch<false>(act, act_s, nullptr, ex8.down, tiles, ntiles, max_tiles, 2048, 512, nullptr, nullptr, rows);
+    auto project = [&](const mx8::Matrix& up, const mx8::Matrix& down, const int4* t, const int* nt, int most) {
+        if (ex8.w4) mx8::launch<true, mx8::ROUTED_BM, true>(xq, xs, token, up, t, nt, most, 1024, 2048, act, act_s, nullptr);
+        else mx8::launch<true>(xq, xs, token, up, t, nt, most, 1024, 2048, act, act_s, nullptr);
+        if (ex8.w4) mx8::launch<false, mx8::ROUTED_BM, true>(act, act_s, nullptr, down, t, nt, most, 2048, 512, nullptr, nullptr, rows);
+        else mx8::launch<false>(act, act_s, nullptr, down, t, nt, most, 2048, 512, nullptr, nullptr, rows);
+    };
+    if (!split) {
+        if (ex8.count != 256) throw std::runtime_error("Clef-2 fast experts hold one rank's share");
+        shared_expert();
+        project(ex8.up, ex8.down, tiles, ntiles, max_tiles);
+    } else {
+        // The host needs every rank's row runs to size the gathers, so the split reads the counts back each layer.
+        int counts_h[256], start[257] = {}, tile[257] = {};
+        CUDA_TRY(cudaMemcpy(counts_h, counts, sizeof(counts_h), cudaMemcpyDeviceToHost));
+        for (int e = 0; e < 256; ++e) {
+            start[e + 1] = start[e] + counts_h[e];
+            tile[e + 1] = tile[e] + (counts_h[e] + mx8::ROUTED_BM - 1) / mx8::ROUTED_BM;
+        }
+        if (start[256] != pairs) {
+            // Every rank refuses the record here, before its first row gather; plan has flagged it too.
+            CUDA_TRY(cudaMemset(error, 0, sizeof(int)));
+            throw std::runtime_error("Non-finite Clef-2 expert logits");
+        }
+        const int world = c.split.world, me = c.split.rank;
+        int owner[256], first[Split::max_world + 1] = {}, at[Split::max_world][Split::pieces + 1] = {};
+        for (int e = 0; e < 256; ++e) owner[e] = e * world / 256;
+        for (int r = 0; r <= world; ++r) first[r] = start[r * 256 / world];
+        ex::cut_pieces(counts_h, owner, world, first, at);  // expert order: a rank's rows are one run, cut as in `moe`
+        if (ex8.first != me * 256 / world || ex8.count != 256 / world)
+            throw std::runtime_error("Clef-2 fast experts were prepared for another rank");
+        // A piece's tiles: pieces end at expert boundaries, so a piece's first row starts some expert's tiles.
+        auto tile_at = [&](int row) {
+            int e = ex8.first;
+            while (e < ex8.first + ex8.count && start[e] < row) ++e;
+            return tile[e];
+        };
+        int t0[Split::pieces + 1], piece_tiles[1 + Split::pieces] = {};
+        for (int p = 0; p <= Split::pieces; ++p) t0[p] = tile_at(at[me][p]);
+        for (int p = 0; p < Split::pieces; ++p) piece_tiles[1 + p] = t0[p + 1] - t0[p];
+        CUDA_TRY(cudaMemcpy(ntiles, piece_tiles, sizeof(piece_tiles), cudaMemcpyHostToDevice));
+        // This rank's weights hold expert e at e - first: the tile list names experts, so the base moves back.
+        auto from_first = [&](const mx8::Matrix& m, int N, int K) {
+            const size_t v = size_t(ex8.first) * N * K / (ex8.w4 ? 2 : 1), s = size_t(ex8.first) * N * (K / 32);
+            return mx8::Matrix{reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(m.values) - v),
+                               reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(m.scales) - s)};
+        };
+        const mx8::Matrix up = from_first(ex8.up, 1024, 2048), down = from_first(ex8.down, 2048, 512);
+        for (int p = 0; p < Split::pieces; ++p) {
+            if (piece_tiles[1 + p]) project(up, down, tiles + t0[p], ntiles + 1 + p, piece_tiles[1 + p]);
+            void* parts[Split::max_world] = {};
+            uint64_t bytes[Split::max_world] = {};
+            for (int r = 0; r < world; ++r) {
+                parts[r] = rows + size_t(at[r][p]) * 2048;
+                bytes[r] = uint64_t(at[r][p + 1] - at[r][p]) * 4096;
+            }
+            c.split.gather_after(p, parts, bytes);
+        }
+        shared_expert();  // runs while the last piece is in flight
+        c.split.join();
+    }
     ex::reduce<<<n * 8, 256>>>(rows, weights, position, shared, gate, out);
     CUDA_TRY(cudaGetLastError());
 }

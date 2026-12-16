@@ -46,7 +46,7 @@ template<int NW, int BN, bool RD>
 static __global__ void __launch_bounds__(NW * 32, 1)
 flash_kernel(const B* __restrict__ q, const B* __restrict__ k, const B* __restrict__ v,
              const B* __restrict__ qg, const uint8_t* __restrict__ mask, B* __restrict__ y,
-             int n, int qtiles) {
+             int n, int tile_end, int g0, int gn) {
     constexpr int T = NW * 32, BM = NW * 16, P = BM / 8, NT = BN / 8, G = BN / 4;
     static_assert((BN == 16 || BN == 32 || BN == 64) && P * G % 32 == 0, "BN must be 16, 32 or 64");
     extern __shared__ __align__(128) unsigned char smem[];
@@ -54,7 +54,8 @@ flash_kernel(const B* __restrict__ q, const B* __restrict__ k, const B* __restri
     const unsigned sQ = smem_addr(smem), sK = sQ + BM * 512, sV = sK + BN * 512;
 
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
-    const int tile = qtiles - 1 - (blockIdx.x >> 1), g = blockIdx.x & 1;  // longest tiles first
+    // Query tiles below tile_end (as many as the grid covers) of KV groups g0 .. g0 + gn - 1, longest tiles first.
+    const int tile = tile_end - 1 - int(blockIdx.x) / gn, g = g0 + int(blockIdx.x) % gn;
     const int pos0 = tile * P;
     const int kmax = min(pos0 + P, n);              // keys 0..kmax-1 can be visible
     const int ntk = (kmax + BN - 1) / BN;
@@ -272,8 +273,10 @@ flash_kernel(const B* __restrict__ q, const B* __restrict__ k, const B* __restri
     }
 }
 
+// Query positions [lo, hi) of KV group `group` (both groups when negative); lo must start a query tile.
 template<int NW, int BN, bool RD>
-inline void launch(const B* q, const B* k, const B* v, const B* qg, const uint8_t* mask, B* y, int n) {
+inline void launch(const B* q, const B* k, const B* v, const B* qg, const uint8_t* mask, B* y, int n,
+                   int group = -1, int lo = 0, int hi = -1) {
     constexpr int smem = (NW * 16 + 2 * BN) * 512 + kMaxGroupWords * 4 + (NW * BN / 64 + 1) * 4;
     static bool init = [] {
         CUDA_TRY(cudaFuncSetAttribute(flash_kernel<NW, BN, RD>,
@@ -281,18 +284,33 @@ inline void launch(const B* q, const B* k, const B* v, const B* qg, const uint8_
         return true;
     }();
     (void)init;
-    const int qtiles = (n + 2 * NW - 1) / (2 * NW);
-    flash_kernel<NW, BN, RD><<<qtiles * 2, NW * 32, smem>>>(q, k, v, qg, mask, y, n, qtiles);
+    if (hi < 0) hi = n;
+    if (lo % (2 * NW) || lo < 0 || hi > n || lo > hi || group > 1) throw std::runtime_error("Invalid Clef-2 flash query range");
+    if (lo == hi) return;
+    const int tile_begin = lo / (2 * NW), tile_end = (hi + 2 * NW - 1) / (2 * NW), gn = group < 0 ? 2 : 1;
+    flash_kernel<NW, BN, RD><<<(tile_end - tile_begin) * gn, NW * 32, smem>>>(q, k, v, qg, mask, y, n, tile_end,
+                                                                               group < 0 ? 0 : group, gn);
     CUDA_TRY(cudaGetLastError());
+}
+
+// Four ranks' halves of a KV group's queries, about equal in cost (a tile: its QSA-bounded keys + 64); 16-aligned.
+inline int cut(int n) {
+    const int tiles = (n + 15) / 16;
+    long total = 0;
+    for (int t = 0; t < tiles; ++t) total += std::min((t + 1) * 16, 2048) + 64;
+    long tail = 0;
+    int t = tiles;
+    while (t > 0 && 2 * (tail + std::min(t * 16, 2048) + 64) <= total) tail += std::min(t-- * 16, 2048) + 64;
+    return t * 16;
 }
 } // namespace flash_impl
 
-// Same signature and meaning as sdpa. Needs no scratch; 16-byte aligned q/k/v, 4-byte aligned qg/y.
+// Same signature and meaning as sdpa; with `group` only its heads, over query positions [lo, hi) (lo a multiple of 16).
 inline void flash(Ctx& c, const B* q, const B* k, const B* v, const B* qg, const uint8_t* mask,
-                  B* y, int n) {
+                  B* y, int n, int group = -1, int lo = 0, int hi = -1) {
     (void)c;  // needs no scratch; q/k/v 16-byte aligned, qg/y 4-byte aligned
     if (n <= 0 || n > 8192) throw std::runtime_error("Clef-2 flash attention supports 1 to 8192 tokens");
-    flash_impl::launch<8, 32, false>(q, k, v, qg, mask, y, n);
+    flash_impl::launch<8, 32, false>(q, k, v, qg, mask, y, n, group, lo, hi);
 }
 } // namespace full_attn
 } // namespace clef
