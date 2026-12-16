@@ -22,7 +22,7 @@ export function createThreadMessageEditHost(deps: {
   const validate = (thread: Thread) => {
     if (deps.aborters.has(thread.id)) throw new Error('Stop the active run before editing a sent message.')
     deps.assertNoPendingWork?.(thread)
-    if (thread.timeline.some((item) => item.kind === 'cue' && item.state !== 'ok')) throw new Error('Finish or clear this chat’s pending guidance before editing its history.')
+    if (thread.timeline.some((item) => item.kind === 'cue' && (!item.state || ['pending', 'running', 'awaiting'].includes(item.state)))) throw new Error('Finish or clear this chat’s pending guidance before editing its history.')
     assertThreadForkRestrictions(thread, false)
     assertThreadMessageEditable(thread, deps.provider(thread))
   }
