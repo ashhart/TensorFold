@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ssh: keep a disconnect made while a host is still connecting (#8765)
+
 - **Inkling 2 Metal EXL3 partial-init leak fix:** Unwinds initialized pipeline prefixes cleanly when `Pipelines.loadSource` fails mid-load, with 24-slot host failure tests.
 
 - **Opt-in aarch64 Linux SME2 CPU projection contract (`TF_CPU_AARCH64_SME2`, refs #7459):** Adds strict capability-admission scaffolding and conflict checks for Ling F32 CPU projections while keeping default execution and portable arithmetic bit-identical.
