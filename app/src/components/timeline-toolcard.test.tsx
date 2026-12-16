@@ -17,9 +17,9 @@ function loadToolCard(stateRef: { current: any }): (props: any) => any {
   const imports: Record<string, any> = {
     react: { memo: (c: any) => c, useMemo: (fn: any) => fn(), useRef: (v: any) => ({ current: v }), useState: (v: any) => [v, () => {}] },
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: React.Fragment },
-    clsx: { default: clsx },
-    'react-markdown': { default: () => null },
-    'remark-gfm': { default: () => null },
+    clsx: { __esModule: true, default: clsx },
+    'react-markdown': { __esModule: true, default: () => null },
+    'remark-gfm': { __esModule: true, default: () => null },
     './composer/MessageQuotes': { MessageQuoteAction: () => null },
     '../lib/preferences/useAuthoredText': { useAuthoredText: () => (text: string) => text },
     '../lib/markdown-citations': { remarkCitationAutolinks: () => null },
