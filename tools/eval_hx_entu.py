@@ -124,7 +124,7 @@ def number(value) -> float | None:
         return None
     try:
         out = float(value.replace(",", "")) if isinstance(value, str) else float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return out if math.isfinite(out) else None
 
@@ -181,20 +181,29 @@ class Client:
     def chat(self, messages: list[dict]) -> dict:
         body = {"model": self.model, "messages": messages, "tools": [TOOL], "tool_choice": "auto", **self.fields}
         reply = self.request("/chat/completions", body)
-        if not isinstance(reply, dict) or not reply.get("choices"):
+        if not isinstance(reply, dict) or not isinstance(reply.get("choices"), list) or not reply["choices"]:
             raise EvalError("reply has no choices")
         return reply
 
     def first_model(self) -> str:
-        models = self.request("/models").get("data") or []
-        if not models:
+        payload = self.request("/models")
+        if not isinstance(payload, dict):
+            raise EvalError("the server returned a malformed model list")
+        models = payload.get("data")
+        if not isinstance(models, list) or not models:
             raise EvalError("the server lists no models; pass --model")
-        return models[0]["id"]
+        first = models[0]
+        model_id = first.get("id") if isinstance(first, dict) else None
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise EvalError("the server returned an invalid model id")
+        return model_id
 
 
 def call_code(call: dict) -> str | None:
     """The code string of a well-formed run_python call: valid JSON arguments holding a code string."""
-    function = call.get("function") or {}
+    function = call.get("function")
+    if not isinstance(function, dict):
+        return None
     args = function.get("arguments")
     if isinstance(args, str):
         try:
@@ -212,22 +221,45 @@ def run_turn(client: Client, sandbox: eval_sandbox.Sandbox, messages: list[dict]
     while True:
         reply = client.chat(messages)
         stats["requests"] += 1
-        usage = reply.get("usage") or {}
-        stats["completion_tokens"] += usage.get("completion_tokens") or 0
-        thought = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-        if isinstance(thought, int):
+        usage = reply.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        comp = usage.get("completion_tokens")
+        if type(comp) is int and comp >= 0:
+            stats["completion_tokens"] += comp
+        details = usage.get("completion_tokens_details")
+        thought = details.get("reasoning_tokens") if isinstance(details, dict) else None
+        if type(thought) is int and thought >= 0:
             stats["thinking_tokens"] = (stats["thinking_tokens"] or 0) + thought
         choice = reply["choices"][0]
-        message, stats["finish_reason"] = choice.get("message") or {}, choice.get("finish_reason")
-        reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+        if not isinstance(choice, dict):
+            raise EvalError("reply choice must be an object")
+        raw_message = choice.get("message")
+        if raw_message is None:
+            message = {}
+        elif isinstance(raw_message, dict):
+            message = raw_message
+        else:
+            raise EvalError("reply message must be an object")
+        stats["finish_reason"] = choice.get("finish_reason")
+        raw_reasoning = message.get("reasoning_content")
+        if not isinstance(raw_reasoning, str) or not raw_reasoning:
+            raw_reasoning = message.get("reasoning")
+        reasoning = raw_reasoning if isinstance(raw_reasoning, str) else ""
         stats["reasoning_chars"] += len(reasoning)
-        calls = [c for c in message.get("tool_calls") or [] if isinstance(c, dict)]
-        sent = {"role": "assistant", "content": message.get("content") or ""}
+        raw_calls = message.get("tool_calls")
+        if raw_calls is not None and not isinstance(raw_calls, list):
+            raise EvalError("reply tool_calls must be a list")
+        calls = [c for c in raw_calls or [] if isinstance(c, dict)]
+        content = message.get("content")
+        if content is not None and not isinstance(content, str):
+            raise EvalError("reply message content must be a string")
+        sent = {"role": "assistant", "content": content or ""}
         if reasoning:
             sent["reasoning_content"] = reasoning
         if calls:
             for n, call in enumerate(calls):
-                call.setdefault("id", f"call_{stats['requests']}_{n}")
+                if not isinstance(call.get("id"), str) or not call["id"]:
+                    call["id"] = f"call_{stats['requests']}_{n}"
                 call.setdefault("type", "function")
             sent["tool_calls"] = calls
         messages.append(sent)
@@ -342,8 +374,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     for name in ("max_tool_calls", "runs", "exec_memory_mb", "tool_output_chars", "thinking_budget", "max_tokens"):
         if getattr(args, name) is not None and getattr(args, name) < 1:
             p.error(f"--{name.replace('_', '-')} must be greater than 0")
-    if not math.isfinite(args.temperature) or args.exec_timeout <= 0 or args.request_timeout <= 0:
-        p.error("--temperature must be finite and the timeouts greater than 0")
+    if (not math.isfinite(args.temperature) or not math.isfinite(args.exec_timeout) or args.exec_timeout <= 0
+            or not math.isfinite(args.request_timeout) or args.request_timeout <= 0):
+        p.error("--temperature must be finite and the timeouts finite and greater than 0")
     args.api_key = read_api_key(p, args.api_key_env)
     return args
 
