@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: guard bench_trace_slo against integer overflow and bad rows.
+
 - tools: guard bench_timing against overflow and malformed run shapes.
 
 - fix(vulkan_tf): skip dotfile packs when listing TFQ shards.
