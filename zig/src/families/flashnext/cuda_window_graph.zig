@@ -267,6 +267,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     c.seen.clearAndFree(gpa);
                 }
 
+                /// clear once `stream` drains, so no held executable is destroyed while a launch of it may run.
+                pub fn clearOn(c: *Self, gpa: std.mem.Allocator, stream: cuda.Stream) !void {
+                    const d: cuda.keyed_graph.Drain = if (c.map.count() == 0) .{ .drained = true } else cuda.keyed_graph.drain(stream);
+                    if (d.drained) c.clear(gpa);
+                    if (d.err) |err| return err;
+                }
+
                 /// `pass.run()` (kernels only: its uploads already queued) as `key`'s graph, captured first when new.
                 pub fn run(c: *Self, gpa: std.mem.Allocator, stream: cuda.Stream, key: K, pass: anytype) !void {
                     c.calls += 1;
@@ -278,22 +285,37 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             return h.exec.launchOn(stream);
                         }
                         // the same pass at another length, sequence or lane: recorded again
-                        refresh(stream, pass, &h.exec) catch |err| return c.fail(err, pass);
+                        switch (refresh(stream, pass, &h.exec)) {
+                            .ok => {},
+                            .capture_err => |err| return c.fail(err, pass),
+                            .sync_err => |err| return err,
+                        }
                         h.key = key;
                         c.updates += 1;
                         return h.exec.launchOn(stream);
                     }
-                    if (c.map.count() >= max_graphs or c.seen.count() >= 4 * max_graphs) c.clear(gpa);
+                    if (c.map.count() >= max_graphs or c.seen.count() >= 4 * max_graphs) try c.clearOn(gpa, stream);
                     if (!c.seen.contains(slot)) {
                         try c.seen.put(gpa, slot, {});
                         return pass.run();
                     }
                     var exec = capture(stream, pass) catch |err| return c.fail(err, pass);
-                    errdefer exec.deinit();
-                    try c.map.put(gpa, slot, .{ .key = key, .exec = exec });
+                    c.map.put(gpa, slot, .{ .key = key, .exec = exec }) catch |err| {
+                        exec.deinit(); // never launched
+                        return err;
+                    };
                     c.captures += 1;
                     if (c.captures % 64 == 1) std.log.info("{s} graphs: {d} calls, {d} captured, {d} updated, {d} replayed, {d} held", .{ @typeName(K), c.calls, c.captures, c.updates, c.replays, c.map.count() });
-                    try exec.launchOn(stream);
+                    // the map owns exec: a failed first launch frees it and its entry only once the stream drains
+                    exec.launchOn(stream) catch |err| {
+                        if (cuda.keyed_graph.drain(stream).drained) {
+                            if (c.map.fetchRemove(slot)) |kv| {
+                                var gone = kv.value.exec;
+                                gone.deinit();
+                            }
+                        } else c.off = true;
+                        return err;
+                    };
                 }
 
                 /// The stream is out of capture again: this pass eagerly, and the ones after it.
@@ -345,16 +367,25 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return exec;
         }
 
-        /// `exec` with the pass's values recorded now.
-        fn refresh(stream: cuda.Stream, pass: anytype, exec: *cuda.graph.Exec) !void {
-            var graph = try record(stream, pass);
+        /// How refresh ended: a capture error turns graphs off; a failed drain keeps the old executable held.
+        const Refresh = union(enum) { ok, capture_err: anyerror, sync_err: anyerror };
+
+        /// `exec` with the pass's values now; other launches get a new executable, the old one freed once drained.
+        fn refresh(stream: cuda.Stream, pass: anytype, exec: *cuda.graph.Exec) Refresh {
+            var graph = record(stream, pass) catch |err| return .{ .capture_err = err };
             defer graph.deinit();
-            if (try exec.update(graph) == .success) return;
-            var fresh = try graph.instantiate();
-            errdefer fresh.deinit();
-            try fresh.upload(stream);
+            const verdict = exec.update(graph) catch |err| return .{ .capture_err = err };
+            if (verdict == .success) return .ok;
+            // a launch of the held executable may still run: the stream drains before it is destroyed below
+            if (cuda.keyed_graph.drain(stream).err) |err| return .{ .sync_err = err };
+            var fresh = graph.instantiate() catch |err| return .{ .capture_err = err };
+            fresh.upload(stream) catch |err| {
+                fresh.deinit();
+                return .{ .capture_err = err };
+            };
             exec.deinit();
             exec.* = fresh;
+            return .ok;
         }
 
         /// A window's uploads ahead of its pass: ids, positions, n-gram rows.
@@ -398,6 +429,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test {
             _ = @import("cuda_window_graph_test.zig").NS(S);
             _ = @import("cuda_long_context_test.zig").NS(S);
+            _ = @import("cuda_window_graph_drain_test.zig").NS(S);
         }
     };
 }
