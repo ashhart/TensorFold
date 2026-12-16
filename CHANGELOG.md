@@ -14,19 +14,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop pinned-message jump to expand and scroll unmounted transcript pages.
 
-- Fixed Vulkan engine pack cache writer to serialize structs without unaligned casts.
-
-- Fixed desktop file explorer to clear stale folder rows when switching folders fails.
-
-- Fixed desktop pinned-message jump to expand and scroll unmounted transcript pages.
-
 - Fixed desktop replay panel to discard stale async bundle imports across close/reopen.
 
 - Fixed desktop phone status race where completed replies overwrote final idle snapshots.
 
 - Fixed desktop SSH config parser to strip unquoted inline comments cleanly.
-
-- Fixed Vulkan engine SPIR-V validator to require two-word OpLabel instructions.
 
 - Excluded explicitly denied edit tool calls from desktop thread change recaps.
 
