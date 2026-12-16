@@ -1,7 +1,9 @@
-//! The TF_QWEN4_LAZY_MAPS rule and its valid-value rows, separate from the main environment table.
-pub fn rules(comptime Rule: type) @TypeOf(Rules(Rule).all) {
-    return Rules(Rule).all;
+//! The TF_QWEN4_LAZY_MAPS rule and its valid-value rows, then TF_QWEN4_PLE_HOST_MIB's, apart from the main table.
+pub fn rules(comptime Rule: type) @TypeOf(Rules(Rule).all ++ ple_host.rules(Rule)) {
+    return Rules(Rule).all ++ ple_host.rules(Rule);
 }
+
+const ple_host = @import("environment_qwen4_ple_host.zig");
 
 fn Rules(comptime Rule: type) type {
     return struct {
@@ -12,8 +14,8 @@ fn Rules(comptime Rule: type) type {
 }
 
 pub fn cases(comptime Case: type) []const Case {
-    return &.{
+    return &([_]Case{
         .{ .name = "TF_QWEN4_LAZY_MAPS", .raw = "0", .n = 0 },
         .{ .name = "TF_QWEN4_LAZY_MAPS", .raw = "1", .n = 1 },
-    };
+    } ++ ple_host.cases(Case));
 }
