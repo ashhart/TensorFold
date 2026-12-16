@@ -14,12 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: skip a Hive tick whose engine status is no JSON object (#9134)
 
-- web: refuse an infinite or NaN preset number with its range (#9137)
-
-- web: read past a Hive source or engine status that is not JSON (#9135)
-
-- web: skip a Hive tick whose engine status is no JSON object (#9134)
-
 - app: refuse a cleared daily time when saving a bot routine (#9133)
 
 - app: colour diff lines starting with --- or +++ as changes (#9132)
@@ -47,8 +41,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
 
 
-
-- web: answer 404 to a page path with a NUL byte (#9136)
 
 - tools/startup_receipt: preserve interrupted status and exit 130 in main (#9094)
 
