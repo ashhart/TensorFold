@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rejected invalid explicit clock times in the desktop automation schedule parser.
+
 - Preserved desktop automation rows when a deletion request fails.
 
 - Fixed server listener and speech-stream aborts on reset/pre-closed client connections.
