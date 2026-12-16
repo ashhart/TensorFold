@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: validate batch attention and MLP geometry before allocation (#9027)
+
 
 
 - mobile: refill the pairing form when the same link arrives again (#9023)
