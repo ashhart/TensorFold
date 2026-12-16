@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): add opt-in Metal 4 NAX CSA2 prompt attention kernel (#9902)
+
 - **Opt-in Vulkan fast-norm subgroup reduction (`TF_VULKAN_NORM_SUBGROUP`, Fixes #7305, carries #7307):** Adds default-off explicit subgroup-coordinate norm reduction while keeping default shaders byte-identical. Thanks to `@joshuaswarren`.
 
 - Added opt-in Qwen4 CUDA PLE host residency bound with safe load rollback (Refs #6570).
