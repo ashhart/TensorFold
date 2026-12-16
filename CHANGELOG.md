@@ -12,12 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- fix(command-centre): create a mission once per Create click
-
-- fix(thread-panel): do not offer Hand off for bot chats
-
-
-
 - fix(thread-panel): disable the OMP engine option for bot
 
 - fix(assistant): keep message counts on attention rows
