@@ -49,6 +49,7 @@ pub const metal_dflash2_nax = @import("metal_dflash2_nax.zig");
 pub const cuda_dflash2_kernels = @import("cuda_dflash2_kernels.zig");
 pub const dflash2_serve = @import("dflash2_serve.zig");
 pub const reader = @import("reader.zig");
+pub const ple_bound = @import("ple_bound.zig");
 pub const node_gate = @import("node_gate.zig");
 pub const device_gate = @import("device_gate.zig");
 pub const device_fixture = @import("device_fixture.zig");
@@ -148,6 +149,7 @@ test {
     _ = @import("device_weights_test.zig");
     _ = @import("lazy_maps_test.zig");
     _ = @import("ple_rows_test.zig");
+    _ = @import("ple_bound_test.zig");
     _ = @import("state_layout_test.zig");
     _ = @import("kv_pages_test.zig");
     _ = @import("kv_runs_test.zig");

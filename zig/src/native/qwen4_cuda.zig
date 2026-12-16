@@ -45,12 +45,17 @@ const P = struct {
         defer arena.deinit();
         var why: []const u8 = "";
         const pool = try @import("cuda_family_memory.zig").pool(arena.allocator(), io, &p.context, &why) orelse return error.Qwen4MemoryBudget;
-        return pool.room(C.usage(false).device);
+        // A shared pool (one memory for host and device) also holds the capped PLE pages: they leave the device's room.
+        const ple = if (try F.ple_bound.capFromEnv()) |cap| (if (try p.sharedPool()) cap else 0) else 0;
+        return pool.room(C.usage(false).device) -| ple;
     }
     pub fn sharedPool(p: *Self) !bool {
         return try p.context.attribute(.integrated) != 0;
     }
     pub fn pinnedRoom(_: *Self, a: std.mem.Allocator, io: std.Io) !u64 {
+        return hostRoom(a, io);
+    }
+    pub fn hostRoom(a: std.mem.Allocator, io: std.Io) !u64 {
         const memory = @import("cuda_memory.zig");
         const text = memory.procText(a, io, "/proc/meminfo") orelse return error.Qwen4PinnedBudgetUnavailable;
         defer a.free(text);
@@ -60,7 +65,8 @@ const P = struct {
     }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
-            var g = try G.load(a, b, c, problem, .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple }, .hf);
+            const images: G.Images = .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple };
+            var g = try F.ple_bound.loadBounded(G, a, try F.ple_bound.capFromEnv(), G.load, .{ a, b, c, problem, images, .hf });
             // TF_PLE_READAHEAD=0 reads PLE rows unadvised; the startup check refuses text other than 0 or 1
             g.ple_readahead = @import("sys").environment.read(bool, "TF_PLE_READAHEAD", true) catch true;
             if (F.profile.requested()) |every| g.profile = .{ .every = every };
@@ -108,6 +114,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (try pleBoundRefusal(a, io, o)) |why| {
+        problem.* = why;
+        return null;
+    }
     if (F.exl3_checkpoint.matches(gpa, io, o.dir, o.model_type) and !try settings.read(bool, "TF_QWEN4_CUDA_EXL3", false)) {
         problem.* = "Qwen4 EXL3 on CUDA is opt-in pending full reference logit parity: set TF_QWEN4_CUDA_EXL3=1";
         return null;
@@ -125,6 +135,17 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = try std.fmt.allocPrint(a, "Qwen4 CUDA refused {s}: {s}{s}", .{ if (p.name().len > 0) p.name() else "native load", @errorName(err), p.fit_hint[0..p.fit_hint_len] });
         return null;
     };
+}
+
+/// TF_QWEN4_PLE_HOST_MIB's combinations that cannot hold the cap, refused by name before the checkpoint opens.
+fn pleBoundRefusal(a: std.mem.Allocator, io: std.Io, o: Api.Open) !?[]const u8 {
+    const cap = (F.ple_bound.capFromEnv() catch return "TF_QWEN4_PLE_HOST_MIB: a whole MiB count from 0 to 1048576") orelse return null;
+    if (@import("builtin").os.tag != .linux) return "TF_QWEN4_PLE_HOST_MIB: Qwen4 releases capped PLE pages on Linux only; unset it";
+    if (try F.reader.Reader.lazyMaps()) return "TF_QWEN4_PLE_HOST_MIB: TF_QWEN4_LAZY_MAPS=1 already reads PLE rows unmapped; unset one";
+    if (F.exl3_checkpoint.matches(a, io, o.dir, o.model_type)) return "TF_QWEN4_PLE_HOST_MIB: EXL3 n-gram tables are decoded from mapped codes; unset it";
+    const room = P.hostRoom(a, io) catch return "TF_QWEN4_PLE_HOST_MIB: available host memory cannot be measured";
+    if (cap > room) return try std.fmt.allocPrint(a, "TF_QWEN4_PLE_HOST_MIB: {d} MiB is more than the host's {d} MiB available", .{ cap >> 20, room >> 20 });
+    return null;
 }
 
 test "slide admission: qwen4_cuda refuses before checkpoint or device access" {
