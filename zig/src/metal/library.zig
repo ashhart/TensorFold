@@ -150,22 +150,36 @@ pub const Pipeline = struct {
     pub fn init(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
         var dummy: [1]u8 = undefined;
         var dummy_len: usize = 0;
-        return make(device, library, name, indirect, false, &dummy, &dummy_len, false);
+        return make(device, library, name, indirect, false, false, &dummy, &dummy_len, false);
     }
 
     /// `init` for a pipeline the caller can do without: a failed build is logged as info, not as an error.
     pub fn initOptional(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
         var dummy: [1]u8 = undefined;
         var dummy_len: usize = 0;
-        return make(device, library, name, indirect, true, &dummy, &dummy_len, false);
+        return make(device, library, name, indirect, false, true, &dummy, &dummy_len, false);
+    }
+
+    /// `init` with `threadGroupSizeIsMultipleOfThreadExecutionWidth = true` for SIMD-width-aligned dispatches.
+    pub fn initAligned(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
+        var dummy: [1]u8 = undefined;
+        var dummy_len: usize = 0;
+        return make(device, library, name, indirect, true, false, &dummy, &dummy_len, false);
+    }
+
+    /// `initAligned` for a pipeline the caller can do without: a failed build is logged as info, not as an error.
+    pub fn initAlignedOptional(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
+        var dummy: [1]u8 = undefined;
+        var dummy_len: usize = 0;
+        return make(device, library, name, indirect, true, true, &dummy, &dummy_len, false);
     }
 
     /// `init` that captures any missing-function or pipeline error message into `err_buf` without spamming logs.
     pub fn initWithLog(device: Device, library: Library, name: []const u8, indirect: bool, err_buf: []u8, err_len: *usize) Error!Pipeline {
-        return make(device, library, name, indirect, true, err_buf, err_len, true);
+        return make(device, library, name, indirect, false, true, err_buf, err_len, true);
     }
 
-    fn make(device: Device, library: Library, name: []const u8, indirect: bool, optional: bool, err_buf: []u8, err_len: *usize, capture: bool) Error!Pipeline {
+    fn make(device: Device, library: Library, name: []const u8, indirect: bool, aligned: bool, optional: bool, err_buf: []u8, err_len: *usize, capture: bool) Error!Pipeline {
         err_len.* = 0;
         const timing = @import("profile").startup_receipt.span(.metal_pipeline_build);
         defer timing.end();
@@ -182,6 +196,9 @@ pub const Pipeline = struct {
         defer objc.release(desc);
         objc.msg(void, desc, "setComputeFunction:", .{func});
         objc.msg(void, desc, "setSupportIndirectCommandBuffers:", .{indirect});
+        if (aligned) {
+            objc.msg(void, desc, "setThreadGroupSizeIsMultipleOfThreadExecutionWidth:", .{true});
+        }
         // the kernel's name on the pipeline, for the Metal 4 timeline only (TF_METAL4_TIMELINE): nothing else reads it
         if (metal4.enabled and timelineOn()) {
             const label = objc.string(name);

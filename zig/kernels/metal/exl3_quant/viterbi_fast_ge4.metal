@@ -175,16 +175,20 @@ inline void tf_exl3q_fast_dp_step_ge4(threadgroup half* tg_cost,
 }
 
 struct TfExl3qFastGe4Shared {
-  half tg_cost[4112];
+  union {
+    half tg_cost[4112];
+    struct {
+      ushort tg_emitted[256];
+      uint tg_words32[64];
+    } pk;
+  } u;
   float tg_target[256];
-  float tg_sqrt_w[256];
+  float tg_row_sw[16];
   float tg_sg_min[32];
   uint tg_sg_arg[32];
-  ushort tg_emitted[256];
-  uint tg_words32[64];
 };
 
-// Templated 12-bit SRAM DDFSE Viterbi for k >= 4 (11.1 KiB SRAM, 2 barriers/step, 32-step Pass 1 warmup).
+// Templated 12-bit SRAM DDFSE Viterbi for k >= 4 (9,568 B SRAM, 3 TGs/core, 2 barriers/step, 32-step Pass 1 warmup).
 template <uint TgThreads, uint FixedK>
 inline void tf_exl3q_viterbi_ge4_impl(
     const device float* w_in,
@@ -202,13 +206,13 @@ inline void tf_exl3q_viterbi_ge4_impl(
   if (tg >= a.batch_tiles) return;
   constexpr uint SgCount = TgThreads / 32u;
 
-  threadgroup half* tg_cost = sh.tg_cost;
+  threadgroup half* tg_cost = sh.u.tg_cost;
   threadgroup float* tg_target = sh.tg_target;
-  threadgroup float* tg_sqrt_w = sh.tg_sqrt_w;
+  threadgroup float* tg_row_sw = sh.tg_row_sw;
   threadgroup float* tg_sg_min = sh.tg_sg_min;
   threadgroup uint* tg_sg_arg = sh.tg_sg_arg;
-  threadgroup ushort* tg_emitted = sh.tg_emitted;
-  threadgroup uint* tg_words32 = sh.tg_words32;
+  threadgroup ushort* tg_emitted = sh.u.pk.tg_emitted;
+  threadgroup uint* tg_words32 = sh.u.pk.tg_words32;
 
   const uint trellis_idx = a.trellis_base + tg;
   uint row_base;
@@ -235,7 +239,9 @@ inline void tf_exl3q_viterbi_ge4_impl(
     p_row = 2u * (pl & 3u) + (pj & 1u) + 8u * ((pj >> 1) & 1u);
     p_col = (pl >> 2) + 8u * (pj >> 2);
     tg_target[tid] = w_in[ulong(row_base + p_row) * ulong(a.n) + ulong(col_base + p_col)];
-    tg_sqrt_w[tid] = (a.flags & 1u) ? sqrt(clamp(row_weights[row_base + p_row], 0.25f, 4.0f)) : 1.0f;
+  }
+  if (tid < 16u) {
+    tg_row_sw[tid] = (a.flags & 1u) ? sqrt(clamp(row_weights[row_base + tid], 0.25f, 4.0f)) : 1.0f;
   }
 
   const uint k = (FixedK != 0u) ? FixedK : (a.halves >> 1);
@@ -251,10 +257,19 @@ inline void tf_exl3q_viterbi_ge4_impl(
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
   float prev_min = 0.0f;
-  for (uint p = 224u; p < 256u; ++p) {
+  // Pass 1 two-sided circular seam warmup: 16 pre (p=240..255) + 16 post (p=0..15) with traceback to seam at p=255.
+  for (uint p = 240u; p < 256u; ++p) {
+    const uint pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
     tf_exl3q_fast_dp_step_ge4<TgThreads, false, FixedK>(
-        tg_cost, tg_sg_min, pred_tile, lut_cb, tg_target[p], tg_sqrt_w[p], prev_min, k, pshift, sg, lane);
+        tg_cost, tg_sg_min, pred_tile, lut_cb, tg_target[p], tg_row_sw[pr], prev_min, k, pshift, sg, lane);
   }
+  for (uint p = 0u; p < 16u; ++p) {
+    const uint pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
+    device uchar* pred_row = pred_tile + ulong(p) * ulong(q_stride_bytes);
+    tf_exl3q_fast_dp_step_ge4<TgThreads, true, FixedK>(
+        tg_cost, tg_sg_min, pred_row, lut_cb, tg_target[p], tg_row_sw[pr], prev_min, k, pshift, sg, lane);
+  }
+  threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
   half t_best = half(INFINITY);
   uint t_arg = 0u;
@@ -275,8 +290,21 @@ inline void tf_exl3q_viterbi_ge4_impl(
   const float l_ov = (lane < SgCount) ? tg_sg_min[lane] : INFINITY;
   const uint l_oi = (lane < SgCount) ? tg_sg_arg[lane] : 0xFFFFFFFFu;
   const float g_best = simd_min(l_ov);
-  const uint anchor12 = simd_min((l_ov == g_best) ? l_oi : 0xFFFFFFFFu);
+  const uint s12_end = simd_min((l_ov == g_best) ? l_oi : 0xFFFFFFFFu);
   threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  if (tid == 0u) {
+    uint s12 = s12_end;
+    for (int step = 15; step >= 0; --step) {
+      const uint q = s12 >> k;
+      const uchar pb = pred_tile[ulong(step) * ulong(q_stride_bytes) + (s12 >> pshift)];
+      const uint u = (pshift == 1u) ? uint((pb >> ((s12 & 1u) << 2)) & 0xFu) : uint(pb);
+      s12 = (q | (u << (12u - k))) & 0xFFFu;
+    }
+    tg_sg_arg[0] = s12;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint anchor12 = tg_sg_arg[0];
 
   for (uint s12 = tid; s12 < 4096u; s12 += TgThreads) {
     tg_cost[tf_exl3q_cost_idx(s12)] = (s12 == anchor12) ? half(0.0h) : half(INFINITY);
@@ -285,9 +313,10 @@ inline void tf_exl3q_viterbi_ge4_impl(
 
   prev_min = 0.0f;
   for (uint p = 0u; p < 255u; ++p) {
+    const uint pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
     device uchar* pred_row = pred_tile + ulong(p) * ulong(q_stride_bytes);
     tf_exl3q_fast_dp_step_ge4<TgThreads, true, FixedK>(
-        tg_cost, tg_sg_min, pred_row, lut_cb, tg_target[p], tg_sqrt_w[p], prev_min, k, pshift, sg, lane);
+        tg_cost, tg_sg_min, pred_row, lut_cb, tg_target[p], tg_row_sw[pr], prev_min, k, pshift, sg, lane);
   }
 
   threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
@@ -306,7 +335,7 @@ inline void tf_exl3q_viterbi_ge4_impl(
         if (pc >= INFINITY) continue;
         const uint nh4 = u & 0xFu;
         const uint s16 = (nh4 << 12) | s12;
-        const float diff = (tg_target[255] - float(tf_exl3q_fast_value(ushort(s16), cb))) * tg_sqrt_w[255];
+        const float diff = (tg_target[255] - float(tf_exl3q_fast_value(ushort(s16), cb))) * tg_row_sw[15];
         const float total = fma(diff, diff, pc - prev_min);
         if (total < best_any_c) {
           best_any_c = total;

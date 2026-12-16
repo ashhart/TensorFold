@@ -1,4 +1,4 @@
-//! Format-transparent 128-row Hadamard-block actorder and Cholesky intra-tile diagonal row weights.
+//! Format-transparent 128-row Hadamard-block and 16-row tile-strip actorder + Cholesky intra-tile row weights.
 const std = @import("std");
 const builtin = @import("builtin");
 const params = @import("params.zig");
@@ -129,6 +129,126 @@ pub fn unpermuteTrellisBlocks(src: []const i16, dst: []i16, perm: []const usize,
     }
 }
 
+/// Computes 16-row tile-strip permutation sorted by ascending strip Hessian trace (highest trace quantized first).
+pub fn computeStripPerm(gpa: std.mem.Allocator, h_rot_f64: ?[]const f64, h_rot_f32: ?[]const f32, k: usize) ![]usize {
+    if (k == 0 or k % tile_dim != 0) return error.InvalidShape;
+    const kk = try std.math.mul(usize, k, k);
+    if (h_rot_f64) |h64| if (h64.len != kk) return error.InvalidShape;
+    if (h_rot_f32) |h32| if (h32.len != kk) return error.InvalidShape;
+    const ns = k / tile_dim;
+    const perm = try gpa.alloc(usize, ns);
+    errdefer gpa.free(perm);
+    const traces = try gpa.alloc(f64, ns);
+    defer gpa.free(traces);
+
+    for (0..ns) |s| {
+        perm[s] = s;
+        var sum: f64 = 0.0;
+        const r0 = s * tile_dim;
+        for (0..tile_dim) |dr| {
+            const r = r0 + dr;
+            const d: f64 = if (h_rot_f64) |h64| h64[r * k + r] else if (h_rot_f32) |h32| h32[r * k + r] else 1.0;
+            if (std.math.isFinite(d) and d > 0.0) sum += d;
+        }
+        traces[s] = sum;
+    }
+
+    const SortCtx = struct { tr: []const f64 };
+    std.mem.sort(usize, perm, SortCtx{ .tr = traces }, struct {
+        fn lessThan(c: SortCtx, a: usize, b: usize) bool {
+            if (c.tr[a] != c.tr[b]) return c.tr[a] < c.tr[b];
+            return a < b;
+        }
+    }.lessThan);
+    return perm;
+}
+
+/// Permutes symmetric [k, k] matrix by 16x16 tile strips: dst[16*i.., 16*j..] = src[16*perm[i].., 16*perm[j]..].
+pub fn permuteSymmetricStrips(comptime T: type, src: []const T, dst: []T, perm: []const usize, k: usize) void {
+    const ns = perm.len;
+    std.debug.assert(k == ns * tile_dim and src.len == k * k and dst.len == k * k);
+    const Ctx = struct { src: []const T, dst: []T, perm: []const usize, k: usize, ns: usize };
+    const nt = if (k >= 256) workerCount(ns) else 1;
+    runParallel(nt, Ctx{ .src = src, .dst = dst, .perm = perm, .k = k, .ns = ns }, struct {
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            var si: usize = tid;
+            while (si < c.ns) : (si += n_t) {
+                const sr0 = c.perm[si] * tile_dim;
+                const dr0 = si * tile_dim;
+                for (0..tile_dim) |dr| {
+                    const s_row = c.src[(sr0 + dr) * c.k ..];
+                    const d_row = c.dst[(dr0 + dr) * c.k ..];
+                    for (0..c.ns) |sj| {
+                        const sc0 = c.perm[sj] * tile_dim;
+                        const dc0 = sj * tile_dim;
+                        @memcpy(d_row[dc0 .. dc0 + tile_dim], s_row[sc0 .. sc0 + tile_dim]);
+                    }
+                }
+            }
+        }
+    }.run);
+}
+
+/// Permutes 16-row strips of row-major [k, n]: dst[16*i..] = src[16*perm[i]..].
+pub fn permuteRowStrips(comptime T: type, src: []const T, dst: []T, perm: []const usize, k: usize, n: usize) void {
+    const ns = perm.len;
+    std.debug.assert(k == ns * tile_dim and src.len == k * n and dst.len == k * n);
+    const strip_elems = tile_dim * n;
+    const Ctx = struct { src: []const T, dst: []T, perm: []const usize, ns: usize, se: usize };
+    const nt = if (k * n >= 262144) workerCount(ns) else 1;
+    runParallel(nt, Ctx{ .src = src, .dst = dst, .perm = perm, .ns = ns, .se = strip_elems }, struct {
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            const s0 = (tid * c.ns) / n_t;
+            const s1 = ((tid + 1) * c.ns) / n_t;
+            for (s0..s1) |si| {
+                const s_off = c.perm[si] * c.se;
+                const d_off = si * c.se;
+                @memcpy(c.dst[d_off .. d_off + c.se], c.src[s_off .. s_off + c.se]);
+            }
+        }
+    }.run);
+}
+
+/// Unpermutes 16-row strips of row-major [k, n]: dst[16*perm[i]..] = src[16*i..].
+pub fn unpermuteRowStrips(comptime T: type, src: []const T, dst: []T, perm: []const usize, k: usize, n: usize) void {
+    const ns = perm.len;
+    std.debug.assert(k == ns * tile_dim and src.len == k * n and dst.len == k * n);
+    const strip_elems = tile_dim * n;
+    const Ctx = struct { src: []const T, dst: []T, perm: []const usize, ns: usize, se: usize };
+    const nt = if (k * n >= 262144) workerCount(ns) else 1;
+    runParallel(nt, Ctx{ .src = src, .dst = dst, .perm = perm, .ns = ns, .se = strip_elems }, struct {
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            const s0 = (tid * c.ns) / n_t;
+            const s1 = ((tid + 1) * c.ns) / n_t;
+            for (s0..s1) |si| {
+                const s_off = si * c.se;
+                const d_off = c.perm[si] * c.se;
+                @memcpy(c.dst[d_off .. d_off + c.se], c.src[s_off .. s_off + c.se]);
+            }
+        }
+    }.run);
+}
+
+/// Unpermutes 16-row strips of EXL3 trellis tiles back to original strip positions.
+pub fn unpermuteTrellisStrips(src: []const i16, dst: []i16, perm: []const usize, tiles_n: usize, tile_words: usize) void {
+    const ns = perm.len;
+    const strip_words = tiles_n * tile_words;
+    std.debug.assert(src.len == ns * strip_words and dst.len == ns * strip_words);
+    const Ctx = struct { src: []const i16, dst: []i16, perm: []const usize, ns: usize, sw: usize };
+    const nt = if (src.len >= 262144) workerCount(ns) else 1;
+    runParallel(nt, Ctx{ .src = src, .dst = dst, .perm = perm, .ns = ns, .sw = strip_words }, struct {
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            const s0 = (tid * c.ns) / n_t;
+            const s1 = ((tid + 1) * c.ns) / n_t;
+            for (s0..s1) |si| {
+                const s_off = si * c.sw;
+                const d_off = c.perm[si] * c.sw;
+                @memcpy(c.dst[d_off .. d_off + c.sw], c.src[s_off .. s_off + c.sw]);
+            }
+        }
+    }.run);
+}
+
 /// Extracts per-row normalized intra-tile Hessian weights diag(R_bb^T R_bb) from upper Cholesky factor R.
 pub fn extractIntraTileWeights(comptime T: type, r_mat: []const T, out_weights: []f32, k: usize) void {
     std.debug.assert(k % tile_dim == 0 and r_mat.len >= k * k and out_weights.len >= k);
@@ -219,4 +339,79 @@ test "extractIntraTileWeights computes normalized diag(R_bb^T R_bb)" {
     extractIntraTileWeights(f32, &r_mat, &w, k);
     try std.testing.expectApproxEqAbs(@as(f32, 1.6), w[0], 1e-5);
     try std.testing.expectApproxEqAbs(@as(f32, 0.4), w[15], 1e-5);
+}
+
+test "strip_actorder moves high-energy strip 0 to last slot and round-trips H, rows, and trellis" {
+    const gpa = std.testing.allocator;
+    const k: usize = 256; // 16 strips across 2 Hadamard blocks
+    const n: usize = 128;
+    const ns: usize = k / tile_dim;
+    const h64 = try gpa.alloc(f64, k * k);
+    defer gpa.free(h64);
+    const h32 = try gpa.alloc(f32, k * k);
+    defer gpa.free(h32);
+    @memset(h64, 0.0);
+    // Make strip 0 inside block 0 the highest energy (trace = 16 * 50), strip 9 second (16 * 10),
+    // and remaining strips low (16 * 1.0 + 0.01 * s).
+    for (0..ns) |s| {
+        const val: f64 = if (s == 0) 50.0 else if (s == 9) 10.0 else 1.0 + 0.01 * @as(f64, @floatFromInt(s));
+        for (0..tile_dim) |dr| {
+            const r = s * tile_dim + dr;
+            h64[r * k + r] = val;
+        }
+    }
+    // Symmetric off-diagonal coupling between strip 0 and strip 9.
+    h64[3 * k + (9 * tile_dim + 5)] = 2.25;
+    h64[(9 * tile_dim + 5) * k + 3] = 2.25;
+    for (h32, h64) |*d, s| d.* = @floatCast(s);
+
+    const perm64 = try computeStripPerm(gpa, h64, null, k);
+    defer gpa.free(perm64);
+    const perm32 = try computeStripPerm(gpa, null, h32, k);
+    defer gpa.free(perm32);
+    try std.testing.expectEqualSlices(usize, perm64, perm32);
+    try std.testing.expect(isNonTrivialPerm(perm64));
+    // Highest-energy strip 0 inside block 0 must land at the very last strip (quantized first by backward LDLQ).
+    try std.testing.expectEqual(@as(usize, 0), perm64[ns - 1]);
+    try std.testing.expectEqual(@as(usize, 9), perm64[ns - 2]);
+
+    const hp = try gpa.alloc(f32, k * k);
+    defer gpa.free(hp);
+    permuteSymmetricStrips(f32, h32, hp, perm32, k);
+    const r_last = (ns - 1) * tile_dim + 3;
+    const r_prev = (ns - 2) * tile_dim + 5;
+    try std.testing.expectApproxEqAbs(@as(f32, 50.0), hp[r_last * k + r_last], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 10.0), hp[r_prev * k + r_prev], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.25), hp[r_last * k + r_prev], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.25), hp[r_prev * k + r_last], 1e-6);
+
+    const w = try gpa.alloc(f32, k * n);
+    defer gpa.free(w);
+    const wp = try gpa.alloc(f32, k * n);
+    defer gpa.free(wp);
+    const wr = try gpa.alloc(f32, k * n);
+    defer gpa.free(wr);
+    for (w, 0..) |*v, idx| v.* = @floatFromInt(idx);
+    permuteRowStrips(f32, w, wp, perm32, k, n);
+    // Strip (ns - 1) in wp must equal strip 0 in w.
+    try std.testing.expectEqualSlices(f32, w[0 .. tile_dim * n], wp[(ns - 1) * tile_dim * n .. ns * tile_dim * n]);
+    unpermuteRowStrips(f32, wp, wr, perm32, k, n);
+    try std.testing.expectEqualSlices(f32, w, wr);
+
+    // Trellis strip round-trip.
+    const tiles_n: usize = n / tile_dim;
+    const tile_words: usize = 32;
+    const strip_words = tiles_n * tile_words;
+    const trel_orig = try gpa.alloc(i16, ns * strip_words);
+    defer gpa.free(trel_orig);
+    const trel_perm = try gpa.alloc(i16, ns * strip_words);
+    defer gpa.free(trel_perm);
+    const trel_rec = try gpa.alloc(i16, ns * strip_words);
+    defer gpa.free(trel_rec);
+    for (trel_orig, 0..) |*v, idx| v.* = @intCast((idx * 17 + 3) % 30000);
+    for (0..ns) |si| {
+        @memcpy(trel_perm[si * strip_words ..][0..strip_words], trel_orig[perm32[si] * strip_words ..][0..strip_words]);
+    }
+    unpermuteTrellisStrips(trel_perm, trel_rec, perm32, tiles_n, tile_words);
+    try std.testing.expectEqualSlices(i16, trel_orig, trel_rec);
 }
