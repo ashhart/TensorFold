@@ -73,6 +73,8 @@ export function normalizePhone(raw: string | null | undefined): string {
   if (!s) return ''
   const hasPlus = s.startsWith('+')
   let digits = s.replace(/[^\d]/g, '')
+  // "+44 (0)20 ..." shows the national trunk 0 in brackets; it is never dialled after the country code.
+  if (hasPlus || digits.startsWith('00')) digits = s.replace(/\(\s*0\s*\)/g, '').replace(/[^\d]/g, '')
   if (!digits) return ''
   if (hasPlus) return `+${digits}`
   if (digits.startsWith('00')) {
