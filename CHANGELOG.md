@@ -4,11 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- sessions: keep failed-restore cleanup by logical identity and rollback/protect slot pool growth reservations (#9830, fixes #9826). Thanks to @Agent-Mirak.
+
 - tools: enforce guarded SSE JSON depth and input bounds in bench_prompt16_smallm_tokens (#9892)
 
 - tools: enforce atomic exclusive output and JSON depth guards in bench_trace_compare (#9890)
-
-
 
 - docs: put V=1.4.4 on its own line in README install snippet for release_version_test (#9889)
 
@@ -45,8 +45,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - bench: validate memory readings and bound telemetry JSON
 
 - tools/bench_burst_client: guard SSE/HTTP JSON depth, endpoints, uint32 tokens, and usage types
-
-
 
 - tools/bench_burst_test: guard SSE frame JSON depth, finite numbers, and fixture bounds
 
@@ -86,8 +84,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Reject invalid engine log probabilities
 
-
-
 - Keep corrupt comparison metadata from blocking cleanup
 
 - Validate cached copy file hashes before reuse
@@ -120,8 +116,6 @@ FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. 
 
 - native: add hardware-first bit-exact auto-serve defaults planner
 
-- sessions: keep failed-restore cleanup and slot growth within their owners (#9830)
-
 - tools/bench_prose: guard HTTP/SSE JSON depth, URLs, response shapes, and atomic output writes
 
 - web: bound JSON depth in engine discovery responses
@@ -131,8 +125,6 @@ FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. 
 - web: reject invalid empty preset field types
 
 - web: bound saved refusal JSON depth before schema recovery
-
-
 
 - cli: add tensorfold doctor diagnostic engine
 
@@ -168,10 +160,6 @@ Lanes preemption now guards against all-paused full-pool livelocks and counts on
 
 - web: refuse symlinked instance lock files
 
-
-
-
-
 - tools/bench_concurrent: guard prompt JSON depth, numeric spans, URLs, and atomic writes
 
 - web: skip release versions with oversized numeric components
@@ -201,8 +189,6 @@ Lanes preemption now guards against all-paused full-pool livelocks and counts on
 DeepSeek-V4.1 Metal SSD macro plans now enforce ceiling_bytes on every enabled plan.
 
 Server prompt checkpoint boundaries now avoid splitting multi-byte UTF-8 sequences across token boundaries.
-
-
 
 DeepSeek-V4.1: add opt-in 2-bit latent KV cache quantization (default off).
 
@@ -254,8 +240,6 @@ Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-past
 
 Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
 
-
-
 Desktop onboarding now highlights a hardware-matched quick-start model with direct download and setup.
 
 - web: reject non-finite and overflowing storage cleanup ages (#9733).
@@ -267,8 +251,6 @@ Desktop onboarding now highlights a hardware-matched quick-start model with dire
 - web: refuse HTTP work cancelled before it starts (#9730).
 
 - tools/draft_vocab_responses: guard JSON depth, float overflow, bucket types, and encoding (#9721).
-
-
 
 - fix: preserve string types in OMP YAML recipes (#9717).
 
