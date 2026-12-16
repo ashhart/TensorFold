@@ -34,7 +34,7 @@ const slot_prefix = "s.rel.slot_of";
 fn slotTable(a: std.mem.Allocator, p: *const plan.Plan, count: u32) ![]const u8 {
     const held = for (p.layers) |*l| switch (l.experts[0].form) {
         .mxfp4 => |m| if (m.count == count) break m.ids,
-        .exl3 => {},
+        .exl3, .tfq6 => {},
     } else return error.NoReleaseExperts;
     const t = try a.alloc(i32, count);
     for (t, 0..) |*v, id| v.* = if (id >= held.lo and id < held.lo + held.len) @intCast(id - held.lo) else -1;
