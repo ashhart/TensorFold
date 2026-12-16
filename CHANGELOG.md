@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- bench: validate tokenization metadata before building prompts
+
 - bench: validate run options and bound suite JSON nesting
 
 - tools: harden bench_timing error, token overflow, and piece payload guards
