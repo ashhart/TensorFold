@@ -5,9 +5,9 @@ const sources = @import("kernel_sources");
 const x3 = @import("exl3_projection.zig");
 
 /// Rows one launch carries at most.
-pub const max_rows: u32 = 4096;
+pub const max_rows = @import("exl3_moe_scratch.zig").max_rows;
 /// Router slots one plan orders.
-pub const max_slots: u32 = 24576;
+pub const max_slots = @import("exl3_moe_scratch.zig").max_slots;
 /// Experts a plan numbers.
 pub const max_experts: u32 = 512;
 /// The most 16- or 32-row tiles 24,576 slots over 512 experts can need.
@@ -115,8 +115,12 @@ fn descriptorsHalvesSupported(list: []const x3.ExpertDescriptor) bool {
     return true;
 }
 
-/// The routed call's shape: token rows, experts, picks, hidden K, expert width and SwiGLU clamp.
+/// Byte capacities supplied by the owner of the two scratch suballocations.
+pub const Scratch = @import("exl3_moe_scratch.zig").Capacity;
+
+/// The routed shape, scratch bounds and SwiGLU clamp.
 pub const Call = struct {
+    scratch: Scratch,
     rows: u32,
     experts: u32,
     picks: u32,
@@ -135,7 +139,7 @@ pub fn supports(c: Call) bool {
     return true;
 }
 
-/// True when every one of `count` descriptors names a width the six buckets decode; a short or odd view is refused.
+/// True when all `count` descriptors fit the six width buckets; short or odd views are refused.
 pub fn descriptorsSupported(desc: x3.View, count: u32) bool {
     if (count == 0 or count > max_experts) return false;
     const bytes = @as(usize, count) * @sizeOf(x3.ExpertDescriptor);
@@ -377,6 +381,17 @@ pub fn encodeProjection(
     encodeProjectionWithPlan(p, e, descriptors, picks, x, y, rows, experts_n, picks_n, k, n, x_stride, per_slot_x, tile_m, false);
 }
 
+/// Validate a launch against plan limits and its owner's scratch bounds before binding any GPU resources.
+pub fn checkLaunch(c: Call) !void {
+    if (c.rows == 0 or c.rows > max_rows or c.picks == 0 or c.picks > max_picks) return error.InvalidMoeRows;
+    const slots = c.rows * c.picks;
+    if (slots > max_slots) return error.InvalidMoeSlots;
+    if (c.hidden > max_k or c.width > max_k or c.hidden % 128 != 0 or c.width % 128 != 0) return error.InvalidMoeShape;
+    const tile_m = chooseTileM(slots, c.experts);
+    if (tile_m == 16 and slots > 12288) return error.InvalidMoeSlots;
+    try c.scratch.check(c);
+}
+
 /// One launch of at most max_rows rows; the caller guarantees its slot count fits the plan.
 pub fn encodeLaunch(
     p: *const Pipelines,
@@ -393,12 +408,9 @@ pub fn encodeLaunch(
     out: x3.View,
     c: Call,
 ) !void {
-    if (c.rows == 0 or c.rows > max_rows or c.picks == 0 or c.picks > max_picks) return error.InvalidMoeRows;
+    try checkLaunch(c);
     const slots = c.rows * c.picks;
-    if (slots > max_slots) return error.InvalidMoeSlots;
-    if (c.hidden > max_k or c.width > max_k or c.hidden % 128 != 0 or c.width % 128 != 0) return error.InvalidMoeShape;
     const tile_m = chooseTileM(slots, c.experts);
-    if (tile_m == 16 and slots > 12288) return error.InvalidMoeSlots;
     const up_off = @as(usize, slots) * c.width * 2;
     const act_bytes = try std.math.mul(usize, slots, @as(usize, c.width) * 2);
     const eout_bytes = try std.math.mul(usize, slots, @max(@as(usize, c.width) * 2, @as(usize, c.hidden)) * 2);
@@ -435,12 +447,7 @@ pub fn encodeMoE(
         _ = dispatches_moe_fallback.fetchAdd(1, .monotonic);
         return false;
     }
-    const act_cap = act.buffer.length() -| act.offset;
-    const eout_cap = eout.buffer.length() -| eout.offset;
-    const by_act: usize = act_cap / (@as(usize, c.picks) * c.width * 2);
-    const by_eout: usize = eout_cap / (@as(usize, c.picks) * @max(@as(usize, c.width) * 2, @as(usize, c.hidden)) * 2);
-    const cap_rows: u32 = @intCast(@min(@as(usize, max_rows), @min(by_act, by_eout)));
-    const step = @min(cap_rows, max_slots / c.picks);
+    const step = c.scratch.step(c);
     if (step == 0) return error.InvalidMoeSlots;
     var row: u32 = 0;
     while (row < c.rows) : (row += step) {
@@ -487,7 +494,7 @@ test "the MoE plan reserves six buckets and dispatches h5 at bucket 5 and rotati
 }
 
 test "the MoE tensor path takes the served shapes and refuses what the plan cannot hold" {
-    const base = Call{ .rows = 16, .experts = 384, .picks = 6, .hidden = 5120, .width = 2304, .limit = 10.0 };
+    const base = Call{ .scratch = .{ .act_bytes = 0, .eout_bytes = 0 }, .rows = 16, .experts = 384, .picks = 6, .hidden = 5120, .width = 2304, .limit = 10.0 };
     try std.testing.expect(supports(base));
     var c = base;
     c.rows = 15;
