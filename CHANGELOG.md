@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Infer update artifact architecture from its basename (#9208)
+
 - whatsapp: ingest text from disappearing-message chats (#9206)
 
 - web: escape every < in the JSON embedded in Bench reports (#9205)
