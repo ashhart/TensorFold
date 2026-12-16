@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- power: respawn keep-alive after an outside SIGTERM (#8923)
+
 - fix(mlx_tf): refuse roofline flags the warmup and decode timing cannot hold (#8911)
 
 
