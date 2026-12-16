@@ -19,11 +19,11 @@ fn build(b: *std.Build, opts: @import("options.zig").Cuda, version: ?std.Build.L
         return b.graph.cwdRelativePath(path);
     }
     const nvcc = opts.nvcc orelse return null;
-    const run = b.addSystemCommand(&.{ nvcc, "-fatbin", "-arch=sm_121", "-std=c++17", "-O3", "-Xcompiler=-fPIC", "--cudart=shared" });
+    const run = b.addSystemCommand(&.{ nvcc, "-fatbin", "-gencode=arch=compute_121a,code=sm_121a", "-std=c++17", "-O3", "-Xcompiler=-fPIC", "--cudart=shared" });
     if (guard) |g| run.step.dependOn(g);
     run.addFileInput(version.?);
     run.addFileArg(b.path("tools/clef2_cuda/clef_cuda.cu"));
-    for ([_][]const u8{ "common", "attention", "delta", "experts", "ple" }) |header|
+    for ([_][]const u8{ "common", "attention", "delta", "experts", "moe_mx8", "ple" }) |header|
         run.addFileInput(b.path(b.fmt("tools/clef2_cuda/{s}.cuh", .{header})));
     run.addArg("-o");
     return run.addOutputFileArg(name);

@@ -123,11 +123,12 @@ fn cudaServer(b: *std.Build, o: Options, build_options: *std.Build.Step.Options,
 fn installClefCuda(b: *std.Build, nvcc: ?[]const u8, version: ?std.Build.LazyPath, guard: ?*std.Build.Step, prebuilt: ?[]const u8) void {
     const name = "libclef_cuda.so";
     const library = if (nvcc) |tool| blk: {
-        const run = b.addSystemCommand(&.{ tool, "-arch=sm_121", "-std=c++17", "-O3", "-Xcompiler=-fPIC", "--shared", "--cudart=shared" });
+        // sm_121a: the fast tier's block-scaled tensor-core instructions are architecture-specific.
+        const run = b.addSystemCommand(&.{ tool, "-gencode=arch=compute_121a,code=sm_121a", "-std=c++17", "-O3", "-Xcompiler=-fPIC", "--shared", "--cudart=shared" });
         if (guard) |g| run.step.dependOn(g);
         run.addFileInput(version.?);
         run.addFileArg(b.path("tools/clef2_cuda/clef_cuda.cu"));
-        for ([_][]const u8{ "common", "attention", "delta", "experts", "ple" }) |header|
+        for ([_][]const u8{ "common", "attention", "delta", "experts", "moe_mx8", "ple" }) |header|
             run.addFileInput(b.path(b.fmt("tools/clef2_cuda/{s}.cuh", .{header})));
         run.addArgs(&.{ "-lcublas", "-o" });
         break :blk run.addOutputFileArg(name);
