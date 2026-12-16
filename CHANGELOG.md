@@ -10,10 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: ignore invalid discrete GPU memory telemetry
 
-- web: bound JSON depth in engine discovery responses
-
-- web: ignore invalid discrete GPU memory telemetry
-
 - web: reject invalid empty preset field types
 
 - web: bound saved refusal JSON depth before schema recovery
