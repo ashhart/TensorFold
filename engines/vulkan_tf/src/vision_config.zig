@@ -112,6 +112,7 @@ pub const VisionConfig = struct {
             if (std.math.cast(u32, getUsize(root, "eoi_token_index", out.vision_end_token_id))) |id| out.vision_end_token_id = id;
         }
 
+        if (!std.math.isFinite(out.layer_norm_eps) or out.layer_norm_eps < 0) return null;
         if (out.num_heads == 0 or out.patch_size == 0) return null;
         if (kind == .qwen35_vl) {
             if (out.spatial_merge_size == 0 or out.temporal_patch_size == 0 or out.num_position_embeddings == 0) return null;
@@ -249,4 +250,29 @@ test "the published Gemma-3-4b-it config parses to the pinned geometry" {
     try std.testing.expectEqual(@as(u32, 262144), cfg.image_token_id);
     try std.testing.expectEqual(@as(u32, 255999), cfg.vision_start_token_id);
     try std.testing.expectEqual(@as(u32, 256000), cfg.vision_end_token_id);
+}
+
+test "vision config refuses a negative or non-finite layer norm epsilon" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const Case = struct { eps: []const u8, accepted: bool };
+    const cases = [_]Case{
+        .{ .eps = "-1", .accepted = false },
+        .{ .eps = "-1e-6", .accepted = false },
+        .{ .eps = "1e300", .accepted = false },
+        .{ .eps = "-1e300", .accepted = false },
+        .{ .eps = "0", .accepted = true },
+        .{ .eps = "0.000001", .accepted = true },
+    };
+    for ([_][]const u8{ "qwen3_vl", "gemma3" }) |model_type| for (cases) |c| {
+        const fmt = "{{\"model_type\":\"{s}\",\"vision_config\":{{\"layer_norm_eps\":{s}}}}}";
+        const body = try std.fmt.allocPrint(a, fmt, .{ model_type, c.eps });
+        defer a.free(body);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expectEqual(c.accepted, (try VisionConfig.load(a, dir)) != null);
+    };
 }
