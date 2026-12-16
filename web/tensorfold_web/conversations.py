@@ -40,7 +40,9 @@ def validate_preset(body: object) -> dict:
         raise ValueError(f"a preset's name is 1 to {FOLDER_CHARS} characters, without a slash")
     if name.strip() in BUILT_IN_PRESETS:
         raise ValueError("that name is one of the built-in presets")
-    system = body.get("system") or ""
+    system = body.get("system", "")
+    if system is None:
+        system = ""
     if not isinstance(system, str) or len(system) > 20000:
         raise ValueError("system must be text of at most 20,000 characters")
     out: dict = {"name": name.strip(), "system": system}
@@ -54,7 +56,9 @@ def validate_preset(body: object) -> dict:
                                  f"to {high}, or null for the model's own")
             v = kind(v)
         out[field] = v
-    stop = body.get("stop") or []
+    stop = body.get("stop", [])
+    if stop is None:
+        stop = []
     if not isinstance(stop, list) or len(stop) > 4 or not all(isinstance(x, str) and 0 < len(x) <= 64 for x in stop):
         raise ValueError("stop is up to four texts of 1 to 64 characters")
     out["stop"] = stop
