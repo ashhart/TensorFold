@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: validate SSE chunk shapes, non-finite JSON, and
+
 - tools: guard TTFT sum overflow, strict scalar types, and deep
 
 - server/media_job_routes: answer /v1/images/jobs/cancel instead of crashing.
