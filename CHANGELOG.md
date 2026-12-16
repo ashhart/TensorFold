@@ -10,8 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - main: keep a Watch task running when only a notice is awaiting (#9703).
 
-- server: refuse non-finite logprobs before JSON serialization (#9636).
-
 - app: keep streamed events when a thread write is refused (#9702).
 
 - app: read only the selected account's cooldown in the route pill (#9701).
