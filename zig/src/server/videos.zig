@@ -106,10 +106,10 @@ const Opened = struct {
                 "video {d}: video dimensions are missing or exceed the pixel limit",
                 .{i + 1},
             ));
-        if (info.frames <= 0 or info.rate_num <= 0 or info.rate_den <= 0)
+        if (!timingOk(info.frames, info.rate_num, info.rate_den))
             return cx.refuse(try std.fmt.allocPrint(
                 cx.a,
-                "video {d}: the video's frame count or rate is missing",
+                "video {d}: the video's frame count or rate is missing or out of range",
                 .{i + 1},
             ));
         const length = @as(f64, @floatFromInt(info.frames)) * @as(f64, @floatFromInt(info.rate_den)) /
@@ -194,6 +194,17 @@ pub fn prepareEmbedding(
         if (media.explain) |words| if (words(e)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: {s}", .{ i + 1, w }));
         return mapPrepareError(cx, i, e);
     };
+}
+
+/// A count and rate every family's sampler can hold: the decoder and the samplers index frames in 32 bits.
+fn timingOk(frames: i64, rate_num: i64, rate_den: i64) bool {
+    return frames > 0 and frames <= std.math.maxInt(i32) and rate_num > 0 and rate_den > 0;
+}
+
+test "video timing: a frame count the container declares past 32 bits, or no count or rate, is refused" {
+    try std.testing.expect(timingOk(1, 30, 1) and timingOk(std.math.maxInt(i32), 30000, 1001));
+    try std.testing.expect(!timingOk(@as(i64, std.math.maxInt(i32)) + 1, 30, 1) and !timingOk(std.math.maxInt(i64), 1, 1));
+    try std.testing.expect(!timingOk(0, 30, 1) and !timingOk(-1, 30, 1) and !timingOk(10, 0, 1) and !timingOk(10, 30, 0));
 }
 
 test "video bytes: data URLs within the limits; URLs only with --vision-urls" {
