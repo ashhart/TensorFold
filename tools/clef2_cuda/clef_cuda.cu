@@ -125,7 +125,7 @@ struct Model {
             if(fold){pending=out;pending_bf16=bf16;pending_first=first;}
             else launch_inject(out,bf16,first);
         };
-        auto fold_mix=[&](const Weights& w,auto* out,B* inject_out,const std::string& prefix,bool first){
+        auto fold_mix=[&](const Weights& w,auto* out,B* inject_out,const std::string& prefix,bool first,bool gather=true){
             const bool fuse=fast&8;
             const int r0=first_row(), m=rows();
             float* hr=h+size_t(r0)*8192;
@@ -136,30 +136,33 @@ struct Model {
             else if(pending)mix(c,w,hr,o,io,m,prefix,first,static_cast<const float*>(pending),cr,pending_first,fuse);
             else mix<std::remove_pointer_t<decltype(out)>,B>(c,w,hr,o,io,m,prefix,first,nullptr,nullptr,false,fuse);
             pending=nullptr;
-            // Every rank needs every row of a block's input: the ranks all-gather their shards.
-            if(sharded)c.split.all_gather(out,size_t(shards.shard)*2048*sizeof(*out));
+            // Each rank needs a block's whole input: all-gather shards (token-split experts gather theirs quantized).
+            if(sharded && gather)c.split.all_gather(out,size_t(shards.shard)*2048*sizeof(*out));
         };
         for(int layer=0;layer<40;layer++){
             const Weights w{table,"layers."+std::to_string(layer)+"."};
             if(layer==1){
-                ple_detail::gather(w,ids,staging.data(),n);
-                CUDA_TRY(cudaMemcpy(x,staging.data(),n*4096,cudaMemcpyHostToDevice));
-                auto* change=c.alloc<float>(n*8192);
+                // Token split: PLE for own rows and the 9 before them its causal conv reads (each rank holds all h).
+                const int own=shards.on?shards.row:0, mine=shards.on?shards.rows:n, halo=std::min(9,own);
+                const int p0=own-halo, pn=mine+halo;
+                ple_detail::gather(w,ids,staging.data(),p0+pn,p0);
+                CUDA_TRY(cudaMemcpy(x,staging.data(),size_t(pn)*4096,cudaMemcpyHostToDevice));
+                auto* change=c.alloc<float>(size_t(pn)*8192);
                 // The PLE block reads h, so a pending inject lands first.
                 if(pending)launch_inject(pending,pending_bf16,pending_first);
                 pending=nullptr;
-                ple_detail::apply(c,w,h,x,change,n);
+                ple_detail::apply(c,w,h+size_t(p0)*8192,x,change,pn);
                 show(layer,"p",change,8192,true);
-                residual::add<<<n*32,256>>>(h,change);
+                residual::add<<<mine*32,256>>>(h+size_t(own)*8192,change+size_t(halo)*8192);
                 c.rewind(start);
                 sharded=shards.on;
             }
-            auto project=[&](const char* prefix,const char* name){
+            auto project=[&](const char* prefix,const char* name,bool gather=true){
                 if(layer==0){
                     fold_mix(w,x,coeff,prefix,true);
                     show(layer,name,x,2048,false);
                 }else if(fold){
-                    fold_mix(w,x,coeff,prefix,false);
+                    fold_mix(w,x,coeff,prefix,false,gather);
                 }else{
                     mix(c,w,h,mix32,coeff,n,prefix,false);
                     show(layer,name,mix32,2048,true);
@@ -167,14 +170,15 @@ struct Model {
                 }
                 c.rewind(start);
             };
-            project("attn_hyper_connection.","a");
-            if(layer%4==3)attention(c,w,x,b,n,fast&2,first_row(),rows());
+            // The token split's delta block gathers its input itself, alongside its own rows' projections.
+            project("attn_hyper_connection.","a",!(sharded && layer%4!=3 && (fast&4)));
+            if(layer%4==3)attention(c,w,x,b,n,fast&2,first_row(),rows(),sharded && (fast&2)?&shards:nullptr);
             else if(fast&4)delta_fused(c,w,x,b,n,first_row(),rows(),sharded?&shards:nullptr);
             else delta(c,w,x,b,n,first_row(),rows());
             c.rewind(start);
             show(layer,"b",b,2048,false);
             inject(b,true,layer==0);
-            project("mlp_hyper_connection.","m");
+            project("mlp_hyper_connection.","m",!(layer && (fast&1) && sharded));
             if(layer && (fast&1) && sharded){
                 // The token split's experts leave each rank its own rows' BF16 sum.
                 moe_mx8(c,w,mx8[layer],x,b,n,error,&shards);
@@ -190,7 +194,9 @@ struct Model {
                 inject(mix32,false,false);
                 show(layer,"out",h,8192,true);
             }else{
-                if(fast&1)moe_mx8(c,w,mx8[layer],x,b,n,error);
+                // The token split's layer 0: each rank's experts for every row, then an all-reduce of BF16 sums.
+                if((fast&1) && shards.on)moe_mx8(c,w,mx8[layer],x,b,n,error,&shards,true);
+                else if(fast&1)moe_mx8(c,w,mx8[layer],x,b,n,error);
                 else moe(c,w,x,b,n);
                 show(layer,"e",b,2048,false);
                 inject(b,true,true);

@@ -55,7 +55,7 @@ const entries = [_]Entry{
     .{ .name = "expert.inject_normalize_bf16", .symbol = "_ZN4clef13expert_detail16inject_normalizeI13__nv_bfloat16EEvPfPKT_PKS2_bS8_S3_PS2_iS8_S9_", .threads = 256, .regs = 96, .static = 1024 },
     .{ .name = "expert.inject_normalize_f32", .symbol = "_ZN4clef13expert_detail16inject_normalizeIfEEvPfPKT_PK13__nv_bfloat16bS8_S2_PS6_iS8_S9_", .threads = 256, .regs = 96, .static = 1024 },
     .{ .name = "mx8.quantize", .symbol = "_ZN4clef3mx88quantizeEPK13__nv_bfloat16PhS4_iibb", .threads = 256, .regs = 20 },
-    .{ .name = "mx8.plan", .symbol = "_ZN4clef3mx84planILi256EEEvPKiPiP4int4S4_iS4_", .threads = 256, .regs = 34, .static = 3072 },
+    .{ .name = "mx8.plan", .symbol = "_ZN4clef3mx84planILi256EEEvPKiPiP4int4S4_iS4_ii", .threads = 256, .regs = 34, .static = 3072 },
     .{ .name = "mx8.positions", .symbol = "_ZN4clef3mx89positionsEPKiS2_PiS3_S3_i", .threads = 256, .regs = 18 },
     .{ .name = "mx8.gemm", .symbol = "_ZN4clef3mx84gemmILb0ELi256ELb0EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 190 },
     .{ .name = "mx8.gemm_gated", .symbol = "_ZN4clef3mx84gemmILb1ELi256ELb0EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 190 },
