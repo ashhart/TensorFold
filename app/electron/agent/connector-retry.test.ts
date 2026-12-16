@@ -203,4 +203,21 @@ const fixedRandom = () => 0 // deterministic backoff (no jitter)
   ok('signal + original init are forwarded to the underlying fetch')
 }
 
+// ---- a throwing onRetry observer cannot stop recovery from a 503 or a dropped socket ----
+{
+  for (const first of [fakeResponse(503), Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })]) {
+    const f = scriptedFetch([first, fakeResponse(200)])
+    let observed = 0
+    const onRetry = () => { observed++; throw new Error('Synthetic observer failure') }
+    const res = await fetchWithRetry('https://x/api', {}, { fetchImpl: f, sleep: noWait, random: fixedRandom, onRetry })
+    assert.equal(res.status, 200, 'the retry still returns the recovered response')
+    assert.equal(f.calls.length, 2, 'exactly one retry after the observer threw')
+    assert.equal(observed, 1, 'the observer was still told about the retry')
+  }
+  const f = scriptedFetch([new TypeError('bad url')])
+  const onRetry = () => { throw new Error('Synthetic observer failure') }
+  await assert.rejects(() => fetchWithRetry('https://x/api', {}, { fetchImpl: f, sleep: noWait, onRetry }), /bad url/)
+  ok('a throwing onRetry observer does not abort transient-error recovery')
+}
+
 console.log(`\n${passed} checks passed.`)

@@ -88,6 +88,11 @@ async function cancelBody(res: any): Promise<void> {
   try { await res?.body?.cancel?.() } catch { /* best effort */ }
 }
 
+// onRetry is diagnostic only; a throwing observer must not turn a retryable failure into a hard error.
+function notifyRetry(onRetry: ConnectorRetryOptions['onRetry'], info: RetryInfo): void {
+  try { onRetry?.(info) } catch { return }
+}
+
 /**
  * `fetch` with transparent transient-error retry. Returns the final `Response` (success, a
  * non-retryable status, or the last failing response after exhausting attempts) so existing
@@ -122,7 +127,7 @@ export async function fetchWithRetry(
       const c = classifyApiError(err)
       if (!c.retryable || attempt >= maxAttempts || signal?.aborted) throw err
       const delayMs = jitteredBackoff(attempt, baseDelayMs, maxDelayMs, backoffOpts)
-      opts.onRetry?.({ attempt, delayMs, reason: c.reason })
+      notifyRetry(opts.onRetry, { attempt, delayMs, reason: c.reason })
       await sleep(delayMs, signal)
       continue
     }
@@ -138,7 +143,7 @@ export async function fetchWithRetry(
 
     await cancelBody(res)
     const delayMs = retryAfterMs != null ? retryAfterMs : jitteredBackoff(attempt, baseDelayMs, maxDelayMs, backoffOpts)
-    opts.onRetry?.({ attempt, delayMs, status: res.status, reason: `HTTP ${res.status}` })
+    notifyRetry(opts.onRetry, { attempt, delayMs, status: res.status, reason: `HTTP ${res.status}` })
     await sleep(delayMs, signal)
   }
 
