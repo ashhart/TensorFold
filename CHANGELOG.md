@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: validate full vision geometry and Gemma3 grid divisibility (#8844)
+
 
 
 - cluster-node: report a revision without config.json as not staged (#8819)
