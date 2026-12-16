@@ -85,7 +85,14 @@ fn namedOrHalf(l: *Loader, block: []const u8, suffix: []const u8, k: u32, n: u32
     const prefix = try std.fmt.bufPrint(&prefix_buf, "{s}.{s}", .{ block, suffix });
     var name_buf: [192]u8 = undefined;
     if (l.pack.has(try std.fmt.bufPrint(&name_buf, "{s}.trellis", .{prefix}))) return .{ .x3 = try group(l, prefix, k, n) };
-    if (l.pack.has(try std.fmt.bufPrint(&name_buf, "{s}.weight", .{prefix}))) return .{ .half = try l.half(block, suffix, k, n) };
+    if (l.pack.has(try std.fmt.bufPrint(&name_buf, "{s}.weight", .{prefix}))) {
+        for ([_][]const u8{ "suh", "svh", "su", "sv" }) |scale| {
+            if (l.pack.has(try std.fmt.bufPrint(&name_buf, "{s}.{s}", .{ prefix, scale })))
+                return error.UnsupportedDenseProjection;
+        }
+        if (l.pack.has(try std.fmt.bufPrint(&name_buf, "{s}.bias", .{prefix}))) return error.UnsupportedBias;
+        return .{ .half = try l.half(block, suffix, k, n) };
+    }
     return error.MissingTensor;
 }
 
