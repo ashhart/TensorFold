@@ -16,10 +16,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed MLX engine scratch buffer cleanup on allocation ownership append OOM.
 
-- Fixed desktop artifact preview race on rapid selection, close, or thread switches.
-
-
-
 - Fixed MLX engine vision RoPE table ownership order on sine allocation OOM.
 
 - Fixed Vulkan engine dense TFQ store publication ordering on OOM.
