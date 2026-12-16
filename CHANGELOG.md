@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- phone: refuse model taps on Login and Sign-in buttons.
+
 - persona: keep persona and profile cuts off a surrogate pair.
 
 - orchestration-journal: start a new line after a torn last line.
