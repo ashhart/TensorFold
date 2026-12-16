@@ -16,19 +16,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - core(tests): let ctime leave its tick in the same-size digest rewrite test.
 
-- tools/bench_cache_agents: guard History deltas, stream
-
-- tools/bench_agent_trace: guard URLs, JSON decoding, fixture
-
-- tools/bench_adaptive: guard receipt shapes, finite
-
 - tools: evidence_index keeps stdout JSON-only without --output
 
 - fix(google): show why a reviewed Google action failed
 
 
-
-- tools/bench_burst: guard typed comparisons, usage counters,
 
 - tools: bench_trace creates its output after the client
 
