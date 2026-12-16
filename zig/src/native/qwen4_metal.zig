@@ -28,6 +28,7 @@ const P = struct {
     a: std.mem.Allocator,
     commands: M.CommandSession,
     wants_vision: bool,
+    clef_decisions: bool,
     storage: B,
     pub fn open(a: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
         if (o.device != null and o.device.? != 0) return error.Qwen4Device;
@@ -35,6 +36,7 @@ const P = struct {
         errdefer a.destroy(p);
         p.a = a;
         p.wants_vision = o.vision != null;
+        p.clef_decisions = false;
         const device = try M.Device.init();
         errdefer device.deinit();
         const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", device.tensorUnits());
@@ -58,6 +60,7 @@ const P = struct {
     pub const decisionBytes = Clef.admission;
     pub fn attachDecision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype, uses_tfp6: bool) !void {
         try Clef.attach(a, io, dir, e, adapter, uses_tfp6, p.wants_vision);
+        p.clef_decisions = true;
     }
 
     pub fn room(p: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
@@ -99,7 +102,7 @@ const P = struct {
         return Vision.planBytes(a, io, dir, hidden, slots, vo, prob);
     }
     pub fn openVision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !*Vision {
-        return Vision.open(a, io, p.storage.device, p.storage.queue, dir, hidden, slots, vo, prob);
+        return Vision.open(a, io, p.storage.device, p.storage.queue, dir, hidden, slots, vo, prob, p.clef_decisions);
     }
     pub fn healthy(_: *const Self) bool {
         return true;
