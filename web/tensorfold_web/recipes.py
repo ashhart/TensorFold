@@ -315,6 +315,8 @@ def _stream_text(r: httpx.Response) -> tuple[str, list[str]]:
             msg = json.loads(data)
         except ValueError:
             continue
+        if not isinstance(msg, dict):                   # a keep-alive number or list is no event of the reply
+            continue
         for ch in msg.get("choices") or []:
             d = ch.get("delta") or {}
             text += (d.get("content") or "") + (d.get("reasoning_content") or d.get("reasoning") or "")
@@ -421,6 +423,8 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
         return _out(check, False, f"nothing answers: {exc}"[:200], t0)
     except ValueError as exc:
         return _out(check, False, f"not the expected JSON: {exc}"[:200], t0)
+    except (AttributeError, KeyError, IndexError, TypeError) as exc:     # a list or text where an object belongs
+        return _out(check, False, f"not the expected JSON: {type(exc).__name__}: {exc}"[:200], t0)
     return _out(check, False, "unknown check", t0)
 
 
