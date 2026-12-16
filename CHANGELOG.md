@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hardened `mlx_tf` and `vulkan_tf` HTTP servers to refuse non-`data:` chat image sources.
+
 - Prevented splitting multi-byte UTF-8 characters across SSE streaming chunks in `mlx_tf`.
 
 - Fixed shared-memory variance sum race in `vulkan_tf` vision LayerNorm.
