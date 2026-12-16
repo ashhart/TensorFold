@@ -1,10 +1,11 @@
-// MLX's one-row RMS norm (ops/embed_norm.metal and glm_glue.metal include it; sources.zig inlines it at load).
-inline void tf_rms_row(const device bfloat* src, const device bfloat* gain, device bfloat* dst, float eps, uint width,
-                       uint row, uint t, uint sg, uint lane, threadgroup float* sg_sums, threadgroup float* inv_rms) {
+// MLX's one-row RMS norm (ops/embed_norm.metal, glm_glue.metal and nemotron_glue.metal include it; sources.zig inlines it at load).
+inline void tf_rms_row_strided(const device bfloat* src, const device bfloat* gain, device bfloat* dst, float eps,
+                               uint width, uint x_stride, uint y_stride, uint w_stride,
+                               uint row, uint t, uint sg, uint lane, threadgroup float* sg_sums, threadgroup float* inv_rms) {
   const uint lo = 4 * t;
-  src += size_t(row) * width + lo;
-  dst += size_t(row) * width + lo;
-  gain += lo;
+  src += size_t(row) * x_stride + lo;
+  dst += size_t(row) * y_stride + lo;
+  gain += size_t(w_stride) * lo;
   const bool whole = lo + 4 <= width;
   float v[4];
   float sq = 0.0f;
@@ -30,9 +31,14 @@ inline void tf_rms_row(const device bfloat* src, const device bfloat* gain, devi
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (whole) {
-    for (int j = 0; j < 4; ++j) dst[j] = gain[j] * static_cast<bfloat>(v[j] * inv_rms[0]);
+    for (int j = 0; j < 4; ++j) dst[j] = gain[w_stride * j] * static_cast<bfloat>(v[j] * inv_rms[0]);
   } else {
     for (int j = 0; j < 4; ++j)
-      if (lo + j < width) dst[j] = gain[j] * static_cast<bfloat>(v[j] * inv_rms[0]);
+      if (lo + j < width) dst[j] = gain[w_stride * j] * static_cast<bfloat>(v[j] * inv_rms[0]);
   }
+}
+// Rows with unit strides (ops/embed_norm.metal's layout and GLM's heads=1 row).
+inline void tf_rms_row(const device bfloat* src, const device bfloat* gain, device bfloat* dst, float eps, uint width,
+                       uint row, uint t, uint sg, uint lane, threadgroup float* sg_sums, threadgroup float* inv_rms) {
+  tf_rms_row_strided(src, gain, dst, eps, width, width, width, 1, row, t, sg, lane, sg_sums, inv_rms);
 }
