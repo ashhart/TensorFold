@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/qwen27/record_oracle: guard /health HTTP parsing, token_ids, and atomic oracle writes (#9760).
+
 - tools/eval_hx_entu: guard HTTP URLs, JSON depth, error redaction, and atomic output writes (#9759).
 
 - tools/clef_serving: guard URLs, JSON depth, worker errors, judge bounds, and report writes (#9758).
