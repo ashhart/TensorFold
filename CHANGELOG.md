@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Lanes preemption now guards against all-paused full-pool livelocks and counts only committed work as progress.
+
 - tools/draft_vocab_responses: guard JSON depth, float overflow, bucket types, and encoding (#9721).
 
 
