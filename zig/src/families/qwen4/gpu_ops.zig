@@ -82,7 +82,7 @@ pub fn Ops(comptime G: type) type {
         pub fn project(o: *Self, matrix: Model.Matrix, x: Tensor) !Tensor {
             if (x.rows == 0 or x.width != matrix.params.k or x.kind != .bf16) return o.refuse(matrix, x);
             const y = try o.take(x.rows, @intCast(matrix.params.n));
-            const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
+            const most: usize = if (G.kind == .cuda and @hasField(G, "last_state_only") and o.gpu.last_state_only) x.rows else if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
             if (x.rows <= most) {
                 try o.gpu.project(matrix, x, y);
                 return y;
@@ -369,6 +369,11 @@ pub fn Ops(comptime G: type) type {
         pub fn delta(o: *Self, layer: usize, state: anytype, x: Tensor) !Tensor {
             return o.deltaAt(layer, layer, state, x);
         }
+        fn deltaOne(o: *Self, w: Model.Linear, state: anytype, slot: usize, input: Tensor, out: Tensor, sums: Tensor) !void {
+            if (comptime @hasDecl(G, "deltaWithScratch"))
+                return o.gpu.deltaWithScratch(o.scratch, w, state, slot, input, out, sums);
+            return o.gpu.delta(w, state, slot, input, out, sums);
+        }
         pub fn deltaAt(o: *Self, phys_layer: usize, state_slot: usize, state: anytype, x: Tensor) !Tensor {
             const w = switch (o.model.layers[phys_layer].mixer) {
                 .linear => |w| w,
@@ -386,11 +391,11 @@ pub fn Ops(comptime G: type) type {
                     var off: usize = 0;
                     for (segs) |seg| {
                         const n = seg.tokens.len;
-                        try o.gpu.delta(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
+                        try o.deltaOne(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
                         off += n;
                     }
                 }
-            } else try o.gpu.delta(w, state, state_slot, input, out, sums);
+            } else try o.deltaOne(w, state, state_slot, input, out, sums);
             try state.captured(state_slot);
             try o.note(phys_layer, "linear_attn", "gated", out);
             const y = try o.project(w.out, out);
