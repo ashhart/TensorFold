@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep the local default folder after a remote launch.
+
 - app: read identifiers with underscores as separate words.
 
 - tools: harden image_cache_turns SSE parsing, flags, and cache checks.
