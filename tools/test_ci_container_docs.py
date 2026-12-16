@@ -33,6 +33,26 @@ class ContainerDocsSecurityTests(unittest.TestCase):
                     f"container serve example publishes non-loopback port {port_arg!r}: {cmd}",
                 )
 
+    def test_dockerfile_pins_every_external_from_by_sha256_digest(self):
+        digest_re = re.compile(r"@sha256:[0-9a-f]{64}$")
+        stages = set()
+        found = 0
+        for line_no, raw in enumerate((ROOT / "Dockerfile").read_text().splitlines(), 1):
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            parts = stripped.split()
+            if parts[0].upper() != "FROM":
+                continue
+            found += 1
+            tokens = [tok for tok in parts[1:] if not tok.startswith("--")]
+            image = tokens[0]
+            if image not in stages:
+                self.assertRegex(image, digest_re, f"Dockerfile:{line_no} unpinned FROM {image}")
+            if len(tokens) >= 3 and tokens[1].upper() == "AS":
+                stages.add(tokens[2])
+        self.assertGreaterEqual(found, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
