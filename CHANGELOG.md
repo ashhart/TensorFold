@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed shared-row reciprocal overflow in Flash Next CUDA FP8 KV quantization (Refs #7688).
+
 - Hardened server speech-edit seed continuation, schema-aware regex nesting checks, and `--confidential` startup enforcement.
 
 - Validated Hy4-flash `engram_pad_id` against vocabulary and `u32` bounds before narrowing.
