@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
+
 - vulkan_tf: cap partial KV prefix match and prefer exact ties (#8742)
 
 
