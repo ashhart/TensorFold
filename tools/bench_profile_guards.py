@@ -180,10 +180,13 @@ def compare_rows(check: str, label: str, stable: list, candidate: list, verdict:
             if reason:
                 verdict.fail(check, f"{label}: {arm} {reason}")
                 bad = True
-    if bad or not stable:
+    if bad:
         return
     if len(stable) != len(candidate):
         verdict.fail(check, f"{label}: {len(stable)} stable replies against {len(candidate)} candidate replies")
+        return
+    if not stable:
+        verdict.fail(check, f"{label}: no replies to compare")
         return
     left = sorted(row.get(field) for row in stable)
     right = sorted(row.get(field) for row in candidate)
