@@ -95,9 +95,12 @@ pub const Pipelines = struct {
     narrow: [4][5]mtl.Pipeline,
     batched: [4]mtl.Pipeline,
     routed_narrow: mtl.Pipeline,
+    routed_narrow32: mtl.Pipeline,
     gateup_routes: mtl.Pipeline,
     moe_plan: mtl.Pipeline,
     moe_buckets: [6]mtl.Pipeline,
+    moe_multi_plan: mtl.Pipeline,
+    moe_multi_buckets: [5]mtl.Pipeline,
     moe128_buckets: [6]mtl.Pipeline,
     moe128_direct: mtl.Pipeline,
     sgmm_prefill_16: mtl.Pipeline,
@@ -144,13 +147,18 @@ pub const Pipelines = struct {
             "tf_exl3_fast_moe128_h6_r1", "tf_exl3_fast_moe128_h6_r4", "tf_exl3_fast_moe128_h5_r4",
             "tf_exl3_fast_moe128_h8_r4", "tf_exl3_fast_moe128_h4_r4", "tf_exl3_fast_moe128_other",
         };
+        const moe_multi_names = [5][:0]const u8{
+            "tf_exl3_fast_moe_multi_r1_32", "tf_exl3_fast_moe_multi_h6_r4",
+            "tf_exl3_fast_moe_multi_h5_r4", "tf_exl3_fast_moe_multi_h8_r4",
+            "tf_exl3_fast_moe_multi_other",
+        };
 
-        var loaded: [72]mtl.Pipeline = undefined;
+        var loaded: [80]mtl.Pipeline = undefined;
         var count: usize = 0;
         errdefer for (loaded[0..count]) |pipe| pipe.deinit();
 
         const one = struct {
-            fn f(dev: mtl.Device, l: mtl.Library, name: [:0]const u8, arr: *[72]mtl.Pipeline, n: *usize) !mtl.Pipeline {
+            fn f(dev: mtl.Device, l: mtl.Library, name: [:0]const u8, arr: *[80]mtl.Pipeline, n: *usize) !mtl.Pipeline {
                 const pipe = try mtl.Pipeline.init(dev, l, name, false);
                 arr[n.*] = pipe;
                 n.* += 1;
@@ -170,9 +178,12 @@ pub const Pipelines = struct {
         }
         for (0..4) |bi| p.batched[bi] = try one(device, lib, batched_names[bi], &loaded, &count);
         p.routed_narrow = try one(device, lib, "tf_exl3_fast_routed_narrow", &loaded, &count);
+        p.routed_narrow32 = try one(device, lib, "tf_exl3_fast_routed_narrow32", &loaded, &count);
         p.gateup_routes = try one(device, lib, "tf_exl3_fast_gateup_routes", &loaded, &count);
         p.moe_plan = try one(device, lib, "tf_exl3_fast_moe_plan", &loaded, &count);
         for (0..6) |bi| p.moe_buckets[bi] = try one(device, lib, moe_names[bi], &loaded, &count);
+        p.moe_multi_plan = try one(device, lib, "tf_exl3_fast_moe_multi_plan", &loaded, &count);
+        for (0..5) |bi| p.moe_multi_buckets[bi] = try one(device, lib, moe_multi_names[bi], &loaded, &count);
         for (0..6) |bi| p.moe128_buckets[bi] = try one(device, lib, moe128_names[bi], &loaded, &count);
         p.moe128_direct = try one(device, lib, "tf_exl3_fast_moe128_direct", &loaded, &count);
         p.sgmm_prefill_16 = try one(device, lib, "tf_exl3_sgmm_prefill_16", &loaded, &count);
@@ -199,9 +210,12 @@ pub const Pipelines = struct {
         }
         for (0..4) |bi| p.batched[bi].deinit();
         p.routed_narrow.deinit();
+        p.routed_narrow32.deinit();
         p.gateup_routes.deinit();
         p.moe_plan.deinit();
         for (0..6) |bi| p.moe_buckets[bi].deinit();
+        p.moe_multi_plan.deinit();
+        for (0..5) |bi| p.moe_multi_buckets[bi].deinit();
         for (0..6) |bi| p.moe128_buckets[bi].deinit();
         p.moe128_direct.deinit();
         p.sgmm_prefill_16.deinit();

@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const ex = @import("exl3_projection.zig");
 const fast = @import("exl3_fast.zig");
 const sup = @import("exl3_fast_test_support.zig");
+const sources = @import("kernel_sources");
 
 const MatrixFixture = sup.MatrixFixture;
 const makeInput = sup.makeInput;
@@ -316,4 +317,237 @@ test "pure Metal 3.2 fast_batched and sgmm_prefill (16/32/64 dense + grouped MoE
 test {
     _ = @import("exl3_fast_plan_test.zig");
     _ = @import("exl3_fast_prompt_pairs.zig");
+}
+
+test "pure Metal 3.2 routed_narrow32 matches routed_narrow bit-for-bit" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var p = try fast.Pipelines.load(device);
+    defer p.deinit();
+    const k: usize = 512;
+    const n: usize = 1024;
+    for ([_]u16{ 4, 5, 6, 8, 10, 12 }) |halves| {
+        for ([_]ex.format.Codebook{ .mul1, .mcg }) |book| {
+            if (halves == 5 and book == .mcg) continue;
+            for ([_]bool{ false, true }) |unaligned| {
+                const w = try MatrixFixture.init(device, k, n, halves, book, 0x4000 + halves + @as(u64, @intFromBool(unaligned)) * 7, unaligned, false);
+                defer w.deinit();
+                const descs = try device.buffer(@sizeOf(ex.ExpertDescriptor), mtl.ResourceOptions.shared);
+                defer descs.deinit();
+                descs.slice(ex.ExpertDescriptor, 1)[0] = try ex.descriptor(w.matrix);
+                const experts: ex.Experts = .{ .descriptors = .{ .buffer = descs }, .count = 1, .k = k, .n = n };
+                for (1..9) |rows| {
+                    const routes = try device.buffer(rows * 4, mtl.ResourceOptions.shared);
+                    defer routes.deinit();
+                    for (routes.slice(u32, rows)) |*v| v.* = 0;
+                    const x = try makeInput(device, rows, k);
+                    defer x.deinit();
+                    const scratch = try device.buffer(try fast.scratchBytes(k, n, rows, 1), mtl.ResourceOptions.shared);
+                    defer scratch.deinit();
+                    const r: ex.Rows = .{ .count = rows, .x_stride = k, .y_stride = n, .output = .f32, .routes = .{ .ids = .{ .buffer = routes } } };
+                    const off = try fast.sumsOffset(k, rows);
+                    var sums16: []u8 = undefined;
+                    var sums32: []u8 = undefined;
+                    {
+                        const cb = queue.commandBuffer();
+                        const e = cb.compute(.concurrent);
+                        ex.useMatrix(e, w.matrix);
+                        try fast.encode.encodeIndexed(&p, e, experts, .{ .buffer = x }, .{ .buffer = x }, .{ .buffer = scratch }, r, .{ .no_epilogue = true, .force_narrow16 = true });
+                        try complete(cb, e);
+                        sums16 = try std.testing.allocator.dupe(u8, scratch.contents()[off..][0 .. rows * n * 4]);
+                    }
+                    defer std.testing.allocator.free(sums16);
+                    {
+                        const cb = queue.commandBuffer();
+                        const e = cb.compute(.concurrent);
+                        ex.useMatrix(e, w.matrix);
+                        try fast.encode.encodeIndexed(&p, e, experts, .{ .buffer = x }, .{ .buffer = x }, .{ .buffer = scratch }, r, .{ .no_epilogue = true, .force_narrow32 = true });
+                        try complete(cb, e);
+                        sums32 = try std.testing.allocator.dupe(u8, scratch.contents()[off..][0 .. rows * n * 4]);
+                    }
+                    defer std.testing.allocator.free(sums32);
+                    if (!std.mem.eql(u8, sums16, sums32)) {
+                        std.debug.print("FAIL main H={d} book={s} unaligned={} rows={d}\n", .{ halves, @tagName(book), unaligned, rows });
+                        return error.MainMismatch;
+                    }
+                    try std.testing.expectEqualSlices(u8, sums16, sums32);
+                }
+            }
+        }
+    }
+    {
+        const w = try MatrixFixture.init(device, k, n, 6, .mul1, 0x5151, false, false);
+        defer w.deinit();
+        const descs = try device.buffer(@sizeOf(ex.ExpertDescriptor), mtl.ResourceOptions.shared);
+        defer descs.deinit();
+        descs.slice(ex.ExpertDescriptor, 1)[0] = try ex.descriptor(w.matrix);
+        const experts: ex.Experts = .{ .descriptors = .{ .buffer = descs }, .count = 1, .k = k, .n = n };
+        const routes = try device.buffer(8 * 4, mtl.ResourceOptions.shared);
+        defer routes.deinit();
+        for (routes.slice(u32, 8)) |*v| v.* = 0;
+        const x = try makeInput(device, 8, k);
+        defer x.deinit();
+        const scratch8 = try device.buffer(try fast.scratchBytes(k, n, 8, 1), mtl.ResourceOptions.shared);
+        defer scratch8.deinit();
+        const r8: ex.Rows = .{ .count = 8, .x_stride = k, .y_stride = n, .output = .f32, .routes = .{ .ids = .{ .buffer = routes } } };
+        {
+            const cb = queue.commandBuffer();
+            const e = cb.compute(.concurrent);
+            ex.useMatrix(e, w.matrix);
+            try fast.encode.encodeIndexed(&p, e, experts, .{ .buffer = x }, .{ .buffer = x }, .{ .buffer = scratch8 }, r8, .{ .no_epilogue = true, .force_narrow32 = true });
+            try complete(cb, e);
+        }
+        const off8 = try fast.sumsOffset(k, 8);
+        const sums8 = try std.testing.allocator.dupe(u8, scratch8.contents()[off8..][0 .. 8 * n * 4]);
+        defer std.testing.allocator.free(sums8);
+        for (0..8) |r| {
+            const scratch1 = try device.buffer(try fast.scratchBytes(k, n, 1, 1), mtl.ResourceOptions.shared);
+            defer scratch1.deinit();
+            const r1: ex.Rows = .{ .count = 1, .x_stride = k, .y_stride = n, .output = .f32, .routes = .{ .ids = .{ .buffer = routes, .offset = r * 4 } } };
+            {
+                const cb = queue.commandBuffer();
+                const e = cb.compute(.concurrent);
+                ex.useMatrix(e, w.matrix);
+                try fast.encode.encodeIndexed(&p, e, experts, .{ .buffer = x, .offset = r * k * 2 }, .{ .buffer = x, .offset = r * k * 2 }, .{ .buffer = scratch1 }, r1, .{ .no_epilogue = true, .force_narrow32 = true });
+                try complete(cb, e);
+            }
+            const off1 = try fast.sumsOffset(k, 1);
+            const sums1 = try std.testing.allocator.dupe(u8, scratch1.contents()[off1..][0 .. n * 4]);
+            defer std.testing.allocator.free(sums1);
+            if (!std.mem.eql(u8, sums1, sums8[r * n * 4 ..][0 .. n * 4])) {
+                std.debug.print("FAIL row invariance r={d}\n", .{r});
+                return error.RowInvarianceMismatch;
+            }
+            try std.testing.expectEqualSlices(u8, sums1, sums8[r * n * 4 ..][0 .. n * 4]);
+        }
+    }
+    {
+        const w = try MatrixFixture.init(device, k, n, 6, .mul1, 0x6161, false, false);
+        defer w.deinit();
+        var desc = try ex.descriptor(w.matrix);
+        desc.reserved = @intCast(n - 16);
+        const descs = try device.buffer(@sizeOf(ex.ExpertDescriptor), mtl.ResourceOptions.shared);
+        defer descs.deinit();
+        descs.slice(ex.ExpertDescriptor, 1)[0] = desc;
+        const experts: ex.Experts = .{ .descriptors = .{ .buffer = descs }, .count = 1, .k = k, .n = n };
+        const routes = try device.buffer(4 * 4, mtl.ResourceOptions.shared);
+        defer routes.deinit();
+        for (routes.slice(u32, 4)) |*v| v.* = 0;
+        const x = try makeInput(device, 4, k);
+        defer x.deinit();
+        const scratch = try device.buffer(try fast.scratchBytes(k, n, 4, 1), mtl.ResourceOptions.shared);
+        defer scratch.deinit();
+        const r: ex.Rows = .{ .count = 4, .x_stride = k, .y_stride = n, .output = .f32, .routes = .{ .ids = .{ .buffer = routes } } };
+        const off = try fast.sumsOffset(k, 4);
+        var sums16: []u8 = &.{};
+        defer std.testing.allocator.free(sums16);
+        var sums32: []u8 = &.{};
+        defer std.testing.allocator.free(sums32);
+        @memset(scratch.slice(u8, scratch.length()), 0);
+        {
+            const cb = queue.commandBuffer();
+            const e = cb.compute(.concurrent);
+            ex.useMatrix(e, w.matrix);
+            try fast.encode.encodeIndexed(&p, e, experts, .{ .buffer = x }, .{ .buffer = x }, .{ .buffer = scratch }, r, .{ .no_epilogue = true, .force_narrow16 = true });
+            try complete(cb, e);
+            sums16 = try std.testing.allocator.dupe(u8, scratch.contents()[off..][0 .. 4 * n * 4]);
+        }
+        @memset(scratch.slice(u8, scratch.length()), 0);
+        {
+            const cb = queue.commandBuffer();
+            const e = cb.compute(.concurrent);
+            ex.useMatrix(e, w.matrix);
+            try fast.encode.encodeIndexed(&p, e, experts, .{ .buffer = x }, .{ .buffer = x }, .{ .buffer = scratch }, r, .{ .no_epilogue = true, .force_narrow32 = true });
+            try complete(cb, e);
+            sums32 = try std.testing.allocator.dupe(u8, scratch.contents()[off..][0 .. 4 * n * 4]);
+        }
+        if (!std.mem.eql(u8, sums16, sums32)) {
+            std.debug.print("FAIL odd width H=6 reserved={d}\n", .{n - 16});
+            return error.OddWidthMismatch;
+        }
+        try std.testing.expectEqualSlices(u8, sums16, sums32);
+    }
+    std.debug.print("PASS routed_narrow32 vs routed_narrow: 0-ULP H=4,5,6,8,10,12 mul1/mcg aligned/unaligned rows=1..8\n", .{});
+}
+
+fn h5GeneralSource(a: std.mem.Allocator) ![]u8 {
+    const src = sources.core_exl3_fast;
+    const narrow_from = "if (desc.halves == 5u)  { tf_exl3_fast_routed_step<5, W>";
+    const narrow_to = "if (false)               { tf_exl3_fast_routed_step<5, W>";
+    const wide_from = "if (desc.halves == 5u)  { TF_R32_STEP(5) return; }";
+    const wide_to = "if (false)               { TF_R32_STEP(5) return; }";
+    const n1 = std.mem.replacementSize(u8, src, narrow_from, narrow_to);
+    const tmp = try a.alloc(u8, n1);
+    defer a.free(tmp);
+    if (std.mem.replace(u8, src, narrow_from, narrow_to, tmp) != 1) return error.H5SourceShape;
+    const n2 = std.mem.replacementSize(u8, tmp, wide_from, wide_to);
+    const out = try a.alloc(u8, n2);
+    if (std.mem.replace(u8, tmp, wide_from, wide_to, out) != 1) return error.H5SourceShape;
+    return out;
+}
+
+test "H5 routed narrow16 and narrow32 match the general fallback bit-for-bit" {
+    const a = std.testing.allocator;
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var special = try fast.Pipelines.load(device);
+    defer special.deinit();
+    const general_src = try h5GeneralSource(a);
+    defer a.free(general_src);
+    var general = try fast.Pipelines.loadSource(device, general_src, .{});
+    defer general.deinit();
+    const k: usize = 512;
+    const n: usize = 1024;
+    for ([_]bool{ false, true }) |unaligned| {
+        const w = try MatrixFixture.init(device, k, n, 5, .mul1, 0x5150 + @as(u64, @intFromBool(unaligned)), unaligned, false);
+        defer w.deinit();
+        const descs = try device.buffer(@sizeOf(ex.ExpertDescriptor), mtl.ResourceOptions.shared);
+        defer descs.deinit();
+        descs.slice(ex.ExpertDescriptor, 1)[0] = try ex.descriptor(w.matrix);
+        const experts: ex.Experts = .{ .descriptors = .{ .buffer = descs }, .count = 1, .k = k, .n = n };
+        for (1..9) |rows| {
+            const routes = try device.buffer(rows * 4, mtl.ResourceOptions.shared);
+            defer routes.deinit();
+            for (routes.slice(u32, rows)) |*v| v.* = 0;
+            const x = try makeInput(device, rows, k);
+            defer x.deinit();
+            const scratch = try device.buffer(try fast.scratchBytes(k, n, rows, 1), mtl.ResourceOptions.shared);
+            defer scratch.deinit();
+            const r: ex.Rows = .{ .count = rows, .x_stride = k, .y_stride = n, .output = .f32, .routes = .{ .ids = .{ .buffer = routes } } };
+            const off = try fast.sumsOffset(k, rows);
+            const bytes = rows * n * 4;
+            for ([_]bool{ false, true }) |wide| {
+                const opts: fast.encode.Options = if (wide)
+                    .{ .no_epilogue = true, .force_narrow32 = true }
+                else
+                    .{ .no_epilogue = true, .force_narrow16 = true };
+                var got: []u8 = undefined;
+                var want: []u8 = undefined;
+                {
+                    const cb = queue.commandBuffer();
+                    const e = cb.compute(.concurrent);
+                    ex.useMatrix(e, w.matrix);
+                    try fast.encode.encodeIndexed(&special, e, experts, .{ .buffer = x }, .{ .buffer = x }, .{ .buffer = scratch }, r, opts);
+                    try complete(cb, e);
+                    got = try a.dupe(u8, scratch.contents()[off..][0..bytes]);
+                }
+                defer a.free(got);
+                {
+                    const cb = queue.commandBuffer();
+                    const e = cb.compute(.concurrent);
+                    ex.useMatrix(e, w.matrix);
+                    try fast.encode.encodeIndexed(&general, e, experts, .{ .buffer = x }, .{ .buffer = x }, .{ .buffer = scratch }, r, opts);
+                    try complete(cb, e);
+                    want = try a.dupe(u8, scratch.contents()[off..][0..bytes]);
+                }
+                defer a.free(want);
+                try std.testing.expectEqualSlices(u8, want, got);
+            }
+        }
+    }
+    std.debug.print("PASS H5 general fallback vs narrow16/narrow32: 0-ULP rows=1..8 aligned/unaligned\n", .{});
 }
