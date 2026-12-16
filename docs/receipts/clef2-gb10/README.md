@@ -435,3 +435,55 @@ the session's fail-fast exit, so the split needs `TF_TP_FAILFAST` on (its defaul
 | 8192 | 3.7205 | 2.8375 | 2.9925 | 1.2849 | 1.4216 | 1.6136 | 1.31× | 1.24× | 0.90× | 0.80× |
 
 `clef_time.py --sweep` (96 records, 46,687 input tokens): 1 rank, exact 2.26; 2, exact 3.38; 4, exact 4.34; 1 rank, fast 5.49; 2, fast 6.56; 4, fast 6.99 decisions/s.
+
+## The fast tier split by tokens
+
+With the fast experts and `--tp 2|4`, the split now shards the per-token work by tokens (vLLM's EP + HC-SP layout);
+`TF_CLEF_FAST_EXACT_SPLIT=1` keeps the byte-identical split above.
+
+- From layer 1 on, rank r owns rows [r·s, r·s + s), s = ceil(n/N), of every per-token buffer. Hyper-connection
+  mixes, output projections, the shared expert and the injects run on the rank's own rows.
+- **Experts:** each rank scores and MXFP8-quantizes its own rows; one grouped all-gather brings every row's values,
+  scales and router logits (2,624 bytes a row). Each rank runs its experts, planned on the device over its own expert
+  range, for every row and reduces them into BF16 partial sums; a reduce-scatter returns each rank its own rows. Layer
+  0, before the rows shard, all-reduces the partial sums instead.
+- **Gated delta-net, by heads:** column bands of the in-projections (the rank's own rows first, while the other rows
+  arrive), the recurrence for the rank's heads, its slice of the output projection, then a reduce-scatter.
+- **Attention:** each rank projects only the queries its flash share reads (KV group and, at four ranks, query tiles)
+  and its heads' output columns, then the ranks reduce-scatter the sums.
+- **PLE:** each rank runs its own rows plus the nine-row convolution halo before them.
+
+It is not byte-identical to one rank: the expert partial sums add in another order and round once per rank, and
+cuBLAS picks its GEMM algorithm by row count, so a projection over a rank's rows can round differently from the same
+rows of the whole matrix. It is deterministic: the ordered reply hashes repeat run to run.
+
+### Checks
+
+- Every fast switch off: `clef_replay.py` matches all three ordered reply hashes at two and four ranks.
+- `TF_CLEF_FAST_EXACT_SPLIT=1`: two and four ranks give the one-rank fast tier's hashes.
+- Token split, `TF_CLEF_FAST_{EXPERTS,ATTENTION,DELTA,MIX}=1`, on the 246 questions:
+
+| | Picked the same option (of 246) | Drift mean / p95 / max | Flips (near-ties) | Base cases right / same |
+|---|---:|---|---|---:|
+| Two ranks vs llama.cpp BF16 | 240 | 0.024 / 0.078 / 0.158 | 6 (6) | 31/34, 34/34 |
+| Two ranks vs TF exact path | 241 | 0.024 / 0.099 / 0.190 | 5 (5) | 31/34, 34/34 |
+| Four ranks vs llama.cpp BF16 | 241 | 0.023 / 0.091 / 0.229 | 5 (5) | 31/34, 34/34 |
+| Four ranks vs TF exact path | 240 | 0.025 / 0.084 / 0.228 | 6 (6) | 31/34, 34/34 |
+
+In brackets: flips whose reference probability for its own pick is 0.35–0.65 (near-ties).
+
+- Against the pinned reference, mean KL original / holdout / fresh: Two ranks 0.0037 / 0.0036 / 0.0059; Four ranks 0.0028 / 0.0031 / 0.0067.
+
+### Matched runs
+
+`clef_time.py --reps 3`, the exact split (above) against the token split, `NCCL_PROTO=Simple`:
+
+| Input tokens | 2, exact split | 2, token split | 4, exact split | 4, token split | 2, exact split → 2, token split | 4, exact split → 4, token split |
+|---:|---:|---:|---:|---:|---:|---:|
+| 258 | 0.1150 | 0.1015 | 0.0991 | 0.0759 | 1.13× | 1.31× |
+| 1690 | 0.3471 | 0.2231 | 0.3814 | 0.1715 | 1.56× | 2.22× |
+| 2048 | 0.4017 | 0.2586 | 0.4559 | 0.1974 | 1.55× | 2.31× |
+| 2051 | 0.3955 | 0.2587 | 0.4549 | 0.1970 | 1.53× | 2.31× |
+| 8192 | 1.4216 | 0.8791 | 1.6136 | 0.6780 | 1.62× | 2.38× |
+
+`clef_time.py --sweep`: 2, exact split 6.56; 2, token split 8.11; 4, exact split 6.99; 4, token split 10.84 decisions/s.
