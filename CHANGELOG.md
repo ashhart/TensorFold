@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: Kokoro streaming does not time out while a chunk is playing (#8757)
+
 
 
 
