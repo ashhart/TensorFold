@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- observer hooks: keep emoji whole when a payload string is cut
+
 - matrix: keep emoji whole in message snippets and event
 
 - google: keep the event description when an update leaves it
