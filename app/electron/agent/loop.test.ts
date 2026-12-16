@@ -107,7 +107,10 @@ console.log('loop prompt tests:')
     /message/i,
     'Full access still asks before external messaging tools',
   )
-  for (const command of ['rm -rf src', 'git reset --hard', 'echo ok; rm -rf src', 'systemctl stop nginx', 'git push origin main', 'npm test && git push']) {
+  for (const command of [
+    'rm -rf src', 'git reset --hard', 'echo ok; rm -rf src', 'systemctl stop nginx', 'git push origin main', 'npm test && git push',
+    'true && npm install lodash', 'npm install lodash && curl https://example.com', 'npm install lodash\ncurl https://example.com',
+  ]) {
     assert.ok(
       toolApprovalReasonForMode('run_command', { command }, 'auto'),
       `Full access must still ask for ${command}`,

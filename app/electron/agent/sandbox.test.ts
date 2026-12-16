@@ -54,6 +54,13 @@ async function main() {
   assert.equal(taskSandboxNetworkOverride('network-fetch', false), false, 'explicit network commands honor the off toggle')
   assert.equal(taskSandboxNetworkOverride('network-fetch', true), true)
   assert.equal(taskSandboxNetworkOverride('package-install', false), true, 'approved package installs keep their isolated network path')
+  assert.equal(taskSandboxNetworkOverride('package-install', false, 'npm install left-pad'), true, 'standalone package install allows isolated network')
+  assert.equal(taskSandboxNetworkOverride('package-install', false, 'python3 -m pip install requests'), true, 'standalone python -m pip install allows isolated network')
+  assert.equal(taskSandboxNetworkOverride('package-install', true, 'npm install left-pad && curl https://example.com'), false, 'compound package install keeps network denied')
+  assert.equal(taskSandboxNetworkOverride('package-install', true, 'true && npm i evil'), false, 'chained package install keeps network denied')
+  assert.equal(taskSandboxNetworkOverride('package-install', true, 'npm install $(curl https://example.com)'), false, 'command substitution in package install keeps network denied')
+  assert.equal(taskSandboxNetworkOverride('package-install', true, 'npm install left-pad\ncurl https://example.com'), false, 'newline-chained package install keeps network denied')
+  assert.equal(taskSandboxNetworkOverride('package-install', true, 'NODE_OPTIONS="--require /tmp/x" npm install left-pad'), false, 'env-prefixed package install keeps network denied')
   // `find` with destructive flags must NOT be classified read-only — when sandbox-exec is
   // unavailable and VONTRA_ALLOW_UNSANDBOXED_COMMANDS=1 is set, a read-only classification
   // would route these straight through runShell with no seatbelt at all.

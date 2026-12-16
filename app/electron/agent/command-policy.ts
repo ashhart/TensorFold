@@ -482,6 +482,18 @@ function unrecognizedUnsandboxedCommand(command: string): boolean {
   return invocations.length === 0 || invocations.some(({ name }) => !LOCAL_ONLY_EXECUTABLES.has(name))
 }
 
+export function isStandalonePackageInstallCommand(command: string): boolean {
+  const normalized = String(command || '').trim()
+  if (!normalized) return false
+  if (shellPolicyTokens(normalized).some((token) => token.kind !== 'word')) return false
+  const invocations: CommandInvocation[] = []
+  normalizedCommandTokens(normalized, invocations)
+  if (invocations.length !== 1 || invocations[0].start !== 0) return false
+  const text = invocations[0].text ?? invocations[0].name
+  return /^(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|dlx|exec|create)\b/i.test(text)
+    || /^(?:pip|pip3|python3?\s+-m\s+pip)\s+install\b/i.test(text)
+}
+
 export function commandNetworkReason(command: string, failClosedUnsandboxed = false): string | null {
   const normalized = String(command || '').trim()
   if (!normalized) return null
