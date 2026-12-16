@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- visualize: leave null grid slots to the automatic layout (#9204)
+
 - Require observed reasoning for helpers that request it (#9203)
 
 - web: KL lower bound leaves room for Q's mass off P's list (#9202)
