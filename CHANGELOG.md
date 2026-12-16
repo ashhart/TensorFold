@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added Day-0 contract and parser foundation for FLUX.3 Klein and Qwen Image 2.1 text-to-image models.
+
 - Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
 
 - main: stop a run_each catch-up batch once it is cancelled (#8934)
