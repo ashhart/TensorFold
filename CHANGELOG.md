@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a Codex window just under its limit is not shown as exhausted (#8787)
+
 - app: attach a plain Dockerfile or Makefile as text (#8786)
 
 - settings: commit remote test results onto the newest draft (#8769)
