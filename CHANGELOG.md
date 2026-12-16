@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop OMP RPC client to immediately close when given an already-aborted signal and prevent late stdout from rearming its silence timer.
+
 - Fixed desktop workspace Git status parser to decode C-quoted paths.
 
 - Fixed desktop automation provider selection to resolve the default account consistently.
