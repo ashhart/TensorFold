@@ -146,6 +146,8 @@ pub fn scaleCeiling(block: usize) f32 {
 
 /// The one scale policy: 0 for an all-zero row, else amax / 127, refused outside `scale_floor`..`scaleCeiling`.
 pub fn rowScale(amax: f32, block: usize) CodecError!f32 {
+    const blk: u64 = block;
+    if (blk < min_block or blk > max_block or !std.math.isPowerOfTwo(block)) return error.InvalidBlockSize;
     if (!std.math.isFinite(amax) or amax < 0.0) return error.NonFiniteRow;
     if (amax == 0.0) return 0.0;
     const scale = amax / 127.0;
@@ -494,4 +496,13 @@ test "decode refuses stored scales the encoder could not have written" {
         std.mem.writeInt(u32, copy[at..][0..4], @bitCast(s), .little);
         try testing.expectError(error.InvalidScale, decode(testing.failing_allocator, copy));
     }
+}
+
+test "rowScale rejects invalid block sizes instead of bypassing the scale ceiling" {
+    try testing.expectError(error.InvalidBlockSize, rowScale(std.math.floatMax(f32), 0));
+    try testing.expectError(error.InvalidBlockSize, rowScale(0.0, 0));
+    try testing.expectError(error.InvalidBlockSize, rowScale(1.0, 8));
+    try testing.expectError(error.InvalidBlockSize, rowScale(1.0, 48));
+    try testing.expectError(error.InvalidBlockSize, rowScale(1.0, 65536));
+    try testing.expectEqual(@as(f32, 1.0), try rowScale(127.0, 256));
 }
