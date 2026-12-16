@@ -26,6 +26,8 @@ def _read_events(r: httpx.Response, it: living.Item) -> bool:
             payload = json.loads(data)
         except ValueError:
             continue
+        if not isinstance(payload, dict):
+            continue
         if kind == "learning" and payload.get("id") is not None and \
                 all(f["id"] != payload.get("id") for f in it.found):
             it.found.append({"id": payload.get("id"), "text": None, "outcome": "found"})   # never announced
