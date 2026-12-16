@@ -44,12 +44,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: the first thread journal append after a crash keeps its own line (#8761)
 
-- app: keep Orchestrator list edits made during a host test (#8753)
-
-- app: let an IME composition keep Escape inside a dialog (#8752)
-
-- app: stop Controller capture after its prompt is cancelled (#8751)
-
 - app: reject opaque-origin script URLs in the default Trusted Types policy (#8748)
 
 - Fixed desktop cluster applying preview transitions and state handling.
