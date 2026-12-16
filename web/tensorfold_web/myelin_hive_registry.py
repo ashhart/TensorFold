@@ -16,14 +16,35 @@ from fastapi.responses import JSONResponse
 
 from .myelin_hive import SCHEMA, normalize_backend, normalize_chip, pinned_keys, verify_pckg, vote_message
 
+_MAX_JSON_DEPTH = 128
+
 NOT_JSON = (400, {"ok": False, "error": "the body is not JSON"})
 
 
 async def _body(request: Request) -> dict[str, Any] | None:
     """The JSON object sent ({} for other JSON), or None for an empty body or one that is not JSON or not UTF-8."""
     try:
-        body = json.loads(await request.body())
-    except ValueError:
+        raw = await request.body()
+        text = raw.decode(json.detect_encoding(raw))
+        depth, quoted, escaped = 0, False, False
+        for char in text:
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "[{":
+                depth += 1
+                if depth > _MAX_JSON_DEPTH:
+                    return None
+            elif char in "]}":
+                depth -= 1
+        body = json.loads(text)
+    except (ValueError, RecursionError):
         return None
     return body if isinstance(body, dict) else {}
 
