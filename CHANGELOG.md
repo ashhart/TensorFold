@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: name an older open handoff as the room plan's next action (#9198)
+
 - artifacts: do not end a capped text prefix in a split character (#9197)
 
 - app: clear the strength error when the live value is re-entered (#9196)
