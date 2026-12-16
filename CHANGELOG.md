@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: fall back when git gives a file diff with no hunks (#9192)
+
 - app: base the 80-match tool note on the searched MCP tools (#9191)
 
 - vulkan_tf/model_init: refuse GDN and Mamba geometry the scan kernels ignore (#9186)
