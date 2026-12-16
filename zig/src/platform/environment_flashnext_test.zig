@@ -33,13 +33,13 @@ fn check(name: []const u8, raw: []const u8, valid: bool) !void {
     try t.expect(std.mem.endsWith(u8, why.?, e.rule(name).forms));
 }
 
-test "Flash Next strict env: the table holds all 69 settings: 47 switches, 12 integers, 3 reals, 7 structured" {
+test "Flash Next strict env: the table holds all 70 settings: 48 switches, 12 integers, 3 reals, 7 structured" {
     var counts: [4]usize = @splat(0);
     for (e.rules) |r| if (r.scope == .flashnext) {
         try t.expect(std.mem.startsWith(u8, r.name, "TF_FLASHNEXT_") or std.mem.startsWith(u8, r.name, "FZ_") or std.mem.eql(u8, r.name, "TENSORFOLD_CHECKPOINT_SHA256"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 47, 12, 3, 7 }, counts);
+    try t.expectEqual([4]usize{ 48, 12, 3, 7 }, counts);
 }
 
 test "Flash Next strict env: FACT_ROWS takes exactly 0, 64 or 128 and refuses any other row count by name" {
@@ -290,5 +290,21 @@ test "Flash Next strict env: parallel-V GDN refuses blank before device or check
         try t.expect(std.mem.startsWith(u8, why, name));
         try t.expect(std.mem.endsWith(u8, why, e.rule(name).forms));
         for (why) |byte| try t.expect(byte >= 0x20 and byte <= 0x7e);
+    }
+}
+
+test "Flash Next strict env: the MXFP8 lm_head flag refuses blank and words before device or checkpoint access" {
+    const name = "TF_FLASHNEXT_HEAD_MXFP8";
+    try t.expectEqual(@as(?u64, null), try e.parse(name, null));
+    try e.checkScope(.flashnext, Fixture{ .name = name });
+    for ([_][]const u8{ "0", "1" }) |raw| try check(name, raw, true);
+    for ([_][]const u8{ "", " ", "\t", " 1", "1 ", "2", "true", "mxfp8" }) |raw| {
+        const fixture: Fixture = .{ .name = name, .raw = raw };
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.flashnext, fixture));
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        const why = (try e.refusal(t.allocator, fixture, .{ .flashnext = true })).?;
+        defer t.allocator.free(why);
+        try t.expect(std.mem.startsWith(u8, why, name));
+        try t.expect(std.mem.endsWith(u8, why, e.rule(name).forms));
     }
 }
