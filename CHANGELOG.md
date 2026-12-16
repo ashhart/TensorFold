@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: local-providers: match OpenRouter by host, not by name suffix.
+
 - App: model-gateway: detect Vercel's gateway, not any "AI Gateway".
 
 - App: clear the preview error when a listed candidate is chosen.
