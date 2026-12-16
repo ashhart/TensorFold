@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5 CUDA: validate dense FITQ projection and embedding layouts in the dry-run host contract (Refs #7489).
+
 - app: split multi-file patch diffs only for unambiguous paths.
 
 - fix(vulkan_tf): keep split characters whole in streamed thought text.
