@@ -39,6 +39,7 @@ pub const Emitter = struct {
             ink2_phase: Ink2Phase = .idle,
             ink2_header: std.ArrayList(u8) = .empty,
             ink2_tool_buf: std.ArrayList(u8) = .empty,
+            think_pending: std.ArrayList(u8) = .empty,
             sse: std.ArrayList(u8) = .empty,
             hit_stop: bool = false,
 
@@ -50,6 +51,7 @@ pub const Emitter = struct {
                 s.tool_calls.deinit(s.a);
                 s.ink2_header.deinit(s.a);
                 s.ink2_tool_buf.deinit(s.a);
+                s.think_pending.deinit(s.a);
                 s.sse.deinit(s.a);
             }
 
@@ -168,6 +170,26 @@ pub const Emitter = struct {
                 return !s.hit_stop;
             }
 
+            // Streamed thought text holds a character split across tokens until it is whole, like content text.
+            fn writeThought(s: *@This(), piece: []const u8) void {
+                s.think_pending.appendSlice(s.a, piece) catch {
+                    s.think_pending.clearRetainingCapacity();
+                    s.hit_stop = true;
+                    return;
+                };
+                const text = s.think_pending.items;
+                const whole = wholeUtf8Len(text);
+                s.writeDeltaField("reasoning_content", text[0..whole]);
+                std.mem.copyForwards(u8, text[0 .. text.len - whole], text[whole..]);
+                s.think_pending.items.len = text.len - whole;
+            }
+
+            fn flushThought(s: *@This()) void {
+                if (s.think_pending.items.len == 0) return;
+                s.think_pending.clearRetainingCapacity();
+                if (!s.hit_stop) s.writeDeltaField("reasoning_content", "\xEF\xBF\xBD");
+            }
+
             fn finalizeToolCall(s: *@This()) void {
                 const tc = parseInkling2ToolPayload(s.a, s.tool_calls.items.len, s.ink2_header.items, s.ink2_tool_buf.items) catch return;
                 const idx = s.tool_calls.items.len;
@@ -182,6 +204,7 @@ pub const Emitter = struct {
             }
 
             fn onInk2Piece(s: *@This(), piece: []const u8) bool {
+                defer if (s.ink2_phase != .thinking) s.flushThought();
                 if (std.mem.eql(u8, piece, "<|content_model_end_sampling|>")) {
                     if (s.ink2_phase == .tool_json and s.ink2_tool_buf.items.len > 0) {
                         s.finalizeToolCall();
@@ -224,7 +247,7 @@ pub const Emitter = struct {
                     },
                     .thinking => {
                         if (s.stream) {
-                            s.writeDeltaField("reasoning_content", piece);
+                            s.writeThought(piece);
                             return !s.hit_stop;
                         }
                         s.full_reasoning.appendSlice(s.a, piece) catch return false;
@@ -247,6 +270,7 @@ pub const Emitter = struct {
             }
 
             pub fn flushRemainder(s: *@This()) void {
+                s.flushThought();
                 if (s.is_inkling2 and s.ink2_phase == .tool_json and s.ink2_tool_buf.items.len > 0) {
                     s.finalizeToolCall();
                     s.ink2_tool_buf.clearRetainingCapacity();
@@ -446,5 +470,54 @@ test "server emit: final flush replaces incomplete trailing UTF-8" {
         if (Local.shutdown(sv[0], 1) != 0) return error.ShutdownFailed;
         var buf: [64]u8 = undefined;
         try std.testing.expectEqual(@as(isize, 0), net.recvChunk(sv[1], &buf));
+    }
+}
+
+test "server emit: streamed thought text holds a character split across tokens until it is whole" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const Local = struct {
+        extern "c" fn socketpair(domain: c_int, kind: c_int, protocol: c_int, sv: *[2]c_int) c_int;
+        extern "c" fn shutdown(fd: c_int, how: c_int) c_int;
+    };
+    const head = "data: {\"id\":\"vulkan_tf\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0," ++
+        "\"delta\":{\"reasoning_content\":\"";
+    const tail = "\"},\"finish_reason\":null}]}\n\n";
+    const cases = [_]struct { pieces: []const []const u8, want: []const u8 }{
+        .{
+            .pieces = &.{ "<|message_model|>", "<|content_thinking|>", "a\xF0\x9F", "\x98\x80b\xE4", "<|end_message|>" },
+            .want = head ++ "a" ++ tail ++ head ++ "\xF0\x9F\x98\x80b" ++ tail ++ head ++ "\xEF\xBF\xBD" ++ tail,
+        },
+        .{ .pieces = &.{ "<|content_thinking|>", "\xE2\x82", "\xAC", "\xC3" }, .want = head ++ "\xE2\x82\xAC" ++ tail ++ head ++ "\xEF\xBF\xBD" ++ tail },
+    };
+    const a = std.testing.allocator;
+    for (cases) |c| {
+        var sv: [2]c_int = undefined;
+        if (Local.socketpair(1, 1, 0, &sv) != 0) return error.SocketPairFailed;
+        defer net.closeSock(sv[0]);
+        defer net.closeSock(sv[1]);
+        var s: Emitter.Context() = .{
+            .a = a,
+            .sock = sv[0],
+            .tok = undefined,
+            .model_name = "m",
+            .is_chat = true,
+            .is_inkling2 = true,
+            .stream = true,
+            .stops = .{},
+        };
+        defer s.deinit();
+        for (c.pieces) |p| try std.testing.expect(s.onInk2Piece(p));
+        s.flushRemainder();
+        if (Local.shutdown(sv[0], 1) != 0) return error.ShutdownFailed;
+        var wire: std.ArrayList(u8) = .empty;
+        defer wire.deinit(a);
+        var buf: [2048]u8 = undefined;
+        while (true) {
+            const n = net.recvChunk(sv[1], &buf);
+            if (n < 0) return error.ReceiveFailed;
+            if (n == 0) break;
+            try wire.appendSlice(a, buf[0..@intCast(n)]);
+        }
+        try std.testing.expectEqualStrings(c.want, wire.items);
     }
 }
