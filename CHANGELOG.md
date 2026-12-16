@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): validate rope_scaling numerics and clamp EOS slice bounds (#8792)
+
 - app: a refused update check no longer stays on "Checking" (#8791)
 
 - fix(vulkan_tf): preserve NaN payloads in image BF16 conversion (#8793)
