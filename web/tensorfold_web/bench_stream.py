@@ -12,6 +12,29 @@ import httpx
 
 from . import bench, httpread
 
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the supported depth")
+        elif char in "]}":
+            depth -= 1
+
 
 @dataclass
 class Reply:
@@ -60,6 +83,7 @@ def _stream(client: httpx.Client, url: str, headers: dict, body: dict, cancel: t
                 # Error bodies are limited to 4 KB and 10 seconds; cancellation must also release the run's gate.
                 text = httpread.error_text(r, cancel=cancel)
                 try:
+                    _check_json_depth(text)
                     msg = json.loads(text).get("error", {}).get("message") or text
                 except (ValueError, AttributeError):
                     msg = text
@@ -87,6 +111,7 @@ def _stream(client: httpx.Client, url: str, headers: dict, body: dict, cancel: t
                     if not data:
                         continue
                     try:
+                        _check_json_depth(data)
                         msg = json.loads(data)
                     except ValueError:
                         continue
