@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - vulkan_tf: decode percent escapes and localhost in file:// image URIs.
 
-- mlx_tf: decode percent escapes and localhost in file:// image URIs.
-
-- mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
-
 - electron: count learned suggestions in local memory records.
 
 - google: select the first account once its sign-in completes.
