@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: answer a Connect relay with a broken bracketed name with 400 (#9010)
 
-- web: answer a Myelin Hive body it cannot read with a refusal (#9009)
-
-- web: keep the digest of each load-sweep reply for Compare (#9008)
-
 - tools/bench_stream: handle compact SSE [DONE], null choices, and null error (#9037)
 
 - app: keep an automation pinned to a removed account as its own option (#9036)
