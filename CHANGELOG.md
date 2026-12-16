@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
+
 - app: wait for IME composition in the room prompt (#8803)
 
 - rooms: parking a room never revives its finished job (#8855)
