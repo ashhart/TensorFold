@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bulk_store: treat null error field in HTTP 200 body as success (#9014)
+
 - tools/bench_prose_loss: stabilize underflowing KL terms and align book split (#9013)
 
 - web: keep each fact and version to one row of the model card (#9012)
