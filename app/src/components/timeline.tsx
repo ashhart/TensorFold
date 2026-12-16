@@ -10,6 +10,7 @@ import { FileGlyph } from '../lib/fileicon'
 import { mdComponents } from '../lib/highlight'
 import { remarkBoundedMath } from './reading/math-markdown'
 import { RenderErrorBoundary } from './RenderErrorBoundary'
+import { formatApprovalSubjectForDisplay } from './ApprovalCard'
 import { useStore } from '../lib/store'
 import { reasoningDisplayState } from '../lib/activity-grouping'
 import { api } from '../lib/ipc'
@@ -299,7 +300,7 @@ export function ToolCard({ item, foldDiff, forceExpanded = false }: { item: Time
           ? <FileGlyph path={item.path} size={14} />
           : <Icon name={icon} size={14} className="shrink-0 text-ink-3" />}
         <span className={clsx('shrink-0 text-[13px]', item.state === 'error' ? 'text-danger' : 'text-ink-2')}>{item.title}</span>
-        <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink-3">{item.command || item.path}</code>
+        <code dir={item.command ? 'ltr' : 'auto'} className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink-3">{formatApprovalSubjectForDisplay(item.command || item.path || '')}</code>
         {shortToolMeta(item.meta) && <span className="shrink-0 font-mono text-[12px] text-ink-4">{shortToolMeta(item.meta)}</span>}
         <span className="flex w-4 shrink-0 items-center justify-center"><StateGlyph state={item.state} /></span>
         {hasBody && <Icon name={effectiveOpen ? 'chevronDown' : 'chevronRight'} size={13} className="shrink-0 text-ink-4 opacity-0 transition-opacity group-hover:opacity-100" />}
