@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext(cuda): batch TP=2 MTP rollbacks and coalesce multi-row sharded lm_head gather (Refs #7090) (#9941)
+
 - server: opt-in reasoning_effort auto lands thinking with a cue, then the close (#8827; fixes #7696)
 
 - server,core,qwen3_5: barrier-verified EOS warm prefix reuse and cold-cut-safe warm tuning (#9921)
