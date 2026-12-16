@@ -310,7 +310,9 @@ def supported(t: Target, text: str, fact: str) -> bool:
 _FIRST = re.compile(r"\b(I|my|me|mine|I'm|I've)\b", re.IGNORECASE)
 
 _QUESTION_TURNS = ((r"\bthe user's\b", "my"), (r"\bdoes the user\b", "do I"), (r"\bis the user\b", "am I"),
-                   (r"\bhas the user\b", "have I"), (r"\bwas the user\b", "was I"), (r"\bthe user\b", "me"))
+                   (r"\bhas the user\b", "have I"), (r"\bwas the user\b", "was I"),
+                   (r"\b(did|had|can|could|will|would|shall|should|may|might|must) the user\b", r"\1 I"),
+                   (r"\bthe user\b", "me"))
 
 def first_person(fact: str, question: str, text: str) -> tuple[str, str]:
 
