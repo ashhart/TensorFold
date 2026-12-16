@@ -103,6 +103,12 @@ def installed(repo_id: str, expected_bytes: int | None = None) -> bool:
         from . import pull
 
         snapshot = Path(snapshot_download(repo_id, local_files_only=True))
+        for pattern in ("*.safetensors.index.json", "*.bin.index.json"):
+            for index in snapshot.glob(pattern):
+                weight_map = json.loads(index.read_text()).get("weight_map")
+                if not isinstance(weight_map, dict) or not weight_map or not all(
+                        isinstance(shard, str) and (snapshot / shard).is_file() for shard in set(weight_map.values())):
+                    return False
         if expected_bytes:
             have = 0
             for f in snapshot.rglob("*"):
