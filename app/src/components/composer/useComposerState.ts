@@ -30,7 +30,8 @@ import { resolveSurfaceModel, settingsForSurfaceModelPick } from '../../lib/assi
 import { BUILTIN_CAPABILITIES, capabilityInstruction, capabilityToken, type BuiltInCapability } from '../../lib/capabilities'
 import { providerUsageSummary } from '../../lib/provider-usage'
 import { estimateComposerTokens, modelContextWindowTokens, providerLiveSteering, providerSupportsFastMode, type ContextUsageSummary } from '../../lib/provider-model-metadata'
-import { effectiveThreadCwd, effectiveThreadWorkspace } from '../../lib/thread-workspace'
+import { effectiveThreadCwd, effectiveThreadWorkspace, threadUsesLocalWorkspaceTools } from '../../lib/thread-workspace'
+import { projectedProjectHostId } from '../../lib/store/shared/proxy-state'
 import { terminalSessionKey } from '../../lib/terminal-sessions'
 import { loadRecentModels, pushRecentModel, type RecentModel } from '../../lib/recent-models'
 import { SteerQueueList, type Steer } from './SteerQueueList'
@@ -284,9 +285,12 @@ export function useComposerState({ mode, thread, seed }: ComposerProps) {
   const canConfigureFastMode = provider?.transport === 'codex-cli' && providerSupportsFastMode(provider, model)
   const workspace = mode === 'thread' && thread ? effectiveThreadWorkspace(thread, policyProject) : homeWorkspace
   const projectRoot = policyProject?.workspace?.kind === 'ssh' ? policyProject.workspace.path : (policyProject?.cwd || policyProject?.workspace?.path || '')
-  // /workspace belongs to the guest; host Git/file pickers must never resolve a
-  // coincidentally matching host directory for an isolated bot chat.
-  const workCwd = thread?.bot?.executionTarget === 'vm' ? '' : mode === 'thread' && thread ? effectiveThreadCwd(thread, policyProject) : (workspace?.kind === 'ssh' ? workspace.path : (cwd || homeWorkspace?.path || projectRoot || ''))
+  // Guest and Orchestrator paths belong to remote hosts; local Git/file pickers must not resolve them.
+  const localWorkspaceTools = mode === 'thread' && thread
+    ? threadUsesLocalWorkspaceTools(thread, policyProject)
+    : !(policyProject && projectedProjectHostId(policyProject))
+  const rawWorkCwd = thread?.bot?.executionTarget === 'vm' ? '' : mode === 'thread' && thread ? effectiveThreadCwd(thread, policyProject) : (workspace?.kind === 'ssh' ? workspace.path : (cwd || homeWorkspace?.path || projectRoot || ''))
+  const workCwd = localWorkspaceTools ? rawWorkCwd : ''
   const inputHistoryScope = useMemo<InputHistoryScope>(() => ({
     draft: { surface: mode === 'home' ? 'home' : 'chat', conversationId: thread?.id ?? null, hostId: effectiveHostId, incognito: thread?.incognito ?? incognito },
     projectId: activeProjectId, cwd: workCwd, providerId: provider?.id ?? null, accountId: providerAccountId ?? null,
@@ -301,7 +305,7 @@ export function useComposerState({ mode, thread, seed }: ComposerProps) {
   }), [text, attachments, quotes, thread?.apiMessages, contextWindowTokens, selectedModelSettings, engineContextTokens, contextThread, provider, model, contextPressureSnapshot?.generatedAt, thread?.updatedAt, thread?.status])
   const taskRequirements: ModelTaskRequirements = {
     images: attachments.some(attachment => attachment.kind === 'image' && !attachment.text),
-    tools: mode === 'thread' && thread?.kind === 'task' && !!workCwd && !!provider && !isExternalProvider(provider),
+    tools: mode === 'thread' && thread?.kind === 'task' && !!rawWorkCwd && !!provider && !isExternalProvider(provider),
     localOnly,
     ...(thread?.bot ? { privateContext: 'bot' as const } : thread?.phoneLocalOnly ? { privateContext: 'phone' as const } : thread?.googleLocalOnly ? { privateContext: 'google' as const } : thread?.incognito ? { privateContext: 'incognito' as const } : {}),
   }

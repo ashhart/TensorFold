@@ -9,7 +9,7 @@ import { workbenchPrReviewState } from '../../lib/workbench-verdict'
 import { buildThreadAgentTree, countThreadAgentNodes } from '../../lib/thread-agent-tree'
 import { ContextPreviewSection } from '../ContextPreview'
 import type { GitStatus, Thread } from '../../lib/types'
-import { effectiveThreadCwd, effectiveThreadWorkspace } from '../../lib/thread-workspace'
+import { effectiveThreadCwd, effectiveThreadWorkspace, threadUsesLocalWorkspaceTools } from '../../lib/thread-workspace'
 import { workingLine, deriveActivity, FileRow, estTokens, kfmt, labelize, PanelSection } from './primitives'
 import { RunContractSummary, SESSION_TINT } from './RunContractSummary'
 import { WorkbenchDoneGate } from './WorkbenchDoneGate'
@@ -40,6 +40,7 @@ export function ThreadDetails({ thread, git, onChanged }: { thread: Thread; git:
   // Chats get the slim panel (VST-036): Environment, Activity, contract, Turns (revert is
   // conversation-only for them), Hand off, and Notepad — no git/file sections.
   const isTask = thread.kind === 'task' && !!cwd
+  const localWorkspaceTools = threadUsesLocalWorkspaceTools(thread, project)
   const plan = thread.plan ?? []
   const done = plan.filter((p) => p.done).length
   const tokens = estTokens(thread)
@@ -109,7 +110,7 @@ export function ThreadDetails({ thread, git, onChanged }: { thread: Thread; git:
       <div className="mx-4 border-t border-line" />
       <ContextPreviewSection thread={thread} />
 
-      {isTask && (
+      {isTask && localWorkspaceTools && (
         <GitToolsSection thread={thread} cwd={cwd} workspace={workspace} remote={remote} git={git} onChanged={onChanged} />
       )}
 
