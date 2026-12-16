@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: enforce atomic exclusive output and JSON depth guards in bench_trace_compare (#9890)
+
 - web: harden storage metadata JSON depth and size guards (#9887)
 
 - web: harden history store JSON depth and corrupt-file recovery (#9886)
