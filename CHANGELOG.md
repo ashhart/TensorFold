@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: validate JSONC trailing commas after complete values (#9072)
+
 - app: preserve escaped line endings in highlighted strings (#9071)
 
 - app: keep settings changed while a Telegram poll runs (#9070)
