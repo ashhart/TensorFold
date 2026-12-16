@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/cuda_prefill_ledger: refuse --reps below 1 (#9619).
+
 - tools/bulk_openai: refuse bad HTTP bounds before creating the output (#9618).
 
 - electron: give plain-string sub-agent tasks the batch agent preset (#9617).
