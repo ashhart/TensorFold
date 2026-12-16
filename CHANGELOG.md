@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(app): preserve automatic context limits on partial settings saves.
+
 - Normalize whitespace before checking negated recall answers.
 
 - Include experiment tests in the generated test command.
