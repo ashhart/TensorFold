@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(web): match actual prompts in load comparisons.
+
 - fix(web): require complete load waves for total throughput.
 
 - fix(web): read timestamped Prometheus samples.
