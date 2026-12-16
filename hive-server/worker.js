@@ -7,6 +7,8 @@
 const SCHEMA = "myelin.pckg.v2";
 const VOTE_SCHEMA = "myelin.vote.v2";
 const MAX_SOURCE_BYTES = 128 * 1024;
+const MAX_GENOME_BODY_BYTES = 256 * 1024;
+const MAX_VOTE_BODY_BYTES = 16 * 1024;
 const GENOME_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const UNSIGNED = new Set(["signature", "hive"]);
 
@@ -47,7 +49,7 @@ function canonical(v) {
 }
 
 function signingMessage(p) {
-  const signed = {};
+  const signed = Object.create(null);
   for (const k of Object.keys(p)) if (!UNSIGNED.has(k)) signed[k] = p[k];
   return SCHEMA + "\n" + canonical(signed);
 }
@@ -75,7 +77,7 @@ async function verifyEd25519(pubkeyHex, msgText, sigHex) {
 }
 
 async function verifyPckg(p, pinned) {
-  if (!p || typeof p !== "object" || p.schema !== SCHEMA) return [false, "unsupported schema"];
+  if (!p || typeof p !== "object" || Array.isArray(p) || p.schema !== SCHEMA) return [false, "unsupported schema"];
   if (!GENOME_ID.test(String(p.genome_id || ""))) return [false, "invalid genome_id"];
   const pay = p.payload || {};
   const src = String(pay.source || "");
@@ -113,6 +115,19 @@ function json(data, status = 200) {
       "Access-Control-Allow-Headers": "Content-Type",
     },
   });
+}
+
+async function readJsonBody(request, maxBytes) {
+  const clen = Number(request.headers.get("content-length") || "0");
+  if (Number.isFinite(clen) && clen > maxBytes) return { tooLarge: true, data: null };
+  const buf = await request.arrayBuffer().catch(() => null);
+  if (!buf) return { tooLarge: false, data: null };
+  if (buf.byteLength > maxBytes) return { tooLarge: true, data: null };
+  try {
+    return { tooLarge: false, data: JSON.parse(new TextDecoder().decode(buf)) };
+  } catch {
+    return { tooLarge: false, data: null };
+  }
 }
 
 export default {
@@ -156,14 +171,18 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/v1/genomes") {
-      const pckg = await request.json().catch(() => null);
+      const parsed = await readJsonBody(request, MAX_GENOME_BODY_BYTES);
+      if (parsed.tooLarge) return json({ ok: false, error: "request body too large" }, 413);
+      const pckg = parsed.data;
       const [ok, why] = await verifyPckg(pckg, pinned);
       if (!ok) return json({ ok: false, error: why }, 400);
       const gid = String(pckg.genome_id);
       const existingRaw = await kv.get(`genome:${gid}`);
       if (existingRaw) {
         const existing = JSON.parse(existingRaw);
-        if (existing.signature !== pckg.signature) return json({ ok: false, error: "genome_id already published with other content" }, 409);
+        if (existing.signature !== pckg.signature || signingMessage(existing) !== signingMessage(pckg)) {
+          return json({ ok: false, error: "genome_id already published with other content" }, 409);
+        }
         return json({ ok: true, genome_id: gid, verifications: Number((existing.hive || {}).verifications || 1) });
       }
       const pub = String(pckg.publisher_pubkey).toLowerCase();
@@ -178,7 +197,9 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/v1/votes") {
-      const v = await request.json().catch(() => null);
+      const parsed = await readJsonBody(request, MAX_VOTE_BODY_BYTES);
+      if (parsed.tooLarge) return json({ ok: false, error: "request body too large" }, 413);
+      const v = parsed.data;
       if (!v || !v.genome_id || !v.voter_pubkey || !v.signature) return json({ ok: false, error: "missing vote fields" }, 400);
       const voter = String(v.voter_pubkey).toLowerCase();
       if (!pinned.has(voter)) return json({ ok: false, error: "voter key is not pinned on this registry" }, 403);
