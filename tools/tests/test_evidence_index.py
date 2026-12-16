@@ -139,6 +139,17 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(failed["l2_prefetch"], True)
         self.assertEqual(failed["add_norm"], False)
 
+    def test_optimization_ledger_backends_come_from_standalone_letters_once(self):
+        _write(self.root, "docs/optimization-ledger.md",
+               "q27 `qwen27` (M: Qwen3.8-27B and Qwen3.5-MoE), lfm2 `lfm2` (C: LFM2-VL, scores decisions),\n"
+               "dsv41 `deepseek_v41` (its own CUDA binary;\nM), lfm3 `lfm3` (X; C on [#1508])\n\n"
+               "| Optimization | q27 | lfm2 | dsv41 | lfm3 |\n|---|---|---|---|---|\n"
+               "| 12. Add + norm | done | done | yes | done |\n")
+        recs = ei.read_optimization_ledger(self.root)
+        self.assertEqual(sorted((r["family"], r["backend"]) for r in recs),
+                         [("deepseek_v41", "cuda"), ("deepseek_v41", "metal"), ("lfm2", "cuda"), ("lfm3", "cuda"),
+                          ("lfm3", "xpu"), ("qwen27", "metal")])
+
     def test_lfm3_ledger_row_is_served_speed(self):
         recs = ei.read_lfm3_ledger(self.root)
         self.assertEqual(len(recs), 1)
