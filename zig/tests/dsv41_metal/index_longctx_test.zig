@@ -414,3 +414,7 @@ test "dsv41 metal index longctx: isolated GPU timing old vs dynamic decode and s
         }
     }
 }
+
+test {
+    _ = @import("index_longctx_ext_test.zig");
+}
