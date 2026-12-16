@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: do not report removed collections when loading failed (#9194)
+
 - app: let the channel filter match channels as they are shown (#9193)
 
 - app: fall back when git gives a file diff with no hunks (#9192)
