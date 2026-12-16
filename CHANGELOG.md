@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cluster-node: report a revision without config.json as not staged (#8819)
+
+- app: web fetch decodes HTML entities once and keeps emoji (#8816)
+
 - app: event spine keeps its sequence after a purge and restart (#8815)
 
 - app: in-place sed, awk and find -fprint are not read-only commands (#8814)
