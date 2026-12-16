@@ -123,6 +123,8 @@ export function stripSpeechText(input: string): string {
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^[>\-*+]\s+/gm, '')
     .replace(/\|/g, ' ')
+    // An underscore inside a word is never emphasis: load_user is two spoken words, not "loaduser".
+    .replace(/(?<=[\p{L}\p{N}])_+(?=[\p{L}\p{N}])/gu, ' ')
     .replace(/[_*~#]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
