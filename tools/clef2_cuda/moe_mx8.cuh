@@ -407,6 +407,7 @@ inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* 
     c.linear(x, w("mlp.gate.weight"), logits, n, 256, 2048);
     ex::route<<<n, 32>>>(logits, ids, weights, counts);
     mx8::plan<mx8::ROUTED_BM><<<1, 256>>>(counts, offsets, tiles, ntiles, pairs, error);
+    // Rank 0 places the rows and broadcasts them: placement within an expert varies by run; all ranks must read alike.
     mx8::positions<<<(pairs + 255) / 256, 256>>>(ids, offsets, fill, position, token, pairs);
     auto* xq = c.alloc<uint8_t>(size_t(n) * 2048);
     auto* xs = c.alloc<uint8_t>(size_t(n) * 64);

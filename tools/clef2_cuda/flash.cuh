@@ -290,7 +290,7 @@ inline void launch(const B* q, const B* k, const B* v, const B* qg, const uint8_
 // Same signature and meaning as sdpa. Needs no scratch; 16-byte aligned q/k/v, 4-byte aligned qg/y.
 inline void flash(Ctx& c, const B* q, const B* k, const B* v, const B* qg, const uint8_t* mask,
                   B* y, int n) {
-    (void)c;
+    (void)c;  // needs no scratch; q/k/v 16-byte aligned, qg/y 4-byte aligned
     if (n <= 0 || n > 8192) throw std::runtime_error("Clef-2 flash attention supports 1 to 8192 tokens");
     flash_impl::launch<8, 32, false>(q, k, v, qg, mask, y, n);
 }

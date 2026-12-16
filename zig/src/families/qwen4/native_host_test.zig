@@ -112,7 +112,7 @@ const PV = struct {
     pub fn decisionBytes(_: std.mem.Allocator, _: std.Io, o: Api.Open, _: usize, _: bool) !u64 {
         return if (o.vision == null) 1 else 0;
     }
-    pub fn attachDecision(_: *Self, _: std.mem.Allocator, _: std.Io, _: []const u8, _: *Engine, _: anytype, _: bool) !void {
+    pub fn attachDecision(_: *Self, _: std.mem.Allocator, _: std.Io, _: anytype, _: *Engine, _: anytype, _: bool) !void {
         return error.IncompatibleClefPrecision;
     }
     pub fn openVision(_: *Self, _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: Api.VisionOpen, _: *@import("config.zig").Problem) !*Vision {

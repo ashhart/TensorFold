@@ -252,23 +252,28 @@ static __global__ void tile_mma(const B* left, const B* right, float* out, int n
     p[8 + N] = a3;
 }
 
+// Both KV groups, or only `group`: buffers are group-major, so the kernels run unchanged on its offset views and grid.
 inline void sdpa(Ctx& c, const B* q, const B* k, const B* v, const B* qg, const uint8_t* mask,
-                 B* y, int n) {
+                 B* y, int n, int group = -1) {
     int m = n * 8;
     float4* state = c.alloc<float4>(2*m);
     float* running = c.alloc<float>(2*m*256);
     float* tile = c.alloc<float>(2*m*256);
     float* scores = c.alloc<float>(2*m*128);
     B* probs = c.alloc<B>(2*m*128);
+    const int groups = group < 0 ? 2 : 1;
+    const size_t g = group < 0 ? 0 : group;
+    q += g*m*256; k += g*n*256; v += g*n*256; qg += g*4096; y += g*2048;  // its heads land in their own columns of y
+    state += g*m; running += g*m*256; tile += g*m*256; scores += g*m*128; probs += g*m*128;
     for (int start = 0; start < n; start += 128) {
         const int active = n - start;
-        tile_mma<true><<<dim3(active*2, 2), 128>>>(q, k, scores, n, start);
+        tile_mma<true><<<dim3(active*2, groups), 128>>>(q, k, scores, n, start);
         CUDA_TRY(cudaGetLastError());
-        softmax<<<active, 256>>>(scores, mask, probs, state, n, start);
+        softmax<<<active, groups*128>>>(scores, mask, probs, state, n, start);
         CUDA_TRY(cudaGetLastError());
-        tile_mma<false><<<dim3(active*4, 2), 128>>>(probs, v, tile, n, start);
+        tile_mma<false><<<dim3(active*4, groups), 128>>>(probs, v, tile, n, start);
         CUDA_TRY(cudaGetLastError());
-        combine<<<16*active, 256>>>(tile, state, running, qg, y, n, start);
+        combine<<<groups*8*active, 256>>>(tile, state, running, qg, y, n, start);
         CUDA_TRY(cudaGetLastError());
     }
 }
@@ -296,8 +301,18 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool 
     CUDA_TRY(cudaGetLastError());
     c.rewind(mark);
     B* y = c.alloc<B>(n * 4096);
-    if (fused) full_attn::flash(c, q, k, v, qg, mask, y, n);
-    else full_attn::sdpa(c, q, k, v, qg, mask, y, n);
+    if (c.split.on()) {
+        // Ranks 0 and 1 each attend with one KV group's eight heads (later ranks none), then all gather y's halves.
+        const int g = c.split.rank;
+        if (g < 2) full_attn::sdpa(c, q, k, v, qg, mask, y, n, g);
+        Block blocks[Split::max_world] = {};
+        for (int r = 0; r < 2; ++r) blocks[r] = {0, n, size_t(r) * 4096, 4096};
+        c.gather_blocks(y, 8192, blocks);
+    } else if (fused) {
+        full_attn::flash(c, q, k, v, qg, mask, y, n);
+    } else {
+        full_attn::sdpa(c, q, k, v, qg, mask, y, n);
+    }
     c.linear(y, w("self_attn.o_proj.weight"), out, n, 2048, 4096);
 }
 } // namespace clef
