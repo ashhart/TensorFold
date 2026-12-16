@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_profile_qualify: fail closed on JSON null receipt files (#9147)
+
 - tools/quality_receipt/qr_receipt: validate row ids, list fields, and unique paths (#9145)
 
 - tools/living_weights_v2/ledger: narrow flock BlockingIOError and verify lock file (#9143)
