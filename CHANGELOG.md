@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Require valid token evidence before claiming Recall parity.
+
 
 
 - tools: harden qwen27 pair_accept reply, health, and cold-cache checks.
