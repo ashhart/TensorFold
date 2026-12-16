@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep Hugging Face search cleared when a late search answers.
 
-- app: let a Google event cancellation be prepared again for guests.
-
-- app: keep the reason a draft approval was refused in the Assistant.
-
 - dsv41: test that a window's peers change neither its reply nor its row program (Refs #8506) (#9112)
 
 - telegram-remote: do not cut a long reply inside a surrogate pair.
