@@ -135,6 +135,7 @@ pub fn lane() cuda.qmmf.Lane {
     var l: cuda.qmmf.Lane = undefined;
     l.clusters = false; // partBytes reads the tile plan alone
     l.pdl = false;
+    l.thor = null;
     return l;
 }
 

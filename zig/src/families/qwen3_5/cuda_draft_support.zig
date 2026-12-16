@@ -33,6 +33,7 @@ pub const Ctx = struct {
     trace_snapshot: trace.Snapshot((engine.most_window + 1) * lanes.draft_tree.branch) = .{},
     // the stream's tokens draft_frame has read, and whether one lay outside its spans (then drafts take the whole head)
     scanned: usize = 0,
+    seen_outside: usize = 0,
     wide: bool = false,
 };
 pub fn fullHeadEnabled() bool {

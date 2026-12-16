@@ -1,4 +1,6 @@
 //! Draft arithmetic follows a row's role and the 1.1.0 recipe, independently of storage and verify capacity.
+const std = @import("std");
+
 pub const Role = enum { prompt, live, proposal };
 pub const dflash_projection_prompt_cutoff = 16;
 pub const mtp_projection_prompt_cutoff = 16;
@@ -9,8 +11,16 @@ pub fn prompt(role: Role, rows: usize, cutoff: usize) bool {
     return role == .prompt and rows > cutoff;
 }
 
+fn thorDraftPromptGemm(e: anytype, rows: usize) bool {
+    if (rows <= 32) return false;
+    if (!@hasField(@TypeOf(e.affine), "pdl") or !@hasField(@TypeOf(e.affine), "wide_verify")) return false;
+    if (e.affine.pdl or !e.affine.wide_verify) return false;
+    if (std.c.getenv("TF_THOR_DFLASH_PROMPT_GEMM")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return false;
+    return true;
+}
+
 pub fn affine(e: anytype, l: anytype, x: u64, xs: u64, out: u64, rows: usize, sums: bool, role: Role) !void {
-    if (prompt(role, rows, dflash_projection_prompt_cutoff)) return e.affine.prompt(e.stream, x, l, out, rows);
+    if (prompt(role, rows, dflash_projection_prompt_cutoff) or thorDraftPromptGemm(e, rows)) return e.affine.prompt(e.stream, x, l, out, rows);
     if (sums) try e.run(e.fns.sums, .{ rows, (l.k / 64 + 63) / 64, 1 }, .{ 64, 1, 1 }, .{ x, xs, @as(c_int, @intCast(l.k)), @as(u64, 0) });
     const tile = e.affine.verifyRows(); // verify keeps decode()'s chains a row: up to eight m16 tiles a weight panel on GB10
     var at: usize = 0;

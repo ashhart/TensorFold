@@ -5,9 +5,10 @@ const cuda = @import("cuda");
 const embed = @import("cuda_embed.zig");
 const hc = @import("cuda_hc.zig");
 const qmm = @import("cuda_qmm.zig");
+const shape = @import("cuda_shape.zig").shape;
 
-pub const nk: usize = 16;
-pub const nv: usize = 48;
+pub const nk: usize = shape.nk;
+pub const nv: usize = shape.nv;
 pub const dk: usize = 128;
 pub const dv: usize = 128;
 pub const taps: usize = 4;

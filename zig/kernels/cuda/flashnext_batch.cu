@@ -75,8 +75,10 @@ static __device__ __forceinline__ float conv_act(const __nv_bfloat16* __restrict
 // A layer's pending-row log: log_rows rows of k [NK, DK], v [NV, DV], decay and beta [NV, 2], fp32; ctl first | n << 16
 namespace fn_late {
 using namespace fn_gdn;
-static __device__ __forceinline__ const float* vs(const float* log, int log_rows) { return log + (size_t)log_rows * NK * DK; }
-static __device__ __forceinline__ const float* gbs(const float* log, int log_rows) { return vs(log, log_rows) + (size_t)log_rows * NV * DV; }
+template <int NK_ = NK, int NV_ = NV>
+static __device__ __forceinline__ const float* vs(const float* log, int log_rows) { return log + (size_t)log_rows * NK_ * DK; }
+template <int NK_ = NK, int NV_ = NV>
+static __device__ __forceinline__ const float* gbs(const float* log, int log_rows) { return vs<NK_, NV_>(log, log_rows) + (size_t)log_rows * NV_ * DV; }
 }  // namespace fn_late
 
 // Program (row, unit), 256 threads: key head u's normed q and k (u < NK), else a value head's v, decay g and beta.
@@ -156,9 +158,10 @@ static __device__ __forceinline__ void gdn_rows(
     const size_t sbase = (size_t)hv * DV * DK;
     float s[4][4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) s[j][i] = state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i];
+    for (int j = 0; j < 4; ++j) {
+        const float4 s4 = *reinterpret_cast<const float4*>(state_in + sbase + (size_t)(row0 + j) * DK + lane * 4);
+        s[j][0] = s4.x; s[j][1] = s4.y; s[j][2] = s4.z; s[j][3] = s4.w;
+    }
     float kk[4], qq[4], vv[4], g = 0.0f, beta = 0.0f;
     auto load = [&](int r, float (&k_)[4], float (&q_)[4], float (&v_)[4], float& g_, float& b_) {
         const float4 k4 = *reinterpret_cast<const float4*>(kn + ((size_t)r * NK + hk) * DK + lane * 4);
@@ -209,8 +212,8 @@ static __device__ __forceinline__ void gdn_rows(
     }
 #pragma unroll
     for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) state_out[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
+        *reinterpret_cast<float4*>(state_out + sbase + (size_t)(row0 + j) * DK + lane * 4) =
+            make_float4(s[j][0], s[j][1], s[j][2], s[j][3]);
 }
 
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows(
@@ -226,6 +229,7 @@ extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_to(
 }
 
 // A window's chain after its stream's pending rows: those first (state only), then its rows read out; fn_gdn_rows' sums
+template <int NK = fn_gdn::NK, int NV = fn_gdn::NV>
 static __device__ __forceinline__ void gdn_rows_late(
         const float* __restrict__ qn, const float* __restrict__ log, const unsigned* __restrict__ ctl, int log_rows,
         int store_above, float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
@@ -233,21 +237,22 @@ static __device__ __forceinline__ void gdn_rows_late(
     const int hv = blockIdx.x, hk = hv / (NV / NK), warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row0 = blockIdx.y * 16 + warp * 4;
     const size_t sbase = (size_t)hv * DV * DK;
-    const float* vl = fn_late::vs(log, log_rows);
-    const float* gl = fn_late::gbs(log, log_rows);
+    const float* vl = fn_late::vs<NK, NV>(log, log_rows);
+    const float* gl = fn_late::gbs<NK, NV>(log, log_rows);
     const unsigned first = *ctl & 0xffffu, np = *ctl >> 16;
     float s[4][4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) s[j][i] = state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i];
+    for (int j = 0; j < 4; ++j) {
+        const float4 s4 = *reinterpret_cast<const float4*>(state_in + sbase + (size_t)(row0 + j) * DK + lane * 4);
+        s[j][0] = s4.x; s[j][1] = s4.y; s[j][2] = s4.z; s[j][3] = s4.w;
+    }
     const unsigned total = np + (unsigned)rows;
     for (unsigned p = 0; p < total; ++p) {
         if (p == np && (int)np > store_above) {
 #pragma unroll
             for (int j = 0; j < 4; ++j)
-#pragma unroll
-                for (int i = 0; i < 4; ++i) state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
+                *reinterpret_cast<float4*>(state_in + sbase + (size_t)(row0 + j) * DK + lane * 4) =
+                    make_float4(s[j][0], s[j][1], s[j][2], s[j][3]);
         }
         const size_t lr = (first + p) % (unsigned)log_rows;
         const float4 k4 = *reinterpret_cast<const float4*>(log + (lr * NK + hk) * DK + lane * 4);
@@ -283,8 +288,8 @@ static __device__ __forceinline__ void gdn_rows_late(
     }
 #pragma unroll
     for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) state_out[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
+        *reinterpret_cast<float4*>(state_out + sbase + (size_t)(row0 + j) * DK + lane * 4) =
+            make_float4(s[j][0], s[j][1], s[j][2], s[j][3]);
 }
 
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_late(
@@ -316,6 +321,120 @@ extern "C" __global__ void fn_late_roll(const fn_roll::Jobs t, int keep) {
     for (int r = 0; r < j.taps; ++r) {
         const int src = r + keep;  // row src of [window (taps rows); the pass's rows]
         j.win[(long long)r * j.c + ch] = src < j.taps ? j.hist[(long long)src * j.c + ch] : j.rows[(long long)(src - j.taps) * j.stride + ch];
+    }
+}
+
+namespace fn_roll {
+struct BatchJob {
+    __nv_bfloat16* win;
+    const __nv_bfloat16* hist;
+    const __nv_bfloat16* rows;
+    long long stride;
+    int taps, c, keep, _pad;
+};
+}  // namespace fn_roll
+
+// Multi-lane batched rollback: 1 launch covers every rolled-back lane's DeltaNet conv windows and n-gram tail.
+extern "C" __global__ void __launch_bounds__(256) fn_late_roll_lanes(const fn_roll::BatchJob* __restrict__ jobs, int n_jobs) {
+    const int ji = blockIdx.y;
+    if (ji >= n_jobs) return;
+    const fn_roll::BatchJob& j = jobs[ji];
+    const int ch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ch >= j.c) return;
+    for (int r = 0; r < j.taps; ++r) {
+        const int src = r + j.keep;
+        j.win[(long long)r * j.c + ch] = src < j.taps ? j.hist[(long long)src * j.c + ch] : j.rows[(long long)(src - j.taps) * j.stride + ch];
+    }
+}
+
+// V16.5: uint4 (128-bit) vectorized multi-lane batched rollback (exact signature & bit-exact parity with fn_late_roll_lanes).
+extern "C" __global__ void __launch_bounds__(256) fn_late_roll_lanes_v165(const fn_roll::BatchJob* __restrict__ jobs, int n_jobs) {
+    const int ji = blockIdx.y;
+    if (ji >= n_jobs) return;
+    const fn_roll::BatchJob& j = jobs[ji];
+    const int g = blockIdx.x * blockDim.x + threadIdx.x;
+    const int c = j.c;
+    const int taps = j.taps;
+    if (c <= 0 || taps <= 0) return;
+
+    // Fast path: 16B-aligned bases and row/stride counts multiples of 8 bf16s (all DeltaNet conv & wide tail jobs).
+    const bool uniform_v4 =
+        (((reinterpret_cast<uintptr_t>(j.win) | reinterpret_cast<uintptr_t>(j.hist) | reinterpret_cast<uintptr_t>(j.rows)) & 15u) == 0u) &&
+        ((c & 7) == 0) && ((j.stride & 7) == 0);
+
+    if (uniform_v4) {
+        const int n_vec = c >> 3;
+        if (g >= n_vec) return;
+        if (taps <= 4) {
+            uint4 tmp[4];
+            #pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                if (r < taps) {
+                    const int src = r + j.keep;
+                    const __nv_bfloat16* sptr = (src < taps)
+                        ? (j.hist + static_cast<long long>(src) * c)
+                        : (j.rows + static_cast<long long>(src - taps) * j.stride);
+                    tmp[r] = reinterpret_cast<const uint4*>(sptr)[g];
+                }
+            }
+            #pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                if (r < taps) {
+                    reinterpret_cast<uint4*>(j.win + static_cast<long long>(r) * c)[g] = tmp[r];
+                }
+            }
+        } else {
+            for (int r = 0; r < taps; ++r) {
+                const int src = r + j.keep;
+                const __nv_bfloat16* sptr = (src < taps)
+                    ? (j.hist + static_cast<long long>(src) * c)
+                    : (j.rows + static_cast<long long>(src - taps) * j.stride);
+                reinterpret_cast<uint4*>(j.win + static_cast<long long>(r) * c)[g] =
+                    reinterpret_cast<const uint4*>(sptr)[g];
+            }
+        }
+        return;
+    }
+
+    // General alignment/tail path: per-row misaligned prefix + aligned uint4 interior + misaligned suffix (disjoint win/hist).
+    if (j.win != j.hist) {
+        for (int r = 0; r < taps; ++r) {
+            const int src = r + j.keep;
+            __nv_bfloat16* dptr = j.win + static_cast<long long>(r) * c;
+            const __nv_bfloat16* sptr = (src < taps)
+                ? (j.hist + static_cast<long long>(src) * c)
+                : (j.rows + static_cast<long long>(src - taps) * j.stride);
+            const uintptr_t da = reinterpret_cast<uintptr_t>(dptr);
+            const uintptr_t sa = reinterpret_cast<uintptr_t>(sptr);
+            const int pre = static_cast<int>(((16u - (da & 15u)) & 15u) >> 1);
+            if (((da & 15u) == (sa & 15u)) && ((da & 1u) == 0u) && (c >= pre + 8)) {
+                const int rem = c - pre;
+                const int n_vec = rem >> 3;
+                const int post_start = pre + (n_vec << 3);
+                const int post = c - post_start;
+                if (g < n_vec) {
+                    reinterpret_cast<uint4*>(dptr + pre)[g] = reinterpret_cast<const uint4*>(sptr + pre)[g];
+                } else if (g < n_vec + pre) {
+                    const int idx = g - n_vec;
+                    dptr[idx] = sptr[idx];
+                } else if (g < n_vec + pre + post) {
+                    const int idx = post_start + (g - n_vec - pre);
+                    dptr[idx] = sptr[idx];
+                }
+            } else if (g < c) {
+                dptr[g] = sptr[g];
+            }
+        }
+        return;
+    }
+
+    // In-place (win == hist) with non-uniform alignment: exact per-channel scalar fallback matching fn_late_roll_lanes.
+    if (g >= c) return;
+    for (int r = 0; r < taps; ++r) {
+        const int src = r + j.keep;
+        j.win[static_cast<long long>(r) * c + g] = (src < taps)
+            ? j.hist[static_cast<long long>(src) * c + g]
+            : j.rows[static_cast<long long>(src - taps) * j.stride + g];
     }
 }
 
@@ -587,3 +706,4 @@ extern "C" __global__ void fn_ep_picks(const int* __restrict__ picks, int* __res
 
 // The prompt GDN block in one kernel a value head (front, chain, gated norm; their bits), no fp32 rows through memory.
 #include "flashnext_gdn_fused.cuh"
+#include "flashnext_gdn_v32.cuh"

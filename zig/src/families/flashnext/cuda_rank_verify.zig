@@ -7,7 +7,7 @@ const mtp = @import("cuda_mtp.zig");
 const Session = @import("cuda_rank_engine.zig").Session;
 
 /// Windows a shared pass takes at most (a round's streams).
-pub const max_windows = 32;
+pub const max_windows = 64;
 /// The bytes a frame can hold: every window's header, then a shared pass's rows of ids.
 pub const max_bytes = 12 * max_windows + 4 * mtp.round_rows;
 

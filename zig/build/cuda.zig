@@ -299,7 +299,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
         .target = host,
         .optimize = .ReleaseSafe,
         .link_libc = true,
-        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core }, .{ .name = "flashnext_shape", .module = engines_build.flashnextShape80b(b, host, .ReleaseSafe) } },
     });
     const tfq3_host = b.createModule(.{
         .root_source_file = b.path("zig/cuda_tfq3_host.zig"),
@@ -544,6 +544,24 @@ fn flashnextChecks(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     const compare_run = b.addRunArtifact(b.addExecutable(.{ .name = "flashnext-compare", .root_module = compare_check }));
     if (embed_model != null and embed_kernels != null and prompt_ids != null) compare_run.addArgs(&.{ embed_model.?, embed_kernels.?, prompt_ids.? });
     b.step("flashnext-compare", "Our Flash Next glue against a captured set: every prompt row's scores, perplexity, greedy replies").dependOn(&compare_run.step);
+    // installed, TEST-ONLY (not in the serving path): teacher-forced reply scores on the served prompt engine (G-B gate)
+    const score_check = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_score_main.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    score_check.addImport("cuda", cuda);
+    score_check.addImport("flashnext", flashnext);
+    const score_install = b.addInstallArtifact(b.addExecutable(.{ .name = "flashnext-score", .root_module = score_check }), .{});
+    b.step("flashnext-score", "TEST-ONLY: teacher-forced reply scores on the served Flash Next prompt engine").dependOn(&score_install.step);
+    const score35_check = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_score_main.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    score35_check.addImport("cuda", cuda);
+    score35_check.addImport("flashnext", engines_build.flashnext35bModule(b, target, optimize, cuda, core, lanes, qwen_vision, api));
+    const score35_install = b.addInstallArtifact(b.addExecutable(.{ .name = "flashnext-score-35b", .root_module = score35_check }), .{});
+    b.step("flashnext-score-35b", "TEST-ONLY: teacher-forced reply scores on the Qwen4-35B-A3B Flash Next prompt engine").dependOn(&score35_install.step);
+    const vision_yard = b.createModule(.{ .root_source_file = b.path("zig/src/vision/thor_vision_yardstick.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    vision_yard.addImport("cuda", cuda);
+    vision_yard.addImport("core", core);
+    vision_yard.addImport("lanes", lanes);
+    vision_yard.addImport("qwen_vision", qwen_vision);
+    const vision_yard_install = b.addInstallArtifact(b.addExecutable(.{ .name = "thor-vision-yardstick", .root_module = vision_yard }), .{});
+    b.step("thor-vision-yardstick", "Standalone Qwen-VL vision tower yardstick + golden accuracy checker").dependOn(&vision_yard_install.step);
     // not installed: the native block selection against Triton's lists (capture_sparse.sh's fixtures)
     const select_check = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_select_main.zig"), .target = target, .optimize = optimize, .link_libc = true });
     select_check.addImport("cuda", cuda);

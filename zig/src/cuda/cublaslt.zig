@@ -20,7 +20,7 @@ pub const Heuristic = extern struct {
     reserved: [4]c_int,
 };
 
-pub const DataType = enum(c_int) { f32 = 0, f16 = 2, bf16 = 14 };
+pub const DataType = enum(c_int) { f32 = 0, f16 = 2, bf16 = 14, e4m3 = 28 };
 pub const compute_32f: c_int = 68;
 pub const Op = enum(c_int) { n = 0, t = 1 };
 pub const Order = enum(c_int) { col = 0, row = 1 };
@@ -29,6 +29,12 @@ pub const desc_transa: c_int = 3;
 pub const desc_transb: c_int = 4;
 pub const desc_epilogue: c_int = 7;
 pub const desc_bias_pointer: c_int = 8;
+pub const desc_a_scale_pointer: c_int = 17;
+pub const desc_b_scale_pointer: c_int = 18;
+pub const desc_bias_data_type: c_int = 26;
+pub const desc_a_scale_mode: c_int = 31;
+pub const desc_b_scale_mode: c_int = 32;
+pub const scale_vec32_ue8m0: c_int = 2;
 pub const layout_order: c_int = 1;
 pub const layout_batch_count: c_int = 5;
 pub const layout_batch_stride: c_int = 6;
@@ -41,8 +47,8 @@ pub const layout_cols: c_int = 3;
 pub const algo_config_splitk: c_int = 2;
 pub const algo_config_reduction: c_int = 3;
 
-/// What D gets after the product: nothing, or a bias over its columns added in f32 before D's one rounding.
-pub const Epilogue = enum(u32) { none = 1, bias = 4 };
+/// What D gets after the product: nothing, a bias, or fused tanh-GELU + bias in f32 before D's one rounding.
+pub const Epilogue = enum(u32) { none = 1, bias = 4, gelu_bias = 36 };
 
 pub const Error = platform.optional_libraries.Failure || error{ LibraryUnavailable, MissingSymbol, CublasFailed, NoAlgorithm, Invalid };
 

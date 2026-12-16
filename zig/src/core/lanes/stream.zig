@@ -100,6 +100,12 @@ pub const Held = struct {
     parents: ?[]i32 = null,
 };
 
+/// Raw compressed JPEG or decoded RGB frame(s) deferred to GPU hardware decode + fused resize/patchify.
+pub const RawImage = union(enum) {
+    jpeg: struct { bytes: []const u8, width: u32, height: u32 },
+    rgb: struct { frame0: []const u8, frame1: ?[]const u8 = null, width: u32, height: u32, stride: usize },
+};
+
 /// One image of a prompt: tower input (patches [gh * gw, width]) for the `tokens` placeholder rows from `at`.
 pub const Image = struct {
     pixels: []const f32,
@@ -110,6 +116,8 @@ pub const Image = struct {
     /// Visible pixel height and width before padding, for towers with content-normalized positions.
     content_size: ?[2]u32 = null,
     hash: u64 = 0, // core/picture/identity.zig's: the bytes and the grid, as the prompt cache's key names the image
+    /// Optional raw payload for GPU-accelerated decode/resize/patchify (when non-null, `pixels` may be empty).
+    raw: ?RawImage = null,
 };
 
 /// One audio clip of a prompt: 16 kHz mono samples for the `tokens` placeholder rows from `at`; `hash` keys the cache.

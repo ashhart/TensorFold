@@ -1,16 +1,27 @@
 //! Exact output-column projections: gather BF16 heads, compute full dot products, then gather FP32 outputs.
 const wt = @import("cuda_prompt_wt.zig");
 const ops = @import("cuda_batch_ops.zig");
+const zs = @import("cuda_zero_slice.zig");
+const thor_pass = @import("cuda_thor_pass.zig");
 const Layer = @import("cuda_prompt_load.zig").Layer;
 
 const dims = wt.dims;
 const out_sk = wt.out_sk;
 
-/// Write full FP32 output rows into part without adding partial products across ranks.
+/// Write full FP32 (or lossless 1-rank prompt BF16) output rows into part without adding partial products across ranks.
 pub fn out(self: anytype, x: u64, xs: u64, lw: *const Layer) !usize {
     const s = self.s;
     const n = self.rows;
-    const cut = lw.dense_cut orelse return self.lane(x, xs, lw.out, s.dummy, s.part, n, out_sk);
+    thor_pass.setPartBf16(self, false);
+    const cut = lw.dense_cut orelse {
+        if (thor_pass.wantsPartBf16(self, lw, n)) {
+            if (try zs.laneBf16(self.k, self.stream, self.s, self.zero_slices, x, lw.out, s.part, n, out_sk)) |one| {
+                thor_pass.setPartBf16(self, true);
+                return one;
+            }
+        }
+        return self.lane(x, xs, lw.out, s.dummy, s.part, n, out_sk);
+    };
     const native = lw.out.native orelse return error.UnexpectedTensor;
     const c = self.m.collective orelse return error.TensorParallelUnavailable;
     if (n == 0 or n > s.cap or !lw.heads.eql(.half) or cut.width() != dims / 2 or

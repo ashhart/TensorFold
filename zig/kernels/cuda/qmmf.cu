@@ -7,6 +7,7 @@
 #include <cuda_runtime.h>
 
 #include "common/qmm_frag.cuh"
+#include "common/rht4.cuh"
 
 namespace tf_qmmf {
 
@@ -22,6 +23,16 @@ __device__ __forceinline__ uint32_t fp8pair(uint32_t w) {
     uint32_t r;
     asm("fma.rn.bf16x2 %0, %1, %2, %3;\n" : "=r"(r) : "r"(t), "r"(0x7B807B80u), "r"(0x80008000u));
     return r;
+}
+
+__device__ __forceinline__ void fp8pairs(uint32_t word, uint32_t& b0, uint32_t& b1) {
+#if defined(__CUDA_ARCH_SPECIFIC__) && __CUDA_ARCH_SPECIFIC__ >= 1100
+    asm("{\n\t.reg .b16 lo, hi;\n\tmov.b32 {lo, hi}, %2;\n\tcvt.rn.bf16x2.e4m3x2 %0, lo;\n\tcvt.rn.bf16x2.e4m3x2 %1, hi;\n\t}\n"
+        : "=r"(b0), "=r"(b1) : "r"(word));
+#else
+    b0 = fp8pair(word & 0xFFFFu);
+    b1 = fp8pair(word >> 16);
+#endif
 }
 
 // UE8M0 has no zero encoding: byte 0 is 2^-127, byte 255 is NaN.
@@ -99,7 +110,8 @@ __device__ __forceinline__ void qmmf_many_body(const __nv_bfloat16* x, ManyParts
     void* out = selected->out;
     float* part = nullptr;
     const float scale = selected->scale;
-    const int N = selected->n, npad = selected->npad;
+    const int N = selected->n;
+    [[maybe_unused]] const int npad = selected->npad;
 #define TF_QMMF_GROUPED
 #include "qmmf_body.cuh"
 #undef TF_QMMF_GROUPED
@@ -131,6 +143,21 @@ TF_SHARED_DOWN(tf_qmmf_shared16, 16, 64)
 TF_SHARED_DOWN(tf_qmmf_shared32, 32, 64)
 TF_SHARED_DOWN(tf_qmmf_shared64, 64, 64)
 #undef TF_SHARED_DOWN
+
+// MXFP8 shared down writing FP32 directly into y's strided shared slot (eliminates fn_shared_scatter, bit-exact).
+#define TF_SHARED_DOWN_MX(NAME, BM, BN) \
+extern "C" __global__ void __launch_bounds__(128) NAME( \
+        const __nv_bfloat16* x, const unsigned char* w, const uint8_t* bs, float scale, float* out, \
+        int M, int N, int K, int npad, int ldx, int group, int ldy) { \
+    qmmf_body<MXFP8, BM, BN, 1, 4, 4, true, false, false>( \
+        x, w, bs, scale, out, nullptr, M, N, K, 1, npad, ldx, group, ldy); \
+}
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx16_half, 16, 32)
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx16, 16, 64)
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx32, 32, 64)
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx48, 48, 64)
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx64, 64, 64)
+#undef TF_SHARED_DOWN_MX
 
 template <bool F32>
 __global__ void reduce_kernel(const float* __restrict__ part, void* __restrict__ out, long long total, int SK,
@@ -276,6 +303,102 @@ FUSE_DECODE(BF16, 16, true)
 FUSE_DECODE(BF16, 32, false)
 FUSE_DECODE(BF16, 32, true)
 #undef FUSE_DECODE
+// Half-column fused decode (BN=32, BM=16): doubles CTAs (32->64 on N=2048) on 20 SMs, identical slice order.
+#define FUSE_HALF(MODE, F32) \
+    template __global__ void qmmf_kernel<MODE, 16, 32, 1, 4, 4, F32, false, true>( \
+        const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, \
+        void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+FUSE_HALF(MXFP8, false) FUSE_HALF(MXFP8, true) FUSE_HALF(BF16, false) FUSE_HALF(BF16, true)
+#undef FUSE_HALF
+// 48-row decode tile (M in 33..48): identical m16n8k16 chains and slice order as BM=64, 25% less padded work.
+#define BM48_INST(MODE, F32, CLUSTER, FUSE) \
+    template __global__ void qmmf_kernel<MODE, 48, 64, 1, 4, 4, F32, CLUSTER, FUSE>( \
+        const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, \
+        void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+#define BM48_MODE(MODE) \
+    BM48_INST(MODE, false, false, false) BM48_INST(MODE, false, true, false) BM48_INST(MODE, false, false, true) \
+    BM48_INST(MODE, true, false, false) BM48_INST(MODE, true, true, false) BM48_INST(MODE, true, false, true)
+BM48_MODE(MXFP8)
+BM48_MODE(BF16)
+#undef BM48_MODE
+#undef BM48_INST
+// V16.4 BM=128 weight-reuse tiles (WM=2, WN=4, 256 threads, STAGES=4): identical per-row m16n8k16 chains & slice order as BM=64,
+// halving weight LPDDR5X reads (alpha: 2.0x -> 1.0x) for 65 <= M <= 128 with 100% bit-exact W4A16/W8A16/BF16 output.
+#define BM128_INST(MODE, F32, CLUSTER, FUSE) \
+    template __global__ void qmmf_kernel<MODE, 128, 64, 2, 4, 4, F32, CLUSTER, FUSE>( \
+        const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, \
+        void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+#define BM128_MODE(MODE) \
+    BM128_INST(MODE, false, false, false) BM128_INST(MODE, false, true, false) BM128_INST(MODE, false, false, true) \
+    BM128_INST(MODE, true, false, false) BM128_INST(MODE, true, true, false) BM128_INST(MODE, true, false, true)
+BM128_MODE(FP4)
+BM128_MODE(FP8)
+BM128_MODE(MXFP8)
+BM128_MODE(FP8G)
+BM128_MODE(BF16)
+#undef BM128_MODE
+#undef BM128_INST
+
+// V16.5 opt-in 2-CTA/SM BM=128, BN=32 weight-reuse tiles (`TF_THOR_V165_QMMF_2CTA=1`, WM=2, WN=4, MT=4, NT=1, STAGES=4):
+// Halves per-thread accumulator/dequant registers vs 128x64 (`<= 128` regs via `__launch_bounds__(256, 2)`, 0 B spills,
+// 2 CTAs/SM on sm_110a) AND doubles grid CTAs (eliminating 40% SM wave-2 tail waste on 20 SMs) while keeping 1.0x weight
+// DRAM reads and 100% bit-exact W4A16/W8A16/BF16 arithmetic.
+static_assert(Tile<FP4, 128, 32, 2, 4, 4>::SMEM == 70144, "128x32 FP4 SMEM");
+static_assert(Tile<FP8, 128, 32, 2, 4, 4>::SMEM == 73728, "128x32 FP8 SMEM");
+static_assert(Tile<MXFP8, 128, 32, 2, 4, 4>::SMEM == 74240, "128x32 MXFP8 SMEM");
+static_assert(Tile<FP8G, 128, 32, 2, 4, 4>::SMEM == 74240, "128x32 FP8G SMEM");
+static_assert(Tile<BF16, 128, 32, 2, 4, 4>::SMEM == 81920, "128x32 BF16 SMEM");
+
+template <int MODE, bool F32, bool CLUSTER, bool FUSE>
+__device__ __forceinline__ void qmmf_128x32_body(
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs,
+        float scale, void* __restrict__ out, float* __restrict__ part, int M, int N, int K, int SK, int npad, int ldx,
+        int group) {
+    constexpr int BM = 128, BN = 32, WM = 2, WN = 4, STAGES = 4;
+    qmm_frag::grid_launch();
+#define TF_QMMF_WFIRST
+#include "qmmf_body.cuh"
+#undef TF_QMMF_WFIRST
+}
+
+#define TF_QMMF_128X32(FN_NAME, MODE, F32, CLUSTER, FUSE) \
+extern "C" __global__ void __launch_bounds__(256, 2) FN_NAME( \
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs, \
+        float scale, void* __restrict__ out, float* __restrict__ part, int M, int N, int K, int SK, int npad, int ldx, \
+        int group) { \
+    qmmf_128x32_body<MODE, F32, CLUSTER, FUSE>(x, w, bs, scale, out, part, M, N, K, SK, npad, ldx, group); \
+}
+TF_QMMF_128X32(tf_qmmf_128x32_fp4_p_bf16,   FP4,   false, false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp4_c_bf16,   FP4,   false, true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp4_f_bf16,   FP4,   false, false, true)
+TF_QMMF_128X32(tf_qmmf_128x32_fp4_p_f32,    FP4,   true,  false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp4_c_f32,    FP4,   true,  true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp4_f_f32,    FP4,   true,  false, true)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8_p_bf16,   FP8,   false, false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8_c_bf16,   FP8,   false, true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8_f_bf16,   FP8,   false, false, true)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8_p_f32,    FP8,   true,  false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8_c_f32,    FP8,   true,  true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8_f_f32,    FP8,   true,  false, true)
+TF_QMMF_128X32(tf_qmmf_128x32_mxfp8_p_bf16, MXFP8, false, false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_mxfp8_c_bf16, MXFP8, false, true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_mxfp8_f_bf16, MXFP8, false, false, true)
+TF_QMMF_128X32(tf_qmmf_128x32_mxfp8_p_f32,  MXFP8, true,  false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_mxfp8_c_f32,  MXFP8, true,  true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_mxfp8_f_f32,  MXFP8, true,  false, true)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8g_p_bf16,  FP8G,  false, false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8g_c_bf16,  FP8G,  false, true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8g_f_bf16,  FP8G,  false, false, true)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8g_p_f32,   FP8G,  true,  false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8g_c_f32,   FP8G,  true,  true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_fp8g_f_f32,   FP8G,  true,  false, true)
+TF_QMMF_128X32(tf_qmmf_128x32_bf16_p_bf16,  BF16,  false, false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_bf16_c_bf16,  BF16,  false, true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_bf16_f_bf16,  BF16,  false, false, true)
+TF_QMMF_128X32(tf_qmmf_128x32_bf16_p_f32,   BF16,  true,  false, false)
+TF_QMMF_128X32(tf_qmmf_128x32_bf16_c_f32,   BF16,  true,  true,  false)
+TF_QMMF_128X32(tf_qmmf_128x32_bf16_f_f32,   BF16,  true,  false, true)
+#undef TF_QMMF_128X32
 // Prompt tiles retain the same m16n8k16 chains and fused slice boundaries as the 64x64 instances.
 #define BF16_PROMPT(F32, FUSE) \
     template __global__ void qmmf_kernel<BF16, 128, 128, 2, 4, 3, F32, false, FUSE>( \
@@ -382,6 +505,45 @@ TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16_half_c, BF16, 32, true)
 
 template __global__ void reduce_kernel<true>(const float* __restrict__, void* __restrict__, long long, int, float);
 template __global__ void reduce_kernel<false>(const float* __restrict__, void* __restrict__, long long, int, float);
+
+#include "qmmf_rht4.cuh"
+
+// V16.5 opt-in 2-CTA/SM RHT4 BM=128, BN=32 kernels (`TF_THOR_V165_QMMF_2CTA=1`, WM=2, WN=4, MT=4, NT=1, 70.1 KiB SMEM):
+// Drops rht4_128f regs from 152 (1 CTA/SM) -> <= 96 (2-3 CTAs/SM, 0 B spills) and doubles grid CTAs for M in [65, 127].
+#define TF_RHT4_128X32(FN_NAME, F32, CLUSTER, FUSE) \
+extern "C" __global__ void __launch_bounds__(256, 2) FN_NAME( \
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs, \
+        const float* __restrict__ row_scale, void* __restrict__ out, float* __restrict__ part, \
+        int M, int N, int K, int SK, int npad, int ldx, int group) { \
+    qmmf_rht4_body<128, 32, F32, CLUSTER, FUSE, false, 2>(x, w, bs, row_scale, out, part, M, N, K, SK, npad, ldx, group, N, int(blockIdx.x)); \
+}
+TF_RHT4_128X32(tf_qmmf_rht4_128x32_bf16,  false, false, false)
+TF_RHT4_128X32(tf_qmmf_rht4_128x32c_bf16, false, true,  false)
+TF_RHT4_128X32(tf_qmmf_rht4_128x32f_bf16, false, false, true)
+TF_RHT4_128X32(tf_qmmf_rht4_128x32_f32,   true,  false, false)
+TF_RHT4_128X32(tf_qmmf_rht4_128x32c_f32,  true,  true,  false)
+TF_RHT4_128X32(tf_qmmf_rht4_128x32f_f32,  true,  false, true)
+#undef TF_RHT4_128X32
+
+extern "C" __global__ void __launch_bounds__(256, 2) tf_qmmf_shared_rht4_128x32(
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs,
+        const float* __restrict__ row_scale, float* __restrict__ out,
+        int M, int N, int K, int npad, int ldx, int group, int ldy) {
+    qmmf_rht4_body<128, 32, true, false, false, true, 2>(x, w, bs, row_scale, out, nullptr, M, N, K, 1, npad, ldx, group, ldy, int(blockIdx.x));
+}
+
+extern "C" __global__ void __launch_bounds__(256, 2) tf_qmmf_rht4_pair_128x32(
+        const __nv_bfloat16* __restrict__ x,
+        const unsigned char* __restrict__ w0, const uint8_t* __restrict__ bs0, const float* __restrict__ rs0, void* __restrict__ out0,
+        const unsigned char* __restrict__ w1, const uint8_t* __restrict__ bs1, const float* __restrict__ rs1, void* __restrict__ out1,
+        int M, int N, int K, int SK, int npad, int ldx, int group, int half_blocks) {
+    (void)SK;
+    const int bx = int(blockIdx.x);
+    const bool second = bx >= half_blocks;
+    qmmf_rht4_body<128, 32, false, false, false, false, 2>(
+        x, second ? w1 : w0, second ? bs1 : bs0, second ? rs1 : rs0, second ? out1 : out0, nullptr,
+        M, N, K, 1, npad, ldx, group, N, second ? (bx - half_blocks) : bx);
+}
 
 }
 

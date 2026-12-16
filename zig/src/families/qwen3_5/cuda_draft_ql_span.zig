@@ -19,7 +19,7 @@ pub fn view(q: qmmf.Weight, from: usize, n: usize) ?qmmf.Weight {
             out.scales = q.scales + from * q.k / 16;
         },
         .fp8 => out.codes = q.codes + from * q.k,
-        .mxfp8, .fp8g, .bf16 => return null, // a short view of these can select another tile kernel
+        .mxfp8, .fp8g, .bf16, .rht4 => return null, // a short view of these can select another tile kernel
     }
     out.n = @intCast(n);
     out.npad = @intCast((n + 127) / 128 * 128);

@@ -1,5 +1,4 @@
 //! Flash Next's MTP drafts on CUDA (Python qwen4_exp/cuda/mtp.py): the head, its draft chains and verify windows.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
@@ -10,7 +9,6 @@ const prompt = @import("cuda_prompt.zig");
 const gdn = @import("cuda_gdn.zig");
 const engine_widths = @import("cuda_widths.zig");
 const mtp_bytes = @import("cuda_mtp_bytes.zig");
-
 const dims = wt.dims;
 const streams = wt.streams;
 const wide = wt.wide;
@@ -26,22 +24,13 @@ const index_dim = wt.index_dim;
 const ple_tail_n = wt.ple_tail_n;
 const Q4 = wt.Q4;
 const HcW = wt.HcW;
-
 pub const Sampling = lanes.sampling.Sampling;
-
-/// Drafts an MTP chain holds at most beside its pending token.
 pub const max_chain: usize = 15;
-/// Preserve the existing recipe unless an explicit depth is selected.
 pub const default_depth: usize = 6;
-/// A greedy stream's chain at most (TF_FLASHNEXT_DRAFTS_GREEDY): greedy drafts land more often, so a deeper chain pays.
 pub const default_depth_greedy: usize = 8;
-
-/// A drafted stream's first token is sent before its first drafts are asked (core/lanes/open_first.zig).
 pub fn firstEarly() bool {
-    // the startup check refused every malformed value already, so a plain default stands here
     return @import("sys").environment.read(bool, "TF_FLASHNEXT_FIRST_EARLY", true) catch true;
 }
-
 /// The chain a stream drafts at most: `greedy` for greedy streams (no sampling or temperature 0), else `depth`.
 pub fn depthFor(sm: ?Sampling, depth: usize, greedy: usize) usize {
     return if (isSampled(sm)) depth else greedy;
@@ -49,13 +38,17 @@ pub fn depthFor(sm: ?Sampling, depth: usize, greedy: usize) usize {
 /// The chain's stop rule (Stop): the running product of the drafts' probabilities at 0.4; 0.6 per draft before it.
 pub const default_confidence: f64 = -0.4;
 
-/// TF_FLASHNEXT_CONFIDENCE c > 0: a later draft only at or above c; c < 0: while p1 * ... * pj >= -c; 0: every draft.
+/// Optional per-draft minimum probability (TF_THOR_MTP_DRAFT_MIN, default 0 = off) paired with running product.
+pub fn draftMin() f64 {
+    const raw = std.c.getenv("TF_THOR_MTP_DRAFT_MIN") orelse return 0.0;
+    return std.fmt.parseFloat(f64, std.mem.span(raw)) catch 0.0;
+}
 pub const Stop = struct {
     c: f64,
+    draft_min: f64 = 0.0,
     product: f64 = 1.0,
-
-    /// Whether draft j (0-based) with probability `p` is proposed, and whether the chain may go on.
     pub fn take(s: *Stop, j: usize, p: f64) struct { propose: bool, more: bool } {
+        if (s.draft_min > 0 and p < s.draft_min) return .{ .propose = j == 0, .more = false };
         if (s.c > 0) {
             const low = p < s.c;
             if (low and j > 0) return .{ .propose = false, .more = false };
@@ -63,7 +56,6 @@ pub const Stop = struct {
         }
         if (s.c < 0) {
             s.product *= p;
-            // below the line it ends the chain: no later product can reach it again
             if (s.product < -s.c) return .{ .propose = j == 0, .more = false };
         }
         return .{ .propose = true, .more = true };
@@ -134,16 +126,19 @@ pub fn probeWidths(rows: *[max_rows]usize) usize {
 }
 
 /// A drafting round's rows at most: a shared verify's (TF_FLASHNEXT_WINDOW_ROWS lowers it; 0: each alone).
-pub const round_rows: usize = 64;
+pub const round_rows: usize = 512;
 /// qmm.split_for(2560, 2560): fc_embedding and fc_hidden sum K in four slices, in order.
 pub const fc_sk: usize = 4;
 /// Head rows one launch takes at most (a prompt's rows go through in pieces).
 pub const piece_rows: usize = 256;
 
-/// Whether prefill retains only the head's caches and skips unread proposals (default off).
+/// Whether prefill retains only the head's caches and skips unread proposals (default on cc 11.0, else off).
 pub fn prefillLean() bool {
+    return prefillLeanDefault(false);
+}
+pub fn prefillLeanDefault(default: bool) bool {
     // the startup check refused every malformed value already, so a plain default stands here
-    return @import("sys").environment.read(bool, "TF_FLASHNEXT_PREFILL_MTP_LEAN", false) catch false;
+    return @import("sys").environment.read(bool, "TF_FLASHNEXT_PREFILL_MTP_LEAN", default) catch default;
 }
 /// Normed-stream partial sums a row (cuda_batch.zig's pss_n).
 pub const pss_n = (dims / 256) * streams;
@@ -274,15 +269,10 @@ pub const Head = struct {
     split: ?cuda.DeviceBuffer,
     draw_batch: @import("cuda_draw_batch.zig").Batch,
     topk_fn: cuda.Function, // fn_row_topk: a row's top_k candidates as drawRow ranks them (cuda_mtp_draw.zig)
+    topk_split: ?@import("cuda_mtp_draw.zig").TopkSplit = null,
+    prefill_streams: ?cuda.DeviceBuffer = null,
 
-    pub fn init(
-        gpa: std.mem.Allocator,
-        io: std.Io,
-        driver: *cuda.Driver,
-        stream: *cuda.Stream,
-        dir: []const u8,
-        main: engine_widths.Widths,
-    ) !*Head {
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, dir: []const u8, main: engine_widths.Widths) !*Head {
         const batch_on = try @import("cuda_draw_batch.zig").enabled();
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         const h = try gpa.create(Head);
@@ -291,6 +281,13 @@ pub const Head = struct {
         var store = try wt.Store.open(gpa, io, dir);
         defer store.deinit();
         try store.detectNorms();
+        if (std.c.getenv("TENSORFOLD_MTP_HEAD")) |raw| {
+            const path = std.mem.span(raw);
+            if (path.len > 0) {
+                try store.setOverlay(path);
+                std.log.info("flashnext: MTP head overlay loaded from {s}", .{path});
+            }
+        }
         var buf: [120]u8 = undefined;
         const ne = try store.normScale(gpa, try store.tensor("language_model.mtp.pre_fc_norm_embedding.weight"));
         defer gpa.free(ne);
@@ -324,8 +321,11 @@ pub const Head = struct {
         defer gpa.free(ids);
         const head_load = @import("cuda_mtp_load.zig");
         const role = try head_load.mode();
-        const head_t = try store.tensor("language_model.lm_head.weight");
-        const dense_head = head_t.dtype == .bf16 or (head_t.dtype == .u32 and head_t.rank == 2 and head_t.dim(1) == dims / 4);
+        const is_exl3_head = store.has("language_model.lm_head.trellis");
+        const dense_head = is_exl3_head or blk: {
+            const head_t = try store.tensor("language_model.lm_head.weight");
+            break :blk head_t.dtype == .bf16 or (head_t.dtype == .u32 and head_t.rank == 2 and head_t.dim(1) == dims / 4);
+        };
         h.artifact = try proposal.legacy.artifact(gpa, ids, .{ .vocab = vocab, .hidden = dims, .format = if (dense_head) "bf16" else "affine4", .group = if (dense_head) 0 else 32, .scale_recipe = if (dense_head) @tagName(role) else "stored affine4 group32" });
         errdefer h.artifact.deinit();
         h.ids = h.artifact.ids();
@@ -342,7 +342,10 @@ pub const Head = struct {
         h.split = try cuda.DeviceBuffer.fromHost(driver, zeros);
         errdefer h.split.?.free();
         h.topk_fn = try h.module.function("fn_row_topk");
+        h.topk_split = try @import("cuda_mtp_draw.zig").TopkSplit.load(driver, h.module);
+        errdefer if (h.topk_split) |*ts| ts.deinit();
         h.draw_batch = try @import("cuda_draw_batch.zig").Batch.init(gpa, driver, batch_on, h.ids.len);
+        h.prefill_streams = null;
         return h;
     }
 
@@ -352,7 +355,9 @@ pub const Head = struct {
     }
 
     pub fn deinit(h: *Head) void {
+        if (h.prefill_streams) |*b| b.free();
         h.draw_batch.deinit(h.gpa);
+        if (h.topk_split) |*ts| ts.deinit();
         if (h.split) |*b| b.free();
         h.module.unload();
         h.draft.free();
@@ -404,6 +409,7 @@ pub const Head = struct {
 
     /// Each of `rows` rows' `k` best of its first `v` values (fn_row_topk): bf16 bits to out_v, columns to out_c.
     pub fn topk(h: *const Head, stream: cuda.Stream, scores: u64, v: usize, ld: usize, rows: usize, k: usize, out_v: u64, out_c: u64) !void {
+        if (h.topk_split) |ts| if (rows > 0 and rows <= round_rows and k > 0 and k <= 64) return ts.run(stream, scores, v, ld, rows, k, out_v, out_c);
         var a: cuda.Args = .{};
         a.add(scores);
         a.add(cint(v));

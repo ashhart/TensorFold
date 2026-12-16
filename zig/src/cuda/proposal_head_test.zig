@@ -83,6 +83,7 @@ test "proposal rows: qlinear packs exact selected BF16 bits and full view launch
     lane.clusters = false;
     lane.pdl = false;
     lane.fuse_split_n = 0;
+    lane.thor = null;
     for (&lane.fns) |*set| {
         for (set, 0..) |*f, i| f.* = Trace.function(&d, i + 1);
     }

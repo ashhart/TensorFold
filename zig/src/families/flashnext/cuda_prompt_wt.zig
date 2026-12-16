@@ -6,29 +6,30 @@ const core = @import("core");
 const hc = @import("cuda_hc.zig");
 const qmm = @import("cuda_qmm.zig");
 const gdn = @import("cuda_gdn.zig");
+const shape = @import("cuda_shape.zig").shape;
 
-pub const layers_n: usize = 48;
-pub const linear_n: usize = 36;
-pub const attn_n: usize = 12;
-pub const dims: usize = 2560;
+pub const layers_n: usize = shape.layers_n;
+pub const linear_n: usize = layers_n - layers_n / 4;
+pub const attn_n: usize = layers_n / 4;
+pub const dims: usize = shape.dims;
 pub const streams: usize = 4;
 pub const wide: usize = streams * dims;
-pub const low: usize = 320;
+pub const low: usize = shape.low;
 pub const eps: f32 = 1e-6;
 pub const vocab: usize = 248320;
-pub const experts_n: usize = 512;
-pub const slots: usize = 11;
-pub const moe_w: usize = 640;
+pub const experts_n: usize = shape.experts_n;
+pub const slots: usize = shape.top_k + 1;
+pub const moe_w: usize = shape.moe_w;
 pub const block_bytes: usize = 160 * 4;
 pub const tile: usize = 16;
-pub const q_heads: usize = 24;
-pub const kv_heads: usize = 2;
+pub const q_heads: usize = shape.q_heads;
+pub const kv_heads: usize = shape.kv_heads;
 pub const head_dim: usize = 256;
 pub const index_heads: usize = 4;
 pub const index_dim: usize = 128;
 pub const half: usize = 32;
-pub const proj_n: usize = 13952;
-pub const out_k: usize = 6144;
+pub const proj_n: usize = (2 * q_heads + 2 * kv_heads) * head_dim + index_heads * index_dim + index_dim;
+pub const out_k: usize = q_heads * head_dim;
 /// Chunks of 512 keys a row's attention reads at most: 2,048 selected keys plus a tail, or 2,051 dense keys.
 pub const nch: usize = 5;
 pub const dense_nch: usize = 3;
@@ -39,8 +40,8 @@ pub const index_top: usize = 512;
 pub const index_idw: usize = index_top * index_ratio + index_ratio;
 /// Keys a dense row reads at most before selection starts: (top + 1) x ratio - 1.
 pub const dense_keys: usize = (index_top + 1) * index_ratio - 1;
-/// The model's window (config max_position_embeddings).
-pub const window: usize = 262144;
+/// The model's window (config max_position_embeddings: 1,048,576 on 35B, 262,144 on 80B).
+pub const window: usize = shape.window;
 pub const ple_layer: usize = 1;
 pub const inj_stride: usize = 16;
 pub const wts_stride: usize = 48;
@@ -114,6 +115,7 @@ pub const Store = struct {
     parsed: std.json.Parsed(std.json.Value),
     rel: []u8 = &.{},
     file: ?Shard = null,
+    overlay: ?Shard = null,
     held: std.ArrayList(Held) = .empty, // as many shards as one layer's borrowed planes span (no fixed cap)
     /// Pinned upload staging for this store's loaders, grown on demand; freed by dropStaging or deinit.
     staging: ?cuda.HostBuffer = null,
@@ -161,16 +163,21 @@ pub const Store = struct {
         return values;
     }
 
+    pub fn setOverlay(self: *Store, path: []const u8) !void {
+        if (self.overlay) |*o| o.close();
+        self.overlay = try Shard.load(self.gpa, self.io, path);
+    }
     pub fn deinit(self: *Store) void {
         self.dropStaging();
         self.release();
         self.held.deinit(self.gpa);
         self.closeReleased();
         self.released.deinit(self.gpa);
+        if (self.overlay) |*o| o.close();
+        self.overlay = null;
         self.closeFile();
         self.parsed.deinit();
     }
-
     /// `len` bytes of the store's pinned staging, grown (reallocated) when a larger request comes.
     pub fn pinned(self: *Store, d: *const cuda.Driver, len: usize) ![]align(16) u8 {
         if (self.staging) |p| if (p.d == d and p.bytes.len >= len) return p.bytes[0..len];
@@ -178,18 +185,18 @@ pub const Store = struct {
         self.staging = try cuda.HostBuffer.alloc(d, len);
         return self.staging.?.bytes[0..len];
     }
-
     /// Frees the pinned staging, if any (a loader calls it once its layers are on the device).
     pub fn dropStaging(self: *Store) void {
         if (self.staging) |*p| p.free();
         self.staging = null;
     }
-
     /// A finished load: the pinned staging freed, borrowed planes released, every open shard closed.
     pub fn loaded(self: *Store) void {
         self.dropStaging();
         self.release();
         self.closeReleased();
+        if (self.overlay) |*o| o.close();
+        self.overlay = null;
         self.closeFile();
     }
 
@@ -230,6 +237,7 @@ pub const Store = struct {
     }
 
     pub fn hold(self: *Store, requested: []const u8) !Tensor {
+        if (self.overlay) |*o| if (o.get(requested)) |t| return t;
         var mapped: [512]u8 = undefined;
         const key = try self.resolveKey(requested, &mapped);
         const file = try self.shard(key);
@@ -311,6 +319,7 @@ pub const Store = struct {
     }
 
     pub fn tensor(self: *Store, requested: []const u8) !Tensor {
+        if (self.overlay) |*o| if (o.get(requested)) |t| return t;
         var mapped: [512]u8 = undefined;
         const key = try self.resolveKey(requested, &mapped);
         try self.use(key);
@@ -319,9 +328,9 @@ pub const Store = struct {
             return error.MissingTensor;
         };
     }
-
     /// Check the exact or compatibility name without mapping its shard.
     pub fn has(self: *const Store, requested: []const u8) bool {
+        if (self.overlay) |*o| if (o.get(requested) != null) return true;
         var mapped: [512]u8 = undefined;
         _ = self.resolveKey(requested, &mapped) catch return false;
         return true;
@@ -368,21 +377,41 @@ pub const HcW = struct {
 pub fn linearLayer(layer: usize) bool {
     return layer % 4 != 3;
 }
-
 pub fn linearIndex(layer: usize) usize {
     return layer - layer / 4;
 }
-
 pub fn attnIndex(layer: usize) usize {
     return layer / 4;
 }
-
 pub const toBf16 = core.bf16_round.bits;
-
 pub fn promote(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
-
+pub fn promoteF16(bits: u16) f32 {
+    return @floatCast(@as(f16, @bitCast(bits)));
+}
+pub fn f16ToBf16Bytes(dst: []u8, src: []const u8) !void {
+    if (dst.len != src.len or (src.len & 1) != 0) return error.UnexpectedTensor;
+    const n = src.len / 2;
+    for (0..n) |i| {
+        const raw = std.mem.readInt(u16, src[2 * i ..][0..2], .little);
+        std.mem.writeInt(u16, dst[2 * i ..][0..2], toBf16(promoteF16(raw)), .little);
+    }
+}
+pub fn f16ToBf16Alloc(gpa: std.mem.Allocator, src: []const u8) ![]u8 {
+    const dst = try gpa.alloc(u8, src.len);
+    errdefer gpa.free(dst);
+    try f16ToBf16Bytes(dst, src);
+    return dst;
+}
+pub fn copyDenseToBf16(dst: []u8, t: Tensor) !void {
+    if (t.bytes.len != dst.len) return error.UnexpectedTensor;
+    switch (t.dtype) {
+        .bf16 => @memcpy(dst, t.bytes),
+        .f16 => try f16ToBf16Bytes(dst, t.bytes),
+        else => return error.UnexpectedTensor,
+    }
+}
 pub fn cint(v: usize) c_int {
     return @intCast(v);
 }
@@ -440,6 +469,8 @@ pub fn asF32(gpa: std.mem.Allocator, t: Tensor) ![]f32 {
         for (out, 0..) |*o, i| o.* = @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little));
     } else if (t.dtype == .bf16 and t.bytes.len == out.len * 2) {
         for (out, 0..) |*o, i| o.* = promote(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
+    } else if (t.dtype == .f16 and t.bytes.len == out.len * 2) {
+        for (out, 0..) |*o, i| o.* = promoteF16(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
     } else return error.UnexpectedTensor;
     return out;
 }
@@ -484,7 +515,8 @@ pub fn loadHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefi
     var buf: [180]u8 = undefined;
     const down_name = try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down.weight", .{prefix});
     const down_tensor = try store.tensor(down_name);
-    if (down_tensor.dtype == .bf16) return loadDenseHc(gpa, driver, store, prefix, inject);
+    if (down_tensor.dtype == .u8) return loadNvfp4Hc(gpa, driver, store, prefix, inject);
+    if (down_tensor.dtype == .bf16 or down_tensor.dtype == .f16) return loadDenseHc(gpa, driver, store, prefix, inject);
     if (down_tensor.dtype == .u32 and down_tensor.rank == 2 and down_tensor.dim(1) == wide / 4) return @import("cuda_tfq3.zig").loadMlx8Hc(gpa, driver, store, prefix, inject);
     const down = try join3(gpa, store, &buf, prefix, ".input_mix_weight_down");
     defer gpa.free(down.w);
@@ -536,25 +568,65 @@ pub fn loadHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefi
     return .{ .scale = scale_b, .down = down_q, .up = up_q, .n_down = n, .has_inj = @intFromBool(inject) };
 }
 
+fn loadNvfp4Hc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefix: []const u8, inject: bool) !HcW {
+    const projections = @import("cuda_projection_load.zig");
+    var buf: [256]u8 = undefined;
+    const n = low + if (inject) streams else @as(usize, 0);
+    var dq = if (inject)
+        try projections.loadStitched(gpa, driver, store, prefix, &.{ ".input_mix_weight_down", ".block_inject_weight" }, n, wide)
+    else
+        try projections.load(gpa, driver, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down", .{prefix}), low, wide);
+    errdefer dq.free();
+    var uq = try projections.load(gpa, driver, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up", .{prefix}), wide, low);
+    errdefer uq.free();
+    const gamma = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.hc_norm.weight", .{prefix})));
+    defer gpa.free(gamma);
+    if (gamma.len != wide) return error.UnexpectedTensor;
+    const scale = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(gamma));
+    return .{ .scale = scale, .down = dq, .up = uq, .n_down = n, .has_inj = @intFromBool(inject) };
+}
+
 fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefix: []const u8, inject: bool) !HcW {
-    const projection = @import("cuda_projection.zig");
+    const mx = @import("cuda_bf16_mxfp8.zig");
     var buf: [200]u8 = undefined;
     const n = low + if (inject) streams else @as(usize, 0);
     const data = try gpa.alloc(u8, n * wide * 2);
     defer gpa.free(data);
     const down = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down.weight", .{prefix}));
-    if (!down.is(.bf16, &.{ low, wide }) or down.bytes.len != low * wide * 2) return error.UnexpectedTensor;
-    @memcpy(data[0..down.bytes.len], down.bytes);
+    if ((down.dtype != .bf16 and down.dtype != .f16) or down.rank != 2 or down.dim(0) != low or down.dim(1) != wide or down.bytes.len != low * wide * 2) return error.UnexpectedTensor;
+    try copyDenseToBf16(data[0..down.bytes.len], down);
     if (inject) {
         const inj = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.block_inject_weight.weight", .{prefix}));
-        if (!inj.is(.bf16, &.{ streams, wide }) or inj.bytes.len != streams * wide * 2) return error.UnexpectedTensor;
-        @memcpy(data[low * wide * 2 ..], inj.bytes);
+        if ((inj.dtype != .bf16 and inj.dtype != .f16) or inj.rank != 2 or inj.dim(0) != streams or inj.dim(1) != wide or inj.bytes.len != streams * wide * 2) return error.UnexpectedTensor;
+        try copyDenseToBf16(data[low * wide * 2 ..], inj);
     }
-    var dq = try projection.dense(gpa, driver, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, wide, 1, 1, 1 }, .bytes = data });
+    const mx_hc = (inject and mx.hcEnabled()) or (mx.mtpMxfp8Enabled() and std.mem.indexOf(u8, prefix, ".mtp.hyper_connection_mixer") != null);
+    const rht4 = @import("cuda_bf16_rht4.zig");
+    const rht4_hc_down = rht4.shouldQuantizeHc(prefix, inject, false);
+    const rht4_hc_up = rht4.shouldQuantizeHc(prefix, inject, true);
+    const down_t: core.safetensors.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ n, wide, 1, 1, 1 }, .bytes = data };
+    var dq = if (rht4.simConfig()) |sc|
+        (if (rht4.simMatchesHc(sc, prefix, inject, false)) try rht4.uploadSimBf16(gpa, driver, down_t, sc) else try mx.uploadOrDense(gpa, driver, down_t, mx_hc, true))
+    else if (rht4_hc_down)
+        try rht4.uploadAsRht4(gpa, driver, down_t, true)
+    else
+        try mx.uploadOrDense(gpa, driver, down_t, mx_hc, true);
     errdefer dq.free();
-    const up = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up.weight", .{prefix}));
-    if (!up.is(.bf16, &.{ wide, low })) return error.UnexpectedTensor;
-    var uq = try projection.dense(gpa, driver, up);
+    const up_raw = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up.weight", .{prefix}));
+    var uq = if (up_raw.dtype == .u8)
+        try @import("cuda_projection_load.zig").load(gpa, driver, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up", .{prefix}), wide, low)
+    else up_dense: {
+        if ((up_raw.dtype != .bf16 and up_raw.dtype != .f16) or up_raw.rank != 2 or up_raw.dim(0) != wide or up_raw.dim(1) != low or up_raw.bytes.len != wide * low * 2) return error.UnexpectedTensor;
+        const up_conv: ?[]u8 = if (up_raw.dtype == .f16) try f16ToBf16Alloc(gpa, up_raw.bytes) else null;
+        defer if (up_conv) |c| gpa.free(c);
+        const up: core.safetensors.Tensor = if (up_conv) |c| .{ .dtype = .bf16, .rank = 2, .shape = .{ wide, low, 1, 1, 1 }, .bytes = c } else up_raw;
+        break :up_dense if (rht4.simConfig()) |sc|
+            (if (rht4.simMatchesHc(sc, prefix, inject, true)) try rht4.uploadSimBf16(gpa, driver, up, sc) else try mx.uploadOrDense(gpa, driver, up, mx_hc, true))
+        else if (rht4_hc_up)
+            try rht4.uploadAsRht4(gpa, driver, up, true)
+        else
+            try mx.uploadOrDense(gpa, driver, up, mx_hc, true);
+    };
     errdefer uq.free();
     const gamma = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.hc_norm.weight", .{prefix})));
     defer gpa.free(gamma);

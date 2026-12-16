@@ -50,9 +50,15 @@ pub fn lfm2Module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     return b.createModule(.{ .root_source_file = b.path("zig/src/families/lfm2/lfm2.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
 }
 
+/// Flash Next 80B geometry module (default shape for all existing Flash Next checkpoints and host tests).
+pub fn flashnextShape80b(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/shape_80b.zig"), .target = target, .optimize = optimize });
+}
+
 /// Flash Next's CUDA family, sharing the maintained runtime and lane core.
 pub fn flashnextModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, qwen_vision: *std.Build.Module, api: *std.Build.Module) *std.Build.Module {
     const m = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_launch.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    m.addImport("flashnext_shape", flashnextShape80b(b, target, optimize));
     m.addImport("cuda", cuda);
     m.addImport("core", core);
     m.addImport("lanes", lanes);
@@ -62,12 +68,33 @@ pub fn flashnextModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize
     return m;
 }
 
+/// Qwen4-35B-A3B Flash Next CUDA family (40L, H=2048, 256E/top8, 32V), compiled from the same sources with shape_35b.
+pub fn flashnext35bModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, qwen_vision: *std.Build.Module, api: *std.Build.Module) *std.Build.Module {
+    const wf = b.addWriteFiles();
+    _ = wf.addCopyDirectory(b.path("zig/src/families/flashnext"), "fn35b", .{});
+    const shape = b.createModule(.{ .root_source_file = wf.getDirectory().path(b, "fn35b/shape_35b.zig"), .target = target, .optimize = optimize });
+    const m = b.createModule(.{ .root_source_file = wf.getDirectory().path(b, "fn35b/cuda_launch.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    m.addImport("flashnext_shape", shape);
+    m.addImport("cuda", cuda);
+    m.addImport("core", core);
+    m.addImport("lanes", lanes);
+    m.addImport("qwen_vision", qwen_vision);
+    m.addImport("living", core.import_table.get("living").?);
+    m.addImport("engine_api", api);
+    return m;
+}
+
 /// The CUDA engines a native server opens (native/cuda.zig), over the given runtime and families.
 pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, nemotron: *std.Build.Module, heat: *std.Build.Module, qwen35: *std.Build.Module, qwen_vision: *std.Build.Module) struct { api: *std.Build.Module, engines: *std.Build.Module, canon: *std.Build.Module, verbs: *std.Build.Module } {
     const api = qwen35.import_table.get("engine_api").?; // family()'s, so the server and qwen3_5 share one
     const canon = canonModule(b, target, optimize);
     const verbs = @import("tp.zig").verbsModule(b, target, optimize);
     const glm = glmCudaShared(b, target, optimize, cuda, core, lanes, heat, api, canon, verbs);
+    // --drafter on Flash Next (80B and 35B) runs Qwen's DFlash2 drafter over its own host (families/flashnext/cuda_dflash.zig)
+    const flashnext = flashnextModule(b, target, optimize, cuda, core, lanes, qwen_vision, api);
+    flashnext.addImport("qwen35", qwen35);
+    const flashnext_35b = flashnext35bModule(b, target, optimize, cuda, core, lanes, qwen_vision, api);
+    flashnext_35b.addImport("qwen35", qwen35);
     const mod = b.createModule(.{
         .root_source_file = b.path("zig/src/native/cuda.zig"),
         .target = target,
@@ -83,7 +110,8 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "lfm2", .module = lfm2Module(b, target, optimize, cuda, core) },
             .{ .name = "core", .module = core },
             .{ .name = "tensorfold", .module = core },
-            .{ .name = "flashnext", .module = flashnextModule(b, target, optimize, cuda, core, lanes, qwen_vision, api) },
+            .{ .name = "flashnext", .module = flashnext },
+            .{ .name = "flashnext_35b", .module = flashnext_35b },
             .{ .name = "glm_cuda", .module = glm },
             .{ .name = "mesh", .module = glm.import_table.get("mesh").? }, // the launch resolver's, GLM's one instance
             .{ .name = "qwen3_cuda", .module = qwen3Module(b, target, optimize, cuda, core, lanes, api) },
@@ -107,4 +135,34 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     mod.addImport("moss_image", b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } }));
     mod.addImport("tokenizer", core.import_table.get("tokenizer").?);
     return .{ .api = api, .engines = mod, .canon = canon, .verbs = verbs };
+}
+
+/// Propagate post-build wired imports (`sys`, `flashnext_memory`, `bf16_round`, ...) into generated `flashnext_35b` modules.
+pub fn wire35b(b: *std.Build) void {
+    const Walk = struct {
+        b: *std.Build,
+        seen_s: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
+        seen_m: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty,
+        fn step(w: *@This(), s: *std.Build.Step) void {
+            if ((w.seen_s.getOrPut(w.b.allocator, s) catch @panic("OOM")).found_existing) return;
+            if (s.cast(std.Build.Step.Compile)) |c| w.mod(c.root_module);
+            for (s.dependencies.items) |dep| w.step(dep);
+        }
+        fn mod(w: *@This(), p: *std.Build.Module) void {
+            if ((w.seen_m.getOrPut(w.b.allocator, p) catch @panic("OOM")).found_existing) return;
+            for (p.import_table.values()) |child| {
+                const is_gen = if (child.root_source_file) |r| r == .generated else false;
+                if (is_gen and child.import_table.contains("flashnext_shape")) {
+                    const donor = if (p.import_table.get("flashnext")) |f| (if (f != child) f else p) else p;
+                    var it = donor.import_table.iterator();
+                    while (it.next()) |e| {
+                        if (!child.import_table.contains(e.key_ptr.*)) child.addImport(e.key_ptr.*, e.value_ptr.*);
+                    }
+                }
+                w.mod(child);
+            }
+        }
+    };
+    var w: Walk = .{ .b = b };
+    for (b.top_level_steps.values()) |top| w.step(&top.step);
 }

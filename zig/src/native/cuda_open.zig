@@ -20,3 +20,19 @@ pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
     }
     return .{ .opened = try lfm2.open(a, gpa, io, o, problem) };
 }
+
+/// True when `o.model_type` is Flash Next (`qwen4_exp`/`qwen4_moe`) and `config.json` names Qwen4-35B-A3B (`hidden_size == 2048`).
+pub fn isFlashNext35b(a: Allocator, io: std.Io, model_type: []const u8, dir: []const u8) bool {
+    if (!std.mem.eql(u8, model_type, "qwen4_exp") and !std.mem.eql(u8, model_type, "qwen4_moe")) return false;
+    const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
+    defer a.free(path);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24)) catch return false;
+    defer a.free(bytes);
+    const parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return false;
+    defer parsed.deinit();
+    if (parsed.value != .object) return false;
+    const root = parsed.value.object;
+    const text = if (root.get("text_config")) |v| (if (v == .object) v.object else root) else root;
+    const h = text.get("hidden_size") orelse return false;
+    return h == .integer and h.integer == 2048;
+}

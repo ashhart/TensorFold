@@ -16,8 +16,12 @@ const Q4 = wt.Q4;
 const HcW = wt.HcW;
 const Kernels = parts.Kernels;
 const Scratch = parts.Scratch;
-/// qmm.cu's 16 x 64 lane tile's shared bytes.
+/// qmm.cu's 16/32/48 x 64 lane tiles' shared bytes (bit-identical; avoids 2-3x DRAM passes on head2 at M=17..48).
 const qmm_smem: u32 = 9472;
+pub const cubin_qmm32: [:0]const u8 = "_ZN6tf_qmm10qmm_kernelILi32ELi32ELi64ELi1ELi4ELi4ELb0ELb0ELb0EEEvPK13__nv_bfloat16PKfPKjS3_S3_PvPfiiiiiii";
+pub const cubin_qmm48: [:0]const u8 = "_ZN6tf_qmm10qmm_kernelILi32ELi48ELi64ELi1ELi4ELi4ELb0ELb0ELb0EEEvPK13__nv_bfloat16PKfPKjS3_S3_PvPfiiiiiii";
+pub const qmm32_smem: u32 = 13824;
+pub const qmm48_smem: u32 = 18176;
 
 fn cint(v: usize) c_int {
     return @intCast(v);
@@ -32,8 +36,96 @@ fn sweepOf(m: usize, bm: usize, k: usize) usize {
     return @max(@as(usize, 1), @min(cdiv(m, bm), (12 << 20) / (bm * k * 2)));
 }
 
-/// x [m, k] times w: the native lane, the 16-row lane tile, or from 64 rows the prompt tile (folded with K slices).
-pub fn matmul(k: *const Kernels, stream: cuda.Stream, x: u64, xs: u64, w: Q4, out: u64, part: u64, native_part: u64, m: usize, sk: usize) !usize {
+/// EXL3 scratch pointers borrowed from `Scratch` for dense/stitched projections.
+pub const Exl3Scratch = struct {
+    xh: u64 = 0,
+    z: u64 = 0,
+    cnt: u64 = 0,
+    seg_tmp: u64 = 0,
+    tail_tmp: u64 = 0,
+    pf: u64 = 0,
+
+    pub fn from(s: *const Scratch) Exl3Scratch {
+        return .{
+            .xh = s.exl3_xh,
+            .z = s.exl3_z,
+            .cnt = s.exl3_cnt,
+            .seg_tmp = s.exl3_seg_tmp,
+            .tail_tmp = s.exl3_tail_tmp,
+            .pf = s.exl3_pf,
+        };
+    }
+
+    pub fn fromShared(s: *const Scratch) Exl3Scratch {
+        return .{
+            .xh = s.exl3_sh_xh,
+            .z = s.exl3_sh_z,
+            .cnt = s.exl3_sh_cnt,
+            .seg_tmp = 0,
+            .tail_tmp = 0,
+            .pf = 0,
+        };
+    }
+};
+
+/// EXL3 single or stitched projection (+ optional small dense BF16 tail) into `dst_ptr` (BF16 or FP32).
+pub fn matmulExl3(k: *const Kernels, stream: cuda.Stream, x: u64, w: Q4, dst_ptr: u64, native_part: u64, exl3_s: Exl3Scratch, m: usize, out_f32: bool) !void {
+    const ex = w.exl3 orelse return error.UnsupportedQuantization;
+    const elem_bytes: usize = if (out_f32) 4 else 2;
+    const out_dtype: cuda.exl3.DType = if (out_f32) .f32 else .bf16;
+    for (ex.segs[0..ex.count]) |seg| {
+        var handled = false;
+        if (comptime @hasDecl(cuda, "thor_exl3_prefill")) {
+            if (m >= cuda.thor_exl3_prefill.Prefill.minDenseRows() and exl3_s.pf != 0) {
+                if (k.thor_exl3_prefill) |*pf| {
+                    if (cuda.thor_exl3_prefill.Prefill.supportsDense(seg.weight, m)) {
+                        try pf.matmulDense(stream, seg.weight, x, w.k, m, dst_ptr + seg.col_offset * elem_bytes, w.n, out_f32, exl3_s.pf);
+                        handled = true;
+                    }
+                }
+            }
+        }
+        if (!handled) {
+            const lin = if (k.exl3_linear) |*l| l else return error.UnsupportedQuantization;
+            if (comptime @hasDecl(cuda.exl3.Linear, "matmulStrided")) {
+                try lin.matmulStrided(stream, seg.weight, x, w.k, .bf16, m, dst_ptr + seg.col_offset * elem_bytes, w.n, out_dtype, exl3_s.xh, exl3_s.z, exl3_s.cnt);
+            } else {
+                var r: usize = 0;
+                while (r < m) {
+                    const take = @min(@as(usize, 128), m - r);
+                    const x_row = x + r * w.k * 2;
+                    const dst_row = dst_ptr + (r * w.n + seg.col_offset) * elem_bytes;
+                    if (seg.weight.n == w.n and seg.col_offset == 0) {
+                        try lin.matmul(stream, seg.weight, x_row, .bf16, take, dst_row, out_dtype, exl3_s.xh, exl3_s.z, exl3_s.cnt);
+                    } else {
+                        if (out_f32 or exl3_s.seg_tmp == 0) return error.Exl3Scratch;
+                        try lin.matmul(stream, seg.weight, x_row, .bf16, take, exl3_s.seg_tmp, .bf16, exl3_s.xh, exl3_s.z, exl3_s.cnt);
+                        try @import("cuda_batch_ops.zig").copyCols(k, stream, exl3_s.seg_tmp, seg.weight.n, dst_row, w.n, seg.weight.n, take);
+                    }
+                    r += take;
+                }
+            }
+        }
+    }
+    if (ex.tail_native) |tw| {
+        if (out_f32 or exl3_s.tail_tmp == 0) return error.Exl3Scratch;
+        try k.nativeMatmul(stream, x, w.k, m, tw, exl3_s.tail_tmp, native_part, .bf16);
+        try @import("cuda_batch_ops.zig").copyCols(k, stream, exl3_s.tail_tmp, ex.tail_n, dst_ptr + ex.tail_col * 2, w.n, ex.tail_n, m);
+    }
+}
+
+/// x [m, k] times w: the EXL3 lane, the native lane, the 16-row lane tile, or from 64 rows the prompt tile (folded with K slices).
+pub fn matmul(k: *const Kernels, stream: cuda.Stream, x: u64, xs: u64, w: Q4, out: u64, part: u64, native_part: u64, exl3_s: Exl3Scratch, m: usize, sk: usize) !usize {
+    if (w.exl3 != null) {
+        if (sk == 1) {
+            try matmulExl3(k, stream, x, w, out, native_part, exl3_s, m, false);
+            return 1;
+        }
+        try matmulExl3(k, stream, x, w, part, native_part, exl3_s, m, true);
+        const bytes = m * w.n * 4;
+        try stream.d.check(stream.d.api.cuMemsetD8Async(part + bytes, 0, bytes, stream.handle), "cuMemsetD8Async");
+        return 2;
+    }
     if (w.native) |native| {
         if (sk == 1) {
             try k.nativeMatmul(stream, x, w.k, m, native, out, native_part, .bf16);
@@ -45,16 +137,19 @@ pub fn matmul(k: *const Kernels, stream: cuda.Stream, x: u64, xs: u64, w: Q4, ou
         try stream.d.check(stream.d.api.cuMemsetD8Async(part + bytes, 0, bytes, stream.handle), "cuMemsetD8Async");
         return 2;
     }
-    // from 64 rows the prompt tile (flashnext_fact.cu), bit for bit the 16-row lane tile
-    const big = m >= 64;
-    const bm: usize = if (big) 64 else 16;
+    // from 64 rows (or 49..63 when wide decode tiles are on) the prompt tile (flashnext_fact.cu), bit-exact to qmm.cu
+    const wide_dec = sk == 1 and k.lane32 != null and k.lane48 != null;
+    const big = m >= 64 or (wide_dec and m > 48);
+    const use48 = !big and wide_dec and m > 32;
+    const use32 = !big and wide_dec and !use48 and m > 16;
+    const bm: usize = if (big) 64 else if (use48) 48 else if (use32) 32 else 16;
     const bn: usize = if (big) 128 else 64;
     var a: cuda.Args = .{};
     for ([_]u64{ x, xs, w.w.ptr, w.s.ptr, w.b.ptr, out, part }) |v| a.add(v);
     for ([_]usize{ m, w.n, w.k, sk, (w.n + 127) / 128 * 128, w.k, sweepOf(m, bm, w.k) }) |v| a.add(cint(v));
     const fold = big and sk > 1;
-    const f = if (fold) k.tiles.fact_fold else if (big) k.tiles.fact else k.lane;
-    const shared: u32 = if (big) tk.fact_smem else qmm_smem;
+    const f = if (fold) k.tiles.fact_fold else if (big) k.tiles.fact else if (use48) k.lane48.? else if (use32) k.lane32.? else k.lane;
+    const shared: u32 = if (big) tk.fact_smem else if (use48) qmm48_smem else if (use32) qmm32_smem else qmm_smem;
     const z: usize = if (fold) 1 else sk;
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(cdiv(m, bm) * cdiv(w.n, bn)), .z = @intCast(z) }, .block = .{ .x = if (big) 256 else 128 }, .shared = shared }, stream, &a);
     return z;

@@ -143,7 +143,29 @@ const Markers = struct {
     xmp: ?[]const u8 = null,
     dpi: bool = false, // a JFIF density in dots: Pillow's open then read no EXIF, so a bad block failed later
     ended: bool = false,
+    baseline: bool = false, // SOF0 (0xC0) baseline DCT single-scan eligible for hardware nvJPEG
 };
+
+/// Validated JPEG header metadata without decoding pixels (fast path for hardware nvJPEG dispatch).
+pub const Header = struct {
+    width: usize,
+    height: usize,
+    components: u8,
+    orientation: u32,
+    baseline: bool,
+};
+
+pub fn probeWithLimits(a: Allocator, data: []const u8, limits: picture.Limits) picture.Error!Header {
+    var m: Markers = .{};
+    defer m.exif.deinit(a);
+    try walk(a, data, &m);
+    try limits.fits(m.width, m.height);
+    if (m.components == 4) return error.CmykJpeg;
+    if (!m.ended) return error.Invalid;
+    const exif: ?[]const u8 = if (m.exif.items.len > 0) m.exif.items else null;
+    const o = try tags.orientation(exif, m.xmp, if (m.dpi) .refuse else .ignore);
+    return .{ .width = m.width, .height = m.height, .components = m.components, .orientation = o, .baseline = m.baseline };
+}
 
 pub fn decode(io: std.Io, a: Allocator, data: []const u8) picture.Error!picture.Samples {
     return decodeWithLimits(io, a, data, .{});
@@ -173,7 +195,6 @@ pub fn decodeWithLimits(io: std.Io, a: Allocator, data: []const u8, limits: pict
     const gray = m.components == 1;
     const pf: c_int = if (gray) pf_gray else pf_rgb;
     const out = rgb[0 .. w * ht * @as(usize, if (gray) 1 else 3)];
-    @memset(out, 0x00);
     if (f.tj3Decompress8(h, data.ptr, data.len, out.ptr, 0, pf) != 0) {
         if (f.tj3GetErrorCode(h) != err_warning) return error.Invalid;
         try wroteAll(f, h, a, data, out, pf);
@@ -191,7 +212,9 @@ pub fn decodeWithLimits(io: std.Io, a: Allocator, data: []const u8, limits: pict
 }
 
 /// A warned decode (TurboJPEG calls a fatal error after a warning a warning) is refused if it left any byte unwritten.
-fn wroteAll(f: Fns, h: ?*anyopaque, a: Allocator, data: []const u8, out: []const u8, pf: c_int) picture.Error!void {
+fn wroteAll(f: Fns, h: ?*anyopaque, a: Allocator, data: []const u8, out: []u8, pf: c_int) picture.Error!void {
+    @memset(out, 0x00);
+    if (f.tj3Decompress8(h, data.ptr, data.len, out.ptr, 0, pf) != 0 and f.tj3GetErrorCode(h) != err_warning) return error.Invalid;
     const again = try a.alloc(u8, out.len);
     defer a.free(again);
     @memset(again, 0xFF);
@@ -218,7 +241,10 @@ fn walk(a: Allocator, data: []const u8, m: *Markers) picture.Error!void {
                 const body = try segment(data, at);
                 at += 2 + 2 + body.len;
                 switch (marker) {
-                    0xC0...0xC3, 0xC5...0xC7, 0xC9...0xCB, 0xCD...0xCF, 0xDE => try frame(m, body),
+                    0xC0...0xC3, 0xC5...0xC7, 0xC9...0xCB, 0xCD...0xCF, 0xDE => {
+                        m.baseline = (marker == 0xC0);
+                        try frame(m, body);
+                    },
                     0xDB => try quantTables(body),
                     0xE0 => try jfif(m, body),
                     0xE1 => try appExif(a, m, body),

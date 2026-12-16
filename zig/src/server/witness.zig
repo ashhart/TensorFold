@@ -41,6 +41,8 @@ pub fn excluded(args: cli.Args) ?[]const u8 {
         .{ "--learn-conversations", args.learn_conversations },
         .{ "--learn", args.learn },
         .{ "--spill-gib", (args.spill_gib orelse 0) > 0 },
+        .{ "--prompt-cache-ssd-dir", args.prompt_cache_ssd_dir != null },
+        .{ "--prompt-cache-ssd-gib", (args.prompt_cache_ssd_gib orelse 0) > 0 },
         .{ "--compact-at", args.compact_auto or args.compact_fraction != null },
         .{ "--compact-memory", args.compact_memory != null },
         .{ "--cortheon", args.cortheon },

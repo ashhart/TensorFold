@@ -15,6 +15,8 @@ pub const PreparedImage = struct {
     pieces: []const Piece = &.{},
     /// Pixel size of the tower input the image was resized to; set by every family with an OCR reader.
     frame: ?Size = null,
+    /// Optional raw payload deferred to GPU hardware decode + fused resize/patchify.
+    raw: ?@import("lanes").stream.RawImage = null,
 };
 
 /// An image's pixel size.

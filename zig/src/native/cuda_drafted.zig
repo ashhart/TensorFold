@@ -56,7 +56,12 @@ pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: 
         s.source = .{ .kind = kind, .name = o.drafter_name orelse o.drafter orelse "" };
     };
     if (@hasField(@TypeOf(loaded), "reserve")) s.family = .{ .ctx = loaded.ctx, .reserve = loaded.reserve };
-    const dir = o.drafter orelse return s;
+    const dir = o.drafter orelse blk: {
+        const raw = std.c.getenv("TF_THOR_DSPARK16_DIR") orelse return s;
+        const env_dir = std.mem.span(raw);
+        if (env_dir.len == 0) return s;
+        break :blk env_dir;
+    };
     if (!o.drafts) return s;
     if (!@hasDecl(F, "openDrafter")) {
         // a family that loads its drafter itself from its options (GLM's DFlash2) serves as it loaded

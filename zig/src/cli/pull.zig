@@ -357,7 +357,9 @@ fn configKind(a: Allocator, bytes: []const u8) struct { model_type: []const u8, 
     defer parsed.deinit();
     if (parsed.value != .object) return .{ .model_type = "unknown", .drafter = false, .valid = false };
     const t = parsed.value.object.get("model_type");
-    const model_type = if (t != null and t.? == .string) a.dupe(u8, t.?.string) catch "unknown" else "unknown";
+    const canonical = @import("checkpoint_config").canonicalModelType;
+    const name: ?[]const u8 = if (t != null and t.? == .string) canonical(t.?.string) else null;
+    const model_type = if (name) |s| a.dupe(u8, s) catch "unknown" else "unknown";
     return .{ .model_type = model_type, .drafter = parsed.value.object.get("dflash_config") != null };
 }
 

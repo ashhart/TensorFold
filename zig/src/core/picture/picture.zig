@@ -82,6 +82,10 @@ pub fn decodeWithLimits(io: std.Io, a: Allocator, bytes: []const u8, limits: Lim
         .webp => try webp.decodeWithLimits(io, a, bytes, limits),
         .unknown => return error.Invalid,
     };
+    // Zero-copy fast path: oriented as-is RGB (99.9% of JPEGs) needs no second buffer or overWhite pass.
+    if (s.channels == 3 and (s.orientation < 2 or s.orientation > 8)) {
+        return .{ .width = s.width, .height = s.height, .pixels = s.data };
+    }
     defer a.free(s.data);
     return finish(a, s);
 }
@@ -139,6 +143,30 @@ pub fn orientedFrom(s: Samples, x: usize, y: usize) [2]usize {
 pub fn finish(a: Allocator, s: Samples) Allocator.Error!Rgb {
     const w, const h = orientedSize(s);
     const out = try a.alloc(u8, w * h * 3);
+    if (s.orientation < 2 or s.orientation > 8) {
+        if (s.channels == 3) {
+            @memcpy(out, s.data[0 .. w * h * 3]);
+            return .{ .width = w, .height = h, .pixels = out };
+        }
+        if (s.channels == 4) {
+            const npix = w * h;
+            for (0..npix) |i| {
+                const src = s.data[i * 4 ..][0..4];
+                const dst = out[i * 3 ..][0..3];
+                const alpha = src[3];
+                if (alpha == 255) {
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                } else {
+                    dst[0] = overWhite(src[0], alpha);
+                    dst[1] = overWhite(src[1], alpha);
+                    dst[2] = overWhite(src[2], alpha);
+                }
+            }
+            return .{ .width = w, .height = h, .pixels = out };
+        }
+    }
     for (0..h) |y| for (0..w) |x| {
         const sx, const sy = orientedFrom(s, x, y);
         const px = s.data[(sy * s.width + sx) * s.channels ..][0..s.channels];

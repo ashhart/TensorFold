@@ -16,6 +16,7 @@ pub fn size(k: anytype, n: usize) usize {
 
 /// Prompt tiles may select the K32 pipeline; decode calls take the decode form in equal waves; same bits.
 pub fn run(k: anytype, pt: usize, s: cuda.Stream, epi: cuda.experts.Epi, in: cuda.experts.Rows, l: cuda.experts.Layer, p: cuda.grouped.Plan, out: u64, items: usize, skip: i32) !void {
+    if (@hasField(@TypeOf(k.*), "thor")) if (k.thor) |*thor| if (cuda.thor_experts.Thor.takes(l, epi)) return thor.run(s, epi, in, l, p, out, items, skip, pt);
     if (pt != 16) if (k.expert_tile) |*tile| if (tile.takes(epi)) return tile.run(s, epi, in, l, p, out, items, skip);
     const launch = if (pt == 16) &cuda.experts_waves.run else &cuda.experts.Nvfp4Experts.runFact;
     return launch(&k.nvfp4, s, epi, in, l, p, out, items, skip);

@@ -105,6 +105,7 @@ pub const Engine = struct {
     table: embed.Table,
     mixer: HcW,
     head_q: Q4,
+    head2: ?*@import("cuda_head2.zig").Head2 = null,
     eos: i64,
     layers: [layers_n]Layer,
     n_layers: usize,
@@ -121,8 +122,8 @@ pub const Engine = struct {
     chunk: usize,
     /// Rows a lane's prompt pass takes while another stream decodes: TF_FLASHNEXT_CHUNK.
     busy_chunk: usize = batch.default_chunk,
-    /// The heads every model layer holds on this rank, which each stream's caches take (the MTP head's are full).
-    heads: Heads = .full,
+    /// The heads every model layer holds on this rank, whether K/V caches use native sm_110a NVFP4, and GDN state storage format.
+    heads: Heads = .full, kv_nvfp4: bool = false, gdn_state_fmt: sizes.GdnStateFmt = .f32,
     round_graph: round_graph.Cache = .{},
     graphs: @import("cuda_window_graph.zig").Graphs = .{}, // drafted windows, draft-head pieces, rollbacks on one GPU
     image_factory: ?*@import("cuda_images.zig").Vision = null,
@@ -133,16 +134,17 @@ pub const Engine = struct {
     taught_rows: u64 = 0,
     /// The routing and shared widths config.json selects (cuda_widths.zig); the scratch is sized and laid out by them.
     widths: @import("cuda_widths.zig").Widths = @import("cuda_widths.zig").default,
+    /// True when any loaded projection, head, or MoE layer uses EXL3 weights (activates EXL3 kernels & scratch).
+    has_exl3: bool = false,
     pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8) !*Engine {
         return initRank(gpa, io, driver, stream, model_dir, 1, 0);
     }
     pub fn initRank(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8, world: usize, rank: usize) !*Engine {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
-        // refused before anything loads: a bad TF_FLASHNEXT_CHUNK leaves no module or buffer behind
         const busy = try chunkRows();
-        const chunk = try chunks.soloRows(busy, false);
-        const fuse_split_n = @import("fused_split.zig").columns(try @import("fused_split.zig").on());
+        const chunk = try chunks.soloRowsDefault(busy, if (world == 1) @import("cuda_thor_lane.zig").defaultChunk(@intCast(try driver.capability(0))) else null);
+        const fuse_split_n = @import("fused_split.zig").columns(try @import("fused_split.zig").onFor(@intCast(try driver.capability(0))));
         if (fuse_split_n != 0) std.log.info("flashnext: TF_FLASHNEXT_FUSED_SPLIT=1: split-K lane calls of {d} columns or more run on the fused form", .{fuse_split_n});
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
@@ -152,6 +154,7 @@ pub const Engine = struct {
         e.driver = driver;
         e.stream = stream;
         e.n_layers = 0;
+        e.has_exl3 = false;
         e.collective = null;
         e.image_factory = null;
         e.round_graph = .{};
@@ -177,24 +180,74 @@ pub const Engine = struct {
         e.eos = try ple.eosOf(gpa, io, e.model_dir);
         e.mixer = try loadHc(gpa, driver, &e.store, "language_model.model.hyper_connection_mixer", false);
         errdefer e.mixer.free();
-        const head_tensor = try e.store.tensor("language_model.lm_head.weight");
-        if (head_tensor.dtype == .bf16) {
-            if (!head_tensor.is(.bf16, &.{ vocab, dims })) return error.UnexpectedTensor;
-            e.head_q = try @import("cuda_projection.zig").dense(gpa, driver, if (try @import("cuda_head.zig").enabled()) try @import("cuda_head.zig").shard(head_tensor, world, rank) else head_tensor);
-        } else if (head_tensor.dtype == .u32 and head_tensor.rank == 2 and head_tensor.dim(1) == dims / 4) {
+        if (e.store.has("language_model.lm_head.trellis")) {
             if (try @import("cuda_head.zig").enabled()) return error.BadHeadSharding;
-            e.head_q = try @import("cuda_tfq3.zig").loadMlx8Dense(gpa, driver, &e.store, "language_model.lm_head", vocab, dims);
+            e.head_q = try @import("cuda_projection_load.zig").loadExl3Single(gpa, driver, &e.store, "language_model.lm_head", vocab, dims);
+            errdefer e.head_q.free();
+            e.head2 = null;
+            e.has_exl3 = true;
+            if (comptime @hasDecl(cuda, "thor_exl3_prefill")) {
+                if (world == 1 and @import("cuda_head2.zig").head1bEnabled() and e.head_q.exl3.?.segs[0].weight.codebook == .mul1) {
+                    const bf16_host: ?[]u8 = blk: {
+                        var pf = (try cuda.thor_exl3_prefill.Prefill.load(driver)) orelse break :blk null;
+                        defer pf.unload();
+                        const head_bytes = try std.math.mul(usize, try std.math.mul(usize, vocab, dims), 2);
+                        var tmp_stream = try cuda.Stream.init(driver, true);
+                        defer tmp_stream.deinit();
+                        var bf16_dev = try cuda.DeviceBuffer.alloc(driver, head_bytes);
+                        defer bf16_dev.free();
+                        errdefer cuda.completion.drain(driver, tmp_stream, "EXL3 lm_head dequant did not drain before rollback");
+                        try pf.dequantToBf16(tmp_stream, e.head_q.exl3.?.segs[0].weight, bf16_dev.ptr);
+                        try tmp_stream.synchronize();
+                        const host = try gpa.alloc(u8, head_bytes);
+                        errdefer gpa.free(host);
+                        try bf16_dev.download(0, host);
+                        break :blk host;
+                    };
+                    if (bf16_host) |host| {
+                        defer gpa.free(host);
+                        e.head2 = try @import("cuda_head2.zig").Head2.maybeLoadFromBf16(gpa, driver, host, world);
+                        errdefer if (e.head2) |h2| {
+                            h2.free(gpa);
+                            e.head2 = null;
+                        };
+                        if (e.head2 != null) {
+                            // Keep e.head_q.exl3 intact for head_k == 0 full-vocab EXL3; attach packed BF16 for Head1b Stage-2 Top-128 exact refinement.
+                            const dense_head = try @import("cuda_projection.zig").dense(gpa, driver, .{
+                                .dtype = .bf16,
+                                .rank = 2,
+                                .shape = .{ vocab, dims, 1, 1, 1 },
+                                .bytes = host,
+                            });
+                            e.head_q.w = dense_head.w;
+                            e.head_q.native = dense_head.native;
+                        }
+                    }
+                }
+            }
         } else {
-            if (try @import("cuda_head.zig").enabled()) return error.BadHeadSharding;
-            var buf: [80]u8 = undefined;
-            const head_w = try join3(gpa, &e.store, &buf, "language_model.lm_head", "");
-            defer gpa.free(head_w.w);
-            defer gpa.free(head_w.s);
-            defer gpa.free(head_w.b);
-            if (head_w.w.len != vocab * (dims / 8) * 4) return error.UnexpectedTensor;
-            e.head_q = try uploadQ4(gpa, driver, head_w.w, head_w.s, head_w.b, vocab, dims / 8);
+            const head_tensor = try e.store.tensor("language_model.lm_head.weight");
+            if (head_tensor.dtype == .bf16) {
+                if (!head_tensor.is(.bf16, &.{ vocab, dims })) return error.UnexpectedTensor;
+                e.head_q = try @import("cuda_projection.zig").dense(gpa, driver, if (try @import("cuda_head.zig").enabled()) try @import("cuda_head.zig").shard(head_tensor, world, rank) else head_tensor);
+            } else if (head_tensor.dtype == .u32 and head_tensor.rank == 2 and head_tensor.dim(1) == dims / 4) {
+                if (try @import("cuda_head.zig").enabled()) return error.BadHeadSharding;
+                e.head_q = try @import("cuda_tfq3.zig").loadMlx8Dense(gpa, driver, &e.store, "language_model.lm_head", vocab, dims);
+            } else {
+                if (try @import("cuda_head.zig").enabled()) return error.BadHeadSharding;
+                var buf: [80]u8 = undefined;
+                const head_w = try join3(gpa, &e.store, &buf, "language_model.lm_head", "");
+                defer gpa.free(head_w.w);
+                defer gpa.free(head_w.s);
+                defer gpa.free(head_w.b);
+                if (head_w.w.len != vocab * (dims / 8) * 4) return error.UnexpectedTensor;
+                e.head_q = try uploadQ4(gpa, driver, head_w.w, head_w.s, head_w.b, vocab, dims / 8);
+            }
+            errdefer e.head_q.free();
+            e.head2 = try @import("cuda_head2.zig").Head2.maybeLoad(gpa, driver, head_tensor, world);
         }
         errdefer e.head_q.free();
+        errdefer if (e.head2) |h2| h2.free(gpa);
         var pack_mod = try cuda.Module.load(driver, cuda.kernels.experts_pack);
         defer pack_mod.unload();
         const pack_fn = try pack_mod.function(weights.pack_symbol);
@@ -202,16 +255,21 @@ pub const Engine = struct {
         errdefer e.pockets.deinit();
         const rows = try gpa.alloc(f32, 3 * fb.max_pocket * dims);
         defer gpa.free(rows);
+        defer @import("cuda_projection_load.zig").releaseExl3DequantCache();
         var learned: usize = 0;
         for (0..layers_n) |i| {
             const cap = fb.max_pocket * dims;
             var pk: load.Pocket = .{ .gate = rows[0..cap], .up = rows[cap..][0..cap], .down = rows[2 * cap ..][0..cap] };
             e.layers[i] = try load.loadLayerRank(gpa, driver, stream, &e.store, pack_fn, i, world, rank, &pk);
             e.n_layers += 1;
-            if (e.layers[i].native_experts) |ne| if (ne.shared_width != e.widths.shared) {
-                std.log.err("flashnext: layer {d}'s shared expert has {d} rows; config.json's shared_expert_intermediate_size is {d}", .{ i, ne.shared_width, e.widths.shared });
-                return error.UnexpectedTensor;
-            };
+            if (e.layers[i].proj.exl3 != null or e.layers[i].out.exl3 != null) e.has_exl3 = true;
+            if (e.layers[i].native_experts) |ne| {
+                if (ne.exl3 != null) e.has_exl3 = true;
+                if (ne.shared_width != e.widths.shared) {
+                    std.log.err("flashnext: layer {d}'s shared expert has {d} rows; config.json's shared_expert_intermediate_size is {d}", .{ i, ne.shared_width, e.widths.shared });
+                    return error.UnexpectedTensor;
+                }
+            }
             std.log.info("flashnext: rank {d}/{d} loaded layer {d}/{d}", .{ rank + 1, world, i + 1, layers_n });
             if (pk.n == 0) continue;
             const used = pocket.usedOf(pk.up, pk.n);
@@ -222,17 +280,71 @@ pub const Engine = struct {
         for (e.layers[0..e.n_layers]) |*l| if (!l.heads.eql(e.heads)) return error.UnexpectedTensor;
         if (learned > 0) std.log.info("flashnext: the folder's Living Weights pockets hold {d} learned neurons beside the shared experts", .{learned});
         e.store.loaded(); // every layer is on the device: no pinned staging, borrowed plane or open shard while serving
+        @import("cuda_projection_load.zig").releaseExl3DequantCache();
         e.ngram = try ple.Ngram.init(gpa, io, e.model_dir);
         errdefer e.ngram.deinit();
+        _ = try e.ngram.attachGpu(driver);
         e.batch_k = try batch.Kernels.load(driver);
         errdefer e.batch_k.deinit();
+        try @import("cuda_thor_lane.zig").attach(gpa, io, &e.batch_k.native_lane, driver, stream.*, e.layers[0..e.n_layers], &e.mixer);
+        if (!e.has_exl3) if (e.batch_k.thor) |*th| if (th.hasW4A4V12()) {
+            const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+            var packed_n: usize = 0;
+            var packed_bytes: usize = 0;
+            var freed_bytes: usize = 0;
+            const consume_legacy = th.hasNativeDecode();
+            for (e.layers[0..e.n_layers]) |*l| {
+                if (l.native_experts) |*ne| {
+                    if (ne.exl3 == null and ne.tfq5 == null and ne.tfq3 == null and ne.experts.format == .nvfp4) {
+                        const view = ne.experts.view();
+                        const legacy_sz = ne.experts.up.len + ne.experts.down.len;
+                        const ok = if (consume_legacy)
+                            try th.prepackNativeConsume(stream.*, &ne.experts.up, &ne.experts.down, view)
+                        else
+                            try th.prepackNative(stream.*, view);
+                        if (ok) {
+                            packed_n += 1;
+                            packed_bytes += cuda.thor_experts.Thor.nativeLayerBytes(view).total;
+                            if (consume_legacy and ne.experts.up.ptr == 0 and ne.experts.down.ptr == 0) {
+                                freed_bytes += legacy_sz;
+                            }
+                        }
+                    }
+                }
+            }
+            if (packed_n > 0) {
+                try stream.synchronize();
+                const ms = @divTrunc(std.Io.Clock.awake.now(io).toNanoseconds() - t0, 1_000_000);
+                std.log.info("thor experts (v13): pre-packed {d} NVFP4 MoE layers ({d} MiB, freed {d} MiB duplicate legacy BLK=576) at load in {d} ms ({s}=0 / {s}=0 disables)", .{
+                    packed_n,
+                    packed_bytes >> 20,
+                    freed_bytes >> 20,
+                    ms,
+                    cuda.thor_experts.Thor.v12_moe_env,
+                    cuda.thor_experts.Thor.v13_native_decode_env,
+                });
+            }
+        };
         if (@import("cuda_tfq3.zig").isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
+        if (e.has_exl3) try e.batch_k.loadExl3(driver);
         e.batch_k.native_lane.fuse_split_n = fuse_split_n;
         e.batch_s = null;
         e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
         e.scores = null;
         e.chunk = chunk;
-        e.busy_chunk = busy;
+        e.busy_chunk = busy; e.kv_nvfp4 = e.batch_k.kv_nvfp4 != null and world == 1;
+        const want_sfmt = @import("cuda_batch_gdn_lanes.zig").stateFormat();
+        const rec_ok = if (e.batch_k.gdn_recover) |rec| rec.supportsFmt(want_sfmt) else false;
+        const late_ok = @import("cuda_mtp_draft.zig").Draft.lateWanted() orelse true;
+        e.gdn_state_fmt = if (world == 1 and e.heads.eql(.full) and rec_ok and late_ok) want_sfmt else .f32;
+        if (e.gdn_state_fmt != .f32) {
+            std.log.info("thor gdn (v13): compact {s} recurrent state S active ({d} MiB/stream, -{d} MiB @ C64; {s}=0 disables)", .{
+                @tagName(e.gdn_state_fmt),
+                (linear_n * sizes.stateBytesFmt(e.heads, e.gdn_state_fmt)) >> 20,
+                (64 * linear_n * (sizes.stateBytes(e.heads) - sizes.stateBytesFmt(e.heads, e.gdn_state_fmt))) >> 20,
+                @import("cuda_batch_gdn_lanes.zig").gdn_s_fp16_env,
+            });
+        }
         return e;
     }
 
@@ -245,6 +357,7 @@ pub const Engine = struct {
         e.batch_k.deinit();
         e.ngram.deinit();
         for (e.layers[0..e.n_layers]) |*l| l.free(e.gpa);
+        if (e.head2) |h2| h2.free(e.gpa);
         e.head_q.free();
         e.mixer.free();
         e.table.deinit();
@@ -252,7 +365,6 @@ pub const Engine = struct {
         e.gpa.free(e.model_dir);
         e.gpa.destroy(e);
     }
-
     /// Layer `layer`'s pocket for every pass: gate rows, up rows and outputs fp32 [n, dims], the first `used` live.
     pub fn setPocket(e: *Engine, layer: usize, gate: []const f32, up: []const f32, down: []const f32, used: usize) !void {
         try e.pockets.set(e.driver, e.stream, layer, gate, up, down, used);
@@ -284,7 +396,7 @@ pub const Engine = struct {
     /// The resident weights a pass reads, with the taught layers' pockets.
     pub fn model(e: *Engine) batch.Model {
         const m = e.pockets.mask();
-        return .{ .table_w = e.table.w.ptr, .table_s = e.table.s.ptr, .table_b = e.table.b.ptr, .table_dense = e.table.dense, .collective = e.collective, .layers = e.layers[0..e.n_layers], .mixer = e.mixer, .head = e.head_q, .ngram = &e.ngram, .pocket = if (m != 0) .{ .ctx = e, .add = servePocket, .layers = m } else null };
+        return .{ .table_w = e.table.w.ptr, .table_s = e.table.s.ptr, .table_b = e.table.b.ptr, .table_dense = e.table.dense, .collective = e.collective, .layers = e.layers[0..e.n_layers], .mixer = e.mixer, .head = e.head_q, .head2 = e.head2, .ngram = &e.ngram, .pocket = if (m != 0) .{ .ctx = e, .add = servePocket, .layers = m } else null };
     }
 
     /// The weights a pass of streams that read the model as shipped reads (untaught): the pockets left out.
@@ -298,7 +410,7 @@ pub const Engine = struct {
     pub fn newSeq(e: *Engine, cap: usize) !Seq {
         if (cap == 0 or cap > max_tokens) return error.UnexpectedTensor;
         const test_pages = try pages.pageTest();
-        return e.newSeqOn(cap, if (test_pages > 0) try pages.testPages(e.gpa, e.driver, e.stream.*, cap, test_pages) else null);
+        return e.newSeqOn(cap, if (test_pages > 0) try pages.testPagesMode(e.gpa, e.driver, e.stream.*, cap, test_pages, e.kv_nvfp4) else null);
     }
 
     /// A fresh cache whose attention caches are `given` pages (owned by the cache from here), else contiguous.
@@ -307,32 +419,22 @@ pub const Engine = struct {
         errdefer if (paged) |*p| p.deinit(e.gpa);
         e.round_graph.clear();
         if (cap == 0 or cap > max_tokens) return error.UnexpectedTensor;
-        _ = try seqBytesPaged(cap, if (paged) |p| p.tokens else 0, e.heads);
+        const nv4 = if (paged) |p| p.kv_nvfp4 else e.kv_nvfp4;
+        const sfmt = e.gdn_state_fmt;
+        _ = try sizes.seqBytesPagedModeFmt(cap, if (paged) |p| p.tokens else 0, e.heads, nv4, sfmt);
         var seq: Seq = .{
-            .gen = @import("cuda_window_graph.zig").nextGen(),
-            .stream = e.stream.*,
-            .heads = e.heads,
-            .paged = paged,
-            .conv = &.{},
-            .state = &.{},
-            .kc = &.{},
-            .vc = &.{},
-            .ikc = &.{},
-            .pooled = &.{},
-            .tail = .{ .d = e.driver, .ptr = 0, .len = 0 },
-            .history = .{ e.eos, e.eos },
-            .fed = 0,
-            .logits = &.{},
-            .cap = cap,
+            .gen = @import("cuda_window_graph.zig").nextGen(), .stream = e.stream.*, .heads = e.heads, .paged = paged, .kv_nvfp4 = nv4, .gdn_state_fmt = sfmt,
+            .conv = &.{}, .state = &.{}, .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{},
+            .tail = .{ .d = e.driver, .ptr = 0, .len = 0 }, .history = .{ e.eos, e.eos }, .fed = 0, .logits = &.{}, .cap = cap,
         };
         paged = null; // seq owns the pages from here
         // One rollback owns every published array, and drains before releasing any destination.
         errdefer seq.deinit(e.gpa);
         seq.logits = try e.gpa.alloc(u8, vocab * 2);
         seq.conv = try zeros(e.gpa, e.driver, e.stream.*, linear_n, sizes.convBytes(e.heads));
-        seq.state = try zeros(e.gpa, e.driver, e.stream.*, linear_n, sizes.stateBytes(e.heads));
-        seq.kc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .key) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytes(cap, e.heads));
-        seq.vc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .value) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytes(cap, e.heads));
+        seq.state = try zeros(e.gpa, e.driver, e.stream.*, linear_n, sizes.stateBytesFmt(e.heads, sfmt));
+        seq.kc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .key) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytesMode(cap, e.heads, nv4));
+        seq.vc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .value) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytesMode(cap, e.heads, nv4));
         seq.ikc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .index) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.indexBytes(cap));
         seq.pooled = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .pooled) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, pooledBytes(cap));
         seq.tail = try cuda.DeviceBuffer.alloc(e.driver, ple_tail_n * wide * 2);
@@ -396,7 +498,7 @@ pub const Engine = struct {
         }
         // head_local: the draft head's lanes on one GPU, a pass's rows split; native_part only where the lane reduces
         const parts = @import("cuda_batch_state.zig");
-        const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows };
+        const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.has_exl3 };
         e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
         return &e.batch_s.?;
     }
@@ -437,6 +539,7 @@ pub const Engine = struct {
     /// A stream's window in a shared pass and the pass over several (cuda_prompt_windows.zig).
     pub const Window = @import("cuda_prompt_windows.zig").Window;
     pub const windows = @import("cuda_prompt_windows.zig").windows;
+    pub const windowsBest = @import("cuda_prompt_windows.zig").windowsBest;
 
     /// One decode round: each of `seqs` takes its token of `ids` in one batched pass; scores as if alone.
     pub fn round(e: *Engine, comptime Tri: type, tri: Tri, seqs: []const *Seq, ids: []const u32, out: u64) !void {
@@ -513,11 +616,11 @@ pub const Seq = struct {
     logits: []u8,
     cap: usize,
     /// The model as shipped: no learned neuron acts on its rows (a lesson writer's and its judge's reads).
-    untaught: bool = false,
+    untaught: bool = false, kv_nvfp4: bool = false, gdn_state_fmt: sizes.GdnStateFmt = .f32,
 
     /// The caches a batched pass reads and leaves; `scores` the engine's block scores (Engine.reserveScores).
     pub fn view(s: *Seq, scores: u64) batch.SeqState {
-        return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .cap = s.cap, .scores = scores, .pg = s.pg() };
+        return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .cap = s.cap, .scores = scores, .pg = s.pg(), .kv_nvfp4 = s.kv_nvfp4, .gdn_state_fmt = s.gdn_state_fmt };
     }
 
     /// The attention kernels' page argument (zero: contiguous caches).

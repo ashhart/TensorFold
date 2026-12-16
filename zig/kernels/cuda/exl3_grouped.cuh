@@ -33,8 +33,8 @@ __device__ __forceinline__ void ldg_at(const uint32_t* p, const int (&at)[LW], u
     for (int l = 0; l < LW; ++l) w[l] = ldg_stream_u32(p + at[l]);
 }
 
-// PLAIN at sm_120 up is the contract's baseline alone (the served kernels read ahead): its indices before the loop.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+// PLAIN at sm_110 up is the contract's baseline alone (the served kernels read ahead): its indices before the loop.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1100
 constexpr bool plain_at_once = true;
 #else
 constexpr bool plain_at_once = false;
@@ -110,10 +110,12 @@ __device__ __forceinline__ void warp_tiles(const uint32_t* T, int ntiles, int kt
 }
 
 // Program (expert u, n block, split, member tile): 16 MT members times W_q over the split's K range, in warp order.
-template <int CB, int NT, int W, int LOAD, int MT = 1>
-__device__ __forceinline__ void grouped_body(const GroupedArgs a, int u, int nblock, int zz) {
+// When K2_FIXED > 0, bypasses the 15-way runtime k2 switch for dramatically smaller code size and lower register count.
+template <int CB, int K2_FIXED, int NT, int W, int LOAD, int MT = 1>
+__device__ __forceinline__ void grouped_body_impl(const GroupedArgs a, int u, int nblock, int zz) {
     if (u >= a.ucount[0]) return;
     constexpr int M = 16 * MT;  // members a program
+    static_assert(M <= 32, "rows_sh ballot requires M <= 32");
     const int TILES = (a.maxm + M - 1) / M;
     const int mtile = zz % TILES;
     const int split = (zz / TILES) % a.sk;
@@ -122,21 +124,28 @@ __device__ __forceinline__ void grouped_body(const GroupedArgs a, int u, int nbl
     const int e = a.standard ? a.uids[3 * u] : a.uids[u];
     if (a.standard && e == a.skip) return;
     const uint32_t* T = reinterpret_cast<const uint32_t*>(mat ? a.tp1[e] : a.tp0[e]);
-    const int k2 = mat ? a.k2_1[e] : a.k2_0[e];
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int g = lane >> 2, t = lane & 3;
     const int NTILES = a.ns > 0 ? a.ns : (a.n >> 4); // row stride of the trellis, in tiles
 
     __shared__ int rows_sh[M];
-    if (threadIdx.x < M) {
-        const int m = mtile * M + threadIdx.x;
-        const int count = a.standard ? a.uids[3 * u + 2] : a.maxm;
-        const int first = a.standard ? a.uids[3 * u + 1] : u * a.maxm;
-        const int code = m < count ? a.members[first + m] : -1;
-        rows_sh[threadIdx.x] = a.standard ? code : (code >= 0 ? (code >> 5) * a.slots + (code & 31) : -1);
+    __shared__ int nvalid_sh;
+    if (threadIdx.x < 32) {
+        int rv = -1;
+        if (threadIdx.x < M) {
+            const int m = mtile * M + threadIdx.x;
+            const int count = a.standard ? a.uids[3 * u + 2] : a.maxm;
+            const int first = a.standard ? a.uids[3 * u + 1] : u * a.maxm;
+            const int code = m < count ? a.members[first + m] : -1;
+            rv = a.standard ? code : (code >= 0 ? (code >> 5) * a.slots + (code & 31) : -1);
+            rows_sh[threadIdx.x] = rv;
+        }
+        const unsigned mask = __ballot_sync(0xffffffffu, rv >= 0);
+        if (threadIdx.x == 0) nvalid_sh = mask ? (32 - __clz(mask)) : 0;
     }
     __syncthreads();
     if (rows_sh[0] < 0) return; // members come first, so this tile is empty
+    const int nvalid = nvalid_sh;
     int r0[MT], r1[MT];
 #pragma unroll
     for (int m = 0; m < MT; ++m) {
@@ -165,45 +174,65 @@ __device__ __forceinline__ void grouped_body(const GroupedArgs a, int u, int nbl
                 for (int c = 0; c < 4; ++c) acc[m][i][h][c] = 0.f;
 
     __shared__ __align__(16) float red[W][M][NT * 16];
-    switch (k2) {
+    if constexpr (K2_FIXED > 0) {
+        warp_tiles<CB, K2_FIXED, NT, LOAD, MT>(T, NTILES, kt0, per_warp, nt0, x0, x1, r0, r1, lane, acc);
+    } else {
+        const int k2 = mat ? a.k2_1[e] : a.k2_0[e];
+        switch (k2) {
 #define TF_EXL3X_CASE(K2_)                                                                                   \
     case K2_:                                                                                                \
         warp_tiles<CB, K2_, NT, LOAD, MT>(T, NTILES, kt0, per_warp, nt0, x0, x1, r0, r1, lane, acc);       \
         break;
-        TF_EXL3X_CASE(2)
-        TF_EXL3X_CASE(3)
-        TF_EXL3X_CASE(4)
-        TF_EXL3X_CASE(5)
-        TF_EXL3X_CASE(6)
-        TF_EXL3X_CASE(7)
-        TF_EXL3X_CASE(8)
-        TF_EXL3X_CASE(9)
-        TF_EXL3X_CASE(10)
-        TF_EXL3X_CASE(11)
-        TF_EXL3X_CASE(12)
-        TF_EXL3X_CASE(13)
-        TF_EXL3X_CASE(14)
-        TF_EXL3X_CASE(15)
-        TF_EXL3X_CASE(16)
+            TF_EXL3X_CASE(2)
+            TF_EXL3X_CASE(3)
+            TF_EXL3X_CASE(4)
+            TF_EXL3X_CASE(5)
+            TF_EXL3X_CASE(6)
+            TF_EXL3X_CASE(7)
+            TF_EXL3X_CASE(8)
+            TF_EXL3X_CASE(9)
+            TF_EXL3X_CASE(10)
+            TF_EXL3X_CASE(11)
+            TF_EXL3X_CASE(12)
+            TF_EXL3X_CASE(13)
+            TF_EXL3X_CASE(14)
+            TF_EXL3X_CASE(15)
+            TF_EXL3X_CASE(16)
 #undef TF_EXL3X_CASE
-        default:
-            __trap();
+            default:
+                __trap();
+        }
     }
 
 #pragma unroll
-    for (int m = 0; m < MT; ++m)
+    for (int m = 0; m < MT; ++m) {
+        const int base_row = 16 * m;
+        if (base_row < nvalid) {
+            if (base_row + g < nvalid) {
 #pragma unroll
-        for (int i = 0; i < NT; ++i)
+                for (int i = 0; i < NT; ++i)
 #pragma unroll
-            for (int h = 0; h < 2; ++h) {
-                const int col = i * 16 + h * 8 + 2 * t;
-                red[warp][16 * m + g][col] = acc[m][i][h][0];
-                red[warp][16 * m + g][col + 1] = acc[m][i][h][1];
-                red[warp][16 * m + g + 8][col] = acc[m][i][h][2];
-                red[warp][16 * m + g + 8][col + 1] = acc[m][i][h][3];
+                    for (int h = 0; h < 2; ++h) {
+                        const int col = i * 16 + h * 8 + 2 * t;
+                        *reinterpret_cast<float2*>(&red[warp][base_row + g][col]) =
+                            make_float2(acc[m][i][h][0], acc[m][i][h][1]);
+                    }
             }
+            if (base_row + g + 8 < nvalid) {
+#pragma unroll
+                for (int i = 0; i < NT; ++i)
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        const int col = i * 16 + h * 8 + 2 * t;
+                        *reinterpret_cast<float2*>(&red[warp][base_row + g + 8][col]) =
+                            make_float2(acc[m][i][h][2], acc[m][i][h][3]);
+                    }
+            }
+        }
+    }
     __syncthreads();
-    for (int idx = threadIdx.x; idx < M * NT * 16; idx += W * 32) {
+    const int total = nvalid * NT * 16;
+    for (int idx = threadIdx.x; idx < total; idx += W * 32) {
         const int row = idx / (NT * 16), col = idx % (NT * 16);
         const int r = rows_sh[row];
         if (r < 0) continue;
@@ -212,6 +241,16 @@ __device__ __forceinline__ void grouped_body(const GroupedArgs a, int u, int nbl
         for (int w = 1; w < W; ++w) s += red[w][row][col];
         a.z[(((size_t)mat * a.sk + split) * a.p + r) * a.n + nt0 * 16 + col] = s;
     }
+}
+
+template <int CB, int NT, int W, int LOAD, int MT = 1>
+__device__ __forceinline__ void grouped_body(const GroupedArgs a, int u, int nblock, int zz) {
+    grouped_body_impl<CB, 0, NT, W, LOAD, MT>(a, u, nblock, zz);
+}
+
+template <int CB, int K2, int NT, int W, int LOAD, int MT = 1>
+__device__ __forceinline__ void grouped_body_fixed(const GroupedArgs a, int u, int nblock, int zz) {
+    grouped_body_impl<CB, K2, NT, W, LOAD, MT>(a, u, nblock, zz);
 }
 
 }  // namespace tf_exl3

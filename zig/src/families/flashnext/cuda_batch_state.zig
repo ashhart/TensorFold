@@ -44,7 +44,7 @@ pub const pss_n = (dims / 256) * streams;
 /// The widest projection row: the DeltaNet's q|k|v|z|b|a (attention's q|k|v|indexer is 13952).
 pub const proj_row = @max(gdn.proj_width, proj_n);
 /// Attention rows a _chunks launch takes (its scratch: rows x nch x heads x dim fp32).
-pub const att_rows: usize = 256;
+pub const att_rows: usize = 512;
 /// Neurons a pocket's activations take a row (fn_back's max_pocket).
 pub const pocket_stride: usize = 128;
 /// Prompt rows one fused attention launch takes (their selections staged att_rows at a time).
@@ -52,7 +52,7 @@ pub const fused_rows: usize = 1024;
 /// Lanes one attention launch takes at once (fn_lanes MAX); the table: [lane][4] cache addresses, ints, row lanes.
 pub const attn_lanes: usize = 32;
 pub const lanes_ptrs: usize = (wt.layers_n / 4) * attn_lanes * 4 * 8;
-pub const lanes_bytes: usize = lanes_ptrs + (4 * attn_lanes + att_rows) * 4;
+pub const lanes_bytes: usize = @max(lanes_ptrs + (4 * attn_lanes + att_rows) * 4, @import("cuda_thor_attn_lanes.zig").lanes_bytes);
 /// Rows a pass holds at most unless asked for more.
 pub const default_chunk: usize = 3072;
 /// The most rows TF_FLASHNEXT_CHUNK may ask for (the largest measured pass; its scratch is about 13 GiB more).
@@ -155,6 +155,8 @@ pub const Hooks = struct {
     marks: [max_marks]Mark = .{ .{}, .{} },
     /// TF_FLASHNEXT_GRAPH_TAIL: a lone verify's copies and row best around the pass, in its graph when it has one.
     tail: ?*const @import("cuda_graph_tail.zig").Tail = null,
+    head_k: u8 = 0, // .all rows greedy (1) or top_k <= 64 (k) take two-stage head; 0: full head
+    head2_best: u64 = 0, // .all + k==1: [rows, 4] fp32 pre-reduced directly by Head2 (0: none)
 };
 
 /// Rows a layer's pending-row log holds, and the pending count past which a chain stores its state in place.
@@ -168,17 +170,39 @@ pub const RollJob = extern struct { win: u64 = 0, hist: u64 = 0, rows: u64 = 0, 
 pub const roll_jobs_max = 40;
 pub const RollJobs = extern struct { j: [roll_jobs_max]RollJob = @splat(.{}), n: c_int = 0 };
 
+/// Device-table descriptors for SharedKey-invariant multi-lane PLE, GDN, streams copy, and batched late rollback.
+pub const PleLaneJob = extern struct { tail: u64 = 0, row0: c_int = 0, rows: c_int = 0 };
+pub const RollBatchJob = extern struct { win: u64 = 0, hist: u64 = 0, rows: u64 = 0, stride: c_longlong = 0, taps: c_int = 0, c: c_int = 0, keep: c_int = 0, _pad: c_int = 0 };
+pub const dev_max_lanes: usize = 64;
+pub const dev_front_stride: usize = 2576; // >= @sizeOf(gdn_recover.FrontLanes) = 2568
+pub const dev_recover_stride: usize = 2064; // >= @sizeOf(gdn_recover.RecoverLanes) = 2056
+pub const dev_keep_stride: usize = 2576; // >= @sizeOf(gdn_recover.KeepShiftLanes) = 2568
+pub const dev_ple_off: usize = 0;
+pub const dev_streams_off: usize = dev_max_lanes * @sizeOf(PleLaneJob); // 1024
+pub const dev_front_off: usize = dev_streams_off + 1552; // 2576 (>= CopyU4Batch 1544)
+pub const dev_recover_off: usize = dev_front_off + linear_n * dev_front_stride;
+pub const dev_keep_off: usize = dev_recover_off + linear_n * dev_recover_stride;
+pub const dev_roll_off: usize = dev_keep_off + linear_n * dev_keep_stride;
+pub const dev_roll_max: usize = 2048;
+pub const dev_head_stride: usize = 1552; // >= @sizeOf(CopyU4Batch) 1544
+pub const dev_head_in_off: usize = 0;
+pub const dev_head_dout_off: usize = dev_head_stride;
+pub const dev_head_h_off: usize = 2 * dev_head_stride;
+pub const dev_head_pss_off: usize = 3 * dev_head_stride;
+pub const dev_head_log_off: usize = 4 * dev_head_stride;
+pub const dev_head_bytes: usize = 5 * dev_head_stride;
+pub const lanes_dev_bytes: usize = dev_roll_off + dev_roll_max * @sizeOf(RollBatchJob);
+
 comptime {
     std.debug.assert(@sizeOf(RollJob) == 40 and @sizeOf(RollJobs) == 1608);
+    std.debug.assert(@sizeOf(PleLaneJob) == 16 and @sizeOf(RollBatchJob) == 48);
 }
 
 /// A prompt cache mark inside a pass: the stream's position `at` and the kept state's device buffer (base 0: none).
 pub const Mark = struct { at: usize = 0, base: u64 = 0 };
 pub const max_marks = 2;
-
 /// TF_FLASHNEXT_VERIFY_HOST_LOGITS=1: drafted windows also copy their last row's scores to the host, as before.
 pub fn verifyHostLogits() bool {
-    // the startup check refused every malformed value already, so a plain default stands here
     return @import("sys").environment.read(bool, "TF_FLASHNEXT_VERIFY_HOST_LOGITS", false) catch false;
 }
 
@@ -277,6 +301,8 @@ pub const Scratch = struct {
     gk: u64 = 0,
     gv: u64 = 0,
     ggb: u64 = 0,
+    /// Single-layer FP32 GDN recurrent state temp buffer (`2.0 MiB`) for prefill <-> compact FP16-S state handoff.
+    gdn_state_f32: u64 = 0,
     q: u64 = 0,
     iq: u64 = 0,
     po: u64 = 0,
@@ -288,6 +314,11 @@ pub const Scratch = struct {
     qspr: u64 = 0,
     /// A shared round's lane table (lanes_bytes) for its one-launch attention.
     lanes_tab: u64 = 0,
+    /// A shared round's device lane descriptors (PLE, streams copy, 30 GDN layers, late roll).
+    lanes_dev: u64 = 0,
+    lanes_dev_gdn_ok: bool = false,
+    lanes_dev_streams_ok: bool = false,
+    lanes_dev_head_ok: bool = false,
     ao: u64 = 0,
     gated: u64 = 0,
     gxs_attn: u64 = 0,
@@ -326,6 +357,20 @@ pub const Scratch = struct {
     hc_part_bytes: usize = 0,
     inv: u64 = 0,
     dummy: u64 = 0,
+    /// EXL3 dense & routed expert scratch (allocated only when `Sizes.exl3` is true).
+    exl3_xh: u64 = 0,
+    exl3_z: u64 = 0,
+    exl3_cnt: u64 = 0,
+    exl3_seg_tmp: u64 = 0,
+    exl3_tail_tmp: u64 = 0,
+    exl3_moe: u64 = 0,
+    exl3_moe_rows: usize = 0,
+    exl3_pf: u64 = 0,
+    exl3_moe_pf: u64 = 0,
+    /// Dedicated side-stream EXL3 shared_expert scratch (concurrent overlap with routed MoE for n <= 128).
+    exl3_sh_xh: u64 = 0,
+    exl3_sh_z: u64 = 0,
+    exl3_sh_cnt: u64 = 0,
     /// Pinned host copies of what a pass uploads (ids, positions, n-gram rows and sums), owned until the copies land.
     host: ?cuda.HostBuffer = null,
     /// The uploads from `host` and the event recorded after a pass's last one: the next pass waits before writing it.
@@ -338,13 +383,14 @@ pub const Scratch = struct {
         return b.ptr;
     }
 
-    /// Byte offsets of the staged ids, positions, n-gram rows and their sums in `host`, and its length.
-    fn hostAt(cap: usize) [6]usize {
+    /// Byte offsets of the staged ids, positions, n-gram rows, their sums, lanes_tab and lanes_dev in `host`, and its length.
+    fn hostAt(cap: usize) [7]usize {
         const pos = std.mem.alignForward(usize, cap * 4, 16);
         const emb = pos + (cap + 1) * 16;
         const xs = emb + cap * dims * 2;
         const tab = std.mem.alignForward(usize, xs + cap * (dims / 32) * 4, 16);
-        return .{ 0, pos, emb, xs, tab, tab + lanes_bytes };
+        const dev = std.mem.alignForward(usize, tab + lanes_bytes, 16);
+        return .{ 0, pos, emb, xs, tab, dev, dev + lanes_dev_bytes };
     }
 
     /// Waits until the last pass's uploads have read `host` (they are queued behind its kernels), so it may change.
@@ -373,11 +419,55 @@ pub const Scratch = struct {
     pub fn hostLanes(s: *const Scratch) []u8 {
         return s.host.?.bytes[hostAt(s.cap)[4]..][0..lanes_bytes];
     }
+    /// The staged device descriptor tables (lanes_dev_bytes).
+    pub fn hostLanesDev(s: *const Scratch) []u8 {
+        return s.host.?.bytes[hostAt(s.cap)[5]..][0..lanes_dev_bytes];
+    }
     pub fn hostEmb(s: *const Scratch, n: usize) []u16 {
         return @alignCast(std.mem.bytesAsSlice(u16, s.host.?.bytes[hostAt(s.cap)[2]..][0 .. n * dims * 2]));
     }
     pub fn hostXs(s: *const Scratch, n: usize) []f32 {
         return @alignCast(std.mem.bytesAsSlice(f32, s.host.?.bytes[hostAt(s.cap)[3]..][0 .. n * (dims / 32) * 4]));
+    }
+
+    /// Sized for up to sk=16 on n<=4096 / sk=32 on n<=2048 / sk=8 on n=8192 at m=128 (32 MiB fp32 partials).
+    const exl3_z_bytes: usize = 32 << 20;
+    const exl3_moe_chunk_cap: usize = 256;
+
+    fn exl3MoeBytes(rows: usize, slot_n: usize) usize {
+        const dummy_layer: cuda.exl3_experts.Layer = .{
+            .gate = 0,
+            .up = 0,
+            .down = 0,
+            .gate_k2 = 0,
+            .up_k2 = 0,
+            .down_k2 = 0,
+            .suh_g = 0,
+            .suh_u = 0,
+            .svh_g = 0,
+            .svh_u = 0,
+            .suh_d = 0,
+            .svh_d = 0,
+            .experts = experts_n,
+            .dims = dims,
+            .width = moe_w,
+            .codebook = .mul1,
+        };
+        return cuda.exl3_experts.fusedBytes(dummy_layer, rows, slot_n) catch 0;
+    }
+
+    fn exl3PrefillDenseBytes(cap: usize) usize {
+        return if (comptime @hasDecl(cuda, "thor_exl3_prefill"))
+            cuda.thor_exl3_prefill.Prefill.scratchBytesDense(cap, @max(@max(dims, out_k), gdn.value_dim))
+        else
+            0;
+    }
+
+    fn exl3PrefillMoeBytes(cap: usize, slot_n: usize) usize {
+        return if (comptime @hasDecl(cuda, "thor_exl3_prefill"))
+            cuda.thor_exl3_prefill.Prefill.scratchBytesMoe(cap, slot_n, dims, moe_w)
+        else
+            0;
     }
 
     /// Bytes `alloc(cap)` takes on the device.
@@ -392,10 +482,10 @@ pub const Scratch = struct {
         n += cap * wide * 2 + (if (z.lane_reduce) 8 * cap * dims * 4 else 0);
         n += cap * low * 2 + cap * (low / 32) * 4 + cap * streams * 2 + cap * dims * 2 + cap * (dims / 32) * 4;
         n += cap * proj_row * 2 + partRows(cap) * dims * 4 + cap * gdn.value_dim * (2 + 4 + 4) + cap * (gdn.value_dim / 32) * 4;
-        n += cap * (2 * gdn.nk * gdn.dk + 2 * gdn.nv) * 4;
+        n += cap * (2 * gdn.nk * gdn.dk + 2 * gdn.nv) * 4 + state_n * 4;
         n += cap * q_heads * head_dim * 2 + cap * index_heads * index_dim * 2;
         n += att_rows * nch * q_heads * (head_dim + 2) * 4 + cap * out_k * 2 * 2 + cap * (out_k / 32) * 4;
-        n += fused_rows * (idw + 2) * 4 + lanes_bytes;
+        n += fused_rows * (idw + 2) * 4 + lanes_bytes + lanes_dev_bytes;
         n += cap * (experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (experts_n + 1) * 4 + pairs * 4;
         n += cap * z.shared * 6 + cap * dims * 4;
         n += pairs * moe_w * 2 + (pairs + z.slots) * dims * 4 + cap * dims * 2;
@@ -403,6 +493,17 @@ pub const Scratch = struct {
         n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096;
         n += (cap + 1) * dims * 4 + cap * pocket_stride * 4;
         n += cap * out_k * 4 + cap * dims * 6;
+        if (z.exl3) {
+            const max_k: usize = @max(@max(dims, out_k), gdn.value_dim);
+            const moe_rows = @min(cap, exl3_moe_chunk_cap);
+            const sh_cap: usize = @min(cap, 128);
+            const sh_dim: usize = @max(dims, z.shared);
+            const sh_cnt_bytes: usize = @as(usize, 8) * cdiv(sh_dim, 128) * 4;
+            n += @as(usize, 128) * max_k * 2 + exl3_z_bytes + @as(usize, 8) * (vocab / 128) * 4;
+            n += @as(usize, 128) * proj_row * 2 + cap * 128 * 2 + exl3MoeBytes(moe_rows, z.slots);
+            n += sh_cap * sh_dim * 2 + @as(usize, 16) * sh_cap * sh_dim * 4 + sh_cnt_bytes;
+            n += exl3PrefillDenseBytes(cap) + exl3PrefillMoeBytes(cap, z.slots);
+        }
         return n;
     }
 
@@ -448,6 +549,7 @@ pub const Scratch = struct {
         s.gk = try s.add(gpa, d, cap * gdn.nk * gdn.dk * 4);
         s.gv = try s.add(gpa, d, cap * gdn.value_dim * 4);
         s.ggb = try s.add(gpa, d, cap * gdn.nv * 2 * 4);
+        s.gdn_state_f32 = try s.add(gpa, d, state_n * 4);
         s.q = try s.add(gpa, d, cap * q_heads * head_dim * 2);
         s.iq = try s.add(gpa, d, cap * index_heads * index_dim * 2);
         s.po = try s.add(gpa, d, att_rows * nch * q_heads * head_dim * 4);
@@ -457,6 +559,7 @@ pub const Scratch = struct {
         s.qnk = try s.add(gpa, d, fused_rows * 4);
         s.qspr = try s.add(gpa, d, fused_rows * 4);
         s.lanes_tab = try s.add(gpa, d, lanes_bytes);
+        s.lanes_dev = try s.add(gpa, d, lanes_dev_bytes);
         s.ao = try s.add(gpa, d, cap * out_k * 2);
         s.gated = try s.add(gpa, d, cap * out_k * 2);
         s.gxs_attn = try s.add(gpa, d, cap * (out_k / 32) * 4);
@@ -494,8 +597,32 @@ pub const Scratch = struct {
         try s.bufs.items[s.bufs.items.len - 1].uploadAsync(0, std.mem.sliceAsBytes(&inv), stream.handle);
         s.dummy = try s.add(gpa, d, 4096);
         try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
+        if (z.exl3) {
+            const max_k: usize = @max(@max(dims, out_k), gdn.value_dim);
+            s.exl3_xh = try s.add(gpa, d, @as(usize, 128) * max_k * 2);
+            s.exl3_z = try s.add(gpa, d, exl3_z_bytes);
+            s.exl3_cnt = try s.add(gpa, d, @as(usize, 8) * (vocab / 128) * 4);
+            try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
+            s.exl3_seg_tmp = try s.add(gpa, d, @as(usize, 128) * proj_row * 2);
+            s.exl3_tail_tmp = try s.add(gpa, d, cap * 128 * 2);
+            const moe_rows = @min(cap, exl3_moe_chunk_cap);
+            s.exl3_moe_rows = moe_rows;
+            const moe_bytes = exl3MoeBytes(moe_rows, z.slots);
+            if (moe_bytes > 0) s.exl3_moe = try s.add(gpa, d, moe_bytes);
+            const sh_cap: usize = @min(cap, 128);
+            const sh_dim: usize = @max(dims, z.shared);
+            const sh_cnt_bytes: usize = @as(usize, 8) * cdiv(sh_dim, 128) * 4;
+            s.exl3_sh_xh = try s.add(gpa, d, sh_cap * sh_dim * 2);
+            s.exl3_sh_z = try s.add(gpa, d, @as(usize, 16) * sh_cap * sh_dim * 4);
+            s.exl3_sh_cnt = try s.add(gpa, d, sh_cnt_bytes);
+            try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
+            const pf_dense = exl3PrefillDenseBytes(cap);
+            if (pf_dense > 0) s.exl3_pf = try s.add(gpa, d, pf_dense);
+            const pf_moe = exl3PrefillMoeBytes(cap, z.slots);
+            if (pf_moe > 0) s.exl3_moe_pf = try s.add(gpa, d, pf_moe);
+        }
         try stream.synchronize();
-        s.host = try cuda.HostBuffer.alloc(d, hostAt(cap)[5]);
+        s.host = try cuda.HostBuffer.alloc(d, hostAt(cap)[6]);
         s.staging = .{ .q = .{ .stream = stream, .event = try cuda.Event.init(d, false) } };
         if (shared.on()) s.side = try shared.Side.init(d); // last: a refused allocation above never makes a stream
         return s;
@@ -533,8 +660,8 @@ pub const SeqState = struct {
     cap: usize,
     /// Block scores for an attention block's rows [min(rows, att_rows), scoreStride(cap)] fp32 (the engine's).
     scores: u64,
-    /// The attention caches' pages (pt 0: kc, vc, ikc and pooled are contiguous rows).
-    pg: @import("cuda_glue.zig").Pg = .{},
+    /// The attention caches' pages (pt 0: contiguous), whether K/V rows use 144 B/head NVFP4, and GDN state storage format.
+    pg: @import("cuda_glue.zig").Pg = .{}, kv_nvfp4: bool = false, gdn_state_fmt: @import("cuda_seq_bytes.zig").GdnStateFmt = .f32,
 };
 
 pub const scoreStride = sizes.scoreStride;
@@ -553,6 +680,7 @@ pub const Model = struct {
     layers: []const Layer,
     mixer: HcW,
     head: Q4,
+    head2: ?*const @import("cuda_head2.zig").Head2 = null,
     ngram: *const ple.Ngram,
     /// The engine's own adds to the MoE outputs: a taught folder's pockets (null: none).
     pocket: ?MoeAdd = null,
@@ -595,6 +723,16 @@ pub const Gather = struct {
 test {
     _ = @import("cuda_batch_state_test.zig");
     _ = @import("cuda_nvfp4_tile.zig");
+}
+
+test "32K single-pass EXL3 scratch budget fits safely inside Thor's 66 GiB free RAM on 35B" {
+    if (dims == 2048) {
+        const b16k = Scratch.bytes(16384, .{ .exl3 = true });
+        const b32k = Scratch.bytes(32768, .{ .exl3 = true });
+        try std.testing.expect(b32k > b16k);
+        // 35B single-pass 32K scratch (~16.2 GiB) leaves ~50 GiB free out of 66 GiB on 128 GiB Thor.
+        try std.testing.expect(b32k < @as(usize, 20) << 30);
+    }
 }
 
 pub const Pg = @import("cuda_glue.zig").Pg;

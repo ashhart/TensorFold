@@ -33,6 +33,14 @@ struct RotInArgs {
     int m, k;
 };
 
+struct RotInStridedArgs {
+    const void* x;           // f16 / bf16 / f32 [m, x_ld]
+    const half* suh;         // fp16 [k], input hadamard scales
+    half* xh;                // fp16 [m, k] out (contiguous)
+    int x_dtype;
+    int m, k, x_ld;
+};
+
 __device__ __forceinline__ void load4(const void* p, int dtype, size_t i, float (&v)[4]) {
     if (dtype == F32) {
         const float4 u = *reinterpret_cast<const float4*>(static_cast<const float*>(p) + i);
@@ -68,6 +76,46 @@ __device__ __forceinline__ void store4(void* p, int dtype, size_t i, const float
     }
 }
 
+__device__ __forceinline__ void load4_strided(const void* p, int dtype, size_t i, float (&v)[4], bool aligned4) {
+    if (aligned4) {
+        load4(p, dtype, i, v);
+        return;
+    }
+    if (dtype == F32) {
+        const float* s = static_cast<const float*>(p) + i;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = s[j];
+    } else if (dtype == BF16) {
+        const __nv_bfloat16* s = static_cast<const __nv_bfloat16*>(p) + i;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(s[j]);
+    } else {
+        const half* s = static_cast<const half*>(p) + i;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = __half2float(s[j]);
+    }
+}
+
+__device__ __forceinline__ void store4_strided(void* p, int dtype, size_t i, const float (&v)[4], bool aligned4) {
+    if (aligned4) {
+        store4(p, dtype, i, v);
+        return;
+    }
+    if (dtype == F32) {
+        float* d = static_cast<float*>(p) + i;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) d[j] = v[j];
+    } else if (dtype == BF16) {
+        __nv_bfloat16* d = static_cast<__nv_bfloat16*>(p) + i;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) d[j] = __float2bfloat16_rn(v[j]);
+    } else {
+        half* d = static_cast<half*>(p) + i;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) d[j] = __float2half_rn(v[j]);
+    }
+}
+
 // The finished outputs of one row's 128 columns from their fp32 sums (4 a lane): H / sqrt(128), * svh, + bias.
 __device__ __forceinline__ void finish(float (&v)[4], int lane, const half* svh, const half* bias, int col) {
     fwht128(v, lane);
@@ -89,7 +137,7 @@ __device__ __forceinline__ void load_step(const uint32_t* step, int lane, uint32
 #pragma unroll
     for (int j = 0; j < 8; ++j)
 #pragma unroll
-        for (int q = 0; q < LW; ++q) raw[j * LW + q] = __ldg(step + j * TW + (word + q) % TW);
+        for (int q = 0; q < LW; ++q) raw[j * LW + q] = ldg_stream_u32(step + j * TW + (word + q) % TW);
 }
 
 // Tile j's lane words from a loaded step.
@@ -105,14 +153,19 @@ __device__ __forceinline__ void pdl_wait() { qmm_frag::grid_wait(); }
 __device__ __forceinline__ void pdl_trigger() { qmm_frag::grid_launch(); }
 
 // xh = fp16(((x * suh) @ H) / sqrt(128)): one warp per 128 columns, one block of 4 warps per 512.
-__device__ __forceinline__ void rot_in_body(const void* x, int x_dtype, const half* suh, half* xh, int kdim) {
+template <bool Strided = false>
+__device__ __forceinline__ void rot_in_body(const void* x, int x_dtype, const half* suh, half* xh, int kdim, int x_ld = 0) {
     pdl_trigger();
     pdl_wait();
     const int blk = blockIdx.x * 4 + (threadIdx.x >> 5), row = blockIdx.y, lane = threadIdx.x & 31;
     if (blk * 128 >= kdim) return;
     const int k = blk * 128 + 4 * lane;
     float v[4], s[4];
-    load4(x, x_dtype, (size_t)row * kdim + k, v);
+    if constexpr (Strided) {
+        load4_strided(x, x_dtype, (size_t)row * x_ld + k, v, (x_ld & 3) == 0);
+    } else {
+        load4(x, x_dtype, (size_t)row * kdim + k, v);
+    }
     load4(suh, F16, k, s);
 #pragma unroll
     for (int j = 0; j < 4; ++j) v[j] *= s[j];
@@ -126,6 +179,10 @@ extern "C" __global__ void __launch_bounds__(128) tf_exl3_rot_in(RotInArgs a) {
     rot_in_body(a.x, a.x_dtype, a.suh, a.xh, a.k);
 }
 
+extern "C" __global__ void __launch_bounds__(128) tf_exl3_rot_in_strided(RotInStridedArgs a) {
+    rot_in_body<true>(a.x, a.x_dtype, a.suh, a.xh, a.k, a.x_ld);
+}
+
 // Up to three layers that read the same rows (a projection group): member blockIdx.z's rotation, one launch.
 struct RotGroupArgs {
     const void* x;
@@ -135,17 +192,21 @@ struct RotGroupArgs {
     int m, k;
 };
 
+template <typename T>
+__device__ __forceinline__ T pick3(const T (&p)[3], int i) {
+    return i == 0 ? p[0] : i == 1 ? p[1] : p[2];
+}
+
 extern "C" __global__ void __launch_bounds__(128) tf_exl3_rot_group(RotGroupArgs a) {
-    rot_in_body(a.x, a.x_dtype, a.suh[blockIdx.z], a.xh[blockIdx.z], a.k);
+    const int z = blockIdx.z;
+    rot_in_body(a.x, a.x_dtype, pick3(a.suh, z), pick3(a.xh, z), a.k);
 }
 
 
 // One program: (N / 128) * SK blocks, split-major like a (N / 128, SK) grid, WK warps each.
 template <int K2, int CB, int WK>
-__device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
+__device__ __forceinline__ void linear_body(const LinearArgs& a, int bid, int y_ld) {
     constexpr int TW = tile_words<K2>(), LW = lane_words<K2>();
-    constexpr bool PF = K2 <= 12;                             // the next k step's words load while this one decodes
-    constexpr int SR = 8 * LW;
     extern __shared__ __align__(16) float red[];              // WK * RH * 128 floats
     __shared__ int last;
     const int M = a.m, K = a.k, N = a.n, SK = a.sk, NB = N >> 7;
@@ -157,6 +218,16 @@ __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
     const int kt0 = split * (per_warp * WK) + warp * per_warp;
     const uint32_t* tiles = a.t + nb * a.stride_nb;
     const int col0 = nb * 128;
+
+    int word, _off;
+    lane_start<K2>(lane, word, _off);
+    auto load_tile = [&](const uint32_t* p, uint32_t (&w)[LW]) {
+#pragma unroll
+        for (int q = 0; q < LW; ++q) {
+            const int idx = word + q;
+            w[q] = ldg_stream_u32(p + (idx < TW ? idx : idx - TW));
+        }
+    };
 
     // (prefetching the first k steps to L2 before the wait measured a millisecond slower a token on GB10)
     pdl_wait();
@@ -174,40 +245,41 @@ __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
 
         // the walk's rows for the mma, clamped so rows past the pass read inside the buffer (their outputs are dropped)
         const int r0 = m0 + (g < R ? g : R - 1), r1 = m0 + (g + 8 < R ? g + 8 : R - 1);
-        const half* x0 = static_cast<const half*>(a.xh) + (size_t)r0 * K;
-        const half* x1 = static_cast<const half*>(a.xh) + (size_t)r1 * K;
-        const uint32_t* tile = tiles + (size_t)kt0 * a.stride_k;
-        uint32_t cur[PF ? SR : 1], nxt[PF ? SR : 1];
-        if constexpr (PF) load_step<K2>(tile, lane, cur);     // the weights do not wait for the previous kernel
+        const half* x0 = static_cast<const half*>(a.xh) + (size_t)r0 * K + kt0 * 16 + 2 * t;
+        const half* x1 = static_cast<const half*>(a.xh) + (size_t)r1 * K + kt0 * 16 + 2 * t;
+        const uint32_t* step = tiles + (size_t)kt0 * a.stride_k;
+        // Rolling 2-tile prefetch (2*LW regs instead of 16*LW) with streaming non-L1-allocating weight loads.
+        uint32_t w_cur[LW];
+        if (per_warp > 0) load_tile(step, w_cur);
 
         // x's fragments of k step kt: rows g (and g + 8): [0] [2] k 2t.., 2t + 8..; [1] [3] the same of row g + 8
-        auto load_x = [&](int kt, uint32_t (&u)[4]) {
-            u[0] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t));
-            u[2] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8));
-            u[1] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t));
-            u[3] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8));
-        };
 #pragma unroll 1
         for (int i = 0; i < per_warp; ++i) {
             uint32_t u[4];
-            load_x(kt0 + i, u);
-            if constexpr (PF) {
-                if (i + 1 < per_warp) load_step<K2>(tile + (size_t)(i + 1) * a.stride_k, lane, nxt);
-            }
+            u[0] = __ldg(reinterpret_cast<const uint32_t*>(x0));
+            u[2] = __ldg(reinterpret_cast<const uint32_t*>(x0 + 8));
+            u[1] = __ldg(reinterpret_cast<const uint32_t*>(x1));
+            u[3] = __ldg(reinterpret_cast<const uint32_t*>(x1 + 8));
+            x0 += 16;
+            x1 += 16;
 #pragma unroll
             for (int j = 0; j < 8; ++j) {
-                uint32_t w[LW];
-                if constexpr (PF) step_lane_words<K2>(cur, j, w);
-                else ldg_lane_words<K2>(tile + (size_t)i * a.stride_k + j * TW, lane, w);
+                uint32_t w_nxt[LW];
+                if (j + 1 < 8) {
+                    load_tile(step + (j + 1) * TW, w_nxt);
+                } else if (i + 1 < per_warp) {
+                    load_tile(step + a.stride_k, w_nxt);
+                }
                 uint32_t b0[2], b1[2];
-                decode_lane<K2, CB>(w, lane, b0, b1);
+                decode_lane<K2, CB>(w_cur, lane, b0, b1);
                 mma16816(acc[j][0], u, b0);
                 mma16816(acc[j][1], u, b1);
-            }
-            if constexpr (PF) {
+                if (j + 1 < 8 || i + 1 < per_warp) {
 #pragma unroll
-                for (int q = 0; q < SR; ++q) cur[q] = nxt[q];
+                    for (int q = 0; q < LW; ++q) w_cur[q] = w_nxt[q];
+                }
             }
+            step += a.stride_k;
         }
 
         if (m0 == 0) pdl_trigger();                  // the next kernel may launch: only the reduction is left
@@ -239,7 +311,7 @@ __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
                         v[0] += q.x; v[1] += q.y; v[2] += q.z; v[3] += q.w;
                     }
                     finish(v, lane, a.svh, a.bias, col0 + 4 * lane);
-                    store4(a.y, a.y_dtype, (size_t)(m0 + rlo + r) * N + col0 + 4 * lane, v);
+                    store4_strided(a.y, a.y_dtype, (size_t)(m0 + rlo + r) * y_ld + col0 + 4 * lane, v, (y_ld & 3) == 0);
                 }
             } else {
                 for (int idx = threadIdx.x; idx < rn * 32; idx += WK * 32) {
@@ -270,7 +342,7 @@ __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
                     }
                     float v[4] = {s.x, s.y, s.z, s.w};
                     finish(v, lane, a.svh, a.bias, col0 + 4 * lane);
-                    store4(a.y, a.y_dtype, (size_t)(m0 + r) * N + col0 + 4 * lane, v);
+                    store4_strided(a.y, a.y_dtype, (size_t)(m0 + r) * y_ld + col0 + 4 * lane, v, (y_ld & 3) == 0);
                 }
                 if (threadIdx.x == 0) a.counters[pass * NB + nb] = 0;   // every program of the block has arrived
             }
@@ -281,10 +353,8 @@ __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
 
 // 17-128 rows (mid-M): a program decodes each k step's tiles once for P 16-row passes, in linear_body's order and bits.
 template <int K2, int CB, int WK, int P>
-__device__ __forceinline__ void linear_mpg_body(LinearArgs a) {
+__device__ __forceinline__ void linear_mpg_body(LinearArgs a, int y_ld) {
     constexpr int TW = tile_words<K2>(), LW = lane_words<K2>();
-    constexpr bool PF = K2 <= 12;
-    constexpr int SR = 8 * LW;
     extern __shared__ __align__(16) float red[];              // WK * RH * 128 floats
     __shared__ int last;
     const int M = a.m, K = a.k, N = a.n, SK = a.sk, NB = N >> 7;
@@ -297,6 +367,16 @@ __device__ __forceinline__ void linear_mpg_body(LinearArgs a) {
     const uint32_t* tiles = a.t + nb * a.stride_nb;
     const int col0 = nb * 128;
     const int mg = grp * 16 * P, pg = grp * P;
+
+    int word, _off;
+    lane_start<K2>(lane, word, _off);
+    auto load_tile = [&](const uint32_t* p, uint32_t (&w)[LW]) {
+#pragma unroll
+        for (int q = 0; q < LW; ++q) {
+            const int idx = word + q;
+            w[q] = ldg_stream_u32(p + (idx < TW ? idx : idx - TW));
+        }
+    };
 
     float acc[P][8][2][4];
 #pragma unroll
@@ -315,43 +395,45 @@ __device__ __forceinline__ void linear_mpg_body(LinearArgs a) {
     for (int q = 0; q < P; ++q) {
         const int mq = imin(mg + 16 * q, M - 1), Rq = imin(16, M - mq) < 1 ? 1 : imin(16, M - mq);
         const int r0 = mq + (g < Rq ? g : Rq - 1), r1 = mq + (g + 8 < Rq ? g + 8 : Rq - 1);
-        x0[q] = static_cast<const half*>(a.xh) + (size_t)r0 * K;
-        x1[q] = static_cast<const half*>(a.xh) + (size_t)r1 * K;
+        x0[q] = static_cast<const half*>(a.xh) + (size_t)r0 * K + kt0 * 16 + 2 * t;
+        x1[q] = static_cast<const half*>(a.xh) + (size_t)r1 * K + kt0 * 16 + 2 * t;
     }
-    const uint32_t* tile = tiles + (size_t)kt0 * a.stride_k;
-    uint32_t cur[PF ? SR : 1], nxt[PF ? SR : 1];
-    if constexpr (PF) load_step<K2>(tile, lane, cur);
+    const uint32_t* step = tiles + (size_t)kt0 * a.stride_k;
+    uint32_t w_cur[LW];
+    if (per_warp > 0) load_tile(step, w_cur);
 #pragma unroll 1
     for (int i = 0; i < per_warp; ++i) {
-        const int kt = kt0 + i;
         uint32_t u[P][4];
 #pragma unroll
         for (int q = 0; q < P; ++q) {
-            u[q][0] = __ldg(reinterpret_cast<const uint32_t*>(x0[q] + kt * 16 + 2 * t));
-            u[q][2] = __ldg(reinterpret_cast<const uint32_t*>(x0[q] + kt * 16 + 2 * t + 8));
-            u[q][1] = __ldg(reinterpret_cast<const uint32_t*>(x1[q] + kt * 16 + 2 * t));
-            u[q][3] = __ldg(reinterpret_cast<const uint32_t*>(x1[q] + kt * 16 + 2 * t + 8));
-        }
-        if constexpr (PF) {
-            if (i + 1 < per_warp) load_step<K2>(tile + (size_t)(i + 1) * a.stride_k, lane, nxt);
+            u[q][0] = __ldg(reinterpret_cast<const uint32_t*>(x0[q]));
+            u[q][2] = __ldg(reinterpret_cast<const uint32_t*>(x0[q] + 8));
+            u[q][1] = __ldg(reinterpret_cast<const uint32_t*>(x1[q]));
+            u[q][3] = __ldg(reinterpret_cast<const uint32_t*>(x1[q] + 8));
+            x0[q] += 16;
+            x1[q] += 16;
         }
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
-            uint32_t w[LW];
-            if constexpr (PF) step_lane_words<K2>(cur, j, w);
-            else ldg_lane_words<K2>(tile + (size_t)i * a.stride_k + j * TW, lane, w);
+            uint32_t w_nxt[LW];
+            if (j + 1 < 8) {
+                load_tile(step + (j + 1) * TW, w_nxt);
+            } else if (i + 1 < per_warp) {
+                load_tile(step + a.stride_k, w_nxt);
+            }
             uint32_t b0[2], b1[2];
-            decode_lane<K2, CB>(w, lane, b0, b1);
+            decode_lane<K2, CB>(w_cur, lane, b0, b1);
 #pragma unroll
             for (int q = 0; q < P; ++q) {
                 mma16816(acc[q][j][0], u[q], b0);
                 mma16816(acc[q][j][1], u[q], b1);
             }
-        }
-        if constexpr (PF) {
+            if (j + 1 < 8 || i + 1 < per_warp) {
 #pragma unroll
-            for (int q = 0; q < SR; ++q) cur[q] = nxt[q];
+                for (int q = 0; q < LW; ++q) w_cur[q] = w_nxt[q];
+            }
         }
+        step += a.stride_k;
     }
 
 #pragma unroll
@@ -386,7 +468,7 @@ __device__ __forceinline__ void linear_mpg_body(LinearArgs a) {
                         v[0] += o.x; v[1] += o.y; v[2] += o.z; v[3] += o.w;
                     }
                     finish(v, lane, a.svh, a.bias, col0 + 4 * lane);
-                    store4(a.y, a.y_dtype, (size_t)(m0 + rlo + r) * N + col0 + 4 * lane, v);
+                    store4_strided(a.y, a.y_dtype, (size_t)(m0 + rlo + r) * y_ld + col0 + 4 * lane, v, (y_ld & 3) == 0);
                 }
             } else {
                 for (int idx = threadIdx.x; idx < rn * 32; idx += WK * 32) {
@@ -417,7 +499,7 @@ __device__ __forceinline__ void linear_mpg_body(LinearArgs a) {
                     }
                     float v[4] = {s4.x, s4.y, s4.z, s4.w};
                     finish(v, lane, a.svh, a.bias, col0 + 4 * lane);
-                    store4(a.y, a.y_dtype, (size_t)(m0 + r) * N + col0 + 4 * lane, v);
+                    store4_strided(a.y, a.y_dtype, (size_t)(m0 + r) * y_ld + col0 + 4 * lane, v, (y_ld & 3) == 0);
                 }
                 if (threadIdx.x == 0) a.counters[pass * NB + nb] = 0;
             }
@@ -428,14 +510,25 @@ __device__ __forceinline__ void linear_mpg_body(LinearArgs a) {
 #include "exl3_linear_wc.cuh"
 
 // One extern "C" kernel per instantiation: the fatbin carries __global__ functions, the host resolves them by name.
-#define TF_EXL3_LINEAR(K2, CB, WK)                                                       \
-    extern "C" __global__ void __launch_bounds__((WK) * 32)                              \
-        tf_exl3_linear_##K2##_##CB##_##WK(tf_exl3::LinearArgs a) {                       \
-        tf_exl3::linear_body<K2, CB, WK>(a, blockIdx.x);                                 \
+// Rolling 2-tile prefetch drops WK==4 register usage cleanly to <= 128 regs/thread (4 CTAs/SM) with 0 spills.
+#define TF_EXL3_LINEAR_2(K2, CB)                                                         \
+    extern "C" __global__ void __launch_bounds__(64)                                     \
+        tf_exl3_linear_##K2##_##CB##_2(tf_exl3::LinearArgs a, int y_ld) {                \
+        tf_exl3::linear_body<K2, CB, 2>(a, blockIdx.x, y_ld);                            \
+    }
+#define TF_EXL3_LINEAR_4(K2, CB)                                                         \
+    extern "C" __global__ void __launch_bounds__(128, 4)                                 \
+        tf_exl3_linear_##K2##_##CB##_4(tf_exl3::LinearArgs a, int y_ld) {                \
+        tf_exl3::linear_body<K2, CB, 4>(a, blockIdx.x, y_ld);                            \
+    }
+#define TF_EXL3_LINEAR_8(K2, CB)                                                         \
+    extern "C" __global__ void __launch_bounds__(256)                                    \
+        tf_exl3_linear_##K2##_##CB##_8(tf_exl3::LinearArgs a, int y_ld) {                \
+        tf_exl3::linear_body<K2, CB, 8>(a, blockIdx.x, y_ld);                            \
     }
 
 // Every width the format serves (linear.cu TF_EXL3_ALL plus 4.5-6.5): whole bits, all codebooks; 7.5 is not a width.
-#define TF_EXL3_WIDTHS(K2, CB) TF_EXL3_LINEAR(K2, CB, 2) TF_EXL3_LINEAR(K2, CB, 4) TF_EXL3_LINEAR(K2, CB, 8)
+#define TF_EXL3_WIDTHS(K2, CB) TF_EXL3_LINEAR_2(K2, CB) TF_EXL3_LINEAR_4(K2, CB) TF_EXL3_LINEAR_8(K2, CB)
 #define TF_EXL3_CODEBOOK(CB)                                                                                \
     TF_EXL3_WIDTHS(2, CB) TF_EXL3_WIDTHS(4, CB) TF_EXL3_WIDTHS(6, CB) TF_EXL3_WIDTHS(8, CB)                 \
     TF_EXL3_WIDTHS(10, CB) TF_EXL3_WIDTHS(12, CB) TF_EXL3_WIDTHS(14, CB) TF_EXL3_WIDTHS(16, CB)
@@ -447,8 +540,8 @@ TF_EXL3_CODEBOOK(0) // inst3
 // The mid-M kernels for the mul1 widths a dense family serves (3 to 6 bits), P = 1 (17-48 rows) and 2 (49-128).
 #define TF_EXL3_MPG(K2, WK, P)                                                           \
     extern "C" __global__ void __launch_bounds__((WK) * 32)                              \
-        tf_exl3_mpg_##K2##_##WK##_##P(tf_exl3::LinearArgs a) {                           \
-        tf_exl3::linear_mpg_body<K2, 2, WK, P>(a);                                       \
+        tf_exl3_mpg_##K2##_##WK##_##P(tf_exl3::LinearArgs a, int y_ld) {                 \
+        tf_exl3::linear_mpg_body<K2, 2, WK, P>(a, y_ld);                                 \
     }
 #define TF_EXL3_MPG_W(K2) TF_EXL3_MPG(K2, 2, 1) TF_EXL3_MPG(K2, 4, 1) TF_EXL3_MPG(K2, 8, 1) \
     TF_EXL3_MPG(K2, 2, 2) TF_EXL3_MPG(K2, 4, 2) TF_EXL3_MPG(K2, 8, 2)
@@ -466,11 +559,11 @@ __device__ __forceinline__ int group_member(const tf_exl3::GroupArgs& g, int b) 
 }
 extern "C" __global__ void __launch_bounds__(128) tf_exl3_group_8_2_4(tf_exl3::GroupArgs g) {
     const int b = blockIdx.x, i = group_member(g, b);
-    tf_exl3::linear_body<8, 2, 4>(g.l[i], b - (i ? g.ends[i - 1] : 0));
+    tf_exl3::linear_body<8, 2, 4>(g.l[i], b - (i ? g.ends[i - 1] : 0), g.l[i].n);
 }
 extern "C" __global__ void __launch_bounds__(256) tf_exl3_group_8_2_8(tf_exl3::GroupArgs g) {
     const int b = blockIdx.x, i = group_member(g, b);
-    tf_exl3::linear_body<8, 2, 8>(g.l[i], b - (i ? g.ends[i - 1] : 0));
+    tf_exl3::linear_body<8, 2, 8>(g.l[i], b - (i ? g.ends[i - 1] : 0), g.l[i].n);
 }
 // A visit's projections (Inkling 2: q, gate, r, k, v): up to five layers of one K, each its own input rows and scales.
 struct RotGroup5Args {
@@ -497,7 +590,7 @@ template <int K2, int WK>
 __device__ __forceinline__ void group5_body(const GroupArgs5& g) {
     const int b = blockIdx.x;
     const int i = b < g.ends[0] ? 0 : b < g.ends[1] ? 1 : b < g.ends[2] ? 2 : b < g.ends[3] ? 3 : 4;
-    linear_body<K2, 2, WK>(g.l[i], b - (i ? g.ends[i - 1] : 0));
+    linear_body<K2, 2, WK>(g.l[i], b - (i ? g.ends[i - 1] : 0), g.l[i].n);
 }
 #define TF_EXL3_GROUP5(NAME, K2, WK) \
     extern "C" __global__ void __launch_bounds__((WK) * 32) NAME(tf_exl3::GroupArgs5 g) { group5_body<K2, WK>(g); }

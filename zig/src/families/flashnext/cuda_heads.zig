@@ -11,9 +11,9 @@ pub const Heads = struct {
     kv: u32,
 
     /// The checkpoint's whole layer: what one rank holds today, and the MTP head always.
-    pub const full: Heads = .{ .nk = 16, .nv = 48, .q = 24, .kv = 2 };
-    /// One rank's half under the head split: key and value heads halved (1:3 kept), one KV head and its 12 queries.
-    pub const half: Heads = .{ .nk = 8, .nv = 24, .q = 12, .kv = 1 };
+    pub const full: Heads = .{ .nk = gdn.nk, .nv = gdn.nv, .q = wt.q_heads, .kv = wt.kv_heads };
+    /// One rank's half under the head split: key and value heads halved, one KV head and its queries.
+    pub const half: Heads = .{ .nk = gdn.nk / 2, .nv = gdn.nv / 2, .q = wt.q_heads / 2, .kv = wt.kv_heads / 2 };
 
     pub fn eql(a: Heads, b: Heads) bool {
         return a.nk == b.nk and a.nv == b.nv and a.q == b.q and a.kv == b.kv;
@@ -59,7 +59,7 @@ comptime {
     std.debug.assert(f.nk == gdn.nk and f.nv == gdn.nv and f.q == wt.q_heads and f.kv == wt.kv_heads);
     std.debug.assert(f.convDim() == gdn.conv_dim and f.projWidth() == gdn.proj_width and f.valueDim() == gdn.value_dim);
     std.debug.assert(f.projN() == wt.proj_n and f.kvRow() == wt.kv_heads * wt.head_dim * 2);
-    for ([_]Heads{ f, Heads.half }) |h| std.debug.assert(h.q * wt.head_dim == h.valueDim() and h.nv == 3 * h.nk);
+    for ([_]Heads{ f, Heads.half }) |h| std.debug.assert(h.q * wt.head_dim == h.valueDim() and h.nv == (gdn.nv / gdn.nk) * h.nk);
 }
 
 test "the full heads' widths are the checkpoint constants they replace" {

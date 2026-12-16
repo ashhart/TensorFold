@@ -43,6 +43,7 @@ const CacheTri = struct {
     }
 
     pub fn attnFused(_: @This(), _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !void {}
+    pub fn attnGate(_: @This(), _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !void {}
 };
 
 fn cacheBuffer(driver: *cuda.Driver, bytes: []u8) cuda.DeviceBuffer {

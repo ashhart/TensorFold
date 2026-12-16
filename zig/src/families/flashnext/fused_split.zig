@@ -16,8 +16,16 @@ pub fn on() !bool {
     return environment.read(bool, name, false);
 }
 
-/// The Flash Next CUDA lane's threshold: min_columns when on, 0 (never) when off.
+/// On cc 11.0 (20 SMs, where sk=8 clusters leave 4/20 SMs idle), default fused split-K on unless TF_FLASHNEXT_FUSED_SPLIT=0.
+pub fn onFor(capability: u32) !bool {
+    return environment.read(bool, name, capability == 110);
+}
+
+/// The Flash Next CUDA lane's threshold: min_columns when on (or TF_THOR_FUSED_SPLIT_N if set), 0 (never) when off.
 pub fn columns(enabled: bool) usize {
+    if (std.c.getenv("TF_THOR_FUSED_SPLIT_N")) |raw| {
+        if (std.fmt.parseInt(usize, std.mem.span(raw), 10)) |n| return n else |_| {}
+    }
     return if (enabled) min_columns else 0;
 }
 

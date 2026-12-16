@@ -39,11 +39,24 @@ const Fns = struct {
     wbn0: cuda.Function,
     wbn_moe: cuda.Function,
     wbn_slices: cuda.Function,
+    tap: cuda.Function, // fn_tap_rows: a drafter's tap of the streams into its ring
+    wbn_moe_d8_lean: cuda.Function,
+    wbn_moe16_d8: cuda.Function,
+    wbn_slices_d8_lean: cuda.Function,
+    // V16.5 opt-in dual-emit HC writeback+norm & dense_mix PrequantPool kernels (indexed: 0=rht4, 1=fp4, 2=mx8).
+    wbn_mode0_d8_q: [3]?cuda.Function = @splat(null),
+    wbn_moe_d8_q: [3]?cuda.Function = @splat(null),
+    wbn_moe16_d8_q: [3]?cuda.Function = @splat(null),
+    wbn_slices_d8_q: [3]?cuda.Function = @splat(null),
+    dense_mix_vec_q: [3]?cuda.Function = @splat(null),
+    y16_widen_d8: cuda.Function,
     normalize: cuda.Function,
     normalize_cols: cuda.Function, // fn_hc_normalize's bits over 256-column slices (dims a multiple of 256)
+    dense_mix_vec: cuda.Function, // vectorized uint4 fn_hc_dense_mix8 (D % 512 == 0), exact bits
     dense_mix8: cuda.Function, // fn_hc_dense_mix's bits, a warp a 32-column group, eight a block
     dense_mix: cuda.Function,
     shared_swiglu: cuda.Function,
+    shared_swiglu_vec: ?cuda.Function = null,
     shared_scatter: cuda.Function,
     down: cuda.Function,
     reduce_act: cuda.Function,
@@ -53,6 +66,10 @@ const Fns = struct {
     mix_h: cuda.Function,
     ple_gate: cuda.Function,
     ple_conv: cuda.Function,
+    ple_gate_vec: ?cuda.Function = null,
+    ple_conv_vec: ?cuda.Function = null,
+    ple_conv_lanes: ?cuda.Function = null,
+    ple_shift_lanes: ?cuda.Function = null,
     add_streams: cuda.Function,
     prep: cuda.Function,
     prep_media: cuda.Function,
@@ -81,6 +98,9 @@ const Fns = struct {
     merge_lanes: cuda.Function,
     chunks_one_paged: cuda.Function,
     fused_paged: cuda.Function,
+    prep_vec: ?cuda.Function,
+    prep_paged_vec: ?cuda.Function,
+    gate_vec: ?cuda.Function,
 };
 
 /// The captured entry points our glue replaces, by Triton name (TF_FLASHNEXT_OWNED lists them).
@@ -104,9 +124,16 @@ fn mixedFromEnv() u32 {
     return bits;
 }
 
+fn envWanted(name: [*:0]const u8) bool {
+    const v = std.c.getenv(name) orelse return true;
+    return !std.mem.eql(u8, std.mem.span(v), "0");
+}
+
 pub const Glue = struct {
     /// Entries ours run even with a captured set loaded (TF_FLASHNEXT_OWNED, read once at load).
     mixed: u32 = 0,
+    shared_swiglu_vec_on: bool = true,
+    ple_vec_on: bool = true,
     hc: cuda.Module,
     attn: cuda.Module,
     emb: cuda.embed_rows.EmbedRows,
@@ -118,6 +145,8 @@ pub const Glue = struct {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         var g: Glue = undefined;
         g.mixed = mixedFromEnv();
+        g.shared_swiglu_vec_on = envWanted("TF_THOR_SHARED_SWIGLU_VEC");
+        g.ple_vec_on = envWanted("TF_THOR_PLE_VEC");
         g.hc = try cuda.Module.load(d, cuda.kernels.flashnext_hc);
         errdefer g.hc.unload();
         g.attn = try cuda.Module.load(d, cuda.kernels.flashnext_attn);
@@ -128,18 +157,51 @@ pub const Glue = struct {
         errdefer g.norms.unload();
         g.route = try cuda.route_rows.RouteRows.load(d);
         errdefer g.route.unload();
+        const wbn_sfx: [:0]const u8 = if (wt.dims == 2048) "_d8" else "";
         g.f = .{
             .wb0 = try g.hc.function("fn_hc_writeback0"),
             .wb_moe = try g.hc.function("fn_hc_writeback_moe"),
             .wb_slices = try g.hc.function("fn_hc_writeback_slices"),
-            .wbn0 = try g.hc.function("fn_hc_writeback_norm0"),
-            .wbn_moe = try g.hc.function("fn_hc_writeback_norm_moe"),
-            .wbn_slices = try g.hc.function("fn_hc_writeback_norm_slices"),
+            .wbn0 = try g.hc.function("fn_hc_writeback_norm0" ++ wbn_sfx),
+            .wbn_moe = try g.hc.function("fn_hc_writeback_norm_moe" ++ wbn_sfx),
+            .wbn_slices = try g.hc.function("fn_hc_writeback_norm_slices" ++ wbn_sfx),
+            .tap = try g.hc.function("fn_tap_rows"),
+            .wbn_moe_d8_lean = try g.hc.function("fn_hc_writeback_norm_moe_d8_lean"),
+            .wbn_moe16_d8 = try g.hc.function("fn_hc_writeback_norm_moe16_d8"),
+            .wbn_slices_d8_lean = try g.hc.function("fn_hc_writeback_norm_slices_d8_lean"),
+            .wbn_mode0_d8_q = .{
+                g.hc.function("fn_hc_writeback_norm_mode0_d8_lean_rht4") catch null,
+                g.hc.function("fn_hc_writeback_norm_mode0_d8_lean_fp4") catch null,
+                g.hc.function("fn_hc_writeback_norm_mode0_d8_lean_mx8") catch null,
+            },
+            .wbn_moe_d8_q = .{
+                g.hc.function("fn_hc_writeback_norm_moe_d8_lean_rht4") catch null,
+                g.hc.function("fn_hc_writeback_norm_moe_d8_lean_fp4") catch null,
+                g.hc.function("fn_hc_writeback_norm_moe_d8_lean_mx8") catch null,
+            },
+            .wbn_moe16_d8_q = .{
+                g.hc.function("fn_hc_writeback_norm_moe16_d8_rht4") catch null,
+                g.hc.function("fn_hc_writeback_norm_moe16_d8_fp4") catch null,
+                g.hc.function("fn_hc_writeback_norm_moe16_d8_mx8") catch null,
+            },
+            .wbn_slices_d8_q = .{
+                g.hc.function("fn_hc_writeback_norm_slices_d8_lean_rht4") catch null,
+                g.hc.function("fn_hc_writeback_norm_slices_d8_lean_fp4") catch null,
+                g.hc.function("fn_hc_writeback_norm_slices_d8_lean_mx8") catch null,
+            },
+            .dense_mix_vec_q = .{
+                g.hc.function("fn_hc_dense_mix_vec_rht4") catch null,
+                g.hc.function("fn_hc_dense_mix_vec_fp4") catch null,
+                g.hc.function("fn_hc_dense_mix_vec_mx8") catch null,
+            },
+            .y16_widen_d8 = try g.hc.function("fn_hc_y16_widen_d8"),
             .normalize = try g.hc.function("fn_hc_normalize"),
             .normalize_cols = try g.hc.function("fn_hc_normalize_cols"),
+            .dense_mix_vec = try g.hc.function("fn_hc_dense_mix_vec"),
             .dense_mix8 = try g.hc.function("fn_hc_dense_mix8"),
             .dense_mix = try g.hc.function("fn_hc_dense_mix"),
             .shared_swiglu = try g.hc.function("fn_shared_swiglu"),
+            .shared_swiglu_vec = g.hc.function("fn_shared_swiglu_vec") catch null,
             .shared_scatter = try g.hc.function("fn_shared_scatter"),
             .down = try g.hc.function("fn_hc_down"),
             .reduce_act = try g.hc.function("fn_hc_reduce_act"),
@@ -149,6 +211,10 @@ pub const Glue = struct {
             .mix_h = try g.hc.function("fn_hc_mix_h"),
             .ple_gate = try g.hc.function("fn_ple_gate"),
             .ple_conv = try g.hc.function("fn_ple_conv"),
+            .ple_gate_vec = g.hc.function("tf_thor_ple_gate_vec") catch null,
+            .ple_conv_vec = g.hc.function("tf_thor_ple_conv_vec") catch null,
+            .ple_conv_lanes = g.hc.function("fn_ple_conv_lanes") catch null,
+            .ple_shift_lanes = g.hc.function("fn_ple_shift_lanes") catch null,
             .add_streams = try g.hc.function("fn_add_streams"),
             .prep = try g.attn.function("fn_attn_prep"),
             .prep_media = try g.attn.function("fn_attn_prep_media"),
@@ -175,6 +241,9 @@ pub const Glue = struct {
             .merge_lanes = try g.attn.function("fn_attn_merge_lanes"),
             .chunks_one_paged = try g.attn.function("fn_attn_chunks_one_paged"),
             .fused_paged = try g.attn.function("fn_attn_fused_paged"),
+            .prep_vec = g.attn.function("fn_attn_prep_vec") catch null,
+            .prep_paged_vec = g.attn.function("fn_attn_prep_paged_vec") catch null,
+            .gate_vec = g.attn.function("fn_attn_gate_vec") catch null,
         };
         try g.f.chunks.allowDynamicShared(chunkSmem(1));
         try g.f.chunks_ahead.allowDynamicShared(chunkSmem(2));
@@ -233,6 +302,15 @@ pub const Glue = struct {
 
     pub fn attnGate(g: *const Glue, s: cuda.Stream, o: u64, proj: u64, out: u64, xs: u64, rows: usize, pair_width: usize, q_heads: usize, head_dim: usize) !void {
         if (head_dim != tile_head_dim) return error.RowShape;
+        if (rows >= 4 and pair_width % 8 == 0) {
+            if (g.f.gate_vec) |fv| {
+                var av: cuda.Args = .{};
+                ptrs(&av, &.{ o, proj, out, xs });
+                ints(&av, &.{ rows, pair_width, q_heads });
+                try go(fv, s, .{ cdiv(rows, 4), q_heads, 1 }, 128, 0, &av);
+                return;
+            }
+        }
         var a: cuda.Args = .{};
         ptrs(&a, &.{ o, proj, out, xs });
         ints(&a, &.{ pair_width, q_heads });
@@ -242,6 +320,18 @@ pub const Glue = struct {
     /// Text positions, a bf16 cache: the layer's heads `h` and the whole indexer normed, roped and stored.
     pub fn attnPrep(g: *const Glue, s: cuda.Stream, proj: u64, pos: u64, q_scale: u64, k_scale: u64, i_scale: u64, inv: u64, q: u64, kc: u64, vc: u64, iq: u64, ikc: u64, eps: f32, rows: usize, h: Heads, pg: Pg) !void {
         if (wt.head_dim != tile_head_dim) return error.RowShape;
+        if (rows >= 4 and h.projN() % 8 == 0 and wt.index_dim % 8 == 0) {
+            const fv = if (pg.pt != 0) g.f.prep_paged_vec else g.f.prep_vec;
+            if (fv) |f| {
+                var av: cuda.Args = .{};
+                ptrs(&av, &.{ proj, pos, q_scale, k_scale, i_scale, inv, q, kc, vc, iq, ikc });
+                av.add(eps);
+                ints(&av, &.{ rows, h.projN(), h.q, h.kv, wt.index_heads, wt.index_dim, wt.half });
+                if (pg.pt != 0) av.add(pg);
+                try go(f, s, .{ cdiv(rows, 4), h.q + h.kv + wt.index_heads + 1, 1 }, 128, 0, &av);
+                return;
+            }
+        }
         var a: cuda.Args = .{};
         ptrs(&a, &.{ proj, pos, q_scale, k_scale, i_scale, inv, q, kc, vc, iq, ikc });
         a.add(eps);
@@ -381,11 +471,59 @@ pub const Glue = struct {
         for ([_]u64{ up, norm, mixed, sums }) |v| args.add(v);
         args.add(int(dims));
         args.add(int(streams));
-        // eight 32-column groups a block, a warp each: fn_hc_dense_mix's bits with an eighth of its blocks
+        if (dims % 512 == 0) return cuda.launch.launch(g.f.dense_mix_vec, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(dims / 512) }, .block = .{ .x = 64 } }, s, &args);
         try cuda.launch.launch(g.f.dense_mix8, .{ .grid = .{ .x = @intCast(rows), .y = @intCast((dims / 32 + 7) / 8) }, .block = .{ .x = 256 } }, s, &args);
     }
 
+    fn quantKindIndex(kind: cuda.thor_lane.ActKind) ?usize {
+        return switch (kind) {
+            .nvfp4_rht4 => 0,
+            .nvfp4_plain => 1,
+            .mx8 => 2,
+            .bf16 => null,
+        };
+    }
+
+    /// V16.5 dual-emit `fn_hc_dense_mix_vec_*`: writes bit-exact `mixed` + `sums` AND prequantizes into `(out_q, out_sf)`.
+    /// Returns `false` cleanly if the kernel is unavailable in the loaded fatbin or shape is unsupported.
+    pub fn hcDenseMixQuant(
+        g: *const Glue,
+        s: cuda.Stream,
+        up: u64,
+        norm: u64,
+        mixed: u64,
+        sums: u64,
+        out_q: u64,
+        out_sf: u64,
+        act_gs: f32,
+        kind: cuda.thor_lane.ActKind,
+        rows: usize,
+        dims: usize,
+        streams: usize,
+    ) !bool {
+        if (rows == 0 or dims % 512 != 0) return false;
+        const qi = quantKindIndex(kind) orelse return false;
+        const f = g.f.dense_mix_vec_q[qi] orelse return false;
+        const rp_m = (rows + 127) & ~@as(usize, 127);
+        var args: cuda.Args = .{};
+        ptrs(&args, &.{ up, norm, mixed, sums, out_q, out_sf });
+        args.add(act_gs);
+        ints(&args, &.{ rows, dims, streams });
+        try go(f, s, .{ rp_m, dims / 512, 1 }, 64, 0, &args);
+        return true;
+    }
+
     pub fn sharedSwiGLU(g: *const Glue, s: cuda.Stream, gate: u64, up: u64, act: u64, rows: usize, width: usize) !void {
+        if (g.shared_swiglu_vec_on and width % 8 == 0) {
+            if (g.f.shared_swiglu_vec) |fv| {
+                const n_vec8: usize = (rows * width) / 8;
+                if (n_vec8 == 0) return;
+                var av: cuda.Args = .{};
+                ptrs(&av, &.{ gate, up, act });
+                av.add(@as(i64, @intCast(n_vec8)));
+                return go(fv, s, .{ cdiv(n_vec8, 256), 1, 1 }, 256, 0, &av);
+            }
+        }
         var a: cuda.Args = .{};
         ptrs(&a, &.{ gate, up, act });
         ints(&a, &.{width});
@@ -461,9 +599,9 @@ pub const Glue = struct {
         try go(g.f.down, s, .{ cdiv(rows, 16), cdiv(n, 64), sk }, 128, shared, &a);
     }
 
-    /// hcWriteback then hcNormalize with `scale` into `norm`, one block a row: Flash Next's 2560 columns and 4 streams.
+    /// hcWriteback then hcNormalize with `scale` into `norm`, one block a row: Flash Next's 2560 or 2048 columns and 4 streams.
     pub fn hcWritebackNorm(g: *const Glue, s: cuda.Stream, h: u64, hout: u64, pss: u64, branch: u64, inj: u64, y: u64, wts: u64, scale: u64, norm: u64, eps: f32, rs: usize, rows: usize, dims: usize, streams: usize, mode: usize, topk: usize, slots: usize, world: usize) !void {
-        if (dims != 2560 or streams != 4) return error.RowShape;
+        if (dims != wt.dims or (dims != 2560 and dims != 2048) or streams != 4) return error.RowShape;
         var a: cuda.Args = .{};
         const grid: [3]usize = .{ rows, 1, 1 };
         switch (mode) {
@@ -488,6 +626,130 @@ pub const Glue = struct {
             },
             else => return error.RowShape,
         }
+    }
+
+    /// 2048-col lean fused MoE writeback+norm (optional V_Y16 bf16 slots + direct shared without scatter).
+    pub fn hcWritebackNormMoeD8Lean(g: *const Glue, s: cuda.Stream, h: u64, pss: u64, inj: u64, y: u64, wts: u64, shared: u64, scale: u64, norm: u64, eps: f32, rows: usize, topk: usize, slots: usize, y16: bool) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, h, pss, inj, y, wts, shared, scale, norm });
+        a.add(eps);
+        ints(&a, &.{ topk, slots });
+        try go(if (y16) g.f.wbn_moe16_d8 else g.f.wbn_moe_d8_lean, s, .{ rows, 1, 1 }, 256, 0, &a);
+    }
+    pub fn hcWritebackNormSlicesD8Lean(g: *const Glue, s: cuda.Stream, h: u64, pss: u64, branch: u64, inj: u64, rs: usize, scale: u64, norm: u64, eps: f32, rows: usize, world: usize, zero: bool) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, h, pss, branch, inj });
+        a.add(@as(i64, @intCast(rs)));
+        ptrs(&a, &.{ scale, norm });
+        a.add(eps);
+        ints(&a, &.{ world, @intFromBool(zero and world > 1) });
+        try go(g.f.wbn_slices_d8_lean, s, .{ rows, 1, 1 }, 256, 0, &a);
+    }
+
+    /// V16.5 dual-emit mode-0 writeback+norm (`H_norm` [rows, 8192] + PrequantPool). Returns `false` if unavailable.
+    pub fn hcWritebackNormMode0D8LeanQuant(
+        g: *const Glue,
+        s: cuda.Stream,
+        h: u64,
+        pss: u64,
+        scale: u64,
+        norm: u64,
+        out_q: u64,
+        out_sf: u64,
+        act_gs: f32,
+        kind: cuda.thor_lane.ActKind,
+        eps: f32,
+        rows: usize,
+    ) !bool {
+        if (rows == 0) return false;
+        const qi = quantKindIndex(kind) orelse return false;
+        const f = g.f.wbn_mode0_d8_q[qi] orelse return false;
+        const rp_m = (rows + 127) & ~@as(usize, 127);
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, pss, scale, norm, out_q, out_sf });
+        a.add(act_gs);
+        a.add(int(rows));
+        a.add(eps);
+        try go(f, s, .{ rp_m, 1, 1 }, 256, 0, &a);
+        return true;
+    }
+
+    /// V16.5 dual-emit MoE writeback+norm (`H_norm` [rows, 8192] + PrequantPool). Returns `false` if unavailable.
+    pub fn hcWritebackNormMoeD8LeanQuant(
+        g: *const Glue,
+        s: cuda.Stream,
+        h: u64,
+        pss: u64,
+        inj: u64,
+        y: u64,
+        wts: u64,
+        shared: u64,
+        scale: u64,
+        norm: u64,
+        out_q: u64,
+        out_sf: u64,
+        act_gs: f32,
+        kind: cuda.thor_lane.ActKind,
+        eps: f32,
+        rows: usize,
+        topk: usize,
+        slots: usize,
+        y16: bool,
+    ) !bool {
+        if (rows == 0) return false;
+        const qi = quantKindIndex(kind) orelse return false;
+        const f = (if (y16) g.f.wbn_moe16_d8_q[qi] else g.f.wbn_moe_d8_q[qi]) orelse return false;
+        const rp_m = (rows + 127) & ~@as(usize, 127);
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, h, pss, inj, y, wts, shared, scale, norm, out_q, out_sf });
+        a.add(act_gs);
+        a.add(int(rows));
+        a.add(eps);
+        ints(&a, &.{ topk, slots });
+        try go(f, s, .{ rp_m, 1, 1 }, 256, 0, &a);
+        return true;
+    }
+
+    /// V16.5 dual-emit slices writeback+norm (`H_norm` [rows, 8192] + PrequantPool). Returns `false` if unavailable.
+    pub fn hcWritebackNormSlicesD8LeanQuant(
+        g: *const Glue,
+        s: cuda.Stream,
+        h: u64,
+        pss: u64,
+        branch: u64,
+        inj: u64,
+        rs: usize,
+        scale: u64,
+        norm: u64,
+        out_q: u64,
+        out_sf: u64,
+        act_gs: f32,
+        kind: cuda.thor_lane.ActKind,
+        eps: f32,
+        rows: usize,
+        world: usize,
+        zero: bool,
+    ) !bool {
+        if (rows == 0) return false;
+        const qi = quantKindIndex(kind) orelse return false;
+        const f = g.f.wbn_slices_d8_q[qi] orelse return false;
+        const rp_m = (rows + 127) & ~@as(usize, 127);
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, h, pss, branch, inj });
+        a.add(@as(i64, @intCast(rs)));
+        ptrs(&a, &.{ scale, norm, out_q, out_sf });
+        a.add(act_gs);
+        a.add(int(rows));
+        a.add(eps);
+        ints(&a, &.{ world, @intFromBool(zero and world > 1) });
+        try go(f, s, .{ rp_m, 1, 1 }, 256, 0, &a);
+        return true;
+    }
+    pub fn y16WidenD8(g: *const Glue, s: cuda.Stream, y: u64, rows: usize, slots: usize) !void {
+        var a: cuda.Args = .{};
+        a.add(y);
+        a.add(int(slots));
+        try go(g.f.y16_widen_d8, s, .{ rows, slots - 1, 1 }, 256, 0, &a);
     }
 
     /// Mode 0: the streams' sums; 2: the MoE slots (fp32 y and weights) written back; 4: `world` fp32 K slices.
@@ -532,6 +794,45 @@ pub const Glue = struct {
         try go(g.f.ple_conv, s, .{ rows, cdiv(streams * dims, 512), 1 }, 512, 0, &a);
     }
 
+    pub fn hasPleVec(g: *const Glue) bool {
+        return g.ple_vec_on and g.f.ple_gate_vec != null and g.f.ple_conv_vec != null;
+    }
+
+    pub fn pleGateVec(g: *const Glue, s: cuda.Stream, keys: u64, vals: u64, h: u64, norm_key: u64, norm_query: u64, sg: u64, rinv: u64, eps: f32, rows: usize, dims: usize, streams: usize) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ keys, vals, h, norm_key, norm_query, sg, rinv });
+        a.add(eps);
+        ints(&a, &.{ dims, streams });
+        try go(g.f.ple_gate_vec.?, s, .{ rows, 1, 1 }, 128, 0, &a);
+    }
+
+    pub fn pleConvVec(g: *const Glue, s: cuda.Stream, vals: u64, sg: u64, rinv: u64, norm_conv: u64, tail: u64, conv_w: u64, h: u64, hout: u64, nrow: u64, rows: usize, dims: usize, cut0: usize, cut1: usize) !void {
+        if (dims % 128 != 0) return error.RowShape;
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ vals, sg, rinv, norm_conv, tail, conv_w, h, hout, nrow });
+        ints(&a, &.{ rows, dims, cut0, cut1 });
+        try go(g.f.ple_conv_vec.?, s, .{ cdiv(rows, 64), dims / 128, 1 }, 512, 0, &a);
+    }
+
+    pub fn hasPleLanes(g: *const Glue) bool {
+        return g.f.ple_conv_lanes != null and g.f.ple_shift_lanes != null;
+    }
+
+    pub fn pleConvLanes(g: *const Glue, s: cuda.Stream, gated: u64, pss: u64, norm_conv: u64, conv_w: u64, h: u64, nrow: u64, jobs: u64, eps: f32, widest: usize, n_lanes: usize, dims: usize, streams: usize, taps: usize, dilation: usize) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ gated, pss, norm_conv, conv_w, h, nrow, jobs });
+        a.add(eps);
+        ints(&a, &.{ dims, streams, taps, dilation });
+        try go(g.f.ple_conv_lanes.?, s, .{ widest, cdiv(streams * dims, 512), n_lanes }, 512, 0, &a);
+    }
+
+    pub fn pleShiftLanes(g: *const Glue, s: cuda.Stream, nrow: u64, jobs: u64, n_lanes: usize, taps: usize, wide: usize) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ nrow, jobs });
+        ints(&a, &.{ taps, wide });
+        try go(g.f.ple_shift_lanes.?, s, .{ cdiv(wide, 256), n_lanes, 1 }, 256, 0, &a);
+    }
+
     /// Router logits [rows, experts + 1] fp32: the experts' rows, then the shared expert's gate row (core route rows).
     pub fn routerMany(g: *const Glue, s: cuda.Stream, x: u64, w: u64, out: u64, x_stride: usize, rows: usize) !void {
         try g.route.logits(s, x, x_stride, w, out, rows, wt.dims, wt.experts_n + 1);
@@ -540,6 +841,22 @@ pub const Glue = struct {
     /// Each row's top-k experts and the shared one: picks and weights [rows, slots] (core route rows).
     pub fn topkMany(g: *const Glue, s: cuda.Stream, logits: u64, pick: u64, wts: u64, rows: usize, slots: usize) !void {
         try g.route.topk(s, logits, wt.experts_n + 1, wt.experts_n, slots - 1, pick, wts, slots, rows, true);
+    }
+
+    /// Fused router GEMM + top-k softmax (tcgen05 on Thor sm_110a when enabled, else logits + topk).
+    pub fn routerTopkMany(g: *const Glue, s: cuda.Stream, x: u64, w: u64, logits_scratch: u64, pick: u64, wts: u64, x_stride: usize, rows: usize, slots: usize) !void {
+        try g.route.logitsTopk(s, x, x_stride, w, logits_scratch, pick, wts, rows, wt.dims, wt.experts_n, slots - 1, slots, true);
+    }
+
+    /// v12 Track M2 fused persistent TMA Route + Top-K Softmax + NVFP4 Quantization (100% bit-exact).
+    /// Returns true if BOTH routing and NVFP4 quant into `(x_q, x_sf, x_invgs)` ran; false if it fell back to routing only.
+    pub fn routerTopkQuantMany(g: *const Glue, s: cuda.Stream, x: u64, w: u64, logits_scratch: u64, pick: u64, wts: u64, x_q: u64, x_sf: u64, x_invgs: u64, x_stride: usize, rows: usize, slots: usize) !bool {
+        return g.route.logitsTopkQuant(s, x, x_stride, w, logits_scratch, pick, wts, x_q, x_sf, x_invgs, rows, wt.dims, wt.experts_n, slots - 1, slots, true);
+    }
+
+    /// v13 Track F4 fused Route + Top-K + NVFP4 Quant + Plan (`members`/`items`/`counts`), eliminating `plan_rank`.
+    pub fn routerTopkQuantPlanMany(g: *const Glue, s: cuda.Stream, x: u64, w: u64, logits_scratch: u64, pick: u64, wts: u64, x_q: u64, x_sf: u64, x_invgs: u64, plan: cuda.grouped.Plan, plan_tile: usize, x_stride: usize, rows: usize, slots: usize) !cuda.route_rows.RouteQuantPlanResult {
+        return g.route.logitsTopkQuantPlan(s, x, x_stride, w, logits_scratch, pick, wts, x_q, x_sf, x_invgs, plan, wt.experts_n + 1, plan_tile, rows, wt.dims, wt.experts_n, slots - 1, slots, true);
     }
 };
 

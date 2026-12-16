@@ -4,17 +4,27 @@ const std = @import("std");
 const cuda = @import("cuda");
 const wt = @import("cuda_prompt_wt.zig");
 const Pg = @import("cuda_glue.zig").Pg;
+const kv4 = @import("cuda_kv_nvfp4.zig");
 
 const kv_row = wt.kv_heads * wt.head_dim * 2;
+const kv_row_nvfp4 = wt.kv_heads * kv4.head_bytes;
 const index_row = wt.index_dim * 2;
 const ratio = wt.index_ratio;
 
 pub const Part = enum { key, value, index, pooled };
 
+fn kvRow(nvfp4: bool) usize {
+    return if (nvfp4) kv_row_nvfp4 else kv_row;
+}
+
 /// Bytes one row of `part` takes: a position's (a block's for pooled).
 pub fn rowBytes(part: Part) usize {
+    return rowBytesMode(part, false);
+}
+
+pub fn rowBytesMode(part: Part, nvfp4: bool) usize {
     return switch (part) {
-        .key, .value => kv_row,
+        .key, .value => kvRow(nvfp4),
         .index, .pooled => index_row,
     };
 }
@@ -26,7 +36,12 @@ pub fn rows(part: Part, tokens: usize) usize {
 
 /// Bytes one attention layer's share of a page takes.
 pub fn layerBytes(tokens: usize) usize {
-    return tokens * (2 * kv_row + index_row) + tokens / ratio * index_row;
+    return layerBytesMode(tokens, false);
+}
+
+pub fn layerBytesMode(tokens: usize, nvfp4: bool) usize {
+    const kr = kvRow(nvfp4);
+    return tokens * (2 * kr + index_row) + tokens / ratio * index_row;
 }
 
 /// Bytes a page takes: every attention layer's share.
@@ -36,17 +51,26 @@ pub fn pageBytes(tokens: usize) usize {
 
 /// Bytes a page of `layers` attention layers takes (the model's, and the MTP head's cache when it drafts).
 pub fn pageBytesOf(tokens: usize, layers: usize) usize {
-    return layers * layerBytes(tokens);
+    return pageBytesOfMode(tokens, layers, false);
+}
+
+pub fn pageBytesOfMode(tokens: usize, layers: usize, nvfp4: bool) usize {
+    return layers * layerBytesMode(tokens, nvfp4);
 }
 
 /// Where `part` of attention layer `layer` starts inside a page.
 pub fn offset(tokens: usize, layer: usize, part: Part) usize {
-    const at = layer * layerBytes(tokens);
+    return offsetMode(tokens, layer, part, false);
+}
+
+pub fn offsetMode(tokens: usize, layer: usize, part: Part, nvfp4: bool) usize {
+    const kr = kvRow(nvfp4);
+    const at = layer * layerBytesMode(tokens, nvfp4);
     return at + switch (part) {
         .key => 0,
-        .value => tokens * kv_row,
-        .index => 2 * tokens * kv_row,
-        .pooled => 2 * tokens * kv_row + tokens * index_row,
+        .value => tokens * kr,
+        .index => 2 * tokens * kr,
+        .pooled => 2 * tokens * kr + tokens * index_row,
     };
 }
 
@@ -66,10 +90,15 @@ pub fn pageTest() !usize {
 pub const Layout = struct { pages: usize, arena: usize, table: usize, total: usize };
 
 pub fn checkedLayout(cap: usize, tokens: usize) !Layout {
+    return checkedLayoutMode(cap, tokens, false);
+}
+
+pub fn checkedLayoutMode(cap: usize, tokens: usize, nvfp4: bool) !Layout {
     if (cap == 0 or cap > wt.window or !valid(tokens)) return error.BadFlashNextPageTest;
     const n = cap / tokens + @intFromBool(cap % tokens != 0);
     if (n > std.math.maxInt(c_int)) return error.BadFlashNextPageTest;
-    const stride = std.math.mul(usize, tokens, wt.attn_n * (2 * kv_row + index_row + index_row / ratio)) catch return error.BadFlashNextPageTest;
+    const kr = kvRow(nvfp4);
+    const stride = std.math.mul(usize, tokens, wt.attn_n * (2 * kr + index_row + index_row / ratio)) catch return error.BadFlashNextPageTest;
     const arena = std.math.mul(usize, n, stride) catch return error.BadFlashNextPageTest;
     const table = std.math.mul(usize, n, @sizeOf(u32)) catch return error.BadFlashNextPageTest;
     if (arena / 2 > std.math.maxInt(i64)) return error.BadFlashNextPageTest;
@@ -93,20 +122,22 @@ pub const Paged = struct {
     /// Attention layers a page holds: the model's, and the MTP head's after them in a pool's pages.
     layers: usize = wt.attn_n,
     stream: ?cuda.Stream = null,
+    /// Whether K/V rows in this page arena use 144 B/head NVFP4 format (IKC & pooled stay BF16).
+    kv_nvfp4: bool = false,
 
     pub fn pg(p: *const Paged) Pg {
-        return .{ .pt = p.table.ptr, .ps = @intCast(pageBytesOf(p.tokens, p.layers) / 2), .ptok = @intCast(p.tokens) };
+        return .{ .pt = p.table.ptr, .ps = @intCast(pageBytesOfMode(p.tokens, p.layers, p.kv_nvfp4) / 2), .ptok = @intCast(p.tokens) };
     }
 
     /// `part` of attention layer `layer` in page 0: the cache pointer a kernel takes beside pg().
     pub fn at(p: *const Paged, layer: usize, part: Part) u64 {
-        return p.base + offset(p.tokens, layer, part);
+        return p.base + offsetMode(p.tokens, layer, part, p.kv_nvfp4);
     }
 
     /// Byte address of row `row` of `part` of `layer` (a position, or a block for pooled).
     pub fn rowAt(p: *const Paged, layer: usize, part: Part, row: usize) u64 {
         const per = rows(part, p.tokens);
-        return p.base + @as(u64, p.ids[row / per]) * pageBytesOf(p.tokens, p.layers) + offset(p.tokens, layer, part) + (row % per) * rowBytes(part);
+        return p.base + @as(u64, p.ids[row / per]) * pageBytesOfMode(p.tokens, p.layers, p.kv_nvfp4) + offsetMode(p.tokens, layer, part, p.kv_nvfp4) + (row % per) * rowBytesMode(part, p.kv_nvfp4);
     }
 
     /// Borrowed views of each attention layer's `part` in page 0 (what kc, vc, ikc and pooled hold when paged).
@@ -126,7 +157,11 @@ pub const Paged = struct {
 
 /// The page test's zeroed pages for `cap` positions in one buffer, in reverse order (no contiguous layout matches).
 pub fn testPages(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, cap: usize, tokens: usize) !Paged {
-    const layout = try checkedLayout(cap, tokens);
+    return testPagesMode(gpa, d, stream, cap, tokens, false);
+}
+
+pub fn testPagesMode(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, cap: usize, tokens: usize, nvfp4: bool) !Paged {
+    const layout = try checkedLayoutMode(cap, tokens, nvfp4);
     const n = layout.pages;
     var arena = try cuda.DeviceBuffer.alloc(d, layout.arena);
     errdefer arena.free();
@@ -139,7 +174,7 @@ pub fn testPages(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Str
     try arena.fill8(0, stream.handle);
     try d.check(d.api.cuMemcpyHtoDAsync_v2(table.ptr, ids.ptr, layout.table, stream.handle), "cuMemcpyHtoDAsync");
     try stream.synchronize();
-    return .{ .base = arena.ptr, .table = table, .ids = ids, .tokens = tokens, .arena = arena, .stream = stream };
+    return .{ .base = arena.ptr, .table = table, .ids = ids, .tokens = tokens, .arena = arena, .stream = stream, .kv_nvfp4 = nvfp4 };
 }
 
 test "a page's parts tile it in order and pooled rows follow their positions' page" {
@@ -181,4 +216,5 @@ test "blank TF_FLASHNEXT_KV_PAGE_TEST: unset, empty or whitespace-only text read
 
 test {
     _ = @import("cuda_page_test_safety.zig");
+    _ = @import("cuda_kv_nvfp4.zig");
 }

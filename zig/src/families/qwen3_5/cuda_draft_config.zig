@@ -21,6 +21,8 @@ pub const Config = struct {
     taps: [8]u32,
     n_taps: usize,
     kind: Kind = .dflash2,
+    /// config.json's is_causal: a block row attends the block's rows up to its own (SGLang's decoder attention).
+    causal: bool = false,
     // DSpine's code bridge: code width (rank is its message width) and its norm epsilon
     code: usize = 0,
     bridge_eps: f32 = 0,
@@ -99,7 +101,11 @@ pub const Config = struct {
         _ = std.math.mul(usize, c.heads, c.head_dim) catch return error.UnsupportedDraftConfig;
         _ = std.math.mul(usize, c.kv_heads, c.head_dim) catch return error.UnsupportedDraftConfig;
         if (c.window < 16 or c.window > @import("cuda_cache.zig").tap_window) return error.UnsupportedDraftConfig;
-        c.block = 16;
+        // a causal draft keeps the block it was trained with (TF_Q35_DFLASH_BLOCK=16 widens it); others take 16 rows
+        if (o.get("is_causal")) |v| c.causal = v == .bool and v.bool;
+        const wide = try @import("sys").environment.read(usize, "TF_Q35_DFLASH_BLOCK", if (c.causal) 8 else 16);
+        if (wide != 8 and wide != 16) return error.UnsupportedDraftConfig;
+        c.block = wide;
         return c;
     }
 };
@@ -124,7 +130,19 @@ pub fn plainRope(o: std.json.ObjectMap) !std.json.ObjectMap {
     for ([_][]const u8{ "rope_type", "type" }) |key| if (rope.object.get(key)) |v| {
         if (v != .string or !std.mem.eql(u8, v.string, "default")) return error.UnsupportedDraftConfig;
     };
-    if (o.get("rope_scaling")) |v| if (v != .null) return error.UnsupportedDraftConfig;
+    // a rope_scaling that only restates the default type scales nothing
+    if (o.get("rope_scaling")) |v| if (v != .null) {
+        if (v != .object) return error.UnsupportedDraftConfig;
+        var named = false;
+        for ([_][]const u8{ "rope_type", "type" }) |key| if (v.object.get(key)) |t| {
+            if (t != .string or !std.mem.eql(u8, t.string, "default")) return error.UnsupportedDraftConfig;
+            named = true;
+        };
+        if (!named) return error.UnsupportedDraftConfig;
+        for ([_][]const u8{ "factor", "use_fope" }) |key| if (v.object.get(key)) |t| {
+            if (!(t == .bool and !t.bool) and !(t == .float and t.float == 1) and !(t == .integer and t.integer == 1)) return error.UnsupportedDraftConfig;
+        };
+    };
     return rope.object;
 }
 

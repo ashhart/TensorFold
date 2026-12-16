@@ -61,3 +61,20 @@ test "draft rule: a sampled stream keeps the engine's stop rule, a greedy one ta
     try t.expectEqual(@as(f64, 0.6), draft.stopFor(&f, r, .{ .seed = 1, .temperature = 0 }));
     try t.expectEqual(@as(f64, -0.4), draft.stopFor(&f, r, .{ .seed = 1, .temperature = 1 }));
 }
+
+test "Thor MTP batch-scaled depth ladder: C1 untouched, C2->7, C3-4->3, C5-8->2, C9+->1, kill switch works" {
+    const l = draft.parseMtpLadder(null);
+    try t.expect(l != null);
+    try t.expectEqual(@as(usize, 8), draft.ladderCap(1, 8, l));
+    try t.expectEqual(@as(usize, 6), draft.ladderCap(1, 6, l));
+    try t.expectEqual(@as(usize, 7), draft.ladderCap(2, 8, l));
+    try t.expectEqual(@as(usize, 6), draft.ladderCap(2, 6, l));
+    try t.expectEqual(@as(usize, 3), draft.ladderCap(3, 8, l));
+    try t.expectEqual(@as(usize, 3), draft.ladderCap(4, 8, l));
+    try t.expectEqual(@as(usize, 2), draft.ladderCap(5, 6, l));
+    try t.expectEqual(@as(usize, 2), draft.ladderCap(8, 6, l));
+    try t.expectEqual(@as(usize, 1), draft.ladderCap(9, 6, l));
+    try t.expectEqual(@as(usize, 1), draft.ladderCap(16, 6, l));
+    try t.expectEqual(@as(?[4]usize, null), draft.parseMtpLadder("0"));
+    try t.expectEqual(@as(usize, 6), draft.ladderCap(16, 6, null));
+}

@@ -30,6 +30,7 @@ pub fn spans(comptime Tri: type, p: *batch.Pass(Tri), ids: []const u32, list: []
     p.pos0 = 0;
     p.pending = null;
     p.pending_f32 = false;
+    p.pending_moe_bf16 = false;
     // each sequence's n-gram rows from its own start, staged in the scratch's pinned rows
     try base.ready();
     const emb = base.hostEmb(n);
@@ -87,7 +88,7 @@ pub fn spans(comptime Tri: type, p: *batch.Pass(Tri), ids: []const u32, list: []
             if (lw.linear) {
                 const li = wt.linearIndex(layer);
                 try zero(p, p.seq.conv[li].ptr, (gdn.taps - 1) * gdn.conv_dim / 2);
-                try zero(p, p.seq.state[li].ptr, state_n);
+                try zero(p, p.seq.state[li].ptr, p.seq.state[li].len / 4);
                 try p.gdnBlock(lw, layer, li, k);
             } else {
                 try p.attnBlockKeep(lw, wt.attnIndex(layer), k);

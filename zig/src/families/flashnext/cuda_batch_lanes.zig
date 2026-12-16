@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const state = @import("cuda_batch_state.zig");
 const glue = @import("cuda_glue.zig");
 const wt = @import("cuda_prompt_wt.zig");
+const thor_attn64 = @import("cuda_thor_attn_lanes.zig");
 
 const Keep = state.Keep;
 const HcKeep = state.HcKeep;
@@ -64,8 +65,9 @@ pub fn putLane(tab: []u8, i: usize, row0: usize, pos: usize, rows: usize) void {
     for (0..rows) |r| ints[4 * lanes_n + row0 + r] = @intCast(i);
 }
 
-/// Whether a round's `n` rows take attn: 2 to 32 lanes of decode rows, text on contiguous whole-head caches, our glue.
+/// Whether a round's `n` rows take attn: Thor 64-lane NVFP4 (mixed paged/contiguous) or legacy 32-lane contiguous.
 pub fn useAttn(pass: anytype, n: usize) bool {
+    if (thor_attn64.useAttn64(pass, n)) return true;
     if (comptime !@hasDecl(@TypeOf(pass.tri), "lanesGlue")) return false;
     if (!attnLanesOn() or pass.lanes.len < 2 or pass.lanes.len > lanes_n or n > att_rows) return false;
     if (wt.index_heads != 4 or pass.tri.lanesGlue() == null) return false;
@@ -80,6 +82,9 @@ pub fn useAttn(pass: anytype, n: usize) bool {
 
 /// Uploads the lane table attn reads: each attention layer's caches a lane, the lanes' positions and rows.
 pub fn stageAttn(pass: anytype) !void {
+    var total: usize = 0;
+    for (pass.lanes) |l| total += l.rows;
+    if (thor_attn64.useAttn64(pass, total)) return thor_attn64.stageAttn64(pass);
     const tab = pass.s.hostLanes();
     @memset(tab, 0);
     var row0: usize = 0;
@@ -93,6 +98,7 @@ pub fn stageAttn(pass: anytype) !void {
 
 /// The round's attention in one launch a kernel, the per-lane passes' programs over the round's rows.
 pub fn attn(pass: anytype, lw: anytype, ai: usize, pa: u64) !void {
+    if (thor_attn64.useAttn64(pass, pass.rows)) return thor_attn64.attn64(pass, lw, ai, pa);
     if (comptime !@hasDecl(@TypeOf(pass.tri), "lanesGlue")) return error.NativeGlueRequired;
     const s = pass.s;
     const g = pass.tri.lanesGlue() orelse return error.NativeGlueRequired;
@@ -113,13 +119,14 @@ pub fn attn(pass: anytype, lw: anytype, ai: usize, pa: u64) !void {
     // one stride for every lane's rows of the engine's block scores (reserved for the longest cache)
     const nb = state.scoreStride(cap);
     const scores = pass.lanes[0].seq.scores;
-    try g.attnPrepLanes(pass.stream, pa, lp, li, lw.q_scale.ptr, lw.k_scale.ptr, lw.i_scale.ptr, s.inv, s.q, s.iq, wt.eps, n);
+    const nv4 = pass.lanes[0].seq.kv_nvfp4;
+    if (nv4) try pass.k.kv_nvfp4.?.attnPrepLanes(pass.stream, pa, lp, li, lw.q_scale.ptr, lw.k_scale.ptr, lw.i_scale.ptr, s.inv, s.q, s.iq, wt.eps, n) else try g.attnPrepLanes(pass.stream, pa, lp, li, lw.q_scale.ptr, lw.k_scale.ptr, lw.i_scale.ptr, s.inv, s.q, s.iq, wt.eps, n);
     try g.qsaPoolLanes(pass.stream, lp, li, lw.ik_scale.ptr, s.inv, wt.eps, pass.lanes.len, max_rows);
     if (max_blocks > 0) try g.qsaScoresLanes(pass.stream, s.iq, lp, li, scores, nb, pass.lanes.len, max_rows, max_blocks);
     var a: cuda.Args = .{};
     inline for (.{ scores, li, s.qids, s.qnk, s.qspr, cint(nb), cint(wt.index_idw), cint(wt.index_top), cint(wt.index_ratio) }) |v| a.add(v);
     try cuda.launch.launch(pass.k.select_lanes, .{ .grid = .{ .x = @intCast(n) }, .block = .{ .x = 1024 } }, pass.stream, &a);
-    try g.attnChunksLanes(pass.stream, s.q, lp, li, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, n, wt.kv_heads, chunks);
+    if (nv4) try pass.k.kv_nvfp4.?.attnChunksLanes(pass.stream, s.q, lp, li, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, n, chunks) else try g.attnChunksLanes(pass.stream, s.q, lp, li, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, n, wt.kv_heads, chunks);
     try g.attnMergeLanes(pass.stream, s.po, s.pm, s.pl, li, s.ao, s.qnk, s.qspr, n, wt.kv_heads);
 }
 

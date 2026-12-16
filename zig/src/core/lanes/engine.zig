@@ -67,6 +67,7 @@ pub const Engine = struct {
                 .prior = cfg.depth_prior,
                 .most_drafts = cfg.most_drafts,
                 .shared_cap = cfg.shared_mtp_cap,
+                .shared_depth_ladder = cfg.shared_depth_ladder,
                 .family_costs = &cfg.family_costs,
                 .shared_costs = &cfg.shared_costs,
                 .mtp_step_ms = cfg.mtp_step_ms,
@@ -103,6 +104,8 @@ pub const Engine = struct {
     pub const addStreams = open.addStreams;
     pub const batchable = open.batchable;
     pub const max_together = open.max_together;
+    pub const max_together_v15 = open.max_together_v15;
+    pub const maxTogether = open.maxTogether;
 
     /// Whether the backend prefills several prompts in one pass (addStreams batches them).
     pub fn batchesPrompts(e: *const Engine) bool {

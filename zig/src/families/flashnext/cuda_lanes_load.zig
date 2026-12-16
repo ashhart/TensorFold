@@ -15,14 +15,16 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     var load_cache = @import("core").checkpoint.cache.Load.begin(io, o.tp > 1);
     defer load_cache.deinit();
     const Cuda = F.Cuda;
-    const round_streams = 32;
+    const round_streams = 64;
 
     if (o.context > prompt.max_tokens) return error.ContextOverWindow;
     if (o.segments != 1) return error.UnsupportedOption;
     if (o.tp != 1 and o.tp != 2) return error.FlashNextRanksOverTwo;
     if (o.rank >= o.tp) return error.BadRank;
-    // refused before the stream, the glue or a captured set loads: the largest pass, wider at --parallel 1 on one rank
-    const chunk = try @import("cuda_chunk.zig").soloRows(try prompt.chunkRows(), o.one_stream and o.tp == 1);
+    // refused before the stream, the glue or a captured set loads: the largest pass, wider at --parallel 1 or cc 11.0 on one rank
+    const thor_default = if (o.tp == 1) @import("cuda_thor_lane.zig").defaultChunk(@intCast(try ctx.capability())) else null;
+    const solo_default: ?usize = thor_default orelse if (o.one_stream and o.tp == 1) @import("cuda_chunk.zig").lone_rows else null;
+    const chunk = try @import("cuda_chunk.zig").soloRowsDefault(try prompt.chunkRows(), solo_default);
     _ = try @import("cuda_modelopt_threads.zig").configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
     const checked = try config.read(gpa, io, dir);
     const mode = checked.mode;
@@ -46,7 +48,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     const driver: *cuda.Driver = @constCast(ctx.d);
     const own = try gpa.create(Cuda);
     errdefer gpa.destroy(own);
-    own.* = .{ .gpa = gpa, .context = o.context, .engine = undefined, .glue = undefined, .stream = undefined, .logits = undefined, .device = ctx.device, .io = io };
+    own.* = .{ .gpa = gpa, .context = o.context, .engine = undefined, .glue = undefined, .stream = undefined, .logits = undefined, .device = ctx.device, .io = io, .one_stream = o.one_stream };
     // fixed-size lane buffers reused across streams (cuda_lane_parts.zig; TF_FLASHNEXT_LANE_PARTS=0: allocate each)
     own.parts.on = try @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PARTS", true);
     own.stream = try cuda.Stream.init(driver, true);
@@ -73,6 +75,12 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     own.engine = try prompt.Engine.initRank(gpa, io, driver, &own.stream, dir, o.tp, o.rank);
     errdefer own.engine.deinit();
     own.engine.chunk = chunk;
+    if (o.slide or own.set != null) {
+        own.engine.kv_nvfp4 = false;
+        own.engine.gdn_state_fmt = .f32;
+    }
+    Draft.recover_ssm_on = Draft.late_on and own.engine.batch_k.gdn_recover != null and own.set == null;
+    Draft.recover_store_above = if (own.engine.batch_k.gdn_recover) |r| r.store_above else @import("cuda_batch.zig").late_store;
     if (own.ranks) |r| {
         r.engine = own.engine;
         own.engine.collective = &r.collective;
@@ -82,15 +90,21 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     if (e.chunk != e.busy_chunk) std.log.info("flashnext: prompt passes of {d} rows, {d} while another stream decodes", .{ e.chunk, e.busy_chunk });
     if (o.vision) |limits| {
         if (own.set != null) return error.VisionCapturedSetUnsupported;
-        own.vision = try images.Vision.load(gpa, io, driver, own.stream, dir, limits, o.rank, own.glue.f.prep_media, own.glue.f.pool_media, own.glue.f.prep_media_paged, own.glue.f.pool_media_paged);
+        const prep_m = if (e.kv_nvfp4) e.batch_k.kv_nvfp4.?.prep_media else own.glue.f.prep_media;
+        const prep_mp = if (e.kv_nvfp4) e.batch_k.kv_nvfp4.?.prep_media_paged else own.glue.f.prep_media_paged;
+        own.vision = try images.Vision.load(gpa, io, driver, own.stream, dir, limits, o.rank, prep_m, own.glue.f.pool_media, prep_mp, own.glue.f.pool_media_paged);
         own.engine.image_factory = own.vision;
     }
     errdefer if (own.vision) |v| v.deinit();
     // the pass's scratch for a full chunk, once for the engine (every prompt, window, round and head pass)
-    _ = try own.engine.reserve(@max(@min(o.context, own.engine.chunk), if (o.slide) @as(usize, @import("cuda_train.zig").pack_rows) else 0));
+    const pass_s = try own.engine.reserve(@max(@min(o.context, own.engine.chunk), if (o.slide) @as(usize, @import("cuda_train.zig").pack_rows) else 0));
+    try @import("cuda_thor_touch.zig").touch(driver, own.stream, pass_s.bufs.items, pass_s.inv);
     // the MTP head unless --no-drafts (TF_FLASHNEXT_DRAFTS and _CONFIDENCE: the chain's rule, 6 and -0.4)
     if (o.drafts and (o.tp == 1 or o.rank == 0)) {
         own.head = try mtp.Head.init(gpa, io, driver, &own.stream, dir, e.widths);
+        if (own.engine.batch_k.native_lane.thor) |tl| {
+            try @import("cuda_thor_lane.zig").attachMtp(gpa, io, tl, driver, own.stream, own.head.?);
+        }
         const drafts = try @import("sys").environment.read(usize, "TF_FLASHNEXT_DRAFTS", mtp.default_depth);
         own.depth = @max(1, @min(mtp.max_chain, drafts));
         const greedy = try @import("sys").environment.read(usize, "TF_FLASHNEXT_DRAFTS_GREEDY", mtp.default_depth_greedy);
@@ -122,23 +136,27 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     own.lanes = .empty;
     own.next = 0;
     if (o.slide) own.lay = try @import("cuda_slide.zig").layoutOf(gpa, io, dir);
-    const own_seq_bytes = try prompt.seqBytesPaged(window, try @import("cuda_pages.zig").pageTest(), own.engine.heads);
+    const sizes = @import("cuda_seq_bytes.zig");
+    const nv4 = own.engine.kv_nvfp4;
+    const sfmt = own.engine.gdn_state_fmt;
+    const own_seq_bytes = try sizes.seqBytesPagedModeFmt(window, try @import("cuda_pages.zig").pageTest(), own.engine.heads, nv4, sfmt);
     var stream_bytes = own_seq_bytes;
+    const draft_rows = mtp.bufferRows();
     if (own.head) |h| {
-        stream_bytes += mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads);
-    } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytes(window, 1, own.engine.chunk, own.engine.heads);
+        stream_bytes += mtp.Draft.bytesMode(window, h.ids.len, draft_rows, own.engine.heads, nv4);
+    } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytesMode(window, 1, draft_rows, own.engine.heads, nv4);
     if (o.vision) |v| stream_bytes += @as(usize, v.image_tokens) * @import("cuda_prompt_wt.zig").dims * 2 + 16 * o.context;
     if (page_tokens > 0) {
-        // the lane's head runs at the engine's chunk: its cache on the stream's pages, its buffers in the run
-        own.kv.head = if (own.head) |h| .{ .draft_n = h.ids.len, .rows = own.engine.chunk } else null;
-        const head_bytes = if (own.head) |h| mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads) else 0;
-        own.kv.layout = @import("cuda_kv_lanes.zig").layout(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes);
+        // per-stream draft streams hold verify rows; prompt chunks share Head.prefill_streams
+        own.kv.head = if (own.head) |h| .{ .draft_n = h.ids.len, .rows = draft_rows } else null;
+        const head_bytes = if (own.head) |h| mtp.Draft.bytesMode(window, h.ids.len, draft_rows, own.engine.heads, nv4) else 0;
+        own.kv.layout = @import("cuda_kv_lanes.zig").layoutModeFmt(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes, nv4, sfmt);
     }
     if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();
     // the weights are in: the n-gram table into the page cache behind them, so the first prompt finds its rows in RAM
     own.engine.ngram.warm();
     var facts = own.facts();
-    if (own.head != null) facts.draft_kv = .{ .bytes = 2 * @import("cuda_seq_bytes.zig").kvBytes(window, .full), .dtype = .bf16, .scope = .stream_limit };
+    if (own.head != null) facts.draft_kv = .{ .bytes = 2 * sizes.kvBytesMode(window, .full, nv4), .dtype = .bf16, .scope = .stream_limit };
     return .{
         .layout = own.kv.layout,
         .vision = own.vision,

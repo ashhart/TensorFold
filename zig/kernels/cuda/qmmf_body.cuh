@@ -226,8 +226,7 @@
                     b1 = v.y;
                 } else {
                     const uint32_t word = comp(wq[j], kt);
-                    b0 = fp8pair(word & 0xFFFFu);
-                    b1 = fp8pair(word >> 16);
+                    fp8pairs(word, b0, b1);
                 }
 #pragma unroll
                 for (int i = 0; i < T::MT; ++i) {

@@ -148,6 +148,189 @@ extern "C" __global__ void __launch_bounds__(256) fn_attn_gate(const __nv_bfloat
     if ((d & 31) == 0) XS[static_cast<long long>(r) * (NQ * HD / 32) + h * (HD / 32) + d / 32] = sum;
 }
 
+// 128-bit vectorized bit-exact prompt attention prep & gate (1 warp/row, 4 rows/CTA, zero __syncthreads).
+namespace fn_attn_vec {
+
+__device__ __forceinline__ float slice_sum_vec8(const float (&ss)[8]) {
+    constexpr unsigned FULL = 0xffffffffu;
+    float u[8];
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+        const float t = __fadd_rn(ss[e], __shfl_xor_sync(FULL, ss[e], 2));
+        u[e] = __fadd_rn(t, __shfl_xor_sync(FULL, t, 1));
+    }
+    const float v0 = __fadd_rn(u[0], u[4]);
+    const float v1 = __fadd_rn(u[1], u[5]);
+    const float v2 = __fadd_rn(u[2], u[6]);
+    const float v3 = __fadd_rn(u[3], u[7]);
+    const float wsum = __fadd_rn(__fadd_rn(v0, v2), __fadd_rn(v1, v3));
+    float total = 0.0f;
+#pragma unroll
+    for (int w = 0; w < 8; ++w) total = __fadd_rn(total, __shfl_sync(FULL, wsum, 4 * w));
+    return total;
+}
+
+__device__ __forceinline__ uint32_t pack_bf2(float a, float b) {
+    return static_cast<uint32_t>(__bfloat16_as_ushort(__float2bfloat16_rn(a))) |
+           (static_cast<uint32_t>(__bfloat16_as_ushort(__float2bfloat16_rn(b))) << 16);
+}
+
+__device__ __forceinline__ void st_cs_v4(void* p, uint4 v) {
+    asm volatile("st.global.cs.v4.u32 [%0], {%1, %2, %3, %4};\n" ::"l"(p), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w)
+                 : "memory");
+}
+
+__device__ __forceinline__ float rbf_gate_fast(float o, float g) {
+    const float e = __expf(-g);
+    const float s = __fdividef(o, __fadd_rn(1.0f, e));
+    const int low = static_cast<int>(__float_as_uint(s) & 0xFFFFu);
+    if (!(fabsf(g) <= 16.0f) || abs(low - 0x8000) <= 64 || (o != o) || (g != g))
+        return rbf(__fdiv_rn(o, __fadd_rn(1.0f, tf_exp(-g))));
+    return rbf(s);
+}
+
+template <bool PAGED>
+__device__ __forceinline__ void prep_body(const __nv_bfloat16* __restrict__ P, const int* __restrict__ POS0,
+                                          const float* __restrict__ QW, const float* __restrict__ KW,
+                                          const float* __restrict__ IW, const float* __restrict__ INV,
+                                          __nv_bfloat16* __restrict__ Q, __nv_bfloat16* __restrict__ KC,
+                                          __nv_bfloat16* __restrict__ VC, __nv_bfloat16* __restrict__ IQ,
+                                          __nv_bfloat16* __restrict__ IKC, float eps, int R, int PW, int NQ, int NKV,
+                                          int NI, int IHD, int HALF, const Pg& pg) {
+    __shared__ float xs[4][256];
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int r = blockIdx.x * 4 + warp;
+    if (r >= R) return;
+    const int head = blockIdx.y;
+    const int pos = __ldg(POS0) + r;
+    const long long row = static_cast<long long>(r) * PW;
+    if (head >= NQ + NKV + NI) {
+        const long long at = PAGED ? page_row(pg, pos, pg.ptok, IHD) : static_cast<long long>(pos) * IHD;
+        const int d0 = lane * 8;
+        if (d0 < IHD) {
+            const uint4 v = *reinterpret_cast<const uint4*>(P + row + NQ * 2 * HD + 2 * NKV * HD + NI * IHD + d0);
+            st_cs_v4(IKC + at + d0, v);
+        }
+        return;
+    }
+    const bool index = head >= NQ + NKV;
+    const int width = index ? IHD : HD;
+    const int d0 = lane * 8;
+    const bool live = d0 < width;
+    const long long src = row + (head < NQ ? head * 2 * HD
+                                           : (head < NQ + NKV ? NQ * 2 * HD + (head - NQ) * HD
+                                                              : NQ * 2 * HD + 2 * NKV * HD + (head - NQ - NKV) * IHD));
+    const float* w = head < NQ ? QW : (head < NQ + NKV ? KW : IW);
+    float x[8], ss[8];
+    if (live) {
+        const uint4 v = *reinterpret_cast<const uint4*>(P + src + d0);
+        const uint32_t words[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float a = __uint_as_float(words[j] << 16);
+            const float b = __uint_as_float(words[j] & 0xFFFF0000u);
+            x[2 * j] = a;
+            x[2 * j + 1] = b;
+            ss[2 * j] = __fmul_rn(a, a);
+            ss[2 * j + 1] = __fmul_rn(b, b);
+            xs[warp][d0 + 2 * j] = a;
+            xs[warp][d0 + 2 * j + 1] = b;
+        }
+    } else {
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            x[e] = 0.0f;
+            ss[e] = 0.0f;
+        }
+    }
+    const float rinv = inv_rms(slice_sum_vec8(ss), width, eps);
+    __syncwarp();
+    if (!live) return;
+
+    const float4 w0 = __ldg(reinterpret_cast<const float4*>(w + d0));
+    const float4 w1 = __ldg(reinterpret_cast<const float4*>(w + d0 + 4));
+    const float wd[8] = {w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w};
+    float out_f[8];
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+        const int d = d0 + e;
+        const int p = partner(d, HALF);
+        const float xn = rbf(__fmul_rn(__fmul_rn(x[e], rinv), wd[e]));
+        const float xpn = rbf(__fmul_rn(__fmul_rn(xs[warp][p], rinv), __ldg(w + p)));
+        out_f[e] = rope(xn, xpn, d, HALF, pos, INV);
+    }
+    const uint4 packed = make_uint4(pack_bf2(out_f[0], out_f[1]), pack_bf2(out_f[2], out_f[3]),
+                                    pack_bf2(out_f[4], out_f[5]), pack_bf2(out_f[6], out_f[7]));
+    if (head < NQ) {
+        st_cs_v4(Q + (static_cast<long long>(r) * NQ + head) * HD + d0, packed);
+    } else if (!index) {
+        const long long slot = static_cast<long long>(pos) * NKV + head - NQ;
+        const long long at = PAGED ? page_row(pg, pos, pg.ptok, NKV * HD) + (head - NQ) * HD : slot * HD;
+        st_cs_v4(KC + at + d0, packed);
+        const uint4 vv = *reinterpret_cast<const uint4*>(P + row + NQ * 2 * HD + NKV * HD + (head - NQ) * HD + d0);
+        st_cs_v4(VC + at + d0, vv);
+    } else {
+        st_cs_v4(IQ + (static_cast<long long>(r) * NI + head - NQ - NKV) * IHD + d0, packed);
+    }
+}
+
+}  // namespace fn_attn_vec
+
+extern "C" __global__ void __launch_bounds__(128)
+    fn_attn_prep_vec(const __nv_bfloat16* __restrict__ P, const int* __restrict__ POS0, const float* __restrict__ QW,
+                     const float* __restrict__ KW, const float* __restrict__ IW, const float* __restrict__ INV,
+                     __nv_bfloat16* __restrict__ Q, __nv_bfloat16* __restrict__ KC, __nv_bfloat16* __restrict__ VC,
+                     __nv_bfloat16* __restrict__ IQ, __nv_bfloat16* __restrict__ IKC, float eps, int R, int PW, int NQ,
+                     int NKV, int NI, int IHD, int HALF) {
+    fn_attn_vec::prep_body<false>(P, POS0, QW, KW, IW, INV, Q, KC, VC, IQ, IKC, eps, R, PW, NQ, NKV, NI, IHD, HALF, Pg{});
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    fn_attn_prep_paged_vec(const __nv_bfloat16* __restrict__ P, const int* __restrict__ POS0,
+                           const float* __restrict__ QW, const float* __restrict__ KW, const float* __restrict__ IW,
+                           const float* __restrict__ INV, __nv_bfloat16* __restrict__ Q, __nv_bfloat16* __restrict__ KC,
+                           __nv_bfloat16* __restrict__ VC, __nv_bfloat16* __restrict__ IQ,
+                           __nv_bfloat16* __restrict__ IKC, float eps, int R, int PW, int NQ, int NKV, int NI, int IHD,
+                           int HALF, Pg pg) {
+    fn_attn_vec::prep_body<true>(P, POS0, QW, KW, IW, INV, Q, KC, VC, IQ, IKC, eps, R, PW, NQ, NKV, NI, IHD, HALF, pg);
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    fn_attn_gate_vec(const __nv_bfloat16* __restrict__ O, const __nv_bfloat16* __restrict__ P,
+                     __nv_bfloat16* __restrict__ OUT, float* __restrict__ XS, int R, int PW, int NQ) {
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int r = blockIdx.x * 4 + warp;
+    if (r >= R) return;
+    const int h = blockIdx.y, d0 = lane * 8;
+    const uint4 ov = *reinterpret_cast<const uint4*>(O + (static_cast<long long>(r) * NQ + h) * HD + d0);
+    const uint4 gv = *reinterpret_cast<const uint4*>(P + static_cast<long long>(r) * PW + h * 2 * HD + HD + d0);
+    const uint32_t ow[4] = {ov.x, ov.y, ov.z, ov.w};
+    const uint32_t gw[4] = {gv.x, gv.y, gv.z, gv.w};
+    float out[8];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        out[2 * j] = fn_attn_vec::rbf_gate_fast(__uint_as_float(ow[j] << 16), __uint_as_float(gw[j] << 16));
+        out[2 * j + 1] =
+            fn_attn_vec::rbf_gate_fast(__uint_as_float(ow[j] & 0xFFFF0000u), __uint_as_float(gw[j] & 0xFFFF0000u));
+    }
+    fn_attn_vec::st_cs_v4(OUT + (static_cast<long long>(r) * NQ + h) * HD + d0,
+                          make_uint4(fn_attn_vec::pack_bf2(out[0], out[1]), fn_attn_vec::pack_bf2(out[2], out[3]),
+                                     fn_attn_vec::pack_bf2(out[4], out[5]), fn_attn_vec::pack_bf2(out[6], out[7])));
+    constexpr unsigned FULL = 0xffffffffu;
+    float u[8];
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+        const float t = __fadd_rn(out[e], __shfl_xor_sync(FULL, out[e], 2));
+        u[e] = __fadd_rn(t, __shfl_xor_sync(FULL, t, 1));
+    }
+    const float v0 = __fadd_rn(u[0], u[4]);
+    const float v1 = __fadd_rn(u[1], u[5]);
+    const float v2 = __fadd_rn(u[2], u[6]);
+    const float v3 = __fadd_rn(u[3], u[7]);
+    const float sum = __fadd_rn(__fadd_rn(v0, v2), __fadd_rn(v1, v3));
+    if ((lane & 3) == 0) XS[static_cast<long long>(r) * (NQ * (HD / 32)) + h * (HD / 32) + (lane >> 2)] = sum;
+}
+
 // attention._pool, a block a completed block of RATIO indexer keys: their mean, rounded, normed and roped at its start.
 template <bool PAGED>
 __device__ __forceinline__ void fn_qsa_pool_body(const __nv_bfloat16* __restrict__ IKC, __nv_bfloat16* __restrict__ POOLED,

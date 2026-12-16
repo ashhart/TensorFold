@@ -8,6 +8,89 @@ pub const Constants = @import("depth_constants.zig").Constants;
 pub const HoldCost = @import("hold_price.zig").HoldCost;
 const holdMs = @import("hold_price.zig").holdMs;
 
+/// V16.2 opt-in mid-concurrency (`17 <= live <= 48`, C32 band) speculative draft depth override (`TF_THOR_V162_C32_DEPTH`).
+/// Default unset/`0` = OFF (100% invariance). Strictly untouched for `live <= 16` (C1/C8/C16) and `live >= 49` (C64).
+pub const v162_c32_depth_env = "TF_THOR_V162_C32_DEPTH";
+pub const v162_c32_band_min: usize = 17;
+pub const v162_c32_band_max: usize = 48;
+/// V16.4-L3d opt-in multi-lane (`live >= 2`) speculative draft depth ceiling (`TF_THOR_V164_MULTI_MAX_DEPTH`).
+/// Default unset/`0` = OFF (100% V16.3 invariant). Strictly NEVER caps solo `live == 1` (preserves C1 `code_edit`).
+pub const v164_multi_max_depth_env = "TF_THOR_V164_MULTI_MAX_DEPTH";
+/// Shared override acceptance bounds consumed by `config.zig:sharedCapWith` and `windows.zig:depthCapForWith`:
+/// `live >= 2` strictly protects solo `live == 1`, while `c32DepthOverrideFor` enforces `[17..48]` for V16.2.
+pub const v162_c32_min_live: usize = 2;
+pub const v162_c32_max_live: usize = std.math.maxInt(usize);
+
+pub fn parseC32DepthOverride(raw: ?[]const u8) ?u32 {
+    const s = raw orelse return null;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) {
+        return null;
+    }
+    const v = std.fmt.parseInt(u32, t, 10) catch return null;
+    return if (v > 0) v else null;
+}
+
+pub fn parseMultiMaxDepth(raw: ?[]const u8) ?u32 {
+    return parseC32DepthOverride(raw);
+}
+
+pub fn c32DepthOverrideFor(raw: ?[]const u8, live: usize) ?u32 {
+    if (live < v162_c32_band_min or live > v162_c32_band_max) return null;
+    return parseC32DepthOverride(raw);
+}
+
+pub fn multiMaxDepthFor(raw: ?[]const u8, live: usize) ?u32 {
+    if (live < 2) return null;
+    return parseMultiMaxDepth(raw);
+}
+
+pub fn multiMaxDepth(live: usize) ?u32 {
+    if (live < 2) return null;
+    const raw = std.c.getenv(v164_multi_max_depth_env) orelse return null;
+    return parseMultiMaxDepth(std.mem.span(raw));
+}
+
+/// Resolve the combined V16.2 C32 override + V16.4-L3d multi-lane ceiling (`live >= 2`; always `null` for solo `live == 1`).
+/// Only returns `multi_max` when the baseline depth for `live` would exceed `multi_max` (never raises a lower depth).
+pub fn resolvedDepthOverrideFor(
+    c32_raw: ?[]const u8,
+    multi_max_raw: ?[]const u8,
+    adaptive_raw: ?[]const u8,
+    c64_depth_raw: ?[]const u8,
+    live: usize,
+) ?u32 {
+    if (live < 2) return null;
+    const c32_ov = c32DepthOverrideFor(c32_raw, live);
+    const max_cap = multiMaxDepthFor(multi_max_raw, live) orelse return c32_ov;
+    if (c32_ov) |ov| return @min(ov, max_cap);
+    const policy = @import("windows.zig").AdaptiveDepthPolicy.parse(adaptive_raw);
+    if (policy.enabled) {
+        const c64_d: u32 = if (policy.d64 > 0) policy.d64 else (parseC32DepthOverride(c64_depth_raw) orelse 3);
+        const est: u32 = if (live <= 8)
+            policy.d8
+        else if (live <= 16)
+            policy.d16
+        else if (live <= 32)
+            (if (policy.d32 > 0) policy.d32 else @max(@as(u32, 3), @min(@as(u32, 4), c64_d + 1)))
+        else
+            c64_d;
+        return if (est > max_cap) max_cap else null;
+    }
+    const ladder_est: u32 = if (live <= 2) 15 else if (live <= 4) 7 else if (live <= 8) 5 else if (live <= 32) 4 else 3;
+    return if (ladder_est > max_cap) max_cap else null;
+}
+
+pub fn c32DepthOverride(live: usize) ?u32 {
+    if (live < 2) return null;
+    const c32_raw = if (std.c.getenv(v162_c32_depth_env)) |v| std.mem.span(v) else null;
+    const multi_raw = if (std.c.getenv(v164_multi_max_depth_env)) |v| std.mem.span(v) else null;
+    if (multi_raw == null) return c32DepthOverrideFor(c32_raw, live);
+    const adaptive_raw = if (std.c.getenv("TF_THOR_V15_ADAPTIVE_DEPTH")) |v| std.mem.span(v) else null;
+    const c64_raw = if (std.c.getenv("TF_THOR_V14_DSPARK_C64_DEPTH")) |v| std.mem.span(v) else null;
+    return resolvedDepthOverrideFor(c32_raw, multi_raw, adaptive_raw, c64_raw, live);
+}
+
 /// A stream's acceptance by depth and probe counters (Python `_depth_state[stream]`).
 pub const State = struct {
     p: []f64,
@@ -59,6 +142,7 @@ pub const Rule = struct {
     prior: []const f64,
     most_drafts: u32,
     shared_cap: u32 = 0, // Model.shared_mtp_cap: most a shared round chains a stream; a lone one chains most_drafts (0: off)
+    shared_depth_ladder: [6]u32 = .{ 0, 0, 0, 0, 0, 0 }, // Model.shared_depth_ladder: [C1-2, C3-4, C5-8, C9-16, C17-32, C33+] caps (0: off)
     family_costs: *const Table,
     shared_costs: *const Table,
     mtp_step_ms: f64,
@@ -169,7 +253,7 @@ pub const Rule = struct {
         if (r.confidence_floor != null and !who.sampled and !r.k.floor_rates) return most;
         const p = try r.rates(who);
         if (r.family_costs.empty()) {
-            const want: i64 = if (p[0] < 0.8) 1 else if (p[0] < 0.9) 2 else if (r.shared_cap != 0) r.most_drafts else 3;
+            const want: i64 = if (p[0] < 0.8) 1 else if (p[0] < 0.9) 2 else if (r.shared_cap != 0 or r.shared_depth_ladder[0] != 0) r.most_drafts else 3;
             return @max(1, @min(most, want));
         }
         const st = try r.state(who);
@@ -361,11 +445,29 @@ pub const Rule = struct {
 
     /// Non-head streams still contribute their plain rows to a shared round's width and exact-count price.
     pub fn budgetsFor(r: *Rule, whos: []Who, probe: Probe, sampled: bool, out: []i64, total_streams: usize) !void {
+        const c32_raw = if (std.c.getenv(v162_c32_depth_env)) |v| std.mem.span(v) else null;
+        return r.budgetsForWithLimits(whos, probe, sampled, out, total_streams, c32DepthOverrideFor(c32_raw, total_streams), multiMaxDepth(total_streams));
+    }
+
+    pub fn budgetsForWith(r: *Rule, whos: []Who, probe: Probe, sampled: bool, out: []i64, total_streams: usize, c32_override: ?u32) !void {
+        return r.budgetsForWithLimits(whos, probe, sampled, out, total_streams, c32_override, null);
+    }
+
+    pub fn budgetsForWithLimits(r: *Rule, whos: []Who, probe: Probe, sampled: bool, out: []i64, total_streams: usize, c32_override: ?u32, multi_max: ?u32) !void {
         const paired = r.sharedPrice(total_streams, sampled);
         const streams = if (paired != null) total_streams else whos.len;
         // drafts lose here: none asked, no head pass
         if (r.plain_streams > 0 and whos.len >= r.plain_streams) return @memset(out, 0);
-        const top: i64 = if (r.shared_cap != 0) @min(r.most_drafts, r.shared_cap) else r.most_drafts;
+        const in_c32_band = total_streams >= v162_c32_band_min and total_streams <= v162_c32_band_max;
+        const c32_band_ov: ?u32 = if (in_c32_band) c32_override else null;
+        const eff_cap_raw = @import("config.zig").Config.sharedCapWith(r.shared_cap, r.shared_depth_ladder, total_streams, c32_band_ov);
+        const eff_cap: u32 = if (total_streams >= 2) blk: {
+            if (multi_max) |cap| if (cap > 0) {
+                break :blk if (eff_cap_raw != 0) @min(eff_cap_raw, cap) else cap;
+            };
+            break :blk eff_cap_raw;
+        } else eff_cap_raw;
+        const top: i64 = if (eff_cap != 0) @min(r.most_drafts, eff_cap) else r.most_drafts;
         if (r.confidence_floor != null) {
             for (whos, out) |*w, *o| o.* = @min(try r.headDepth(w, null, probe), top);
             return;
@@ -404,6 +506,18 @@ pub const Rule = struct {
         defer r.gpa.free(all_counts);
         const counts = all_counts[0..whos.len];
         if (streams == whos.len) r.probeShared(whos, most, counts);
+        if (in_c32_band) {
+            if (c32_band_ov) |ov| if (ov > 0 and whos.len > 0) {
+                const avail_rows: usize = @max(total_streams, @as(usize, r.batch_rows)) -| total_streams;
+                const per_lane: i64 = @intCast(avail_rows / whos.len);
+                const target_cap: i64 = @min(top, per_lane);
+                for (whos, most, counts) |w, m, *c| {
+                    if (w.finished or w.forced or w.draft_room <= 1) continue;
+                    const want: i64 = @min(m, target_cap);
+                    if (want > c.*) c.* = @intCast(want);
+                }
+            };
+        }
         if (r.plain_guard) {
             // no draft where none pays; a probe after a growing run of plain rounds
             for (whos, counts) |w, *c| {
@@ -566,4 +680,423 @@ test {
 
 test {
     _ = @import("shared_step_test.zig");
+}
+
+test "V16.2 C32 depth override: parser, band isolation [17..48], and Rule.budgetsForWith clamping" {
+    const gpa = std.testing.allocator;
+    const t = std.testing;
+
+    // 1. Parser OFF / malformed invariance
+    for ([_]?[]const u8{ null, "", "0", " 0 ", "false", "FALSE", "off", "OFF", "-1", "abc" }) |raw| {
+        try t.expectEqual(@as(?u32, null), parseC32DepthOverride(raw));
+        try t.expectEqual(@as(?u32, null), c32DepthOverrideFor(raw, 32));
+    }
+    try t.expectEqual(@as(?u32, 5), parseC32DepthOverride("5"));
+    try t.expectEqual(@as(?u32, 6), parseC32DepthOverride(" 6 \n"));
+    try t.expectEqual(@as(?u32, 7), parseC32DepthOverride("7"));
+
+    // 2. Band isolation: strictly active for 17 <= live <= 48; strictly null for C1/C8/C16 and C64
+    for ([_]usize{ 1, 2, 4, 8, 12, 16, 49, 56, 64 }) |live| {
+        try t.expectEqual(@as(?u32, null), c32DepthOverrideFor("6", live));
+    }
+    for ([_]usize{ 17, 24, 32, 40, 48 }) |live| {
+        try t.expectEqual(@as(?u32, 5), c32DepthOverrideFor("5", live));
+        try t.expectEqual(@as(?u32, 6), c32DepthOverrideFor("6", live));
+    }
+
+    // 3. Rule.budgetsForWith: OFF invariance vs active target 5/6 in [17..48] with clamping, untouched at 1,8,16,64
+    const No = struct {
+        fn copy(_: *anyopaque, _: *const Who) bool {
+            return false;
+        }
+    };
+    var unused: u8 = 0;
+    const probe: Probe = .{ .ptr = &unused, .copy = No.copy };
+
+    var shared: Table = .{};
+    defer shared.deinit(gpa);
+    for (1..513) |w| try shared.put(gpa, @intCast(w), 12.0 + 0.5 * @as(f64, @floatFromInt(w)));
+    const empty: Table = .{};
+
+    var rule: Rule = .{
+        .gpa = gpa,
+        .prior = &.{ 0.88, 0.80, 0.74, 0.69, 0.64, 0.59, 0.55 },
+        .most_drafts = 15,
+        .shared_depth_ladder = .{ 15, 7, 5, 4, 4, 3 },
+        .family_costs = &empty,
+        .shared_costs = &shared,
+        .mtp_step_ms = 0.16,
+        .plain_guard = true,
+        .node_probabilities = false,
+        .batch_rows = 512,
+        .batched_heads = true,
+    };
+    defer rule.deinit();
+
+    var states: [64]?State = @splat(null);
+    defer for (&states) |*s| if (s.*) |*x| x.deinit(gpa);
+    var whos: [64]Who = undefined;
+    for (&whos, &states) |*w, *st| w.* = .{ .state = st, .draft_room = 100, .finished = false, .forced = false };
+
+    // Untouched outside [17..48]: OFF vs override="6" produce identical budgets at live=1,8,16,64
+    var out_off: [64]i64 = undefined;
+    var out_ov: [64]i64 = undefined;
+    for ([_]usize{ 1, 8, 16, 64 }) |live| {
+        const saved_rounds = rule.shared_rounds;
+        try rule.budgetsForWith(whos[0..live], probe, false, out_off[0..live], live, null);
+        rule.shared_rounds = saved_rounds;
+        try rule.budgetsForWith(whos[0..live], probe, false, out_ov[0..live], live, 6);
+        try t.expectEqualSlices(i64, out_off[0..live], out_ov[0..live]);
+    }
+
+    // Active at live = 24, 32, 40: exact target depth 5 and 6
+    for ([_]usize{ 24, 32, 40 }) |live| {
+        for ([_]u32{ 5, 6 }) |want| {
+            try rule.budgetsForWith(whos[0..live], probe, false, out_ov[0..live], live, want);
+            for (out_ov[0..live]) |d| try t.expectEqual(@as(i64, want), d);
+        }
+    }
+
+    // Clamping checks at live=32: remaining draft_room (max_new), finished, forced, most_drafts, and batch_rows
+    whos[0].draft_room = 4; // 3 drafts left
+    whos[1].finished = true;
+    whos[2].forced = true;
+    try rule.budgetsForWith(whos[0..32], probe, false, out_ov[0..32], 32, 6);
+    try t.expectEqual(@as(i64, 3), out_ov[0]);
+    try t.expectEqual(@as(i64, 0), out_ov[1]);
+    try t.expectEqual(@as(i64, 0), out_ov[2]);
+    for (out_ov[3..32]) |d| try t.expectEqual(@as(i64, 6), d);
+
+    // Clamped to most_drafts when override exceeds most_drafts
+    whos[0].draft_room = 100;
+    whos[1].finished = false;
+    whos[2].forced = false;
+    rule.most_drafts = 5;
+    try rule.budgetsForWith(whos[0..32], probe, false, out_ov[0..32], 32, 9);
+    for (out_ov[0..32]) |d| try t.expectEqual(@as(i64, 5), d);
+
+    // Clamped to batch_rows (192 -> 32 fixed + 32*5 drafts)
+    rule.most_drafts = 15;
+    rule.batch_rows = 192;
+    try rule.budgetsForWith(whos[0..32], probe, false, out_ov[0..32], 32, 7);
+    for (out_ov[0..32]) |d| try t.expectEqual(@as(i64, 5), d);
+}
+
+test "V16.2 C32 depth override: live env Round-0 firstDepthFor, Config.sharedCapFor, AdaptiveDepthPolicy, and uniform C32 pass" {
+    const gpa = std.testing.allocator;
+    const t = std.testing;
+    const env = @import("sys").env;
+    const Cfg = @import("config.zig");
+    const win = @import("windows.zig");
+    const open = @import("open.zig");
+    const shared_drafts = @import("shared_drafts.zig");
+    const Engine = @import("engine.zig").Engine;
+    const Stream = @import("stream.zig").Stream;
+    const Fake = @import("fake.zig").Fake;
+    const FixedClock = @import("fake.zig").FixedClock;
+
+    const old = if (std.c.getenv(v162_c32_depth_env)) |v| try gpa.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (old) |v| {
+            _ = env.setenv(v162_c32_depth_env, v, 1);
+            gpa.free(v);
+        } else _ = env.unsetenv(v162_c32_depth_env);
+    }
+
+    var window_costs: [16]Cfg.Cost = undefined;
+    for (&window_costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 11.5 + 0.42 * @as(f64, @floatFromInt(w - 1)) };
+    const prior = [_]f64{ 0.88, 0.80, 0.74, 0.69, 0.64, 0.59, 0.55, 0.50 };
+    var cfg = try Cfg.Config.init(gpa, .{
+        .exact_width = 16,
+        .mtp = true,
+        .speculate = true,
+        .drafts = 15,
+        .fixed_draft_block = true,
+        .allocate_shared_drafts = true,
+        .draft_probabilities = true,
+        .granted_depth = true,
+        .plain_guard = true,
+        .draft_streams = true,
+        .draft_prior = &prior,
+        .window_costs = &window_costs,
+        .mtp_step_ms = 2.4 / 15.0,
+        .shared_depth_ladder = .{ 15, 7, 5, 4, 4, 3 },
+        .uniform_shared_min_b = 8,
+        .batch_rows = 512,
+        .max_streams = 64,
+    }, 16, 15);
+    defer cfg.deinit(gpa);
+
+    var fake: Fake = .{ .gpa = gpa };
+    defer fake.deinit();
+    var clock: FixedClock = .{};
+    var e = Engine.init(gpa, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+
+    const p_off: win.AdaptiveDepthPolicy = .{};
+    const p_on = win.AdaptiveDepthPolicy.parse("1");
+
+    // 1. Strict OFF invariance (unset and "0")
+    for ([_]?[:0]const u8{ null, "0" }) |val| {
+        if (val) |v| try t.expectEqual(@as(c_int, 0), env.setenv(v162_c32_depth_env, v, 1)) else _ = env.unsetenv(v162_c32_depth_env);
+        try t.expectEqual(@as(u32, 15), cfg.sharedCapFor(1));
+        try t.expectEqual(@as(u32, 5), cfg.sharedCapFor(8));
+        try t.expectEqual(@as(u32, 4), cfg.sharedCapFor(16));
+        try t.expectEqual(@as(u32, 4), cfg.sharedCapFor(32));
+        try t.expectEqual(@as(u32, 3), cfg.sharedCapFor(40));
+        try t.expectEqual(@as(u32, 3), cfg.sharedCapFor(64));
+        try t.expectEqual(@as(u32, 4), p_off.depthCapFor(&cfg, 32));
+        try t.expectEqual(@as(u32, 4), p_on.depthCapFor(&cfg, 32));
+        try t.expectEqual(@as(u32, 3), p_off.depthCapFor(&cfg, 64));
+        try t.expectEqual(@as(u32, 3), p_on.depthCapFor(&cfg, 64));
+
+        var s = try Stream.init(gpa, .{ .id = "off", .prompt = &.{ 1, 2, 3 }, .max_new = 64 });
+        defer s.deinit(gpa);
+        try t.expectEqual(@as(u32, 4), try open.firstDepthFor(&e, &s, .rule, 32));
+        try t.expectEqual(@as(u32, 3), try open.firstDepthFor(&e, &s, .rule, 64));
+    }
+
+    // 2. Active TF_THOR_V162_C32_DEPTH=5 and 6: applies strictly to 17 <= live <= 48, works with & without adaptive depth
+    for ([_]struct { env_val: [:0]const u8, want: u32 }{
+        .{ .env_val = "5", .want = 5 },
+        .{ .env_val = "6", .want = 6 },
+    }) |case| {
+        try t.expectEqual(@as(c_int, 0), env.setenv(v162_c32_depth_env, case.env_val, 1));
+
+        // C1, C8, C16, C64 strictly untouched across Config.sharedCapFor & AdaptiveDepthPolicy.depthCapFor
+        try t.expectEqual(@as(u32, 15), cfg.sharedCapFor(1));
+        try t.expectEqual(@as(u32, 5), cfg.sharedCapFor(8));
+        try t.expectEqual(@as(u32, 4), cfg.sharedCapFor(16));
+        try t.expectEqual(@as(u32, 3), cfg.sharedCapFor(49));
+        try t.expectEqual(@as(u32, 3), cfg.sharedCapFor(64));
+        try t.expectEqual(@as(u32, 15), p_off.depthCapFor(&cfg, 1));
+        try t.expectEqual(@as(u32, 5), p_off.depthCapFor(&cfg, 8));
+        try t.expectEqual(@as(u32, 6), p_on.depthCapFor(&cfg, 8));
+        try t.expectEqual(@as(u32, 4), p_off.depthCapFor(&cfg, 16));
+        try t.expectEqual(@as(u32, 4), p_on.depthCapFor(&cfg, 16));
+        try t.expectEqual(@as(u32, 3), p_off.depthCapFor(&cfg, 64));
+        try t.expectEqual(@as(u32, 3), p_on.depthCapFor(&cfg, 64));
+
+        // Mid-concurrency band [17..48]: exact target depth both with and without TF_THOR_V15_ADAPTIVE_DEPTH
+        for ([_]usize{ 17, 24, 32, 40, 48 }) |live| {
+            try t.expectEqual(case.want, cfg.sharedCapFor(live));
+            try t.expectEqual(case.want, p_off.depthCapFor(&cfg, live));
+            try t.expectEqual(case.want, p_on.depthCapFor(&cfg, live));
+        }
+
+        // Round-0 firstDepthFor: exact target at live=24,32,40; untouched at 1,8,16,64; clamped to remaining max_new
+        var s = try Stream.init(gpa, .{ .id = "r0", .prompt = &.{ 1, 2, 3 }, .max_new = 64 });
+        defer s.deinit(gpa);
+        try t.expectEqual(@as(u32, 6), try open.firstDepthFor(&e, &s, .rule, 1));
+        try t.expectEqual(@as(u32, 5), try open.firstDepthFor(&e, &s, .rule, 8));
+        try t.expectEqual(@as(u32, 4), try open.firstDepthFor(&e, &s, .rule, 16));
+        try t.expectEqual(case.want, try open.firstDepthFor(&e, &s, .rule, 24));
+        try t.expectEqual(case.want, try open.firstDepthFor(&e, &s, .rule, 32));
+        try t.expectEqual(case.want, try open.firstDepthFor(&e, &s, .rule, 40));
+        try t.expectEqual(@as(u32, 3), try open.firstDepthFor(&e, &s, .rule, 64));
+
+        var short = try Stream.init(gpa, .{ .id = "short", .prompt = &.{ 1, 2, 3 }, .max_new = 4 });
+        defer short.deinit(gpa);
+        try t.expectEqual(@as(u32, 3), try open.firstDepthFor(&e, &short, .rule, 32));
+
+        // Steady-state uniform C32 pass (batched_dspark): M = 32 * (want + 1) = 192 / 224 verify rows
+        var ss: [32]Stream = undefined;
+        var plans: [32]win.Plan = undefined;
+        var heads: [32]usize = undefined;
+        var budgets_out: [32]i64 = undefined;
+        for (0..32) |i| {
+            ss[i] = try Stream.init(gpa, .{ .id = "c32", .prompt = &.{ 1, 2, 3 }, .max_new = 128 });
+            plans[i] = .{ .stream = &ss[i], .position = 0, .kind = .head, .held = case.want + 2 };
+            heads[i] = i;
+        }
+        defer for (&ss) |*st| st.deinit(gpa);
+
+        try win.allocateWithPolicy(&e, &plans, p_off);
+        var total_rows: usize = 0;
+        for (plans) |p| {
+            try t.expectEqual(@as(usize, case.want), p.count());
+            total_rows += 1 + p.count();
+        }
+        try t.expectEqual(@as(usize, 32 * (case.want + 1)), total_rows);
+
+        try shared_drafts.budgetsWithPolicy(&e, &plans, &heads, &budgets_out, p_off);
+        for (budgets_out) |d| try t.expectEqual(@as(i64, case.want), d);
+    }
+
+    // 3. Clamp to most_drafts when TF_THOR_V162_C32_DEPTH > most_drafts
+    try t.expectEqual(@as(c_int, 0), env.setenv(v162_c32_depth_env, "99", 1));
+    try t.expectEqual(@as(u32, 15), cfg.sharedCapFor(32));
+    try t.expectEqual(@as(u32, 15), p_off.depthCapFor(&cfg, 32));
+    try t.expectEqual(@as(u32, 15), p_on.depthCapFor(&cfg, 32));
+}
+
+test "V16.4-L3d TF_THOR_V164_MULTI_MAX_DEPTH caps multi-lane stragglers (live>=2) while leaving solo live==1 untouched" {
+    const gpa = std.testing.allocator;
+    const t = std.testing;
+    const env = @import("sys").env;
+    const Cfg = @import("config.zig");
+    const win = @import("windows.zig");
+    const open = @import("open.zig");
+    const shared_drafts = @import("shared_drafts.zig");
+    const Engine = @import("engine.zig").Engine;
+    const Stream = @import("stream.zig").Stream;
+    const Fake = @import("fake.zig").Fake;
+    const FixedClock = @import("fake.zig").FixedClock;
+
+    // 1. Parser invariance + solo live==1 exclusion
+    for ([_]?[]const u8{ null, "", "0", " 0 ", "false", "off", "-1", "abc" }) |raw| {
+        try t.expectEqual(@as(?u32, null), parseMultiMaxDepth(raw));
+        try t.expectEqual(@as(?u32, null), multiMaxDepthFor(raw, 4));
+    }
+    try t.expectEqual(@as(?u32, null), multiMaxDepthFor("4", 1));
+    try t.expectEqual(@as(?u32, 4), multiMaxDepthFor("4", 2));
+    try t.expectEqual(@as(?u32, 4), multiMaxDepthFor(" 4 \n", 8));
+
+    // Pure resolver: never touches live==1; caps d8=6 -> 4; never raises d64=3 or d8=3 up to 4.
+    try t.expectEqual(@as(?u32, null), resolvedDepthOverrideFor(null, "4", "1", null, 1));
+    try t.expectEqual(@as(?u32, 4), resolvedDepthOverrideFor(null, "4", "1", null, 2));
+    try t.expectEqual(@as(?u32, 4), resolvedDepthOverrideFor(null, "4", "1", null, 8));
+    try t.expectEqual(@as(?u32, null), resolvedDepthOverrideFor(null, "4", "1", null, 16));
+    try t.expectEqual(@as(?u32, null), resolvedDepthOverrideFor(null, "4", "1", null, 32));
+    try t.expectEqual(@as(?u32, null), resolvedDepthOverrideFor(null, "4", "1", null, 64));
+    try t.expectEqual(@as(?u32, null), resolvedDepthOverrideFor(null, "4", "3,3,3,2", null, 4));
+    try t.expectEqual(@as(?u32, 4), resolvedDepthOverrideFor("6", "4", "1", null, 32));
+    try t.expectEqual(@as(?u32, 2), resolvedDepthOverrideFor(null, "2", "1", null, 64));
+
+    const old_c32 = if (std.c.getenv(v162_c32_depth_env)) |v| try gpa.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (old_c32) |v| {
+            _ = env.setenv(v162_c32_depth_env, v, 1);
+            gpa.free(v);
+        } else _ = env.unsetenv(v162_c32_depth_env);
+    }
+    const old_multi = if (std.c.getenv(v164_multi_max_depth_env)) |v| try gpa.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (old_multi) |v| {
+            _ = env.setenv(v164_multi_max_depth_env, v, 1);
+            gpa.free(v);
+        } else _ = env.unsetenv(v164_multi_max_depth_env);
+    }
+    const old_adap = if (std.c.getenv("TF_THOR_V15_ADAPTIVE_DEPTH")) |v| try gpa.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (old_adap) |v| {
+            _ = env.setenv("TF_THOR_V15_ADAPTIVE_DEPTH", v, 1);
+            gpa.free(v);
+        } else _ = env.unsetenv("TF_THOR_V15_ADAPTIVE_DEPTH");
+    }
+    _ = env.unsetenv(v162_c32_depth_env);
+
+    var window_costs: [16]Cfg.Cost = undefined;
+    for (&window_costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 11.5 + 0.42 * @as(f64, @floatFromInt(w - 1)) };
+    const prior = [_]f64{ 0.88, 0.80, 0.74, 0.69, 0.64, 0.59, 0.55, 0.50 };
+    var cfg = try Cfg.Config.init(gpa, .{
+        .exact_width = 16,
+        .mtp = true,
+        .speculate = true,
+        .drafts = 15,
+        .fixed_draft_block = true,
+        .allocate_shared_drafts = true,
+        .draft_probabilities = true,
+        .granted_depth = true,
+        .plain_guard = true,
+        .draft_streams = true,
+        .draft_prior = &prior,
+        .window_costs = &window_costs,
+        .mtp_step_ms = 2.4 / 15.0,
+        .shared_depth_ladder = .{ 15, 7, 5, 4, 4, 3 },
+        .uniform_shared_min_b = 8,
+        .batch_rows = 512,
+        .max_streams = 64,
+    }, 16, 15);
+    defer cfg.deinit(gpa);
+
+    var fake: Fake = .{ .gpa = gpa };
+    defer fake.deinit();
+    var clock: FixedClock = .{};
+    var e = Engine.init(gpa, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+
+    const p_off: win.AdaptiveDepthPolicy = .{};
+    const p_on = win.AdaptiveDepthPolicy.parse("1");
+
+    // 2. Live env: TF_THOR_V164_MULTI_MAX_DEPTH=4 with adaptive depth ON caps C32 stragglers (live=2..8: 6 -> 4)
+    // while leaving solo C1 (live=1) at full 15 and C64 (live=64) at 3!
+    try t.expectEqual(@as(c_int, 0), env.setenv("TF_THOR_V15_ADAPTIVE_DEPTH", "1", 1));
+    try t.expectEqual(@as(c_int, 0), env.setenv(v164_multi_max_depth_env, "4", 1));
+
+    try t.expectEqual(@as(u32, 15), cfg.sharedCapFor(1));
+    try t.expectEqual(@as(u32, 15), p_off.depthCapFor(&cfg, 1));
+    try t.expectEqual(@as(u32, 15), p_on.depthCapFor(&cfg, 1));
+    for ([_]usize{ 2, 4, 6, 8 }) |live| {
+        try t.expectEqual(@as(u32, 4), cfg.sharedCapFor(live));
+        try t.expectEqual(@as(u32, 4), p_off.depthCapFor(&cfg, live));
+        try t.expectEqual(@as(u32, 4), p_on.depthCapFor(&cfg, live));
+    }
+    try t.expectEqual(@as(u32, 4), p_on.depthCapFor(&cfg, 16));
+    try t.expectEqual(@as(u32, 4), p_on.depthCapFor(&cfg, 32));
+    try t.expectEqual(@as(u32, 3), p_on.depthCapFor(&cfg, 64));
+    try t.expectEqual(@as(u32, 3), cfg.sharedCapFor(64));
+
+    // Solo live=1 firstDepthFor keeps full 6 (untouched); straggler live=4 is capped to 4!
+    var s_solo = try Stream.init(gpa, .{ .id = "solo", .prompt = &.{ 1, 2, 3 }, .max_new = 64 });
+    defer s_solo.deinit(gpa);
+    try t.expectEqual(@as(u32, 6), try open.firstDepthFor(&e, &s_solo, .rule, 1));
+    try t.expectEqual(@as(u32, 4), try open.firstDepthFor(&e, &s_solo, .rule, 4));
+    try t.expectEqual(@as(u32, 3), try open.firstDepthFor(&e, &s_solo, .rule, 64));
+
+    // Uniform C32 straggler pass (4 live streams under TF_THOR_V15_ADAPTIVE_DEPTH=1): capped to 4 (not 6!).
+    var ss: [4]Stream = undefined;
+    var plans: [4]win.Plan = undefined;
+    var heads: [4]usize = undefined;
+    var budgets_out: [4]i64 = undefined;
+    for (0..4) |i| {
+        ss[i] = try Stream.init(gpa, .{ .id = "straggler", .prompt = &.{ 1, 2, 3 }, .max_new = 128 });
+        plans[i] = .{ .stream = &ss[i], .position = 0, .kind = .head, .held = 6 };
+        heads[i] = i;
+    }
+    defer for (&ss) |*st| st.deinit(gpa);
+    try win.allocateWithPolicy(&e, &plans, p_on);
+    for (plans) |p| try t.expectEqual(@as(usize, 4), p.count());
+    try shared_drafts.budgetsWithPolicy(&e, &plans, &heads, &budgets_out, p_on);
+    for (budgets_out) |d| try t.expectEqual(@as(i64, 4), d);
+
+    // 3. Rule.budgetsForWithLimits: live==1 untouched; live==4 capped to 4 even without adaptive depth.
+    const No = struct {
+        fn copy(_: *anyopaque, _: *const Who) bool {
+            return false;
+        }
+    };
+    var unused: u8 = 0;
+    const probe: Probe = .{ .ptr = &unused, .copy = No.copy };
+    var shared_tbl: Table = .{};
+    defer shared_tbl.deinit(gpa);
+    for (1..129) |w| try shared_tbl.put(gpa, @intCast(w), 12.0 + 0.5 * @as(f64, @floatFromInt(w)));
+    const empty: Table = .{};
+    var rule: Rule = .{
+        .gpa = gpa,
+        .prior = &.{ 0.95, 0.92, 0.90, 0.88, 0.86, 0.84, 0.82 },
+        .most_drafts = 15,
+        .shared_depth_ladder = .{ 15, 7, 5, 4, 4, 3 },
+        .family_costs = &empty,
+        .shared_costs = &shared_tbl,
+        .mtp_step_ms = 0.16,
+        .plain_guard = false,
+        .node_probabilities = false,
+        .batch_rows = 512,
+        .batched_heads = true,
+    };
+    defer rule.deinit();
+    var states: [4]?State = @splat(null);
+    defer for (&states) |*s| if (s.*) |*x| x.deinit(gpa);
+    var whos: [4]Who = undefined;
+    for (&whos, &states) |*w, *st| w.* = .{ .state = st, .draft_room = 100, .finished = false, .forced = false };
+    var out_solo_off: [1]i64 = undefined;
+    var out_solo_cap: [1]i64 = undefined;
+    try rule.budgetsForWithLimits(whos[0..1], probe, false, &out_solo_off, 1, null, null);
+    try rule.budgetsForWithLimits(whos[0..1], probe, false, &out_solo_cap, 1, null, 4);
+    try t.expectEqual(out_solo_off[0], out_solo_cap[0]);
+    try t.expect(out_solo_cap[0] > 4); // solo live==1 stays > 4!
+    var out_multi: [4]i64 = undefined;
+    try rule.budgetsForWithLimits(&whos, probe, false, &out_multi, 4, null, 4);
+    for (out_multi) |d| try t.expect(d <= 4);
 }

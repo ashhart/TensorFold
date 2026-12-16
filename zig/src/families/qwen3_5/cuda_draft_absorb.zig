@@ -148,6 +148,9 @@ fn pass(d: anytype, segs: []const Seg, rows: usize) !void {
         if (e.affine.pdl) {
             try d.projManySums(&.{ l.k, l.v }, d.thn, &.{ d.kabs, d.vabs }, rows, false);
             for (segs) |s| try d.normRope(d.kabs + s.row0 * kw * 2, l.k_norm, d.kn + s.row0 * kw * 2, s.n, c.kv_heads, s.start);
+        } else if (e.affine.split != null and rows <= 16) {
+            try d.projManyAgain(&.{ l.k, l.v }, d.thn, &.{ d.kabs, d.vabs }, rows);
+            for (segs) |s| try d.normRope(d.kabs + s.row0 * kw * 2, l.k_norm, d.kn + s.row0 * kw * 2, s.n, c.kv_heads, s.start);
         } else {
             try d.projAgain(l.k, d.thn, d.kabs, rows);
             for (segs) |s| try d.normRope(d.kabs + s.row0 * kw * 2, l.k_norm, d.kn + s.row0 * kw * 2, s.n, c.kv_heads, s.start);

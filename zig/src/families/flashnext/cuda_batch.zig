@@ -18,6 +18,7 @@ const moe_native = @import("cuda_moe_native.zig");
 const zs = @import("cuda_zero_slice.zig");
 const ops = @import("cuda_batch_ops.zig");
 const split_lane = @import("cuda_split_lane.zig");
+const thor_pass = @import("cuda_thor_pass.zig");
 
 const layers_n = wt.layers_n;
 const linear_n = wt.linear_n;
@@ -67,6 +68,271 @@ pub fn cint(v: usize) c_int {
 fn cdiv(a: usize, b: usize) usize {
     return (a + b - 1) / b;
 }
+
+/// V15-C2a: 20-CTA fused router GEMM + Top-K softmax (`tf_thor_route_topk_20cta`, gated by `TF_THOR_V15_ROUTE_20CTA=1`).
+pub const route_20cta_env = "TF_THOR_V15_ROUTE_20CTA";
+pub const route_20cta_shared: u32 = 107_520;
+
+pub fn route20CtaEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+}
+
+fn route20CtaEnabled() bool {
+    const v = if (std.c.getenv(route_20cta_env)) |p| std.mem.span(p) else null;
+    return route20CtaEnabledFor(v);
+}
+
+/// Balanced grid width for `tf_thor_route_topk_20cta`: guarantees `1 <= rows/CTA <= 16` and fills full SM waves
+/// (`sms = 20` -> 20 CTAs across `M = 20..320`, 40 CTAs across `M = 321..640`).
+pub fn route20CtaGridX(rows: usize, sms: usize) usize {
+    const s = @max(sms, 1);
+    if (rows <= s) return @max(rows, 1);
+    const min_tiles = cdiv(rows, 16);
+    const waves = cdiv(min_tiles, s);
+    return @min(rows, waves * s);
+}
+
+/// V16.1 / V16.2: Standalone batched multi-lane prompt intake (`TF_THOR_V161_PREFILL_MANY=1` or `TF_THOR_V162_PREFILL_MANY=1`, default OFF).
+/// Enables grouped 64-lane NVFP4 attention (`n > att_rows` or `l.rows > 64`) inside `prefill_last` passes.
+pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
+pub const v162_prefill_many_env = "TF_THOR_V162_PREFILL_MANY";
+
+pub fn v161PrefillManyEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+pub fn v162PrefillManyEnabledFor(v: ?[]const u8) bool {
+    return v161PrefillManyEnabledFor(v);
+}
+
+pub fn prefillManyGroupedAttnEnabledFor(v161_v: ?[]const u8, v162_v: ?[]const u8) bool {
+    return v161PrefillManyEnabledFor(v161_v) or v162PrefillManyEnabledFor(v162_v);
+}
+
+fn prefillManyGroupedAttnEnabled() bool {
+    const v161 = if (std.c.getenv(v161_prefill_many_env)) |p| std.mem.span(p) else null;
+    const v162 = if (std.c.getenv(v162_prefill_many_env)) |p| std.mem.span(p) else null;
+    return prefillManyGroupedAttnEnabledFor(v161, v162);
+}
+
+pub const Attn64Group = struct {
+    lane0: u16 = 0,
+    lane_n: u16 = 0,
+    row0: u32 = 0,
+    rows: u32 = 0,
+};
+
+pub const Attn64GroupPlan = struct {
+    groups: [parts.dev_max_lanes]Attn64Group = @splat(.{}),
+    count: usize = 0,
+    total_rows: usize = 0,
+};
+
+/// Partition contiguous lanes into the minimum number of groups whose summed rows each fit `max_rows` (`att_rows = 512`).
+/// Returns null if `lane_rows.len < 2`, `> 64`, or any single lane has `rows == 0` or `rows > max_rows`.
+pub fn planAttn64Groups(lane_rows: []const usize, max_rows: usize) ?Attn64GroupPlan {
+    if (lane_rows.len < 2 or lane_rows.len > parts.dev_max_lanes or max_rows == 0) return null;
+    var out: Attn64GroupPlan = .{};
+    var g_lane0: usize = 0;
+    var g_lane_n: usize = 0;
+    var g_row0: usize = 0;
+    var g_rows: usize = 0;
+    var row_cur: usize = 0;
+    for (lane_rows, 0..) |r, i| {
+        if (r == 0 or r > max_rows) return null;
+        if (g_lane_n > 0 and g_rows + r > max_rows) {
+            out.groups[out.count] = .{
+                .lane0 = @intCast(g_lane0),
+                .lane_n = @intCast(g_lane_n),
+                .row0 = @intCast(g_row0),
+                .rows = @intCast(g_rows),
+            };
+            out.count += 1;
+            g_lane0 = i;
+            g_lane_n = 0;
+            g_row0 = row_cur;
+            g_rows = 0;
+        }
+        g_lane_n += 1;
+        g_rows += r;
+        row_cur += r;
+    }
+    if (g_lane_n > 0) {
+        out.groups[out.count] = .{
+            .lane0 = @intCast(g_lane0),
+            .lane_n = @intCast(g_lane_n),
+            .row0 = @intCast(g_row0),
+            .rows = @intCast(g_rows),
+        };
+        out.count += 1;
+    }
+    out.total_rows = row_cur;
+    return out;
+}
+
+/// Tail byte offset inside `s.lanes_dev` for grouped `attn64` `RLANE[0..n_rows]` (`i32` per row),
+/// strictly disjoint from `[0..dev_roll_off)`, `DevTapJob[0..64]`, and `PleLanesMetaLayout(n_rows, n_lanes)`.
+pub fn attn64GroupedRlaneOff(n_rows: usize, n_lanes: usize) ?usize {
+    if (n_rows == 0 or n_lanes < 2 or n_lanes > parts.dev_max_lanes) return null;
+    const wg = @import("cuda_window_graph.zig");
+    const min_off = if (wg.PleLanesMetaLayout.compute(n_rows, n_lanes)) |lay| lay.end_off else return null;
+    const rlane_bytes = std.mem.alignForward(usize, n_rows * @sizeOf(i32), 16);
+    if (rlane_bytes > parts.lanes_dev_bytes) return null;
+    const off = parts.lanes_dev_bytes - rlane_bytes;
+    if (off < min_off) return null;
+    return off;
+}
+
+const StreamIsCapturing = *const fn (cuda.abi.Stream, *c_int) callconv(.c) cuda.abi.Result;
+
+fn streamIsCapturing(s: cuda.Stream) bool {
+    var lib = s.d.lib;
+    const f = lib.lookup(StreamIsCapturing, "cuStreamIsCapturing") orelse return false;
+    var status: c_int = 0;
+    return f(s.handle, &status) == 0 and status != 0;
+}
+
+/// V16.6-B2: Multimodal M-RoPE LUT + vectorized NVFP4 KV / direct HK-major KV / FP8 Q prep
+/// (`tf_thor_rope_lut_media` + `tf_thor_kv4_prep_lut[_paged]`, default OFF = exact V16.5 behavior).
+pub const v166_media_kv4_lut_env = "TF_THOR_V166_MEDIA_KV4_LUT";
+pub const v166_rope_lut_media_symbol = "tf_thor_rope_lut_media";
+
+pub fn v166FlagEnabledFor(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
+fn mediaKv4LutEnabled() bool {
+    const raw = if (std.c.getenv(v166_media_kv4_lut_env)) |v| std.mem.span(v) else null;
+    return v166FlagEnabledFor(raw);
+}
+
+/// Pure host mirror of interleaved 3-axis M-RoPE `[11, 11, 10]` position lookup (`thor_kv4::media_pos` / `tf_thor_rope_lut_media`).
+pub fn mediaMRopePos(pos: i32, freq_idx: usize, rope3: ?[]const i32, n: usize, delta: i32) i32 {
+    const r3 = rope3 orelse return pos;
+    if (pos >= 0 and @as(usize, @intCast(pos)) < n) {
+        const axis = freq_idx % 3;
+        return r3[axis * n + @as(usize, @intCast(pos))];
+    }
+    return pos + delta;
+}
+
+/// Pure host-testable dispatch predicate for `prepKv4Lut` media M-RoPE fast path.
+pub fn shouldUseMediaKv4Lut(
+    flag_on: bool,
+    kv_nvfp4: bool,
+    has_media: bool,
+    lanes_len: usize,
+    full_heads: bool,
+    can_use_lut: bool,
+    has_paged_fn_if_needed: bool,
+) bool {
+    return flag_on and kv_nvfp4 and has_media and lanes_len == 0 and full_heads and can_use_lut and has_paged_fn_if_needed;
+}
+
+/// V16.6-B4: Multimodal-only W4A4 MoE row threshold (`TF_THOR_V166_MEDIA_W4A4_MIN_M`, e.g. `256`; default OFF).
+/// Lowers the W4A16 -> W4A4 MoE threshold from 1024 down to `min_m` strictly when `self.seq.media != null`
+/// and `self.lanes.len == 0`, eliminating the ~55 ms W4A16 cliff on 1f-4f video/image prompts while leaving
+/// all text-only decode & prefill (`media == null`) 100% untouched.
+pub const v166_media_w4a4_min_m_env = "TF_THOR_V166_MEDIA_W4A4_MIN_M";
+pub const v166_media_w4a4_default_m: usize = 256;
+
+pub fn mediaW4a4MinMFor(raw: ?[]const u8) ?usize {
+    const s = raw orelse return null;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) return null;
+    if (std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on")) return v166_media_w4a4_default_m;
+    const parsed = std.fmt.parseInt(usize, t, 10) catch return null;
+    if (parsed < 64 or parsed >= cuda.thor_experts.Thor.w4a4_min_rows) return null;
+    return parsed;
+}
+
+fn mediaW4a4MinM() ?usize {
+    const raw = if (std.c.getenv(v166_media_w4a4_min_m_env)) |v| std.mem.span(v) else null;
+    return mediaW4a4MinMFor(raw);
+}
+
+pub fn shouldUseMediaW4A4(has_media: bool, lanes_len: usize, world: usize, min_m_opt: ?usize, n: usize) bool {
+    if (!has_media or lanes_len != 0 or world != 1) return false;
+    const min_m = min_m_opt orelse return false;
+    return n >= min_m and n < cuda.thor_experts.Thor.w4a4_min_rows;
+}
+
+const MediaRopeLutCache = struct {
+    mod_handle: u64 = 0,
+    func: ?cuda.Function = null,
+};
+var media_rope_lut_cache: MediaRopeLutCache = .{};
+
+fn resolveMediaRopeLut(mod: cuda.Module) ?cuda.Function {
+    const h: u64 = if (mod.handle) |p| @intFromPtr(p) else 0;
+    if (h == 0) return null;
+    if (media_rope_lut_cache.mod_handle == h) return media_rope_lut_cache.func;
+    const f = mod.function(v166_rope_lut_media_symbol) catch {
+        media_rope_lut_cache = .{ .mod_handle = h, .func = null };
+        return null;
+    };
+    media_rope_lut_cache = .{ .mod_handle = h, .func = f };
+    return f;
+}
+
+fn ensureMediaRopeBufs(st: anytype, rows: usize) bool {
+    if (st.rope_oom) return false;
+    if (st.rope_cos != null and st.rope_sin != null and st.alloc_rope_rows >= rows) return true;
+    if (st.rope_cos) |*b| b.free();
+    if (st.rope_sin) |*b| b.free();
+    st.rope_cos = null;
+    st.rope_sin = null;
+    st.rope_valid = false;
+    const alloc_r = @max(rows, @as(usize, 1024));
+    const bytes = alloc_r * wt.half * 4;
+    var rc = cuda.DeviceBuffer.alloc(st.d, bytes) catch {
+        st.rope_oom = true;
+        return false;
+    };
+    const rs = cuda.DeviceBuffer.alloc(st.d, bytes) catch {
+        rc.free();
+        st.rope_oom = true;
+        return false;
+    };
+    st.rope_cos = rc;
+    st.rope_sin = rs;
+    st.alloc_rope_rows = alloc_r;
+    return true;
+}
+
+const Route20CtaCache = struct {
+    mod_handle: u64 = 0,
+    func: ?cuda.Function = null,
+};
+var route_20cta_cache: Route20CtaCache = .{};
+
+fn resolveRoute20Cta(mod: cuda.Module, s: cuda.Stream) ?cuda.Function {
+    const h: u64 = if (mod.handle) |p| @intFromPtr(p) else 0;
+    if (h == 0) return null;
+    if (route_20cta_cache.mod_handle == h) return route_20cta_cache.func;
+    // Dynamic shared memory configuration must happen outside CUDA Graph capture.
+    if (streamIsCapturing(s)) return null;
+    const f = mod.function("tf_thor_route_topk_20cta") catch {
+        route_20cta_cache = .{ .mod_handle = h, .func = null };
+        return null;
+    };
+    f.allowDynamicShared(route_20cta_shared) catch {
+        route_20cta_cache = .{ .mod_handle = h, .func = null };
+        return null;
+    };
+    route_20cta_cache = .{ .mod_handle = h, .func = f };
+    return f;
+}
+
+fn thorTakesF32Out(k: *const Kernels, stream: cuda.Stream, m: usize, w: Q4) bool {
+    const native = w.native orelse return false;
+    const t = k.native_lane.thor orelse return false;
+    return t.takesOut(stream, m, native, w.k, .f32);
+}
 pub const Logits = parts.Logits;
 pub const HcKeep = parts.HcKeep;
 pub const LayerKeep = parts.LayerKeep;
@@ -105,6 +371,8 @@ pub fn Pass(comptime Tri: type) type {
         hooks: Hooks,
         /// A decode round: row r is lanes[r]'s token at its own position and state; empty, the rows continue `seq`.
         lanes: []const Lane = &.{},
+        /// V15-C1: batched multi-lane prompt intake mode — projects only each lane's last row (`B` logits, not `total_n`).
+        prefill_last: bool = false,
         rows: usize = 0,
         pos0: usize = 0,
         /// The MoE write-back the next layer (or the head) applies first, and the layer it came from.
@@ -114,19 +382,30 @@ pub fn Pass(comptime Tri: type) type {
         prepared: bool = false,
         /// The pending write-back's branch sits in fp32 in moe_f32 (something added to it, or it is kept).
         pending_f32: bool = false,
+        pending_moe_bf16: bool = false,
         /// This layer's out projection leaves part's other slices alone; its writeback adds the zero slice once.
         zero_slices: bool = false,
-        /// stageWindow queued the pass's uploads (ids, positions, n-gram rows): it launches kernels alone (graphs).
         staged: bool = false,
-        /// This round's lanes take their attention in one launch a kernel (batch_lanes, TF_FLASHNEXT_ATTN_LANES).
         lanes_attn: bool = false,
-
-        // ---- launches ----------------------------------------------------------------------------------------
-
+        lanes_attn_grouped: bool = false,
+        attn_groups: Attn64GroupPlan = .{},
+        attn_rlane_off: usize = 0,
+        shared_direct: bool = false,
+        y16: bool = false,
+        /// V16.6-B2: true while `thor_attn.kv_state.rope_cos/sin` holds this chunk's M-RoPE LUT (always cleared on chunk exit).
+        media_rope_ready: bool = false,
+        split: enum { full, pre_ple, post_ple } = .full,
         /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
+            // V15-C2b: when thor_lane owns an RHT4 out_proj at M >= 128, route directly to cuBLASLt NVFP4/MXFP8
+            // instead of letting zs.lane fall into qmmf_rht4.matmulF32Slices (which bypasses thor_lane at m <= 512).
+            if (part == self.s.part and sk > 1 and self.zero_slices and w.exl3 == null and thorTakesF32Out(self.k, self.stream, m, w)) {
+                if (zs.spends(true, sk, m, w.n, self.s.cap)) self.s.part_zero = false;
+                try self.k.nativeMatmul(self.stream, x, w.k, m, w.native.?, part, self.s.native_part, .f32);
+                return 1;
+            }
             if (try zs.lane(self.k, self.stream, self.s, self.zero_slices, x, w, part, m, sk)) |one| return one;
-            return tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, m, sk);
+            return tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, tiles.Exl3Scratch.from(self.s), m, sk);
         }
         pub fn sumSlices(self: *Self, part: u64, out: u64, bf16: bool, n: usize, sk: usize) !void {
             return ops.sumSlices(self.k, self.stream, part, out, bf16, n, sk);
@@ -150,6 +429,13 @@ pub fn Pass(comptime Tri: type) type {
             try d.check(d.api.cuMemcpyDtoDAsync_v2(dst, src, n, self.stream.handle), "cuMemcpyDtoDAsync");
         }
 
+        fn ownGlue(self: *const Self, comptime entry: []const u8) ?*const @import("cuda_glue.zig").Glue {
+            if (comptime !(@hasField(Tri, "own") and @hasField(Tri, "set"))) return null;
+            if (self.tri.set == null) return self.tri.own;
+            const g = self.tri.own orelse return null;
+            return if (g.mixed & @import("cuda_glue.zig").entryBit(entry) != 0) g else null;
+        }
+
         /// A queued copy from pinned host bytes (the scratch's staging), which must stay unchanged until it lands.
         pub fn upload(self: *Self, dst: u64, bytes: []const u8) !void {
             try self.s.upload(dst, bytes);
@@ -171,22 +457,24 @@ pub fn Pass(comptime Tri: type) type {
             }
             self.pending = null;
             if (self.pending_f32) {
+                const moe_stride: usize = if (self.pending_moe_bf16) dims * 2 else dims * 4;
+                if (try thor_pass.writebackMoeSum(self, r0, n, h, pss, inj, s.moe_f32 + r0 * moe_stride, s.wts + r0 * s.slots * 4)) return;
                 // the fp32 branch rounded once, as MODE 2 rounds its sum (a slice of one)
                 self.pending_f32 = false;
+                self.pending_moe_bf16 = false;
                 try self.tri.hcWriteback(h, h, pss, s.moe_f32 + r0 * dims * 4, "*fp32", inj, dummy, "*bf16", dummy, "*bf16", rs, n, dims, streams, 4, 1, 1, 1);
                 return;
             }
             const y = s.y + r0 * s.slots * dims * 4;
             const wts = s.wts + r0 * s.slots * 4;
+            if (try thor_pass.writebackMoe(self, r0, n, h, pss, inj, y, wts)) return;
+            try thor_pass.settleY16(self, r0, n);
+            try thor_pass.settleShared(self, r0, n);
             try self.tri.hcWriteback(h, h, pss, dummy, "*bf16", inj, y, "*fp32", wts, "*fp32", rs, n, dims, streams, 2, s.slots - 1, s.slots, 1);
         }
-
-        /// A read-out over rows [r0, r0 + n) of the streams: mixed and its group sums, and the inject gates.
         pub fn readout(self: *Self, hc_w: HcW, r0: usize, n: usize) !void {
             return self.readoutKeep(hc_w, r0, n, .{});
         }
-
-        /// readout, keeping what its backward reads (rows r0 = 0 on): the streams, normed rows, v, up rows, gates.
         pub fn readoutKeep(self: *Self, hc_w: HcW, r0: usize, n: usize, keep: HcKeep) !void {
             const s = self.s;
             const h = s.h + r0 * wide * 2;
@@ -196,6 +484,7 @@ pub fn Pass(comptime Tri: type) type {
             const act = s.act + r0 * low * 2;
             const xs_act = s.xs_act + r0 * (low / 32) * 4;
             if (hc_w.down.native != null) {
+                if (try thor_pass.readoutHc(self, hc_w, r0, n, keep)) return;
                 if (std.meta.eql(keep, HcKeep{}) and hc.promptFused(self, hc_w, n)) return tiles.readoutFused(self.tri, self.k, self.stream, self.s, hc_w, r0, n);
                 try self.tri.hcNormalize(h, pss, hc_w.scale.ptr, norm, eps, n, dims, streams);
                 return hc.readoutNative(self, hc_w, r0, n);
@@ -224,11 +513,40 @@ pub fn Pass(comptime Tri: type) type {
             _ = try self.lane(s.ple_emb, s.ple_xs, lw.key, s.ple_keys, s.dummy, n, 1);
             const vsk = try self.lane(s.ple_emb, s.ple_xs, lw.val, s.dummy, s.ple_part, n, 4);
             try self.sumSlices(s.ple_part, s.ple_vals, true, n * dims, vsk);
+            if (self.lanes.len == 0 and self.hooks.tail == null and self.hooks.prompt and dims % 128 == 0 and streams == 4) {
+                var cuts_arr: [2]usize = .{ 0, 0 };
+                var ci: usize = 0;
+                for (self.hooks.marks) |mk| {
+                    if (mk.base != 0 and mk.at > self.pos0 and mk.at <= self.pos0 + n) {
+                        if (ci < 2) {
+                            cuts_arr[ci] = mk.at - self.pos0;
+                            ci += 1;
+                        }
+                    }
+                }
+                if (self.ownGlue("_ple_gate")) |g| {
+                    if (self.ownGlue("_ple_conv") != null and g.hasPleVec()) {
+                        try g.pleGateVec(self.stream, s.ple_keys, s.ple_vals, s.h, lw.nk.ptr, lw.nq.ptr, s.ple_gated, s.ple_pss, eps, n, dims, streams);
+                        try g.pleConvVec(self.stream, s.ple_vals, s.ple_gated, s.ple_pss, lw.nc.ptr, self.seq.tail.ptr, lw.ple_cw.ptr, s.h, s.h, s.ple_nrow, n, dims, cuts_arr[0], cuts_arr[1]);
+                        try marks.tails(self);
+                        try self.shiftWindow(self.seq.tail.ptr, s.ple_nrow, wide, n, ple_tail_n, wide);
+                        return;
+                    }
+                }
+            }
             try self.tri.pleGate(s.ple_keys, s.ple_vals, s.h, lw.nk.ptr, lw.nq.ptr, s.ple_gated, s.ple_pss, eps, n, dims, streams);
             if (self.lanes.len == 0) {
                 try self.tri.pleConv(s.ple_gated, s.ple_pss, lw.nc.ptr, self.seq.tail.ptr, lw.ple_cw.ptr, s.h, s.h, s.ple_nrow, eps, n, dims, streams, 4, 3);
                 try marks.tails(self);
                 try self.shiftWindow(self.seq.tail.ptr, s.ple_nrow, wide, n, ple_tail_n, wide);
+                return;
+            }
+            if (self.lanes.len >= 2 and self.lanes.len <= parts.dev_max_lanes and self.m.layers.len > 1 and self.tri.hasPleLanes()) {
+                var widest: usize = 0;
+                for (self.lanes) |l| widest = @max(widest, l.rows);
+                const jobs = s.lanes_dev + parts.dev_ple_off;
+                try self.tri.pleConvLanes(s.ple_gated, s.ple_pss, lw.nc.ptr, lw.ple_cw.ptr, s.h, s.ple_nrow, jobs, eps, widest, self.lanes.len, dims, streams, 4, 3);
+                try self.tri.pleShiftLanes(s.ple_nrow, jobs, self.lanes.len, ple_tail_n, wide);
                 return;
             }
             // shared rounds: each lane's rows convolved over its own stream's tail, the launch its lone pass makes
@@ -249,8 +567,9 @@ pub fn Pass(comptime Tri: type) type {
             const pw = h.projWidth();
             const cd = h.convDim();
             _ = try self.lane(s.mixed, s.xsm, lw.proj, s.proj, s.dummy, n, 1);
-            // a lone pass keeps its projection and conv window; a shared pass keeps each lane's own
-            if (self.lanes.len == 0) {
+            // a lone pass keeps its projection and conv window (RecoverSSM fuses keep + shift into one launch)
+            const rec = self.lanes.len == 0 and keep.log != 0 and keep.state_out == 0 and self.k.gdn_recover != null and h.eql(.full);
+            if (self.lanes.len == 0 and !rec) {
                 try self.copy(keep.proj, s.proj, n * pw * 2);
                 try self.copy(keep.hist, self.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
             }
@@ -260,46 +579,106 @@ pub fn Pass(comptime Tri: type) type {
             if (fused and keep.log != 0) return error.UnexpectedTensor;
             if (fused) {
                 // the three in one kernel a value head: the same per-row op sequences, no fp32 rows through memory
-                const st = self.seq.state[li].ptr;
-                const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = if (keep.state_out != 0) keep.state_out else st, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
-                try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
+                const st_dst = if (keep.state_out != 0) keep.state_out else self.seq.state[li].ptr;
+                const sfmt = self.seq.gdn_state_fmt;
+                if (sfmt != .f32) {
+                    const rec_s = self.k.gdn_recover orelse return error.UnexpectedTensor;
+                    const state_elems = h.nv * gdn.dk * gdn.dv;
+                    try rec_s.convertCompactToF32(self.stream, sfmt, self.seq.state[li].ptr, s.gdn_state_f32, state_elems);
+                    const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = s.gdn_state_f32, .state_out = s.gdn_state_f32, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
+                    if (self.k.thor_gdn != null and h.eql(.full)) {
+                        try thor_pass.gdnLaunch(self, self.k.thor_gdn.?, g.fused, lw, in, n, s.gout, s.gxs, s.gq, .{ .rec = rec_s, .fmt = sfmt });
+                    } else {
+                        try gdn_fused.launchCompactCuts(g.fused, self.stream, in, n, s.gout, s.gxs, rec_s, sfmt);
+                    }
+                    try rec_s.convertF32ToCompact(self.stream, sfmt, s.gdn_state_f32, st_dst, state_elems);
+                } else {
+                    const st = self.seq.state[li].ptr;
+                    const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = st_dst, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
+                    if (self.k.thor_gdn != null and h.eql(.full)) try thor_pass.gdnLaunch(self, self.k.thor_gdn.?, g.fused, lw, in, n, s.gout, s.gxs, s.gq, null) else try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
+                }
             } else if (self.lanes.len == 0 and keep.log != 0) {
-                // pending rows (one GPU, whole heads: --tp refuses them): the window goes into the log after them
-                try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
-                try late.chain(self.k, self.stream, s.gq, keep, self.seq.state[li].ptr, n, s.ys);
+                try late.runSolo(self, lw, li, keep);
             } else if (self.lanes.len == 0) {
                 try self.gdnFront(g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
-                try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys);
-            } else if (!try gdn_lanes.once(self, lw, layer, li)) {
-                // shared rounds: each lane's rows kept, fronted and chained on its own conv window and state
-                var row0: usize = 0;
-                for (self.lanes) |l| {
-                    const lk: LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
-                    const proj = s.proj + row0 * pw * 2;
-                    const qk = row0 * h.nk * gdn.dk * 4;
-                    const v = row0 * h.valueDim() * 4;
-                    const gb = row0 * h.nv * 2 * 4;
-                    try self.copy(lk.proj, proj, l.rows * pw * 2);
-                    try self.copy(lk.hist, l.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
-                    if (lk.log != 0) {
-                        try late.front(self.k, self.stream, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, lk);
-                        try late.chain(self.k, self.stream, s.gq + qk, lk, l.seq.state[li].ptr, l.rows, s.ys + v);
+                const sfmt = self.seq.gdn_state_fmt;
+                if (sfmt != .f32) {
+                    const rec_s = self.k.gdn_recover orelse return error.UnexpectedTensor;
+                    if (keep.state_out == 0 and h.eql(.full)) {
+                        var rt: @import("cuda_gdn_recover.zig").RecoverLanes = .{ .n = 1 };
+                        rt.l[0] = .{ .state = self.seq.state[li].ptr, .log = 0, .ctl = 0, .row0 = 0, .rows = @intCast(n) };
+                        try rec_s.lanesChainFmt(self.stream, s.gq, s.gk, s.gv, s.ggb, s.ys, rt, sfmt);
                     } else {
-                        try self.gdnFront(g, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb);
-                        try self.gdnChain(g, h, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb, l.seq.state[li].ptr, lk.state_out, l.rows, s.ys + v);
+                        const state_elems = h.nv * gdn.dk * gdn.dv;
+                        try rec_s.convertCompactToF32(self.stream, sfmt, self.seq.state[li].ptr, s.gdn_state_f32, state_elems);
+                        try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, s.gdn_state_f32, 0, n, s.ys);
+                        try rec_s.convertF32ToCompact(self.stream, sfmt, s.gdn_state_f32, if (keep.state_out != 0) keep.state_out else self.seq.state[li].ptr, state_elems);
                     }
-                    // the lane's conv window moves on now: the gated norm below reads none of it
-                    try self.shiftWindow(l.seq.conv[li].ptr, proj, pw, l.rows, gdn.taps - 1, cd);
-                    row0 += l.rows;
+                } else {
+                    try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys);
+                }
+            } else if (try self.tryV16GdnLanes(lw, li)) {
+                // V16-C2: fused lanes_front_keep_shift + barrier-free warp-shuffle RecoverSSM v16
+            } else if (!try gdn_lanes.once(self, lw, layer, li)) {
+                try late.sharedFallback(self, g, lw, layer, li);
+            }
+            if (!fused) {
+                if (self.k.gdn_recover) |rec_n| {
+                    if (rec_n.v16_opt and rec_n.gdn_norm_v16 != null and h.eql(.full)) {
+                        try rec_n.gdnNormV16(self.stream, s.ys, s.proj, lw.norm.ptr, eps, s.gout, s.gxs, n);
+                    } else {
+                        try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
+                    }
+                } else {
+                    try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
                 }
             }
-            if (!fused) try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
-            if (self.lanes.len == 0) try self.shiftWindow(self.seq.conv[li].ptr, s.proj, pw, n, gdn.taps - 1, cd);
+            if (self.lanes.len == 0 and !rec) try self.shiftWindow(self.seq.conv[li].ptr, s.proj, pw, n, gdn.taps - 1, cd);
             self.out_slices = try split_lane.out(self, s.gout, s.gxs, lw);
         }
 
+        /// V16-C2: Fused `gdn_lanes_front_keep_shift_dev_v32_v16` + barrier-free `lanesChainDevFmt` (`*_v16`).
+        /// Strictly opt-in (`rec.v16_opt == true` via `TF_THOR_V16_RECOVER_OPT=1`); 100% bit-exact.
+        fn tryV16GdnLanes(self: *Self, lw: *const Layer, li: usize) !bool {
+            if (self.lanes.len < 2 or self.lanes.len > parts.dev_max_lanes or self.m.collective != null or !lw.heads.eql(.full)) return false;
+            const s = self.s;
+            if (!s.lanes_dev_gdn_ok or s.lanes_dev == 0) return false;
+            const rec = self.k.gdn_recover orelse return false;
+            if (!rec.v16_opt or rec.lanes_front_keep_shift_dev_v16 == null) return false;
+            const sfmt = self.lanes[0].seq.gdn_state_fmt;
+            for (self.lanes[1..]) |l| if (l.seq.gdn_state_fmt != sfmt) return error.UnexpectedTensor;
+            if (sfmt == .f32 and rec.lanes_chain_dev == null) return false;
+            if (!rec.supportsFmt(sfmt)) return false;
+            const dev_base = s.lanes_dev;
+            try rec.lanesFrontKeepShiftDevV16(
+                self.stream,
+                lw.cw.ptr,
+                lw.a_log.ptr,
+                lw.dt.ptr,
+                s.gq,
+                s.gk,
+                s.gv,
+                s.ggb,
+                self.lanes.len,
+                dev_base + parts.dev_front_off + li * parts.dev_front_stride,
+                dev_base + parts.dev_keep_off + li * parts.dev_keep_stride,
+            );
+            try rec.lanesChainDevFmt(
+                self.stream,
+                s.gq,
+                s.gk,
+                s.gv,
+                s.ggb,
+                s.ys,
+                self.lanes.len,
+                dev_base + parts.dev_recover_off + li * parts.dev_recover_stride,
+                sfmt,
+            );
+            return true;
+        }
+
         /// fn_gdn_front over `rows` projection rows after the conv window `conv`.
-        fn gdnFront(self: *Self, g: *const Gdn, lw: *const Layer, proj: u64, conv: u64, rows: usize, gq: u64, gk: u64, gv: u64, ggb: u64) !void {
+        pub fn gdnFront(self: *Self, g: *const Gdn, lw: *const Layer, proj: u64, conv: u64, rows: usize, gq: u64, gk: u64, gv: u64, ggb: u64) !void {
             var f: cuda.Args = .{};
             f.add(proj);
             f.add(conv);
@@ -314,7 +693,7 @@ pub fn Pass(comptime Tri: type) type {
         }
 
         /// fn_gdn_rows over `rows` rows from `state`, in place or (state_out) to fn_gdn_rows_to's; readouts into ys.
-        fn gdnChain(self: *Self, g: *const Gdn, h: Heads, gq: u64, gk: u64, gv: u64, ggb: u64, state: u64, state_out: u64, rows: usize, ys: u64) !void {
+        pub fn gdnChain(self: *Self, g: *const Gdn, h: Heads, gq: u64, gk: u64, gv: u64, ggb: u64, state: u64, state_out: u64, rows: usize, ys: u64) !void {
             var a: cuda.Args = .{};
             a.add(gq);
             a.add(gk);
@@ -357,8 +736,12 @@ pub fn Pass(comptime Tri: type) type {
             try self.copyCols(pa, pn, keep.pq, qw2, qw2, n);
             try self.copyCols(pa + qw2 * 2, pn, keep.pk, kw, kw, n);
             try self.copyCols(pa + (qw2 + kw) * 2, pn, keep.pv, kw, kw, n);
+            const gated = if (keep.gated != 0) keep.gated else s.gated;
+            var gate_done = false;
             if (self.lanes_attn) {
                 try batch_lanes.attn(self, lw, ai, pa);
+            } else if (self.lanes_attn_grouped) {
+                try self.attn64Grouped(lw, ai, pa);
             } else if (self.lanes.len > 0) {
                 // shared rounds: each lane's rope, cache writes, selection and attention on its own stream's caches
                 const own_seq = self.seq;
@@ -374,9 +757,14 @@ pub fn Pass(comptime Tri: type) type {
                     try self.attnRows(lw, ai, pa + row0 * pn * 2, l.rows, .{ .pos = s.pos + i * 16, .q = s.q + row0 * h.q * head_dim * 2, .iq = s.iq + row0 * index_heads * index_dim * 2, .ao = s.ao + row0 * h.q * head_dim * 2 });
                     row0 += l.rows;
                 }
-            } else try self.attnRows(lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao });
-            const gated = if (keep.gated != 0) keep.gated else s.gated;
-            try self.tri.attnGate(s.ao, pa, gated, s.gxs_attn, n, pn, h.q, head_dim);
+            } else {
+                const can_fuse_gate = self.seq.kv_nvfp4 and h.eql(.full) and
+                    (lw.out.native != null or lw.out.exl3 != null) and
+                    self.ownGlue("_attn_gate") != null and
+                    self.k.thor_attn != null and self.k.thor_attn.?.useFusedGate();
+                gate_done = try self.attnRowsGate(lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao }, if (can_fuse_gate) gated else 0);
+            }
+            if (!gate_done) try self.tri.attnGate(s.ao, pa, gated, s.gxs_attn, n, pn, h.q, head_dim);
             self.out_slices = try split_lane.out(self, gated, s.gxs_attn, lw);
         }
 
@@ -389,21 +777,165 @@ pub fn Pass(comptime Tri: type) type {
         }
         /// `n` rows of attention and all of its proposal outputs; the default full path.
         pub fn attnRows(self: *Self, lw: *const Layer, ai: usize, pa: u64, n: usize, at: RowsAt) !void {
-            try self.attnRowsCache(lw, ai, pa, n, at);
+            _ = try self.attnRowsGate(lw, ai, pa, n, at, 0);
+        }
+
+        fn attnRowsGate(self: *Self, lw: *const Layer, ai: usize, pa: u64, n: usize, at: RowsAt, gated_out: u64) !bool {
             const s = self.s;
             const h = lw.heads;
             const qr = h.q * head_dim * 2; // a row's queries, and its attention output
+            const pn = h.projN();
             const kc = self.seq.kc[ai].ptr;
             const vc = self.seq.vc[ai].ptr;
+            const ikc = self.seq.ikc[ai].ptr;
             const pooled = self.seq.pooled[ai].ptr;
             const pg = self.seq.pg;
             const nb = scoreStride(self.seq.cap);
+            const thor_attn_mod = @import("cuda_thor_attn.zig");
+            const thor_sel_mod = @import("cuda_thor_select.zig");
+
             // prompt rows: selections for up to fused_rows rows, then one fused launch (chunks merged in the program)
             const fused = n > att_rows and self.tri.fusedAttentionOwned();
-            const group: usize = if (fused) parts.fused_rows else att_rows;
+            const use_compact = fused and self.seq.kv_nvfp4 and h.eql(.full) and
+                self.k.thor_attn != null and self.k.thor_attn.?.useCompactSelect() and
+                self.k.thor_select != null and n >= thor_sel_mod.min_rows;
+            const group: usize = if (!fused) att_rows else if (use_compact) self.k.thor_attn.?.fusedRows() else parts.fused_rows;
+
+            // Chunk-shared RoPE LUT + direct HK-major KV / FP8 Q emission for NVFP4 text prompt passes.
+            var prep_done = false;
+            if (self.seq.kv_nvfp4 and self.seq.media == null and self.lanes.len == 0 and h.eql(.full)) {
+                if (self.k.thor_attn) |ta| {
+                    if (ta.canUseRopeLut(n)) {
+                        const tail_rem = n % group;
+                        const all_tc = fused and (tail_rem == 0 or tail_rem >= thor_attn_mod.tc_min_rows) and
+                            thor_attn_mod.keyLimit(self.pos0 + n, self.seq.cap) <= ta.bf16_kv_max_keys;
+                        if (try ta.prepKv4Lut(
+                            self.stream,
+                            pa,
+                            at.pos,
+                            self.pos0,
+                            lw.q_scale.ptr,
+                            lw.k_scale.ptr,
+                            lw.i_scale.ptr,
+                            s.inv,
+                            at.q,
+                            kc,
+                            vc,
+                            at.iq,
+                            ikc,
+                            eps,
+                            n,
+                            h,
+                            self.seq.cap,
+                            pg,
+                            fused,
+                            fused,
+                            all_tc,
+                        )) {
+                            try self.tri.qsaPool(ikc, pooled, at.pos, lw.ik_scale.ptr, s.inv, eps, n, pg);
+                            prep_done = true;
+                        }
+                    }
+                }
+            } else if (self.seq.media) |m| {
+                // V16.6-B2: chunk-shared 3-axis M-RoPE LUT + vectorized NVFP4 KV / direct HK-major KV / FP8 Q emission.
+                // Text-only (`media == null`) never enters this branch and stays 100% untouched.
+                if (self.k.thor_attn) |ta| {
+                    if (shouldUseMediaKv4Lut(
+                        mediaKv4LutEnabled(),
+                        self.seq.kv_nvfp4,
+                        true,
+                        self.lanes.len,
+                        h.eql(.full),
+                        ta.canUseRopeLut(n),
+                        pg.pt == 0 or ta.prep_lut_paged_fn != null,
+                    )) {
+                        if (ta.lane_mod) |lmod| if (resolveMediaRopeLut(lmod)) |f_mlut| if (ta.kv_state) |st| {
+                            if (ensureMediaRopeBufs(st, n)) {
+                                const cos_ptr = st.rope_cos.?.ptr;
+                                const sin_ptr = st.rope_sin.?.ptr;
+                                const persist_chunk = self.m.layers.len > 1;
+                                const need_lut = !self.media_rope_ready or !st.rope_valid or st.rope_pos0 != self.pos0 or st.rope_rows < n or st.rope_inv != s.inv;
+                                if (need_lut) {
+                                    // Clear valid first so any launch failure never leaves stale LUT state.
+                                    st.rope_valid = false;
+                                    const total = n * wt.half;
+                                    var ra: cuda.Args = .{};
+                                    for ([_]u64{ at.pos, s.inv, cos_ptr, sin_ptr }) |p| ra.add(p);
+                                    ra.add(cint(n));
+                                    ra.add(cint(wt.half));
+                                    ra.add(m.image.rope);
+                                    ra.add(cint(m.image.n));
+                                    ra.add(m.image.delta);
+                                    try cuda.launch.launch(f_mlut, .{
+                                        .grid = .{ .x = @intCast((total + 255) / 256), .y = 1, .z = 1 },
+                                        .block = .{ .x = 256 },
+                                    }, self.stream, &ra);
+                                    st.rope_valid = true;
+                                    st.rope_pos0 = self.pos0;
+                                    st.rope_rows = n;
+                                    st.rope_inv = s.inv;
+                                    if (persist_chunk) self.media_rope_ready = true;
+                                }
+                                // Standalone single-layer calls (e.g. MTP head outside `chunk()`) always invalidate immediately.
+                                defer if (!persist_chunk) {
+                                    st.rope_valid = false;
+                                };
+                                errdefer {
+                                    st.rope_valid = false;
+                                    self.media_rope_ready = false;
+                                }
+                                const tail_rem = n % group;
+                                const all_tc = fused and (tail_rem == 0 or tail_rem >= thor_attn_mod.tc_min_rows) and
+                                    thor_attn_mod.keyLimit(self.pos0 + n, self.seq.cap) <= ta.bf16_kv_max_keys;
+                                if (try ta.prepKv4Lut(
+                                    self.stream,
+                                    pa,
+                                    at.pos,
+                                    self.pos0,
+                                    lw.q_scale.ptr,
+                                    lw.k_scale.ptr,
+                                    lw.i_scale.ptr,
+                                    s.inv,
+                                    at.q,
+                                    kc,
+                                    vc,
+                                    at.iq,
+                                    ikc,
+                                    eps,
+                                    n,
+                                    h,
+                                    self.seq.cap,
+                                    pg,
+                                    fused,
+                                    fused,
+                                    all_tc,
+                                )) {
+                                    try m.pooled(self.stream, ikc, pooled, at.pos, lw.ik_scale.ptr, s.inv, eps, n, pg);
+                                    prep_done = true;
+                                } else {
+                                    st.rope_valid = false;
+                                    self.media_rope_ready = false;
+                                }
+                            }
+                        };
+                    }
+                }
+            }
+            if (!prep_done) try self.attnRowsCache(lw, ai, pa, n, at);
+
+            const want_gate = gated_out != 0 and fused;
             var g0: usize = 0;
             while (g0 < n) : (g0 += group) {
                 const gm = @min(group, n - g0);
+                const g_compact = use_compact and gm >= thor_attn_mod.tc_min_rows;
+                const cbufs = if (g_compact) self.k.thor_attn.?.compactIdsBufs().? else null;
+                const base_ids = if (cbufs) |cb| cb.ids else s.qids;
+                const base_nk = if (cbufs) |cb| cb.nk else s.qnk;
+                const base_spr = if (cbufs) |cb| cb.spr else s.qspr;
+                const sel_stride: usize = if (cbufs) |cb| cb.idw else idw;
+                const sel_idw_arg: c_int = if (cbufs) |cb| -@as(c_int, @intCast(cb.idw)) else cint(idw);
+
                 var r0 = g0;
                 while (r0 < g0 + gm) : (r0 += att_rows) {
                     const m = @min(att_rows, g0 + gm - r0);
@@ -412,47 +944,144 @@ pub fn Pass(comptime Tri: type) type {
                     const pos = at.pos + (r0 / att_rows) * 16;
                     const iq = at.iq + r0 * index_heads * index_dim * 2;
                     const sel = r0 - g0; // this block's rows in the selection buffers
-                    // rows past `top` complete blocks score theirs; _scores leaves the rest, so skip it when none is
-                    if (ends / ratio > top) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, @min(nb, cdiv(ends, ratio)), pg);
+                    var scores_bf16 = false;
+                    if (ends / ratio > top) {
+                        const blocks = @min(nb, cdiv(ends, ratio));
+                        const sc_res = try thor_pass.scores(self, iq, pooled, pos, self.seq.scores, nb, m, blocks, n, h, pg);
+                        if (sc_res == .unhandled) {
+                            try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, blocks, pg);
+                        } else {
+                            scores_bf16 = (sc_res == .bf16);
+                        }
+                    }
                     var a: cuda.Args = .{};
                     a.add(self.seq.scores);
                     a.add(pos);
-                    a.add(s.qids + sel * idw * 4);
-                    a.add(s.qnk + sel * 4);
-                    a.add(s.qspr + sel * 4);
+                    a.add(base_ids + sel * sel_stride * 4);
+                    a.add(base_nk + sel * 4);
+                    a.add(base_spr + sel * 4);
                     a.add(cint(nb));
-                    a.add(cint(idw));
+                    a.add(sel_idw_arg);
                     a.add(cint(top));
                     a.add(cint(ratio));
-                    try cuda.launch.launch(self.k.select, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, self.stream, &a);
+                    try thor_pass.select(self, &a, n, m, @min(nb, ends / ratio), scores_bf16);
                     if (!fused) {
                         const chunks = cdiv(@min(ends, wt.dense_keys), 512);
-                        try self.tri.attnChunks(at.q + r0 * qr, kc, vc, pos, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, m, h, chunks, true, pg);
+                        try thor_pass.attnChunks(self, at.q + r0 * qr, kc, vc, pos, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, m, h, chunks, true, pg);
                         try self.tri.attnMerge(s.po, s.pm, s.pl, pos, at.ao + r0 * qr, s.qnk, s.qspr, m, h, true);
                     }
                 }
-                if (fused) try self.tri.attnFused(at.q + g0 * qr, kc, vc, at.pos + (g0 / att_rows) * 16, at.ao + g0 * qr, s.qids, s.qnk, s.qspr, gm, h, pg);
+                if (fused) {
+                    const q0 = at.q + g0 * qr;
+                    const p0 = at.pos + (g0 / att_rows) * 16;
+                    const o0 = at.ao + g0 * qr;
+                    if (self.seq.kv_nvfp4 and h.eql(.full) and self.k.thor_attn != null) {
+                        const ta = self.k.thor_attn.?;
+                        if (self.k.attn_prof) |pf| try pf.begin(self.stream);
+                        const keys = self.pos0 + g0 + gm;
+                        const layer_lim = self.pos0 + n;
+                        const g_gate_p: u64 = if (want_gate) pa + g0 * pn * 2 else 0;
+                        const g_gated: u64 = if (want_gate) gated_out + g0 * qr else 0;
+                        const epiq_out_w: ?cuda.qmmf.Weight = if (want_gate and gated_out == s.gated and self.m.collective == null and lw.dense_cut == null and lw.out.exl3 == null) lw.out.native else null;
+                        const res = try ta.runKv4Opt(self.stream, q0, kc, vc, p0, o0, g_gated, base_ids, base_nk, base_spr, gm, h.kv, keys, self.seq.cap, pg, sel_idw_arg, g_gate_p, pn, g0, layer_lim, epiq_out_w);
+                        var path: []const u8 = "thor_kv4";
+                        if (res == .not_handled) {
+                            try self.k.kv_nvfp4.?.attnFused(self.stream, q0, kc, vc, p0, o0, base_ids, base_nk, base_spr, gm, h, pg);
+                            path = "kv4_fused";
+                        }
+                        if (self.k.attn_prof) |pf| try pf.end(self.stream, ai, self.pos0 + g0, gm, path);
+                        if (want_gate and res != .done_fused_gate) {
+                            try self.tri.attnGate(o0, pa + g0 * pn * 2, g_gated, s.gxs_attn + g0 * (h.q * head_dim / 32) * 4, gm, pn, h.q, head_dim);
+                        }
+                    } else {
+                        try thor_pass.attnFused(self, ai, q0, kc, vc, p0, o0, g0, gm, h, pg);
+                        if (want_gate) {
+                            try self.tri.attnGate(o0, pa + g0 * pn * 2, gated_out + g0 * qr, s.gxs_attn + g0 * (h.q * head_dim / 32) * 4, gm, pn, h.q, head_dim);
+                        }
+                    }
+                }
             }
+            return want_gate;
         }
-
-        /// Router, each row's ten experts and the shared one, the grouped expert launches: y [rows, 11, dims] fp32.
         pub fn moeBlock(self: *Self, lw: *const Layer) !void {
             return self.moeBlockKeep(lw, .{});
         }
-
-        /// moeBlock, keeping its input, experts and weights.
         pub fn moeBlockKeep(self: *Self, lw: *const Layer, keep: LayerKeep) !void {
             const s = self.s;
             const n = self.rows;
             const pairs = n * s.slots;
+            self.shared_direct = false;
+            self.y16 = false;
             try self.copy(keep.moe_x, s.mixed, n * dims * 2);
-            try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
-            try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
-            try self.copy(keep.moe_ids, s.picks, pairs * 4);
-            try self.copy(keep.moe_wts, s.wts, pairs * 4);
+            var prequantized_moe = false;
+            var planned_moe = false;
             const e = experts_n + 1;
             const plan: cuda.grouped.Plan = .{ .members = s.members, .items = s.items, .counts = s.counts, .rank = s.rank, .hist = s.hist };
-            if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan);
+            const media_w4 = s.moe_act != 0 and if (lw.native_experts) |*ne| blk: {
+                const th = if (self.k.thor) |*t| t else break :blk false;
+                break :blk self.takesMediaW4A4(th, ne, n);
+            } else false;
+            const want_route_quant = s.moe_act != 0 and if (lw.native_experts) |*ne| blk: {
+                if (ne.exl3 != null or ne.tfq5 != null or ne.tfq3 != null or ne.experts.format != .nvfp4) break :blk false;
+                const th = if (self.k.thor) |*t| t else break :blk false;
+                break :blk th.hasW4A4V12() and (th.takesW4A4(ne.experts.view(), n, s.slots) or media_w4);
+            } else false;
+            const want_route_plan = want_route_quant and if (lw.native_experts) |*ne| blk: {
+                if (ne.world != 1) break :blk false;
+                if (comptime @hasDecl(cuda, "thor_qtip")) {
+                    if (ne.qtip != null and n <= cuda.thor_qtip.maxNFromEnv()) break :blk false;
+                }
+                break :blk true;
+            } else false;
+            if (self.ownGlue("_router")) |g| {
+                if (self.ownGlue("_topk_rows") != null) {
+                    if (want_route_plan and g.route.hasRouteQuantPlanV13()) {
+                        const sc = cuda.thor_experts.Thor.w4ScratchLayout(s.moe_act, n, pairs, dims, lw.native_experts.?.experts.width);
+                        const rqp = try g.routerTopkQuantPlanMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, sc.x_q, sc.x_sf, sc.x_invgs, plan, self.k.thor.?.w4_tile, dims, n, s.slots);
+                        prequantized_moe = rqp.prequantized;
+                        planned_moe = rqp.planned;
+                    } else if (want_route_quant and g.route.hasRouteQuantV12()) {
+                        const sc = cuda.thor_experts.Thor.w4ScratchLayout(s.moe_act, n, pairs, dims, lw.native_experts.?.experts.width);
+                        prequantized_moe = try g.routerTopkQuantMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, sc.x_q, sc.x_sf, sc.x_invgs, dims, n, s.slots);
+                    } else if (route20CtaEnabled() and n >= 16 and n <= 1024 and dims % 16 == 0 and experts_n <= 256 and s.slots >= 2 and s.slots - 1 <= 32) {
+                        if (resolveRoute20Cta(g.route.mod, self.stream)) |f20| {
+                            var a20: cuda.Args = .{};
+                            a20.add(s.mixed);
+                            a20.add(cint(dims));
+                            a20.add(lw.router.ptr);
+                            a20.add(s.picks);
+                            a20.add(s.wts);
+                            a20.add(cint(n));
+                            a20.add(cint(dims));
+                            a20.add(cint(experts_n));
+                            a20.add(cint(s.slots - 1));
+                            a20.add(cint(s.slots));
+                            a20.add(@as(c_int, 1));
+                            try cuda.launch.launch(f20, .{
+                                .grid = .{ .x = @intCast(route20CtaGridX(n, g.route.sms)) },
+                                .block = .{ .x = 256 },
+                                .shared = route_20cta_shared,
+                            }, self.stream, &a20);
+                        } else {
+                            try g.routerTopkMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, dims, n, s.slots);
+                        }
+                    } else {
+                        try g.routerTopkMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, dims, n, s.slots);
+                    }
+                } else {
+                    try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
+                    try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
+                }
+            } else {
+                try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
+                try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
+            }
+            try self.copy(keep.moe_ids, s.picks, pairs * 4);
+            try self.copy(keep.moe_wts, s.wts, pairs * 4);
+            if (lw.native_experts) |*native| {
+                if (media_w4) return self.runMediaW4A4(native, n, pairs, plan, prequantized_moe, planned_moe);
+                return moe_native.run(self, native, n, pairs, plan, prequantized_moe, planned_moe);
+            }
             if (n >= 64) {
                 // prompt rows on 64-pair factored tiles, expert_rows' bits
                 try self.k.router.route(self.stream, s.picks, pairs, e, tk.fexp_tile, plan);
@@ -465,6 +1094,245 @@ pub fn Pass(comptime Tri: type) type {
             const items = cdiv(pairs, rows_tile) + e;
             try self.k.moe.run(self.stream, true, s.mixed, dims, s.slots, lw.experts_up.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items);
             try self.k.moe.run(self.stream, false, s.moe_act, moe_w, 0, lw.experts_down.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items);
+        }
+
+        /// V16.6-B4: Check whether a solo multimodal pass (`media != null`) in `[min_m, 1024)` qualifies for
+        /// native Thor tcgen05 W4A4 MoE (exact same shape & scratch guards as `Thor.takesW4A4`, lowered cutoff).
+        fn takesMediaW4A4(self: *const Self, th: *const cuda.thor_experts.Thor, ne: anytype, n: usize) bool {
+            if (!shouldUseMediaW4A4(self.seq.media != null, self.lanes.len, ne.world, mediaW4a4MinM(), n)) return false;
+            if (ne.exl3 != null or ne.tfq5 != null or ne.tfq3 != null or ne.experts.format != .nvfp4) return false;
+            if (comptime @hasDecl(cuda, "thor_qtip")) {
+                if (ne.qtip != null and n <= cuda.thor_qtip.maxNFromEnv()) return false;
+            }
+            const view = ne.experts.view();
+            if (th.w4a4 == null or th.rows_map == null or !cuda.thor_experts.Thor.takes(view, .up)) return false;
+            if (view.dims > 2048 or view.width > 512 or view.dims % 256 != 0 or view.width % 256 != 0) return false;
+            return cuda.thor_experts.Thor.w4ScratchBytes(n, n * self.s.slots, view.dims, view.width) <= n * self.s.slots * view.width * 2;
+        }
+
+        /// V16.6-B4: Execute native Thor W4A4 MoE for solo multimodal passes in `[min_m, 1024)` (world == 1, NVFP4),
+        /// mirroring `cuda_moe_native.run`'s W4A4 path without touching `cuda_moe_native.zig` or text-only runs.
+        fn runMediaW4A4(
+            self: *Self,
+            native: *const @import("cuda_mixed_experts.zig").Owned,
+            n: usize,
+            pairs: usize,
+            plan: cuda.grouped.Plan,
+            prequantized: bool,
+            planned: bool,
+        ) !void {
+            const s = self.s;
+            const shared = @import("cuda_batch_side.zig");
+            const exchange = @import("cuda_moe_exchange.zig");
+            const owned = &native.experts;
+            const e = owned.count + 1;
+            const skip: i32 = @intCast(owned.count);
+            const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
+            if (zs.clearsY(native.world, native.rank)) {
+                try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
+            }
+            const side = try shared.fork(self, native, n);
+            const view = owned.view();
+            const th = &self.k.thor.?;
+            const pt = th.w4_tile;
+            if (!planned) try self.k.router.route(self.stream, s.picks, pairs, e, pt, plan);
+            const items = cuda.grouped.maxItems(pairs, e, pt);
+            const use_v13 = th.hasW4A4V13();
+            const use_v12 = th.hasW4A4V12();
+            const fused_sum = th.hasW4A4Sum() and thor_pass.wantsMoeFusedSum(self, native.world, n, pt, view);
+            if (fused_sum) {
+                const moe_bf16 = use_v12 and thor_pass.wantsMoeFusedSumBf16For(self, n);
+                const skip_memset = use_v12 and thor_pass.skipsMoeFusedSumMemset(self, n);
+                if (!skip_memset) {
+                    const clear_bytes = n * dims * (if (moe_bf16) @as(usize, 2) else 4);
+                    try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.moe_f32, 0, clear_bytes, self.stream.handle), "cuMemsetD8Async");
+                }
+                if (use_v12) {
+                    try th.runW4A4SumV12Mode(self.stream, s.mixed, view, plan, s.moe_act, s.wts, s.moe_f32, n, s.slots, items, skip, prequantized, moe_bf16);
+                } else {
+                    try th.runW4A4Sum(self.stream, s.mixed, view, plan, s.moe_act, s.wts, s.moe_f32, n, s.slots, items, skip);
+                }
+                self.pending_f32 = true;
+                self.pending_moe_bf16 = moe_bf16;
+                self.y16 = false;
+            } else {
+                const y16 = thor_pass.wantsY16(self, native.world, n, pt, view);
+                if (use_v13 and y16) {
+                    try th.runW4A4Y16V13(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, prequantized);
+                } else if (use_v12 and y16 and th.hasW4A4Y16V12()) {
+                    try th.runW4A4Y16V12(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, prequantized);
+                } else {
+                    try th.runW4A4(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, y16);
+                }
+                if (y16) self.y16 = true;
+            }
+            if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").run(self, native, n);
+        }
+
+        /// Stage grouped 64-lane NVFP4 attention metadata (`LP` + group-local `META` in `lanes_tab`,
+        /// group-local `RLANE[0..n]` in the disjoint tail of `lanes_dev`) for `prefill_last` passes where
+        /// `n > att_rows` or any lane has `l.rows > 64` (up to `att_rows = 512`).
+        fn tryStageAttn64Grouped(self: *Self, n: usize) !void {
+            const thor_attn64 = @import("cuda_thor_attn_lanes.zig");
+            const K = switch (@typeInfo(@TypeOf(self.k))) {
+                .pointer => |p| p.child,
+                else => @TypeOf(self.k),
+            };
+            if (comptime !@hasField(K, "thor_attn_lanes")) return;
+            if (self.k.thor_attn_lanes == null) return;
+            if (self.lanes.len < 2 or self.lanes.len > thor_attn64.max_lanes or n == 0) return;
+            if (self.s.lanes_dev == 0 or self.s.lanes_tab == 0) return;
+            if (wt.index_heads != 4 or !self.m.layers[0].heads.eql(.full)) return;
+
+            var lrows: [parts.dev_max_lanes]usize = undefined;
+            for (self.lanes, 0..) |l, i| {
+                if (l.seq.media != null or !l.seq.kv_nvfp4 or l.rows == 0 or l.rows > att_rows) return;
+                if (l.seq.kc.len > wt.layers_n / 4 or l.seq.scores != self.lanes[0].seq.scores or l.pos + l.rows > l.seq.cap) return;
+                lrows[i] = l.rows;
+            }
+            const plan = planAttn64Groups(lrows[0..self.lanes.len], att_rows) orelse return;
+            if (plan.total_rows != n) return;
+            const rlane_off = attn64GroupedRlaneOff(n, self.lanes.len) orelse return;
+
+            const tab = self.s.hostLanes()[0..thor_attn64.rlane_off];
+            @memset(tab, 0);
+            const ptrs: []u64 = @alignCast(std.mem.bytesAsSlice(u64, tab[0..thor_attn64.ptrs_bytes]));
+            const metas: []thor_attn64.LaneMeta = @alignCast(std.mem.bytesAsSlice(
+                thor_attn64.LaneMeta,
+                tab[thor_attn64.meta_off .. thor_attn64.meta_off + thor_attn64.meta_bytes],
+            ));
+
+            const dev = self.s.hostLanesDev();
+            const rlane_slice = dev[rlane_off .. rlane_off + n * @sizeOf(i32)];
+            const rlane: []i32 = @alignCast(std.mem.bytesAsSlice(i32, rlane_slice));
+
+            for (plan.groups[0..plan.count]) |g| {
+                var local_row0: usize = 0;
+                for (0..g.lane_n) |li| {
+                    const i = @as(usize, g.lane0) + li;
+                    const l = self.lanes[i];
+                    for (0..l.seq.kc.len) |ai| {
+                        ptrs[(ai * thor_attn64.max_lanes + i) * 4 ..][0..4].* = .{
+                            l.seq.kc[ai].ptr,
+                            l.seq.vc[ai].ptr,
+                            l.seq.ikc[ai].ptr,
+                            l.seq.pooled[ai].ptr,
+                        };
+                    }
+                    metas[i] = .{
+                        .pg_pt = l.seq.pg.pt,
+                        .pg_ps = l.seq.pg.ps,
+                        .pg_ptok = l.seq.pg.ptok,
+                        .shift = @as(c_int, @intCast(l.pos)) - @as(c_int, @intCast(local_row0)),
+                        .pos = @intCast(l.pos),
+                        .rows = @intCast(l.rows),
+                        .row0 = @intCast(local_row0),
+                    };
+                    const global_row0 = @as(usize, g.row0) + local_row0;
+                    for (0..l.rows) |r| rlane[global_row0 + r] = @intCast(li);
+                    local_row0 += l.rows;
+                }
+            }
+            try self.upload(self.s.lanes_tab, tab);
+            try self.upload(self.s.lanes_dev + rlane_off, rlane_slice);
+            self.attn_groups = plan;
+            self.attn_rlane_off = rlane_off;
+            self.lanes_attn_grouped = true;
+        }
+
+        /// Runs grouped 64-lane NVFP4 prep/QSA/chunks/merge across contiguous lane groups (each `<= att_rows = 512`),
+        /// replacing up to 64 serial `attnRows` passes per attention layer with `G <= ceil(n / 512)` batched launches.
+        fn attn64Grouped(self: *Self, lw: *const Layer, ai: usize, pa: u64) !void {
+            const thor_attn64 = @import("cuda_thor_attn_lanes.zig");
+            const k64 = self.k.thor_attn_lanes orelse return error.NativeGlueRequired;
+            const s = self.s;
+            const h = lw.heads;
+            const pn = h.projN();
+            const q_row_bytes = h.q * head_dim * 2;
+            const iq_row_bytes = index_heads * index_dim * 2;
+            const scores = self.lanes[0].seq.scores;
+
+            for (self.attn_groups.groups[0..self.attn_groups.count]) |g| {
+                const g_lane0: usize = g.lane0;
+                const g_lane_n: usize = g.lane_n;
+                const g_row0: usize = g.row0;
+                const g_rows: usize = g.rows;
+                const lp = s.lanes_tab + ai * thor_attn64.max_lanes * 4 * 8 + g_lane0 * 4 * 8;
+                const meta = s.lanes_tab + thor_attn64.meta_off + g_lane0 * @sizeOf(thor_attn64.LaneMeta);
+                const rlane = s.lanes_dev + self.attn_rlane_off + g_row0 * @sizeOf(i32);
+                const g_pa = pa + g_row0 * pn * 2;
+                const g_q = s.q + g_row0 * q_row_bytes;
+                const g_iq = s.iq + g_row0 * iq_row_bytes;
+                const g_ao = s.ao + g_row0 * q_row_bytes;
+
+                var max_rows: usize = 0;
+                var max_blocks: usize = 0;
+                var chunks: usize = 0;
+                var cap: usize = 0;
+                for (self.lanes[g_lane0 .. g_lane0 + g_lane_n]) |l| {
+                    const ends = l.pos + l.rows;
+                    max_rows = @max(max_rows, l.rows);
+                    if (ends / ratio > top) max_blocks = @max(max_blocks, @min(scoreStride(l.seq.cap), cdiv(ends, ratio)));
+                    chunks = @max(chunks, cdiv(@min(ends, wt.dense_keys), 512));
+                    cap = @max(cap, l.seq.cap);
+                }
+                const nb = scoreStride(cap);
+
+                // 1. NVFP4 prep (Q/IQ/IKC BF16 + K/V 144B NVFP4, mixed contiguous & paged)
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ g_pa, lp, meta, rlane, lw.q_scale.ptr, lw.k_scale.ptr, lw.i_scale.ptr, s.inv, g_q, g_iq }) |p| a.add(p);
+                    a.add(eps);
+                    for ([_]usize{ g_rows, pn, h.q, h.kv, index_heads, index_dim, half }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.prep, .{ .grid = .{ .x = @intCast(cdiv(g_rows, 4)), .y = @intCast(h.q + h.kv + index_heads + 1), .z = 1 }, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 2. QSA pool
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ lp, meta, lw.ik_scale.ptr, s.inv }) |p| a.add(p);
+                    a.add(eps);
+                    for ([_]usize{ index_dim, half, ratio }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.pool, .{ .grid = .{ .x = @intCast(max_rows / ratio + 2), .y = @intCast(g_lane_n), .z = 1 }, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 3. QSA scores
+                if (max_blocks > 0) {
+                    const grid_x = cdiv(max_blocks, 64) * 2;
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ g_iq, lp, meta, scores }) |p| a.add(p);
+                    for ([_]usize{ nb, ratio, top }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.scores, .{ .grid = .{ .x = @intCast(grid_x), .y = 1, .z = @intCast(g_lane_n) }, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 4. QSA radix select
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ scores, meta, rlane, s.qids, s.qnk, s.qspr }) |p| a.add(p);
+                    for ([_]usize{ nb, idw, top, ratio }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.select, .{ .grid = .{ .x = @intCast(g_rows), .y = 1, .z = 1 }, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 5. NVFP4 split-KV attention chunks
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ g_q, lp, meta, rlane, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr }) |p| a.add(p);
+                    for ([_]usize{ h.q, h.kv, h.q / h.kv, 512, nch }) |v| a.add(cint(v));
+                    a.add(@as(f32, 0.0625));
+                    a.add(cint(idw));
+                    a.add(@as(c_int, 1));
+                    const use_g8 = (h.q / h.kv <= 8) and (k64.chunks_g8 != null);
+                    const chunks_fn = if (use_g8) k64.chunks_g8.? else k64.chunks;
+                    const grid: cuda.launch.Dim3 = if (use_g8)
+                        .{ .x = @intCast(chunks), .y = @intCast(h.kv), .z = @intCast(g_rows) }
+                    else
+                        .{ .x = @intCast(g_rows), .y = @intCast(h.kv), .z = @intCast(chunks) };
+                    try cuda.launch.launch(chunks_fn, .{ .grid = grid, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 6. Attention merge
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ s.po, s.pm, s.pl, meta, rlane, g_ao, s.qnk, s.qspr }) |p| a.add(p);
+                    for ([_]usize{ h.q, h.kv, h.q / h.kv, 512, nch, 1 }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.merge, .{ .grid = .{ .x = @intCast(g_rows), .y = @intCast(h.q), .z = 1 }, .block = .{ .x = 64 } }, self.stream, &a);
+                }
+            }
         }
 
         // ---- the pass ------------------------------------------------------------------------------------------
@@ -484,7 +1352,58 @@ pub fn Pass(comptime Tri: type) type {
             for (0..blocks) |b| pos[4 * b] = @intCast(if (self.lanes.len > 0) self.lanes[b].pos else self.pos0 + b * att_rows);
             try self.upload(s.pos, std.mem.sliceAsBytes(pos));
             self.lanes_attn = batch_lanes.useAttn(self, n);
-            if (self.lanes_attn) try batch_lanes.stageAttn(self);
+            self.lanes_attn_grouped = false;
+            self.attn_groups = .{};
+            self.attn_rlane_off = 0;
+            if (self.lanes_attn) {
+                try batch_lanes.stageAttn(self);
+            } else if (self.prefill_last and prefillManyGroupedAttnEnabled()) {
+                try self.tryStageAttn64Grouped(n);
+            }
+            s.lanes_dev_gdn_ok = false;
+            s.lanes_dev_streams_ok = false;
+            if (self.lanes.len >= 2 and self.lanes.len <= parts.dev_max_lanes and self.m.layers.len > 1) {
+                const dev = s.hostLanesDev();
+                const ple_jobs: []parts.PleLaneJob = @alignCast(std.mem.bytesAsSlice(parts.PleLaneJob, dev[parts.dev_ple_off .. parts.dev_ple_off + parts.dev_max_lanes * @sizeOf(parts.PleLaneJob)]));
+                var row0: usize = 0;
+                for (self.lanes, 0..) |l, i| {
+                    ple_jobs[i] = .{ .tail = l.seq.tail.ptr, .row0 = @intCast(row0), .rows = @intCast(l.rows) };
+                    row0 += l.rows;
+                }
+                var up_end: usize = parts.dev_streams_off;
+                if (self.k.gdn_recover) |rec| {
+                    if (rec.batch_copy_u4_dev != null) {
+                        const gdn_rec = @import("cuda_gdn_recover.zig");
+                        const sc_dst: *gdn_rec.CopyU4Batch = @ptrCast(@alignCast(dev[parts.dev_streams_off..].ptr));
+                        sc_dst.* = .{ .n = @intCast(self.lanes.len) };
+                        var r0: usize = 0;
+                        var ok = true;
+                        for (self.lanes, 0..) |l, i| {
+                            const bytes = l.rows * wide * 2;
+                            const src = s.h + r0 * wide * 2;
+                            if (l.streams != 0 and bytes > 0) {
+                                if (((l.streams | src | bytes) & 15) != 0) {
+                                    ok = false;
+                                    break;
+                                }
+                                sc_dst.item[i] = .{ .dst = l.streams, .src = src, .n_u4 = @intCast(bytes / 16) };
+                            } else {
+                                sc_dst.item[i] = .{};
+                            }
+                            r0 += l.rows;
+                        }
+                        if (ok) {
+                            s.lanes_dev_streams_ok = true;
+                            up_end = parts.dev_front_off;
+                        }
+                    }
+                    if (gdn_lanes.stageDevTables(self, dev)) {
+                        s.lanes_dev_gdn_ok = true;
+                        up_end = parts.dev_roll_off;
+                    }
+                }
+                try self.upload(s.lanes_dev, dev[0..up_end]);
+            }
             if (!self.prepared) try s.uploaded();
         }
 
@@ -499,39 +1418,74 @@ pub fn Pass(comptime Tri: type) type {
             };
             if (n == 0 or n > s.cap) return error.UnexpectedTensor;
             if (self.lanes.len > 0) {
-                // shared rounds read every row's scores; a lane keeps its own rollback and hidden rows, nothing else
-                if (self.hooks.logits != .all or self.hooks.keep != null or self.hooks.streams != 0 or self.hooks.moe_add != null) return error.UnexpectedTensor;
+                // shared rounds read every row's scores; V15-C1 prefill_last reads only each lane's final row
+                const ok_logits = if (self.prefill_last)
+                    (self.hooks.logits == .last and self.hooks.logits_out != 0)
+                else
+                    (self.hooks.logits == .all);
+                if (!ok_logits or self.hooks.keep != null or self.hooks.streams != 0 or self.hooks.moe_add != null) return error.UnexpectedTensor;
                 try batch_lanes.checkLanes(self.lanes, n);
             } else if (pos0 + n > self.seq.cap) return error.UnexpectedTensor;
             self.rows = n;
             self.pos0 = pos0;
             self.pending = null;
             self.pending_f32 = false;
-            // the gather writes the scratch's pinned rows, so the last pass's uploads must have read them first
+            self.pending_moe_bf16 = false;
+            self.shared_direct = false;
+            self.y16 = false;
+            self.media_rope_ready = false;
+            defer if (self.media_rope_ready) {
+                if (self.k.thor_attn) |ta| if (ta.kv_state) |st| {
+                    st.rope_valid = false;
+                };
+                self.media_rope_ready = false;
+            };
             if (!self.prepared and !self.staged) try s.ready();
             const emb = s.hostEmb(n);
             const xs = s.hostXs(n);
+            const gpu_ple = !self.prepared and !self.staged and self.lanes.len == 0 and self.m.ngram.hasGpuPle4();
             var gather: Gather = .{ .ngram = self.m.ngram, .history = self.seq.history[0..], .ids = ids, .emb = emb, .xs = xs, .io = self.io, .lanes = self.lanes };
-            var thread: ?std.Thread = if (self.prepared or self.staged) null else try std.Thread.spawn(.{}, Gather.main, .{&gather});
+            var thread: ?std.Thread = if (self.prepared or self.staged or gpu_ple) null else try std.Thread.spawn(.{}, Gather.main, .{&gather});
             defer if (thread) |th| th.join();
             if (!self.staged) try self.stage(ids);
-            if (self.m.table_dense) {
-                try self.tri.embedDense(s.ids, self.m.table_w, s.h, dims, streams, n);
-            } else {
-                try self.tri.embed(s.ids, self.m.table_w, self.m.table_s, self.m.table_b, s.h, dims, streams, n);
+            if (self.split != .post_ple) {
+                if (self.m.table_dense) {
+                    try self.tri.embedDense(s.ids, self.m.table_w, s.h, dims, streams, n);
+                } else {
+                    try self.tri.embed(s.ids, self.m.table_w, self.m.table_s, self.m.table_b, s.h, dims, streams, n);
+                }
+                try @import("cuda_media.zig").inject(self.seq.media, self.lanes, self.stream, s.h, self.pos0, n);
             }
-            try @import("cuda_media.zig").inject(self.seq.media, self.lanes, self.stream, s.h, self.pos0, n);
-            for (self.m.layers, 0..) |*lw, layer| {
+            const l0: usize = if (self.split == .post_ple) ple_layer else 0;
+            for (self.m.layers[l0..], l0..) |*lw, layer| {
                 const keep: LayerKeep = if (self.hooks.keep) |kp| kp.layers[layer] else .{};
                 if (layer == ple_layer) {
-                    if (thread) |th| th.join();
-                    thread = null;
-                    if (gather.failed) |err| return err;
-                    if (Kernels.profile()) std.debug.print("batch: {d} rows' n-gram rows gathered on the host in {d:.1} ms\n", .{ n, @as(f64, @floatFromInt(gather.ns)) / 1e6 });
-                    if (!self.staged) {
-                        try self.upload(s.ple_emb, std.mem.sliceAsBytes(emb));
-                        try self.upload(s.ple_xs, std.mem.sliceAsBytes(xs));
-                        if (!self.prepared) try s.uploaded();
+                    if (self.split == .pre_ple) {
+                        if (self.pending != null) try self.writeback(0, n);
+                        return;
+                    }
+                    if (gpu_ple) {
+                        try self.m.ngram.gatherGpuTokens(
+                            self.stream,
+                            s.ids,
+                            0,
+                            @intCast(self.seq.history[0]),
+                            @intCast(self.seq.history[1]),
+                            s.ple_emb,
+                            s.ple_xs,
+                            n,
+                        );
+                        @import("cuda_ple.zig").Ngram.advanceHistory(self.seq.history[0..], ids);
+                    } else {
+                        if (thread) |th| th.join();
+                        thread = null;
+                        if (gather.failed) |err| return err;
+                        if (Kernels.profile()) std.debug.print("batch: {d} rows' n-gram rows gathered on the host in {d:.1} ms\n", .{ n, @as(f64, @floatFromInt(gather.ns)) / 1e6 });
+                        if (!self.staged) {
+                            try self.upload(s.ple_emb, std.mem.sliceAsBytes(emb));
+                            try self.upload(s.ple_xs, std.mem.sliceAsBytes(xs));
+                            if (!self.prepared) try s.uploaded();
+                        }
                     }
                     if (self.pending != null) try self.writeback(0, n);
                     try self.pleBlock(lw, ids);
@@ -539,36 +1493,88 @@ pub fn Pass(comptime Tri: type) type {
                 if (hc.fuses(self, lw.attn_hc, n, keep.attn_hc)) {
                     try hc.writebackNorm(self, lw.attn_hc, 0, n);
                     try hc.readoutNative(self, lw.attn_hc, 0, n);
+                } else if (try thor_pass.wbAndReadoutMoe(self, lw.attn_hc, lw.proj, n, keep.attn_hc)) {
+                    // L2-hot stripped wb_moe -> attn_hc.down -> attn_hc.upmix[_quant]
                 } else {
                     try self.writeback(0, n);
                     try self.readoutKeep(lw.attn_hc, 0, n, keep.attn_hc);
                 }
-                self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null);
+                try @import("cuda_batch_taps.zig").capture(self, layer, n);
+                self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null or lw.out.exl3 != null) and (!zs.usesRht4Slices(lw.out.native, n, s.cap) or thorTakesF32Out(self.k, self.stream, n, lw.out));
                 if (lw.linear) {
                     try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);
                 } else {
                     try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
                 }
                 if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, n * dims, self.out_slices);
-                const sl = zs.slices(self.zero_slices, s.cap, n, self.out_slices);
+                const zero = self.zero_slices;
+                const sl = zs.slices(zero, s.cap, n, self.out_slices);
                 self.zero_slices = false;
-                if (layer + 1 == self.m.layers.len and self.unreadTail()) break; // head(.none) reads none of these rows
+                if (layer + 1 == self.m.layers.len and self.unreadTail()) break;
                 if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
-                    try self.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, lw.mlp_hc.scale.ptr, s.norm, eps, sl.stride, n, dims, streams, 4, 1, 1, sl.count);
+                    try hc.writebackNormSlices(self, lw.mlp_hc, sl.stride, n, sl.count, zero);
                     try hc.readoutNative(self, lw.mlp_hc, 0, n);
+                } else if (try thor_pass.wbAndReadoutSlices(self, lw, sl.stride, n, sl.count, zero, keep.mlp_hc)) {
+                    // L2-hot stripped wb_slices -> mlp_hc.down -> mlp_hc.upmix[_dual]
                 } else {
-                    try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
+                    if (!try thor_pass.writebackSlices(self, sl.stride, n, sl.count, zero)) try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
                     try self.readoutKeep(lw.mlp_hc, 0, n, keep.mlp_hc);
                 }
                 try self.moeBlockKeep(lw, keep);
                 try self.moeAdds(layer, keep);
                 self.pending = layer;
             }
-            try self.head(logits_host);
+            if (self.prefill_last) {
+                try self.headPrefillMany();
+            } else {
+                try self.head(logits_host);
+            }
+        }
+
+        /// V15-C1: Batched multi-lane prefill head — writes back all `n` rows, copies each lane's post-L39 HC4
+        /// streams (`l.streams`) before compacting only the `B` last rows to `[0..B)`, and projects `B` logits.
+        fn headPrefillMany(self: *Self) !void {
+            const s = self.s;
+            const n = self.rows;
+            const b = self.lanes.len;
+            const out = if (self.hooks.logits_out != 0) self.hooks.logits_out else return error.UnexpectedTensor;
+            try self.writeback(0, n);
+            const gdn_rec = @import("cuda_gdn_recover.zig");
+            var copied_streams = false;
+            if (b >= 2 and b <= gdn_rec.max_lanes and s.lanes_dev_streams_ok) {
+                if (self.k.gdn_recover) |rec| {
+                    if (rec.batch_copy_u4_dev != null) {
+                        var widest: usize = 0;
+                        for (self.lanes) |l| widest = @max(widest, l.rows);
+                        try rec.batchCopyU4Dev(self.stream, s.lanes_dev + parts.dev_streams_off, widest * (wide * 2 / 16), b);
+                        copied_streams = true;
+                    }
+                }
+            }
+            if (!copied_streams) {
+                var r0: usize = 0;
+                for (self.lanes) |l| {
+                    if (l.streams != 0) try self.copy(l.streams, s.h + r0 * wide * 2, l.rows * wide * 2);
+                    r0 += l.rows;
+                }
+            }
+            // Ascending compaction: since every lane has l.rows >= 1, last_r >= i ALWAYS holds -> strictly non-overlapping.
+            var row0: usize = 0;
+            for (self.lanes, 0..) |l, i| {
+                const last_r = row0 + l.rows - 1;
+                if (last_r != i) {
+                    try self.copy(s.h + i * wide * 2, s.h + last_r * wide * 2, wide * 2);
+                    try self.copy(s.pss + i * pss_n * 4, s.pss + last_r * pss_n * 4, pss_n * 4);
+                }
+                row0 += l.rows;
+            }
+            try self.readout(self.m.mixer, 0, b);
+            try self.projectHead(out, b);
         }
 
         /// A non-final prompt chunk on one rank that nothing taps: its last layer's MLP stream and experts go unread.
         fn unreadTail(self: *const Self) bool {
+            if (self.prefill_last) return false;
             const h = self.hooks;
             return self.m.collective == null and h.logits == .none and h.streams == 0 and h.keep == null and h.moe_add == null;
         }
@@ -596,4 +1602,236 @@ pub fn Pass(comptime Tri: type) type {
 
 test {
     _ = @import("cuda_paging_batch_test.zig");
+    _ = @import("cuda_batch_head.zig");
+}
+
+test "V15-C2a 20-CTA router env gating and balanced grid partition across M = 16..1024" {
+    const t = std.testing;
+    try t.expect(!route20CtaEnabledFor(null));
+    try t.expect(!route20CtaEnabledFor("0"));
+    try t.expect(route20CtaEnabledFor("1"));
+    try t.expect(route20CtaEnabledFor("true"));
+
+    // Thor 20-SM saturation: 1 full 20-CTA wave across M=20..320 (C64 d=0/1/2/3/4!), 40 CTAs (2 CTAs/SM) across 321..640.
+    try t.expectEqual(@as(usize, 16), route20CtaGridX(16, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(20, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(64, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(128, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(192, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(256, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(320, 20));
+    try t.expectEqual(@as(usize, 40), route20CtaGridX(321, 20));
+    try t.expectEqual(@as(usize, 40), route20CtaGridX(512, 20));
+    try t.expectEqual(@as(usize, 40), route20CtaGridX(640, 20));
+    try t.expectEqual(@as(usize, 80), route20CtaGridX(1024, 20));
+
+    // Verify balanced CTA row assignment covers [0, M) exactly with 1 <= xr <= 16 for every M in 16..1024.
+    var m: usize = 16;
+    while (m <= 1024) : (m += 1) {
+        const nb = route20CtaGridX(m, 20);
+        try t.expect(nb >= 1 and nb <= m);
+        var covered: usize = 0;
+        for (0..nb) |b| {
+            const r0 = (b * m) / nb;
+            const r1 = ((b + 1) * m) / nb;
+            const xr = r1 - r0;
+            try t.expectEqual(covered, r0);
+            try t.expect(xr >= 1 and xr <= 16);
+            covered = r1;
+        }
+        try t.expectEqual(m, covered);
+    }
+}
+
+test "V16.1 grouped attn64 planner and disjoint lanes_dev RLANE layout across C64 heterogeneous rows" {
+    const t = std.testing;
+    try t.expect(!v161PrefillManyEnabledFor(null));
+    try t.expect(!v161PrefillManyEnabledFor("0"));
+    try t.expect(!v161PrefillManyEnabledFor("false"));
+    try t.expect(v161PrefillManyEnabledFor("1"));
+    try t.expect(v161PrefillManyEnabledFor("true"));
+    try t.expect(v161PrefillManyEnabledFor("ON"));
+
+    // C64 heterogeneous burst (64 lanes x 25..35 rows = 1,920 rows): fits in 4 groups <= 512 (4 vs 64 serial!).
+    var c64_rows: [64]usize = undefined;
+    var sum64: usize = 0;
+    for (&c64_rows, 0..) |*r, i| {
+        r.* = 25 + (i % 11);
+        sum64 += r.*;
+    }
+    const plan64 = planAttn64Groups(&c64_rows, att_rows).?;
+    try t.expectEqual(sum64, plan64.total_rows);
+    try t.expect(plan64.count >= 2 and plan64.count <= 5);
+    var covered_lanes: usize = 0;
+    var covered_rows: usize = 0;
+    for (plan64.groups[0..plan64.count]) |g| {
+        try t.expectEqual(covered_lanes, @as(usize, g.lane0));
+        try t.expectEqual(covered_rows, @as(usize, g.row0));
+        try t.expect(g.lane_n >= 1);
+        try t.expect(g.rows >= 1 and g.rows <= att_rows);
+        var check_rows: usize = 0;
+        for (c64_rows[g.lane0 .. g.lane0 + g.lane_n]) |r| check_rows += r;
+        try t.expectEqual(@as(usize, g.rows), check_rows);
+        covered_lanes += g.lane_n;
+        covered_rows += g.rows;
+    }
+    try t.expectEqual(@as(usize, 64), covered_lanes);
+    try t.expectEqual(sum64, covered_rows);
+
+    // Multi-lane > 64 rows per lane (2 lanes x 200 rows = 400 <= 512): 1 single batched group!
+    const wide_rows = [_]usize{ 200, 200 };
+    const plan_wide = planAttn64Groups(&wide_rows, att_rows).?;
+    try t.expectEqual(@as(usize, 1), plan_wide.count);
+    try t.expectEqual(@as(u32, 400), plan_wide.groups[0].rows);
+
+    // Invalid cases return null cleanly.
+    const solo = [_]usize{32};
+    try t.expect(planAttn64Groups(&solo, att_rows) == null);
+    const has_zero = [_]usize{ 16, 0 };
+    try t.expect(planAttn64Groups(&has_zero, att_rows) == null);
+    const too_tall = [_]usize{ 16, att_rows + 1 };
+    try t.expect(planAttn64Groups(&too_tall, att_rows) == null);
+
+    // Verify strictly disjoint lanes_dev layout: [0..dev_roll_off) | DevTapJob[64] | PleLanesMeta | RLANE[n] <= lanes_dev_bytes.
+    const wg = @import("cuda_window_graph.zig");
+    const tap_end = parts.dev_roll_off + parts.dev_max_lanes * @sizeOf(@import("cuda_batch_taps.zig").DevTapJob);
+    try t.expectEqual(tap_end, wg.ple_lanes_meta_off);
+    for ([_]usize{ 64, 512, sum64, 4096, 8064 }) |n_rows| {
+        const ple_lay = wg.PleLanesMetaLayout.compute(n_rows, 64).?;
+        const rlane_off = attn64GroupedRlaneOff(n_rows, 64).?;
+        try t.expectEqual(@as(usize, 0), rlane_off % 16);
+        try t.expect(rlane_off >= ple_lay.end_off);
+        try t.expect(rlane_off + n_rows * @sizeOf(i32) <= parts.lanes_dev_bytes);
+    }
+    // Past lanes_dev headroom (~8,064 rows at B=64) returns null cleanly -> safe serial fallback, 0 overflow.
+    try t.expect(attn64GroupedRlaneOff(10000, 64) == null);
+}
+
+test "V16.2 grouped attn64 planning and lanes_dev layout for C32 (32x45=1440) and C64 (64x45=2880)" {
+    const t = std.testing;
+    try t.expect(!v162PrefillManyEnabledFor(null));
+    try t.expect(!v162PrefillManyEnabledFor("0"));
+    try t.expect(v162PrefillManyEnabledFor("1"));
+    try t.expect(v162PrefillManyEnabledFor("true"));
+    try t.expect(!prefillManyGroupedAttnEnabledFor(null, null));
+    try t.expect(prefillManyGroupedAttnEnabledFor("1", null));
+    try t.expect(prefillManyGroupedAttnEnabledFor(null, "1"));
+
+    const wg = @import("cuda_window_graph.zig");
+
+    // 1. C32 (32 x 45 = 1,440 rows): packs into exactly 3 batched groups (11*45=495, 11*45=495, 10*45=450 <= 512).
+    const c32_rows: [32]usize = @splat(45);
+    const p32 = planAttn64Groups(&c32_rows, att_rows).?;
+    try t.expectEqual(@as(usize, 1440), p32.total_rows);
+    try t.expectEqual(@as(usize, 3), p32.count);
+    try t.expectEqual(@as(u32, 495), p32.groups[0].rows);
+    try t.expectEqual(@as(u32, 495), p32.groups[1].rows);
+    try t.expectEqual(@as(u32, 450), p32.groups[2].rows);
+    const ple32 = wg.PleLanesMetaLayout.compute(1440, 32).?;
+    const rlane32 = attn64GroupedRlaneOff(1440, 32).?;
+    try t.expectEqual(@as(usize, 0), rlane32 % 16);
+    try t.expect(rlane32 >= ple32.end_off);
+    try t.expect(rlane32 + 1440 * @sizeOf(i32) <= parts.lanes_dev_bytes);
+
+    // 2. C64 (64 x 45 = 2,880 rows): packs into exactly 6 batched groups (5x495 + 1x405 <= 512, vs 64 serial!).
+    const c64_rows: [64]usize = @splat(45);
+    const p64 = planAttn64Groups(&c64_rows, att_rows).?;
+    try t.expectEqual(@as(usize, 2880), p64.total_rows);
+    try t.expectEqual(@as(usize, 6), p64.count);
+    var sum_l: usize = 0;
+    var sum_r: usize = 0;
+    for (p64.groups[0..p64.count]) |g| {
+        try t.expectEqual(sum_l, @as(usize, g.lane0));
+        try t.expectEqual(sum_r, @as(usize, g.row0));
+        try t.expect(g.rows >= 1 and g.rows <= att_rows);
+        sum_l += g.lane_n;
+        sum_r += g.rows;
+    }
+    try t.expectEqual(@as(usize, 64), sum_l);
+    try t.expectEqual(@as(usize, 2880), sum_r);
+    const ple64 = wg.PleLanesMetaLayout.compute(2880, 64).?;
+    const rlane64 = attn64GroupedRlaneOff(2880, 64).?;
+    try t.expectEqual(@as(usize, 0), rlane64 % 16);
+    try t.expect(rlane64 >= ple64.end_off);
+    try t.expect(rlane64 + 2880 * @sizeOf(i32) <= parts.lanes_dev_bytes);
+}
+
+test "V16.6-B2 media KV4 M-RoPE LUT env gating, [11, 11, 10] axis mapping, and text invariance" {
+    const t = std.testing;
+    try t.expect(!v166FlagEnabledFor(null));
+    try t.expect(!v166FlagEnabledFor("0"));
+    try t.expect(!v166FlagEnabledFor("false"));
+    try t.expect(v166FlagEnabledFor("1"));
+    try t.expect(v166FlagEnabledFor("true"));
+    try t.expect(v166FlagEnabledFor("ON"));
+
+    // Dispatch gate: strictly media!=null, solo (lanes==0), nvfp4, full heads, flag ON.
+    try t.expect(!shouldUseMediaKv4Lut(false, true, true, 0, true, true, true)); // default OFF = V16.5 parity
+    try t.expect(!shouldUseMediaKv4Lut(true, true, false, 0, true, true, true)); // text-only never uses media branch
+    try t.expect(!shouldUseMediaKv4Lut(true, false, true, 0, true, true, true)); // requires kv_nvfp4
+    try t.expect(!shouldUseMediaKv4Lut(true, true, true, 2, true, true, true)); // requires lanes==0
+    try t.expect(!shouldUseMediaKv4Lut(true, true, true, 0, false, true, true)); // requires full heads
+    try t.expect(!shouldUseMediaKv4Lut(true, true, true, 0, true, false, true)); // requires canUseRopeLut
+    try t.expect(!shouldUseMediaKv4Lut(true, true, true, 0, true, true, false)); // requires paged fn when paged
+    try t.expect(shouldUseMediaKv4Lut(true, true, true, 0, true, true, true));
+
+    // Verify exact interleaved 3-axis M-RoPE [11, 11, 10] layout across HALF=32 frequencies (parity with media_pos).
+    var counts = [_]usize{ 0, 0, 0 };
+    const n: usize = 4;
+    // 3 axes x 4 tokens: axis 0 = [100..103], axis 1 = [200..203], axis 2 = [300..303]
+    const rope3 = [_]i32{
+        100, 101, 102, 103,
+        200, 201, 202, 203,
+        300, 301, 302, 303,
+    };
+    for (0..32) |i| {
+        const ax = i % 3;
+        counts[ax] += 1;
+        // Inside visual/prompt prefix (pos < n): reads rope3[axis * n + pos]
+        const expected: i32 = @intCast((ax + 1) * 100 + 2);
+        try t.expectEqual(expected, mediaMRopePos(2, i, &rope3, n, 17));
+        // Past prompt prefix (pos >= n): falls back to pos + delta
+        try t.expectEqual(@as(i32, 5 + 17), mediaMRopePos(5, i, &rope3, n, 17));
+        // Null rope3: exact 1D identity pos
+        try t.expectEqual(@as(i32, 9), mediaMRopePos(9, i, null, n, 17));
+    }
+    try t.expectEqual([3]usize{ 11, 11, 10 }, counts);
+}
+
+test "V16.6-B4 media-only W4A4 MoE threshold env gating, scratch fit at n=256..1023, and text invariance" {
+    const t = std.testing;
+    // Default OFF & invalid/disabled values
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor(null));
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("0"));
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("false"));
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("off"));
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("32")); // below 64 floor
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("1024")); // >= default w4a4_min_rows
+    try t.expectEqual(@as(?usize, null), mediaW4a4MinMFor("abc"));
+
+    // Valid activations
+    try t.expectEqual(@as(?usize, 256), mediaW4a4MinMFor("256"));
+    try t.expectEqual(@as(?usize, 256), mediaW4a4MinMFor("1"));
+    try t.expectEqual(@as(?usize, 256), mediaW4a4MinMFor("true"));
+    try t.expectEqual(@as(?usize, 128), mediaW4a4MinMFor("128"));
+    try t.expectEqual(@as(?usize, 512), mediaW4a4MinMFor("512"));
+
+    // Multimodal 1f-4f window [256, 1024): active ONLY when has_media=true, lanes=0, world=1, flag set.
+    try t.expect(shouldUseMediaW4A4(true, 0, 1, 256, 256));
+    try t.expect(shouldUseMediaW4A4(true, 0, 1, 256, 258)); // jpg_1f_640
+    try t.expect(shouldUseMediaW4A4(true, 0, 1, 256, 984)); // 4f_640
+    try t.expect(!shouldUseMediaW4A4(true, 0, 1, 256, 255)); // below threshold
+    try t.expect(!shouldUseMediaW4A4(true, 0, 1, 256, 1024)); // >= 1024 uses standard moe_native W4A4
+    try t.expect(!shouldUseMediaW4A4(true, 0, 1, null, 258)); // default OFF = V16.5 parity
+    try t.expect(!shouldUseMediaW4A4(false, 0, 1, 256, 258)); // NEVER touch text-only (media == null)!
+    try t.expect(!shouldUseMediaW4A4(true, 2, 1, 256, 258)); // never touch shared multi-lane decode
+    try t.expect(!shouldUseMediaW4A4(true, 0, 2, 256, 258)); // single-rank only
+
+    // Verify W4A4 scratch buffer fits cleanly inside s.moe_act across 1f..4f (n = 256, 258, 512, 984)
+    for ([_]usize{ 64, 256, 258, 512, 984, 1023 }) |rows_n| {
+        const pairs = rows_n * wt.slots;
+        const need = cuda.thor_experts.Thor.w4ScratchBytes(rows_n, pairs, wt.dims, wt.moe_w);
+        const avail = pairs * wt.moe_w * 2;
+        try t.expect(need <= avail);
+    }
 }

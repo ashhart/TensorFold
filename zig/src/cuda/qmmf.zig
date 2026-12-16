@@ -16,8 +16,8 @@ pub const fused_rows = 256; // rows from which a projection's K slices meet in o
 const bn = 64;
 const threads = 128; // WM 1 x WN 4 warps
 
-/// The packed formats (qmmf.cu Mode): FP4 with e4m3 scales a 16, e4m3 with one scale or fp32 a 64, and bf16.
-pub const Mode = enum(u3) { fp4 = 0, fp8 = 1, mxfp8 = 2, fp8g = 3, bf16 = 4 };
+/// The packed formats (qmmf.cu Mode): FP4, FP8, MXFP8, FP8G, BF16, and opt-in RHT-NVFP4 (qmmf_rht4.cuh).
+pub const Mode = enum(u3) { fp4 = 0, fp8 = 1, mxfp8 = 2, fp8g = 3, bf16 = 4, rht4 = 5 };
 
 const modes = [_]Mode{ .fp4, .fp8, .mxfp8, .fp8g, .bf16 };
 
@@ -28,11 +28,11 @@ fn modeIndex(mode: Mode) usize {
 /// The dynamic shared bytes of a BM-row tile (qmmf.cu Tile<MODE, BM, 64, 1, 4, 4>::SMEM).
 pub fn sharedBytes(mode: Mode, bm: u32) u32 {
     const w: u32 = switch (mode) {
-        .fp4 => bn * group / 2,
+        .fp4, .rht4 => bn * group / 2,
         .fp8, .mxfp8, .fp8g => bn * group,
         .bf16 => bn * group * 2,
     };
-    const s: u32 = if (mode == .fp4 or mode == .fp8g) bn * 4 else if (mode == .mxfp8) bn * 2 else 0;
+    const s: u32 = if (mode == .fp4 or mode == .fp8g or mode == .rht4) bn * 4 else if (mode == .mxfp8) bn * 2 else 0;
     const stage = (bm * group * 2 + w + s + 127) / 128 * 128;
     const partials = (bm / 16) * 2 * 4 * threads * 4;
     return @max(4 * stage, partials);
@@ -52,8 +52,8 @@ pub fn bucket(m: usize) u32 {
     return if (m <= 16) 16 else if (m <= 32) 32 else 64;
 }
 
-/// A packed projection on the device: codes or words, scale tiles, the tensor scale, its shape, its input scale (act).
-pub const Weight = struct { mode: Mode, codes: u64, scales: u64, scale: f32 = 1.0, n: u32, k: u32, npad: u32, act: f32 = 0, sk: u32 = 0 };
+/// A packed projection on the device: codes or words, scale tiles, optional per-row fp32 scales, tensor scale, shape.
+pub const Weight = struct { mode: Mode, codes: u64, scales: u64, row_scales: u64 = 0, scale: f32 = 1.0, n: u32, k: u32, npad: u32, act: f32 = 0, sk: u32 = 0 };
 
 pub const Many = @import("qmmf_many.zig").Many;
 /// Whether matmulMany takes `parts` in one grouped launch rather than one matmulOut each.
@@ -90,6 +90,112 @@ fn planSlices(m: usize, sk: u32, clusters: bool) Plan {
     return .{ .bm = if (fused) 64 else bucket(m), .sk = sk, .fused = fused, .cluster = cluster, .reduce = !fused and sk > 1 and !cluster };
 }
 
+/// V16.4 opt-in BM=128 weight-reuse tile (WM=2, WN=4, 256 threads): halves weight LPDDR5X reads (alpha: 2.0x -> 1.0x)
+/// for 65 <= M <= 128 across qmmf and qmmf_rht4 with 100% bit-exact W4A16/W8A16/BF16 output (default OFF).
+pub const v164_bm128_env = "TF_THOR_V164_QMMF_BM128";
+/// V16.5 opt-in 2-CTA/SM BM=128, BN=32 tile (`__launch_bounds__(256, 2)`, MT=4, NT=1): drops registers from 152-165
+/// (1 CTA/SM) -> <= 128 (2 CTAs/SM, 0 B spills) and doubles grid CTAs to kill the M in [65, 127] drain cliff (default OFF).
+pub const v165_qmmf_2cta_env = "TF_THOR_V165_QMMF_2CTA";
+
+pub fn bm128EnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+pub fn bm128Enabled() bool {
+    return bm128EnabledFor(if (std.c.getenv(v164_bm128_env)) |p| std.mem.span(p) else null);
+}
+
+pub fn qmmf2CtaEnabledFor(v: ?[]const u8) bool {
+    return bm128EnabledFor(v);
+}
+
+pub fn qmmf2CtaEnabled() bool {
+    return qmmf2CtaEnabledFor(if (std.c.getenv(v165_qmmf_2cta_env)) |p| std.mem.span(p) else null);
+}
+
+/// Dynamic shared bytes of the V16.5 2-CTA/SM 128x32 tile (qmmf.cu Tile<MODE, 128, 32, 2, 4, 4>::SMEM).
+pub fn sharedBytes2Cta(mode: Mode) u32 {
+    const bn_half: u32 = 32;
+    const w: u32 = switch (mode) {
+        .fp4, .rht4 => bn_half * group / 2,
+        .fp8, .mxfp8, .fp8g => bn_half * group,
+        .bf16 => bn_half * group * 2,
+    };
+    const s: u32 = if (mode == .fp4 or mode == .fp8g or mode == .rht4) bn_half * 4 else if (mode == .mxfp8) bn_half * 2 else 0;
+    const stage = (128 * group * 2 + w + s + 127) / 128 * 128;
+    const partials = 4 * 1 * 4 * 256 * 4;
+    return @max(4 * stage, partials);
+}
+
+/// qmmf.cu's V16.5 2-CTA/SM BM=128, BN=32 extern "C" symbol name.
+pub fn bm128x32Symbol(
+    comptime mode: Mode,
+    comptime cluster: bool,
+    comptime fused: bool,
+    comptime wide: bool,
+) [:0]const u8 {
+    const m_str = switch (mode) {
+        .fp4 => "fp4",
+        .fp8 => "fp8",
+        .mxfp8 => "mxfp8",
+        .fp8g => "fp8g",
+        .bf16 => "bf16",
+        .rht4 => @compileError("use qmmf_rht4.bm128x32EntrySymbol for rht4"),
+    };
+    const c_str = if (fused) "f" else if (cluster) "c" else "p";
+    const o_str = if (wide) "f32" else "bf16";
+    return "tf_qmmf_128x32_" ++ m_str ++ "_" ++ c_str ++ "_" ++ o_str;
+}
+
+fn loadBm128x32(mod: Module) ?Bm128Set {
+    if (!qmmf2CtaEnabled()) return null;
+    var set: Bm128Set = undefined;
+    inline for (modes, 0..) |mode, mi| {
+        const sm = sharedBytes2Cta(mode);
+        inline for (.{ false, true }, 0..) |wide, oi| {
+            inline for (.{ .{ false, false }, .{ true, false }, .{ false, true } }, 0..) |cf, ci| {
+                const f = mod.function(bm128x32Symbol(mode, cf[0], cf[1], wide)) catch return null;
+                f.allowDynamicShared(sm) catch return null;
+                set[mi][oi][ci] = f;
+            }
+        }
+    }
+    return set;
+}
+
+/// qmmf.cu's BM=128 weight-reuse instance name (WM=2, WN=4, STAGES=4, 256 threads).
+pub fn bm128Symbol(
+    comptime mode: Mode,
+    comptime cluster: bool,
+    comptime fused: bool,
+    comptime wide: bool,
+) [:0]const u8 {
+    const name = "_ZN7tf_qmmf11qmmf_kernelILi{d}ELi128ELi64ELi2ELi4ELi4ELb{d}ELb{d}ELb{d}" ++
+        "EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii";
+    const flags = .{ @intFromBool(wide), @intFromBool(cluster), @intFromBool(fused) };
+    return std.fmt.comptimePrint(name, .{ @backingInt(mode), flags[0], flags[1], flags[2] });
+}
+
+/// Per mode, Out (bf16 / f32), then plain / cluster / fused BM=128 weight-reuse kernels.
+pub const Bm128Set = [modes.len][2][3]Function;
+
+fn loadBm128(mod: Module) ?Bm128Set {
+    if (!bm128Enabled()) return null;
+    var set: Bm128Set = undefined;
+    inline for (modes, 0..) |mode, mi| {
+        const sm = sharedBytes(mode, 128);
+        inline for (.{ false, true }, 0..) |wide, oi| {
+            inline for (.{ .{ false, false }, .{ true, false }, .{ false, true } }, 0..) |cf, ci| {
+                const f = mod.function(bm128Symbol(mode, cf[0], cf[1], wide)) catch return null;
+                f.allowDynamicShared(sm) catch return null;
+                set[mi][oi][ci] = f;
+            }
+        }
+    }
+    return set;
+}
+
 /// qmmf.cu's instance names, per mode: row tiles 16, 32, 64 (each plain, then with a cluster), then the fused kernel.
 fn symbol(
     comptime mode: Mode,
@@ -112,8 +218,8 @@ pub fn halfSymbol(comptime mode: Mode, comptime cluster: bool, comptime wide: bo
 
 /// Dynamic shared bytes of the half tile: a stage holds half the weights (and scales) of the 64-column tile's.
 pub fn halfShared(mode: Mode) u32 {
-    const w: u32 = if (mode == .bf16) 32 * group * 2 else if (mode == .fp4) 32 * group / 2 else 32 * group;
-    const s: u32 = if (mode == .mxfp8) 32 * 2 else if (mode == .fp4 or mode == .fp8g) 32 * 4 else 0;
+    const w: u32 = if (mode == .bf16) 32 * group * 2 else if (mode == .fp4 or mode == .rht4) 32 * group / 2 else 32 * group;
+    const s: u32 = if (mode == .mxfp8) 32 * 2 else if (mode == .fp4 or mode == .fp8g or mode == .rht4) 32 * 4 else 0;
     const stage = (16 * group * 2 + w + s + 127) / 128 * 128;
     const partials = 1 * 1 * 4 * threads * 4;
     return @max(4 * stage, partials);
@@ -186,6 +292,10 @@ pub const Lane = struct {
     reduce: [2]Function, // by Out
     half: [2][2][2]Function, // by halfModeIndex, Out, then plain / cluster
     half_n: ?@import("qmmf_half.zig").Set = null, // TF_QMMF_HALF_BN: FP4, FP8 and FP8G half tiles too
+    bm48: ?@import("qmmf_bm48.zig").Set = null, // TF_THOR_QMMF_BM48: 48-row MXFP8/BF16 decode tile (M in 33..48)
+    bm128: ?Bm128Set = null, // TF_THOR_V164_QMMF_BM128=1: 128-row weight-reuse tiles (M > 64, 256 threads)
+    bm128x32: ?Bm128Set = null, // TF_THOR_V165_QMMF_2CTA=1: 2-CTA/SM 128x32 tiles (M > 64, 256 threads, <=128 regs)
+    rht4: ?@import("qmmf_rht4.zig").Set = null, // TF_THOR_{DENSE,HC}_RHT4: fused B=64 RHT + NVFP4 decode kernels
     half_below: usize = half_below_default,
     shared_down: [4]Function = undefined,
     /// Output columns from which this lane fuses a split-K cluster call; 0 keeps its original schedule.
@@ -197,6 +307,7 @@ pub const Lane = struct {
     prompt_sms: usize = 0, // the device's SMs: the tile runs when its blocks fill more than half of them
     clusters: bool, // sm_90 on: slices meet in a cluster's shared memory
     pdl: bool = false, // decode launches dependent (qmmf_kernel waits after its weight loads); weights fixed after load
+    thor: ?*@import("thor_lane.zig").Thor = null, // cc 11.0 prompt GEMMs on cuBLASLt (TF_THOR_LANE=0 off)
 
     pub fn load(d: *const Driver, capability_major: u32) !Lane {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -235,6 +346,10 @@ pub const Lane = struct {
         }
         l.half_below = try halfBelow();
         try @import("qmmf_half.zig").apply(&l, d);
+        @import("qmmf_bm48.zig").apply(&l, d);
+        l.bm128 = loadBm128(mod);
+        l.bm128x32 = loadBm128x32(mod);
+        @import("qmmf_rht4.zig").apply(&l, d);
         return l;
     }
 
@@ -257,58 +372,57 @@ pub const Lane = struct {
         try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
         var sms: c_int = 0;
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
-        l.prompt = prompt;
-        l.prompt_k32 = k32;
-        l.prompt_sms = @intCast(@max(sms, 1));
+        l.prompt = prompt; l.prompt_k32 = k32; l.prompt_sms = @intCast(@max(sms, 1));
     }
 
     pub fn unload(l: *Lane) void {
+        if (l.thor) |t| t.unload();
+        if (l.rht4) |*r| r.deinit();
         l.mod.unload();
     }
-
     /// Slice partials a call needs (fp32 [sk][m][n]) when it reduces them, else 0.
     pub fn partBytes(l: Lane, m: usize, w: Weight) usize {
         const p = planFor(m, w, l.clusters);
         return @import("qmmf_part_bytes.zig").required(m, w.n, p.sk, p.reduce);
     }
-
     /// y [m, n] bf16 = x [m, k] bf16 (rows `ldx` apart) times the weight, fp32 sums; `part` holds partBytes.
     pub fn matmul(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, part: u64) !void {
         return l.matmulOut(s, x, ldx, m, w, y, .bf16, part);
     }
-
     /// Preserve FP32 outputs for a later residual or tensor-rank sum.
     pub fn matmulF32(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, part: u64) !void {
         return l.matmulOut(s, x, ldx, m, w, y, .f32, part);
     }
-
     pub const matmulMany = @import("qmmf_many.zig").matmulMany;
     pub const matmulF32Strided = @import("qmmf_shared.zig").matmulF32Strided;
-
     /// The actual prompt selection: loaded tiles, the pinned slice plan, and blocks over half the SMs.
     pub fn usesPrompt(l: Lane, m: usize, w: Weight) bool {
         const p = planFor(m, w, l.clusters);
         return promptEligible(m, w) and !p.cluster and !p.reduce and l.prompt != null and
             2 * promptBlocks(m, w.n) > l.prompt_sms;
     }
-
     /// matmul() writing y as `out` says: bf16, or fp32.
     pub fn matmulOut(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, out: Out, part: u64) !void {
+        if (m >= 64 and (w.mode == .fp4 or w.mode == .mxfp8 or w.mode == .bf16 or w.mode == .rht4)) if (l.thor) |t| if (t.takesOut(s, m, w, if (m == 1) w.k else ldx, out)) return t.run(s, x, if (m == 1) w.k else ldx, m, w, y, out);
+        if (w.mode == .rht4) return @import("qmmf_rht4.zig").matmulOut(l, s, x, ldx, m, w, y, out, part);
         const p = planFor(m, w, l.clusters);
         if (p.reduce and part == 0) return error.MissingLanePart;
         const set = (if (out == .f32) l.f32_fns else l.fns)[modeIndex(w.mode)];
         const ti: usize = if (p.bm == 16) 0 else if (p.bm == 32) 1 else 2;
         const prompt = l.usesPrompt(m, w);
         const k32 = prompt and p.sk == 1 and l.prompt_k32 != null;
-        const bm: usize = if (prompt) 128 else p.bm;
-        const rows_t = (m + bm - 1) / bm;
         const hm = halfModeIndex(w.mode);
-        // fuse_split_n: a cluster call this wide on the fused form (row tile 64: the fused instance), one block a tile
+        const use48 = m > 32 and m <= 48 and !p.fused and !prompt and hm != null and @import("qmmf_bm48.zig").hasBm48(l.bm48);
+        const use128x32 = m > 64 and !prompt and l.bm128x32 != null;
+        const use128 = !use128x32 and m > 64 and !prompt and l.bm128 != null;
+        const bm: usize = if (prompt) 128 else if (use128x32 or use128) 128 else if (use48) 48 else p.bm;
+        const rows_t = (m + bm - 1) / bm;
         const fs = l.fuse_split_n != 0 and p.cluster and w.n >= l.fuse_split_n and hm != null;
         const hn = if (l.half_n != null) @import("qmmf_half.zig").index(w.mode) else null;
-        const half = (hm != null or hn != null) and p.bm == 16 and !p.fused and !fs and rows_t * ((w.n + bn - 1) / bn) * p.sk < l.half_below;
-        const f = if (k32) l.prompt_k32.?[@backingInt(out)] else if (prompt) l.prompt.?[@backingInt(out)][@intFromBool(p.fused)] else if (half) (if (hm) |i| l.half[i] else l.half_n.?[hn.?])[@backingInt(out)][@intFromBool(p.cluster)] else if (fs) (if (p.bm == 64) set[6] else l.fuse_s[hm.?][@backingInt(out)][@intFromBool(p.bm == 32)]) else if (p.fused) set[6] else set[ti * 2 + @intFromBool(p.cluster)];
-        const cols: usize = if (prompt) 128 else if (half) 32 else bn;
+        const fhalf = fs and p.bm == 16 and rows_t * ((w.n + bn - 1) / bn) < l.half_below and @import("qmmf_bm48.zig").hasFuseHalf(l.bm48);
+        const half = fhalf or ((hm != null or hn != null) and p.bm == 16 and !p.fused and !fs and rows_t * ((w.n + bn - 1) / bn) * p.sk < l.half_below);
+        const f = if (k32) l.prompt_k32.?[@backingInt(out)] else if (prompt) l.prompt.?[@backingInt(out)][@intFromBool(p.fused)] else if (use128x32) l.bm128x32.?[modeIndex(w.mode)][@backingInt(out)][if (p.fused or fs) @as(usize, 2) else @intFromBool(p.cluster)] else if (use128) l.bm128.?[modeIndex(w.mode)][@backingInt(out)][if (p.fused or fs) @as(usize, 2) else @intFromBool(p.cluster)] else if (use48) @import("qmmf_bm48.zig").pick(l.bm48.?, hm.?, out, p.cluster, fs) else if (fhalf) @import("qmmf_bm48.zig").pickFuseHalf(l.bm48.?, hm.?, out) else if (half) (if (hm) |i| l.half[i] else l.half_n.?[hn.?])[@backingInt(out)][@intFromBool(p.cluster)] else if (fs) (if (p.bm == 64) set[6] else l.fuse_s[hm.?][@backingInt(out)][@intFromBool(p.bm == 32)]) else if (p.fused) set[6] else set[ti * 2 + @intFromBool(p.cluster)];
+        const cols: usize = if (prompt) 128 else if (use128x32 or half) 32 else bn;
         const band = @max(1, @min(rows_t, (12 << 20) / (bm * w.k * 2)));
         var args: launch_.Args = .{};
         args.add(x);
@@ -326,8 +440,8 @@ pub const Lane = struct {
         args.add(@as(i32, @intCast(band)));
         try launch_.launch(f, .{
             .grid = .{ .x = @intCast(rows_t * ((w.n + cols - 1) / cols)), .y = 1, .z = if (p.fused or fs) 1 else p.sk },
-            .block = .{ .x = if (prompt) 256 else threads, .y = 1, .z = 1 },
-            .shared = if (k32) prompt_k32_shared else if (prompt) prompt_shared else if (half) halfShared(w.mode) else sharedBytes(w.mode, p.bm),
+            .block = .{ .x = if (prompt or use128x32 or use128) 256 else threads, .y = 1, .z = 1 },
+            .shared = if (k32) prompt_k32_shared else if (prompt) prompt_shared else if (use128x32) sharedBytes2Cta(w.mode) else if (half) halfShared(w.mode) else sharedBytes(w.mode, @intCast(bm)),
             .cluster = if (p.cluster and !fs) .{ .x = 1, .y = 1, .z = p.sk } else null,
             .pdl = l.pdl and !prompt, // the prompt entries do not wait
         }, s, &args);
@@ -595,6 +709,221 @@ test "a cut weight pinned to the whole weight's K slices plans as the whole one 
     try std.testing.expectEqual(@as(u32, 4), (try pinned(cut, 4)).sk); // 40 groups: 10 a slice
     for ([_]u32{ 0, 3, 8, 16 }) |bad| try std.testing.expectError(error.BadSplit, pinned(cut, bad)); // 8: 5 a slice
 }
-test {
-    _ = @import("qmmf_many.zig");
+
+test "plain .fp4 decode uses direct qmmf FP4 cluster+PDL kernel with zero rht4 overhead" {
+    const Seen = struct {
+        var id: usize = 0;
+        var cluster_z: u32 = 0;
+        var pdl: bool = false;
+        var smem: u32 = 0;
+        var calls: usize = 0;
+        fn ex(c: *const abi.LaunchConfig, f: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            calls += 1;
+            id = @intFromPtr(f.?);
+            smem = c.shared_bytes;
+            cluster_z = 0;
+            pdl = false;
+            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| {
+                if (at.id == .cluster_dimension) cluster_z = at.value.cluster_dim.z;
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl = true;
+            };
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuLaunchKernelEx = Seen.ex;
+    var l: Lane = .{
+        .mod = undefined,
+        .fns = undefined,
+        .f32_fns = undefined,
+        .reduce = undefined,
+        .half = undefined,
+        .half_below = 0,
+        .clusters = true,
+        .pdl = true,
+    };
+    for (&l.fns, 0..) |*set, mi| for (set, 0..) |*f, i| {
+        f.* = .{ .d = &d, .handle = @ptrFromInt(100 + mi * 10 + i) };
+    };
+    for (&l.f32_fns, 0..) |*set, mi| for (set, 0..) |*f, i| {
+        f.* = .{ .d = &d, .handle = @ptrFromInt(200 + mi * 10 + i) };
+    };
+    const s: Stream = .{ .d = &d, .handle = null };
+    // out_proj (2048x4096): splitK = 8 -> B=1 decode takes fp4 BM=16 cluster kernel (index 1) + PDL, 1 launch total.
+    const w: Weight = .{ .mode = .fp4, .codes = 0x1000, .scales = 0x2000, .scale = 0.002, .n = 2048, .k = 4096, .npad = 2048 };
+    try l.matmul(s, 0x3000, 4096, 1, w, 0x4000, 0);
+    try std.testing.expectEqual(@as(usize, 1), Seen.calls);
+    try std.testing.expectEqual(@as(usize, 101), Seen.id); // modeIndex(.fp4)=0, ti=0 (bm=16), cluster=1
+    try std.testing.expectEqual(splitK(w.n, w.k), Seen.cluster_z);
+    try std.testing.expectEqual(@as(u32, 8), Seen.cluster_z);
+    try std.testing.expect(Seen.pdl);
+    try std.testing.expectEqual(sharedBytes(.fp4, 16), Seen.smem);
 }
+
+test "V16.4 BM=128 symbols, SMEM, default-OFF invariance, and 65..128 weight-reuse dispatch" {
+    const t = std.testing;
+    try t.expect(!bm128EnabledFor(null));
+    try t.expect(!bm128EnabledFor("0"));
+    try t.expect(!bm128EnabledFor("false"));
+    try t.expect(bm128EnabledFor("1"));
+    try t.expect(bm128EnabledFor("true"));
+    try t.expect(bm128EnabledFor("ON"));
+
+    try t.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi2ELi128ELi64ELi2ELi4ELi4ELb0ELb0ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", bm128Symbol(.mxfp8, false, false, false));
+    try t.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi2ELi128ELi64ELi2ELi4ELi4ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", bm128Symbol(.mxfp8, true, false, true));
+    try t.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi2ELi128ELi64ELi2ELi4ELi4ELb0ELb0ELb1EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", bm128Symbol(.mxfp8, false, true, false));
+    try t.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi4ELi128ELi64ELi2ELi4ELi4ELb1ELb0ELb1EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", bm128Symbol(.bf16, false, true, true));
+    try t.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi0ELi128ELi64ELi2ELi4ELi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", bm128Symbol(.fp4, true, false, false));
+
+    // Tile<MODE, 128, 64, 2, 4, 4>::SMEM = 4 * align128(16384 + W + S)
+    try t.expectEqual(@as(u32, 74752), sharedBytes(.fp4, 128));
+    try t.expectEqual(@as(u32, 81920), sharedBytes(.fp8, 128));
+    try t.expectEqual(@as(u32, 82432), sharedBytes(.mxfp8, 128));
+    try t.expectEqual(@as(u32, 82944), sharedBytes(.fp8g, 128));
+    try t.expectEqual(@as(u32, 98304), sharedBytes(.bf16, 128));
+
+    const Trace = struct {
+        var calls: usize = 0;
+        var id: usize = 0;
+        var gx: u32 = 0;
+        var gz: u32 = 0;
+        var bx: u32 = 0;
+        var smem: u32 = 0;
+        var cluster_z: u32 = 0;
+        fn plain(f: abi.Function, grid_x: c_uint, _: c_uint, grid_z: c_uint, blk_x: c_uint, _: c_uint, _: c_uint, sm: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            calls += 1;
+            id = @intFromPtr(f.?);
+            gx = grid_x;
+            gz = grid_z;
+            bx = blk_x;
+            smem = sm;
+            cluster_z = 0;
+            return abi.success;
+        }
+        fn ex(c: *const abi.LaunchConfig, f: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            calls += 1;
+            id = @intFromPtr(f.?);
+            gx = c.grid_x;
+            gz = c.grid_z;
+            bx = c.block_x;
+            smem = c.shared_bytes;
+            cluster_z = 0;
+            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| {
+                if (at.id == .cluster_dimension) cluster_z = at.value.cluster_dim.z;
+            };
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuLaunchKernel = Trace.plain;
+    d.api.cuLaunchKernelEx = Trace.ex;
+    var lane: Lane = .{
+        .mod = undefined,
+        .fns = undefined,
+        .f32_fns = undefined,
+        .reduce = @splat(.{ .d = &d, .handle = @ptrFromInt(900) }),
+        .half = @splat(@splat(@splat(.{ .d = &d, .handle = @ptrFromInt(800) }))),
+        .half_below = 0,
+        .clusters = true,
+        .pdl = true,
+    };
+    for (&lane.fns, 0..) |*set, mi| for (set, 0..) |*f, i| {
+        f.* = .{ .d = &d, .handle = @ptrFromInt(100 + mi * 10 + i) };
+    };
+    for (&lane.f32_fns, 0..) |*set, mi| for (set, 0..) |*f, i| {
+        f.* = .{ .d = &d, .handle = @ptrFromInt(200 + mi * 10 + i) };
+    };
+    var bm128_set: Bm128Set = undefined;
+    for (&bm128_set, 0..) |*mset, mi| for (mset, 0..) |*oset, oi| for (oset, 0..) |*f, ci| {
+        f.* = .{ .d = &d, .handle = @ptrFromInt(5000 + mi * 100 + oi * 10 + ci) };
+    };
+    const s: Stream = .{ .d = &d, .handle = null };
+    // MXFP8 hc_up (8192x256, SK=1) and MXFP8 out_proj (2048x4096, SK=8)
+    const hc_up: Weight = .{ .mode = .mxfp8, .codes = 1, .scales = 2, .n = 8192, .k = 256, .npad = 8192 };
+    const out_proj: Weight = .{ .mode = .mxfp8, .codes = 1, .scales = 2, .n = 2048, .k = 4096, .npad = 2048 };
+
+    // Default OFF (bm128 == null): M=86 stays on BM=64 (rows_t=2, block=128).
+    Trace.calls = 0;
+    try lane.matmul(s, 0x1000, hc_up.k, 86, hc_up, 0x2000, 0);
+    try t.expectEqual(@as(usize, 1), Trace.calls);
+    try t.expectEqual(@as(usize, 124), Trace.id); // modeIndex(.mxfp8)=2, ti=2 (bm=64), plain=0
+    try t.expectEqual(@as(u32, 2 * 128), Trace.gx);
+    try t.expectEqual(@as(u32, 128), Trace.bx);
+    try t.expectEqual(sharedBytes(.mxfp8, 64), Trace.smem);
+
+    // Opt-in ON (bm128 != null): M <= 64 stays strictly on BM=16/32/64 (block=128, zero C1/C4/C8 change).
+    lane.bm128 = bm128_set;
+    for ([_]usize{ 1, 16, 32, 64 }) |m| {
+        Trace.calls = 0;
+        try lane.matmul(s, 0x1000, hc_up.k, m, hc_up, 0x2000, 0);
+        try t.expectEqual(@as(u32, 128), Trace.bx);
+        try t.expect(Trace.id < 5000);
+    }
+
+    // M in [65, 128]: single row tile (rows_t=1 -> 2x weight reuse), block=256, SMEM=82432.
+    for ([_]usize{ 65, 86, 91, 127, 128 }) |m| {
+        Trace.calls = 0;
+        try lane.matmul(s, 0x1000, hc_up.k, m, hc_up, 0x2000, 0);
+        try t.expectEqual(@as(usize, 1), Trace.calls);
+        try t.expectEqual(@as(usize, 5200), Trace.id); // mode=2 (mxfp8), out=0 (bf16), ci=0 (plain)
+        try t.expectEqual(@as(u32, 128), Trace.gx); // 1 * (8192 / 64)
+        try t.expectEqual(@as(u32, 256), Trace.bx);
+        try t.expectEqual(sharedBytes(.mxfp8, 128), Trace.smem);
+    }
+
+    // Clustered SK>1 (out_proj, M=91, F32): routes to ci=1 (cluster), cluster_z=8, block=256.
+    Trace.calls = 0;
+    try lane.matmulF32(s, 0x1000, out_proj.k, 91, out_proj, 0x2000, 0);
+    try t.expectEqual(@as(usize, 1), Trace.calls);
+    try t.expectEqual(@as(usize, 5211), Trace.id); // mode=2, out=1 (f32), ci=1 (cluster)
+    try t.expectEqual(@as(u32, 32), Trace.gx); // 1 * (2048 / 64)
+    try t.expectEqual(@as(u32, 8), Trace.gz);
+    try t.expectEqual(@as(u32, 8), Trace.cluster_z);
+    try t.expectEqual(@as(u32, 256), Trace.bx);
+
+    // Fused (m >= 256 or fuse_split_n): routes to ci=2 (fused), gz=1, cluster_z=0, block=256.
+    lane.fuse_split_n = 1;
+    Trace.calls = 0;
+    try lane.matmul(s, 0x1000, out_proj.k, 91, out_proj, 0x2000, 0);
+    try t.expectEqual(@as(usize, 5202), Trace.id); // mode=2, out=0 (bf16), ci=2 (fused)
+    try t.expectEqual(@as(u32, 32), Trace.gx);
+    try t.expectEqual(@as(u32, 1), Trace.gz);
+    try t.expectEqual(@as(u32, 0), Trace.cluster_z);
+    try t.expectEqual(@as(u32, 256), Trace.bx);
+
+    // V16.5 QMMF_2CTA (128x32, 2 CTAs/SM): default-OFF invariant, exact SMEM & symbols, 2x grid CTAs for M > 64.
+    try t.expect(!qmmf2CtaEnabledFor(null));
+    try t.expect(!qmmf2CtaEnabledFor("0"));
+    try t.expect(qmmf2CtaEnabledFor("1"));
+    try t.expect(qmmf2CtaEnabledFor("true"));
+    try t.expectEqual(@as(u32, 70144), sharedBytes2Cta(.fp4));
+    try t.expectEqual(@as(u32, 70144), sharedBytes2Cta(.rht4));
+    try t.expectEqual(@as(u32, 73728), sharedBytes2Cta(.fp8));
+    try t.expectEqual(@as(u32, 74240), sharedBytes2Cta(.mxfp8));
+    try t.expectEqual(@as(u32, 74240), sharedBytes2Cta(.fp8g));
+    try t.expectEqual(@as(u32, 81920), sharedBytes2Cta(.bf16));
+    try t.expectEqualStrings("tf_qmmf_128x32_mxfp8_f_bf16", bm128x32Symbol(.mxfp8, false, true, false));
+    try t.expectEqualStrings("tf_qmmf_128x32_bf16_p_f32", bm128x32Symbol(.bf16, false, false, true));
+
+    var bm128x32_set: Bm128Set = undefined;
+    for (&bm128x32_set, 0..) |*mset, mi| for (mset, 0..) |*oset, oi| for (oset, 0..) |*f, ci| {
+        f.* = .{ .d = &d, .handle = @ptrFromInt(7000 + mi * 100 + oi * 10 + ci) };
+    };
+    lane.bm128x32 = bm128x32_set;
+    // M <= 64 stays strictly off 128x32 (zero C1/C4/C8 impact).
+    for ([_]usize{ 1, 16, 32, 64 }) |m| {
+        Trace.calls = 0;
+        try lane.matmul(s, 0x1000, hc_up.k, m, hc_up, 0x2000, 0);
+        try t.expectEqual(@as(u32, 128), Trace.bx);
+        try t.expect(Trace.id < 5000);
+    }
+    // M in [65, 128]: takes 128x32 with 2x grid CTAs (2048/32 = 64 vs 32) and 74240 B SMEM.
+    Trace.calls = 0;
+    try lane.matmul(s, 0x1000, out_proj.k, 105, out_proj, 0x2000, 0);
+    try t.expectEqual(@as(usize, 7202), Trace.id); // mode=2 (mxfp8), out=0 (bf16), ci=2 (fused)
+    try t.expectEqual(@as(u32, 64), Trace.gx); // 1 * (2048 / 32) -> eliminates 40% SM wave-2 tail waste
+    try t.expectEqual(@as(u32, 1), Trace.gz);
+    try t.expectEqual(@as(u32, 256), Trace.bx);
+    try t.expectEqual(sharedBytes2Cta(.mxfp8), Trace.smem);
+}
+test { _ = @import("qmmf_many.zig"); _ = @import("qmmf_rht4.zig"); }

@@ -9,8 +9,10 @@ const Layer = @import("cuda_prompt_load.zig").Layer;
 
 const Mock = struct {
     var calls: usize = 0;
-    fn launch(_: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+    var f16_chain_calls: usize = 0;
+    fn launch(f: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
         calls += 1;
+        if (@intFromPtr(f) == 0x33) f16_chain_calls += 1;
         return 0;
     }
 };
@@ -105,4 +107,120 @@ test "lanes' DeltaNet steps: one launch a step when the round fits, nothing laun
     defer _ = env.unsetenv("TF_FLASHNEXT_GDN_LANES");
     const off = pass(&d, round(&d, &conv, &state, ls[0..2], 9, null), 0x400000);
     try expectOnce(&off, &lw, false, 0); // switched off
+}
+
+test "v13-f4 C64 compact FP16 GDN lanes route to RecoverSsm f16 chain and refuse FP32 legacy fallback or mixed formats" {
+    const gdn_rec = @import("cuda_gdn_recover.zig");
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Mock.launch;
+    var lw: Layer = undefined;
+    @memset(std.mem.asBytes(&lw), 0);
+    lw.heads = .full;
+    _ = env.unsetenv("TF_FLASHNEXT_GDN_LANES");
+
+    const f_front: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(0x11) };
+    const f_chain_f32: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(0x22) };
+    const f_chain_f16: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(0x33) };
+    const f_shift: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(0x44) };
+    const f_other: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(0x55) };
+
+    const rec: gdn_rec.RecoverSsm = .{
+        .mod = .{ .d = &d, .handle = @ptrFromInt(1) },
+        .chain = f_other,
+        .chain_f16 = f_chain_f16,
+        .lanes_front = f_front,
+        .lanes_chain = f_chain_f32,
+        .lanes_chain_f16 = f_chain_f16,
+        .lanes_keep_shift = f_shift,
+        .batch_u32_set = f_other,
+        .batch_copy_u4 = f_other,
+        .store_above = 64,
+    };
+    const RecKernels = struct {
+        lanes_keep: cuda.Function,
+        lanes_front: cuda.Function,
+        lanes_chain: cuda.Function,
+        lanes_shift: cuda.Function,
+        gdn_recover: ?gdn_rec.RecoverSsm = null,
+    };
+    const RecPass = struct {
+        lanes: []const parts.Lane,
+        s: Scratch,
+        k: RecKernels,
+        stream: cuda.Stream,
+        m: struct { collective: ?*const Collective = null } = .{},
+    };
+
+    var conv: [gdn_rec.max_lanes]cuda.DeviceBuffer = undefined;
+    var state: [gdn_rec.max_lanes]cuda.DeviceBuffer = undefined;
+    var ls: [gdn_rec.max_lanes]parts.Lane = undefined;
+    for (0..gdn_rec.max_lanes) |i| {
+        conv[i] = buf(&d, 0x100000 + i * 0x1000);
+        state[i] = buf(&d, 0x200000 + i * 0x1000);
+        ls[i] = .{
+            .seq = .{
+                .conv = conv[i .. i + 1],
+                .state = state[i .. i + 1],
+                .kc = &.{},
+                .vc = &.{},
+                .ikc = &.{},
+                .pooled = &.{},
+                .tail = buf(&d, 0),
+                .history = &history,
+                .cap = 4096,
+                .scores = 0,
+                .gdn_state_fmt = .f16,
+            },
+            .pos = 0,
+            .rows = 1,
+            .keep = null,
+        };
+    }
+
+    // 64 lanes in FP16 state format route cleanly to RecoverSsm (3 launches: lanesFront, lanesChainFmt(.f16), lanesKeepShift).
+    const p64: RecPass = .{
+        .lanes = ls[0..gdn_rec.max_lanes],
+        .s = .{ .proj = 0x400000 },
+        .k = .{ .lanes_keep = f_other, .lanes_front = f_other, .lanes_chain = f_other, .lanes_shift = f_other, .gdn_recover = rec },
+        .stream = .{ .d = &d, .handle = null },
+    };
+    Mock.calls = 0;
+    Mock.f16_chain_calls = 0;
+    try t.expect(try lanes.once(&p64, &lw, 0, 0));
+    try t.expectEqual(@as(usize, 3), Mock.calls);
+    try t.expectEqual(@as(usize, 1), Mock.f16_chain_calls);
+
+    // 2 lanes in FP16 with keeps != 0 (no state_out) still route to RecoverSsm, NEVER legacy FP32 fn_gdn_lanes_chain!
+    var keep: parts.Keep = .{};
+    keep.layers[0] = .{ .proj = 0x600000, .hist = 0x700000, .state_out = 0 };
+    ls[0].keep = &keep;
+    ls[1].keep = &keep;
+    const p2_keep: RecPass = .{
+        .lanes = ls[0..2],
+        .s = .{ .proj = 0x400000 },
+        .k = .{ .lanes_keep = f_other, .lanes_front = f_other, .lanes_chain = f_other, .lanes_shift = f_other, .gdn_recover = rec },
+        .stream = .{ .d = &d, .handle = null },
+    };
+    Mock.calls = 0;
+    Mock.f16_chain_calls = 0;
+    try t.expect(try lanes.once(&p2_keep, &lw, 0, 0));
+    try t.expectEqual(@as(usize, 3), Mock.calls);
+    try t.expectEqual(@as(usize, 1), Mock.f16_chain_calls);
+
+    // Without RecoverSsm, FP16 lanes MUST refuse legacy FP32 fn_gdn_lanes_* (return false, 0 launches).
+    const p2_norec: RecPass = .{
+        .lanes = ls[0..2],
+        .s = .{ .proj = 0x400000 },
+        .k = .{ .lanes_keep = f_other, .lanes_front = f_other, .lanes_chain = f_other, .lanes_shift = f_other, .gdn_recover = null },
+        .stream = .{ .d = &d, .handle = null },
+    };
+    Mock.calls = 0;
+    try t.expect(!(try lanes.once(&p2_norec, &lw, 0, 0)));
+    try t.expectEqual(@as(usize, 0), Mock.calls);
+
+    // Mixed state formats across lanes fail closed with error.UnexpectedTensor (0 launches).
+    ls[1].seq.gdn_state_fmt = .f32;
+    Mock.calls = 0;
+    try t.expectError(error.UnexpectedTensor, lanes.once(&p2_keep, &lw, 0, 0));
+    try t.expectEqual(@as(usize, 0), Mock.calls);
 }
