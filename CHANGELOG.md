@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace: refuse Git pathspec magic in selected workspace paths (#9214)
+
 - web: AMD GPU temperature reads the hotspot, not the edge sensor (#9207)
 
 - whatsapp: ingest text from disappearing-message chats (#9206)
