@@ -17,13 +17,19 @@ except ImportError:
     _np = None
 
 if __package__ in (None, ""):
+    from block_finetune import finetune_linear_scales  # type: ignore
     from bridge import CODEBOOK_MARKERS, QuantStats, QuantizedTensor  # type: ignore
     from budget import LayerSpec, plan_empirical_mixed_bpw, valid_bpw_for_codebook  # type: ignore
-    from quant_helpers import load_fisher_sensitivities  # type: ignore
+    from calibrate import _safe_cache_stem  # type: ignore
+    from quant_helpers import (  # type: ignore
+        absorb_bias_dc, compute_qep_target_weight, load_fisher_sensitivities,
+    )
 else:
+    from .block_finetune import finetune_linear_scales
     from .bridge import CODEBOOK_MARKERS, QuantStats, QuantizedTensor
     from .budget import LayerSpec, plan_empirical_mixed_bpw, valid_bpw_for_codebook
-    from .quant_helpers import load_fisher_sensitivities
+    from .calibrate import _safe_cache_stem
+    from .quant_helpers import absorb_bias_dc, compute_qep_target_weight, load_fisher_sensitivities
 
 
 def build_quantization_config(
@@ -218,6 +224,221 @@ def probe_and_plan_empirical(
     )
 
 
+def sibling_group_key(name: str, k: int) -> Optional[Tuple[str, str, int]]:
+    """Return a shared-input sibling group key (parent, kind, k) for 2D linear projections."""
+    if not name.endswith(".weight"):
+        return None
+    prefix = name[:-7]
+    if "." in prefix:
+        parent, proj = prefix.rsplit(".", 1)
+    else:
+        parent, proj = "", prefix
+    if proj in ("q_proj", "k_proj", "v_proj"):
+        return (parent, "qkv", int(k))
+    if proj in ("gate_proj", "up_proj"):
+        return (parent, "gate_up", int(k))
+    if proj in ("w1", "w3"):
+        return (parent, "w13", int(k))
+    return None
+
+
+def shared_group_candidates(parent: str, kind: str) -> Tuple[str, ...]:
+    """Return candidate shared-Hessian cache keys for a sibling projection group."""
+    tails: Tuple[str, ...]
+    if kind == "qkv":
+        tails = ("qkv_proj", "qkv")
+    elif kind == "gate_up":
+        tails = ("gate_up_proj", "gate_up")
+    elif kind == "w13":
+        tails = ("w13", "w1_w3")
+    else:
+        return ()
+    return tuple(f"{parent}.{t}" if parent else t for t in tails)
+
+
+def hessians_match(h0: Any, h1: Any) -> bool:
+    """Return True when two Hessian arrays have identical shape and matching entries."""
+    if _np is None or h0 is None or h1 is None:
+        return False
+    a0 = _np.asarray(h0)
+    a1 = _np.asarray(h1)
+    if a0.shape != a1.shape:
+        return False
+    return bool(_np.allclose(a0, a1, rtol=1e-5, atol=1e-6))
+
+
+def resolve_shared_hessian(
+    cache: Any,
+    parent: str,
+    kind: str,
+    prefixes: Sequence[str],
+    k: int,
+) -> Optional[Any]:
+    """Resolve one shared FP64 Hessian for a sibling group when all siblings share an identical H."""
+    if cache is None or _np is None or len(prefixes) < 2:
+        return None
+    loaded = [cache.load(pfx) for pfx in prefixes]
+    if all(item is not None for item in loaded):
+        if any(int(item[1]) != int(k) for item in loaded):
+            return None
+        h0 = loaded[0][0]
+        if all(hessians_match(h0, item[0]) for item in loaded[1:]):
+            return h0
+        return None
+    for cand in shared_group_candidates(parent, kind):
+        sh = cache.load(cand)
+        if sh is None or int(sh[1]) != int(k):
+            continue
+        if all(item is None or (int(item[1]) == int(k) and hessians_match(sh[0], item[0])) for item in loaded):
+            return sh[0]
+    return None
+
+
+def resolve_stacked_gate_up_hessian(
+    cache: Any,
+    tensor_name: str,
+    specs: Sequence[LayerSpec],
+) -> Optional[Any]:
+    """Resolve a shared input Hessian for a stacked MoE gate_up_proj tensor when available."""
+    if cache is None or _np is None or not specs:
+        return None
+    clean = tensor_name[:-7] if tensor_name.endswith(".weight") else tensor_name
+    if not clean.endswith(".gate_up_proj"):
+        return None
+    k = int(specs[0].k)
+    sh = cache.load(clean)
+    if sh is not None and int(sh[1]) == k:
+        return sh[0]
+    h0 = cache.load(specs[0].prefix)
+    if h0 is None or int(h0[1]) != k:
+        return None
+    # Verify per-expert entries do not provide distinct Hessians before sharing 0.gate_proj.
+    for check_idx in (1, 2):
+        if check_idx < len(specs):
+            ho = cache.load(specs[check_idx].prefix)
+            if ho is not None and (int(ho[1]) != k or not hessians_match(h0[0], ho[0])):
+                return None
+    return h0[0]
+
+
+def load_cache_aux_npy(
+    cache: Any,
+    prefix: str,
+    suffix: str,
+    fallback_prefixes: Sequence[str] = (),
+) -> Optional[Any]:
+    """Load an optional auxiliary .npy array (.dc.npy, .mx.npy, .x.npy) from a HessianCache."""
+    if cache is None or _np is None:
+        return None
+    method_map = {
+        ".dc.npy": "load_delta_c",
+        ".mx.npy": "load_mean_x",
+        ".x.npy": "load_activations",
+    }
+    names = (prefix, *fallback_prefixes)
+    mname = method_map.get(suffix)
+    if mname and callable(getattr(cache, mname, None)):
+        fn = getattr(cache, mname)
+        for name in names:
+            val = fn(name)
+            if val is not None:
+                return _np.asarray(val)
+    root = getattr(cache, "root", None)
+    if root is None:
+        return None
+    root_p = Path(root)
+    for name in names:
+        clean = name[:-7] if name.endswith(".weight") else name
+        for cand in (
+            root_p / f"{clean}{suffix}",
+            root_p / f"{clean.replace('/', '_')}{suffix}",
+            root_p / f"{_safe_cache_stem(clean)}{suffix}",
+        ):
+            if cand.is_file():
+                return _np.load(cand)
+    return None
+
+
+def apply_qep_weight(
+    w_arr: Any,
+    transpose_nk: bool,
+    hessian: Any,
+    cache: Any,
+    prefix: str,
+    qep_alpha: float,
+    qep_damp: float,
+    fallback_prefixes: Sequence[str] = (),
+) -> Any:
+    """Apply optional QEP/GPTAQ target-weight shift using cached delta_C when available."""
+    if qep_alpha <= 0.0 or _np is None or hessian is None or cache is None:
+        return w_arr
+    dc = load_cache_aux_npy(cache, prefix, ".dc.npy", fallback_prefixes)
+    if dc is None:
+        return w_arr
+    w_np = _np.ascontiguousarray(w_arr, dtype=_np.float32)
+    w_nk = w_np if transpose_nk else _np.ascontiguousarray(w_np.T, dtype=_np.float32)
+    k = int(w_nk.shape[1])
+    if dc.ndim != 2 or tuple(int(d) for d in dc.shape) != (k, k):
+        return w_arr
+    w_tgt_nk = compute_qep_target_weight(
+        w_nk, dc, _np.asarray(hessian), qep_alpha=qep_alpha, qep_damp=qep_damp
+    )
+    return w_tgt_nk if transpose_nk else _np.ascontiguousarray(w_tgt_nk.T, dtype=_np.float32)
+
+
+def postprocess_quantized_layer(
+    qt: QuantizedTensor,
+    w_orig_arr: Any,
+    transpose_nk: bool,
+    bias_orig_f32: Optional[Any],
+    mean_x: Optional[Any],
+    x_act: Optional[Any],
+    absorb_bias: bool,
+    finetune_scales: bool,
+    finetune_steps: int,
+) -> Tuple[Optional[Any], Dict[str, Any]]:
+    """Apply optional DC bias absorption and monotonic post-quant scale fine-tuning to qt."""
+    extra: Dict[str, Any] = {}
+    b_cur = bias_orig_f32.copy() if bias_orig_f32 is not None else None
+    if _np is None or qt.weight_q is None:
+        return b_cur, extra
+    w_orig_nk = _np.ascontiguousarray(w_orig_arr, dtype=_np.float32)
+    if not transpose_nk:
+        w_orig_nk = _np.ascontiguousarray(w_orig_nk.T, dtype=_np.float32)
+    w_hat_nk = _np.ascontiguousarray(qt.weight_q, dtype=_np.float32)
+    if not transpose_nk:
+        w_hat_nk = _np.ascontiguousarray(w_hat_nk.T, dtype=_np.float32)
+    n_orig, k_orig = int(w_orig_nk.shape[0]), int(w_orig_nk.shape[1])
+    if absorb_bias and b_cur is not None and mean_x is not None:
+        mx = _np.asarray(mean_x, dtype=_np.float32).reshape(-1)
+        if mx.shape == (k_orig,):
+            b_cur = absorb_bias_dc(b_cur, w_orig_nk, w_hat_nk, mx)
+            extra["bias_absorbed"] = True
+    if finetune_scales and finetune_steps > 0 and x_act is not None:
+        x = _np.ascontiguousarray(x_act, dtype=_np.float32)
+        if x.ndim >= 1 and int(x.shape[-1]) == k_orig and x.size > 0:
+            x2 = x.reshape(-1, k_orig)
+            y_target = x2 @ w_orig_nk.T
+            if bias_orig_f32 is not None:
+                y_target = y_target + bias_orig_f32[None, :]
+            suh_ft, svh_ft, b_ft, rep = finetune_linear_scales(
+                w_hat_nk, qt.suh, qt.svh, x2, y_target, bias=b_cur, steps=int(finetune_steps)
+            )
+            if rep.accepted:
+                qt.suh = suh_ft
+                qt.svh = svh_ft
+                qt.suh_bytes = _np.ascontiguousarray(suh_ft, dtype="<f2").tobytes()
+                qt.svh_bytes = _np.ascontiguousarray(svh_ft, dtype="<f2").tobytes()
+                if b_ft is not None:
+                    b_cur = b_ft
+                extra["finetuned"] = True
+                extra["finetune_mse_before"] = rep.mse_before
+                extra["finetune_mse_after"] = rep.mse_after
+            else:
+                extra["finetuned"] = False
+    return b_cur, extra
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for tools/exl3_quant/convert.py."""
     p = argparse.ArgumentParser(description="Convert a Hugging Face checkpoint to EXL3 using native Metal/CUDA.")
@@ -253,6 +474,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--per-group-g", action="store_true", help="Per-128-col-group Hessian-weighted g-scale search.")
     p.add_argument("--intra-tile-weights", action="store_true", help="Cholesky diagonal intra-tile row weighting.")
     p.add_argument("--block-actorder", action="store_true", help="Format-transparent 128-row Hadamard-block actorder.")
+    p.add_argument("--qep-alpha", type=float, default=0.0, help="QEP/GPTAQ error-cancelling weight shift alpha (default: 0.0).")
+    p.add_argument("--qep-damp", type=float, default=0.05, help="QEP/GPTAQ Hessian solve relative damping (default: 0.05).")
+    p.add_argument("--absorb-bias", action="store_true", help="Absorb quantization DC shift into bias using cached .mx.npy.")
+    p.add_argument("--finetune-scales", action="store_true", help="Post-quantization Adam scale refinement using cached .x.npy.")
+    p.add_argument("--finetune-steps", type=int, default=30, help="Adam steps for --finetune-scales (default: 30).")
     p.add_argument("--damp", type=float, default=0.01, help="Initial Hessian Cholesky relative damping.")
     p.add_argument("--seed", type=int, default=0, help="Deterministic sign-flip RNG seed (0 = engine default).")
     p.add_argument("--workspace-mib", type=int, default=512, help="Soft GPU workspace budget in MiB.")

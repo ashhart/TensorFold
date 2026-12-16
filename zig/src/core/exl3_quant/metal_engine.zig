@@ -1,4 +1,4 @@
-//! Metal GPU EXL3 quantizer engine: 2D FWHT, 65,536-state factored Viterbi, and block-LDL^T LDLQ.
+//! Metal GPU EXL3 quantizer engine: Metal 4 queues, 2D FWHT, exact/fast-SRAM Viterbi, NAX LDLQ, and suh/svh refit.
 const std = @import("std");
 const builtin = @import("builtin");
 const mtl = @import("metal");
@@ -34,15 +34,17 @@ pub fn finishCommandBuffer(cb: mtl.CommandBuffer) !void {
     try waitCommandBuffer(cb);
 }
 
-/// Stateful Metal EXL3 quantizer owning compiled pipelines, codebook LUT, and reusable DP workspace.
+/// Stateful Metal EXL3 quantizer owning compiled pipelines, codebook LUT, Metal 4 queue, and reusable workspace.
 pub const Quantizer = struct {
     device: mtl.Device,
     queue: mtl.Queue,
     pipes: metal_pipelines.Pipelines,
     lut_buf: mtl.Buffer,
+    wide_gpu: bool,
     cost_a_buf: ?mtl.Buffer = null,
     cost_b_buf: ?mtl.Buffer = null,
     pred_buf: ?mtl.Buffer = null,
+    sg_scratch_buf: ?mtl.Buffer = null,
     suh_buf: ?mtl.Buffer = null,
     svh_buf: ?mtl.Buffer = null,
     w_rot_buf: ?mtl.Buffer = null,
@@ -57,28 +59,36 @@ pub const Quantizer = struct {
     hw_buf: ?mtl.Buffer = null,
     row_weights_buf: ?mtl.Buffer = null,
     h_perm_buf: ?mtl.Buffer = null,
+    refit_stats_buf: ?mtl.Buffer = null,
+    ratios_buf: ?mtl.Buffer = null,
+    perm_u32_buf: ?mtl.Buffer = null,
+    g_scales_buf: ?mtl.Buffer = null,
+    suh_rhs_buf: ?mtl.Buffer = null,
+    gram_buf: ?mtl.Buffer = null,
     gsearch: mg.Workspace = .{},
     default_workspace_mib: u32,
 
-    /// Initializes the Metal device, command queue, shader pipelines, and L1-tiled codebook LUT buffer.
+    /// Initializes the Metal device, Metal 4 queue (with Metal 3 fallback), shader pipelines, and L1-tiled LUT buffer.
     pub fn init(_: std.mem.Allocator, workspace_mib: u32) !Quantizer {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const device = try mtl.Device.init();
         errdefer device.deinit();
-        const queue = try device.queue();
+        const queue = device.queue4() catch try device.queue();
         errdefer queue.deinit();
 
         var pipes = try metal_pipelines.Pipelines.init(device);
         errdefer pipes.deinit();
         const lut_buf = try metal_pipelines.buildFastLutBuffer(device);
         errdefer lut_buf.deinit();
+        const wide_gpu = device.tensorUnits() or device.maxWorkingSet() >= (48 << 30);
 
         return .{
             .device = device,
             .queue = queue,
             .pipes = pipes,
             .lut_buf = lut_buf,
+            .wide_gpu = wide_gpu,
             .default_workspace_mib = if (workspace_mib == 0) 512 else workspace_mib,
         };
     }
@@ -86,10 +96,12 @@ pub const Quantizer = struct {
     /// Releases all Metal pipelines, workspace buffers, queue, and device handles.
     pub fn deinit(self: *Quantizer) void {
         const bufs = [_]?mtl.Buffer{
-            self.cost_a_buf,      self.cost_b_buf,    self.pred_buf,     self.suh_buf,   self.svh_buf,
-            self.w_rot_buf,       self.w_hat_buf,     self.trellis_buf,  self.t_buf,     self.u_buf,
-            self.h_rot_buf,       self.h_rot_f32_buf, self.ldl_work_buf, self.h_f32_buf, self.hw_buf,
-            self.row_weights_buf, self.h_perm_buf,
+            self.cost_a_buf,      self.cost_b_buf,   self.pred_buf,        self.sg_scratch_buf,
+            self.suh_buf,         self.svh_buf,      self.w_rot_buf,       self.w_hat_buf,
+            self.trellis_buf,     self.t_buf,        self.u_buf,           self.h_rot_buf,
+            self.h_rot_f32_buf,   self.ldl_work_buf, self.h_f32_buf,       self.hw_buf,
+            self.row_weights_buf, self.h_perm_buf,   self.refit_stats_buf, self.ratios_buf,
+            self.perm_u32_buf,    self.g_scales_buf, self.suh_rhs_buf,     self.gram_buf,
         };
         for (bufs) |opt| if (opt) |b| b.deinit();
         self.gsearch.deinit();
@@ -101,33 +113,46 @@ pub const Quantizer = struct {
     }
 
     pub fn ensureBuf(self: *Quantizer, slot: *?mtl.Buffer, bytes: usize, opts: usize) !mtl.Buffer {
-        if (slot.*) |b| if (b.length() >= bytes) return b;
+        const alloc_bytes = @max(bytes, 256);
+        if (slot.*) |b| if (b.length() >= alloc_bytes) return b;
         if (slot.*) |b| b.deinit();
         slot.* = null;
-        const b = try self.device.buffer(bytes, opts);
+        const b = try self.device.buffer(alloc_bytes, opts);
         slot.* = b;
         return b;
     }
 
-    pub fn ensureWorkspace(self: *Quantizer, batch_tiles: usize, cost_elem_bytes: usize, q_stride_bytes: usize, fast_sram: bool) !void {
+    pub fn ensureWorkspace(self: *Quantizer, batch_tiles: usize, cost_elem_bytes: usize, q_stride_bytes: usize, no_dram_cost: bool) !void {
         const pred_bytes = try std.math.mul(usize, try std.math.mul(usize, batch_tiles, 256), q_stride_bytes);
-        if (!fast_sram) {
+        if (!no_dram_cost) {
             const cost_bytes = try std.math.mul(usize, batch_tiles, params.num_states * cost_elem_bytes);
             _ = try self.ensureBuf(&self.cost_a_buf, cost_bytes, mtl.ResourceOptions.private);
             _ = try self.ensureBuf(&self.cost_b_buf, cost_bytes, mtl.ResourceOptions.private);
         }
         _ = try self.ensureBuf(&self.pred_buf, pred_bytes, mtl.ResourceOptions.private);
+        const sg_bytes = try std.math.mul(usize, @max(batch_tiles, 64), 64 * @sizeOf(f32));
+        _ = try self.ensureBuf(&self.sg_scratch_buf, sg_bytes, mtl.ResourceOptions.private);
     }
 
     pub fn chooseTileBatch(self: *const Quantizer, total_tiles: usize, cost_elem_bytes: usize, q_stride_bytes: usize, opts: params.Options) usize {
         if (opts.tile_batch > 0) return @max(@as(usize, 1), @min(total_tiles, @as(usize, opts.tile_batch)));
         const mib: usize = if (opts.workspace_mib > 0) opts.workspace_mib else self.default_workspace_mib;
-        const no_dram_cost = opts.fast_sram or md.sramExactIndex(opts.width.halves) != null;
+        const no_dram_cost = opts.fast_sram or md.hasSramExact(opts.width.halves);
         const per_tile = (if (no_dram_cost) @as(usize, 0) else 2 * params.num_states * cost_elem_bytes) + 256 * q_stride_bytes;
         const max_batch = @max(@as(usize, 1), (@max(mib, 16) * 1024 * 1024) / per_tile);
         if (total_tiles <= max_batch) return total_tiles;
         const waves = (total_tiles + max_batch - 1) / max_batch;
         return (total_tiles + waves - 1) / waves;
+    }
+
+    /// Picks workspace tile capacity for pred_buf so fused multi-candidate g-search saturates wide GPUs within budget.
+    pub fn chooseWorkspaceTiles(self: *const Quantizer, batch: usize, q_stride_bytes: usize, opts: params.Options, no_dram_cost: bool) usize {
+        if (!no_dram_cost or opts.tile_batch > 0) return batch;
+        const mib: usize = if (opts.workspace_mib > 0) opts.workspace_mib else self.default_workspace_mib;
+        const half_budget = (@max(mib, 32) / 2) * 1024 * 1024;
+        const cap = half_budget / @max(256 * q_stride_bytes, 1);
+        const target: usize = if (self.wide_gpu) 512 else 256;
+        return @max(batch, @min(target, cap));
     }
 
     fn encodeFwhtRows(self: *const Quantizer, enc: mtl.ComputeEncoder, src: mtl.Buffer, dst: mtl.Buffer, scale_buf: mtl.Buffer, k: usize, n: usize, mode: u32) void {
@@ -139,11 +164,11 @@ pub const Quantizer = struct {
     }
 
     fn dispatchViterbi(self: *const Quantizer, enc: mtl.ComputeEncoder, w_in: mtl.Buffer, w_hat: mtl.Buffer, trellis: mtl.Buffer, args: md.ViterbiArgs, fast_sram: bool) void {
-        md.dispatchViterbi(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, null, enc, w_in, w_hat, trellis, args, fast_sram);
+        md.dispatchViterbi(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, self.sg_scratch_buf, null, enc, w_in, w_hat, trellis, args, fast_sram, self.wide_gpu);
     }
 
     fn encodeViterbiStrip(self: *const Quantizer, enc: mtl.ComputeEncoder, w_in: mtl.Buffer, w_hat: mtl.Buffer, trellis: mtl.Buffer, n: usize, strip_row: u32, hat_row: u32, tile_row_base: usize, batch: usize, width: params.Width, codebook: params.Codebook, q_stride: usize, write_deq: bool, fast_sram: bool) void {
-        md.encodeViterbiStrip(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, null, enc, w_in, w_hat, trellis, n, strip_row, hat_row, tile_row_base, batch, width, codebook, q_stride, write_deq, fast_sram);
+        md.encodeViterbiStrip(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, self.sg_scratch_buf, null, enc, w_in, w_hat, trellis, n, strip_row, hat_row, tile_row_base, batch, width, codebook, q_stride, write_deq, fast_sram, self.wide_gpu);
     }
 
     /// Runs GPU 2D 128-point normalized FWHT on a host [k, n] fp32 buffer (rows then cols).
@@ -191,8 +216,8 @@ pub const Quantizer = struct {
         const q_stride: usize = @as(usize, 1) << @intCast(16 - @as(u6, params.minStepBits(width)));
         const q_stride_bytes = q_stride >> @intCast(md.predPackShift(width));
         const cost_elem = md.costElemBytes(width);
-        const batch = self.chooseTileBatch(tiles_n, cost_elem, q_stride_bytes, .{});
-        try self.ensureWorkspace(batch, cost_elem, q_stride_bytes, false);
+        const batch = self.chooseTileBatch(tiles_n, cost_elem, q_stride_bytes, .{ .width = width, .codebook = codebook });
+        try self.ensureWorkspace(batch, cost_elem, q_stride_bytes, md.hasSramExact(width.halves));
 
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -293,6 +318,8 @@ pub const Quantizer = struct {
             defer gpa.free(h_diag);
             try scale_opt.applySuhSalience(gpa, sc.suh, k_orig, h_diag, opts.suh_alpha);
         };
+        const suh_orig_refine: ?[]f16 = if (opts.refine_pass and opts.refit_svh) try gpa.dupe(f16, sc.suh) else null;
+        defer if (suh_orig_refine) |s| gpa.free(s);
 
         const outer_pool = mtl.objc.Pool.push();
         defer outer_pool.pop();
@@ -301,7 +328,6 @@ pub const Quantizer = struct {
         const svh_buf = try self.ensureBuf(&self.svh_buf, n_pad * @sizeOf(f32), mtl.ResourceOptions.shared);
         for (svh_buf.slice(f32, n_pad), sc.svh) |*d, s| d.* = @floatCast(s);
         const w_rot_buf = try self.ensureBuf(&self.w_rot_buf, total * @sizeOf(f32), mtl.ResourceOptions.shared);
-        blas_metrics.memcpyF32Parallel(w_rot_buf.slice(f32, total), w_src);
 
         var h_pad_owned: ?[]f64 = null;
         defer if (h_pad_owned) |hp| gpa.free(hp);
@@ -315,6 +341,7 @@ pub const Quantizer = struct {
         defer if (perm_owned) |p| gpa.free(p);
         var row_diag_owned: ?[]f32 = null;
         defer if (row_diag_owned) |rd| gpa.free(rd);
+        var ldlq_drift: f32 = 1.0;
 
         const rw_slice: ?[]f32 = if (opts.intra_tile_weights and h_in != null) blk: {
             const rwb = try self.ensureBuf(&self.row_weights_buf, k_pad * @sizeOf(f32), mtl.ResourceOptions.shared);
@@ -342,22 +369,35 @@ pub const Quantizer = struct {
             const h_rot_f32 = try self.ensureBuf(&self.h_rot_f32_buf, kk * @sizeOf(f32), mtl.ResourceOptions.shared);
             const ub = try self.ensureBuf(&self.u_buf, kk * @sizeOf(f32), mtl.ResourceOptions.shared);
             u_buf_opt = ub;
-            const cmd = self.queue.commandBuffer();
-            const enc = cmd.compute(.serial);
-            self.encodeFwhtRows(enc, w_rot_buf, w_rot_buf, svh_buf, k_pad, n_pad, 2);
-            self.encodeFwhtCols(enc, w_rot_buf, w_rot_buf, suh_buf, k_pad, n_pad, 2);
-            self.encodeFwhtRows(enc, hf, h_rot_f32, suh_buf, k_pad, k_pad, 1);
-            self.encodeFwhtCols(enc, h_rot_f32, h_rot_f32, suh_buf, k_pad, k_pad, 1);
-            enc.end();
-            try finishCommandBuffer(cmd);
+
+            // CB1: GPU FWHT(H) overlapped with CPU upload of W into w_rot_buf.
+            const cmd_h = self.queue.commandBuffer();
+            const enc_h = cmd_h.compute(.serial);
+            self.encodeFwhtRows(enc_h, hf, h_rot_f32, suh_buf, k_pad, k_pad, 1);
+            self.encodeFwhtCols(enc_h, h_rot_f32, h_rot_f32, suh_buf, k_pad, k_pad, 1);
+            enc_h.end();
+            cmd_h.commit();
+            blas_metrics.memcpyF32Parallel(w_rot_buf.slice(f32, total), w_src);
+            try waitCommandBuffer(cmd_h);
             h_f32_ready = true;
+
+            // CB2: GPU FWHT(W) overlapped with CPU 16-row strip actorder + Cholesky + LDLQ drift.
+            const cmd_w = self.queue.commandBuffer();
+            const enc_w = cmd_w.compute(.serial);
+            self.encodeFwhtRows(enc_w, w_rot_buf, w_rot_buf, svh_buf, k_pad, n_pad, 2);
+            self.encodeFwhtCols(enc_w, w_rot_buf, w_rot_buf, suh_buf, k_pad, n_pad, 2);
+            enc_w.end();
+            cmd_w.commit();
+            var cmd_w_done = false;
+            errdefer if (!cmd_w_done) cmd_w.wait();
+
             var h_for_ldl = h_rot_f32.slice(f32, kk);
-            if (opts.block_actorder and k_pad > params.hadamard_dim) {
-                const p = try block_order.computeBlockPerm(gpa, null, h_for_ldl, k_pad);
+            if (opts.block_actorder and k_pad > params.tile_dim) {
+                const p = try block_order.computeStripPerm(gpa, null, h_for_ldl, k_pad);
                 if (block_order.isNonTrivialPerm(p)) {
                     perm_owned = p;
                     const hp = try self.ensureBuf(&self.h_perm_buf, kk * @sizeOf(f32), mtl.ResourceOptions.shared);
-                    block_order.permuteSymmetricBlocks(f32, h_for_ldl, hp.slice(f32, kk), p, k_pad);
+                    block_order.permuteSymmetricStrips(f32, h_for_ldl, hp.slice(f32, kk), p, k_pad);
                     h_for_ldl = hp.slice(f32, kk);
                 } else gpa.free(p);
             }
@@ -373,7 +413,22 @@ pub const Quantizer = struct {
                 const ldl_work_f64 = try self.ensureBuf(&self.ldl_work_buf, kk * @sizeOf(f64), mtl.ResourceOptions.shared);
                 ldl = try hessian.solveBlockLdlWithWorkAndWeights(gpa, h_rot_s, ldl_work_f64.slice(f64, kk), k_pad, opts.damp, ub.slice(f32, kk), rw_slice);
             }
+            if (!ldl.data_free) {
+                ldlq_drift = hessian_fast.computeLdlqDriftFactor(ub.slice(f32, kk), k_pad, opts.width);
+            }
+            cmd_w_done = true;
+            try waitCommandBuffer(cmd_w);
         } else {
+            blas_metrics.memcpyF32Parallel(w_rot_buf.slice(f32, total), w_src);
+            const cmd_w = self.queue.commandBuffer();
+            const enc_w = cmd_w.compute(.serial);
+            self.encodeFwhtRows(enc_w, w_rot_buf, w_rot_buf, svh_buf, k_pad, n_pad, 2);
+            self.encodeFwhtCols(enc_w, w_rot_buf, w_rot_buf, suh_buf, k_pad, n_pad, 2);
+            enc_w.end();
+            cmd_w.commit();
+            var cmd_w_done = false;
+            errdefer if (!cmd_w_done) cmd_w.wait();
+
             if (h_in) |hin| {
                 const h_f64_raw: []const f64 = switch (hin) {
                     .f64 => |s| s,
@@ -399,12 +454,12 @@ pub const Quantizer = struct {
                 u_buf_opt = ub;
                 var h_rot_slice = h_rot_buf.slice(f64, kk);
                 blas_metrics.rotateHessianParallel(h_pad_slice.?, sc.suh, k_pad, h_rot_slice);
-                if (opts.block_actorder and k_pad > params.hadamard_dim) {
-                    const p = try block_order.computeBlockPerm(gpa, h_rot_slice, null, k_pad);
+                if (opts.block_actorder and k_pad > params.tile_dim) {
+                    const p = try block_order.computeStripPerm(gpa, h_rot_slice, null, k_pad);
                     if (block_order.isNonTrivialPerm(p)) {
                         perm_owned = p;
                         const hp = try self.ensureBuf(&self.h_perm_buf, kk * @sizeOf(f64), mtl.ResourceOptions.shared);
-                        block_order.permuteSymmetricBlocks(f64, h_rot_slice, hp.slice(f64, kk), p, k_pad);
+                        block_order.permuteSymmetricStrips(f64, h_rot_slice, hp.slice(f64, kk), p, k_pad);
                         h_rot_slice = hp.slice(f64, kk);
                     } else gpa.free(p);
                 }
@@ -417,13 +472,12 @@ pub const Quantizer = struct {
                     const ldl_work_buf = try self.ensureBuf(&self.ldl_work_buf, kk * @sizeOf(f64), mtl.ResourceOptions.shared);
                     ldl = try hessian.solveBlockLdlWithWorkAndWeights(gpa, h_rot_slice, ldl_work_buf.slice(f64, kk), k_pad, opts.damp, ub.slice(f32, kk), rw_slice);
                 }
+                if (!ldl.data_free) {
+                    ldlq_drift = hessian_fast.computeLdlqDriftFactor(ub.slice(f32, kk), k_pad, opts.width);
+                }
             }
-            const cmd = self.queue.commandBuffer();
-            const enc = cmd.compute(.serial);
-            self.encodeFwhtRows(enc, w_rot_buf, w_rot_buf, svh_buf, k_pad, n_pad, 2);
-            self.encodeFwhtCols(enc, w_rot_buf, w_rot_buf, suh_buf, k_pad, n_pad, 2);
-            enc.end();
-            try finishCommandBuffer(cmd);
+            cmd_w_done = true;
+            try waitCommandBuffer(cmd_w);
         }
 
         const q_stride: usize = if (opts.fast_sram) 4096 else @as(usize, 1) << @intCast(16 - @as(u6, params.minStepBits(opts.width)));
@@ -435,8 +489,9 @@ pub const Quantizer = struct {
         const total_tiles = tiles_k * tiles_n;
         const ldlq_active = !ldl.data_free;
         const batch = self.chooseTileBatch(if (ldlq_active) tiles_n else total_tiles, cost_elem, q_stride_bytes, opts);
-        const no_dram_cost = opts.fast_sram or md.sramExactIndex(opts.width.halves) != null;
-        try self.ensureWorkspace(batch, cost_elem, q_stride_bytes, no_dram_cost);
+        const no_dram_cost = opts.fast_sram or md.hasSramExact(opts.width.halves);
+        const ws_tiles = self.chooseWorkspaceTiles(batch, q_stride_bytes, opts, no_dram_cost);
+        try self.ensureWorkspace(ws_tiles, cost_elem, q_stride_bytes, no_dram_cost);
 
         const w_hat_buf = try self.ensureBuf(&self.w_hat_buf, total * @sizeOf(f32), mtl.ResourceOptions.shared);
         const trellis_len = total_tiles * opts.width.tileWords();
@@ -468,7 +523,10 @@ pub const Quantizer = struct {
             .q_stride = q_stride,
             .batch = batch,
             .ldlq_active = ldlq_active,
+            .ldlq_drift = ldlq_drift,
             .use_gpu_refit = use_gpu_refit,
+            .allow_suh_refit = true,
+            .need_w_hat = w_hat_out != null,
             .h_pad_slice = h_pad_slice,
             .opts = opts,
         };
@@ -476,7 +534,7 @@ pub const Quantizer = struct {
         errdefer gpa.free(trellis);
         var metrics = try mp.runQuantPass(self, gpa, pctx, trellis);
 
-        // Optional monotonic 2nd pass: re-rotate W with refitted svh, re-run LDLQ reusing U, keep lower proxy_err.
+        // Optional monotonic 2nd pass: re-rotate W with original suh (matching U) + refitted svh, keep lower proxy_err.
         if (opts.refine_pass and opts.refit_svh and metrics.proxy_err > 1.0e-12) {
             const suh_best = try gpa.dupe(f16, sc.suh);
             defer gpa.free(suh_best);
@@ -488,6 +546,7 @@ pub const Quantizer = struct {
             defer if (hat_best) |hb| gpa.free(hb);
             if (w_hat_out != null) hat_best = try gpa.dupe(f32, w_hat_buf.slice(f32, total));
 
+            @memcpy(sc.suh, suh_orig_refine.?);
             for (suh_buf.slice(f32, k_pad), sc.suh) |*d, s| d.* = @floatCast(s);
             for (svh_buf.slice(f32, n_pad), sc.svh) |*d, s| d.* = @floatCast(s);
             blas_metrics.memcpyF32Parallel(w_rot_buf.slice(f32, total), w_src);

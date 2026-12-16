@@ -407,3 +407,123 @@ test "C-ABI v3 exports validate struct_size and execute layer, prepared, batch, 
     try std.testing.expect(proxies[2] < proxies[1] and proxies[1] < proxies[0]);
     try std.testing.expect(snrs[2] > snrs[1] and snrs[1] > snrs[0]);
 }
+
+test "exact TG-SRAM 2.0/2.5/3.5 bpw, closed-form suh refit, and batched MoE exact + refine_pass" {
+    const gpa = std.testing.allocator;
+    var q = try engine.Quantizer.init(gpa, 512);
+    defer q.deinit();
+
+    const k: usize = 512;
+    const n: usize = 256;
+    const h32 = try makeBlockHeteroHessianF32(gpa, k, 0xE5A7_2026);
+    defer gpa.free(h32);
+    const w = try gpa.alloc(f32, k * n);
+    defer gpa.free(w);
+    const w_hat = try gpa.alloc(f32, k * n);
+    defer gpa.free(w_hat);
+    var prng = std.Random.DefaultPrng.init(0xE5A7_1234);
+    for (w) |*v| v.* = @floatCast(prng.random().floatNorm(f64) * 0.04);
+
+    // Exact TG-SRAM 2.0, 2.5, 3.5 bpw (k2/h5 with sg_scratch + h7) with 16-row strip actorder + closed-form suh refit.
+    var prev_snr: f64 = -100.0;
+    for ([_]u16{ 4, 5, 7 }) |halves| {
+        const opts_ex: params.Options = .{
+            .width = .{ .halves = halves },
+            .codebook = .mul1,
+            .fast_sram = false,
+            .per_group_g = true,
+            .intra_tile_weights = true,
+            .block_actorder = true,
+            .seed = 31,
+        };
+        var ex = try q.quantizeLayerWithDeqF32(gpa, w, k, n, h32, opts_ex, w_hat);
+        defer ex.deinit(gpa);
+        try std.testing.expect(!ex.stats.data_free);
+        try std.testing.expect(std.math.isFinite(ex.stats.proxy_err));
+        try std.testing.expect(try maxDeqDiff(gpa, ex, w_hat) < 1e-4);
+        try std.testing.expect(ex.stats.snr_db > prev_snr + 2.0);
+        prev_snr = ex.stats.snr_db;
+
+        // Exact SRAM must beat beam fast_sram at 2.0/2.5/3.5 bpw.
+        var opts_bm = opts_ex;
+        opts_bm.fast_sram = true;
+        var bm = try q.quantizeLayerWithDeqF32(gpa, w, k, n, h32, opts_bm, null);
+        defer bm.deinit(gpa);
+        try std.testing.expect(ex.stats.snr_db > bm.stats.snr_db);
+    }
+
+    // Verify all 3 codebooks on exact SRAM k2 (2.0 bpw).
+    for ([_]params.Codebook{ .inst3, .mcg, .mul1 }) |cb| {
+        var layer = try q.quantizeLayerWithDeq(gpa, w, k, n, null, .{ .width = .{ .halves = 4 }, .codebook = cb, .fast_sram = false, .seed = 7 }, w_hat);
+        defer layer.deinit(gpa);
+        try std.testing.expect(try maxDeqDiff(gpa, layer, w_hat) < 1e-4);
+        try std.testing.expect(layer.stats.snr_db > 7.5);
+    }
+
+    // Concurrent MoE batch on exact 3.5 bpw + batched monotonic refine_pass.
+    const n_exp: usize = 3;
+    var w_bufs: [n_exp][]f32 = undefined;
+    var h_bufs: [n_exp][]f32 = undefined;
+    var wh_bufs: [n_exp][]f32 = undefined;
+    var ws_arr: [n_exp][]const f32 = undefined;
+    var hs_arr: [n_exp][]const f32 = undefined;
+    var wh_arr: [n_exp]?[]f32 = undefined;
+    for (0..n_exp) |e| {
+        w_bufs[e] = try gpa.alloc(f32, k * n);
+        h_bufs[e] = try makeBlockHeteroHessianF32(gpa, k, 0xBA7E_0000 + e);
+        wh_bufs[e] = try gpa.alloc(f32, k * n);
+        for (w_bufs[e]) |*v| v.* = @floatCast(prng.random().floatNorm(f64) * 0.04);
+        ws_arr[e] = w_bufs[e];
+        hs_arr[e] = h_bufs[e];
+        wh_arr[e] = wh_bufs[e];
+    }
+    defer for (0..n_exp) |e| {
+        gpa.free(w_bufs[e]);
+        gpa.free(h_bufs[e]);
+        gpa.free(wh_bufs[e]);
+    };
+
+    const b_opts: params.Options = .{
+        .width = .{ .halves = 7 },
+        .codebook = .mul1,
+        .fast_sram = false,
+        .per_group_g = true,
+        .intra_tile_weights = true,
+        .block_actorder = true,
+        .seed = 19,
+    };
+    const b_single = try metal_batch.quantizeBatchWithHessians(&q, gpa, &ws_arr, &hs_arr, k, n, b_opts, &wh_arr);
+    defer {
+        for (b_single) |*b| b.deinit(gpa);
+        gpa.free(b_single);
+    }
+    for (b_single, 0..) |b, e| {
+        try std.testing.expect(!b.stats.data_free);
+        try std.testing.expect(try maxDeqDiff(gpa, b, wh_bufs[e]) < 1e-4);
+    }
+
+    var b_ref_opts = b_opts;
+    b_ref_opts.refine_pass = true;
+    const b_ref = try metal_batch.quantizeBatchWithHessians(&q, gpa, &ws_arr, &hs_arr, k, n, b_ref_opts, &wh_arr);
+    defer {
+        for (b_ref) |*b| b.deinit(gpa);
+        gpa.free(b_ref);
+    }
+    for (b_ref, b_single, 0..) |br, bs, e| {
+        try std.testing.expect(br.stats.proxy_err <= bs.stats.proxy_err + 1e-9);
+        try std.testing.expect(try maxDeqDiff(gpa, br, wh_bufs[e]) < 1e-4);
+    }
+
+    // PreparedHessian batch preserves identical suh across all siblings.
+    var prep = try metal_prepared.prepareHessian(&q, gpa, null, h32, k, w_bufs[0], n, b_opts);
+    defer prep.deinit(gpa);
+    const b_prep = try metal_batch.quantizeBatchWithPrepared(&q, gpa, &prep, &ws_arr, n, b_opts, &wh_arr);
+    defer {
+        for (b_prep) |*b| b.deinit(gpa);
+        gpa.free(b_prep);
+    }
+    for (b_prep, 0..) |bp, e| {
+        try std.testing.expectEqualSlices(f16, prep.suh, bp.suh);
+        try std.testing.expect(try maxDeqDiff(gpa, bp, wh_bufs[e]) < 1e-4);
+    }
+}
