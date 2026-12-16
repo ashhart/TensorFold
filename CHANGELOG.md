@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Validated original MoE projection dimensions across TFQ shards in the Vulkan engine.
+
 - Normalized split CRLF delimiters across chunk boundaries in remote SSE parsing.
 
 - Included shard content digests in Vulkan engine drafter cache fingerprints.
