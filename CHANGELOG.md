@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- threads: reverting a turn starts a fresh engine session (#8926)
+
 - incidents: a failed or cancelled mitigation can be run again (#8925)
 
 - missions: an archive waits for a mission a pause already aborted (#8924)
