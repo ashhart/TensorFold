@@ -43,6 +43,8 @@ def hardware_named(pckg: dict[str, Any]) -> bool:
 
 
 def _int(value: Any) -> int | None:
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError, OverflowError):
