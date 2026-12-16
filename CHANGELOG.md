@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: guard quality_receipt math against overflow, NaN, and
+
 - electron: read empty XLSX cells as empty
 
 - electron: keep iMessage email handles distinct in the contact
