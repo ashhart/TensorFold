@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: decode percent escapes and localhost in file:// image URIs.
+
 - mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
 
 - **Qwen4 barrier-free HC & in-frame MTP foundation (`qwen4-godmode` slice):** Adds modular `<=600L` barrier-free HC encoder and in-frame MTP helpers with `test-qwen4-inframe-mtp-host` coverage and zero default serving changes.
