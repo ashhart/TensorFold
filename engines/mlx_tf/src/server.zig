@@ -40,6 +40,8 @@ const AF_INET: c_int = 2;
 const SOCK_STREAM: c_int = 1;
 const SOL_SOCKET: c_int = 0xffff;
 const SO_REUSEADDR: c_int = 0x0004;
+const SO_SNDTIMEO: c_int = 0x1005;
+const SO_RCVTIMEO: c_int = 0x1006;
 const SO_NOSIGPIPE: c_int = 0x1022;
 const IPPROTO_TCP: c_int = 6;
 const TCP_NODELAY: c_int = 1;
@@ -236,6 +238,10 @@ pub const ServerEngine = struct {
             if (client_fd < 0) continue;
             _ = setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &one, @sizeOf(c_int));
             _ = setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &one, @sizeOf(c_int));
+            const rcv_tv: std.c.timeval = .{ .sec = 5, .usec = 0 };
+            const snd_tv: std.c.timeval = .{ .sec = 30, .usec = 0 };
+            _ = setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_tv, @sizeOf(std.c.timeval));
+            _ = setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &snd_tv, @sizeOf(std.c.timeval));
             self.handleClient(client_fd) catch |err| {
                 std.debug.print("HTTP request error: {}\n", .{err});
                 if (err == error.OutOfMemory or err == error.BufferAllocFailed or err == error.StreamMemoryBudgetExceeded) {
@@ -254,22 +260,46 @@ pub const ServerEngine = struct {
 
         const FdReader = struct {
             fd: c_int,
-            pub fn readSome(r: @This(), dst: []u8) usize {
+            timed_out: bool = false,
+            pub fn readSome(r: *@This(), dst: []u8) usize {
                 const n = read(r.fd, dst.ptr, dst.len);
-                return if (n <= 0) 0 else @intCast(n);
+                if (n < 0) {
+                    if (std.posix.errno(n) == .AGAIN) r.timed_out = true;
+                    return 0;
+                }
+                return if (n == 0) 0 else @intCast(n);
+            }
+        };
+        const Clock = struct {
+            fn now(_: void) f64 {
+                return nowMs();
             }
         };
 
-        const framed = (http_frame.readRequestWith(self.a, FdReader{ .fd = fd }, &req_buf, http_frame.max_request_bytes) catch |err| {
+        var reader: FdReader = .{ .fd = fd };
+        const framed = (http_frame.readRequestWithDeadline(
+            self.a,
+            &reader,
+            &req_buf,
+            http_frame.max_request_bytes,
+            http_frame.request_timeout_ms,
+            {},
+            Clock.now,
+        ) catch |err| {
             switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.PayloadTooLarge => sendError(fd, 413, "payload_too_large", "request body exceeds 16 MiB limit"),
                 error.RequestTooLarge => sendError(fd, 413, "payload_too_large", "request exceeds 16 MiB limit"),
+                error.RequestTimeout => sendError(fd, 400, "request_timeout", "HTTP request timed out"),
                 error.UnsupportedTransferEncoding => sendError(fd, 400, "invalid_request_error", "Transfer-Encoding is not supported"),
                 else => sendError(fd, 400, "invalid_request_error", "malformed HTTP request head"),
             }
             return;
         }) orelse return;
+        if (reader.timed_out) {
+            sendError(fd, 400, "request_timeout", "HTTP request timed out");
+            return;
+        }
 
         const body = framed.body(req_buf.items);
         const method = framed.method(req_buf.items);
