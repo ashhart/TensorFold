@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_burst_client: guard SSE/HTTP JSON depth, endpoints, uint32 tokens, and usage types
+
 
 
 - bench: validate tokenization metadata before building prompts
