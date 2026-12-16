@@ -85,11 +85,12 @@ export function settleThreadExecution(pending: Promise<void>, input: ThreadSettl
           for (const audit of routed.audit) await auditModelRoute(thread, audit, routed.signal)
         }
         if (thread.runRecovery?.runId === runId && thread.runRecovery.retry === 'safe' && routed.signal && routed.route.selected && routed.route.selectedAccountId !== activeRoute.providerAccountId && !controller.signal.aborted) {
-          markRouteErrorRecovered(thread, err, runId, `Recovered provider limit on ${modelRouteAccountLabel(latestBaseProvider, activeRoute.providerAccountId)} for ${activeRoute.model}; retrying on ${modelRouteAccountLabel(latestBaseProvider, routed.route.selectedAccountId)}.`)
           const exhaustedAccountId = activeRoute.providerAccountId
           providerAccountId = routed.route.selectedAccountId
           provider = await runtimeProviderWithFreshModels(latestBaseProvider, providerAccountId)
           await assertProviderEndpointResolved(provider)
+          // The error stays an error until the failover route is ready, so a failed setup still settles as failed
+          markRouteErrorRecovered(thread, err, runId, `Recovered provider limit on ${modelRouteAccountLabel(latestBaseProvider, exhaustedAccountId)} for ${activeRoute.model}; retrying on ${modelRouteAccountLabel(latestBaseProvider, providerAccountId)}.`)
           activeRoute = { provider, providerAccountId, model: activeRoute.model }
           thread.providerId = latestBaseProvider.id
           thread.providerAccountId = providerAccountId
