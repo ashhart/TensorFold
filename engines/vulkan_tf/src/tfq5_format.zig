@@ -353,7 +353,7 @@ pub fn validateRowblkMeta(
     out_word_offs: ?[]u64,
 ) Error!void {
     if (nbr == 0 or nbc == 0) return error.Tfq5BadRowblkMeta;
-    const need: usize = @intCast(rowblkMetaBytes(nbr));
+    const need = std.math.cast(usize, rowblkMetaBytes(nbr)) orelse return error.Tfq5BadRowblkMeta;
     if (buf.len < need) return error.Tfq5BadRowblkMeta;
     const pad: usize = @intCast(rowblkMetaPadBytes(nbr));
     const offs_off: usize = @as(usize, nbr) + pad;
@@ -364,7 +364,6 @@ pub fn validateRowblkMeta(
     if (o0 != 0) return error.Tfq5BadRowblkMeta;
     if (out_word_offs) |ow| {
         if (ow.len < @as(usize, nbr) + 1) return error.Tfq5BadRowblkMeta;
-        ow[0] = 0;
     }
     if (out_rates) |orates| {
         if (orates.len < nbr) return error.Tfq5BadRowblkMeta;
@@ -381,10 +380,16 @@ pub fn validateRowblkMeta(
         if (step == 0 or cur > std.math.maxInt(u64) - step) return error.Tfq5BadRowblkMeta;
         cur += step;
         if (o_next != cur) return error.Tfq5BadRowblkMeta;
-        if (out_rates) |orates| orates[br] = r;
-        if (out_word_offs) |ow| ow[br + 1] = o_next;
     }
     if (cur != expected_word_count) return error.Tfq5BadRowblkMeta;
+
+    if (out_rates) |orates| @memcpy(orates[0..nbr], buf[0..nbr]);
+    if (out_word_offs) |ow| {
+        ow[0] = 0;
+        for (0..nbr) |br| {
+            ow[br + 1] = std.mem.readInt(u64, buf[offs_off + (br + 1) * 8 ..][0..8], .little);
+        }
+    }
 }
 
 test "FX121 row-block metadata errors preserve destination bytes" {
@@ -434,4 +439,37 @@ test "FX121 row-block empty geometry and short output refuse without writes" {
     try std.testing.expectError(error.Tfq5BadRowblkMeta, writeRowblkMeta(&rates, 0, &dst));
     try std.testing.expectError(error.Tfq5BadRowblkMeta, writeRowblkMeta(&rates, 4, dst[0..39]));
     try std.testing.expect(std.mem.allEqual(u8, &dst, 0xa5));
+}
+
+test "validateRowblkMeta preserves caller output slices on every failure path" {
+    const rates = [_]u8{ 3, 6, 8 };
+    const nbc: u32 = 4;
+    var buf: [40]u8 = @splat(0);
+    const total = try writeRowblkMeta(&rates, nbc, &buf);
+
+    // Short out_rates must not clobber out_word_offs[0].
+    var short_rates = [_]u8{ 0xaa, 0xaa };
+    var offs = [_]u64{ 0xdead, 0xdead, 0xdead, 0xdead };
+    try std.testing.expectError(error.Tfq5BadRowblkMeta, validateRowblkMeta(&buf, 3, nbc, total, &short_rates, &offs));
+    try std.testing.expect(std.mem.allEqual(u8, &short_rates, 0xaa));
+    try std.testing.expect(std.mem.allEqual(u64, &offs, 0xdead));
+
+    // Late invalid rate must leave both output slices untouched.
+    var bad_rate_buf = buf;
+    bad_rate_buf[2] = 99;
+    var out_rates = [_]u8{ 0xaa, 0xaa, 0xaa };
+    try std.testing.expectError(error.Tfq5BadRate, validateRowblkMeta(&bad_rate_buf, 3, nbc, total, &out_rates, &offs));
+    try std.testing.expect(std.mem.allEqual(u8, &out_rates, 0xaa));
+    try std.testing.expect(std.mem.allEqual(u64, &offs, 0xdead));
+
+    // Mismatched expected_word_count must also leave both output slices untouched.
+    try std.testing.expectError(error.Tfq5BadRowblkMeta, validateRowblkMeta(&buf, 3, nbc, total + 1, &out_rates, &offs));
+    try std.testing.expect(std.mem.allEqual(u8, &out_rates, 0xaa));
+    try std.testing.expect(std.mem.allEqual(u64, &offs, 0xdead));
+
+    // Valid metadata publishes exact rates and cumulative word offsets.
+    try validateRowblkMeta(&buf, 3, nbc, total, &out_rates, &offs);
+    try std.testing.expectEqualSlices(u8, &rates, &out_rates);
+    try std.testing.expectEqual(@as(u64, 0), offs[0]);
+    try std.testing.expectEqual(total, offs[3]);
 }
