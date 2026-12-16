@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop SSH workspace key normalization to handle trailing slashes consistently.
+
 - Fixed desktop cluster-node systemd unit generation to quote WorkingDirectory paths safely.
 
 - Fixed desktop memory source validation to accept safe filenames containing double dots.
