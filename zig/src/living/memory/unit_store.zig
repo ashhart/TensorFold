@@ -86,6 +86,8 @@ pub fn loadUnitFromObject(gpa: Allocator, lf: *const store.LoadedFile, arch: Arc
     const o = item.object;
     const uid = try field(u32, o, "uid", null);
     const pid = try field(u32, o, "pid", null);
+    // the server hands out the id after the largest parent id, so the last one is never a parent
+    if (pid == std.math.maxInt(u32)) return error.BadLivingWeights;
     const n_tok = try field(u32, o, "tok", null);
     const n_lex = try field(usize, o, "nl", null);
     const n_body_lex = try field(usize, o, "nbl", n_lex);
