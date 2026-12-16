@@ -10,7 +10,8 @@ export function googleResourceId(value: unknown, label = 'resource ID'): string 
 }
 export function googlePage(limit = 20, pageToken?: string): { maxResults: string; pageToken?: string } {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error('Choose between 1 and 50 results.')
-  if (pageToken !== undefined) boundedString(pageToken, 'page token', 2048)
+  // An empty token is the first page, as the return below treats it; the tool schema lets a model send one.
+  if (pageToken !== undefined && pageToken !== '') boundedString(pageToken, 'page token', 2048)
   return { maxResults: String(limit), ...(pageToken ? { pageToken } : {}) }
 }
 export function validEmail(value: unknown): string {
