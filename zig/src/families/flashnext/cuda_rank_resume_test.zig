@@ -137,6 +137,8 @@ pub fn NS(comptime S: geom.Shape) type {
             s.collective.failed = false;
             s.collective.round_graph = null;
             s.collective.roce = null;
+            s.collective.world = 2;
+            s.collective.extra_count = 0;
             s.collective.comm = @ptrFromInt(rank + 1);
             s.collective.link = s.link;
             s.collective.timeout_ms = 1000;

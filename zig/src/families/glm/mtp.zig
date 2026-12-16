@@ -5,6 +5,7 @@ const Pass = @import("pass.zig").Pass;
 const fwd = @import("forward.zig");
 const wts = @import("weights.zig");
 const kernels = @import("kernels.zig");
+const mtp32 = @import("mtp32.zig");
 const Ref = wts.Ref;
 
 fn add(x: *const fwd.Ctx, e: mtl.ComputeEncoder, a: Ref, b: Ref, out: Ref, n: u32) void {
@@ -20,7 +21,7 @@ fn add(x: *const fwd.Ctx, e: mtl.ComputeEncoder, a: Ref, b: Ref, out: Ref, n: u3
 pub fn run(x: *fwd.Ctx, pass: *Pass, h: Ref, next: Ref, rows: u32, pos: u32, picks: ?Ref) void {
     layer(x, pass, h, next, rows, pos);
     const out = picks orelse return; // the rows absorbed into the head's cache only, no draft
-    drafts(x, pass, x.sc.m_x.at(@as(usize, rows - 1) * x.c.hidden * 2), 1, out);
+    drafts(x, pass, x.sc.m_x.at(@as(usize, rows - 1) * x.c.hidden * x.c.actBytes()), 1, out);
 }
 
 /// The head's block over `rows` rows of h and their next tokens (positions pos.., or each segment's): m_x, pre-norm.
@@ -31,6 +32,7 @@ pub fn layer(x: *fwd.Ctx, pass: *Pass, h: Ref, next: Ref, rows: u32, pos: u32) v
 
 /// The rows' entries in the head's cache: embed, norms and eh_proj into m_x, its norm into m_xn, then the key writes.
 pub fn absorb(x: *fwd.Ctx, e: mtl.ComputeEncoder, h: Ref, next: Ref, rows: u32, pos: u32) void {
+    if (x.c.isF32()) return mtp32.absorb(x, e, h, next, rows, pos);
     const c = x.c;
     const sc = x.sc;
     const D = c.hidden;
@@ -53,6 +55,7 @@ pub fn absorb(x: *fwd.Ctx, e: mtl.ComputeEncoder, h: Ref, next: Ref, rows: u32, 
 
 /// The rest of the block for absorbed rows (`res`: m_x's, `normed`: m_xn's; `gathered`: their x_proj again): m_x.
 pub fn finish(x: *fwd.Ctx, pass: *Pass, res: Ref, normed: Ref, rows: u32, pos: u32, gathered: bool) void {
+    if (x.c.isF32()) return mtp32.finish(x, pass, res, normed, rows, pos, gathered);
     const c = x.c;
     const sc = x.sc;
     const D = c.hidden;
@@ -74,6 +77,7 @@ pub fn finish(x: *fwd.Ctx, pass: *Pass, res: Ref, normed: Ref, rows: u32, pos: u
 
 /// Drafts use shared_head.head when stored, else lm_head, with each row's draft_draws over the draft vocabulary.
 pub fn drafts(x: *const fwd.Ctx, pass: *Pass, out: Ref, rows: u32, picks: Ref) void {
+    if (x.c.isF32()) return mtp32.drafts(x, pass, out, rows, picks);
     const c = x.c;
     const D = c.hidden;
     fwd.rms(x, pass.enc, out, x.w.mtp.?.norm, x.sc.m_hn, rows, D, D, D, c.eps);

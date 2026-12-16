@@ -52,6 +52,7 @@ Set `VULKAN_TF_INK2_PREFILL_CHUNK` to `4096` or `8192` to benchmark larger chunk
 The default is `2048`.
 On devices with BF16 cooperative matrices (`VK_KHR_shader_bfloat16`), `VULKAN_TF_NATIVE_BF16=1` sends BF16 projections and BF16 drafter heads through the native BF16 GEMM.
 Unset, blank or any other value keeps the FP16-emulated BF16 GEMM and its output bytes.
+`VULKAN_TF_GDN_CHUNK_SCAN=1` runs the Gated DeltaNet prefill recurrence over 16-row prefetched chunks with the default scan's per-row arithmetic; any other value keeps the default scan.
 
 Before an Inkling 2 load allocates anything, its weights, prefill scratch and KV are counted against the device-local heap less `VULKAN_TF_VRAM_RESERVE_MIB` (default `1024`, `0` for none), and a load that does not fit is refused.
 A chat request's `thinking_budget` (tokens, above 0) caps an Inkling 2 reply's thinking: past it, the next tokens close the thought and the answer follows; the DSpark drafter path ignores it and logs so.

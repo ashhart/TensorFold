@@ -196,3 +196,26 @@ test "fixed_draft_block prices full block head cost in lone roundCost" {
     try rule.observeCost(1, 29.0, false, null);
     try std.testing.expectApproxEqAbs(@as(f64, 37.0), (try rule.roundCost(7, null)).?, 1e-9);
 }
+
+test "a fixed block with timed holds charges a shared round a whole held block a stream; others keep steps x depths" {
+    const gpa = std.testing.allocator;
+    var empty: Table = .{};
+    const holds = [_]@import("hold_price.zig").HoldCost{ .{ .streams = 1, .depth = 7, .ms = 8.4 }, .{ .streams = 4, .depth = 7, .ms = 33.6 } };
+    var rule: Rule = .{ .gpa = gpa, .k = .{ .fixed_draft_block = true, .hold_costs = &holds }, .prior = &.{0.8}, .most_drafts = 7, .family_costs = &empty, .shared_costs = &empty, .mtp_step_ms = 1.25, .plain_guard = true, .node_probabilities = false, .batch_rows = 32 };
+    defer rule.deinit();
+    try std.testing.expectApproxEqAbs(@as(f64, 8.4), rule.headMs(&.{ 2, 0, 0, 0 }), 1e-9); // one block, not 2 steps
+    try std.testing.expectApproxEqAbs(@as(f64, 33.6), rule.pricedHeadMs(&.{ 3, 3, 1, 7 }), 1e-9);
+    try std.testing.expectEqual(@as(f64, 0), rule.headMs(&.{ 0, 0, 0, 0 }));
+    // control: steps x depths without hold costs (every other family), and without a fixed block
+    rule.k.hold_costs = &.{};
+    try std.testing.expectApproxEqAbs(@as(f64, 2.5), rule.headMs(&.{ 2, 0, 0, 0 }), 1e-9);
+    rule.k = .{ .hold_costs = &holds };
+    try std.testing.expectApproxEqAbs(@as(f64, 17.5), rule.headMs(&.{ 3, 3, 1, 7 }), 1e-9);
+    // a budget headDepth resolved to no hold (a copy ahead under copy_first): the timed fixed block reads the holds
+    const budgets = [_]i64{ 2, 0 };
+    const held = [_]i64{ 0, 0 };
+    rule.k = .{ .fixed_draft_block = true, .hold_costs = &holds };
+    try std.testing.expectEqual(@as(f64, 0), rule.headMs(rule.heldDepths(&budgets, &held)));
+    rule.k = .{ .hold_costs = &holds }; // control: every other drafter keeps reading its budgets
+    try std.testing.expectApproxEqAbs(@as(f64, 2.5), rule.headMs(rule.heldDepths(&budgets, &held)), 1e-9);
+}

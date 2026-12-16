@@ -270,8 +270,13 @@ pub fn buildDflashTopk16Span(a: std.mem.Allocator) ![]u32 {
     const l1_row = b.addU64(logits1, b.shlU64(b.mulU64(b.u32ToU64(row), b.u32ToU64(span1_len)), 2));
 
     const neg_inf = b.constF32(-3.4028234e38);
+    const f_neg_inf = b.bitcast(tf32, b.constU32(0xFF800000));
     const sentinel = b.constU32(0xFFFFFFFF);
     const exp_mask = b.constU32(0x7F800000);
+    const sg_size = b.subgroupSize();
+    const lane = b.subgroupLocalId();
+    const sg_id = b.subgroupId();
+    const num_sg = b.udiv32(b.uadd(b.constU32(255), sg_size), sg_size);
 
     const k_v = b.declVarInit(tu32, b.constU32(0));
     const bv_v = b.declVar(tf32);
@@ -281,6 +286,9 @@ pub fn buildDflashTopk16Span(a: std.mem.Allocator) ![]u32 {
     const skip_v = b.declVar(b.typeBool());
     const val_v = b.declVar(tf32);
     const tok_v = b.declVar(tu32);
+    const acc_v = b.declVar(tf32);
+    const acc_i = b.declVar(tu32);
+    const s_v = b.declVar(tu32);
 
     const lp_k = b.loopBegin();
     const k = b.loadVar(k_v, tu32);
@@ -329,29 +337,56 @@ pub fn buildDflashTopk16Span(a: std.mem.Allocator) ![]u32 {
     b.storeVar(idx_v, b.uadd(b.loadVar(idx_v, tu32), b.constU32(256)));
     b.loopEnd(lp_i);
 
-    b.storeWorkgroup(shared_v, lid, b.loadVar(bv_v, tf32));
-    b.storeWorkgroup(shared_i, lid, b.loadVar(bi_v, tu32));
+    // Collapse 9 reduction barriers to 1 via bit-exact subgroupFMax + subgroupUMin.
+    const my_v = b.loadVar(bv_v, tf32);
+    const my_i = b.loadVar(bi_v, tu32);
+    const my_valid = b.iNotEqual(my_i, sentinel);
+    const sg_max = b.subgroupFMax(b.select(tf32, my_valid, my_v, f_neg_inf));
+    const sg_min_i = b.subgroupUMin(b.select(tu32, b.logicalAnd(my_valid, b.fEq(my_v, sg_max)), my_i, sentinel));
+    const if_l0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
+    b.storeWorkgroup(shared_v, sg_id, neg_inf);
+    b.storeWorkgroup(shared_i, sg_id, sg_min_i);
+    b.ifEnd(if_l0);
+    b.subgroupBarrier();
+    const if_swin = b.ifBegin(b.logicalAnd(my_valid, b.iEqual(my_i, sg_min_i)));
+    b.storeWorkgroup(shared_v, sg_id, my_v);
+    b.ifEnd(if_swin);
     b.workgroupBarrier();
 
-    inline for (.{ 128, 64, 32, 16, 8, 4, 2, 1 }) |stride| {
-        const if_red = b.ifBegin(b.uLt(lid, b.constU32(stride)));
-        const oth = b.uadd(lid, b.constU32(stride));
-        const av = b.loadWorkgroup(shared_v, lid);
-        const ai = b.loadWorkgroup(shared_i, lid);
-        const bv = b.loadWorkgroup(shared_v, oth);
-        const bi = b.loadWorkgroup(shared_i, oth);
-        const b_valid = b.iNotEqual(bi, sentinel);
-        const a_empty = b.iEqual(ai, sentinel);
-        const b_better = b.logicalOr(a_empty, b.logicalOr(b.fGt(bv, av), b.logicalAnd(b.fEq(bv, av), b.uLt(bi, ai))));
-        const b_wins = b.logicalAnd(b_valid, b_better);
-        b.storeWorkgroup(shared_v, lid, b.select(tf32, b_wins, bv, av));
-        b.storeWorkgroup(shared_i, lid, b.select(tu32, b_wins, bi, ai));
-        b.ifEnd(if_red);
-        b.workgroupBarrier();
-    }
-
-    const if_t0 = b.ifBegin(b.iEqual(lid, b.constU32(0)));
-    const win_i = b.loadWorkgroup(shared_i, b.constU32(0));
+    const if_sg0 = b.ifBegin(b.iEqual(sg_id, b.constU32(0)));
+    b.storeVar(acc_v, neg_inf);
+    b.storeVar(acc_i, sentinel);
+    b.storeVar(s_v, lane);
+    const lp_s = b.loopBegin();
+    const s = b.loadVar(s_v, tu32);
+    b.loopCond(lp_s, b.uLt(s, num_sg));
+    const sv = b.loadWorkgroup(shared_v, s);
+    const si = b.loadWorkgroup(shared_i, s);
+    const cv = b.loadVar(acc_v, tf32);
+    const ci = b.loadVar(acc_i, tu32);
+    const s_valid = b.iNotEqual(si, sentinel);
+    const c_empty = b.iEqual(ci, sentinel);
+    const s_better = b.logicalOr(c_empty, b.logicalOr(b.fGt(sv, cv), b.logicalAnd(b.fEq(sv, cv), b.uLt(si, ci))));
+    const s_wins = b.logicalAnd(s_valid, s_better);
+    b.storeVar(acc_v, b.select(tf32, s_wins, sv, cv));
+    b.storeVar(acc_i, b.select(tu32, s_wins, si, ci));
+    b.loopContinue(lp_s);
+    b.storeVar(s_v, b.uadd(b.loadVar(s_v, tu32), sg_size));
+    b.loopEnd(lp_s);
+    const lv = b.loadVar(acc_v, tf32);
+    const li = b.loadVar(acc_i, tu32);
+    const l_valid = b.iNotEqual(li, sentinel);
+    const f_max = b.subgroupFMax(b.select(tf32, l_valid, lv, f_neg_inf));
+    const win_i = b.subgroupUMin(b.select(tu32, b.logicalAnd(l_valid, b.fEq(lv, f_max)), li, sentinel));
+    const if_z0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
+    b.storeWorkgroup(shared_v, b.constU32(0), neg_inf);
+    b.ifEnd(if_z0);
+    b.subgroupBarrier();
+    const if_fwin = b.ifBegin(b.logicalAnd(l_valid, b.iEqual(li, win_i)));
+    b.storeWorkgroup(shared_v, b.constU32(0), lv);
+    b.ifEnd(if_fwin);
+    b.subgroupBarrier();
+    const if_t0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
     const win_v = b.loadWorkgroup(shared_v, b.constU32(0));
     b.storeWorkgroup(picked, k, win_i);
     const real_tok = b.select(
@@ -366,6 +401,7 @@ pub fn buildDflashTopk16Span(a: std.mem.Allocator) ![]u32 {
     b.storeU32(entry_addr, b.loadVar(tok_v, tu32));
     b.storeF32(b.addrOff(entry_addr, b.constU64(4)), win_v);
     b.ifEnd(if_t0);
+    b.ifEnd(if_sg0);
     b.workgroupBarrier();
 
     b.loopContinue(lp_k);
@@ -403,40 +439,88 @@ pub fn buildDflashTopk16Merge(a: std.mem.Allocator) ![]u32 {
     b.workgroupBarrier();
 
     const neg_inf = b.constF32(-3.4028234e38);
+    const f_neg_inf = b.bitcast(tf32, b.constU32(0xFF800000));
     const sentinel = b.constU32(0xFFFFFFFF);
+    const sg_size = b.subgroupSize();
+    const lane = b.subgroupLocalId();
+    const sg_id = b.subgroupId();
+    const num_sg = b.udiv32(b.uadd(b.constU32(255), sg_size), sg_size);
     const k_v = b.declVarInit(tu32, b.constU32(0));
+    const acc_v = b.declVar(tf32);
+    const acc_t = b.declVar(tu32);
+    const acc_s = b.declVar(tu32);
+    const s_v = b.declVar(tu32);
 
     const lp_k = b.loopBegin();
     const k = b.loadVar(k_v, tu32);
     b.loopCond(lp_k, b.uLt(k, b.constU32(16)));
 
-    b.storeWorkgroup(red_v, lid, b.loadWorkgroup(vals, lid));
-    b.storeWorkgroup(red_s, lid, lid);
+    // Collapse 9 reduction barriers to 1 via exact (max_val, min_tok, min_slot) subgroup reduction.
+    const my_v = b.loadWorkgroup(vals, lid);
+    const my_t = b.loadWorkgroup(toks, lid);
+    const my_valid = b.iNotEqual(my_t, sentinel);
+    const sg_max = b.subgroupFMax(b.select(tf32, my_valid, my_v, f_neg_inf));
+    const sg_tie_v = b.logicalAnd(my_valid, b.fEq(my_v, sg_max));
+    const sg_min_t = b.subgroupUMin(b.select(tu32, sg_tie_v, my_t, sentinel));
+    const sg_min_s = b.subgroupUMin(b.select(tu32, b.logicalAnd(sg_tie_v, b.iEqual(my_t, sg_min_t)), lid, sentinel));
+    const if_l0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
+    b.storeWorkgroup(red_v, sg_id, neg_inf);
+    b.storeWorkgroup(red_s, sg_id, sg_min_s);
+    b.ifEnd(if_l0);
+    b.subgroupBarrier();
+    const if_swin = b.ifBegin(b.logicalAnd(my_valid, b.iEqual(lid, sg_min_s)));
+    b.storeWorkgroup(red_v, sg_id, my_v);
+    b.ifEnd(if_swin);
     b.workgroupBarrier();
 
-    inline for (.{ 128, 64, 32, 16, 8, 4, 2, 1 }) |stride| {
-        const if_r = b.ifBegin(b.uLt(lid, b.constU32(stride)));
-        const oth = b.uadd(lid, b.constU32(stride));
-        const av = b.loadWorkgroup(red_v, lid);
-        const as = b.loadWorkgroup(red_s, lid);
-        const at = b.loadWorkgroup(toks, as);
-        const bv = b.loadWorkgroup(red_v, oth);
-        const bs = b.loadWorkgroup(red_s, oth);
-        const bt = b.loadWorkgroup(toks, bs);
-        const b_valid = b.iNotEqual(bt, sentinel);
-        const a_empty = b.iEqual(at, sentinel);
-        const b_better = b.logicalOr(a_empty, b.logicalOr(b.fGt(bv, av), b.logicalAnd(b.fEq(bv, av), b.uLt(bt, at))));
-        const b_wins = b.logicalAnd(b_valid, b_better);
-        b.storeWorkgroup(red_v, lid, b.select(tf32, b_wins, bv, av));
-        b.storeWorkgroup(red_s, lid, b.select(tu32, b_wins, bs, as));
-        b.ifEnd(if_r);
-        b.workgroupBarrier();
-    }
-
-    const if_t0 = b.ifBegin(b.iEqual(lid, b.constU32(0)));
-    const best_slot = b.loadWorkgroup(red_s, b.constU32(0));
+    const if_sg0 = b.ifBegin(b.iEqual(sg_id, b.constU32(0)));
+    b.storeVar(acc_v, neg_inf);
+    b.storeVar(acc_t, sentinel);
+    b.storeVar(acc_s, sentinel);
+    b.storeVar(s_v, lane);
+    const lp_s = b.loopBegin();
+    const s = b.loadVar(s_v, tu32);
+    b.loopCond(lp_s, b.uLt(s, num_sg));
+    const sv = b.loadWorkgroup(red_v, s);
+    const ss = b.loadWorkgroup(red_s, s);
+    const s_valid = b.iNotEqual(ss, sentinel);
+    const safe_ss = b.select(tu32, s_valid, ss, b.constU32(0));
+    const st = b.select(tu32, s_valid, b.loadWorkgroup(toks, safe_ss), sentinel);
+    const cv = b.loadVar(acc_v, tf32);
+    const ct = b.loadVar(acc_t, tu32);
+    const cs = b.loadVar(acc_s, tu32);
+    const c_empty = b.iEqual(ct, sentinel);
+    const tie_vt = b.logicalAnd(b.fEq(sv, cv), b.iEqual(st, ct));
+    const tie_v = b.logicalAnd(b.fEq(sv, cv), b.uLt(st, ct));
+    const s_better = b.logicalOr(c_empty, b.logicalOr(b.fGt(sv, cv), b.logicalOr(tie_v, b.logicalAnd(tie_vt, b.uLt(ss, cs)))));
+    const s_wins = b.logicalAnd(s_valid, s_better);
+    b.storeVar(acc_v, b.select(tf32, s_wins, sv, cv));
+    b.storeVar(acc_t, b.select(tu32, s_wins, st, ct));
+    b.storeVar(acc_s, b.select(tu32, s_wins, ss, cs));
+    b.loopContinue(lp_s);
+    b.storeVar(s_v, b.uadd(b.loadVar(s_v, tu32), sg_size));
+    b.loopEnd(lp_s);
+    const lv = b.loadVar(acc_v, tf32);
+    const lt = b.loadVar(acc_t, tu32);
+    const ls = b.loadVar(acc_s, tu32);
+    const l_valid = b.iNotEqual(ls, sentinel);
+    const f_max = b.subgroupFMax(b.select(tf32, l_valid, lv, f_neg_inf));
+    const f_tie_v = b.logicalAnd(l_valid, b.fEq(lv, f_max));
+    const f_min_t = b.subgroupUMin(b.select(tu32, f_tie_v, lt, sentinel));
+    const f_min_s = b.subgroupUMin(b.select(tu32, b.logicalAnd(f_tie_v, b.iEqual(lt, f_min_t)), ls, sentinel));
+    const if_z0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
+    b.storeWorkgroup(red_v, b.constU32(0), neg_inf);
+    b.ifEnd(if_z0);
+    b.subgroupBarrier();
+    const if_fwin = b.ifBegin(b.logicalAnd(l_valid, b.iEqual(ls, f_min_s)));
+    b.storeWorkgroup(red_v, b.constU32(0), lv);
+    b.ifEnd(if_fwin);
+    b.subgroupBarrier();
+    const if_t0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
+    const has_win = b.iNotEqual(f_min_s, sentinel);
+    const best_slot = b.select(tu32, has_win, f_min_s, b.constU32(0));
     const best_v = b.loadWorkgroup(red_v, b.constU32(0));
-    const best_t = b.loadWorkgroup(toks, best_slot);
+    const best_t = b.select(tu32, has_win, f_min_t, sentinel);
     const out_idx = b.uadd(b.shl32(row, b.constU32(4)), k);
     const dst = b.addU64(out_addr, b.shlU64(b.u32ToU64(out_idx), 3));
     b.storeU32(dst, b.select(tu32, b.iEqual(best_t, sentinel), b.constU32(0), best_t));
@@ -444,6 +528,7 @@ pub fn buildDflashTopk16Merge(a: std.mem.Allocator) ![]u32 {
     b.storeWorkgroup(vals, best_slot, neg_inf);
     b.storeWorkgroup(toks, best_slot, sentinel);
     b.ifEnd(if_t0);
+    b.ifEnd(if_sg0);
     b.workgroupBarrier();
 
     b.loopContinue(lp_k);

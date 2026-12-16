@@ -32,5 +32,7 @@ test {
     _ = @import("exl3_quant.zig");
     _ = @import("exl3_quant_test.zig");
     _ = @import("setup_agents.zig");
+    _ = @import("verify.zig");
+    _ = @import("verify_test.zig");
     _ = @import("cli.zig");
 }

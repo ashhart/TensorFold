@@ -54,6 +54,7 @@ pub const dflash_metrics = @import("metal").pass_metrics;
 pub const shard_edit = @import("core/shard_edit.zig");
 pub const lora_merge = @import("core/lora_merge_dir.zig");
 pub const tune_profile = @import("core/tune_profile.zig");
+pub const tune_select = @import("core/tune_select.zig");
 pub const tune_runner = @import("core/tune_runner.zig");
 pub const npy = @import("core/npy.zig");
 pub const picture = @import("core/picture/picture.zig");
@@ -210,6 +211,7 @@ test {
     _ = @import("families/inkling2/metal/small_dspark_state.zig");
     _ = @import("families/inkling2/metal/small_dspark.zig");
     _ = @import("native/inkling2_small.zig");
+    _ = @import("native/inkling2_exl3_test.zig");
 }
 
 pub const lane_projection = @import("core/lane_projection.zig");

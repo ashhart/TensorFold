@@ -98,8 +98,9 @@ pub fn prepare(io: std.Io, gpa: Allocator, bytes: []const u8, c: Config, max_tok
 /// Keep the processor's default resolution and refuse a budget below it, so a budget cannot silently alter pixels.
 pub fn prepareRgb(gpa: Allocator, rgb: picture.Rgb, bytes_hash: u64, c: Config, max_tokens: u32) Error!Prepared {
     if (c.vision.patch != patch or c.merge != merge or c.vision.side != 1540) return error.UnsupportedLightOnProcessor;
-    if (rgb.width > picture.max_side or rgb.height > picture.max_side) return error.Oversized;
-    try picture.fits(rgb.width, rgb.height);
+    const limits = picture.effectiveLimits();
+    if (rgb.width > limits.side or rgb.height > limits.side) return error.Oversized;
+    try limits.fits(rgb.width, rgb.height);
     if (rgb.pixels.len != rgb.width * rgb.height * 3) return error.Invalid;
     const size = try targetSize(@intCast(rgb.height), @intCast(rgb.width), c.vision.side);
     const gh = size.h / patch;

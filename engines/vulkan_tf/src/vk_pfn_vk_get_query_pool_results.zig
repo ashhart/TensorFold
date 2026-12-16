@@ -72,12 +72,15 @@ const PFN_vkResetQueryPool = module_owner.PFN_vkResetQueryPool;
 const PFN_vkUnmapMemory = module_owner.PFN_vkUnmapMemory;
 const PFN_vkWaitSemaphores = module_owner.PFN_vkWaitSemaphores;
 const VKAPI_CALL = module_owner.VKAPI_CALL;
+const VkBuffer = module_owner.VkBuffer;
+const VkCommandBuffer = module_owner.VkCommandBuffer;
 const VkDevice = module_owner.VkDevice;
 const VkDeviceSize = module_owner.VkDeviceSize;
 const VkInstance = module_owner.VkInstance;
 const VkQueryPool = module_owner.VkQueryPool;
 const VkQueryResultFlags = module_owner.VkQueryResultFlags;
 const VkResult = module_owner.VkResult;
+pub const PFN_vkCmdFillBuffer = *const fn (VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, u32) callconv(VKAPI_CALL) void;
 pub const PFN_vkGetQueryPoolResults = *const fn (VkDevice, VkQueryPool, u32, u32, usize, *anyopaque, VkDeviceSize, VkQueryResultFlags) callconv(VKAPI_CALL) VkResult;
 
 pub fn loadInstProc(get_proc: PFN_vkGetInstanceProcAddr, inst: ?VkInstance, comptime T: type, name: [*:0]const u8) ?T {
@@ -194,6 +197,7 @@ pub const DeviceDispatch = struct {
     cmdDispatch: PFN_vkCmdDispatch,
     cmdDispatchIndirect: PFN_vkCmdDispatchIndirect,
     cmdCopyBuffer: PFN_vkCmdCopyBuffer,
+    cmdFillBuffer: ?PFN_vkCmdFillBuffer = null,
     cmdPipelineBarrier: PFN_vkCmdPipelineBarrier,
     cmdPipelineBarrier2: ?PFN_vkCmdPipelineBarrier2,
     queueSubmit: PFN_vkQueueSubmit,
@@ -252,6 +256,7 @@ pub const DeviceDispatch = struct {
             .cmdDispatch = loadDevProc(gdpa, device, PFN_vkCmdDispatch, "vkCmdDispatch") orelse return null,
             .cmdDispatchIndirect = loadDevProc(gdpa, device, PFN_vkCmdDispatchIndirect, "vkCmdDispatchIndirect") orelse return null,
             .cmdCopyBuffer = loadDevProc(gdpa, device, PFN_vkCmdCopyBuffer, "vkCmdCopyBuffer") orelse return null,
+            .cmdFillBuffer = loadDevProc(gdpa, device, PFN_vkCmdFillBuffer, "vkCmdFillBuffer"),
             .cmdPipelineBarrier = loadDevProc(gdpa, device, PFN_vkCmdPipelineBarrier, "vkCmdPipelineBarrier") orelse return null,
             .cmdPipelineBarrier2 = loadDevProc(gdpa, device, PFN_vkCmdPipelineBarrier2, "vkCmdPipelineBarrier2") orelse
                 loadDevProc(gdpa, device, PFN_vkCmdPipelineBarrier2, "vkCmdPipelineBarrier2KHR"),

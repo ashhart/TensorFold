@@ -90,21 +90,27 @@ def _stream(client: httpx.Client, url: str, headers: dict, body: dict, cancel: t
                         msg = json.loads(data)
                     except ValueError:
                         continue
+                    if not isinstance(msg, dict):           # "keep-alive", a number, a list: JSON, but not a chunk
+                        continue
                     # an engine failing mid-reply says so in the stream
                     if isinstance(msg.get("error"), (dict, str)):
                         err = msg["error"]
                         rep.error = "the engine stopped: " + str(err.get("message") if isinstance(err, dict) else err)[:280]
                         break
-                    if msg.get("usage"):
+                    if isinstance(msg.get("usage"), dict) and msg["usage"]:
                         rep.usage = msg["usage"]
                     if isinstance(msg.get("tensorfold"), dict):
                         rep.runtime = msg["tensorfold"]
                     if isinstance(msg.get("speculative"), dict):  # the native engine's draft counters sit beside it
                         rep.runtime = {**rep.runtime, **msg["speculative"]}
-                    for choice in msg.get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        piece = delta.get("content") or ""
+                    choices = msg.get("choices")
+                    for choice in choices if isinstance(choices, list) else []:
+                        if not isinstance(choice, dict):
+                            continue
+                        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                        piece = delta.get("content") if isinstance(delta.get("content"), str) else ""
                         think = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                        think = think if isinstance(think, str) else ""
                         if piece or think:
                             now = time.perf_counter()
                             rep.first_at = rep.first_at or now

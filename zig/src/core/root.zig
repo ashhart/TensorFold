@@ -16,6 +16,8 @@ pub const exl3_ngram = @import("exl3_ngram.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
+/// Opt-in host-RAM LRU of merged vision embeddings, content-keyed: see vision_embed_cache.zig.
+pub const vision_embed_cache = @import("vision_embed_cache.zig");
 pub const checkpoint_identity = @import("checkpoint_identity.zig");
 pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
 pub const artifact_resolution = @import("artifact_resolution.zig");
@@ -68,6 +70,7 @@ pub const nvfp4_slice = @import("nvfp4_slice.zig");
 pub const registry = @import("registry.zig");
 pub const tuning = @import("tuning.zig");
 pub const tune_profile = @import("tune_profile.zig");
+pub const tune_select = @import("tune_select.zig");
 pub const tune_runner = @import("tune_runner.zig");
 pub const norms_ref = @import("norms_ref.zig");
 pub const l2_ref = @import("l2_ref.zig");
@@ -122,6 +125,8 @@ pub const kv_prompts = @import("kv_prompts.zig");
 pub const state_walk = @import("state_walk.zig");
 pub const resource_limits = @import("resource_limits");
 pub const scale_pairs = @import("scale_pairs.zig");
+pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
+pub const cuda_vmm_sleep_cuda = @import("cuda_vmm_sleep_cuda.zig");
 
 test {
     _ = rope_words;
@@ -190,6 +195,7 @@ test {
     _ = @import("dfloat11.zig");
     _ = dfloat11_config;
     _ = @import("checkpoint_coded_test.zig");
+    _ = @import("checkpoint_fitq.zig");
     _ = checkpoint_identity;
     _ = artifact_resolution;
     _ = deployment_fit;
@@ -219,6 +225,7 @@ test {
     _ = kv_pool;
     _ = kv_prompts;
     _ = state_walk;
+    _ = vision_embed_cache;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");

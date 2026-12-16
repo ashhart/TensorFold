@@ -39,7 +39,7 @@ test "persistence identity: GLM Metal resolved policy misses with the same probe
     const Wide = struct { bf16_nax: ?u8 = 1 };
     var prompt: Prompt = .{};
     var weights: struct { mtp: ?Head = .{} } = .{};
-    var kernels: struct { wide: ?Wide = .{} } = .{};
+    var kernels: struct { wide: ?Wide = .{}, mixed_nax: bool = false } = .{};
     var e: struct { c: Config, pr: ?*Prompt, fused_route: bool, w: @TypeOf(&weights), k: @TypeOf(&kernels) } = .{ .c = Config{}, .pr = @as(?*Prompt, &prompt), .fused_route = true, .w = &weights, .k = &kernels };
     try t.expect(glm.ehTile(&e));
     const before = glm.withPolicy(7, &e);
@@ -61,6 +61,10 @@ test "persistence identity: GLM Metal resolved policy misses with the same probe
     prompt.sparse_nax = false;
     try changed.append(t.allocator, glm.withPolicy(7, &e));
     prompt.sparse_nax = true;
+    kernels.mixed_nax = true; // TF_GLM_MIXED_NAX=1: mixed-width experts on affine_mm start cold
+    try changed.append(t.allocator, glm.withPolicy(7, &e));
+    kernels.mixed_nax = false;
+    try t.expectEqual(before, glm.withPolicy(7, &e));
     prompt.rows = 8192; // another chunk height starts cold
     try changed.append(t.allocator, glm.withPolicy(7, &e));
     prompt.rows = 4096;

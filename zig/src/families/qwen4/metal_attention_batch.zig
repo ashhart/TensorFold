@@ -125,13 +125,6 @@ pub fn source(a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
     });
 }
 
-fn addRes(comptime Id: type, list: *[384]Id, n: *usize, id: Id) void {
-    if (std.mem.indexOfScalar(Id, list[0..n.*], id) == null and n.* < list.len) {
-        list[n.*] = id;
-        n.* += 1;
-    }
-}
-
 /// Dispatches 2..64 non-vision QSA streams (1..8 rows each, <=128 total rows) stage-by-stage.
 pub fn encodeBatch(
     comptime M: type,
@@ -163,6 +156,7 @@ pub fn encodeBatch(
         z: @import("metal_attention.zig").Sizes,
         v: [18]Attention.View,
         y_view: Attention.View,
+        st_addr: u64,
         blocks: usize,
         sparse_any: bool,
     };
@@ -170,6 +164,11 @@ pub fn encodeBatch(
     const mark = scratch.used;
     defer scratch.rewind(mark) catch unreachable;
 
+    const qn_v: Attention.View = .{ .buffer = w.qn.buffer, .len = w.qn.buffer.length() };
+    const kn_v: Attention.View = .{ .buffer = w.kn.buffer, .len = w.kn.buffer.length() };
+    const iqn_v: Attention.View = .{ .buffer = w.iqn.buffer, .len = w.iqn.buffer.length() };
+    const ikn_v: Attention.View = .{ .buffer = w.ikn.buffer, .len = w.ikn.buffer.length() };
+    const rope_v: Attention.View = .{ .buffer = g.rope.?, .len = g.rope.?.length() };
     var any_pool = false;
     var any_sparse = false;
     var row_off: usize = 0;
@@ -189,11 +188,11 @@ pub fn encodeBatch(
         row_off += rows;
         var v: [18]Attention.View = undefined;
         v[0] = .{ .buffer = xb.buffer, .offset = xb.offset, .len = try xb.bytes() };
-        v[1] = .{ .buffer = w.qn.buffer, .len = w.qn.buffer.length() };
-        v[2] = .{ .buffer = w.kn.buffer, .len = w.kn.buffer.length() };
-        v[3] = .{ .buffer = w.iqn.buffer, .len = w.iqn.buffer.length() };
-        v[4] = .{ .buffer = w.ikn.buffer, .len = w.ikn.buffer.length() };
-        v[5] = .{ .buffer = g.rope.?, .len = g.rope.?.length() };
+        v[1] = qn_v;
+        v[2] = kn_v;
+        v[3] = iqn_v;
+        v[4] = ikn_v;
+        v[5] = rope_v;
         const kkv = try st.kv(l.key);
         const vkv = try st.kv(l.value);
         const ikv = try st.kv(l.index);
@@ -232,6 +231,7 @@ pub fn encodeBatch(
             .z = z,
             .v = v,
             .y_view = .{ .buffer = yb.buffer, .offset = yb.offset, .len = try yb.bytes() },
+            .st_addr = st.buffer.gpuAddress(),
             .blocks = @min(filled, z.score_stride),
             .sparse_any = sparse_any,
         };
@@ -239,34 +239,54 @@ pub fn encodeBatch(
 
     const e = try session.encoder();
     const kv_row = geo.kv * 256 * 2;
+    const x_addr = x.buffer.gpuAddress();
+    const y_addr = y.buffer.gpuAddress();
+    const sc_addr = scratch.buffer.gpuAddress();
+    {
+        var res_ids: [67]M.objc.Id = undefined;
+        var n_ids: usize = 0;
+        res_ids[n_ids] = x.buffer.id;
+        n_ids += 1;
+        if (y.buffer.id != x.buffer.id) {
+            res_ids[n_ids] = y.buffer.id;
+            n_ids += 1;
+        }
+        if (scratch.buffer.id != x.buffer.id and scratch.buffer.id != y.buffer.id) {
+            res_ids[n_ids] = scratch.buffer.id;
+            n_ids += 1;
+        }
+        for (segments) |seg| {
+            res_ids[n_ids] = seg.state.buffer.id;
+            n_ids += 1;
+        }
+        if (comptime @hasDecl(@TypeOf(session.*), "declareResources")) {
+            session.declareResources(e, res_ids[0..n_ids], M.ResourceUsage.read | M.ResourceUsage.write);
+        } else {
+            e.useResources(res_ids[0..n_ids], M.ResourceUsage.read | M.ResourceUsage.write);
+        }
+    }
     // Stage 1: single-dispatch batched prep+cache across all streams.
     {
         var pstreams: [64]PrepBatchStream = undefined;
         var pos_all: [128]i32 = undefined;
-        var res_ids: [384]M.objc.Id = undefined;
-        var n_ids: usize = 0;
         var rcur: i32 = 0;
         for (items[0..B], 0..) |*it, b| {
             const v = it.v;
             pstreams[b] = .{
-                .p = v[0].buffer.gpuAddress() + v[0].offset,
-                .q = v[6].buffer.gpuAddress() + v[6].offset,
-                .kout = v[8].buffer.gpuAddress() + v[8].offset + it.p.start * kv_row,
-                .iq = v[10].buffer.gpuAddress() + v[10].offset,
-                .vout = v[9].buffer.gpuAddress() + v[9].offset + it.p.start * kv_row,
-                .iout = v[11].buffer.gpuAddress() + v[11].offset + it.p.start * geo.index_dim * 2,
+                .p = x_addr + v[0].offset,
+                .q = sc_addr + v[6].offset,
+                .kout = it.st_addr + v[8].offset + it.p.start * kv_row,
+                .iq = sc_addr + v[10].offset,
+                .vout = it.st_addr + v[9].offset + it.p.start * kv_row,
+                .iout = it.st_addr + v[11].offset + it.p.start * geo.index_dim * 2,
                 .row0 = rcur,
                 .rows = @intCast(it.p.rows),
             };
             @memcpy(pos_all[@intCast(rcur)..][0..it.p.rows], it.plan.positions[0..it.p.rows]);
             rcur += @intCast(it.p.rows);
-            for ([_]M.objc.Id{ v[0].buffer.id, v[6].buffer.id, v[8].buffer.id, v[10].buffer.id, v[9].buffer.id, v[11].buffer.id }) |bid| {
-                addRes(M.objc.Id, &res_ids, &n_ids, bid);
-            }
         }
         const n_b: u32 = @intCast(B);
         const v0 = items[0].v;
-        e.useResources(res_ids[0..n_ids], M.ResourceUsage.read | M.ResourceUsage.write);
         e.setPipeline(prep_batch);
         e.setBytes(std.mem.sliceAsBytes(pstreams[0..B]), 0);
         e.setBytes(std.mem.sliceAsBytes(pos_all[0..row_off]), 1);
@@ -336,8 +356,6 @@ pub fn encodeBatch(
     while (s0 < B) : (s0 += 32) {
         const sn = @min(@as(usize, 32), B - s0);
         var bstreams: [32]AttnBatchStream = undefined;
-        var res_ids: [384]M.objc.Id = undefined;
-        var n_ids: usize = 0;
         var rcur: i32 = 0;
         for (items[s0 .. s0 + sn], 0..) |*it, b| {
             const v = it.v;
@@ -348,24 +366,20 @@ pub fn encodeBatch(
                 nks[r] = nk_u | sp_bit;
             }
             bstreams[b] = .{
-                .q = v[6].buffer.gpuAddress() + v[6].offset,
-                .kc = v[8].buffer.gpuAddress() + v[8].offset,
-                .vc = v[9].buffer.gpuAddress() + v[9].offset,
-                .ids = v[14].buffer.gpuAddress() + v[14].offset,
-                .out = it.y_view.buffer.gpuAddress() + it.y_view.offset,
-                .gp = v[0].buffer.gpuAddress() + v[0].offset,
+                .q = sc_addr + v[6].offset,
+                .kc = it.st_addr + v[8].offset,
+                .vc = it.st_addr + v[9].offset,
+                .ids = sc_addr + v[14].offset,
+                .out = y_addr + it.y_view.offset,
+                .gp = x_addr + v[0].offset,
                 .rows = @intCast(it.p.rows),
                 .row0 = rcur,
                 .ids_stride = ids_cap,
                 .nk_sparse = nks,
             };
             rcur += @intCast(it.p.rows);
-            for ([_]M.objc.Id{ v[6].buffer.id, v[8].buffer.id, v[9].buffer.id, v[14].buffer.id, it.y_view.buffer.id, v[0].buffer.id }) |bid| {
-                addRes(M.objc.Id, &res_ids, &n_ids, bid);
-            }
         }
         const n_b: u32 = @intCast(sn);
-        e.useResources(res_ids[0..n_ids], M.ResourceUsage.read | M.ResourceUsage.write);
         e.setPipeline(if (use_h1) attn_h1 else attn_p16);
         e.setBytes(std.mem.sliceAsBytes(bstreams[0..sn]), 0);
         e.setBytes(std.mem.asBytes(&n_b), 1);

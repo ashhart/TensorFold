@@ -7,6 +7,7 @@ pub const x3_fast = @import("exl3_proj").exl3_fast;
 pub const x3_to = @import("exl3_proj").exl3_tensorops;
 pub const x3_to_moe = @import("exl3_proj").exl3_tensorops_moe;
 const xe = @import("experts_exl3.zig");
+const reglean = @import("exl3_reglean.zig");
 const glue = @import("glue.zig");
 
 const Ref = glue.Ref;
@@ -30,6 +31,8 @@ pub const LoadOptions = struct {
     split_k: u32 = 0,
     /// TF_EXL3_PREFILL_TENSOROPS: eligible dense and routed-MoE launches take the tensor-unit path (default off).
     prefill_tensorops: bool = false,
+    /// TF_DSV41_EXL3_REGLEAN: the register-lean exact slot kernels on Apple10+ GPUs (default off).
+    reglean: bool = false,
 };
 
 pub const Pipes = struct {
@@ -57,7 +60,7 @@ pub const Pipes = struct {
         }
         var pair = try x3.gate_up.Pipelines.load(device);
         errdefer pair.deinit();
-        var ex_p = try xe.Pipelines.load(device);
+        var ex_p = try xe.Pipelines.loadWith(device, .{ .lean = reglean.chosen(opts.reglean, device) });
         errdefer ex_p.deinit();
         var to: ?x3_to.Pipelines = if (opts.prefill_tensorops and device.tensorUnits())
             try x3_to.Pipelines.load(device)

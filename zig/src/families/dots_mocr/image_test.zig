@@ -106,3 +106,24 @@ test "dots: reject incompatible preprocessing, malformed images and impossible g
     defer a.free(two.pixels);
     try std.testing.expect(one.hash != two.hash);
 }
+
+test "dots: full decode-to-geometry prepare honors raised 20M pixel budget and lowered side caps" {
+    const a = std.testing.allocator;
+    const pl = @import("sys").picture_limits;
+    const p = try processor(a);
+    const sq = try picture.test_png.solid(a, 512, 512);
+    defer a.free(sq);
+    {
+        const low = pl.enter(.{ .side = 256, .pixels = picture.max_pixels, .side_set = true });
+        defer low.deinit();
+        try std.testing.expectError(error.Oversized, p.prepare(std.testing.io, a, sq, 14400));
+    }
+    const scan = try picture.test_png.solid(a, 4576, 3900);
+    defer a.free(scan);
+    try std.testing.expectError(error.Oversized, p.prepare(std.testing.io, a, scan, 14400));
+    const raised = pl.enter(.{ .side = 8192, .pixels = 20_000_000, .pixels_set = true });
+    defer raised.deinit();
+    const got = try p.prepare(std.testing.io, a, scan, 14400);
+    defer a.free(got.pixels);
+    try std.testing.expect(got.tokens > 0 and got.tokens <= 14400);
+}

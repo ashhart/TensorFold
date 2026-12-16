@@ -1,5 +1,7 @@
 # Qwen4 dense native preparation
 
+Qwen4-35B-A3B, the released `qwen4_moe` shape, has its own page: [which CUDA build serves it](qwen4-35b-a3b-cuda.md).
+
 The `qwen4` and `qwen4_text` adapters prepare a dense version of the related Flash Next architecture.
 No released Qwen4-27B checkpoint was available for this preparation.
 The supplied kernel notes establish supported shapes, not the complete model configuration.

@@ -643,7 +643,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `grammar_budget` | Boolean, default false. Under a grammar (the fields above, or a required tool call), never draw a token after which the reply could no longer complete within `max_tokens`; see [Structured output](#structured-output) | Native |
 | `ignore_eos` | Disable model end-of-sequence stopping; the reply limit still applies | Both |
 | `stop` | Stop at a string or any string in a list; omit the matched text from the response | Both |
-| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | Both |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; on the native server also `auto`, which names no effort: the request is served as one without the field, so `--reasoning-effort` or the template's default applies | Both |
 | `thinking_budget` | Token-count limit inside reasoning | Both |
 | `priority` | `background` yields to foreground requests | Both |
 | `deadline_s` | Seconds, more than 0 and at most 1,000,000, on chat and legacy completions: at that time the server cancels the engine itself and the reply ends with `finish_reason: "deadline"`, keeping every token the engine gave, usage and token ids. A reply that ends first, or a [cancel](#cancel-a-request) that came first, keeps its own ending; without the field nothing changes | Native |
@@ -709,8 +709,16 @@ values (including none), a grammar, or a nonzero `presence_penalty` or `frequenc
 The kept set is computed from the rows' 32-bit values, so a token whose cumulative `top_p` sum or `min_p` floor falls
 within about 1e-6 of its cut can be listed on the other side of it, and a GPU sampler may skip a kept token more than
 24 below the best in logit over temperature, whose listed probability is under 4e-11.
-Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine
-and on GLM-5.3-Flash's CUDA engine.
+`"wsp"` is the opt-in weight-space probe request (`readout_only`): an object with `readout_only` (a boolean),
+`layer` (an integer from 0 to 1023) and `probes` (1 to 8 objects, each `weights`, 1 to 16384 finite numbers of one
+shared width, and an optional finite `bias`). Each probe would score a layer's hidden row as `bias + sum(w[i] * x[i])`
+with exact f32 products summed in f64 in channel order (`zig/src/core/lanes/wsp.zig`); it only reads rows and never
+steers generation. Absent, `null` or `{"readout_only": false}` is the default request, which reaches the engine
+unchanged. No backend taps hidden rows yet, so `readout_only: true` returns HTTP 400 naming the backend, as does any
+other shape, unknown key or out-of-range value; `/v1/messages` and `/v1/responses` pass the field on to the same check.
+
+Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine,
+on GLM-5.3-Flash's CUDA engine and on ERNIE 5.5's when it serves without `--drafter`.
 `choices[0].prompt_logprobs` has one entry per prompt token: `null` for the first, then an object keyed by token id
 (a string) whose first key is the prompt token itself, followed by the requested best tokens; each value has
 `logprob`, `rank` and `decoded_token`. The prompt token's `rank` counts every vocabulary token at or above it,
@@ -959,6 +967,11 @@ into one leading system message. Later system and developer messages stay in pla
 render a later system message, the server renders it as a user message. Text content parts concatenate
 in order. Caller messages are not mutated.
 Changing earlier rendered tokens can reduce prefix reuse.
+
+Flash Next's template renders tool results by position, without call IDs, so on every backend the server puts
+the results that answer one assistant turn in the order of its calls, on `/v1/chat/completions` and `/v1/responses`.
+Other templates keep the order the client sent, and so does a `--chat-template` file whose output ties each result
+to its call: the server renders a probe with two results' `tool_call_id` swapped, and only a changed render counts.
 
 On both backends, Qwen XML tool parameters use the offered schema's explicit type for arrays, objects, booleans,
 integers, numbers and nulls, streamed or not. Strings preserve text and whitespace. Malformed or mismatched values
@@ -1216,6 +1229,9 @@ token budget. With thinking off, native passes the template only an effort the r
 effort it passes none, as before. So a GLM-5.3 request can send `reasoning_effort: "high"` beside
 `chat_template_kwargs.enable_thinking: false` (or `thinking: false`) to render `Reasoning Effort: High` instead of the
 template's Max head; Qwen3.8's template reads the effort only while thinking, so its thinking-off prompt is unchanged.
+On the native server `auto` as `reasoning_effort`, as `chat_template_kwargs.reasoning_effort` or as a Responses
+request's `reasoning.effort` names no effort: the request is served exactly as one without it, so a top-level `auto` lets the
+kwargs' effort apply and otherwise `--reasoning-effort` or the template's default does.
 The reply's `tensorfold.reasoning_effort` names the effort the template heard (`none` when it heard none).
 If the template's generation prefix ends
 in a single `<think>` token, native appends the single `</think>` token, leaving an empty think block. This handles
@@ -1316,6 +1332,12 @@ carries OpenAI's `context_length_exceeded` code, the field it is about in `param
 `prompt` for a completion), and a message that starts "This server's maximum context length is N tokens", so clients
 that compact a conversation on that error do so. An image prompt that expands past the window is refused the same
 way, and so are GLM-5.3's own context refusals on CUDA.
+A streamed `/v1/chat/completions` or `/v1/completions` request refused this way before its stream opens gets the
+same HTTP 400 JSON body, with no event-stream head, so clients that compact on that error see it. Messages, Responses
+and `/api/*` streams, and `--cortheon` turns, report it as an error event after the head. `TF_CONTEXT_LENGTH_HTTP=1`
+gives the HTTP 400 to a streamed route that refuses before its head; `/api/*` streams have already sent their HTTP
+200 NDJSON head, so they keep the error line under any setting. `TF_CONTEXT_LENGTH_HTTP=0` gives every route the error
+event.
 When the request omits the reply limit, the server still caps its configured default to the remaining context.
 CUDA returns HTTP 400 before generation when the chat template rejects the request or
 `chat_template_kwargs` is neither an object nor null. A generation error returns HTTP 500 for a

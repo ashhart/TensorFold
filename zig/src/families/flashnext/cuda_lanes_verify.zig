@@ -1,4 +1,19 @@
+const std = @import("std");
 const flashnext_geom = @import("cuda_shape.zig");
+
+pub const tp_shared_draws = "TF_FLASHNEXT_TP_SHARED_DRAWS";
+/// The switch read once a process: 0 unread, 1 off, 2 on (tests store 1 or 2 here).
+pub var tp_draws = std.atomic.Value(u8).init(0);
+
+/// TF_FLASHNEXT_TP_SHARED_DRAWS=1: at TP=2 rank 0 draws a shared group's rows at once from the pass's scores.
+pub fn tpSharedDraws() bool {
+    const seen = tp_draws.load(.monotonic);
+    if (seen != 0) return seen == 2;
+    // the startup check refused every malformed value already, so a plain default stands here
+    const on = @import("sys").environment.read(bool, tp_shared_draws, false) catch false;
+    tp_draws.store(if (on) 2 else 1, .monotonic);
+    return on;
+}
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
@@ -65,9 +80,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 } else if (self.ranks) |r| {
                     try r.verifyMany(@TypeOf(self.tri()), self.tri(), seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
                 } else try self.ops().verifyMany(seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
+                // rank 0's scores hold every window's rows as its own logits copy them (cuda_batch_head.zig)
+                const shared_draws = n > 1 and cap > 1 and (self.ranks == null or tpSharedDraws());
                 // penalized windows' rows lowered before any draw reads them (none: nothing runs)
-                if (pens.anyActive(wins, drafted[at..][0..n])) try self.penalize(wins, drafted[at..][0..n], ds[0..n], n > 1 and cap > 1 and self.ranks == null);
-                if (n > 1 and cap > 1 and self.ranks == null) {
+                if (pens.anyActive(wins, drafted[at..][0..n])) try self.penalize(wins, drafted[at..][0..n], ds[0..n], shared_draws);
+                if (shared_draws) {
                     var sms: [round_streams]?mtp.Sampling = undefined;
                     var masks: [round_streams][]const u32 = undefined;
                     var outputs: [round_streams][]u32 = undefined;

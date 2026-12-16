@@ -57,6 +57,7 @@ const usage =
     \\       tensorfold tfq3 MODEL [--out DIR] [--profile 4b|3.5b|3b] [--dry-run]
     \\       tensorfold log [list|show ID|follow] [PATH] [--json]   (the request journal, read-only)
     \\       tensorfold tune --catalog|--show|--reset|--verify-profile PATH [--json]
+    \\       tensorfold verify --model MODEL [--url URL] [--out PATH] [--json]
     \\       tensorfold lanes MODEL PROMPTS.json [--solo] [--max-tokens N] [--no-drafts] [sampling as run] [--report PATH]
     \\                (every prompt through the lane core at once, or one at a time with --solo)
     \\       tensorfold config validate FILE
@@ -201,7 +202,11 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     const settings = @import("sys").environment;
-    if (try settings.refusal(init.arena.allocator(), init.environ_map, .{ .cuda = true, .device = opts.device, .segments = if (opts.segments) |n| @intCast(n) else null, .carveout = opts.carveout })) |why| {
+    if (try startRefusal(init.arena.allocator(), init.environ_map, .{ .cuda = true, .device = opts.device, .segments = if (opts.segments) |n| @intCast(n) else null, .carveout = opts.carveout })) |why| {
+        std.debug.print("{s}\n", .{why});
+        return 2;
+    }
+    if (try core.cuda_vmm_sleep.refusal(init.arena.allocator(), init.environ_map)) |why| {
         std.debug.print("{s}\n", .{why});
         return 2;
     }
@@ -418,6 +423,33 @@ fn run(gpa: std.mem.Allocator, io: std.Io, e: *nemotron.Engine, o: Options) !u8 
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = json });
     }
     return 0;
+}
+
+/// Refused before the CUDA driver opens: malformed settings and the unwired sink audit, then the decode feedback ring.
+fn startRefusal(a: std.mem.Allocator, environment: anytype, flags: @import("sys").environment.Flags) !?[]const u8 {
+    if (try @import("sys").verify_sink.startup(a, environment, flags)) |why| return why;
+    return @import("native_engines").decode_feedback.refusal();
+}
+
+test "the decode feedback switch refuses on the direct CUDA CLI by cuda.open's name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const env = @import("sys").env;
+    const refused = @import("native_engines").decode_feedback.refused;
+    var environ: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try std.testing.expect(try startRefusal(a, &environ, .{ .cuda = true }) == null);
+    defer _ = env.unsetenv("TF_X_DECODE_FEEDBACK");
+    for ([_][:0]const u8{ "0", "1" }) |raw| {
+        try environ.put("TF_X_DECODE_FEEDBACK", raw);
+        _ = env.setenv("TF_X_DECODE_FEEDBACK", raw, 1);
+        const why = try startRefusal(a, &environ, .{ .cuda = true });
+        if (raw[0] == '0') try std.testing.expect(why == null) else try std.testing.expectEqualStrings(refused, why.?);
+    }
+    try environ.put("TF_X_DECODE_FEEDBACK", "on");
+    _ = env.setenv("TF_X_DECODE_FEEDBACK", "on", 1);
+    const malformed = (try startRefusal(a, &environ, .{ .cuda = true })).?;
+    try std.testing.expect(std.mem.startsWith(u8, malformed, "TF_X_DECODE_FEEDBACK=\"on\": expected 0 or 1"));
 }
 
 test "the device ordinal comes from --device, then TF_CUDA_DEVICE, else 0" {

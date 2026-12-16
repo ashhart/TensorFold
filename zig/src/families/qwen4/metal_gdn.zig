@@ -77,7 +77,7 @@ pub fn Kernels(comptime metal: type) type {
                 }
                 return null;
             }
-            fn deinit(cn: *ChunkNax) void {
+            pub fn deinit(cn: *ChunkNax) void {
                 if (comptime @hasDecl(metal.Buffer, "deinit")) cn.scratch.deinit();
                 cn.recur.deinit();
                 cn.wy.deinit();
@@ -215,7 +215,7 @@ pub fn Kernels(comptime metal: type) type {
                 .last_only = 0,
                 .state_stride = @intCast(p.row_stride),
             };
-            encoder.useResources(res_ids, metal.ResourceUsage.read | metal.ResourceUsage.write);
+            if (res_ids.len != 0) encoder.useResources(res_ids, metal.ResourceUsage.read | metal.ResourceUsage.write);
             encoder.setPipeline(pipe);
             for ([_]usize{ 0, 1, 2, 3, 5 }, 0..) |vi, bi| encoder.setBuffer(views[vi].buffer, views[vi].offset, bi);
             encoder.setBytes(std.mem.sliceAsBytes(slots), 5);

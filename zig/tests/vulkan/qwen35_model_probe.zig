@@ -255,7 +255,7 @@ fn bundle(opt_in: bool) engine_mod.ShaderBundle {
             .fast_norm_gated_f32 = &q35s.fast_norm_gated_f32,
             .copy_u32 = &q35s.gdn_copy_u32,
         },
-        .greedy = .{ .finite_logits = &q35s.finite_logits, .finite_logits_sg = vk_api.greedy.bundleScan(&q35s.finite_logits_sg, opt_in), .argreduce_chunk = &q35s.argreduce_chunk, .argreduce_combine = &q35s.argreduce_combine },
+        .greedy = .{ .finite_logits = &q35s.finite_logits, .finite_logits_sg = vk_api.greedy.bundleScan(&q35s.finite_logits_sg, opt_in), .argreduce_chunk = &q35s.argreduce_chunk, .argreduce_chunk_sg = vk_api.greedy.bundleScan(&q35s.argreduce_chunk_sg, vk_api.greedy.argreduceOptInProcess()), .argreduce_combine = &q35s.argreduce_combine, .argreduce_combine_sg = vk_api.greedy.bundleScan(&q35s.argreduce_combine_sg, vk_api.greedy.argreduceOptInProcess()) },
     };
 }
 

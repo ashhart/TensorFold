@@ -2,6 +2,7 @@
 
 const Launcher = @import("../launches.zig").Launcher;
 const util = @import("util.zig");
+const planes = @import("planes.zig");
 const S = util.S;
 const Args = util.Args;
 const Error = util.Error;
@@ -118,14 +119,21 @@ pub fn planGdnAnchor(l: *const Launcher, q: u64, y: u64, r: AnchorRound, li: usi
 
 pub fn planGdnAnchorFlush(l: *const Launcher, r: AnchorRound, slots: usize, linear_layers: usize, key_heads: usize, value_heads: usize, dv: usize, max_window: usize, s: S) Error!void {
     if (slots == 0 or linear_layers == 0 or @rem(dv, 8) != 0 or key_heads < 1 or @rem(value_heads, key_heads) != 0) return invalid("gdn anchor flush");
-    var a: Args = .{};
-    try a.add(r);
-    try a.add(@as(c_int, @intCast(slots)));
-    try a.add(@as(c_int, @intCast(key_heads)));
-    try a.add(@as(c_int, @intCast(value_heads)));
-    try a.add(@as(c_int, @intCast(dv)));
-    try a.add(@as(c_int, @intCast(max_window)));
-    try l.go(l.plan.gdn_anchor_flush, dim(@divExact(dv, 8), value_heads, slots * linear_layers), dim(32, 8, 1), 0, s, &a);
+    // plane li * slots + slot reads layer_slots[plane]: past the z limit, whole layers a launch from their entries
+    const layers = planes.runs(linear_layers, slots) orelse return invalid("gdn anchor flush: slots past grid z");
+    for (0..layers.count()) |i| {
+        const run = layers.at(i);
+        var at = r;
+        at.layer_slots = planes.shift(r.layer_slots, run.first * slots * @sizeOf(AnchorSlot));
+        var a: Args = .{};
+        try a.add(at);
+        try a.add(@as(c_int, @intCast(slots)));
+        try a.add(@as(c_int, @intCast(key_heads)));
+        try a.add(@as(c_int, @intCast(value_heads)));
+        try a.add(@as(c_int, @intCast(dv)));
+        try a.add(@as(c_int, @intCast(max_window)));
+        try l.go(l.plan.gdn_anchor_flush, dim(@divExact(dv, 8), value_heads, run.len * slots), dim(32, 8, 1), 0, s, &a);
+    }
 }
 
 /// Fused 1-launch GDN verify step (conv + SiLU + Q/K norm + optional a/b dot + anchor replay + recurrence).

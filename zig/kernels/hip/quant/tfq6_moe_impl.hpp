@@ -44,41 +44,40 @@ template <bool A8> __device__ __forceinline__ void tfq6_moe_sync() {
     else __syncthreads();
 }
 
-// Coalesced 16-byte global load of one 128x128 TFQ6 weight block (256 * rate_x2 u32 = 64 * rate_x2 uint4, <= 768).
+// A native vector keeps the three prefetched values in registers on Clang 23 as well.
+using Tfq6U4 = uint32_t __attribute__((ext_vector_type(4)));
+
+// Coalesced 16-byte global load of one 128x128 TFQ6 weight block (at most 768 vectors).
 __device__ __forceinline__ void tfq6_load_bc_u4(const uint32_t* __restrict__ bc_ptr, uint32_t n4, uint32_t tid,
-                                                uint4& r0, uint4& r1, uint4& r2) {
-    const uint4* src = reinterpret_cast<const uint4*>(bc_ptr);
+                                                Tfq6U4& r0, Tfq6U4& r1, Tfq6U4& r2) {
+    const Tfq6U4* src = reinterpret_cast<const Tfq6U4*>(bc_ptr);
     if (tid < n4) r0 = src[tid];
     if (tid + 256u < n4) r1 = src[tid + 256u];
     if (tid + 512u < n4) r2 = src[tid + 512u];
 }
 
 __device__ __forceinline__ void tfq6_store_bc_u4(uint32_t* dst_u32, uint32_t n4, uint32_t tid,
-                                                 const uint4& r0, const uint4& r1, const uint4& r2) {
-    uint4* dst = reinterpret_cast<uint4*>(dst_u32);
+                                                 const Tfq6U4& r0, const Tfq6U4& r1, const Tfq6U4& r2) {
+    Tfq6U4* dst = reinterpret_cast<Tfq6U4*>(dst_u32);
     if (tid < n4) dst[tid] = r0;
     if (tid + 256u < n4) dst[tid + 256u] = r1;
     if (tid + 512u < n4) dst[tid + 512u] = r2;
 }
 
-template <int RATE_KIND>
-__device__ __forceinline__ void tfq6_load_tile1_lds(const uint32_t* tile_p, uint32_t tw_n, uint32_t lane,
-                                                    uint32_t& w0, uint32_t& w1) {
-    if constexpr (RATE_KIND == 1) {
-        w0 = tile_p[lane];
-        w1 = (lane < 4u) ? tile_p[32u + lane] : 0u;
-    } else if constexpr (RATE_KIND == 2) {
-        w0 = tile_p[lane];
-        w1 = ((lane + 32u) < tw_n) ? tile_p[32u + lane] : 0u;
-    } else {
-        w0 = (lane < tw_n) ? tile_p[lane] : 0u;
-        w1 = 0u;
-    }
+// Visit high IDs first on gfx1151 so a shared expert at the end of a sorted plan starts early.
+template <bool A8> __device__ __forceinline__ uint64_t tfq6_item_offset() {
+#if defined(__gfx1151__)
+    if constexpr (A8) return static_cast<uint64_t>(gridDim.y - 1u - blockIdx.y) * 3ull;
+#endif
+    return static_cast<uint64_t>(blockIdx.y) * 3ull;
 }
 
 __device__ __forceinline__ void tfq6_fold4_fma(int32_t dl, int32_t dh, float sc, float& acc_lo, float& acc_hi) {
-    dl += __shfl_xor(dl, 1, 32); dl += __shfl_xor(dl, 2, 32);
-    dh += __shfl_xor(dh, 1, 32); dh += __shfl_xor(dh, 2, 32);
+    // Quad permutations [1,0,3,2] and [2,3,0,1] preserve the XOR 1, XOR 2 fold.
+    dl += __builtin_amdgcn_mov_dpp(dl, 0xb1, 15, 15, false);
+    dl += __builtin_amdgcn_mov_dpp(dl, 0x4e, 15, 15, false);
+    dh += __builtin_amdgcn_mov_dpp(dh, 0xb1, 15, 15, false);
+    dh += __builtin_amdgcn_mov_dpp(dh, 0x4e, 15, 15, false);
     acc_lo = fmaf(static_cast<float>(dl), sc, acc_lo);
     acc_hi = fmaf(static_cast<float>(dh), sc, acc_hi);
 }
@@ -94,9 +93,8 @@ __device__ __forceinline__ void tfq6_a8_dec_m1(const uint32_t* w_sm, float fsc, 
     int32_t dl = 0, dh = 0;
 #pragma unroll UF
     for (uint32_t j = 0u; j < 8u; ++j) {
-        uint32_t w0, w1, pk_lo, pk_hi;
-        tfq6_load_tile1_lds<RATE_KIND>(tile_p + j * tw_step, tw_n, lane, w0, w1);
-        tfq6_decode_loaded_i8<RATE_KIND>(w0, w1, d, lane, pk_lo, pk_hi);
+        uint32_t pk_lo, pk_hi;
+        tfq6_decode_lds_i8<RATE_KIND>(tile_p + j * tw_step, d, lane, pk_lo, pk_hi);
         const uint32_t xpk = a8[a8_slot][j * 4u + t];
         dl = tfq6_sdot4(pk_lo, xpk, dl);
         dh = tfq6_sdot4(pk_hi, xpk, dh);
@@ -116,9 +114,8 @@ __device__ __forceinline__ void tfq6_a8_dec_m2(const uint32_t* w_sm, float fsc, 
     int32_t dl0 = 0, dh0 = 0, dl1 = 0, dh1 = 0;
 #pragma unroll UF
     for (uint32_t j = 0u; j < 8u; ++j) {
-        uint32_t w0, w1, pk_lo, pk_hi;
-        tfq6_load_tile1_lds<RATE_KIND>(tile_p + j * tw_step, tw_n, lane, w0, w1);
-        tfq6_decode_loaded_i8<RATE_KIND>(w0, w1, d, lane, pk_lo, pk_hi);
+        uint32_t pk_lo, pk_hi;
+        tfq6_decode_lds_i8<RATE_KIND>(tile_p + j * tw_step, d, lane, pk_lo, pk_hi);
         const uint32_t x0 = a8[a8_base][j * 4u + t], x1 = a8[a8_base + 1u][j * 4u + t];
         dl0 = tfq6_sdot4(pk_lo, x0, dl0); dh0 = tfq6_sdot4(pk_hi, x0, dh0);
         dl1 = tfq6_sdot4(pk_lo, x1, dl1); dh1 = tfq6_sdot4(pk_hi, x1, dh1);
@@ -141,9 +138,8 @@ __device__ __forceinline__ void tfq6_a8_dec_multi(const uint32_t* w_sm, float fs
     for (uint32_t m = 0u; m < BM; ++m) { d_lo[m] = 0; d_hi[m] = 0; }
 #pragma unroll 1
     for (uint32_t j = 0u; j < 8u; ++j) {
-        uint32_t w0, w1, pk_lo, pk_hi;
-        tfq6_load_tile1_lds<RATE_KIND>(tile_p + j * tw_step, tw_n, lane, w0, w1);
-        tfq6_decode_loaded_i8<RATE_KIND>(w0, w1, d, lane, pk_lo, pk_hi);
+        uint32_t pk_lo, pk_hi;
+        tfq6_decode_lds_i8<RATE_KIND>(tile_p + j * tw_step, d, lane, pk_lo, pk_hi);
         const uint32_t xidx = j * 4u + t;
 #pragma unroll
         for (uint32_t m = 0u; m < BM; ++m) {
@@ -174,8 +170,7 @@ __device__ __forceinline__ void tfq6_a8_stage_slot(const void* __restrict__ x_in
     if (lane == 0u) xsc[slot] = sc;
 }
 
-// Coalesced uint4->LDS pipelined A8 strip: pre-stages activations and scales once across all 8 warps when they fit
-// in `MAX_SLOTS` and `row_w` is 16-byte aligned, overlapping DRAM prefetch of block `bc + 1` with LDS decode of `bc`.
+// Coalesced vector-to-LDS pipelined A8 strip.
 template <bool SKIP_SU, uint32_t BM, uint32_t MAX_SLOTS, int UF>
 __device__ __forceinline__ void tfq6_proj_strip_a8(
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc, const uint16_t* __restrict__ su_sv,
@@ -188,8 +183,9 @@ __device__ __forceinline__ void tfq6_proj_strip_a8(
     const uint32_t words_bc = 256u * rate_x2, n4 = 64u * rate_x2;
     const bool aligned16 = (reinterpret_cast<uintptr_t>(row_w) & 15u) == 0u;
 
+    // Fits `MAX_SLOTS`, 16-byte `row_w`: 8 warps stage once; DRAM prefetch of `bc + 1` overlaps LDS decode of `bc`.
     if (aligned16 && nbc <= MAX_SLOTS / nb) {
-        uint4 r0, r1, r2;
+        Tfq6U4 r0, r1, r2;
         tfq6_load_bc_u4(row_w, n4, tid, r0, r1, r2);
         if (tid < nbc) sm.s_sc[tid] = tfq6_half_to_f32(row_sc[tid]) * d.unit;
         const uint32_t total = nb * nbc;
@@ -261,16 +257,21 @@ __device__ __forceinline__ void tfq6_proj_strip_a8(
         return;
     }
 
-    // General fallback for arbitrary large `nbc` or non-16-byte-aligned `row_w` (scalar u32 copy into LDS).
+    // Stage one activation block at a time. Overlap aligned weight loads with its transform.
     float acc_lo[BM], acc_hi[BM];
 #pragma unroll
     for (uint32_t m = 0u; m < BM; ++m) { acc_lo[m] = 0.0f; acc_hi[m] = 0.0f; }
     for (uint32_t bc = 0u; bc < nbc; ++bc) {
+        const uint32_t* bc_ptr = row_w + static_cast<uint64_t>(bc) * words_bc;
+        Tfq6U4 r0, r1, r2;
+        if (aligned16) tfq6_load_bc_u4(bc_ptr, n4, tid, r0, r1, r2);
         if (warp < nb)
             tfq6_a8_stage_slot(x_in, static_cast<uint64_t>(s_src[warp]) * x_stride, bc * 128u + lane * 4u, in_f32,
                                su_sv, su_off, use_su, sm.a8, sm.xsc, warp, lane);
-        const uint32_t* bc_ptr = row_w + static_cast<uint64_t>(bc) * words_bc;
-        for (uint32_t i = tid; i < words_bc; i += 256u) sm.w[i] = bc_ptr[i];
+        if (aligned16) tfq6_store_bc_u4(sm.w, n4, tid, r0, r1, r2);
+        else {
+            for (uint32_t i = tid; i < words_bc; i += 256u) sm.w[i] = bc_ptr[i];
+        }
         tfq6_lds_sync();
         const float fsc = tfq6_half_to_f32(row_sc[bc]) * d.unit;
         if (rate_x2 == 9u) tfq6_a8_dec_multi<1, BM>(sm.w, fsc, d, sm.a8, sm.xsc, 0u, nb, warp, lane, acc_lo, acc_hi);
@@ -456,7 +457,7 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
         __builtin_trap();
     }
     const uint32_t br = blockIdx.x;
-    const uint64_t item3 = static_cast<uint64_t>(blockIdx.y) * 3ull;
+    const uint64_t item3 = tfq6_item_offset<A8>();
     const int32_t eid = items[item3], first = items[item3 + 1ull], nrows_i = items[item3 + 2ull];
     if (nrows_i <= 0 || eid < 0 || static_cast<uint32_t>(eid) >= experts) return;
 
@@ -538,7 +539,7 @@ __device__ __forceinline__ void tfq6_moe_down_impl(
     uint32_t flags) {
     if (dims == 0u || (dims & 127u) != 0u || inter == 0u || (inter & 127u) != 0u) __builtin_trap();
     const uint32_t br = blockIdx.x;
-    const uint64_t item3 = static_cast<uint64_t>(blockIdx.y) * 3ull;
+    const uint64_t item3 = tfq6_item_offset<A8>();
     const int32_t eid = items[item3], first = items[item3 + 1ull], nrows_i = items[item3 + 2ull];
     if (nrows_i <= 0) return;
 

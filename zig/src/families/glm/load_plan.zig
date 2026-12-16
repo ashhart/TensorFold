@@ -145,6 +145,13 @@ pub fn leastArena(gpa: std.mem.Allocator, c: *const cfg.Config, cap: u32, chunke
     return dry.bytes + @as(usize, cap) * 4 + 256 + chunk;
 }
 
+/// Whether weights, caches and vision tower stay within the one-Mac load limit.
+pub fn fitsLoadLimit(plan_bytes: usize, arena_bytes: usize, tower: usize, limit: usize) bool {
+    const a = std.math.add(usize, plan_bytes, arena_bytes) catch return false;
+    const total = std.math.add(usize, a, tower) catch return false;
+    return total <= limit;
+}
+
 /// The tallest prompt chunk whose buffers fit under `limit` beside `used` bytes (expert parallel: one exchange's rows).
 pub fn chunkHeight(gpa: std.mem.Allocator, c: *const cfg.Config, sc: *const st.Scratch, cap: u32, used: usize, limit: usize, ep: bool) u32 {
     for (prompt_mod.heights) |h| {

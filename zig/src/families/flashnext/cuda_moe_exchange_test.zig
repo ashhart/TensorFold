@@ -85,6 +85,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             c.failed = false;
             c.round_graph = null;
             c.roce = null;
+            c.world = 2;
+            c.extra_count = 0;
             c.comm = @ptrFromInt(0x1000);
             c.link = .{ .fd = pair[0] };
             c.timeout_ms = timeout_ms;

@@ -40,6 +40,7 @@ const zip = @import("torch_zip.zig");
 const Member = zip.Member;
 const readMember = zip.readMember;
 const readDirectory = zip.readDirectory;
+const budget = @import("torch_pth_budget.zig");
 
 pub const Archive = struct {
     arena: std.heap.ArenaAllocator,
@@ -83,7 +84,7 @@ pub const Archive = struct {
             if (!std.mem.eql(u8, order, "little")) return error.BigEndianArchive;
         }
         const pm = members.get(name).?;
-        if (pm.size > 64 << 20) return error.BadArchive;
+        if (pm.size > budget.max_pickle_bytes) return error.BadArchive;
         const pickle = try a.alloc(u8, @intCast(pm.size));
         try readMember(io, file, pm, pickle);
         const tensors = try unpickle(a, pickle, nested);
@@ -356,28 +357,23 @@ fn reduce(a: Allocator, f: Value, args: Value) !Value {
 }
 
 /// A nested root's tensors into `out` under `prefix`; plain values (numbers, strings, lists) are not weights.
-fn collect(a: Allocator, out: *std.StringHashMapUnmanaged(Tensor), prefix: []const u8, d: *const Dict, depth: usize) !void {
+fn collect(a: Allocator, out: *std.StringHashMapUnmanaged(Tensor), prefix: []const u8, d: *const Dict, depth: usize, walk: *budget.Walk) !void {
     if (depth > 8) return error.BadPickle;
+    try walk.enter(d.keys.items.len);
     for (d.keys.items, d.values.items) |k, v| {
-        if (k != .str) continue;
-        const name = if (prefix.len == 0) k.str else try std.mem.concat(a, u8, &.{ prefix, "/", k.str });
+        if (k != .str or (v != .tensor and v != .dict)) continue;
+        const name = try walk.name(a, prefix, k.str);
         switch (v) {
             .tensor => |t| {
                 const gop = try out.getOrPut(a, name);
                 if (gop.found_existing) return error.BadPickle;
                 gop.value_ptr.* = t.*;
             },
-            .dict => |sub| try collect(a, out, name, sub, depth + 1),
+            .dict => |sub| try collect(a, out, name, sub, depth + 1, walk),
             else => {},
         }
     }
 }
-
-/// Resource caps for the restricted pickle VM so hostile inputs cannot exhaust host memory.
-const max_vm_opcodes: usize = 2_000_000;
-const max_vm_containers: usize = 65_536;
-const max_vm_stack: usize = 65_536;
-const max_vm_memo: usize = 131_072;
 
 /// The state dict's tensors by name. Unknown opcodes and globals are refused, never run.
 fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnmanaged(Tensor) {
@@ -389,7 +385,7 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
     var containers: usize = 0;
     while (true) {
         ops += 1;
-        if (ops > max_vm_opcodes or stack.items.len > max_vm_stack or marks.items.len > max_vm_stack) return error.PickleBudgetExceeded;
+        if (ops > budget.max_vm_opcodes or stack.items.len > budget.max_vm_stack or marks.items.len > budget.max_vm_stack) return error.PickleBudgetExceeded;
         const op = try r.byte();
         switch (op) {
             0x80 => { // PROTO
@@ -398,7 +394,7 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
             },
             '}' => { // EMPTY_DICT
                 containers += 1;
-                if (containers > max_vm_containers) return error.PickleBudgetExceeded;
+                if (containers > budget.max_vm_containers) return error.PickleBudgetExceeded;
                 try stack.append(a, .{ .dict = try newDict(a) });
             },
             ')' => try stack.append(a, .{ .tuple = &.{} }), // EMPTY_TUPLE
@@ -444,7 +440,7 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
             'G' => try stack.append(a, .{ .float = @bitCast(std.mem.readInt(u64, (try r.bytes(8))[0..8], .big)) }), // BINFLOAT
             ']' => { // EMPTY_LIST
                 containers += 1;
-                if (containers > max_vm_containers) return error.PickleBudgetExceeded;
+                if (containers > budget.max_vm_containers) return error.PickleBudgetExceeded;
                 const l = try a.create(std.ArrayList(Value));
                 l.* = .empty;
                 try stack.append(a, .{ .list = l });
@@ -465,7 +461,7 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
             'q', 'r' => { // BINPUT, LONG_BINPUT
                 const key: u32 = if (op == 'q') try r.byte() else try r.int(u32);
                 if (stack.items.len == 0) return error.BadPickle;
-                if (memo.count() >= max_vm_memo and !memo.contains(key)) return error.PickleBudgetExceeded;
+                if (memo.count() >= budget.max_vm_memo and !memo.contains(key)) return error.PickleBudgetExceeded;
                 try memo.put(a, key, stack.items[stack.items.len - 1]);
             },
             'h', 'j' => { // BINGET, LONG_BINGET
@@ -478,7 +474,7 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
                 const f = try pop(&stack);
                 if (f == .global and f.global == .ordered_dict) {
                     containers += 1;
-                    if (containers > max_vm_containers) return error.PickleBudgetExceeded;
+                    if (containers > budget.max_vm_containers) return error.PickleBudgetExceeded;
                 }
                 try stack.append(a, try reduce(a, f, args));
             },
@@ -514,7 +510,8 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
                 };
                 var out: std.StringHashMapUnmanaged(Tensor) = .empty;
                 if (nested) {
-                    try collect(a, &out, "", root, 0);
+                    var walk: budget.Walk = .{};
+                    try collect(a, &out, "", root, 0, &walk);
                     return out;
                 }
                 for (root.keys.items, root.values.items) |k, v| {

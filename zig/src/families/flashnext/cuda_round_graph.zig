@@ -16,6 +16,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             owners: [32]u64 = @splat(0),
             chunks: [32]u32 = @splat(0),
             score_tiles: [32]u32 = @splat(0),
+            select_forms: [32]bool = @splat(false),
             scratch: u64,
             scores: u64,
             output: u64,
@@ -27,6 +28,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (q.rank_id == 0) return error.UnsupportedRankOperation;
                     key.owners[i] = q.rank_id;
                     const end = q.fed + 1;
+                    key.select_forms[i] = @import("cuda_qsa_select.zig").NS(S).clustered(1, end);
                     key.chunks[i] = @intCast((@min(end, 2051) + 511) / 512);
                     key.score_tiles[i] = if (end / 4 > 512) @intCast(((end + 3) / 4 + 63) / 64) else 0;
                 }

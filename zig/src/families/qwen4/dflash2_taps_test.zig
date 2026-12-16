@@ -13,7 +13,7 @@ const Mixes = struct {
     got: std.StringHashMapUnmanaged([]u8) = .empty,
     fn emit(p: *anyopaque, name: []const u8, buffer: n.B.Buffer, offset: usize, rows: usize, width: usize, kind: Kind, first: usize) !void {
         const x: *Mixes = @ptrCast(@alignCast(p));
-        if (rows != x.rows or first != 0 or kind != .bf16 or !std.mem.endsWith(u8, name, ".mix")) return;
+        if (rows != x.rows or first != 0 or kind != .bf16 or !(std.mem.endsWith(u8, name, ".mix") or std.mem.eql(u8, name, "model.hyper_connection_mixer.norm"))) return;
         const bytes = try a.dupe(u8, buffer[offset..][0 .. rows * width * 2]);
         errdefer a.free(bytes);
         const key = try a.dupe(u8, name);
@@ -205,4 +205,52 @@ test "Qwen4 DFlash2 taps: long stepped prefill skips out-of-window taps and abso
         try t.expectEqual(digests[0], digests[1]);
         try t.expectEqualSlices(u32, outs[0], outs[1]);
     }
+}
+
+test "Qwen4 DFlash2 taps: optional normalized readout follows the mix planes around the slot ring" {
+    var f = try lt.Fx.openWindow(2, 4);
+    defer f.deinit();
+    var p: @import("config.zig").Problem = .{};
+    try t.expectError(error.Qwen4FeatureTaps, f.e.keepFeatureSet(&.{}, true));
+    try f.e.keepFeatureSet(&.{ 0, 1 }, true);
+    try t.expectError(error.Qwen4FeatureTaps, f.e.keepFeatures(&.{ 0, 1 }));
+    const row = 2 * f.e.c.wide();
+    try t.expectEqual(row + 4 * f.e.c.hidden, f.e.featureRowBytes());
+    const dst = try f.b.allocate(4 * row);
+    defer f.b.release(dst);
+    const slot = try f.e.lease();
+    defer f.e.release(slot) catch unreachable;
+    const ring = f.e.featureRows();
+    var start: usize = 0;
+    const tokens = [_]u32{ 7, 8, 9, 10 };
+    while (start < ring + 2) {
+        const count = @min(4, if (start < ring - 2) ring - 2 - start else 4);
+        var mixes: Mixes = .{ .rows = count };
+        defer mixes.deinit();
+        f.e.trace = .{ .ctx = &mixes, .emit = Mixes.emit };
+        try f.e.forward(&.{.{ .state = &slot.state, .tokens = tokens[0..count] }}, E.NoDraw{}, &p);
+        f.e.trace = null;
+        const want = mixes.got.get("model.hyper_connection_mixer.norm") orelse return error.TestUnexpectedResult;
+        try f.e.copyReadout(slot, start, count, dst, 0);
+        try t.expectEqualSlices(u8, want, dst[0 .. count * row]);
+        try f.e.copyTaps(slot, start, count, dst, 0);
+        const tap = mixes.got.get("model.hyper_connection_mixer.mix").?;
+        const step = 2 * f.e.c.hidden;
+        for (0..count) |i| try t.expectEqualSlices(u8, tap[i * step ..][0..step], dst[(i * 2 + 1) * step ..][0..step]);
+        try f.e.keep(slot, count);
+        start += count;
+    }
+    try t.expectError(error.Qwen4FeatureRows, f.e.copyReadout(slot, 0, 1, dst, 0));
+    try t.expectError(error.Qwen4FeatureRows, f.e.copyReadout(slot, start, 1, dst, 0));
+    try t.expectError(error.Qwen4FeatureRows, f.e.copyReadout(slot, start - 1, 2, dst, 0));
+}
+
+test "Qwen4 DFlash2 taps: a partial allocation cannot be reused for a larger readout layout" {
+    var f = try lt.Fx.openWindow(2, 16);
+    defer f.deinit();
+    f.b.fail_alloc = f.b.allocs + 2;
+    try t.expectError(error.PlantedAllocation, f.e.keepFeatures(&.{0}));
+    f.b.fail_alloc = 0;
+    try t.expectError(error.Qwen4FeatureTaps, f.e.keepFeatureSet(&.{0}, true));
+    try f.e.keepFeatures(&.{0});
 }

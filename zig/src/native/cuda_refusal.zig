@@ -494,14 +494,43 @@ test "the CUDA server's startup check covers the Flash Next table only for a Fla
     try std.testing.expect(try settings.refusal(std.testing.allocator, TopkFixture{}, startupFlags(other)) == null);
 }
 
+const SinkAudit = struct {
+    raw: []const u8,
+    pub fn get(f: @This(), key: []const u8) ?[]const u8 {
+        return if (std.mem.eql(u8, key, "TF_VERIFY_SINK_AUDIT")) f.raw else null;
+    }
+};
+
+test "verify sink startup: the native CUDA start refuses TF_VERIFY_SINK_AUDIT by name, malformed or unwired" {
+    const gpa = std.testing.allocator;
+    for ([_][]const u8{ "nemotron_h", @import("flashnext").native.model_type }) |model_type| {
+        const o: api.Open = .{ .dir = "d", .model_type = model_type };
+        var problem: []const u8 = "";
+        try std.testing.expect(!try startupWith(gpa, SinkAudit{ .raw = "0" }, o, &problem));
+        for ([_][]const u8{ "", "2", "true", "1" }) |raw| {
+            try std.testing.expect(try startupWith(gpa, SinkAudit{ .raw = raw }, o, &problem));
+            defer gpa.free(problem);
+            try std.testing.expectStringStartsWith(problem, "TF_VERIFY_SINK_AUDIT");
+        }
+    }
+}
+
 /// Validate CUDA settings and residency support before checkpoint or driver work at direct entry points.
 pub fn startup(a: std.mem.Allocator, o: api.Open, problem: *[]const u8) !bool {
-    const settings = @import("sys").environment;
-    if (try settings.refusal(a, settings.Process{}, startupFlags(o))) |why| {
+    return startupWith(a, @import("sys").environment.Process{}, o, problem);
+}
+
+/// `startup` over an injected environment, so its refusals run against host fixtures.
+fn startupWith(a: std.mem.Allocator, env: anytype, o: api.Open, problem: *[]const u8) !bool {
+    if (try @import("sys").verify_sink.startup(a, env, startupFlags(o))) |why| {
         problem.* = why;
         return true;
     }
     if (o.fsrRefusal("cuda")) |why| {
+        problem.* = why;
+        return true;
+    }
+    if (try @import("cuda_decode_feedback_refusal.zig").refusal()) |why| {
         problem.* = why;
         return true;
     }

@@ -144,6 +144,8 @@ pub const buildInk2AttnPrefillWmmaBn64 = @import("kernels_inkling2_build_ink2_at
 pub const buildInk2AttnPrefillWmmaBm64 = @import("kernels_inkling2_build_ink2_attn_prefill_wmma_bm64.zig").buildInk2AttnPrefillWmmaBm64;
 pub const buildInk2ArgmaxStage0 = @import("kernels_inkling2_build_ink2_attn_prefill_wmma_bm64.zig").buildInk2ArgmaxStage0;
 pub const buildInk2ArgmaxStage1 = @import("kernels_inkling2_build_ink2_argmax_stage1.zig").buildInk2ArgmaxStage1;
+pub const buildInk2ArgmaxStage0Wave32 = @import("kernels_inkling2_build_ink2_attn_prefill_wmma_bm64.zig").buildInk2ArgmaxStage0Wave32;
+pub const buildInk2ArgmaxStage1Wave32 = @import("kernels_inkling2_build_ink2_argmax_stage1.zig").buildInk2ArgmaxStage1Wave32;
 pub const buildInk2RmsNormF16InOut = @import("kernels_inkling2_build_ink2_argmax_stage1.zig").buildInk2RmsNormF16InOut;
 pub const ModuleStats = @import("kernels_inkling2_build_ink2_argmax_stage1.zig").ModuleStats;
 pub const validateDeepModule = @import("kernels_inkling2_validate_deep_module.zig").validateDeepModule;
@@ -193,5 +195,8 @@ test {
 }
 test {
     _ = @import("kernels_inkling2_tests_31.zig");
+}
+test {
+    _ = @import("kernels_inkling2_argmax_wave32.zig");
 }
 pub const verifyBn64RangeChecks = @import("kernels_inkling2_verify_bn64_range_checks.zig").verifyBn64RangeChecks;

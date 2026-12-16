@@ -43,7 +43,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     }
     var cx: Cx = .{ .a = a };
     const payload = blk: {
-        const raw = http_body.readJson(conn, &cx) catch break :blk null;
+        const raw = http_body.readJsonMax(conn, &cx, srv.picturesBodyLimit(http_body.limit)) catch break :blk null;
         if (raw != .object) {
             _ = cx.refuse("request body must be an object") catch {};
             break :blk null;
@@ -390,12 +390,18 @@ fn scoreAll(srv: *Server, cx: *Cx, trunk: api.Decision, branches: []const []cons
     const logits = try cx.a.alloc(f64, labels.items.len);
     @memset(logits, 0);
     if (srv.engine.vtable.decide != null) {
+        const img_limits = srv.imageLimits(null);
         var d = trunk;
         d.arena = cx.a;
+        d.max_image_bytes = img_limits.bytes.each;
+        d.max_request_bytes = img_limits.bytes.total;
+        d.max_request_pixels = img_limits.request_pixels;
         d.branches = branches;
         d.counts = counts;
         d.labels = labels.items;
         d.logits = logits;
+        const limit_scope = @import("sys").picture_limits.enter(img_limits.scopedLimits());
+        defer limit_scope.deinit();
         srv.engine.decide(&d) catch |e| switch (e) {
             error.Refused => return cx.refuse(d.problem),
             else => return cx.fail(.server, "decision scoring failed", .{}),

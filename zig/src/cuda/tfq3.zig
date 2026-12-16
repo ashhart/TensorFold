@@ -7,6 +7,9 @@ const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
 const memory = @import("memory.zig");
+const prefill = @import("tfq3_prefill.zig");
+const grouped = @import("grouped.zig");
+pub const Prompt = @import("tfq3_prompt.zig");
 
 const Driver = driver.Driver;
 const Module = module.Module;
@@ -53,20 +56,10 @@ pub const MoeLayer = struct {
     dims: u32,
     inter: u32,
     expert_first: u32 = 0,
+    bits_mask: u8 = 0b111,
 };
 
-pub const OwnedMoeLayer = struct {
-    layer: MoeLayer,
-    w_buf: DeviceBuffer,
-    s_buf: DeviceBuffer,
-    m_buf: DeviceBuffer,
-
-    pub fn deinit(self: *OwnedMoeLayer) void {
-        self.m_buf.free();
-        self.s_buf.free();
-        self.w_buf.free();
-    }
-};
+pub const OwnedMoeLayer = @import("tfq3_store.zig").OwnedMoeLayer;
 
 /// Compiled TFQ3 dense + MoE CUDA modules and preallocated scratch (CUDA-graph safe).
 pub const Kernels = struct {
@@ -94,6 +87,16 @@ pub const Kernels = struct {
     yr_elems: usize = 0,
     act_rot: ?DeviceBuffer = null,
     act_rot_elems: usize = 0,
+    /// Opt-in grouped MoE, fused SwiGLU and PDL prefill image: null until `loadOpt` (TF_GLM_TFQ3_GROUPED_MOE=1).
+    opt: ?Opt = null,
+
+    pub const Opt = prefill.Opt;
+    pub const loadOpt = prefill.loadOpt;
+    pub const denseMany = prefill.denseMany;
+    pub const densePromptMany = prefill.densePromptMany;
+    pub const denseSwiglu = prefill.denseSwiglu;
+    pub const moeGrouped = prefill.moeGrouped;
+    pub const reservePlan = prefill.reservePlan;
 
     pub fn load(d: *const Driver) !Kernels {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -162,13 +165,14 @@ pub const Kernels = struct {
         if (k.act_rot) |*b| b.free();
         if (k.yr) |*b| b.free();
         if (k.xrot) |*b| b.free();
+        if (k.opt) |*o| o.unload();
         k.mod_tfq4.unload();
         k.mod_moe.unload();
         k.mod_dense.unload();
         k.* = undefined;
     }
 
-    fn bitIndex(bits: u8) !usize {
+    pub fn bitIndex(bits: u8) !usize {
         return switch (bits) {
             3 => 0,
             4 => 1,
@@ -402,157 +406,65 @@ pub const Kernels = struct {
 };
 
 /// Uploads validated `dir/pw_v3_tables.bin` to device memory.
-pub fn uploadTables(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, dir: []const u8) !DeviceBuffer {
-    const path = try std.fs.path.join(gpa, &.{ dir, "pw_v3_tables.bin" });
-    defer gpa.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 10));
-    defer gpa.free(bytes);
-    try fmt.validateTables(bytes);
-    return DeviceBuffer.fromHost(d, bytes);
-}
+pub const uploadTables = @import("tfq3_store.zig").uploadTables;
 
 /// Uploads one validated `TFPW` MoE layer file to device memory (TFQ3-only wrapper).
-pub fn uploadTfpwLayer(
-    io: std.Io,
-    d: *const Driver,
-    path: []const u8,
-    tables_ptr: u64,
-    expect_experts: ?u32,
-    expect_hidden: ?u32,
-    expect_inter: ?u32,
-    expect_layer: ?u32,
-) !OwnedMoeLayer {
-    return uploadTfpwLayerHybrid(io, d, path, tables_ptr, 0, 0, expect_experts, expect_hidden, expect_inter, expect_layer);
-}
+pub const uploadTfpwLayer = @import("tfq3_store.zig").uploadTfpwLayer;
 
 /// Uploads one validated `TFPW` MoE layer supporting hybrid `3/4/5b` TFQ3 and `2/225` TFQ4 experts.
 pub const uploadTfpwLayerHybrid = @import("tfq3_tp.zig").uploadTfpwLayerHybrid;
 
 /// Collection of `TFPN` dense shards uploaded to device memory with O(1) tensor lookup by name.
-pub const TfpnStore = struct {
-    gpa: std.mem.Allocator,
-    tables: DeviceBuffer,
-    owns_tables: bool = true,
-    buffers: std.ArrayList(DeviceBuffer) = .empty,
-    tensors: std.StringHashMapUnmanaged(DenseWeight) = .empty,
-    bytes: usize = 0,
-
-    pub fn loadDir(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, dir: []const u8, prefix: []const u8) !TfpnStore {
-        const paths = try fmt.listShards(gpa, io, dir, prefix);
-        defer fmt.freePaths(gpa, paths);
-        if (paths.len == 0) return error.InvalidTfq3Shard;
-
-        const tables = try uploadTables(gpa, io, d, dir);
-        var store: TfpnStore = .{ .gpa = gpa, .tables = tables, .owns_tables = true, .bytes = tables.len };
-        errdefer store.deinit();
-        for (paths) |path| try store.addFile(io, d, path);
-        return store;
-    }
-
-    pub fn loadFile(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, dir: []const u8, file: []const u8) !TfpnStore {
-        const path = try std.fs.path.join(gpa, &.{ dir, file });
-        defer gpa.free(path);
-        const tables = try uploadTables(gpa, io, d, dir);
-        var store: TfpnStore = .{ .gpa = gpa, .tables = tables, .owns_tables = true, .bytes = tables.len };
-        errdefer store.deinit();
-        try store.addFile(io, d, path);
-        return store;
-    }
-
-    /// Loads one `TFPN` shard sharing a caller-owned `pw_v3_tables.bin` device buffer.
-    pub fn loadFileWithTables(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, dir: []const u8, file: []const u8, tables_ptr: u64) !TfpnStore {
-        const path = try std.fs.path.join(gpa, &.{ dir, file });
-        defer gpa.free(path);
-        var store: TfpnStore = .{
-            .gpa = gpa,
-            .tables = .{ .d = d, .ptr = tables_ptr, .len = fmt.tables_file_bytes },
-            .owns_tables = false,
-            .bytes = 0,
-        };
-        errdefer store.deinit();
-        try store.addFile(io, d, path);
-        return store;
-    }
-
-    pub fn addFile(store: *TfpnStore, io: std.Io, d: *const Driver, path: []const u8) !void {
-        var f = try std.Io.Dir.cwd().openFile(io, path, .{});
-        defer f.close(io);
-        const stat = try f.stat(io);
-        const len: usize = std.math.cast(usize, stat.size) orelse return error.InvalidTfq3Shard;
-        var map = try std.Io.File.MemoryMap.create(io, f, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
-        defer map.destroy(io);
-        const mapped = map.memory;
-        var bad_name: []const u8 = "";
-        const parsed = fmt.validateTfpnNamed(mapped, &bad_name) catch |err| {
-            if (err == error.MisalignedTfq3Tensor) std.log.err("TFQ3 tensor {s}: word_off must be a multiple of 4", .{bad_name});
-            if (err == error.Tfq3SharedRange) std.log.err("TFQ3 tensor {s}: its words or scales overlap an earlier tensor's", .{bad_name});
-            return err;
-        };
-        const h = parsed.header;
-        const sc_slice = mapped[@intCast(h.off_scales)..][0 .. @as(usize, @intCast(h.total_scale_halfs)) * 2];
-        const w_slice = mapped[@intCast(h.off_weights)..][0 .. @as(usize, @intCast(h.total_weight_words)) * 4];
-        var incoming: std.StringHashMapUnmanaged(DenseWeight) = .empty;
-        defer {
-            var it = incoming.keyIterator();
-            while (it.next()) |key| store.gpa.free(key.*);
-            incoming.deinit(store.gpa);
-        }
-        for (parsed.metas) |m| {
-            const name = fmt.canonicalName(m.nameSlice());
-            if (store.tensors.contains(name) or incoming.contains(name)) return error.DuplicateTfq3Tensor;
-            const owned = try store.gpa.dupe(u8, name);
-            errdefer store.gpa.free(owned);
-            try incoming.put(store.gpa, owned, .{
-                .words = m.word_off * 4,
-                .scales = @as(u64, m.sc_off) * 2,
-                .tables = store.tables.ptr,
-                .n = m.r,
-                .k = m.c,
-                .bits = @intCast(m.b_bits),
-            });
-        }
-        try store.buffers.ensureUnusedCapacity(store.gpa, 2);
-        try store.tensors.ensureUnusedCapacity(store.gpa, incoming.count());
-        const added_bytes = try std.math.add(usize, sc_slice.len, w_slice.len);
-        const total_bytes = try std.math.add(usize, store.bytes, added_bytes);
-        var s_buf = try DeviceBuffer.fromHost(d, sc_slice);
-        errdefer s_buf.free();
-        var w_buf = try DeviceBuffer.fromHost(d, w_slice);
-        errdefer w_buf.free();
-        // No fallible operation follows the ownership transfer.
-        store.buffers.appendAssumeCapacity(s_buf);
-        store.buffers.appendAssumeCapacity(w_buf);
-        var it = incoming.iterator();
-        while (it.next()) |entry| {
-            var w = entry.value_ptr.*;
-            w.words += w_buf.ptr;
-            w.scales += s_buf.ptr;
-            store.tensors.putAssumeCapacityNoClobber(entry.key_ptr.*, w);
-        }
-        incoming.clearRetainingCapacity();
-        store.bytes = total_bytes;
-    }
-
-    pub fn find(store: *const TfpnStore, name: []const u8) ?DenseWeight {
-        return store.tensors.get(fmt.canonicalName(name));
-    }
-
-    pub fn findChecked(store: *const TfpnStore, name: []const u8, n: usize, k: usize) !DenseWeight {
-        const w = store.find(name) orelse return error.MissingTfq3Tensor;
-        if (w.n != n or w.k != k) return error.Tfq3Shape;
-        return w;
-    }
-
-    pub fn deinit(store: *TfpnStore) void {
-        var it = store.tensors.keyIterator();
-        while (it.next()) |k| store.gpa.free(k.*);
-        store.tensors.deinit(store.gpa);
-        for (store.buffers.items) |*b| b.free();
-        store.buffers.deinit(store.gpa);
-        if (store.owns_tables) store.tables.free();
-    }
-};
+pub const TfpnStore = @import("tfq3_store.zig").TfpnStore;
 
 test {
+    _ = @import("tfq3_test.zig");
     _ = moe_mma;
 }
+
+pub const DenseOut = struct {
+    w: DenseWeight,
+    out: u64,
+    ldo: usize,
+    out_f32: bool = false,
+};
+
+pub const GroupedScratch = struct {
+    router: *const grouped.Router,
+    plan: grouped.Plan,
+    act_rot: u64,
+    act_rot_elems: usize,
+    route_experts: u32,
+    wts: u64 = 0,
+};
+
+pub fn canFuseSwiglu(gate: DenseWeight, up: DenseWeight, rows: usize) bool {
+    return gate.k_sign_off == 0 and up.k_sign_off == 0 and gate.bc_lead == 0 and up.bc_lead == 0 and rows >= 48 and gate.bits == up.bits and gate.n == up.n and gate.k == up.k and gate.tables == up.tables;
+}
+
+pub fn planBytes(pairs: usize, experts: usize) usize {
+    const members_b = std.mem.alignForward(usize, @max(1, pairs) * 4, 256);
+    const items_b = std.mem.alignForward(usize, @max(1, grouped.maxItems(pairs, experts, grouped_tile)) * 3 * 4, 256);
+    const counts_b = 256;
+    const rank_b = std.mem.alignForward(usize, @max(1, pairs) * 4, 256);
+    const hist_n = if (pairs > grouped.small) (pairs + grouped.small - 1) / grouped.small * experts else 1;
+    const hist_b = std.mem.alignForward(usize, @max(1, hist_n) * 4, 256);
+    return members_b + items_b + counts_b + rank_b + hist_b;
+}
+
+pub fn carvePlan(base: u64, pairs: usize, experts: usize) grouped.Plan {
+    var off: usize = 0;
+    const members = base + off;
+    off += std.mem.alignForward(usize, @max(1, pairs) * 4, 256);
+    const items = base + off;
+    off += std.mem.alignForward(usize, @max(1, grouped.maxItems(pairs, experts, grouped_tile)) * 3 * 4, 256);
+    const counts = base + off;
+    off += 256;
+    const rank = base + off;
+    off += std.mem.alignForward(usize, @max(1, pairs) * 4, 256);
+    const hist = base + off;
+    return .{ .members = members, .items = items, .counts = counts, .rank = rank, .hist = hist };
+}
+
+pub const grouped_tile: usize = 64;
+pub const grouped_min_rows: usize = 4;

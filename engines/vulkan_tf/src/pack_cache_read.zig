@@ -4,11 +4,8 @@ const std = @import("std");
 const os = @import("os.zig");
 const gpu = @import("gpu.zig");
 const cfg_mod = @import("config.zig");
-const kpack = @import("kernels_pack.zig");
 const is_windows = owner.is_windows;
 const page_size = owner.page_size;
-const cache_magic = owner.cache_magic;
-const cache_version = owner.cache_version;
 const FileHeader = owner.FileHeader;
 const TensorEntry = owner.TensorEntry;
 const align4K = owner.align4K;
@@ -17,6 +14,8 @@ const isDisabled = owner.isDisabled;
 const computeFingerprint = owner.computeFingerprint;
 const computeGgufFingerprint = owner.computeGgufFingerprint;
 const cacheFilePath = owner.cacheFilePath;
+const validateHeader = owner.validateHeader;
+const validateEntries = owner.validateEntries;
 const validateMapped = owner.validateMapped;
 const PackCache = owner.PackCache;
 const cachePlacementError = owner.cachePlacementError;
@@ -129,17 +128,13 @@ pub const Methods = struct {
 
             for (entries[idx..next_idx]) |*e| {
                 const rel_off: usize = @as(usize, @intCast(e.data_off)) - slab_start;
-                const key = try a.dupe(u8, e.nameSlice());
-                cache.entries.put(a, key, .{
+                try cache.putEntry(e.nameSlice(), .{
                     .ref = buf.view(rel_off),
                     .n = e.n,
                     .k = e.k,
                     .byte_len = @intCast(e.byte_len),
                     .format = e.format,
-                }) catch |err| {
-                    a.free(key);
-                    return err;
-                };
+                });
             }
             idx = next_idx;
         }
@@ -159,29 +154,14 @@ pub const Methods = struct {
         var hdr_raw: [@sizeOf(FileHeader)]u8 = undefined;
         if (!rf.readExact(&hdr_raw)) return null;
         const hdr = std.mem.bytesToValue(FileHeader, &hdr_raw);
-        if (!std.mem.eql(u8, &hdr.magic, &cache_magic)) return null;
-        if (hdr.version != cache_version) return null;
-        if (hdr.tile_elems != kpack.QK4_TILE_ELEMS or hdr.tile_bytes != kpack.QK4_TILE_BYTES) return null;
-        if (expected_fingerprint) |fp| {
-            if (hdr.fingerprint != fp) return null;
-        }
-        if (hdr.data_offset % page_size != 0 or hdr.data_bytes % page_size != 0) return null;
-        if (hdr.total_file_bytes > rf.total_size) return null;
-        if (hdr.data_offset > rf.total_size or hdr.data_bytes > rf.total_size - hdr.data_offset) return null;
-
-        const entries_bytes: usize = @as(usize, hdr.num_entries) * @sizeOf(TensorEntry);
-        if (@sizeOf(FileHeader) + entries_bytes > hdr.data_offset) return null;
+        const entries_bytes = validateHeader(hdr, rf.total_size, expected_fingerprint) catch return null;
 
         const entries_raw = try a.alloc(u8, entries_bytes);
         defer a.free(entries_raw);
         if (entries_bytes > 0 and !rf.readExact(entries_raw)) return null;
 
         const entries = std.mem.bytesAsSlice(TensorEntry, entries_raw);
-        for (entries) |*e| {
-            if (e.data_off % page_size != 0) return null;
-            if (e.data_off > hdr.data_bytes or e.byte_len > hdr.data_bytes - e.data_off) return null;
-            if (e.nameSlice().len == 0) return null;
-        }
+        validateEntries(hdr, entries) catch return null;
 
         var cache = PackCache{
             .a = a,
@@ -246,19 +226,55 @@ pub const Methods = struct {
                     staging = allocated;
                     break :blk allocated;
                 };
-                var off: usize = 0;
-                while (off < slab_len) {
-                    const chunk = @min(slab_len - off, sb.len);
-                    if (!rf.readExact(sb.ptr.?[0..chunk])) {
-                        ctx.freeBuffer(db);
-                        cache.deinit();
-                        return null;
+                const half = (sb.len / 2) & ~@as(usize, 4095);
+                if (slab_len > sb.len and half >= 4096) {
+                    var slot_tick = [2]u64{ 0, 0 };
+                    var slot: usize = 0;
+                    var off: usize = 0;
+                    while (off < slab_len) {
+                        if (slot_tick[slot] != 0) {
+                            ctx.waitTick(slot_tick[slot]) catch |err| {
+                                ctx.freeBuffer(db);
+                                return cachePlacementError(ctx, err, slab_len);
+                            };
+                        }
+                        const chunk = @min(slab_len - off, half);
+                        const stg_off = slot * half;
+                        if (!rf.readExact(sb.ptr.?[stg_off..][0..chunk])) {
+                            ctx.waitIdle() catch |err| {
+                                ctx.freeBuffer(db);
+                                return err;
+                            };
+                            ctx.freeBuffer(db);
+                            cache.deinit();
+                            return null;
+                        }
+                        slot_tick[slot] = ctx.copyFromHostStagingAsync(db, off, sb, stg_off, chunk) catch |err| {
+                            ctx.freeBuffer(db);
+                            return cachePlacementError(ctx, err, slab_len);
+                        };
+                        slot ^= 1;
+                        off += chunk;
                     }
-                    ctx.copyFromHostStaging(db, off, sb, chunk) catch |err| {
+                    ctx.waitIdle() catch |err| {
                         ctx.freeBuffer(db);
                         return cachePlacementError(ctx, err, slab_len);
                     };
-                    off += chunk;
+                } else {
+                    var off: usize = 0;
+                    while (off < slab_len) {
+                        const chunk = @min(slab_len - off, sb.len);
+                        if (!rf.readExact(sb.ptr.?[0..chunk])) {
+                            ctx.freeBuffer(db);
+                            cache.deinit();
+                            return null;
+                        }
+                        ctx.copyFromHostStaging(db, off, sb, chunk) catch |err| {
+                            ctx.freeBuffer(db);
+                            return cachePlacementError(ctx, err, slab_len);
+                        };
+                        off += chunk;
+                    }
                 }
             }
 
@@ -270,17 +286,13 @@ pub const Methods = struct {
 
             for (entries[idx..next_idx]) |*e| {
                 const rel_off: usize = @as(usize, @intCast(e.data_off)) - slab_start;
-                const key = try a.dupe(u8, e.nameSlice());
-                cache.entries.put(a, key, .{
+                try cache.putEntry(e.nameSlice(), .{
                     .ref = db.view(rel_off),
                     .n = e.n,
                     .k = e.k,
                     .byte_len = @intCast(e.byte_len),
                     .format = e.format,
-                }) catch |err| {
-                    a.free(key);
-                    return err;
-                };
+                });
             }
             idx = next_idx;
         }

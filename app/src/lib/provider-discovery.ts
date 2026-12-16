@@ -64,7 +64,8 @@ export function mergeDiscoveredProvider(
 ): { providers: Provider[]; target: Provider; created: boolean } {
   const existing = findDiscoveryTarget(providers, built, providerId)
   if (existing) {
-    const merged: Provider = { ...built, id: existing.id, name: existing.name?.trim() || built.name }
+    // Add-flow builds carry no seed: keep the matched provider's accounts, budget and flags under the refresh.
+    const merged: Provider = { ...existing, ...built, id: existing.id, name: existing.name?.trim() || built.name }
     return {
       providers: providers.map((p) => (p.id === existing.id ? merged : p)),
       target: merged,

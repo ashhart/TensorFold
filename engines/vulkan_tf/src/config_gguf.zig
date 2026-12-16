@@ -11,6 +11,7 @@ const max_layers = config.max_layers;
 const max_eos = config.max_eos;
 const addEos = config.addEos;
 const gguf = @import("gguf.zig");
+const values = @import("config_values.zig");
 
 pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
     _ = a;
@@ -44,6 +45,8 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
     if (num_heads == 0) return error.InvalidMetadata;
     const num_kv_heads = ggufUsize(gf, arch_str, "attention.head_count_kv") orelse num_heads;
     if (num_kv_heads == 0) return error.InvalidMetadata;
+    // attention maps query head h to key/value head h / (num_heads / num_kv_heads), the rule config.json enforces
+    if (num_kv_heads > num_heads or num_heads % num_kv_heads != 0) return error.InvalidMetadata;
     const key_len = ggufUsize(gf, arch_str, "attention.key_length") orelse 0;
     const head_dim = if (key_len > 0) key_len else (hidden_size / num_heads);
     if (head_dim == 0) return error.InvalidMetadata;
@@ -53,10 +56,10 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
             if (v > 0) break :blk v;
         }
         if (gf.tokens_loc) |tl| {
-            if (tl.count > 0) break :blk @intCast(tl.count);
+            if (tl.count > 0) break :blk std.math.cast(usize, tl.count) orelse return error.InvalidMetadata;
         }
         if (gf.getTensor("token_embd.weight")) |t| {
-            if (t.n_dims >= 2 and t.dims[1] > 0) break :blk @intCast(t.dims[1]);
+            if (t.n_dims >= 2 and t.dims[1] > 0) break :blk std.math.cast(usize, t.dims[1]) orelse return error.InvalidMetadata;
         }
         return error.MissingMetadata;
     };
@@ -205,6 +208,8 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
         if (cfg.vocab_size > 106) addEos(&cfg, 106);
     }
 
+    // the checks config.json's loader runs: a rotary width past the head, a zero context, a bad epsilon or scale
+    values.validateParsedConfig(&cfg, 1.0) catch return error.InvalidMetadata;
     return cfg;
 }
 
@@ -231,4 +236,80 @@ fn ggufF64(gf: *const gguf.GgufFile, arch: []const u8, suffix: []const u8) ?f64 
 fn ggufString(gf: *const gguf.GgufFile, arch: []const u8, suffix: []const u8) ?[]const u8 {
     var buf: [128]u8 = undefined;
     return gf.getString(ggufKey(&buf, arch, suffix));
+}
+
+/// A file-less GGUF holding Llama metadata: 256 wide, 32 heads, and `kv` key/value heads when given.
+fn llamaMeta(a: std.mem.Allocator, kv: ?u64) !gguf.GgufFile {
+    var gf: gguf.GgufFile = .{ .a = a, .file = .{} };
+    errdefer gf.close();
+    try putMeta(&gf, "general.architecture", .{ .string_val = try a.dupe(u8, "llama") });
+    const ints = [_]struct { []const u8, u64 }{
+        .{ "llama.block_count", 2 },
+        .{ "llama.embedding_length", 256 },
+        .{ "llama.feed_forward_length", 512 },
+        .{ "llama.attention.head_count", 32 },
+        .{ "llama.vocab_size", 1000 },
+    };
+    for (ints) |kvp| try putMeta(&gf, kvp[0], .{ .u64_val = kvp[1] });
+    if (kv) |n| try putMeta(&gf, "llama.attention.head_count_kv", .{ .u64_val = n });
+    return gf;
+}
+
+fn putMeta(gf: *gguf.GgufFile, key: []const u8, v: gguf.MetaValue) !void {
+    errdefer v.deinit(gf.a);
+    const k = try gf.a.dupe(u8, key);
+    errdefer gf.a.free(k);
+    try gf.meta.put(gf.a, k, v);
+}
+
+test "GGUF config: key/value heads must divide the query heads, as config.json requires" {
+    const a = std.testing.allocator;
+    for ([_]?u64{ null, 1, 4, 8, 32 }) |kv| {
+        var gf = try llamaMeta(a, kv);
+        defer gf.close();
+        const cfg = try parse(a, &gf);
+        try std.testing.expectEqual(@as(usize, kv orelse 32), cfg.num_kv_heads);
+        try std.testing.expectEqual(cfg.num_kv_heads, cfg.layerKvHeads(1));
+        try std.testing.expectEqual(@as(usize, 8), cfg.head_dim);
+    }
+    // 5 leaves head 31 reading key/value head 31 / (32 / 5) = 5 of 0..4; 33 and 64 exceed the query heads
+    for ([_]u64{ 0, 3, 5, 7, 33, 64 }) |kv| {
+        var gf = try llamaMeta(a, kv);
+        defer gf.close();
+        try std.testing.expectError(error.InvalidMetadata, parse(a, &gf));
+    }
+}
+
+test "GGUF config: values config.json refuses are refused here too" {
+    const a = std.testing.allocator;
+    const nan = std.math.nan(f32);
+    const bad = [_]struct { []const u8, gguf.MetaValue }{
+        .{ "llama.rope.dimension_count", .{ .u64_val = 64 } },
+        .{ "llama.context_length", .{ .u64_val = 0 } },
+        .{ "llama.attention.layer_norm_rms_epsilon", .{ .f32_val = nan } },
+        .{ "llama.attention.layer_norm_rms_epsilon", .{ .f32_val = 0 } },
+        .{ "llama.attention.layer_norm_rms_epsilon", .{ .f32_val = -1e-5 } },
+        .{ "llama.rope.freq_base", .{ .f64_val = 0 } },
+        .{ "llama.rope.freq_base", .{ .f64_val = std.math.inf(f64) } },
+        .{ "llama.rope.scaling.factor", .{ .f32_val = 0 } },
+        .{ "llama.final_logit_softcapping", .{ .f32_val = nan } },
+        .{ "llama.attn_logit_softcapping", .{ .f32_val = -30 } },
+        .{ "llama.attention.query_pre_attn_scalar", .{ .f32_val = nan } },
+    };
+    for (bad) |kv| {
+        var gf = try llamaMeta(a, 8);
+        defer gf.close();
+        try putMeta(&gf, kv[0], kv[1]);
+        try std.testing.expectError(error.InvalidMetadata, parse(a, &gf));
+    }
+    // head_dim is 256 / 32 = 8: a partial or full rotary width and a real context length stay accepted
+    for ([_]u64{ 4, 8 }) |dims| {
+        var gf = try llamaMeta(a, 8);
+        defer gf.close();
+        try putMeta(&gf, "llama.rope.dimension_count", .{ .u64_val = dims });
+        try putMeta(&gf, "llama.context_length", .{ .u64_val = 4096 });
+        const cfg = try parse(a, &gf);
+        try std.testing.expectEqual(@as(usize, dims), cfg.rope_dims);
+        try std.testing.expectEqual(@as(usize, 4096), cfg.max_position);
+    }
 }

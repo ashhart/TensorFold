@@ -1052,6 +1052,106 @@
       ]
     },
     {
+      "name": "TF_Q27_PATH_AUDIT",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: digests of live Metal buffers, logged at each round and release; it also keeps rounds off the async queue",
+      "selector": "zig/src/native/path_b_setup.zig:31",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_PATH_B",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: bit 0 reuses block 0's Metal projections; host covers bit 1's history proposer and shared admission",
+      "selector": "zig/src/native/path_b_setup.zig:28",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "2",
+          "expect": "equal"
+        },
+        {
+          "value": "3",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_PATH_BOUND",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host sampling_row_topk drawBounded equals draw (token, null and error) and bf16_bound skip tests",
+      "selector": "zig/src/native/path_b_setup.zig:10",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_PATH_ROWS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: compact and constant-group tf_qk pipelines compile and run on Metal; host checks only their source and cache",
+      "selector": "zig/src/native/path_b_setup.zig:7",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "2",
+          "expect": "equal"
+        },
+        {
+          "value": "3",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_PATH_SHARE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host shared_copy admit keeps a minority copy only at the startup match; path_b_history widths and pauses",
+      "selector": "zig/src/native/path_b_setup.zig:39",
+      "alternatives": [
+        {
+          "value": "8",
+          "expect": "equal"
+        },
+        {
+          "value": "64",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
       "name": "TF_Q27_DRAFT_SLOTS",
       "kind": "environment",
       "backends": [
@@ -2141,6 +2241,11 @@
       "name": "TF_STAGE_RANK",
       "kind": "environment",
       "reason": "Starts this process as one rank of a stage ring (RFC #2005); the ring's tokens equal one engine's, and unset keeps one engine as before."
+    },
+    {
+      "name": "TF_X_DECODE_FEEDBACK",
+      "kind": "environment",
+      "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path."
     }
   ]
 }

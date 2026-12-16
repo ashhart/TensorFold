@@ -52,7 +52,7 @@ class _RejectRedirects(urllib.request.HTTPRedirectHandler):
 class Client:
     def __init__(self, base_url: str, api_key_file: Path, allow_remote: bool = False, timeout: float = 600):
         parsed = urllib.parse.urlsplit(base_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.path not in {"", "/"} or parsed.query or parsed.fragment or parsed.username:
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.path not in {"", "/"} or parsed.query or parsed.fragment or "@" in parsed.netloc:
             raise TransportError("base URL must be an HTTP(S) origin with no path, query, or credentials")
         if not allow_remote:
             try:

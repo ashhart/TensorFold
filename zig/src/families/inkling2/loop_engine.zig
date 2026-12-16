@@ -19,7 +19,6 @@ pub const pass_rows: usize = 8192;
 pub const window_rows: usize = 16;
 /// A shared forward's rows at most: several streams' windows in one pass (loop_round.zig).
 pub const round_rows: usize = 128;
-
 pub const Kernels = struct {
     glue: ops.Kernels,
     attn: attention.Kernels,
@@ -27,6 +26,7 @@ pub const Kernels = struct {
     loop: loop_math.Kernels,
     sample_mod: cuda.Module,
     draws: cuda.sample.Draws,
+    grammar_mask: cuda.Function,
     tfq3: ?cuda.tfq3.Kernels = null,
     tfq5: ?cuda.tfq5.Kernels = null,
     draft: ?dspark.Kernels = null,
@@ -69,6 +69,7 @@ pub const Kernels = struct {
             .loop = lm,
             .sample_mod = sample_mod,
             .draws = try cuda.sample.Draws.resolve(sample_mod),
+            .grammar_mask = try sample_mod.function("tf_grammar_mask"),
             .tfq3 = tfq3,
             .tfq5 = tfq5,
         };

@@ -34,7 +34,9 @@ pub const StopMatcher = struct {
 
     pub fn findEarliest(self: StopMatcher, text: []const u8) ?usize {
         var best: ?usize = null;
-        for (self.stops[0..self.count]) |s| {
+        const n = @min(self.count, self.stops.len);
+        for (self.stops[0..n]) |s| {
+            if (s.len == 0) continue;
             if (std.mem.indexOf(u8, text, s)) |pos| {
                 if (best == null or pos < best.?) best = pos;
             }
@@ -64,7 +66,7 @@ pub fn appendJsonEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []con
 pub fn getJsonUsize(obj: std.json.ObjectMap, key: []const u8, fallback: usize) usize {
     const v = obj.get(key) orelse return fallback;
     return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else fallback,
+        .integer => |i| if (i >= 0) (std.math.cast(usize, i) orelse std.math.maxInt(usize)) else fallback,
         else => fallback,
     };
 }
@@ -75,11 +77,12 @@ pub fn getJsonU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) u32 {
 
 pub fn getJsonF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) f32 {
     const v = obj.get(key) orelse return fallback;
-    return switch (v) {
+    const out: f32 = switch (v) {
         .float => |f| @floatCast(f),
         .integer => |i| @floatFromInt(i),
-        else => fallback,
+        else => return fallback,
     };
+    return if (std.math.isFinite(out)) out else fallback;
 }
 
 pub fn getJsonBool(obj: std.json.ObjectMap, key: []const u8, fallback: bool) bool {
@@ -102,20 +105,19 @@ pub const ParsedToolCall = struct {
     }
 };
 
+const max_json_depth: usize = 64;
+
 fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.Value, sort_keys: bool) !void {
+    return appendCompactJsonDepth(a, out, v, sort_keys, 0);
+}
+
+fn appendCompactJsonDepth(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.Value, sort_keys: bool, depth: usize) !void {
+    if (depth > max_json_depth) return error.JsonTooDeep;
     switch (v) {
         .null => try out.appendSlice(a, "null"),
         .bool => |b| try out.appendSlice(a, if (b) "true" else "false"),
-        .integer => |i| {
-            var nb: [32]u8 = undefined;
-            const s = std.fmt.bufPrint(&nb, "{d}", .{i}) catch unreachable;
-            try out.appendSlice(a, s);
-        },
-        .float => |f| {
-            var nb: [48]u8 = undefined;
-            const s = std.fmt.bufPrint(&nb, "{d}", .{f}) catch unreachable;
-            try out.appendSlice(a, s);
-        },
+        .integer => |i| try out.print(a, "{d}", .{i}),
+        .float => |f| if (std.math.isFinite(f)) try out.print(a, "{d}", .{f}) else try out.appendSlice(a, "null"),
         .number_string => |ns| try out.appendSlice(a, ns),
         .string => |s| {
             try out.append(a, '"');
@@ -126,7 +128,7 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
             try out.append(a, '[');
             for (arr.items, 0..) |it, idx| {
                 if (idx > 0) try out.append(a, ',');
-                try appendCompactJson(a, out, it, sort_keys);
+                try appendCompactJsonDepth(a, out, it, sort_keys, depth + 1);
             }
             try out.append(a, ']');
         },
@@ -151,7 +153,7 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
                     try out.append(a, '"');
                     try appendJsonEscaped(a, out, k);
                     try out.appendSlice(a, "\":");
-                    try appendCompactJson(a, out, obj.get(k).?, sort_keys);
+                    try appendCompactJsonDepth(a, out, obj.get(k).?, sort_keys, depth + 1);
                 }
             } else {
                 var idx: usize = 0;
@@ -161,7 +163,7 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
                     try out.append(a, '"');
                     try appendJsonEscaped(a, out, e.key_ptr.*);
                     try out.appendSlice(a, "\":");
-                    try appendCompactJson(a, out, e.value_ptr.*, sort_keys);
+                    try appendCompactJsonDepth(a, out, e.value_ptr.*, sort_keys, depth + 1);
                     idx += 1;
                 }
             }
@@ -471,4 +473,29 @@ test "request JSON numbers wider than u32 clamp instead of panicking" {
         }
     }
     try std.testing.expectEqual(@as(usize, 2), kept);
+}
+
+test "getJsonF32 falls back on non-finite floats and StopMatcher guards count and empty stops" {
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(
+        std.json.Value,
+        a,
+        "{\"temperature\":1e300,\"presence_penalty\":-1e300,\"top_p\":0.9,\"min_p\":1}",
+        .{},
+    );
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try std.testing.expectEqual(@as(f32, 0.7), getJsonF32(obj, "temperature", 0.7));
+    try std.testing.expectEqual(@as(f32, 0.0), getJsonF32(obj, "presence_penalty", 0.0));
+    try std.testing.expectEqual(@as(f32, 0.9), getJsonF32(obj, "top_p", 1.0));
+    try std.testing.expectEqual(@as(f32, 1.0), getJsonF32(obj, "min_p", 0.0));
+
+    var empty_stop: StopMatcher = .{ .count = 1, .max_len = 1 };
+    empty_stop.stops[0] = "";
+    try std.testing.expectEqual(@as(?usize, null), empty_stop.findEarliest("hello"));
+
+    var wide_count: StopMatcher = .{ .count = 12, .max_len = 3 };
+    for (&wide_count.stops) |*slot| slot.* = "";
+    wide_count.stops[0] = "END";
+    try std.testing.expectEqual(@as(?usize, 3), wide_count.findEarliest("abcEND"));
 }

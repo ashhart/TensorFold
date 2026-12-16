@@ -78,3 +78,80 @@ test "LFM2 masked builder preserves one existing reservation on either side of t
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, masked.build(with_after), count));
     try check(masked.source, masked.source);
 }
+
+test "packed Nemotron templates and AOT translation unit instantiate all 36 host_names" {
+    const nemotron = @import("nemotron/kernels.zig");
+    const packed_aot = @embedFile("nemotron/coop_packed.metal");
+    var packed_count: usize = 0;
+    for (nemotron.all) |kernel| {
+        const is_packed = std.mem.startsWith(u8, kernel.key, "coop_") or std.mem.startsWith(u8, kernel.key, "up_relu2_");
+        const has_uint4b = std.mem.indexOf(u8, kernel.source, "uint4b_format") != null;
+        try std.testing.expectEqual(is_packed, has_uint4b);
+        if (!is_packed) continue;
+        packed_count += 1;
+        var needle_buf: [256]u8 = undefined;
+        const needle = try std.fmt.bufPrint(&needle_buf, "[[host_name(\"{s}\")]]", .{kernel.function});
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, needle));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, packed_aot, needle));
+    }
+    try std.testing.expectEqual(@as(usize, 36), packed_count);
+    try std.testing.expectEqual(packed_count, std.mem.count(u8, packed_aot, "[[host_name(\""));
+}
+
+test "Nemotron xsum and sample entries instantiate shared templates and remove per-variant files" {
+    const nemotron = @import("nemotron/kernels.zig");
+    var xsum_count: usize = 0;
+    var sample_count: usize = 0;
+    for (nemotron.all) |kernel| {
+        if (std.mem.startsWith(u8, kernel.key, "xsum_")) {
+            xsum_count += 1;
+            const k = kernel.key["xsum_".len..];
+            var inst_buf: [256]u8 = undefined;
+            const inst = try std.fmt.bufPrint(&inst_buf, "[[host_name(\"{s}\")]] [[kernel]] decltype(nemotron_lane_qmm_xsum<{s}>) nemotron_lane_qmm_xsum<{s}>;", .{ kernel.function, k, k });
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, inst));
+        } else if (std.mem.eql(u8, kernel.key, "sample")) {
+            sample_count += 1;
+            try std.testing.expect(std.mem.startsWith(u8, kernel.source, "#define TF_SAMPLE_FN "));
+            try std.testing.expect(std.mem.indexOf(u8, kernel.source, "#define TF_SAMPLE_IDS 1") == null);
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, kernel.function));
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, "constexpr int V = 131072;"));
+        } else if (std.mem.eql(u8, kernel.key, "sample_ids")) {
+            sample_count += 1;
+            try std.testing.expect(std.mem.indexOf(u8, kernel.source, "#define TF_SAMPLE_IDS 1\n") != null);
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, kernel.function));
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 4), xsum_count);
+    try std.testing.expectEqual(@as(usize, 2), sample_count);
+    for ([_][]const u8{
+        "zig/kernels/metal/nemotron/xsum_2688.metal",
+        "zig/kernels/metal/nemotron/xsum_3712.metal",
+        "zig/kernels/metal/nemotron/xsum_4096.metal",
+        "zig/kernels/metal/nemotron/xsum_5376.metal",
+        "zig/kernels/metal/nemotron/sample_ids.metal",
+    }) |removed| {
+        try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, removed, .{}));
+    }
+}
+
+test "FlashNext and GLM TFQ3 share routed moe_mv helpers without keeping duplicate file" {
+    const flashnext_tfq3 = @import("flashnext_tfq3/sources.zig");
+    const glm_tfq3 = @import("glm_tfq3/sources.zig");
+    try std.testing.expect(std.mem.startsWith(u8, flashnext_tfq3.moe_mv, "#define TF_PW_V3_TABLES FnPwV3Tables\n"));
+    try std.testing.expect(std.mem.endsWith(u8, flashnext_tfq3.moe_mv, "#undef TF_PW_V3_TABLES\n"));
+    try std.testing.expect(std.mem.indexOf(u8, flashnext_tfq3.moe_mv, "pw_mv_nosplit1_4b") == null);
+    try std.testing.expect(std.mem.startsWith(u8, glm_tfq3.moe_mv, "#define TF_PW_V3_TABLES PwV3Tables\n"));
+    for ([_][]const u8{
+        "inline void pw_mv_nosplit1_5b(",
+        "inline void pw_mv_nosplit4_5b(",
+        "inline void pw_mv_nosplit1(",
+        "inline void pw_mv_nosplit2(",
+        "inline void pw_mv_nosplit4(",
+    }) |sym| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, flashnext_tfq3.moe_mv, sym));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, glm_tfq3.moe_mv, sym));
+    }
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, glm_tfq3.moe_mv, "inline void pw_mv_nosplit1_4b("));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, glm_tfq3.moe_mv, "inline void pw_mv_nosplit4_4b("));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/flashnext_tfq3/moe_mv.metal", .{}));
+}

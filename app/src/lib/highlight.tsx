@@ -41,8 +41,15 @@ export function tokenize(code: string): Tok[] {
     // string
     if (ch === '"' || ch === "'" || ch === '`') {
       let j = i + 1
-      while (j < n && code[j] !== ch) { if (code[j] === '\\') j++; j++ }
-      j = Math.min(n, j + 1)
+      // Unescaped line breaks end ordinary strings; templates and escaped continuations may span lines.
+      while (j < n && code[j] !== ch && (ch === '`' || (code[j] !== '\n' && code[j] !== '\r'))) {
+        if (code[j] === '\\') {
+          j++
+          if (code[j] === '\r' && code[j + 1] === '\n') j++
+        }
+        j++
+      }
+      if (j < n && code[j] === ch) j++
       push(code.slice(i, j), 'str'); i = j; continue
     }
     // number

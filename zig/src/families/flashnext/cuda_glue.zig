@@ -108,6 +108,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return bits;
         }
 
+        /// Whether launch set `Tri` runs this shape's glue: lane code built on `Tri` must share its shape.
+        pub fn launchedBy(comptime Tri: type) bool {
+            return @FieldType(Tri, "own") == ?*const Glue;
+        }
+
         pub const Glue = struct {
             /// Entries ours run even with a captured set loaded (TF_FLASHNEXT_OWNED, read once at load).
             mixed: u32 = 0,

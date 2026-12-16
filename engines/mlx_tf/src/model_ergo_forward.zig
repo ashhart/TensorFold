@@ -29,9 +29,13 @@ pub const Methods = struct {
         const hd: u32 = @intCast(c.head_dim);
         const qkv_stride: u32 = @intCast(c.num_heads * c.head_dim + 2 * c.num_kv_heads * c.head_dim);
         const local_scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
-        const qk_scale = ergo_mod.qkScale(c.global_attention_scale); // Q and K each, in bf16, on global layers
-        // Ergo's inv_freq_buf holds each row's fp32 cos and sin: fp64 trig the shaders lack (modeling_ergo.py:113-118)
-        ergo_mod.ropeTable(self.inv_freq_buf.slice([2]f32, rows * hd / 2), self.positions_buf.slice(u32, rows), hd, c.rope_theta);
+        // qk_scale: Q and K each, bf16, on global layers; inv_freq_buf: each row's fp32 cos/sin from cached inv_freq
+        const qk_scale = ergo_mod.qkScale(c.global_attention_scale);
+        ergo_mod.ropeTableWithInvFreq(
+            self.inv_freq_buf.slice([2]f32, rows * hd / 2),
+            self.positions_buf.slice(u32, rows),
+            self.ergo_inv_freq[0 .. hd / 2],
+        );
 
         var cb = self.ctx.beginCommandBuffer();
         var enc = cb.beginCompute();
@@ -153,7 +157,8 @@ pub const Methods = struct {
                 self.dispatchQk(&enc, self.proj_big_buf.view(0), el.dense_down, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
                 enc.barrier();
             } else {
-                enc.setPipeline(ep.router); // router: FP32 logits, sigmoid + bias top-8, scaled by 2*sqrt(2)
+                // Router overlapped with independent BF16 shared_up projection (disjoint outputs).
+                enc.setPipeline(ep.router);
                 enc.setBuffer(self.normed_buf, 0, 0);
                 enc.setRef(el.gate_kernel_t, 1);
                 enc.setRef(el.router_bias, 2);
@@ -168,9 +173,12 @@ pub const Methods = struct {
                     .routed_scaling_factor = c.routed_scaling_factor,
                 }, 5);
                 enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                self.dispatchQk(&enc, self.normed_buf.view(0), el.shared_up, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
                 enc.barrier();
 
-                // Routed Experts (TFQ5 2-proj: up + ReLU^2 -> parallel FP32 down -> per-expert RMSNorm + weighted sum)
+                const sh_cnt: u32 = rows * @as(u32, @intCast(c.moe_shared_intermediate_size));
+
+                // Routed Experts (TFQ5 2-proj) overlapped with shared ReLU^2 and shared_down
                 if (el.tfq5_moe) |ml| {
                     const tp5 = self.p.tfq5.?;
                     const up_p = Tfq5MoeParams{
@@ -205,6 +213,12 @@ pub const Methods = struct {
                             .n_experts = @intCast(c.n_routed_experts),
                         }, 3);
                         enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+
+                        enc.setPipeline(ep.relu2);
+                        enc.setBuffer(self.proj_big_buf, 0, 0);
+                        enc.setBuffer(self.proj_big_buf, 0, 1);
+                        enc.setValue(sh_cnt, 2);
+                        enc.dispatchThreads(.{ .width = sh_cnt, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
                         enc.barrier();
 
                         enc.setPipeline(tp5.moe_up_relu2_batched_bf16);
@@ -221,6 +235,8 @@ pub const Methods = struct {
                         enc.setBuffer(self.moe_act_buf, 0, 10);
                         enc.setValue(up_p, 11);
                         enc.dispatchGroups(.{ .width = max_tiles, .height = ml.padded_inter / 128, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+
+                        self.dispatchQk(&enc, self.proj_big_buf.view(0), el.shared_down, self.sums_buf.view(0), self.moe_shared_out_buf.view(0), rows, 1);
                         enc.barrier();
 
                         enc.setPipeline(tp5.moe_down_batched_f32);
@@ -252,6 +268,12 @@ pub const Methods = struct {
                         enc.setBuffer(self.moe_act_buf, 0, 9);
                         enc.setValue(up_p, 10);
                         enc.dispatchGroups(.{ .width = ml.padded_inter / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+
+                        enc.setPipeline(ep.relu2);
+                        enc.setBuffer(self.proj_big_buf, 0, 0);
+                        enc.setBuffer(self.proj_big_buf, 0, 1);
+                        enc.setValue(sh_cnt, 2);
+                        enc.dispatchThreads(.{ .width = sh_cnt, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
                         enc.barrier();
 
                         enc.setPipeline(tp5.moe_down_f32);
@@ -267,6 +289,8 @@ pub const Methods = struct {
                         enc.setBuffer(self.ergo_expert_f32_buf, 0, 9);
                         enc.setValue(dn_p, 10);
                         enc.dispatchGroups(.{ .width = ml.padded_hidden / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+
+                        self.dispatchQk(&enc, self.proj_big_buf.view(0), el.shared_down, self.sums_buf.view(0), self.moe_shared_out_buf.view(0), rows, 1);
                         enc.barrier();
                     }
 
@@ -284,22 +308,17 @@ pub const Methods = struct {
                     }, 5);
                     enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
                     enc.barrier();
+                } else {
+                    enc.setPipeline(ep.relu2);
+                    enc.setBuffer(self.proj_big_buf, 0, 0);
+                    enc.setBuffer(self.proj_big_buf, 0, 1);
+                    enc.setValue(sh_cnt, 2);
+                    enc.dispatchThreads(.{ .width = sh_cnt, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                    enc.barrier();
+
+                    self.dispatchQk(&enc, self.proj_big_buf.view(0), el.shared_down, self.sums_buf.view(0), self.moe_shared_out_buf.view(0), rows, 1);
+                    enc.barrier();
                 }
-
-                // Shared Expert (BF16, transposed on load): shared_up -> ReLU^2 -> shared_down
-                self.dispatchQk(&enc, self.normed_buf.view(0), el.shared_up, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
-                enc.barrier();
-
-                const sh_cnt: u32 = rows * @as(u32, @intCast(c.moe_shared_intermediate_size));
-                enc.setPipeline(ep.relu2);
-                enc.setBuffer(self.proj_big_buf, 0, 0);
-                enc.setBuffer(self.proj_big_buf, 0, 1);
-                enc.setValue(sh_cnt, 2);
-                enc.dispatchThreads(.{ .width = sh_cnt, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-                enc.barrier();
-
-                self.dispatchQk(&enc, self.proj_big_buf.view(0), el.shared_down, self.sums_buf.view(0), self.moe_shared_out_buf.view(0), rows, 1);
-                enc.barrier();
             }
 
             // 2d. Fused Sublayer Boundary 2 (optional shared RMSNorm+add -> post_ffn_norm -> spherical residual -> next_norm)
@@ -332,7 +351,6 @@ pub const Methods = struct {
                     enc.setBuffer(tbuf, tap_cursor * self.taps_layer_stride, 1);
                     enc.setValue(cnt, 2);
                     enc.dispatchThreads(.{ .width = cnt, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-                    enc.barrier();
                     tap_cursor += 1;
                 }
             }

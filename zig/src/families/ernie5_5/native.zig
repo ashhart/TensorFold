@@ -64,6 +64,7 @@ const Owned = struct {
     s: cuda.Stream,
     m: model.Model,
     b: backend.Ernie,
+    opening_costs: [window_rows]lanes.config.Cost = undefined,
 };
 
 /// One rank, or two (the split the model runs, #3476's): rank 0 serves, rank 1 replays its ops (follower.zig).
@@ -136,7 +137,35 @@ pub fn priceWindows(ptr: *anyopaque, io: std.Io, _: *const cuda.Context, _: []co
     if (own.b.halves) std.log.info("ernie5_5: a greedy window of 1 row on the head's halves {d:.2} ms", .{own.b.greedy_ms});
     var out = facts;
     out.window_costs = c;
+    if (own.m.peer != null and own.w.draft != null) out.opening_costs = openingCosts(c, &own.opening_costs);
     return out;
+}
+
+/// Keep the plain price and fit a line through the drafted widths for the opening choice.
+fn openingCosts(raw: []const lanes.config.Cost, out: []lanes.config.Cost) []const lanes.config.Cost {
+    if (raw.len < 4 or raw.len > out.len) return &.{};
+    const n: f64 = @floatFromInt(raw.len - 1);
+    const center = (2 + @as(f64, @floatFromInt(raw.len))) / 2;
+    var total: f64 = 0;
+    var cross: f64 = 0;
+    var spread: f64 = 0;
+    for (raw, 1..) |c, w| {
+        if (c.width != w or !(c.ms > 0) or !std.math.isFinite(c.ms)) return &.{};
+        if (w == 1) continue;
+        const x = @as(f64, @floatFromInt(w)) - center;
+        total += c.ms;
+        cross += x * (c.ms - raw[1].ms);
+        spread += x * x;
+    }
+    const slope = cross / spread;
+    if (!(slope > 0) or !std.math.isFinite(slope)) return &.{};
+    out[0] = raw[0];
+    for (raw[1..], out[1..raw.len]) |c, *price| {
+        const ms = total / n + slope * (@as(f64, @floatFromInt(c.width)) - center);
+        if (!(ms > 0) or !std.math.isFinite(ms)) return &.{};
+        price.* = .{ .width = c.width, .ms = ms };
+    }
+    return out[0..raw.len];
 }
 
 pub fn benchmark(ptr: *anyopaque) struct { ranks: ?u32, group: ?[]const u8 } {
@@ -299,4 +328,83 @@ test "a rank of two's share leaves the other half of the experts, and rank 1 the
     try std.testing.expectEqual(@as(u64, 3_422_552_064), expertBytes(&c));
     try std.testing.expectEqual(total - 143_747_186_688 / 2, share(&c, total, 0));
     try std.testing.expectEqual(total - 143_747_186_688 / 2 - 10_267_656_192, share(&c, total, 1));
+}
+
+test "opening costs: greedy and sampled streams open at the same depth across neighboring curves" {
+    const t = std.testing;
+    const a = t.allocator;
+    for ([_]f64{ 86.845, 85.9 }, [_]i64{ 5, 6 }) |seventh, raw_depth| {
+        const ms = [_]f64{ 60.152, 65.103, 70.026, 76.504, 79.421, 83.587, seventh, 88.797 };
+        var raw: [ms.len]lanes.config.Cost = undefined;
+        for (&raw, ms, 1..) |*c, v, w| c.* = .{ .width = @intCast(w), .ms = v };
+        var fitted: [ms.len]lanes.config.Cost = undefined;
+        const first = openingCosts(&raw, &fitted);
+        try t.expectEqual(raw.len, first.len);
+        try t.expectEqual(raw[0], first[0]);
+        var cfg = try lanes.Config.init(a, .{
+            .exact_width = 8,
+            .drafts = 7,
+            .mtp = true,
+            .speculate = true,
+            .speculate_early = false,
+            .fixed_draft_block = true,
+            .plain_guard = true,
+            .mtp_step_ms = 18.5 / 7.0,
+            .window_costs = &raw,
+            .opening_costs = first,
+        }, 8, 7);
+        defer cfg.deinit(a);
+        var fake: lanes.fake.Fake = .{ .gpa = a };
+        defer fake.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var e = lanes.Engine.init(a, &cfg, fake.backend(), clock.clock());
+        defer e.deinit();
+        var s = try lanes.Stream.init(a, .{ .id = "first", .prompt = &.{1}, .max_new = 64 });
+        defer s.deinit(a);
+        var control = try lanes.Stream.init(a, .{ .id = "raw", .prompt = &.{1}, .max_new = 64 });
+        defer control.deinit(a);
+        try t.expectEqual(raw_depth, try e.rule.depth(lanes.windows.who(&control)));
+        try e.addStream(&s);
+        defer e.discard(&s);
+        var sampled = try lanes.Stream.init(a, .{ .id = "sampled", .prompt = &.{1}, .max_new = 64, .sampling = .{ .temperature = 1, .seed = 42 } });
+        defer sampled.deinit(a);
+        try e.addStream(&sampled);
+        defer e.discard(&sampled);
+        var third = try lanes.Stream.init(a, .{ .id = "third", .prompt = &.{1}, .max_new = 64 });
+        defer third.deinit(a);
+        try e.addStream(&third);
+        defer e.discard(&third);
+        var fourth = try lanes.Stream.init(a, .{ .id = "fourth", .prompt = &.{1}, .max_new = 64 });
+        defer fourth.deinit(a);
+        try e.addStream(&fourth);
+        defer e.discard(&fourth);
+        try t.expectEqual(@as(usize, 4), e.live.items.len);
+        for (e.live.items) |stream| {
+            try t.expectEqual(@as(u32, 5), stream.next.?.count);
+            try t.expectEqual(@as(?f64, seventh + 18.5), try e.rule.roundCost(6, lanes.windows.who(stream)));
+        }
+        try t.expectEqual(@as(?f64, seventh), cfg.shared_costs.get(7));
+    }
+}
+
+test "opening costs: fit only the drafted widths and reject invalid inputs and predictions" {
+    const t = std.testing;
+    var out: [4]lanes.config.Cost = undefined;
+    var raw = [_]lanes.config.Cost{
+        .{ .width = 1, .ms = 1 }, .{ .width = 2, .ms = 4 }, .{ .width = 3, .ms = 9 }, .{ .width = 4, .ms = 8 },
+    };
+    const line = openingCosts(&raw, &out);
+    try t.expectEqual(@as(usize, 4), line.len);
+    for (line, [_]f64{ 1, 5, 7, 9 }, 1..) |c, ms, w| {
+        try t.expectEqual(w, c.width);
+        try t.expectEqual(ms, c.ms);
+    }
+    for (0..4) |n| try t.expectEqual(@as(usize, 0), openingCosts(raw[0..n], &out).len);
+    for ([_]f64{ 0, -1, 4, 3, 100, std.math.nan(f64), std.math.inf(f64) }) |v| {
+        raw[3].ms = v;
+        try t.expectEqual(@as(usize, 0), openingCosts(&raw, &out).len);
+    }
+    raw[3].ms = 8;
+    raw[0].ms = 0;
+    try t.expectEqual(@as(usize, 0), openingCosts(&raw, &out).len);
 }

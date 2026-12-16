@@ -371,10 +371,10 @@ pub const Manager = struct {
             j.held = null;
             m.detach(j);
             free = true;
-        } else if (j.ended and !j.worker_active) {
-            m.detach(j);
-            free = true;
-        } else if (!j.ended) {
+        } else if (j.ended) {
+            m.detach(j); // its bytes are uncharged before the 204; a worker still returning from run frees it
+            free = !j.worker_active;
+        } else {
             pin = m.pinCancel(j);
         }
         m.changed.broadcast(io);

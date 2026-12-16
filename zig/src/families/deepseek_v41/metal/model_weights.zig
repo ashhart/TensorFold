@@ -8,6 +8,24 @@ const forward = @import("forward.zig");
 
 pub const Map = mapped.Map;
 
+const GiB: u64 = 1 << 30;
+const margin: u64 = 2 * GiB;
+const headroom: u64 = 10 * GiB;
+
+/// Largest safe residency limit: min(maxWorkingSet - 10 GiB, 92% RAM); null when weights + 2 GiB do not fit.
+pub fn safeResidencyLimit(max_working_set: u64, total_ram: ?u64, weight_bytes: u64) ?u64 {
+    if (max_working_set <= headroom) return null;
+    const ram = total_ram orelse return null;
+    const by_ram = std.math.mul(u64, ram, 92) catch return null;
+    const limit = @min(max_working_set - headroom, by_ram / 100);
+    if (limit <= margin or weight_bytes > limit - margin) return null;
+    return limit;
+}
+
+fn gib(x: u64) f64 {
+    return @as(f64, @floatFromInt(x)) / GiB;
+}
+
 /// What loading kept resident and how: shard bytes wrapped in place, bytes copied into arenas.
 pub const Report = struct {
     shards: u32,
@@ -61,7 +79,16 @@ pub const Model = struct {
         try map.buffers(a, &bufs);
         for (layers) |l| try bufs.appendSlice(a, &.{ l.arena, l.table });
         try bufs.append(a, top.arena);
-        const resident = try mtl.resident.Resident.holdUnder(a, io, device, queue, bufs.items, "dsv41 weights", limit);
+        var weights_bytes: u64 = 0;
+        for (bufs.items) |b| weights_bytes += @as(u64, b.length());
+        const effective = if (limit) |l| l else safeResidencyLimit(device.maxWorkingSet(), mtl.ResidencySet.totalRam(), weights_bytes);
+        const resident: ?mtl.resident.Resident = if (effective) |l| (mtl.resident.Resident.holdUnder(a, io, device, queue, bufs.items, "dsv41 weights", l) catch |e| blk: {
+            std.log.warn("dsv41 weights: residency set refused ({t}); weights stay unwired", .{e});
+            break :blk null;
+        }) else blk: {
+            std.log.warn("dsv41 weights: {d:.1} GiB exceed this Mac's safe residency limit; weights stay unwired", .{gib(weights_bytes)});
+            break :blk null;
+        };
         m.* = .{ .a = a, .map = map, .top = top, .layers = layers, .first_layer = first_layer, .resident = resident };
         return m;
     }
@@ -88,3 +115,23 @@ pub const Model = struct {
         return .{ .shards = s.shards, .shard_bytes = s.wired, .zero_copy_tensors = s.tensors, .zero_copy_bytes = s.bytes, .refused_tensors = s.refused, .refused_bytes = s.refused_bytes, .arena_bytes = arena };
     }
 };
+
+test "weights residency: tuned 256 GiB wires 196.3 GiB at 230 GiB" {
+    const w = 210_778_090_662;
+    try std.testing.expectEqual(@as(?u64, 230 * GiB), safeResidencyLimit(240 * GiB, 256 * GiB, w));
+}
+
+test "weights residency: untuned 256 GiB leaves 196.3 GiB unwired" {
+    const w = 210_778_090_662;
+    try std.testing.expectEqual(@as(?u64, null), safeResidencyLimit(192 * GiB, 256 * GiB, w));
+}
+
+test "weights residency: 512 GiB scales to 470 GiB" {
+    const w = 210_778_090_662;
+    try std.testing.expectEqual(@as(?u64, 470 * GiB), safeResidencyLimit(480 * GiB, 512 * GiB, w));
+}
+
+test "weights residency: unknown RAM stays unwired" {
+    const w = 210_778_090_662;
+    try std.testing.expectEqual(@as(?u64, null), safeResidencyLimit(240 * GiB, null, w));
+}

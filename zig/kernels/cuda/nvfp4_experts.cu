@@ -6,6 +6,7 @@
 
 #include "experts.cuh"
 #include "common/fp_pairs.cuh"
+#include "common/l2_policy.cuh"
 
 namespace tf_nvfp4_experts {
 
@@ -363,10 +364,12 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
                                              const uint4* __restrict__ W, const float* __restrict__ scale, int KG,
                                              int NB, const int* __restrict__ members, void* __restrict__ out, int N,
                                              float limit, int cbt, int e, int first, int cnt,
-                                             const __nv_bfloat16* __restrict__ X_b, void* __restrict__ out_b, int split) {
+                                             const __nv_bfloat16* __restrict__ X_b, void* __restrict__ out_b, int split,
+                                             bool single) {
   using P = Prompt4<M, RT, WM, WN>;
   constexpr int STAGES = P::STAGES;
   extern __shared__ uint4 sm[];
+  const uint64_t x_pol = tf_common::l2_evict_last_policy(), w_pol = single ? tf_common::l2_evict_first_policy() : 0ull;
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, wm = warp / WN, wn = warp - wm * WN;
   const int t = lane & 3, gq = lane >> 2, cb = cbt * WN + wn, cbs = min(WN, NB - cbt * WN);
   const __nv_bfloat16* xsrc[P::XPT];
@@ -390,11 +393,12 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
     uint4* xs = sm + s * P::SU;
 #pragma unroll
     for (int i = 0; i < P::XPT; ++i)
-      if (xsrc[i] && ((tid + i * P::THREADS) % P::XC) < ng * 4) cp16(xs + xdst[i], xsrc[i] + (size_t)g0 * 32);
+      if (xsrc[i] && ((tid + i * P::THREADS) % P::XC) < ng * 4)
+        tf_common::cp16_l2(xs + xdst[i], xsrc[i] + (size_t)g0 * 32, true, x_pol);
     uint4* ws = xs + P::XU;
     for (int q = tid; q < cbs * P::SG * P::WB; q += P::THREADS) {
       const int j = q / (P::SG * P::WB), o = q - j * P::SG * P::WB;
-      if (o < ng * P::WB) cp16(ws + q, wsrc + ((size_t)j * KG + g0) * P::WB + o);
+      if (o < ng * P::WB) tf_common::cp16_l2(ws + q, wsrc + ((size_t)j * KG + g0) * P::WB + o, true, w_pol);
     }
   };
   constexpr int TA = NT > 0 ? NT : 1;  // array extent
@@ -481,6 +485,7 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
       }
     }
   }
+  tf_common::pdl_launch();
   if (!active) return;
   if constexpr (NT > 0) {
 #pragma unroll
@@ -499,9 +504,7 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
       const bool v0 = m0 < cnt, v1 = m1 < cnt;
       const int p0 = v0 ? __ldg(members + first + m0) : 0, p1 = v1 ? __ldg(members + first + m1) : 0;
       if constexpr (PAIR) {
-        int q0 = p0, q1 = p1;
-        void* o0 = out;
-        void* o1 = out;
+        int q0 = p0, q1 = p1; void *o0 = out, *o1 = out;
         if (v0 && q0 >= split) { q0 -= split; o0 = out_b; }
         if (v1 && q1 >= split) { q1 -= split; o1 = out_b; }
         epilogue<EPI, M, TA>(acc, r, o0, N, cb * COLS + 2 * t, q0, q1, v0, false, limit);
@@ -521,20 +524,16 @@ __device__ __forceinline__ void prompt_body(const __nv_bfloat16* __restrict__ X,
                                             float limit, int skip, const __nv_bfloat16* __restrict__ X_b,
                                             void* __restrict__ out_b, int split) {
   static_assert(RT == 4, "the dispatch below spells out 0 .. 4 row tiles");
-  const int nbt = (NB + WN - 1) / WN, it = blockIdx.x / nbt, cbt = blockIdx.x - it * nbt;
-  if (it >= __ldg(counts)) return;
+  tf_common::pdl_wait();
+  const int nbt = (NB + WN - 1) / WN, it = blockIdx.x / nbt, cbt = blockIdx.x - it * nbt, n_it = __ldg(counts);
+  if (it >= n_it) { tf_common::pdl_launch(); return; }
   const int e = __ldg(items + 3 * it), first = __ldg(items + 3 * it + 1), cnt = __ldg(items + 3 * it + 2);
-  if (e == skip) return;  // an expert the family computes itself, left alone as the decode form does
+  if (e == skip) { tf_common::pdl_launch(); return; }  // skipped expert left alone as the decode form does
+  const bool single = (it == 0 || __ldg(items + 3 * (it - 1)) != e) && (it + 1 >= n_it || __ldg(items + 3 * (it + 1)) != e);
   const int nt = max(0, min(RT, (cnt - 16 * RT * ((threadIdx.x >> 5) / WN) + 15) >> 4));
 #define TF_TILES(NT) \
-  prompt_tiles<M, EPI, RT, WM, WN, NT, FACT, PAIR>(X, x_stride, slots, W, scale, KG, NB, members, out, N, limit, cbt, e, first, cnt, X_b, out_b, split)
-  switch (nt) {
-    case 4: TF_TILES(4); break;
-    case 3: TF_TILES(3); break;
-    case 2: TF_TILES(2); break;
-    case 1: TF_TILES(1); break;
-    default: TF_TILES(0);
-  }
+  prompt_tiles<M, EPI, RT, WM, WN, NT, FACT, PAIR>(X, x_stride, slots, W, scale, KG, NB, members, out, N, limit, cbt, e, first, cnt, X_b, out_b, split, single)
+  switch (nt) { case 4: TF_TILES(4); break; case 3: TF_TILES(3); break; case 2: TF_TILES(2); break; case 1: TF_TILES(1); break; default: TF_TILES(0); }
 #undef TF_TILES
 }
 

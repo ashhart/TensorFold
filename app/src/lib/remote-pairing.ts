@@ -14,7 +14,11 @@ const PAIRING_JSON_MAX_BYTES = 64 * 1024
 
 export type PairedBootMode = 'desktop' | 'paired' | 'needs-pairing' | 'demo'
 
+// Page-session pairing when storage refuses a write or removal; null defers to storage, null fields mean signed out.
+let sessionPairing: { token: string | null; label: string | null } | null = null
+
 export function pairedToken(): string | null {
+  if (sessionPairing) return sessionPairing.token
   try {
     return localStorage.getItem(TOKEN_KEY)
   } catch {
@@ -23,6 +27,7 @@ export function pairedToken(): string | null {
 }
 
 export function pairedLabel(): string | null {
+  if (sessionPairing) return sessionPairing.label
   try {
     return localStorage.getItem(LABEL_KEY)
   } catch {
@@ -34,14 +39,16 @@ export function clearPairedToken(): void {
   try {
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(LABEL_KEY)
-  } catch { /* private mode */ }
+    sessionPairing = null
+  } catch { sessionPairing = { token: null, label: null } }
 }
 
 function storePairedToken(token: string, label: string): void {
   try {
     localStorage.setItem(TOKEN_KEY, token)
     localStorage.setItem(LABEL_KEY, label)
-  } catch { /* private mode: the session lasts until reload only */ }
+    sessionPairing = null
+  } catch { sessionPairing = { token, label } }
 }
 
 async function cancelBody(response: Response): Promise<void> {
@@ -135,7 +142,8 @@ function takePairCredentialFromUrl(): string | null {
     const credential = fromSearch || (fromHash ? decodeURIComponent(fromHash) : null)
     if (!credential) return null
     url.searchParams.delete('pair')
-    url.hash = url.hash.replace(/(?:^|[#&])pair=[^&]*/g, '').replace(/^#&/, '#').replace(/^#$/, '')
+    // Rebuild the fragment from its other parameters, so "#pair=…&pin=…" leaves "#pin=…" rather than "#&pin=…".
+    url.hash = url.hash.replace(/^#/, '').split('&').filter((part) => part && !part.startsWith('pair=')).join('&')
     window.history.replaceState(null, '', url.toString())
     return credential
   } catch {

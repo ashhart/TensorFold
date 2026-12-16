@@ -62,17 +62,45 @@ inline fn f32ToBf16(x: f32) u16 {
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
 }
 
+// Bit-exact BF16 table for mean=0.5, std=0.5 normalization across all 256 u8 pixel values.
+const u8_to_norm_bf16: [256]u16 = blk: {
+    var lut: [256]u16 = undefined;
+    for (0..256) |i| {
+        const norm = (@as(f32, @floatFromInt(i)) / 255.0 - 0.5) / 0.5;
+        lut[i] = f32ToBf16(norm);
+    }
+    break :blk lut;
+};
+
+fn validateRgbBacking(rgb: RgbImage) !void {
+    const px_count = std.math.mul(usize, @as(usize, rgb.height), rgb.width) catch return error.InvalidImage;
+    const need_bytes = std.math.mul(usize, px_count, 3) catch return error.InvalidImage;
+    if (rgb.pixels.len < need_bytes) return error.InvalidImage;
+}
+
+/// Whether a source carries its own bytes: loadImageSource opens every other source as a local path.
+pub fn isInlineSource(source: []const u8) bool {
+    return std.mem.startsWith(u8, source, "data:");
+}
+
 /// Load raw image file bytes from a local path, `file://` URI, or `data:image/...;base64,...` URI.
 pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
-    if (std.mem.startsWith(u8, source, "data:")) {
+    if (isInlineSource(source)) {
         const comma = std.mem.indexOfScalar(u8, source, ',') orelse return error.InvalidDataUri;
         const b64 = source[comma + 1 ..];
-        // Strip any whitespace/newlines inside base64 payload
+        // Fast path: decode directly when payload has no ASCII whitespace (avoids full temp copy).
+        if (std.mem.indexOfAny(u8, b64, "\n\r \t") == null) {
+            const dec_len = try std.base64.standard.Decoder.calcSizeForSlice(b64);
+            const out = try a.alloc(u8, dec_len);
+            errdefer a.free(out);
+            try std.base64.standard.Decoder.decode(out, b64);
+            return out;
+        }
         var clean: std.ArrayList(u8) = .empty;
         defer clean.deinit(a);
         try clean.ensureTotalCapacity(a, b64.len);
         for (b64) |ch| {
-            if (ch != '\n' and ch != '\r' and ch != ' ' and ch != '\t') try clean.append(a, ch);
+            if (ch != '\n' and ch != '\r' and ch != ' ' and ch != '\t') clean.appendAssumeCapacity(ch);
         }
         const dec_len = try std.base64.standard.Decoder.calcSizeForSlice(clean.items);
         const out = try a.alloc(u8, dec_len);
@@ -81,66 +109,34 @@ pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
         return out;
     }
     const path = if (std.mem.startsWith(u8, source, "file://")) source["file://".len..] else source;
+    if (path.len == 0) return error.InvalidImage;
     const mapped = try st.mapFile(a, path);
     defer st.unmapFile(mapped);
     return try a.dupe(u8, mapped);
 }
 
-/// Query original (width, height) of encoded PNG/JPEG/WebP/HEIC bytes without full resize.
-pub fn probeImageSize(bytes: []const u8) ![2]u32 {
-    const cf_data = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return error.ImageDecodeFailed;
-    defer CFRelease(cf_data);
-    const src = CGImageSourceCreateWithData(cf_data, null) orelse return error.ImageDecodeFailed;
-    defer CFRelease(src);
-    const img = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.ImageDecodeFailed;
-    defer CGImageRelease(img);
-    const w: u32 = @intCast(CGImageGetWidth(img));
-    const h: u32 = @intCast(CGImageGetHeight(img));
+pub const RgbaLayout = struct {
+    pixels: usize,
+    bytes_per_row: usize,
+    rgba_len: usize,
+    rgb_len: usize,
+};
+
+pub fn checkedRgbaLayout(w: u32, h: u32) !RgbaLayout {
     if (w == 0 or h == 0) return error.ImageDecodeFailed;
-    return .{ w, h };
+    const pixels = std.math.mul(usize, @as(usize, w), @as(usize, h)) catch return error.ImageDecodeFailed;
+    const bytes_per_row = std.math.mul(usize, @as(usize, w), 4) catch return error.ImageDecodeFailed;
+    const rgba_len = std.math.mul(usize, pixels, 4) catch return error.ImageDecodeFailed;
+    const rgb_len = std.math.mul(usize, pixels, 3) catch return error.ImageDecodeFailed;
+    return .{ .pixels = pixels, .bytes_per_row = bytes_per_row, .rgba_len = rgba_len, .rgb_len = rgb_len };
 }
 
-/// Decode encoded image bytes into an RGB u8 buffer resized to (target_w, target_h) (0 = keep original).
-pub fn decodeAndResize(a: std.mem.Allocator, bytes: []const u8, target_w: u32, target_h: u32) !RgbImage {
-    const cf_data = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return error.ImageDecodeFailed;
-    defer CFRelease(cf_data);
-    const src = CGImageSourceCreateWithData(cf_data, null) orelse return error.ImageDecodeFailed;
-    defer CFRelease(src);
-    const img = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.ImageDecodeFailed;
-    defer CGImageRelease(img);
-
-    const ow: u32 = @intCast(CGImageGetWidth(img));
-    const oh: u32 = @intCast(CGImageGetHeight(img));
-    const w: u32 = if (target_w > 0) target_w else ow;
-    const h: u32 = if (target_h > 0) target_h else oh;
-    if (w == 0 or h == 0) return error.ImageDecodeFailed;
-
-    const rgba_len = std.math.mul(usize, @as(usize, w) * h, 4) catch return error.ImageDecodeFailed;
-    const rgba = try a.alloc(u8, rgba_len);
-    defer a.free(rgba);
-    @memset(rgba, 255);
-
-    const cs = CGColorSpaceCreateDeviceRGB() orelse return error.ImageDecodeFailed;
-    defer CGColorSpaceRelease(cs);
-
-    const ctx = CGBitmapContextCreate(
-        rgba.ptr,
-        w,
-        h,
-        8,
-        @as(usize, w) * 4,
-        cs,
-        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
-    ) orelse return error.ImageDecodeFailed;
-    defer CGContextRelease(ctx);
-
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-    CGContextDrawImage(ctx, .{ .x = 0, .y = 0, .w = @floatFromInt(w), .h = @floatFromInt(h) }, img);
-
-    // Un-premultiply alpha (onto white if transparent) and strip to packed RGB u8
-    const rgb_len = std.math.mul(usize, @as(usize, w) * h, 3) catch return error.ImageDecodeFailed;
-    const rgb = try a.alloc(u8, rgb_len);
-    for (0..@as(usize, w) * h) |i| {
+pub fn unpremultiplyRgbaToRgb(rgba: []const u8, rgb: []u8) !void {
+    if (rgba.len % 4 != 0) return error.InvalidImage;
+    const pixels = rgba.len / 4;
+    const expected_rgb = std.math.mul(usize, pixels, 3) catch return error.InvalidImage;
+    if (rgb.len != expected_rgb) return error.InvalidImage;
+    for (0..pixels) |i| {
         const a_val = rgba[i * 4 + 3];
         if (a_val == 255) {
             rgb[i * 3 + 0] = rgba[i * 4 + 0];
@@ -157,14 +153,82 @@ pub fn decodeAndResize(a: std.mem.Allocator, bytes: []const u8, target_w: u32, t
             rgb[i * 3 + 2] = @intFromFloat(@min(255.0, @as(f32, @floatFromInt(rgba[i * 4 + 2])) * inv_a));
         }
     }
+}
+
+/// Query original (width, height) of encoded PNG/JPEG/WebP/HEIC bytes without full resize.
+pub fn probeImageSize(bytes: []const u8) ![2]u32 {
+    if (bytes.len == 0) return error.ImageDecodeFailed;
+    const cf_len = std.math.cast(isize, bytes.len) orelse return error.ImageDecodeFailed;
+    const cf_data = CFDataCreate(null, bytes.ptr, cf_len) orelse return error.ImageDecodeFailed;
+    defer CFRelease(cf_data);
+    const src = CGImageSourceCreateWithData(cf_data, null) orelse return error.ImageDecodeFailed;
+    defer CFRelease(src);
+    const img = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.ImageDecodeFailed;
+    defer CGImageRelease(img);
+    const w = std.math.cast(u32, CGImageGetWidth(img)) orelse return error.ImageDecodeFailed;
+    const h = std.math.cast(u32, CGImageGetHeight(img)) orelse return error.ImageDecodeFailed;
+    if (w == 0 or h == 0) return error.ImageDecodeFailed;
+    return .{ w, h };
+}
+
+/// Decode encoded image bytes into an RGB u8 buffer resized to (target_w, target_h) (0 = keep original).
+pub fn decodeAndResize(a: std.mem.Allocator, bytes: []const u8, target_w: u32, target_h: u32) !RgbImage {
+    if (bytes.len == 0) return error.ImageDecodeFailed;
+    const cf_len = std.math.cast(isize, bytes.len) orelse return error.ImageDecodeFailed;
+    const cf_data = CFDataCreate(null, bytes.ptr, cf_len) orelse return error.ImageDecodeFailed;
+    defer CFRelease(cf_data);
+    const src = CGImageSourceCreateWithData(cf_data, null) orelse return error.ImageDecodeFailed;
+    defer CFRelease(src);
+    const img = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.ImageDecodeFailed;
+    defer CGImageRelease(img);
+
+    const ow = std.math.cast(u32, CGImageGetWidth(img)) orelse return error.ImageDecodeFailed;
+    const oh = std.math.cast(u32, CGImageGetHeight(img)) orelse return error.ImageDecodeFailed;
+    const w: u32 = if (target_w > 0) target_w else ow;
+    const h: u32 = if (target_h > 0) target_h else oh;
+    const layout = try checkedRgbaLayout(w, h);
+
+    const rgba = try a.alloc(u8, layout.rgba_len);
+    defer a.free(rgba);
+    @memset(rgba, 255);
+
+    const cs = CGColorSpaceCreateDeviceRGB() orelse return error.ImageDecodeFailed;
+    defer CGColorSpaceRelease(cs);
+
+    const ctx = CGBitmapContextCreate(
+        rgba.ptr,
+        w,
+        h,
+        8,
+        layout.bytes_per_row,
+        cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
+    ) orelse return error.ImageDecodeFailed;
+    defer CGContextRelease(ctx);
+
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, .{ .x = 0, .y = 0, .w = @floatFromInt(w), .h = @floatFromInt(h) }, img);
+
+    const rgb = try a.alloc(u8, layout.rgb_len);
+    errdefer a.free(rgb);
+    try unpremultiplyRgbaToRgb(rgba, rgb);
     return .{ .width = w, .height = h, .pixels = rgb };
+}
+
+/// Python's `round`, which transformers' `smart_resize` uses: a half goes to the even neighbour, unlike `@round`.
+fn roundHalfEven(x: f64) f64 {
+    const lower = @floor(x);
+    const tail = x - lower;
+    return lower + @as(f64, if (tail > 0.5 or (tail == 0.5 and @mod(lower, 2) != 0)) 1 else 0);
 }
 
 /// Qwen2VL / Qwen3.5-VL aspect-ratio-preserving smart resize to multiples of `factor` (= patch_size * merge_size).
 pub fn smartResizeQwen(orig_h: u32, orig_w: u32, factor: u32, min_pixels: u64, max_pixels: u64) [2]u32 {
+    if (factor == 0 or orig_h == 0 or orig_w == 0) return .{ 0, 0 };
+    if (max_pixels == 0) return .{ factor, factor };
     const f_f: f64 = @floatFromInt(factor);
-    var h_bar: f64 = @round(@as(f64, @floatFromInt(orig_h)) / f_f) * f_f;
-    var w_bar: f64 = @round(@as(f64, @floatFromInt(orig_w)) / f_f) * f_f;
+    var h_bar: f64 = roundHalfEven(@as(f64, @floatFromInt(orig_h)) / f_f) * f_f;
+    var w_bar: f64 = roundHalfEven(@as(f64, @floatFromInt(orig_w)) / f_f) * f_f;
     if (h_bar < f_f) h_bar = f_f;
     if (w_bar < f_f) w_bar = f_f;
 
@@ -173,8 +237,18 @@ pub fn smartResizeQwen(orig_h: u32, orig_w: u32, factor: u32, min_pixels: u64, m
     const min_p: f64 = @floatFromInt(min_pixels);
     if (cur_px > max_p) {
         const beta = @sqrt(@as(f64, @floatFromInt(@as(u64, orig_h) * orig_w)) / max_p);
-        h_bar = @max(f_f, @floor(@as(f64, @floatFromInt(orig_h)) / beta / f_f) * f_f);
-        w_bar = @max(f_f, @floor(@as(f64, @floatFromInt(orig_w)) / beta / f_f) * f_f);
+        const h_fit = @floor(@as(f64, @floatFromInt(orig_h)) / beta / f_f) * f_f;
+        const w_fit = @floor(@as(f64, @floatFromInt(orig_w)) / beta / f_f) * f_f;
+        h_bar = @max(f_f, h_fit);
+        w_bar = @max(f_f, w_fit);
+        // A side raised to factor leaves the other at full scale: refit that one so the area stays in max_pixels.
+        if (h_bar * w_bar > max_p) {
+            if (h_fit < f_f and w_fit >= f_f) {
+                w_bar = @max(f_f, @floor(max_p / f_f / f_f) * f_f);
+            } else if (w_fit < f_f and h_fit >= f_f) {
+                h_bar = @max(f_f, @floor(max_p / f_f / f_f) * f_f);
+            }
+        }
     } else if (cur_px < min_p) {
         const beta = @sqrt(min_p / @as(f64, @floatFromInt(@as(u64, orig_h) * orig_w)));
         h_bar = @ceil(@as(f64, @floatFromInt(orig_h)) * beta / f_f) * f_f;
@@ -188,13 +262,15 @@ pub fn smartResizeQwen(orig_h: u32, orig_w: u32, factor: u32, min_pixels: u64, m
 /// (bh, bw, ih, iw), channel-first [C, Ph, Pw], normalized with mean=0.5, std=0.5.
 pub fn packQwenPatches(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32, merge_size: u32) ![]u16 {
     if (patch_size == 0 or merge_size == 0) return error.InvalidImage;
+    try validateRgbBacking(rgb);
     const gh = rgb.height / patch_size;
     const gw = rgb.width / patch_size;
+    if (gh == 0 or gw == 0 or (gh % merge_size) != 0 or (gw % merge_size) != 0) return error.InvalidImage;
     const mh = gh / merge_size;
     const mw = gw / merge_size;
     const p2 = std.math.mul(usize, @as(usize, patch_size), patch_size) catch return error.InvalidImage;
     const k_dim = std.math.mul(usize, 3, p2) catch return error.InvalidImage;
-    const n_patches: usize = @as(usize, gh) * gw;
+    const n_patches = std.math.mul(usize, @as(usize, gh), gw) catch return error.InvalidImage;
 
     const out_len = std.math.mul(usize, n_patches, k_dim) catch return error.InvalidImage;
     const out = try a.alloc(u16, out_len);
@@ -213,8 +289,7 @@ pub fn packQwenPatches(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32, mer
                             const src_off = (y * rgb.width + x) * 3;
                             const sp = dy * patch_size + dx;
                             for (0..3) |c| {
-                                const norm = (@as(f32, @floatFromInt(rgb.pixels[src_off + c])) / 255.0 - 0.5) / 0.5;
-                                dst[c * p2 + sp] = f32ToBf16(norm);
+                                dst[c * p2 + sp] = u8_to_norm_bf16[rgb.pixels[src_off + c]];
                             }
                         }
                     }
@@ -230,11 +305,14 @@ pub fn packQwenPatches(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32, mer
 /// channel-first [C, Ph, Pw], normalized with mean=0.5, std=0.5.
 pub fn packSiglipPatches(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32) ![]u16 {
     if (patch_size == 0) return error.InvalidImage;
+    try validateRgbBacking(rgb);
     const gh = rgb.height / patch_size;
     const gw = rgb.width / patch_size;
+    if (gh == 0 or gw == 0) return error.InvalidImage;
     const p2 = std.math.mul(usize, @as(usize, patch_size), patch_size) catch return error.InvalidImage;
     const k_dim = std.math.mul(usize, 3, p2) catch return error.InvalidImage;
-    const out_len = std.math.mul(usize, @as(usize, gh) * gw, k_dim) catch return error.InvalidImage;
+    const n_patches = std.math.mul(usize, @as(usize, gh), gw) catch return error.InvalidImage;
+    const out_len = std.math.mul(usize, n_patches, k_dim) catch return error.InvalidImage;
     const out = try a.alloc(u16, out_len);
     var p_idx: usize = 0;
     for (0..gh) |py| {
@@ -247,8 +325,7 @@ pub fn packSiglipPatches(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32) !
                     const src_off = (y * rgb.width + x) * 3;
                     const sp = dy * patch_size + dx;
                     for (0..3) |c| {
-                        const norm = (@as(f32, @floatFromInt(rgb.pixels[src_off + c])) / 255.0 - 0.5) / 0.5;
-                        dst[c * p2 + sp] = f32ToBf16(norm);
+                        dst[c * p2 + sp] = u8_to_norm_bf16[rgb.pixels[src_off + c]];
                     }
                 }
             }
@@ -272,4 +349,158 @@ test "crafted patch dims refuse instead of panicking" {
     try std.testing.expectError(error.InvalidImage, packQwenPatches(a, tiny, 16, 0));
     try std.testing.expectError(error.InvalidImage, packQwenPatches(a, tiny, std.math.maxInt(u32), 1));
     try std.testing.expectError(error.InvalidImage, packSiglipPatches(a, tiny, 0));
+
+    // Truncated pixel buffers and unaligned Qwen merge grids must refuse instead of panicking or leaking undef.
+    var short_px: [12]u8 = @splat(7);
+    const short_img = RgbImage{ .width = 4, .height = 4, .pixels = &short_px };
+    try std.testing.expectError(error.InvalidImage, packQwenPatches(a, short_img, 2, 2));
+    try std.testing.expectError(error.InvalidImage, packSiglipPatches(a, short_img, 2));
+    const huge_img = RgbImage{ .width = std.math.maxInt(u32), .height = std.math.maxInt(u32), .pixels = &short_px };
+    try std.testing.expectError(error.InvalidImage, packQwenPatches(a, huge_img, 2, 2));
+    try std.testing.expectError(error.InvalidImage, packSiglipPatches(a, huge_img, 2));
+
+    var odd_px: [6 * 6 * 3]u8 = @splat(128);
+    const odd_img = RgbImage{ .width = 6, .height = 6, .pixels = &odd_px };
+    try std.testing.expectError(error.InvalidImage, packQwenPatches(a, odd_img, 2, 2));
+
+    var tiny_small_px: [2 * 2 * 3]u8 = @splat(0);
+    const small_img = RgbImage{ .width = 2, .height = 2, .pixels = &tiny_small_px };
+    try std.testing.expectError(error.InvalidImage, packQwenPatches(a, small_img, 4, 1));
+    try std.testing.expectError(error.InvalidImage, packSiglipPatches(a, small_img, 4));
+
+    // Degenerate zero geometry in smartResizeQwen must return {0, 0} without NaN/div-by-zero panic.
+    try std.testing.expectEqual([2]u32{ 0, 0 }, smartResizeQwen(64, 64, 0, 3136, 1000000));
+    try std.testing.expectEqual([2]u32{ 0, 0 }, smartResizeQwen(0, 64, 28, 3136, 1000000));
+    try std.testing.expectEqual([2]u32{ 0, 0 }, smartResizeQwen(64, 0, 28, 3136, 1000000));
+}
+
+test "loadImageSource data URI avoids temp copy when clean and matches whitespace-wrapped payload" {
+    const CountingAlloc = struct {
+        child: std.mem.Allocator,
+        allocs: usize = 0,
+
+        fn allocator(self: *@This()) std.mem.Allocator {
+            return .{ .ptr = self, .vtable = &.{
+                .alloc = allocFn,
+                .resize = resizeFn,
+                .remap = remapFn,
+                .free = freeFn,
+            } };
+        }
+        fn allocFn(ctx: *anyopaque, len: usize, align_val: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.allocs += 1;
+            return self.child.rawAlloc(len, align_val, ret_addr);
+        }
+        fn resizeFn(ctx: *anyopaque, mem: []u8, align_val: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return self.child.rawResize(mem, align_val, new_len, ret_addr);
+        }
+        fn remapFn(ctx: *anyopaque, mem: []u8, align_val: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return self.child.rawRemap(mem, align_val, new_len, ret_addr);
+        }
+        fn freeFn(ctx: *anyopaque, mem: []u8, align_val: std.mem.Alignment, ret_addr: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.child.rawFree(mem, align_val, ret_addr);
+        }
+    };
+
+    var ca = CountingAlloc{ .child = std.testing.allocator };
+    const clean = try loadImageSource(ca.allocator(), "data:image/png;base64,SGVsbG8gd29ybGQh");
+    defer ca.allocator().free(clean);
+    try std.testing.expectEqualStrings("Hello world!", clean);
+    try std.testing.expectEqual(@as(usize, 1), ca.allocs);
+
+    const wrapped = try loadImageSource(std.testing.allocator, "data:image/png;base64,SGVs\r\nbG8g d29y\tbGQh\n");
+    defer std.testing.allocator.free(wrapped);
+    try std.testing.expectEqualStrings("Hello world!", wrapped);
+    try std.testing.expectError(error.InvalidDataUri, loadImageSource(std.testing.allocator, "data:image/png;base64"));
+}
+
+test "security: only data: URIs are inline; every other source is a path the loader would open" {
+    try std.testing.expect(isInlineSource("data:image/png;base64,SGVsbG8="));
+    const paths = [_][]const u8{ "a.png", "/etc/hosts", "file:///etc/hosts", "\\\\host\\share\\x.png", "DATA:image/png;base64,SGVsbG8=", "" };
+    for (paths) |path| try std.testing.expect(!isInlineSource(path));
+}
+
+test "patch packing matches scalar bf16 normalization bit-for-bit across all 256 byte values" {
+    const a = std.testing.allocator;
+    // 16x16 RGB image covers 256 pixels * 3 channels = 768 bytes, hitting every byte 0..255.
+    var px: [16 * 16 * 3]u8 = undefined;
+    for (0..px.len) |i| px[i] = @intCast((i * 13 + 7) & 0xFF);
+    const rgb = RgbImage{ .width = 16, .height = 16, .pixels = &px };
+
+    const qwen = try packQwenPatches(a, rgb, 4, 2);
+    defer a.free(qwen);
+    try std.testing.expectEqual(@as(usize, 16 * 3 * 16), qwen.len);
+
+    var pi: usize = 0;
+    for (0..2) |bh| {
+        for (0..2) |bw| {
+            for (0..2) |ih| {
+                for (0..2) |iw| {
+                    const py = bh * 2 + ih;
+                    const px_i = bw * 2 + iw;
+                    const dst = qwen[pi * 48 ..][0..48];
+                    for (0..4) |dy| {
+                        for (0..4) |dx| {
+                            const src = ((py * 4 + dy) * 16 + (px_i * 4 + dx)) * 3;
+                            const sp = dy * 4 + dx;
+                            for (0..3) |c| {
+                                const ref = f32ToBf16((@as(f32, @floatFromInt(px[src + c])) / 255.0 - 0.5) / 0.5);
+                                try std.testing.expectEqual(ref, dst[c * 16 + sp]);
+                            }
+                        }
+                    }
+                    pi += 1;
+                }
+            }
+        }
+    }
+
+    const siglip = try packSiglipPatches(a, rgb, 4);
+    defer a.free(siglip);
+    try std.testing.expectEqual(@as(usize, 16 * 3 * 16), siglip.len);
+    for (0..4) |py| {
+        for (0..4) |px_i| {
+            const dst = siglip[(py * 4 + px_i) * 48 ..][0..48];
+            for (0..4) |dy| {
+                for (0..4) |dx| {
+                    const src = ((py * 4 + dy) * 16 + (px_i * 4 + dx)) * 3;
+                    const sp = dy * 4 + dx;
+                    for (0..3) |c| {
+                        const ref = f32ToBf16((@as(f32, @floatFromInt(px[src + c])) / 255.0 - 0.5) / 0.5);
+                        try std.testing.expectEqual(ref, dst[c * 16 + sp]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "smartResizeQwen rounds a half to even like transformers' smart_resize, not away from zero" {
+    // Python's round(12.5) is 12: a 400x400 image at factor 32 is 384x384, and 1280x720 (22.5 rows) is 704x1280.
+    try std.testing.expectEqual([2]u32{ 384, 384 }, smartResizeQwen(400, 400, 32, 65536, 16_777_216));
+    try std.testing.expectEqual([2]u32{ 704, 1280 }, smartResizeQwen(720, 1280, 32, 65536, 16_777_216));
+    try std.testing.expectEqual([2]u32{ 64, 1600 }, smartResizeQwen(80, 1600, 32, 65536, 16_777_216));
+    // An odd half still rounds up (3.5 to 4), and a non-tie keeps rounding to nearest (18.75 to 19).
+    try std.testing.expectEqual([2]u32{ 128, 608 }, smartResizeQwen(112, 600, 32, 65536, 16_777_216));
+}
+
+test {
+    _ = @import("image_bounds_test.zig");
+}
+
+test "smartResizeQwen keeps extreme aspect ratios within max_pixels" {
+    const max: u64 = 1 << 20;
+    for ([_][2]u32{ .{ 1, 1 << 26 }, .{ 1 << 26, 1 }, .{ 1, 100000 }, .{ 70000, 3 } }) |hw| {
+        const out = smartResizeQwen(hw[0], hw[1], 32, 65536, max);
+        try std.testing.expect(@as(u64, out[0]) * out[1] <= max);
+        try std.testing.expect(out[0] >= 32 and out[1] >= 32 and out[0] % 32 == 0 and out[1] % 32 == 0);
+    }
+    try std.testing.expectEqual([2]u32{ 32, 32768 }, smartResizeQwen(1, 1 << 26, 32, 65536, max));
+    try std.testing.expectEqual([2]u32{ 32768, 32 }, smartResizeQwen(1 << 26, 1, 32, 65536, max));
+    try std.testing.expectEqual([2]u32{ 64, 14464 }, smartResizeQwen(200, 40000, 32, 65536, max));
+    try std.testing.expectEqual([2]u32{ 28, 28 }, smartResizeQwen(64, 64, 28, 0, 0));
 }

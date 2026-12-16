@@ -55,7 +55,7 @@ fn final(cx: *Cx, messages: Value) errors.Refused![]const u8 {
 /// The prompt that continues the final assistant message: its turn as the template renders it, up to its text's end.
 pub fn ids(srv: *Server, cx: *Cx, messages: Value, tools: []const Value, thinking: bool, effort: ?[]const u8) errors.Refused![]const u32 {
     if (thinking and srv.info.capability(.reasoning)) return cx.refuse(thinking_on); // on only when the request asked
-    const list = try prompt.templateMessages(srv, cx, messages);
+    const list = try prompt.templateMessages(srv, cx, messages, tools);
     const text = try final(cx, list);
     if (reply_text.pyStrip(text).len == 0) return cx.refuse(trailing); // whitespace-only renders an empty turn, before either cut check
     const options = prompt.renderOptions(srv, cx, tools, thinking, effort, false);
@@ -83,7 +83,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     const prompt_ids = try ids(srv, cx, input.messages, input.tools, thinking, effort);
     const history_len = before(srv, cx, input.messages, input.tools, thinking, effort, prompt_ids);
     const fetch = if (srv.config.vision_urls) images.Fetch.network(srv.io) else null;
-    if (try images.expandWith(srv.info.vision, fetch, srv.text, cx, input.messages, prompt_ids, history_len, input.image_bytes, srv.imageCache())) |x|
+    if (try images.expandWithLimits(srv.info.vision, fetch, srv.text, cx, input.messages, prompt_ids, history_len, srv.imageLimitsFor(input.image_bytes, input.image_picture), srv.imageCache())) |x|
         return .{ .ids = x.ids, .history_len = x.history_len, .images = x.images, .cache_key = x.cache_key, .frames = x.frames };
     const count = input.messages.array.len;
     const rewind_len = if (srv.info.prompt_cache) prompt.rewindLen(srv, cx, input.messages, count, input.tools, prompt_ids, thinking, effort) else 0;

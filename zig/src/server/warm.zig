@@ -71,7 +71,7 @@ fn start(srv: *Server, input: chat.Input, sent: Value, reasoning: ?[]const u8, t
     const warm_prompt = try shared(srv, &cx, input, message, thinking, effort);
     var prompt = warm_prompt.ids;
     // an image conversation's pass holds its images as its turns did (data URLs only: no URL is fetched twice)
-    const pictures = try images.expand(srv.info.vision, null, srv.text, &cx, .{ .array = warm_prompt.messages }, prompt, prompt.len);
+    const pictures = try images.expandWithLimits(srv.info.vision, null, srv.text, &cx, .{ .array = warm_prompt.messages }, prompt, prompt.len, srv.imageLimitsFor(input.image_bytes, input.image_picture), srv.imageCache());
     if (pictures) |x| prompt = x.ids;
     const clips = if (pictures == null) try @import("audio.zig").expand(srv.info.audio, &cx, .{ .array = warm_prompt.messages }, prompt, prompt.len) else null;
     if (clips) |x| prompt = x.ids;

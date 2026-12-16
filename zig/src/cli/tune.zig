@@ -98,16 +98,8 @@ fn homeDir(env: *const std.process.Environ.Map) ?[]const u8 {
 }
 
 fn runCatalog(a: Allocator, out: *std.Io.Writer, opts: Options) !u8 {
-    const JsonKnob = struct { name: []const u8, exactness: []const u8, backend: []const u8, candidates: []const []const u8, summary: []const u8 };
     if (opts.json) {
-        var list: std.ArrayList(JsonKnob) = .empty;
-        defer list.deinit(a);
-        for (tune_catalog.knobs) |k| {
-            if (!tune_catalog.matchesBackend(k, opts.backend)) continue;
-            if (!opts.include_order_affecting and k.exactness != .order_preserving) continue;
-            try list.append(a, .{ .name = k.name, .exactness = k.exactness.label(), .backend = k.backend.label(), .candidates = k.candidates, .summary = k.summary });
-        }
-        const encoded = try std.json.Stringify.valueAlloc(a, .{ .knobs = list.items }, .{ .whitespace = .indent_2 });
+        const encoded = try tune_catalog.catalogJson(a, opts.backend, opts.include_order_affecting);
         defer a.free(encoded);
         try out.print("{s}\n", .{encoded});
         return 0;
@@ -194,19 +186,15 @@ fn runReset(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, 
 
 fn runVerify(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, opts: Options) !u8 {
     const path = opts.verify_path orelse return 2;
-    var prof = tune_profile.loadFromPath(a, io, path) catch |e| {
-        return reportVerifyResult(a, out, err, opts.json, false, @errorName(e), path);
-    };
-    defer prof.deinit(a);
-    tune_profile.verifyProfile(prof, true) catch |e| {
-        return reportVerifyResult(a, out, err, opts.json, false, @errorName(e), path);
-    };
-    return reportVerifyResult(a, out, err, opts.json, true, "ok", path);
+    const v = tune_profile.verifyAtPath(a, io, path);
+    return reportVerifyResult(a, out, err, opts.json, v, path);
 }
 
-fn reportVerifyResult(a: Allocator, out: *std.Io.Writer, err: *std.Io.Writer, as_json: bool, valid: bool, detail: []const u8, path: []const u8) !u8 {
+fn reportVerifyResult(a: Allocator, out: *std.Io.Writer, err: *std.Io.Writer, as_json: bool, v: tune_profile.Verdict, path: []const u8) !u8 {
+    const valid = v.valid;
+    const detail = v.detail;
     if (as_json) {
-        const encoded = try std.json.Stringify.valueAlloc(a, .{ .valid = valid, .detail = detail, .path = path }, .{});
+        const encoded = try tune_profile.verdictJson(a, v, path);
         defer a.free(encoded);
         try out.print("{s}\n", .{encoded});
     } else if (valid) {

@@ -7,8 +7,18 @@ const Tokenizer = core.tokenizer.Tokenizer;
 const picture = core.picture;
 const resample = picture.resample;
 
-// tensorfold's ImageLimits for one picture's encoded bytes
-const max_bytes = 10 << 20;
+// tensorfold's ImageLimits for one picture's and one request's encoded bytes
+pub const max_bytes = 10 << 20;
+pub const max_request_bytes = 20 << 20;
+
+pub const ByteLimits = struct {
+    each: usize = max_bytes,
+    total: usize = max_request_bytes,
+
+    pub fn isDefault(l: ByteLimits) bool {
+        return l.each == max_bytes and l.total == max_request_bytes;
+    }
+};
 
 // d1-3B's processor_config.json (Lfm2VlImageProcessor), and the d1 recipe's bound on a picture's pixels
 const patch = 16; // encoder_patch_size
@@ -20,7 +30,9 @@ const tolerance = 2.0; // max_pixels_tolerance
 const cap_pixels = 1024 * 1024; // the d1 recipe's MAX_PIXELS
 
 pub const max_grid = 10; // max_tiles: a grid is at most 10 tiles a side
+pub const max_patches = max_tokens * downsample * downsample; // 1024 patches per tile (256 tokens)
 pub const patch_width = 3 * patch * patch;
+pub const PrepareError = Allocator.Error || error{TileTooLarge};
 
 /// The processor's candidate grids (columns, rows) for 2 to 10 tiles, in the order it tries them.
 const grids = [_][2]u8{ .{ 1, 2 }, .{ 2, 1 }, .{ 3, 1 }, .{ 1, 3 }, .{ 2, 2 }, .{ 4, 1 }, .{ 1, 4 }, .{ 5, 1 }, .{ 1, 5 }, .{ 1, 6 }, .{ 6, 1 }, .{ 3, 2 }, .{ 2, 3 }, .{ 7, 1 }, .{ 1, 7 }, .{ 4, 2 }, .{ 2, 4 }, .{ 1, 8 }, .{ 8, 1 }, .{ 1, 9 }, .{ 3, 3 }, .{ 9, 1 }, .{ 2, 5 }, .{ 5, 2 }, .{ 10, 1 }, .{ 1, 10 } };
@@ -30,17 +42,82 @@ pub const Rgb = picture.Rgb;
 
 /// A data URL's PNG, JPEG or WebP as 0.6.6 loaded it (core's picture decoder), or null with tensorfold's refusal.
 pub fn load(io: std.Io, a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Error!?Rgb {
-    const bytes = (try dataBytes(a, url, problem)) orelse return null;
+    var used: usize = 0;
+    return loadWithLimits(io, a, url, .{}, &used, problem);
+}
+
+/// Running per-request encoded byte and optional strict decoded pixel ceilings for LFM2 picture loading.
+pub const RequestBudget = struct {
+    bytes: ByteLimits = .{},
+    used_bytes: usize = 0,
+    max_pixels: u64 = 0,
+    used_pixels: u64 = 0,
+};
+
+/// `load` under `limits` and `used` bytes already taken by earlier pictures in the same request.
+pub fn loadWithLimits(io: std.Io, a: Allocator, url: []const u8, limits: ByteLimits, used: *usize, problem: *[]const u8) Allocator.Error!?Rgb {
+    var budget: RequestBudget = .{ .bytes = limits, .used_bytes = used.* };
+    const rgb = (try loadWithBudget(io, a, url, &budget, problem)) orelse return null;
+    used.* = budget.used_bytes;
+    return rgb;
+}
+
+/// Loads one picture under `budget`, preflighting recognized headers before decoding when `max_pixels` is set.
+pub fn loadWithBudget(io: std.Io, a: Allocator, url: []const u8, budget: *RequestBudget, problem: *[]const u8) Allocator.Error!?Rgb {
+    const bytes = (try dataBytesWithLimits(a, url, budget.bytes, budget.used_bytes, problem)) orelse return null;
     defer a.free(bytes);
-    return picture.decode(io, a, bytes) catch |err| {
+    if (budget.max_pixels > 0) if (picture.headerSize(bytes)) |wh| {
+        const px = @as(u64, wh[0]) * wh[1];
+        if (px > budget.max_pixels -| budget.used_pixels) {
+            problem.* = try std.fmt.allocPrint(a, "the request's images exceed {s} decoded", .{try formatRequestPixels(a, budget.max_pixels)});
+            return null;
+        }
+    };
+    var rgb = picture.decode(io, a, bytes) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (err == error.Oversized) {
+            const eff = picture.effectiveLimits();
+            if (!budget.bytes.isDefault() or eff.side != picture.max_side or eff.pixels != picture.max_pixels) {
+                problem.* = try std.fmt.allocPrint(a, "image dimensions exceed the decoded pixel limit ({d} pixels a side, {s})", .{ eff.side, try formatPixels(a, eff.pixels) });
+                return null;
+            }
+        }
         problem.* = picture.problem(err);
         return null;
     };
+    if (budget.max_pixels > 0) {
+        const px = @as(u64, rgb.width) * rgb.height;
+        if (px > budget.max_pixels -| budget.used_pixels) {
+            rgb.deinit(a);
+            problem.* = try std.fmt.allocPrint(a, "the request's images exceed {s} decoded", .{try formatRequestPixels(a, budget.max_pixels)});
+            return null;
+        }
+        budget.used_pixels +|= px;
+    }
+    budget.used_bytes +|= bytes.len;
+    return rgb;
+}
+
+fn formatBytes(a: Allocator, bytes: usize) Allocator.Error![]const u8 {
+    const mb = 1 << 20;
+    if (bytes % mb == 0) return std.fmt.allocPrint(a, "{d} MB", .{bytes / mb});
+    return std.fmt.allocPrint(a, "{d} bytes", .{bytes});
+}
+
+fn formatPixels(a: Allocator, pixels: u64) Allocator.Error![]const u8 {
+    const mp: u64 = 1 << 20;
+    if (pixels % mp == 0) return std.fmt.allocPrint(a, "{d} megapixels", .{pixels / mp});
+    return std.fmt.allocPrint(a, "{d} pixels", .{pixels});
+}
+
+pub fn formatRequestPixels(a: Allocator, pixels: u64) Allocator.Error![]const u8 {
+    const mp: u64 = 1 << 20;
+    if (pixels % mp == 0) return std.fmt.allocPrint(a, "{d} MiPixels", .{pixels / mp});
+    return std.fmt.allocPrint(a, "{d} pixels", .{pixels});
 }
 
 /// tensorfold's `_data_bytes`: an optional `;base64` and nothing else in the header; the payload's bytes.
-fn dataBytes(a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Error!?[]u8 {
+fn dataBytesWithLimits(a: Allocator, url: []const u8, limits: ByteLimits, used: usize, problem: *[]const u8) Allocator.Error!?[]u8 {
     if (!std.mem.startsWith(u8, url, "data:")) {
         problem.* = if (std.mem.startsWith(u8, url, "https://"))
             "image URLs are off on this server; send the image as a data URL, or start the server with --vision-urls"
@@ -48,7 +125,10 @@ fn dataBytes(a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Erro
             "images require data URLs or public HTTPS URLs";
         return null;
     }
-    if (url.len > max_bytes * 3 + 256) return refuse(problem, "image data URL exceeds the encoded byte limit");
+    const rem = limits.total -| used;
+    const cap_bytes = if (limits.isDefault()) limits.each else @min(limits.each, rem);
+    const over_url = if (limits.isDefault()) "image data URL exceeds the encoded byte limit" else try std.fmt.allocPrint(a, "image data URL exceeds the encoded byte limit of {s}", .{try formatBytes(a, cap_bytes)});
+    if (url.len > cap_bytes *| 3 +| 256) return refuse(problem, over_url);
     const comma = std.mem.indexOfScalar(u8, url, ',') orelse return refuse(problem, "invalid image data URL");
     if (comma > 256) return refuse(problem, "invalid image data URL");
     const media, const payload = .{ url[5..comma], url[comma + 1 ..] };
@@ -56,8 +136,8 @@ fn dataBytes(a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Erro
         if (!std.ascii.eqlIgnoreCase(media[semi + 1 ..], "base64")) return refuse(problem, "image data URL supports only optional base64 encoding");
         break :blk true;
     } else false;
-    const most: usize = if (base64) 4 * ((max_bytes + 2) / 3) else max_bytes * 3;
-    if (payload.len > most) return refuse(problem, "image data URL exceeds the encoded byte limit");
+    const most: usize = if (base64) 4 * ((cap_bytes +| 2) / 3) else cap_bytes *| 3;
+    if (payload.len > most) return refuse(problem, over_url);
     for (payload) |c| if (!std.ascii.isAscii(c)) return refuse(problem, "invalid image data URL encoding");
     const data = if (base64) blk: {
         const decoder = std.base64.standard.Decoder;
@@ -68,9 +148,14 @@ fn dataBytes(a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Erro
         };
         break :blk out;
     } else try unquote(a, payload);
-    if (data.len == 0 or data.len > max_bytes) {
+    if (data.len == 0 or data.len > cap_bytes) {
         a.free(data);
-        return refuse(problem, "image is empty or exceeds the encoded byte limit");
+        const over_data = if (limits.isDefault()) "image is empty or exceeds the encoded byte limit" else try std.fmt.allocPrint(a, "image is empty or exceeds the encoded byte limit of {s}", .{try formatBytes(a, cap_bytes)});
+        return refuse(problem, over_data);
+    }
+    if (limits.isDefault() and data.len > rem) {
+        a.free(data);
+        return refuse(problem, "the request's images exceed 20 MB encoded");
     }
     return data;
 }
@@ -192,12 +277,14 @@ pub const Marks = struct {
 };
 
 /// The size cap, then the processor: 512-pixel tiles and a thumbnail, or one tile; torch's uint8 bicubic.
-pub fn prepare(a: Allocator, rgb: Rgb) Allocator.Error!Picture {
+pub fn prepare(a: Allocator, rgb: Rgb) PrepareError!Picture {
+    const w, const h = cappedSize(rgb.width, rgb.height);
+    const sw, const sh = smartSize(w, h);
+    if ((sh / patch) * (sw / patch) > max_patches or (sh / patch) % downsample != 0 or (sw / patch) % downsample != 0)
+        return error.TileTooLarge;
     const capped = try cap(a, rgb);
     defer if (capped) |c| a.free(c.pixels);
     const src = capped orelse rgb;
-    const w, const h = .{ src.width, src.height };
-    const sw, const sh = smartSize(w, h);
     const cols: usize, const rows: usize = if (tooLarge(w, h)) closestGrid(w, h) else .{ 1, 1 };
     const count = rows * cols + @intFromBool(rows * cols > 1);
     const tiles = try a.alloc(Grid, count);
@@ -223,12 +310,20 @@ pub fn prepare(a: Allocator, rgb: Rgb) Allocator.Error!Picture {
     return .{ .patches = patches, .tiles = tiles, .rows = rows, .cols = cols };
 }
 
+/// Dimensions after the `cap_pixels` shrink, computed without allocating pixels.
+fn cappedSize(w: usize, h: usize) [2]usize {
+    if (w * h <= cap_pixels) return .{ w, h };
+    const s = @sqrt(@as(f64, cap_pixels) / @as(f64, @floatFromInt(w * h)));
+    return .{
+        @max(1, @as(usize, @intFromFloat(@as(f64, @floatFromInt(w)) * s))),
+        @max(1, @as(usize, @intFromFloat(@as(f64, @floatFromInt(h)) * s))),
+    };
+}
+
 /// A picture over `cap_pixels` shrunk to fit with Pillow's bicubic; null when it already fits.
 fn cap(a: Allocator, rgb: Rgb) Allocator.Error!?Rgb {
     if (rgb.width * rgb.height <= cap_pixels) return null;
-    const s = @sqrt(@as(f64, cap_pixels) / @as(f64, @floatFromInt(rgb.width * rgb.height)));
-    const w = @max(1, @as(usize, @intFromFloat(@as(f64, @floatFromInt(rgb.width)) * s)));
-    const h = @max(1, @as(usize, @intFromFloat(@as(f64, @floatFromInt(rgb.height)) * s)));
+    const w, const h = cappedSize(rgb.width, rgb.height);
     return .{ .width = w, .height = h, .pixels = try resample.resize(a, .pillow, .of(rgb.pixels, rgb.width, rgb.height), w, h) };
 }
 

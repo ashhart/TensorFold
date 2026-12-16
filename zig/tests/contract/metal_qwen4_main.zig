@@ -9,6 +9,7 @@ const qwen4_qsa_select = @import("metal_qwen4_qsa_select.zig");
 const qwen4_qsa_scores = @import("metal_qwen4_qsa_scores.zig");
 const qwen4_qsa_attn = @import("metal_qwen4_qsa_attn.zig");
 const qwen4_qsa_norm = @import("metal_qwen4_qsa_norm.zig");
+const qwen4_qsa_stage = @import("metal_qwen4_qsa_stage.zig");
 const qwen4_ple = @import("metal_qwen4_ple.zig");
 const qwen4_gdn = @import("metal_qwen4_gdn.zig");
 const qwen4_argmax = @import("metal_qwen4_argmax.zig");
@@ -31,6 +32,7 @@ pub const Suites = struct {
     qsa_scores: *qwen4_qsa_scores.Suite,
     qsa_attn: *qwen4_qsa_attn.Suite,
     qsa_norm: *qwen4_qsa_norm.Suite,
+    qsa_stage: *qwen4_qsa_stage.Suite,
     ple: *qwen4_ple.Suite,
     gdn: *qwen4_gdn.Suite,
     argmax: *qwen4_argmax.Suite,
@@ -61,6 +63,8 @@ pub const Suites = struct {
         errdefer qsa_attn.destroy();
         const qsa_norm = try qwen4_qsa_norm.Suite.create(a, device, queue, kernels, only);
         errdefer qsa_norm.destroy();
+        const qsa_stage = try qwen4_qsa_stage.Suite.create(a, device, queue, kernels, only);
+        errdefer qsa_stage.destroy();
         const ple = try qwen4_ple.Suite.create(a, device, queue, kernels, only);
         errdefer ple.destroy();
         const gdn = try qwen4_gdn.Suite.create(a, device, queue, kernels, only);
@@ -85,7 +89,7 @@ pub const Suites = struct {
         errdefer batch.destroy();
         const batch_exl3 = try qwen4_batch_exl3.Suite.create(a, device, queue, kernels, only);
         errdefer batch_exl3.destroy();
-        return .{ .exlr8 = exlr8, .moe = moe, .blocks = blocks, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .ple = ple, .gdn = gdn, .argmax = argmax, .nax_bf16 = nax_bf16, .nax_ops = nax_ops, .nax_qsa_sparse = nax_qsa_sparse, .nax_exl3 = nax_exl3, .nax_exl3_fused = nax_exl3_fused, .q8 = q8, .dflash2_nax = dflash2_nax, .batch = batch, .batch_exl3 = batch_exl3 };
+        return .{ .exlr8 = exlr8, .moe = moe, .blocks = blocks, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .qsa_stage = qsa_stage, .ple = ple, .gdn = gdn, .argmax = argmax, .nax_bf16 = nax_bf16, .nax_ops = nax_ops, .nax_qsa_sparse = nax_qsa_sparse, .nax_exl3 = nax_exl3, .nax_exl3_fused = nax_exl3_fused, .q8 = q8, .dflash2_nax = dflash2_nax, .batch = batch, .batch_exl3 = batch_exl3 };
     }
 
     pub fn destroy(s: *Suites) void {
@@ -104,6 +108,7 @@ pub const Suites = struct {
         s.blocks.destroy();
         s.gdn.destroy();
         s.ple.destroy();
+        s.qsa_stage.destroy();
         s.qsa_norm.destroy();
         s.qsa_attn.destroy();
         s.qsa_scores.destroy();

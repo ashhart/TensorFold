@@ -10,10 +10,12 @@ const vk = owner_mod.vk;
 const beginCommandBuffer = owner_mod.Context.beginCommandBuffer;
 const default_buffer_usage = owner_mod.Context.default_buffer_usage;
 const waitIdle = owner_mod.Context.waitIdle;
+const dma = @import("gpu_dma_lifetime.zig");
 
 pub const Methods = struct {
     pub fn findMemoryType(self: *const Context, type_bits: u32, required: u32, preferred: u32, forbidden: u32) ?u32 {
-        for (0..self.mem_props.memoryTypeCount) |i| {
+        const count = @min(@as(usize, self.mem_props.memoryTypeCount), self.mem_props.memoryTypes.len);
+        for (0..count) |i| {
             const bit: u32 = @as(u32, 1) << @intCast(i);
             if ((type_bits & bit) == 0) continue;
             const flags = self.mem_props.memoryTypes[i].propertyFlags;
@@ -21,7 +23,7 @@ pub const Methods = struct {
                 return @intCast(i);
             }
         }
-        for (0..self.mem_props.memoryTypeCount) |i| {
+        for (0..count) |i| {
             const bit: u32 = @as(u32, 1) << @intCast(i);
             if ((type_bits & bit) == 0) continue;
             const flags = self.mem_props.memoryTypes[i].propertyFlags;
@@ -29,7 +31,7 @@ pub const Methods = struct {
                 return @intCast(i);
             }
         }
-        for (0..self.mem_props.memoryTypeCount) |i| {
+        for (0..count) |i| {
             const bit: u32 = @as(u32, 1) << @intCast(i);
             if ((type_bits & bit) == 0) continue;
             const flags = self.mem_props.memoryTypes[i].propertyFlags;
@@ -137,35 +139,36 @@ pub const Methods = struct {
         return self.allocDeviceBuffer(byte_len) catch self.allocHostBuffer(byte_len);
     }
 
-    pub fn flushMapped(self: *Context, buf: Buffer, offset: usize, len: usize) void {
-        if (buf.coherent or len == 0) return;
-        const atom: usize = @intCast(self.non_coherent_atom_size);
-        const start = offset & ~(atom - 1);
-        const end = @min((offset + len + atom - 1) & ~(atom - 1), buf.len);
-        const range = vk.VkMappedMemoryRange{
+    fn mappedMemoryRange(self: *const Context, buf: Buffer, offset: usize, len: usize) ?vk.VkMappedMemoryRange {
+        if (buf.coherent or len == 0 or offset >= buf.len) return null;
+        const atom_raw = std.math.cast(usize, self.non_coherent_atom_size) orelse 0;
+        const atom: usize = if (atom_raw > 1 and std.math.isPowerOfTwo(atom_raw)) atom_raw else 1;
+        const mask = atom - 1;
+        const start = offset & ~mask;
+        const raw_end = std.math.add(usize, offset, len) catch buf.len;
+        const aligned_end = if (std.math.add(usize, raw_end, mask)) |sum| sum & ~mask else |_| buf.len;
+        const end = @min(aligned_end, buf.len);
+        return .{
             .memory = buf.memory,
             .offset = start,
             .size = if (end >= buf.len) vk.VK_WHOLE_SIZE else (end - start),
         };
+    }
+
+    pub fn flushMapped(self: *Context, buf: Buffer, offset: usize, len: usize) void {
+        const range = mappedMemoryRange(self, buf, offset, len) orelse return;
         _ = self.dev.flushMappedMemoryRanges(self.device, 1, @ptrCast(&range));
     }
 
     pub fn invalidateMapped(self: *Context, buf: Buffer, offset: usize, len: usize) void {
-        if (buf.coherent or len == 0) return;
-        const atom: usize = @intCast(self.non_coherent_atom_size);
-        const start = offset & ~(atom - 1);
-        const end = @min((offset + len + atom - 1) & ~(atom - 1), buf.len);
-        const range = vk.VkMappedMemoryRange{
-            .memory = buf.memory,
-            .offset = start,
-            .size = if (end >= buf.len) vk.VK_WHOLE_SIZE else (end - start),
-        };
+        const range = mappedMemoryRange(self, buf, offset, len) orelse return;
         _ = self.dev.invalidateMappedMemoryRanges(self.device, 1, @ptrCast(&range));
     }
 
     pub fn upload(self: *Context, dst: Buffer, dst_offset: usize, data: []const u8) Error!void {
         if (data.len == 0) return;
-        if (dst_offset + data.len > dst.len) return error.AllocFailed;
+        try self.waitIdle();
+        if (dst_offset > dst.len or data.len > dst.len - dst_offset) return error.AllocFailed;
 
         if (dst.ptr) |p| {
             @memcpy(p[dst_offset..][0..data.len], data);
@@ -181,32 +184,67 @@ pub const Methods = struct {
             break :blk tb;
         };
 
+        const half = (staging.len / 2) & ~@as(usize, 4095);
+        if (data.len > staging.len and half >= 4096) {
+            var slot_tick = [2]u64{ 0, 0 };
+            var slot: usize = 0;
+            var off: usize = 0;
+            while (off < data.len) {
+                if (slot_tick[slot] != 0) try self.waitTick(slot_tick[slot]);
+                const chunk = @min(data.len - off, half);
+                const stg_off = slot * half;
+                @memcpy(staging.ptr.?[stg_off..][0..chunk], data[off..][0..chunk]);
+                slot_tick[slot] = try self.copyFromHostStagingAsync(dst, dst_offset + off, staging, stg_off, chunk);
+                slot ^= 1;
+                off += chunk;
+            }
+            try self.waitIdle();
+            return;
+        }
+
         var off: usize = 0;
         while (off < data.len) {
             const chunk = @min(data.len - off, staging.len);
             @memcpy(staging.ptr.?[0..chunk], data[off..][0..chunk]);
-            self.flushMapped(staging, 0, chunk);
-            const cb = self.beginCommandBuffer();
-            cb.copyBuffer(dst, dst_offset + off, staging, 0, chunk);
-            try cb.commit();
-            try self.waitIdle();
+            try self.copyFromHostStaging(dst, dst_offset + off, staging, chunk);
             off += chunk;
         }
     }
 
+    pub fn copyFromHostStagingAsync(
+        self: *Context,
+        dst: Buffer,
+        dst_offset: usize,
+        staging: Buffer,
+        staging_offset: usize,
+        len: usize,
+    ) Error!u64 {
+        if (len == 0) return self.tick;
+        if (dst_offset > dst.len or len > dst.len - dst_offset or staging_offset > staging.len or len > staging.len - staging_offset) {
+            return error.AllocFailed;
+        }
+        try dma.reserve(self, &.{ dst, staging });
+        self.flushMapped(staging, staging_offset, len);
+        const cb = self.beginCommandBuffer();
+        cb.copyBuffer(dst, dst_offset, staging, staging_offset, len);
+        cb.commit() catch |err| {
+            if (self.uncertain_submission) dma.submitted(self, &.{ dst, staging });
+            return err;
+        };
+        dma.submitted(self, &.{ dst, staging });
+        return self.tick;
+    }
+
     pub fn copyFromHostStaging(self: *Context, dst: Buffer, dst_offset: usize, staging: Buffer, len: usize) Error!void {
         if (len == 0) return;
-        if (dst_offset + len > dst.len or len > staging.len) return error.AllocFailed;
-        self.flushMapped(staging, 0, len);
-        const cb = self.beginCommandBuffer();
-        cb.copyBuffer(dst, dst_offset, staging, 0, len);
-        try cb.commit();
+        _ = try self.copyFromHostStagingAsync(dst, dst_offset, staging, 0, len);
         try self.waitIdle();
     }
 
     pub fn download(self: *Context, src: Buffer, src_offset: usize, out: []u8) Error!void {
         if (out.len == 0) return;
-        if (src_offset + out.len > src.len) return error.AllocFailed;
+        try self.waitIdle();
+        if (src_offset > src.len or out.len > src.len - src_offset) return error.AllocFailed;
 
         if (src.ptr) |p| {
             if (src.host_cached or out.len <= 4096) {
@@ -224,12 +262,61 @@ pub const Methods = struct {
             break :blk tb;
         };
 
+        const half = (staging.len / 2) & ~@as(usize, 4095);
+        if (out.len > staging.len and half >= 4096) {
+            var pend_tick = [2]u64{ 0, 0 };
+            var pend_off = [2]usize{ 0, 0 };
+            var pend_len = [2]usize{ 0, 0 };
+            var slot: usize = 0;
+            var off: usize = 0;
+            while (off < out.len) {
+                if (pend_len[slot] > 0) {
+                    try self.waitTick(pend_tick[slot]);
+                    const stg_off = slot * half;
+                    self.invalidateMapped(staging, stg_off, pend_len[slot]);
+                    @memcpy(out[pend_off[slot]..][0..pend_len[slot]], staging.ptr.?[stg_off..][0..pend_len[slot]]);
+                    pend_len[slot] = 0;
+                }
+                const chunk = @min(out.len - off, half);
+                const stg_off = slot * half;
+                try dma.reserve(self, &.{ src, staging });
+                const cb = self.beginCommandBuffer();
+                cb.copyBuffer(staging, stg_off, src, src_offset + off, chunk);
+                cb.commit() catch |err| {
+                    if (self.uncertain_submission) dma.submitted(self, &.{ src, staging });
+                    return err;
+                };
+                dma.submitted(self, &.{ src, staging });
+                pend_tick[slot] = self.tick;
+                pend_off[slot] = off;
+                pend_len[slot] = chunk;
+                slot ^= 1;
+                off += chunk;
+            }
+            for (0..2) |_| {
+                if (pend_len[slot] > 0) {
+                    try self.waitTick(pend_tick[slot]);
+                    const stg_off = slot * half;
+                    self.invalidateMapped(staging, stg_off, pend_len[slot]);
+                    @memcpy(out[pend_off[slot]..][0..pend_len[slot]], staging.ptr.?[stg_off..][0..pend_len[slot]]);
+                    pend_len[slot] = 0;
+                }
+                slot ^= 1;
+            }
+            return;
+        }
+
         var off: usize = 0;
         while (off < out.len) {
             const chunk = @min(out.len - off, staging.len);
+            try dma.reserve(self, &.{ src, staging });
             const cb = self.beginCommandBuffer();
             cb.copyBuffer(staging, 0, src, src_offset + off, chunk);
-            try cb.commit();
+            cb.commit() catch |err| {
+                if (self.uncertain_submission) dma.submitted(self, &.{ src, staging });
+                return err;
+            };
+            dma.submitted(self, &.{ src, staging });
             try self.waitIdle();
             self.invalidateMapped(staging, 0, chunk);
             @memcpy(out[off..][0..chunk], staging.ptr.?[0..chunk]);
@@ -238,6 +325,7 @@ pub const Methods = struct {
     }
 
     pub fn freeBuffer(self: *Context, buf: Buffer) void {
+        if (buf.handle != vk.VK_NULL_HANDLE and dma.deferFree(self, buf)) return;
         if (buf.handle != vk.VK_NULL_HANDLE) {
             self.dev.destroyBuffer(self.device, buf.handle, null);
         }
@@ -250,3 +338,58 @@ pub const Methods = struct {
         if (buf.alloc_bytes != 0) self.device_bytes_allocated -|= buf.alloc_bytes;
     }
 };
+
+test "gpu_memory rejects overflowing offsets, OOB memoryTypeCount, and bad flush ranges" {
+    const Mock = struct {
+        var last_offset: vk.VkDeviceSize = 0;
+        var last_size: vk.VkDeviceSize = 0;
+        var flush_calls: usize = 0;
+
+        fn flushRanges(_: vk.VkDevice, _: u32, p_ranges: [*]const vk.VkMappedMemoryRange) callconv(vk.VKAPI_CALL) vk.VkResult {
+            flush_calls += 1;
+            last_offset = p_ranges[0].offset;
+            last_size = p_ranges[0].size;
+            return vk.VK_SUCCESS;
+        }
+    };
+
+    var ctx: Context = undefined;
+    ctx.a = std.testing.allocator;
+    ctx.device = @ptrFromInt(1);
+    ctx.tick = 0;
+    ctx.waited_tick = 0;
+    ctx.uncertain_submission = false;
+    ctx.non_coherent_atom_size = 0;
+    ctx.mem_props = std.mem.zeroes(vk.VkPhysicalDeviceMemoryProperties);
+    ctx.mem_props.memoryTypeCount = 33;
+    ctx.dev.flushMappedMemoryRanges = Mock.flushRanges;
+    ctx.dev.invalidateMappedMemoryRanges = Mock.flushRanges;
+
+    try std.testing.expectEqual(@as(?u32, null), Methods.findMemoryType(&ctx, 0, 0, 0, 0));
+
+    var backing: [128]u8 = @splat(0);
+    const buf = Buffer{ .memory = 7, .ptr = &backing, .len = backing.len, .coherent = false };
+    var payload = [_]u8{ 1, 2, 3, 4 };
+    try std.testing.expectError(error.AllocFailed, Methods.upload(&ctx, buf, std.math.maxInt(usize), &payload));
+    try std.testing.expectError(error.AllocFailed, Methods.download(&ctx, buf, std.math.maxInt(usize), &payload));
+    try std.testing.expectError(
+        error.AllocFailed,
+        Methods.copyFromHostStagingAsync(&ctx, buf, std.math.maxInt(usize), buf, 0, 4),
+    );
+    try std.testing.expectError(
+        error.AllocFailed,
+        Methods.copyFromHostStagingAsync(&ctx, buf, 0, buf, std.math.maxInt(usize), 4),
+    );
+
+    Mock.flush_calls = 0;
+    Methods.flushMapped(&ctx, buf, 16, 32);
+    try std.testing.expectEqual(@as(usize, 1), Mock.flush_calls);
+    try std.testing.expectEqual(@as(vk.VkDeviceSize, 16), Mock.last_offset);
+    try std.testing.expectEqual(@as(vk.VkDeviceSize, 32), Mock.last_size);
+
+    ctx.non_coherent_atom_size = 64;
+    Methods.invalidateMapped(&ctx, buf, 64, std.math.maxInt(usize) - 16);
+    try std.testing.expectEqual(@as(usize, 2), Mock.flush_calls);
+    try std.testing.expectEqual(@as(vk.VkDeviceSize, 64), Mock.last_offset);
+    try std.testing.expectEqual(vk.VK_WHOLE_SIZE, Mock.last_size);
+}

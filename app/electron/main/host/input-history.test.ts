@@ -22,6 +22,19 @@ try {
   store.threads[0].phoneLocalOnly = true
   await assert.rejects(() => recallInputHistory({ scope, id: first.entries[0].id, expectedRevision: 0 }), /cannot use/)
   store.threads[0].phoneLocalOnly = false
+  const previousThreads = store.threads
+  try {
+    store.threads = [
+      thread('current', { updatedAt: 5_000, timeline: [user('old-repeat', 'Repeat this prompt', { createdAt: 1_000 }), user('middle', 'Another prompt', { createdAt: 2_500 })] }),
+      thread('second', { updatedAt: 4_000, timeline: [user('new-repeat', 'Repeat this prompt', { createdAt: 3_000 })] }),
+    ] as any
+    const result = await getInputHistory(scope)
+    assert.deepEqual(result.entries.map(row => [row.text, row.createdAt]), [['Repeat this prompt', 3_000], ['Another prompt', 2_500]], 'A repeated prompt keeps its newest occurrence even when an older copy sits in a more recently updated chat')
+    assert.equal(result.entries.filter(row => row.text === 'Repeat this prompt').length, 1)
+    assert.equal(result.partial, false)
+  } finally {
+    store.threads = previousThreads
+  }
   const cleared = await clearInputHistory({ scope, expectedRevision: 0 })
   assert.deepEqual(cleared.entries, []); assert.equal(cleared.revision, 1)
   assert.deepEqual((await getInputHistory(scope)).entries, [])

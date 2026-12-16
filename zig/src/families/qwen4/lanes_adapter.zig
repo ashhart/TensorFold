@@ -1,6 +1,7 @@
 //! The shared lane core schedules native forwards; this adapter owns only stable stream slots and draw handles.
 const std = @import("std");
 const cfg = @import("config.zig");
+const coupled = @import("metal_coupled_verify.zig");
 pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
     const be = L.backend;
     const B = E.Storage;
@@ -24,6 +25,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         tap_reach: usize = 0,
         vision: ?VisionHook = null,
         pens: L.penalty_rows.Entries = .{},
+        coupled_pens: coupled.StagedPenalties = .{},
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
             const lanes = try a.alloc(Lane, e.o.streams);
             @memset(lanes, .{});
@@ -34,12 +36,16 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             return .{ .a = a, .e = e, .d = d, .lanes = lanes, .key = h.finalResult() };
         }
         pub fn deinitDrained(l: *Self) void {
+            l.coupled_pens.deinit(l.a);
             l.pens.deinit(l.a);
             l.a.free(l.lanes);
             l.* = undefined;
         }
+        fn coupledActive(l: *const Self) bool {
+            return (comptime @hasField(D, "coupled_verify")) and l.d.coupled_verify;
+        }
         pub fn facts(l: *const Self) L.Model {
-            return .{ .exact_width = @intCast(l.e.o.window), .hidden_rows = true, .batch_rows = @intCast(l.e.plan.rows), .max_streams = @intCast(l.lanes.len), .streams_exact = true, .copy_drafts = true };
+            return .{ .exact_width = @intCast(l.e.o.window), .hidden_rows = true, .batch_rows = @intCast(l.e.plan.rows), .max_streams = @intCast(l.lanes.len), .streams_exact = l.lanes.len > 1, .copy_drafts = true };
         }
         pub fn backend(l: *Self) be.Backend {
             return .{ .ptr = l, .penalties = @hasDecl(D, "penalize"), .vtable = &.{ .prefill = prefill, .prefill_step = step, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features } };
@@ -145,7 +151,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 return error.Yielded;
             }
             if (lane.filled == s.prompt_len) return true;
-            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("native_admission.zig").prefillWindow(l.e.o)) else @import("native_admission.zig").prefillWindow(l.e.o);
+            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("prompt_rows.zig").rows(l.e)) else @import("prompt_rows.zig").rows(l.e);
             var end = @min(s.prompt_len, lane.filled + step_win);
             for (s.chunks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);
@@ -228,13 +234,17 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             var problem: cfg.Problem = .{};
             if (pos != lane.slot.?.state.pos + 1) return error.Qwen4DrawPosition;
             const handle = try l.allocateHandle(lane);
-            if (comptime @hasDecl(D, "penalize")) {
+            const use_coupled = l.coupledActive();
+            if (use_coupled) {
+                l.coupled_pens.clear();
+                try l.coupled_pens.stageOne(l.a, s, lane.slot.?.state.pos, value, 0);
+            } else if (comptime @hasDecl(D, "penalize")) {
                 l.pens.clear();
                 try l.pens.stageOne(l.a, s, lane.slot.?.state.pos, value, 0);
             }
             if (comptime @hasField(D, "output")) {
                 const segs = [_]E.Segment{.{ .state = &lane.slot.?.state, .tokens = &tokens }};
-                if (isGreedy(lane.stream.?.sampling) and l.pens.len() == 0 and @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, &segs)) {
+                if (!use_coupled and isGreedy(lane.stream.?.sampling) and l.pens.len() == 0 and @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, &segs)) {
                     try @import("draw_inputs.zig").check(l.e.c.vocab, &.{pos}, lane.stream.?.sampling, &.{});
                     try l.e.forwardGreedy(&segs, l.d.output, l.outputOffset(lane), &problem);
                     try l.e.keep(lane.slot.?, 1);
@@ -246,7 +256,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 lane: *Lane,
                 position: u64,
                 pub fn encode(c: @This(), _: *E.Gpu, x: E.Tensor, _: []const E.Segment) !void {
-                    if (comptime @hasDecl(D, "penalize")) if (c.l.pens.len() > 0) try c.l.d.penalize(x, &c.l.pens);
+                    if (c.l.coupledActive()) {
+                        if (comptime @hasDecl(D, "applyCoupledPenalties")) if (c.l.coupled_pens.len() > 0) try c.l.d.applyCoupledPenalties(x, c.l.coupled_pens.slice());
+                    } else if (comptime @hasDecl(D, "penalize")) if (c.l.pens.len() > 0) try c.l.d.penalize(x, &c.l.pens);
                     try c.l.d.draw(x, c.l.outputOffset(c.lane), &.{c.position}, c.lane.stream.?.sampling, &.{});
                 }
             };
@@ -296,6 +308,63 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 @memcpy(tokens[count + 1 ..][0..w.tokens.len], w.tokens);
                 segments[i] = .{ .state = &lane.slot.?.state, .tokens = tokens[count..][0..n] };
                 count += n;
+            }
+            if (comptime @hasDecl(D, "drawCoupledVerify") and @hasDecl(D, "readVerifyResults") and @hasField(D, "coupled_verify")) {
+                if (l.d.coupled_verify) {
+                    l.coupled_pens.clear();
+                    var row_params: [128]coupled.RowParams = undefined;
+                    var win_desc: [128]coupled.VerifyWindow = undefined;
+                    var all_drafts: [128]u32 = undefined;
+                    var mask_slices: [128]D.MaskSlice = undefined;
+                    var row_off: usize = 0;
+                    var draft_off: usize = 0;
+                    var mask_count: usize = 0;
+                    for (windows, 0..) |w, wi| {
+                        try l.coupled_pens.stageWindow(l.a, w, w.tokens, row_off);
+                        for (w.positions, 0..) |pos, r| {
+                            row_params[row_off + r] = coupled.RowParams.fromSampling(w.stream.sampling, 0, @intCast(pos));
+                        }
+                        if (w.tokens.len > 0) @memcpy(all_drafts[draft_off..][0..w.tokens.len], w.tokens);
+                        win_desc[wi] = .{ .row_offset = @intCast(row_off), .draft_offset = @intCast(draft_off), .draft_count = @intCast(w.tokens.len) };
+                        if (w.masks.len > 0) {
+                            mask_slices[mask_count] = .{ .row_offset = row_off, .rows = w.rows(), .bits = w.masks };
+                            mask_count += 1;
+                        }
+                        row_off += w.rows();
+                        draft_off += w.tokens.len;
+                    }
+                    const CoupledDraw = struct {
+                        l: *Self,
+                        rows: []const coupled.RowParams,
+                        wins: []const coupled.VerifyWindow,
+                        drafts: []const u32,
+                        masks: []const D.MaskSlice,
+                        pub fn encode(c: @This(), _: *E.Gpu, x: E.Tensor, _: []const E.Segment) !void {
+                            try c.l.d.drawCoupledVerify(x, c.rows, c.wins, c.drafts, c.l.coupled_pens.slice(), c.masks);
+                        }
+                    };
+                    for (segments[0..windows.len]) |seg| if (seg.state.phase == .verified) try l.e.keep((try l.e.slotOf(seg.state)), seg.state.rows);
+                    var problem: cfg.Problem = .{};
+                    try l.e.forwardMode(segments[0..windows.len], true, CoupledDraw{
+                        .l = l,
+                        .rows = row_params[0..row_off],
+                        .wins = win_desc[0..windows.len],
+                        .drafts = all_drafts[0..draft_off],
+                        .masks = mask_slices[0..mask_count],
+                    }, &problem);
+                    var results: [128]coupled.VerifyResult = undefined;
+                    l.d.readVerifyResults(results[0..windows.len]) catch |err| {
+                        l.e.fail();
+                        return err;
+                    };
+                    for (windows, out, results[0..windows.len]) |w, result, res| {
+                        const commit = @min(@as(usize, res.committed_count), result.sampled.len);
+                        @memcpy(result.sampled[0..commit], res.committed_tokens[0..commit]);
+                        if (commit < result.sampled.len) @memset(result.sampled[commit..], 0);
+                        @memcpy(result.drafts, w.tokens);
+                    }
+                    return;
+                }
             }
             if (comptime @hasDecl(D, "penalize")) {
                 l.pens.clear();

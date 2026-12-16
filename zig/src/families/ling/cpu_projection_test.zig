@@ -192,6 +192,56 @@ test "Ling AVX2 numeric: cancellation proves the explicit mode differs while act
     }
 }
 
+test "Ling AVX2 numeric: the workers' whole-expert dots keep the selected path's bytes at every thread count" {
+    const selection = try active();
+    const pool_ = @import("cpu_gguf_pool.zig");
+    const hidden: usize = 128;
+    const inter: usize = 64;
+    var x: [hidden]f32 = undefined;
+    for (&x, 0..) |*v, i| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 19)) - 9)) / 11;
+    const gate_w = try t.allocator.alloc(f32, inter * hidden);
+    defer t.allocator.free(gate_w);
+    const up_w = try t.allocator.alloc(f32, inter * hidden);
+    defer t.allocator.free(up_w);
+    const down_w = try t.allocator.alloc(f32, hidden * inter);
+    defer t.allocator.free(down_w);
+    for (gate_w, 0..) |*v, i| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 13)) - 6)) / 7;
+    for (up_w, 0..) |*v, i| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3)) / 5;
+    for (down_w, 0..) |*v, i| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 11)) - 5)) / 9;
+    const gate_r: rows.Tensor = .{ .dtype = .f32, .rank = 2, .shape = .{ inter, hidden, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(gate_w) };
+    const up_r: rows.Tensor = .{ .dtype = .f32, .rank = 2, .shape = .{ inter, hidden, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(up_w) };
+    const down_r: rows.Tensor = .{ .dtype = .f32, .rank = 2, .shape = .{ hidden, inter, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(down_w) };
+    const gate_t: g.Tensor = .{ .name = "gate", .kind = .f32, .rank = 2, .shape = .{ hidden, inter, 1, 1 }, .offset = 0, .len = gate_w.len * 4, .bytes = std.mem.sliceAsBytes(gate_w) };
+    const up_t: g.Tensor = .{ .name = "up", .kind = .f32, .rank = 2, .shape = .{ hidden, inter, 1, 1 }, .offset = 0, .len = up_w.len * 4, .bytes = std.mem.sliceAsBytes(up_w) };
+    const down_t: g.Tensor = .{ .name = "down", .kind = .f32, .rank = 2, .shape = .{ inter, hidden, 1, 1 }, .offset = 0, .len = down_w.len * 4, .bytes = std.mem.sliceAsBytes(down_w) };
+    var list = [_]pool_.Expert{.{ .gate = gate_t, .up = up_t, .down = down_t, .out = undefined }};
+    const want = try t.allocator.alloc(f32, hidden);
+    defer t.allocator.free(want);
+    {
+        var gate: [inter]f32 = undefined;
+        var up: [inter]f32 = undefined;
+        selection.range(gate_r, &x, &gate, 1, hidden, inter, true, 0, inter);
+        selection.range(up_r, &x, &up, 1, hidden, inter, true, 0, inter);
+        for (&gate, &up) |*v, *u| {
+            var silu = rows.round(v.* * rows.sigmoid(v.*));
+            silu = @min(silu, 0.25);
+            u.* = std.math.clamp(u.*, -0.25, 0.25);
+            v.* = rows.round(silu * u.*);
+        }
+        selection.range(down_r, &gate, want, 1, inter, hidden, true, 0, hidden);
+    }
+    for ([_]usize{ 1, 2, 3, 4, 8 }) |threads| {
+        const pool = try pool_.Pool.create(t.allocator, t.io, threads);
+        defer pool.destroy();
+        pool.f32_range = selection.range;
+        pool.min_weights = 0;
+        var got: [hidden]f32 = undefined;
+        list[0].out = got[0..].ptr;
+        try pool.experts(&list, &x, hidden, inter, 0.25);
+        try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), std.mem.sliceAsBytes(&got));
+    }
+}
+
 test "Ling AVX2 numeric: nonfinite and subnormal inputs retain their stated classes in vector blocks and tails" {
     const selection = try active();
     for ([_]bool{ false, true }) |bf16| {

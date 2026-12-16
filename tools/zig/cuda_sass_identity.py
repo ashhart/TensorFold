@@ -5,6 +5,7 @@ import platform
 import re
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 SMS = (80, 86, 89, 120, 121)
 NVCC = os.environ.get("NVCC", "/usr/local/cuda/bin/nvcc")
@@ -41,8 +42,24 @@ def export(repo, rev, dest):
     subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
 
 
+class Image(NamedTuple):
+    """A catalog image: unit, flags, arch_specific and SM bounds, as zig/build/cuda_kernels.zig's Kernel has them."""
+    unit: str
+    flags: list
+    arch: bool
+    min_sm: int
+    max_sm: int = 0  # 0: no upper bound
+    arch_min: int = 120  # arch_specific_min_sm
+
+
+def profiles(img, sms):
+    """(sm, suffix) for each of sms the image holds, as cuda_kernels.zig's profile(): within [min_sm, max_sm]."""
+    return [(s, "a" if img.arch and s >= img.arch_min else "") for s in sms
+            if s >= img.min_sm and not (img.max_sm and s > img.max_sm)]
+
+
 def catalog(tree):
-    """Image name -> (unit, flags, arch_specific, min_sm): the catalog, then images other build files name (h3, ...)."""
+    """Image name -> Image: the catalog, then images other build files name (h3, ...)."""
     text = (tree / "zig/build/cuda_kernels.zig").read_text()
     consts = {m[1]: re.findall(r'"([^"]+)"', m[2]) for m in re.finditer(r"const (\w+) = &\[_\]\[\]const u8\{([^}]*)\}", text)}
     torch = re.findall(r'"([^"]+)"', re.search(r"torch_flags = \[_\]\[\]const u8\{([^}]*)\}", text)[1])
@@ -61,8 +78,10 @@ def catalog(tree):
             if fl[1] not in owned and not fl[1].startswith("&."):
                 raise ValueError(f"unparsed CUDA compiler flags for {name}: {fl[1]}")
             flags = owned[fl[1]] if fl[1] in owned else re.findall(r'"([^"]+)"', fl[1])
-            ms = re.search(r"\.min_sm = (\d+)", rest)
-            images[name] = (unit, flags, ".arch_specific = true" in rest, int(ms[1]) if ms else 0)
+            ms, mx = re.search(r"\.min_sm = (\d+)", rest), re.search(r"\.max_sm = (\d+)", rest)
+            am = re.search(r"\.arch_specific_min_sm = (\d+)", rest)
+            images[name] = Image(unit, flags, ".arch_specific = true" in rest, int(ms[1]) if ms else 0,
+                                 int(mx[1]) if mx else 0, int(am[1]) if am else 120)
     return torch, images
 
 
@@ -82,7 +101,7 @@ def includes(tree, unit):
 
 def build(tree, torch, img, out):
     """nvcc -fatbin as zig/build/cuda_fatbin.zig runs it, then cuobjdump -sass; returns the dump or an error line."""
-    unit, flags, arch, min_sm = img
+    unit, flags, arch, min_sm = img[:4]  # the identity gate compiles its fixed SMS at or above min_sm
     gens = [f"-gencode=arch=compute_{s}{'a' if arch and s >= 120 else ''},code=sm_{s}{'a' if arch and s >= 120 else ''}"
             for s in SMS if s >= min_sm]
     if not gens:

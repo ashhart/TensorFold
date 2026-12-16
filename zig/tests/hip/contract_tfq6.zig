@@ -8,6 +8,7 @@ const Profile = @import("contract_entry.zig").Profile;
 const ref = @import("contract_tfq6_ref.zig");
 const matrix = @import("contract_tfq6_matrix.zig");
 const held = @import("contract_tfq6_held.zig");
+const fused = @import("contract_tfq6_fused.zig");
 
 const tfq6 = core.tfq6_format;
 const c = core.contract.spec;
@@ -25,7 +26,8 @@ pub fn run(a: std.mem.Allocator, _: std.Io, profile: Profile) anyerror!g.Tally {
     defer s.deinit();
     var mod = try hip.Module.load(&r, hip.kernels.images[@backingInt(hip.kernels.Group.tfq6)]);
     defer mod.unload();
-    const fns = try hip.tfq6.Fns.load(mod);
+    var fns = try hip.tfq6.Fns.load(mod);
+    fns.has_wmma = if (hip.Caps.of(hip.kernels.arch)) |caps| caps.matrix != .none else false;
     var ctl_mod = try hip.Module.load(&r, &controls.bytes);
     defer ctl_mod.unload();
     const ctl_gu_a16 = try ctl_mod.function("tf_ctl_tfq6_moe_gu_a16_omit_su");
@@ -75,6 +77,14 @@ pub fn run(a: std.mem.Allocator, _: std.Io, profile: Profile) anyerror!g.Tally {
     for (&scalar, list[cases.len..]) |*x, *k| k.* = x.kernel();
     var t: g.Tally = .{};
     try g.runAll(a, &list, 0x7466, &t);
+    if (fns.has_wmma) {
+        var bf = Case.init(a, &r, s, fns, null, .gu, true, false, false, false, profile);
+        defer bf.deinit();
+        var fp = Case.init(a, &r, s, fns, null, .gu, true, true, false, false, profile);
+        defer fp.deinit();
+        const pipeline = [_]g.Kernel{ fused.kernel(&bf), fused.kernel(&fp) };
+        try g.runAll(a, &pipeline, 0x7632, &t);
+    }
     return t;
 }
 
@@ -182,6 +192,7 @@ pub const Case = struct {
     one_item: bool = false,
     pad: usize = 0,
     spec: ?c.Spec = null,
+    pipeline: ?fused.Scratch = null,
 
     pub fn init(a: std.mem.Allocator, r: *const hip.Runtime, s: hip.Stream, fns: hip.tfq6.Fns, planted: ?hip.Function, op: Op, prefers_a8: bool, f32_io: bool, is_ctl: bool, is_batched: bool, profile: Profile) Case {
         return .{ .rig = .{ .a = a, .r = r, .s = s }, .fns = fns, .planted = planted, .op = op, .prefers_a8 = prefers_a8, .f32_io = f32_io, .is_ctl = is_ctl, .is_batched = is_batched, .profile = profile, .arena = .init(a) };
@@ -223,7 +234,8 @@ pub const Case = struct {
     }
 
     pub fn count(self: *const Case) usize {
-        return self.out_pairs * self.shape.n;
+        // A composed gate/up and down projection returns to the input width.
+        return self.out_pairs * (if (self.pipeline != null) self.shape.k else self.shape.n);
     }
 
     pub fn prepare(self: *Case, s: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -395,7 +407,7 @@ pub const Case = struct {
         self.ditems = try self.rig.input(std.mem.sliceAsBytes(self.items));
         self.dmembers = try self.rig.input(std.mem.sliceAsBytes(self.members));
         const elem_sz: usize = if (self.f32_io) 4 else 2;
-        self.dout = try self.rig.output(self.out_pairs * s.n * elem_sz);
+        self.dout = try self.rig.output(self.count() * elem_sz);
         return true;
     }
 

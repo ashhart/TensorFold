@@ -9,6 +9,7 @@ pub const window_price = @import("window_price.zig");
 pub const lone_costs = @import("lone_costs.zig");
 pub const accept = @import("accept.zig");
 pub const proposer = @import("proposer.zig");
+pub const copy_index = @import("copy_index.zig"); // dormant indexed verbatim-suffix copy drafter
 pub const json_copy = @import("json_copy.zig");
 pub const recall = @import("recall.zig");
 pub const recall_store = @import("recall_store.zig");
@@ -39,6 +40,7 @@ pub const why = @import("why.zig");
 pub const paged_why = @import("paged_why.zig");
 pub const embedding = @import("embedding.zig");
 pub const readout = @import("readout.zig");
+pub const wsp = @import("wsp.zig");
 pub const events = @import("events.zig");
 pub const windows = @import("windows.zig");
 pub const shared_drafts = @import("shared_drafts.zig");
@@ -82,6 +84,7 @@ pub const LogprobRow = logprob.Row;
 pub const Trim = trim.Trim;
 
 test {
+    _ = @import("logprob.zig");
     _ = @import("suffix_inactive_test.zig");
     _ = @import("adaptive_flags_test.zig");
     _ = @import("copy_cap_test.zig");
@@ -94,8 +97,10 @@ test {
     _ = @import("late_draft_test.zig");
     _ = @import("long_loop.zig");
     _ = @import("long_loop_test.zig");
+    _ = @import("adaptive_effort_test.zig");
     _ = @import("loop_stop_test.zig");
     _ = @import("handover_test.zig");
+    _ = @import("forced_drain_test.zig");
     _ = @import("open_first_test.zig");
     _ = @import("open_trace_test.zig");
     _ = @import("recorder_test.zig");
@@ -114,6 +119,7 @@ test {
     _ = @import("adaptive_depth_test.zig");
     _ = @import("json_copy_test.zig");
     _ = @import("shared_copy_test.zig");
+    _ = @import("path_b_admit_test.zig");
     _ = @import("drafted_grammar_test.zig");
     _ = @import("drafted_mask_hook_test.zig");
     _ = @import("windows_grammar_test.zig");
@@ -158,6 +164,7 @@ test {
     _ = @import("sampling_row.zig");
     _ = @import("sampling_row_test.zig");
     _ = @import("penalty_rows.zig");
+    _ = @import("copy_index_test.zig");
 }
 
 test {

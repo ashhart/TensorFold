@@ -414,12 +414,14 @@ function unique(values: string[]): string[] {
 }
 
 function isExplicitApproval(text: string): boolean {
+  // "Not approved" contains "approved"; like the latest pass, a pass with blocking language is no approval.
+  if (hasReviewBlockingLanguage(text)) return false
   const lower = text.toLowerCase()
   return /\b(approved|approval:\s*approved|lgtm|looks good to me|ready to merge|ready for merge|ship it)\b/.test(lower)
 }
 
 function hasReviewBlockingLanguage(text: string): boolean {
-  return /\b(changes requested|not approved|blocker|blocking|must fix|needs? changes?|do not merge|cannot approve)\b/i.test(text)
+  return /\b(changes requested|not (?:yet )?(?:approved|ready (?:to|for) merge)|blocker|blocking|must fix|needs? changes?|do not merge|cannot approve)\b/i.test(text)
 }
 
 function actionableReviewLines(text: string): string[] {

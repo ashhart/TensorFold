@@ -179,7 +179,7 @@ pub const Bound = struct {
         const a = b.arena.allocator();
         var h = Sha256.init(.{});
         const text = b.entries[0].stamp_bytes orelse return error.FileNotFound;
-        id.hashJsonValue(&h, try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}), false);
+        try id.hashJsonValue(&h, try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}), false);
         if (b.entries[1].stamp_bytes) |index| h.update(index);
         for (b.entries[b.shard_from..]) |e| {
             const f = e.file orelse return error.FileNotFound;

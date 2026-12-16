@@ -12,6 +12,7 @@ const io = std.testing.io;
 
 test {
     _ = @import("serve_steps_test.zig");
+    _ = @import("lanes").logprob;
 }
 
 /// A reply's tokens and finish, written on LaneHost's thread and read on the test's.
@@ -173,4 +174,54 @@ test "serve lanes: the default mode times nothing and prices by the defaults; me
     try t.expectEqual(@as(f64, 0.2), timed.costs.draft);
     try t.expectEqual(@as(f64, 1.0), timed.costs.verify[0]);
     try t.expectEqual(@as(f64, 1.0), timed.x.policy.depth.costs.verify[0]);
+}
+
+test "the logprobs capability follows scored_prompt, as serve_lanes publishes it" {
+    const lanes = @import("lanes");
+    const Fixture = struct {
+        fn scored(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64, _: u8, _: *lanes.logprob.Row, _: bool) anyerror!u32 {
+            return 0;
+        }
+        fn promptRows(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64, _: u8, _: *std.ArrayList(lanes.logprob.Row), _: ?*lanes.logprob.Row, _: u8) anyerror!u32 {
+            return 0;
+        }
+        fn prefill(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64) anyerror!u32 {
+            return 0;
+        }
+        fn window(_: *anyopaque, _: []const iface.Segment, _: [][]u32) anyerror!void {}
+        fn keep(_: *anyopaque, _: u32, _: []const u32) anyerror!void {}
+        fn taps(_: *anyopaque, _: u32) iface.Taps {
+            return .{ .address = 0, .rows = 0, .stride = 0 };
+        }
+        fn release(_: *anyopaque, _: u32) void {}
+    };
+    const base: iface.Target.VTable = .{
+        .prefill = Fixture.prefill,
+        .window = Fixture.window,
+        .keep = Fixture.keep,
+        .taps = Fixture.taps,
+        .release = Fixture.release,
+    };
+    var ptr: u8 = 0;
+    const without: iface.Target = .{ .ptr = &ptr, .vtable = &base };
+    var scored_table = base;
+    scored_table.scored_prompt = Fixture.scored;
+    const with: iface.Target = .{ .ptr = &ptr, .vtable = &scored_table };
+    // serve_lanes.zig:182 publishes exactly this expression
+    try std.testing.expectEqual(false, without.vtable.scored_prompt != null);
+    try std.testing.expectEqual(true, with.vtable.scored_prompt != null);
+    // serve_lanes.zig publishes prompt_logprobs from prompt_rows without touching lane_host.zig
+    var prompt_table = base;
+    prompt_table.prompt_rows = Fixture.promptRows;
+    const with_rows: iface.Target = .{ .ptr = &ptr, .vtable = &prompt_table };
+    try std.testing.expectEqual(false, without.vtable.prompt_rows != null);
+    try std.testing.expectEqual(true, with_rows.vtable.prompt_rows != null);
+    var rows: std.ArrayList(lanes.logprob.Row) = .empty;
+    defer rows.deinit(std.testing.allocator);
+    _ = try with_rows.promptRows(0, &.{ 1, 2 }, null, 0, 20, &rows, null, 0);
+    try std.testing.expectError(error.LogprobsUnsupported, without.promptRows(0, &.{1}, null, 0, 20, &rows, null, 0));
+    // and a prompt_logprobs ask reaches the scored path rather than failing unsupported
+    var row: lanes.logprob.Row = undefined;
+    _ = try with.scoredPrompt(0, &.{ 1, 2 }, null, 0, 20, &row, false);
+    try std.testing.expectError(error.LogprobsUnsupported, without.scoredPrompt(0, &.{1}, null, 0, 20, &row, false));
 }

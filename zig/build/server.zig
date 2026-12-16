@@ -165,6 +165,9 @@ pub fn qwen4Release(b: *std.Build, m: *std.Build.Module, target: std.Build.Resol
 /// Isolated server tests share family limits and checkpoint CLI over the test root's existing core owner.
 pub fn testImports(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
     m.addImport("nemotron_limits", b.createModule(.{ .root_source_file = b.path("zig/src/families/nemotron/limits.zig"), .target = target, .optimize = optimize }));
+    if (!m.import_table.contains("glm_ocr_processor")) if (m.import_table.get("core")) |core| {
+        m.addImport("glm_ocr_processor", b.createModule(.{ .root_source_file = b.path("zig/src/families/glm_ocr/processor.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} }));
+    };
     if (!m.import_table.contains("checkpoint_cli")) if (m.import_table.get("core")) |core| {
         const api = m.import_table.get("engine_api").?;
         const engines = m.import_table.get("native_engines") orelse b.createModule(.{ .root_source_file = b.path("zig/src/native/none.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "engine_api", .module = api }} });
@@ -174,6 +177,9 @@ pub fn testImports(b: *std.Build, m: *std.Build.Module, target: std.Build.Resolv
 
 /// Tool parsing and actual chat visibility checks share the aggregate's real modules.
 pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Build.Module, all: *std.Build.Step) void {
+    const media = b.step("test-media-prefix-host", "Full media cache identities and literal template markers without devices");
+    media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "media prefix:", "image_key.", "images_video_marker_test.", "audio." } })).step);
+    media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server.import_table.get("engine_api").?, .filters = &.{ "media prefix:", "queued cache:" } })).step);
     b.step("test-qwen4-release-assets-host", "Pinned Qwen4 release tokenizer assets and named refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"Qwen4 release assets:"} })).step);
     const pool_after_warmup = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "CUDA pool after warmup:", "profile line:", "stable profile:", "capability audit: environment" } }));
     pool_after_warmup.has_side_effects = true;

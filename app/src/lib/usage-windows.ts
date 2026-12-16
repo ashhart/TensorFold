@@ -54,8 +54,11 @@ export function formatUsageEta(resetsAt: number | null, now: number): string | n
   const delta = resetsAt - now
   if (delta <= 0) return 'resetting'
   if (delta < MINUTE) return 'resets in <1m'
-  if (delta < HOUR) return `resets in ${Math.round(delta / MINUTE)}m`
-  if (delta < DAY) return `resets in ${Math.round(delta / HOUR)}h`
+  // Round before choosing the unit, so 59m40s reads "resets in 1h" rather than "resets in 60m".
+  const minutes = Math.round(delta / MINUTE)
+  if (minutes < 60) return `resets in ${minutes}m`
+  const hours = Math.round(delta / HOUR)
+  if (hours < 24) return `resets in ${hours}h`
   return `resets in ${Math.round(delta / DAY)}d`
 }
 

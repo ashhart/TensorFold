@@ -193,7 +193,10 @@ pub const Builder = struct {
     buf: [256]u8 = undefined,
 
     pub fn mark(b: *Builder, name: []const u8) !void {
-        try b.used.put(b.a, b.pack.names.getKey(name) orelse return error.MissingTensor, {});
+        try b.used.put(b.a, b.pack.names.getKey(name) orelse {
+            if (!quiet) log.warn("pack has no tensor {s}", .{name});
+            return error.MissingTensor;
+        }, {});
     }
 
     pub fn dupe(b: *Builder, s: []const u8) ![]const u8 {
@@ -338,7 +341,10 @@ pub const Builder = struct {
         const natives = try b.a.alloc(NativePlan, specs.len);
         for (specs.items(), natives) |s, *v| {
             const stem = s.suffix[0 .. s.suffix.len - ".weight".len];
-            const base = (try b.findDspark(stem, &fb)) orelse return error.MissingTensor;
+            const base = (try b.findDspark(stem, &fb)) orelse {
+                if (!quiet) log.warn("no mtp block holds {s}", .{stem});
+                return error.MissingTensor;
+            };
             var nb: [160]u8 = undefined;
             v.* = try b.native(try std.fmt.bufPrint(&nb, "{s}.weight", .{base}), s);
         }

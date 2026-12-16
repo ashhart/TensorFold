@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import re
 import statistics
 import threading
 import time
@@ -384,13 +385,14 @@ PLAIN_ERRORS = (
     ("ConnectError", "The engine does not answer: it may have stopped or run out of memory. See Monitor and its log."),
     ("ReadTimeout", "The engine took longer than ten minutes on one reply."),
     ("RemoteProtocolError", "The engine closed the connection in the middle of a reply."),
-    ("401", "The engine refused TensorFold Web's key. Check the key in Settings."),
-    ("warm-up failed: 400", "The engine refused the warm-up request; its message is in the receipt."),
+    ("401:", "The engine refused TensorFold Web's key. Check the key in Settings."),
+    ("warm-up failed: 400:", "The engine refused the warm-up request; its message is in the receipt."),
 )
 
 def plain_error(text: str) -> str:
     for needle, said in PLAIN_ERRORS:
-        if needle in text:
+        # a status is written "401: ...", so 401 inside "34012 tokens" or "request id 4019" is not a refused key
+        if re.search(r"(?<!\d)" + re.escape(needle), text):
             return said
     return text[:500]
 

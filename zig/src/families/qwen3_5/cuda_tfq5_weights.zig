@@ -7,6 +7,7 @@ const engine = @import("cuda_engine.zig");
 const b16 = @import("cuda_bf16_rows.zig");
 const x3w = @import("cuda_exl3_weights.zig");
 const tfq3w = @import("cuda_tfq3_weights.zig");
+const fitqw = @import("cuda_fitq_weights.zig");
 
 const Engine = engine.Engine;
 const Proj = engine.Proj;
@@ -43,7 +44,7 @@ pub const Kit = struct {
     }
 };
 
-/// Dispatches quantized engine weight loading for EXL3, TFQ5, and TFQ3 checkpoints.
+/// Dispatches quantized engine weight loading for EXL3, TFQ5, TFQ3 and FITQ checkpoints.
 pub fn loadQuantized(e: *Engine, gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, g: geometry.Geometry, ck: *core.Checkpoint, sm: u32, pass_rows: usize) !void {
     if (g.exl3) {
         e.kit = try x3w.Kit.init(gpa, d, g, pass_rows);
@@ -53,6 +54,10 @@ pub fn loadQuantized(e: *Engine, gpa: std.mem.Allocator, io: std.Io, d: *const c
         e.tfq5 = try Kit.init(gpa, io, d, dir, g, sm);
         errdefer e.tfq5.?.deinit(gpa);
         try load(e, ck);
+    } else if (g.fitq) {
+        e.fitq = try fitqw.Kit.init(gpa, d, e.stream, ck, pass_rows);
+        errdefer e.fitq.?.deinit(gpa);
+        try load(e, ck);
     } else if (g.tfq3) {
         e.tfq3 = try tfq3w.Kit.init(gpa, io, d, dir, g);
         errdefer e.tfq3.?.deinit(gpa);
@@ -60,18 +65,18 @@ pub fn loadQuantized(e: *Engine, gpa: std.mem.Allocator, io: std.Io, d: *const c
     }
 }
 
-const Sink = struct {
+pub const Sink = struct {
     e: *Engine,
     measure: bool,
     at: usize = 0,
 
-    fn alloc(s: *Sink, bytes: usize) !u64 {
+    pub fn alloc(s: *Sink, bytes: usize) !u64 {
         if (!s.measure) return s.e.alloc(bytes);
         s.at = aligned(s.at) + bytes;
         return 0;
     }
 
-    fn put(s: *Sink, bytes: []const u8) !u64 {
+    pub fn put(s: *Sink, bytes: []const u8) !u64 {
         const p = try s.alloc(bytes.len);
         if (!s.measure) try s.e.arena.upload(p - s.e.arena.ptr, bytes);
         return p;
@@ -86,7 +91,7 @@ fn fmtName(buf: []u8, comptime fmt: []const u8, args: anytype) ![]const u8 {
     return std.fmt.bufPrint(buf, fmt, args);
 }
 
-fn detectPrefix(ck: *core.Checkpoint) ![]const u8 {
+pub fn detectPrefix(ck: *core.Checkpoint) ![]const u8 {
     const candidates = [_][]const u8{ "model.", "model.language_model.", "language_model.model." };
     var buf: [96]u8 = undefined;
     for (candidates) |p| {
@@ -95,22 +100,39 @@ fn detectPrefix(ck: *core.Checkpoint) ![]const u8 {
     return error.UnexpectedTensor;
 }
 
+/// Element i of a bf16 or f32 vector (FITQ keeps small vectors exact, often in f32).
+fn elemF32(t: anytype, i: usize) f32 {
+    if (t.dtype == .f32) return @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little));
+    return bf16f(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
+}
+
+fn vecOf(ck: *core.Checkpoint, name: []const u8, n: usize) !core.checkpoint.Tensor {
+    const t = try ck.get(name);
+    if (!t.is(.bf16, &.{n}) and !t.is(.f32, &.{n})) {
+        std.log.err("{s}: expected bf16 or f32 {{ {d} }}", .{ name, n });
+        return error.UnexpectedTensor;
+    }
+    return t;
+}
+
 fn needsNormShift(ck: *core.Checkpoint, prefix: []const u8, hidden: usize) !bool {
     var buf: [160]u8 = undefined;
-    const t = try ck.expect(try fmtName(&buf, "{s}layers.0.input_layernorm.weight", .{prefix}), .bf16, &.{hidden});
+    const t = try vecOf(ck, try fmtName(&buf, "{s}layers.0.input_layernorm.weight", .{prefix}), hidden);
     const n = @min(hidden, 256);
     var sum: f64 = 0;
-    for (0..n) |i| sum += bf16f(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
+    for (0..n) |i| sum += elemF32(t, i);
     return (sum / @as(f64, @floatFromInt(n))) < 0.5;
 }
 
 fn normVec(s: *Sink, ck: *core.Checkpoint, shift: bool, comptime fmt: []const u8, args: anytype, n: usize) !u64 {
     var buf: [200]u8 = undefined;
-    const t = try ck.expect(try fmtName(&buf, fmt, args), .bf16, &.{n});
-    if (!shift or s.measure) return s.put(t.bytes);
+    const t = try vecOf(ck, try fmtName(&buf, fmt, args), n);
+    if (!shift and t.dtype == .bf16) return s.put(t.bytes);
+    if (s.measure) return s.alloc(n * 2);
     const out = try s.e.gpa.alloc(u16, n);
     defer s.e.gpa.free(out);
-    for (out, 0..) |*o, i| o.* = bf16Of(1.0 + bf16f(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little)));
+    const add: f32 = if (shift) 1.0 else 0.0;
+    for (out, 0..) |*o, i| o.* = bf16Of(add + elemF32(t, i));
     return s.put(std.mem.sliceAsBytes(out));
 }
 
@@ -142,6 +164,14 @@ fn conv1d(s: *Sink, ck: *core.Checkpoint, p: []const u8, conv: usize) !u64 {
     var buf: [200]u8 = undefined;
     const t = try ck.get(try fmtName(&buf, "{s}linear_attn.conv1d.weight", .{p}));
     if (t.is(.bf16, &.{ conv, 1, geometry.taps }) or t.is(.bf16, &.{ conv, geometry.taps, 1 })) return s.put(t.bytes);
+    if (t.is(.f32, &.{ conv, 1, geometry.taps }) or t.is(.f32, &.{ conv, geometry.taps, 1 })) {
+        if (s.measure) return s.alloc(conv * geometry.taps * 2);
+        const out = try s.e.gpa.alloc(u16, conv * geometry.taps);
+        defer s.e.gpa.free(out);
+        for (out, 0..) |*o, i| o.* = bf16Of(elemF32(t, i));
+        return s.put(std.mem.sliceAsBytes(out));
+    }
+    std.log.err("{s}linear_attn.conv1d.weight: unexpected dtype/shape", .{p});
     return error.UnexpectedTensor;
 }
 
@@ -152,6 +182,10 @@ fn smallProj(s: *Sink, ck: *core.Checkpoint, p: []const u8, mod: []const u8, n: 
     if (s.measure) return .{ .bf = .{ .w = try s.alloc(n * k * 2), .n = n, .k = k } };
     const out = try s.e.gpa.alloc(u16, n * k);
     defer s.e.gpa.free(out);
+    if (t.is(.f32, &.{ n, k })) {
+        for (out, 0..) |*o, i| o.* = bf16Of(elemF32(t, i));
+        return .{ .bf = .{ .w = try s.put(std.mem.sliceAsBytes(out)), .n = n, .k = k } };
+    }
     if (t.is(.f16, &.{ n, k })) {
         for (out, 0..) |*o, i| {
             const h: f16 = @bitCast(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
@@ -186,8 +220,15 @@ fn tfq5Proj(s: *Sink, name: []const u8, n: usize, k: usize) !Proj {
     return .{ .tfq5 = w };
 }
 
+/// A packed projection `name` ("layers.{i}.mlp.gate_proj", "lm_head") of the checkpoint's format.
+fn qProj(s: *Sink, m: []const u8, name: []const u8, n: usize, k: usize) !Proj {
+    if (s.e.g.fitq) return fitqw.proj(s, m, name, n, k);
+    return tfq5Proj(s, name, n, k);
+}
+
 fn loadEmbed(s: *Sink, ck: *core.Checkpoint, m: []const u8) !void {
     const e = s.e;
+    if (e.g.fitq) return fitqw.embed(s, ck, m);
     const g = e.g;
     var buf: [200]u8 = undefined;
     const t = try ck.get(try fmtName(&buf, "{s}embed_tokens.weight", .{m}));
@@ -226,7 +267,7 @@ fn all(s: *Sink, ck: *core.Checkpoint) !void {
     const m = try detectPrefix(ck);
     const shift = try needsNormShift(ck, m, g.hidden);
     try loadEmbed(s, ck, m);
-    const head = try tfq5Proj(s, "lm_head", g.vocab, g.hidden);
+    const head = try qProj(s, m, "lm_head", g.vocab, g.hidden);
     const final_norm = try normVec(s, ck, shift, "{s}norm.weight", .{m}, g.hidden);
     if (!s.measure) {
         e.head = head;
@@ -243,11 +284,11 @@ fn all(s: *Sink, ck: *core.Checkpoint) !void {
         l.post_norm = try normVec(s, ck, shift, "{s}post_attention_layernorm.weight", .{p}, g.hidden);
         if (g.linear[i]) {
             l.mixer = .{ .delta = .{
-                .qkv = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.linear_attn.in_proj_qkv", .{i}), conv, g.hidden),
-                .z = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.linear_attn.in_proj_z", .{i}), g.valueWidth(), g.hidden),
+                .qkv = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.linear_attn.in_proj_qkv", .{i}), conv, g.hidden),
+                .z = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.linear_attn.in_proj_z", .{i}), g.valueWidth(), g.hidden),
                 .a = try smallProj(s, ck, p, "linear_attn.in_proj_a", g.v_heads, g.hidden),
                 .b = try smallProj(s, ck, p, "linear_attn.in_proj_b", g.v_heads, g.hidden),
-                .out = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.linear_attn.out_proj", .{i}), g.hidden, g.valueWidth()),
+                .out = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.linear_attn.out_proj", .{i}), g.hidden, g.valueWidth()),
                 .conv = try conv1d(s, ck, p, conv),
                 .norm = try normVec(s, ck, false, "{s}linear_attn.norm.weight", .{p}, geometry.dk),
                 .a_log = try f32Vec(s, ck, "{s}linear_attn.A_log", .{p}, g.v_heads),
@@ -255,18 +296,18 @@ fn all(s: *Sink, ck: *core.Checkpoint) !void {
             } };
         } else {
             l.mixer = .{ .attention = .{
-                .q = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.self_attn.q_proj", .{i}), 2 * g.attnWidth(), g.hidden),
-                .k = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.self_attn.k_proj", .{i}), g.kv_heads * geometry.head_dim, g.hidden),
-                .v = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.self_attn.v_proj", .{i}), g.kv_heads * geometry.head_dim, g.hidden),
-                .o = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.self_attn.o_proj", .{i}), g.hidden, g.attnWidth()),
+                .q = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.self_attn.q_proj", .{i}), 2 * g.attnWidth(), g.hidden),
+                .k = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.self_attn.k_proj", .{i}), g.kv_heads * geometry.head_dim, g.hidden),
+                .v = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.self_attn.v_proj", .{i}), g.kv_heads * geometry.head_dim, g.hidden),
+                .o = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.self_attn.o_proj", .{i}), g.hidden, g.attnWidth()),
                 .q_norm = try normVec(s, ck, shift, "{s}self_attn.q_norm.weight", .{p}, geometry.head_dim),
                 .k_norm = try normVec(s, ck, shift, "{s}self_attn.k_norm.weight", .{p}, geometry.head_dim),
             } };
         }
         l.mlp = .{ .dense = .{
-            .gate = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.mlp.gate_proj", .{i}), g.intermediate, g.hidden),
-            .up = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.mlp.up_proj", .{i}), g.intermediate, g.hidden),
-            .down = try tfq5Proj(s, try fmtName(&nbuf, "layers.{d}.mlp.down_proj", .{i}), g.hidden, g.intermediate),
+            .gate = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.mlp.gate_proj", .{i}), g.intermediate, g.hidden),
+            .up = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.mlp.up_proj", .{i}), g.intermediate, g.hidden),
+            .down = try qProj(s, m, try fmtName(&nbuf, "layers.{d}.mlp.down_proj", .{i}), g.hidden, g.intermediate),
         } };
     }
 }

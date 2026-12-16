@@ -20,11 +20,13 @@ const Probe = struct {
     fail_draft: bool = false,
     cancel: bool = false,
     selected: u32 = 0,
+    first_reads: usize = 0,
 
     fn backend(p: *Probe, early: bool, stepped: bool) be.Backend {
         p.table = (if (stepped) p.target.stepped() else p.target.backend()).vtable.*;
         p.table.draft = draft;
         p.table.release = release;
+        p.table.read = read;
         return .{ .ptr = &p.target, .vtable = &p.table, .first_before_draft = early };
     }
     fn self(ptr: *anyopaque) *Probe {
@@ -42,6 +44,11 @@ const Probe = struct {
         };
         if (p.fail_draft) return error.InitialDraftFailed;
         try p.target.backend().draft(req);
+    }
+    fn read(ptr: *anyopaque, handle: u64) !u32 {
+        const p = self(ptr);
+        if (handle == 0) p.first_reads += 1;
+        return p.target.backend().read(handle);
     }
     fn release(ptr: *anyopaque, s: *sm.Stream) void {
         const p = self(ptr);
@@ -237,4 +244,49 @@ test "terminal trace allocation failures release once before any handoff" {
     }
     try std.testing.expect(terminal_failures > 0);
     try std.testing.expect(completed);
+}
+
+test "first draw ownership: forced tokens drain the draw with or without tracing on both admission paths" {
+    for ([_]bool{ false, true }) |early| for ([_]bool{ false, true }) |tracing| {
+        var p: Probe = .{};
+        p.target.ring_len = 1;
+        defer p.target.deinit();
+        var cfg = try config();
+        defer cfg.deinit(a);
+        var clock: fake.FixedClock = .{};
+        var e = Engine.init(a, &cfg, p.backend(early, false), clock.clock());
+        defer e.deinit();
+        var log = events.Log.init(a);
+        defer log.deinit();
+        if (tracing) e.log = &log;
+        var s = try sm.Stream.init(a, .{ .id = "owned", .prompt = &ids, .max_new = 1 });
+        defer s.deinit(a);
+        try s.force.append(a, 42);
+        try e.addStream(&s);
+        try std.testing.expectEqualSlices(u32, &.{42}, s.emitted());
+        try std.testing.expectEqual(@as(usize, 1), p.first_reads);
+        for (p.target.ring.items) |slot| try std.testing.expect(slot.handle == null);
+        e.discard(&s);
+    };
+}
+
+test "first draw ownership: failed drafting and failed forced read unwind the first handle" {
+    for ([_]bool{ false, true }) |early| for ([_]bool{ false, true }) |read_fails| {
+        var p: Probe = .{ .fail_draft = !read_fails };
+        p.target.ring_len = 1;
+        if (read_fails) p.target.fail_read = 0;
+        defer p.target.deinit();
+        var cfg = try config();
+        defer cfg.deinit(a);
+        var clock: fake.FixedClock = .{};
+        var e = Engine.init(a, &cfg, p.backend(early, false), clock.clock());
+        defer e.deinit();
+        var s = try sm.Stream.init(a, .{ .id = "unwind", .prompt = &ids, .max_new = 8 });
+        defer s.deinit(a);
+        try s.force.append(a, 42);
+        try std.testing.expectError(if (read_fails) error.GpuFailed else error.InitialDraftFailed, e.addStream(&s));
+        try std.testing.expectEqual(@as(usize, 1), p.first_reads);
+        for (p.target.ring.items) |slot| try std.testing.expect(slot.handle == null);
+        e.discard(&s);
+    };
 }

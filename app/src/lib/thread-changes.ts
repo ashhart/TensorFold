@@ -19,11 +19,16 @@ export interface ChangeTurn {
   files: ChangedFile[]
 }
 
+// A drive-letter or UNC path: its backslashes are separators, unlike a POSIX filename's.
+const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/
+
 // Repo-relative form of a tool path, so it lines up with `git status` paths.
 export function relativeToCwd(path: string, cwd: string): string {
-  const clean = path.replace(/^\.\//, '')
+  const windows = WINDOWS_PATH.test(cwd) || WINDOWS_PATH.test(path)
+  const slashed = (value: string) => windows ? value.replace(/\\/g, '/') : value
+  const clean = slashed(path).replace(/^\.\//, '')
   if (!cwd) return clean
-  const root = cwd.replace(/\/+$/, '') + '/'
+  const root = slashed(cwd).replace(/\/+$/, '') + '/'
   return clean.startsWith(root) ? clean.slice(root.length) : clean
 }
 

@@ -108,7 +108,14 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_prep_gu_a8(
 #endif
 }
 
-extern "C" __global__ __launch_bounds__(512) void tf_tfq6_moe_gu_a8_wmma_fused(
+// Keep the fused tiles in their existing VGPR allocation classes on gfx1151.
+#if defined(__gfx1151__)
+#define TFQ6_WMMA_WAVES(n) __attribute__((amdgpu_waves_per_eu(n)))
+#else
+#define TFQ6_WMMA_WAVES(n)
+#endif
+
+extern "C" __global__ __launch_bounds__(512) TFQ6_WMMA_WAVES(10) void tf_tfq6_moe_gu_a8_wmma_fused(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
     const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const uint32_t* __restrict__ g_a8,
     const float* __restrict__ g_xsc, const uint32_t* __restrict__ u_a8, const float* __restrict__ u_xsc,
@@ -125,7 +132,7 @@ extern "C" __global__ __launch_bounds__(512) void tf_tfq6_moe_gu_a8_wmma_fused(
 #endif
 }
 
-extern "C" __global__ __launch_bounds__(512) void tf_tfq6_moe_down_a8_wmma_fused(
+extern "C" __global__ __launch_bounds__(512) TFQ6_WMMA_WAVES(12) void tf_tfq6_moe_down_a8_wmma_fused(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
     const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const uint32_t* __restrict__ dn_a8,
     const float* __restrict__ dn_xsc, const int32_t* __restrict__ items, const int32_t* __restrict__ members,
@@ -139,3 +146,5 @@ extern "C" __global__ __launch_bounds__(512) void tf_tfq6_moe_down_a8_wmma_fused
     __builtin_trap();
 #endif
 }
+
+#undef TFQ6_WMMA_WAVES

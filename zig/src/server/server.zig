@@ -162,6 +162,22 @@ pub const Server = struct {
         const cache = srv.image_cache orelse return null;
         return .{ .cache = cache, .model = srv.config.model_dir };
     }
+    /// Effective image byte and decoded pixel limits; `override` keeps a route's own byte caps (OCR).
+    pub fn imageLimits(srv: *const Server, override: ?@import("images.zig").ByteLimits) @import("images.zig").ImageLimits {
+        return srv.imageLimitsFor(override, null);
+    }
+    /// Effective image limits with optional route byte and decoded-picture overrides (OCR).
+    pub fn imageLimitsFor(srv: *const Server, bytes: ?@import("images.zig").ByteLimits, pic: ?@import("core").picture.Limits) @import("images.zig").ImageLimits {
+        return srv.config.vision_limits.imageLimitsFor(bytes, pic);
+    }
+    /// HTTP request body limit for vision routes: scales above `base` only when `vision` is enabled and bytes rise.
+    pub fn requestBodyLimit(srv: *const Server, base: usize) usize {
+        return if (srv.info.vision != null) srv.config.vision_limits.bodyLimit(base) else base;
+    }
+    /// HTTP request body limit for System One: scales above `base` only when `pictures` is enabled and bytes rise.
+    pub fn picturesBodyLimit(srv: *const Server, base: usize) usize {
+        return if (srv.info.pictures) srv.config.vision_limits.bodyLimit(base) else base;
+    }
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
         try @import("video_jobs.zig").validateLimits(config); // before a key is taken or a server is allocated

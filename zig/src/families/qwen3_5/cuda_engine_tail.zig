@@ -4,7 +4,15 @@ const cuda = @import("cuda");
 const DeviceBuffer = cuda.DeviceBuffer;
 const tables_len = @import("cuda_round.zig").bytes;
 
+/// The FITQ kit's release after a successful load: the field is cleared, so an outer guard cannot free it twice.
+pub fn releaseFitq(e: anytype) void {
+    if (comptime !@hasField(@TypeOf(e.*), "fitq")) return;
+    if (e.fitq) |k| k.deinit(e.gpa);
+    e.fitq = null;
+}
+
 pub fn finish(e: anytype, io: std.Io, started: i96) !void {
+    errdefer releaseFitq(e);
     errdefer if (e.kit) |k| k.deinit(e.gpa);
     errdefer if (comptime @hasField(@TypeOf(e.*), "tfq3")) if (e.tfq3) |t| t.deinit(e.gpa);
     errdefer if (comptime @hasField(@TypeOf(e.*), "tfq5")) if (e.tfq5) |t| t.deinit(e.gpa);
@@ -42,7 +50,7 @@ pub fn finishBound(e: anytype, io: std.Io, started: i96, bound: ?*const @import(
 
 pub fn loadWeights(e: anytype, io: std.Io, dir: []const u8, ck: anytype, sm: u32) !void {
     const g = e.g;
-    if (g.exl3 or g.tfq3 or g.tfq5) {
+    if (g.exl3 or g.tfq3 or g.tfq5 or g.fitq) {
         try @import("cuda_tfq5_weights.zig").loadQuantized(e, e.gpa, io, e.d, dir, g, ck, sm, @import("cuda_solo.zig").passRows(e));
     } else {
         const weights = @import("cuda_weights.zig");
