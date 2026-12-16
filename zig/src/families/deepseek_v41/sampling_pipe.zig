@@ -28,7 +28,7 @@ pub const Device = struct {
         stream: *const fn (ptr: *anyopaque) tp.collective.Stream,
         pad: ?*const fn (ptr: *anyopaque, src: u64, cols: usize, stride: usize, out: u64) anyerror!void = null,
         gumbel: ?*const fn (ptr: *anyopaque, lg: u64, n: usize, C: usize, id0: u32, bcast_dev: u64, t: f64, out: u64) anyerror!void = null,
-        upload: ?*const fn (ptr: *anyopaque, src: []const u8, dst: u64) anyerror!void = null,
+        upload: *const fn (ptr: *anyopaque, src: []const u8, dst: u64) anyerror!void,
     };
 };
 
@@ -139,6 +139,9 @@ pub const Pipe = struct {
     ids: []u32,
     host: std.array_list.Aligned(u8, .@"16") = .empty,
     full: std.ArrayList(u32) = .empty,
+    positions: std.ArrayList(u64) = .empty,
+    proposal_checks: usize = 0,
+    proposal_corrections: usize = 0,
     picks: std.ArrayList(smp.Pick) = .empty,
     /// the candidates' download taken over: true when it downloaded `host`; null or false: the device's own download
     after_gather: ?AfterGather = null,
@@ -175,10 +178,11 @@ pub const Pipe = struct {
         p.gpa.free(p.ids);
         p.host.deinit(p.gpa);
         p.full.deinit(p.gpa);
+        p.positions.deinit(p.gpa);
         p.picks.deinit(p.gpa);
     }
 
-    fn hostBytes(p: *Pipe, bytes: usize) ![]align(16) u8 {
+    pub fn hostBytes(p: *Pipe, bytes: usize) ![]align(16) u8 {
         try p.host.resize(p.gpa, bytes);
         return p.host.items;
     }
@@ -192,49 +196,9 @@ pub const Pipe = struct {
         const k = @min(count, p.min_cols);
         p.whole_rows = 0;
         try p.picks.resize(p.gpa, n);
-        // Full-vocab temperature sampling (top_k == 0, top_p >= 1, min_p <= 0): bit-exact GPU Gumbel-Max (32 B/row vs 517 KB/row)
+        // Device logarithms propose candidates; the host reference always resolves full-vocabulary rows.
         if (s.temperature > 0 and s.top_k == 0 and (s.top_p <= 0 or s.top_p >= 1) and s.min_p <= 0) {
-            if (dev.vtable.gumbel) |gfn| {
-                if (dev.vtable.upload) |ufn| {
-                    const vt = dev.vtable;
-                    const stream = vt.stream(dev.ptr);
-                    const bc_n = n + 1;
-                    const bc_in = try vt.scratch(dev.ptr, 4, 8 * bc_n);
-                    const bc_out = try vt.scratch(dev.ptr, 5, 8 * W * bc_n);
-                    if (p.comm.rank() == 0) {
-                        const bc_host = try p.hostBytes(8 * bc_n);
-                        const u64s: []u64 = @alignCast(std.mem.bytesAsSlice(u64, bc_host[0 .. 8 * bc_n]));
-                        u64s[0] = s.seed;
-                        for (0..n) |r| u64s[1 + r] = if (positions) |ps| ps[r] else 0;
-                        try ufn(dev.ptr, bc_host[0 .. 8 * bc_n], bc_in);
-                    }
-                    // Rank 0's [seed, pos[0..n]] lands at bc_out[0..bc_n] on every rank
-                    try p.comm.allGather(bc_in, bc_out, bc_n, .f64, stream);
-                    const st = try vt.scratch(dev.ptr, 2, 16 * n);
-                    const gathered = try vt.scratch(dev.ptr, 3, 16 * W * n);
-                    const id0: u32 = p.lo orelse @intCast(p.comm.rank() * V);
-                    try gfn(dev.ptr, lg, n, V, id0, bc_out, s.temperature, st);
-                    try p.comm.allGather(st, gathered, 2 * n, .f64, stream);
-                    const bytes = 16 * W * n;
-                    const host = try p.hostBytes(bytes);
-                    try vt.download(dev.ptr, gathered, host[0..bytes]);
-                    const all: []const f64 = @alignCast(std.mem.bytesAsSlice(f64, host[0..bytes]));
-                    for (0..n) |r| {
-                        var best_s: f64 = -std.math.inf(f64);
-                        var best_id: u32 = 0xFFFF_FFFF;
-                        for (0..W) |w| {
-                            const sc = all[2 * (w * n + r)];
-                            const id: u32 = @truncate(@as(u64, @bitCast(all[2 * (w * n + r) + 1])));
-                            if (sc > best_s or (sc == best_s and id < best_id)) {
-                                best_s = sc;
-                                best_id = id;
-                            }
-                        }
-                        out[r] = best_id;
-                    }
-                    return;
-                }
-            }
+            return @import("sampling_proposal.zig").choose(p, dev, lg, n, s, positions, out);
         }
         if (k > max_k or p.stride > max_cols or (p.stride != p.min_cols and count > p.min_cols)) {
             // every row whole (top_k 0 without the nucleus path, a top_k past the device bound, or one rank's 129,280)
@@ -283,7 +247,7 @@ pub const Pipe = struct {
     }
 
     /// The rows in `full`, each gathered whole in rank order and picked from all its tokens (`count` = their cut).
-    fn wholeRows(p: *Pipe, dev: Device, lg: u64, s: Sampling, count: usize, positions: ?[]const u64, out: []u32) !void {
+    pub fn wholeRows(p: *Pipe, dev: Device, lg: u64, s: Sampling, count: usize, positions: ?[]const u64, out: []u32) !void {
         for (p.full.items) |r| out[r] = try p.wholeRow(dev, lg + 4 * @as(u64, r) * p.V, s, count, if (positions) |ps| ps[r] else 0);
     }
 
@@ -416,7 +380,7 @@ pub const HostDevice = struct {
     }
 
     pub fn device(h: *HostDevice) Device {
-        return .{ .ptr = h, .vtable = &.{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = stream, .pad = pad } };
+        return .{ .ptr = h, .vtable = &.{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = stream, .pad = pad, .upload = upload } };
     }
 
     fn self_(p: *anyopaque) *HostDevice {
@@ -481,6 +445,10 @@ pub const HostDevice = struct {
         const dst = f32s(out, stride);
         @memset(dst, -std.math.inf(f32));
         @memcpy(dst[0..cols], f32s(src, cols));
+    }
+
+    fn upload(_: *anyopaque, src: []const u8, dst: u64) anyerror!void {
+        @memcpy(@as([*]u8, @ptrFromInt(dst))[0..src.len], src);
     }
 
     fn stream(_: *anyopaque) tp.collective.Stream {

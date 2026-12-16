@@ -123,6 +123,10 @@ pub fn sampling(f: dk.sampling.Functions) void {
         note(split.sum, 256, 0, 1);
         note(split.fin, 32, 0, 1);
     }
+    if (f.gumbel) |gumbel| {
+        note(gumbel.chunk, 256, 0, 1);
+        note(gumbel.fin, 32, 0, 1);
+    }
 }
 /// The release projections at their staged tiles' threads and shared bytes, the warp tiles and the glue.
 pub fn release(f: dk.release.Functions) void {
