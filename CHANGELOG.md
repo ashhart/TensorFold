@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- thread-runtime: file no post-run memory proposals for phone chats (#9064)
+
 - connectors: refuse a Matrix verify result after its credentials change (#9063)
 
 - message-edit: let unapplied guidance stop blocking history edits (#9062)
