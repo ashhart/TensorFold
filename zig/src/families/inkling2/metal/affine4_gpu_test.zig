@@ -495,6 +495,6 @@ test "Inkling 2 affine4 target rejects DFlash2 and DSpark before opening drafter
     dev.deinit();
     const m = try synthetic.build(gpa);
     defer m.deinit();
-    try std.testing.expectError(error.UnsupportedDFlash2TargetQuant, dflash2.Drafter.init(gpa, std.testing.io, m.device, m, "/nonexistent/drafter"));
+    try std.testing.expectError(error.UnsupportedDFlash2TargetQuant, dflash2.Drafter.init(gpa, std.testing.io, m.device, m, "/nonexistent/drafter", 0));
     try std.testing.expectError(error.UnsupportedDSparkTargetQuant, dspark_weights.load(gpa, m, "/nonexistent/drafter"));
 }
