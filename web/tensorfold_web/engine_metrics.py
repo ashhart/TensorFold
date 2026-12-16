@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 from dataclasses import asdict, dataclass
 
 COUNTERS = ("completion_tokens_total", "decode_seconds_total", "prompt_tokens_total", "prefill_seconds_total",
@@ -97,18 +98,15 @@ def parse_metrics(text: str) -> dict[str, float]:
 
     out: dict[str, float] = {}
     for line in text.splitlines():
-        if not line.startswith("tensorfold:"):
+        sample = re.fullmatch(r"tensorfold:([a-zA-Z_:][a-zA-Z0-9_:]*)(\{.*\})?[ \t]+(\S+)(?:[ \t]+[+-]?\d+)?[ \t]*", line)
+        if sample is None:
             continue
-        name, _, value = line[len("tensorfold:"):].partition(" ")
-        if "{" in name:
-            # a labelled series (per key, per stream, histogram buckets): only the KV fill is wanted, its largest pool
-            base = name.split("{", 1)[0]
-            if base in KV_FILL:
-                with contextlib.suppress(ValueError):
-                    out[base] = max(out.get(base, 0.0), float(value.strip()))
+        name, labels, value = sample.groups()
+        if labels and name not in KV_FILL:
             continue
         with contextlib.suppress(ValueError):
-            out[name] = float(value.strip())
+            number = float(value)
+            out[name] = max(out.get(name, 0.0), number) if labels else number
     return out
 
 
