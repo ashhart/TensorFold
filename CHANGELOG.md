@@ -74,18 +74,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: ignore IME-settling keys in the command palette query (#8869)
 
-- web: keep a copy's check questions whole when their types are off (#8906)
-
-- web: refuse a Hive genome whose parts are not objects (#8905)
-
-
-
-- web: let the self-hosted Hive registry accept publishes and votes (#8904)
-
-- web: accept only ASCII letters as a currency code (#8903)
-
-- web: refuse a fleet address whose port is not a port (#8889)
-
 - app: IMAP email conversations get their source's channel prompt (#8897)
 
 - app: in-channel approval falls back to the app when the prompt send throws (#8896)
