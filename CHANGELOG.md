@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: opt-in HeadK4, a calibrated 4-bit DSpark Markov head (host contract) (Refs #7504) (#9100)
+
 - dsv41: test that a window's peers change neither its reply nor its row program (Refs #8506) (#9112)
 
 - telegram-remote: do not cut a long reply inside a surrogate pair.
