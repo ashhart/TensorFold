@@ -32,6 +32,7 @@ pub inline fn bf16ToF32(b: u16) f32 {
 
 pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
+    if ((u & 0x7fffffff) > 0x7f800000) return @intCast((u >> 16) | 0x0040);
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
 }
@@ -251,3 +252,25 @@ pub const VisionEncoder = struct {
 
 /// Convert BF16/F16/F32 or MLX affine-quantized U32 tensor to flat BF16 `[]u16`.
 pub const dequantOrConvertToBf16 = @import("vision_load.zig").dequantOrConvertToBf16;
+
+test "vision: BF16 conversion retains NaNs and finite rounding" {
+    const Case = struct { in_bits: u32, out_bits: u16 };
+    const cases = [_]Case{
+        .{ .in_bits = 0x7f800001, .out_bits = 0x7fc0 },
+        .{ .in_bits = 0xff800001, .out_bits = 0xffc0 },
+        .{ .in_bits = 0x7fffffff, .out_bits = 0x7fff },
+        .{ .in_bits = 0xffffffff, .out_bits = 0xffff },
+        .{ .in_bits = 0x00000000, .out_bits = 0x0000 },
+        .{ .in_bits = 0x80000000, .out_bits = 0x8000 },
+        .{ .in_bits = 0x7f800000, .out_bits = 0x7f80 },
+        .{ .in_bits = 0xff800000, .out_bits = 0xff80 },
+        .{ .in_bits = 0x3f808000, .out_bits = 0x3f80 },
+        .{ .in_bits = 0x3f818000, .out_bits = 0x3f82 },
+        .{ .in_bits = 0xbf808000, .out_bits = 0xbf80 },
+        .{ .in_bits = 0xbf818000, .out_bits = 0xbf82 },
+    };
+    for (cases) |c| {
+        const got = f32ToBf16(@bitCast(c.in_bits));
+        try std.testing.expectEqual(c.out_bits, got);
+    }
+}
