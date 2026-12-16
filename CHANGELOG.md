@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Exclude unusable replay rates from speed comparisons
+
 - Reject invalid engine log probabilities
 
 - Keep corrupt comparison metadata from blocking cleanup
