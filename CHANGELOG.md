@@ -24,12 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep unplaced flow nodes off explicitly placed rows (#8932)
 
-- app: close the export panel on Escape (#8931)
-
-- app: keep typed spaces in provider tool binary paths (#8930)
-
-
-
 - app: give every checkpoint fork of a thread its own branch name (#8941)
 
 - app: clear benchmark loading when an action supersedes a refresh (#8929)
