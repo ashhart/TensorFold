@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: restore a thread's title when the host refuses the rename (#9044)
+
 
 
 - tools/bench_trace_slo: reject boolean/non-numeric elapsed and non-finite ttft_ms (#9039)
