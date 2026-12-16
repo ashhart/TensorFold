@@ -4,15 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in Metal idle residency hold controller and startup guards (`TF_METAL_IDLE_RESIDENCY_HOLD`).
+
 - Reject checkpoint shards with unindexed tensor data.
 
 - plugin-runtime: advertise a nested tool schema's description and params.
-
-
-
-
-
-
 
 - Normalize whitespace before checking negated recall answers.
 
@@ -43,24 +39,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
 
 - web: say so when a quality run graded nothing.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 - tools/release/standalone: default zero ZIP Unix mode instead of chmod 000 (#9093)
 
@@ -106,8 +84,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: validate quality_receipt prompt packs and bound needle fitting.
 
-
-
 - tools: guard bench_warm_turns streaming, comparison hashes, and delays.
 
 - tools: validate bench_tail_turns compare files upfront and harden qualify.
@@ -136,12 +112,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - App: keep Orchestrator records when restoring an archived item.
 
-- Add opt-in Metal idle residency hold controller and startup guards (`TF_METAL_IDLE_RESIDENCY_HOLD`).
 - App: clear the checking indicator in KokoroVoiceCard when the initial availability check fails.
 
 - vulkan: refuse LFM2 conv caches past 8 taps and MLA heads past 1024.
-
-
 
 - settings: show Set up after a Google account is disconnected.
 
