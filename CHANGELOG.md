@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: sub-agent presets ignore names inherited from Object.prototype (#8849)
+
 - app: the event spine restores the first append after a crash (#8848)
 
 - vulkan_tf: validate full vision geometry and Gemma3 grid divisibility (#8844)
