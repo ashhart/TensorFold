@@ -112,8 +112,9 @@ test "security: EXLR8 LFS paths obey snapshotPathOk before filesystem or URL use
     const sandbox = try std.fmt.allocPrint(a, ".tf-pull-credential-paths-{d}", .{stamp});
     defer std.Io.Dir.cwd().deleteTree(io, sandbox) catch {};
     const names = [_][]const u8{
-        "../outside",               "absolute",                           "a/../b",                      "..\\outside",
-        ".tensorfold-save-pending", "nested/.TensorFold-Original/graphs", "weights.tensorfold-rollback",
+        "../outside",                         "absolute",                           "a/../b",                      "..\\outside",
+        ".tensorfold-save-pending",           "nested/.TensorFold-Original/graphs", "weights.tensorfold-rollback", ".ten\u{17f}orfold-save-pending",
+        "weights.tensorfold-rollbac\u{212a}",
     };
     for (names, 0..) |name, i| {
         const case_root = try std.fmt.allocPrint(a, "{s}/case-{d}", .{ sandbox, i });

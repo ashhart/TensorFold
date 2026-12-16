@@ -208,6 +208,16 @@ pub const FakeHub = struct {
             fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \".tensorfold-save-pending\", \"size\": 3}}, {{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{config_body.len}) catch return false);
         } else if (std.mem.eql(u8, path, "/Org/Reserved/resolve/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee5/config.json")) {
             fake.respond(conn, config_body);
+        } else if (std.mem.eql(u8, path, "/api/models/Org/ReservedUnicode/revision/main")) {
+            fake.respond(conn, "{\"sha\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6\"}");
+        } else if (std.mem.eql(u8, path, "/api/models/Org/ReservedUnicode/tree/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6")) {
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \".ten\u{17f}orfold-save-pending\", \"size\": 3}}, {{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{config_body.len}) catch return false);
+        } else if (std.mem.eql(u8, path, "/Org/ReservedUnicode/resolve/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6/config.json")) {
+            fake.respond(conn, config_body);
+        } else if (std.mem.eql(u8, path, "/api/models/Org/AliasConfig/revision/main")) {
+            fake.respond(conn, "{\"sha\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee7\"}");
+        } else if (std.mem.eql(u8, path, "/api/models/Org/AliasConfig/tree/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee7")) {
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"path\": \"con\u{fb01}g.json\", \"size\": 3}}]", .{config_body.len}) catch return false);
         } else if (std.mem.eql(u8, path, "/api/models/Org/Flash/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1") or std.mem.eql(u8, path, "/api/models/Org/Whole/tree/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2")) {
             // The hub's tree sends LFS oids as bare hex.
             const tree = std.fmt.allocPrint(fake.allocator, "[{{\"type\": \"file\", \"oid\": \"{s}\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"oid\": \"1111111111111111111111111111111111111111\", \"path\": \"weights.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}, {{\"type\": \"file\", \"oid\": \"{s}\", \"path\": \"flaky.json\", \"size\": {d}}}, {{\"type\": \"file\", \"oid\": \"3333333333333333333333333333333333333333\", \"path\": \"tensors/model-00001-of-00001.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}]", .{ &fake.config_git_hex, fake.config.len, fake.weights.len, fake.weights_sha_hex, fake.weights.len, &fake.flaky_git_hex, flaky_body.len, fake.nested.len, fake.nested_sha_hex, fake.nested.len }) catch return false;
