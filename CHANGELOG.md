@@ -32,20 +32,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop cluster-node systemd unit generation to quote WorkingDirectory paths safely.
 
-- Fixed desktop address guard so public DNS hostnames starting with hex prefixes are not misclassified as IPv6 literals.
-
-
-
-- Fixed desktop project tags normalization to preserve saved tag variants consistently.
-
-- Fixed desktop engine state refresh so stale snapshot responses do not overwrite newer push events.
-
-- Fixed desktop model pull progress formatter so incomplete downloads never display 100%.
-
-- Fixed desktop usage window ETA formatter to avoid 60-minute/60-second rollover artifacts.
-
-- Fixed desktop usage token formatter to roll over K/M unit boundaries cleanly after rounding.
-
 - Fixed desktop OMP RPC client to immediately close when given an already-aborted signal and prevent late stdout from rearming its silence timer.
 
 - Fixed desktop workspace Git status parser to decode C-quoted paths.
