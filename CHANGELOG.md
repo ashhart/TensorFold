@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a refused update check no longer stays on "Checking" (#8791)
+
 - **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
 
 - app: wait for IME composition in the room prompt (#8803)
