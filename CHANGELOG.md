@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: reject invalid empty preset field types
+
 - web: bound saved refusal JSON depth before schema recovery
 
 - web: bound saved fleet JSON depth before schema recovery
