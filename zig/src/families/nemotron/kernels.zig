@@ -51,10 +51,10 @@ fn generated(comptime key: []const u8) sources.nemotron.Kernel {
 /// The generated expert source with explicit instantiations at each geometry (template args after RPS, SG).
 fn geoSource(comptime key: []const u8, comptime which: []const u8, comptime head: []const u8, comptime tail: []const u8) []const u8 {
     const k = comptime generated(key);
-    var text: []const u8 = k.source ++ @import("geo_source.zig").body(k.source, k.function);
+    var text: []const u8 = k.source ++ @import("geo_source.zig").body(k.source, "nemotron_rows_expert");
     for (geometries) |g| {
         const args = std.fmt.comptimePrint("<{s}, {d}, {d}{s}>", .{ head, g[0], g[1], tail });
-        const function = if (g[0] == 2) "tf_geo_experts" else k.function;
+        const function = if (g[0] == 2) "tf_geo_experts" else "nemotron_rows_expert";
         text = text ++ "\ntemplate [[host_name(\"" ++ geoName(which, g) ++ "\")]] [[kernel]] decltype(" ++ function ++ args ++ ") " ++ function ++ args ++ ";";
     }
     return text ++ "\n";
