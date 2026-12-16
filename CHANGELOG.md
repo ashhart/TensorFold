@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rolled back partially created drafter pipeline resources on `vulkan_tf` init failure.
+
 - Bounded `vulkan_tf` Inkling host dispatch recorder count to array capacity.
 
 - Cleaned up optional ISA outputs on `vulkan_tf` pipeline creation error paths.
