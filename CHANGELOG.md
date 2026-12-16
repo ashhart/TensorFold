@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: replay recorded DFlash order with root-first path costs.
+
 - core: NVFP4 W4A16 gate/up prefill contract for Qwen3.8-27B (slice 1) (Refs #7431) (#8946)
 
 - feat(core): add bounded indexed suffix copy drafting (Fixes #8045) (#8798)
