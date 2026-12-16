@@ -34,15 +34,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - remote control: keep Google-local chats out of the doctor count (#8778)
 
-- settings: show Matrix verification only under its account (#8768)
-
-- app: a terminal hyperlink split after its ESC is still stripped (#8766)
-
-- ssh: keep a disconnect made while a host is still connecting (#8765)
-
 - app: attach a plain Dockerfile or Makefile as text (#8786)
-
-- incidents: delete incidents on the host, not only in the list (#8767)
 
 - app: a tool array argument sent as JSON text is decoded, not wrapped (#8763)
 
