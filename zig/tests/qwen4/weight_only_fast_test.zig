@@ -356,15 +356,13 @@ const Mock = struct {
         pub fn unload(_: *Module) void {}
         pub fn function(m: Module, name: [:0]const u8) !Function {
             if (m.d.missing) |bad| if (std.mem.eql(u8, name, bad)) return error.NoSymbol;
-            return .{ .symbol = name, .threads = 128 };
+            const small = if (m.d.small) |bad| std.mem.eql(u8, name, bad) else false;
+            return .{ .symbol = name, .threads = if (small) 64 else 128 };
         }
         pub fn optionalFunction(m: Module, name: [:0]const u8) !?Function {
             if (m.d.broken) return error.DriverFailure;
             var f = m.function(name) catch return null;
-            f.threads = m.d.threads;
-            if (m.d.small) |bad| if (std.mem.eql(u8, name, bad)) {
-                f.threads = 64;
-            };
+            f.threads = @min(f.threads, m.d.threads);
             return f;
         }
     };
@@ -480,7 +478,7 @@ test "weight-only fast CUDA auto is limited to GB10 block FP8 35B geometry" {
     try t.expect(!try policy.qualified(&c, Device{}));
 }
 
-test "weight-only fast CUDA GB10 auto selects aligned K512 plans only for 2-8 verifier rows" {
+test "weight-only fast CUDA GB10 auto selects aligned K512 plans only for 2-16 verifier rows" {
     const api = Mock.Api;
     const d: Mock.Driver = .{};
     var auto = try Mock.open(&d, null);
@@ -489,14 +487,14 @@ test "weight-only fast CUDA GB10 auto selects aligned K512 plans only for 2-8 ve
     var p: wo.Params = .{ .rows = 2, .n = 2048, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 };
     try Mock.checkPhase(&auto, p, 0, api.names[0], true);
     try t.expect(try auto.prepareBf16Decode());
-    try t.expect(auto.verifyFastReady() and !auto.fast_enabled);
+    try t.expect(auto.verifyFastReady() and auto.verifyM16Ready() and !auto.fast_enabled);
     for ([_]c_int{ 1, 512, 640, 2048 }) |n| {
         p.n = n;
         for ([_]c_int{ 512, 2048 }) |k| {
             p.k = k;
-            for (2..9) |m| {
+            for (2..17) |m| {
                 p.rows = @intCast(m);
-                const index: usize = if (m == 2) 2 else if (m <= 4) 3 else 4;
+                const index: usize = if (m == 2) 2 else if (m <= 4) 3 else if (m <= 8) 4 else 5;
                 try Mock.checkPhase(&auto, p, 0, api.fast_bases[index], true);
                 try Mock.checkPhase(&auto, p, 2, api.names[0], true);
                 try Mock.checkPhase(&off, p, 0, api.names[0], true);
@@ -507,9 +505,17 @@ test "weight-only fast CUDA GB10 auto selects aligned K512 plans only for 2-8 ve
     }
     p.rows = 1;
     try Mock.checkPhase(&auto, p, 0, api.fast_bases[0], true);
-    p.rows = 9;
+    p.k = 512;
+    p.n = 512;
+    p.rows = 17;
     try Mock.checkPhase(&auto, p, 0, api.names[0], true);
     try Mock.checkPhase(&strict, p, 0, api.fast_bases[5], true);
+    p.rows = 16;
+    p.k = 256;
+    try Mock.checkPhase(&auto, p, 0, api.names[0], true);
+    try Mock.checkPhase(&strict, p, 0, api.fast_bases[10], true);
+    p.k = 513;
+    try Mock.checkPhase(&auto, p, 0, api.names[0], true);
     p.rows = 3;
     p.k = 256;
     try Mock.checkPhase(&auto, p, 0, api.names[0], true);
@@ -527,17 +533,43 @@ test "weight-only fast CUDA missing or undersized verifier group preserves only 
         for ([_]Mock.Driver{ .{ .missing = symbol }, .{ .small = symbol } }) |d| {
             var auto = try Mock.open(&d, null);
             try t.expect(try auto.prepareBf16Decode());
-            try t.expect(!auto.verifyFastReady());
+            try t.expect(!auto.verifyFastReady() and !auto.verifyM16Ready());
             try t.expectEqual(2, auto.fast_count);
             var p: wo.Params = .{ .rows = 1, .n = 2048, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 };
             try Mock.check(&auto, p, 0, api.fast_bases[0]);
             p.n = 512;
             try Mock.check(&auto, p, 0, api.fast_bases[1]);
-            for (2..9) |m| {
+            for (2..17) |m| {
                 p.rows = @intCast(m);
                 try Mock.checkPhase(&auto, p, 0, api.names[0], true);
             }
             if (d.missing != null) try t.expectError(error.NoSymbol, Mock.open(&d, "1"));
         }
+    }
+}
+
+test "weight-only fast CUDA missing or undersized M16 preserves M1 through M8" {
+    const api = Mock.Api;
+    const symbol = api.fast_bases[5];
+    for ([_]Mock.Driver{ .{ .missing = symbol }, .{ .small = symbol } }) |d| {
+        var auto = try Mock.open(&d, null);
+        try t.expect(try auto.prepareBf16Decode());
+        try t.expect(auto.verifyFastReady() and !auto.verifyM16Ready());
+        try t.expectEqual(5, auto.fast_count);
+        var p: wo.Params = .{ .rows = 1, .n = 2048, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 };
+        try Mock.check(&auto, p, 0, api.fast_bases[0]);
+        p.n = 512;
+        try Mock.check(&auto, p, 0, api.fast_bases[1]);
+        for (2..17) |m| {
+            p.rows = @intCast(m);
+            const want = switch (m) {
+                2 => api.fast_bases[2],
+                3...4 => api.fast_bases[3],
+                5...8 => api.fast_bases[4],
+                else => api.names[0],
+            };
+            try Mock.checkPhase(&auto, p, 0, want, true);
+        }
+        try t.expectError(if (d.missing != null) error.NoSymbol else error.WeightOnlyThreads, Mock.open(&d, "1"));
     }
 }
