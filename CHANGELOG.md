@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: opt-in HeadK4, a calibrated 4-bit DSpark Markov head (host contract) (Refs #7504) (#9100)
+
 - tools/release/standalone: default zero ZIP Unix mode instead of chmod 000 (#9093)
 
 - tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
