@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx: refuse configs past the fixed-shape Metal kernels at load.
+
 - fix(web): exclude incomplete replay turns from speed votes.
 
 - fix(web): match actual prompts in load comparisons.
