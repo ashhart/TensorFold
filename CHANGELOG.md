@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the room prompt (#8803)
+
 - app: shared room bullets keep a leading "-1", "--flag" or "*args" (#8847)
 
 - app: connector events match project and mission folders on Windows (#8846)
