@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- phone: accept only fc00::/7 IPv6 for iOS Wi-Fi endpoints (#9110)
+
 
 
 - agent: drop the bracketed trunk 0 from international phone numbers (#9105)
