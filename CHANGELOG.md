@@ -26,12 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep unplaced flow nodes off explicitly placed rows (#8932)
 
-- app: close the export panel on Escape (#8931)
-
-- app: keep typed spaces in provider tool binary paths (#8930)
-
-
-
 - **Qwen4 Metal TFQ prefill:** Add opt-in wider TFQ prompt passes with host plan and runtime coverage.
 
 - Added Day-0 contract and parser foundation for FLUX.3 Klein and Qwen Image 2.1 text-to-image models.
