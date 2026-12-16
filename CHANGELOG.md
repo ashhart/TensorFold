@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(run-recovery): do not record reviews for Orchestrator chats (#9670).
+
 - fix(rooms): do not add a second agent with an existing name (#9669).
 
 - fix(memory): do not manage memory for Orchestrator projects here (#9668).
