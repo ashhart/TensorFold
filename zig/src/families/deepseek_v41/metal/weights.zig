@@ -211,12 +211,12 @@ pub const Loader = struct {
         return .{ .w = try l.add(f.weight, .raw, align_fp8), .s = try l.add(f.scale, .raw, align_raw), .k = k, .n = n };
     }
 
-    /// A bf16 or f16 projection `{block}.{suffix}.weight` [n][k], stored as bf16 (f16 rounded once at fill).
+    /// A BF16/F16 projection [n][k], kept as BF16 only when every source value is exact.
     pub fn half(l: *Loader, block: []const u8, suffix: []const u8, k: u32, n: u32) !Place {
         const name = try std.fmt.bufPrint(&l.buf, "{s}.{s}.weight", .{ block, suffix });
         const info = try l.pack.need(name);
         if (info.is(.bf16, &.{ n, k })) return l.add(info, .raw, align_fp8);
-        if (info.is(.f16, &.{ n, k })) return l.add(info, .bf16, align_fp8);
+        if (info.is(.f16, &.{ n, k })) return l.add(info, .bf16_exact, align_fp8);
         return error.BadProjectionShape;
     }
 
