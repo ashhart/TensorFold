@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed aarch64-linux host test compilation in grouped CUDA host oracle and speech encode C-varargs tests.
 
-- Hardened server speech-edit seed continuation, schema-aware regex nesting checks, and `--confidential` startup enforcement.
-
-- Validated Hy4-flash `engram_pad_id` against vocabulary and `u32` bounds before narrowing.
-
 - google-workspace: ignore inherited keys when naming OAuth errors (#9168)
 
 - loop-blockers: do not treat 'Unexpected token' as a missing secret (#9167)
