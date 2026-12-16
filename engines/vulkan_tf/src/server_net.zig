@@ -76,6 +76,8 @@ pub const net = struct {
     }
 
     pub fn openListen(host: []const u8, port: u16) !Socket {
+        // A host this parser cannot read refuses: binding loopback in its place would hide the unmet request.
+        const ipv4 = parseIpv4(host) orelse return error.InvalidHost;
         const s: Socket = if (comptime is_windows)
             win.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         else
@@ -86,7 +88,6 @@ pub const net = struct {
         const one: c_int = 1;
         setOptInt(s, SOL_SOCKET, SO_REUSEADDR, one);
 
-        const ipv4 = parseIpv4(host) orelse 0x7F000001;
         const addr = SockAddrIn{
             .sin_port = std.mem.nativeToBig(u16, port),
             .sin_addr = std.mem.nativeToBig(u32, ipv4),
@@ -167,4 +168,12 @@ fn parseIpv4(host: []const u8) ?u32 {
         count += 1;
     }
     return if (count == 4) out else null;
+}
+
+test "server net: a listen host that is not IPv4 or localhost refuses instead of binding loopback" {
+    for ([_][]const u8{ "::", "example.local", "1.2.3.x", "1.2.3", "1.2.3.", "" }) |host| {
+        try std.testing.expectError(error.InvalidHost, net.openListen(host, 0));
+    }
+    try std.testing.expectEqual(@as(?u32, 0x7F000001), parseIpv4("localhost"));
+    try std.testing.expectEqual(@as(?u32, 0x7F000001), parseIpv4("127.0.0.1"));
 }
