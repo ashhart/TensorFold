@@ -175,3 +175,41 @@ inline void tf_fast_accum_multi_h_mul1(uint c0, uint c1,
   { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 6>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc1[r] = tf_fast_fma_step(float(xb[r].x), v, acc1[r]); }
   { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 7>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc1[r] = tf_fast_fma_step(float(xb[r].y), v, acc1[r]); }
 }
+
+template <uint H, bool Mul1>
+inline void tf_fast_accum_scalar8(uint c0, uint c1, half2 xa, half2 xb,
+                                  const device half* tab, thread float (&a)[8]) {
+  a[0] = tf_fast_fma_step(float(xa.x), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 0>(c0, c1), tab)), a[0]);
+  a[1] = tf_fast_fma_step(float(xa.y), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 1>(c0, c1), tab)), a[1]);
+  a[2] = tf_fast_fma_step(float(xb.x), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 2>(c0, c1), tab)), a[2]);
+  a[3] = tf_fast_fma_step(float(xb.y), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 3>(c0, c1), tab)), a[3]);
+  a[4] = tf_fast_fma_step(float(xa.x), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 4>(c0, c1), tab)), a[4]);
+  a[5] = tf_fast_fma_step(float(xa.y), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 5>(c0, c1), tab)), a[5]);
+  a[6] = tf_fast_fma_step(float(xb.x), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 6>(c0, c1), tab)), a[6]);
+  a[7] = tf_fast_fma_step(float(xb.y), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 7>(c0, c1), tab)), a[7]);
+}
+
+template <uint H, uint R>
+inline void tf_fast_accum_scalar8_multi(uint c0, uint c1,
+                                        const thread half2 (&xa)[R], const thread half2 (&xb)[R],
+                                        thread float (&a)[R][8]) {
+  const float wv0 = float(tf_fast_mul1(tf_fast_state_h<H, 0>(c0, c1)));
+  const float wv1 = float(tf_fast_mul1(tf_fast_state_h<H, 1>(c0, c1)));
+  const float wv2 = float(tf_fast_mul1(tf_fast_state_h<H, 2>(c0, c1)));
+  const float wv3 = float(tf_fast_mul1(tf_fast_state_h<H, 3>(c0, c1)));
+  const float wv4 = float(tf_fast_mul1(tf_fast_state_h<H, 4>(c0, c1)));
+  const float wv5 = float(tf_fast_mul1(tf_fast_state_h<H, 5>(c0, c1)));
+  const float wv6 = float(tf_fast_mul1(tf_fast_state_h<H, 6>(c0, c1)));
+  const float wv7 = float(tf_fast_mul1(tf_fast_state_h<H, 7>(c0, c1)));
+  TF_FAST_UNROLL
+  for (uint r = 0u; r < R; ++r) {
+    a[r][0] = tf_fast_fma_step(float(xa[r].x), wv0, a[r][0]);
+    a[r][1] = tf_fast_fma_step(float(xa[r].y), wv1, a[r][1]);
+    a[r][2] = tf_fast_fma_step(float(xb[r].x), wv2, a[r][2]);
+    a[r][3] = tf_fast_fma_step(float(xb[r].y), wv3, a[r][3]);
+    a[r][4] = tf_fast_fma_step(float(xa[r].x), wv4, a[r][4]);
+    a[r][5] = tf_fast_fma_step(float(xa[r].y), wv5, a[r][5]);
+    a[r][6] = tf_fast_fma_step(float(xb[r].x), wv6, a[r][6]);
+    a[r][7] = tf_fast_fma_step(float(xb[r].y), wv7, a[r][7]);
+  }
+}

@@ -99,6 +99,7 @@ pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_wal
 pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_moe_multi.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe128.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_sgmm.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_epilogue.metal");

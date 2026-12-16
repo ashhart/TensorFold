@@ -468,6 +468,30 @@ pub fn moeFastDecode(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Mat
     const fp = if (p.fast) |*q| q else return error.UnsupportedExl3FastDecode;
     return x3_dec.moeFastDecode(fd, fp, &p.proj, &p.gate_up, e, w1, w3, w2, t, in, picks, wts, sact, sactq, sout, out, scratch, rows, hidden, expert_width, topk, limit);
 }
+/// The overlap schedule's pure gate: fast pipelines plus every shape and scratch constraint.
+pub fn fastDecodeEligible(p: *const Pipes, w1: Matrix, w3: Matrix, w2: Matrix, scratch: Ref, rows: u32, hidden: u32, expert_width: u32, topk: u32) bool {
+    if (p.fast == null or p.fast_decode == null) return false;
+    return x3_dec.eligible(w1, w3, w2, rows, hidden, expert_width, topk, scratch);
+}
+
+/// The shared w1/w3 sum slices for the overlap schedule's first two waves.
+pub fn fastDecodeSharedViews(w1: Matrix, w2: Matrix, scratch: Ref, rows: u32, hidden: u32, expert_width: u32, topk: u32) !x3_dec.SharedViews {
+    return x3_dec.sharedViews(w1, w2, rows, hidden, expert_width, topk, scratch);
+}
+
+/// One shared projection's fast-decode sums; the caller places the barrier for the wave.
+pub fn fastDecodeSums(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, sums: x3.View, rows: u32) !void {
+    const fd = if (p.fast_decode) |*q| q else return error.UnsupportedExl3FastDecode;
+    try x3_fd.encodeSums(fd, e, m, view(in), sums, rows);
+}
+
+/// The overlap schedule after its first two waves (exl3_decode_lane.zig holds the stages).
+pub fn moeFastDecodeRest(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, w2: Matrix, t: xe.Tables, in: Ref, picks: Ref, wts: Ref, sact: Ref, sactq: Ref, sout: Ref, out: Ref, scratch: Ref, rows: u32, hidden: u32, expert_width: u32, topk: u32, limit: f32) !void {
+    const fd = if (p.fast_decode) |*q| q else return error.UnsupportedExl3FastDecode;
+    const fp = if (p.fast) |*q| q else return error.UnsupportedExl3FastDecode;
+    return x3_dec.moeFastDecodeRest(fd, fp, &p.proj, &p.gate_up, e, w1, w3, w2, t, in, picks, wts, sact, sactq, sout, out, scratch, rows, hidden, expert_width, topk, limit);
+}
+
 fn cast(r: Ref) xe.Ref {
     return .{ .buf = r.buf, .off = r.off };
 }
