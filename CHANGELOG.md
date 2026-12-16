@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse Ergo norms and router tensors that overrun buffers.
+
 - App: webhooks: keep an approval valid when a delivery is recorded during its DNS check.
 
 - App: missions: abort the running pass when a mission is marked failed.
