@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_stream: handle compact SSE [DONE], null choices, and null error (#9037)
+
 - app: keep an automation pinned to a removed account as its own option (#9036)
 
 - app: stop outbound webhook retries when the endpoint changes (#9035)
