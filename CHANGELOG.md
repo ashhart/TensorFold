@@ -50,10 +50,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: compare the exact receipt's main plain cell with its partners (#8952)
 
-- tools: keep the end of long sandbox output for the model (#8951)
-
-- tools: keep every report entry when redaction renames a key (#8950)
-
 - tools/leaderboard_verify: reject overflowing JSON integers without crashing (#9043)
 
 - app: ignore the old host's tombstone when moving a project off it (#9042)
