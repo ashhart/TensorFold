@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- bench_burst_client: handle compact SSE framing and null optional fields (#9187)
+
 - workspace-backup: keep a bot chat's captured reasoning effort (#9172)
 
 - artifacts: redact into the record's current slot after the file read (#9171)
