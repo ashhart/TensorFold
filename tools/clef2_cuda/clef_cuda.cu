@@ -4,6 +4,7 @@
 #include "experts.cuh"
 #include "moe_mx8.cuh"
 #include "delta.cuh"
+#include "delta_fused.cuh"
 #include "attention.cuh"
 #include <cstdio>
 #include <cstdlib>
@@ -96,7 +97,9 @@ struct Model {
     std::vector<void*> owned;
     size_t bound_bytes=0;
     bool busy=false;
-    // Fast tier (clef_configure): bit 0 MXFP8 routed experts from own copies, 1 flash attention, 4 (with 0) MXFP4.
+    // Opt-in fast tier (clef_configure): bit 0 runs the routed experts in MXFP8 from the library's own copies,
+    // bit 1 the fused flash attention, bit 2 the one-launch gated delta-net recurrence; bit 4 (with bit 0) stores the
+    // routed experts as MXFP4.
     uint32_t fast=0;
     std::vector<mx8::Experts> mx8=std::vector<mx8::Experts>(40);
     int* error=nullptr;
@@ -187,6 +190,7 @@ struct Model {
             };
             project("attn_hyper_connection.","a");
             if(layer%4==3)attention(c,w,x,b,n,cs,fast&2);
+            else if(fast&4)delta_fused(c,w,x,b,n);
             else delta(c,w,x,b,n);
             c.rewind(start);
             show(layer,"b",b,2048,false);
@@ -250,10 +254,11 @@ extern "C" Model* clef_create() noexcept{
 }
 extern "C" void clef_drop(Model* m) noexcept{delete m;}
 extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}
-// The fast tier, chosen before binding (0: exact): bit 0 MXFP8 routed experts, 1 flash attention, 4 MXFP4 experts.
+// Choose the opt-in fast tier before binding; 0 keeps the exact path. Bit 0: MXFP8 routed experts; bit 1: flash attention;
+// bit 2: fused gated delta-net; bit 4: MXFP4 experts.
 extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
     return protect([&]{
-        if(!m || !m->table.empty() || (fast&~19u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");
+        if(!m || !m->table.empty() || (fast&~23u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");
         m->fast=fast;
         if(fast&1){
             CUDA_TRY(cudaMalloc(&m->error,sizeof(int)));
