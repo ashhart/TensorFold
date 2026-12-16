@@ -374,6 +374,7 @@ pub fn build(b: *std.Build) void {
     core_checks.realtimeVoiceHostTests(b, b.graph.host, test_step);
     core_checks.verifyHostTests(b, b.graph.host, test_step);
     core_checks.fusedEpilogueHost(b, test_step);
+    @import("zig/build/vision_cache_host.zig").tests(b, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b); // declared on every target (#1165), used only with -Dhip=true
     hip_build.loaderTests(b, test_step);
