@@ -30,8 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: wait for IME composition in the room prompt (#8803)
 
-- fix(mlx_tf): refuse small-buffer tensors that overrun their budget (#8859)
-
 - threads: a failover that cannot start leaves the run failed (#8856)
 
 - rooms: parking a room never revives its finished job (#8855)
@@ -55,8 +53,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: event spine keeps its sequence after a purge and restart (#8815)
 
 - app: in-place sed, awk and find -fprint are not read-only commands (#8814)
-
-- app: a "Not approved" review pass no longer counts as an approval (#8813)
 
 - app: resolving one approval keeps a paused mission paused (#8812)
 
