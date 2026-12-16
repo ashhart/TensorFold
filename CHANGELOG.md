@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: a comparison cancelled in its last configuration is cancelled.
+
 - web: opening a fleet machine without a link code is a 502, not a 500.
 
 - web: engine log lines=0 gives no lines, not the whole log.
