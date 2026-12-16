@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: date the Usage card's "kept since" from the first hour kept (#9138)
+
 - web: refuse an infinite or NaN preset number with its range (#9137)
 
 - web: answer 404 to a page path with a NUL byte (#9136)
