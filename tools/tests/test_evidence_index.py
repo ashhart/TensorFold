@@ -259,6 +259,15 @@ class ProfileInputTests(unittest.TestCase):
         self.assertGreater(summary["unknown_grade"], 0)
         self.assertIn("summary:", result.stdout)
 
+    def test_index_on_stdout_is_json_alone(self):
+        _fixture_tree(self.root)
+        self.profile.unlink()
+        result = subprocess.run([sys.executable, str(Path(ei.__file__).resolve()), "--root", str(self.root)],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(json.loads(result.stdout)["summary"]["entries"], 0)
+        self.assertIn("summary:", result.stderr)
+
 
 class BuildIndexTests(unittest.TestCase):
     def setUp(self):
