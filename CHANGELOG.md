@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: warn only for lost or needed backup attachment content (#8983)
+
 - app: count each discovered cluster node once toward the Avahi cap (#8982)
 
 - summary-citations: do not count a longer source id as citing a prefix id (#8981)
