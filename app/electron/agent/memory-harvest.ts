@@ -49,14 +49,18 @@ export function harvestPostRunMemoryCandidates(
   options: { existingTexts?: string[]; cap?: number } = {},
 ): string[] {
   const existing = new Set((options.existingTexts ?? []).map(memoryKey).filter(Boolean))
-  const candidates = harvestMemoryCandidates(messages.slice(-30), Math.max(1, options.cap ?? 3))
+  const cap = Math.max(1, options.cap ?? 3)
+  // Drop known facts before applying the cap, or older known facts would use it up and hide new ones.
+  const candidates = harvestMemoryCandidates(messages.slice(-30), Number.MAX_SAFE_INTEGER)
   const out: string[] = []
   for (const candidate of candidates) {
+    if (out.length >= cap) break
     const key = memoryKey(candidate)
     if (!key) continue
     let duplicate = false
     for (const known of existing) {
-      if (known.includes(key) || key.includes(known)) {
+      // Keys are space-joined words; pad them so "rust" never matches inside "trust" or "go" inside "google".
+      if (` ${known} `.includes(` ${key} `) || ` ${key} `.includes(` ${known} `)) {
         duplicate = true
         break
       }

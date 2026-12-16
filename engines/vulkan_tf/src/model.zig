@@ -365,7 +365,10 @@ pub const Model = struct {
     }
 
     pub fn enableTaps(self: *Model, tap_layers: []const u32) !void {
-        const n = @min(tap_layers.len, max_tap_layers);
+        // A dropped or unmatched tap leaves its taps_buf slice unwritten, and the drafter reads it as garbage.
+        if (tap_layers.len > max_tap_layers) return error.TooManyTapLayers;
+        for (tap_layers) |l| if (l >= self.c.num_layers) return error.InvalidTapLayer;
+        const n = tap_layers.len;
         self.num_tap_layers = n;
         for (0..n) |i| self.tap_layers[i] = tap_layers[i];
         if (n == 0) return;
@@ -564,4 +567,17 @@ pub fn chooseSplitK(k: u32, n: u32, rows: u32, buf_len: usize) u32 {
 
 pub fn align256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);
+}
+
+test "taps: more tap layers than the buffer holds or ids past the last layer refuse" {
+    var m: Model = undefined;
+    m.c.num_layers = 36;
+    m.num_tap_layers = 0;
+    try std.testing.expectError(error.InvalidTapLayer, m.enableTaps(&.{ 5, 19, 33, 47, 61 }));
+    try std.testing.expectError(error.InvalidTapLayer, m.enableTaps(&.{36}));
+    m.c.num_layers = 64;
+    try std.testing.expectError(error.TooManyTapLayers, m.enableTaps(&.{ 1, 2, 3, 4, 5, 6, 7, 8, 9 }));
+    try std.testing.expectEqual(@as(usize, 0), m.num_tap_layers);
+    try m.enableTaps(&.{});
+    try std.testing.expectEqual(@as(usize, 0), m.num_tap_layers);
 }

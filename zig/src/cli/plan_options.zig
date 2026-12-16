@@ -13,14 +13,16 @@ pub const Start = struct {
             s.context = n;
         } else if (std.mem.eql(u8, flag, "--parallel")) {
             s.parallel_named = true;
-            if (std.ascii.eqlIgnoreCase(value, "auto")) {
-                s.lanes = 8;
-                s.lanes_fixed = false;
-            } else {
-                const n = std.fmt.parseInt(u32, value, 10) catch return false;
-                if (n == 0 or n > 128) return false;
-                s.lanes = n;
-                s.lanes_fixed = true;
+            switch (@import("core").parallel.parse(value) orelse return false) {
+                .auto => {
+                    s.lanes = 8;
+                    s.lanes_fixed = false;
+                },
+                .fixed => |n| {
+                    if (n > 128) return false; // Qwen4 Metal's ceiling
+                    s.lanes = n;
+                    s.lanes_fixed = true;
+                },
             }
         } else if (std.mem.eql(u8, flag, "--prompt-cache-gib")) {
             const g = std.fmt.parseFloat(f64, value) catch return false;

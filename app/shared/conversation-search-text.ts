@@ -64,19 +64,24 @@ export function indexSearchTokens(value: string, maxTokens: number): string[] {
 
 export function normalizedTermRanges(normalized: string, terms: string[], maxRanges = 64): ConversationSearchHighlight[] {
   const ranges: ConversationSearchHighlight[] = []
+  if (maxRanges <= 0) return ranges
   for (const term of terms) {
     let at = normalized.indexOf(term)
-    while (at >= 0) {
+    let count = 0
+    while (at >= 0 && count < maxRanges) {
       // Compound/path separators are boundaries; ordinary Latin/Cyrillic infixes remain excluded.
       const previous = at > 0 ? Array.from(normalized.slice(Math.max(0, at - 2), at)).at(-1) ?? '' : ''
       if (CJK.test(term) || CJK.test(previous) || /^[_/-]/u.test(term) || !/[\p{L}\p{N}]/u.test(previous)) {
         ranges.push({ start: at, end: at + term.length })
-        if (ranges.length >= maxRanges) return ranges.sort((a, b) => a.start - b.start)
+        count++
+        at = normalized.indexOf(term, at + Math.max(1, term.length))
+        continue
       }
-      at = normalized.indexOf(term, at + Math.max(1, term.length))
+      // A rejected infix can overlap a boundary match inside it ('src/src' in 'libsrc/src/src'), so step by one.
+      at = normalized.indexOf(term, at + 1)
     }
   }
-  return ranges.sort((a, b) => a.start - b.start)
+  return ranges.sort((a, b) => a.start - b.start || b.end - a.end).slice(0, maxRanges)
 }
 
 export function matchingTerms(value: string, terms: string[]): string[] {

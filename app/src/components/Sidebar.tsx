@@ -35,6 +35,11 @@ function readJson<T>(key: string, fallback: T): T {
 function writeJson(key: string, value: unknown) {
   try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* ignore */ }
 }
+// A saved value can be any JSON shape; only string project ids may seed the collapsed set.
+function readCollapsedProjects(): string[] {
+  const saved = readJson<unknown>(COLLAPSED_KEY, [])
+  return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []
+}
 function diffStatsFor(t: Thread): DiffStats | null {
   if (!diffCache.has(t.timeline)) diffCache.set(t.timeline, threadDiffStats(t))
   return diffCache.get(t.timeline) ?? null
@@ -71,7 +76,7 @@ export function Sidebar() {
 
   const [query, setQuery] = useState('')
   const [editingKey, setEditingKey] = useState<string | null>(null)
-  const [collapsed, setCollapsed] = useState(() => new Set(readJson<string[]>(COLLAPSED_KEY, [])))
+  const [collapsed, setCollapsed] = useState(() => new Set(readCollapsedProjects()))
   const [moreOpen, setMoreOpen] = useState(() => readJson<boolean>(MORE_KEY, true))
   const toggleCollapsed = (id: string) => setCollapsed((c) => { const next = new Set(c); if (next.has(id)) next.delete(id); else next.add(id); writeJson(COLLAPSED_KEY, [...next]); return next })
   const toggleMore = () => setMoreOpen((o) => { writeJson(MORE_KEY, !o); return !o })

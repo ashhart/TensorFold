@@ -109,6 +109,37 @@ async function liveEligibilityAndCacheScenarios() {
   await h.cleanup()
 }
 
+async function qwen27FitsWithOneStream() {
+  const model = 'TensorFold/Qwen3.8-27B-MLX-4bit'
+  const h = await makeHarness({ FAKE_QWEN27_BUDGET: '1' })
+  const drafter = 'z-lab/Qwen3.8-27B-DFlash2'
+  const profile = { contextTokens: 8192, maxOutputTokens: 512, temperature: 0.2, topP: 1, topK: 0, minP: 0, speculativeDecoding: 'auto' as const }
+  const options = { binaryPath: '/fake/tensorfold-native', binary: h.binary, appHome: h.root, childEnv: h.env, totalMemoryBytes: 64 * GIB, modelSettings: () => profile, pollMs: 20, emit: () => {} }
+  const service = new EngineService(options)
+  try {
+    await seedModel(h.hub, model, { checkpoint: true, bytes: 15 * GIB })
+    await seedModel(h.hub, drafter, { checkpoint: true, dflash: true })
+    const [row] = await service.installed()
+    assert.equal(row.fitsMemory, true, JSON.stringify(row))
+    assert.equal(row.memoryFloorBytes, 20 * GIB + await repoCachedBytes(h.hub, drafter), 'the single-stream quote includes the companion drafter')
+    assert.equal((await service.readiness(model)).ready, true)
+    await service.load(model)
+    const records = await h.records()
+    const quote = records.find((entry) => entry.kind === 'info' && entry.args?.includes('--parallel'))
+    assert.deepEqual(quote.args, ['--parallel', '1', '--context', '8192'])
+    const serve = records.find((entry) => entry.kind === 'serve')
+    assert.equal(serve.args[serve.args.indexOf('--parallel') + 1], '1')
+    assert.equal(serve.args[serve.args.indexOf('--context') + 1], '8192')
+    const constrained = new EngineService({ ...options, memoryBudgetBytes: 24 * GIB })
+    assert.equal((await constrained.installed())[0].fitsMemory, false, 'the lowered app budget still applies')
+    const refused = new EngineService({ ...options, childEnv: { ...options.childEnv, FAKE_QWEN27_SINGLE_REFUSED: '1' } })
+    assert.equal((await refused.installed())[0].fitsMemory, false, 'the native single-stream refusal still applies')
+  } finally {
+    await service.unload()
+    await h.cleanup()
+  }
+}
+
 // Issue #4407: engine 1.3.0's `startup budget` line must not drop a downloaded model from the
 // installed list, and the drafter-only checkpoints 1.2.10 lists must not get a row of their own.
 async function startupBudgetAndDrafterRows() {
@@ -430,6 +461,7 @@ async function main() {
   await h.cleanup()
   await liveEligibilityAndCacheScenarios()
   await startupBudgetAndDrafterRows()
+  await qwen27FitsWithOneStream()
   console.log('engine service tests passed')
 }
 

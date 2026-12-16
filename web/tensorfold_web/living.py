@@ -32,7 +32,7 @@ from .living_teacher import (
 
 PREFIX = "living:"                 # a model id naming a copy, as TensorFold Web's settings keep it
 
-NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")     # no dot: nothing a copy is named can look like another's files
+NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")  # no dot: nothing a copy is named can look like another's files
 
 KEPT = ("kept", "partly kept")                       # outcomes that left something in the weights
 
@@ -310,7 +310,9 @@ def supported(t: Target, text: str, fact: str) -> bool:
 _FIRST = re.compile(r"\b(I|my|me|mine|I'm|I've)\b", re.IGNORECASE)
 
 _QUESTION_TURNS = ((r"\bthe user's\b", "my"), (r"\bdoes the user\b", "do I"), (r"\bis the user\b", "am I"),
-                   (r"\bhas the user\b", "have I"), (r"\bwas the user\b", "was I"), (r"\bthe user\b", "me"))
+                   (r"\bhas the user\b", "have I"), (r"\bwas the user\b", "was I"),
+                   (r"\b(did|had|can|could|will|would|shall|should|may|might|must) the user\b", r"\1 I"),
+                   (r"\bthe user\b", "me"))
 
 def first_person(fact: str, question: str, text: str) -> tuple[str, str]:
 
@@ -392,15 +394,20 @@ _CONTRACTIONS = ((r"\bi'm\b", "i am"), (r"\bi've\b", "i have"), (r"\bi'll\b", "i
                  (r"\bwasn't\b", "was not"), (r"\bcan't\b", "cannot"), (r"\bwon't\b", "will not"))
 
 _PERSON = ((r"\bthe user's\b", "my"), (r"\bthe user is\b", "i am"), (r"\bthe user has\b", "i have"),
-           (r"\bthe user was\b", "i was"), (r"\bthe user does\b", "i do"), (r"\bthe user (\w+?)s\b", r"i \1"),
+           (r"\bthe user was\b", "i was"), (r"\bthe user does\b", "i do"), (r"\bthe user (\w+)ies\b", r"i \1i"),
+           (r"\bthe user (\w*(?:ch|sh|s|x|z|o))es\b", r"i \1"), (r"\bthe user (\w+?)s\b", r"i \1"),
            (r"\bthe user\b", "i"))
+
+# "the user unties" may be "i untie" or "i unty", so both sides keep only the stem that the two spellings share
+_VERB_ENDS = ((r"\bi (\w+)ie\b", r"i \1i"), (r"\bi (\w*[b-df-hj-np-tv-z])y\b", r"i \1i"),
+              (r"\bi (\w*(?:ch|sh|s|x|z|o))e\b", r"i \1"))
 
 def canonical(text: str) -> str:
 
     t = " ".join(re.sub(r"[^\w' ]+", " ", text.lower().replace("\u2019", "'")).split())
     for short, long in _CONTRACTIONS:                 # "I'm a pilot" and "The user is a pilot" meet at "i am a pilot"
         t = re.sub(short, long, t)
-    for pattern, turned in _PERSON:
+    for pattern, turned in _PERSON + _VERB_ENDS:
         t = re.sub(pattern, turned, t)
     return " ".join(t.split())
 

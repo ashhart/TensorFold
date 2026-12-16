@@ -72,6 +72,8 @@ export function reconcileIncidentsAfterRestart(deps: ReconcileIncidentsDeps): vo
     for (const m of inc.mitigations) {
       if (!m.missionId || m.status === 'applied') continue
       const mis = store.missions.find((x) => x.id === m.missionId)
+      // Kept by the mission pass: resolving its durable approval relaunches it to apply this mitigation.
+      if (mis && mis.status === 'waiting_approval' && mis.pendingApprovals.length) continue
       if (mis && mis.status === 'completed') { m.status = 'applied' }
       else { m.missionId = undefined; inc.timeline.push({ id: newIncidentEventId(), kind: 'mitigation', text: 'Mitigation execution was interrupted by a restart — re-run it if still needed.', at: Date.now(), source: 'agent' }) }
       inc.updatedAt = Date.now(); dirty = true

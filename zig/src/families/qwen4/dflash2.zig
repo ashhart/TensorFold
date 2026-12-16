@@ -1,6 +1,7 @@
 //! A DFlash2 drafter bound to a Qwen4 target at startup, on the host: its config, its tensors and the borrowed rows.
 const std = @import("std");
 const st = @import("core").safetensors;
+const dm = @import("core").draft_metadata;
 const cfg = @import("config.zig");
 const Reader = @import("reader.zig").Reader;
 const dcfg = @import("qwen27_dflash").config;
@@ -50,8 +51,19 @@ pub fn borrowed(r: *Reader, c: *const cfg.Config, base: []const u8, p: *cfg.Prob
     return linear;
 }
 
-/// The target's shape a drafter binds to.
-pub const Target = struct { layers: usize, hidden: usize, vocab: usize };
+/// The target's shape and optional metadata invariants a drafter binds to before weight upload.
+pub const Target = struct {
+    layers: usize,
+    hidden: usize,
+    vocab: usize,
+    theta: ?f64 = null,
+    head_dim: ?u32 = null,
+    rotary: ?u32 = null,
+    mrope_section: ?[3]u32 = null,
+    mrope_interleaved: ?bool = null,
+    ple: dm.PleMetadata = .{},
+    tokenizer: dm.TokenizerDigest = .absent,
+};
 
 /// The drafter at `dir` against target `c` and its borrowed embedding: each failure is refused by what caused it.
 pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: Target, embed: ck.Linear, p: *cfg.Problem) !Bound {
@@ -64,6 +76,50 @@ pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: Target, embed:
         return p.reject(try std.fmt.bufPrint(&why, "DFlash2 config.json ({s})", .{@errorName(e)}));
     dc.bind(c.hidden, c.vocab, c.layers) catch |e|
         return p.reject(try std.fmt.bufPrint(&why, "DFlash2 config.json against the target ({s})", .{@errorName(e)}));
+    const draft_tok = dm.hashTokenizerFile(a, io, dir) catch |e|
+        return p.reject(try std.fmt.bufPrint(&why, "DFlash2 drafter tokenizer.json ({s})", .{@errorName(e)}));
+    const t_meta: dm.TargetMetadata = .{
+        .family = .qwen4,
+        .position_kind = .rope,
+        .hidden_size = std.math.cast(u32, c.hidden) orelse return p.reject("DFlash2 target hidden"),
+        .vocab_size = std.math.cast(u32, c.vocab) orelse return p.reject("DFlash2 target vocab"),
+        .effective_depth = std.math.cast(u32, c.layers) orelse return p.reject("DFlash2 target layers"),
+        .tokenizer = c.tokenizer,
+        .rope = .{
+            .theta = c.theta,
+            .rope_type = .default,
+            .factor = 1.0,
+            .partial_rotary_factor = if (c.head_dim != null and c.rotary != null and c.head_dim.? > 0) @as(f64, @floatFromInt(c.rotary.?)) / @as(f64, @floatFromInt(c.head_dim.?)) else null,
+            .head_dim = c.head_dim,
+            .mrope_section = c.mrope_section,
+            .mrope_interleaved = c.mrope_interleaved,
+        },
+        .ple = c.ple,
+    };
+    const d_meta: dm.DrafterMetadata = .{
+        .kind = .dflash2,
+        .hidden_size = dc.hidden,
+        .input_encoder_width = dc.tapWidth(),
+        .vocab_size = dc.vocab,
+        .declared_target_depth = dc.target_layers,
+        .tap_layers = dc.tapIds(),
+        .mask_token_id = dc.mask,
+        .q_heads = dc.heads,
+        .kv_heads = dc.kv_heads,
+        .tokenizer = draft_tok,
+        .tokenizer_policy = .borrow_if_absent,
+        .rope = .{
+            .theta = dc.theta,
+            .rope_type = .default,
+            .factor = 1.0,
+            .partial_rotary_factor = 1.0,
+            .head_dim = dc.head_dim,
+        },
+        .rope_policy = .independent_profile,
+    };
+    var diag: dm.Diagnostic = .{};
+    _ = dm.validate(t_meta, d_meta, &diag) catch |e|
+        return p.reject(try std.fmt.bufPrint(&why, "DFlash2 metadata ({s}: {s})", .{ @errorName(e), diag.text() }));
     const weights_path = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
     defer a.free(weights_path);
     var file = st.File.open(a, io, weights_path) catch return p.reject("DFlash2 model.safetensors");
@@ -106,7 +162,30 @@ pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []cons
     const names = try borrowedNames(r.namespace, c.tie_embeddings, &buf);
     const embed = try borrowed(&r, c, names[0], p);
     _ = try borrowed(&r, c, names[1], p);
-    var b = try open(a, io, dir, .{ .layers = c.layers, .hidden = c.hidden, .vocab = c.vocab }, embed, p);
+    var why_buf: [192]u8 = undefined;
+    const target_mrope = @import("mtp_config.zig").parseTargetMrope(c.text) catch |e|
+        return p.reject(try std.fmt.bufPrint(&why_buf, "DFlash2 target mrope ({s})", .{@errorName(e)}));
+    const target_tok = dm.hashTokenizerFile(a, io, target) catch |e|
+        return p.reject(try std.fmt.bufPrint(&why_buf, "DFlash2 target tokenizer.json ({s})", .{@errorName(e)}));
+    const ple: dm.PleMetadata = if (c.ple_count > 0) .{
+        .enabled = true,
+        .ple_heads = @intCast((c.ngram - 1) * c.ngram_heads),
+        .ple_head_dim = 0,
+        .ple_width = @intCast(c.ple_dim),
+        .ple_layer_count = @intCast(c.ple_count),
+    } else .{};
+    var b = try open(a, io, dir, .{
+        .layers = c.layers,
+        .hidden = c.hidden,
+        .vocab = c.vocab,
+        .theta = c.theta,
+        .head_dim = @intCast(c.head_dim),
+        .rotary = @intCast(c.rotary),
+        .mrope_section = target_mrope.section,
+        .mrope_interleaved = target_mrope.interleaved,
+        .ple = ple,
+        .tokenizer = target_tok,
+    }, embed, p);
     if (!runs) {
         b.deinit(io);
         return p.reject("Qwen4: --drafter binds this DFlash2 checkpoint, but its forward is not on Qwen4's Metal devices yet");

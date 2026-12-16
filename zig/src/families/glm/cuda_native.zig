@@ -9,7 +9,6 @@ const glm_lanes = @import("cuda_lanes.zig");
 const ranks = @import("cuda_ranks.zig");
 const fw = @import("cuda_forward.zig");
 const config = @import("config.zig");
-const shard = @import("cuda_shard.zig");
 const dflash = @import("dflash.zig");
 const dflash_load = @import("dflash_load.zig");
 const pages_mod = @import("cuda_pages.zig");
@@ -34,6 +33,8 @@ pub const request_starts_switch = "TF_GLM_REQUEST_STARTS";
 /// Starts closer than 256 tokens merge, as in the measured pair receipts (#2404); a 1-row minimum needs its own run.
 pub const request_min_chunk: u32 = 256;
 pub const request_starts_warm_quiet: u64 = 150 * std.time.ns_per_ms; // opted in: warm pass keeps next-turn cuts
+pub const warm_quiet: u64 = 150 * std.time.ns_per_ms; // one rank warms on its grid; ranks only opted in (cuda_snaps)
+pub const warm_usable = true; // a warm pass keeps only an end a resume can use
 /// TF_GLM_PROMPT_TAIL=1: a prompt that names no history keeps its last chunk start, as the KV pages' store does.
 pub const snap_tail = "TF_GLM_PROMPT_TAIL";
 /// `explain` words this family's open refusals too (where to set the rank and the id).

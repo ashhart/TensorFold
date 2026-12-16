@@ -23,6 +23,8 @@ from .server_http import (
 from .server_security import probes
 from .settings import engine_root
 
+RELAY_FORM = "relay must be TensorFold Web's own address, http(s)://name[:port]"
+
 
 def install(app, eng, s, token) -> None:
     @app.get("/api/connect")
@@ -33,11 +35,16 @@ def install(app, eng, s, token) -> None:
         root = engine_root(s.engine_url)
         c = connect_ctx(root, h.model if h else None, share=s.share, api_key=eng.key_in_use())
         if where == "away":
-            u = urlsplit(relay)
+            try:
+                u = urlsplit(relay)
+                if u.port is not None and not 1 <= u.port <= 65535:
+                    raise ValueError("invalid relay port")
+            except ValueError as exc:                     # a bracketed name that is no IPv6 address
+                raise HTTPException(400, RELAY_FORM) from exc
             # a name or address and a port, nothing else: the recipes paste it into a shell
             if u.scheme not in ("http", "https") or len(relay) > 200 or u.path not in ("", "/") or u.query \
                     or u.fragment or not re.fullmatch(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?", u.netloc):
-                raise HTTPException(400, "relay must be TensorFold Web's own address, http(s)://name[:port]")
+                raise HTTPException(400, RELAY_FORM)
             base = f"{u.scheme}://{u.netloc}/engine"
             c = recipes.Ctx(base=base, key=s.api_key or eng.key_in_use() or "YOUR-KEY", model=c.model,
                             docker_base=base, away=True)

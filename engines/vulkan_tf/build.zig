@@ -181,6 +181,13 @@ pub fn build(b: *std.Build) void {
     }), .filters = &.{"vision geometry:"} }));
     b.step("test-vision-shape-host", "Refuse unsafe Qwen vision divisors and position grids before loading weights").dependOn(&vision_shape.step);
     test_step.dependOn(&vision_shape.step);
+    const sampler_topk = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/sampler_topk_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+    }) }));
+    b.step("test-sampler-topk-host", "Compare bounded top-k with receiving-base probability bits and RNG state").dependOn(&sampler_topk.step);
+    test_step.dependOn(&sampler_topk.step);
     const drafter_shape = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/drafter_quant_shape_test.zig"),
         .target = b.graph.host,

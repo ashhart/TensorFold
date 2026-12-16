@@ -27,6 +27,7 @@ test {
     _ = @import("exl3_test.zig");
     _ = @import("exl3_fast_test.zig");
     _ = @import("vision_test.zig");
+    _ = @import("index_longctx_test.zig");
 }
 
 test "dsv41 metal: every stage of every layer kind within its float64 bound" {

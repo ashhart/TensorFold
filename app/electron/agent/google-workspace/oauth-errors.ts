@@ -30,7 +30,7 @@ export function boundedGoogleText(value: string | null | undefined): string | un
 /// The message the app shows when Google refuses a sign-in. Never carries a code, a
 /// verifier, a client secret or a token: only Google's error code and its bounded description.
 export function googleOAuthErrorMessage(code: string, description?: string | null): string {
-  const known = ERROR_HELP[code]
+  const known = Object.hasOwn(ERROR_HELP, code) ? ERROR_HELP[code] : undefined
   const help = known ?? 'Google did not complete the sign-in. Try again; if it keeps failing, check the Desktop client configuration, the enabled APIs and the test-user list.'
   const named = known ? undefined : boundedGoogleText(code)
   const said = boundedGoogleText(description)

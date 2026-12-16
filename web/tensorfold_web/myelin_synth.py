@@ -195,6 +195,9 @@ class SelfSynthesizer:
 
     def configure(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            endpoint = None                     # checked before anything changes: a refused patch applies nothing
+            if "endpoint_url" in patch and isinstance(patch["endpoint_url"], str):
+                endpoint = self.validate_endpoint(patch["endpoint_url"].strip())
             if "enabled" in patch and isinstance(patch["enabled"], bool):
                 self._cfg.enabled = patch["enabled"]
             if "target_kind" in patch and patch["target_kind"] in ("auto", "matmul", "open"):
@@ -203,8 +206,8 @@ class SelfSynthesizer:
                 self._cfg.target_id = patch["target_id"]
             if "cadence_s" in patch and isinstance(patch["cadence_s"], (int, float)):
                 self._cfg.cadence_s = max(2.0, min(120.0, float(patch["cadence_s"])))
-            if "endpoint_url" in patch and isinstance(patch["endpoint_url"], str):
-                self._cfg.endpoint_url = self.validate_endpoint(patch["endpoint_url"].strip())
+            if endpoint is not None:
+                self._cfg.endpoint_url = endpoint
             if "model_name" in patch and isinstance(patch["model_name"], str):
                 self._cfg.model_name = patch["model_name"].strip()
             if "api_key" in patch and isinstance(patch["api_key"], str):
@@ -385,7 +388,9 @@ class SelfSynthesizer:
         endpoint = self.validate_endpoint(cfg.endpoint_url)
         if endpoint:
             base = endpoint.rstrip("/")
-            url = base if base.endswith("/chat/completions") else f"{base}/v1/chat/completions"
+            # a server root, an OpenAI API base URL ending in /v1, or the full chat completions address
+            url = (base if base.endswith("/chat/completions") else
+                   f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions")
             headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
             model = cfg.model_name or "default"
         else:

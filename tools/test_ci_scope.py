@@ -1,4 +1,7 @@
 """Unit tests for tools/ci_scope.py path classification and fail-open behavior."""
+import os
+import subprocess
+import tempfile
 import unittest
 import ci_scope
 
@@ -109,6 +112,23 @@ class CiScopeTests(unittest.TestCase):
                 self.assertTrue(scopes["zig"])
                 self.assertTrue(scopes["pytest"])
                 self.assertTrue(scopes["bench"])
+
+    def test_changed_paths_keeps_the_old_path_of_a_moved_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            g = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(["git", "init", "-q", "-b", "main", d], check=True)
+            os.makedirs(os.path.join(d, "zig"))
+            with open(os.path.join(d, "zig", "helper.zig"), "w") as f:
+                f.write("pub fn helper() u32 {\n    return 7;\n}\n")
+            subprocess.run(g + ["add", "-A"], check=True)
+            subprocess.run(g + ["commit", "-qm", "base"], check=True)
+            subprocess.run(g + ["checkout", "-qb", "topic"], check=True)
+            os.makedirs(os.path.join(d, "docs"))
+            subprocess.run(g + ["mv", "zig/helper.zig", "docs/helper.zig"], check=True)
+            subprocess.run(g + ["commit", "-qm", "move"], check=True)
+            paths = ci_scope.changed_paths(d, "main")
+            self.assertEqual(paths, ["docs/helper.zig", "zig/helper.zig"])
+            self.assertTrue(ci_scope.classify(paths)["zig"])
 
 if __name__ == "__main__":
     unittest.main()

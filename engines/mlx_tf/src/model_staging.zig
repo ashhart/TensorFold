@@ -44,7 +44,12 @@ pub fn prefillWithEmbeddings(
     const req = if (chunk_size == 0) self.prefillChunkSize() else chunk_size;
     const cap = @min(req, self.max_rows);
     if (cap == 0) return error.BatchTooLarge;
-    const total_vis: usize = if (self.c.hidden_size > 0) vis_embs.len / self.c.hidden_size else 0;
+    if (self.c.hidden_size == 0 or vis_embs.len % self.c.hidden_size != 0) return error.InvalidEmbeddingShape;
+    const total_vis: usize = vis_embs.len / self.c.hidden_size;
+    // One placeholder per image row: prompt text that spells the placeholder would shift every row after it.
+    var placeholders: usize = 0;
+    for (prompt) |tid| placeholders += @intFromBool(tid == image_token_id);
+    if (placeholders != total_vis) return error.ImageTokenMismatch;
     if (total_vis > std.math.maxInt(i32)) return error.BufferAllocFailed;
     const vis_bytes = std.math.mul(usize, vis_embs.len, 2) catch return error.BufferAllocFailed;
 
@@ -86,4 +91,125 @@ pub fn prefillWithEmbeddings(
         offset += n;
     }
     return next_tok;
+}
+
+test "embedding prefill refuses a partial hidden row before allocation" {
+    const Buf = struct {
+        pub fn slice(_: @This(), comptime T: type, _: usize) []T {
+            return &.{};
+        }
+        pub fn view(_: @This(), _: usize) usize {
+            return 0;
+        }
+    };
+    const Ctx = struct {
+        allocs: usize = 0,
+        pub fn canReset(_: *const @This()) bool {
+            return true;
+        }
+        pub fn hasPendingWork(_: *const @This()) bool {
+            return false;
+        }
+        pub fn allocBuffer(s: *@This(), _: usize) error{UnexpectedAllocation}!Buf {
+            s.allocs += 1;
+            return error.UnexpectedAllocation;
+        }
+        pub fn freeBuffer(_: *@This(), _: Buf) void {}
+        pub fn commitResidency(_: *@This()) void {}
+    };
+    const Model = struct {
+        a: std.mem.Allocator = std.testing.allocator,
+        ctx: *Ctx,
+        c: struct { hidden_size: usize = 2 } = .{},
+        pos: u32 = 0,
+        max_context: usize = 8,
+        max_rows: u32 = 2,
+        reset_owed: bool = false,
+        retained_splice_buf: ?Buf = null,
+        splice_embs_ref: ?usize = null,
+        splice_idx_buf: Buf = .{},
+        pub fn prefillChunkSize(_: *const @This()) u32 {
+            return 2;
+        }
+        pub fn prefill(_: *@This(), _: []const u32, _: u32) !u32 {
+            return error.UnexpectedPrefill;
+        }
+        pub fn forwardCommitChain(_: *@This(), _: []const u32, _: bool, _: bool) !u32 {
+            return error.UnexpectedForward;
+        }
+    };
+    var ctx: Ctx = .{};
+    var m: Model = .{ .ctx = &ctx };
+    const vis = [_]u16{ 1, 2, 3 };
+    try std.testing.expectError(error.InvalidEmbeddingShape, prefillWithEmbeddings(&m, &.{999}, vis[0..3], 999, 1));
+    try std.testing.expectEqual(@as(usize, 0), ctx.allocs);
+    try std.testing.expectEqual(@as(u32, 0), m.pos);
+    try std.testing.expectError(error.UnexpectedAllocation, prefillWithEmbeddings(&m, &.{999}, vis[0..2], 999, 1));
+    try std.testing.expectEqual(@as(usize, 1), ctx.allocs);
+    m.c.hidden_size = 0;
+    try std.testing.expectError(error.InvalidEmbeddingShape, prefillWithEmbeddings(&m, &.{999}, vis[0..2], 999, 1));
+    try std.testing.expectEqual(@as(usize, 1), ctx.allocs);
+}
+
+test "staging: image placeholders must match the image embedding rows before any allocation" {
+    const Buf = struct {
+        bytes: []u8,
+        pub fn slice(self: @This(), comptime T: type, n: usize) []T {
+            return @alignCast(std.mem.bytesAsSlice(T, self.bytes[0 .. n * @sizeOf(T)]));
+        }
+        pub fn view(_: @This(), off: usize) usize {
+            return off;
+        }
+    };
+    const Ctx = struct {
+        a: std.mem.Allocator,
+        allocs: usize = 0,
+        pub fn canReset(_: *const @This()) bool {
+            return true;
+        }
+        pub fn hasPendingWork(_: *const @This()) bool {
+            return false;
+        }
+        pub fn allocBuffer(self: *@This(), n: usize) !Buf {
+            self.allocs += 1;
+            return .{ .bytes = try self.a.alloc(u8, n) };
+        }
+        pub fn freeBuffer(self: *@This(), b: Buf) void {
+            self.a.free(b.bytes);
+        }
+        pub fn commitResidency(_: *@This()) void {}
+    };
+    const Model = struct {
+        a: std.mem.Allocator,
+        ctx: *Ctx,
+        c: struct { hidden_size: usize = 2 } = .{},
+        pos: u32 = 0,
+        reset_owed: bool = false,
+        max_rows: u32 = 8,
+        max_context: u32 = 64,
+        splice_idx_buf: Buf,
+        splice_embs_ref: ?usize = null,
+        retained_splice_buf: ?Buf = null,
+        pub fn prefillChunkSize(self: *const @This()) u32 {
+            return self.max_rows;
+        }
+        pub fn prefill(_: *@This(), _: []const u32, _: u32) !u32 {
+            return 0;
+        }
+        pub fn forwardCommitChain(_: *@This(), _: []const u32, _: bool, _: bool) !u32 {
+            return 55;
+        }
+    };
+    const a = std.testing.allocator;
+    var idx: [32]u8 align(4) = undefined;
+    var ctx: Ctx = .{ .a = a };
+    var m: Model = .{ .a = a, .ctx = &ctx, .splice_idx_buf = .{ .bytes = &idx } };
+    const one_row = [_]u16{ 0x3C00, 0x4000 };
+    const two_rows = [_]u16{ 0x3C00, 0x4000, 0x4200, 0x4400 };
+    try std.testing.expectError(error.ImageTokenMismatch, prefillWithEmbeddings(&m, &.{ 1, 999, 999, 2 }, &one_row, 999, 8));
+    try std.testing.expectError(error.ImageTokenMismatch, prefillWithEmbeddings(&m, &.{ 1, 999, 2 }, &two_rows, 999, 8));
+    try std.testing.expectError(error.InvalidEmbeddingShape, prefillWithEmbeddings(&m, &.{ 1, 999, 2 }, two_rows[0..3], 999, 8));
+    try std.testing.expectEqual(@as(usize, 0), ctx.allocs);
+    try std.testing.expectEqual(@as(u32, 55), try prefillWithEmbeddings(&m, &.{ 1, 999, 999, 2 }, &two_rows, 999, 8));
+    try std.testing.expectEqual(@as(usize, 1), ctx.allocs);
 }

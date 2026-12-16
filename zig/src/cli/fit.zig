@@ -8,7 +8,7 @@ const fit_checkpoint = core.fit_checkpoint;
 
 pub const runtime = @import("fit_runtime.zig");
 
-pub const usage = "       tensorfold fit MODEL [--json] [--context N] [--parallel N|auto] [--prompt-cache-gib GIB] [--kv-cache bf16|fp8]\n";
+pub const usage = "       tensorfold fit MODEL [--json] [--context N] [--parallel N|auto|unlimited] [--prompt-cache-gib GIB] [--kv-cache bf16|fp8]\n";
 
 pub const Parsed = struct { model: []const u8, json: bool = false, flags: fit_request.Flags = .{} };
 
@@ -71,7 +71,7 @@ pub fn receipt(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: fit_req
 fn flagProblem(e: fit_request.FlagError) []const u8 {
     return switch (e) {
         error.BadContext => "--context takes a whole number of tokens; 0 asks for the trained window",
-        error.BadParallel => "--parallel takes auto or a whole number of streams from 1 to 4096",
+        error.BadParallel => "--parallel takes auto, unlimited, 0 or a whole number of streams from 1",
         error.BadCache => "--prompt-cache-gib takes a finite, non-negative number of GiB",
         error.BadPrecision => "--kv-cache takes bf16 or fp8",
     };
@@ -99,7 +99,7 @@ pub fn serveFlags(args: anytype) fit_request.Flags {
     return .{
         .context = args.context,
         .parallel = args.parallel,
-        .parallel_named = args.parallel_named or !std.ascii.eqlIgnoreCase(std.mem.trim(u8, args.parallel, " "), "auto"),
+        .parallel_named = args.parallel_named or if (core.parallel.parse(args.parallel)) |p| p.isFixed() else true,
         .prompt_cache_gib = args.prompt_cache_gib,
         .kv_cache = kvNamed(args.kv_cache),
         .residency_named = args.ssd_experts_gib != null or args.embedding_residency != null,

@@ -28,7 +28,9 @@ export function installDefaultTrustedTypesPolicy(scope: any = globalThis): boole
       const base = String(scope.location?.href ?? 'file:///')
       const url = new URL(value, base)
       const current = new URL(base)
-      if (url.protocol === 'blob:' || url.origin === current.origin || (url.protocol === 'file:' && current.protocol === 'file:')) return url.href
+      // Opaque origins (data:, javascript:, about: and file: itself) all read "null" and never match each other.
+      const sameOrigin = url.origin !== 'null' && url.origin === current.origin
+      if (url.protocol === 'blob:' || sameOrigin || (url.protocol === 'file:' && current.protocol === 'file:')) return url.href
       throw new TypeError('Cross-origin script URLs are not allowed.')
     },
   })

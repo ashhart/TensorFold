@@ -112,34 +112,36 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
     var rope_mscale_cfg: f64 = 0.0;
     var rope_mscale_all_dim: f64 = 0.0;
 
-    if (tc.get("rope_parameters")) |rp| {
-        if (rp == .object) {
-            const ro = rp.object;
-            if (ro.get("full_attention")) |fa| {
-                if (fa == .object) {
-                    if (!is_ergo) rope_theta = try optFiniteF64(fa.object, "rope_theta", rope_theta);
-                    global_partial_rotary = try optFiniteF64(fa.object, "partial_rotary_factor", global_partial_rotary);
-                    try parseRopeScaling(fa.object, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
-                }
+    const rp_obj: ?std.json.ObjectMap = if (tc.get("rope_parameters")) |rp| switch (rp) {
+        .object => |o| o,
+        .null => null,
+        else => return error.InvalidConfig,
+    } else null;
+    if (rp_obj) |ro| {
+        if (ro.get("full_attention")) |fa| {
+            if (fa == .object) {
+                if (!is_ergo) rope_theta = try optFiniteF64(fa.object, "rope_theta", rope_theta);
+                global_partial_rotary = try optFiniteF64(fa.object, "partial_rotary_factor", global_partial_rotary);
+                try parseRopeScaling(fa.object, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
             }
-            if (ro.get("sliding_attention")) |sa| {
-                if (sa == .object) {
-                    rope_local_theta = try optFiniteF64(sa.object, "rope_theta", rope_local_theta);
-                }
-            }
-            if (!is_ergo) rope_theta = try optFiniteF64(ro, "rope_theta", rope_theta);
-            partial_rotary = try optFiniteF64(ro, "partial_rotary_factor", partial_rotary);
-            try parseRopeScaling(ro, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
         }
+        if (ro.get("sliding_attention")) |sa| {
+            if (sa == .object) {
+                rope_local_theta = try optFiniteF64(sa.object, "rope_theta", rope_local_theta);
+            }
+        }
+        if (!is_ergo) rope_theta = try optFiniteF64(ro, "rope_theta", rope_theta);
+        partial_rotary = try optFiniteF64(ro, "partial_rotary_factor", partial_rotary);
+        try parseRopeScaling(ro, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
     } else {
         if (!is_ergo) rope_theta = try optFiniteF64(tc, "rope_theta", rope_theta);
         partial_rotary = try optFiniteF64(tc, "partial_rotary_factor", partial_rotary);
     }
-    if (tc.get("rope_scaling")) |rs| {
-        if (rs == .object) {
-            try parseRopeScaling(rs.object, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
-        }
-    }
+    if (tc.get("rope_scaling")) |rs| switch (rs) {
+        .object => |so| try parseRopeScaling(so, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim),
+        .null => {},
+        else => return error.InvalidConfig,
+    };
 
     const rms_eps: f32 = if (is_ergo)
         published.?.rms_eps
@@ -528,7 +530,9 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
         if (cfg.eos_count == 0) addEos(&cfg, 2);
     } else if (is_gemma) {
         if (cfg.eos_count == 0) addEos(&cfg, 1);
-        if (cfg.vocab_size > 106) addEos(&cfg, 106);
+        // <end_of_turn> is 107 in Gemma 2, where 106 is <start_of_turn>, and 106 from Gemma 3 on
+        const turn_end: u32 = if (is_gemma2) 107 else 106;
+        if (cfg.vocab_size > turn_end) addEos(&cfg, turn_end);
     } else if (is_deepseek_v2 or is_deepseek_v3) {
         if (cfg.eos_count == 0) addEos(&cfg, 1);
     } else if (is_glm) {
@@ -540,4 +544,30 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
 
     try values.validateParsedConfig(&cfg, partial_rotary);
     return cfg;
+}
+
+test "config_json: null rope_parameters falls back to top-level rope fields and rejects non-objects" {
+    const t = std.testing;
+    const a = t.allocator;
+    const null_rp = try parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_parameters":null,"rope_theta":10000.0,"partial_rotary_factor":0.5}
+    );
+    try t.expectEqual(@as(f64, 10_000.0), null_rp.rope_theta);
+    try t.expectEqual(@as(usize, 64), null_rp.rope_dims);
+
+    try t.expectError(error.InvalidConfig, parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_parameters":null,"rope_theta":-1}
+    ));
+    try t.expectError(error.InvalidConfig, parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_parameters":123}
+    ));
+    try t.expectError(error.InvalidConfig, parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_scaling":123}
+    ));
+
+    const obj_rp = try parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_parameters":{"rope_theta":20000.0,"partial_rotary_factor":0.5}}
+    );
+    try t.expectEqual(@as(f64, 20_000.0), obj_rp.rope_theta);
+    try t.expectEqual(@as(usize, 64), obj_rp.rope_dims);
 }

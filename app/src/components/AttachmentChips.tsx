@@ -87,6 +87,8 @@ export function AttachmentTextReview({ attachment, onAccept, onCancel }: { attac
     const previous = document.activeElement as HTMLElement | null
     dialog.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
     const key = (event: KeyboardEvent) => {
+      // Escape or Tab that an IME uses to cancel or move between candidates belongs to the transcript field.
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape' && !saving) { event.preventDefault(); event.stopPropagation(); cancelRef.current() }
       if (event.key !== 'Tab') return
       const buttons = Array.from(dialog.current?.querySelectorAll<HTMLElement>('textarea,button:not([disabled])') ?? [])

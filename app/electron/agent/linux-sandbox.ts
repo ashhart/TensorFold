@@ -53,9 +53,10 @@ function resolveRoots(requested: Array<string | null | undefined>): ResolvedRoot
     try {
       resolved = realpathSync(path.resolve(item))
     } catch { continue }
-    if (seen.has(resolved)) continue
-    seen.add(resolved)
-    out.push({ requested: path.resolve(item), resolved })
+    const name = path.resolve(item)
+    if (seen.has(name)) continue
+    seen.add(name)
+    out.push({ requested: name, resolved })
   }
   return out.sort((a, b) => a.resolved.length - b.resolved.length || a.resolved.localeCompare(b.resolved))
 }

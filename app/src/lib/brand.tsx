@@ -89,6 +89,8 @@ export function providerBrand(provider: Partial<Provider>): BrandId {
   const name = `${provider.name ?? ''} ${provider.baseUrl ?? ''} ${provider.source ?? ''}`.toLowerCase()
   if (provider.transport === 'codex-cli' || /\bcodex\b/.test(name)) return 'codex'
   if (provider.transport === 'claude-cli' || /\bclaude\b/.test(name)) return 'claude'
+  // The OpenCode server preset is named "OpenCode" with an empty base URL, so only its transport identifies it.
+  if (provider.transport === 'opencode' || /\bopencode\b/.test(name)) return 'opencode'
   if (/anthropic/.test(name)) return 'anthropic'
   if (provider.source === 'openrouter' || /openrouter/.test(name)) return 'openrouter'
   if (provider.source === 'ai-gateway' || /ai-gateway\.vercel\.sh|ai gateway|vercel gateway/.test(name)) return 'gateway'

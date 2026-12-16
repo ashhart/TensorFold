@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import math
 import time
+from decimal import Decimal
 from pathlib import Path
 
 from . import bench
@@ -83,7 +84,7 @@ def _money(x: float | None, cur: str) -> str:
     if x is None:
         return "—"
     sym = {"EUR": "€", "USD": "$", "GBP": "£"}.get(cur)
-    v = f"{x:.2g}" if x < 1 else f"{x:,.2f}"
+    v = format(Decimal(f"{x:.2g}"), "f") if x < 1 else f"{x:,.2f}"     # 0.000063, never 6.3e-05
     return f"{v} {sym}" if sym == "€" else f"{sym}{v}" if sym else f"{v} {cur}"
 
 def _gb(b: float | None) -> str:
@@ -187,7 +188,8 @@ def findings(run: dict) -> list[str]:
             out.append(f"{ov['unscored']} items got no answer (the request failed): not graded, and not in the share "
                        "right.")
         parts = [f"{names.get(k, k)} {v['passed']}/{v['items']}" for k, v in q["categories"].items()]
-        out.append("By category: " + ", ".join(parts) + ".")
+        if parts:                                  # none when every request failed: nothing was graded
+            out.append("By category: " + ", ".join(parts) + ".")
         cut = sum(1 for r in run.get("results") or [] if "passed" in r and r["passed"] is False
                   and str(r.get("read", "")).startswith("cut at"))
         if cut:
@@ -326,8 +328,10 @@ def share_text(run: dict) -> str:
                      f"{tl.get('max_points')} points over {tl.get('scenarios')} scenarios")
     elif run.get("mode") == "quality" and (run.get("summary") or {}).get("quality"):
         q = run["summary"]["quality"]
-        lines.append(f"{q['overall']['passed']}/{q['overall']['items']} right · " + " · ".join(
-            f"{(run.get('suite_names') or {}).get(k, k)} {v['passed']}/{v['items']}" for k, v in q["categories"].items()))
+        cats = " · ".join(f"{(run.get('suite_names') or {}).get(k, k)} {v['passed']}/{v['items']}"
+                          for k, v in q["categories"].items())
+        lines.append(f"{q['overall']['passed']}/{q['overall']['items']} right · {cats}" if q["overall"]["items"] else
+                     f"no item graded: {q['overall'].get('unscored') or 0} got no answer (the request failed)")
     elif run.get("mode") == "load" and (run.get("summary") or {}).get("load"):
         lv = run["summary"]["load"]
         best = max(lv, key=lambda x: x.get("total_tps") or 0)

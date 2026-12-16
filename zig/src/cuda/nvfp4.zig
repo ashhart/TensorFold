@@ -8,6 +8,7 @@ const kernels = @import("kernels.zig");
 const abi = @import("abi.zig");
 const qmmf = @import("qmmf.zig");
 const sys = @import("sys");
+pub const thor = @import("nvfp4_thor.zig");
 
 const Driver = driver.Driver;
 const Module = module.Module;

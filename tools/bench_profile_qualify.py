@@ -36,9 +36,12 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
+import os
 from pathlib import Path
-import re
 import sys
+import tempfile
+import urllib.parse
 
 if sys.version_info < (3, 11):
     sys.exit(f"Python 3.11+ is required (this is {sys.version.split()[0]}); "
@@ -53,9 +56,90 @@ import conformance  # noqa: E402
 from bench_profile_guards import BACKENDS, REQUIRED_LEVELS, Verdict, failure_pairs  # noqa: E402
 from bench_profile_verify import verify_bundle  # noqa: E402
 
-URL = re.compile(r"^https?://[^\s/]+")
+_MAX_JSON_DEPTH = 128
 PAIRS = ("stable_conformance", "candidate_conformance", "stable_concurrent", "candidate_concurrent",
          "stable_solo", "candidate_solo", "stable_resumed", "candidate_resumed")
+
+
+def _check_json_depth(text: str, limit: int = _MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > limit:
+                raise ValueError("JSON nesting depth exceeded")
+        elif ch in "}]":
+            depth -= 1
+
+
+def _finite_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON float")
+    return value
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _loads_json(text: str):
+    _check_json_depth(text)
+    return json.loads(text, parse_float=_finite_float, parse_constant=_reject_constant)
+
+
+def _same_json(left, right) -> bool:
+    stack = [(left, right)]
+    while stack:
+        a, b = stack.pop()
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, dict):
+            if a.keys() != b.keys():
+                return False
+            for key in a:
+                stack.append((a[key], b[key]))
+        elif isinstance(a, list):
+            if len(a) != len(b):
+                return False
+            stack.extend(zip(a, b))
+        elif a != b:
+            return False
+    return True
+
+
+def _normalize_http_url(url: str):
+    if not isinstance(url, str) or not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        return None
+    if not host:
+        return None
+    if port is not None and not 1 <= port <= 65535:
+        return None
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host.lower(), effective_port, parsed.path.rstrip("/"))
 
 
 def file_digest(path: Path) -> dict:
@@ -70,11 +154,15 @@ def file_digest(path: Path) -> dict:
 def load_receipt(path, check: str, name: str, verdict: Verdict):
     """One receipt file's JSON, or None after recording why it cannot be read."""
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        data = _loads_json(Path(path).read_text(encoding="utf-8"))
     except OSError as exc:
         verdict.fail(check, f"{name}: cannot read the receipt ({exc.strerror or type(exc).__name__})")
     except ValueError as exc:
         verdict.fail(check, f"{name}: the receipt is not valid JSON ({str(exc)[:80]})")
+    else:
+        if data is None:
+            verdict.fail(check, f"{name}: the receipt is JSON null")
+        return data
     return None
 
 
@@ -88,8 +176,20 @@ def report(verdict: dict, output) -> int:
     for note in verdict["unmeasured"]:
         print(f"unmeasured: {note}")
     if output:
-        text = json.dumps(verdict, indent=1, sort_keys=True, allow_nan=False)
-        Path(output).write_text(text + "\n", encoding="utf-8")
+        text = json.dumps(verdict, indent=1, sort_keys=True, allow_nan=False) + "\n"
+        out = Path(output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=out.parent, prefix=".qualify-",
+                                             suffix=".tmp", delete=False) as handle:
+                tmp_path = Path(handle.name)
+                handle.write(text)
+            os.replace(tmp_path, out)
+        except BaseException:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            raise
     return 0 if verdict["passed"] else 1
 
 
@@ -101,6 +201,11 @@ def meta_of(args) -> dict:
 
 def same_file(one, other) -> bool:
     """Whether two receipt arguments resolve to the same file, so one arm would be compared with itself."""
+    try:
+        if os.path.samefile(one, other):
+            return True
+    except (OSError, TypeError, ValueError):
+        pass
     try:
         return Path(one).resolve() == Path(other).resolve()
     except (OSError, RuntimeError, ValueError):
@@ -132,6 +237,8 @@ def produce(label: str, log_path: Path, call) -> str | None:
         with open(log_path, "w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
             call()
     except SystemExit as exc:
+        if exc.code in (None, 0):
+            return None
         return f"{label}: the producer exited with {exc.code}"
     except Exception as exc:  # noqa: BLE001 - a crashed producer is evidence, not a crash
         return f"{label}: the producer raised {type(exc).__name__}"
@@ -161,10 +268,11 @@ def endpoint_problems(args) -> tuple[list, set]:
             problems.append(f"--{name}-url is empty")
             broken.add(arm)
             continue
-        if URL.match(url) is None:
+        key = _normalize_http_url(url)
+        if key is None:
             problems.append(f"--{name}-url is not an http(s) URL")
             broken.add(arm)
-        key = url.rstrip("/")
+            continue
         if key in seen:
             problems.append(f"--{name}-url is the same endpoint as --{seen[key]}-url, so the arms would "
                             "measure one server")
@@ -176,9 +284,11 @@ def endpoint_problems(args) -> tuple[list, set]:
 def run(args) -> int:
     """Drive conformance.py and bench_concurrent.py on both arms, then verify what they wrote."""
     try:
-        profile = json.loads(Path(args.profile_json).read_text(encoding="utf-8"))
+        profile_bytes = Path(args.profile_json).read_bytes()
     except OSError as exc:
         raise SystemExit(f"cannot read --profile-json ({exc.strerror or type(exc).__name__})") from None
+    try:
+        profile = _loads_json(profile_bytes.decode("utf-8"))
     except ValueError as exc:
         raise SystemExit(f"--profile-json is not valid JSON ({str(exc)[:80]})") from None
     if not isinstance(profile, dict) or not isinstance(profile.get("name"), str) or not profile["name"].strip():
@@ -187,29 +297,49 @@ def run(args) -> int:
     out.mkdir(parents=True, exist_ok=True)
     problems, broken = endpoint_problems(args)
     model = args.model or profile["name"]
-    for arm, base, fresh in (("stable", args.stable_url, args.stable_fresh_url),
-                             ("candidate", args.candidate_url, args.candidate_fresh_url)):
-        if arm in broken:
-            continue  # a broken endpoint would only write a misleading receipt
-        conformance_path = out / f"{arm}-conformance.json"
-        problems.append(produce(f"{arm} conformance.py", out / f"{arm}-conformance.log",
-                                lambda b=base, f=fresh, p=conformance_path: conformance.main(
-                                    [str(args.profile_json), "--url", b, "--fresh-url", f, "--output", str(p),
-                                     "--gates", "drafted,repeat,concurrent,resumed",
-                                     *(["--stream"] if args.stream else [])])))
-        argv = [f"{arm} bench_concurrent.py", base, model, "--levels", ",".join(map(str, REQUIRED_LEVELS)),
-                "--tokens", str(args.tokens), "--reps", str(args.reps), "--temperatures", "0", "--alone",
-                "--serial", "--output", str(out / f"{arm}-concurrent.json")]
-        problems.append(produce(f"{arm} bench_concurrent.py", out / f"{arm}-concurrent.log",
-                                lambda a=argv: driven(a, bench_concurrent.main)))
+    snap_path = None
+    try:
+        with tempfile.NamedTemporaryFile("wb", dir=out, prefix=".profile-", suffix=".json", delete=False) as handle:
+            snap_path = Path(handle.name)
+            handle.write(profile_bytes)
+        try:
+            snap_path.chmod(0o400)
+        except OSError:
+            pass
+        for arm, base, fresh in (("stable", args.stable_url, args.stable_fresh_url),
+                                 ("candidate", args.candidate_url, args.candidate_fresh_url)):
+            if arm in broken:
+                continue  # a broken endpoint would only write a misleading receipt
+            conformance_path = out / f"{arm}-conformance.json"
+            problems.append(produce(f"{arm} conformance.py", out / f"{arm}-conformance.log",
+                                    lambda b=base, f=fresh, p=conformance_path, s=str(snap_path): conformance.main(
+                                        [s, "--url", b, "--fresh-url", f, "--output", str(p),
+                                         "--gates", "drafted,repeat,concurrent,resumed",
+                                         *(["--stream"] if args.stream else [])])))
+            argv = [f"{arm} bench_concurrent.py", base, model, "--levels", ",".join(map(str, REQUIRED_LEVELS)),
+                    "--tokens", str(args.tokens), "--reps", str(args.reps), "--temperatures", "0", "--alone",
+                    "--serial", "--output", str(out / f"{arm}-concurrent.json")]
+            problems.append(produce(f"{arm} bench_concurrent.py", out / f"{arm}-concurrent.log",
+                                    lambda a=argv: driven(a, bench_concurrent.main)))
+    finally:
+        if snap_path is not None:
+            try:
+                snap_path.chmod(0o600)
+            except OSError:
+                pass
+            snap_path.unlink(missing_ok=True)
     verdict = Verdict()
     for message in (message for message in problems if message):
         verdict.fail("producer", message)
     receipts = {f"{arm}_{kind}": load_receipt(out / f"{arm}-{kind}.json", kind, f"{arm}-{kind}", verdict)
                 for arm in ("stable", "candidate") for kind in ("conformance", "concurrent")}
+    for arm in ("stable", "candidate"):
+        rec = receipts.get(f"{arm}_conformance")
+        if isinstance(rec, dict) and not _same_json(rec.get("profile"), profile):
+            verdict.fail("conformance", f"{arm}-conformance: receipt profile differs from captured --profile-json")
     bundle = verify_bundle(meta_of(args), receipts, failure_pairs(verdict))
     bundle["receipts"] = {name: file_digest(out / f"{name.replace('_', '-')}.json") for name in receipts}
-    bundle["profile_sha256"] = hashlib.sha256(Path(args.profile_json).read_bytes()).hexdigest()
+    bundle["profile_sha256"] = hashlib.sha256(profile_bytes).hexdigest()
     return report(bundle, out / "qualification.json")
 
 

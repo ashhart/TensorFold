@@ -3,7 +3,15 @@ import type { Automation } from '../../agent/types'
 import { store } from '../state'
 import { nextDailyAutomationRun, normalizeAutomationTimeZone } from '../../../shared/automation-time'
 
+// An explicit account, null included, is kept; an omitted one inherits the active account only for the active provider.
+function automationAccountId(p: Partial<Automation>, providerId: string | null): string | null {
+  if (p.providerAccountId !== undefined) return p.providerAccountId
+  const activeProviderId = store.settings?.activeProviderId ?? null
+  return providerId === activeProviderId ? (store.settings?.activeProviderAccountId ?? null) : null
+}
+
 export function mkAutomation(p: Partial<Automation>): Automation {
+  const providerId = p.providerId ?? store.settings?.activeProviderId ?? null
   return {
     id: randomUUID(),
     name: p.name || 'Untitled automation',
@@ -13,8 +21,8 @@ export function mkAutomation(p: Partial<Automation>): Automation {
     atHour: p.atHour ?? 9,
     atMinute: p.atMinute ?? 0,
     ...(p.timeZone !== undefined ? { timeZone: normalizeAutomationTimeZone(p.timeZone) } : {}),
-    providerId: p.providerId ?? store.settings?.activeProviderId ?? null,
-    providerAccountId: p.providerAccountId ?? store.settings?.activeProviderAccountId ?? null,
+    providerId,
+    providerAccountId: automationAccountId(p, providerId),
     model: p.model ?? store.settings?.activeModel ?? null,
     mode: p.mode || 'chat',
     cwd: p.cwd ?? store.settings?.defaultCwd ?? null,

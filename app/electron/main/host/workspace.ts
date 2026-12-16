@@ -35,6 +35,8 @@ export function validateRelativeGitPaths(paths: string[]): string[] {
   const clean = (paths ?? []).map((p) => String(p || '').trim()).filter(Boolean)
   for (const p of clean) {
     if (path.isAbsolute(p) || p.split(/[\\/]+/).includes('..')) throw new Error(`Path "${p}" escapes the workspace.`)
+    // Git reads a leading colon as pathspec magic, and ":/" or ":(top)" selects the whole repository.
+    if (p.startsWith(':')) throw new Error(`Path "${p}" is Git pathspec magic, not a workspace path.`)
   }
   return clean
 }

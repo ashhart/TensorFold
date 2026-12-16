@@ -93,12 +93,26 @@ def code_sha256(pckg: dict[str, Any]) -> str:
     return hashlib.sha256(str((pckg.get("payload") or {}).get("source") or "").encode("utf-8")).hexdigest()
 
 
+def proof_gain(g: dict[str, Any]) -> float | None:
+    """A genome's proof gain as a finite number, 0 when it names none; None for null, text, a bool, inf or NaN."""
+    v = (g.get("proof") or {}).get("gain_pct", 0.0)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
+
+
 def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> tuple[bool, str]:
     """A genome may be stored or installed only if every check passes; the reason names the first that fails."""
     if not isinstance(pckg, dict) or pckg.get("schema") != SCHEMA:
         return False, f"unsupported schema: {pckg.get('schema') if isinstance(pckg, dict) else None}"
     if not _GENOME_ID.match(str(pckg.get("genome_id") or "")):
         return False, "invalid genome_id"
+    if any(not isinstance(pckg.get(k) or {}, dict) for k in ("hardware", "target", "payload", "proof")):
+        return False, "hardware, target, payload and proof must be objects"      # read with .get() below
     src = str((pckg.get("payload") or {}).get("source") or "")
     if not src or len(src.encode("utf-8")) > MAX_SOURCE_BYTES:
         return False, "missing or oversized kernel source"
@@ -106,6 +120,8 @@ def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> t
         return False, "code_sha256 mismatch (payload tampered)"
     if (pckg.get("proof") or {}).get("bit_exact") is not True:
         return False, "only genomes whose output bytes matched their baseline are accepted"
+    if proof_gain(pckg) is None:                          # sorted by it: one such genome failed every Hive listing
+        return False, "proof.gain_pct must be a finite number"
     if not hardware_named(pckg):
         return False, "hardware.chip_norm and hardware.backend are required: a genome is for one chip and one backend"
     pub = str(pckg.get("publisher_pubkey") or "").lower()
@@ -276,7 +292,7 @@ class MyelinHive:
         if backend:
             bn = normalize_backend(backend)
             items = [g for g in items if normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) == bn]
-        items.sort(key=lambda g: float((g.get("proof") or {}).get("gain_pct", 0.0)), reverse=True)
+        items.sort(key=lambda g: proof_gain(g) or 0.0, reverse=True)
         return items
 
     def status(self, live_status: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -288,7 +304,7 @@ class MyelinHive:
                               timeout=3.0, trust_env=False)
                 if r.status_code == 200:
                     live_status = r.json()
-            except httpx.HTTPError:
+            except (httpx.HTTPError, ValueError):         # an engine down, or a status that is not JSON
                 live_status = None
         peers = self._peers_fn()
         own = self._own_key(create=False)
@@ -300,7 +316,7 @@ class MyelinHive:
         summary_list: list[dict[str, Any]] = []
         matched_count = 0
         for g in items:
-            m = target_matches_live(g, live_status) if live_status else None
+            m = target_matches_live(g, live_status) if isinstance(live_status, dict) and live_status else None
             if m:
                 matched_count += 1
             meta = g.get("hive") or {}
@@ -319,7 +335,7 @@ class MyelinHive:
                 "matches_live": m is not None,
                 "live_target": {"kind": m[0], "id": m[1]} if m else None,
             })
-        summary_list.sort(key=lambda x: (x["matches_live"], float((x.get("proof") or {}).get("gain_pct", 0.0))), reverse=True)
+        summary_list.sort(key=lambda x: (x["matches_live"], proof_gain(x) or 0.0), reverse=True)
         return {
             "enabled": True,
             "publisher_pubkey": own[1] if own else "",
@@ -371,11 +387,16 @@ class MyelinHive:
             return {"ok": False, "error": OFF}
         q = f"open_id={open_id}" if open_id > 0 else f"id={shape_id}"
         root = self._engine_root().rstrip("/")
-        with httpx.Client(trust_env=False) as client:
-            r = client.get(f"{root}/v1/myelin/export-pckg?{q}", headers=self._engine_headers(), timeout=10.0)
-            if r.status_code != 200:
-                return {"ok": False, "error": f"engine export failed (HTTP {r.status_code})"}
-            pckg = r.json()
+        try:
+            with httpx.Client(trust_env=False) as client:
+                r = client.get(f"{root}/v1/myelin/export-pckg?{q}", headers=self._engine_headers(), timeout=10.0)
+                if r.status_code != 200:
+                    return {"ok": False, "error": f"engine export failed (HTTP {r.status_code})"}
+                pckg = r.json()
+        except (httpx.HTTPError, ValueError):             # an engine down, or an export that is not JSON
+            pckg = None
+        if not isinstance(pckg, dict):
+            return {"ok": False, "error": "engine unavailable"}
         if (pckg.get("proof") or {}).get("bit_exact") is not True:
             return {"ok": False, "error": "refused: only kernels whose output bytes matched their baseline publish"}
         pckg = self.sign_pckg(pckg)
@@ -390,11 +411,14 @@ class MyelinHive:
         if not self.enabled():
             return {"ok": False, "error": OFF}
         root = self._engine_root().rstrip("/")
-        with httpx.Client(trust_env=False) as client:
-            sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
-            if sr.status_code != 200:
-                return {"ok": False, "error": "engine status unavailable"}
-            st = sr.json()
+        try:
+            with httpx.Client(trust_env=False) as client:
+                sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
+                st = sr.json() if sr.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):             # an engine down, or a status that is not JSON
+            st = None
+        if not isinstance(st, dict):
+            return {"ok": False, "error": "engine status unavailable"}
         published: list[str] = []
         for s in st.get("shapes") or []:
             if (int(s.get("promotions", 0)) > 0 or s.get("custom")) and s.get("bit_exact"):
@@ -422,10 +446,13 @@ class MyelinHive:
 
         root = self._engine_root().rstrip("/")
         with httpx.Client(trust_env=False) as client:
-            sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
-            if sr.status_code != 200:
+            try:
+                sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
+                live = sr.json() if sr.status_code == 200 else None
+            except (httpx.HTTPError, ValueError):         # an engine down, or a status that is not JSON
+                live = None
+            if not isinstance(live, dict):
                 return {"ok": False, "error": "engine unavailable"}
-            live = sr.json()
             matched = target_matches_live(pckg, live)
             if not matched:
                 return {"ok": False, "error": "the genome's chip or geometry matches no active path on this engine"}
@@ -445,10 +472,16 @@ class MyelinHive:
                 inst_body["sg_m"] = int(pay.get("sg_m", 1) or 1)
                 inst_body["compact_m1"] = bool(pay.get("compact_m1", False))
                 inst_body["inline_sums"] = bool(pay.get("inline_sums", False))
-            ir = client.post(f"{root}/v1/myelin/install", json=inst_body, headers=self._engine_headers(), timeout=30.0)
+            try:
+                ir = client.post(f"{root}/v1/myelin/install", json=inst_body, headers=self._engine_headers(),
+                                 timeout=30.0)
+                res = ir.json() if ir.status_code == 200 else None
+            except (httpx.HTTPError, ValueError):         # an engine gone mid-install, or an answer not JSON
+                return {"ok": False, "error": "the engine did not answer the install"}
             if ir.status_code != 200:
                 return {"ok": False, "error": f"the engine refused the install (HTTP {ir.status_code})"}
-            res = ir.json()
+            if not isinstance(res, dict):
+                return {"ok": False, "error": "the engine did not answer the install"}
 
         rec = {
             "ts": int(time.time() * 1000),
@@ -526,7 +559,7 @@ class MyelinHive:
                             imported += 1
                         elif not ok:
                             rejected += 1
-                except httpx.HTTPError:
+                except (httpx.HTTPError, ValueError):     # a source down, or one answering a page that is not JSON
                     continue
         return {"ok": True, "sources_checked": sources_checked, "imported": imported, "rejected_tampered": rejected}
 

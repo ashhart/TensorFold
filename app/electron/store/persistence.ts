@@ -170,11 +170,14 @@ export async function loadSettings(): Promise<Settings> {
   })
   const { settings: normalized, changed: normalizedCliModels } = normalizeCliSubscriptionModels(revealed)
   const seeded = dropUnusedSeededCliAccounts(normalized.providers)
+  // Only the active provider's own removal resets its selected account; another provider can reuse a seeded id.
+  const activeAccounts = seeded.providers.find((p) => p.id === normalized.activeProviderId)?.accounts ?? []
+  const activeAccountId = normalized.activeProviderAccountId
   const withAccounts = seeded.removedIds.length
     ? {
         ...normalized,
         providers: seeded.providers,
-        activeProviderAccountId: seeded.removedIds.includes(normalized.activeProviderAccountId ?? '') ? null : normalized.activeProviderAccountId,
+        activeProviderAccountId: seeded.removedIds.includes(activeAccountId ?? '') && !activeAccounts.some((a) => a.id === activeAccountId) ? null : activeAccountId,
       }
     : normalized
   const { settings: result, changed: rebranded } = migrateThemePreset(withAccounts)

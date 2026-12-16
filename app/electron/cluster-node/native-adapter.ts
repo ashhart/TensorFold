@@ -129,12 +129,13 @@ export class NodeEngineAdapter implements EngineAdapter {
     await privateDirectory(this.options.config.dataDir)
     const keyFile = path.join(this.options.config.dataDir, `.engine-${randomUUID()}.token`), key = randomBytes(32).toString('hex')
     const handle = await fs.open(keyFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
-    try { await handle.writeFile(key + '\n'); await handle.sync() } finally { await handle.close() }
+    try { try { await handle.writeFile(key + '\n'); await handle.sync() } finally { await handle.close() } } catch (error) { await fs.unlink(keyFile).catch(() => {}); throw error }
     let port: number
     try { port = await freeLoopbackPort(); await progress('Load admission rechecked; starting one owned native process on loopback.'); if (signal.aborted) throw new Error('Native load cancelled before process startup.') } catch (error) { await fs.unlink(keyFile).catch(() => {}); throw error }
     const args = ['serve', cached.directory, '--host', '127.0.0.1', '--port', String(port), '--name', input.deploymentId, '--api-key-file', keyFile, '--context', String(input.generation.contextTokens), '--max-tokens', String(input.generation.maxOutputTokens), '--temperature', String(input.generation.temperature), '--parallel', '1', '--prompt-cache-gib', '0', '--no-thinking', '--no-update-check', '--dashboard']
     const createSession = this.options.sessionFactory ?? ((...args: ConstructorParameters<typeof NativeSession>) => new NativeSession(...args))
-    const session = createSession(this.options.config.enginePath, args, this.env(), input.deploymentId, key, keyFile, port)
+    let session: OwnedNativeSession
+    try { session = createSession(this.options.config.enginePath, args, this.env(), input.deploymentId, key, keyFile, port) } catch (error) { await fs.unlink(keyFile).catch(() => {}); throw error }
     try { await session.ready(signal); await progress('The owned native model reports authenticated readiness; a canary is still required.'); return session }
     catch (error) { await session.stop(); throw error }
   }

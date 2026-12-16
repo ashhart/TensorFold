@@ -45,7 +45,7 @@ pub fn gpuLimitFor(memory: u64, wired_limit_mb: u64) u64 {
     return if (wired_limit_mb == 0) defaultGpuLimit(memory) else wired_limit_mb << 20;
 }
 
-/// Published memory bandwidth in GB/s; the first row whose name the chip contains wins, so variants precede base chips.
+/// Published bandwidth in GB/s; the first row the chip names in whole words wins, so variants precede base chips.
 const bandwidth_gbs = [_]struct { []const u8, u64 }{
     .{ "M5 Ultra", 1200 },     .{ "M3 Ultra", 819 },  .{ "M2 Ultra", 800 },  .{ "M1 Ultra", 800 },
     .{ "M5 Max", 614 },        .{ "M4 Max", 546 },    .{ "M3 Max", 400 },    .{ "M2 Max", 400 },
@@ -65,9 +65,20 @@ pub fn bandwidthOf(chip_name: []const u8) u64 {
 
 /// As bandwidthOf, with the GPU core count picking a Max chip's configuration when it is known.
 pub fn bandwidthFor(chip_name: []const u8, gpu_cores: u32) u64 {
-    for (smaller_max) |row| if (gpu_cores == row[1] and std.mem.indexOf(u8, chip_name, row[0]) != null) return row[2] * 1_000_000_000;
-    for (bandwidth_gbs) |row| if (std.mem.indexOf(u8, chip_name, row[0]) != null) return row[1] * 1_000_000_000;
+    for (smaller_max) |row| if (gpu_cores == row[1] and named(chip_name, row[0])) return row[2] * 1_000_000_000;
+    for (bandwidth_gbs) |row| if (named(chip_name, row[0])) return row[1] * 1_000_000_000;
     return 0;
+}
+
+/// Whether `name` stands in `chip` as whole words: HBM3 or SXM4 in a datacenter GPU's name is no M3 or M4.
+fn named(chip: []const u8, name: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, chip, from, name)) |at| : (from = at + 1) {
+        const end = at + name.len;
+        const open = at == 0 or !std.ascii.isAlphanumeric(chip[at - 1]);
+        if (open and (end == chip.len or !std.ascii.isAlphanumeric(chip[end]))) return true;
+    }
+    return false;
 }
 
 /// This machine: sysctl and ioreg on a Mac, nvidia-smi elsewhere; a field it cannot read stays 0.
@@ -147,6 +158,18 @@ test "bandwidth by chip name, with the smaller Max configurations and unknown ch
     try std.testing.expectEqual(@as(u64, 153_000_000_000), bandwidthOf("Apple M5"));
     try std.testing.expectEqual(@as(u64, 273_000_000_000), bandwidthOf("NVIDIA GB10"));
     try std.testing.expectEqual(@as(u64, 0), bandwidthOf("Apple M9"));
+}
+
+test "datacenter GPU names holding an Apple chip's letters stay unknown, not that chip's bandwidth" {
+    const datacenter = [_][]const u8{ "NVIDIA H100 80GB HBM3", "NVIDIA A100-SXM4-80GB", "Tesla V100-SXM2-32GB", "Tesla M40 24GB" };
+    for (datacenter) |name| try std.testing.expectEqual(@as(u64, 0), bandwidthOf(name));
+    try std.testing.expectEqual(@as(u64, 100_000_000_000), bandwidthOf("Apple M3"));
+    try std.testing.expectEqual(@as(u64, 300_000_000_000), bandwidthFor("Apple M3 Max", 30));
+    try std.testing.expectEqual(@as(u64, 1792_000_000_000), bandwidthOf("NVIDIA RTX PRO 6000 Blackwell Workstation Edition"));
+    var h100: Machine = .{ .memory = 2048 * gib };
+    applyNvidia(&h100, "NVIDIA H100 80GB HBM3, 81559\n");
+    try std.testing.expect(h100.backend == .cuda and !h100.unified and h100.gpu_limit == 81559 << 20);
+    try std.testing.expectEqual(@as(u64, 0), h100.bandwidth);
 }
 
 test "nvidia-smi rows: a card's own memory, a GB10's share of RAM, and the GPU count" {

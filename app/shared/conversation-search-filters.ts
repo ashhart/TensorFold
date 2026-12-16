@@ -65,6 +65,7 @@ export function conversationSearchDateBound(day: string, end = false): number | 
   const value = new Date(0)
   value.setHours(0, 0, 0, 0); value.setFullYear(year, month - 1, date)
   if (value.getFullYear() !== year || value.getMonth() !== month - 1 || value.getDate() !== date || year < 1970) throw new Error('Choose a valid calendar date.')
-  if (end) value.setDate(value.getDate() + 1)
+  // A day that begins at 01:00 after a midnight DST gap must still end at the next local midnight.
+  if (end) { value.setDate(value.getDate() + 1); value.setHours(0, 0, 0, 0) }
   return value.getTime()
 }

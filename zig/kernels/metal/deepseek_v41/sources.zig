@@ -23,6 +23,8 @@ pub const experts_kimi = @embedFile("experts_kimi.metal");
 pub const experts = @embedFile("experts.metal");
 /// DeepSeek V4.1's routed experts over EXL3 trellises: the slots' dots and the gate/up epilogue (after core EXL3).
 pub const experts_exl3 = @embedFile("experts_exl3.metal");
+/// DeepSeek V4.1's opt-in register-lean EXL3 slots (TF_DSV41_EXL3_REGLEAN), appended after experts_exl3.
+pub const experts_exl3_lean = @embedFile("experts_exl3_lean.metal");
 pub const xmma = @embedFile("experts_mma.metal");
 /// DeepSeek V4.1's prompt experts on M5 tensor units, appended to xmma: exact groups there, the rest by decode fmas.
 pub const xunits = @embedFile("experts_units.metal");
@@ -62,5 +64,6 @@ pub const markov = @embedFile("markov.metal") ++ "\n" ++ @embedFile("markov_topk
 pub const keyed = @embedFile("keyed.metal");
 /// DeepSeek V4.1's vision tower: epilogues, RoPE, attention, SwiGLU, the aligner's unshuffle and the stream merge.
 pub const vision = @embedFile("vision.metal");
-/// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569).
-pub const pocket = @embedFile("pocket.metal");
+/// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569), named over core/pocket.metal.
+pub const pocket = "#define TF_POCKET_IN tf_dsv41_pocket_in\n#define TF_POCKET_OUT tf_dsv41_pocket_out\n" ++
+    @embedFile("../core/pocket.metal");

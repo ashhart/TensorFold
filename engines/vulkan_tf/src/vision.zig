@@ -38,6 +38,7 @@ pub inline fn bf16ToF32(b: u16) f32 {
 
 pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
+    if ((u & 0x7fffffff) > 0x7f800000) return @intCast((u >> 16) | 0x0040);
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
 }
@@ -580,4 +581,10 @@ test "vision spirv kernels validate and qwen 2d pos/rope tables" {
     computeQwenRopeTables(vc, cos_t, sin_t, 2, 2);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), cos_t[0], 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), sin_t[0], 1e-6);
+}
+
+test "vision BF16 preserves NaNs and RNE bits" {
+    const bits = [_]u32{ 0x7f800001, 0xff800001, 0x7fffffff, 0xffffffff, 0x7fc01234, 0xffc01234, 0, 0x80000000, 0x7f800000, 0xff800000, 0x3f808000, 0x3f818000 };
+    const want = [_]u16{ 0x7fc0, 0xffc0, 0x7fff, 0xffff, 0x7fc0, 0xffc0, 0, 0x8000, 0x7f80, 0xff80, 0x3f80, 0x3f82 };
+    for (bits, want) |b, w| try std.testing.expectEqual(w, f32ToBf16(@bitCast(b)));
 }

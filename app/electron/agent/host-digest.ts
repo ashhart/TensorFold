@@ -57,8 +57,9 @@ export function buildHostDigest(input: HostDigestInput): string {
     const at = ts(j.finishedAt ?? j.updatedAt)
     if (at < since) continue
     const name = j.label || j.summary || j.owner || j.kind || 'job'
-    if (j.status === 'failed') attention.push(`- [${j.kind || 'job'}] ${name} — failed`)
-    else if (j.status === 'completed') updates.push(`- [${j.kind || 'job'}] ${name} — completed`)
+    if (j.status === 'failed' || j.status === 'dead_letter') {
+      attention.push(`- [${j.kind || 'job'}] ${name} — ${j.status.replace('_', ' ')}`)
+    } else if (j.status === 'completed') updates.push(`- [${j.kind || 'job'}] ${name} — completed`)
   }
   for (const r of input.rooms ?? []) {
     if (ts(r.updatedAt) >= since) updates.push(`- [room] ${r.name || r.title || 'Room'} — updated`)

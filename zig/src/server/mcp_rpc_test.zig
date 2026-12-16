@@ -172,7 +172,7 @@ test "mcp wire: 2026-07-28 requests name their revision in _meta; others before 
     try std.testing.expectEqualStrings("tensorfold", found.get("_meta").?.get(rpc.meta_server).?.strField("name").?);
     const listed = result(fixture.find(got, 3).?);
     try std.testing.expectEqualStrings("complete", listed.strField("resultType").?);
-    try std.testing.expectEqual(@as(usize, 7), listed.get("tools").?.array.len);
+    try std.testing.expectEqual(@as(usize, 11), listed.get("tools").?.array.len);
     try std.testing.expectEqual(@as(?i64, 3_600_000), listed.get("ttlMs").?.int64());
     try std.testing.expectEqualStrings("public", listed.strField("cacheScope").?);
     const unsupported = fixture.find(got, 4).?;
@@ -188,7 +188,7 @@ test "mcp wire: 2026-07-28 requests name their revision in _meta; others before 
     try std.testing.expect(called.get("isError").?.bool == false);
 }
 
-test "mcp tools/list: seven tools in a fixed order, each an object schema with no extra properties and its hints" {
+test "mcp tools/list: eleven tools in a fixed order, each an object schema with no extra properties and its hints" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -199,9 +199,9 @@ test "mcp tools/list: seven tools in a fixed order, each an object schema with n
     const listed = result(fixture.find(got, 2).?);
     try std.testing.expect(listed.get("resultType") == null and listed.get("ttlMs") == null);
     const tools = listed.get("tools").?.array;
-    const names = [_][]const u8{ "machine", "models", "info", "pull", "serve", "stop", "status" };
-    const required = [_]?[]const u8{ null, null, "model", "repo", "model", "id", null };
-    const read_only = [_]bool{ true, true, true, false, false, false, true };
+    const names = [_][]const u8{ "machine", "models", "info", "pull", "serve", "stop", "status", "tune_catalog", "tune_show", "tune_verify", "tune_reset" };
+    const required = [_]?[]const u8{ null, null, "model", "repo", "model", "id", null, null, "device", "path", "confirm" };
+    const read_only = [_]bool{ true, true, true, false, false, false, true, true, true, true, false };
     try std.testing.expectEqual(names.len, tools.len);
     for (tools, names, required, read_only) |t, name, need, ro| {
         try std.testing.expectEqualStrings(name, t.strField("name").?);

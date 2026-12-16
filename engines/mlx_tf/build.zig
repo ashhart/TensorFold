@@ -245,7 +245,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
         .link_libc = true,
         .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
-    }), .filters = &.{"TFQ codebook training"} }));
+    }), .filters = &.{ "TFQ codebook training", "TFQ convert bits:" } }));
     b.step("test-tfq3-codebook-host", "Check codebook training allocation ownership without Metal").dependOn(&codebook.step);
     test_step.dependOn(&codebook.step);
     test_step.dependOn(&prefill_layout_safety.step);

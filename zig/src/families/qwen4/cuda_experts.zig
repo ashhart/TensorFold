@@ -55,7 +55,8 @@ pub fn Experts(comptime C: type) type {
             if (!grouped(rows)) return 0;
             const plan = try layout(rows, c.experts, C.grouped.small);
             const pairs = try std.math.mul(usize, rows, c.top_k);
-            const bytes = try std.math.mul(usize, pairs, C.tfq5_prompt.pairFloats(@intCast(c.intermediate)) * 4);
+            // Only the fp32 gate/up sums: the grouped pass writes its bf16 activations into the arena's expert acts.
+            const bytes = try std.math.mul(usize, pairs, C.tfq5_prompt.sumFloats(@intCast(c.intermediate)) * 4);
             return std.math.add(usize, plan.total, bytes);
         }
 
@@ -146,6 +147,7 @@ pub fn Experts(comptime C: type) type {
                     .in_f32 = false,
                     .out_f32 = false,
                     .act_f32 = false,
+                    .act = .{ .addr = scratch.addr, .bytes = @as(usize, scratch.elements) * 2 },
                 };
                 try C.tfq5_prompt.launch(prompt.kernels, prompt.router, prompt.plan, stream, s.layers.items[layer].layer, pass, prompt.scratch, prompt.bytes);
                 return dispatchMix(C, s.mix, stream, experts, w, residual, gate, out, rows, width);

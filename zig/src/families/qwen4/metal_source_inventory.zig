@@ -2,14 +2,22 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 /// `std` is the language a runtime library compiles under when it is not MLX's (the build's default).
-pub const Entry = struct { name: []const u8, text: []const u8, std: ?[]const u8 = null };
+pub const Entry = struct { name: []const u8, text: []const u8, std: ?[]const u8 = null, precise: bool = false };
 fn add(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text: []const u8) !void {
     return addStd(a, list, name, text, null);
 }
 fn addStd(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text: []const u8, language: ?[]const u8) !void {
-    try @import("metal_control.zig").audit(text);
-    for (list.items) |item| if (std.mem.eql(u8, item.text, text) and std.mem.eql(u8, item.std orelse "", language orelse "")) return;
-    try list.append(a, .{ .name = name, .text = text, .std = language });
+    return addOptions(a, list, .{ .name = name, .text = text, .std = language });
+}
+fn addOptions(a: std.mem.Allocator, list: *std.ArrayList(Entry), entry: Entry) !void {
+    try @import("metal_control.zig").audit(entry.text);
+    for (list.items) |item| if (std.mem.eql(u8, item.text, entry.text) and std.mem.eql(u8, item.std orelse "", entry.std orelse "")) return;
+    try list.append(a, entry);
+}
+/// The source compiler check's language and fp32 function flags for one entry, as its loader compiles it.
+pub fn compilerFlags(entry: Entry, default_std: []const u8) struct { std: []const u8, functions: []const u8 } {
+    const precise = entry.precise or std.mem.eql(u8, entry.name, "dflash2-scalar");
+    return .{ .std = entry.std orelse default_std, .functions = if (precise) "-fmetal-math-fp32-functions=precise" else "-fmetal-math-fp32-functions=fast" };
 }
 pub fn generate(a: std.mem.Allocator) ![]const Entry {
     var list: std.ArrayList(Entry) = .empty;
@@ -90,6 +98,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try add(a, &list, "bf16-proj", @import("metal_bf16.zig").source);
     try add(a, &list, "bf16-nax", @import("metal_bf16.zig").nax_source);
     try add(a, &list, "q8-proj", @import("metal_q8.zig").source);
+    try addOptions(a, &list, .{ .name = "nax-q8-hc", .text = @import("metal_nax_q8.zig").source, .std = @import("metal_nax_q8.zig").metal_std, .precise = true });
     try add(a, &list, "gdn-fast", @import("metal_gdn.zig").fast_source);
     try add(a, &list, "gdn-chunk-nax", @import("metal_gdn.zig").chunk_nax_source);
     try add(a, &list, "qsa-flash-nax", @import("metal_attention.zig").flash_nax_source);
@@ -120,4 +129,23 @@ test "Qwen4 Metal inventory: every block and grouped-router control keeps its co
         }
         try std.testing.expect(found);
     }
+}
+
+test "Qwen4 Metal inventory: the NAX q8 HC library is checked with its loader's Metal 4.0 and precise functions" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var found: usize = 0;
+    for (try generate(arena.allocator())) |entry| {
+        const flags = compilerFlags(entry, "metal3.1");
+        if (std.mem.eql(u8, entry.name, "nax-q8-hc")) {
+            found += 1;
+            try std.testing.expectEqualStrings(@import("metal_nax_q8.zig").source, entry.text);
+            try std.testing.expectEqualStrings("metal4.0", flags.std);
+            try std.testing.expectEqualStrings("-fmetal-math-fp32-functions=precise", flags.functions);
+        } else if (std.mem.eql(u8, entry.name, "bf16-nax")) {
+            try std.testing.expectEqualStrings("metal3.1", flags.std);
+            try std.testing.expectEqualStrings("-fmetal-math-fp32-functions=fast", flags.functions);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), found);
 }

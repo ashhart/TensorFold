@@ -8,9 +8,11 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import zlib
 
 MAX_ARCHIVE = 512 * 1024 ** 2
 MAX_EXPANDED = 2 * 1024 ** 3
+MAX_METADATA = 4 * 1024 ** 2
 
 
 def safe(name):
@@ -27,45 +29,73 @@ def digest(file):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def unpack(archive, root, prefix=""):
+def _regular_archive(archive):
     info = archive.lstat()
     if not archive.is_file() or archive.is_symlink() or info.st_nlink != 1 or not 0 < info.st_size <= MAX_ARCHIVE:
         raise ValueError("Expected a bounded regular runtime archive")
+    return info
+
+
+def _load_package(path):
+    info = path.lstat()
+    if not path.is_file() or path.is_symlink() or info.st_nlink != 1 or not 0 < info.st_size <= MAX_METADATA:
+        raise ValueError("Expected a bounded regular package metadata file")
+    try:
+        pkg = json.loads(path.read_bytes().decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Malformed package metadata") from exc
+    if (not isinstance(pkg, dict) or not isinstance(pkg.get("sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", pkg["sha256"]) is None
+            or type(pkg.get("bytes")) is not int or pkg["bytes"] <= 0
+            or not isinstance(pkg.get("files"), list)
+            or any(not isinstance(record, dict) or not isinstance(record.get("path"), str) for record in pkg["files"])):
+        raise ValueError("Invalid package metadata fields")
+    return pkg
+
+
+def unpack(archive, root, prefix=""):
+    _regular_archive(archive)
     names, records, expanded, count = set(), [], 0, 0
-    with tarfile.open(archive, "r:gz") as source:
-        for member in source:
-            count += 1
-            if count > 1024:
-                raise ValueError("Too many runtime entries")
-            name = member.name.removesuffix("/")
-            if prefix:
-                if name == prefix and member.isdir():
+    try:
+        with tarfile.open(archive, "r:gz") as source:
+            for member in source:
+                count += 1
+                if count > 1024:
+                    raise ValueError("Too many runtime entries")
+                name = member.name.removesuffix("/") if member.isdir() else member.name
+                if prefix:
+                    if name == prefix and member.isdir():
+                        continue
+                    if not name.startswith(prefix + "/"):
+                        raise ValueError("Wrong native archive root")
+                    name = name[len(prefix) + 1:]
+                if (not safe(name) or name.lower() in names
+                        or not (member.isfile() or member.isdir()) or member.sparse is not None):
+                    raise ValueError("Unsafe or duplicate runtime entry")
+                names.add(name.lower())
+                if member.isdir():
+                    if member.size != 0:
+                        raise ValueError("Directory entry has non-zero size")
                     continue
-                if not name.startswith(prefix + "/"):
-                    raise ValueError("Wrong native archive root")
-                name = name[len(prefix) + 1:]
-            if not safe(name) or name.lower() in names or not (member.isfile() or member.isdir()):
-                raise ValueError("Unsafe or duplicate runtime entry")
-            names.add(name.lower())
-            if member.isdir():
-                continue
-            expanded += member.size
-            if member.size < 0 or expanded > MAX_EXPANDED or len(records) >= 512 or name == "HOST-ONLY":
-                raise ValueError("Runtime bounds or qualification invalid")
-            target = root / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with source.extractfile(member) as reader, target.open("xb") as writer:
-                copied = 0
-                while block := reader.read(1024 * 1024):
-                    copied += len(block)
-                    if copied > member.size:
-                        raise ValueError("Runtime member grew")
-                    writer.write(block)
-            if copied != member.size:
-                raise ValueError("Truncated runtime entry")
-            executable = name == "bin/tensorfold-native"
-            os.chmod(target, 0o755 if executable else 0o644)
-            records.append({"path": name, "size": copied, "sha256": digest(target), "executable": executable})
+                expanded += member.size
+                if member.size < 0 or expanded > MAX_EXPANDED or len(records) >= 512 or name == "HOST-ONLY":
+                    raise ValueError("Runtime bounds or qualification invalid")
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with source.extractfile(member) as reader, target.open("xb") as writer:
+                    copied = 0
+                    while block := reader.read(1024 * 1024):
+                        copied += len(block)
+                        if copied > member.size:
+                            raise ValueError("Runtime member grew")
+                        writer.write(block)
+                if copied != member.size:
+                    raise ValueError("Truncated runtime entry")
+                executable = name == "bin/tensorfold-native"
+                os.chmod(target, 0o755 if executable else 0o644)
+                records.append({"path": name, "size": copied, "sha256": digest(target), "executable": executable})
+    except (EOFError, zlib.error) as exc:
+        raise ValueError("Truncated or corrupt runtime archive") from exc
     return sorted(records, key=lambda record: record["path"])
 
 
@@ -110,9 +140,10 @@ def package(version, archive, output):
 
 
 def verify(version, directory):
-    pkg = json.loads((directory / "package.json").read_text())
+    pkg = _load_package(directory / "package.json")
     archive = directory / f"tensorfold-engine-{version}-darwin-arm64-metal.tar.gz"
-    if digest(archive) != pkg["sha256"] or archive.stat().st_size != pkg["bytes"]:
+    info = _regular_archive(archive)
+    if digest(archive) != pkg["sha256"] or info.st_size != pkg["bytes"]:
         raise ValueError("Prepared archive changed")
     with tempfile.TemporaryDirectory() as tmp:
         temporary = Path(tmp)
@@ -128,9 +159,10 @@ def verify(version, directory):
 
 
 def verify_inventory(directory):
-    pkg = json.loads((directory / "package.json").read_text())
+    pkg = _load_package(directory / "package.json")
     archive = directory / "runtime.tar.gz"
-    if digest(archive) != pkg["sha256"] or archive.stat().st_size != pkg["bytes"]:
+    info = _regular_archive(archive)
+    if digest(archive) != pkg["sha256"] or info.st_size != pkg["bytes"]:
         raise ValueError("Downloaded runtime changed")
     with tempfile.TemporaryDirectory() as tmp:
         if unpack(archive, Path(tmp)) != sorted(pkg["files"], key=lambda record: record["path"]):

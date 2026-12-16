@@ -138,3 +138,7 @@ test "message starts: the chunk plan of a request is main's, and a raw completio
 }
 
 const pinned_chunks = [_]u32{ 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304 };
+
+test {
+    _ = @import("message_starts_utf8_test.zig");
+}

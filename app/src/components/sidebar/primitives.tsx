@@ -107,6 +107,8 @@ export function InlineEditable({
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
+          // An IME confirms candidates with Enter and dismisses them with Escape; neither may end the rename.
+          if (e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229) return
           if (e.key === 'Enter') { e.preventDefault(); onCommit(draft) }
           else if (e.key === 'Escape') { e.preventDefault(); onCancel() }
         }}

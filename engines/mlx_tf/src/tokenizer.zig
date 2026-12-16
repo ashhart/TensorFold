@@ -24,6 +24,7 @@ pub const Tokenizer = struct {
     add_prefix_space: bool = true,
     chat_style: ChatStyle = .qwen,
     has_think_token: bool = false,
+    deepseek_system: @import("tokenizer_chat.zig").DeepSeekSystem = .in_place, // from the chat template
     bos_id: ?u32 = null,
     // id -> raw UTF-8 bytes (decoded from ByteLevel or Metaspace)
     id_to_bytes: [][]u8,
@@ -207,6 +208,7 @@ pub const Tokenizer = struct {
             }
         }
 
+        if (tok.chat_style == .deepseek) tok.deepseek_system = @import("tokenizer_chat.zig").deepseekSystemPolicy(a, model_dir);
         return tok;
     }
 
@@ -311,6 +313,12 @@ pub const Tokenizer = struct {
             .glm => "<|user|>",
             .qwen, .lfm2 => "<|im_end|>",
         };
+    }
+
+    /// The turn-end token's id; Qwen's `<|im_end|>` can be an added token that `model.vocab` does not list.
+    pub fn turnEndId(self: *const Tokenizer) ?u32 {
+        const piece = self.turnEndToken();
+        return self.piece_to_id.get(piece) orelse self.special_index.by_content.get(piece);
     }
 
     /// Auto-detected model-native single-user chat template across all 8 architecture families.

@@ -203,3 +203,52 @@ test "computeScratchLayout covers inferred shared MoE widths and rejects overflo
     try std.testing.expectEqual(@as(u32, 2), model.ceilDiv(192, 128));
     try std.testing.expectEqual(@as(u32, 2), model.ceilDiv(256, 128));
 }
+
+var router_backing: [16384]u8 align(64) = @splat(0);
+
+test "loadSwigluMoeLayer refuses a router bias whose length is not the expert count" {
+    const a = std.testing.allocator;
+    var arena: weights.WeightArena = .{ .a = a, .ctx = undefined, .slab_cap = 0 };
+    defer arena.ext_shards.deinit(a);
+    // Uploads of slices inside this shard become views of it, so the loader never touches a device.
+    try arena.ext_shards.append(a, .{ .base = @intFromPtr(&router_backing), .len = router_backing.len, .buf = .{ .gpu_addr = 0x1000, .len = router_backing.len } });
+    var pctx: weights.PackContext = .{ .a = a, .ctx = undefined, .allow_pack = false, .writer = undefined };
+    const c: cfg_mod.ModelConfig = .{ .hidden_size = 16, .intermediate_size = 32, .num_layers = 1, .vocab_size = 8, .num_heads = 2, .num_kv_heads = 2, .head_dim = 8, .rms_eps = 1e-6, .rope_dims = 8, .rope_theta = 1e4, .n_routed_experts = 4, .moe_intermediate_size = 8 };
+    for ([_][]const u8{ "mlp.gate.e_score_correction_bias", "feed_forward.expert_bias" }) |bias_name| {
+        for ([_]usize{ 4, 1, 2, 3, 5, 8 }) |bias_len| {
+            var ckpt: st.Checkpoint = .{ .a = a };
+            defer ckpt.tensors.deinit(a);
+            var off: usize = 0;
+            const pfx = if (std.mem.startsWith(u8, bias_name, "mlp.")) "mlp." else "feed_forward.";
+            var names: [5][64]u8 = undefined;
+            var keys: [5][64]u8 = undefined;
+            var bias_off: usize = 0;
+            const specs = [_]struct { name: []const u8, dtype: st.DType, shape: []const usize }{
+                .{ .name = "gate.weight", .dtype = .bf16, .shape = &.{ 4, 16 } },
+                .{ .name = "switch_mlp.gate_proj.weight", .dtype = .bf16, .shape = &.{ 4, 8, 16 } },
+                .{ .name = "switch_mlp.up_proj.weight", .dtype = .bf16, .shape = &.{ 4, 8, 16 } },
+                .{ .name = "switch_mlp.down_proj.weight", .dtype = .bf16, .shape = &.{ 4, 16, 8 } },
+                .{ .name = bias_name, .dtype = .f32, .shape = &.{bias_len} },
+            };
+            for (specs, 0..) |spec, i| {
+                var t = st.Tensor{ .bytes = undefined, .dtype = spec.dtype, .rank = spec.shape.len };
+                var n: usize = spec.dtype.byteSize();
+                for (spec.shape, 0..) |d, j| {
+                    t.shape[j] = d;
+                    n *= d;
+                }
+                if (i == 4) bias_off = off;
+                t.bytes = router_backing[off..][0..n];
+                off += std.mem.alignForward(usize, n, 64);
+                const key = if (i == 4) bias_name else try std.fmt.bufPrint(&keys[i], "{s}{s}", .{ pfx, spec.name });
+                try ckpt.tensors.put(a, try std.fmt.bufPrint(&names[i], "layers.0.{s}", .{key}), t);
+            }
+            if (bias_len == 4) {
+                const moe = try weights.loadSwigluMoeLayer(&arena, &pctx, &ckpt, "", 0, c);
+                try std.testing.expectEqual(@as(u64, 0x1000 + bias_off), moe.gate_bias.?.ref.gpu_addr);
+            } else {
+                try std.testing.expectError(error.ShapeMismatch, weights.loadSwigluMoeLayer(&arena, &pctx, &ckpt, "", 0, c));
+            }
+        }
+    }
+}

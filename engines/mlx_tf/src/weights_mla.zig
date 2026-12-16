@@ -94,10 +94,20 @@ fn scalarCapacity(t: st.Tensor, count: usize) !void {
     if (t.bytes.len % width != 0 or t.bytes.len < bytes) return error.InvalidCheckpoint;
 }
 
+fn leadingRows(t: st.Tensor) error{InvalidCheckpoint}!usize {
+    if (t.rank < 2 or t.rank > t.shape.len) return error.InvalidCheckpoint;
+    var rows: usize = 1;
+    for (t.shape[0 .. t.rank - 1]) |dim| rows = std.math.mul(usize, rows, dim) catch return error.InvalidCheckpoint;
+    return rows;
+}
+
 fn affineLayout(w: st.Tensor, s: st.Tensor, b: st.Tensor, rows: usize, k: usize) !AffineLayout {
+    if (w.dtype != .u32) return error.InvalidCheckpoint;
     if (rows == 0 or k == 0 or s.rank == 0 or s.rank > s.shape.len) return error.InvalidCheckpoint;
     const groups = s.shape[s.rank - 1];
     if (groups == 0 or groups > k or k % groups != 0) return error.InvalidCheckpoint;
+    // Codes are [rows, words] or MultiLinear [H, rows / H, words]: other leading dims pass as a wider bit width.
+    if ((try leadingRows(w)) != rows or (try leadingRows(s)) != rows or (try leadingRows(b)) != rows) return error.InvalidCheckpoint;
     const row_words_bytes = std.math.mul(usize, rows, 4) catch return error.InvalidCheckpoint;
     if (w.bytes.len % row_words_bytes != 0) return error.InvalidCheckpoint;
     const words = w.bytes.len / row_words_bytes;
@@ -183,4 +193,40 @@ pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li:
             }
         }
     }
+}
+
+test "MLA affine codes require U32 storage" {
+    const t = std.testing;
+    const values = [_]f32{ 1.0, 2.0 };
+    const scale = [_]f32{1.0};
+    var w = st.Tensor{ .bytes = std.mem.sliceAsBytes(&values), .dtype = .f32, .shape = .{ 1, 2, 0, 0, 0, 0 }, .rank = 2 };
+    const sb = st.Tensor{ .bytes = std.mem.sliceAsBytes(&scale), .dtype = .f32, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 };
+    for ([_]st.DType{ .f32, .bf16, .f16, .other }) |dtype| {
+        w.dtype = dtype;
+        try t.expectError(error.InvalidCheckpoint, affineLayout(w, sb, sb, 1, 64));
+    }
+    w.dtype = .u32;
+    const layout = try affineLayout(w, sb, sb, 1, 64);
+    try t.expectEqual(@as(usize, 1), layout.bits);
+    try t.expectEqual(@as(usize, 64), layout.gs);
+}
+
+test "MLA affine layout refuses codes whose leading dims are not the config's rows" {
+    const t = std.testing;
+    var codes: [4 * 8 * 4]u8 = @splat(0);
+    var sb4: [4 * 1 * 2]u8 = @splat(0);
+    // Four 4-bit rows of k = 64 read as two config rows pass every byte check as 8-bit codes.
+    const w4 = st.Tensor{ .bytes = &codes, .dtype = .u32, .shape = .{ 4, 8, 0, 0, 0, 0 }, .rank = 2 };
+    const s4 = st.Tensor{ .bytes = &sb4, .dtype = .bf16, .shape = .{ 4, 1, 0, 0, 0, 0 }, .rank = 2 };
+    try t.expectError(error.InvalidCheckpoint, affineLayout(w4, s4, s4, 2, 64));
+    const s2 = st.Tensor{ .bytes = sb4[0..4], .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 };
+    const w2x16 = st.Tensor{ .bytes = &codes, .dtype = .u32, .shape = .{ 2, 16, 0, 0, 0, 0 }, .rank = 2 };
+    try t.expectError(error.InvalidCheckpoint, affineLayout(w2x16, s4, s4, 2, 64));
+    const w_flat = st.Tensor{ .bytes = &codes, .dtype = .u32, .shape = .{ 32, 0, 0, 0, 0, 0 }, .rank = 1 };
+    try t.expectError(error.InvalidCheckpoint, affineLayout(w_flat, s2, s2, 2, 64));
+    // The same bytes declared as the config's two rows, or as MultiLinear [H = 2, 2, words], keep their layouts.
+    try t.expectEqual(AffineLayout{ .bits = 8, .gs = 64 }, try affineLayout(w2x16, s2, s2, 2, 64));
+    const w3 = st.Tensor{ .bytes = &codes, .dtype = .u32, .shape = .{ 2, 2, 8, 0, 0, 0 }, .rank = 3 };
+    const s3 = st.Tensor{ .bytes = &sb4, .dtype = .bf16, .shape = .{ 2, 2, 1, 0, 0, 0 }, .rank = 3 };
+    try t.expectEqual(AffineLayout{ .bits = 4, .gs = 64 }, try affineLayout(w3, s3, s3, 4, 64));
 }

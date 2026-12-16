@@ -308,6 +308,7 @@ pub fn loadSwigluMoeLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const 
     if (getLayerOpt(ckpt, &nb, prefix, li, "mlp.gate.e_score_correction_bias") orelse
         getLayerOpt(ckpt, &nb, prefix, li, "feed_forward.expert_bias")) |bt|
     {
+        try requireLen(bt, n_exp);
         out.gate_bias = .{ .ref = try loadAsF32(arena, bt), .dtype = .f32 };
     }
 
@@ -426,6 +427,7 @@ pub fn loadNemotronH(
     layers: []LayerWeights,
 ) !struct { embed: EmbedWeight, final_norm: NormWeight, lm_head: LinearWeight } {
     const prefix = "backbone.";
+    try checkNemotronSmallSources(ckpt, c);
     const ew = try ckpt.get("backbone.embeddings.weight");
     const es_opt = ckpt.getOptional("backbone.embeddings.scales");
     const eb_opt = ckpt.getOptional("backbone.embeddings.biases");
@@ -519,4 +521,75 @@ pub fn loadNemotronH(
     }
 
     return .{ .embed = embed, .final_norm = final_norm, .lm_head = lm_head };
+}
+
+/// Taps per channel the Mamba conv1d shader reads; it takes no tap-count parameter.
+const mamba_conv_taps = 4;
+
+/// Refuses norms, Mamba vectors and router biases at a length the kernels do not read, before any upload.
+fn checkNemotronSmallSources(ckpt: *const st.Checkpoint, c: ModelConfig) !void {
+    const conv_w = std.math.mul(usize, c.mambaConvDim(), mamba_conv_taps) catch return error.ShapeMismatch;
+    try requireLen(try ckpt.get("backbone.norm_f.weight"), c.hidden_size);
+    var nb: [160]u8 = undefined;
+    for (0..c.num_layers) |li| {
+        try requireLen(try getLayer(ckpt, &nb, "backbone.", li, "norm.weight"), c.hidden_size);
+        if (c.layer_kinds[li] == .mamba and c.conv_kernel != mamba_conv_taps) return error.UnsupportedConvKernel;
+        const want: []const struct { []const u8, usize } = switch (c.layer_kinds[li]) {
+            .mamba => &.{
+                .{ "mixer.conv1d.weight", conv_w },    .{ "mixer.conv1d.bias", c.mambaConvDim() },
+                .{ "mixer.A_log", c.mamba_num_heads }, .{ "mixer.dt_bias", c.mamba_num_heads },
+                .{ "mixer.D", c.mamba_num_heads },     .{ "mixer.norm.weight", c.mambaInterDim() },
+            },
+            .moe => &.{.{ "mixer.gate.e_score_correction_bias", c.n_routed_experts }},
+            else => &.{},
+        };
+        for (want) |w| if (getLayerOpt(ckpt, &nb, "backbone.", li, w[0])) |t| try requireLen(t, w[1]);
+    }
+}
+
+fn requireLen(t: st.Tensor, n: usize) !void {
+    if ((t.checkedElemCount() catch return error.ShapeMismatch) != n) return error.ShapeMismatch;
+}
+
+test "loadNemotronH refuses wrong-length norm, Mamba and router vectors and non-four-tap convs before uploading" {
+    const a = std.testing.allocator;
+    var c: ModelConfig = .{ .arch = .nemotron_h, .hidden_size = 8, .intermediate_size = 8, .num_layers = 2, .vocab_size = 4, .num_heads = 1, .num_kv_heads = 1, .head_dim = 8, .rms_eps = 1e-5, .rope_dims = 8, .rope_theta = 1e4, .mamba_num_heads = 2, .mamba_head_dim = 2, .ssm_state_size = 2, .mamba_n_groups = 1, .n_routed_experts = 2 };
+    c.layer_kinds[0] = .mamba;
+    c.layer_kinds[1] = .moe;
+    const raw: [512]u8 = @splat(0);
+    const Spec = struct { []const u8, usize };
+    const good = [_]Spec{
+        .{ "backbone.norm_f.weight", 8 },                               .{ "backbone.layers.0.norm.weight", 8 },       .{ "backbone.layers.1.norm.weight", 8 },
+        .{ "backbone.layers.0.mixer.conv1d.weight", 32 },               .{ "backbone.layers.0.mixer.conv1d.bias", 8 }, .{ "backbone.layers.0.mixer.A_log", 2 },
+        .{ "backbone.layers.0.mixer.dt_bias", 2 },                      .{ "backbone.layers.0.mixer.D", 2 },           .{ "backbone.layers.0.mixer.norm.weight", 4 },
+        .{ "backbone.layers.1.mixer.gate.e_score_correction_bias", 2 },
+    };
+    for (0..good.len + 1) |bad| {
+        var ck = st.Checkpoint{ .a = a };
+        defer ck.tensors.deinit(a);
+        for (good, 0..) |g, i| {
+            const n = if (i == bad) g[1] * 2 else g[1];
+            var t = st.Tensor{ .bytes = raw[0 .. n * 2], .dtype = .bf16, .rank = 1 };
+            t.shape[0] = n;
+            try ck.tensors.put(a, g[0], t);
+        }
+        var ew = st.Tensor{ .bytes = raw[0..64], .dtype = .bf16, .rank = 2 };
+        ew.shape[0] = 4;
+        ew.shape[1] = 8;
+        try ck.tensors.put(a, "backbone.embeddings.weight", ew);
+        if (bad == good.len) try checkNemotronSmallSources(&ck, c) else try std.testing.expectError(error.ShapeMismatch, loadNemotronH(undefined, undefined, &ck, c, &.{}));
+        if (bad != good.len) continue;
+        for ([_]usize{ 2, 3, 5, 8 }) |taps| {
+            var ct = c;
+            ct.conv_kernel = taps;
+            const conv = ck.tensors.getPtr("backbone.layers.0.mixer.conv1d.weight").?;
+            conv.shape[0] = 8 * taps;
+            conv.bytes = raw[0 .. 16 * taps];
+            try std.testing.expectError(error.UnsupportedConvKernel, checkNemotronSmallSources(&ck, ct));
+        }
+        const short = ck.tensors.getPtr("backbone.layers.0.mixer.conv1d.weight").?;
+        short.shape[0] = 0;
+        short.bytes = raw[0..0];
+        try std.testing.expectError(error.ShapeMismatch, loadNemotronH(undefined, undefined, &ck, c, &.{}));
+    }
 }

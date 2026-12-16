@@ -99,6 +99,49 @@ class Receipts(unittest.TestCase):
             self.assertEqual(receipt.native_receipts((output / "process.log").read_text(), 1, report["pid"])["status"], "recorded")
             self.assertEqual(report["native"]["status"], "unmeasured")
 
+    def test_native_receipts_rejects_bool_missing_and_nonpositive_pid(self):
+        for bad_pid in (True, False, 0, -5, "123", None):
+            with self.subTest(pid=bad_pid):
+                rows = fixture()
+                rows[0]["pid"] = bad_pid
+                self.assertEqual(receipt.native_receipts(lines(rows), 1)["status"], "unmeasured")
+        rows = fixture()
+        del rows[0]["pid"]
+        self.assertEqual(receipt.native_receipts(lines(rows), 1)["status"], "unmeasured")
+        rows = fixture()
+        for row in rows:
+            row["pid"] = True
+        self.assertEqual(receipt.native_receipts(lines(rows), 1, pid=1)["status"], "unmeasured")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux capture validation")
+    def test_capture_rejects_bool_arguments_and_reaps_child_on_signal_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for args in (
+                (["unused"], True, 2048, Path(tmp) / "b1", 0.1),
+                (["unused"], 0, True, Path(tmp) / "b2", 0.1),
+                (["unused"], 0, 2048, Path(tmp) / "b3", True),
+            ):
+                with self.subTest(args=args[1:]), self.assertRaises(ValueError):
+                    receipt.capture(*args)
+                self.assertFalse(args[3].exists())
+
+            started = []
+            real_popen = receipt.subprocess.Popen
+
+            def track_popen(*a, **kw):
+                proc = real_popen(*a, **kw)
+                started.append(proc)
+                self.addCleanup(lambda p=proc: (p.kill(), p.wait()) if p.poll() is None else None)
+                return proc
+
+            with mock.patch.object(receipt.subprocess, "Popen", side_effect=track_popen):
+                with mock.patch.object(receipt.signal, "signal", side_effect=ValueError("signal only works in main thread")):
+                    with self.assertRaises(ValueError):
+                        receipt.capture([sys.executable, "-c", "import time; time.sleep(30)"], 0, 2048,
+                                        Path(tmp) / "sigfail", 0.01)
+            self.assertEqual(len(started), 1)
+            self.assertIsNotNone(started[0].poll())
+
 
 if __name__ == "__main__":
     unittest.main()

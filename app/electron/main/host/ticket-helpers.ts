@@ -107,6 +107,7 @@ interface TicketWorkerCommandSignal {
   state?: string
   output?: string
   meta?: string
+  passed: boolean
 }
 
 interface TicketWorkerDiffSignal {
@@ -152,14 +153,15 @@ function ticketWorkerSignals(thread: Thread): TicketWorkerSignals {
     if (item.kind === 'tool') {
       const command = item.command || (typeof item.args?.command === 'string' ? item.args.command : '')
       if (command) {
+        const passed = commandSignalPassed(item.state, item.output, item.meta)
         commands.push({
           command,
           state: item.state,
           output: firstSignalLine(item.output),
           meta: firstSignalLine(item.meta),
+          passed,
         })
-        const haystack = `${command}\n${item.output ?? ''}\n${item.meta ?? ''}`.toLowerCase()
-        if (isTestCommand(command) && commandSignalPassed(item.state, haystack)) testsPassed = true
+        if (isTestCommand(command) && passed) testsPassed = true
       }
       if ((command && item.state !== 'ok') || item.state === 'error' || /blocked|failed|error|denied|cancelled|canceled|interrupted|awaiting/i.test(`${item.title ?? ''} ${item.output ?? ''}`)) {
         blockers.push(`${item.tool ?? item.title ?? 'tool'}: ${String(item.output ?? item.text ?? '').split('\n')[0].slice(0, 120)}`)
@@ -227,7 +229,7 @@ function ticketWorkerEvidence(ticket: Ticket, thread: Thread, phase: 'build' | '
 
   for (const item of signals.commands) {
     const test = isTestCommand(item.command)
-    const passed = test && commandSignalPassed(item.state, `${item.command}\n${item.output ?? ''}\n${item.meta ?? ''}`.toLowerCase())
+    const passed = test && item.passed
     evidence.push({
       id: randomUUID(),
       kind: passed ? 'test' : 'command',
@@ -275,9 +277,7 @@ function dedupeCommands(commands: TicketWorkerCommandSignal[]): TicketWorkerComm
   for (const command of commands) {
     const previous = selected.get(command.command)
     if (!previous) order.push(command.command)
-    const passed = commandSignalPassed(command.state, `${command.command}\n${command.output ?? ''}\n${command.meta ?? ''}`)
-    const previousPassed = previous && commandSignalPassed(previous.state, `${previous.command}\n${previous.output ?? ''}\n${previous.meta ?? ''}`)
-    if (!previous || passed || !previousPassed) selected.set(command.command, command)
+    if (!previous || command.passed || !previous.passed) selected.set(command.command, command)
   }
   return order.map((command) => selected.get(command)!).filter(Boolean)
 }
@@ -286,7 +286,15 @@ function isTestCommand(command: string): boolean {
   return /\b(test|tsx|vitest|jest|playwright|tsc|lint|typecheck)\b/i.test(command)
 }
 
-function commandSignalPassed(state: string | undefined, haystack: string): boolean {
+// A zero count is ignored only as one item of a summary list, so `Test 0 failed` is still a failure
+const ZERO_SUMMARY_COUNT = /(?<=^|[;,|(])[ \t]*0[ \t]+(?:failed|failures?|errors?|pending|denied|cancell?ed|interrupted|aborted)(?=[ \t]*(?:\r?$|[;,|).]))/gim
+
+// node:test puts the label first (`# cancelled 0`, `ℹ fail 0`) on every run; only a non-zero count is a failure
+const LABEL_FIRST_ZERO_COUNT = /^[ \t]*[#ℹ][ \t]*(?:fail|cancell?ed)[ \t]+0[ \t]*\r?$/gim
+
+// Only the result is judged: a command such as `vitest run error.test.ts` names files
+function commandSignalPassed(state: string | undefined, output?: string, meta?: string): boolean {
   if (state !== 'ok') return false
-  return !/(?:exit(?:ed)?(?:\s+with)?(?:\s+code)?\s+[1-9]\d*|\bfailed\b|\bfailure\b|\berror\b|not ok|\bdenied\b|\bawaiting\b|\bpending\b|\bcancelled\b|\bcanceled\b|\binterrupted\b|\baborted\b|timed?\s*out)/i.test(haystack)
+  const haystack = `${output ?? ''}\n${meta ?? ''}`.replace(ZERO_SUMMARY_COUNT, '').replace(LABEL_FIRST_ZERO_COUNT, '')
+  return !/(?:^[ \t]*[#ℹ][ \t]*fail[ \t]+[1-9]|exit(?:ed)?(?:\s+with)?(?:\s+code)?\s+[1-9]\d*|\bfailed\b|\bfailure\b|\berror\b|not ok|\bdenied\b|\bawaiting\b|\bpending\b|\bcancelled\b|\bcanceled\b|\binterrupted\b|\baborted\b|timed?\s*out)/im.test(haystack)
 }

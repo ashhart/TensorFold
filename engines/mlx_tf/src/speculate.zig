@@ -56,6 +56,16 @@ pub const AdaptiveSpecDecoder = struct {
         self.copy_width = @min(15, self.max_width);
     }
 
+    pub fn updateCopyWidth(self: *AdaptiveSpecDecoder, accepted_drafts: usize, n_draft: usize) void {
+        if (n_draft == 0) return;
+        const floor = @min(@as(usize, 15), self.max_width);
+        if (accepted_drafts * 10 >= n_draft * 8 and n_draft == self.copy_width) {
+            self.copy_width = @min(self.max_width, self.copy_width * 2 + 1);
+        } else if (accepted_drafts * 2 < n_draft) {
+            self.copy_width = @max(floor, (self.copy_width -| 1) / 2);
+        }
+    }
+
     /// Generate up to `max_tokens` greedy tokens after `prompt`, calling `on_token` for each emitted token.
     /// Guarantees 100% bit-exact greedy parity with plain single-token `step()`.
     pub fn generate(
@@ -193,11 +203,7 @@ pub const AdaptiveSpecDecoder = struct {
             try m.commitKeep(kept_rows[0 .. 1 + accepted_drafts]);
 
             // Adaptive tile-aligned width update (15 -> 31 -> 63 -> 127)
-            if (accepted_drafts * 10 >= n_draft * 8 and n_draft == self.copy_width) {
-                self.copy_width = @min(self.max_width, self.copy_width * 2 + 1);
-            } else if (accepted_drafts * 2 < n_draft) {
-                self.copy_width = @max(15, (self.copy_width - 1) / 2);
-            }
+            self.updateCopyWidth(accepted_drafts, n_draft);
 
             pending = next_pending;
             if (hit_eos) break;
@@ -207,3 +213,35 @@ pub const AdaptiveSpecDecoder = struct {
         return stats;
     }
 };
+
+test "updateCopyWidth respects max_width below 15 and avoids zero underflow" {
+    const a = std.testing.allocator;
+
+    var small = try AdaptiveSpecDecoder.init(a, 8);
+    defer small.deinit();
+    try std.testing.expectEqual(@as(usize, 8), small.copy_width);
+    small.updateCopyWidth(0, 4);
+    try std.testing.expect(small.copy_width <= small.max_width);
+    try std.testing.expectEqual(@as(usize, 8), small.copy_width);
+    small.updateCopyWidth(8, 8);
+    try std.testing.expectEqual(@as(usize, 8), small.copy_width);
+
+    var zero = try AdaptiveSpecDecoder.init(a, 0);
+    defer zero.deinit();
+    zero.updateCopyWidth(0, 1);
+    try std.testing.expectEqual(@as(usize, 0), zero.copy_width);
+
+    var wide = try AdaptiveSpecDecoder.init(a, 127);
+    defer wide.deinit();
+    try std.testing.expectEqual(@as(usize, 15), wide.copy_width);
+    wide.updateCopyWidth(12, 15);
+    try std.testing.expectEqual(@as(usize, 31), wide.copy_width);
+    wide.updateCopyWidth(25, 31);
+    try std.testing.expectEqual(@as(usize, 63), wide.copy_width);
+    wide.updateCopyWidth(10, 63);
+    try std.testing.expectEqual(@as(usize, 31), wide.copy_width);
+    wide.updateCopyWidth(0, 31);
+    try std.testing.expectEqual(@as(usize, 15), wide.copy_width);
+    wide.updateCopyWidth(0, 15);
+    try std.testing.expectEqual(@as(usize, 15), wide.copy_width);
+}

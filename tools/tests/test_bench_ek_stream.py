@@ -2,6 +2,7 @@
 import copy
 import unittest
 from ek_fixture import ek_cells, ek_parse, frames, lines, sample
+import ek_stream
 
 
 class Integrity(unittest.TestCase):
@@ -61,6 +62,20 @@ class Integrity(unittest.TestCase):
         pair = next(c for c in checks if c["check"] == "resumed == fresh")
         self.assertNotEqual(pair["status"], "equal")
         self.assertEqual(pair["first_difference"]["left_len"], 3)
+
+    def test_row_errors_rejects_malformed_types_huge_ints_and_bool_timestamps(self):
+        cases = {
+            "non_dict_row": [],
+            "non_dict_usage": sample(usage=[1]),
+            "non_dict_runtime": sample(runtime="bad"),
+            "huge_sent": sample(sent=10**400),
+            "huge_batch_ts": sample(batches=[[10**400, 0, 3], [11, 3, 3]]),
+            "huge_finished": sample(finished=10**400),
+            "bool_timestamps": sample(sent=False, batches=[[True, 0, 3], [True, 3, 3]], finished=True),
+        }
+        for name, row in cases.items():
+            with self.subTest(case=name):
+                self.assertTrue(ek_stream.row_errors(row), name)
 
 
 if __name__ == "__main__":

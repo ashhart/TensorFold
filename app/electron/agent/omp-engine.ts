@@ -34,7 +34,9 @@ export function isSafeOmpSessionPath(value: unknown): value is string {
   if (!value.startsWith('/') || value.includes('..')) return false
   const home = (process.env.VONTRA_HOME ?? path.join(process.env.HOME ?? '', '.vontra'))
   const userHome = path.join(process.env.HOME ?? '', '.')
-  return value.startsWith(home) || value.startsWith(userHome) || value.startsWith('/tmp/') || value.startsWith('/var/folders/')
+  // A root matches only at a folder boundary: HOME=/x/al must not admit a session file under /x/alice/.
+  const inside = (root: string) => value === root || value.startsWith(root.endsWith('/') ? root : `${root}/`)
+  return inside(home) || inside(userHome) || value.startsWith('/tmp/') || value.startsWith('/var/folders/')
 }
 
 export function ompSpawnArgs(options: { cwd: string; resumePath?: string | null; approvalMode?: ApprovalMode; bridged: boolean; reasoningEffort?: string }): string[] {

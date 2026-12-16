@@ -643,7 +643,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `grammar_budget` | Boolean, default false. Under a grammar (the fields above, or a required tool call), never draw a token after which the reply could no longer complete within `max_tokens`; see [Structured output](#structured-output) | Native |
 | `ignore_eos` | Disable model end-of-sequence stopping; the reply limit still applies | Both |
 | `stop` | Stop at a string or any string in a list; omit the matched text from the response | Both |
-| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | Both |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; on the native server also `auto`, which names no effort: the request is served as one without the field, so `--reasoning-effort` or the template's default applies | Both |
 | `thinking_budget` | Token-count limit inside reasoning | Both |
 | `priority` | `background` yields to foreground requests | Both |
 | `deadline_s` | Seconds, more than 0 and at most 1,000,000, on chat and legacy completions: at that time the server cancels the engine itself and the reply ends with `finish_reason: "deadline"`, keeping every token the engine gave, usage and token ids. A reply that ends first, or a [cancel](#cancel-a-request) that came first, keeps its own ending; without the field nothing changes | Native |
@@ -1229,6 +1229,9 @@ token budget. With thinking off, native passes the template only an effort the r
 effort it passes none, as before. So a GLM-5.3 request can send `reasoning_effort: "high"` beside
 `chat_template_kwargs.enable_thinking: false` (or `thinking: false`) to render `Reasoning Effort: High` instead of the
 template's Max head; Qwen3.8's template reads the effort only while thinking, so its thinking-off prompt is unchanged.
+On the native server `auto` as `reasoning_effort`, as `chat_template_kwargs.reasoning_effort` or as a Responses
+request's `reasoning.effort` names no effort: the request is served exactly as one without it, so a top-level `auto` lets the
+kwargs' effort apply and otherwise `--reasoning-effort` or the template's default does.
 The reply's `tensorfold.reasoning_effort` names the effort the template heard (`none` when it heard none).
 If the template's generation prefix ends
 in a single `<think>` token, native appends the single `</think>` token, leaving an empty think block. This handles
@@ -1329,6 +1332,12 @@ carries OpenAI's `context_length_exceeded` code, the field it is about in `param
 `prompt` for a completion), and a message that starts "This server's maximum context length is N tokens", so clients
 that compact a conversation on that error do so. An image prompt that expands past the window is refused the same
 way, and so are GLM-5.3's own context refusals on CUDA.
+A streamed `/v1/chat/completions` or `/v1/completions` request refused this way before its stream opens gets the
+same HTTP 400 JSON body, with no event-stream head, so clients that compact on that error see it. Messages, Responses
+and `/api/*` streams, and `--cortheon` turns, report it as an error event after the head. `TF_CONTEXT_LENGTH_HTTP=1`
+gives the HTTP 400 to a streamed route that refuses before its head; `/api/*` streams have already sent their HTTP
+200 NDJSON head, so they keep the error line under any setting. `TF_CONTEXT_LENGTH_HTTP=0` gives every route the error
+event.
 When the request omits the reply limit, the server still caps its configured default to the remaining context.
 CUDA returns HTTP 400 before generation when the chat template rejects the request or
 `chat_template_kwargs` is neither an object nor null. A generation error returns HTTP 500 for a

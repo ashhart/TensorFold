@@ -56,6 +56,8 @@ export class EventSpine {
     for (const receipt of restore.receipts ?? []) this.receipts.set(receipt.commandId, receipt)
     for (const [projector, sequence] of Object.entries(restore.cursors ?? {})) this.cursors.set(projector, sequence)
     this.compactedThrough = restore.compactedThrough ?? 0
+    // A purge or full compaction leaves no events behind, so the watermark is the last sequence ever issued.
+    this.head = Math.max(this.head, this.compactedThrough)
   }
 
   private streamKey(aggregate: SpineAggregate, streamId: string): string {

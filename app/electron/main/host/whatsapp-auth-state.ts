@@ -289,6 +289,14 @@ export async function createProtectedWhatsAppAuthState(
     if (stored.version !== AUTH_VERSION || !stored.creds || typeof stored.keys !== 'object') {
       throw new Error('WhatsApp protected credential state has an unsupported shape.')
     }
+    // A migration interrupted after its verified protected write leaves plaintext behind; shred it now.
+    for (const name of await fs.readdir(folder)) {
+      if (name !== 'creds.json' && !legacyKeyName(name)) continue
+      const legacyFile = path.join(folder, name)
+      if (!(await fs.lstat(legacyFile).catch(() => null))?.isFile()) continue
+      assertAuthGeneration(file, generation)
+      await deps.shredFile(legacyFile)
+    }
   } else {
     const legacy = await readLegacyState(folder, B)
     stored = legacy?.state ?? emptyState(B)

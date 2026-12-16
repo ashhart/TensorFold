@@ -223,7 +223,8 @@ function applyPatchTargets(args: Record<string, unknown>): string[] {
     paths.add(topPath)
   }
   const patch = typeof args.patch === 'string' ? args.patch : ''
-  for (const m of patch.matchAll(/\*\*\*\s+(?:Update|Add|Delete) File:\s*(.+)/gi)) {
+  // `*** Move to:` names the file the patch really writes (tool-patch.ts), so it belongs in the key too.
+  for (const m of patch.matchAll(/\*\*\*\s+(?:(?:Update|Add|Delete) File|Move to):\s*(.+)/gi)) {
     const p = m[1].trim()
     if (p) paths.add(p)
   }
@@ -478,7 +479,10 @@ export function isReadOnlyShellCommand(command: string): boolean {
   if (!text || hasShellControlSyntax(text)) return false
   if (/\b(tee|xargs|sh|bash|zsh|python|node|perl|ruby)\b/i.test(text)) return false
   if (!/^(pwd|ls|cat|grep|rg|sed|awk|head|tail|less|more|find|wc|git\s+(status|diff|log|show|branch|rev-parse|ls-files))\b/i.test(text)) return false
-  if (/^find\b/i.test(text) && /-(?:delete|exec|execdir|ok|okdir|fprintf|fls)\b/i.test(text)) return false
+  if (/^find\b/i.test(text) && /-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b/i.test(text)) return false
+  // In-place editing writes files: sed -i / -Ei / --in-place, and gawk's -i inplace extension.
+  if (/^sed\b/i.test(text) && /(?:^|\s)(?:-[a-z]*i|--in-place)/i.test(text)) return false
+  if (/^awk\b/i.test(text) && /(?:^|\s)(?:-i\s*|--include[=\s]+)['"]?inplace\b/i.test(text)) return false
   return true
 }
 

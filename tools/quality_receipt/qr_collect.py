@@ -2,6 +2,7 @@
 import hashlib
 import http.client
 import json
+import math
 import os
 import signal
 import socket
@@ -12,10 +13,25 @@ import urllib.parse
 from qr_receipt import ARM_SCHEMA, QualityError, check_provenance, digest, listing
 
 
+def finite_number(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def need(obj, *keys):
     """``obj[k1][k2]...``, or a QualityError naming the missing field."""
     for i, key in enumerate(keys):
-        if not isinstance(obj, (dict, list)) or (key not in obj if isinstance(obj, dict) else key >= len(obj)):
+        if isinstance(obj, dict):
+            ok = key in obj
+        elif isinstance(obj, list):
+            ok = type(key) is int and 0 <= key < len(obj)
+        else:
+            ok = False
+        if not ok:
             raise QualityError("reply has no " + ".".join(map(str, keys[:i + 1])))
         obj = obj[key]
     return obj
@@ -51,13 +67,16 @@ class Server:
                          None if body is None else json.dumps(body), headers)
             reply = conn.getresponse()
             data = reply.read()
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             raise QualityError(f"{path}: {e}") from None
         finally:
             conn.close()
         if reply.status != 200:
             raise QualityError(f"{path}: HTTP {reply.status}: {data[:300].decode(errors='replace')}")
-        return json.loads(data)
+        try:
+            return json.loads(data)
+        except (ValueError, UnicodeError) as e:
+            raise QualityError(f"{path}: invalid JSON: {e}") from None
 
     def model(self, paths):
         """The served id's sha256 (an id may hold a path or key); refuses a server without the logprobs paths need."""
@@ -83,10 +102,12 @@ class Server:
                                               "stream": False})
         got, choice = need(reply, "tensorfold", "token_ids"), need(reply, "choices", 0)
         texts, lps, tops = (need(choice, "logprobs", f) for f in ("tokens", "token_logprobs", "top_logprobs"))
+        if not all(isinstance(v, list) for v in (got, texts, lps, tops)):
+            raise QualityError("reply logprobs and token_ids must be lists")
         if not len(got) == len(texts) == len(lps) == len(tops) == n:
             raise QualityError(f"asked {n} tokens; got {len(got)} ids and {len(lps)} logprob entries")
         for i, (lp, top) in enumerate(zip(lps, tops)):
-            if not isinstance(lp, (int, float)) or not isinstance(top, dict) or not top:
+            if not finite_number(lp) or not isinstance(top, dict) or not top:
                 raise QualityError(f"reply has no logprobs.top_logprobs[{i}] row")
         rows = [{"id": t, "text": s, "lp": lp, "best": t, "top": sorted(top.items())}
                 for t, s, lp, top in zip(got, texts, lps, tops)]
@@ -97,14 +118,24 @@ class Server:
         reply = self.call("/v1/completions", {**self.extra, "prompt": ids, "max_tokens": 1, "temperature": 0,
                                               "prompt_logprobs": k, "stream": False})
         entries = need(reply, "choices", 0, "prompt_logprobs")
-        if len(entries) != len(ids):
-            raise QualityError(f"prompt_logprobs has {len(entries)} entries for {len(ids)} prompt tokens")
+        if not isinstance(entries, list) or len(entries) != len(ids):
+            count = len(entries) if isinstance(entries, list) else type(entries).__name__
+            raise QualityError(f"prompt_logprobs has {count} entries for {len(ids)} prompt tokens")
         rows = []
         for j in range(start, len(ids)):
             row = entries[j]
             if not isinstance(row, dict) or str(ids[j]) not in row:
                 raise QualityError(f"reply has no prompt_logprobs[{j}] row for its prompt token")
-            top = [(int(t), need(v, "logprob"), need(v, "rank")) for t, v in row.items()]
+            top = []
+            for t, v in row.items():
+                try:
+                    tid = int(t)
+                except ValueError as e:
+                    raise QualityError(f"prompt_logprobs[{j}] has non-integer token key {t!r}") from e
+                lp, rank = need(v, "logprob"), need(v, "rank")
+                if not finite_number(lp) or type(rank) is not int:
+                    raise QualityError(f"prompt_logprobs[{j}] has invalid logprob or rank")
+                top.append((tid, lp, rank))
             best = min(top, key=lambda x: (-x[1], x[2]))[0]
             rows.append({"id": ids[j], "lp": row[str(ids[j])]["logprob"], "best": best, "top": [x[:2] for x in top]})
         return rows

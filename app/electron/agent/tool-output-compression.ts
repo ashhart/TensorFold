@@ -187,7 +187,8 @@ export function compressToolOutput(input: ToolOutputCompressionInput): Compresse
     if (!line.diagnostic || selected.some((span) => span.start <= line.start && span.end >= line.end)) continue
     if (diagnosticCandidates++ >= 96) break
     const match = diagnosticPattern.exec(output.slice(line.start, line.end))
-    const start = line.end - line.start > 2_000 && match ? line.start + Math.max(0, match.index - 160) : lines[Math.max(0, index - 2)].start
+    // Long context lines must not push the diagnostic itself past the window's 5,000-char cap.
+    const start = line.end - line.start > 2_000 && match ? line.start + Math.max(0, match.index - 160) : Math.max(lines[Math.max(0, index - 2)].start, line.start - 2_000)
     add({ start, end: Math.min(lines[Math.min(lines.length - 1, index + 12)].end, start + 5_000) }, Math.max(512, Math.floor(maxChars * 0.65)), Math.max(512, Math.floor(maxBytes * 0.65)))
   }
   add({ start: Math.max(0, originalChars - Math.floor(maxChars * 0.22)), end: originalChars }, maxChars, maxBytes, true)

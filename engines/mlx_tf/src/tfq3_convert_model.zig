@@ -28,8 +28,14 @@ const tfq3 = owner_mod.tfq3;
 const writeFileBytes = owner_mod.writeFileBytes;
 const writeSafetensors = owner_mod.writeSafetensors;
 const writeTfpnShard = owner_mod.writeTfpnShard;
+/// Refuse widths with no TFQ encoder: `head_bits` 0 means auto, every other width must be 3, 4 or 5.
+pub fn checkBits(opts: Tfq3ConvertOptions) error{UnsupportedQuantConfig}!void {
+    if (opts.bits < 3 or opts.bits > 5) return error.UnsupportedQuantConfig;
+    if (opts.head_bits != 0 and (opts.head_bits < 3 or opts.head_bits > 5)) return error.UnsupportedQuantConfig;
+}
+
 pub fn convertModelTfq3(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const u8, opts: Tfq3ConvertOptions) !Tfq3ConvertStats {
-    if (opts.bits != 3 and opts.bits != 4 and opts.bits != 5) return error.UnsupportedQuantConfig;
+    try checkBits(opts);
     const t0 = nowMs();
     try makeDirP(a, dst_dir);
 
@@ -95,38 +101,7 @@ pub fn convertModelTfq3(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []co
         const t = ckpt.tensors.get(raw_key).?;
         stats.bytes_in += t.bytes.len;
 
-        const norm_key = if (std.mem.startsWith(u8, raw_key, "model.language_model."))
-            try std.fmt.allocPrint(a, "language_model.model.{s}", .{raw_key["model.language_model.".len..]})
-        else
-            try a.dupe(u8, raw_key);
-
-        if (shouldTfq3Quantize(norm_key, t, opts.quantize_head)) {
-            const canon = tfq3.canonicalModule(norm_key);
-            const canon_owned = try a.dupe(u8, canon);
-            a.free(norm_key);
-            try tasks.append(a, .{
-                .raw_key = raw_key,
-                .canon_name = canon_owned,
-                .t = t,
-                .bits = pickBits(canon_owned, opts),
-            });
-        } else {
-            var shape = t.shape;
-            if (std.mem.indexOf(u8, norm_key, "conv1d.weight") != null and t.rank == 3 and t.shape[2] != 1) {
-                shape[1] = t.shape[2];
-                shape[2] = t.shape[1];
-            }
-            if (shift_qwen_norms and isZeroCenteredQwenNorm(norm_key) and t.rank == 1) {
-                const n = t.elemCount();
-                const buf = try a.alloc(u8, n * 2);
-                const dst = @as([*]u16, @ptrCast(@alignCast(buf.ptr)))[0..n];
-                for (0..n) |i| dst[i] = f32ToBf16(readElemF32(t, i) + 1.0);
-                try residuals.append(a, .{ .name = norm_key, .dtype_str = "BF16", .shape = shape, .rank = t.rank, .data = buf });
-            } else {
-                const buf = try a.dupe(u8, t.bytes);
-                try residuals.append(a, .{ .name = norm_key, .dtype_str = dtypeName(t.dtype), .shape = shape, .rank = t.rank, .data = buf });
-            }
-        }
+        try collectTensor(a, raw_key, t, opts, shift_qwen_norms, &tasks, &residuals);
     }
 
     // Sort tasks so (gate_proj, up_proj) and (k_proj, v_proj) are ALWAYS adjacent for pair-fusion!
@@ -449,4 +424,102 @@ pub fn convertModelTfq3(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []co
     stats.mean_snr_db = if (snr_cnt > 0) snr_sum / @as(f64, @floatFromInt(snr_cnt)) else 0.0;
     stats.elapsed_ms = nowMs() - t0;
     return stats;
+}
+
+fn collectTensor(
+    a: std.mem.Allocator,
+    raw_key: []const u8,
+    t: st.Tensor,
+    opts: Tfq3ConvertOptions,
+    shift_qwen_norms: bool,
+    tasks: *std.ArrayList(EncodeTask),
+    residuals: *std.ArrayList(ResidualOut),
+) !void {
+    const norm_key = if (std.mem.startsWith(u8, raw_key, "model.language_model."))
+        try std.fmt.allocPrint(a, "language_model.model.{s}", .{raw_key["model.language_model.".len..]})
+    else
+        try a.dupe(u8, raw_key);
+    var keep_name = false;
+    defer if (!keep_name) a.free(norm_key);
+    if (shouldTfq3Quantize(norm_key, t, opts.quantize_head)) {
+        const canon = tfq3.canonicalModule(norm_key);
+        const canon_owned = try a.dupe(u8, canon);
+        errdefer a.free(canon_owned);
+        try tasks.append(a, .{ .raw_key = raw_key, .canon_name = canon_owned, .t = t, .bits = pickBits(canon_owned, opts) });
+    } else {
+        var shape = t.shape;
+        if (std.mem.indexOf(u8, norm_key, "conv1d.weight") != null and t.rank == 3 and t.shape[2] != 1) {
+            shape[1] = t.shape[2];
+            shape[2] = t.shape[1];
+        }
+        if (shift_qwen_norms and isZeroCenteredQwenNorm(norm_key) and t.rank == 1) {
+            const n = t.elemCount();
+            const buf = try a.alloc(u8, n * 2);
+            errdefer a.free(buf);
+            const dst = @as([*]u16, @ptrCast(@alignCast(buf.ptr)))[0..n];
+            for (0..n) |i| dst[i] = f32ToBf16(readElemF32(t, i) + 1.0);
+            try residuals.append(a, .{ .name = norm_key, .dtype_str = "BF16", .shape = shape, .rank = t.rank, .data = buf });
+        } else {
+            const buf = try a.dupe(u8, t.bytes);
+            errdefer a.free(buf);
+            try residuals.append(a, .{ .name = norm_key, .dtype_str = dtypeName(t.dtype), .shape = shape, .rank = t.rank, .data = buf });
+        }
+        keep_name = true;
+    }
+}
+
+fn collectOomCase(a: std.mem.Allocator, which: u8) !void {
+    var tasks: std.ArrayList(EncodeTask) = .empty;
+    defer {
+        for (tasks.items) |tk| a.free(tk.canon_name);
+        tasks.deinit(a);
+    }
+    var residuals: std.ArrayList(ResidualOut) = .empty;
+    defer {
+        for (residuals.items) |r| {
+            a.free(r.name);
+            a.free(r.data);
+        }
+        residuals.deinit(a);
+    }
+    const values: [128 * 128]u16 = @splat(0x3f80);
+    const tensor_values: []const u16 = if (which == 0) values[0..] else values[0..4];
+    const t = st.Tensor{
+        .bytes = std.mem.sliceAsBytes(tensor_values),
+        .dtype = .bf16,
+        .shape = if (which == 0) .{ 128, 128, 0, 0, 0, 0 } else .{ 4, 0, 0, 0, 0, 0 },
+        .rank = if (which == 0) 2 else 1,
+    };
+    const name = if (which == 0) "model.layers.0.self_attn.q_proj.weight" else "model.layers.0.input_layernorm.weight";
+    const opts: Tfq3ConvertOptions = .{ .bits = 4, .profile = "", .head_bits = 0, .quantize_head = true };
+    try collectTensor(a, name, t, opts, which == 2, &tasks, &residuals);
+    if (which == 0) {
+        try std.testing.expectEqual(@as(usize, 1), tasks.items.len);
+        try std.testing.expectEqualStrings(name, tasks.items[0].raw_key);
+        try std.testing.expectEqual(@as(usize, 0), residuals.items.len);
+    } else {
+        try std.testing.expectEqual(@as(usize, 1), residuals.items.len);
+        try std.testing.expectEqualStrings(name, residuals.items[0].name);
+        if (which == 1) {
+            try std.testing.expectEqualSlices(u8, t.bytes, residuals.items[0].data);
+        } else {
+            const want = [_]u16{ 0x4000, 0x4000, 0x4000, 0x4000 };
+            try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want), residuals.items[0].data);
+        }
+    }
+}
+
+test "collected tensor ownership survives every allocation refusal" {
+    for ([_]u8{ 0, 1, 2 }) |which| {
+        try std.testing.checkAllAllocationFailures(std.testing.allocator, collectOomCase, .{which});
+    }
+}
+
+test "TFQ convert bits: a head width with no encoder refuses before any work" {
+    for ([_]usize{ 1, 2, 6, 8, 1 << 32 }) |hb| {
+        try std.testing.expectError(error.UnsupportedQuantConfig, checkBits(.{ .bits = 4, .head_bits = hb }));
+    }
+    for ([_]usize{ 0, 3, 4, 5 }) |hb| try checkBits(.{ .bits = 3, .head_bits = hb });
+    try std.testing.expectError(error.UnsupportedQuantConfig, checkBits(.{ .bits = 6, .head_bits = 4 }));
+    try std.testing.expectEqual(@as(u32, 5), pickBits("lm_head", .{ .bits = 3, .head_bits = 5 }));
 }
