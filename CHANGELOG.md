@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse sliding windows past u32 when a layer slides (#8807)
+
+- fix(mlx_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8806)
+
 - fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
 
 - app: wait for IME composition in the room prompt (#8803)
