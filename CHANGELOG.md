@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): refuse stream delta ids past the vocabulary before staging (#8810)
+
 - fix(vulkan_tf): refuse a NULL prompt with a length in vktf_generate (#8809)
 
 - fix(vulkan_tf): refuse token ids past the vocabulary before the forward (#8808)
