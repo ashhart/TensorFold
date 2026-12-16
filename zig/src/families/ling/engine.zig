@@ -57,11 +57,14 @@ pub const Seq = struct {
     sampling: ?Sampling = null, // null: greedy
     hd: ?fw.State = null, // the MTP layer's latent cache: every position whose next token it has read
     hold: ?cuda.DeviceBuffer = null, // the last prompt row's final-norm row (its next token not yet known)
+    lag: draft_lag.Lag = .{}, // rows the MTP layer has yet to read (draft_lag.zig)
+    lag_rows: ?cuda.DeviceBuffer = null, // those rows
     rows: u64 = 0, // the final-norm rows the next draft reads: `hold`, or the last verify's
 };
 
 const kept = @import("kept.zig");
 const Snap = kept.Snap;
+const draft_lag = @import("draft_lag.zig");
 
 pub const Engine = struct {
     gpa: std.mem.Allocator,
@@ -292,6 +295,7 @@ pub const Engine = struct {
     fn dropSeq(e: *Engine, slot: usize) void {
         const q = e.seqs.items[slot] orelse return;
         q.st.deinit();
+        if (q.lag_rows) |*b| b.free();
         if (q.hd) |*h| h.deinit();
         if (q.hold) |*b| b.free();
         e.gpa.destroy(q);
@@ -322,6 +326,7 @@ pub const Engine = struct {
             sh.top_k = s.top_k;
         }
         try e.send(.begin, sh, &.{});
+        e.cur.lag.n = 0;
         try e.cur.st.reset(e.stream);
         if (e.cur.hd) |*h| try h.reset(e.stream);
     }
@@ -459,9 +464,23 @@ pub const Engine = struct {
         try e.send(.draft, .{ .kind = 0, .a = depth }, follow);
         const hd = &q.hd.?;
         const D: usize = e.c.hidden;
-        try hd.setPos(e.stream, q.st.pos - n);
-        try h.absorb(e.graphs, &e.m, e.stream, &h.bm, hd, follow, q.rows);
-        var last = n - 1; // h.bm's row of the newest token read
+        // a round drafting nothing leaves its rows for later; the layer reads every row before the next draft
+        const lg = &q.lag;
+        if (!lg.join(q.st.pos - n, n)) return error.BadDraft;
+        if (q.lag_rows == null) q.lag_rows = try cuda.DeviceBuffer.alloc(e.d, (draft_lag.most + draft_lag.seg_rows) * D * 2);
+        try e.copy(q.lag_rows.?.ptr + lg.n * D * 2, q.rows, n * D * 2);
+        @memcpy(lg.ids[lg.n..][0..n], follow);
+        lg.n += n;
+        if (lg.waits(depth)) return;
+        var done: usize = 0;
+        var t: usize = 0;
+        while (done < lg.n) : (done += t) {
+            t = @min(lg.n - done, draft_lag.seg_rows);
+            try hd.setPos(e.stream, lg.at + done);
+            try h.absorb(e.graphs, &e.m, e.stream, &h.bm, hd, lg.ids[done..][0..t], q.lag_rows.?.ptr + done * D * 2);
+        }
+        lg.n = 0;
+        var last = t - 1; // h.bm's row of the newest token read
         const f = h.forward(&e.m, e.stream, &h.bm);
         for (0..depth) |j| {
             try f.logitsOf(last, 1);

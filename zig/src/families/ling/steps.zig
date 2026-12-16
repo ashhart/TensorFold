@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const fw = @import("forward.zig");
 const latent = @import("graph.zig").latent;
+const kg = cuda.keyed_graph;
 
 /// A graph's MLA calls run the window's chunk count rounded up to this many (trailing chunks merge as nothing).
 pub const bucket = 8;
@@ -10,12 +11,19 @@ pub const bucket = 8;
 /// What a captured window depends on besides the weights: the sequence and scratch, rows, KDA copy, chunk count.
 pub const Key = struct { arena: u64, buffers: u64, rows: u32, parity: u32, nch: u32 };
 
+/// A shared pass's graph: the model (backbone or MTP layer), streams, rows, each stream's KDA copy and the chunk count.
+pub const SharedKey = struct { model: u64, buffers: u64, streams: u32, rows: u32, parity: u32, nch: u32, moving: u64 };
+/// Shared round graphs held at most: 8 streams' rounds of 8 to 24 rows on either KDA copy fit.
+pub const shared_graphs = 48;
+
 pub const Graphs = struct {
     gpa: std.mem.Allocator,
     eng: cuda.graph_cache.CudaEngine,
     cache: cuda.graph_cache.Cache(Key),
     epoch: u64 = 0, // the graphs' fingerprint: a new value drops them all (shared scratch may have moved)
     rows_max: usize = 0, // the widest window since the last drop
+    shared: kg.Cache(SharedKey, shared_graphs) = .{},
+    shared_epoch: u64 = 0, // the epoch the shared graphs were recorded in
 
     /// The graphs (replays are byte-equal to eager windows).
     pub fn create(gpa: std.mem.Allocator, d: *const cuda.Driver) !?*Graphs {
@@ -27,6 +35,7 @@ pub const Graphs = struct {
     }
 
     pub fn destroy(g: *Graphs) void {
+        g.shared.clear(g.gpa);
         g.cache.deinit();
         g.gpa.destroy(g);
     }
@@ -40,11 +49,64 @@ pub fn eager(graphs: ?*Graphs, rows: usize, prompt: bool) void {
     g.rows_max = if (prompt) 0 else rows;
 }
 
-/// A shared window's forward (several sequences: eager), after eager()'s check.
+/// A shared window's forward after eager()'s check: in decode, a graph held by streams, rows, KDA copies and chunks.
 pub fn shared(graphs: ?*Graphs, f: fw.Forward, segs: []const fw.Seg, ids: []const i32) !void {
-    eager(graphs, try f.rowsOf(segs), false);
-    return f.run(segs, ids);
+    const rows = try f.rowsOf(segs);
+    eager(graphs, rows, false);
+    const g = graphs orelse return f.run(segs, ids);
+    if (f.b.prompt) return f.run(segs, ids);
+    if (ids.len != rows) return error.TooManyRows;
+    var gf = f;
+    const body: SharedBody = .{ .f = &gf, .segs = segs, .rows = rows };
+    return sharedRun(g, &gf, segs, ids, &body);
 }
+
+/// `pass.run()` on `f` (rows of `segs`, `ids` uploaded first) as a shared graph; the sequences left pending.
+fn sharedRun(g: *Graphs, f: *fw.Forward, segs: []const fw.Seg, ids: []const i32, pass: anytype) !void {
+    const rows = try f.rowsOf(segs);
+    if (g.shared_epoch != g.epoch) { // scratch may have moved since they were recorded
+        g.shared.clear(g.gpa);
+        g.shared_epoch = g.epoch;
+    }
+    f.nch_fix = 0;
+    for (segs) |sg| f.nch_fix = @max(f.nch_fix, chunks(f.*, sg.st, sg.rows));
+    try f.upload(ids);
+    var h = std.hash.Wyhash.init(0);
+    var parity: u32 = 0;
+    for (segs, 0..) |sg, i| {
+        if (sg.st.cur.len > 0) parity |= @as(u32, sg.st.cur[0]) << @intCast(i);
+        const st = sg.st;
+        const vs = [_]u64{ sg.rows, st.arena.buf.ptr, st.pos_dev, st.conv, st.rec, st.proj, st.save_k, st.cache };
+        for (vs ++ [_]u64{ st.rope_base, f.g.windowBase(st.pos) }) |v| h.update(std.mem.asBytes(&v));
+    }
+    const key: SharedKey = .{
+        .model = @intFromPtr(f.g),
+        .buffers = f.b.arena.buf.ptr,
+        .streams = @intCast(segs.len),
+        .rows = @intCast(rows),
+        .parity = parity,
+        .nch = @intCast(f.nch_fix),
+        .moving = h.final(),
+    };
+    try g.shared.run(g.gpa, f.s, key, pass);
+    for (segs) |sg| { // what stack() leaves on the host, which a replay does not run
+        sg.st.pending = sg.rows;
+        sg.st.prompt = false;
+    }
+}
+
+/// A shared round's launches, its ids already uploaded.
+const SharedBody = struct {
+    f: *const fw.Forward,
+    segs: []const fw.Seg,
+    rows: usize,
+
+    pub fn run(b: *const SharedBody) !void {
+        try b.f.embedRows(b.rows);
+        try b.f.stack(b.segs);
+        try b.f.head(b.rows);
+    }
+};
 
 const Body = struct {
     f: *const fw.Forward,

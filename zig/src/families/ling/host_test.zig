@@ -11,6 +11,8 @@ test {
     _ = @import("tiny_test.zig");
     _ = @import("synth.zig");
     _ = @import("route.zig");
+    _ = @import("draft_lag.zig");
+    _ = @import("shared_depth.zig");
     _ = @import("kda.zig");
     _ = @import("mla.zig");
     _ = @import("mla_rope_test.zig");

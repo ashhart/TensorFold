@@ -51,18 +51,21 @@ pub fn moe(o: Ops, b: *const state.Buffers, e: weights.Moe, g: *const graph.Grap
     try cuda.launch.launch(o.m.combine, .{ .grid = .{ .x = @intCast(rows), .y = @intCast((D + 255) / 256) }, .block = .{ .x = 256 } }, o.s, &a);
 }
 
-/// TFQ6 experts on each row's top-k slots: a window's rows share one launch, and an A8 pack's prompt rows take int8.
+/// TFQ6 experts into bf16 slot rows, one launch a window or a plan by expert, each row as its one-row step leaves it.
 fn tfq(o: Ops, b: *const state.Buffers, a8: cuda.tfq6.MoeLayer, rows: usize, slots: usize, top: usize, lim: f32) !void {
     var l = a8;
     l.prefers_a8 = a8.prefers_a8 and o.prompt;
     l.solo = !o.prompt and rows <= 16;
     l.split_gu = true;
+    const mode: cuda.tfq6_format.MoeActMode = if (lim > 0) .swiglu_clamp else .swiglu_plain;
+    const s: u32 = @intCast(slots);
+    const t: u32 = @intCast(top);
     const grp = cuda.tfq6.moe_group;
-    if (l.solo and rows >= 2 and grp.fits(rows, @intCast(top))) {
-        const mode: cuda.tfq6_format.MoeActMode = if (lim > 0) .swiglu_clamp else .swiglu_plain;
-        const s: u32 = @intCast(slots);
-        return grp.launch(o.m.tq, o.s, l, b.normed, l.dims, b.pick, s, b.ey, s, rows, @intCast(top), mode, lim, 0, false, false, null);
+    if (l.solo and rows >= 2 and grp.fits(rows, t)) {
+        return grp.launch(o.m.tq, o.s, l, b.normed, l.dims, b.pick, s, b.ey, s, rows, t, mode, lim, 0, false, false, null);
     }
+    const plan = cuda.tfq6.moe_plan; // several streams' rows by expert, past what one group takes
+    if (!o.prompt and rows >= 2 and plan.fits(rows, t)) return plan.launch(o.m.tq, o.s, l, b.normed, l.dims, b.pick, s, b.ey, s, rows, t, mode, lim, 0, null);
     return tfqRows(o, l, b.normed, b.pick, b.ey, rows, slots, top, lim);
 }
 

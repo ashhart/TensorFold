@@ -2,6 +2,7 @@
 const std = @import("std");
 const lanes = @import("lanes");
 const engine = @import("engine.zig");
+const shared_depth = @import("shared_depth.zig");
 
 const be = lanes.backend;
 const Engine = engine.Engine;
@@ -16,6 +17,13 @@ pub const max_rows = engine.window_rows;
 const window_costs = costs: {
     var c: [max_rows]lanes.config.Cost = undefined;
     for (&c, 1..) |*x, w| x.* = .{ .width = w, .ms = 41.5 + 18.0 * @as(f64, @floatFromInt(w - 1)) };
+    break :costs c;
+};
+
+/// A shared forward's ms by its rows, until measured: the one-row forward, then each row's experts and attention.
+const shared_costs = costs: {
+    var c: [engine.shared_rows]lanes.config.Cost = undefined;
+    for (&c, 1..) |*x, w| x.* = .{ .width = w, .ms = 41.5 + 9.0 * @as(f64, @floatFromInt(w - 1)) };
     break :costs c;
 };
 
@@ -45,6 +53,7 @@ pub const Lanes = struct {
     lanes: std.AutoHashMapUnmanaged(*const lanes.Stream, Lane) = .empty,
     drawn: [ring]u32 = undefined,
     next: u64 = 0,
+    round: shared_depth.Rounds = .{}, // shared rounds' times and kept drafts by depth
 
     pub fn deinit(self: *Lanes) void {
         self.lanes.deinit(self.e.gpa);
@@ -63,6 +72,7 @@ pub const Lanes = struct {
         .keep = keepFn,
         .draft = draftFn,
         .release = releaseFn,
+        .shared_depths = sharedDepthsFn,
     };
     const steps_vt: be.Backend.VTable = vt: {
         var v = whole_vt;
@@ -81,7 +91,10 @@ pub const Lanes = struct {
             .drafts = @max(1, self.drafts),
             .window_costs = if (mtp) &window_costs else &.{},
             .mtp_step_ms = if (mtp) 2.2 else 0, // a chained step: the layer, its norm and the head's half, then a draw
-            .shared_heads = false, // chains run a stream at a time: two streams' shared rounds were slower drafted
+            .shared_heads = mtp, // every stream of a shared round drafts, in one pass for them all
+            .draft_step_ms = if (mtp) 0.6 else 0, // a further stream in the shared pass: its head row, its block
+            .shared_costs = if (mtp) &shared_costs else &.{},
+            .plain_guard = mtp, // a lone stream drafts as deep as its own rounds pay for; shared rounds: sharedDepthsFn
             .speculate_early = false,
             .hidden_rows = true,
             .batch_rows = engine.shared_rows,
@@ -138,6 +151,7 @@ pub const Lanes = struct {
         if (l.pending_rows) |rows| {
             const k = kept orelse rows;
             if (l.used > 0) l.kept[l.used][@min(k - 1, l.used)] += 1;
+            if (l.used > 0) self.round.keep(l.used, @min(k - 1, l.used));
             try self.e.keep(k);
         }
         l.pending_rows = null;
@@ -155,6 +169,7 @@ pub const Lanes = struct {
 
     fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
         const self = of(ptr);
+        self.round.at = null; // a prompt pass is no part of a round's time
         const from = try self.opening(s);
         _ = self.take(try self.e.prefill(s.prompt(), from, cancelOf(s), marksOf(s)));
     }
@@ -163,6 +178,7 @@ pub const Lanes = struct {
     fn prefillStepFn(ptr: *anyopaque, s: *lanes.Stream, cap: u32) anyerror!bool {
         _ = cap; // chunks follow the engine's own prompt plan (chunk_invariant stays false)
         const self = of(ptr);
+        self.round.at = null;
         const going: ?usize = if (self.lanes.getPtr(s)) |l| l.fill else null;
         const at = going orelse try self.e.prefillStart(s.prompt().len, try self.opening(s));
         const l = self.lanes.getPtr(s).?;
@@ -253,6 +269,7 @@ pub const Lanes = struct {
     fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
         const self = of(ptr);
         if (windows.len > 1) return self.verifyShared(windows, out);
+        self.round.at = null;
         for (windows, out) |w, *o| {
             const l = try self.bind(w.stream, null);
             var ids: [max_rows]u32 = undefined;
@@ -272,6 +289,9 @@ pub const Lanes = struct {
         var parts: [engine.max_shared]engine.Part = undefined;
         var ids: [engine.max_shared][max_rows]u32 = undefined;
         var lane: [engine.max_shared]*Lane = undefined;
+        var same = true;
+        for (windows) |w| same = same and w.rows() == windows[0].rows();
+        self.round.begin(now(), windows.len, if (same) windows[0].rows() - 1 else null);
         for (windows, out[0..windows.len], 0..) |w, o, k| {
             lane[k] = try self.bind(w.stream, null);
             const got = try self.windowIds(w, &ids[k]);
@@ -320,6 +340,12 @@ pub const Lanes = struct {
             l.ms[1][depth].ns += now() - t0;
             l.held_n = depth;
         }
+    }
+
+    /// Every stream of a shared round drafts one depth (shared_depth.zig), cut to the stream's room.
+    fn sharedDepthsFn(ptr: *anyopaque, whos: []const lanes.depth.Who, out: []i64) void {
+        const d: i64 = @intCast(of(ptr).round.pick(of(ptr).drafts));
+        for (whos, out) |w, *o| o.* = if (w.finished or w.forced) 0 else @min(d, @max(0, w.draft_room - 1));
     }
 
     /// The stream left the rounds: its sequence freed (slot 0 stays for the next stream).
