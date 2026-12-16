@@ -148,6 +148,21 @@ class CommandLineTests(unittest.TestCase):
                    for failure in group["failures"]]
         self.assertEqual(sorted(grouped), sorted(verdict["failures"]))  # nothing is dropped from the flat list
 
+    def test_null_optional_receipt_files_fail_closed(self):
+        for check in ("solo", "resumed"):
+            with self.subTest(check=check), tempfile.TemporaryDirectory() as tmp:
+                folder, out = Path(tmp), Path(tmp) / "verdict.json"
+                receipts = clean_bundle()
+                receipts[f"stable_{check}"] = None
+                receipts[f"candidate_{check}"] = None
+                with contextlib.redirect_stderr(io.StringIO()) as errors, contextlib.redirect_stdout(io.StringIO()):
+                    code = qualify.main(self.files(folder, receipts) + ["--output", str(out)])
+                verdict = json.loads(out.read_text())
+                self.assertEqual(code, 1)
+                self.assertFalse(verdict["passed"])
+                self.assertFalse(verdict["checks"][check]["passed"])
+                self.assertIn(f"stable-{check}: the receipt is JSON null", errors.getvalue())
+
     def test_duplicate_endpoint_flags_name_both_url_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder, out = Path(tmp), Path(tmp) / "run"
