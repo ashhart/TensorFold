@@ -106,7 +106,8 @@ export class ClusterWorkspaceStore {
     })
   }
   async savePreview(preview: ClusterBootstrapPreview, internal: Record<string, unknown>): Promise<void> {
-    await this.transaction(state => { state.previews = state.previews.filter(row => row.public.expiresAt > Date.now()); if (state.previews.length >= 128) throw new Error('Too many cluster setup previews.'); state.previews.push({ public: preview, internal, appliedCommand: null, state: 'preview' }) })
+    // An expired preview whose setup is still applying keeps its receipt until apply records the outcome.
+    await this.transaction(state => { state.previews = state.previews.filter(row => row.public.expiresAt > Date.now() || row.state === 'applying'); if (state.previews.length >= 128) throw new Error('Too many cluster setup previews.'); state.previews.push({ public: preview, internal, appliedCommand: null, state: 'preview' }) })
   }
   async getPreview(id: string) { return (await this.get()).previews.find(row => row.public.id === id) ?? null }
   async markPreview(id: string, commandId: string, result: { state: 'applying' | 'needs-review' | 'verified' }): Promise<void> {
