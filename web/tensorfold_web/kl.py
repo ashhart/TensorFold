@@ -218,7 +218,8 @@ def compare(client: httpx.Client, ref: Target, cand: Target, messages: list[dict
 
     if cancel is not None and cancel.is_set():
         raise InterruptedError
-    return pair(ask(client, ref, messages, max_tokens), ask(client, cand, messages, max_tokens))
+    return pair(ask(client, ref, messages, max_tokens, cancel=cancel),
+                ask(client, cand, messages, max_tokens, cancel=cancel))
 
 
 def summary(per_prompt: list[dict]) -> dict:
