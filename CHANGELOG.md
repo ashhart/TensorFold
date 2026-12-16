@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: the first thread journal append after a crash keeps its own line (#8761)
+
 - app: a dropped plan step is not counted as open or unfinished work (#8755)
 
 
