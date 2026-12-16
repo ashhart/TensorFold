@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): handle empty symbol slice in mergeByScore.
+
 - Restricted web relay Myelin kernel changes to owner-only access (rejecting admin engine keys with 403).
 
 - Bounded the Inkling wave 22 Vulkan host dispatch recorder count to its array capacity.
