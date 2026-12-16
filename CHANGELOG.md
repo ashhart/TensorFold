@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: cancel voice responses refused for their content type (#8986)
+
 - app: register one backup teardown listener per window (#8985)
 
 - app: warn only for lost or needed backup attachment content (#8983)
