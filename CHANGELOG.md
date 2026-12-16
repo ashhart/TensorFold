@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): treat a null Qwen4 sampling field as its default (#8960)
+
 - fix(mlx_tf): skip a pack cache whose layer kinds differ from the config (#8959)
 
 - app: keep a clean fragment after scrubbing a pairing credential (#8958)
