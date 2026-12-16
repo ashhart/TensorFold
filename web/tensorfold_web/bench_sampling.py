@@ -242,11 +242,12 @@ def summarize(results: list[dict]) -> dict:
             rows = [r for r in load if r["concurrency"] == c]
             ok = [r for r in rows if not r.get("error")]
             waves = {}
-            for r in ok:
+            for r in rows:
                 waves.setdefault(r["wave"], []).append(r)
             # a wave's total only when the engine counted every reply in it: stream events are not tokens
             totals = [sum(x["m"]["tokens"] for x in w) / w[0]["wave_s"] for w in waves.values()
-                      if w[0]["wave_s"] and all(x["m"]["tokens"] is not None for x in w)]
+                      if len(w) == c and w[0]["wave_s"]
+                      and all(not x.get("error") and x["m"]["tokens"] is not None for x in w)]
             waits = [r["m"].get("ttft_client") for r in ok if r["m"].get("ttft_client") is not None]
             levels.append({"concurrency": c, "requests": len(rows), "errors": len(rows) - len(ok),
                            "total_tps": med(totals), "per_request_tps": med([r["m"]["tps"] for r in ok]),
