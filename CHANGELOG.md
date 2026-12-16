@@ -5,6 +5,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 ## Unreleased
 
 - Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
+- **Exactness-gated recipe selector:** Add `core/tune_select.zig` per-device recipe selection contract with exhaustive verification tests.
+
+- **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
+
+- Fixed Windows drive-letter and UNC path normalization in desktop thread change matching.
 
 - Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
 
