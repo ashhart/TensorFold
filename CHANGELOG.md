@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/living_weights_v2/ledger: narrow flock BlockingIOError and verify lock file (#9143)
+
 - tools/evidence_index: match source commit labels separated by colons (#9142)
 
 - tools/boxq/ek_stream: guard malformed types, huge ints, and bool timestamps in row_errors (#9141)
