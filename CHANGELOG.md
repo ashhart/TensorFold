@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Preserved OutOfMemory error mapping in Vulkan engine parallel stream setup.
+
 - Fixed Vulkan engine HTTP listener to refuse unparseable bind hosts cleanly.
 
 - Preserved quiet BF16 NaN encodings in the MLX engine TFQ converter.
