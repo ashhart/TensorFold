@@ -69,33 +69,10 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
 
 fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool) !Launch {
     const fun = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
-    if (std.mem.startsWith(u8, d.name, "Metal FITQ ")) {
+    if (std.mem.startsWith(u8, d.name, "metal clef2 ")) {
         if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = sources.core_fitq_rot_gemv, .pre_m5 = sources.core_fitq_rot_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
-    }
-    if (std.mem.startsWith(u8, d.name, "core exl3 nax int8 ")) {
-        if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = sources.core_exl3_nax_int8, .pre_m5 = if (d.offline) sources.core_exl3_nax_int8 else "" };
-    }
-    if (std.mem.startsWith(u8, d.name, "core exl3 nax ")) {
-        if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = sources.core_exl3_nax, .pre_m5 = if (d.offline) sources.core_exl3_nax else "" };
-    }
-    if (std.mem.startsWith(u8, d.name, "core exl3 dequant ")) {
-        if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = sources.core_exl3_dequant, .pre_m5 = sources.core_exl3_dequant };
-    }
-    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ")) {
-        if (!assemble) return undefined;
-        const src = if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 fuse "))
-            sources.muse_glimmer_exl3_fuse
-        else if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ops "))
-            sources.muse_glimmer_ops
-        else if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 df "))
-            sources.muse_glimmer_dflash2
-        else
-            return error.UnknownLaunch;
-        return .{ .decl = d, .function = fun, .here = src, .pre_m5 = src };
+        const text = @import("metal_clef.zig").source(fun);
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text, .precise = true };
     }
     if (std.mem.startsWith(u8, d.name, "w4a8 prefill ")) {
         if (!assemble) return undefined;
