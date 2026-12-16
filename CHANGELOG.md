@@ -26,10 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: refuse true and fractions as a Myelin Hive kernel id
 
-- web: answer 502 when a fleet peer's living answer is not an
-
-- tools: guard quality_receipt math against overflow, NaN, and
-
 - electron: reply to an email with its Message-ID, not the item
 
 - electron: treat calendar DTEND as exclusive when filtering a
