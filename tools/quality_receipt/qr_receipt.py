@@ -80,8 +80,11 @@ def check_arm(doc, arm, pack_sha):
 def check_row(row, path, where, forced=None):
     """A row's listed and listed-plus-filled maps, once its keys, logprobs, mass and own/forced/best tokens check."""
     top = row.get("top") if isinstance(row, dict) else None
-    entries = (top or []) + ((row.get("fill") or []) if top else [])
+    fill = row.get("fill") if isinstance(row, dict) else None
     kind = int if path == "prompt" else str
+    if not isinstance(top, list) or (fill is not None and not isinstance(fill, list)):
+        raise QualityError(f"{where}: no listed alternatives keyed by {kind.__name__}")
+    entries = top + (fill or [])
     if not top or not all(isinstance(e, (list, tuple)) and len(e) >= 2 and type(e[0]) is kind for e in entries):
         raise QualityError(f"{where}: no listed alternatives keyed by {kind.__name__}")
     if len({e[0] for e in entries}) != len(entries):
@@ -91,6 +94,8 @@ def check_row(row, path, where, forced=None):
     if math.fsum(math.exp(e[1]) for e in entries) > 1 + qr_math.TOL:
         raise QualityError(f"{where}: probabilities sum past 1")
     listed = {e[0]: e[1] for e in top}
+    if type(row.get("id")) is not int or type(row.get("best")) is not int:
+        raise QualityError(f"{where}: its own, forced or best token does not match its alternatives")
     own = listed.get(row.get("id") if path == "prompt" else row.get("text"))
     best = listed.get(row.get("best")) if path == "prompt" else own if row.get("best") == row.get("id") else None
     if own is None or own != row.get("lp") or best != max(listed.values()) or forced not in (None, row.get("id")):
@@ -202,7 +207,8 @@ def compare(ref, opt, pack, pack_sha, limits):
     if ref.get("top_k") != opt.get("top_k"):
         raise QualityError("the arms listed different top-k counts")
     paths = ref.get("paths")
-    if not paths or paths != opt.get("paths") or not set(paths) <= set(PATHS):
+    if (not isinstance(paths, list) or not paths or len(paths) != len(set(paths))
+            or paths != opt.get("paths") or not set(paths) <= set(PATHS)):
         raise QualityError("the arms must declare the same paths")
     if ref.get("filled_against") != listing(opt) or opt.get("filled_against") != listing(ref):
         raise QualityError("each arm must be filled against the other arm's listed tokens (collect, then fill)")
