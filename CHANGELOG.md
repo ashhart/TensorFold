@@ -18,14 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
 
-- fix(app): preserve automatic context limits on partial settings saves.
-
-- Normalize whitespace before checking negated recall answers.
-
-- Include experiment tests in the generated test command.
-
-- Reject conflicting positive and near-miss lesson probes.
-
 - web: say so when a quality run graded nothing.
 
 
