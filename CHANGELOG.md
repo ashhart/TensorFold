@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse small-buffer tensors that overrun their budget (#8859)
+
 - document library: read self-closing workbook cells and rows (#8858)
 
 
