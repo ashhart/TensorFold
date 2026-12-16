@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Reused a single scratch buffer for discarded PNG text chunks to cap memory usage.
 
+
+
 - Flushed pending debounced notepad edits on desktop panel unmount or navigation.
 
 
