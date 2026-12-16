@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- matrix: keep emoji whole in message snippets and event
+
 - google: keep the event description when an update leaves it
 
 - security: mask a quoted secret value whole in audit previews
