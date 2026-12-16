@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: name Windows drive and UNC paths by their last segment (#8831)
+
 - app: only treat a whole-word "me" after "send" as email delivery (#8830)
 
 - fix(vulkan_tf): refuse stream delta ids past the vocabulary before staging (#8810)
