@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the room prompt (#8803)
+
 - app: terminal backlog cap does not cut inside colon or private CSI codes (#8850)
 
 - app: sub-agent presets ignore names inherited from Object.prototype (#8849)
