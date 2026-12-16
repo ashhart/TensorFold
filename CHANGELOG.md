@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: add cross-backend exactness release receipt generator and verifier (#9875)
+
 - app: use example.com placeholder domains in agent unit tests
 
 - cli: reject invalid ports and unreadable token text before startup
