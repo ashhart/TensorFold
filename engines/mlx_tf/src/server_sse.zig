@@ -108,7 +108,13 @@ pub fn SseCtx(comptime Tokenizer: type, comptime writeAll: fn (c_int, []const u8
 
         pub fn flushRemainder(s: *@This()) void {
             if (!s.hit_stop and s.pending.items.len > 0) {
-                s.writeDelta(s.pending.items);
+                const whole = wholeUtf8Len(s.pending.items);
+                if (whole == s.pending.items.len) {
+                    s.writeDelta(s.pending.items);
+                } else {
+                    if (whole > 0) s.writeDelta(s.pending.items[0..whole]);
+                    if (!s.hit_stop) s.writeDelta("\xEF\xBF\xBD");
+                }
                 s.pending.clearRetainingCapacity();
             }
         }
@@ -168,5 +174,58 @@ test "sse writer: a failed write ahead of held UTF-8 bytes latches and keeps not
     s.fd = 0;
     s.push("\x98\x80b");
     s.flushRemainder();
+    try std.testing.expectEqual(@as(usize, 0), test_sent.items.len);
+}
+
+test "sse writer: final flush replaces an incomplete UTF-8 tail" {
+    const a = std.testing.allocator;
+    defer test_sent.clearAndFree(a);
+    const Sse = SseCtx(struct {}, testSink);
+    for ([_]bool{ false, true }) |with_stop| {
+        var stops: StopMatcher = .{};
+        if (with_stop) {
+            stops.stops[0] = "END";
+            stops.count = 1;
+            stops.max_len = 3;
+        }
+        for ([_][]const u8{ "\xC3", "\xE2\x82", "\xF0\x9F\x98" }) |tail| {
+            test_sent.clearRetainingCapacity();
+            var s: Sse = .{ .a = a, .fd = 0, .tok = undefined, .model_name = "m", .is_chat = false, .stops = stops };
+            defer s.deinit();
+            s.push("ok");
+            s.push(tail);
+            s.flushRemainder();
+            try std.testing.expect(!s.hit_stop);
+            try std.testing.expectEqual(@as(usize, 0), s.pending.items.len);
+            var joined: std.ArrayList(u8) = .empty;
+            defer joined.deinit(a);
+            var chunks = std.mem.splitSequence(u8, test_sent.items, "\n\n");
+            while (chunks.next()) |chunk| {
+                if (chunk.len == 0) continue;
+                try std.testing.expect(std.unicode.utf8ValidateSlice(chunk));
+                var parsed = try std.json.parseFromSlice(std.json.Value, a, chunk["data: ".len..], .{});
+                defer parsed.deinit();
+                const choice = parsed.value.object.get("choices").?.array.items[0].object;
+                try joined.appendSlice(a, choice.get("text").?.string);
+            }
+            try std.testing.expectEqualStrings("ok\xEF\xBF\xBD", joined.items);
+        }
+    }
+    test_sent.clearRetainingCapacity();
+    var complete: Sse = .{ .a = a, .fd = 0, .tok = undefined, .model_name = "m", .is_chat = false, .stops = .{} };
+    defer complete.deinit();
+    complete.push("ok\xE2\x82");
+    complete.push("\xAC");
+    complete.flushRemainder();
+    try std.testing.expect(std.unicode.utf8ValidateSlice(test_sent.items));
+    try std.testing.expect(std.mem.indexOf(u8, test_sent.items, "\xE2\x82\xAC") != null);
+    try std.testing.expect(std.mem.indexOf(u8, test_sent.items, "\xEF\xBF\xBD") == null);
+    test_sent.clearRetainingCapacity();
+    var failing: Sse = .{ .a = a, .fd = -1, .tok = undefined, .model_name = "m", .is_chat = false, .stops = .{} };
+    defer failing.deinit();
+    try failing.pending.appendSlice(a, "ok\xC3");
+    failing.flushRemainder();
+    try std.testing.expect(failing.hit_stop);
+    try std.testing.expectEqual(@as(usize, 0), failing.pending.items.len);
     try std.testing.expectEqual(@as(usize, 0), test_sent.items.len);
 }
