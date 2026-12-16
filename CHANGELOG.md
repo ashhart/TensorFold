@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- platform: match chip bandwidth rows only as whole words.
+
 - server/compact: saturate the prompt plus reply sum in over().
 
 - flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
