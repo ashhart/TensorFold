@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep a forked task's home-folder boundary.
+
 - connector-sync: inject reply context into "In reply to ..." messages.
 
 - google-workspace: drop cleared CC and BCC when a draft is saved again.
