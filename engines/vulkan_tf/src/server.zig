@@ -308,17 +308,11 @@ pub const ServerEngine = struct {
             const client = net.acceptClient(srv) orelse continue;
             self.handleClient(client) catch |err| {
                 std.debug.print("HTTP request error: {}\n", .{err});
-                if (err == error.OutOfDeviceMemory) {
-                    const failure = if (self.ctx) |ctx| ctx.last_memory_failure else null;
-                    if (failure) |details| {
-                        var reply: [1024]u8 = undefined;
-                        _ = net.sendAll(client, @import("memory_status.zig").response(details, self.stream_started, &reply));
-                    } else sendError(client, 503, "out_of_memory", "device memory exhausted; allocation details unavailable");
-                } else if (err == error.OutOfMemory or err == error.StreamMemoryBudgetExceeded) {
-                    sendError(client, 503, "stream_memory_budget_exceeded", "stream memory/KV admission failed");
-                } else if (err == error.StreamKvBudgetExceeded) {
-                    sendError(client, 400, "stream_kv_budget_exceeded", "stream delta exceeds suffix KV capacity");
-                } else sendError(client, 500, "internal_error", "internal server error");
+                const failure = if (err != error.OutOfDeviceMemory) null else if (self.ctx) |ctx| ctx.last_memory_failure else null;
+                if (failure) |details| {
+                    var reply: [1024]u8 = undefined;
+                    _ = net.sendAll(client, @import("memory_status.zig").response(details, self.stream_started, &reply));
+                } else http.sendRequestFailureWith(client, net.sendAll, std.heap.c_allocator, self.stream_started, err);
             };
             net.closeSock(client);
         }
