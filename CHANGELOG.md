@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- agent: do not read a BEL that ends an OSC sequence as a terminal bell (#9104)
+
 - tools/bench_metrics: reject non-finite and boolean timing values (#9109)
 
 - google-workspace: accept calendar ids that contain '#' (#9107)
