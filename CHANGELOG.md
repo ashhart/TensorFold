@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- connectors: refuse a Mattermost verify result after its credentials change (#9124)
+
+- thread runs: skip known facts in compaction memory proposals (#9123)
+
 - compute: keep the cluster runtime consistent across concurrent switches (#9122)
 
 - connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
