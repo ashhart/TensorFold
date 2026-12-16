@@ -401,6 +401,23 @@ test "rank auth: a silent connection is dropped after the hello's budget, and an
     try std.testing.expectEqual(@as(?anyerror, null), m.connector.err);
 }
 
+test "rank auth: a connection that stalls after the hello is dropped in first_ms, not the whole budget" {
+    if (skip) return error.SkipZigTest;
+    const k = try Secret.fromBytes("a shared rank secret for the tests");
+    const stalled = try pair();
+    defer close(stalled);
+    const mine: auth.key.Nonce = @splat(0x42);
+    const h = auth.hello(@backingInt(auth.Purpose.flashnext), 1, 2, true, &mine);
+    try std.testing.expectEqual(@as(isize, h.len), c.send(stalled[0], &h, h.len, 0));
+    const t0 = nowMs();
+    try std.testing.expectError(error.RankAuthTimeout, auth.accept(stalled[1], &k, &.{.flashnext}, auth.budget_ms));
+    const took = nowMs() - t0;
+    try std.testing.expect(took + 50 >= auth.first_ms and took < auth.first_ms + 1000);
+    const m = try meet(k, k, &.{.flashnext}, .flashnext, 1, 2);
+    try std.testing.expectEqual(@as(u32, 1), (try m.accepted).rank);
+    try std.testing.expectEqual(@as(?anyerror, null), m.connector.err);
+}
+
 /// Writes `bytes` to a new owner-only file at `path`, whatever the umask.
 fn plant(path: [:0]const u8, bytes: []const u8) !void {
     _ = c.unlink(path);
