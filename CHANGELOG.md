@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- opencode-engine: fail a turn whose event stream ends before it finishes.
+
 - cursor-agent-cli: fail a run whose CLI was killed by a signal.
 
 - fix(tools): retain failures across shared-prefix SSE error frames.
