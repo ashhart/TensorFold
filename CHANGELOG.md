@@ -24,10 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Hardened checkpoint format parsing and `config.json` nesting depth checks.
 
-- Added Day-0 contract and parser foundation for FLUX.3 Klein and Qwen Image 2.1 text-to-image models.
-
-- Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
-
 - app: a 4k or 8k in a known model's name caps its context window (#8942)
 
 - app: a plain /approve answers the newest approval in its thread (#8940)
