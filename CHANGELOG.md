@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- projects: refuse a disabled provider account as a project route (#9175)
+
 
 
 - artifacts: redact into the record's current slot after the file read (#9171)
