@@ -30,14 +30,17 @@ export function dropUnusedSeededCliAccounts(
   const next = providers.map((provider) => {
     if (provider.transport !== 'codex-cli' && provider.transport !== 'claude-cli') return provider
     const accounts = provider.accounts ?? []
+    // Only this provider's removals may reset its default; another provider can reuse a seeded account id
+    const removedHere: string[] = []
     const kept = accounts.filter((account) => {
       const seededHome = SEEDED_ACCOUNTS[account.id]
       const unused = !!seededHome && account.cliHome === seededHome && !exists(expandHome(seededHome, home))
-      if (unused) removedIds.push(account.id)
+      if (unused) removedHere.push(account.id)
       return !unused
     })
     if (kept.length === accounts.length) return provider
-    const defaultAccountId = provider.defaultAccountId && removedIds.includes(provider.defaultAccountId)
+    removedIds.push(...removedHere)
+    const defaultAccountId = provider.defaultAccountId && removedHere.includes(provider.defaultAccountId)
       ? (kept[0]?.id ?? null)
       : provider.defaultAccountId
     return { ...provider, accounts: kept, defaultAccountId }
