@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- agent: drop the bracketed trunk 0 from international phone numbers (#9105)
+
 - agent: do not read a BEL that ends an OSC sequence as a terminal bell (#9104)
 
 - agent: find the Gemini CLI output object after braced warnings (#9106)
