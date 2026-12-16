@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Reject invalid engine log probabilities
+
 - Keep corrupt comparison metadata from blocking cleanup
 
 - Validate cached copy file hashes before reuse
