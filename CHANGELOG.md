@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in bit-exact Metal batched DFlash2 verification scaffolding (`TF_METAL_BATCHED_DFLASH2_VERIFY`, default off, explicit `RowMeta` wire layout, strict startup refusal while unwired).
+
 - **Parallel TFQ layer quantization planner:** Add a bounded-memory layer queue with checked reservation math and 128-padded output sizing.
 
 - **Adaptive reasoning effort (refs #7696):** Add opt-in `reasoning_effort=auto` and two-stage thinking budget controller in core lanes.
