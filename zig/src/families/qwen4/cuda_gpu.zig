@@ -47,6 +47,8 @@ pub fn Gpu(comptime C: type) type {
         lexical: ?Ple = null,
         /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
         ple_readahead: bool = true,
+        /// TF_QWEN4_PLE_HOST_MIB: the cap on mapped PLE table pages row reads keep resident (null: unbounded).
+        ple_bound: ?*@import("ple_bound.zig").Bound = null,
         rope: ?C.DeviceBuffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
@@ -156,6 +158,7 @@ pub fn Gpu(comptime C: type) type {
             }
             if (g.rope) |b| g.backend.release(b);
             if (g.marks) |*m| for (m) |*e| e.deinit();
+            if (g.ple_bound) |bound| bound.destroy();
             g.* = undefined;
         }
         pub fn close(g: *Self) !void {
