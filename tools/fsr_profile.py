@@ -33,7 +33,10 @@ def read_requests(jobs, parts):
 
 
 def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_tps=None, read_latency_ns=0):
-    records = [json.loads(line) for line in lines if line.strip()]
+    try:
+        records = [json.loads(line) for line in lines if line.strip()]
+    except json.JSONDecodeError as exc:
+        raise TraceError("malformed JSON trace line") from exc
     if any(not isinstance(record, dict) for record in records):
         raise TraceError("every trace record must be an object")
     if len(records) < 4 or records[0].get("format") != "tensorfold-fsr-v1":
@@ -53,8 +56,14 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
     if tokens is not None:
         integer(tokens, "generated or prompt tokens", 1)
     integer(read_latency_ns, "read latency ns")
-    if resident_tps is not None and (isinstance(resident_tps, bool) or not math.isfinite(resident_tps) or resident_tps <= 0):
-        raise TraceError("invalid resident tokens/second")
+    ssd_rate = integer(ssd_bytes_per_second, "measured SSD bytes/second", 1) if ssd_bytes_per_second is not None else None
+    if resident_tps is not None:
+        try:
+            valid_tps = type(resident_tps) in (int, float) and math.isfinite(resident_tps) and resident_tps > 0
+        except OverflowError:
+            valid_tps = False
+        if not valid_tps:
+            raise TraceError("invalid resident tokens/second")
     if not header.get("workload") or not header.get("checkpoint"):
         raise TraceError("workload and checkpoint identity are required")
     modes = header.get("modes", {})
@@ -89,7 +98,7 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
                 if key in event:
                     current[key] = integer(event[key], key, 1)
         elif kind == "route":
-            if current is None or event.get("window") != current["id"]:
+            if current is None or type(event.get("window")) is not int or event["window"] != current["id"]:
                 raise TraceError("route outside its window")
             layer = integer(event.get("layer"), "layer")
             ids = event.get("ids")
@@ -105,7 +114,7 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
                     union.append(eid)
             current["routes"].append((layer, union))
         elif kind == "end":
-            if current is None or event.get("window") != current["id"]:
+            if current is None or type(event.get("window")) is not int or event["window"] != current["id"]:
                 raise TraceError("unmatched window end")
             actual = [x[0] for x in current["routes"]]
             if actual != modes[current["mode"]]:
@@ -114,7 +123,8 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
             current = None
         else:
             raise TraceError("unknown event; forecasts must not masquerade as actual routes")
-    if current is not None or not windows or records[-1].get("windows") != len(windows):
+    if (current is not None or not windows or type(records[-1].get("windows")) is not int
+            or records[-1]["windows"] != len(windows)):
         raise TraceError("incomplete window count")
     active, growth = set(), []
     max_union = 0
@@ -188,9 +198,8 @@ def analyze(lines, budgets, ssd_bytes_per_second=None, *, tokens=None, resident_
                        coalescing_assumption="stored tensor components and slot strides match the declared uniform recipe")
         if tokens is not None:
             row.update(tokens=tokens, cold_bytes_per_token=misses * stride / tokens)
-        if ssd_bytes_per_second is not None:
-            rate = integer(ssd_bytes_per_second, "measured SSD bytes/second", 1)
-            row["storage_seconds_lower_bound"] = misses * stride / rate
+        if ssd_rate is not None:
+            row["storage_seconds_lower_bound"] = misses * stride / ssd_rate
             if tokens is not None:
                 row["storage_tokens_per_second_ceiling"] = tokens / row["storage_seconds_lower_bound"] if misses else None
                 if resident_tps is not None and parts is not None:
