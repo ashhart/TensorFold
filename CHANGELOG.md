@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: never let a room ASSIGN restart a completed ticket (#8821)
+
+- main: keep a deployment running when its stop never reached a machine (#8820)
+
 - cluster-node: report a revision without config.json as not staged (#8819)
 
 - app: web fetch decodes HTML entities once and keeps emoji (#8816)
