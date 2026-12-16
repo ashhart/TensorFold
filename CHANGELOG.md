@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2: refuse moe_L*.tffp6 TFQ expert packs by name, not as a missing w13 (#9677).
+
 - app: keep streamed events when a thread write is refused (#9702).
 
 - app: read only the selected account's cooldown in the route pill (#9701).
