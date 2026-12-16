@@ -18,12 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Replaced unsupported window.prompt in desktop Git tools with an inline commit message form.
 
-- Fixed desktop work pane resize drag cleanup on cancel, blur, or unmount.
-
-- Fixed desktop artifact preview race on rapid selection, close, or thread switches.
-
-
-
 - Fixed Vulkan engine deflate decoder to reject oversubscribed Huffman code lengths.
 
 - Fixed MLX engine TFQ converter cleanup on OOM during tensor collection.
