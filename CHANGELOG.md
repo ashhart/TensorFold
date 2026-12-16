@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse small-buffer tensors that overrun their budget (#8859)
+
 - threads: a failover that cannot start leaves the run failed (#8856)
 
 - rooms: parking a room never revives its finished job (#8855)
