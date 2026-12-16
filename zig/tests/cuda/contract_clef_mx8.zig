@@ -139,6 +139,9 @@ pub const Case = struct {
     ids: []i32 = &.{},
     offsets: []i32 = &.{},
     pairs: usize = 0,
+    /// The experts plan lists tiles for (a token split rank's own); n = 3 shapes plan experts 64 to 127.
+    lo: i32 = 0,
+    hi: i32 = 256,
     in: [2]u64 = .{ 0, 0 },
     out: [4]u64 = .{ 0, 0, 0, 0 },
     state: [3]u64 = .{ 0, 0, 0 },
@@ -215,8 +218,9 @@ pub const Case = struct {
                 .quantize => &.{ .{ .rows = 5, .n = 2048, .k = 1 }, .{ .rows = 33, .n = 2048, .k = 1 }, .{ .rows = 8192, .n = 2048, .k = 1 } },
                 .quantize_up, .quantize4_up => &.{.{ .rows = 1024, .n = 2048, .k = 1 }},
                 .quantize_down, .quantize4_down => &.{.{ .rows = 2048, .n = 512, .k = 1 }},
-                // n = 2 sends every pair to one expert.
-                .plan, .positions => &.{ .{ .rows = 5, .n = 1, .k = 1 }, .{ .rows = 33, .n = 1, .k = 1 }, .{ .rows = 8192, .n = 1, .k = 1 }, .{ .rows = 8192, .n = 2, .k = 1 } },
+                // n = 2 sends every pair to one expert; n = 3 lists tiles for experts 64 to 127 only.
+                .plan => &.{ .{ .rows = 5, .n = 1, .k = 1 }, .{ .rows = 33, .n = 1, .k = 1 }, .{ .rows = 8192, .n = 1, .k = 1 }, .{ .rows = 8192, .n = 2, .k = 1 }, .{ .rows = 33, .n = 3, .k = 1 }, .{ .rows = 8192, .n = 3, .k = 1 } },
+                .positions => &.{ .{ .rows = 5, .n = 1, .k = 1 }, .{ .rows = 33, .n = 1, .k = 1 }, .{ .rows = 8192, .n = 1, .k = 1 }, .{ .rows = 8192, .n = 2, .k = 1 } },
             },
         };
     }
@@ -243,6 +247,9 @@ pub const Case = struct {
         self.rows = shape.rows;
         self.width = shape.n;
         self.concentrated = !self.quantizes() and shape.n == 2;
+        const ranged = self.which == .plan and shape.n == 3;
+        self.lo = if (ranged) 64 else 0;
+        self.hi = if (ranged) 128 else 256;
         self.fill = fill;
         var prng = std.Random.DefaultPrng.init(seed);
         if (self.quantizes()) try self.prepareQuantize(prng.random()) else try self.preparePairs(seed % 251);
@@ -334,7 +341,7 @@ pub const Case = struct {
                 try r.zero(self.out[3], 4);
                 // The plan's error flag: the nonfinite gate's pair count is one more than the counts hold.
                 const pairs: i32 = @intCast(self.pairs + @intFromBool(self.fill == .nonfinite));
-                try common.launch(r, self.f, 1, 1, 256, .{ self.in[0] + 4 * short, self.out[0], self.out[1], self.out[2], pairs, self.out[3] });
+                try common.launch(r, self.f, 1, 1, 256, .{ self.in[0] + 4 * short, self.out[0], self.out[1], self.out[2], pairs, self.out[3], self.lo, self.hi });
             },
             .positions => {
                 try r.zero(self.state[0], 256 * 4);
@@ -394,6 +401,7 @@ pub const Case = struct {
         var n: usize = 0;
         for (self.counts, self.offsets, 0..) |rows, start, e| {
             if (readInt(out, e) != start) return "wrong expert offset";
+            if (@as(i32, @intCast(e)) < self.lo or @as(i32, @intCast(e)) >= self.hi) continue;
             var i: i32 = 0;
             while (i * 256 < rows) : (i += 1) {
                 const want = [4]i32{ @intCast(e), start + i * 256, @min(256, rows - i * 256), 0 };

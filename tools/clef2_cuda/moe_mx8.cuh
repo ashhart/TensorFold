@@ -112,12 +112,13 @@ __global__ void quantize4(const B* src, uint8_t* values, uint8_t* scales, int ro
     if (lane == 0) scales[tile_scale(row, col, k)] = uint8_t(chosen);
 }
 
-// Prefix sums of the expert counts give each expert's first row and its run of BM-row tiles.
+// Prefix sums of expert counts give each expert's first row and run of BM-row tiles; every expert gets its offset.
 template<int BM>
-__global__ void plan(const int* counts, int* offsets, int4* tiles, int* ntiles, int pairs, int* error) {
+__global__ void plan(const int* counts, int* offsets, int4* tiles, int* ntiles, int pairs, int* error, int lo = 0,
+                     int hi = 256) {  // tiles for [lo, hi) only: a token split rank's own
     using Scan = cub::BlockScan<int, 256>;
     __shared__ typename Scan::TempStorage s1, s2;
-    const int t = threadIdx.x, count = counts[t], mine = (count + BM - 1) / BM;
+    const int t = threadIdx.x, count = counts[t], mine = t >= lo && t < hi ? (count + BM - 1) / BM : 0;
     int start, first, total, all;
     Scan(s1).ExclusiveSum(count, start, total);
     Scan(s2).ExclusiveSum(mine, first, all);
@@ -388,13 +389,16 @@ inline void mx8_prepare(const B* src, bool packed, int rows, int k, bool interle
 // The routed experts of `moe` in MXFP8, with the same router, shared expert and weighted sum.
 template<class Out>
 inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* x, Out* out, int n, int* error,
-                    const Tokens* tokens = nullptr) {  // token split: BF16 partial sums, reduce-scattered
+                    const Tokens* tokens = nullptr, bool whole = false) {  // token split (BF16 out); whole: its layer 0
     namespace ex = expert_detail;
     const bool split = c.split.on();  // rank r holds and runs experts [r * 256 / world, (r + 1) * 256 / world)
     const int pairs = n * 8, max_tiles = (pairs + mx8::ROUTED_BM - 1) / mx8::ROUTED_BM + 256;
+    const int held = tokens ? tokens->padded : n;
     auto* shared = c.alloc<B>(n * 2048);
     auto* gate = c.alloc<B>(n);
-    auto* logits = c.alloc<B>(n * 256);
+    auto* logits = c.alloc<B>(size_t(held) * 256);
+    auto* xq = c.alloc<uint8_t>(size_t(held) * 2048);
+    auto* xs = c.alloc<uint8_t>(size_t(held) * 64);
     auto* weights = c.alloc<B>(pairs);
     auto* ids = c.alloc<int>(pairs);
     auto* position = c.alloc<int>(2 * pairs);
@@ -408,9 +412,40 @@ inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* 
     // A row the router rejects keeps id -1 and position 0: nothing goes out of bounds before the error is reported.
     CUDA_TRY(cudaMemsetAsync(ids, 0xff, pairs * sizeof(int)));
     CUDA_TRY(cudaMemsetAsync(position, 0, pairs * sizeof(int)));
-    c.linear(x, w("mlp.gate.weight"), logits, n, 256, 2048);
+    if (tokens && !whole) {
+        // Token split: x holds only this rank's rows; it scores and quantizes them itself, and no routed rows travel.
+        const int r0 = tokens->row, m = tokens->rows;
+        if (m) {
+            c.linear(x + size_t(r0) * 2048, w("mlp.gate.weight"), logits + size_t(r0) * 256, m, 256, 2048);
+            mx8::quantize<<<(m * 64 + 7) / 8, 256>>>(x + size_t(r0) * 2048, xq + size_t(r0) * 2048, xs + size_t(r0) * 64,
+                                                      m, 2048, false, false);
+        }
+        // One grouped all-gather of every row's MXFP8 values, scales and logits: 2,624 bytes a row (BF16: 4,096).
+        void* bases[Split::max_world] = {xq, xs, logits};
+        const uint64_t bytes[Split::max_world] = {uint64_t(tokens->shard) * 2048, uint64_t(tokens->shard) * 64,
+                                                  uint64_t(tokens->shard) * 512};
+        // The shared expert needs only this rank's rows: it runs while the rows travel.
+        c.split.begin();
+        c.split.all_gather_many(bases, bytes, c.split.stream);  // exactly the bytes the experts would have quantized
+        if (m) {
+            const B* own = x + size_t(r0) * 2048;
+            c.linear(own, w("mlp.shared_expert_gate.weight"), gate, m, 1, 2048);
+            auto* a = c.alloc<B>(m * 512);
+            auto* b = c.alloc<B>(m * 512);
+            c.linear(own, w("mlp.shared_expert.gate_proj.weight"), a, m, 512, 2048);
+            c.linear(own, w("mlp.shared_expert.up_proj.weight"), b, m, 512, 2048);
+            ex::gated<<<m, 512>>>(a, b, a, 512);
+            c.linear(a, w("mlp.shared_expert.down_proj.weight"), shared, m, 2048, 512);
+        }
+        c.split.join();
+    } else {
+        c.linear(x, w("mlp.gate.weight"), logits, n, 256, 2048);
+    }
     ex::route<<<n, 32>>>(logits, ids, weights, counts);
-    mx8::plan<mx8::ROUTED_BM><<<1, 256>>>(counts, offsets, tiles, ntiles, pairs, error);
+    // The token split plans only this rank's experts, so its tile list needs no host round trip.
+    mx8::plan<mx8::ROUTED_BM><<<1, 256>>>(counts, offsets, tiles, ntiles, pairs, error, tokens ? ex8.first : 0,
+                                          tokens ? ex8.first + ex8.count : 256);
+    // Exact split: rows take rank 0's places (within an expert they vary by run), broadcast so all read gathers alike.
     if (!split || tokens || c.split.rank == 0)
         mx8::positions<<<(pairs + 255) / 256, 256>>>(ids, offsets, fill, position, token, pairs);
     if (split && !tokens) {
@@ -418,9 +453,7 @@ inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* 
         uint64_t bytes[Split::max_world] = {uint64_t(pairs) * 2 * sizeof(int)};
         c.split.gather(parts, bytes);
     }
-    auto* xq = c.alloc<uint8_t>(size_t(n) * 2048);
-    auto* xs = c.alloc<uint8_t>(size_t(n) * 64);
-    mx8::quantize<<<(n * 64 + 7) / 8, 256>>>(x, xq, xs, n, 2048, false, false);
+    if (!tokens || whole) mx8::quantize<<<(n * 64 + 7) / 8, 256>>>(x, xq, xs, n, 2048, false, false);
     auto shared_expert = [&] {
         c.linear(x, w("mlp.shared_expert_gate.weight"), gate, n, 1, 2048);
         auto* a = c.alloc<B>(n * 512);
@@ -444,7 +477,50 @@ inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* 
         shared_expert();
         project(ex8.up, ex8.down, tiles, ntiles, max_tiles);
     } else {
-        // The host needs every rank's row runs to size the gathers, so the split reads the counts back each layer.
+        // Rank r holds and runs experts [r * 256 / world, (r + 1) * 256 / world).
+        const int world = c.split.world, me = c.split.rank;
+        if (ex8.first != me * 256 / world || ex8.count != 256 / world)
+            throw std::runtime_error("Clef-2 fast experts were prepared for another rank");
+        // This rank's weights hold expert e at e - first: the tile list names experts, so the base moves back.
+        auto from_first = [&](const mx8::Matrix& m, int N, int K) {
+            const size_t v = size_t(ex8.first) * N * K / (ex8.w4 ? 2 : 1), s = size_t(ex8.first) * N * (K / 32);
+            return mx8::Matrix{reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(m.values) - v),
+                               reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(m.scales) - s)};
+        };
+        const mx8::Matrix up = from_first(ex8.up, 1024, 2048), down = from_first(ex8.down, 2048, 512);
+        if (tokens) {
+            if constexpr (std::is_same_v<Out, B>) {
+                // Refused record: plan flags it; every rank still runs each exchange (same logits); reported at end.
+                project(up, down, tiles, ntiles, (pairs + mx8::ROUTED_BM - 1) / mx8::ROUTED_BM + ex8.count);
+                const int m = tokens->rows;
+                if (whole && m) {
+                    const B* own = x + size_t(tokens->row) * 2048;
+                    c.linear(own, w("mlp.shared_expert_gate.weight"), gate, m, 1, 2048);
+                    auto* a = c.alloc<B>(m * 512);
+                    auto* b = c.alloc<B>(m * 512);
+                    c.linear(own, w("mlp.shared_expert.gate_proj.weight"), a, m, 512, 2048);
+                    c.linear(own, w("mlp.shared_expert.up_proj.weight"), b, m, 512, 2048);
+                    ex::gated<<<m, 512>>>(a, b, a, 512);
+                    c.linear(a, w("mlp.shared_expert.down_proj.weight"), shared, m, 2048, 512);
+                }
+                // Its experts for every row plus its own rows' shared expert, as BF16 partial sums (whole: into out).
+                auto* partial = whole ? out : c.alloc<B>(size_t(tokens->padded) * 2048);
+                ex::reduce_part<<<n * 8, 256>>>(rows, weights, position, ids, ex8.first, ex8.first + ex8.count, shared,
+                                                gate, tokens->row, m, partial);
+                CUDA_TRY(cudaGetLastError());
+                // `whole` (layer 0, before the rows shard): x holds every row and each rank needs every row's sum.
+                if (whole) {
+                    c.split.all_reduce(out, size_t(n) * 2048);
+                    return;
+                }
+                // A reduce-scatter leaves each rank its own rows' sum in `out`, which holds tokens->padded rows.
+                c.split.reduce_scatter(partial, out + size_t(tokens->row) * 2048, size_t(tokens->shard) * 2048);
+                return;
+            } else {
+                throw std::runtime_error("The Clef-2 token split sums experts in BF16");
+            }
+        }
+        // The host sizes the gathers from every rank's row runs, so the exact split reads the counts back each layer.
         int counts_h[256], start[257] = {}, tile[257] = {};
         CUDA_TRY(cudaMemcpy(counts_h, counts, sizeof(counts_h), cudaMemcpyDeviceToHost));
         for (int e = 0; e < 256; ++e) {
@@ -456,13 +532,11 @@ inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* 
             CUDA_TRY(cudaMemset(error, 0, sizeof(int)));
             throw Refused("Non-finite Clef-2 expert logits");
         }
-        const int world = c.split.world, me = c.split.rank;
+        // Rows stay in expert order, so a rank's rows are one run, sent in pieces cut at expert boundaries as in `moe`.
         int owner[256], first[Split::max_world + 1] = {}, at[Split::max_world][Split::pieces + 1] = {};
         for (int e = 0; e < 256; ++e) owner[e] = e * world / 256;
         for (int r = 0; r <= world; ++r) first[r] = start[r * 256 / world];
-        ex::cut_pieces(counts_h, owner, world, first, at);  // expert order: a rank's rows are one run, cut as in `moe`
-        if (ex8.first != me * 256 / world || ex8.count != 256 / world)
-            throw std::runtime_error("Clef-2 fast experts were prepared for another rank");
+        ex::cut_pieces(counts_h, owner, world, first, at);
         // A piece's tiles: pieces end at expert boundaries, so a piece's first row starts some expert's tiles.
         auto tile_at = [&](int row) {
             int e = ex8.first;
@@ -473,37 +547,6 @@ inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* 
         for (int p = 0; p <= Split::pieces; ++p) t0[p] = tile_at(at[me][p]);
         for (int p = 0; p < Split::pieces; ++p) piece_tiles[1 + p] = t0[p + 1] - t0[p];
         CUDA_TRY(cudaMemcpy(ntiles, piece_tiles, sizeof(piece_tiles), cudaMemcpyHostToDevice));
-        // This rank's weights hold expert e at e - first: the tile list names experts, so the base moves back.
-        auto from_first = [&](const mx8::Matrix& m, int N, int K) {
-            const size_t v = size_t(ex8.first) * N * K / (ex8.w4 ? 2 : 1), s = size_t(ex8.first) * N * (K / 32);
-            return mx8::Matrix{reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(m.values) - v),
-                               reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(m.scales) - s)};
-        };
-        const mx8::Matrix up = from_first(ex8.up, 1024, 2048), down = from_first(ex8.down, 2048, 512);
-        if (tokens) {
-            if constexpr (std::is_same_v<Out, B>) {
-                const int mine_tiles = t0[Split::pieces] - t0[0];
-                CUDA_TRY(cudaMemcpy(ntiles + 1, &mine_tiles, sizeof(int), cudaMemcpyHostToDevice));
-                if (mine_tiles) project(up, down, tiles + t0[0], ntiles + 1, mine_tiles);
-                const B* own = x + size_t(tokens->row) * 2048;
-                const int m = tokens->rows;
-                c.linear(own, w("mlp.shared_expert_gate.weight"), gate, m, 1, 2048);
-                auto* a = c.alloc<B>(m * 512);
-                auto* b = c.alloc<B>(m * 512);
-                c.linear(own, w("mlp.shared_expert.gate_proj.weight"), a, m, 512, 2048);
-                c.linear(own, w("mlp.shared_expert.up_proj.weight"), b, m, 512, 2048);
-                ex::gated<<<m, 512>>>(a, b, a, 512);
-                c.linear(a, w("mlp.shared_expert.down_proj.weight"), shared, m, 2048, 512);
-                auto* partial = c.alloc<B>(size_t(tokens->padded) * 2048);
-                ex::reduce_part<<<n * 8, 256>>>(rows, weights, position, ids, ex8.first, ex8.first + ex8.count, shared,
-                                                gate, tokens->row, m, partial);
-                CUDA_TRY(cudaGetLastError());
-                c.split.reduce_scatter(partial, out + size_t(tokens->row) * 2048, size_t(tokens->shard) * 2048);
-                return;
-            } else {
-                throw std::runtime_error("The Clef-2 token split sums experts in BF16");
-            }
-        }
         for (int p = 0; p < Split::pieces; ++p) {
             if (piece_tiles[1 + p]) project(up, down, tiles + t0[p], ntiles + 1 + p, piece_tiles[1 + p]);
             void* parts[Split::max_world] = {};
