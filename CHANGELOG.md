@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Reused the shared digest cache for DeepSeek V4.1 prepared pack identity (Fixes #8510). Thanks to @Haki0x.
+
 - **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
 
 - Fixed mlx_tf Ergo weight loader to validate linear tensor rank and dimensions before allocation and copy.
