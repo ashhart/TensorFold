@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): unlock wide prefill window ladder for ModelOpt NVFP4 MoE (#9916; refs #8040)
+
 - server: enforce loopback-vs-network startup auth policy and --require-api-key
 
 - dsv41(metal): parallelize long-context topk512 and indexer decode (#9905; carries #8402). Thanks to @EugeneClaw.
