@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(core): add bounded indexed suffix copy drafting (Fixes #8045) (#8798)
+
 - tools: guard large ints, strict types, and ratio overflow in adaptive_protocol.
 
 - whatsapp-media-ingest: treat an empty string mediaKey as missing.
