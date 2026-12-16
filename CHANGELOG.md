@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: keep GET /api/bench/runs limit in range (#9211)
+
 - web: fleet test fails a check when a peer answers JSON that is not an object (#9210)
 
 - Check the effective ignore-scripts setting in npmrc (#9209)
