@@ -36,6 +36,18 @@ pub fn collectTextParts(a: std.mem.Allocator, strings: *std.ArrayList([]u8), par
     return owned;
 }
 
+/// The longest prefix of `text` that does not end inside a UTF-8 sequence (server_sse.zig's rule).
+fn wholeUtf8Len(text: []const u8) usize {
+    var back: usize = 1;
+    while (back <= @min(text.len, 3)) : (back += 1) {
+        const b = text[text.len - back];
+        if (b & 0xC0 == 0x80) continue;
+        const need = std.unicode.utf8ByteSequenceLength(b) catch return text.len;
+        return if (need > back) text.len - back else text.len;
+    }
+    return text.len;
+}
+
 pub const Methods = struct {
     pub fn handleCompletion(self: *ServerEngine, fd: c_int, body: []const u8, is_chat: bool) !void {
         const parsed = std.json.parseFromSlice(std.json.Value, self.a, body, .{}) catch {
@@ -368,6 +380,13 @@ pub const Methods = struct {
         if (stop_matcher.count > 0) {
             if (stop_matcher.findEarliest(final_text)) |pos| final_text = final_text[0..pos];
         }
+        // A reply cut inside a character ends in U+FFFD, as the streamed reply's final flush does.
+        const whole = wholeUtf8Len(final_text);
+        if (whole < final_text.len) {
+            text_buf.shrinkRetainingCapacity(whole);
+            try text_buf.appendSlice(self.a, "\xEF\xBF\xBD");
+            final_text = text_buf.items;
+        }
 
         var json_buf: std.ArrayList(u8) = .empty;
         defer json_buf.deinit(self.a);
@@ -396,3 +415,70 @@ pub const Methods = struct {
         sendJson(fd, 200, json_buf.items);
     }
 };
+
+const CutReply = struct {
+    var bytes = [_][]u8{ @constCast("x"), @constCast("ok"), @constCast("\xE2\x82"), @constCast("\xAC") };
+    extern "c" fn pipe(fds: *[2]c_int) c_int;
+    extern "c" fn read(fd: c_int, buf: [*]u8, n: usize) isize;
+    extern "c" fn close(fd: c_int) c_int;
+
+    fn available(_: *anyopaque) bool {
+        return true;
+    }
+    fn encode(_: *anyopaque, a: std.mem.Allocator, _: qwen4.Prompt) anyerror![]u32 {
+        return a.dupe(u32, &.{0});
+    }
+    // Emits "ok", then the euro sign as two tokens (E2 82 | AC), as byte-level BPE splits it.
+    fn generate(_: *anyopaque, _: []const u32, max_tokens: usize, sink: *qwen4.Sink) anyerror!spec_mod.SpecStats {
+        var n: usize = 0;
+        for ([_]u32{ 1, 2, 3 }) |id| {
+            if (n == max_tokens) break;
+            _ = try sink.token(id);
+            n += 1;
+        }
+        return .{ .tokens_generated = n, .rounds = n };
+    }
+
+    /// The HTTP body a non-streamed text completion of `max_tokens` answers.
+    fn reply(a: std.mem.Allocator, out: *std.ArrayList(u8), max_tokens: usize) !void {
+        var tok: Tokenizer = .{ .a = a, .vocab_size = bytes.len, .id_to_bytes = &bytes };
+        var dummy: u8 = 0;
+        var srv = try ServerEngine.initQwen4(a, .{ .ctx = &dummy, .device = "host", .context = 64, .available = available, .encode = encode, .generate = generate }, &tok, "m", false);
+        defer srv.deinit();
+        var fds: [2]c_int = undefined;
+        try std.testing.expectEqual(@as(c_int, 0), pipe(&fds));
+        defer _ = close(fds[0]);
+        const body = try std.fmt.allocPrint(a, "{{\"prompt\":\"x\",\"max_tokens\":{d}}}", .{max_tokens});
+        defer a.free(body);
+        srv.handleCompletion(fds[1], body, false) catch |err| {
+            _ = close(fds[1]);
+            return err;
+        };
+        _ = close(fds[1]);
+        var buf: [4096]u8 = undefined;
+        while (true) {
+            const n = read(fds[0], &buf, buf.len);
+            if (n <= 0) break;
+            try out.appendSlice(a, buf[0..@intCast(n)]);
+        }
+        const sep = std.mem.indexOf(u8, out.items, "\r\n\r\n") orelse return error.NoBody;
+        std.mem.copyForwards(u8, out.items, out.items[sep + 4 ..]);
+        out.shrinkRetainingCapacity(out.items.len - sep - 4);
+    }
+};
+
+test "completion: a reply cut inside a character by max_tokens is still valid UTF-8 JSON" {
+    if (!@import("builtin").link_libc) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    for ([_]usize{ 2, 3 }, [_][]const u8{ "ok\xEF\xBF\xBD", "ok\xE2\x82\xAC" }) |max_tokens, want| {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(a);
+        try CutReply.reply(a, &out, max_tokens);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(out.items));
+        const parsed = try std.json.parseFromSlice(std.json.Value, a, out.items, .{});
+        defer parsed.deinit();
+        const choice = parsed.value.object.get("choices").?.array.items[0].object;
+        try std.testing.expectEqualStrings(want, choice.get("text").?.string);
+        try std.testing.expectEqualStrings("length", choice.get("finish_reason").?.string);
+    }
+}
