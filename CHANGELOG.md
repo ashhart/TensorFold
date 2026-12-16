@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): JSON-escape model and device names in health and models (#9156)
+
 - fix(mlx_tf): refuse a listen host the server cannot parse (#9155)
 
 - app: roll relative reset times over to the next unit (#9154)
