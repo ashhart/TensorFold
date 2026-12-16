@@ -73,10 +73,6 @@ pub const Methods = struct {
         try cfg.validateForTarget(target.c);
         if (target.taps_buf == null) return error.TargetTapsDisabled;
 
-        // Sync target Ergo tap schedule to the drafter's config
-        target.ergo_tap_layers = cfg.target_layer_ids;
-        target.ergo_tap_count = cfg.num_target_taps;
-
         var ckpt = try st.Checkpoint.openDir(a, drafter_dir);
         defer ckpt.close();
 
@@ -285,6 +281,54 @@ pub const Methods = struct {
             inv_f[i] = @floatCast(1.0 / std.math.pow(f64, cfg.rope_theta, exp_arg));
         }
         ctx.commitResidency();
+        // Sync target Ergo tap schedule to the drafter's config
+        target.ergo_tap_layers = cfg.target_layer_ids;
+        target.ergo_tap_count = cfg.num_target_taps;
         return d;
     }
 };
+
+test "ergo_dspark_init: failed init preserves target taps" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cfg_json =
+        "{\"hidden_size\":8192,\"intermediate_size\":16384,\"num_hidden_layers\":5," ++
+        "\"num_attention_heads\":64,\"num_key_value_heads\":8,\"vocab_size\":262144," ++
+        "\"dflash_config\":{\"target_layer_ids\":[1,16,31,46,61]}}";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = cfg_json });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+
+    var target: Model = undefined;
+    target.c = std.mem.zeroInit(owner_mod.cfg_mod.ModelConfig, .{
+        .arch = .ergo,
+        .hidden_size = 8192,
+        .intermediate_size = 16384,
+        .num_layers = 64,
+        .vocab_size = 262144,
+        .num_heads = 64,
+        .num_kv_heads = 8,
+        .head_dim = 128,
+    });
+    var tap_backing: [16]u8 = @splat(0);
+    target.taps_buf = .{
+        .id = @ptrFromInt(0x10),
+        .gpu_addr = 0,
+        .ptr = &tap_backing,
+        .len = tap_backing.len,
+    };
+    const old_layers = [5]u32{ 0, 2, 4, 6, 8 };
+    target.ergo_tap_layers = old_layers;
+    target.ergo_tap_count = 2;
+
+    var ctx: mtl.Context = undefined;
+    try std.testing.expectError(error.FileNotFound, Methods.init(a, &ctx, &target, dir, .{}));
+    try std.testing.expectEqual(old_layers, target.ergo_tap_layers);
+    try std.testing.expectEqual(@as(usize, 2), target.ergo_tap_count);
+
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "model.safetensors.index.json", .data = "{}" });
+    try std.testing.expectError(error.InvalidCheckpoint, Methods.init(a, &ctx, &target, dir, .{}));
+    try std.testing.expectEqual(old_layers, target.ergo_tap_layers);
+    try std.testing.expectEqual(@as(usize, 2), target.ergo_tap_count);
+}
