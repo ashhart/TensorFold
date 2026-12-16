@@ -3,10 +3,15 @@ from contextlib import contextmanager
 import http.client
 import json
 import math
+import re
 import socket
 import threading
 import time
 from urllib.parse import urlsplit
+
+# Bound nesting before parsing: newer CPython json parses 12000-deep input without RecursionError.
+_MAX_JSON_DEPTH = 128
+_JSON_NESTING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
 
 
 def _positive_finite(value):
@@ -18,9 +23,26 @@ def _positive_finite(value):
         return False
 
 
+def _check_depth(text):
+    if text.count('[') + text.count('{') <= _MAX_JSON_DEPTH:
+        return
+    depth = 0
+    for token in _JSON_NESTING.finditer(text):
+        if token.lastindex == 1:
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError('deeply nested JSON')
+        elif token.lastindex == 2:
+            depth -= 1
+
+
 def _loads(raw):
     def reject(_):
         raise ValueError('nonfinite JSON number')
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode(json.detect_encoding(raw), 'surrogatepass')
+    if isinstance(raw, str):
+        _check_depth(raw)
     try:
         return json.loads(raw, parse_constant=reject)
     except RecursionError as exc:
