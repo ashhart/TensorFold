@@ -119,3 +119,7 @@ pub const Methods = struct {
         }
     }
 };
+
+test {
+    _ = @import("drafter_init.zig");
+}
