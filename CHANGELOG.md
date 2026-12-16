@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse a fleet address whose port is not a port (#8889)
+
 - app: leave IME Escape to the model settings profile name (#8873)
 
 - app: keep model drawers open while Escape cancels IME input (#8872)
