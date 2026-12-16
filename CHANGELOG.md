@@ -14,8 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: attach a plain Dockerfile or Makefile as text (#8786)
 
-- **Opt-in aarch64 Linux SME2 CPU projection contract (`TF_CPU_AARCH64_SME2`, refs #7459):** Adds strict capability-admission scaffolding and conflict checks for Ling F32 CPU projections while keeping default execution and portable arithmetic bit-identical.
-
 - app: search finds a boundary match that overlaps a rejected infix (#8760)
 
 - app: a padded model name cannot skip the profile revision check (#8759)
