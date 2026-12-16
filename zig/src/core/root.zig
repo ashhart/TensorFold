@@ -16,6 +16,8 @@ pub const exl3_ngram = @import("exl3_ngram.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
+/// Opt-in ManifoldKV layer 1 KV-cache primitives (no caller yet): see manifold_kv.zig.
+pub const manifold_kv = @import("manifold_kv.zig");
 pub const checkpoint_identity = @import("checkpoint_identity.zig");
 pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
 pub const artifact_resolution = @import("artifact_resolution.zig");
@@ -47,7 +49,7 @@ pub const recurrent_workspace = @import("recurrent_workspace.zig");
 pub const phase_arena = @import("phase_arena.zig"); // phase-disjoint device buffers sharing one allocation
 pub const tokenizer = @import("tokenizer"); // a module of its own, so the native server shares it
 pub const proposal_rows = @import("proposal_rows.zig");
-pub const torch_pth = @import("torch_pth.zig"); // torch.save archives read without Python: Drama 3's codec and ZONOS3's checkpoints
+pub const torch_pth = @import("torch_pth.zig"); // torch.save archives read without Python (Drama 3, ZONOS3)
 pub const wav = @import("wav.zig"); // reference clips in, speech out
 pub const y4m = @import("y4m.zig"); // BT.709 YUV4MPEG2 out, beside the decoders that read clips in
 pub const proposal_vocab = @import("proposal_vocab.zig");
@@ -90,9 +92,9 @@ pub const nvfp4_round = @import("nvfp4_round.zig");
 pub const index_rows = @import("index_rows.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
-/// Pictures as 0.6.6 loaded them: PNG, JPEG through the pinned libjpeg-turbo, orientation, the shared bicubic resizes.
+/// Pictures as 0.6.6 loaded them: PNG, JPEG via pinned libjpeg-turbo, orientation, shared bicubic resizes.
 pub const picture = @import("picture/picture.zig");
-/// Qwen-VL image input every Qwen3.5-VL checkpoint shares: settings, geometry, M-RoPE positions, the tower's tables.
+/// Qwen-VL image input all Qwen3.5-VL checkpoints share: settings, geometry, M-RoPE positions, tower tables.
 pub const qwen_vl = @import("qwen_vl/qwen_vl.zig");
 /// Image placeholder spans of a prompt and the part of each a prompt pass takes, for every vision family.
 pub const image_rows = @import("image_rows.zig");
@@ -223,6 +225,7 @@ test {
     _ = kv_pool;
     _ = kv_prompts;
     _ = state_walk;
+    _ = manifold_kv;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");
