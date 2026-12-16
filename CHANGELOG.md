@@ -20,10 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Include experiment tests in the generated test command.
 
-- fix(mlx_tf): refuse a Nemotron-H final norm the BF16 norm kernel would misread.
-
-- fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
-
 - web: say so when a quality run graded nothing.
 
 
