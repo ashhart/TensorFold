@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep leading decimals in Command Centre brief lines (#9067)
+
 - **Verbatim-suffix copy index (refs #8045):** Add fixed-capacity verbatim-suffix lookup library and host oracle tests for future copy-drafting.
 
 - **Flash Next `qwen4_moe` opt-in FP8 KV cache contract (refs #8042):** Adds pre-open admission and host contract validation for opt-in `e4m3` attention KV caches without altering default serving.
