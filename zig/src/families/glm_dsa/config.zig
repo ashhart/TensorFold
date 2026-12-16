@@ -4,7 +4,24 @@ const std = @import("std");
 pub const max_layers = 96;
 const exlr8_manifest = "manifests/exlr8-manifest-home.json";
 
-/// Recognize a split TFQ v6 directory without reading weights or changing EXLR8 admission.
+const SplitTfq = enum { v5, v6 };
+
+fn splitShardKind(name: []const u8) ?SplitTfq {
+    const prefix = "moe_L";
+    if (!std.mem.startsWith(u8, name, prefix)) return null;
+    const kind: SplitTfq, const suffix: []const u8 = if (std.mem.endsWith(u8, name, ".tffp6"))
+        .{ .v6, ".tffp6" }
+    else if (std.mem.endsWith(u8, name, ".tffp5"))
+        .{ .v5, ".tffp5" }
+    else
+        return null;
+    if (name.len <= prefix.len + suffix.len) return null;
+    const layer = name[prefix.len .. name.len - suffix.len];
+    if (std.mem.indexOfNone(u8, layer, "0123456789") != null) return null;
+    return kind;
+}
+
+/// Recognize split TFQ checkpoint directories without reading weights or changing EXLR8 admission.
 pub fn checkpointRefusal(io: std.Io, path: []const u8) ?[]const u8 {
     var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return null;
     defer dir.close(io);
@@ -14,19 +31,22 @@ pub fn checkpointRefusal(io: std.Io, path: []const u8) ?[]const u8 {
     };
     if (manifest != null) return null;
 
-    const prefix = "moe_L";
-    const suffix = ".tffp6";
+    var has_v5 = false;
+    var has_v6 = false;
     var entries = dir.iterate();
     while (entries.next(io) catch return null) |entry| {
-        const name = entry.name;
-        if (name.len <= prefix.len + suffix.len or
-            !std.mem.startsWith(u8, name, prefix) or !std.mem.endsWith(u8, name, suffix)) continue;
-        const layer = name[prefix.len .. name.len - suffix.len];
-        if (std.mem.indexOfNone(u8, layer, "0123456789") != null) continue;
-        const stat = dir.statFile(io, name, .{}) catch continue;
-        if (stat.kind == .file) return "GLM-5.3 TFQ v6 (.tffp6) checkpoints are not supported on Metal. " ++
-            "Use the GLM-5.3 EXLR8 pack (kindlingai/glm-5.3-exlr8-k2-k3-k4).";
+        const kind = splitShardKind(entry.name) orelse continue;
+        const stat = dir.statFile(io, entry.name, .{}) catch continue;
+        if (stat.kind != .file) continue;
+        switch (kind) {
+            .v5 => has_v5 = true,
+            .v6 => has_v6 = true,
+        }
     }
+    if (has_v6) return "GLM-5.3 TFQ v6 (.tffp6) checkpoints are not supported on Metal. " ++
+        "Use the GLM-5.3 EXLR8 pack (kindlingai/glm-5.3-exlr8-k2-k3-k4).";
+    if (has_v5) return "GLM-5.3 TFQ (.tffp5) checkpoints are not supported on Metal. " ++
+        "Use the GLM-5.3 EXLR8 pack (kindlingai/glm-5.3-exlr8-k2-k3-k4).";
     return null;
 }
 
@@ -297,4 +317,50 @@ test "GLM-5.3 Metal checkpoint: the owner's gate refuses only the glm_moe_dsa fa
     for ([_][]const u8{ "qwen4", "kimi_k3", "" }) |model_type| {
         try t.expect(unsupportedCheckpoint(t.io, model_type, path) == null);
     }
+}
+
+test "GLM-5.3 Metal checkpoint: split TFQ (.tffp5) shards get a named refusal while EXLR8 keeps its loader" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "pw_v5_tables.bin", .data = "" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L00.tffp5", .data = "" });
+    const why = checkpointRefusal(t.io, path) orelse return error.ExpectedTfqRefusal;
+    try t.expectStringStartsWith(why, "GLM-5.3 TFQ (.tffp5) checkpoints are not supported on Metal");
+    try t.expect(unsupportedCheckpoint(t.io, "glm_moe_dsa", path) != null);
+    try t.expect(unsupportedCheckpoint(t.io, "glm5_next", path) == null);
+
+    try tmp.dir.createDirPath(t.io, "manifests");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = exlr8_manifest, .data = "{}" });
+    try t.expect(checkpointRefusal(t.io, path) == null);
+}
+
+test "GLM-5.3 Metal checkpoint: malformed .tffp5 names and shard-shaped directories are not refused" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+
+    for ([_][]const u8{ "moe_L.tffp5", "moe_L1a.tffp5", "moe_L-1.tffp5", "moe_L03.tffp5.partial", "pw_v5_tables.bin" }) |name| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = name, .data = "" });
+    }
+    try tmp.dir.createDirPath(t.io, "moe_L00.tffp5");
+    try t.expect(checkpointRefusal(t.io, path) == null);
+}
+
+test "GLM-5.3 Metal checkpoint: refusal precedence between .tffp5 and .tffp6 is deterministic" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L00.tffp5", .data = "" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L01.tffp6", .data = "" });
+    const why = checkpointRefusal(t.io, path) orelse return error.ExpectedTfqRefusal;
+    try t.expectStringStartsWith(why, "GLM-5.3 TFQ v6 (.tffp6) checkpoints are not supported on Metal");
 }
