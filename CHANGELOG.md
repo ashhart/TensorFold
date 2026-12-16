@@ -26,32 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
 
-- vulkan_tf: cap partial KV prefix match and prefer exact ties (#8742)
-
-
-
-
-
-
-
-- fix(mlx_tf): refuse an Ergo-dspark mask token outside the target vocabulary (#8733)
-
-- fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
-
-- vulkan_tf: make ReadStreamFile.close idempotent on recycled fds (#8741)
-
-- mlx_tf: validate block size in rowScale before scale ceiling check (#8739)
-
-- mlx_tf: reject zero-length and overflowing ConstPages reservations (#8738)
-
-- fix(vulkan_tf): refuse sliding windows wider than u32 on sliding layers (#8737)
-
-- fix(vulkan_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8736)
-
-- fix(vulkan_tf): refuse short PNM and RLE TGA payloads before allocating the image (#8735)
-
-- fix(mlx_tf): refuse token ids past the vocabulary before staging a chain (#8734)
-
 - app: reject opaque-origin script URLs in the default Trusted Types policy (#8748)
 
 - Fixed desktop cluster applying preview transitions and state handling.
