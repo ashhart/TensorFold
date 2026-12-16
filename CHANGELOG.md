@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: keep each fact and version to one row of the model card (#9012)
+
 - web: post to /v1/chat/completions once for a /v1 synthesizer endpoint (#9011)
 
 - web: answer a Connect relay with a broken bracketed name with 400 (#9010)
