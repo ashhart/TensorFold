@@ -24,21 +24,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - workspace-backup: accept a bot chat's captured reasoning effort (#9060)
 
-- tools: fail an untimed XPU context run instead of crashing (#8955)
-
-
-
-- tools: keep the end of long sandbox output for the model (#8951)
-
-- tools: keep every report entry when redaction renames a key (#8950)
-
 - message-edit: let unapplied guidance stop blocking history edits (#9062)
-
-- tools: keep the unrecovered-deletion reason in living-weights receipts (#8954)
-
-- tools: refuse password-only and empty credentials in living-weights URLs (#8953)
-
-- tools: compare the exact receipt's main plain cell with its partners (#8952)
 
 - web: skip Bench stream events whose JSON is not a chunk (#9058)
 
