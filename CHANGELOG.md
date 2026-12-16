@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- connector-spine: sent-message records need no approval (#9165)
+
 - session-import: skip Codex subagent rollouts (#9164)
 
 - tickets: reject remaining plural failures after zero counts (#9162)
