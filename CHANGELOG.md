@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- loop: read the critic verdict when prose around it has braces (#9111)
+
 - mobile: redact Android QA log output by line and keep its tail (#9115)
 
 - skills: keep headings inside code fences in their section (#9113)
