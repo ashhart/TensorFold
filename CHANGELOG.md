@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(thread-panel): do not offer Hand off for bot chats
+
 
 
 - fix(command-centre): create a mission once per Create click
