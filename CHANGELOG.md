@@ -38,8 +38,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - remote control: keep Google-local chats out of the doctor count (#8778)
 
-- app: attach a plain Dockerfile or Makefile as text (#8786)
-
 - app: a tool array argument sent as JSON text is decoded, not wrapped (#8763)
 
 - app: a plan step without text is dropped, not shown as [object Object] (#8762)
