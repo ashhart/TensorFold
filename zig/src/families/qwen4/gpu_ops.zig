@@ -70,18 +70,22 @@ pub fn Ops(comptime G: type) type {
             }
             return .{ try o.project(a, x), try o.project(b, x) };
         }
+        pub fn projectInto(o: *Self, matrix: Model.Matrix, x: Tensor, y: Tensor) !void {
+            if (comptime has_clef) if (o.gpu.clef) |*k| return k.linear(try o.gpu.encoder(), matrix, x, y, 0);
+            return o.gpu.project(matrix, x, y);
+        }
         pub fn project(o: *Self, matrix: Model.Matrix, x: Tensor) !Tensor {
             if (x.rows == 0 or x.width != matrix.params.k or x.kind != .bf16) return o.refuse(matrix, x);
             const y = try o.take(x.rows, @intCast(matrix.params.n));
             const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
             if (x.rows <= most) {
-                try o.gpu.project(matrix, x, y);
+                try o.projectInto(matrix, x, y);
                 return y;
             }
             var from: usize = 0;
             while (from < x.rows) : (from += most) {
                 const rows = @min(most, x.rows - from);
-                try o.gpu.project(matrix, try x.subRows(from, rows), try y.subRows(from, rows));
+                try o.projectInto(matrix, try x.subRows(from, rows), try y.subRows(from, rows));
             }
             return y;
         }
@@ -336,7 +340,7 @@ pub fn Ops(comptime G: type) type {
                 for (matrices) |m| {
                     if (x.width != m.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
                     const n: usize = @intCast(m.params.n);
-                    try o.gpu.project(m, x, .{ .buffer = out.buffer, .offset = out.offset + col * 2, .rows = 1, .width = n, .kind = .bf16 });
+                    try o.projectInto(m, x, .{ .buffer = out.buffer, .offset = out.offset + col * 2, .rows = 1, .width = n, .kind = .bf16 });
                     col += n;
                 }
                 return out;

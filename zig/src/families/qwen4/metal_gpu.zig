@@ -295,7 +295,6 @@ pub fn Gpu(comptime M: type) type {
             return .{ .buffer = b, .len = b.length() };
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
-            if (comptime has_clef) if (g.clef) |*k| return k.linear(try g.encoder(), w, x, y, 0);
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
@@ -414,8 +413,38 @@ pub fn Gpu(comptime M: type) type {
                 try g.hc.?.encode(try g.encoder(), .act, .{ .rows = n, .width = gate.width }, &.{ try view(Hc.View, try gate.subRows(from, n)), try view(Hc.View, try up.subRows(from, n)), try view(Hc.View, try y.subRows(from, n)) });
             }
         }
-        const Ane = @import("metal_gpu_ane.zig").Handoff(Self, Tensor);
-        pub const loadShare = Ane.loadShare;
+        /// The handoff's borrowed view of the session's buffer and encoder; signal/wait swap both in place.
+        const Lane = if (has_ane) struct {
+            cb: M.CommandBuffer,
+            enc: M.ComputeEncoder,
+            fence: LaneFence,
+        } else void;
+        /// The share's MTLFence token, exposing the pair of encoder calls the handoff needs.
+        const LaneFence = if (has_ane) struct {
+            id: M.objc.Id,
+            pub fn update(f: @This(), e: M.ComputeEncoder) void {
+                e.updateFence(f.id);
+            }
+            pub fn wait(f: @This(), e: M.ComputeEncoder) void {
+                e.waitForFence(f.id);
+            }
+        } else void;
+        /// The opt-in ANE prompt share joins the session: its programs, kernels and fp16 planes.
+        pub fn loadShare(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, columns: u32) !void {
+            if (comptime has_ane) {
+                if (g.share != null or columns == 0 or columns >= g.c.intermediate) return error.BadAneShare;
+                if (!M.ane.available()) return error.NoAneShare;
+                const lib = try M.Library.fromSource(g.backend.device, @embedFile("../../../kernels/metal/qwen4/ane_share.metal"), M.CompileOptions.mlx());
+                errdefer lib.deinit();
+                const pack = try M.Pipeline.init(g.backend.device, lib, "qwen4_ane_pack", false);
+                errdefer pack.deinit();
+                const merge = try M.Pipeline.init(g.backend.device, lib, "qwen4_ane_merge", false);
+                errdefer merge.deinit();
+                g.share = try @import("ane_share.zig").Worker(M).init(a, g.backend.device, g.backend.queue, reader, g.c, columns);
+                g.ane_pipes = .{ .lib = lib, .pack = pack, .merge = merge };
+            } else return error.NoAneShare;
+        }
+        const Ane = @import("metal_gpu_ane.zig").Handoff(Self, Tensor, Lane);
         pub const shareStart = Ane.shareStart;
         pub const shareMerge = Ane.shareMerge;
         pub const shareDrain = Ane.shareDrain;
