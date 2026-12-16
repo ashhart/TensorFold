@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: recover usage history from malformed state values (#9754).
+
 - web: bound saved settings nesting before JSON decoding (#9753).
 
 - web: find executable files and skip unsupported symlink fixtures (#9752).
