@@ -4,28 +4,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2: CUDA FP8 KV row addresses and image tile framing contract (Refs #7448) (#8920)
+
 - **Qwen4 Metal MTP prompt-cache resume (Fixes #7212):** Preserves MTP head rows across prompt-cache snapshots so MTP drafting stays active after cache resumes, with clean preflight/catch-up failure separation.
-- main: keep the builder's claim when a room review worker starts (#8823)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-- fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
-
-- app: wait for IME composition in the room prompt (#8803)
-
-- app: sub-agent presets ignore names inherited from Object.prototype (#8849)
 
 - fsr_profile: enforce strict JSON, window, resident_tps, and SSD guards (#9182)
 
@@ -375,8 +356,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: validate batch attention and MLP geometry before allocation (#9027)
 
-
-
 - mobile: refill the pairing form when the same link arrives again (#9023)
 
 - mobile: keep the HTTP status of error responses that are not JSON (#9022)
@@ -452,8 +431,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: close the export panel on Escape (#8931)
 
 - app: keep typed spaces in provider tool binary paths (#8930)
-
-
 
 - **Qwen4 Metal TFQ prefill:** Add opt-in wider TFQ prompt passes with host plan and runtime coverage.
 
@@ -575,15 +552,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: safetensors maps nothing on Windows, so its tests link there (#8865)
 
-- fix(vulkan_tf): read procfs and sysfs files to EOF in readFileAlloc (#8863)
-
 - mobile: let the QR scanner accept the Android emulator host (#8826)
 
 - mobile: refuse an empty certificate pin in pairing links (#8825)
 
 - search filters: end a DST-gap day at the next midnight (#8824)
-
-- main: keep the builder's claim when a room review worker starts (#8823)
 
 - main: roll back path reservations when a room worker launch fails (#8822)
 
@@ -615,15 +588,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8806)
 
-- fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
-
-- app: wait for IME composition in the room prompt (#8803)
-- app: shared room bullets keep a leading "-1", "--flag" or "*args" (#8847)
-
-- app: connector events match project and mission folders on Windows (#8846)
-
-- fix(vulkan_tf): read procfs and sysfs files to EOF in readFileAlloc (#8863)
-
 - fix(vulkan_tf): accept only decimal digits in IPv4 listen hosts (#8862)
 
 - fix(vulkan_tf): refuse non-float tensors in the BF16 and F32 converters (#8861)
@@ -636,11 +600,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: terminal backlog cap does not cut inside colon or private CSI codes (#8850)
 
-- app: sub-agent presets ignore names inherited from Object.prototype (#8849)
-
 - app: the event spine restores the first append after a crash (#8848)
-
-- app: shared room bullets keep a leading "-1", "--flag" or "*args" (#8847)
 
 - vulkan_tf: validate full vision geometry and Gemma3 grid divisibility (#8844)
 
@@ -651,8 +611,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: an empty export message names attachments only when it had some (#8840)
 
 - app: keep a menu open while Escape cancels IME composition (#8836)
-
-- app: connector events match project and mission folders on Windows (#8846)
 
 - cluster-node: a cancelled stop that stopped the process completes (#8854)
 
