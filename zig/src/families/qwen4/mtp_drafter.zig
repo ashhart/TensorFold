@@ -240,7 +240,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 }
                 const depth = @min(item.depth, max_depth);
                 for (0..depth) |j| {
-                    x.lane.held[j] = try d.readout(x.lane);
+                    x.lane.held[j] = try d.readout(x.lane, item.sampling, item.position + j);
                     if (j + 1 < depth) try d.pass(x.lane, .last, x.lane.held[j .. j + 1], x.lane.state.pos, true);
                 }
                 x.lane.count = depth;
@@ -261,8 +261,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         fn read(d: *Self, t: T, out: []u16) !void {
             try d.e.backend.read(t.buffer, t.offset, std.mem.sliceAsBytes(out));
         }
-        /// The greedy draft after the lane's last row: the head's readout mixer and the target's lm_head.
-        fn readout(d: *Self, lane: *Lane) !u32 {
+        /// The draft after the lane's last row: head readout mixer and target lm_head, under the stream's rule.
+        fn readout(d: *Self, lane: *Lane, sampling: ?L.Sampling, position: u64) !u32 {
             const c = &d.c;
             try d.e.gpu.begin();
             errdefer d.e.gpu.discard();
@@ -273,8 +273,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const normed = try o.hcNorm(0, .readout, h, c.hidden, c.eps);
             const low = try o.hcActivate(try o.hcProject(0, .readout, hybrid.Projection.down, normed), c.streams);
             const mixed = try o.hcMix(try o.hcProject(0, .readout, hybrid.Projection.up, low), normed, c.streams);
+            const sampled = if (sampling) |s| s.temperature > 0 else false;
             if (comptime @hasDecl(G, "projectArgmax")) {
-                if (d.e.canFusedArgmax()) {
+                if (!sampled and d.e.canFusedArgmax()) {
                     const out = try d.arena().take(1, 1, .i32);
                     try d.e.gpu.projectArgmax(d.arena(), d.view.head, mixed, out.buffer, out.offset);
                     try d.e.gpu.submit();
@@ -284,6 +285,14 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 }
             }
             const logits = try o.project(d.view.head, mixed);
+            if (sampled) {
+                // the verifier's own rule and key; its window rows (offset 0) are free between rounds
+                try d.adapter.d.draw(logits, 0, &.{position}, sampling, &.{});
+                try d.e.gpu.submit();
+                var token: [1]u32 = undefined;
+                try d.adapter.d.read(0, &token);
+                return token[0];
+            }
             try d.e.gpu.submit();
             const row = try d.a.alloc(u16, c.vocab);
             defer d.a.free(row);
