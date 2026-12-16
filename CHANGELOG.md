@@ -44,24 +44,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- main: never let a room ASSIGN restart a completed ticket (#8821)
-
-
-
-
-
-
-
-
-
-
-
-
-
-- fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
-
-- app: wait for IME composition in the room prompt (#8803)
-
 - app: shared room bullets keep a leading "-1", "--flag" or "*args" (#8847)
 
 - app: connector events match project and mission folders on Windows (#8846)
@@ -101,32 +83,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - threads: a failover that cannot start leaves the run failed (#8856)
 
 - rooms: parking a room never revives its finished job (#8855)
-
-- main: keep a deployment running when its stop never reached a machine (#8820)
-
-- cluster-node: report a revision without config.json as not staged (#8819)
-
-- app: web fetch decodes HTML entities once and keeps emoji (#8816)
-
-- app: event spine keeps its sequence after a purge and restart (#8815)
-
-- app: in-place sed, awk and find -fprint are not read-only commands (#8814)
-
-- app: a "Not approved" review pass no longer counts as an approval (#8813)
-
-- app: resolving one approval keeps a paused mission paused (#8812)
-
-- app: post-run memory dedup compares whole words (#8811)
-
-- fix(vulkan_tf): refuse stream delta ids past the vocabulary before staging (#8810)
-
-- fix(vulkan_tf): refuse a NULL prompt with a length in vktf_generate (#8809)
-
-- fix(vulkan_tf): refuse token ids past the vocabulary before the forward (#8808)
-
-- fix(mlx_tf): refuse sliding windows past u32 when a layer slides (#8807)
-
-- fix(mlx_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8806)
 
 - app: end a read aloud when a newer read or Stop replaces it (#8833)
 
