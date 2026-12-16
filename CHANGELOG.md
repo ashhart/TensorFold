@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop usage window ETA formatter to avoid 60-minute/60-second rollover artifacts.
+
 - Fixed desktop usage token formatter to roll over K/M unit boundaries cleanly after rounding.
 
 - Fixed desktop project tags normalization to preserve saved tag variants consistently.
