@@ -92,6 +92,8 @@ pub const Config = struct {
     graph_cache_env: ?[]const u8 = null,
     /// TF_RANK_SECRET_FILE's key, proven on every bootstrap connection; none meets ranks on this host only.
     secret: auth.Secret = .none,
+    /// Set by the settings reader when no key file is named: the links prove the account's own key, not `secret`.
+    own_key: bool = false,
 
     /// Reads every setting from `get` (the environment in `fromEnv`); unset names keep the defaults.
     pub fn parse(get: *const fn ([]const u8) ?[]const u8) Error!Config {
@@ -193,10 +195,12 @@ pub const Config = struct {
             log.warn("{s}: expected a key-file path without control characters", .{auth.env_name});
             return error.BadSetting;
         };
-        if (secret_path) |path| c.secret = keyFile(path) catch |e| {
-            log.warn("{s}: {s}", .{ auth.env_name, auth.explain(e) orelse @errorName(e) });
-            return error.BadSetting;
-        };
+        if (secret_path) |path| {
+            c.secret = keyFile(path) catch |e| {
+                log.warn("{s}: {s}", .{ auth.env_name, auth.explain(e) orelse @errorName(e) });
+                return error.BadSetting;
+            };
+        } else c.own_key = true;
         return c;
     }
 
@@ -467,7 +471,8 @@ test "rank secret settings: unset and blank select no secret" {
     defer Fake.pairs = &.{};
     for ([_][]const [2][]const u8{ &.{}, &.{.{ "TF_RANK_SECRET_FILE", "" }}, &.{.{ "TF_RANK_SECRET_FILE", " \t" }} }) |pairs| {
         Fake.pairs = pairs;
-        try std.testing.expect(!(try Config.parse(&Fake.get)).secret.keyed);
+        const c = try Config.parse(&Fake.get);
+        try std.testing.expect(!c.secret.keyed and c.own_key);
     }
 }
 
