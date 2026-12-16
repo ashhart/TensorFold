@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/leaderboard_verify: reject overflowing JSON integers without crashing (#9043)
+
 - app: ignore the old host's tombstone when moving a project off it (#9042)
 
 - app: translate built-in model details that start with the engine format (#9040)
