@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: count every try in the prefill sweep's time limit.
+
 - eval_sandbox: bound small-limit output and reap interrupted runs.
 
 - web: apply nothing from a refused Myelin synthesizer config.
