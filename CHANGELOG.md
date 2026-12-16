@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleaned up abort event listeners after completed desktop retry waits.
+
 - Fixed desktop context preview so switching projects clears prior memory entries and rejects stale reloads.
 
 
