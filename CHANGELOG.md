@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- connectors: refuse a Matrix verify result after its credentials change (#9063)
+
+- message-edit: let unapplied guidance stop blocking history edits (#9062)
+
 - workspace-backup: keep a restored image's stored data URL type (#9061)
 
 - workspace-backup: accept a bot chat's captured reasoning effort (#9060)
