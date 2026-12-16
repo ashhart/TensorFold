@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass, field
 from typing import Protocol
 
@@ -8,6 +9,8 @@ import httpx
 
 from . import native
 from .settings import Settings, engine_root
+
+_MAX_JSON_DEPTH = 128
 
 
 @dataclass
@@ -92,6 +95,34 @@ class Endpoint:
         return asdict(self)
 
 
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the limit")
+        elif char in "]}":
+            depth -= 1
+
+
+def _response_json(response: httpx.Response) -> object:
+    text = response.content.decode(json.detect_encoding(response.content))
+    _check_json_depth(text)
+    return json.loads(text)
+
+
 def _json(client: httpx.Client, url: str, headers: dict) -> dict | None:
     try:
         r = client.get(url, headers=headers)
@@ -100,7 +131,7 @@ def _json(client: httpx.Client, url: str, headers: dict) -> dict | None:
     if r.status_code != 200:
         return None
     try:
-        body = r.json()
+        body = _response_json(r)
     except ValueError:
         return None
     return body if isinstance(body, dict) else None
@@ -121,7 +152,7 @@ def identify(url: str, *, key: str | None = None, client: httpx.Client | None = 
         if r.status_code != 200:
             return Endpoint(base, error=f"/v1/models answered {r.status_code}")
         try:
-            data = r.json().get("data")
+            data = _response_json(r).get("data")
         except (ValueError, AttributeError):
             return Endpoint(base, error="/v1/models is not OpenAI-compatible")
         if data is None:  # No "data", or null: the server lists no models.
