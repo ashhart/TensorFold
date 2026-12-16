@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Verbatim-suffix copy index (refs #8045):** Add fixed-capacity verbatim-suffix lookup library and host oracle tests for future copy-drafting.
+
 - Added Inkling 2 Mini TFQ shard loader and Metal execution contracts.
 
 - **Opt-in guarded async PLE staging ring (`zig/src/core/fsr/ple_stage.zig`):** Adds a default-off, unwired two-slot async PLE staging ring with generation tickets, single-borrower wakeup guards, public capability parity, and pre-open refusal.
