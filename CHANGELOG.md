@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - codex-cli: treat a CLI killed by a signal as a failed run
 
+
+
 - tools/quality_receipt: refuse a --paths entry named twice up
 
 - tools/drama3_codec_bytes: refuse a refusals REV git cannot
