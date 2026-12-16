@@ -14,12 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: accept only ASCII letters as a currency code (#8903)
 
-- web: refuse a copy name or maker id that ends in a newline (#8908)
-
-
-
-- web: accept only ASCII letters as a currency code (#8903)
-
 - app: skill front matter reads ">-" and "|-" block scalars (#8899)
 
 - app: git hygiene fixes keep a file's CRLF line endings (#8898)
@@ -51,10 +45,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - web: open Connect for an engine that lists no model (#8907)
 
 - web: keep a copy's check questions whole when their types are off (#8906)
-
-- web: refuse a Hive genome whose parts are not objects (#8905)
-
-- web: let the self-hosted Hive registry accept publishes and votes (#8904)
 
 - app: keep Mattermost verification tied to source credentials (#8918)
 
