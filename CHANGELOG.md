@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- remote control: keep Google-local chats out of the doctor count (#8778)
+
 - app: round readiness ages before choosing their unit (#8747)
 
 - app: keep a configured provider's settings when discovery finds it again (#8746)
