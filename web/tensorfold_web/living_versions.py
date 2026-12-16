@@ -106,15 +106,12 @@ def save(name: str, label: str) -> dict:
         raise KeyError(name)
     base = _base_dir(name)
     base_hashes = _base_hashes(name, base)
-    previous = (manifests(name) or [None])[-1]
-    seen = (previous or {}).get("stat", {})
     blobs = _dir(name) / "blobs"
     blobs.mkdir(parents=True, exist_ok=True)
     files, stat, new_bytes, to_store = {}, {}, 0, []
     for rel, p in _files(folder).items():
         st = p.stat()
-        known = seen.get(rel)
-        sha = known[2] if known and known[0] == st.st_size and known[1] == st.st_mtime_ns else _sha(p)
+        sha = _sha(p)
         stat[rel] = [st.st_size, st.st_mtime_ns, sha]
         if base_hashes.get(rel) == sha:
             files[rel] = "base"
