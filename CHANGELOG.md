@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop Git tools so remote and SSH workspaces do not call the local worktree setter.
+
 - Fixed desktop webhook settings so completing a save only closes the submitted draft object.
 
 - Fixed desktop project skills trust controls to serialize mutations across awaited recovery reads.
