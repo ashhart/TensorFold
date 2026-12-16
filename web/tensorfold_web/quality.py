@@ -17,7 +17,7 @@ _NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:\s*/\s*\d[\d,]*(?:\.\d+)?)?")   # 
 # how replies are read: part of the suite's digest, so runs scored by different rules are not compared
 SCORING = ("2026-10-13: fractions read as their value; a letter contradicted later fails, by \"answer\", \"choice\" or "
            "\"option\" in any case; a stated letter is not a hedge; GSM8K reads the line after Answer:, a typographic "
-           "minus as a minus")
+           "minus as a minus; reopened reasoning is excluded from answers")
 
 
 # the wording `items` wraps around each question; changed, it is bumped here so earlier runs are not compared
@@ -36,11 +36,8 @@ def load() -> dict:
 def answer_text(text: str) -> str:
     """The reply without its reasoning: after the last closed `</think>`, nothing when a `<think>` was left open."""
 
-    if "</think>" in text:
-        return text.rsplit("</think>", 1)[1].strip()
-    if "<think>" in text:
-        return text.split("<think>", 1)[0].strip()
-    return text.strip()
+    tail = text.rsplit("</think>", 1)[-1]
+    return tail.split("<think>", 1)[0].strip()
 
 
 def _plain(s: str) -> str:
