@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Blocked automatic local application of remote projected actions in the desktop renderer.
+
 - Hardened paired-device room projection with an explicit allowlist and replaced backtracking workbook/PDF text regexes with linear-time scanners.
 
 - Validated GGUF config parameters before allocation in `vulkan_tf`.
