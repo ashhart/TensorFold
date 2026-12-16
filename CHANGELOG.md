@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep engine variables edited while a save is in flight (#8973)
+
+- app: keep the edited-files review closed after its diff loads (#8972)
+
 - app: carry download estimates into the next unit instead of 60 (#8971)
 
 - app: follow a durable job's current thread in the work activity list (#8970)
