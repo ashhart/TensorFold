@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace: refuse Git pathspec magic in selected workspace paths (#9214)
+
 - artifacts: size inline content in UTF-8 bytes (#9195)
 
 - app: do not report removed collections when loading failed (#9194)
