@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- google-workspace: drop cleared CC and BCC when a draft is saved again.
+
+- compaction: do not cut transcripts inside a surrogate pair.
+
 - app: settle a ticket run that throws as failed.
 
 - app: read generated tickets when the reply has braces in its prose.
