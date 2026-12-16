@@ -28,8 +28,14 @@ const tfq3 = owner_mod.tfq3;
 const writeFileBytes = owner_mod.writeFileBytes;
 const writeSafetensors = owner_mod.writeSafetensors;
 const writeTfpnShard = owner_mod.writeTfpnShard;
+/// Refuse widths with no TFQ encoder: `head_bits` 0 means auto, every other width must be 3, 4 or 5.
+pub fn checkBits(opts: Tfq3ConvertOptions) error{UnsupportedQuantConfig}!void {
+    if (opts.bits < 3 or opts.bits > 5) return error.UnsupportedQuantConfig;
+    if (opts.head_bits != 0 and (opts.head_bits < 3 or opts.head_bits > 5)) return error.UnsupportedQuantConfig;
+}
+
 pub fn convertModelTfq3(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const u8, opts: Tfq3ConvertOptions) !Tfq3ConvertStats {
-    if (opts.bits != 3 and opts.bits != 4 and opts.bits != 5) return error.UnsupportedQuantConfig;
+    try checkBits(opts);
     const t0 = nowMs();
     try makeDirP(a, dst_dir);
 
@@ -507,4 +513,13 @@ test "collected tensor ownership survives every allocation refusal" {
     for ([_]u8{ 0, 1, 2 }) |which| {
         try std.testing.checkAllAllocationFailures(std.testing.allocator, collectOomCase, .{which});
     }
+}
+
+test "TFQ convert bits: a head width with no encoder refuses before any work" {
+    for ([_]usize{ 1, 2, 6, 8, 1 << 32 }) |hb| {
+        try std.testing.expectError(error.UnsupportedQuantConfig, checkBits(.{ .bits = 4, .head_bits = hb }));
+    }
+    for ([_]usize{ 0, 3, 4, 5 }) |hb| try checkBits(.{ .bits = 3, .head_bits = hb });
+    try std.testing.expectError(error.UnsupportedQuantConfig, checkBits(.{ .bits = 6, .head_bits = 4 }));
+    try std.testing.expectEqual(@as(u32, 5), pickBits("lm_head", .{ .bits = 3, .head_bits = 5 }));
 }

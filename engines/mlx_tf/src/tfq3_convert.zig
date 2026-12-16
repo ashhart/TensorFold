@@ -516,6 +516,9 @@ pub fn layerPrefixOf(name: []const u8) []const u8 {
 }
 
 pub const convertModelTfq3 = @import("tfq3_convert_model.zig").convertModelTfq3;
+test {
+    _ = @import("tfq3_convert_model.zig");
+}
 
 fn trainWithAllocationFailures(a: std.mem.Allocator, iterations: usize) !void {
     const centroids = try train2D(a, 4, 17, iterations);
