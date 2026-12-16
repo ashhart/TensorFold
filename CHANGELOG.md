@@ -20,15 +20,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - attachments: do not cut an emoji in half in attachment names.
 
-- Parse quoted GPU process names as CSV.
-
-- tools: harden qwen27 pair_accept reply, health, and cold-cache checks.
-
-- tools/comfyui_runtime: clean up partial downloads and guard network errors.
-
 - engine: name a proxy set without a scheme correctly in pull errors.
-
-- tools: harden runtime_release archive extraction and package verification.
 
 - electron: keep a stalled mission waiting while approvals are pending.
 
