@@ -171,11 +171,12 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []c
     if (o.model.dflash2_active) return error.DSparkAlreadyAttached;
     if (@import("cuda_dflash2_config.zig").isDFlash2Dir(gpa, io, dir)) {
         if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
-        const d = try @import("cuda_dflash2.zig").open(gpa, io, &o.model, &o.kernels, o.stream, dir);
+        const d = try @import("cuda_dflash2.zig").openForTarget(gpa, io, &o.model, &o.kernels, o.stream, o.dir, dir);
         o.model.dflash2_active = true;
         return .{ .drafter = d.drafter, .ctx = d.ctx, .close = d.close, .reserve = d.reserve };
     }
     if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
+    _ = try cuda_dspark.Drafter.validateBeforeLoad(gpa, io, &o.model.w.c, o.dir, dir, null);
     o.kernels.draft = try dspark.Kernels.load(o.model.d);
     errdefer {
         o.kernels.draft.?.unload();

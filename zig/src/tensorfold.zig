@@ -49,6 +49,7 @@ pub const idol = @import("families/idol/idol.zig");
 pub const uocr = @import("families/uocr/uocr.zig");
 pub const checkpoint = @import("core/checkpoint_metal.zig");
 pub const dflash_checkpoint = @import("core/dflash_checkpoint.zig");
+pub const draft_metadata = @import("core/draft_metadata.zig");
 pub const dflash_affine = @import("core/dflash_affine.zig");
 pub const dflash_projection = @import("core/dflash_projection.zig");
 pub const dflash_metrics = @import("metal").pass_metrics;
