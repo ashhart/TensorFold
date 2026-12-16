@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Normalized split CRLF delimiters across chunk boundaries in remote SSE parsing.
+
 - Included shard content digests in Vulkan engine drafter cache fingerprints.
 
 - Handled incomplete trailing UTF-8 sequences cleanly on MLX engine SSE stream close.
