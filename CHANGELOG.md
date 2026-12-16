@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/ci_local: resolve a relative --zig path before running
+
+- voice: do not double /v1 in a local TTS base URL
+
 - discord: keep emoji whole in message snippets and event
 
 - codex-cli: treat a CLI killed by a signal as a failed run
