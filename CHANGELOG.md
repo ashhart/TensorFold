@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/comfyui_runtime: clean up partial downloads and guard network errors.
+
 - electron: decode Gemini CLI output as one UTF-8 stream.
 
 - electron: show calendar event times in outbound approval previews.
