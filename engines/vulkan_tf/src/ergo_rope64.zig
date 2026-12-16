@@ -114,7 +114,9 @@ pub const Shader = struct {
         return s.b.extInst(s.ty, spv.Glsl.round_even, &.{x});
     }
     pub fn quadrant(s: Shader, x: u32) u32 {
-        return s.b.and32(s.b.fToU(s.b.typeU32(), x), s.b.constU32(3));
+        const quarter = s.b.extInst(s.ty, spv.Glsl.floor, &.{s.mul(x, s.constant(0.25))});
+        const reduced = s.sub(x, s.mul(quarter, s.constant(4.0))); // exact n mod 4, as in Host
+        return s.b.and32(s.b.fToU(s.b.typeU32(), reduced), s.b.constU32(3));
     }
     pub fn choose(s: Shader, q: u32, a: u32, b: u32, c: u32, d: u32) u32 {
         const z = s.b;
@@ -139,5 +141,41 @@ test "ergo_rope64 Host.round uses round-to-even for negative half-integers and H
         const cs = trig(h, angle);
         try std.testing.expectEqual(@as(f32, @floatCast(@cos(angle))), @as(f32, @floatCast(cs.cos)));
         try std.testing.expectEqual(@as(f32, @floatCast(@sin(angle))), @as(f32, @floatCast(cs.sin)));
+    }
+}
+
+fn emittedQuadrant(n: f64) !u32 {
+    var b = spv.Builder.init(std.testing.allocator, 1, 1, 1);
+    defer b.deinit();
+    const shader = Shader.init(&b);
+    const result = shader.quadrant(shader.constant(n));
+    if (b.oom) return error.OutOfMemory;
+    var values: [64]f64 = @splat(0);
+    if (b.next_id > values.len) return error.TestUnexpectedResult;
+    var i: usize = 0;
+    while (i < b.types_globals.items.len) : (i += b.types_globals.items[i] >> 16) {
+        const w = b.types_globals.items[i..][0 .. b.types_globals.items[i] >> 16];
+        if (w[0] & 0xffff != spv.Op.constant) continue;
+        values[w[2]] = if (w.len == 5) @bitCast(@as(u64, w[3]) | @as(u64, w[4]) << 32) else @floatFromInt(w[3]);
+    }
+    i = 0;
+    while (i < b.body.items.len) : (i += b.body.items[i] >> 16) {
+        const w = b.body.items[i..][0 .. b.body.items[i] >> 16];
+        const x = values[w[3]];
+        values[w[2]] = switch (w[0] & 0xffff) {
+            spv.Op.f_mul => x * values[w[4]],
+            spv.Op.f_sub => x - values[w[4]],
+            spv.Op.ext_inst => if (w[4] == spv.Glsl.floor) @floor(values[w[5]]) else return error.UnexpectedGlslOp,
+            spv.Op.convert_f_to_u => if (x >= 0 and x < 0x1p32) @floor(x) else return error.UnrepresentableConversion,
+            spv.Op.bitwise_and => @floatFromInt(@as(u32, @intFromFloat(x)) & @as(u32, @intFromFloat(values[w[4]]))),
+            else => return error.UnexpectedQuadrantInstruction,
+        };
+    }
+    return @intFromFloat(values[result]);
+}
+
+test "ergo_rope64 emitted Shader.quadrant agrees with Host.quadrant for negative and wide n" {
+    for ([_]f64{ 0, 1, 2, 3, 4, 1048575, -1, -2, -3, -4, 4294967295.0, 4294967297.0, -4294967297.0, 0x1p52 + 3 }) |n| {
+        try std.testing.expectEqual((Host{}).quadrant(n), try emittedQuadrant(n));
     }
 }
