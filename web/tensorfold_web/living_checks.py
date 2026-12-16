@@ -78,7 +78,7 @@ def set_own(name: str, questions: list[dict], unrelated: list[str] | None = None
             out |= {"fact": str(q.get("fact") or ""), "expect": [str(w) for w in words if str(w).strip()][:12]}
         return out
     clean = [one(q) for q in questions if isinstance(q, dict) and str(q.get("q", "")).strip()][:60]
-    unrelated = [u for u in (unrelated or UNRELATED) if isinstance(u, str) and u.strip()]
+    unrelated = [u for u in (UNRELATED if unrelated is None else unrelated) if isinstance(u, str) and u.strip()]
     doc = {"questions": clean, "unrelated": unrelated[:30]}
     from .settings import write_private
 
