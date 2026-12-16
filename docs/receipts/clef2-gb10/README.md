@@ -233,3 +233,41 @@ zig-out/bin/tf-cuda-test kernel-contract clef_cuda --jobs 6
 ```
 
 With the baseline's `attention.cuh` in the same runner, the updated cases failed as expected. Softmax, combine and both `tile_mma` cases failed the shapes gate at 129 positions with the chunk at 128. Softmax and combine also failed the sums gate, and their register records showed the baseline's 29 and 23. Only SM121 ran on hardware.
+
+## Inject folded into the next mix, and decision slots leased without zeroing
+
+Two more bit-exact changes to the decision path above.
+
+- **The residual inject runs inside the next mix's normalization.** After every attention, delta-net and MoE block,
+  `residual::inject` read and wrote the n × 8192 FP32 streams, and the next hyper-connection mix read them again to
+  normalize them. Without tracing, the inject now waits and runs inside the next mix's normalization
+  (`expert.inject_normalize`): h receives the same values and the RMS reduction the same products in the same order.
+  Mixes also write their BF16 rows directly instead of FP32 rows and a cast, which rounds the same way. Tracing keeps
+  the old sequence.
+- **A decision leases its slot without zeroing the state.** Each decision leased an engine slot, and the lease zeroed
+  the slot's recurrent state frames, 1.16 GB on the engine's stream: about 6 ms with every SM busy, ahead of the
+  library's first kernel. A decision on lent rows never runs a forward pass on its slot, so nothing reads that state.
+  The joint readout now says when it lends its rows, and the lanes adapter skips that one zeroing for such a lease;
+  every other lease zeroes as before.
+
+### Checks
+
+`clef_replay.py` matched all three ordered reply hashes (`db8e63a8…`, `a48f1846…`, `73ddc024…`) on the parent and on
+this change, with no top changes, crossings or unstable repeats.
+
+### Matched runs
+
+Same GB10, build command, checkpoint and serve command as above; the parent is #8149. `clef_time.py --reps 3`:
+
+| Input tokens | #8149 | This change | #8149 → This change |
+|---:|---:|---:|---:|
+| 258 | 0.3642 | 0.3587 | 1.02× |
+| 1690 | 0.8160 | 0.7866 | 1.04× |
+| 2048 | 0.9353 | 0.8912 | 1.05× |
+| 2051 | 0.9462 | 0.9013 | 1.05× |
+| 8192 | 3.8349 | 3.7205 | 1.03× |
+
+`clef_time.py --sweep` (96 records, 46,687 input tokens): #8149 2.20; This change 2.26 decisions/s.
+
+The kernel contract registers `expert.inject_normalize_bf16` and `expert.inject_normalize_f32`. Their cases compare
+the fused kernel with `residual.inject` followed by `expert.normalize_warp` byte for byte, with a planted control.
