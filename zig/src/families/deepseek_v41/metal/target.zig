@@ -113,7 +113,7 @@ pub const Target = struct {
         if (opt.front) |client| {
             t.front = try tail_target.FrontState.init(a, client, opt.front_timing);
         } else {
-            t.pr = try prompt.Prompt.init(env.device, c, opt.prompt, opt.limit);
+            t.pr = try prompt.Prompt.initWith(env.device, c, opt.prompt, opt.limit, env.p.tfq6 != null);
         }
         errdefer if (t.pr) |*p| p.deinit();
         errdefer if (t.front) |fs| fs.deinit();

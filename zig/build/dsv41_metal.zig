@@ -110,6 +110,30 @@ pub fn hostSteps(b: *std.Build) void {
     b.step("test-dsv41-shared-nax-funnel-host", "DeepSeek-V4.1 Metal: opt-in decode funnel plan and its bit oracle").dependOn(&funnel.step);
     const csa2_nax_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 csa2 nax"} }));
     b.step("test-dsv41-csa2-nax-host", "DeepSeek-V4.1 Metal: opt-in Metal 4 NAX CSA2 prompt defaults and geometry").dependOn(&csa2_nax_run.step);
+    const tfq_compile_src = b.addWriteFiles().add("dsv41_tfq_compile.zig",
+        \\const m = @import("dsv41_metal");
+        \\export fn compileDsv41TfqMetal() usize {
+        \\    return @intFromPtr(&m.moe.encode) ^ @intFromPtr(&m.moe.encodeWith) ^ @intFromPtr(&m.moe.sharedUp) ^
+        \\        @intFromPtr(&m.moe_tfq6.encode) ^ @intFromPtr(&m.moe_tfq6.encodeRouted) ^
+        \\        @intFromPtr(&m.moe_tfq6.encodePrefillTiles) ^ @intFromPtr(&m.moe_tfq6.encodePrefillGuNax) ^
+        \\        @intFromPtr(&m.moe_tfq6.encodePrefillDownNax) ^ @intFromPtr(&m.weights.loadFrom) ^
+        \\        @intFromPtr(&m.weights.loadFromWith) ^ @intFromPtr(&m.weights_tfq6.load) ^
+        \\        @intFromPtr(&m.weights_tfq6.detectActive) ^ @intFromPtr(&m.model_weights.Model.loadRange) ^
+        \\        @intFromPtr(&m.model_weights.Model.loadRangeWith) ^ @intFromPtr(&m.pipelines.Pipelines.loadWith) ^
+        \\        @intFromPtr(&m.prompt_layer.encode) ^ @intFromPtr(&m.prompt.Prompt.initWith) ^
+        \\        @intFromPtr(&m.boot.Boot.open);
+        \\}
+        \\
+    );
+    const tfq_compile = b.addObject(.{
+        .name = "dsv41-tfq-metal-compile",
+        .root_module = b.createModule(.{ .root_source_file = tfq_compile_src, .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "dsv41_metal", .module = p.pkg }} }),
+    });
+    b.step("compile-dsv41-tfq-metal-host", "DeepSeek-V4.1 Metal: analyze TFQ MoE, loader, prompt, and boot entrypoints").dependOn(&tfq_compile.step);
+    const tfq_moe_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 tfq"} }));
+    const tfq_step = b.step("test-dsv41-tfq-moe-host", "DeepSeek-V4.1 Metal: native TFQ shard descriptor, detection, Args ABI, and entrypoint analysis");
+    tfq_step.dependOn(&tfq_moe_run.step);
+    tfq_step.dependOn(&tfq_compile.step);
     const mv_dir = "zig/src/families/deepseek_v41/metal/";
     const fake = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv_fake_metal.zig"), .target = b.graph.host });
     const mv = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fake }, .{ .name = "kernel_sources", .module = sources } } });

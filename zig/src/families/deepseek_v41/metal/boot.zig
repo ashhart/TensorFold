@@ -133,7 +133,9 @@ pub const Boot = struct {
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
-        b.w = try model_weights.Model.loadRange(a, io, b.device, b.queue, &pack, c, first_layer, null);
+        const has_tfq6 = try @import("weights_tfq6.zig").detectActive(io, dir, c, first_layer, o.bound != null);
+        if (has_tfq6) try b.p.enableTfq6(b.device);
+        b.w = try model_weights.Model.loadRangeWith(a, io, b.device, b.queue, &pack, c, first_layer, null, has_tfq6);
         errdefer b.w.deinit();
         if (ps) |x| try fits(b.device, c, x, slots);
         if (o.drafts and c.mtp_layers > 0) b.ds = try dspark.loadWeights(a, io, b.device, &pack, c);
@@ -144,6 +146,7 @@ pub const Boot = struct {
         errdefer b.tables.deinit();
         b.s = try scratch.Scratch.init(b.device, c, limit);
         errdefer b.s.deinit();
+        if (has_tfq6) try b.s.initTfq6(b.device, c);
         const lookup = if (tail) null else try b.engram(io, dir, o);
         errdefer b.closeEngram();
         const front: ?*host.front_rpc.Client = if (o.stage_link) |link_path| blk: {
