@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: ignore invalid discrete GPU memory telemetry
+
 - web: bound JSON depth in engine discovery responses
 
 - web: ignore invalid discrete GPU memory telemetry
