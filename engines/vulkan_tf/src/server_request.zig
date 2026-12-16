@@ -45,8 +45,43 @@ pub const StopMatcher = struct {
     }
 };
 
+const Utf8Span = struct { len: usize, ok: bool };
+
+// Bytes of the sequence led by `s[0]` (>= 0x80), or of its maximal ill-formed subpart if it is not well formed.
+fn utf8Span(s: []const u8) Utf8Span {
+    const Lead = struct { need: usize, lo: u8, hi: u8 };
+    const lead: Lead = switch (s[0]) {
+        0xC2...0xDF => .{ .need = 1, .lo = 0x80, .hi = 0xBF },
+        0xE0 => .{ .need = 2, .lo = 0xA0, .hi = 0xBF },
+        0xE1...0xEC, 0xEE, 0xEF => .{ .need = 2, .lo = 0x80, .hi = 0xBF },
+        0xED => .{ .need = 2, .lo = 0x80, .hi = 0x9F },
+        0xF0 => .{ .need = 3, .lo = 0x90, .hi = 0xBF },
+        0xF1...0xF3 => .{ .need = 3, .lo = 0x80, .hi = 0xBF },
+        0xF4 => .{ .need = 3, .lo = 0x80, .hi = 0x8F },
+        else => return .{ .len = 1, .ok = false },
+    };
+    var lo = lead.lo;
+    var hi = lead.hi;
+    var n: usize = 1;
+    while (n <= lead.need) : (n += 1) {
+        if (n >= s.len or s[n] < lo or s[n] > hi) return .{ .len = n, .ok = false };
+        lo = 0x80;
+        hi = 0xBF;
+    }
+    return .{ .len = n, .ok = true };
+}
+
 pub fn appendJsonEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
-    for (s) |ch| {
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const ch = s[i];
+        if (ch >= 0x80) {
+            // Model text can stop inside a character; JSON must be UTF-8, so ill-formed bytes become U+FFFD.
+            const span = utf8Span(s[i..]);
+            try out.appendSlice(a, if (span.ok) s[i..][0..span.len] else &std.unicode.replacement_character_utf8);
+            i += span.len - 1;
+            continue;
+        }
         switch (ch) {
             '"' => try out.appendSlice(a, "\\\""),
             '\\' => try out.appendSlice(a, "\\\\"),
@@ -498,4 +533,27 @@ test "getJsonF32 falls back on non-finite floats and StopMatcher guards count an
     for (&wide_count.stops) |*slot| slot.* = "";
     wide_count.stops[0] = "END";
     try std.testing.expectEqual(@as(?usize, 3), wide_count.findEarliest("abcEND"));
+}
+
+test "appendJsonEscaped replaces ill-formed UTF-8 so a reply cut inside a character stays valid JSON" {
+    const a = std.testing.allocator;
+    const fffd = "\xEF\xBF\xBD";
+    const cases = [_]struct { in: []const u8, want: []const u8 }{
+        .{ .in = "ok\xF0\x9F", .want = "ok" ++ fffd },
+        .{ .in = "a\xC3(b", .want = "a" ++ fffd ++ "(b" },
+        .{ .in = "\x80\xFF", .want = fffd ++ fffd },
+        .{ .in = "\xED\xA0\x80", .want = fffd ++ fffd ++ fffd },
+        .{ .in = "\xC0\xAF\xF4\x90\x80\x80", .want = fffd ++ fffd ++ fffd ++ fffd ++ fffd ++ fffd },
+        .{ .in = "\xE2\x82\xAC \xF0\x9F\x98\x80 \xC3\xA9\x7F\"\n", .want = "\xE2\x82\xAC \xF0\x9F\x98\x80 \xC3\xA9\x7F\\\"\\n" },
+    };
+    for (cases) |c| {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(a);
+        try out.append(a, '"');
+        try appendJsonEscaped(a, &out, c.in);
+        try out.append(a, '"');
+        try std.testing.expectEqualStrings(c.want, out.items[1 .. out.items.len - 1]);
+        const parsed = try std.json.parseFromSlice([]const u8, a, out.items, .{});
+        defer parsed.deinit();
+    }
 }
