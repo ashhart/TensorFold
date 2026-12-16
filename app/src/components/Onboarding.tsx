@@ -37,6 +37,7 @@ import { fullLayoutPreferenceReadable, savedFullWorkspaceLayout } from '../lib/f
 import { finishOnboardingLanding } from '../lib/onboarding-landing'
 import { FirstAnswerStep } from './onboarding/first-answer/FirstAnswerStep'
 import { Field } from './onboarding/Field'
+import { QuickStartCard } from './onboarding/QuickStartCard'
 import { MinimalSetupGuide } from './onboarding/first-answer/MinimalSetupGuide'
 import { firstAnswerNextAction, readFirstAnswerStarter, saveFirstAnswerStarter, type FirstAnswerStarterId, type FirstAnswerReadiness } from './onboarding/first-answer/model'
 import { openFirstAnswerDraft } from './onboarding/first-answer/transition'
@@ -171,6 +172,18 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       await saveSettings({ ...settings, activeProviderId: ENGINE_PROVIDER_ID, activeProviderAccountId: null, activeModel: repo }, { silent: true })
       setConnectedProviderName('TensorFold (built in)')
       setTourStep('guide')
+    } catch (e: any) { setError(e?.message ?? t("setup.selectFailed")) }
+    finally { setBusy(false) }
+  }
+  // One-click Quick Start saves the model and completes setup into an idle chat draft without sending.
+  const startQuickStartModel = async (repo: string) => {
+    if (!settings || busy || finishing) return
+    setBusy(true)
+    setError('')
+    try {
+      await saveSettings({ ...settings, activeProviderId: ENGINE_PROVIDER_ID, activeProviderAccountId: null, activeModel: repo }, { silent: true })
+      setConnectedProviderName('TensorFold (built in)')
+      await complete()
     } catch (e: any) { setError(e?.message ?? t("setup.selectFailed")) }
     finally { setBusy(false) }
   }
@@ -341,6 +354,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           {tourStep === 'connect' && <>
             {engine?.status.hardware && <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-surface px-3 py-2 text-[12px] text-ink-2"><Icon name="monitor" size={14} /><span>{engine.status.hardware.chip || t("setup.thisMac")}</span><span>{t("setup.memory", { size: formatBytes(engine.status.totalMemoryBytes) })}</span><span>{t("setup.modelChecks")}</span></div>}
             {desktopMode === 'full' && <p role="status" data-testid="onboarding-model-status" className="mb-3 break-words text-[12px] text-ink-2">{statusText}</p>}
+            {providerStep === 'choice' && <QuickStartCard engine={engine} busy={busy || finishing} minimal={desktopMode === 'minimal'} modelReady={Boolean(connectedLabel)} onDownload={async (repo, revision) => { await api.enginePull(repo, revision) }} onCancelDownload={async (repo) => { await api.engineCancelPull(repo) }} onStartModel={startQuickStartModel} onBrowseModels={openModels} />}
             <fieldset disabled={busy} className="min-w-0"><ConnectStep providerStep={providerStep} setProviderStep={setProviderStep} mode={mode} preset={preset} apiKey={apiKey} localPath={localPath} busy={busy} error={error} foundModels={foundModels} cliAuth={cliAuth} connectedLabel={connectedLabel} desktopMode={desktopMode} onPickCloud={pickCloud} onPickLocal={pickLocal} onDetect={detect} onConnect={() => void connect()} onApiKeyChange={setApiKey} onLocalPathChange={setLocalPath} onOpenModels={() => openSettings('models')} onOpenEngineModels={openModels} onUseEngineModel={(repo) => void chooseEngineModel(repo)} onContinue={goNext} onInlineContinueFocus={(focused) => { inlineContinueFocused.current = focused }} /></fieldset>
             <div className="mt-4 rounded-xl border border-line px-4 py-3 text-[13px] leading-relaxed text-ink-2"><span className="font-medium text-ink">{t("setup.downloaded")}</span>{' '}{t("setup.scanFolders")}{' '}<button type="button" disabled={busy} className="text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40" onClick={() => openSettings('library')}>{t("setup.modelFolders")}</button>. {t("setup.originalFiles")}</div>
           </>}
@@ -569,23 +583,7 @@ function ChoiceCard({ icon, title, desc, onClick, testId }: { icon: ReactNode; t
   )
 }
 
-function PresetRow({
-  icon,
-  brand,
-  title,
-  desc,
-  badge,
-  onClick,
-  testId,
-}: {
-  icon?: IconName
-  brand?: Parameters<typeof BrandIcon>[0]['brand']
-  title: string
-  desc: string
-  badge?: string
-  onClick: () => void
-  testId?: string
-}) {
+function PresetRow({ icon, brand, title, desc, badge, onClick, testId }: { icon?: IconName; brand?: Parameters<typeof BrandIcon>[0]['brand']; title: string; desc: string; badge?: string; onClick: () => void; testId?: string }) {
   return (
     <button type="button" data-testid={testId} onClick={onClick} className="group flex w-full items-center gap-3 rounded-xl border border-line bg-card px-3.5 py-3 text-left shadow-card transition-colors hover:border-line-strong">
       {brand ? <BrandIcon brand={brand} size={32} /> : <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface text-ink-3"><Icon name={icon!} size={16} /></span>}

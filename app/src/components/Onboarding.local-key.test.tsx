@@ -20,7 +20,7 @@ const { Onboarding } = load('src/components/Onboarding.tsx', {
   '../lib/brand': { BrandIcon: 'brand', providerBrand: () => 'fixture' }, './ui': { Button: 'button', Input: 'input' },
   './settings/shared': { CLOUD_PROVIDER_PRESETS: [], LOCAL_RUNTIME_PRESETS: [], newProviderId: () => 'local-new', providerPresetNeedsApiKey: () => true },
   './onboarding-model': { ...onboarding, readOnboardingDraft: () => ({ mode: 'full', step: 'connect' }), saveOnboardingDraft() {} },
-  './models/EngineChoice': { EngineChoice: 'engine-choice' }, './onboarding/Field': { Field: 'field' }, './BrandMark': { BrandMark: 'brand-mark' },
+  './models/EngineChoice': { EngineChoice: 'engine-choice' }, './onboarding/Field': { Field: 'field' }, './onboarding/QuickStartCard': { QuickStartCard: 'quick-start-card' }, './BrandMark': { BrandMark: 'brand-mark' },
   '../lib/engine': { ENGINE_PROVIDER_ID: 'tensorfold', formatBytes: () => '0 B', useEngine: () => ({ snapshot: null }) },
   '../lib/full-workspace-layout': { savedFullWorkspaceLayout: () => 'chat', fullLayoutPreferenceReadable: () => true }, '../lib/onboarding-landing': { finishOnboardingLanding() {} },
   './onboarding/first-answer/FirstAnswerStep': { FirstAnswerStep: 'first-answer' }, './onboarding/first-answer/MinimalSetupGuide': { MinimalSetupGuide: 'minimal-guide' },
