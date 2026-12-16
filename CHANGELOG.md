@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/ci_scope: count a moved file under its old path too
+
 
 
 - discord: keep emoji whole in message snippets and event
