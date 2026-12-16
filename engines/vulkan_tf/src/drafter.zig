@@ -316,7 +316,12 @@ pub const DFlashDrafter = struct {
     cand_proj: [max_block_size * 256]f32 = @splat(0.0),
     last_draft_ms: f64 = 0.0,
 
-    pub const init = @import("drafter_init.zig").init;
+    pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, target: *Model, drafter_dir: []const u8) !DFlashDrafter {
+        var d = try @import("drafter_init.zig").init(a, ctx, target, drafter_dir);
+        errdefer d.deinit();
+        try drafter_kernels.checkGeometry(d.c, d.has_dyn_conv);
+        return d;
+    }
 
     pub fn deinit(self: *DFlashDrafter) void {
         self.ctx.waitIdle() catch {};
