@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): match the added-token reference to encode at every byte (#8884)
+
 - fix(mlx_tf): refuse a TFQ head width with no encoder (#8883)
 
 - main: read Slack and Discord routine grants as the connectors do (#8882)
