@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in CUDA expert-parallel shared-expert overlap scheduling (`TF_CUDA_EP_SHARED_OVERLAP`) with deterministic merge order, alias guards, and fail-closed stream drain.
+
 - app: a padded model name cannot skip the profile revision check (#8759)
 
 
