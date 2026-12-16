@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- checkpoints: revert a turn whose file snapshot was undone (#8853)
+
 - app: post-run memory dedup compares whole words (#8811)
 
 
