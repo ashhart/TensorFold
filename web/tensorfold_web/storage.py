@@ -120,6 +120,38 @@ def _pinned(doc: str) -> bool:
         return False
 
 
+_MAX_JSON_DEPTH = 128
+
+
+def _saved_document(raw: object) -> dict | None:
+    try:
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode(json.detect_encoding(raw), "surrogatepass")
+        if not isinstance(raw, str):
+            return None
+        depth, quoted, escaped = 0, False, False
+        for char in raw:
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "[{":
+                depth += 1
+                if depth > _MAX_JSON_DEPTH:
+                    return None
+            elif char in "]}":
+                depth -= 1
+        doc = json.loads(raw)
+        return doc if isinstance(doc, dict) else None
+    except (ValueError, RecursionError):
+        return None
+
+
 def _drop_empty_series(db: sqlite3.Connection, deleted_ids: set[str] | None) -> int:
     """Remove finished comparisons with no retained runs, limited to affected comparisons for age cleanup."""
 
@@ -130,8 +162,12 @@ def _drop_empty_series(db: sqlite3.Connection, deleted_ids: set[str] | None) -> 
     retained_ids = {r[0] for r in db.execute("select id from runs")}
     removed = 0
     for sid, raw in rows:
-        doc = json.loads(raw)
-        runs = [r for r in (doc.get("runs") or []) if r]
+        doc = _saved_document(raw)
+        if doc is None or not isinstance(doc.get("runs"), list):
+            continue
+        if any(r is not None and (not isinstance(r, str) or not r) for r in doc["runs"]):
+            continue
+        runs = [r for r in doc["runs"] if r]
         if not runs or doc.get("status") == "running":
             continue
         if deleted_ids is not None and deleted_ids.isdisjoint(runs):
