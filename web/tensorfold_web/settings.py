@@ -189,9 +189,33 @@ def path() -> Path:
     return config_dir() / "settings.json"
 
 
+def _bounded_json(text: str, limit: int = 64) -> bool:
+    depth, quoted, escaped = 0, False, False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > limit:
+                return False
+        elif char in "]}":
+            depth -= 1
+    return True
+
+
 def load() -> Settings:
     try:
-        data = json.loads(path().read_text())
+        text = path().read_text()
+        if not _bounded_json(text):
+            return Settings()
+        data = json.loads(text)
     except (OSError, ValueError):
         return Settings()
     if not isinstance(data, dict):
