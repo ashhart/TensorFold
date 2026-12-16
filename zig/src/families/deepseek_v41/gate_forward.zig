@@ -26,14 +26,22 @@ pub fn widths(a: std.mem.Allocator, w: *const load.Weights, p: *const plan.Plan)
         const name = e.key_ptr.*;
         // a float projection (`<name>.plain`) has no K2: width 0 is what block.Widths.plain reads
         if (std.mem.endsWith(u8, name, ".plain")) try out.dense.put(a, name[0 .. name.len - ".plain".len], 0);
-        // a release group's `<base>.w`: FP8 codes (u8) or BF16 values, both [rows][cols]; experts' are rank 3
+        // release `<base>.w`: FP8 u8, MXFP4 nibbles (u8, scale rows == weight rows), or BF16
         if (std.mem.endsWith(u8, name, ".w") and e.value_ptr.rank == 2) {
+            const prefix = name[0 .. name.len - ".w".len];
             const form: ReleaseForm = switch (e.value_ptr.kind) {
-                .u8 => .fp8,
+                .u8 => blk_f: {
+                    var sb: [192]u8 = undefined;
+                    const sname = std.fmt.bufPrint(&sb, "{s}.s", .{prefix}) catch break :blk_f .fp8;
+                    if (w.map.get(sname)) |sv| {
+                        if (sv.rank == 2 and sv.shape[0] > 0 and sv.shape[0] == e.value_ptr.shape[0]) break :blk_f .mxfp4;
+                    }
+                    break :blk_f .fp8;
+                },
                 .bf16 => .bf16,
                 else => return error.UnexpectedTensor,
             };
-            try out.release.put(a, name[0 .. name.len - ".w".len], form);
+            try out.release.put(a, prefix, form);
             continue;
         }
         if (!std.mem.endsWith(u8, name, ".trellis") or e.value_ptr.rank != 3) continue;

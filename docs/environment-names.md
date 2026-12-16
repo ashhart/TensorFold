@@ -385,6 +385,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_DECODE_TP_PREFILL` | tool | other |
 | `TF_DSV41_DECODE_TP_PROF_ROWS` | tool, test | other |
 | `TF_DSV41_DECODE_TP_TOPP` | tool | other |
+| `TF_DSV41_DENSE_MXFP4` | tool, test | other |
 | `TF_DSV41_DEPTH` | tool, test | other |
 | `TF_DSV41_DEPTH_FAIR` | tool, test | other |
 | `TF_DSV41_DEPTH_HOST_MS` | tool, test | other |
@@ -450,6 +451,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_GRAPH_LOG` | tool, test | logs |
 | `TF_DSV41_GRAPH_ROWS_MAX` | tool, test | other |
 | `TF_DSV41_GREEDY_GPU` | tool, test | other |
+| `TF_DSV41_HEAD_FP8` | tool, test | other |
 | `TF_DSV41_HYBRID_CONTAINS` | tool, test | other |
 | `TF_DSV41_HYBRID_MAX_ROWS` | tool, test | other |
 | `TF_DSV41_HYBRID_SPARK` | tool, test | other |
