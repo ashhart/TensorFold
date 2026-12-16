@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_thinking: guard discovery/comparison JSON depth, URLs, non-finite keys, and input types
+
 - tools/bench_tail_turns: guard comparison JSON depth, int/median overflow, cycles, URLs, and atomic writes
 
 - tools/bench_long_decode: guard comparison JSON depth, median overflow, URLs, and atomic writes
