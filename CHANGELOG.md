@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: clear benchmark loading when an action supersedes a refresh (#8929)
+
 - threads: a start that fails after its turn is added is not left running (#8928)
 
 - store: an empty state write keeps its place in the write queue (#8927)
