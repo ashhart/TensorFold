@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling 2 Metal 8-bit global KV contract:** Add dormant E4M3 global-layer KV cache layout and fail-closed admission tests.
+
 
 
 - **Exactness-gated recipe selector:** Add `core/tune_select.zig` per-device recipe selection contract with exhaustive verification tests.
