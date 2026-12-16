@@ -96,7 +96,7 @@ function normalizeName(name: string): string {
 function splitBullets(content: string): string[] {
   return content
     .split('\n')
-    .map((l) => l.replace(/^\s*[-*]\s?/, '').trim())
+    .map((l) => l.replace(/^\s*[-*](?:\s+|$)/, '').trim())
     .filter(Boolean)
 }
 
