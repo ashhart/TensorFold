@@ -14,14 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - threads: re-check the project after the folder check on create (#9219)
 
-- fix(tools): catch HTTP exceptions and validate models and SSE event kinds in living_weights_v2 transport (#9222)
-
-- fix(tools): guard SSE null error, malformed payloads, and pack schema in bench_suite (#9220)
-
-- threads: re-check the project after the folder check on create (#9219)
-
-- fix(tools): reject non-finite timeouts and harden reply parsing in eval_hx_entu (#9221)
-
 - web: keep GET /api/bench/runs limit in range (#9211)
 
 - web: fleet test fails a check when a peer answers JSON that is not an object (#9210)
