@@ -105,8 +105,11 @@ export function relativeUsageTime(ts: number, now = Date.now()) {
   const hour = 60 * minute
   const day = 24 * hour
   if (abs < minute) return delta >= 0 ? 'soon' : 'just now'
-  if (abs < hour) return `${Math.round(abs / minute)}m ${suffix}`
-  if (abs < day) return `${Math.round(abs / hour)}h ${suffix}`
+  // Pick the unit from the rounded count, so 59.6 minutes reads "1h" rather than "60m".
+  const minutes = Math.round(abs / minute)
+  if (minutes < 60) return `${minutes}m ${suffix}`
+  const hours = Math.round(abs / hour)
+  if (hours < 24) return `${hours}h ${suffix}`
   return `${Math.round(abs / day)}d ${suffix}`
 }
 
