@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Guarded Vulkan engine ISA decimal parsing against integer overflow.
+
 - Removed `trust_remote_code=True` from EXL3 quantizer tokenizer loading.
 
 - **DeepSeek-V4.1 Metal shared NAX funnel planner:** Add shared NAX window planner and checked host oracle with overflow-safe sizing.
