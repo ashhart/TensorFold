@@ -48,11 +48,13 @@ export function buildThreadRecap(timeline: TimelineItem[]): ThreadRecap {
     } else if (item.kind === 'tool') {
       const tool = item.tool ?? ''
       if (item.command) commands++
+      // Only a completed edit changed files; state-less legacy rows still count, and a patch lists its files.
+      const completed = !item.state || item.state === 'ok'
       if (item.path) {
-        // A denied edit never ran; state-less legacy rows still count as changes.
-        if (EDIT_TOOLS.has(tool)) { if (item.state !== 'denied') changed.add(item.path) }
+        if (EDIT_TOOLS.has(tool)) { if (completed) changed.add(item.path) }
         else if (READ_TOOLS.has(tool)) read.add(item.path)
       }
+      if (completed) for (const path of item.changedPaths ?? []) changed.add(path)
     }
   }
 
