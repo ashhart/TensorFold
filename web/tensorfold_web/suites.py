@@ -51,7 +51,12 @@ def validate(doc: object) -> dict:
         out.append({"id": pid, "user": user, "system": system, "max_tokens": tokens,
                     **({"history": history} if history else {})})
     about = doc.get("about") if isinstance(doc.get("about"), str) else ""
-    return {"name": name.strip(), "about": about.strip()[:500], "prompts": out}
+    suite = {"name": name.strip(), "about": about.strip()[:500], "prompts": out}
+    try:
+        json.dumps(suite, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("suite text must be valid UTF-8 without unpaired surrogates") from exc
+    return suite
 
 
 def _history(turns: object, i: int) -> list[dict]:
