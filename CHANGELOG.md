@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mobile: read native QA host commands line by line (#9024)
 
-- mobile: refill the pairing form when the same link arrives again (#9023)
-
-- mobile: keep the HTTP status of error responses that are not JSON (#9022)
-
 - **Qwen4 Metal PLE explicit BF16 rounding (fixes #7371):** Replaces implicit `bfloat(...)` casts in Qwen4 Metal PLE shaders with an explicit nearest-even `q4_bf16` helper to prevent A20 Pro GPU divergence while preserving exact M-series rounding.
 
 - **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
