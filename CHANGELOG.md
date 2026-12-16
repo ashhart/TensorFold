@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: retain client latency when the engine reports null
+
 - web: withhold total GPU power when a card has no reading
 
 
