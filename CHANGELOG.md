@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(web): reset preemption findings when counters decrease
+
 - fix(web): propagate cancellation through KL comparisons
 
 - vulkan_tf: stream whole UTF-8 characters from
