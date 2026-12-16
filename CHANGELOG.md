@@ -4,12 +4,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop memory source validation to accept safe filenames containing double dots.
+
 - Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
-- **Exactness-gated recipe selector:** Add `core/tune_select.zig` per-device recipe selection contract with exhaustive verification tests.
-
-- **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
-
-- Fixed Windows drive-letter and UNC path normalization in desktop thread change matching.
 
 - Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
 
@@ -65,6 +62,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
 
+
+
 - Refused paired expert CUDA grids exceeding 2^31 - 1 blocks with host regression coverage.
 
 - **Inkling 2 Metal 8-bit global KV contract:** Add dormant E4M3 global-layer KV cache layout and fail-closed admission tests.
@@ -99,19 +98,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop webhook settings so completing a save only closes the submitted draft object.
 
-- Fixed Windows drive-letter and UNC path normalization in desktop thread change matching.
-
 - Fixed desktop browser connector to reject unsupported JSON export roots cleanly.
 
 - Cleaned up abort event listeners after completed desktop retry waits.
 
 - Fixed vulkan_tf GGUF reader to reject non-finite F32/F16/BF16 scalar batches before quantizer dispatch.
-
-
-
-
-
-
 
 - Preserved quiet BF16 NaN encodings in the MLX engine TFQ converter.
 
@@ -177,8 +168,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop artifact preview race on rapid selection, close, or thread switches.
 
-
-
 - Fixed Vulkan engine BF16 vision conversion to preserve NaN values without rounding to infinity.
 
 - Fixed Vulkan engine dense TFQ store publication ordering on OOM.
@@ -201,11 +190,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Reused a single scratch buffer for discarded PNG text chunks to cap memory usage.
 
-
-
 - Flushed pending debounced notepad edits on desktop panel unmount or navigation.
-
-
 
 - Preserved newest timestamps when deduplicating desktop prompt input history.
 
@@ -222,8 +207,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Preserved decoding entries for sparse vocabulary IDs in the Vulkan engine tokenizer.
 
 - Matched non-punctuation added tokens across all scan positions in the Vulkan engine tokenizer.
-
-
 
 - Validated original MoE projection dimensions across TFQ shards in the Vulkan engine.
 
@@ -273,8 +256,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(vulkan_tf): handle empty symbol slice in mergeByScore.
 
-
-
 - fix(vulkan_tf): report element count 1 for scalar safetensors.
 
 - fix(mlx_tf): preserve quiet BF16 NaNs in vision f32ToBf16.
@@ -291,15 +272,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Fused epilogue contract:** Add bit-exact fused softcap and clamped-SwiGLU reference contract with host tests.
 
-
-
 - Blocked automatic local application of remote projected actions in the desktop renderer.
 
 - Hardened paired-device room projection with an explicit allowlist and replaced backtracking workbook/PDF text regexes with linear-time scanners.
 
 - Validated GGUF config parameters before allocation in `vulkan_tf`.
-
-
 
 - Cleaned up optional ISA outputs on `vulkan_tf` pipeline creation error paths.
 
@@ -314,8 +291,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Validated looped serial capture completeness and hash counts in `tools/looped_serial/serial_compare.py` (exit 2 on invalid captures).
 
 - Rejected zero-sized DFlash2 drafter buffer allocations cleanly in `vulkan_tf`.
-
-
 
 - **DeepSeek-V4.1 Metal SSD macro-prefill contract:** Add opt-in layer-major SSD prompt planner and bit-exact host oracle.
 
@@ -383,8 +358,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **`vulkan_tf` exact bounded-heap top-k sampling:** Replaces full vocabulary sorting for small `top_k` in standalone `engines/vulkan_tf` with an exact worst-first heap preserving identical order and draws.
 
-
-
 - **Inkling 2 Mini CUDA vision admission contract (refs #7448):** Adds checked CUDA vision tower shape, grid-ceiling, and byte-budget admission contracts with host regressions.
 
 - **Ernie 5.5 CUDA (#8313):** Fit verify widths per stream opening depth. Thanks to @Bizuayeu.
@@ -401,13 +374,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Metal TFQ3 shared routed `moe_mv` helpers (carries #8229):** Consolidates routed TFQ3 MoE matrix-vector helpers cleanly while preserving exact default serving outputs.
 
-
-
 - **Vulkan Engine completion OOM ownership:** Fix chat content text leak on hand-off failure in `engines/vulkan_tf`.
 
 - **MLX Engine weight-pack bounds:** Refuse affine metadata whose spans overrun packed buffers in `engines/mlx_tf`.
-
-
 
 - **Metal NAX prompt core consolidation (carries #7995):** Folds flint and ricursive NAX prompt attention helpers into shared core without changing default arithmetic.
 
