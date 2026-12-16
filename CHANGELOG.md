@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(vulkan_tf): handle empty symbol slice in mergeByScore.
 
+
+
 - fix(vulkan_tf): report element count 1 for scalar safetensors.
 
 - fix(mlx_tf): preserve quiet BF16 NaNs in vision f32ToBf16.
