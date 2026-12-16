@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: explain a failed API key copy as a missing connection (#9066)
+
 - whatsapp: shred plaintext left by an interrupted credential migration (#9065)
 
 - thread-runtime: file no post-run memory proposals for phone chats (#9064)
