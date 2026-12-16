@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: skill front matter reads ">-" and "|-" block scalars (#8899)
+
 - app: git hygiene fixes keep a file's CRLF line endings (#8898)
 
 - app: IMAP email conversations get their source's channel prompt (#8897)
