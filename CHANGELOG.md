@@ -54,10 +54,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - incidents: delete incidents on the host, not only in the list (#8767)
 
-- app: a terminal hyperlink split after its ESC is still stripped (#8766)
-
-- ssh: keep a disconnect made while a host is still connecting (#8765)
-
 - app: a tool array argument sent as JSON text is decoded, not wrapped (#8763)
 
 - app: a plan step without text is dropped, not shown as [object Object] (#8762)
