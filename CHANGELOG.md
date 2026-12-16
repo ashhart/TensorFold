@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_image_session: handle compact SSE DONE and null error/choices fields (#9140)
+
 - web: date the Usage card's "kept since" from the first hour kept (#9138)
 
 - web: refuse an infinite or NaN preset number with its range (#9137)
