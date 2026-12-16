@@ -26,10 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- web: read past a Hive source or engine status that is not JSON (#9135)
-
-- web: skip a Hive tick whose engine status is no JSON object (#9134)
-
 - app: preserve later-page calendar selections on reload (#9131)
 
 - app: drop a cloud API key typed before choosing a local runtime (#9130)
