@@ -13,6 +13,40 @@ import urllib.parse
 from qr_receipt import ARM_SCHEMA, QualityError, check_provenance, digest, listing
 
 
+def _invalid_constant(_):
+    raise ValueError("nonfinite JSON number")
+
+
+def _positive_finite(value, label):
+    if not finite_number(value) or value <= 0:
+        raise QualityError(f"{label} must be a positive finite number")
+    return value
+
+
+def _canonical_token_id(key):
+    if not isinstance(key, str) or not key:
+        return None
+    if key == "0":
+        return 0
+    if not key.isascii() or not key.isdigit() or key.startswith("0"):
+        return None
+    return int(key)
+
+
+def _validate_base(base):
+    if not isinstance(base, str) or not base or any(ord(c) <= 32 or ord(c) >= 127 for c in base):
+        raise QualityError("base URL must be an http(s) origin")
+    url = urllib.parse.urlsplit(base)
+    try:
+        port = url.port
+    except ValueError as exc:
+        raise QualityError("base URL has an invalid port") from exc
+    if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+            or url.password is not None or url.query or url.fragment or port == 0):
+        raise QualityError("base URL must be an http(s) origin without credentials, query, or fragment")
+    return url
+
+
 def finite_number(value):
     if type(value) not in (int, float):
         return False
@@ -45,26 +79,41 @@ class Unix(http.client.HTTPConnection):
         self.unix = path
 
     def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(self.timeout)
-        self.sock.connect(self.unix)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect(self.unix)
+        except BaseException:
+            sock.close()
+            self.sock = None
+            raise
+        self.sock = sock
 
 
 class Server:
     """One arm's server: a URL (``QR_API_KEY``, when set, as a bearer key) or the Unix socket of one we launched."""
 
     def __init__(self, base, extra=None, timeout=3600, unix=None):
-        self.base, self.extra, self.timeout, self.unix = base.rstrip("/"), dict(extra or {}), timeout, unix
+        _positive_finite(timeout, "timeout")
+        if not isinstance(base, str):
+            raise QualityError("base URL must be a string")
+        cleaned = base.rstrip("/")
+        if unix is None:
+            _validate_base(cleaned)
+        self.base, self.extra, self.timeout, self.unix = cleaned, dict(extra or {}), timeout, unix
         self.key = "" if unix else os.environ.get("QR_API_KEY", "")
 
     def call(self, path, body=None):
-        url = urllib.parse.urlsplit(self.base)
+        url = urllib.parse.urlsplit(self.base) if self.unix else _validate_base(self.base)
         kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
         conn = Unix(self.unix, self.timeout) if self.unix else kind(url.hostname, url.port, timeout=self.timeout)
         headers = {"Content-Type": "application/json", **({"Authorization": "Bearer " + self.key} if self.key else {})}
         try:
-            conn.request("GET" if body is None else "POST", url.path + path,
-                         None if body is None else json.dumps(body), headers)
+            payload = None if body is None else json.dumps(body, allow_nan=False)
+        except (TypeError, ValueError) as e:
+            raise QualityError(f"{path}: invalid request JSON: {e}") from None
+        try:
+            conn.request("GET" if body is None else "POST", url.path + path, payload, headers)
             reply = conn.getresponse()
             data = reply.read()
         except (OSError, http.client.HTTPException) as e:
@@ -74,29 +123,40 @@ class Server:
         if reply.status != 200:
             raise QualityError(f"{path}: HTTP {reply.status}: {data[:300].decode(errors='replace')}")
         try:
-            return json.loads(data)
-        except (ValueError, UnicodeError) as e:
+            return json.loads(data, parse_constant=_invalid_constant)
+        except (ValueError, UnicodeError, RecursionError) as e:
             raise QualityError(f"{path}: invalid JSON: {e}") from None
 
     def model(self, paths):
         """The served id's sha256 (an id may hold a path or key); refuses a server without the logprobs paths need."""
         entry = need(self.call("/v1/models"), "data", 0)
-        caps = entry.get("capabilities") or {}
+        if not isinstance(entry, dict):
+            raise QualityError("reply data.0 is not an object")
+        caps = entry.get("capabilities")
+        if caps is None:
+            caps = {}
+        elif not isinstance(caps, dict):
+            raise QualityError("server capabilities must be an object")
         for cap in ("logprobs", "prompt_logprobs") if "prompt" in paths else ("logprobs",):
             if caps.get(cap) is not True:
                 raise QualityError(f"server does not advertise capabilities.{cap}")
-        return hashlib.sha256(str(entry.get("id")).encode()).hexdigest()
+        model_id = entry.get("id")
+        if not isinstance(model_id, str) or not model_id:
+            raise QualityError("server did not report a model id")
+        return hashlib.sha256(model_id.encode()).hexdigest()
 
     def tokenize(self, messages, tools, kwargs):
         body = {"messages": messages, "add_generation_prompt": True, **({"tools": tools} if tools else {}),
                 **({"chat_template_kwargs": kwargs} if kwargs else {})}
         ids = need(self.call("/tokenize", body), "tokens")
-        if not ids or not all(type(t) is int and t >= 0 for t in ids):
+        if not isinstance(ids, list) or not ids or not all(type(t) is int and t >= 0 for t in ids):
             raise QualityError("/tokenize returned no token ids")
         return ids
 
     def generate(self, ids, n, k):
         """``n`` greedy tokens after ``ids``: their ids, text and decode rows (alternatives keyed by text)."""
+        if type(n) is not int or n <= 0 or type(k) is not int or k <= 0:
+            raise QualityError("generate requires positive integer token count and top_k")
         reply = self.call("/v1/completions", {**self.extra, "prompt": ids, "max_tokens": n, "temperature": 0,
                                               "ignore_eos": True, "return_token_ids": True, "logprobs": k,
                                               "stream": False})
@@ -106,15 +166,28 @@ class Server:
             raise QualityError("reply logprobs and token_ids must be lists")
         if not len(got) == len(texts) == len(lps) == len(tops) == n:
             raise QualityError(f"asked {n} tokens; got {len(got)} ids and {len(lps)} logprob entries")
+        if not all(type(t) is int and t >= 0 for t in got):
+            raise QualityError("reply token_ids must be nonnegative integers")
+        if not all(isinstance(s, str) for s in texts):
+            raise QualityError("reply logprobs.tokens must be strings")
+        text = need(choice, "text")
+        if not isinstance(text, str):
+            raise QualityError("reply choices.0.text must be a string")
         for i, (lp, top) in enumerate(zip(lps, tops)):
             if not finite_number(lp) or not isinstance(top, dict) or not top:
                 raise QualityError(f"reply has no logprobs.top_logprobs[{i}] row")
+            if any(not isinstance(tk, str) or not finite_number(tv) for tk, tv in top.items()):
+                raise QualityError(f"reply logprobs.top_logprobs[{i}] has invalid entry")
         rows = [{"id": t, "text": s, "lp": lp, "best": t, "top": sorted(top.items())}
                 for t, s, lp, top in zip(got, texts, lps, tops)]
-        return {"ids": got, "text": need(choice, "text"), "texts": texts, "rows": rows}
+        return {"ids": got, "text": text, "texts": texts, "rows": rows}
 
     def score(self, ids, start, k):
         """Prompt-pass rows for ``ids[start:]``, keyed by token id; ``best`` is the top logprob, ties by rank."""
+        if not isinstance(ids, list) or not all(type(t) is int and t >= 0 for t in ids):
+            raise QualityError("score requires nonnegative integer token ids")
+        if type(start) is not int or not 0 <= start <= len(ids) or type(k) is not int or k <= 0:
+            raise QualityError("score requires valid start offset and positive top_k")
         reply = self.call("/v1/completions", {**self.extra, "prompt": ids, "max_tokens": 1, "temperature": 0,
                                               "prompt_logprobs": k, "stream": False})
         entries = need(reply, "choices", 0, "prompt_logprobs")
@@ -128,12 +201,11 @@ class Server:
                 raise QualityError(f"reply has no prompt_logprobs[{j}] row for its prompt token")
             top = []
             for t, v in row.items():
-                try:
-                    tid = int(t)
-                except ValueError as e:
-                    raise QualityError(f"prompt_logprobs[{j}] has non-integer token key {t!r}") from e
+                tid = _canonical_token_id(t)
+                if tid is None:
+                    raise QualityError(f"prompt_logprobs[{j}] has non-integer token key {t!r}")
                 lp, rank = need(v, "logprob"), need(v, "rank")
-                if not finite_number(lp) or type(rank) is not int:
+                if not finite_number(lp) or type(rank) is not int or rank < 0:
                     raise QualityError(f"prompt_logprobs[{j}] has invalid logprob or rank")
                 top.append((tid, lp, rank))
             best = min(top, key=lambda x: (-x[1], x[2]))[0]
@@ -146,7 +218,10 @@ def follow(server, prompt, forced, first, k):
     rows, restarts, got = [], 0, first
     while True:
         at = len(rows)
-        for j, row in enumerate(got["rows"]):
+        batch = got.get("rows") if isinstance(got, dict) else None
+        if not isinstance(batch, list) or not batch or len(batch) > len(forced) - at:
+            raise QualityError("decode follow received empty or mismatched row batch")
+        for j, row in enumerate(batch):
             rows.append(dict(row, src="prefill" if j == 0 else "decode"))
             if row["id"] != forced[at + j]:
                 break
@@ -191,6 +266,8 @@ def wanted(pack, doc, other):
         if len(mine) != len(theirs):
             raise QualityError(f"{item['name']}: the arms scored different numbers of prompt rows")
         for j, (a, b) in enumerate(zip(mine, theirs)):
+            if type(a.get("id")) is not int or a.get("id") != b.get("id"):
+                raise QualityError(f"{item['name']}: arms scored different forced tokens at position {j}")
             context = item["ids"] + [r["id"] for r in mine[:j]]
             out += [(item["name"], j, context, t) for t in sorted({e[0] for e in b["top"]} - {e[0] for e in a["top"]})]
     return out
@@ -245,6 +322,7 @@ def health(path, p, until):
 
 def launch(binary, model, env, args, log_path, wait=1800):
     """``binary serve model`` with exactly ``env`` in its own process group, ready once it answers ``/health``."""
+    wait = _positive_finite(wait, "launch wait")
     # it serves a Unix socket we bind in a private folder and pass (--listen-fd): only this child can answer on it
     path = os.path.join(tempfile.mkdtemp(prefix="qr-"), "s")
     p = None
