@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - vulkan_tf: cache no next token after a sampled C API run (#9705).
 
-- mlx_tf: render DeepSeek system prompts as the model's own template does (#9704).
-
-- main: keep a Watch task running when only a notice is awaiting (#9703).
-
 - server: hold incomplete UTF-8 tails across streamed tool-call argument chunks (#9644).
 
 - server: refuse non-finite logprobs before JSON serialization (#9636).
