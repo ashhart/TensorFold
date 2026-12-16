@@ -35,6 +35,7 @@ NON_ZIG_TOOLS = {
     "tools/perf_receipt.py",
     "tools/pr_check.py",
     "tools/receipt_prompts.json",
+    "tools/test_ci_container_docs.py",
     "tools/test_ci_local.py",
     "tools/test_ci_perf_golden.py",
     "tools/test_ci_scope.py",
