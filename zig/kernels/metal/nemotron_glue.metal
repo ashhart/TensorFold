@@ -2,6 +2,8 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#include "../rms_row.metal"
+
 // Embedding rows of the 4-bit table, bf16(scale * q + bias) rounded once as MLX's dequantize; a thread a byte.
 kernel void tf_embed_q4(const device uint* ids [[buffer(0)]],
                         const device uchar* weight [[buffer(1)]],
@@ -53,26 +55,7 @@ kernel void tf_rms_mlx(const device bfloat* x [[buffer(0)]],
                        uint sg [[simdgroup_index_in_threadgroup]]) {
   threadgroup float inv[1];
   threadgroup float sums[32];
-  const size_t base = size_t(row) * strides.x;
-  const size_t obase = size_t(row) * strides.y;
-  float v[4];
-  float acc = 0.0f;
-  for (int i = 0; i < 4; i++) {
-    v[i] = 4 * t + i < dims ? float(x[base + 4 * t + i]) : 0.0f;
-    acc += v[i] * v[i];
-  }
-  acc = simd_sum(acc);
-  if (sg == 0) sums[lane] = 0.0f;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (lane == 0) sums[sg] = acc;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (sg == 0) {
-    const float all = simd_sum(sums[lane]);
-    if (lane == 0) inv[0] = metal::precise::rsqrt(all / float(dims) + eps);
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (int i = 0; i < 4; i++)
-    if (4 * t + i < dims) out[obase + 4 * t + i] = bfloat(float(w[w_stride * (4 * t + i)]) * float(bfloat(v[i] * inv[0])));
+  tf_rms_row_strided(x, w, out, eps, dims, strides.x, strides.y, w_stride, row, t, sg, lane, sums, inv);
 }
 
 // The better of two (value, index) candidates: NaN first, then the larger value, ties to the lower index (MLX argmax).
