@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: connector events match project and mission folders on Windows (#8846)
+
 - vulkan_tf: validate full vision geometry and Gemma3 grid divisibility (#8844)
 
 - vulkan_tf: keep earliest duplicate BPE merge rank and preserve UTF-8 tails (#8843)
