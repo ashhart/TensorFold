@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: validate block size in rowScale before scale ceiling check (#8739)
+
 - mlx_tf: reject zero-length and overflowing ConstPages reservations (#8738)
 
 - fix(vulkan_tf): refuse sliding windows wider than u32 on sliding layers (#8737)
