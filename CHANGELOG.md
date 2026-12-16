@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/quality_receipt/qr_receipt: validate row ids, list fields, and unique paths (#9145)
+
 - tools/living_weights_v2/ledger: narrow flock BlockingIOError and verify lock file (#9143)
 
 - tools/evidence_index: match source commit labels separated by colons (#9142)
