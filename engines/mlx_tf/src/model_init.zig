@@ -17,9 +17,15 @@ const freeScratch = owner_mod.Model.freeScratch;
 const max_splits = owner_mod.Model.max_splits;
 const reset = owner_mod.Model.reset;
 
+/// Ergo attention kernels fix the head at 128 lanes and `ergo_inv_freq` holds 256 pairs: refuse any other width.
+fn checkErgoHeadDim(c: ModelConfig) error{UnsupportedHeadDim}!void {
+    if (c.arch == .ergo and c.head_dim != 128) return error.UnsupportedHeadDim;
+}
+
 pub const Methods = struct {
     pub fn init(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, opts: Options) !Model {
         const c = try ModelConfig.load(a, model_dir);
+        try checkErgoHeadDim(c);
         var w = try ModelWeights.load(a, ctx, c, model_dir);
         errdefer w.deinit();
         var p = try Pipelines.compile(ctx, c.arch, w.tfq3_store != null, w.tfq5_store != null, c.moe_style == .swiglu_softmax);
@@ -292,3 +298,30 @@ pub const Methods = struct {
         return m;
     }
 };
+
+test "model init: an ergo checkpoint whose head is not 128 wide refuses before any weight loads" {
+    var c: ModelConfig = .{
+        .arch = .ergo,
+        .hidden_size = 2048,
+        .intermediate_size = 5632,
+        .num_layers = 4,
+        .vocab_size = 151936,
+        .num_heads = 16,
+        .num_kv_heads = 4,
+        .head_dim = 128,
+        .rms_eps = 1e-6,
+        .rope_dims = 128,
+        .rope_theta = 1e6,
+    };
+    try checkErgoHeadDim(c);
+    for ([_]usize{ 0, 64, 256, 514, 1024 }) |hd| {
+        c.head_dim = hd;
+        try std.testing.expectError(error.UnsupportedHeadDim, checkErgoHeadDim(c));
+    }
+    c.arch = .qwen35_hybrid;
+    c.head_dim = 256;
+    try checkErgoHeadDim(c);
+    c.arch = .qwen2_dense;
+    c.head_dim = 64;
+    try checkErgoHeadDim(c);
+}
