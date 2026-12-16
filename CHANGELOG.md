@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/comfyui_runtime: clean up partial downloads and guard network errors.
+
 - rooms: keep room memory cuts within their caps and off emoji halves.
 
 - sandbox: keep every name of a shared system directory on Linux.
