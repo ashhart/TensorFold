@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse a Hive genome whose parts are not objects (#8905)
+
 - web: let the self-hosted Hive registry accept publishes and votes (#8904)
 
 - web: accept only ASCII letters as a currency code (#8903)
