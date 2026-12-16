@@ -317,3 +317,43 @@ In brackets: flips whose reference probability for its own pick is 0.35–0.65 (
 | 8192 | 3.7205 | 2.0679 | 2.0265 | 1.80× | 1.84× |
 
 `clef_time.py --sweep`: Exact 2.26; MXFP8 + flash 4.42; MXFP4 + flash 5.38 decisions/s.
+
+## The fast tier: one-launch gated delta-net and fused hyper-connection mixes
+
+Two more opt-in fast-tier switches, outside the exact receipts like the ones above.
+
+- `TF_CLEF_FAST_DELTA=1` replaces the gated delta-net's chunk loop (about 13 launches a 64-token chunk, with cuBLAS
+  products and a batched TRSM) with one kernel a layer. A block owns one value head and walks the chunks in order,
+  keeping the FP32 recurrent state in registers; it rounds to BF16 at the same points as the loop.
+- `TF_CLEF_FAST_MIX=1` runs each hyper-connection mix of four rows or more as two kernels (`mix_fast.down`,
+  `mix_fast.up_combine`) in place of the normalization, the inject and mixer GEMMs, the activation and the combine.
+  The streams are read twice instead of three times, and the projections never reach memory. A row's bytes do not
+  depend on the launch's row count.
+
+### Checks
+
+- Every fast switch off: `clef_replay.py` matches all three ordered reply hashes.
+- All four fast switches on, the same 246 questions as above:
+
+| | Picked the same option (of 246) | Drift mean / p95 / max | Flips (near-ties) | Base cases right / same |
+|---|---:|---|---|---:|
+| All four vs llama.cpp BF16 | 239 | 0.025 / 0.084 / 0.183 | 7 (7) | 31/34, 34/34 |
+| All four vs TF exact path | 240 | 0.027 / 0.112 / 0.236 | 6 (6) | 31/34, 34/34 |
+
+In brackets: flips whose reference probability for its own pick is 0.35–0.65 (near-ties).
+
+- Against the pinned reference, mean KL original / holdout / fresh: All four 0.0034 / 0.0046 / 0.0070. The hashes repeat run to run.
+
+### Matched runs
+
+`clef_time.py --reps 3`, experts and attention fast (the section above) against all four switches:
+
+| Input tokens | Experts + attention | All four | Experts + attention → All four |
+|---:|---:|---:|---:|
+| 258 | 0.1714 | 0.1505 | 1.14× |
+| 1690 | 0.4945 | 0.3419 | 1.45× |
+| 2048 | 0.5740 | 0.3825 | 1.50× |
+| 2051 | 0.5847 | 0.3844 | 1.52× |
+| 8192 | 2.0679 | 1.2849 | 1.61× |
+
+`clef_time.py --sweep`: Experts + attention 4.42; All four 5.49 decisions/s.
