@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop engine state refresh so stale snapshot responses do not overwrite newer push events.
+
 - Fixed desktop memory source validation to accept safe filenames containing double dots.
 
 - Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
