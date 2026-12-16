@@ -3,7 +3,7 @@ const std = @import("std");
 const tokenizer = @import("tokenizer.zig");
 const Tokenizer = tokenizer.Tokenizer;
 
-// The previous encode loop, kept as the exactness reference; callers never give it an empty added token.
+// The linear longest-first scan at every byte, kept as the exactness reference; never given an empty added token.
 fn linearEncode(tok: *const Tokenizer, a: std.mem.Allocator, text: []const u8) ![]u32 {
     var ids: std.ArrayList(u32) = .empty;
     errdefer ids.deinit(a);
@@ -11,12 +11,10 @@ fn linearEncode(tok: *const Tokenizer, a: std.mem.Allocator, text: []const u8) !
     var plain_start: usize = 0;
     while (pos < text.len) {
         var matched: ?tokenizer.SpecialToken = null;
-        if (text[pos] == '<' or text[pos] == '[') {
-            for (tok.specials.items) |sp| {
-                if (std.mem.startsWith(u8, text[pos..], sp.content)) {
-                    matched = sp;
-                    break;
-                }
+        for (tok.specials.items) |sp| {
+            if (std.mem.startsWith(u8, text[pos..], sp.content)) {
+                matched = sp;
+                break;
             }
         }
         if (matched) |sp| {
@@ -69,8 +67,8 @@ test "added tokens: longest wins, equal contents keep the first id, and UTF-8 to
     const want = try linearEncode(&tok, a, "<abc><ab<a<|x|>[x]<|x|>[[x]ab" ++ user ++ "\xC3\xA9" ++ asst ++ "<\xEF\xBD\x9C");
     defer a.free(want);
     try std.testing.expectEqualSlices(u32, want, ids);
-    try std.testing.expectEqualSlices(u32, &.{ 24, 22, 21, 29, 26, 27, 25, 1, 2, 30 }, ids[0..10]);
-    try std.testing.expectEqual(@as(u32, 31), ids[12]);
+    try std.testing.expectEqualSlices(u32, &.{ 24, 22, 21, 29, 26, 27, 25, 28, 30 }, ids[0..9]);
+    try std.testing.expectEqual(@as(u32, 31), ids[11]);
 }
 
 test "added tokens: random texts encode exactly as the linear scan did" {
