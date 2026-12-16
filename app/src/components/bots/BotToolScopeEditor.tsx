@@ -46,7 +46,9 @@ export function BotToolScopeEditor({ bot, onChange }: { bot: AgentPreset; onChan
   }
   const matches = (name: string, title: string) => `${name} ${title}`.toLowerCase().includes(query.trim().toLowerCase())
   const visibleApp = commonTools.filter(([name, title]) => (bot.executionTarget !== 'vm' || guestTools.has(name)) && matches(name, title))
-  const visibleMcp = bot.executionTarget === 'vm' ? [] : tools.filter((tool) => matches(tool.callName, `${tool.serverName} ${tool.title ?? tool.name}`)).slice(0, 80)
+  // The 80-match note counts tools matching the current search, not every connected tool.
+  const matchingMcp = bot.executionTarget === 'vm' ? [] : tools.filter((tool) => matches(tool.callName, `${tool.serverName} ${tool.title ?? tool.name}`))
+  const visibleMcp = matchingMcp.slice(0, 80)
   const otherSelected = selected.filter((name) => !commonTools.some(([known]) => known === name && (bot.executionTarget !== 'vm' || guestTools.has(name))) && (bot.executionTarget === 'vm' || !tools.some((tool) => tool.callName === name)))
   const row = (name: string, title: string, detail?: string) => <label key={name} className="flex min-w-0 cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-card-2 p-2.5 text-[12px] text-ink">
     <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-accent" checked={selected.includes(name)} onChange={(event) => change(name, event.target.checked)} />
@@ -73,7 +75,7 @@ export function BotToolScopeEditor({ bot, onChange }: { bot: AgentPreset; onChan
         {bot.executionTarget !== 'vm' && <div className="space-y-2">
           <div className="flex items-center justify-between gap-2"><p className="text-[12px] font-medium text-ink">{tx("Connected MCP tools")}</p><Button size="sm" variant="ghost" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>{tx("Refresh")}</Button></div>
           {loading ? <p role="status" className="text-[12px] text-ink-2">{tx("Reading tool names…")}</p> : !visibleMcp.length ? <p className="text-[12px] text-ink-2">{tools.length ? tx("No MCP tools match this search.") : tx("No connected MCP tools. Connect a server in Apps, then refresh.")}</p> : <div className="grid gap-2 sm:grid-cols-2">{visibleMcp.map((tool) => row(tool.callName, `${tool.serverName} · ${tool.title ?? tool.name}`, tool.callName))}</div>}
-          {tools.length > 80 && <p className="text-[12px] text-ink-2">{tx("Showing up to 80 matches. Search for a specific tool to narrow the list.")}</p>}
+          {matchingMcp.length > 80 && <p className="text-[12px] text-ink-2">{tx("Showing up to 80 matches. Search for a specific tool to narrow the list.")}</p>}
           <p className="text-[12px] leading-relaxed text-ink-2">{tx("Every MCP call still follows approval rules. Read-only bots cannot run MCP actions.")}</p>
         </div>}
         {!!otherSelected.length && <div className="grid gap-2 sm:grid-cols-2">{otherSelected.map((name) => row(name, bot.executionTarget === 'vm' ? tx("Unavailable in this VM") : tx("Other saved tool"), name))}</div>}
