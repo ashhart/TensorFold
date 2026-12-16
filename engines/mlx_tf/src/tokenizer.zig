@@ -24,6 +24,7 @@ pub const Tokenizer = struct {
     add_prefix_space: bool = true,
     chat_style: ChatStyle = .qwen,
     has_think_token: bool = false,
+    deepseek_system: @import("tokenizer_chat.zig").DeepSeekSystem = .in_place, // from the chat template
     bos_id: ?u32 = null,
     // id -> raw UTF-8 bytes (decoded from ByteLevel or Metaspace)
     id_to_bytes: [][]u8,
@@ -207,6 +208,7 @@ pub const Tokenizer = struct {
             }
         }
 
+        if (tok.chat_style == .deepseek) tok.deepseek_system = @import("tokenizer_chat.zig").deepseekSystemPolicy(a, model_dir);
         return tok;
     }
 
