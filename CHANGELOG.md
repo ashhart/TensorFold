@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: wire live /api/hardware/estimator routes and presets (#9899)
+
 - tools: enforce guarded SSE JSON depth and input bounds in bench_prompt16_smallm_tokens (#9892)
 
 - tools: enforce atomic exclusive output and JSON depth guards in bench_trace_compare (#9890)
