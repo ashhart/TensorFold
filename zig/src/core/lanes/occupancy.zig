@@ -253,8 +253,9 @@ pub fn decidePacker(
         return .{ .raid = false, .k = 1, .seed_tokens = 0, .why = "thinking_vanilla" };
     if (!spineCanRaid(spine)) {
         if (prefix_bytes >= min_prefix_bytes and stripe_tokens >= 256) {
-            const k0 = @min(k_codo_packer, @max(@as(u32, 1), parallel));
+            const k0 = chooseK(.packer, n_users, user_index, parallel, false, 0, 0);
             if (k0 >= 2) return .{ .raid = true, .k = k0, .seed_tokens = seed_min_tokens, .why = "raid_horizon" };
+            return .{ .raid = false, .k = 1, .seed_tokens = 0, .why = if (n_users > 1) "no_seats" else "chat_short" };
         }
         return .{ .raid = false, .k = 1, .seed_tokens = 0, .why = "chat_short" };
     }
@@ -267,7 +268,7 @@ pub fn decidePacker(
         if (ex <= 1) return .{ .raid = false, .k = 1, .seed_tokens = 0, .why = "k_explicit_1" };
     }
     var k = chooseK(.packer, n_users, user_index, parallel, false, 0, n_sections);
-    if (k_explicit) |ex| k = @min(ex, @min(@max(@as(u32, 1), parallel), n_sections));
+    if (k_explicit) |ex| k = @min(k, @min(ex, @max(@as(u32, 1), n_sections)));
     if (k < 2) return .{ .raid = false, .k = 1, .seed_tokens = 0, .why = "no_seats" };
     const why: []const u8 = blk: {
         if (n_users > 1) break :blk "raid_team";
@@ -386,6 +387,33 @@ test "split three users" {
     try std.testing.expectEqual(@as(u32, 3), ks[0]);
     try std.testing.expectEqual(@as(u32, 3), ks[1]);
     try std.testing.expectEqual(@as(u32, 2), ks[2]);
+}
+
+test "switcher reparte seats: varios usuarios comparten; sin seat -> cola (k=1)" {
+    // PARALLEL=1: un solo seat; el primero lo toma, el segundo espera (share 0 -> chooseK lo deja en k=1)
+    const one = splitLanes(2, 1, 6);
+    try std.testing.expectEqual(@as(u32, 1), one[0]);
+    try std.testing.expectEqual(@as(u32, 0), one[1]);
+    try std.testing.expectEqual(@as(u32, 1), chooseK(.packer, 2, 1, 1, false, 0, 4));
+    // PARALLEL=6 con 2 usuarios: 3 y 3
+    const two = splitLanes(2, 6, 6);
+    try std.testing.expectEqual(@as(u32, 3), two[0]);
+    try std.testing.expectEqual(@as(u32, 3), two[1]);
+    // 4 usuarios en 6 seats: 2,2,1,1
+    const four = splitLanes(4, 6, 6);
+    try std.testing.expectEqual(@as(u32, 2), four[0]);
+    try std.testing.expectEqual(@as(u32, 1), four[3]);
+    // 9 usuarios en 8 seats: el que llega de 9no no tiene seat (share 0 -> k=1)
+    try std.testing.expectEqual(@as(u32, 1), chooseK(.packer, 9, 7, 8, false, 0, 4));
+    try std.testing.expectEqual(@as(u32, 1), chooseK(.packer, 9, 8, 8, false, 0, 4));
+    // con 2 usuarios el horizonte (blob sin secciones) reparte: 8 seats -> k=4 (no k_codo 6)
+    const h2 = decidePacker(0, .none, 800, 256, false, 8, 2, 0, null);
+    try std.testing.expect(h2.raid);
+    try std.testing.expectEqual(@as(u32, 4), h2.k);
+    // 8 usuarios en 8 seats: 1 cada uno, sin stripe (vanilla, va a la cola del engine)
+    try std.testing.expect(!decidePacker(0, .none, 800, 256, false, 8, 8, 7, null).raid);
+    // k explicito no puede pisar el share justo: 2 usuarios comparten 8 -> max 4
+    try std.testing.expectEqual(@as(u32, 4), decidePacker(6, .explicit, 800, 256, false, 8, 2, 0, 8).k);
 }
 
 test "most window" {
