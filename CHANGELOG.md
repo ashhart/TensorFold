@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_trace_run: preserve HTTP/stream errors, completion state, and concurrency bounds (#9675).
+
 - tools/bench_prose_loss: guard logprob overflow, rank precedence, and malformed dumps (#9674).
 
 - fix(thread): focus the composer from Adjust request in every language (#9671).
