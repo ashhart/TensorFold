@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cli: add two-command cluster join wizard and mutual handshake protocol
+
 - core(agent_loop): add adaptive draft controller and fair SPF scheduler
 
 - web: bound benchmark stream and error JSON nesting
