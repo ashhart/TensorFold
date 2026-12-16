@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools/exl3_quant: resume a Qwen4 experts shard only at this
 
-- tools/drama3_codec_bytes: refuse a refusals REV git cannot
-
-- tools/draft_vocab: refuse a --size larger than the vocabulary
-
 - web: offer the stable release to users running its prerelease
 
 - web: use only the selected engine key for tool evaluation
