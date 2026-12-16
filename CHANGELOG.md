@@ -34,10 +34,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed mlx_tf TFQ metadata validation and writer to reject inverted offsets, zero dimensions, and invalid rates before writing.
 
-- Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
-
-- **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
-
 - **Flash Next CUDA MXFP8 lm_head contract (refs #7383):** Add dormant MXFP8 lm_head encoding contract and host regression tests.
 
 - Fixed Vulkan argreduce_combine to stride across >256 partials while preserving exact tie-breaking.
