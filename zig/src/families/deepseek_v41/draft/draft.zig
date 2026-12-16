@@ -21,6 +21,7 @@ pub const calib_env = @import("calib_env.zig");
 pub const calib_measure = @import("calib_measure.zig");
 pub const branches_oracle = @import("branches_oracle.zig");
 pub const spec = @import("spec.zig");
+pub const headk4 = @import("headk4.zig");
 
 test {
     _ = @import("ownership_test.zig");
@@ -57,4 +58,6 @@ test {
     _ = lookup;
     _ = hybrid_spark;
     _ = @import("lookup_test.zig");
+    _ = headk4;
+    _ = @import("headk4_lanes_test.zig");
 }
