@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): refuse a NULL prompt with a length in vktf_generate (#8809)
+
 
 
 - fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
