@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): unlock wide prefill window ladder for ModelOpt NVFP4 MoE (#9916; refs #8040)
+
 - deepseek_v41: agree on rank 0 packed split-KV selection and unwind init scratch (#9914; carries #9434, refs #8506). Thanks to @abliter8-ai.
 
 - core,qwen4: enforce idle-only warm admission and yield before acquire (#9912)
