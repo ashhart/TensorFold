@@ -99,6 +99,18 @@ pub const Rendered = struct {
         return t.encodeMasked(a, r.text, r.spans, problem);
     }
 
+    /// Encodes `r` reusing `prefix_ids` for `[0..cut)` when the tokenizer proves a split barrier, else null.
+    pub fn encodeSuffix(r: Rendered, t: Text, a: Allocator, cut: usize, prefix_ids: []const u32, problem: *[]const u8) Error!?[]u32 {
+        if (r.segments.len > 0 or t.vtable.format == .kimi) return null;
+        return t.encodeSuffix(a, r.text, r.spans, cut, prefix_ids, problem);
+    }
+
+    /// Returns true iff `r` has a proven tokenizer split barrier at `cut` ending with `last_prefix_id`.
+    pub fn canSplit(r: Rendered, t: Text, cut: usize, last_prefix_id: u32) bool {
+        if (r.segments.len > 0 or t.vtable.format == .kimi) return false;
+        return t.canSplit(r.text, r.spans, cut, last_prefix_id);
+    }
+
     pub fn appendPlain(r: Rendered, a: Allocator, label: []const u8) Allocator.Error!Rendered {
         if (label.len == 0) return r;
         const spans = try a.alloc(Span, r.spans.len + 1);
@@ -192,6 +204,10 @@ pub const Text = struct {
         encode_plain: ?*const fn (ctx: *anyopaque, a: Allocator, text: []const u8) Error![]u32 = null,
         /// Required when rendering request ranges; absent providers fail closed.
         encode_masked: ?*const fn (ctx: *anyopaque, a: Allocator, text: []const u8, spans: []const Span, problem: *[]const u8) Error![]u32 = null,
+        /// Optional barrier-verified suffix encoder reusing `prefix_ids` for `[0..cut)`; null means fall back.
+        encode_suffix: ?*const fn (ctx: *anyopaque, a: Allocator, text: []const u8, spans: []const Span, cut: usize, prefix_ids: []const u32, problem: *[]const u8) Error!?[]u32 = null,
+        /// Optional barrier check proving `text` and `spans` split cleanly at `cut`; null means unknown.
+        can_split: ?*const fn (ctx: *anyopaque, text: []const u8, spans: []const Span, cut: usize, last_prefix_id: u32) bool = null,
         /// A token's own bytes (a partial UTF-8 sequence kept whole) for logprob rows; null: the tokenizer can't say.
         token_bytes: ?*const fn (ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error!?[]u8 = null,
         /// Borrowed vocabulary piece for `id` with no allocation; null when the tokenizer cannot lend one.
@@ -258,6 +274,16 @@ pub const Text = struct {
             return error.Template;
         };
         return encode_masked(t.ctx, a, text, spans, problem);
+    }
+
+    pub fn encodeSuffix(t: Text, a: Allocator, text: []const u8, spans: []const Span, cut: usize, prefix_ids: []const u32, problem: *[]const u8) Error!?[]u32 {
+        const f = t.vtable.encode_suffix orelse return null;
+        return f(t.ctx, a, text, spans, cut, prefix_ids, problem);
+    }
+
+    pub fn canSplit(t: Text, text: []const u8, spans: []const Span, cut: usize, last_prefix_id: u32) bool {
+        const f = t.vtable.can_split orelse return false;
+        return f(t.ctx, text, spans, cut, last_prefix_id);
     }
 
     pub fn templateSource(t: Text) []const u8 {
