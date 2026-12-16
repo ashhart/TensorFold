@@ -73,10 +73,13 @@ def set_own(name: str, questions: list[dict], unrelated: list[str] | None = None
         kind = q.get("kind") if q.get("kind") in ("near", "undone") else "own"
         out = {"q": " ".join(str(q.get("q", "")).split())[:300], "kind": kind}
         if kind == "undone":                              # a fact a restore took out: it must not come back
-            out |= {"fact": str(q.get("fact") or ""), "expect": [str(w) for w in q.get("expect") or []][:12]}
+            words = q.get("expect")                       # one word given alone is that word, never its letters
+            words = [words] if isinstance(words, str) else words if isinstance(words, list) else []
+            out |= {"fact": str(q.get("fact") or ""), "expect": [str(w) for w in words if str(w).strip()][:12]}
         return out
     clean = [one(q) for q in questions if isinstance(q, dict) and str(q.get("q", "")).strip()][:60]
-    doc = {"questions": clean, "unrelated": [u for u in (unrelated or UNRELATED) if u.strip()][:30]}
+    unrelated = [u for u in (unrelated or UNRELATED) if isinstance(u, str) and u.strip()]
+    doc = {"questions": clean, "unrelated": unrelated[:30]}
     from .settings import write_private
 
     write_private(_set_path(name), json.dumps(doc, indent=1, ensure_ascii=False))
