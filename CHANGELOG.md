@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed mlx_tf vision weight loader to validate QKV projection and bias span lengths before copying.
+
 
 
 - Preserved quiet BF16 NaN encodings in the MLX engine TFQ converter.
