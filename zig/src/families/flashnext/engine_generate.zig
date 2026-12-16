@@ -414,17 +414,21 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
         const slot = (done % RING) * fz.RING_WORDS;
         const keep = rg[slot];
         const wd: usize = if (gt != null) rg[slot + 19] else widths[done % 4]; // a gated round's width is the GPU's
-        if (by_cost) |*c| if (last_end > 0) c.time(wd - 1, (prev.gpuEnd() - last_end) * 1e3);
+        const end = prev.gpuEnd();
         if (busy_log) { // dev: GPU time inside rounds against gaps between them
             if (first_start == 0) first_start = prev.gpuStart();
             const from = if (last_end > 0) @max(prev.gpuStart(), last_end) else prev.gpuStart();
-            busy_s += prev.gpuEnd() - from;
+            busy_s += end - from;
             if (last_end > 0 and prev.gpuStart() > last_end) gap_s += prev.gpuStart() - last_end;
         }
-        last_end = prev.gpuEnd();
         const got = rg[slot + 3 .. slot + 3 + keep];
         if (round_log and wd <= MAXR and keep <= MAXR) kept_by[@intFromBool(rg[slot + 1] != 0)][wd][keep] += 1;
         const learn = !watch.read(got); // a round that landed the close's tokens teaches no rate, rule or counter
+        if (by_cost) |*c| {
+            const ms = if (last_end > 0) (end - last_end) * 1e3 else 0;
+            c.record(if (!learn) .forced else if (rg[slot + 1] != 0) .copy else .head, wd - 1, keep - 1, ms);
+        }
+        last_end = end;
         if (learn and wd > 1) {
             const frac = @as(f64, @floatFromInt(keep - 1)) / @as(f64, @floatFromInt(wd - 1));
             if (rg[slot + 1] != 0) copy_rate = 0.8 * copy_rate + 0.2 * frac else head_rate = 0.8 * head_rate + 0.2 * frac;
@@ -442,7 +446,6 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
             if (wd == wh) gw = @min(gw + 1, g.width) else if (wd + 2 <= wh) gw = @max(gw - 1, gate_mod.WMAX_FIRST);
         };
         if (learn and fixed == null and wd > 1 and rg[slot + 1] == 0) rule.update(wd - 1, keep - 1);
-        if (learn and wd > 1 and rg[slot + 1] == 0) if (by_cost) |*c| c.observe(wd - 1, keep - 1);
         res.rounds += 1;
         if (learn) res.drafted += wd - 1;
         if (learn) res.accepted += keep - 1;

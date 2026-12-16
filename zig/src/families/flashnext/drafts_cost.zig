@@ -15,6 +15,12 @@ pub const CostDepth = struct {
     const cost_rate = 0.2; // a measured round's weight in its depth's time
     const probe_every = 8; // rounds between probes one deeper (and, halfway, one shallower)
 
+    pub fn record(self: *CostDepth, source: enum { head, copy, forced }, drafts: usize, landed: usize, ms: f64) void {
+        if (source == .forced) return;
+        self.time(drafts, ms);
+        if (source == .head) self.observe(drafts, landed);
+    }
+
     /// A head round offered `drafts` and kept `landed`: draft j moves toward whether it was kept, while 1..j-1 were.
     pub fn observe(self: *CostDepth, drafts: usize, landed: usize) void {
         for (0..@min(drafts, top)) |j| {
@@ -190,4 +196,18 @@ test "SSD selector counts replies ending after the prompt's first token" {
         s.observe(i, ticks, 1);
     }
     try std.testing.expectEqual(@as(usize, 0), s.pick());
+}
+
+test "a forced think close teaches neither the cost nor the landing rate" {
+    var c: CostDepth = .{};
+    c.record(.head, 2, 1, 0); // the first round has no time interval
+    try std.testing.expectEqual(@as(f64, 0), c.ms[2]);
+    try std.testing.expect(c.p[0] > 0.85 and c.p[1] < 0.75);
+    const before = c;
+    c.record(.forced, 2, 2, 30);
+    c.record(.forced, 1, 1, 20);
+    try std.testing.expectEqualDeep(before, c);
+    c.record(.copy, 2, 2, 12);
+    try std.testing.expectEqual(@as(f64, 12), c.ms[2]);
+    try std.testing.expectEqualDeep(before.p, c.p);
 }
