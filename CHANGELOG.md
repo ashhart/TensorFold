@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cluster-node: let a timed-out native stop be retried (#9215)
+
 - workspace: refuse Git pathspec magic in selected workspace paths (#9214)
 
 - whatsapp: ingest text from disappearing-message chats (#9206)
