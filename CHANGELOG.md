@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: refuse a cleared daily time when saving a bot routine (#9133)
+
 - app: colour diff lines starting with --- or +++ as changes (#9132)
 
 - app: preserve later-page calendar selections on reload (#9131)
