@@ -49,7 +49,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         problem: cfg.Problem = .{},
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
         pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget: u64, why: *cfg.Problem) !*Self {
-            if (@import("mtp_config.zig").refusal(&e.c)) |reason| return why.reject(reason);
+            try @import("mtp_config.zig").check(&e.c, why);
             if (depth == 0 or depth > max_depth) return why.reject("MTP draft depth");
             try @import("weights.zig").admitMtp(a, &e.c, e.reader.header, why);
             const d = try a.create(Self);

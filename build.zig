@@ -359,6 +359,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/inkling2_xpu.zig").hostTests(b, test_step);
     @import("zig/build/inkling2_mini_base.zig").steps(b, test_step);
     @import("zig/build/cuda_vmm_sleep_host.zig").steps(b, test_step);
+    @import("zig/build/draft_metadata.zig").steps(b, test_step, draft_ids);
     if (target.result.os.tag == .linux or target.result.os.tag == .windows) {
         // the engine seam's tests (lane_host.zig and its siblings); macOS runs them from its own api module
         const lanes_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .debug, .link_libc = true });

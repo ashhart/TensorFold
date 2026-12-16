@@ -192,4 +192,82 @@ test "Qwen4 DFlash2 Metal startup binding opens the full schema and drops borrow
     defer bound.deinit(t.io);
     try t.expectEqual(@as(usize, 81), bound.file.names.count());
     try t.expectEqual(@as(usize, 0), bound.graph.embed.dense.bytes.len);
+
+    try target_dir.dir.writeFile(t.io, .{ .sub_path = "tokenizer.json", .data = "{\"vocab\":{\"a\":0}}" });
+    var borrowed_tok = try dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p);
+    borrowed_tok.deinit(t.io);
+
+    try draft_dir.dir.writeFile(t.io, .{ .sub_path = "tokenizer.json", .data = "{\"vocab\":{\"a\":0,\"b\":1}}" });
+    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p));
+    try t.expect(std.mem.indexOf(u8, p.name(), "TokenizerIdentityMismatch") != null);
+
+    try draft_dir.dir.deleteFile(t.io, "tokenizer.json");
+    try draft_dir.dir.createDirPath(t.io, "tokenizer.json");
+    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p));
+    try t.expect(std.mem.indexOf(u8, p.name(), "TokenizerReadFailed") != null);
+
+    try draft_dir.dir.deleteDir(t.io, "tokenizer.json");
+    try target_dir.dir.deleteFile(t.io, "tokenizer.json");
+    try draft_dir.dir.writeFile(t.io, .{ .sub_path = "tokenizer.json", .data = "{\"vocab\":{\"a\":0}}" });
+    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p));
+    try t.expect(std.mem.indexOf(u8, p.name(), "TokenizerIdentityMismatch") != null);
+}
+
+test "Qwen4 DFlash2 startup binds target M-RoPE sections and refuses bad or overflowing layouts before weights" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var target_dir = t.tmpDir(.{});
+    defer target_dir.cleanup();
+    var draft_dir = t.tmpDir(.{});
+    defer draft_dir.cleanup();
+    const base_json = @embedFile("fixtures/tiny-dense.json");
+    const good_json = try std.mem.replaceOwned(u8, mem, base_json, "\"partial_rotary_factor\": 0.5", "\"partial_rotary_factor\": 0.5, \"mrope_section\": [1, 1, 0], \"mrope_interleaved\": true");
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, good_json, &p);
+    defer c.deinit();
+    c.hidden = 2048;
+    c.vocab = 248320;
+    c.layers = 40;
+    c.ple_count = 0;
+    @memset(c.ple[0..c.layers], false);
+    @memset(c.kinds[0..c.layers], .indexed_attention);
+    var header: std.Io.Writer.Allocating = .init(mem);
+    try header.writer.writeAll("{");
+    var sink: Sparse = .{ .writer = &header.writer };
+    try @import("weights.zig").walk(&c, .causal, &sink, &p);
+    try header.writer.writeAll("}");
+    var file = try target_dir.dir.createFile(t.io, "model.safetensors", .{});
+    defer file.close(t.io);
+    var len: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len, header.written().len, .little);
+    try file.writeStreamingAll(t.io, &len);
+    try file.writeStreamingAll(t.io, header.written());
+    try file.setLength(t.io, 8 + header.written().len + sink.at);
+    try drafter(draft_dir, mem, null, "\"target_layer_ids\":[19,23,27,31,35]");
+
+    var ok = try dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p);
+    ok.deinit(t.io);
+
+    // Delete drafter weights to prove invalid target M-RoPE refuses BEFORE opening model.safetensors.
+    try draft_dir.dir.deleteFile(t.io, "model.safetensors");
+    const bad_cases = [_]struct { repl: []const u8, needle: []const u8 }{
+        .{ .repl = "\"partial_rotary_factor\": 0.5, \"mrope_section\": [2, 2, 2], \"mrope_interleaved\": true", .needle = "MropeSectionMismatch" },
+        .{ .repl = "\"partial_rotary_factor\": 0.5, \"mrope_section\": [2147483648, 0, 0]", .needle = "DimensionOverflow" },
+        .{ .repl = "\"partial_rotary_factor\": 0.5, \"mrope_section\": [5000000000, 0, 0]", .needle = "DimensionOverflow" },
+        .{ .repl = "\"partial_rotary_factor\": 0.5, \"mrope_interleaved\": true", .needle = "MissingMropeSections" },
+    };
+    for (bad_cases) |case| {
+        const text = try std.mem.replaceOwned(u8, mem, base_json, "\"partial_rotary_factor\": 0.5", case.repl);
+        var bad_c = try cfg.parse(a, text, &p);
+        defer bad_c.deinit();
+        bad_c.hidden = 2048;
+        bad_c.vocab = 248320;
+        bad_c.layers = 40;
+        bad_c.ple_count = 0;
+        @memset(bad_c.ple[0..bad_c.layers], false);
+        @memset(bad_c.kinds[0..bad_c.layers], .indexed_attention);
+        try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &bad_c, .safetensors, true, &p));
+        try t.expect(std.mem.indexOf(u8, p.name(), case.needle) != null);
+    }
 }

@@ -123,6 +123,7 @@ pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
 pub const loop_order = @import("loop_order.zig");
 pub const nanbeige43 = @import("nanbeige43.zig");
+pub const draft_metadata = @import("draft_metadata.zig");
 pub const rope_words = @import("rope_words.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
 pub const state_walk = @import("state_walk.zig");

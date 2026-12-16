@@ -1,5 +1,8 @@
 //! Validated config.json and model.safetensors loader for incoai/Inkling-2-Mini-DFlash2.
 const std = @import("std");
+const dm = @import("core").draft_metadata;
+const target_config = @import("../config.zig");
+const drafter_meta = @import("../drafter_metadata.zig");
 const ck = @import("../../../core/checkpoint_metal.zig");
 const Model = @import("model.zig").Model;
 
@@ -218,12 +221,36 @@ fn loadLayer(c: *const ck.Checkpoint, i: usize) !Layer {
     };
 }
 
-pub fn load(gpa: std.mem.Allocator, io: std.Io, target: *const Model, dir: []const u8) !Loaded {
+pub const Validated = struct {
+    config: Config,
+    resolved: dm.ResolvedMetadata,
+};
+
+/// Validates DFlash2 config and tokenizer identity against an Inkling 2 target before opening Metal shards.
+pub fn validateBeforeLoad(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    target_cfg: *const target_config.Config,
+    target_dir: ?[]const u8,
+    dir: []const u8,
+    diag: ?*dm.Diagnostic,
+) !Validated {
     const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(cfg_path);
     const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(1 << 20));
     defer gpa.free(cfg_text);
+    const resolved = try drafter_meta.validateDFlash2Json(gpa, io, target_cfg, target_dir, dir, cfg_text, diag);
     const config = try Config.parse(gpa, cfg_text);
+    return .{ .config = config, .resolved = resolved };
+}
+
+pub fn loadForTarget(gpa: std.mem.Allocator, io: std.Io, target: *const Model, target_dir: ?[]const u8, dir: []const u8) !Loaded {
+    var diag: dm.Diagnostic = .{};
+    const validated = validateBeforeLoad(gpa, io, &target.config, target_dir, dir, &diag) catch |err| {
+        if (diag.len > 0) std.log.err("inkling2 Metal DFlash2 metadata refused ({s}): {s}", .{ @errorName(err), diag.text() });
+        return err;
+    };
+    const config = validated.config;
     var checkpoint = ck.Checkpoint.init(gpa);
     errdefer checkpoint.deinit();
     const path = try std.fmt.allocPrintSentinel(gpa, "{s}/model.safetensors", .{dir}, 0);
@@ -236,7 +263,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, target: *const Model, dir: []con
     var layers: [layers_n]Layer = undefined;
     for (&layers, 0..) |*l, i| l.* = try loadLayer(c, i);
     const weights: Weights = .{
-        .fc = try get(c, "fc.weight", &.{ hidden, taps_n * hidden }),
+        .fc = try get(c, "fc.weight", &.{ hidden, validated.resolved.input_encoder_width }),
         .hidden_norm = try get(c, "hidden_norm.weight", &.{hidden}),
         .norm = try get(c, "norm.weight", &.{hidden}),
         .hidden_proj = try get(c, "candidate_selector.hidden_projection.weight", &.{ rank, hidden }),
@@ -245,6 +272,10 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, target: *const Model, dir: []con
         .layers = layers,
     };
     return .{ .checkpoint = checkpoint, .config = config, .weights = weights };
+}
+
+pub fn load(gpa: std.mem.Allocator, io: std.Io, target: *const Model, dir: []const u8) !Loaded {
+    return loadForTarget(gpa, io, target, null, dir);
 }
 
 test "DFlash2 config parser accepts Inkling-2-Mini-DFlash2 and refuses mismatched shapes" {
