@@ -78,6 +78,7 @@ pub const Plan = struct {
         const g = try check(c, backend, p);
         if (o.capacity == 0 or o.capacity > c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
         if (o.window == 0 or o.window > 16) return p.reject("--window");
+        if (backend == .cuda and o.prefill_window != 0) try @import("cuda_prefill.zig").check(c, p);
         if (o.prefill_window > 8192) return p.reject("--window");
         if (o.streams == 0 or o.streams > 128) return p.reject("--parallel");
         const rows = try maxBatchRows(o);
@@ -135,6 +136,8 @@ pub fn scratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: Backend, s: 
         for ([_]usize{ 6, 7, 10, 13, 14, 15, 16, 17 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
     } else {
         const z = try qsa.sizes(g, call);
+        if (s.call_rows > serving_window and (g.heads > 65535 or g.heads + g.kv + g.index_heads + 1 > 65535 or
+            z.chunks > 65535 or (z.sparse and z.score_stride > 65535 * 64))) return error.Qwen4AttentionShape;
         for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
     }
     return scratch;
@@ -218,4 +221,9 @@ test "Qwen4 input residency: pinned budget and exact device/host breakdown are c
     o.budget += 1;
     _ = try Plan.make(&c, .cuda, 100, o, &p);
     try t.expectEqual(@import("input_embedding.zig").Residency.auto, (Options{ .capacity = 32, .budget = 1 }).embedding_residency);
+}
+
+test {
+    _ = @import("cuda_prefill_test.zig");
+    _ = @import("cuda_prefill_hc_test.zig");
 }
