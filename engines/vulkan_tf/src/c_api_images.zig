@@ -73,7 +73,10 @@ pub fn collectImages(
         const src = std.mem.span(p_cstr);
         if (src.len == 0) return error.InvalidImagePath;
 
-        var enc = encoder.encodeImage(a, src) catch return error.EncodeFailed;
+        // An allocation failure inside the encoder is the caller's -2, as in prepareWave, not a bad image's -7.
+        var enc = encoder.encodeImage(a, src) catch |err| {
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.EncodeFailed;
+        };
         defer enc.deinit(a);
 
         if (enc.num_tokens == 0 or enc.hidden_size == 0) return error.InvalidImageEmbedding;
@@ -292,15 +295,18 @@ test "c_api_images: collectImages enforces image, context, byte, shape, and OOM 
     var enc_fail = FakeEnc{ .fail_on_call = 1 };
     try std.testing.expectError(error.EncodeFailed, collectImages(a, &enc_fail, &p2, 64, 4, 1024));
 
+    // An allocation failure inside encodeImage reports OutOfMemory, not EncodeFailed.
+    var enc_oom = FakeEnc{};
+    var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = 1 });
+    try std.testing.expectError(error.OutOfMemory, collectImages(failing.allocator(), &enc_oom, &p2, 64, 4, 1024));
+    try std.testing.expectEqual(@as(usize, 1), enc_oom.calls);
+
     // Every OOM point during multi-image collection cleans up with zero leaks.
     const oomRun = struct {
         fn run(alloc: std.mem.Allocator) !void {
             var e = FakeEnc{ .toks_per_img = 4, .hidden = 3 };
             const paths = [_]?[*:0]const u8{ "a.png", "b.png", "c.png" };
-            var b = collectImages(alloc, &e, &paths, 64, 4, 4096) catch |err| switch (err) {
-                error.OutOfMemory, error.EncodeFailed => return error.OutOfMemory,
-                else => return err,
-            };
+            var b = try collectImages(alloc, &e, &paths, 64, 4, 4096);
             defer b.deinit(alloc);
         }
     }.run;
