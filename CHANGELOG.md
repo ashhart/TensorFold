@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: keep invalid numeric readings out of monitor history
+
 - web: bound saved usage state before decoding
 
 - web: recover bounded catalog size cache before decoding
