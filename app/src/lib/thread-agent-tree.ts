@@ -203,7 +203,8 @@ function hasFailedDescendant(node: ThreadAgentTreeNode): boolean {
 }
 
 function subAgentStatus(event: RichTimelineItem, args: RichArgs): ThreadAgentNodeStatus {
-  const raw = firstCleanString(args.status, nestedValue(args.agent, 'status'), nestedValue(args.subAgent, 'status'), event.status, event.meta, event.output)
+  // A background launch later patches the item's own status and subAgent; its args keep the launch-time snapshot.
+  const raw = firstCleanString(nestedValue(event.subAgent, 'status'), event.status, args.status, nestedValue(args.agent, 'status'), nestedValue(args.subAgent, 'status'), event.meta, event.output)
   if (/cancel|denied/i.test(raw) || event.state === 'denied') return 'cancelled'
   if (/fail|error/i.test(raw) || event.state === 'error') return 'failed'
   if (/queued|pending|await/i.test(raw) || event.state === 'pending' || event.state === 'awaiting') return 'queued'
