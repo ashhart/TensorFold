@@ -99,6 +99,9 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try add(a, &list, "bf16-nax", @import("metal_bf16.zig").nax_source);
     try add(a, &list, "q8-proj", @import("metal_q8.zig").source);
     try addOptions(a, &list, .{ .name = "nax-q8-hc", .text = @import("metal_nax_q8.zig").source, .std = @import("metal_nax_q8.zig").metal_std, .precise = true });
+    try addOptions(a, &list, .{ .name = "nax-q8-dense", .text = @import("metal_nax_q8_dense.zig").source, .std = @import("metal_nax_q8_dense.zig").metal_std, .precise = true });
+    try addOptions(a, &list, .{ .name = "tfq6-nax-mr", .text = @import("metal_tfq6_sources.zig").nax_mr_source, .std = @import("metal_tfq6_sources.zig").nax_metal_std });
+    try addOptions(a, &list, .{ .name = "moe-route-nax16", .text = @import("metal_tfq6_sources.zig").nax16_route_source, .std = @import("metal_tfq6_sources.zig").nax_metal_std });
     try add(a, &list, "gdn-fast", @import("metal_gdn.zig").fast_source);
     try add(a, &list, "gdn-chunk-nax", @import("metal_gdn.zig").chunk_nax_source);
     try add(a, &list, "qsa-flash-nax", @import("metal_attention.zig").flash_nax_source);
