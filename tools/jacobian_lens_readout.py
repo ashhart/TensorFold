@@ -575,21 +575,24 @@ def run(argv=None):
         lens_sf.close()
     return 0
 def main(argv=None):
+    status, broken = 1, False
     try:
-        result = run(argv); sys.stdout.flush(); return result
-    except BrokenPipeError:
+        result = run(argv); status = result if isinstance(result, int) else 1
+    except SystemExit as error:
+        code = error.code; status = code if isinstance(code, int) else (0 if code is None else 1)
+    except BrokenPipeError: broken = True
+    except ReadoutError as error: print("%s: %s" % (error.category, error), file=sys.stderr)
+    except OSError as error: print("IOError: %s" % error, file=sys.stderr)
+    except Exception as error: print("ReadoutError: %s" % error, file=sys.stderr)
+    try: sys.stdout.flush()
+    except BrokenPipeError: broken = True
+    if broken:
         try:
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno()); os.close(devnull)
+            fd = os.open(os.devnull, os.O_WRONLY); os.dup2(fd, sys.stdout.fileno()); os.close(fd)
         except OSError: pass
         try: print("BrokenPipe: stdout closed", file=sys.stderr)
         except Exception: pass
         return 1
-    except ReadoutError as error:
-        print("%s: %s" % (error.category, error), file=sys.stderr); return 1
-    except OSError as error:
-        print("IOError: %s" % error, file=sys.stderr); return 1
-    except Exception as error:
-        print("ReadoutError: %s" % error, file=sys.stderr); return 1
+    return status
 if __name__ == "__main__":
     sys.exit(main())
