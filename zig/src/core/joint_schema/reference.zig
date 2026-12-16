@@ -213,8 +213,7 @@ pub fn logits(c: Ctx, w: *const tensors.Weights, hidden: []const f64, rec: Recor
     // step 3: each option's query, summed in the head's order
     const routed = try project(c, cv, T, w.option_context);
     addInto(c, routed, try project(c, ev, T, w.option_lexical));
-    // Project Q question rows once. Expanding to T before the product
-    // would select a different reduction for a single-question record.
+    // Project Q rows before expansion to T so single-question records keep the GEMV reduction.
     const oq = try project(c, qv, Q, w.option_question);
     for (rec.option_question, 0..) |k, j| addInto(c, routed[j * W ..][0..W], oq[k * W ..][0..W]);
     // step 4: the options route over the memory
