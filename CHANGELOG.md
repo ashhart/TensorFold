@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: serialize queued ACP prompts and let cancel reach them.
+
 - main: a project whose provider is gone runs on the fallback's account.
 
 - app: end a Preview URL at CJK punctuation, keeping URL data.
