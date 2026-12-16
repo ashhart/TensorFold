@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fsr_profile: enforce strict JSON, window, resident_tps, and SSD guards (#9182)
+
 - vulkan_tf/config: refuse full-attention heads wider than the kernels hold (#9181)
 
 - exact_restarts: fail closed on missing compare prompts and null JSON fields (#9179)
