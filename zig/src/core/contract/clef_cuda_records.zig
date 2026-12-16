@@ -58,7 +58,7 @@ const entries = [_]Entry{
     .{ .name = "mx8.positions", .symbol = "_ZN4clef3mx89positionsEPKiS2_PiS3_S3_i", .threads = 256, .regs = 18 },
     .{ .name = "mx8.gemm", .symbol = "_ZN4clef3mx84gemmILb0ELi256ELb0EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 190 },
     .{ .name = "mx8.gemm_gated", .symbol = "_ZN4clef3mx84gemmILb1ELi256ELb0EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 190 },
-    .{ .name = "full_attn.flash", .symbol = "_ZN4clef9full_attn10flash_impl12flash_kernelILi8ELi32ELb0EEEvPK13__nv_bfloat16S5_S5_S5_PKhPS3_ii", .threads = 256, .regs = 253 },
+    .{ .name = "full_attn.flash", .symbol = "_ZN4clef9full_attn10flash_impl12flash_kernelILi8ELi32ELb0EEEvPK13__nv_bfloat16S5_S5_S5_PKhPS3_iiii", .threads = 256, .regs = 254 },
     .{ .name = "delta.fused_chunks", .symbol = "_ZN4clef18fused_delta_detail6chunksILb0EEEvPK13__nv_bfloat16S4_S4_S4_S4_S4_S4_PS2_i", .threads = 256, .regs = 245 },
     .{ .name = "mx8.quantize4", .symbol = "_ZN4clef3mx89quantize4EPK13__nv_bfloat16PhS4_iib", .threads = 256, .regs = 27 },
     .{ .name = "mx8.gemm_w4", .symbol = "_ZN4clef3mx84gemmILb0ELi256ELb1EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 192 },

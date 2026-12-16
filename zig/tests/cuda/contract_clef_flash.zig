@@ -43,11 +43,13 @@ const Row = struct {
 };
 
 pub const Case = struct {
-    pub const Which = enum { flash };
+    /// `split`: four rank shares (one KV group, tiles below and from a cut) into one output, the whole launch's bytes.
+    pub const Which = enum { flash, split };
 
     rig: common.Rig,
     func: cuda.Function,
     control: bool,
+    split: bool,
     name: []const u8,
     arena: std.heap.ArenaAllocator,
     n: usize = 0,
@@ -58,19 +60,25 @@ pub const Case = struct {
     qg: []u16 = &.{},
     mask: []u8 = &.{},
     ptr: [6]u64 = @splat(0),
+    /// `split`: the whole launch's output, to compare bytes with.
+    whole: u64 = 0,
     worst: f64 = 0,
 
     const group = "clef_cuda full_attn.flash";
 
-    pub fn init(gpu: gpu_check.Gpu, stream: cuda.Stream, module: cuda.Module, _: Which, control: bool) !Case {
+    pub fn init(gpu: gpu_check.Gpu, stream: cuda.Stream, module: cuda.Module, which: Which, control: bool) !Case {
         const func = try module.function(ct.registry.clefSymbol("full_attn.flash"));
         try func.allowDynamicShared(smem);
+        const split = which == .split;
         return .{
             .rig = .{ .gpu = gpu, .s = stream },
             .arena = .init(gpu.gpa),
             .func = func,
             .control = control,
-            .name = if (control) "control " ++ group ++ " ignoring the selection mask" else group,
+            .split = split,
+            .name = if (split)
+                (if (control) "control " ++ group ++ " in rank shares, ignoring the selection mask" else group ++ " in rank shares")
+            else if (control) "control " ++ group ++ " ignoring the selection mask" else group,
         };
     }
 
@@ -201,15 +209,30 @@ pub const Case = struct {
         }
         // Positions up to the last block's end, so the rows past n must stay poisoned.
         p[5] = try self.rig.output(self.padded() * heads * dim * 2);
+        self.whole = if (self.split) try self.rig.scratch(self.padded() * heads * dim * 2) else 0;
         return true;
     }
 
-    pub fn run(self: *Case) !void {
+    /// Query tiles [first, end) of KV groups g0 .. g0 + gn - 1 into `out`.
+    fn launchTiles(self: *Case, out: u64, first: usize, end: usize, g0: usize, gn: usize) !void {
+        if (first == end) return;
         const p = self.ptr;
-        const tiles = (self.n + block - 1) / block;
         var args: cuda.Args = .{};
-        inline for (.{ p[0], p[1], p[2], p[3], if (self.control) @as(u64, 0) else p[4], p[5], @as(i32, @intCast(self.n)), @as(i32, @intCast(tiles)) }) |x| args.add(x);
-        try cuda.launch.launch(self.func, .{ .grid = .{ .x = @intCast(2 * tiles) }, .block = .{ .x = 256 }, .shared = smem }, self.rig.s, &args);
+        inline for (.{ p[0], p[1], p[2], p[3], if (self.control) @as(u64, 0) else p[4], out, @as(i32, @intCast(self.n)), @as(i32, @intCast(end)), @as(i32, @intCast(g0)), @as(i32, @intCast(gn)) }) |x| args.add(x);
+        try cuda.launch.launch(self.func, .{ .grid = .{ .x = @intCast((end - first) * gn) }, .block = .{ .x = 256 }, .shared = smem }, self.rig.s, &args);
+    }
+
+    pub fn run(self: *Case) !void {
+        const tiles = (self.n + block - 1) / block;
+        if (self.split) {
+            // Four ranks' shares: each KV group alone, query tiles below a cut and from it.
+            const cut = tiles / 2;
+            for (0..2) |kv| {
+                try self.launchTiles(self.ptr[5], cut, tiles, kv, 1);
+                try self.launchTiles(self.ptr[5], 0, cut, kv, 1);
+            }
+            try self.launchTiles(self.whole, 0, tiles, 0, 2);
+        } else try self.launchTiles(self.ptr[5], 0, tiles, 0, 2);
         try self.rig.s.synchronize();
     }
 
@@ -327,6 +350,13 @@ pub const Case = struct {
     };
 
     pub fn check(self: *Case, at: g.Gate) !?[]const u8 {
+        if (self.split) {
+            const len = self.padded() * heads * dim * 2;
+            const whole = try self.rig.gpu.gpa.dupe(u8, try self.rig.bytes(self.whole, self.n * heads * dim * 2));
+            defer self.rig.gpu.gpa.free(whole);
+            const parts = try self.rig.bytes(self.ptr[5], len);
+            if (!std.mem.eql(u8, whole, parts[0..whole.len])) return "the rank shares' bytes differ from the whole launch's";
+        }
         const bytes = try self.rig.outputBytes();
         for (bytes[self.n * heads * dim * 2 ..]) |b| if (b != 0xff) return "a row past n was written";
         const a = self.rig.gpu.gpa;
