@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/quality_receipt: require --pack for collect and fill subcommands (#9045)
+
 - tools/boxq/ek_parse: guard null or missing token_ids in gate() (#9041)
 
 - tools/exl3_quant/budget: scale bit-budget tolerance to total model bits (#9015)
