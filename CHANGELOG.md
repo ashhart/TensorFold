@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): refuse a DFlash mask token id past the target vocabulary (#8885)
+
 
 
 
