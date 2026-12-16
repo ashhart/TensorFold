@@ -129,6 +129,11 @@ pub fn learn(srv: *Server, conn: *Conn, a: Allocator) void {
     const ids = a.alloc(u32, facts.len) catch return;
     for (facts, ids) |fact, *id| {
         id.* = srv.slide.add(fact, source, now(srv));
+        if (id.* == 0) {
+            out.event("failed", .{ .message = "no fact id is left in this graph: nothing was learned" });
+            out.done();
+            return;
+        }
         out.event("fact", .{ .id = id.*, .text = fact });
     }
     defer finishLearning(srv, a, &out);
