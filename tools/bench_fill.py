@@ -37,16 +37,35 @@ def widths(value):
     return value if isinstance(value, list) and value and all(type(v) is int and v > 0 for v in value) else None
 
 
+def _finite_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _elapsed(start, end):
+    return round(end - start, 2) if _finite_number(start) and _finite_number(end) else None
+
+
+def _last_piece_time(run):
+    pieces = run.get("pieces")
+    if isinstance(pieces, list) and pieces and isinstance(pieces[-1], (tuple, list)) and pieces[-1]:
+        return pieces[-1][0]
+    return None
+
+
 def row(reply: dict, long_: dict, mix: str = "unknown") -> dict:
     """One order's waits; native prefill wall, server TTFT and full client wall stay distinct."""
-    p95, largest = largest_gaps(reply["pieces"])
-    done = max(reply["pieces"][-1][0], long_["pieces"][-1][0])
-    completed = long_.get("completed", long_["pieces"][-1][0])
-    return {"reply_s": round(reply["pieces"][-1][0] - reply["sent"], 2), "long_ttft_s": round(long_["ttft_s"], 2),
+    p95, largest = largest_gaps(reply.get("pieces") or [])
+    reply_end, long_end = _last_piece_time(reply), _last_piece_time(long_)
+    done = max(reply_end, long_end) if _finite_number(reply_end) and _finite_number(long_end) else None
+    completed = long_.get("completed") if _finite_number(long_.get("completed")) else long_end
+    reply_sent, long_sent = reply.get("sent"), long_.get("sent")
+    sent_min = min(reply_sent, long_sent) if _finite_number(reply_sent) and _finite_number(long_sent) else None
+    long_ttft = round(long_["ttft_s"], 2) if _finite_number(long_.get("ttft_s")) else None
+    return {"reply_s": _elapsed(reply_sent, reply_end), "long_ttft_s": long_ttft,
             "long_native_prefill_wall_s": seconds(long_.get("prefill_seconds")),
             "long_server_ttft_s": seconds(long_.get("time_to_first_token")),
-            "long_wall_s": round(completed - long_["sent"], 2), "long_prefill_widths": widths(long_.get("prefill_widths")),
-            "native_mix": mix, "both_done_s": round(done - min(reply["sent"], long_["sent"]), 2),
+            "long_wall_s": _elapsed(long_sent, completed), "long_prefill_widths": widths(long_.get("prefill_widths")),
+            "native_mix": mix, "both_done_s": _elapsed(sent_min, done),
             "reply_gap_p95_ms": p95, "reply_gap_max_ms": largest}
 
 
@@ -121,14 +140,16 @@ def combined_mix(orders):
 def summary(alone: dict, reply_first: dict, long_first: dict, trace=None, long_rows=None) -> dict:
     """Legacy waits plus native evidence; exact and cold retain their affirmative-only meanings."""
     mixes = native_mix(trace, long_rows)
-    return {"alone": {"reply_s": round(alone["reply"]["pieces"][-1][0] - alone["reply"]["sent"], 2),
-                      "long_ttft_s": round(alone["long"]["ttft_s"], 2)},
+    alone_ttft = round(alone["long"]["ttft_s"], 2) if _finite_number(alone["long"].get("ttft_s")) else None
+    return {"alone": {"reply_s": _elapsed(alone["reply"].get("sent"), _last_piece_time(alone["reply"])),
+                      "long_ttft_s": alone_ttft},
             "reply_first": row(reply_first["reply"], reply_first["long"], mixes["reply_first"]),
             "long_first": row(long_first["reply"], long_first["long"], mixes["long_first"]),
             "mixed_load": combined_mix(mixes),
             "exact": all(token_equal(alone[side], order[side]) is True
                          for order in (reply_first, long_first) for side in ("reply", "long")),
-            "cold": all(r["long"]["cached_tokens"] == 0 for r in (alone, reply_first, long_first))}
+            "cold": all(type(r["long"].get("cached_tokens")) is int and r["long"]["cached_tokens"] == 0
+                        for r in (alone, reply_first, long_first))}
 
 
 def request(args, key, item, tokens) -> dict:
@@ -140,10 +161,13 @@ def request(args, key, item, tokens) -> dict:
 
 def together(args, key, first: tuple, second: tuple, lead_s: float) -> tuple[dict, dict]:
     """`first` under way for `lead_s`, then `second` beside it; the two receipts in that order."""
-    results = [None, None]
+    results, errors = [None, None], [None, None]
 
     def run(at, spec):
-        results[at] = request(args, key, *spec)
+        try:
+            results[at] = request(args, key, *spec)
+        except BaseException as exc:
+            errors[at] = exc
 
     threads = [threading.Thread(target=run, args=(at, spec)) for at, spec in enumerate((first, second))]
     threads[0].start()
@@ -151,21 +175,24 @@ def together(args, key, first: tuple, second: tuple, lead_s: float) -> tuple[dic
     threads[1].start()
     for t in threads:
         t.join()
+    for exc in errors:
+        if exc is not None:
+            raise exc
     return results[0], results[1]
 
 
 def read_trace(path, offset):
     """Only complete JSON lines appended after this benchmark started; malformed evidence stays unknown."""
     events = []
-    with open(path, encoding="utf-8") as f:
-        f.seek(offset)
-        for line in f:
-            if not line.strip():
-                continue
-            try:
+    try:
+        with open(path, encoding="utf-8") as f:
+            f.seek(offset)
+            for line in f:
+                if not line.strip():
+                    continue
                 events.append(json.loads(line))
-            except json.JSONDecodeError:
-                return None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
     return events
 
 
@@ -181,6 +208,10 @@ def main() -> None:
     p.add_argument("--trace", help="TF_LANE_TRACE JSONL from this server; required for a verified mixed-load verdict")
     p.add_argument("--api-key-env", metavar="NAME", help="read the bearer API key from this environment variable")
     args = p.parse_args()
+    if args.long < 1 or args.reply < 1:
+        p.error("--long and --reply must be positive")
+    if not math.isfinite(args.lead) or args.lead < 0:
+        p.error("--lead must be finite and nonnegative")
     key = read_api_key(p, args.api_key_env)
     with open(args.corpus, encoding="utf-8", errors="replace") as f:
         body = json.dumps({"prompt": f.read(), "add_special_tokens": False}).encode()
@@ -204,10 +235,10 @@ def main() -> None:
     long2, reply2 = together(args, key, long_ask, reply_ask, args.lead)
     trace = read_trace(args.trace, trace_start) if args.trace else None
     report = summary(alone, {"reply": reply, "long": long_}, {"reply": reply2, "long": long2}, trace, args.long)
-    print(json.dumps(report), flush=True)
+    print(json.dumps(report, allow_nan=False), flush=True)
     if args.output:
         with open(args.output, "w") as f:
-            json.dump(report, f, indent=1)
+            json.dump(report, f, indent=1, allow_nan=False)
     if not report["cold"]:
         p.exit(1, "the long prompt reused cached tokens: serve with --prompt-cache-gib 0\n")
     if not report["exact"]:
