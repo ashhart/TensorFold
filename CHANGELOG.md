@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: add byte-by-byte streamed tool-call and parallel call-ID conformance harness
+
 CLI adds a pure-Zig self-update planner with SemVer comparison, install-method detection, and strict HTTPS/SHA-256 verification.
 
 - tools/bench: harden qwen_bytehinge fixture depth, SSE decoder, timing, and token-ID guards
