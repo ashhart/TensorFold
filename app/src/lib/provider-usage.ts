@@ -89,7 +89,8 @@ function budgetSummary(provider: Provider, accountId: string | null | undefined)
 function routeSummary(provider: Provider, accountId: string | null | undefined, model: string | null | undefined, snapshot: ModelRouterSnapshot | null | undefined) {
   const cooldown = snapshot?.activeCooldowns.find((entry) => (
     entry.providerId === provider.id &&
-    (accountId == null || entry.accountId === accountId) &&
+    // A null account is the provider's own login or key, which the host router keeps cooldowns for separately.
+    (entry.accountId ?? null) === (accountId ?? null) &&
     (!model || normalizeUsageModel(entry.model) === normalizeUsageModel(model))
   ))
   if (!cooldown) return { label: 'Ready', detail: 'No active failover cooldown', tone: 'good' as Tone }
