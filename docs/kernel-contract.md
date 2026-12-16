@@ -1319,6 +1319,16 @@ float64 reference (`contract_vit_full.zig`, the MOSS-Image test's type at any he
 norms and rotates q and k in place in the rows it reads, bit-equal to `glm_vis_qkv` at segments of one row (one
 control: the rotation before a head's bf16 rounding).
 
+On sm_121 with 48 SMs, `ernie5_5-qmmf` checks three FP8G 128x128 bulk-copy kernels.
+The plain bf16 and fused bf16/fp32 outputs must match the 64x64 lane byte for byte
+with the same K slices, including a pinned single slice and a padded 576-column tail.
+Each stage copies two 64-column weight slabs and loads their fp32 scales separately.
+Barrier storage follows the three stages and any shared slice totals. One control
+multiplies the fused bf16 result by 1.5. Only ERNIE split prompts at 1,024 or 2,048
+rows can select these entries. The shape filter in `ernie5_5/qmmf_bulk.zig` also
+checks the input stride, output type and effective slice count.
+
+
 CUDA also checks ERNIE 5.5's MultiMax (`ernie5_5/head.cu`, `tf_ernie55_multimax`), which rewrites the head's fp32
 logits in place as x + t0 relu(r0 - x) + t1 relu(x - r1) + t2 relu(r2 - x)^2 + t3 relu(x - r3)^2, each step rounded
 once in the vendor's order with nothing fused. Each output must be the host's replay of those fp32 steps

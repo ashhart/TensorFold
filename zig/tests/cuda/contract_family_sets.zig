@@ -49,6 +49,7 @@ pub const Sets = struct {
     tfq5: *@import("contract_tfq5.zig").Set,
     shared_down: *SharedDown,
     many: *Many,
+    ernie_bulk: ?*@import("contract_ernie5_5_qmmf.zig").Set,
     prompt: *Prompt,
     muse: *@import("contract_muse.zig").Group,
     a: std.mem.Allocator,
@@ -175,6 +176,8 @@ pub const Sets = struct {
         try many.append(list);
         const shared_down = try SharedDown.create(gpu, s, &modelopt.lane, a, list);
         errdefer shared_down.deinit();
+        const ernie_bulk = try @import("contract_ernie5_5_qmmf.zig").Set.init(gpu, s, &modelopt.lane, a, list);
+        errdefer if (ernie_bulk) |set| set.deinit();
         const prompt = try gpu.gpa.create(Prompt);
         errdefer gpu.gpa.destroy(prompt);
         var prompt_lane = modelopt.lane; // the tile in this set's copy only, as Flash Next loads it
@@ -313,6 +316,7 @@ pub const Sets = struct {
             .tfq5 = tfq5,
             .shared_down = shared_down,
             .many = many,
+            .ernie_bulk = ernie_bulk,
             .prompt = prompt,
             .joint_schema = joint_schema,
             .clef = clef,
@@ -392,6 +396,7 @@ pub const Sets = struct {
         sets.ling.deinit();
         sets.prompt.deinit();
         sets.gpa.destroy(sets.prompt);
+        if (sets.ernie_bulk) |set| set.deinit();
         sets.shared_down.deinit();
         sets.many.deinit();
         sets.gpa.destroy(sets.many);
