@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Escaped tensor names and shard filenames in MLX engine converter JSON output.
+
 - Computed local calendar day windows using next local midnight across DST boundaries.
 
 - Isolated throwing retry observer callbacks so transient-error recovery completes.
