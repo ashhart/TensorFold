@@ -281,7 +281,8 @@ class BenchModes:
                 for i, rep in enumerate(replies):
                     r = {"suite": "load", "prompt": f"{c}x{wave}.{i}", "asked": asked[i], "concurrency": c, "wave": wave,
                          "wave_s": wall,
-                         "draft": True, "m": measure(rep), "error": rep.error, "text": rep.text[:200]}
+                         "draft": True, "m": measure(rep), "error": rep.error, "text": rep.text[:200],
+                         "text_sha": text_digest(rep.text)}            # Compare reads the whole reply, not the cut
                     results.append(r)
                     level.append(r)
                     self.store.add_result(run["id"], len(results) - 1, r)
