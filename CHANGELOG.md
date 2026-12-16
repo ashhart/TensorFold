@@ -28,8 +28,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: refuse checks for a living copy that does not exist
 
-- web: refuse true and fractions as a Myelin Hive kernel id
-
 - electron: reply to an email with its Message-ID, not the item
 
 - electron: treat calendar DTEND as exclusive when filtering a
