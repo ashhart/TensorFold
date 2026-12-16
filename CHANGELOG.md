@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+DeepSeek-V4.1 Metal SSD macro plans now enforce ceiling_bytes on every enabled plan.
+
 Server prompt checkpoint boundaries now avoid splitting multi-byte UTF-8 sequences across token boundaries.
 
 
