@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): guard WeightArena slab, external view, and cache byte overflows (#8796)
+
+- fix(vulkan_tf): keep TFQ row-block metadata outputs atomic on error (#8795)
+
 - fix(vulkan_tf): bound device heap scan and handle short OOM response buffers (#8794)
 
 - fix(vulkan_tf): preserve NaN payloads in image BF16 conversion (#8793)
