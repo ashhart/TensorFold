@@ -25,9 +25,11 @@ export async function refreshPhone(hard = false): Promise<PhoneSnapshot> {
 export async function runPhoneOperation(task: () => Promise<PhoneSnapshot | null>): Promise<PhoneSnapshot | null> {
   operations++
   publish({ pending: true, error: null })
+  const startedAtRevision = revision
   try {
     const next = await task()
-    if (next) applyPhoneSnapshot(next)
+    // A service event during the await is newer than this reply, so it stays authoritative.
+    if (next && startedAtRevision === revision) applyPhoneSnapshot(next)
     return next
   } catch (error) {
     publish({ error: phoneError(error) })
