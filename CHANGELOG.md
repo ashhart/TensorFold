@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: read ledger backends from standalone letters, once each.
+
 - tools/ernie5_5: refuse a cut folder inside the source checkpoint.
 
 - tools: accept named MTP heads and draft KV labels in --require-mtp.
