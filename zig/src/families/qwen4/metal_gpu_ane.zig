@@ -1,41 +1,9 @@
 //! Session handoff for the optional ANE share of a Metal prompt.
-const std = @import("std");
 
-pub fn Handoff(comptime Self: type, comptime Tensor: type) type {
+pub fn Handoff(comptime Self: type, comptime Tensor: type, comptime Lane: type) type {
     const M = Self.Metal;
     const has_ane = Self.has_ane;
     return struct {
-        /// The handoff's borrowed view of the session's buffer and encoder; signal/wait swap both in place.
-        const Lane = if (has_ane) struct {
-            cb: M.CommandBuffer,
-            enc: M.ComputeEncoder,
-            fence: LaneFence,
-        } else void;
-        /// The share's MTLFence token, exposing the pair of encoder calls the handoff needs.
-        const LaneFence = if (has_ane) struct {
-            id: M.objc.Id,
-            pub fn update(f: @This(), e: M.ComputeEncoder) void {
-                e.updateFence(f.id);
-            }
-            pub fn wait(f: @This(), e: M.ComputeEncoder) void {
-                e.waitForFence(f.id);
-            }
-        } else void;
-        /// The opt-in ANE prompt share joins the session: its programs, kernels and fp16 planes.
-        pub fn loadShare(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, columns: u32) !void {
-            if (comptime has_ane) {
-                if (g.share != null or columns == 0 or columns >= g.c.intermediate) return error.BadAneShare;
-                if (!M.ane.available()) return error.NoAneShare;
-                const lib = try M.Library.fromSource(g.backend.device, @embedFile("../../../kernels/metal/qwen4/ane_share.metal"), M.CompileOptions.mlx());
-                errdefer lib.deinit();
-                const pack = try M.Pipeline.init(g.backend.device, lib, "qwen4_ane_pack", false);
-                errdefer pack.deinit();
-                const merge = try M.Pipeline.init(g.backend.device, lib, "qwen4_ane_merge", false);
-                errdefer merge.deinit();
-                g.share = try @import("ane_share.zig").Worker(M).init(a, g.backend.device, g.backend.queue, reader, g.c, columns);
-                g.ane_pipes = .{ .lib = lib, .pack = pack, .merge = merge };
-            } else return error.NoAneShare;
-        }
         /// x's rows go to the ANE's input plane and the pass's buffer commits; the share's programs run on it.
         pub fn shareStart(g: *Self, layer: usize, x: Tensor) !?[2]u64 {
             if (comptime has_ane) {
