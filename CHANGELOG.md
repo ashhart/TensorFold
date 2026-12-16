@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
+
 - provider-credential-privacy: hold back a split lower-case escape.
 
 - vulkan_tf: cache the EOS that ends a run as its next token, not token 0.
