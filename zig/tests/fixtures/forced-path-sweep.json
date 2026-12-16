@@ -82,6 +82,7 @@
     "TF_INK_STAGE_MS",
     "TF_INK_STAGE_MS_PREFILL",
     "TF_INK_TAIL_HASH",
+    "TF_KV_SCHED_FUZZ_GUARD",
     "TF_KV_SHARE",
     "TF_LOAD_DIRECT",
     "TF_METAL4",
@@ -3420,6 +3421,12 @@
       "name": "TF_GLM_WORLD",
       "kind": "environment",
       "reason": "GLM distributed-world configuration, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_KV_SCHED_FUZZ_GUARD",
+      "kind": "environment",
+      "reason": "Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse 1 by name until live serving is wired; the guard only checks the KV page pool's books and never changes KV bytes or tokens.",
       "family": "qwen35"
     },
     {

@@ -268,6 +268,7 @@ test "HIP optional family offers: image metadata comes from the loaded owner's o
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (@import("sys").kv_sched_guard.refuse(problem)) return null;
     if (try o.slideRefusal(a, "HIP")) |why| {
         problem.* = why;
         return null;
@@ -282,7 +283,6 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     problem.* = try std.fmt.allocPrint(a, "the native HIP engine has no backend for {s} checkpoints yet; serve with --engine python", .{o.model_type});
     return null;
 }
-
 fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     if (flagRefused(F, o)) |why| {
         problem.* = why;
@@ -355,6 +355,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.O
 pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !bool {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (@import("sys").kv_sched_guard.refuse(problem)) return false;
     if (try o.slideRefusal(a, "HIP")) |why| {
         problem.* = why;
         return false;

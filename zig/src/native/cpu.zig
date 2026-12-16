@@ -38,8 +38,9 @@ pub fn chip(a: Allocator) ?[]const u8 {
     }
 }
 
-/// Serve flags this engine has no answer for, refused before any checkpoint is read.
+/// Serve flags and startup gates this engine has no answer for, refused before any checkpoint is read.
 pub fn refusal(a: Allocator, o: api.Open) !?[]const u8 {
+    if (@import("sys").kv_sched_guard.processRefusal()) |why| return why;
     if (try o.slideRefusal(a, "the CPU")) |why| return why;
     if (o.fsrRefusal("cpu")) |why| return why;
     if (o.hcCascadeRefusal()) |why| return why;
@@ -78,6 +79,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
 test {
     _ = @import("cpu_admit.zig");
     _ = @import("qwen35_cpu.zig");
+}
+
+test "kv sched guard: direct CPU opener refuses enabled and malformed values before checkpoint access" {
+    try @import("kv_sched_guard_open_test.zig").checkOpen(open, "qwen3_5");
 }
 
 test "the CPU engine refuses device-only flags before reading a checkpoint" {

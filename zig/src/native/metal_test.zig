@@ -9,6 +9,11 @@ const openFlashNext = metal.openFlashNext;
 const families = metal.families;
 const prompt_int8_refusal = metal.prompt_int8_refusal;
 
+test "kv sched guard: direct Metal openers refuse enabled and malformed values before checkpoint or device access" {
+    try @import("kv_sched_guard_open_test.zig").checkOpen(open, "qwen3_5");
+    try @import("kv_sched_guard_open_test.zig").checkOpen(openFlashNext, "qwen4_exp");
+}
+
 test "prompt precision: Metal refuses int8 before any model or family-specific load" {
     for ([_][]const u8{ "qwen3_5", "fish_omni", "nemotron_h", "gemma4", "unknown" }) |model| {
         var why: []const u8 = "";

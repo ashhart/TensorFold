@@ -230,6 +230,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
+    if (@import("sys").kv_sched_guard.refuse(problem)) return null;
     if (try o.slideRefusal(a, "XPU")) |why| {
         problem.* = why;
         return null;
@@ -305,4 +306,8 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
 
 test "slide admission: xpu refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").check(open, "XPU", &.{ "qwen3_5", "nemotron_h", "gemma4" });
+}
+
+test "kv sched guard: direct XPU opener refuses enabled and malformed values before device access" {
+    try @import("kv_sched_guard_open_test.zig").checkOpen(open, "qwen3_5");
 }

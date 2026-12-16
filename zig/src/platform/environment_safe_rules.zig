@@ -140,4 +140,4 @@ pub const rules = [_]Rule{
     .{ .name = "TF_VERIFY_SINK_AUDIT", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 fills each verify pool's sink with NaN canaries and hashes live pages around every verify step)" },
     .{ .name = "TF_DFLASH2_PRUNED_VOCAB", .scope = .metal, .kind = .u32, .blank_default = false, .zero_ok = true, .forms = "0 or a positive vocabulary cap (default 0 preserves the legacy draft head)" },
     .{ .name = "TF_X_DECODE_FEEDBACK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a CUDA family decodes through the token feedback ring)" },
-};
+} ++ @import("environment_kv_sched_guard_rules.zig").rules;

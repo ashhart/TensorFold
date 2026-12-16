@@ -206,6 +206,10 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("{s}\n", .{why});
         return 2;
     }
+    if (@import("sys").kv_sched_guard.refusal(init.environ_map.get("TF_KV_SCHED_FUZZ_GUARD"))) |why| {
+        std.debug.print("{s}\n", .{why});
+        return 2;
+    }
     if (try core.cuda_vmm_sleep.refusal(init.arena.allocator(), init.environ_map)) |why| {
         std.debug.print("{s}\n", .{why});
         return 2;

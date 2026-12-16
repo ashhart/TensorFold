@@ -524,6 +524,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("disk_identity_host.zig").steps(b, native, step, host, mods.api, mods.core);
     @import("hy4_flash_fp8.zig").host(b, native.import_table.get("hy4_flash_fp8").?, step);
     @import("ernie5_5_cuda.zig").serveHost(b, native.import_table.get("ernie5_5_cuda").?, step);
+    @import("kv_sched_fuzz_guard_host.zig").step(b).dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"kv sched guard startup:"} })).step);
     const merge_checks = b.step("test-kv-merge-host", "KV page integration with landed snapshot modes and budgets");
     for ([_]*std.Build.Module{ native, mods.nemotron }) |m| merge_checks.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"kv merge:"} })).step);
     const nemo_safety = b.step("test-nemotron-learning-host", "Actual Nemotron CUDA close, checked pocket reads and retry under fake driver failures");

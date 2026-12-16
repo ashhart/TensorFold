@@ -836,6 +836,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_KV_PAGES` | release, tool, test | other |
 | `TF_KV_PAGE_DISK` | release, tool, test | other |
 | `TF_KV_POISON` | release, tool, test | other |
+| `TF_KV_SCHED_FUZZ_GUARD` | release, tool, test | other |
 | `TF_KV_SHARE` | release, tool, test | other |
 | `TF_LANE_TRACE` | release, tool, test | writes |
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
