@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop pinned-message jump to expand and scroll unmounted transcript pages.
+
 - Preserved existing skill ID and enabled state when opening a suggestion edit in desktop Skills.
 
 - Aligned Vulkan Ergo RoPE64 shader quadrant conversion with host behavior outside u32.
