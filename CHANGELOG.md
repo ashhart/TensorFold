@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Validated looped serial capture completeness and hash counts in `tools/looped_serial/serial_compare.py` (exit 2 on invalid captures).
+
 - Rejected zero-sized DFlash2 drafter buffer allocations cleanly in `vulkan_tf`.
 
 - Fixed shared-memory variance sum race in `vulkan_tf` vision LayerNorm.
