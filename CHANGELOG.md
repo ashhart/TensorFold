@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse roofline flags the warmup and decode timing cannot hold (#8911)
+
 - fix(mlx_tf): give the generate cross-draft model the target's context (#8910)
 
 - fix(mlx_tf): refuse empty and malformed references in verify and golden (#8909)
