@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: roll relative reset times over to the next unit (#9154)
+
 - app: shorten Windows drive and UNC paths by their own segments (#9153)
 
 - app: let a check that writes only build outputs verify the run (#9152)
