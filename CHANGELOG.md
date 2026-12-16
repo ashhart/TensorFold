@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web,app: add hardware capacity estimator and Desktop agent connect card
+
 - tools/bench_burst_client: guard SSE/HTTP JSON depth, endpoints, uint32 tokens, and usage types
 
 - tools/bench_burst_test: guard SSE frame JSON depth, finite numbers, and fixture bounds
