@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: merge a provider Connect result into the latest draft (#8837)
+
+- app: keep a menu open while Escape cancels IME composition (#8836)
+
 
 
 - app: merge a provider Connect result into the latest draft (#8837)
