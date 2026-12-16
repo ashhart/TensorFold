@@ -2,6 +2,7 @@
 #include "common.cuh"
 #include "ple.cuh"
 #include "experts.cuh"
+#include "moe_mx8.cuh"
 #include "delta.cuh"
 #include "attention.cuh"
 #include <cstdio>
@@ -95,7 +96,16 @@ struct Model {
     std::vector<void*> owned;
     size_t bound_bytes=0;
     bool busy=false;
-    ~Model(){for(auto p:owned)cudaFree(p);}
+    // Opt-in fast tier (clef_configure): bit 0 runs the routed experts in MXFP8 from the library's own copies;
+    // bit 4 (with bit 0) stores the routed experts as MXFP4.
+    uint32_t fast=0;
+    std::vector<mx8::Experts> mx8=std::vector<mx8::Experts>(40);
+    int* error=nullptr;
+    ~Model(){
+        for(auto p:owned)cudaFree(p);
+        for(auto& e:mx8)for(void* p:{e.up.values,e.up.scales,e.down.values,e.down.scales})if(p)cudaFree(p);
+        if(error)cudaFree(error);
+    }
     void clear(){
         c.rewind(0);
         busy=false;
@@ -183,13 +193,19 @@ struct Model {
             show(layer,"b",b,2048,false);
             inject(b,true,layer==0);
             project("mlp_hyper_connection.","m");
-            if(layer){
+            if(layer && (fast&1)){
+                moe_mx8(c,w,mx8[layer],x,mix32,n,error);
+                show(layer,"e",mix32,2048,true);
+                inject(mix32,false,false);
+                show(layer,"out",h,8192,true);
+            }else if(layer){
                 moe(c,w,x,mix32,n);
                 show(layer,"e",mix32,2048,true);
                 inject(mix32,false,false);
                 show(layer,"out",h,8192,true);
             }else{
-                moe(c,w,x,b,n);
+                if(fast&1)moe_mx8(c,w,mx8[layer],x,b,n,error);
+                else moe(c,w,x,b,n);
                 show(layer,"e",b,2048,false);
                 inject(b,true,true);
                 if(trace){
@@ -210,6 +226,14 @@ struct Model {
         }
         CUDA_TRY(cudaGetLastError());
         CUDA_TRY(cudaStreamSynchronize(nullptr));
+        if(error){
+            int bad=0;
+            CUDA_TRY(cudaMemcpy(&bad,error,sizeof(bad),cudaMemcpyDeviceToHost));
+            if(bad){
+                CUDA_TRY(cudaMemset(error,0,sizeof(bad)));
+                throw std::runtime_error("Non-finite Clef-2 expert logits");
+            }
+        }
         return result;
     }
 };
@@ -227,6 +251,20 @@ extern "C" Model* clef_create() noexcept{
 }
 extern "C" void clef_drop(Model* m) noexcept{delete m;}
 extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}
+// Choose the opt-in fast tier before binding; 0 keeps the exact path. Bit 0: MXFP8 routed experts; bit 4: MXFP4
+// experts.
+extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
+    return protect([&]{
+        if(!m || !m->table.empty() || (fast&~17u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");
+        m->fast=fast;
+        if(fast&1){
+            CUDA_TRY(cudaMalloc(&m->error,sizeof(int)));
+            CUDA_TRY(cudaMemset(m->error,0,sizeof(int)));
+        }
+    });
+}
+// 1 when the library keeps its own copies of the routed experts, so the engine may free the BF16 originals.
+extern "C" uint32_t clef_copies_experts(Model* m) noexcept{return m && (m->fast&1)?1:0;}
 // Reject mismatched shapes before launching any fixed-width kernels.
 static void check_shape(const std::string& name,const int64_t* shape,int rank,int dtype,int loc){
     const auto dot=name.find('.',7);
@@ -292,7 +330,20 @@ extern "C" int clef_bind(Model* m,const char* key,int64_t length,void* ptr,
             ptr=m->owned.back();
             m->bound_bytes+=bytes;
         }
-        if(!m->table.emplace(std::string(key,length),Entry{ptr,loc==2,dtype,loc,count}).second)
+        const std::string name(key,length);
+        const bool up=name.size()>24 && name.compare(name.size()-24,24,"mlp.experts.gate_up_proj")==0;
+        const bool down=name.size()>21 && name.compare(name.size()-21,21,"mlp.experts.down_proj")==0;
+        if((m->fast&1) && (up||down)){
+            // The fast tier quantizes the routed experts now; the BF16 originals are not used again.
+            const int layer=std::stoi(name.substr(7));
+            if(layer<0 || layer>=40)throw std::runtime_error("Invalid expert layer");
+            auto& e=m->mx8[layer];
+            e.w4=m->fast&16;
+            if(up)mx8_prepare(static_cast<const B*>(ptr),loc==2,1024,2048,true,e.up,e.w4);
+            else mx8_prepare(static_cast<const B*>(ptr),loc==2,2048,512,false,e.down,e.w4);
+            ptr=nullptr;
+        }
+        if(!m->table.emplace(name,Entry{ptr,loc==2,dtype,loc,count}).second)
             throw std::runtime_error("Duplicate parameter");
     });
 }
