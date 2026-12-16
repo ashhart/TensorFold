@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- clusters: keep a job cancelled before any remote step
+
 - rooms: leave archived tickets out of the room supervisor's
 
 - clusters: keep a job cancelled before any remote step
