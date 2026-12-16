@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed MLX engine residual add-and-norm selection for biased short convolution layers.
+
 
 
 - Fixed desktop file explorer to clear stale folder rows when switching folders fails.
