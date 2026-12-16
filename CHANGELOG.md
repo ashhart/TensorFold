@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Validated image embedding rows against placeholder token counts in Vulkan engine prefill.
+
 - Fixed Vulkan engine SSE UTF-8 streaming flush and sink failure latching.
 
 - Replaced unsupported window.prompt in desktop Git tools with an inline commit message form.
