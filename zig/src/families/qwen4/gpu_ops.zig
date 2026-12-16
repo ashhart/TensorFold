@@ -13,10 +13,7 @@ pub fn Ops(comptime G: type) type {
         const Self = @This();
         pub const Tensor = Scratch.Tensor;
         pub const EmbedPatch = struct { dst_row: usize, src: B.Buffer, src_row: usize, count: usize };
-        pub const FusedArgmax = struct {
-            out_buffer: B.Buffer,
-            out_offset: usize,
-        };
+        pub const FusedArgmax = struct { out_buffer: B.Buffer, out_offset: usize };
         gpu: *G,
         model: *Model,
         scratch: *Scratch,
@@ -285,6 +282,7 @@ pub fn Ops(comptime G: type) type {
             o.pre_normed = false;
             try o.gpu.writeback(h, branch, injection, h);
             try o.note(o.trace_layer, o.trace_scope, "residual", h);
+            if (comptime G.kind == .cuda) try o.scratch.rewind(o.layer_mark);
             return h;
         }
         pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
