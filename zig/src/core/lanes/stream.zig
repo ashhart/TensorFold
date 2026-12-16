@@ -12,6 +12,7 @@ const Penalties = @import("sampling.zig").Penalties;
 const State = @import("depth.zig").State;
 const Row = @import("logprob.zig").Row;
 const long_loop = @import("long_loop.zig");
+const landing_mod = @import("landing.zig");
 pub const Reason = enum {
     none,
     stop,
@@ -108,6 +109,7 @@ pub const Spec = struct {
     think_close: []const u32 = &.{},
     think_end: i64 = -1,
     think_open: ?bool = null, // null: open when a budget is set (the server's rule)
+    landing: ?landing_mod.Spec = null, // opt-in cue before the budget's close (landing.zig); null: the close alone
     answer_max: u32 = 0, // reply tokens after `think_end` at most, within `max_new` (0: `max_new` alone)
     loop_guard: bool = false,
     loop_stop: bool = false, // with loop_guard: finish where it fires instead of forcing the close
@@ -149,6 +151,7 @@ pub const Stream = struct {
     think_close: []const u32,
     think_end: i64,
     think_open: bool,
+    landing: ?landing_mod.State = null,
     answer_max: u32,
     answer_from: ?usize = null, // emitted() index after the first `think_end`: the answer starts there
     think_seen: bool = false, // the think block's length is in srpt's estimate of how long reasoning runs
@@ -261,6 +264,7 @@ pub const Stream = struct {
             .think_close = spec.think_close,
             .think_end = spec.think_end,
             .think_open = spec.think_open orelse (spec.think_budget > 0 or (spec.loop_guard and spec.think_end >= 0)),
+            .landing = if (spec.landing) |l| .init(l) else null,
             .answer_max = spec.answer_max,
             .loop_guard = spec.loop_guard,
             .loop_stop = spec.loop_stop,
@@ -272,7 +276,7 @@ pub const Stream = struct {
             .fill_at = .init(if (spec.reuse.saved != null) spec.reuse.at else 0), // a kept prefix is filled from the start
             .decide = spec.decide,
             .untaught = spec.untaught,
-            .logprobs = spec.logprobs,
+            .logprobs = spec.logprobs orelse if (landing_mod.State.wantsRows(spec.landing)) 0 else null,
             .prompt_logprobs = spec.prompt_logprobs,
             .grammar = spec.grammar,
             .draft_hint = if (spec.drafts) spec.draft_hint else null,
@@ -403,12 +407,22 @@ pub const Stream = struct {
         return s.think_open and s.think_budget > 0 and s.think_close.len > 0;
     }
 
-    /// The index the thinking budget replaces with `think_close[0]`, or null if the block closed first.
+    fn think(s: *const Stream) @import("adaptive_effort.zig").Think {
+        return .{ .budget = s.think_budget, .open = s.think_open, .close_len = s.think_close.len };
+    }
+
+    /// Whether emitted index `n` takes the budget's close, or with a landing its cue or close (the budget active).
+    fn landsAt(s: *const Stream, n: usize) bool {
+        const l = s.landing orelse return n + 1 >= s.think_budget;
+        return l.stage(s.think(), n) != .free;
+    }
+
+    /// The index the budget replaces with `think_close[0]` (or a landing's cue); null if the block closed first.
     pub fn thinkCut(s: *const Stream, tokens: anytype) ?usize {
         if (!s.budgetActive()) return null;
         const done = s.emitted().len;
         for (tokens, 0..) |t, i| {
-            if (done + i + 1 >= s.think_budget) return i;
+            if (s.landsAt(done + i)) return i;
             if (@as(i64, t) == s.think_end) return null;
         }
         return null;
@@ -416,12 +430,20 @@ pub const Stream = struct {
 
     /// The thinking budget's cut falls within the next `rows` tokens.
     pub fn budgetWithin(s: *const Stream, rows: usize) bool {
-        return s.budgetActive() and s.emitted().len + rows >= s.think_budget;
+        const l = s.landing orelse return s.budgetActive() and s.emitted().len + rows >= s.think_budget;
+        return s.budgetActive() and l.within(s.think(), s.emitted().len, rows);
     }
 
     /// Python `think_cut([-1]) == 0`: the next position is the budget's cut.
     pub fn cutsNext(s: *const Stream) bool {
-        return s.budgetActive() and s.emitted().len + 1 >= s.think_budget;
+        return s.budgetActive() and s.landsAt(s.emitted().len);
+    }
+
+    /// Begin what takes the index `ahead` past the emitted tokens: a landing's cue, else the budget's close.
+    pub fn startStage(s: *Stream, gpa: Allocator, ahead: usize) !u32 {
+        const n = s.emitted().len + ahead;
+        if (s.landing) |*l| if (l.stage(s.think(), n) == .cue) return l.startCue(gpa, &s.force);
+        return s.startClose(gpa);
     }
 
     /// Begin the thinking budget's close: its first token now, the rest forced after it.
@@ -433,10 +455,15 @@ pub const Stream = struct {
         return s.think_close[0];
     }
 
+    fn thinkRoom(s: *const Stream) i64 {
+        const l = s.landing orelse return @as(i64, s.think_budget) - @as(i64, @intCast(s.emitted().len));
+        return l.room(s.think(), s.emitted().len);
+    }
+
     /// Tokens a round may commit before the length limit or the thinking budget's cut.
     pub fn draftRoom(s: *const Stream) i64 {
         var room = s.budgetLeft();
-        if (s.budgetActive()) room = @min(room, @as(i64, s.think_budget) - @as(i64, @intCast(s.emitted().len)));
+        if (s.budgetActive()) room = @min(room, s.thinkRoom());
         return room;
     }
 
@@ -483,6 +510,7 @@ pub const Stream = struct {
             s.context.appendAssumeCapacity(t);
             if (s.draft_hint) |h| h.follow(t);
             if (rows.len > 0) s.rows.appendAssumeCapacity(rows[i]);
+            if (s.landing) |*l| if (rows.len > 0 and s.think_open) l.observe(rows[i]);
             landed += 1;
             if (@as(i64, t) == s.think_end) {
                 s.think_open = false;
@@ -535,6 +563,7 @@ pub const Stream = struct {
                 s.reason = .length;
             }
         }
+        if (s.landing) |*l| l.land(s.emitted().len);
         return landed;
     }
 
