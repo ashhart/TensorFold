@@ -39,6 +39,11 @@ export function GitToolsSection({
   const [wtBusy, setWtBusy] = useState(false)
   const [wtError, setWtError] = useState<string | null>(null)
   const [featureName, setFeatureName] = useState('')
+  // Electron has no window.prompt, so Commit opens an inline message form bound to this thread and folder.
+  const commitOwner = `${thread.id}\n${cwd}`
+  const [commitDraft, setCommitDraft] = useState<{ owner: string; message: string } | null>(null)
+  const draft = commitDraft?.owner === commitOwner ? commitDraft : null
+  useEffect(() => { setCommitDraft(null) }, [commitOwner])
 
   useEffect(() => {
     if (!wtOpen || !cwd) return
@@ -126,10 +131,16 @@ export function GitToolsSection({
     }
   }
 
-  const commit = async () => {
+  const commit = () => {
     if (committing || !git || git.files.length === 0 || remote) return
-    const msg = prompt(tx("Commit message"), thread.goal || thread.title)
-    if (!msg) return
+    setCommitDraft((current) => current?.owner === commitOwner ? current : { owner: commitOwner, message: thread.goal || thread.title })
+  }
+
+  const submitCommit = async (event: { preventDefault(): void }) => {
+    event.preventDefault()
+    const msg = draft?.message ?? ''
+    if (!msg.trim() || committing || hygieneBusy || !git || git.files.length === 0 || remote) return
+    setCommitDraft(null)
     const report = await runHygieneScan(msg)
     if (!report || report.findings.length > 0) return
     await commitWithMessage(msg)
@@ -221,6 +232,15 @@ export function GitToolsSection({
             <span className="flex-1">{committing ? tx("Committing…") : tx("Commit")}</span>
             <Icon name="dots" size={14} className="text-ink-4" />
           </button>
+          {draft && (
+            <form role="dialog" aria-label={tx("Commit message")} onSubmit={(e) => void submitCommit(e)} className="space-y-1.5 rounded-lg border border-line bg-card-2 p-2">
+              <input autoFocus value={draft.message} onChange={(e) => setCommitDraft({ owner: commitOwner, message: e.target.value })} onKeyDown={(e) => { if (e.key === 'Escape') setCommitDraft(null) }} aria-label={tx("Commit message")} placeholder={tx("Commit message")} className="w-full rounded-md border border-line bg-card px-2 py-1 text-[13px] text-ink placeholder:text-ink-4 focus:border-ink-3 focus:outline-none" />
+              <div className="flex gap-1.5">
+                <button type="submit" disabled={!draft.message.trim() || committing || hygieneBusy || remote} className="flex flex-1 items-center justify-center rounded-md bg-ink px-2 py-1.5 text-[13px] font-medium text-bg transition-opacity hover:opacity-90 disabled:opacity-40">{tx("Commit")}</button>
+                <button type="button" onClick={() => setCommitDraft(null)} className="flex flex-1 items-center justify-center rounded-md border border-line px-2 py-1.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-ink-5">{tx("Cancel")}</button>
+              </div>
+            </form>
+          )}
           <button onClick={() => runHygieneScan(null)} disabled={!cwd || hygieneBusy || remote} title={remote ? tx("Hygiene scans the local repo — use the agent for remote workspaces.") : undefined} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-[13px] font-medium text-ink-2 transition-colors hover:bg-ink-5 disabled:opacity-40 disabled:hover:bg-transparent">
             <Icon name="shield" size={15} className="text-ink-3" />
             <span className="flex-1">{hygieneBusy ? tx("Scanning…") : tx("Git hygiene scan")}</span>
