@@ -176,7 +176,7 @@ fn fileDigest(a: std.mem.Allocator, io: std.Io, path: []const u8, h: *std.crypto
     }
 }
 
-/// The library's exchanges by op: 0 gathers parts, 1 all-gathers in place, 2 and 3 reduce-scatter FP32 or BF16.
+/// Exchanges by op: 0 gathers, 1 all-gathers, 2/3 reduce-scatter FP32/BF16, 4 groups all-gathers, 5 all-reduces BF16.
 pub const Gather = *const fn (?*anyopaque, c_int, [*]const ?*anyopaque, [*]const u64, ?*anyopaque) callconv(.c) c_int;
 
 pub const Ranks = if (builtin.os.tag == .linux) LinuxRanks else StubRanks;
@@ -384,6 +384,23 @@ const LinuxRanks = struct {
                 const f = s.reduce_scatter orelse return -1;
                 const t: cuda.nccl.DataType = if (op == 2) .f32 else .bf16;
                 n.lib.check(f(at(parts[0]), at(parts[1]), @intCast(bytes[0]), t, .sum, n.comm, st), "ncclReduceScatter") catch return -1;
+                return 0;
+            },
+            5 => {
+                n.lib.check(api.ncclAllReduce(at(parts[0]), at(parts[0]), @intCast(bytes[0]), .bf16, .sum, n.comm, st), "ncclAllReduce") catch return -1;
+                return 0;
+            },
+            4 => {
+                n.lib.check(api.ncclGroupStart(), "ncclGroupStart") catch return -1;
+                var status: c_int = 0;
+                for (0..4) |i| {
+                    if (bytes[i] == 0 or status != 0) continue;
+                    const base = at(parts[i]);
+                    status = api.ncclAllGather(base + @as(cuda.abi.DevicePtr, s.rank) * bytes[i], base, @intCast(bytes[i]), .u8, n.comm, st);
+                }
+                const e = api.ncclGroupEnd();
+                n.lib.check(status, "ncclAllGather") catch return -1;
+                n.lib.check(e, "ncclGroupEnd") catch return -1;
                 return 0;
             },
             0 => {},

@@ -504,9 +504,22 @@ static inline void delta_fused(Ctx& c, const Weights& w, const B* x, B* out, int
         // Queries and keys of value heads h0.. are key heads h0/2..; then the values: three bands of packed's columns.
         const int from[3] = {h0 / 2 * dim, 2048 + h0 / 2 * dim, 4096 + h0 * dim};
         const int width[3] = {count / 2 * dim, count / 2 * dim, count * dim};
-        for (int i = 0; i < 3; ++i)
-            c.linear(x, qkv + size_t(from[i]) * 2048, packed + from[i], n, width[i], 2048, 0, 0, 8192);
-        c.linear(x, zw + size_t(h0) * dim * 2048, z + h0 * dim, n, count * dim, 2048, 0, 0, 4096);
+        // x holds only this rank's rows: their projections run while the other rows arrive on the gather stream.
+        auto project = [&](int row, int rows) {
+            if (rows <= 0) return;
+            const B* xr = x + size_t(row) * 2048;
+            for (int i = 0; i < 3; ++i)
+                c.linear(xr, qkv + size_t(from[i]) * 2048, packed + size_t(row) * 8192 + from[i], rows, width[i], 2048, 0,
+                         0, 8192);
+            c.linear(xr, zw + size_t(h0) * dim * 2048, z + size_t(row) * 4096 + h0 * dim, rows, count * dim, 2048, 0, 0,
+                     4096);
+        };
+        c.split.begin();
+        c.split.all_gather(const_cast<B*>(x), size_t(tokens->shard) * 4096, c.split.stream);
+        project(tokens->row, tokens->rows);
+        c.split.join();
+        project(0, tokens->row);
+        project(tokens->row + tokens->rows, n - tokens->row - tokens->rows);
         c.linear(x, w("linear_attn.in_proj_b.weight"), b, n, 32, 2048);
         c.linear(x, w("linear_attn.in_proj_a.weight"), a, n, 32, 2048);
         fused_delta(c, w, packed, z, b, a, n, h0, count);
