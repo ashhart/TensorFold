@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: stop Controller capture after its prompt is cancelled (#8751)
+
 - cluster-node: decode native CLI output across pipe chunk boundaries (#8745)
 
 - app: roll context token labels over to the next unit (#8744)
