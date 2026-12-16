@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- rooms: link RE: #<id> replies for every verb (#9169)
+
 - Fixed shared-row reciprocal overflow in Flash Next CUDA FP8 KV quantization (Refs #7688).
 
 - Hardened server speech-edit seed continuation, schema-aware regex nesting checks, and `--confidential` startup enforcement.
