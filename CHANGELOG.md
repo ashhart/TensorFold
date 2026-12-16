@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
+
 - app: let an IME composition keep Escape inside a dialog (#8752)
 
 - app: stop Controller capture after its prompt is cancelled (#8751)
