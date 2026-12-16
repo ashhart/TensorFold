@@ -290,7 +290,7 @@ class MyelinHive:
                               timeout=3.0, trust_env=False)
                 if r.status_code == 200:
                     live_status = r.json()
-            except httpx.HTTPError:
+            except (httpx.HTTPError, ValueError):         # an engine down, or a status that is not JSON
                 live_status = None
         peers = self._peers_fn()
         own = self._own_key(create=False)
@@ -302,7 +302,7 @@ class MyelinHive:
         summary_list: list[dict[str, Any]] = []
         matched_count = 0
         for g in items:
-            m = target_matches_live(g, live_status) if live_status else None
+            m = target_matches_live(g, live_status) if isinstance(live_status, dict) and live_status else None
             if m:
                 matched_count += 1
             meta = g.get("hive") or {}
@@ -528,7 +528,7 @@ class MyelinHive:
                             imported += 1
                         elif not ok:
                             rejected += 1
-                except httpx.HTTPError:
+                except (httpx.HTTPError, ValueError):     # a source down, or one answering a page that is not JSON
                     continue
         return {"ok": True, "sources_checked": sources_checked, "imported": imported, "rejected_tampered": rejected}
 
