@@ -296,7 +296,7 @@ async function startRoomRun(roomId: string, problem: string, attachments?: Attac
       const remainder = text.replace(new RegExp(`\\b${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'ig'), '').trim()
       const resolved = resolveTicket({ title: remainder })
       if (resolved.error) return `ASSIGN auto-start skipped: ${resolved.error}`
-      tk = resolved.ticket
+      if (resolved.ticket?.status !== 'completed') tk = resolved.ticket
     }
     if (!tk) return `ASSIGN to ${target} noted, but no open ticket title matched. Create the ticket with create_ticket first, then assign it.`
     if (tk.assignee && tk.assignee !== target) return `ASSIGN auto-start skipped: "${tk.title}" is already claimed by ${tk.assignee}.`
