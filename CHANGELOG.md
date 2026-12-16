@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - deepseek_v41: DREM draft-row masking contract, opt-in and off by default (Refs #7504) (#9004)
 
-- web: escape every < in the JSON embedded in Bench reports (#9205)
-
-
-
 - cluster-node: let a timed-out native stop be retried (#9215)
 
 - workspace: refuse Git pathspec magic in selected workspace paths (#9214)
