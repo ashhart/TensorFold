@@ -40,7 +40,8 @@ export function EngineApiPanel({ onModels, minimal = false }: { onModels: () => 
       if (!text || !(await api.writeClipboard(text)).ok) throw new Error(tx("Clipboard unavailable"))
       setCopied(kind)
     } catch {
-      setError(kind === 'request' ? tx("A live desktop connection is required; load a model and try copying again.") : tx("The URL could not be copied; try again after loading a model."))
+      // The key and the request both come from the live connection; only a URL copy failure is about the URL.
+      setError(kind !== 'url' ? tx("A live desktop connection is required; load a model and try copying again.") : tx("The URL could not be copied; try again after loading a model."))
     } finally { setBusy(false) }
   }
 
