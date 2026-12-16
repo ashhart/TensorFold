@@ -14,10 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- mlx_tf: enforce u32 affine codes and checked tensor spans in weights_pack (#8841)
-
-
-
 - checkpoints: revert a turn whose file snapshot was undone (#8853)
 
 - app: post-run memory dedup compares whole words (#8811)
