@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
+
 - app: stop Controller capture after its prompt is cancelled (#8751)
 
 - vulkan_tf: guard SPIR-V word count overflow and OOM atomicity (#8743)
