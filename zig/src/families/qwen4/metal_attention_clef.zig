@@ -25,7 +25,7 @@ pub fn Kernels(comptime M: type) type {
             opts.math_functions = .precise;
             if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
             const source = @embedFile("clef_mma.metal") ++ "\n" ++ @embedFile("clef_rsqrt.metal") ++ "\n" ++
-                @import("core").joint_schema.exp.metal ++ "\n" ++ @embedFile("clef_attention.metal");
+                @import("core").joint_schema.exp.metal ++ "\n" ++ @embedFile("clef_rope.metal") ++ @embedFile("clef_attention.metal");
             const lib = try M.Library.fromSource(device, source, opts);
             defer lib.deinit();
             var out = Self{};

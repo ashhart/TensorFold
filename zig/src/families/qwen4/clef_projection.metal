@@ -60,6 +60,8 @@ inline float clef_dot(device const ushort *x, device const ushort *w, uint k, ui
             float a = 0, b = 0, c = 0;
             for (uint j = part * 64; j < k; j += chunk * 64) {
                 a = step16(a, x+j, w+j);
+                // Vision FC2 has K=4304. Its final 64-wide tile has only one group.
+                if (j + 16 == k) break;
                 if (mode == 5) {
                     a = step16(a, x+j+16, w+j+16);
                     a = step16(a, x+j+32, w+j+32);
