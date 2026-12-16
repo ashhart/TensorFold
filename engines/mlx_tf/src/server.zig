@@ -11,6 +11,7 @@ const pcache_mod = @import("prefix_cache.zig");
 const vision_mod = @import("vision.zig");
 const qwen4 = @import("server_qwen4.zig");
 const http_frame = @import("server_http_frame.zig");
+const origin = @import("server_origin.zig");
 
 const Model = model_mod.Model;
 pub const Tokenizer = tok_mod.Tokenizer;
@@ -106,6 +107,8 @@ pub const StopMatcher = struct {
 
 pub const ServerEngine = struct {
     a: std.mem.Allocator,
+    /// Which Host and Origin a request may carry; `serveHost` sets it from the address it listens on.
+    origin: origin.Policy = .{},
     /// Both are null when `qwen4` serves through the native Metal engine instead of an mlx_tf model.
     ctx: ?*mtl.Context,
     model: ?*Model,
@@ -218,6 +221,10 @@ pub const ServerEngine = struct {
             .sin_addr = std.mem.nativeToBig(u32, ipv4),
         };
         if (bind(srv_fd, &addr, @sizeOf(SockAddrIn)) < 0) return error.BindFailed;
+        const cors_setting: []const u8 = if (std.c.getenv("MLX_TF_CORS_ORIGIN")) |text| std.mem.span(text) else "";
+        self.origin = .{ .loopback = (ipv4 >> 24) == 127, .allowed = origin.allow(cors_setting) };
+        if (cors_setting.len != 0 and self.origin.allowed.len == 0)
+            std.debug.print("MLX_TF_CORS_ORIGIN is not an origin such as http://localhost:3000; no other origin is allowed\n", .{});
         if (listen(srv_fd, 64) < 0) return error.ListenFailed;
 
         std.debug.print("TensorFold mlx_tf HTTP server listening on http://{s}:{d} (model={s}, arch={s}, chat={s}, vision={}, draft={s}, m5_tensor_ops={}, max_context={d}, max_streams={d})\n", .{
@@ -268,8 +275,14 @@ pub const ServerEngine = struct {
         const method = framed.method(req_buf.items);
         const path = framed.path(req_buf.items);
 
+        if (self.origin.refuses(req_buf.items[0..framed.header_end])) |why| {
+            sendError(fd, 403, "forbidden", why.message());
+            return;
+        }
+
         if (std.mem.eql(u8, method, "OPTIONS")) {
-            _ = writeAll(fd, "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n");
+            var options_head: [origin.head_max]u8 = undefined;
+            _ = writeAll(fd, origin.preflight(&options_head));
             return;
         }
 

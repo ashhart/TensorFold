@@ -156,7 +156,7 @@ pub const net = struct {
     }
 };
 
-fn parseIpv4(host: []const u8) ?u32 {
+pub fn parseIpv4(host: []const u8) ?u32 {
     if (std.mem.eql(u8, host, "localhost")) return 0x7F000001;
     var parts = std.mem.splitScalar(u8, host, '.');
     var out: u32 = 0;

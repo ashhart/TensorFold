@@ -14,6 +14,7 @@ const net = @import("server_net.zig").net;
 const qwen4 = @import("server_qwen4.zig");
 const os = @import("os.zig");
 const http = @import("server_http.zig");
+const origin = @import("server_origin.zig");
 pub const parseInkling2ToolPayload = @import("server_request.zig").parseInkling2ToolPayload;
 const pcache_mod = @import("prefix_cache.zig");
 const slots_mod = @import("server_slots.zig");
@@ -60,6 +61,8 @@ pub const Backend = union(enum) {
 
 pub const ServerEngine = struct {
     stream_started: bool = false,
+    /// Which Host and Origin a request may carry; `serveHost` sets it from the address it listens on.
+    origin: origin.Policy = .{},
     a: std.mem.Allocator,
     ctx: ?*gpu.Context = null,
     backend: Backend,
@@ -285,6 +288,11 @@ pub const ServerEngine = struct {
         try net.startup();
         defer net.cleanup();
 
+        const cors_setting = os.getEnv("VULKAN_TF_CORS_ORIGIN") orelse "";
+        const bound = @import("server_net.zig").parseIpv4(host) orelse 0x7F000001;
+        self.origin = .{ .loopback = (bound >> 24) == 127, .allowed = origin.allow(cors_setting) };
+        if (cors_setting.len != 0 and self.origin.allowed.len == 0)
+            os.writeStderr("VULKAN_TF_CORS_ORIGIN is not an origin such as http://localhost:3000; no other origin is allowed\n");
         const srv = try net.openListen(host, port);
         defer net.closeSock(srv);
 
@@ -389,8 +397,14 @@ pub const ServerEngine = struct {
         const method = head.method;
         const path = head.path;
 
+        if (self.origin.refuses(head.head)) |why| {
+            sendError(sock, 403, "forbidden", why.message());
+            return;
+        }
+
         if (std.mem.eql(u8, method, "OPTIONS")) {
-            _ = net.sendAll(sock, "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n");
+            var options_head: [origin.head_max]u8 = undefined;
+            _ = net.sendAll(sock, origin.preflight(&options_head));
             return;
         }
 

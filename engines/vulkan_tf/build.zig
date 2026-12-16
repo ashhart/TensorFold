@@ -16,7 +16,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = if (host_safe) .ReleaseSafe else .Debug,
         .link_libc = true,
-    }), .filters = &.{ "server_http_test", "server_receive_test", "server_request" } }));
+    }), .filters = &.{ "server_http_test", "server_receive_test", "server_request", "server origin" } }));
     b.step("test-server-http-host", "Check HTTP reception, framing, JSON guards and response wire bytes without a GPU").dependOn(&server_http_test.step);
 
     const sampler_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{

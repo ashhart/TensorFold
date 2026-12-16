@@ -1,5 +1,6 @@
 //! Single-write HTTP JSON framing, strict request-head parsing, and JSON helpers for mlx_tf.
 const std = @import("std");
+const origin = @import("server_origin.zig");
 
 pub const stack_frame_bytes: usize = 4096;
 pub const max_request_bytes: usize = 16 * 1024 * 1024;
@@ -64,6 +65,7 @@ pub fn statusText(status: u16) []const u8 {
     return switch (status) {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         413 => "Payload Too Large",
         503 => "Service Unavailable",
@@ -74,8 +76,8 @@ pub fn statusText(status: u16) []const u8 {
 pub fn formatJsonHeader(buf: []u8, status: u16, body_len: usize) ![]const u8 {
     return std.fmt.bufPrint(
         buf,
-        "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-        .{ status, statusText(status), body_len },
+        "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n",
+        .{ status, statusText(status), body_len, origin.corsLines() },
     );
 }
 
