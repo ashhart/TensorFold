@@ -73,6 +73,12 @@ class UsageTests(unittest.TestCase):
         self.assertFalse(token_equal(a, b))
         bad = observed(usage(), {"token_sha": "b" * 12, "token_sha256": "a" * 64})
         self.assertIsNone(token_equal(a, bad))
+        self.assertIsNone(bad["token_sha"])
+        self.assertIsNone(bad["token_sha256"])
+        conflict64 = observed(usage(), {"token_sha": "a" * 12 + "b" * 52, "token_sha256": "a" * 12 + "c" * 52})
+        self.assertIsNone(conflict64["token_sha"])
+        self.assertIsNone(conflict64["token_sha256"])
+        self.assertIsNone(token_equal(a, conflict64))
         for value in [None, "a" * 63, "A" * 64, "z" * 64, True]:
             row = observed(usage(), {"token_sha256": value})
             self.assertIsNone(token_equal(row, row))
