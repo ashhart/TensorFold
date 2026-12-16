@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: show contact names for 1:1 iMessage chats.
+
+- electron: decode Gemini CLI output as one UTF-8 stream.
+
 - electron: show calendar event times in outbound approval previews.
 
 - tool-labels: do not cut an emoji in half on approval cards and labels.
