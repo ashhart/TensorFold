@@ -21,9 +21,51 @@ LOSS_CASES = [
 
 def finite_num(value) -> float | None:
     """Return finite float for int/float (excluding bool), else None."""
-    if type(value) in (int, float) and math.isfinite(value):
-        return float(value)
-    return None
+    if type(value) not in (int, float):
+        return None
+    try:
+        num = float(value)
+    except OverflowError:
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _valid_logprob(value) -> float | None:
+    """Return finite non-positive log-probability, else None."""
+    num = finite_num(value)
+    return num if num is not None and num <= 0.0 else None
+
+
+def _safe_exp(value: float) -> float | None:
+    """Return finite exp(value), or None when it overflows float range."""
+    try:
+        out = math.exp(value)
+    except OverflowError:
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _safe_ratio(num: float | None, den: float | None) -> float | None:
+    """Return finite num / den when both are finite and den > 0, else None."""
+    if num is None or den is None or den <= 0.0:
+        return None
+    try:
+        out = num / den
+    except (OverflowError, ZeroDivisionError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _load_json_dict(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f, parse_constant=_reject_constant)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected top-level JSON object")
+    return data
 
 
 def sha256_token_ids(ids: list[int]) -> str:
@@ -81,21 +123,24 @@ def score_teacher_forced_continuation(post_json, base_url: str, model: str, pref
         if not isinstance(row, dict) or str(gt_id) not in row:
             raise ValueError(f"missing ground-truth token {gt_id} in prompt_logprobs[{len(prefix_ids) + offset}]")
         gt_entry = row[str(gt_id)]
-        gt_lp = finite_num(gt_entry.get("logprob") if isinstance(gt_entry, dict) else None)
+        gt_lp = _valid_logprob(gt_entry.get("logprob") if isinstance(gt_entry, dict) else None)
         if gt_lp is None:
             raise ValueError(f"invalid ground-truth logprob for token {gt_id}")
         top = {}
-        top1_id = None
-        top1_lp = -math.inf
+        ranked_id = None
+        best_id = None
+        best_lp = -math.inf
         for tid_s, entry in row.items():
-            lp = finite_num(entry.get("logprob") if isinstance(entry, dict) else None)
+            lp = _valid_logprob(entry.get("logprob") if isinstance(entry, dict) else None)
             if lp is None:
                 continue
-            top[str(tid_s)] = lp
-            if entry.get("rank") == 1:
-                top1_id, top1_lp = str(tid_s), lp
-            elif top1_id is None or lp > top1_lp:
-                top1_id, top1_lp = str(tid_s), lp
+            key = str(tid_s)
+            top[key] = lp
+            if type(entry.get("rank")) is int and entry["rank"] == 1:
+                ranked_id = key
+            if best_id is None or lp > best_lp:
+                best_id, best_lp = key, lp
+        top1_id = ranked_id if ranked_id is not None else best_id
         steps.append({
             "gt_token_id": gt_id,
             "gt_token": gt_entry.get("decoded_token", ""),
@@ -114,7 +159,7 @@ def score_teacher_forced_continuation(post_json, base_url: str, model: str, pref
         "continuation_token_ids": cont_ids,
         "continuation_sha256": sha256_token_ids(cont_ids),
         "mean_gt_nll": mean_nll,
-        "gt_perplexity": math.exp(mean_nll),
+        "gt_perplexity": _safe_exp(mean_nll),
         "elapsed_s": dt,
         "steps": steps,
     }
@@ -212,33 +257,45 @@ def dump_prose_loss(
     records["_tf_moby_dick_16k"] = tf_record
     print(
         f"  [moby_dick_16k_tf      ] {tf_record['continuation_token_count']} gt tokens, "
-        f"NLL={tf_record['mean_gt_nll']:.5f}, PPL={tf_record['gt_perplexity']:.4f} ({tf_record['elapsed_s']:.2f}s)"
+        f"NLL={tf_record['mean_gt_nll']:.5f}, PPL={_fmt(tf_record['gt_perplexity'], '.4f')} ({tf_record['elapsed_s']:.2f}s)"
     )
     with open(out_json, "w", encoding="utf-8") as f:
-        json.dump(records, f, indent=2)
+        json.dump(records, f, indent=2, allow_nan=False)
     print(f"Saved real-prose KV probe to {out_json}")
     return records
 
 
 def _cond_intersection_step(t16: dict, t8: dict) -> dict:
     """Compute conditional intersection-only KL/TVD and unobserved probability mass outside the shared top-k."""
-    common = [k for k in (set(t16) & set(t8)) if finite_num(t16[k]) is not None and finite_num(t8[k]) is not None]
-    z16 = sum(math.exp(t16[k]) for k in common)
-    z8 = sum(math.exp(t8[k]) for k in common)
+    if not isinstance(t16, dict) or not isinstance(t8, dict):
+        return {"kl": None, "tvd": None, "common_mass_ref": 0.0, "common_mass_cand": 0.0,
+                "missing_support_ref": 1.0, "missing_support_cand": 1.0}
+    common = []
+    for k in set(t16) & set(t8):
+        lp16, lp8 = _valid_logprob(t16[k]), _valid_logprob(t8[k])
+        if lp16 is not None and lp8 is not None:
+            common.append((k, lp16, lp8))
+    z16 = math.fsum(math.exp(lp16) for _, lp16, _ in common)
+    z8 = math.fsum(math.exp(lp8) for _, _, lp8 in common)
     missing_ref, missing_cand = max(0.0, 1.0 - z16), max(0.0, 1.0 - z8)
     if not common or z16 <= 0.5 or z8 <= 0.5:
         return {"kl": None, "tvd": None, "common_mass_ref": z16, "common_mass_cand": z8,
                 "missing_support_ref": missing_ref, "missing_support_cand": missing_cand}
     log_z16, log_z8 = math.log(z16), math.log(z8)
-    kl = max(
-        0.0,
-        sum(
-            p16 * ((t16[k] - log_z16) - (t8[k] - log_z8))
-            for k in common
-            if (p16 := math.exp(t16[k]) / z16) > 0.0
-        ),
-    )
-    tvd = 0.5 * sum(abs(math.exp(t16[k]) / z16 - math.exp(t8[k]) / z8) for k in common)
+    kl_terms = []
+    for _, lp16, lp8 in common:
+        p16 = math.exp(lp16) / z16
+        if p16 > 0.0:
+            term = p16 * ((lp16 - log_z16) - (lp8 - log_z8))
+            if not math.isfinite(term):
+                return {"kl": None, "tvd": None, "common_mass_ref": z16, "common_mass_cand": z8,
+                        "missing_support_ref": missing_ref, "missing_support_cand": missing_cand}
+            kl_terms.append(term)
+    kl = max(0.0, math.fsum(kl_terms))
+    tvd = 0.5 * math.fsum(abs(math.exp(lp16) / z16 - math.exp(lp8) / z8) for _, lp16, lp8 in common)
+    if not math.isfinite(kl) or not math.isfinite(tvd):
+        return {"kl": None, "tvd": None, "common_mass_ref": z16, "common_mass_cand": z8,
+                "missing_support_ref": missing_ref, "missing_support_cand": missing_cand}
     return {"kl": kl, "tvd": tvd, "common_mass_ref": z16, "common_mass_cand": z8,
             "missing_support_ref": missing_ref, "missing_support_cand": missing_cand}
 
@@ -250,11 +307,15 @@ def _valid_sha256(value) -> str | None:
 
 def _compare_sequences(r16: dict, r8: dict) -> dict:
     """Compare complete token sequences, EOS-aware lengths, token IDs, and full hashes before declaring IDENTICAL."""
-    s16, s8 = r16.get("steps") or [], r8.get("steps") or []
-    ids16, ids8 = r16.get("token_ids"), r8.get("token_ids")
-    if not s16 or not s8:
+    s16, s8 = r16.get("steps"), r8.get("steps")
+    if not isinstance(s16, list) or not isinstance(s8, list) or not s16 or not s8:
         return {"identical": False, "first_diff_step": None, "status": "unavailable (empty sequence)",
+                "len_ref": len(s16) if isinstance(s16, list) else 0, "len_cand": len(s8) if isinstance(s8, list) else 0}
+    if any(not isinstance(step, dict) for step in s16) or any(not isinstance(step, dict) for step in s8):
+        return {"identical": False, "first_diff_step": None, "status": "unavailable (invalid steps)",
                 "len_ref": len(s16), "len_cand": len(s8)}
+    raw_ids16, raw_ids8 = r16.get("token_ids"), r8.get("token_ids")
+    ids16, ids8 = valid_token_ids(raw_ids16), valid_token_ids(raw_ids8)
     for rec, steps in ((r16, s16), (r8, s8)):
         ctok = rec.get("completion_tokens")
         if type(ctok) is int:
@@ -265,7 +326,7 @@ def _compare_sequences(r16: dict, r8: dict) -> dict:
     shared = min(len(s16), len(s8))
     for i in range(shared):
         tok_diff = s16[i].get("token") != s8[i].get("token")
-        id_diff = isinstance(ids16, list) and isinstance(ids8, list) and i < len(ids16) and i < len(ids8) and ids16[i] != ids8[i]
+        id_diff = ids16 is not None and ids8 is not None and i < len(ids16) and i < len(ids8) and ids16[i] != ids8[i]
         if tok_diff or id_diff:
             return {"identical": False, "first_diff_step": i, "status": f"step {i}",
                     "len_ref": len(s16), "len_cand": len(s8)}
@@ -280,10 +341,10 @@ def _compare_sequences(r16: dict, r8: dict) -> dict:
         return {"identical": False, "first_diff_step": None, "status": "finish_reason_mismatch",
                 "len_ref": len(s16), "len_cand": len(s8)}
     sha16, sha8 = r16.get("token_sha256"), r8.get("token_sha256")
-    has_ids = isinstance(ids16, list) and len(ids16) > 0 and isinstance(ids8, list) and len(ids8) > 0
+    has_ids = ids16 is not None and ids8 is not None
     v16, v8 = _valid_sha256(sha16), _valid_sha256(sha8)
     has_sha = v16 is not None and v8 is not None
-    if (ids16 is not None or ids8 is not None) and (not has_ids or ids16 != ids8):
+    if (raw_ids16 is not None or raw_ids8 is not None) and (not has_ids or ids16 != ids8):
         return {"identical": False, "first_diff_step": None, "status": "token_ids_mismatch",
                 "len_ref": len(s16), "len_cand": len(s8)}
     if (sha16 is not None or sha8 is not None) and (not has_sha or v16 != v8):
@@ -308,7 +369,8 @@ def _valid_tf_pair(tf16, tf8) -> tuple[bool, str | None]:
         return False, "missing_teacher_forced"
     p_cnt16, p_cnt8 = tf16.get("prefix_token_count"), tf8.get("prefix_token_count")
     p_sha16, p_sha8 = _valid_sha256(tf16.get("prefix_sha256")), _valid_sha256(tf8.get("prefix_sha256"))
-    if type(p_cnt16) is not int or p_cnt16 < 1 or p_cnt16 != p_cnt8 or p_sha16 is None or p_sha16 != p_sha8:
+    if (type(p_cnt16) is not int or type(p_cnt8) is not int or p_cnt16 < 1
+            or p_cnt16 != p_cnt8 or p_sha16 is None or p_sha16 != p_sha8):
         return False, "prefix_mismatch"
     cont16 = valid_token_ids(tf16.get("continuation_token_ids"))
     cont8 = valid_token_ids(tf8.get("continuation_token_ids"))
@@ -318,13 +380,14 @@ def _valid_tf_pair(tf16, tf8) -> tuple[bool, str | None]:
     for tf in (tf16, tf8):
         if tf.get("continuation_sha256") is not None and tf.get("continuation_sha256") != expected_sha:
             return False, "continuation_sha_mismatch"
-    s16, s8 = tf16.get("steps") or [], tf8.get("steps") or []
-    if len(s16) != len(cont16) or len(s8) != len(cont16):
+    s16, s8 = tf16.get("steps"), tf8.get("steps")
+    if not isinstance(s16, list) or not isinstance(s8, list) or len(s16) != len(cont16) or len(s8) != len(cont16):
         return False, "step_count_mismatch"
     for tid, x16, x8 in zip(cont16, s16, s8):
         if not isinstance(x16, dict) or not isinstance(x8, dict):
             return False, "invalid_step"
-        if x16.get("gt_token_id") != tid or x8.get("gt_token_id") != tid:
+        if (type(x16.get("gt_token_id")) is not int or type(x8.get("gt_token_id")) is not int
+                or x16["gt_token_id"] != tid or x8["gt_token_id"] != tid):
             return False, "gt_token_id_mismatch"
         if x16.get("gt_token") != x8.get("gt_token"):
             return False, "gt_token_text_mismatch"
@@ -333,10 +396,8 @@ def _valid_tf_pair(tf16, tf8) -> tuple[bool, str | None]:
 
 def compare_prose_loss(bf16_json: str, fp8_json: str) -> dict:
     """Compare two prose-loss dumps using conditional intersection-only diagnostics and exact ground-truth NLL."""
-    with open(bf16_json, "r", encoding="utf-8") as f:
-        b16 = json.load(f)
-    with open(fp8_json, "r", encoding="utf-8") as f:
-        f8 = json.load(f)
+    b16 = _load_json_dict(bf16_json)
+    f8 = _load_json_dict(fp8_json)
 
     print("\n=== REAL-PROSE KV DIAGNOSTIC REPORT (CONDITIONAL INTERSECTION-ONLY + GROUND-TRUTH NLL) ===")
     kls, tvds, dlps, miss_ref, miss_cand = [], [], [], [], []
@@ -347,20 +408,26 @@ def compare_prose_loss(bf16_json: str, fp8_json: str) -> dict:
         if name.startswith("_"):
             continue
         r8 = f8.get(name)
-        if not isinstance(r8, dict):
+        if not isinstance(r16, dict) or not isinstance(r8, dict):
             cases_out[name] = {"status": "unavailable (missing candidate)", "identical": False, "step0_cond_kl": None}
             print(f"  {name:22s}: unavailable (missing in candidate)")
             continue
         seq = _compare_sequences(r16, r8)
-        s16, s8 = r16.get("steps") or [], r8.get("steps") or []
+        s16 = r16.get("steps") if isinstance(r16.get("steps"), list) else []
+        s8 = r8.get("steps") if isinstance(r8.get("steps"), list) else []
         step0_kl = None
         for i in range(min(len(s16), len(s8))):
-            if i > 0 and s16[i - 1].get("token") != s8[i - 1].get("token"):
+            if not isinstance(s16[i], dict) or not isinstance(s8[i], dict):
                 break
+            if i > 0:
+                prev16, prev8 = s16[i - 1].get("token"), s8[i - 1].get("token")
+                if not isinstance(prev16, str) or prev16 != prev8:
+                    break
             matched += 1
-            if s16[i].get("token") == s8[i].get("token"):
+            tok16, tok8 = s16[i].get("token"), s8[i].get("token")
+            if isinstance(tok16, str) and tok16 == tok8:
                 agree += 1
-            diag = _cond_intersection_step(s16[i].get("top") or {}, s8[i].get("top") or {})
+            diag = _cond_intersection_step(s16[i].get("top"), s8[i].get("top"))
             miss_ref.append(diag["missing_support_ref"])
             miss_cand.append(diag["missing_support_cand"])
             if diag["kl"] is not None:
@@ -368,11 +435,13 @@ def compare_prose_loss(bf16_json: str, fp8_json: str) -> dict:
                 tvds.append(diag["tvd"])
                 if i == 0:
                     step0_kl = diag["kl"]
-            t8 = s8[i].get("top") or {}
-            lp16 = finite_num(s16[i].get("logprob"))
-            lp8 = finite_num(t8.get(s16[i].get("token")))
+            t8 = s8[i].get("top") if isinstance(s8[i].get("top"), dict) else {}
+            lp16 = _valid_logprob(s16[i].get("logprob"))
+            lp8 = _valid_logprob(t8.get(tok16)) if isinstance(tok16, str) else None
             if lp16 is not None and lp8 is not None:
-                dlps.append(abs(lp16 - lp8))
+                diff = finite_num(abs(lp16 - lp8))
+                if diff is not None:
+                    dlps.append(diff)
         cases_out[name] = {**seq, "prompt_tokens": r16.get("prompt_tokens"), "step0_cond_kl": step0_kl}
         print(f"  {name:22s} ({r16.get('prompt_tokens')} tok): step0_cond_KL={_fmt(step0_kl)}, seq={seq['status']}")
 
@@ -402,15 +471,16 @@ def compare_prose_loss(bf16_json: str, fp8_json: str) -> dict:
     tf_ok, tf_reason = _valid_tf_pair(tf16, tf8)
     if tf_ok:
         s16, s8 = tf16["steps"], tf8["steps"]
-        gt_lps16 = [finite_num(x.get("gt_logprob")) for x in s16]
-        gt_lps8 = [finite_num(x.get("gt_logprob")) for x in s8]
+        gt_lps16 = [_valid_logprob(x.get("gt_logprob")) for x in s16]
+        gt_lps8 = [_valid_logprob(x.get("gt_logprob")) for x in s8]
         if all(v is not None for v in gt_lps16) and all(v is not None for v in gt_lps8):
             tkls, ttvds, tmiss_r, tmiss_c = [], [], [], []
             tagree = 0
             for x16, x8 in zip(s16, s8):
-                if x16.get("top1_token_id") is not None and x16.get("top1_token_id") == x8.get("top1_token_id"):
+                top16, top8 = x16.get("top1_token_id"), x8.get("top1_token_id")
+                if isinstance(top16, str) and top16 and top16 == top8:
                     tagree += 1
-                diag = _cond_intersection_step(x16.get("top") or {}, x8.get("top") or {})
+                diag = _cond_intersection_step(x16.get("top"), x8.get("top"))
                 tmiss_r.append(diag["missing_support_ref"])
                 tmiss_c.append(diag["missing_support_cand"])
                 if diag["kl"] is not None:
@@ -419,8 +489,9 @@ def compare_prose_loss(bf16_json: str, fp8_json: str) -> dict:
             n_tok = len(s16)
             nll16 = statistics.mean(-v for v in gt_lps16)
             nll8 = statistics.mean(-v for v in gt_lps8)
-            ppl16, ppl8 = math.exp(nll16), math.exp(nll8)
-            gt_diffs = [abs(a - b) for a, b in zip(gt_lps16, gt_lps8)]
+            ppl16, ppl8 = _safe_exp(nll16), _safe_exp(nll8)
+            ppl_ratio = _safe_ratio(ppl8, ppl16)
+            gt_diffs = [d for a, b in zip(gt_lps16, gt_lps8) if (d := finite_num(abs(a - b))) is not None]
             tf_summary = {
                 "available": True,
                 "prefix_token_count": tf16["prefix_token_count"],
@@ -429,12 +500,12 @@ def compare_prose_loss(bf16_json: str, fp8_json: str) -> dict:
                 "continuation_sha256": tf16.get("continuation_sha256"),
                 "gt_nll_ref": nll16,
                 "gt_nll_cand": nll8,
-                "gt_nll_delta": nll8 - nll16,
+                "gt_nll_delta": finite_num(nll8 - nll16),
                 "gt_ppl_ref": ppl16,
                 "gt_ppl_cand": ppl8,
-                "gt_ppl_ratio": ppl8 / ppl16,
-                "gt_abs_dlogprob_mean": statistics.mean(gt_diffs),
-                "gt_abs_dlogprob_max": max(gt_diffs),
+                "gt_ppl_ratio": ppl_ratio,
+                "gt_abs_dlogprob_mean": statistics.mean(gt_diffs) if gt_diffs else None,
+                "gt_abs_dlogprob_max": max(gt_diffs) if gt_diffs else None,
                 "top1_agree": tagree,
                 "top1_agree_pct": 100.0 * tagree / n_tok,
                 "conditional_intersection_kl_mean": statistics.mean(tkls) if tkls else None,
@@ -443,8 +514,8 @@ def compare_prose_loss(bf16_json: str, fp8_json: str) -> dict:
                 "missing_support_cand_mean": statistics.mean(tmiss_c) if tmiss_c else None,
             }
             print(f"\n  IMMUTABLE GROUND-TRUTH CONTINUATION ({n_tok} tokens, sha256={tf_summary['continuation_sha256']}):")
-            print(f"    Ground-Truth NLL / PPL           : ref={nll16:.5f} ({ppl16:.4f}), cand={nll8:.5f} ({ppl8:.4f}), ratio={ppl8/ppl16:.5f}x")
-            print(f"    Ground-Truth |Δlogprob|          : mean={tf_summary['gt_abs_dlogprob_mean']:.5f}, max={tf_summary['gt_abs_dlogprob_max']:.5f}")
+            print(f"    Ground-Truth NLL / PPL           : ref={nll16:.5f} ({_fmt(ppl16, '.4f')}), cand={nll8:.5f} ({_fmt(ppl8, '.4f')}), ratio={_fmt(ppl_ratio, '.5f')}x")
+            print(f"    Ground-Truth |Δlogprob|          : mean={_fmt(tf_summary['gt_abs_dlogprob_mean'], '.5f')}, max={_fmt(tf_summary['gt_abs_dlogprob_max'], '.5f')}")
             print(f"    Top-1 Greedy Token Agreement     : {tagree}/{n_tok} ({tf_summary['top1_agree_pct']:.2f}%)")
             print(f"    Conditional Intersection KL/TVD  : kl={_fmt(tf_summary['conditional_intersection_kl_mean'])}, tvd={_fmt(tf_summary['conditional_intersection_tvd_mean'])}")
         else:
