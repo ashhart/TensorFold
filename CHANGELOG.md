@@ -8,6 +8,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
+
+
 - app: a terminal hyperlink split after its ESC is still stripped (#8766)
 
 - ssh: keep a disconnect made while a host is still connecting (#8765)
