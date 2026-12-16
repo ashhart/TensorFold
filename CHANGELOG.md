@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hardened server speech-edit seed continuation, schema-aware regex nesting checks, and `--confidential` startup enforcement.
+
 - Validated Hy4-flash `engram_pad_id` against vocabulary and `u32` bounds before narrowing.
 
 - Added Day-0 contract and parser foundation for FLUX.3 Klein and Qwen Image 2.1 text-to-image models.
