@@ -14,6 +14,10 @@ pub fn moduleAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 pub fn steps(b: *std.Build) void {
     const env_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "env_validate.zig") }));
     b.step("test-dsv41-env-host", "Named DeepSeek environment refusals and unchanged valid forms").dependOn(&env_tests.step);
+    const prepared_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "prepared_only_test.zig") }));
+    prepared_tests.setCwd(b.path("."));
+    prepared_tests.setEnvironmentVariable("TF_DSV41_PREPARED_ONLY", "0");
+    b.step("test-dsv41-prepared-host", "Prepared-only selection, integrity and checkpoint-free identity").dependOn(&prepared_tests.step);
     const reads = b.addTest(.{ .root_module = module(b, b.graph.host, "pack.zig"), .filters = &.{"DeepSeek pack reads:"} });
     const read_step = b.step("test-dsv41-direct-host", "Pack direct and buffered bytes against mappings without devices");
     inline for (.{ "0", "1" }) |mode| {

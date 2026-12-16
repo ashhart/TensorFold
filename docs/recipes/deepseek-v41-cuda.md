@@ -66,3 +66,25 @@ runs. Scored requests gather each rank's raw FP32 head columns before sampling o
 the complete vocabulary in float64 on rank zero. Unscored requests do not gather or copy these extra head rows.
 The head and sampling arithmetic are unchanged. This path has host-reference checks; real TP=2 qualification is
 still required. `prompt_logprobs` remains unsupported, since the CED prompt path does not evaluate every head row.
+
+## Prepared-only boot
+
+First boot with the checkpoint available, `TF_DSV41_PREPARED=PREPARED_DIR` and `TF_DSV41_PREPARED_WRITE=1`.
+The loader publishes each rank's `manifest.json` alongside its prepared images.
+The manifest keeps config JSON, checked tensor/file bounds, codebook markers, pack identity and builder/key fields.
+Publication errors log a warning and ordinary checkpoint loading continues. Existing image keys remain valid.
+
+For subsequent CUDA boots set `TF_DSV41_PREPARED_ONLY=1` and the same prepared directory, assets and rank settings.
+The loader needs no source checkpoint. The external serving assets and tokenizer remain required.
+`TF_DSV41_PREPARED_KEY` selects a 64-digit hexadecimal key folder. Without it, exactly one key folder for that rank
+must exist; zero or several are refused. Staged CUDA loading is refused in this mode.
+
+Every prepared entry is SHA-256 checked even when `TF_DSV41_PREPARED_VERIFY=0`. Missing or damaged images,
+changed engine builders, or incompatible rank/world/blocks/draft settings fail closed. Restore the checkpoint and
+rebuild with prepared-only mode off to repair them. Session disk identities use the stored raw pack digest.
+JSON nesting is limited to 64 containers; manifests are limited to 256 MiB and decoded config JSON to 16 MiB.
+Codebook markers use a sealed in-memory file owned by the pack. This mode requires Linux with procfs available.
+Version 2 manifests require rebuilding older metadata.
+Unset or `TF_DSV41_PREPARED_ONLY=0` retains ordinary checkpoint loading and cache-miss rebuilding.
+The HTTP frontend still needs its small config/tokenizer files; only the rank loader is checkpoint-free.
+Host checks cover the loader; checkpoint/GPU serving and session-resume qualification remain separate gates.
