@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- packaging: add release manifest renderer and verified CUDA container
+
 - core(agent_loop): add in-flight prefix sharing and partial-resume planner
 
 - packaging: add cross-OS one-line installers and local-only verification suite
