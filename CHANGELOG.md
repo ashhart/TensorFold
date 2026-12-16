@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Count SSE event and stream limits in UTF-8 bytes.
+
 - Reject inherited property names as personal routine kinds.
 
 
