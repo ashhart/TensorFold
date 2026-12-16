@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse SVG logos with a handler after a slash or a quote.
+
 - app: count unambiguous multi-file patch identities in sidebar stats.
 
 - web: keep a blank suite system message as none.
