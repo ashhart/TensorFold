@@ -56,13 +56,13 @@ const tails = new Map<string, Promise<{ seq: number }>>()
 // Cached next seq per thread, so the common (hot) path does not re-read the whole file each append.
 const nextSeq = new Map<string, number>()
 
-/** Highest seq already on disk, or 0 if the journal is absent/empty. Skips corrupt lines. */
-async function lastSeqOnDisk(fs: JournalFsDeps, file: string): Promise<number> {
+/** Highest seq already on disk (0 if absent/empty) and whether the file ends mid-line. Skips corrupt lines. */
+async function lastSeqOnDisk(fs: JournalFsDeps, file: string): Promise<{ seq: number; tornTail: boolean }> {
   let raw: string
   try {
     raw = await fs.readFile(file, 'utf8')
   } catch {
-    return 0 // no file yet
+    return { seq: 0, tornTail: false } // no file yet
   }
   let max = 0
   for (const line of raw.split('\n')) {
@@ -74,7 +74,7 @@ async function lastSeqOnDisk(fs: JournalFsDeps, file: string): Promise<number> {
       // corrupt line, ignore for seq derivation
     }
   }
-  return max
+  return { seq: max, tornTail: raw.length > 0 && !raw.endsWith('\n') }
 }
 
 /**
@@ -95,8 +95,14 @@ export function appendThreadEvent(
   const run = prior.then(async () => {
     // Derive the next seq from the cache if present, otherwise scan the file once.
     let seq = nextSeq.get(key)
-    if (seq === undefined) seq = (await lastSeqOnDisk(fs, file)) + 1
-    const line = JSON.stringify({ seq, ts: Date.now(), event }) + '\n'
+    let lead = ''
+    if (seq === undefined) {
+      const onDisk = await lastSeqOnDisk(fs, file)
+      seq = onDisk.seq + 1
+      // A crash mid-append leaves a partial last line; start on a fresh line so this event is not glued to it.
+      if (onDisk.tornTail) lead = '\n'
+    }
+    const line = lead + JSON.stringify({ seq, ts: Date.now(), event }) + '\n'
     await fs.mkdir(path.dirname(file), { recursive: true })
     await fs.appendFile(file, line, { encoding: 'utf8' })
     nextSeq.set(key, seq + 1)
