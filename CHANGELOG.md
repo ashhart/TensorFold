@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: an empty export message names attachments only when it had some (#8840)
+
+- app: keep a menu open while Escape cancels IME composition (#8836)
+
 - fix(vulkan_tf): read procfs and sysfs files to EOF in readFileAlloc (#8863)
 
 - fix(vulkan_tf): accept only decimal digits in IPv4 listen hosts (#8862)
