@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: show a local TTS check only for the endpoint it probed (#8835)
+
+- **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
+
 - fix(vulkan_tf): refuse token ids past the vocabulary before the forward (#8808)
 
 - fix(mlx_tf): refuse sliding windows past u32 when a layer slides (#8807)
