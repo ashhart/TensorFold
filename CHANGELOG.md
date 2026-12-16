@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/draft_vocab: refuse a --size larger than the vocabulary
+
 - tools/drama3_codec_bytes: refuse a refusals REV git cannot
 
 - tools/draft_vocab: refuse a --size larger than the vocabulary
