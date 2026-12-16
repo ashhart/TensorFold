@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(web): isolate invalid fleet probe responses
+
 - fix(web): reset preemption findings when counters decrease
 
 - fix(web): propagate cancellation through KL comparisons
