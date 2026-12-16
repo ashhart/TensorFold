@@ -69,7 +69,9 @@ def _sh(value: str) -> str:
 def _yaml(value: str) -> str:
     """A YAML scalar: plain when it reads the same, quoted otherwise."""
 
-    return value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@ ()+-]*", value) and ": " not in value \
+    plain = re.fullmatch(r"[A-Za-z][A-Za-z0-9._/:@ ()+-]*", value)
+    reserved = value.lower() in {"true", "false", "null", "yes", "no", "on", "off", "y", "n"}
+    return value if plain and not reserved and ": " not in value \
         and not value.endswith(" ") else json.dumps(value)
 
 
