@@ -306,7 +306,8 @@ class BenchModes:
         times = []
         for _ in range(3):
             body = {"model": run["model"], "messages": [{"role": "user", "content": f"Ref {uuid.uuid4().hex[:8]}. Say ok."}],
-                    "max_tokens": 1, "temperature": 0.0, "stream": True, **off}
+                    "max_tokens": 1, "temperature": 0.0, "stream": True, **off,
+                    **({} if run.get("drafts", True) else {"draft": False})}
             got = stream_once(client, url, headers, body, self._cancel)
             if got.error == "cancelled":
                 raise InterruptedError
