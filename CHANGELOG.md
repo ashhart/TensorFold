@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop browser connector to reject unsupported JSON export roots cleanly.
+
 - Cleaned up abort event listeners after completed desktop retry waits.
 
 - Fixed desktop context preview so switching projects clears prior memory entries and rejects stale reloads.
