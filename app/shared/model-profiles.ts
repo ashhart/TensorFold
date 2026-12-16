@@ -56,7 +56,9 @@ export function activeEngineModelSettings(settings: Pick<Settings, 'engineModelP
 
 export function updateEngineModelProfiles(settings: Settings, input: SaveEngineModelProfilesInput): Settings {
   const current = validateEngineModelProfileSets(settings.engineModelProfiles)
-  const existing = current.find((entry) => entry.model === input?.model)
+  // Look up the stored set by the trimmed model the save will write, so padding cannot skip the revision check.
+  const model = validateEngineModelProfileSet({ ...input, revision: 0 }).model
+  const existing = current.find((entry) => entry.model === model)
   if (input?.expectedRevision !== (existing?.revision ?? 0)) throw new Error('These model profiles changed elsewhere. Reopen settings and retry your edit.')
   const next = validateEngineModelProfileSet({ ...input, revision: (existing?.revision ?? 0) + 1 })
   return { ...settings, engineModelProfiles: [...current.filter((entry) => entry.model !== next.model), next] }
