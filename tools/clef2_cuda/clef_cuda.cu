@@ -131,12 +131,34 @@ struct Model {
         // Only the input embeddings change. Layer 1's PLE still consumes the original placeholder ids.
         if(vision)vision->inject(ids,x);
         residual::embed<<<n*32,256>>>(x,h);
+        // Without tracing, each block's residual inject is folded into the next mix (bit-identical), and mixes write
+        // their BF16 rows directly instead of FP32 rows and a cast.
+        const bool fold=!trace && n>=4;
+        const void* pending=nullptr;
+        bool pending_bf16=false, pending_first=false;
+        auto launch_inject=[&](const void* out,bool bf16,bool first){
+            if(bf16)residual::inject<<<n*32,256>>>(h,static_cast<const B*>(out),coeff,first);
+            else residual::inject<<<n*32,256>>>(h,static_cast<const float*>(out),coeff,first);
+        };
+        auto inject=[&](const void* out,bool bf16,bool first){
+            if(fold){pending=out;pending_bf16=bf16;pending_first=first;}
+            else launch_inject(out,bf16,first);
+        };
+        auto fold_mix=[&](const Weights& w,auto* out,B* inject_out,const std::string& prefix,bool first){
+            if(pending && pending_bf16)mix(c,w,h,out,inject_out,n,prefix,first,static_cast<const B*>(pending),coeff,pending_first);
+            else if(pending)mix(c,w,h,out,inject_out,n,prefix,first,static_cast<const float*>(pending),coeff,pending_first);
+            else mix(c,w,h,out,inject_out,n,prefix,first);
+            pending=nullptr;
+        };
         for(int layer=0;layer<40;layer++){
             const Weights w{table,"layers."+std::to_string(layer)+"."};
             if(layer==1){
                 ple_detail::gather(w,ids,staging.data(),n);
                 CUDA_TRY(cudaMemcpy(x,staging.data(),n*4096,cudaMemcpyHostToDevice));
                 auto* change=c.alloc<float>(n*8192);
+                // The PLE block reads h, so a pending inject lands first.
+                if(pending)launch_inject(pending,pending_bf16,pending_first);
+                pending=nullptr;
                 ple_detail::apply(c,w,h,x,change,n);
                 show(layer,"p",change,8192,true);
                 residual::add<<<n*32,256>>>(h,change);
@@ -144,8 +166,10 @@ struct Model {
             }
             auto project=[&](const char* prefix,const char* name){
                 if(layer==0){
-                    mix(c,w,h,x,coeff,n,prefix,true);
+                    fold_mix(w,x,coeff,prefix,true);
                     show(layer,name,x,2048,false);
+                }else if(fold){
+                    fold_mix(w,x,coeff,prefix,false);
                 }else{
                     mix(c,w,h,mix32,coeff,n,prefix,false);
                     show(layer,name,mix32,2048,true);
@@ -158,17 +182,17 @@ struct Model {
             else delta(c,w,x,b,n);
             c.rewind(start);
             show(layer,"b",b,2048,false);
-            residual::inject<<<n*32,256>>>(h,b,coeff,layer==0);
+            inject(b,true,layer==0);
             project("mlp_hyper_connection.","m");
             if(layer){
                 moe(c,w,x,mix32,n);
                 show(layer,"e",mix32,2048,true);
-                residual::inject<<<n*32,256>>>(h,mix32,coeff,false);
+                inject(mix32,false,false);
                 show(layer,"out",h,8192,true);
             }else{
                 moe(c,w,x,b,n);
                 show(layer,"e",b,2048,false);
-                residual::inject<<<n*32,256>>>(h,b,coeff,true);
+                inject(b,true,true);
                 if(trace){
                     auto* rounded=c.alloc<B>(n*8192);
                     residual::cast<<<n*32,256>>>(h,rounded);
@@ -178,9 +202,13 @@ struct Model {
             CUDA_TRY(cudaGetLastError());
             c.rewind(start);
         }
-        mix(c,root,h,mix32,nullptr,n,"hyper_connection_mixer.",false);
-        show(40,"f",mix32,2048,true);
-        residual::cast<<<n*8,256>>>(mix32,result);
+        if(fold){
+            fold_mix(root,result,nullptr,"hyper_connection_mixer.",false);
+        }else{
+            mix(c,root,h,mix32,nullptr,n,"hyper_connection_mixer.",false);
+            show(40,"f",mix32,2048,true);
+            residual::cast<<<n*8,256>>>(mix32,result);
+        }
         CUDA_TRY(cudaGetLastError());
         CUDA_TRY(cudaStreamSynchronize(nullptr));
         return result;
