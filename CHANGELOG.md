@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop artifact preview race on rapid selection, close, or thread switches.
+
 - Preserved newly typed desktop loop goal text when an earlier start request resolves.
 
 - Fixed desktop terminal input handler to respect active IME composition.
