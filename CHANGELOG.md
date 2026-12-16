@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- bounded-file-read: do not cut a long line inside a surrogate pair.
+
 - provider-credential-privacy: hold back a split lower-case escape.
 
 - vulkan_tf: cache the EOS that ends a run as its next token, not token 0.
