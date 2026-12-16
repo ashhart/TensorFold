@@ -20,12 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: AMD GPU temperature reads the hotspot, not the edge sensor (#9207)
 
-- whatsapp: ingest text from disappearing-message chats (#9206)
-
-- web: escape every < in the JSON embedded in Bench reports (#9205)
-
-
-
 - tools/pipeline/pipe_receipt: isolate remote base64 stream and reject empty tokens (#9016)
 
 - deepseek_v41: DREM draft-row masking contract, opt-in and off by default (Refs #7504) (#9004)
