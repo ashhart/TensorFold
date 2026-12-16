@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop cluster plan peer proof validation to enforce strict verification.
+
 
 
 - Fixed desktop new-project modal so late git-init results only update the currently selected folder.
