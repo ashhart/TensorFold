@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix: preserve string types in OMP YAML recipes (#9717).
+
 - fix: reject out-of-range settings before float conversion (#9716).
 
 - fix: bound conversation metadata depth before serialization (#9719).
