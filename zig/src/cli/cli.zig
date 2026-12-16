@@ -33,6 +33,11 @@ pub const cluster_wizard = @import("cluster_wizard.zig");
 pub const cluster_state_store = @import("cluster_state_store.zig");
 pub const cluster_wizard_transport = @import("cluster_wizard_transport.zig");
 pub const cluster_cmd = @import("cluster_cmd.zig");
+pub const interactive_picker = @import("interactive_picker.zig");
+pub const refusal_hints = @import("refusal_hints.zig");
+pub const cli_hints = @import("cli_hints.zig");
+pub const fit_recommend = @import("fit_recommend.zig");
+pub const fit_recommend_cmd = @import("fit_recommend_cmd.zig");
 pub const wantsClusterWizard = cluster_cmd.wantsWizard;
 
 const usage =
@@ -48,6 +53,8 @@ const usage =
     \\                (tiers: ultra|pro|balanced|compact|micro, grades: 15..50 step 5, or RAM: 512g; --tfq5 alias)
     \\                (a gated or private REPO: set HF_TOKEN, or log in with `hf auth login`)
     \\       tensorfold fit MODEL [--json] [--context N] [--parallel N|auto] [--prompt-cache-gib GIB] [--kv-cache bf16|fp8]
+    \\       tensorfold fit --recommend [--intent coding|chat|reasoning|vision|fast] [--all] [--json]
+    \\       tensorfold fit --defaults [MODEL] [--intent coding|chat|reasoning|vision|fast] [--context N] [--parallel N] [--json]
     \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]... [--context N] [--parallel N|auto] [--prompt-cache-gib GIB]
     \\       tensorfold merge MODEL ADAPTER OUT
     \\       tensorfold merge DENSE ADAPTER OUT --quantize SHIPPED
@@ -94,6 +101,11 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
     const args = try a.alloc([]const u8, argv.len);
     for (args, argv) |*x, y| x.* = y;
     return dispatch(a, init.gpa, init.io, &out.interface, &err.interface, init.environ_map, args);
+}
+
+/// Runs the interactive TTY model picker when invoked with no subcommand on an interactive terminal.
+pub fn runZeroArgInteractive(init: std.process.Init) !u8 {
+    return main(init, &.{"run"});
 }
 
 /// Dispatches a parsed subcommand argv slice against explicit stdout and stderr writers.
@@ -244,4 +256,5 @@ test {
     _ = @import("dsv41_handoff.zig");
     _ = @import("refusal_hints.zig");
     _ = @import("cli_dispatch_test.zig");
+    _ = @import("cli_wiring_ux_test.zig");
 }
