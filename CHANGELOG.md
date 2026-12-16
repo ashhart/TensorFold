@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: read Slack and Discord routine grants as the connectors do (#8882)
+
 - main: apply the selected account only to the active provider (#8881)
 
 - main: settle a cluster setup receipt cancelled at its start write (#8880)
