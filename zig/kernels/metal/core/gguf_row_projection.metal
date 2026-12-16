@@ -27,7 +27,7 @@ inline void tf_grp_rows(const device uint8_t* w, const device float* sc, const d
   const int xl = int(lane) * 16;
   for (int j = 0; j < RPS; j++)
     for (int b = 0; b < MB; b++) acc[b][j] = 0.0f;
-  for (int k0 = 0; k0 <= FULL; k0 += 512) {
+  for (int k0 = 0;; k0 += 512) {
     if (k0 == FULL && !(FULL < K && int(lane) < (K - FULL) / 16)) break;
     float xt[MB][16];
     float sum[MB];
@@ -44,6 +44,7 @@ inline void tf_grp_rows(const device uint8_t* w, const device float* sc, const d
     w += size_t(512) * BITS / 8;
     sc += 512 / GS;
     bi += 512 / GS;
+    if (k0 == FULL) break;
   }
   for (int j = 0; j < RPS; j++)
     for (int b = 0; b < MB; b++) acc[b][j] = simd_sum(acc[b][j]);
@@ -72,7 +73,7 @@ template <int RPS, int SG, int MB, int BITS, bool STRIDED = false>
   const device float* br = B + at * KG;
   int m = 0;
   #pragma clang loop unroll(disable)
-  for (; m + MB <= rows; m += MB) {
+  for (; m <= rows - MB; m += MB) {
     float acc[MB][RPS];
     tf_grp_rows<RPS, MB, BITS>(wr, sr, br, X + size_t(m) * K, K, GS, lane, acc);
     if (lane == 0)
