@@ -31,6 +31,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Infer update artifact architecture from its basename (#9208)
 
 - web: AMD GPU temperature reads the hotspot, not the edge sensor (#9207)
+- cluster-node: remove the engine token when a native start fails early (#9216)
+
+- cluster-node: let a timed-out native stop be retried (#9215)
+
+- workspace: refuse Git pathspec magic in selected workspace paths (#9214)
 
 - whatsapp: ingest text from disappearing-message chats (#9206)
 
