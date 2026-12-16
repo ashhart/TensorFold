@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: a start that fails leaves the saved settings as they were.
+
 - web: a restore that fails serves the living copy again.
 
 - web: a comparison cancelled in its last configuration is cancelled.
