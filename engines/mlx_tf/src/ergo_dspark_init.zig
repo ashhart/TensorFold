@@ -72,6 +72,14 @@ pub const Methods = struct {
         const cfg = try ErgoDsparkConfig.load(a, drafter_dir);
         try cfg.validateForTarget(target.c);
         if (target.taps_buf == null) return error.TargetTapsDisabled;
+        const H: usize = cfg.hidden_size;
+        const I: usize = cfg.intermediate_size;
+        const Q: usize = @as(usize, cfg.num_heads) * cfg.head_dim;
+        const KV: usize = @as(usize, cfg.num_kv_heads) * cfg.head_dim;
+        const tap_w: usize = @as(usize, cfg.num_target_taps) * H;
+        // Widths are u32 fields and propose adds q + 2 * kv in u32: refuse past that range instead of trapping.
+        if (std.math.cast(u32, Q + 2 * KV) == null) return error.InvalidHeadGeometry;
+        if (std.math.cast(u32, tap_w) == null) return error.InvalidTapGeometry;
 
         var ckpt = try st.Checkpoint.openDir(a, drafter_dir);
         defer ckpt.close();
@@ -80,11 +88,6 @@ pub const Methods = struct {
         const lib = try ctx.compileSource(shaders.ergo_dspark, .fast);
         errdefer if (!owned_by_d) lib.deinit();
 
-        const H: usize = cfg.hidden_size;
-        const I: usize = cfg.intermediate_size;
-        const Q: usize = @as(usize, cfg.num_heads) * cfg.head_dim;
-        const KV: usize = @as(usize, cfg.num_kv_heads) * cfg.head_dim;
-        const tap_w: usize = @as(usize, cfg.num_target_taps) * H;
         const raw_win: u32 = opts.max_window orelse cfg.sliding_window;
         const ring_sz: u32 = @max(cfg.block_size * 2, @min(raw_win, target.max_context));
 
@@ -331,4 +334,33 @@ test "ergo_dspark_init: failed init preserves target taps" {
     try std.testing.expectError(error.InvalidCheckpoint, Methods.init(a, &ctx, &target, dir, .{}));
     try std.testing.expectEqual(old_layers, target.ergo_tap_layers);
     try std.testing.expectEqual(@as(usize, 2), target.ergo_tap_count);
+}
+
+test "ergo_dspark_init: head widths past u32 refuse before the checkpoint opens" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+
+    var target: Model = undefined;
+    target.c = std.mem.zeroInit(owner_mod.cfg_mod.ModelConfig, .{
+        .arch = .ergo,
+        .hidden_size = 8192,
+        .intermediate_size = 16384,
+        .num_layers = 64,
+        .vocab_size = 262144,
+    });
+    var tap_backing: [16]u8 = @splat(0);
+    target.taps_buf = .{ .id = @ptrFromInt(0x10), .gpu_addr = 0, .ptr = &tap_backing, .len = tap_backing.len };
+    var ctx: mtl.Context = undefined;
+    const heads = [_][2]u32{ .{ 33554432, 8 }, .{ 16777216, 8388608 } };
+    for (heads) |h| {
+        var buf: [320]u8 = undefined;
+        const cfg_json = try std.fmt.bufPrint(&buf, "{{\"hidden_size\":8192,\"intermediate_size\":16384," ++
+            "\"num_hidden_layers\":5,\"num_attention_heads\":{d},\"num_key_value_heads\":{d}," ++
+            "\"vocab_size\":262144,\"dflash_config\":{{\"target_layer_ids\":[1,16,31,46,61]}}}}", .{ h[0], h[1] });
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = cfg_json });
+        try std.testing.expectError(error.InvalidHeadGeometry, Methods.init(a, &ctx, &target, dir, .{}));
+    }
 }
