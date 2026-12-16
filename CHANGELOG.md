@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: validate bench_tail_turns compare files upfront and harden qualify.
+
 - App: handle unclosed bracket expressions safely in the highlight matcher.
 
 - desktop: count unpinned local threads before stopping the model.
