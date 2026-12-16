@@ -102,6 +102,18 @@ pub fn decodeBmp(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     if (w_i <= 0 or h_i == 0 or data_off >= bytes.len) return error.InvalidBmp;
     if (comp != 0 and comp != 3) return error.InvalidBmp;
     if (bpp != 8 and bpp != 16 and bpp != 24 and bpp != 32) return error.InvalidBmp;
+    var is_rgb565 = false;
+    if (bpp == 16 and comp == 3) {
+        if (dib_size < 40 or data_off < 66 or bytes.len < 66) return error.InvalidBmp;
+        const r_mask = std.mem.readInt(u32, bytes[54..58], .little);
+        const g_mask = std.mem.readInt(u32, bytes[58..62], .little);
+        const b_mask = std.mem.readInt(u32, bytes[62..66], .little);
+        if (r_mask == 0xf800 and g_mask == 0x07e0 and b_mask == 0x001f) {
+            is_rgb565 = true;
+        } else if (!(r_mask == 0x7c00 and g_mask == 0x03e0 and b_mask == 0x001f)) {
+            return error.InvalidBmp;
+        }
+    }
 
     const w: u32 = @intCast(w_i);
     const top_down = (h_i < 0);
@@ -154,12 +166,21 @@ pub fn decodeBmp(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
                 },
                 16 => {
                     const v = std.mem.readInt(u16, row[x * 2 ..][0..2], .little);
-                    const r5: u8 = @intCast((v >> 10) & 0x1F);
-                    const g5: u8 = @intCast((v >> 5) & 0x1F);
-                    const b5: u8 = @intCast(v & 0x1F);
-                    rgb[d + 0] = (r5 << 3) | (r5 >> 2);
-                    rgb[d + 1] = (g5 << 3) | (g5 >> 2);
-                    rgb[d + 2] = (b5 << 3) | (b5 >> 2);
+                    if (is_rgb565) {
+                        const r5: u8 = @intCast((v >> 11) & 0x1F);
+                        const g6: u8 = @intCast((v >> 5) & 0x3F);
+                        const b5: u8 = @intCast(v & 0x1F);
+                        rgb[d + 0] = (r5 << 3) | (r5 >> 2);
+                        rgb[d + 1] = (g6 << 2) | (g6 >> 4);
+                        rgb[d + 2] = (b5 << 3) | (b5 >> 2);
+                    } else {
+                        const r5: u8 = @intCast((v >> 10) & 0x1F);
+                        const g5: u8 = @intCast((v >> 5) & 0x1F);
+                        const b5: u8 = @intCast(v & 0x1F);
+                        rgb[d + 0] = (r5 << 3) | (r5 >> 2);
+                        rgb[d + 1] = (g5 << 3) | (g5 >> 2);
+                        rgb[d + 2] = (b5 << 3) | (b5 >> 2);
+                    }
                 },
                 else => return error.InvalidBmp,
             }
@@ -337,4 +358,49 @@ test "image safety: a BMP whose DIB size is near 2^32 decodes without overflowin
         const want: [3]u8 = if (bpp == 24) .{ 3, 2, 7 } else .{ 7, 7, 7 };
         try std.testing.expectEqualSlices(u8, &want, img.pixels);
     }
+}
+
+test "image_formats: BMP RGB565 masks determine channel widths" {
+    var bmp: [70]u8 = @splat(0);
+    bmp[0] = 'B';
+    bmp[1] = 'M';
+    std.mem.writeInt(u32, bmp[2..6], bmp.len, .little);
+    std.mem.writeInt(u32, bmp[10..14], 66, .little);
+    std.mem.writeInt(u32, bmp[14..18], 40, .little);
+    std.mem.writeInt(i32, bmp[18..22], 1, .little);
+    std.mem.writeInt(i32, bmp[22..26], 1, .little);
+    std.mem.writeInt(u16, bmp[26..28], 1, .little);
+    std.mem.writeInt(u16, bmp[28..30], 16, .little);
+    std.mem.writeInt(u32, bmp[30..34], 3, .little);
+    std.mem.writeInt(u32, bmp[34..38], 4, .little);
+    std.mem.writeInt(u32, bmp[54..58], 0xf800, .little);
+    std.mem.writeInt(u32, bmp[58..62], 0x07e0, .little);
+    std.mem.writeInt(u32, bmp[62..66], 0x001f, .little);
+    const cases = [_]struct { pixel: u16, rgb: [3]u8 }{
+        .{ .pixel = 0xf800, .rgb = .{ 255, 0, 0 } },
+        .{ .pixel = 0x07e0, .rgb = .{ 0, 255, 0 } },
+        .{ .pixel = 0x001f, .rgb = .{ 0, 0, 255 } },
+    };
+    for (cases) |c| {
+        std.mem.writeInt(u16, bmp[66..68], c.pixel, .little);
+        const image = try decodeBmp(std.testing.allocator, &bmp);
+        defer image.deinit(std.testing.allocator);
+        try std.testing.expectEqualSlices(u8, &c.rgb, image.pixels);
+    }
+    std.mem.writeInt(u32, bmp[54..58], 0x7c00, .little);
+    std.mem.writeInt(u32, bmp[58..62], 0x03e0, .little);
+    std.mem.writeInt(u32, bmp[62..66], 0x001f, .little);
+    std.mem.writeInt(u16, bmp[66..68], 0x03e0, .little);
+    const bf555 = try decodeBmp(std.testing.allocator, &bmp);
+    defer bf555.deinit(std.testing.allocator);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, bf555.pixels);
+
+    std.mem.writeInt(u32, bmp[54..58], 0x0f00, .little);
+    try std.testing.expectError(error.InvalidBmp, decodeBmp(std.testing.allocator, &bmp));
+
+    std.mem.writeInt(u32, bmp[30..34], 0, .little);
+    std.mem.writeInt(u16, bmp[66..68], 0x7c00, .little);
+    const plain = try decodeBmp(std.testing.allocator, &bmp);
+    defer plain.deinit(std.testing.allocator);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, plain.pixels);
 }
