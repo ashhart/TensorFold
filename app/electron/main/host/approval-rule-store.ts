@@ -52,7 +52,8 @@ export function createDurableApprovalRuleStore(deps: DurableApprovalRuleStoreDep
       const now = deps.now?.() ?? Date.now()
       const priorRules = deps.getRules()
       const consumed = consumeApprovalRule(priorRules, { scope, key, ...context, now })
-      if (!consumed.rule) return null
+      const used = consumed.rule
+      if (!used) return null
 
       deps.setRules(consumed.rules)
       try {
@@ -60,10 +61,12 @@ export function createDurableApprovalRuleStore(deps: DurableApprovalRuleStoreDep
       } catch {
         // Restore only the approval-rule slice. The host setter deliberately preserves any
         // unrelated settings changes that landed while the critical write was in flight.
-        deps.setRules(priorRules)
+        const prior = priorRules.find((rule) => rule.id === used.id)
+        // Undo only this use: a rule revoked or replaced while the write was in flight must stay that way.
+        deps.setRules(deps.getRules().map((rule) => (rule === used && prior ? prior : rule)))
         return null
       }
-      return consumed.rule
+      return used
     })
   }
 
@@ -118,7 +121,7 @@ export function createDurableApprovalRuleStore(deps: DurableApprovalRuleStoreDep
       try {
         await deps.persist('approvalRules.remember')
       } catch (error) {
-        deps.setRules(rules)
+        deps.setRules(deps.getRules().flatMap((rule) => (rule !== next ? [rule] : existing ? [existing] : [])))
         throw error
       }
 
