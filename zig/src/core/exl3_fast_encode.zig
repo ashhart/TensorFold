@@ -15,6 +15,9 @@ const View = x3.View;
 const Rows = x3.Rows;
 const Experts = x3.Experts;
 
+/// Use the 32-col routed kernel for eligible widths by default (live rows=1 winner).
+pub const routed32_default: bool = true;
+
 pub const Options = struct {
     /// Input `x` already holds rotated FP16 `[rows][k]` (skips `tf_exl3_fast_rotate_in`).
     prerotated: bool = false,
@@ -26,6 +29,10 @@ pub const Options = struct {
     force_bucketed: bool = false,
     /// Force 16-col narrow dense kernels even when `n > p.narrow_n`.
     force_narrow: bool = false,
+    /// Force the 16-col routed kernel even when the 32-col kernel is eligible.
+    force_narrow16: bool = false,
+    /// Force the 32-col routed kernel even below the multi-row threshold.
+    force_narrow32: bool = false,
 };
 
 fn bind(e: mtl.ComputeEncoder, v: View, index: usize) void {
@@ -315,14 +322,25 @@ pub fn encodeIndexed(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Expert
             e.barrier();
         } else {
             a.splits = 1;
-            e.setPipeline(p.routed_narrow);
-            bind(e, rot_in, 0);
-            bind(e, experts.descriptors, 1);
-            bind(e, routes, 2);
-            bind(e, sums, 3);
-            e.setValue(a, 4);
-            e.setBuffer(p.codebook_table, 0, 5);
-            e.dispatchGroups(.{ .width = a.n / 16, .height = a.rows }, .{ .width = 256 });
+            if (opts.force_narrow32 or (!opts.force_narrow16 and routed32_default and a.n % 32 == 0)) {
+                e.setPipeline(p.routed_narrow32);
+                bind(e, rot_in, 0);
+                bind(e, experts.descriptors, 1);
+                bind(e, routes, 2);
+                bind(e, sums, 3);
+                e.setValue(a, 4);
+                e.setBuffer(p.codebook_table, 0, 5);
+                e.dispatchGroups(.{ .width = a.n / 32, .height = a.rows }, .{ .width = 256 });
+            } else {
+                e.setPipeline(p.routed_narrow);
+                bind(e, rot_in, 0);
+                bind(e, experts.descriptors, 1);
+                bind(e, routes, 2);
+                bind(e, sums, 3);
+                e.setValue(a, 4);
+                e.setBuffer(p.codebook_table, 0, 5);
+                e.dispatchGroups(.{ .width = a.n / 16, .height = a.rows }, .{ .width = 256 });
+            }
             e.barrier();
         }
     }
