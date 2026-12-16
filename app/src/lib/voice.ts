@@ -182,10 +182,10 @@ export function speakText(input: string, settings?: VoiceSettings, opts: { summa
   if (!speechSupported(cfg)) { opts.onError?.('Text-to-speech is not available in this runtime.'); return false }
   const body = speechText(input, cfg, !!opts.summarize)
   if (!body) return false
+  stopSpeaking()
   // Provider synthesis runs in the main process (keys never leave it; endpoint guards run
   // beside fetch). Audio comes back base64; local errors fall back to Web Speech.
   if (MAIN_SYNTH_PROVIDERS.has(cfg.ttsProvider)) {
-    stopSpeaking()
     const generation = speechGeneration
     const requestId = cfg.ttsProvider === 'kokoro' ? crypto.randomUUID() : ''
     if (requestId) currentKokoroRequest = requestId
