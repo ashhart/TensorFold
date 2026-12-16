@@ -34,6 +34,7 @@ pub const metal_q8 = @import("metal_q8.zig");
 pub const metal_bf16_moe = @import("metal_bf16_moe.zig");
 pub const moe_metal = @import("moe_metal.zig");
 pub const metal_experts = @import("metal_experts.zig");
+pub const metal_nvfp4_experts = @import("metal_nvfp4_experts.zig");
 pub const metal_gpu = @import("metal_gpu.zig");
 pub const cuda_tfq6_pack = @import("cuda_tfq6_pack.zig");
 pub const exl3_ngram_gate = @import("exl3_ngram_gate.zig");
