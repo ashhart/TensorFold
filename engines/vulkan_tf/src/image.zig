@@ -36,6 +36,7 @@ pub const RgbImage = struct {
 
 pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
+    if ((u & 0x7fffffff) > 0x7f800000) return @intCast((u >> 16) | 0x0040);
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
 }
@@ -210,4 +211,25 @@ pub const appendPngChunk = @import("image_test.zig").appendPngChunk;
 pub const buildStoredZlib = @import("image_test.zig").buildStoredZlib;
 test {
     _ = @import("image_test.zig");
+}
+
+test "image: f32ToBf16 retains NaNs without wrapping to infinities or zeros" {
+    const Case = struct { in_bits: u32, out_bits: u16 };
+    const cases = [_]Case{
+        .{ .in_bits = 0x7f800001, .out_bits = 0x7fc0 },
+        .{ .in_bits = 0xff800001, .out_bits = 0xffc0 },
+        .{ .in_bits = 0x7fffffff, .out_bits = 0x7fff },
+        .{ .in_bits = 0xffffffff, .out_bits = 0xffff },
+        .{ .in_bits = 0x00000000, .out_bits = 0x0000 },
+        .{ .in_bits = 0x80000000, .out_bits = 0x8000 },
+        .{ .in_bits = 0x7f800000, .out_bits = 0x7f80 },
+        .{ .in_bits = 0xff800000, .out_bits = 0xff80 },
+        .{ .in_bits = 0x3f808000, .out_bits = 0x3f80 },
+        .{ .in_bits = 0x3f818000, .out_bits = 0x3f82 },
+        .{ .in_bits = 0xbf808000, .out_bits = 0xbf80 },
+        .{ .in_bits = 0xbf818000, .out_bits = 0xbf82 },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqual(c.out_bits, f32ToBf16(@bitCast(c.in_bits)));
+    }
 }
