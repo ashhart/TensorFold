@@ -112,11 +112,16 @@ pub const Prompt = struct {
     ix: []i64 = &.{},
 
     pub fn init(device: mtl.Device, c: *const Config, o: Opts, limit: u32) !Prompt {
+        return initWith(device, c, o, limit, false);
+    }
+
+    pub fn initWith(device: mtl.Device, c: *const Config, o: Opts, limit: u32, with_tfq6: bool) !Prompt {
         const d = try check(c);
         if (o.chunk == 0 or o.head_rows == 0 or o.head_rows > keptOf(c, o) or o.taps_rows > c.window) return error.BadRows;
         if (c.layers > 64) return error.TooManyLayers;
         var s = try Scratch.init(device, c, o.chunk, o.ix_rows, limit);
         errdefer s.deinit();
+        if (with_tfq6) try s.initTfq6(device, c);
         var b = try Bufs.init(device, c, o.chunk, @max(o.head_rows, score_rows), o.taps_rows);
         errdefer b.deinit();
         const ix = try std.heap.page_allocator.alloc(i64, 3 * @as(usize, o.chunk) * c.engram_layers.len * c.hashCols());
