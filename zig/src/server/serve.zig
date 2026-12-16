@@ -222,6 +222,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .loop_guard = args.loop_guard or args.loop_guard_stop,
         .loop_stop = args.loop_guard_stop,
         .tool_think_close = args.tool_think_close,
+        .reasoning_effort_auto = args.reasoning_effort_auto,
+        .thinking_landing_cue = args.thinking_landing_cue,
         .keep_warm_s = args.keep_warm,
         .idle_unload_s = args.idle_unload,
         .admission = args.admission,
