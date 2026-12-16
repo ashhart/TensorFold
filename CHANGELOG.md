@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal TFQ prefill:** Add opt-in wider TFQ prompt passes with host plan and runtime coverage.
+
 - Hardened checkpoint format parsing and `config.json` nesting depth checks.
 
 - Hardened server speech-edit seed continuation, schema-aware regex nesting checks, and `--confidential` startup enforcement.
