@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: guard large ints, strict types, and ratio overflow in adaptive_protocol.
+
 - whatsapp-media-ingest: treat an empty string mediaKey as missing.
 
 - telegram-remote: do not cut a target label inside a surrogate pair.
