@@ -32,7 +32,8 @@ export class ModelComparisons {
   snapshot(id: string): EngineModelComparisonSnapshot | null { comparisonId(id); return this.current?.snapshot.id === id ? structuredClone(this.current.snapshot) : null }
   cancel(id: string): boolean {
     comparisonId(id)
-    if (this.current?.snapshot.id !== id || !this.busy) return false
+    // While restoring, every row has settled; a late cancel would only relabel a finished comparison as cancelled.
+    if (this.current?.snapshot.id !== id || this.current.snapshot.state !== 'running') return false
     this.current.controller.abort(new Error('Model comparison cancelled.'))
     return true
   }
