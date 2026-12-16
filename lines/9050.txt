@@ -1,0 +1,1 @@
+Qwen4 Metal: the ANE share's GPU side moves to `metal_gpu_share.zig`; no behaviour change (#9050).
