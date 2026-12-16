@@ -14,10 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- cli: add model reference resolver and high-level tensorfold run command
-
-- cli: add actionable smart refusal hints
-
 - web: bound saved fleet JSON depth before schema recovery
 
 - tools/bench_thinking: guard discovery/comparison JSON depth, URLs, non-finite keys, and input types
