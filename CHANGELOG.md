@@ -20,27 +20,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- voice: cancel pending model checks when the service is disposed (#8935)
-
-
-
-- app: close the export panel on Escape (#8931)
-
-- app: keep typed spaces in provider tool binary paths (#8930)
-
-
-
 - **Qwen4 Metal TFQ prefill:** Add opt-in wider TFQ prompt passes with host plan and runtime coverage.
 
 - Added Day-0 contract and parser foundation for FLUX.3 Klein and Qwen Image 2.1 text-to-image models.
 
 - Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
-
-- main: stop a run_each catch-up batch once it is cancelled (#8934)
-
-- app: typeset a formula that follows a currency amount (#8933)
-
-- app: keep unplaced flow nodes off explicitly placed rows (#8932)
 
 - Hardened checkpoint format parsing and `config.json` nesting depth checks.
 
