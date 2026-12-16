@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: clear a failed delete error when its confirmation is cancelled.
+
 - app: do not report a cancelled helper job as a model failure.
 
 - app: clear a cluster read error once a later poll succeeds.
