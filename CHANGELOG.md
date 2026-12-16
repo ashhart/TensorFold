@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server/compact: saturate the prompt plus reply sum in over().
+
 - tool-paths: let a workspace at the filesystem root resolve its paths.
 
 - phone: refuse model taps on Login and Sign-in buttons.
