@@ -84,8 +84,9 @@ def validate(body: object) -> dict:
         if not isinstance(msgs, list) or len(msgs) > MAX_MESSAGES:
             raise ValueError(f"messages must be a list of at most {MAX_MESSAGES}")
         for i, m in enumerate(msgs):
+            # export and replay read every message's text: one without it would fail them later, not here
             if not isinstance(m, dict) or m.get("role") not in ("user", "assistant", "system", "tool") or \
-                    not isinstance(m.get("content", ""), str):
+                    not isinstance(m.get("content"), str):
                 raise ValueError(f"message {i + 1} needs a role (user, assistant, system, tool) and text content")
         out["messages"] = msgs
     if "title" in body:
@@ -311,11 +312,11 @@ def markdown(doc: dict) -> str:
              f"Exported from TensorFold Web on {time.strftime('%d %B %Y, %H:%M')}; started {started}.", ""]
     for m in doc.get("messages", []):
         if m["role"] == "user":
-            lines += ["## You", "", m["content"], ""]
+            lines += ["## You", "", m.get("content") or "", ""]
         elif m["role"] == "system":
-            lines += ["## System", "", m["content"], ""]
+            lines += ["## System", "", m.get("content") or "", ""]
         elif m["role"] == "tool":
-            lines += [f"## Tool result: {m.get('name') or 'a tool'}", "", "```json", m["content"], "```", ""]
+            lines += [f"## Tool result: {m.get('name') or 'a tool'}", "", "```json", m.get("content") or "", "```", ""]
         else:
             st = m.get("stats") or {}
             facts = [m.get("model") or "the model"]
