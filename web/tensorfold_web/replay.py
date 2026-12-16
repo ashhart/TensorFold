@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import statistics
 import threading
 import time
@@ -188,6 +189,16 @@ class Replays:
                                                  "replay_status": self.current["status"]}}, rev=rev)
 
 
+def _rate(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
 def _measured(stats: dict) -> dict:
     """A reply's figures, its token count and speed dropped when they were stream events counted by the page."""
 
@@ -239,20 +250,25 @@ def compare_replies(a: dict, b: dict) -> dict:
             continue
         # a reply kept before tokens were told from stream events ("counted") has no token figure to compare
         sa, sb = (_measured(m.get("stats") or {}) for m in (ma, mb))
-        ta, tb = sa.get("tps"), sb.get("tps")
+        ta, tb = _rate(sa.get("tps")), _rate(sb.get("tps"))
         complete = all(m.get("outcome", "done") in ("done", "length") for m in (ma, mb))
         text, rank = q
+        change = (tb / ta - 1) if complete and ta is not None and tb is not None else None
+        if change is not None and not math.isfinite(change):
+            change = None
         rows.append({"question": (text if rank == 0 else f"{text} ({rank + 1})")[:200], "a": {"text": ma.get("content", ""), "tps": ta, "ttft": sa.get("ttft"),
                                                 "tokens": sa.get("tokens"), "sha": sa.get("sha"), "outcome": ma.get("outcome")},
                      "b": {"text": mb.get("content", ""), "tps": tb, "ttft": sb.get("ttft"), "tokens": sb.get("tokens"),
                            "sha": sb.get("sha"), "outcome": mb.get("outcome")},
                      "same_text": bool(ma.get("content")) and ma.get("content") == mb.get("content"),
                      "same_tokens": _same_tokens(ma, mb, (off_a, off_b)),
-                     "change": (tb / ta - 1) if complete and ta and tb else None})
+                     "change": change})
     changes = [r["change"] for r in rows if r["change"] is not None]
     up, down = sum(1 for c in changes if c > 0), sum(1 for c in changes if c < 0)
     p = compare.binomial_two_sided(up, up + down)
     med = statistics.median(changes) if changes else None
+    if med is not None and not math.isfinite(med):
+        med = statistics.median([change / 2 for change in changes]) * 2
     return {"a": {"id": a["id"], "title": a["title"], "settings": a.get("settings")},
             "b": {"id": b["id"], "title": b["title"], "settings": b.get("settings")}, "turns": rows,
             "speed": {"median_change": med, "b_faster": up, "b_slower": down, "p": p,
