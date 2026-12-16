@@ -26,8 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - incidents: delete incidents on the host, not only in the list (#8767)
 
-- remote control: keep Google-local chats out of the doctor count (#8778)
-
 - app: a match in a partly scanned message no longer fails as changed (#8756)
 
 - app: a dropped plan step is not counted as open or unfinished work (#8755)
