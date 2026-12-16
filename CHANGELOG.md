@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the room prompt (#8803)
+
 - app: wait for IME composition in the automation builder (#8800)
 
 - fix(vulkan_tf): guard WeightArena slab, external view, and cache byte overflows (#8796)
