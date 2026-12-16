@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(web): reset preemption findings when counters decrease
+
 
 
 - vulkan_tf: name Inkling 2 tool results after the nearest
