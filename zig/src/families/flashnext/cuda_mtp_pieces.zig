@@ -35,6 +35,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const t = r.o.tri;
                     const hh = r.o.h;
                     const m = r.m;
+                    pp.rows = m;
                     pp.pending = null;
                     // the embedding branch: the token's row (stream 0 of the four copies), normed, fc_embedding
                     if (ee.table.dense) {
@@ -158,7 +159,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const e = run.o.e;
             const s = run.p.s;
             if (!window_graph.enabled()) return run.run();
-            const key: window_graph.HeadManyKey = .init(run.group.ds, run.group.nexts, run.group.rows, run.total, run.group.scores, s, score_rows);
+            const attn = if (@hasField(@TypeOf(run.p.*), "lanes_attn")) run.p.lanes_attn else false;
+            const key: window_graph.HeadManyKey = .initWithAttn(run.group.ds, run.group.nexts, run.group.rows, run.total, run.group.scores, s, score_rows, attn);
             try e.graphs.head_many.run(e.gpa, e.stream.*, key, run);
         }
     };
