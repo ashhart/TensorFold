@@ -551,9 +551,9 @@ The reply has `model`, `answers` keyed by question id, and `usage` with `input_t
 With `"raw": true` the reply also has `raw`: per question id, its `type`, `options` in encoding order and `probs`, the
 unrounded probabilities in the same order.
 
-A request holds at most 64 questions, 256 options in one question and 1,024 options in all. The record is at most
-16,384 tokens (or the engine's context, if smaller): a longer state keeps its first tokens, and a schema that needs
-more than that before the state returns 400. The route answers:
+A request holds at most 64 questions, 256 options in one question and 1,024 options in all. The route accepts up to
+16,384 tokens, subject to the engine's context and readout limits. Clef-2 BF16 accepts up to 8,192 tokens on CUDA
+and Metal. A longer state keeps its first tokens. If the schema and media alone exceed the limit, the route returns 400.
 
 | Status | When |
 | --- | --- |
