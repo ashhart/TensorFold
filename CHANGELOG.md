@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tickets: file generated tickets only into a still active project (#9178)
+
+- bench_profile_exactness: reject duplicate gates and int/bool key collisions (#9176)
+
 - projects: refuse a disabled provider account as a project route (#9175)
 
 - email: bind a kept IMAP password to its server in updateSource (#9174)
