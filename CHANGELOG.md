@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: keep a Watch task running when only a notice is awaiting (#9703).
+
 - vulkan_tf: cache no next token after a sampled C API run (#9705).
 
 - mlx_tf: render DeepSeek system prompts as the model's own template does (#9704).
