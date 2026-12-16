@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed MLX engine TFQ converter cleanup on OOM during tensor collection.
+
 - Fixed MLX engine scratch buffer cleanup on allocation ownership append OOM.
 
 - Preserved newly typed desktop loop goal text when an earlier start request resolves.
