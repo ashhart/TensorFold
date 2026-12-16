@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a "Not approved" review pass no longer counts as an approval (#8813)
+
 
 
 
