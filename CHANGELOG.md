@@ -82,10 +82,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: write small energy costs as decimals in Bench reports (#8891)
 
-- web: refuse a saved chat message without text (#8890)
-
-- web: refuse a fleet address whose port is not a port (#8889)
-
 - app: keep skill review verdicts outside failed JSON candidates (#8919)
 
 
