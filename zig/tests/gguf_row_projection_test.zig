@@ -264,11 +264,27 @@ test "GGUF row projection: FP32 metadata witness, BF16-narrowed row_projection l
         .{ .kind = .q8_0, .bytes = &q8, .x = .{ 0xb77c, 0xb4a2, 0x315c } },
     };
     for (cases) |item| {
-        const raw = try a.alloc(u8, n * item.bytes.len);
+        const block = item.kind.block();
+        try std.testing.expectEqual(block.bytes, item.bytes.len);
+        if (k % block.values != 0) return error.InvalidBlockShape;
+        const blocks_per_row = k / block.values;
+        const raw = try a.alloc(u8, n * blocks_per_row * item.bytes.len);
         defer a.free(raw);
-        for (0..n) |col| @memcpy(raw[col * item.bytes.len ..][0..item.bytes.len], item.bytes);
+        for (0..n) |col| for (0..blocks_per_row) |b| {
+            const at = (col * blocks_per_row + b) * item.bytes.len;
+            @memcpy(raw[at..][0..item.bytes.len], item.bytes);
+        };
         var rep = try gguf.affine.repack(a, item.kind, raw);
         defer rep.deinit();
+        const fmt = try gout.formatForKind(item.kind, k);
+        try std.testing.expectEqual(n * k, rep.shape.elements);
+        try std.testing.expectEqual(n * (k / fmt.group), rep.shape.groups);
+        try std.testing.expectEqual(n * k * fmt.bits / 32, rep.shape.words);
+        try std.testing.expectEqual(fmt.bits, rep.shape.format.bits);
+        try std.testing.expectEqual(fmt.group, rep.shape.format.group);
+        try std.testing.expectEqual(n * k * fmt.bits / 32, rep.words.len);
+        try std.testing.expectEqual(n * (k / fmt.group), rep.scales.len);
+        try std.testing.expectEqual(n * (k / fmt.group), rep.biases.len);
         const x = try a.alloc(u16, k);
         defer a.free(x);
         @memset(x, 0);
@@ -284,7 +300,6 @@ test "GGUF row projection: FP32 metadata witness, BF16-narrowed row_projection l
             sf[i] = toBf(rep.scales[i]);
             bf[i] = toBf(rep.biases[i]);
         }
-        const fmt = try gout.formatForKind(item.kind, k);
         const wbuf = try upload(device, std.mem.sliceAsBytes(rep.words));
         defer wbuf.deinit();
         const sbuf = try upload(device, std.mem.sliceAsBytes(rep.scales));
@@ -299,10 +314,6 @@ test "GGUF row projection: FP32 metadata witness, BF16-narrowed row_projection l
         defer ro.deinit();
         const gw = gout.Weights{ .w = wbuf, .scales = sbuf, .biases = bbuf, .n = n, .k = k, .group = fmt.group, .bits = fmt.bits };
         try dispatchGout(queue, &gp, gw, xbuf, 0, go, 0, 1, null);
-        const ref = try reference(raw, item.kind, k, x, 0, 0);
-        const allow = bound(k, ref[0], ref[1]);
-        const got_g: f64 = fromBf(go.slice(u16, n)[0]);
-        if (!(@abs(got_g - ref[0]) <= allow)) return error.WitnessOutOfBound;
         // Narrow BF16 metadata in the existing row projection: same words, scales and biases rounded to BF16.
         const sbf = try upload(device, std.mem.sliceAsBytes(sf));
         defer sbf.deinit();
@@ -310,10 +321,19 @@ test "GGUF row projection: FP32 metadata witness, BF16-narrowed row_projection l
         defer bbf.deinit();
         const rnw = row.Weights{ .w = wbuf, .scales = sbf, .biases = bbf, .n = n, .k = k, .group = fmt.group, .bits = fmt.bits };
         try dispatchRow(queue, &rp, rnw, xbuf, ro, 1);
-        const got_r: f64 = fromBf(ro.slice(u16, n)[0]);
-        if (!(@abs(got_r - ref[0]) > allow)) {
-            std.debug.print("{t} narrowed row {e} want {e} allow {e}\n", .{ item.kind, got_r, ref[0], allow });
-            return error.WitnessDidNotFail;
+        for (0..n) |col| {
+            const ref = try reference(raw, item.kind, k, x, 0, col);
+            const allow = bound(k, ref[0], ref[1]);
+            const got_g: f64 = fromBf(go.slice(u16, n)[col]);
+            if (!(@abs(got_g - ref[0]) <= allow)) {
+                std.debug.print("{t} fp32 col {d} got {e} want {e} allow {e}\n", .{ item.kind, col, got_g, ref[0], allow });
+                return error.WitnessOutOfBound;
+            }
+            const got_r: f64 = fromBf(ro.slice(u16, n)[col]);
+            if (!(@abs(got_r - ref[0]) > allow)) {
+                std.debug.print("{t} narrowed row col {d} got {e} want {e} allow {e}\n", .{ item.kind, col, got_r, ref[0], allow });
+                return error.WitnessDidNotFail;
+            }
         }
     }
 }
