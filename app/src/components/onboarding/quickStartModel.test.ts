@@ -367,7 +367,7 @@ const { Onboarding } = load('src/components/Onboarding.tsx', {
   './settings/shared': { CLOUD_PROVIDER_PRESETS: [], LOCAL_RUNTIME_PRESETS: [], newProviderId: () => 'p', providerPresetNeedsApiKey: () => true },
   './onboarding-model': { ...onboardingModel, readOnboardingDraft: () => ({ mode: 'full', step: 'connect' }), saveOnboardingDraft() {} },
   './models/EngineChoice': { EngineChoice: () => null }, './onboarding/Field': { Field: () => null },
-  './onboarding/QuickStartCard': { QuickStartCard: RealCardForParent }, './BrandMark': { BrandMark: () => null },
+  './onboarding/QuickStartCard': { QuickStartCard: RealCardForParent }, './onboarding/AgentConnectCard': { AgentConnectCard: () => null }, '../lib/engine-workspace': { engineBaseUrl: () => null }, './BrandMark': { BrandMark: () => null },
   '../lib/engine': { ENGINE_PROVIDER_ID: 'tensorfold', formatBytes: () => '16.0 GB', useEngine: () => ({ snapshot: installedEngine }) },
   '../lib/full-workspace-layout': { savedFullWorkspaceLayout: () => 'chat', fullLayoutPreferenceReadable: () => true },
   '../lib/onboarding-landing': { finishOnboardingLanding: async (input: any) => { await input.persist(input.mode, true); await input.newChat() } },
