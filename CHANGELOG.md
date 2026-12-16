@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: answer a Myelin Hive body it cannot read with a refusal (#9009)
+
 - web: keep the digest of each load-sweep reply for Compare (#9008)
 
 - tools/bulk_store: treat null error field in HTTP 200 body as success (#9014)
