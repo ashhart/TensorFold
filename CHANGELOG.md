@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: apply the read policy to SSH workspace listings and stats.
+
 
 
 
