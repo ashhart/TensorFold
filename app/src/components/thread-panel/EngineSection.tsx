@@ -61,7 +61,7 @@ export function EngineSection({ thread }: { thread: Thread }) {
       </div>
       <div className="flex gap-2">
         {option('native', tx("Native loop"), tx("TensorFold tools, approvals, guards"), true)}
-        {option('omp', tx("OMP agent"), omp === null ? tx("checking…") : omp.available ? tx("omp runs the loop; TensorFold gates writes") : tx("omp CLI not installed"), omp?.available === true)}
+        {option('omp', tx("OMP agent"), omp === null ? tx("checking…") : omp.available ? tx("omp runs the loop; TensorFold gates writes") : tx("omp CLI not installed"), omp?.available === true && !thread.bot)}
       </div>
       {error ? <div className="text-[12px] text-danger">{<OriginalDiagnostic>{error}</OriginalDiagnostic>}</div> : null}
     </div>

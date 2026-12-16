@@ -1,10 +1,12 @@
 """Read advertised capabilities without assigning measurement grades."""
 import json
+import math
 import re
 from pathlib import Path
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_FACTS = 4096
+_MAX_JSON_DEPTH = 128
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}\Z")
 CHIP = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+() -]{0,127}\Z")
 
@@ -32,8 +34,39 @@ def _invalid_number(value):
     raise CapabilitiesError("capabilities input contains an invalid JSON number")
 
 
+def _finite_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise CapabilitiesError("capabilities input contains an invalid JSON number")
+    return value
+
+
+def _check_json_depth(text, limit=_MAX_JSON_DEPTH):
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > limit:
+                raise CapabilitiesError("capabilities input exceeds JSON nesting limit")
+        elif ch in "]}":
+            if depth > 0:
+                depth -= 1
+
+
 def _chip(value):
-    if not isinstance(value, str) or not CHIP.fullmatch(value):
+    if not isinstance(value, str) or value != value.strip() or not CHIP.fullmatch(value):
         raise CapabilitiesError("capabilities input contains an invalid chip label")
     return value
 
@@ -65,7 +98,12 @@ def _legacy(families):
     for family in _list(families, 256):
         if not isinstance(family, dict):
             raise CapabilitiesError("capabilities input contains an invalid family")
-        name = _token(family.get("family") or family.get("name"))
+        if "family" in family:
+            name = _token(family["family"])
+            if "name" in family and _token(family["name"]) != name:
+                raise CapabilitiesError("capabilities input has conflicting family and name")
+        else:
+            name = _token(family.get("name"))
         backend = _token(family["backend"]) if "backend" in family else None
         for cap in _list(family.get("capabilities", []), 64):
             if not isinstance(cap, dict):
@@ -79,12 +117,19 @@ def read_facts(path):
     try:
         with Path(path).open("rb") as stream:
             raw = stream.read(MAX_BYTES + 1)
-    except OSError:
+    except (OSError, TypeError):
         raise CapabilitiesError("capabilities input could not be read") from None
     if len(raw) > MAX_BYTES:
         raise CapabilitiesError("capabilities input exceeds the 4 MiB limit")
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_number)
+        text = raw.decode("utf-8")
+        _check_json_depth(text)
+        data = json.loads(
+            text,
+            object_pairs_hook=_object,
+            parse_constant=_invalid_number,
+            parse_float=_finite_float,
+        )
     except CapabilitiesError:
         raise
     except (ValueError, RecursionError):

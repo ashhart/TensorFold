@@ -43,6 +43,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const schedule_run = b.addRunArtifact(b.addTest(.{ .root_module = tfp6_schedule, .filters = &.{"Qwen4 TFP6 scheduling:"} }));
     schedule_run.has_side_effects = true;
     b.step("test-qwen4-tfp6-schedule-host", "Exact TFP6 padded-grid scheduling through the real production emitter").dependOn(&schedule_run.step);
+    const inframe = b.step("test-qwen4-inframe-mtp-host", "Barrier-free HC encoder twins and the in-frame MTP interleave without a GPU");
+    const inframe_unit = module(b, b.graph.host, .ReleaseSafe, core);
+    inframe_unit.root_source_file = b.path("zig/qwen4_inframe_mtp_host.zig");
+    inframe.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = inframe_unit })).step);
     const q8_move = b.createModule(.{ .root_source_file = b.path("zig/qwen4_enable_q8_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = family.import_table.get("hybrid_graph").? }, .{ .name = "hybrid_ngram", .module = family.import_table.get("hybrid_ngram").? }, .{ .name = "qwen27_dflash", .module = family.import_table.get("qwen27_dflash").? } } });
     const q8_run = b.addRunArtifact(b.addTest(.{ .root_module = q8_move, .filters = &.{"Qwen4 Q8 move:"} }));
     q8_run.has_side_effects = true;
@@ -102,6 +106,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     refusal.link_objects.appendSlice(b.allocator, m.link_objects.items) catch @panic("out of memory");
     refusal.include_dirs.appendSlice(b.allocator, m.include_dirs.items) catch @panic("out of memory");
     const refusal_run = b.addRunArtifact(b.addTest(.{ .root_module = refusal, .filters = &.{"Qwen4 unpriced MTP startup:"}, .test_runner = .{ .path = b.path("zig/lane_start_runner.zig"), .mode = .simple } }));
+    b.step("test-qwen4-metal-admission-host", "Qwen4 Metal 3 kernels under TF_METAL4, MTP lane budgets, TFQ admission on 64 GiB").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 Metal 4 kernels:", "Qwen4 MTP budget:", "Qwen4 TFQ admission:" } })).step);
     const mtp_startup = b.step("test-qwen4-mtp-startup-host", "Default MTP startup and unpriced explicit shared-depth refusal");
     mtp_startup.dependOn(&refusal_run.step);
     mtp_startup.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native host: a pack's MTP head"} })).step);
@@ -149,6 +154,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const readahead = b.step("test-qwen4-ple-readahead-host", "Mapped PLE page advice, unchanged staged rows and row lookup bounds without a GPU");
     readahead.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4.zig"), b.path("zig/src/core/mapped_rows.zig"), b.path("zig/src/core/safetensors.zig"), b.path("zig/src/families/qwen4/cuda_gpu.zig"), b.path("zig/src/families/qwen4/device_weights.zig"), b.path("zig/src/families/qwen4/device_weights_test.zig"), b.path("zig/src/families/qwen4/gpu_ops.zig"), b.path("zig/src/families/qwen4/metal_gpu.zig"), b.path("zig/src/families/qwen4/ple_rows.zig"), b.path("zig/src/families/qwen4/ple_rows_test.zig"), b.path("zig/src/families/qwen4/qwen4.zig"), b.path("zig/src/native/qwen4_cuda.zig"), b.path("zig/src/native/qwen4_metal.zig"), b.path("zig/src/platform/environment.zig"), b.path("zig/src/platform/environment_valid_cases.zig") }, .check = true }).step);
     readahead.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 PLE read-ahead:", "Qwen4 placement: rowBytes" } })).step);
+    const bound = b.step("test-qwen4-ple-host-bound-host", "TF_QWEN4_PLE_HOST_MIB: capped resident PLE table pages, unchanged staged rows, refusals by name");
+    bound.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4.zig"), b.path("zig/src/families/qwen4/cuda_gpu.zig"), b.path("zig/src/families/qwen4/gpu_ops.zig"), b.path("zig/src/families/qwen4/ple_bound.zig"), b.path("zig/src/families/qwen4/ple_bound_test.zig"), b.path("zig/src/families/qwen4/qwen4.zig"), b.path("zig/src/native/qwen4_cuda.zig"), b.path("zig/src/platform/environment_qwen4_ple_host.zig") }, .check = true }).step);
+    bound.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 PLE host bound:"} })).step);
     const invariant = b.step("test-qwen4-prefill-invariant-host", "Chunk-invariant prompt kernels: actual DeltaNet and QSA bodies at every cut, tiers");
     invariant.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 prefill invariant:"} })).step);
     invariant.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4_gdn_fast_host.zig"), b.path("zig/src/families/qwen4/prefill_invariant.zig"), b.path("zig/tests/qwen4/gdn_fast_cut_test.zig"), b.path("zig/tests/qwen4/qsa_attn_cut_test.zig") }, .check = true }).step);

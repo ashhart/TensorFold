@@ -20,6 +20,10 @@ pub const Params = struct {
     skip_match: u32 = 0,
     /// copied tokens a skip also needs: min(asked, skip_span)
     skip_span: u32 = 6,
+    /// initial cooldown rounds after a rejected skip-chain verify (0: backoff disabled)
+    skip_backoff_initial: u32 = 0,
+    /// maximum cooldown rounds after repeated rejected skip-chain verifies (0: default 32 when enabled)
+    skip_backoff_max: u32 = 0,
 };
 
 /// The history's continuation [end, end + count) after an earlier match of `len` tokens ending at `end`.
@@ -37,6 +41,8 @@ pub const CopyIndex = struct {
     /// one end a distinct anchor, the newest; open addressing on the anchor's exact tokens
     heads: []u32,
     len: u32 = 0,
+    skip_cooldown: u32 = 0,
+    skip_wait: u32 = 0,
 
     pub fn init(gpa: std.mem.Allocator, params: Params) Error!CopyIndex {
         try check(params);
@@ -107,11 +113,31 @@ pub const CopyIndex = struct {
     /// Whether `m` can carry a round of `asked` tokens alone: a long verbatim match, enough copied, no one-token loop.
     pub fn skips(c: *const CopyIndex, m: Match, asked: u32) bool {
         const p = c.params;
-        if (!p.enabled or p.skip_match == 0 or m.len < p.skip_match or asked == 0) return false;
+        if (!p.enabled or p.skip_match == 0 or c.skip_cooldown > 0 or m.len < p.skip_match or asked == 0) return false;
         const last = c.tokens[c.len - 1];
         if (allOf(c.tokens[c.len - p.skip_match .. c.len], last)) return false;
         if (m.count < @min(asked, p.skip_span)) return false;
         return !allOf(c.copy(m), last);
+    }
+
+    /// Record a skip-chain verify outcome: zero accepted backs off exponentially; >=1 resets.
+    pub fn observeSkipVerify(c: *CopyIndex, accepted: u32) void {
+        const initial = c.params.skip_backoff_initial;
+        if (initial == 0) return;
+        if (accepted > 0) {
+            c.skip_cooldown = 0;
+            c.skip_wait = 0;
+            return;
+        }
+        const cap = if (c.params.skip_backoff_max > 0) c.params.skip_backoff_max else @max(initial, 32);
+        const next = if (c.skip_wait == 0) initial else @min(c.skip_wait *| 2, cap);
+        c.skip_wait = next;
+        c.skip_cooldown = next;
+    }
+
+    /// Advance one non-skip decode round, ticking down any active skip-chain cooldown.
+    pub fn observeRound(c: *CopyIndex) void {
+        c.skip_cooldown -|= 1;
     }
 
     /// Tokens before ends e and len that agree, up to max_match and never before the history's start.
@@ -149,4 +175,6 @@ fn check(p: Params) Error!void {
     if (p.anchor < 2 or p.anchor > 16 or p.min_match < p.anchor or p.max_match < p.min_match) return error.BadParams;
     if (p.chain == 0 or p.capacity == 0 or p.capacity > max_capacity) return error.BadParams;
     if (p.skip_match != 0 and p.skip_match < p.min_match) return error.BadParams;
+    if (p.skip_backoff_initial == 0 and p.skip_backoff_max != 0) return error.BadParams;
+    if (p.skip_backoff_max != 0 and p.skip_backoff_max < p.skip_backoff_initial) return error.BadParams;
 }

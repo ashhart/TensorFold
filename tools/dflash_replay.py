@@ -186,13 +186,8 @@ def replay_recorded_order(row):
         for index in range(1, len(open_nodes)):
             if open_nodes[index][:4] < open_nodes[best][:4]:
                 best = index
-        _, _, _, _, selected = open_nodes.pop(best)
+        cost, _, _, _, selected = open_nodes.pop(best)
         parent = selected
-        cost = 0.0
-        ancestor = selected
-        while ancestor >= 0:
-            cost -= f64(row["own"][ancestor])
-            ancestor = row["parents"][ancestor]
         order.append(selected)
     return order == list(range(count))
 

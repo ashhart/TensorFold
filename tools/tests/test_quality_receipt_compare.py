@@ -279,6 +279,56 @@ class Compare(unittest.TestCase):
                 with self.assertRaises(QualityError):
                     compare(ref, opt)
 
+    def test_oversized_int_logprob_unhashable_text_bool_lp_and_bad_shapes_raise_quality_error(self):
+        cases = {
+            "oversized_int_logprob": lambda r, o: o["items"]["code-1"]["prompt_rows"][0]["top"].append([99, -(10**400)]),
+            "unhashable_decode_text": lambda r, o: o["items"]["code-1"]["decode_rows"][1].update(text=["b"]),
+            "bool_lp_zero": lambda r, o: (
+                o["items"]["code-1"]["prompt_rows"][0].update(lp=False, top=[[7, 0]]),
+                o["items"]["code-1"]["prompt_rows"][0].pop("fill", None),
+            ),
+            "bool_top_k_coercion": lambda r, o: (r.update(top_k=True), o.update(top_k=1)),
+            "null_top_k": lambda r, o: (r.update(top_k=None), o.update(top_k=None)),
+            "non_dict_items": lambda r, o: o.update(items=[]),
+            "non_list_prompt_rows": lambda r, o: o["items"]["code-1"].update(prompt_rows=42),
+            "bool_free_ids": lambda r, o: (
+                r["items"]["needle-64"].update(free_ids=[True, 22], forced_sha256=digest([True, 22])),
+                o["items"]["needle-64"].update(free_ids=[True, 22], forced_sha256=digest([True, 22])),
+            ),
+            "non_str_free_text": lambda r, o: o["items"]["needle-64"].update(free_text=123),
+        }
+        for name, spoil in cases.items():
+            with self.subTest(case=name):
+                ref, opt = arms()
+                spoil(ref, opt)
+                with self.assertRaises(QualityError):
+                    if name == "non_dict_items":
+                        qr_receipt.compare(ref, opt, PACK, SHA, GATES)
+                    else:
+                        compare(ref, opt)
+
+    def test_invalid_threshold_types_booleans_nans_and_huge_ints_raise_quality_error(self):
+        bad_limits = [
+            {"min_coverage": True},
+            {"min_coverage": "0.5"},
+            {"min_coverage": 10**400},
+            {"tool_max_margin": True},
+            {"tool_max_margin": "1.0"},
+            {"tool_max_margin": 10**400},
+            {"max_kl_mean": float("nan")},
+            {"max_kl_mean": -0.1},
+            {"max_kl_mean": True},
+            {"max_kl_p99": 10**400},
+            {"min_top1": True},
+            {"min_top1": 1.5},
+            {"max_tool_flips": "0"},
+            {"max_recall_losses": -1},
+        ]
+        for limits in bad_limits:
+            with self.subTest(limits=limits):
+                with self.assertRaises(QualityError):
+                    compare(*arms(), limits)
+
 
 if __name__ == "__main__":
     unittest.main()

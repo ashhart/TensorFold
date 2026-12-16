@@ -42,15 +42,27 @@ class Steps(list):
         self.runtime = runtime or {}
 
 
+def _probability(value: object) -> float:
+    valid = False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            valid = math.isfinite(value) and value <= 0
+        except OverflowError:
+            pass
+    if not valid:
+        raise RuntimeError("the engine gave an invalid log-probability")
+    return math.exp(value)
+
+
 def _steps(body: dict) -> list[Step]:
     content = ((body.get("choices") or [{}])[0].get("logprobs") or {}).get("content") or []
     out = []
     for c in content:
         tok = bytes(c.get("bytes") or c.get("token", "").encode())
-        top = {bytes(t.get("bytes") or t.get("token", "").encode()): math.exp(t["logprob"])
+        top = {bytes(t.get("bytes") or t.get("token", "").encode()): _probability(t["logprob"])
                for t in c.get("top_logprobs") or [] if t.get("logprob") is not None}
         if tok not in top and c.get("logprob") is not None:
-            top[tok] = math.exp(c["logprob"])
+            top[tok] = _probability(c["logprob"])
         out.append(Step(tok, top))
     return out
 
@@ -94,9 +106,9 @@ def _scored(body: dict) -> list[Step]:
         if not isinstance(row, dict) or not row:
             raise RuntimeError("the engine gave a position of the text without its log-probabilities")
         ident = next(iter(row))                           # the prompt token comes first
-        good = {str(k).encode(): v for k, v in row.items() if isinstance(v, dict) and isinstance(v.get("logprob"), int | float)}
+        good = {str(k).encode(): v for k, v in row.items() if isinstance(v, dict) and v.get("logprob") is not None}
         out.append(Step(str((row[ident] or {}).get("decoded_token") or "").encode(),
-                        {k: math.exp(v["logprob"]) for k, v in good.items()}, str(ident),
+                        {k: _probability(v["logprob"]) for k, v in good.items()}, str(ident),
                         {k: str(v.get("decoded_token") or "") for k, v in good.items()}))
     return out
 
@@ -218,7 +230,8 @@ def compare(client: httpx.Client, ref: Target, cand: Target, messages: list[dict
 
     if cancel is not None and cancel.is_set():
         raise InterruptedError
-    return pair(ask(client, ref, messages, max_tokens), ask(client, cand, messages, max_tokens))
+    return pair(ask(client, ref, messages, max_tokens, cancel=cancel),
+                ask(client, cand, messages, max_tokens, cancel=cancel))
 
 
 def summary(per_prompt: list[dict]) -> dict:

@@ -308,6 +308,7 @@ pub fn loadSwigluMoeLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const 
     if (getLayerOpt(ckpt, &nb, prefix, li, "mlp.gate.e_score_correction_bias") orelse
         getLayerOpt(ckpt, &nb, prefix, li, "feed_forward.expert_bias")) |bt|
     {
+        try requireLen(bt, n_exp);
         out.gate_bias = .{ .ref = try loadAsF32(arena, bt), .dtype = .f32 };
     }
 

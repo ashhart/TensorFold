@@ -85,7 +85,8 @@ export function parseSkillReview(text: string): SkillReviewVerdict {
   return {
     improve: true,
     body,
-    description: typeof obj.description === 'string' ? obj.description.trim() : undefined,
+    // The prompt marks description optional, so an empty one keeps the skill's description instead of wiping it.
+    description: typeof obj.description === 'string' ? obj.description.trim() || undefined : undefined,
     rationale: typeof obj.rationale === 'string' ? obj.rationale.trim() : undefined,
   }
 }

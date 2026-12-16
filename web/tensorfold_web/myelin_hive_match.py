@@ -42,6 +42,26 @@ def hardware_named(pckg: dict[str, Any]) -> bool:
     return normalize_chip(chip) != "unknown-chip" and bool(normalize_backend(backend))
 
 
+def _int(value: Any) -> int | None:
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Two sizes that both read as whole numbers and are equal; a null or text size matches nothing."""
+    x = _int(a)
+    return x is not None and x == _int(b)
+
+
+def _rows(status: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    rows = status.get(key)
+    return [r for r in rows if isinstance(r, dict) and _int(r.get("id")) is not None] if isinstance(rows, list) else []
+
+
 def target_matches_live(pckg: dict[str, Any], status: dict[str, Any]) -> tuple[str, int] | None:
     """Matches a genome's chip, backend and exact tensor signature against the live running model."""
     live_raw = status.get("chip")
@@ -62,24 +82,26 @@ def target_matches_live(pckg: dict[str, Any], status: dict[str, Any]) -> tuple[s
     if not pckg_backend or not live_backend or pckg_backend != live_backend:
         return None
     tgt = pckg.get("target") or {}
+    if not isinstance(tgt, dict):
+        return None
     kind = tgt.get("kind")
     if kind == "open":
-        for o in status.get("open_kernels") or []:
+        for o in _rows(status, "open_kernels"):
             if (
                 o.get("kind") == tgt.get("role")
-                and int(o.get("k", 0)) == int(tgt.get("k", 0))
-                and int(o.get("n", 0)) == int(tgt.get("n", 0))
+                and _same(o.get("k", 0), tgt.get("k", 0))
+                and _same(o.get("n", 0), tgt.get("n", 0))
                 and bool(o.get("xs", True)) == bool(tgt.get("xs", True))
             ):
                 return ("open", int(o["id"]))
         return None
     if kind == "matmul":
-        for s in status.get("shapes") or []:
+        for s in _rows(status, "shapes"):
             if (
-                int(s.get("n", 0)) == int(tgt.get("n", 0))
-                and int(s.get("k", 0)) == int(tgt.get("k", 0))
-                and int(s.get("bits", 0)) == int(tgt.get("bits", 0))
-                and int(s.get("group", 0)) == int(tgt.get("group", 0))
+                _same(s.get("n", 0), tgt.get("n", 0))
+                and _same(s.get("k", 0), tgt.get("k", 0))
+                and _same(s.get("bits", 0), tgt.get("bits", 0))
+                and _same(s.get("group", 0), tgt.get("group", 0))
                 and str(s.get("phase", "")) == str(tgt.get("phase", ""))
                 and bool(s.get("external_sums", False)) == bool(tgt.get("external_sums", False))
             ):

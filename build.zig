@@ -122,8 +122,10 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/nemotron_decode_host.zig").steps(b);
     @import("zig/build/draft_parity.zig").steps(b);
     @import("zig/build/gguf_host.zig").steps(b, test_step);
+    @import("zig/build/metal_idle_residency_hold_host.zig").steps(b, test_step);
     @import("zig/build/fitq.zig").steps(b, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
+    @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
     @import("zig/build/glm_ocr.zig").hostTests(b, test_step);
     @import("zig/build/dots_mocr.zig").hostTests(b, test_step);
     server_build.webHostTests(b, test_step);
@@ -357,6 +359,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/inkling2_xpu.zig").hostTests(b, test_step);
     @import("zig/build/inkling2_mini_base.zig").steps(b, test_step);
     @import("zig/build/cuda_vmm_sleep_host.zig").steps(b, test_step);
+    @import("zig/build/draft_metadata.zig").steps(b, test_step, draft_ids);
     if (target.result.os.tag == .linux or target.result.os.tag == .windows) {
         // the engine seam's tests (lane_host.zig and its siblings); macOS runs them from its own api module
         const lanes_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .debug, .link_libc = true });
@@ -386,6 +389,7 @@ pub fn build(b: *std.Build) void {
     const with_vulkan = b.option(bool, "vulkan", "Enable the opt-in Vulkan backend and its host/device targets") orelse false;
     @import("zig/build/vulkan_greedy_words.zig").tests(b, test_step);
     const vulkan_options = vulkan_build.options(b); // declared on every target, used only with -Dvulkan=true
+    vulkan_build.sourceTests(b, test_step);
     if (with_vulkan) {
         vulkan_build.steps(b, target, optimize, test_step, vulkan_options);
         @import("zig/build/vulkan_model.zig").steps(b, target, optimize, test_step, vulkan_options, build_options);

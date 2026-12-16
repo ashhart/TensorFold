@@ -1,6 +1,7 @@
 //! A prefill segment's attention: rope, the KV stores, the compressor, CSA2's core over the selected blocks.
 
 const calls = @import("block_calls.zig");
+const moe = @import("block_moe.zig");
 const prefill = @import("block_prefill.zig");
 const E = prefill.E;
 const Arg = calls.Arg;
@@ -154,6 +155,7 @@ pub fn encoderEnd(s: *Seg, L: u32) !void {
     const p = try s.compProj(L);
     const segs = s.multi orelse {
         try s.compress(L, p);
+        moe.awaitCoefs(e);
         return e.glue("ced_stash", &try stashArgs(e));
     };
     // blocks.compress_rows: the projection over every row, then each segment's compressor and stash (replay.encode)
@@ -161,6 +163,7 @@ pub fn encoderEnd(s: *Seg, L: u32) !void {
     for (segs, 0..) |sp, j| {
         try s.enter(sp, j);
         try s.compress(L, try rowsOf(e, p, .f32, e.row0, e.n, p.t.stride[0]));
+        moe.awaitCoefs(e);
         try e.glue("ced_stash", &try stashArgs(e));
     }
     try s.leave(total);

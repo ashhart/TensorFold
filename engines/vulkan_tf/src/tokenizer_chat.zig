@@ -114,10 +114,17 @@ pub const Methods = struct {
             },
             .deepseek => {
                 try out.appendSlice(a, "<\xEF\xBD\x9Cbegin\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>");
+                // The template puts every system message right after BOS, "\n\n" between them and nothing after
+                var systems: usize = 0;
+                for (msgs) |msg| {
+                    if (!std.mem.eql(u8, msg.role, "system")) continue;
+                    if (systems > 0) try out.appendSlice(a, "\n\n");
+                    systems += 1;
+                    try out.appendSlice(a, msg.content);
+                }
                 for (msgs) |msg| {
                     if (std.mem.eql(u8, msg.role, "system")) {
-                        try out.appendSlice(a, msg.content);
-                        try out.appendSlice(a, "\n\n");
+                        continue;
                     } else if (std.mem.eql(u8, msg.role, "user")) {
                         try out.appendSlice(a, "<\xEF\xBD\x9CUser\xEF\xBD\x9C>");
                         try out.appendSlice(a, msg.content);

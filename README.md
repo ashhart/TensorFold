@@ -17,89 +17,73 @@ Building with a coding agent? Have it load the [contributor skill](docs/recipes/
 
 ## Quick start
 
-Each platform block is one invocation. It installs TensorFold, chooses a catalog model that fits the machine, downloads its
-pinned checkpoint after confirmation, serves it and sends one test prompt. Model weights have their own licenses.
-`--check` prints one reply and stops the server. To serve until Ctrl-C instead, use the same block without `--check` and set a
-nonempty `TENSORFOLD_API_KEY`; send that value as the bearer credential.
+Go from zero to a running local model wired into your coding agent in two steps.
 
-### Mac with Apple Silicon
+### 1. Install TensorFold
+
+**macOS (Apple Silicon — Homebrew):**
 
 ```sh
-brew install ashhart/tensorfold/tensorfold && tensorfold start --check
+brew install ashhart/tensorfold/tensorfold
 ```
 
-### Linux with an NVIDIA GPU
-
-Needs glibc 2.28 or newer and NVIDIA driver R580 or newer (CUDA 13.0). The [run guide](docs/run-guide.md#platform-setup)
-lists the archive's requirements.
+**macOS & Linux (`curl` verified v1.4.4 release archive + `PATH` setup):**
 
 ```sh
 sh -c 'set -e
 V=1.4.4
-case "$(uname -m)" in
-  aarch64|arm64) PLATFORM=linux-aarch64 ;;
-  x86_64) PLATFORM=linux-x86_64 ;;
-  *) echo "No release archive for this CPU" >&2; exit 1 ;;
-esac
-curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$PLATFORM.tar.gz"
-curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$PLATFORM.tar.gz.sha256"
-sha256sum -c "tensorfold-$V-$PLATFORM.tar.gz.sha256"
-tar -xzf "tensorfold-$V-$PLATFORM.tar.gz"
-"$PWD/tensorfold-$V-$PLATFORM/bin/tensorfold-native" start --check'
+OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m); case "$OS:$ARCH" in darwin:arm64) P=macos-arm64;; linux:aarch64|linux:arm64) P=linux-aarch64;; linux:x86_64) P=linux-x86_64;; *) echo "Unsupported platform" >&2; exit 1;; esac; U="https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$P.tar.gz"; curl -fLO "$U" && curl -fLO "$U.sha256" && (sha256sum -c "tensorfold-$V-$P.tar.gz.sha256" || shasum -a 256 -c "tensorfold-$V-$P.tar.gz.sha256") && tar -xzf "tensorfold-$V-$P.tar.gz" && mkdir -p "$HOME/.local/bin" && ln -sf "$PWD/tensorfold-$V-$P/bin/tensorfold-native" "$HOME/.local/bin/tensorfold"'
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-### Linux with an AMD GPU (ROCm / HIP)
+Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` or `~/.bashrc` so future shells find `tensorfold` automatically.
 
-Build from source on Linux x86_64 with ROCm/HIP installed (`hipcc`, `libamdhip64.so`, user in `render` and `video`
-groups) and Zig 0.17.0. Pick the exact `-Dgpu` target reported by `rocminfo` (for example `gfx1201` for Radeon AI PRO
-R9700, `gfx1151` for Strix Halo, `gfx1100` for RX 7900). See [Linux and AMD (ROCm / HIP)](RUNBOOK.md#linux-and-amd-rocm--hip)
-for Ubuntu 24.04/26.04 prerequisites, `ldconfig`/`TENSORFOLD_HIP`, and multi-GPU selection (`HIP_VISIBLE_DEVICES`):
+**Windows (PowerShell) & Linux AMD (ROCm / HIP):** see [Quick Start: Windows PowerShell](docs/quickstart.md#windows-powershell) ([Windows guide](docs/WINDOWS.md)) and [Quick Start: AMD ROCm / HIP](docs/quickstart.md#linux-with-an-amd-gpu-rocm--hip) ([ROCm / HIP runbook](RUNBOOK.md#linux-and-amd-rocm--hip)). Linux NVIDIA archives require glibc 2.28+ and NVIDIA driver R580+ (CUDA 13.0; see [platform setup](docs/run-guide.md#platform-setup)). Release packaging definitions, Homebrew formula templates, and archive verifiers live in [packaging/](packaging/README.md).
+
+### 2. Start a persistent local model and connect your coding agent
+
+**Terminal 1** — verify once (`--check` picks a catalog model that fits this machine, downloads its pinned checkpoint
+after confirmation, prints one reply, and stops), then keep serving until Ctrl-C with a nonempty `TENSORFOLD_API_KEY`:
 
 ```sh
-zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/bin/hipcc
-./zig-out/native-hip/bin/tensorfold-native serve /path/to/model --name local-model --host 127.0.0.1 --port 8080
+export TENSORFOLD_API_KEY="local-dev-key"
+tensorfold start --check && tensorfold start
 ```
 
-### Windows with an NVIDIA GPU
-
-From the x64 Native Tools Command Prompt with Zig 0.17.0 and CUDA 13.0 installed, pick `-Dsm` for the GPU as the
-[Windows guide](docs/WINDOWS.md) explains, then run this one `cmd.exe` invocation:
-
-```bat
-zig build native install -Dsm=89 -Dstrip=true ^
-  -Dnvcc="%CUDA_PATH%\bin\nvcc.exe" && zig-out\native\bin\tensorfold-native.exe start --check
-```
-
-### Send a request
-
-With the persistent server running, replace `<served-name>` with its name from `/v1/models` and run this from a POSIX shell:
+**Terminal 2** — make `$HOME/.local/bin` available (for archive installs), export the same `TENSORFOLD_API_KEY`, wire your coding agent, then launch it:
 
 ```sh
-curl -fsS http://127.0.0.1:8080/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer $TENSORFOLD_API_KEY" \
-  -d '{"model":"<served-name>","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":128,"temperature":0}'
+export PATH="$HOME/.local/bin:$PATH"
+export TENSORFOLD_API_KEY="local-dev-key"
+tensorfold setup claude-code --apply
+claude
 ```
 
-The API also serves completions, Responses and Anthropic Messages. `/v1/models` lists the served name.
-
-To talk to a model in the terminal in one command, `tensorfold chat MODEL` starts the server itself, streams each
-reply and stops the server when the chat ends; `/help` lists the chat's commands, and `/bye` or Ctrl-D ends it:
+Model weights have their own licenses. `tensorfold setup` preserves existing settings, writes atomically with `0600`
+permissions, and wires both the local TensorFold endpoint and `tensorfold mcp` across all five top coding agents:
 
 ```sh
-tensorfold chat mlx-community/Qwen3.5-2B-MLX-4bit
+tensorfold setup --list                # list all supported coding agents
+tensorfold setup claude-code --apply   # Claude Code (Anthropic Messages + MCP)
+tensorfold setup codex --apply         # Codex (OpenAI Responses + MCP)
+tensorfold setup cursor --apply        # Cursor (MCP + Settings UI values)
+tensorfold setup opencode --apply      # OpenCode (OpenAI-compatible + MCP)
+tensorfold setup continue --apply      # Continue (OpenAI-compatible + MCP)
 ```
 
-With the server above still running, `tensorfold chat --url http://127.0.0.1:8080` chats with it instead, and
-`echo "Say hello." | tensorfold chat --url http://127.0.0.1:8080` prints one reply for a script.
-See [the chat command](docs/chat.md) for its flags and the serve flags it passes on.
+Use `--dry-run` to preview (secrets redacted), `--check` to verify wiring, `--no-mcp` to skip MCP changes, or
+`--uninstall` to cleanly restore or remove TensorFold-owned entries. See the [Quick Start guide](docs/quickstart.md)
+for curl requests, persistent serving details, and build-from-source options.
 
-`tensorfold mcp` lets an AI coding assistant such as Claude Code, Codex or Cursor describe this machine, list and
-download models, and start and stop local servers through Model Context Protocol tools. Add it to Claude Code with
-`claude mcp add tensorfold -- tensorfold mcp`. [The MCP guide](docs/mcp.md) covers the tools and other clients.
+### Chat, API, and MCP
+
+- **Terminal chat:** `tensorfold chat mlx-community/Qwen3.5-2B-MLX-4bit` starts a local server, streams replies, and stops on `/bye` or Ctrl-D; attach to a running server with `--url http://127.0.0.1:8080` ([chat guide](docs/chat.md)).
+- **OpenAI & Anthropic API:** serves `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`, and `/v1/models` ([curl example](docs/quickstart.md#send-a-request), [API reference](docs/api.md)).
+- **MCP tools:** `tensorfold mcp` lets Claude Code, Codex, or Cursor inspect hardware, pull models, and start/stop local servers — add directly to Claude Code with `claude mcp add tensorfold -- tensorfold mcp` ([MCP guide](docs/mcp.md)).
 
 ## Docs
 
+- [Quick start](docs/quickstart.md): macOS, Linux NVIDIA, Linux AMD ROCm / HIP, and Windows PowerShell setup, persistent serving, coding-agent wiring, curl requests, and terminal chat.
 - [Run guide](docs/run-guide.md): platform setup, requests, parallel requests, exact decoding, context compaction,
   Cortheon mode, every serve flag, the Mac app and TensorFold Starlight.
 - [Supported models](docs/supported-models.md): which checkpoints run on which machines, models on disk and model discovery.

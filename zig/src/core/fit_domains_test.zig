@@ -87,16 +87,21 @@ test "auto fit: A07 an unsupported architecture or unpriced family is named befo
 
 test "auto fit: A10 every omitted, auto and fixed flag reaches the planner and fixed values come back unchanged" {
     const roomy = [_]fit_domains.Domain{fit_domains.declared(.discrete, .card, 128 * GiB)};
+    const parallel_cases = [_]struct { []const u8, bool, fit_request.Provenance }{
+        .{ "auto", false, .omitted },  .{ "auto", true, .auto }, .{ "0", true, .auto },
+        .{ "unlimited", true, .auto }, .{ "3", true, .fixed },
+    };
     var cases: usize = 0;
-    for ([_]?i64{ null, 32768, 0 }) |context| for ([_]struct { []const u8, bool }{ .{ "auto", false }, .{ "auto", true }, .{ "3", true } }) |lanes| {
+    for ([_]?i64{ null, 32768, 0 }) |context| for (parallel_cases) |lanes| {
         for ([_]?f64{ null, 1 }) |cache| for ([_]?[]const u8{ null, "bf16", "fp8" }) |kv| {
             const flags: fit_request.Flags = .{ .context = context, .parallel = lanes[0], .parallel_named = lanes[1], .prompt_cache_gib = cache, .kv_cache = kv };
             const req = try fit_request.fromFlags(flags);
+            try std.testing.expectEqual(lanes[2], req.lanes.provenance);
             const r = decide(&roomy, req, limits, &resident);
             cases += 1;
             const named = fit_request.describe(r.request);
             try std.testing.expectEqual(if (context == null) fit_request.Provenance.omitted else fit_request.Provenance.fixed, named.context);
-            try std.testing.expectEqual(if (!lanes[1]) fit_request.Provenance.omitted else if (lanes[0][0] == 'a') fit_request.Provenance.auto else fit_request.Provenance.fixed, named.lanes);
+            try std.testing.expectEqual(lanes[2], named.lanes);
             try std.testing.expectEqual(if (cache == null) fit_request.Provenance.omitted else fit_request.Provenance.fixed, named.cache);
             if (kv != null and kv.?[1] == 'p') {
                 try std.testing.expectEqual(fit_receipt.Reason.usage, r.reason);
@@ -106,10 +111,10 @@ test "auto fit: A10 every omitted, auto and fixed flag reaches the planner and f
             try std.testing.expectEqual(fit_receipt.Reason.fits, r.reason);
             try std.testing.expectEqual(fit_request.Kv.bf16, r.request.precision.kv);
             try std.testing.expectEqual(@as(u32, if ((context orelse -1) == 32768) 32768 else 65536), r.context);
-            if (lanes[0][0] == '3') try std.testing.expectEqual(@as(u32, 3), r.streams) else try std.testing.expect(r.streams > 3);
+            if (lanes[2] == .fixed) try std.testing.expectEqual(@as(u32, 3), r.streams) else try std.testing.expect(r.streams > 3);
         };
     };
-    try std.testing.expectEqual(@as(usize, 54), cases);
+    try std.testing.expectEqual(@as(usize, 90), cases);
     var fp8 = limits;
     fp8.fp8_kv = true;
     try std.testing.expectEqual(fit_request.Kv.fp8, decide(&roomy, try fit_request.fromFlags(.{ .kv_cache = "fp8" }), fp8, &resident).request.precision.kv);
@@ -117,8 +122,8 @@ test "auto fit: A10 every omitted, auto and fixed flag reaches the planner and f
 
 test "auto fit: A10 malformed flags, a past-window context and Qwen27's zero context keep their named refusals" {
     try std.testing.expectError(error.BadContext, fit_request.fromFlags(.{ .context = -1 }));
-    try std.testing.expectError(error.BadParallel, fit_request.fromFlags(.{ .parallel = "0", .parallel_named = true }));
-    try std.testing.expectError(error.BadParallel, fit_request.fromFlags(.{ .parallel = "many", .parallel_named = true }));
+    for ([_][]const u8{ "", "abc", "-1", "many" }) |text|
+        try std.testing.expectError(error.BadParallel, fit_request.fromFlags(.{ .parallel = text, .parallel_named = true }));
     try std.testing.expectError(error.BadCache, fit_request.fromFlags(.{ .prompt_cache_gib = std.math.nan(f64) }));
     try std.testing.expectError(error.BadCache, fit_request.fromFlags(.{ .prompt_cache_gib = -1 }));
     try std.testing.expectError(error.BadPrecision, fit_request.fromFlags(.{ .kv_cache = "int4" }));

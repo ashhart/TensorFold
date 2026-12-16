@@ -3,7 +3,7 @@ const std = @import("std");
 
 pub const name = "TF_QWEN4_TFP6_PREFILL_ROWS";
 
-/// A TFP6 prompt pass's rows: 0 (the 16-row serving window), 32, 64 or 128 (Experts.load's limit).
+/// A TFQ prompt pass's rows: 0 (the 16-row serving window), 32, 64, 128 or 256 (Experts.load's limit).
 pub fn setting(raw: ?[]const u8) !usize {
     return @intCast(try @import("sys").environment.value(u32, name, raw, 0));
 }
@@ -20,20 +20,21 @@ pub fn candidates(wide: ?[]const usize, rows: usize) []const usize {
         32 => &.{ 32, 0 },
         64 => &.{ 64, 0 },
         128 => &.{ 128, 0 },
+        256 => &.{ 256, 0 },
         else => &.{0},
     };
 }
 
 const t = std.testing;
 
-test "plan: TFP6 prefill rows: unset and 0 keep the 16-row window; 32, 64 and 128 are the only other values" {
+test "plan: TFQ prefill rows: unset and 0 keep the 16-row window; 32, 64, 128 and 256 are the only other values" {
     try t.expectEqual(@as(usize, 0), try setting(null));
     try t.expectEqual(@as(usize, 0), try setting("0"));
-    for ([_]usize{ 32, 64, 128 }) |rows| {
+    for ([_]usize{ 32, 64, 128, 256 }) |rows| {
         var buf: [4]u8 = undefined;
         try t.expectEqual(rows, try setting(try std.fmt.bufPrint(&buf, "{d}", .{rows})));
     }
-    for ([_][]const u8{ "", " ", "16", "48", "256", "8192", "64 ", "x", "-1" }) |raw| try t.expectError(error.InvalidEnvironment, setting(raw));
+    for ([_][]const u8{ "", " ", "16", "48", "255", "257", "512", "8192", "64 ", "x", "-1" }) |raw| try t.expectError(error.InvalidEnvironment, setting(raw));
 }
 
 test "plan: TFP6 prefill rows: an open tries the asked rows then the serving window; unset tries only that window" {
@@ -41,6 +42,8 @@ test "plan: TFP6 prefill rows: an open tries the asked rows then the serving win
     try t.expectEqualSlices(usize, &.{ 32, 0 }, candidates(null, 32));
     try t.expectEqualSlices(usize, &.{ 64, 0 }, candidates(null, 64));
     try t.expectEqualSlices(usize, &.{ 128, 0 }, candidates(null, 128));
+    try t.expectEqualSlices(usize, &.{ 256, 0 }, candidates(null, 256));
+    try t.expectEqualSlices(usize, &.{0}, candidates(null, 512));
     const ladder = [_]usize{ 8192, 256, 0 };
     try t.expectEqualSlices(usize, &ladder, candidates(&ladder, 64)); // EXL3's ladder never takes the TFP6 rows
 }

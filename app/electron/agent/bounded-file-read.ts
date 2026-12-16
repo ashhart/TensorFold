@@ -74,7 +74,8 @@ class LineSelection {
           this.ended = true
           if (!this.selected.length) {
             this.longLine = true
-            this.selected.push(prefix + (this.current + piece).slice(0, Math.max(0, remaining)))
+            // Never end the cut inside a surrogate pair: a lone surrogate is not valid UTF-8 text.
+            this.selected.push(prefix + (this.current + piece).slice(0, Math.max(0, remaining)).replace(/[\uD800-\uDBFF]$/, ''))
           }
           return
         }

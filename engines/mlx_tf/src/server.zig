@@ -274,8 +274,16 @@ pub const ServerEngine = struct {
         }
 
         if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, path, "/health")) {
-            const txt = try std.fmt.allocPrint(self.a, "{{\"status\":\"ok\",\"engine\":\"tensorfold-mlx_tf\",\"version\":\"0.4.0\",\"device\":\"{s}\",\"arch\":\"{s}\",\"chat_style\":\"{s}\",\"vision\":{},\"m5_tensor_ops\":{},\"model\":\"{s}\",\"drafter\":\"{s}\",\"max_context\":{d},\"max_streams\":{d}}}", .{
-                self.deviceName(), self.arch(), @tagName(self.tok.chat_style), self.vision != null, self.tensorOps(), self.model_name, @tagName(self.draft_kind), self.maxContext(), self.max_streams,
+            const txt = try healthJson(self.a, .{
+                .device = self.deviceName(),
+                .arch = self.arch(),
+                .chat_style = @tagName(self.tok.chat_style),
+                .vision = self.vision != null,
+                .tensor_ops = self.tensorOps(),
+                .model = self.model_name,
+                .drafter = @tagName(self.draft_kind),
+                .max_context = self.maxContext(),
+                .max_streams = self.max_streams,
             });
             defer self.a.free(txt);
             sendJson(fd, 200, txt);
@@ -283,9 +291,7 @@ pub const ServerEngine = struct {
         }
 
         if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, path, "/v1/models")) {
-            const txt = try std.fmt.allocPrint(self.a, "{{\"object\":\"list\",\"data\":[{{\"id\":\"{s}\",\"object\":\"model\",\"owned_by\":\"tensorfold\",\"arch\":\"{s}\",\"vision\":{},\"context_length\":{d}}}]}}", .{
-                self.model_name, self.arch(), self.vision != null, self.maxContext(),
-            });
+            const txt = try modelsJson(self.a, self.model_name, self.arch(), self.vision != null, self.maxContext());
             defer self.a.free(txt);
             sendJson(fd, 200, txt);
             return;
@@ -317,6 +323,45 @@ pub const ServerEngine = struct {
 
     pub const handleStreamParallel = @import("server_stream.zig").handleStreamParallel;
 };
+
+/// The fields `GET /health` reports.
+pub const Health = struct {
+    device: []const u8,
+    arch: []const u8,
+    chat_style: []const u8,
+    vision: bool,
+    tensor_ops: bool,
+    model: []const u8,
+    drafter: []const u8,
+    max_context: u32,
+    max_streams: usize,
+};
+
+/// The model name comes from `--name`, the directory or the C caller, so it and the device are JSON-escaped.
+pub fn healthJson(a: std.mem.Allocator, h: Health) ![]u8 {
+    const device = try jsonEscapedAlloc(a, h.device);
+    defer a.free(device);
+    const model = try jsonEscapedAlloc(a, h.model);
+    defer a.free(model);
+    return std.fmt.allocPrint(a, "{{\"status\":\"ok\",\"engine\":\"tensorfold-mlx_tf\",\"version\":\"0.4.0\",\"device\":\"{s}\",\"arch\":\"{s}\",\"chat_style\":\"{s}\",\"vision\":{},\"m5_tensor_ops\":{},\"model\":\"{s}\",\"drafter\":\"{s}\",\"max_context\":{d},\"max_streams\":{d}}}", .{
+        device, h.arch, h.chat_style, h.vision, h.tensor_ops, model, h.drafter, h.max_context, h.max_streams,
+    });
+}
+
+pub fn modelsJson(a: std.mem.Allocator, model_name: []const u8, arch_name: []const u8, vision: bool, max_context: u32) ![]u8 {
+    const id = try jsonEscapedAlloc(a, model_name);
+    defer a.free(id);
+    return std.fmt.allocPrint(a, "{{\"object\":\"list\",\"data\":[{{\"id\":\"{s}\",\"object\":\"model\",\"owned_by\":\"tensorfold\",\"arch\":\"{s}\",\"vision\":{},\"context_length\":{d}}}]}}", .{
+        id, arch_name, vision, max_context,
+    });
+}
+
+fn jsonEscapedAlloc(a: std.mem.Allocator, s: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try appendJsonEscaped(a, &out, s);
+    return out.toOwnedSlice(a);
+}
 
 fn listenIpv4(host: []const u8) error{InvalidHost}!u32 {
     return parseIpv4(host) orelse error.InvalidHost;
@@ -410,4 +455,31 @@ test "server: a listen host that is not dotted-decimal IPv4 or localhost refuses
     }
     try std.testing.expectEqual(@as(u32, 0x7F000001), try listenIpv4("localhost"));
     try std.testing.expectEqual(@as(u32, 0x7F000001), try listenIpv4("127.0.0.1"));
+}
+
+test "server: /health and /v1/models stay valid JSON for a model name or device with quotes, backslashes or controls" {
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "team \"a\\b\"\n", "C:\\models\\q\x01", "Qwen3-8B" }) |name| {
+        const device = "Apple \"M5\"";
+        const health = try healthJson(a, .{ .device = device, .arch = "qwen35_hybrid", .chat_style = "chatml", .vision = true, .tensor_ops = false, .model = name, .drafter = "none", .max_context = 4096, .max_streams = 8 });
+        defer a.free(health);
+        const h = try std.json.parseFromSlice(std.json.Value, a, health, .{});
+        defer h.deinit();
+        try std.testing.expectEqualStrings(name, h.value.object.get("model").?.string);
+        try std.testing.expectEqualStrings(device, h.value.object.get("device").?.string);
+        try std.testing.expectEqual(@as(i64, 8), h.value.object.get("max_streams").?.integer);
+        const models = try modelsJson(a, name, "qwen35_hybrid", false, 4096);
+        defer a.free(models);
+        const m = try std.json.parseFromSlice(std.json.Value, a, models, .{});
+        defer m.deinit();
+        const entry = m.value.object.get("data").?.array.items[0].object;
+        try std.testing.expectEqualStrings(name, entry.get("id").?.string);
+        try std.testing.expectEqual(@as(i64, 4096), entry.get("context_length").?.integer);
+    }
+    const plain = try modelsJson(a, "Qwen3-8B", "qwen2_dense", true, 32768);
+    defer a.free(plain);
+    try std.testing.expectEqualStrings("{\"object\":\"list\",\"data\":[{\"id\":\"Qwen3-8B\",\"object\":\"model\",\"owned_by\":\"tensorfold\",\"arch\":\"qwen2_dense\",\"vision\":true,\"context_length\":32768}]}", plain);
+    const plain_health = try healthJson(a, .{ .device = "Apple M5", .arch = "qwen2_dense", .chat_style = "chatml", .vision = false, .tensor_ops = true, .model = "Qwen3-8B", .drafter = "dflash2", .max_context = 32768, .max_streams = 4 });
+    defer a.free(plain_health);
+    try std.testing.expectEqualStrings("{\"status\":\"ok\",\"engine\":\"tensorfold-mlx_tf\",\"version\":\"0.4.0\",\"device\":\"Apple M5\",\"arch\":\"qwen2_dense\",\"chat_style\":\"chatml\",\"vision\":false,\"m5_tensor_ops\":true,\"model\":\"Qwen3-8B\",\"drafter\":\"dflash2\",\"max_context\":32768,\"max_streams\":4}", plain_health);
 }

@@ -25,6 +25,7 @@ pub const Args = struct {
     cors_origin: []const []const u8 = &.{},
     allowed_controls: ?@import("drama_allow.zig").Policy = null,
     api_key_file: ?[]const u8 = null,
+    require_api_key: bool = false,
     metrics_open: bool = false,
     dashboard: bool = false,
     log_json: bool = false, // --log-json: access, ended and refused lines as one JSON object each

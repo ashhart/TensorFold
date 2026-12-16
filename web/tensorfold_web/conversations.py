@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 MAX_MESSAGES = 2000
+MAX_DEPTH = 64
 MAX_BYTES = 8 * 1024 * 1024        # one conversation, as JSON
 FOLDER_CHARS = 60
 
@@ -39,7 +40,9 @@ def validate_preset(body: object) -> dict:
         raise ValueError(f"a preset's name is 1 to {FOLDER_CHARS} characters, without a slash")
     if name.strip() in BUILT_IN_PRESETS:
         raise ValueError("that name is one of the built-in presets")
-    system = body.get("system") or ""
+    system = body.get("system", "")
+    if system is None:
+        system = ""
     if not isinstance(system, str) or len(system) > 20000:
         raise ValueError("system must be text of at most 20,000 characters")
     out: dict = {"name": name.strip(), "system": system}
@@ -53,7 +56,9 @@ def validate_preset(body: object) -> dict:
                                  f"to {high}, or null for the model's own")
             v = kind(v)
         out[field] = v
-    stop = body.get("stop") or []
+    stop = body.get("stop", [])
+    if stop is None:
+        stop = []
     if not isinstance(stop, list) or len(stop) > 4 or not all(isinstance(x, str) and 0 < len(x) <= 64 for x in stop):
         raise ValueError("stop is up to four texts of 1 to 64 characters")
     out["stop"] = stop
@@ -108,7 +113,19 @@ def validate(body: object) -> dict:
         if f is not None and (not _name_ok(f)):
             raise ValueError(f"folder must be a name of 1 to {FOLDER_CHARS} characters without a slash, or null for none")
         out["folder"] = f.strip() if isinstance(f, str) else None
-    if len(json.dumps(out)) > MAX_BYTES:
+    pending = [(out, 0)]
+    while pending:
+        value, depth = pending.pop()
+        if isinstance(value, (dict, list)):
+            if depth > MAX_DEPTH:
+                raise ValueError(f"conversation metadata exceeds maximum depth of {MAX_DEPTH}")
+            children = value.values() if isinstance(value, dict) else value
+            pending.extend((child, depth + 1) for child in children)
+    try:
+        size = len(json.dumps(out, allow_nan=False))
+    except ValueError:                        # kept as Infinity or NaN, no page could open the conversation again
+        raise ValueError("numbers in a conversation must be finite") from None
+    if size > MAX_BYTES:
         raise ValueError("this conversation is too large to keep (8 MB)")
     return out
 

@@ -29,8 +29,8 @@ def _run_concurrent_round(url, model, prompts, draft, api_key, concurrency):
             pid = futs[fut]
             results[pid] = fut.result()["prompts"][pid]
     elapsed = max(time.perf_counter() - t0, 1e-9)
-    total_toks = sum(r.get("tokens", 0) for r in results.values())
-    total_prompt = sum(r.get("prompt_tokens", 0) for r in results.values())
+    total_toks = sum(r.get("tokens") or 0 for r in results.values())
+    total_prompt = sum(r.get("prompt_tokens") or 0 for r in results.values())
     ttfts = [r["ttft_s"] for r in results.values() if r.get("ttft_s") is not None]
     return {
         "prompts": results,

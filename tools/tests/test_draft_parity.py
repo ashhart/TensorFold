@@ -165,6 +165,15 @@ class ParityTests(unittest.TestCase):
     def test_require_mtp_accepts_the_actual_mtp_label(self):
         self.assertTrue(self.run_check(["--require-mtp"])["passed"])
 
+    def test_require_mtp_accepts_named_heads_and_draft_kv_suffixes(self):
+        labels = {"MTP (mtp-4bit.safetensors) + copies, draft KV 4194304 bytes, bf16, per stream": True,
+                  "MTP, draft KV 1048576 bytes, bf16, per stream": True, "MTP (mtp.safetensors)": True,
+                  "DFlash2 (example/MTP) + copies, draft KV 8192 bytes, bf16, per stream": False}
+        for index, (label, passed) in enumerate(labels.items()):
+            self.labels[True] = label
+            report = self.run_check(["--require-mtp", "--output", str(self.root / f"out-{index}")])
+            self.assertEqual(report["passed"], passed, (label, report["errors"]))
+
     def test_missing_startup_label_cannot_pass(self):
         self.labels[True] = None
         self.assertFalse(self.run_check()["passed"])

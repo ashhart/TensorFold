@@ -30,34 +30,79 @@ from conformance import equal_line, last_turn, tally
 DISCONNECTS = re.compile(r"^tensorfold:client_disconnections_total (\d+)$", re.M)
 
 
+def _whole(value) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _loads(raw):
+    def reject(_):
+        raise ValueError("nonfinite JSON number")
+    try:
+        return json.loads(raw, parse_constant=reject)
+    except RecursionError as exc:
+        raise ValueError("deeply nested JSON") from exc
+
+
 def census(client):
     """The counts an idle server must return to, from ``GET /v1/load``; None when it serves none."""
     status, raw = client.get("/v1/load")
     try:
-        doc = json.loads(raw) if status == 200 else None
+        doc = _loads(raw) if status == 200 else None
     except ValueError:
         doc = None
     if not isinstance(doc, dict) or "running" not in doc:
         return None
-    active = doc.get("http_active") if isinstance(doc.get("http_active"), dict) else {}
-    out = {"running": doc.get("running"), "waiting": doc.get("waiting"), "active": active.get("chat_completions")}
-    capacity = doc.get("capacity") if isinstance(doc.get("capacity"), dict) else {}
+    running, waiting = doc.get("running"), doc.get("waiting")
+    active_block = doc.get("http_active")
+    if active_block is not None and not isinstance(active_block, dict):
+        return None
+    active = active_block.get("chat_completions") if isinstance(active_block, dict) else None
+    if not _whole(running) or not _whole(waiting) or (active is not None and not _whole(active)):
+        return None
+    out = {"running": running, "waiting": waiting, "active": active}
+    capacity = doc.get("capacity")
+    if capacity is not None and not isinstance(capacity, dict):
+        return None
+    capacity = capacity or {}
     if "lanes_free" in capacity:
+        if not _whole(capacity["lanes_free"]):
+            return None
         out["lanes_free"] = capacity["lanes_free"]
-    pools = [p for p in capacity.get("pools") or [] if isinstance(p, dict)]
+    raw_pools = capacity.get("pools")
+    if raw_pools is not None and not isinstance(raw_pools, list):
+        return None
+    pools = [p for p in raw_pools or [] if isinstance(p, dict)]
     if pools:
-        out["pools"] = [{"promised": p.get("promised_tokens"), "unheld": unheld(p)} for p in pools]
+        parsed_pools = []
+        for p in pools:
+            promised, free = p.get("promised_tokens"), unheld(p)
+            if (promised is not None and not _whole(promised)) or free is None:
+                return None
+            parsed_pools.append({"promised": promised, "unheld": free})
+        out["pools"] = parsed_pools
     return out
 
 
 def unheld(pool: dict):
     """A pool's tokens no request holds: available plus reclaimable."""
-    return (pool.get("available_tokens") or 0) + (pool.get("reclaimable_tokens") or 0)
+    if not isinstance(pool, dict):
+        return None
+    avail = pool.get("available_tokens")
+    reclaim = pool.get("reclaimable_tokens")
+    avail = 0 if avail is None else avail
+    reclaim = 0 if reclaim is None else reclaim
+    if not _whole(avail) or not _whole(reclaim):
+        return None
+    return avail + reclaim
 
 
 def quiet(seen) -> bool:
     """No request running, queued or open."""
-    return bool(seen) and not seen.get("running") and not seen.get("waiting") and not seen.get("active")
+    if not isinstance(seen, dict):
+        return False
+    running, waiting, active = seen.get("running"), seen.get("waiting"), seen.get("active")
+    return (_whole(running) and running == 0 and _whole(waiting) and waiting == 0
+            and (active is None or (_whole(active) and active == 0)))
 
 
 def idle(client, seconds: float):
@@ -93,19 +138,27 @@ def disconnects(client):
 def healthy(client) -> bool:
     status, raw = client.get("/health")
     try:
-        return status == 200 and json.loads(raw).get("status") == "ok"
-    except (ValueError, AttributeError):
+        doc = _loads(raw) if status == 200 else None
+        return isinstance(doc, dict) and doc.get("status") == "ok"
+    except ValueError:
         return False
 
 
 def stream_cut(client, body: dict, after: int) -> dict:
     """Streams the request, reads ``after`` chunks, then closes the connection; reports what it saw before the cut."""
-    url = urllib.parse.urlsplit(client.base)
-    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=client.timeout)
     out = {"chunks": 0, "ended": False}
+    if type(after) is not int or after < 1:
+        out["error"] = "ValueError: after must be a positive integer"
+        return out
+    url = urllib.parse.urlsplit(client.base)
+    if url.scheme not in ("http", "https") or not url.hostname:
+        out["error"] = "ValueError: invalid server URL"
+        return out
+    conn_cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(url.hostname, url.port, timeout=client.timeout)
     try:
-        conn.request("POST", "/v1/chat/completions", json.dumps({"model": client.model, **body, "stream": True}),
-                     {"Content-Type": "application/json"})
+        payload = json.dumps({"model": client.model, **body, "stream": True}, allow_nan=False)
+        conn.request("POST", "/v1/chat/completions", payload, {"Content-Type": "application/json"})
         sock, reply = conn.sock, conn.getresponse()
         if reply.status != 200:
             out["error"] = f"HTTP {reply.status}"
@@ -119,11 +172,21 @@ def stream_cut(client, body: dict, after: int) -> dict:
             if not data.startswith("data:"):
                 continue
             data = data[5:].strip()
-            if data == "[DONE]" or any(c.get("finish_reason") for c in json.loads(data).get("choices", [])):
+            if data == "[DONE]":
+                out["ended"] = True
+                break
+            chunk = _loads(data)
+            if not isinstance(chunk, dict):
+                raise ValueError("SSE chunk is not an object")
+            choices = chunk.get("choices", [])
+            if not isinstance(choices, list) or any(not isinstance(c, dict) for c in choices):
+                raise ValueError("SSE chunk choices are malformed")
+            if any(c.get("finish_reason") for c in choices):
                 out["ended"] = True
                 break
             out["chunks"] += 1
-        sock.shutdown(socket.SHUT_RDWR)
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
     except (OSError, ValueError, http.client.HTTPException) as exc:
         out["error"] = f"{type(exc).__name__}: {exc}"
     finally:
@@ -134,19 +197,22 @@ def stream_cut(client, body: dict, after: int) -> dict:
 def cancel_gate(pairs, cuts, settled, health, counted, base) -> dict:
     """cancel == solo: every repeat after a cut equals its solo reply, and every cut was clean and counted."""
     counts = tally(pairs)
-    clean = sum(c["chunks"] > 0 and not c["ended"] and not c.get("error") for c in cuts)
+    clean = sum(isinstance(c, dict) and type(c.get("chunks")) is int and c["chunks"] > 0
+                and c.get("ended") is False and not c.get("error") for c in cuts)
     problems = []
+    if not cuts:
+        problems.append("no cancel cuts recorded (vacuous)")
     if base is None:
         problems.append("no idle census from GET /v1/load (busy past settle_s)")
     if clean < len(cuts):
         problems.append(f"{len(cuts) - clean} cuts came after the reply ended or failed (vacuous)")
-    if counted != len(cuts):
+    if type(counted) is not int or counted != len(cuts):
         problems.append(f"the server counted {counted} disconnects for {len(cuts)} cuts")
     if sum(settled) < len(cuts):
         problems.append(f"{len(cuts) - sum(settled)} censuses did not return to {base} (a lane or page held)")
     if sum(health) < len(cuts):
         problems.append(f"{len(cuts) - sum(health)} health checks not ok")
-    passed = bool(pairs) and counts["unequal"] == 0 and counts["unverified"] == 0 and not problems
+    passed = bool(pairs) and bool(cuts) and counts["unequal"] == 0 and counts["unverified"] == 0 and not problems
     line = (equal_line(counts) + f" after a cut; {clean}/{len(cuts)} cut mid-reply, {counted} disconnects counted, "
             f"{sum(settled)}/{len(cuts)} censuses back to {base}, {sum(health)}/{len(cuts)} healthy")
     if problems:
@@ -190,12 +256,15 @@ def evict_gate(fresh, warm, again, fills, held, base) -> dict:
     """evict == fresh: kept and evicted replies equal the cache-off reply, the eviction shows, the census holds."""
     pairs = [(fresh, w) for w in warm] + [(fresh, again)]
     counts = tally(pairs)
-    kept, now = warm[-1].get("cached"), again.get("cached")
+    kept = warm[-1].get("cached") if warm and isinstance(warm[-1], dict) else None
+    now = again.get("cached") if isinstance(again, dict) else None
     failed = [i for i, f in enumerate(fills) if f.get("error")]
     problems = []
-    if not kept:
+    if not warm:
+        problems.append("no warm turns recorded (vacuous: nothing cached to evict)")
+    elif type(kept) is not int or kept <= 0:
         problems.append(f"the kept turn resumed {kept} tokens (vacuous: nothing cached to evict)")
-    elif now is None or now >= kept:
+    elif type(now) is not int or now < 0 or now >= kept:
         problems.append(f"still resumed {now} of {kept} after {len(fills)} fill prompts (nothing evicted)")
     if failed:
         problems.append(f"fill prompts {failed} failed")
@@ -203,7 +272,7 @@ def evict_gate(fresh, warm, again, fills, held, base) -> dict:
         problems.append("no idle census from GET /v1/load (busy past settle_s)")
     elif not held:
         problems.append(f"census did not return to {base} (a lane or page held)")
-    passed = counts["unequal"] == 0 and counts["unverified"] == 0 and not problems
+    passed = bool(warm) and counts["unequal"] == 0 and counts["unverified"] == 0 and not problems
     line = (equal_line(counts) + f" against cache-off (kept, resumed, evicted); cached {kept} -> {now} after "
             f"{len(fills)} fill prompts; census {'back to ' + str(base) if held else 'changed'}")
     if problems:

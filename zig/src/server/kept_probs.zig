@@ -44,20 +44,34 @@ pub fn opts(input_logprobs: ?u8, kept: bool, request: *const api.Request) Opts {
 
 /// `r`'s kept set in its order: greedy keeps the best token; sampled keeps what ``sampling.kept`` keeps of top_k.
 pub fn of(a: Allocator, r: api.LogprobRow, s_: ?api.Sampling) error{ Failed, OutOfMemory }![]Kept {
-    if (r.count == 0) return error.Failed;
+    if (r.count == 0 or !std.math.isFinite(r.logprobs[0])) return error.Failed;
     const s = s_ orelse return one(a, r);
     if (!(s.temperature > 0)) return one(a, r);
     if (s.top_k == 0 or s.top_k > r.count) return error.Failed; // a row without the whole top_k can't show the set
     const k: usize = s.top_k;
     const t = @max(s.temperature, 1e-6);
     const scaled = try a.alloc(f64, k);
-    for (scaled, r.logprobs[0..k]) |*x, lp| x.* = @as(f64, lp) / t;
+    for (scaled, r.logprobs[0..k]) |*x, lp| {
+        if (!std.math.isFinite(lp)) return error.Failed;
+        const v = @as(f64, lp) / t;
+        if (!std.math.isFinite(v)) return error.Failed;
+        x.* = v;
+    }
     const keep = try sampling.kept(a, scaled, s);
     const weights = try a.alloc(f64, keep);
-    for (weights, scaled[0..keep]) |*w, x| w.* = @exp(x - scaled[0]);
+    for (weights, scaled[0..keep]) |*w, x| {
+        const v = @exp(x - scaled[0]);
+        if (!std.math.isFinite(v)) return error.Failed;
+        w.* = v;
+    }
     const total = sampling.pairwiseSum(weights);
+    if (!std.math.isFinite(total) or !(total > 0)) return error.Failed;
     const out = try a.alloc(Kept, keep);
-    for (out, r.ids[0..keep], weights) |*o, id, w| o.* = .{ .id = id, .prob = w / total };
+    for (out, r.ids[0..keep], weights) |*o, id, w| {
+        const prob = w / total;
+        if (!std.math.isFinite(prob)) return error.Failed;
+        o.* = .{ .id = id, .prob = prob };
+    }
     return out;
 }
 

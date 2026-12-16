@@ -15,6 +15,8 @@ pub const csa2_attn = segs_h ++ @embedFile("csa2_attn.metal");
 pub const csa2_attn_dec = csa2_attn ++ @embedFile("csa2_attn_dec.metal");
 /// DeepSeek V4.1 CSA2 sparse attention on pure Metal 3.2 simdgroup_matrix (M1-M5, single-pass and Split-K).
 pub const csa2_sgmm = segs_h ++ @embedFile("csa2_sgmm.metal");
+/// DeepSeek V4.1 opt-in Metal 4 NAX CSA2 prompt attention.
+pub const csa2_nax = @embedFile("csa2_attn_nax.metal");
 /// DeepSeek V4.1 DSpark bidirectional block attention sharing KV loads across block rows.
 pub const dspark_attn = @embedFile("dspark_attn.metal");
 /// DeepSeek V4.1's copy of Kimi's expert plan, chains and combine: the E8M0 scale over its full range.
@@ -64,5 +66,6 @@ pub const markov = @embedFile("markov.metal") ++ "\n" ++ @embedFile("markov_topk
 pub const keyed = @embedFile("keyed.metal");
 /// DeepSeek V4.1's vision tower: epilogues, RoPE, attention, SwiGLU, the aligner's unshuffle and the stream merge.
 pub const vision = @embedFile("vision.metal");
-/// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569).
-pub const pocket = @embedFile("pocket.metal");
+/// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569), named over core/pocket.metal.
+pub const pocket = "#define TF_POCKET_IN tf_dsv41_pocket_in\n#define TF_POCKET_OUT tf_dsv41_pocket_out\n" ++
+    @embedFile("../core/pocket.metal");

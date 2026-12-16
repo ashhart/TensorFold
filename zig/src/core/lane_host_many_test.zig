@@ -232,3 +232,49 @@ test "a successful prompt batch followed by one first-token or draft error leave
         try std.testing.expectEqual(@as(usize, 0), core.activeCount());
     }
 }
+
+/// `n` queued requests on `n` lanes, the backend's passes `width` wide (0: one pass): replies the target's own.
+fn serveWide(n: usize, width: u32) !Passes {
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var table = target.batched().vtable.*;
+    table.many_streams = width;
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, .{ .ptr = &target, .vtable = &table }, clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = @intCast(n) });
+    const prompts = try gpa.alloc([5]u32, n);
+    defer gpa.free(prompts);
+    const requests = try gpa.alloc(Request, n);
+    defer gpa.free(requests);
+    const boxes = try gpa.alloc(Box, n);
+    defer gpa.free(boxes);
+    @memset(boxes, .{});
+    defer for (boxes) |*b| b.tokens.deinit(gpa);
+    const e = host.engine();
+    for (prompts, requests, boxes, 0..) |*p, *r, *b, i| {
+        p.* = .{ 2, 7, 1, @intCast(8 + i / 64), @intCast(10 + i % 64) };
+        r.* = .{ .prompt = p, .max_tokens = 12 };
+        try e.submit(@intCast(i + 1), r, .{ .ctx = b, .event = Box.event });
+    }
+    try host.start();
+    defer host.stop();
+    for (prompts, boxes) |*p, *b| {
+        try std.testing.expectEqual(Reason.length, try b.wait());
+        try std.testing.expectEqual(@as(usize, 12), b.tokens.items.len);
+        try expectOwn(p, b.tokens.items);
+    }
+    try std.testing.expectEqual(@as(u32, @intCast(n)), core.admitted); // the host's lanes, handed over at admission
+    return .{ .passes = target.many_passes, .streams = target.many_streams };
+}
+
+test "unbounded streams: 40 queued requests on 40 lanes share passes the backend sizes, each reply its own" {
+    const one = try serveWide(40, 0);
+    try std.testing.expectEqual(@as(usize, 1), one.passes);
+    try std.testing.expectEqual(@as(usize, 40), one.streams);
+    const cut = try serveWide(40, 16); // 16, 16 and 8: no prompt past the backend's width, none dropped
+    try std.testing.expectEqual(@as(usize, 3), cut.passes);
+    try std.testing.expectEqual(@as(usize, 40), cut.streams);
+}

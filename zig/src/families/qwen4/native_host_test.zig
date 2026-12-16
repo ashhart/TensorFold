@@ -12,6 +12,7 @@ const P = struct {
     pub const Drawer = fixture.D;
     a: std.mem.Allocator,
     storage: support.B = .{},
+    var opens: usize = 0;
     var freed: usize = 0;
     var live: ?*Self = null;
     var pinned_room: u64 = std.math.maxInt(u64);
@@ -19,6 +20,7 @@ const P = struct {
         return pinned_room;
     }
     pub fn open(mem: std.mem.Allocator, _: std.Io, _: Api.Open) !*Self {
+        opens += 1;
         const p = try mem.create(Self);
         p.* = .{ .a = mem };
         live = p;
@@ -443,4 +445,56 @@ test "Qwen4 native host: DFlash2 lone default and explicit priced shared-two pol
     try t.expect(d.lone_only);
     configure(&d, L.Model{ .window_costs = &prices }, false);
     try t.expect(!d.lone_only);
+}
+
+test "Qwen4 native host: invalid MTP metadata fails closed before platform open with zero device uploads" {
+    const H = @import("native_host.zig").Host(P, Api, L);
+    const BadMtp = struct { fields: []const u8, rope_swap: ?[]const u8, needle: []const u8 };
+    const cases = [_]BadMtp{
+        .{ .fields = "\"mtp_num_hidden_layers\": 1", .rope_swap = "\"partial_rotary_factor\":0.25,\"mrope_section\":[20,20,20]", .needle = "MropeSectionMismatch" },
+        .{ .fields = "\"mtp_num_hidden_layers\": 1, \"mtp\": null", .rope_swap = "\"partial_rotary_factor\":0.25,\"mrope_section\":[2147483648,0,0]", .needle = "DimensionOverflow" },
+        .{ .fields = "\"mtp_num_hidden_layers\": 1", .rope_swap = "\"partial_rotary_factor\":0.25,\"mrope_section\":[5000000000,0,0]", .needle = "DimensionOverflow" },
+        .{ .fields = "\"mtp_num_hidden_layers\": 1", .rope_swap = "\"partial_rotary_factor\":0.25,\"mrope_interleaved\":true", .needle = "MissingMropeSections" },
+        .{ .fields = "\"mtp_num_hidden_layers\": 1, \"mtp\": {\"rope_theta\": 1}", .rope_swap = null, .needle = "mtp.rope_theta" },
+        .{ .fields = "\"mtp_num_hidden_layers\": 1, \"mtp\": {\"head_dim\": 128}", .rope_swap = null, .needle = "InvalidHeadGeometry" },
+        .{ .fields = "\"mtp_num_hidden_layers\": 1, \"mtp\": {\"layer_types\": [\"linear_attention\"]}", .rope_swap = null, .needle = "mtp.layer_types" },
+        .{ .fields = "\"mtp_num_hidden_layers\": 2", .rope_swap = null, .needle = "mtp_num_hidden_layers must be 1" },
+    };
+    for (cases) |case| {
+        var arena: std.heap.ArenaAllocator = .init(a);
+        defer arena.deinit();
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        var text = try @import("mtp_fixture.zig").native(arena.allocator(), case.fields);
+        if (case.rope_swap) |swap| {
+            text = try std.mem.replaceOwned(u8, arena.allocator(), text, "\"partial_rotary_factor\":0.25", swap);
+        }
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+        const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+        var p: @import("config.zig").Problem = .{};
+        P.opens = 0;
+        const o: Api.Open = .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 };
+        try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
+        try t.expectEqual(@as(usize, 0), P.opens);
+        try t.expect(std.mem.indexOf(u8, p.name(), case.needle) != null);
+    }
+
+    // Positive control: object-absent MTP with valid M-RoPE [16, 8, 8] opens and drafts via MTP.
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const raw = try @import("mtp_fixture.zig").native(arena.allocator(), "\"mtp_num_hidden_layers\": 1");
+    const valid = try std.mem.replaceOwned(u8, arena.allocator(), raw, "\"partial_rotary_factor\":0.25", "\"partial_rotary_factor\":0.25,\"mrope_section\":[16,8,8],\"mrope_interleaved\":true");
+    var p: @import("config.zig").Problem = .{};
+    var c = try @import("config.zig").parse(a, valid, &p);
+    defer c.deinit();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = valid });
+    try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, true);
+    const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    P.opens = 0;
+    const opened = try H.open(a, t.io, .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 }, &p);
+    defer opened.close(opened.ctx);
+    try t.expectEqual(@as(usize, 1), P.opens);
+    try t.expect(opened.engine.info().draft_sources.mtp);
 }

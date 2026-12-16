@@ -7,10 +7,13 @@ the bytes do not depend on a zlib build. Nothing here is third-party content; se
 import argparse
 import hashlib
 import json
+import math
+import os
 import pathlib
 import re
 import struct
 import sys
+import tempfile
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -21,6 +24,100 @@ WIDTH, HEIGHT = 300, 200
 IMAGE_ROWS = 70  # a 14 x 20 patch grid after the processor's 65,536-pixel floor, merged 2 x 2
 ANSWER = "The image contains a circle."
 PHOTO_ANSWER = "The image contains a cat."
+_MAX_JSON_DEPTH = 128
+_UINT32_LIMIT = 1 << 32
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _check_json_depth(text: str, limit: int = _MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > limit:
+                raise ValueError("JSON nesting exceeds depth limit")
+        elif ch in "]}":
+            if depth > 0:
+                depth -= 1
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON number: {token}")
+    return value
+
+
+def _unique_pairs(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key: {key}")
+        out[key] = value
+    return out
+
+
+def _loads_json_object(text: str, label: str) -> dict:
+    _check_json_depth(text)
+    loaded = json.loads(
+        text,
+        parse_constant=_reject_constant,
+        parse_float=_finite_float,
+        object_pairs_hook=_unique_pairs,
+    )
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    return loaded
+
+
+def _valid_uint32(value, name: str) -> int:
+    if type(value) is not int or value < 0 or value >= _UINT32_LIMIT:
+        raise ValueError(f"{name} must be a uint32 integer")
+    return value
+
+
+def _valid_pos_int(value, name: str) -> int:
+    if type(value) is not int or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+def _valid_sha256(value, name: str) -> str:
+    if type(value) is not str or _SHA256_RE.fullmatch(value) is None:
+        raise ValueError(f"{name} must be a 64-hex SHA-256 string")
+    return value
+
+
+def _write_bytes_atomic(path: pathlib.Path, payload: bytes) -> None:
+    target = pathlib.Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=target.resolve().parent, prefix=".synthetic-image-", delete=False
+        ) as handle:
+            temporary = handle.name
+            handle.write(payload)
+        os.replace(temporary, target)
+        temporary = None
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
 
 
 def pixel(x: int, y: int) -> tuple[int, int, int]:
@@ -67,9 +164,12 @@ def png() -> bytes:
 
 def npy_u4(values: list[int]) -> bytes:
     """What numpy.save writes for a little-endian uint32 vector."""
-    header = "{'descr': '<u4', 'fortran_order': False, 'shape': (%d,), }" % len(values)
+    if not isinstance(values, (list, tuple)):
+        raise ValueError("values must be a list or tuple of uint32 integers")
+    checked = [_valid_uint32(v, "token_id") for v in values]
+    header = "{'descr': '<u4', 'fortran_order': False, 'shape': (%d,), }" % len(checked)
     header += " " * ((64 - (10 + len(header) + 1) % 64) % 64) + "\n"
-    return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header)) + header.encode("latin1") + struct.pack(f"<{len(values)}I", *values)
+    return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header)) + header.encode("latin1") + struct.pack(f"<{len(checked)}I", *checked)
 
 
 def sha256(data: bytes) -> str:
@@ -87,12 +187,43 @@ class Tokenizer:
     """The checkpoint's byte-level BPE, applied to one pre-token at a time, with its added tokens by name."""
 
     def __init__(self, tokenizer_json: dict, config: dict):
-        model = tokenizer_json["model"]
-        if model["type"] != "BPE":
+        if not isinstance(tokenizer_json, dict) or not isinstance(config, dict):
+            raise ValueError("tokenizer_json and config must be JSON objects")
+        model = tokenizer_json.get("model")
+        if not isinstance(model, dict) or model.get("type") != "BPE":
             raise ValueError("expected a BPE tokenizer")
-        self.vocab = model["vocab"]
-        self.rank = {tuple(pair.split(" ")) if isinstance(pair, str) else tuple(pair): i for i, pair in enumerate(model["merges"])}
-        self.added = {t["content"]: t["id"] for t in tokenizer_json["added_tokens"]}
+        vocab = model.get("vocab")
+        if not isinstance(vocab, dict):
+            raise ValueError("tokenizer vocab must be a JSON object")
+        self.vocab = {}
+        for token, token_id in vocab.items():
+            if type(token) is not str:
+                raise ValueError("tokenizer vocab keys must be strings")
+            self.vocab[token] = _valid_uint32(token_id, "vocab token id")
+        merges = model.get("merges")
+        if not isinstance(merges, list):
+            raise ValueError("tokenizer merges must be a list")
+        self.rank = {}
+        for i, pair in enumerate(merges):
+            if isinstance(pair, str):
+                parts = pair.split(" ")
+            elif isinstance(pair, (list, tuple)):
+                parts = list(pair)
+            else:
+                raise ValueError("tokenizer merge entry must be a string or pair")
+            if len(parts) != 2 or any(type(p) is not str for p in parts):
+                raise ValueError("tokenizer merge entry must contain exactly two strings")
+            self.rank[(parts[0], parts[1])] = i
+        added = tokenizer_json.get("added_tokens")
+        if not isinstance(added, list):
+            raise ValueError("tokenizer added_tokens must be a list")
+        self.added = {}
+        for entry in added:
+            if not isinstance(entry, dict) or type(entry.get("content")) is not str:
+                raise ValueError("added_tokens entries must be objects with string content")
+            self.added[entry["content"]] = _valid_uint32(entry.get("id"), "added token id")
+        for key in ("vision_start_token_id", "image_token_id", "vision_end_token_id"):
+            _valid_uint32(config.get(key), key)
         self.config = config
         self.letters = byte_unicode()
 
@@ -124,8 +255,19 @@ class Tokenizer:
                    self.added["<|im_start|>"], self.piece("assistant"), self.piece("\n"), *self.words(answer)])
 
 
+def _load_tokenizer_bytes(tokenizer_bytes: bytes, config_text: str) -> Tokenizer:
+    return Tokenizer(
+        _loads_json_object(tokenizer_bytes.decode("utf-8"), "tokenizer.json"),
+        _loads_json_object(config_text, "config.json"),
+    )
+
+
 def load_tokenizer(model_dir: pathlib.Path) -> Tokenizer:
-    return Tokenizer(json.loads((model_dir / "tokenizer.json").read_text()), json.loads((model_dir / "config.json").read_text()))
+    model_dir = pathlib.Path(model_dir)
+    return _load_tokenizer_bytes(
+        (model_dir / "tokenizer.json").read_bytes(),
+        (model_dir / "config.json").read_text(encoding="utf-8"),
+    )
 
 
 def identities() -> dict:
@@ -136,10 +278,18 @@ def identities() -> dict:
 
 def check_png(manifest: dict) -> list[str]:
     """Differences between the generator, the committed file and the pins."""
-    fresh, pinned, found = identities(), manifest["image"], []
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("image"), dict):
+        raise ValueError("manifest must contain an image object")
+    pinned = manifest["image"]
+    expected = {
+        "png_sha256": _valid_sha256(pinned.get("png_sha256"), "image.png_sha256"),
+        "png_bytes": _valid_pos_int(pinned.get("png_bytes"), "image.png_bytes"),
+        "pixels_sha256": _valid_sha256(pinned.get("pixels_sha256"), "image.pixels_sha256"),
+    }
+    fresh, found = identities(), []
     for key in ("png_sha256", "png_bytes", "pixels_sha256"):
-        if fresh[key] != pinned[key]:
-            found.append(f"generator {key} {fresh[key]} differs from the pinned {pinned[key]}")
+        if fresh[key] != expected[key]:
+            found.append(f"generator {key} {fresh[key]} differs from the pinned {expected[key]}")
     if not PNG.is_file():
         found.append(f"{PNG} is missing")
     elif PNG.read_bytes() != png():
@@ -149,21 +299,30 @@ def check_png(manifest: dict) -> list[str]:
 
 def check_tokens(manifest: dict, model_dir: pathlib.Path) -> list[str]:
     """The fixture's pins against this checkpoint's tokenizer, and the tokenizer against the retained photograph fixture."""
-    found, pinned = [], manifest["token_fixture"]
-    tokenizer = load_tokenizer(model_dir)
-    tokenizer_sha = sha256((model_dir / "tokenizer.json").read_bytes())
-    if tokenizer_sha != pinned["tokenizer_json_sha256"]:
-        found.append(f"tokenizer.json {tokenizer_sha} differs from the pinned {pinned['tokenizer_json_sha256']}")
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("token_fixture"), dict):
+        raise ValueError("manifest must contain a token_fixture object")
+    pinned = manifest["token_fixture"]
+    want_tok_sha = _valid_sha256(pinned.get("tokenizer_json_sha256"), "token_fixture.tokenizer_json_sha256")
+    want_npy_sha = _valid_sha256(pinned.get("npy_sha256"), "token_fixture.npy_sha256")
+    want_count = _valid_pos_int(pinned.get("count"), "token_fixture.count")
+    found = []
+    model_dir = pathlib.Path(model_dir)
+    tokenizer_bytes = (model_dir / "tokenizer.json").read_bytes()
+    tokenizer = _load_tokenizer_bytes(tokenizer_bytes, (model_dir / "config.json").read_text(encoding="utf-8"))
+    tokenizer_sha = sha256(tokenizer_bytes)
+    if tokenizer_sha != want_tok_sha:
+        found.append(f"tokenizer.json {tokenizer_sha} differs from the pinned {want_tok_sha}")
     tokens = tokenizer.prompt(ANSWER)
-    if sha256(npy_u4(tokens)) != pinned["npy_sha256"] or len(tokens) != pinned["count"]:
+    if sha256(npy_u4(tokens)) != want_npy_sha or len(tokens) != want_count:
         found.append("the synthetic token fixture differs from its pin")
-    historical = json.loads(PHOTO_RECEIPT.read_text())["token_fixture_sha256"]
+    photo_doc = _loads_json_object(PHOTO_RECEIPT.read_text(encoding="utf-8"), "photo receipt")
+    historical = _valid_sha256(photo_doc.get("token_fixture_sha256"), "photo_receipt.token_fixture_sha256")
     if sha256(npy_u4(tokenizer.prompt(PHOTO_ANSWER))) != historical:
         found.append("this tokenizer path does not reproduce the retained photograph token fixture")
     return found
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     image = sub.add_parser("image", help="check the committed PNG and the generator against the pins, or write it")
@@ -171,17 +330,17 @@ def main() -> int:
     tokens = sub.add_parser("tokens", help="build the 90-token fixture from a checkpoint's tokenizer and check it")
     tokens.add_argument("--model-dir", type=pathlib.Path, required=True)
     tokens.add_argument("--output", type=pathlib.Path, help="write the fixture as a little-endian uint32 .npy")
-    args = parser.parse_args()
-    manifest = json.loads(MANIFEST.read_text())
+    args = parser.parse_args(argv)
+    manifest = _loads_json_object(MANIFEST.read_text(encoding="utf-8"), "manifest")
     if args.command == "image":
         if args.write:
-            args.write.write_bytes(png())
+            _write_bytes_atomic(args.write, png())
         found = check_png(manifest) if not args.write or args.write != PNG else []
-        print("identities:", json.dumps(identities()))
+        print("identities:", json.dumps(identities(), allow_nan=False))
     else:
         found = check_tokens(manifest, args.model_dir)
         if args.output:
-            args.output.write_bytes(npy_u4(load_tokenizer(args.model_dir).prompt(ANSWER)))
+            _write_bytes_atomic(args.output, npy_u4(load_tokenizer(args.model_dir).prompt(ANSWER)))
     for line in found:
         print("MISMATCH", line)
     print("synthetic fixture matches its pins" if not found else f"{len(found)} mismatches")

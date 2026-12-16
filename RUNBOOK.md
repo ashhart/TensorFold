@@ -108,8 +108,9 @@ bin/tensorfold-native serve "$HOME/models/nemotron-lightning" \
 ```
 
 This example's `--parallel 1` caps serving at one active request; extra requests wait for a free slot.
-Omit `--parallel` to use `auto`, which asks for up to 64 streams as memory and the engine allow.
-Use `--parallel N` for an explicit cap; the engine refuses a count it cannot fit.
+Omit `--parallel` to use `auto` (also spelled `unlimited` or `0`), which asks for up to 64 streams as memory and the engine allow.
+Use `--parallel N` for an explicit cap of any whole number from 1; the engine refuses by name a count it cannot fit.
+`tensorfold fit` and `tensorfold info` size `auto` from measured memory and each stream's KV, past 64 when the family allows.
 Read the startup capacity line, such as `8 streams at once` on CUDA, for the accepted count.
 For example, `--parallel 4` keeps at most four requests active while the fifth and later requests wait.
 On Metal, a GLM-5.3-Flash shared round holds 16 rows, one per active stream. Drafts fill only the rows left over: 8 spare rows at 8 streams, none at 16, so drafting speeds up fewer streams as the stream count rises. Replies are the same tokens either way. See #4311 for the measurements.

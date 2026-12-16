@@ -363,7 +363,7 @@ pub const Streamer = struct {
                     } else {
                         const fresh = piece[piece.len + lead_cut - chunk.len ..];
                         const trailing = fresh.len - reply_text.pyRstrip(fresh).len;
-                        keep = if (trailing == fresh.len) piece[0..0] else piece[0 .. piece.len - trailing];
+                        keep = if (trailing == fresh.len) piece[0..0] else piece[0..if (s.typed) piece.len - trailing else @import("tool_stream_utf8.zig").completePrefix(piece[0 .. piece.len - trailing])];
                         s.held = piece.len - keep.len;
                     }
                     if (s.typed) {

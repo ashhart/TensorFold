@@ -22,6 +22,7 @@ test {
     _ = @import("context.zig").Context.init;
     _ = @import("stream.zig").Stream.init;
     _ = @import("memory.zig").DeviceBuffer.alloc;
+    _ = @import("mapped_host_test.zig");
     _ = @import("module.zig").Module.load;
     _ = @import("module.zig").Module.loadForArchitecture;
     _ = @import("launch.zig").launch;

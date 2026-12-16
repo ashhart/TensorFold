@@ -98,6 +98,6 @@ test "verify sink startup: every opener calls the shared admission before checkp
     try t.expect(cli_gate < try once(cli, "var driver = try cuda.Driver.open();"));
     try t.expect(std.mem.indexOf(u8, cli, "settings.refusal(init.arena.allocator()") == null);
     const engines = @embedFile("../server/engines.zig");
-    try t.expect(try once(engines, "pub fn environment(a: Allocator, args: cli.Args)") < try once(engines, "return @import(\"sys\").verify_sink.startup(a, settings.Process{}, flags);"));
+    try t.expect(try once(engines, "pub fn environment(a: Allocator, args: cli.Args)") < try once(engines, "if (try @import(\"sys\").verify_sink.startup(a, settings.Process{}, flags)) |why| return why;"));
     for ([_][]const u8{ xpu, refusal, cli, engines }) |src| try t.expect(std.mem.indexOf(u8, src, "verify_sink.unwired(") == null);
 }
