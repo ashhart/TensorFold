@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+DeepSeek-V4.1: add opt-in 2-bit latent KV cache quantization (default off).
+
 - vulkan_tf: refuse a MoE router bias that is not one value per expert (#9706).
 
 - mlx_tf: render DeepSeek system prompts as the model's own template does (#9704).
