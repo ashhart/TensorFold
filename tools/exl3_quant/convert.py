@@ -27,9 +27,12 @@ if __package__ in (None, ""):
     )
     from calibrate import CalibrationConfig, CalibrationRunner, HessianCache  # type: ignore
     from convert_cli import (  # type: ignore
-        build_arg_parser, build_quantization_config, find_tensorfold_bin as _find_tensorfold_bin,
-        load_channel_fisher_map, load_resume_entry as _load_resume_entry, probe_and_plan_empirical,
-        run_post_check, save_resume_entry as _save_resume_entry, write_updated_config,
+        apply_qep_weight, build_arg_parser, build_quantization_config,
+        find_tensorfold_bin as _find_tensorfold_bin, load_cache_aux_npy, load_channel_fisher_map,
+        load_resume_entry as _load_resume_entry, postprocess_quantized_layer, probe_and_plan_empirical,
+        resolve_shared_hessian, resolve_stacked_gate_up_hessian, run_post_check,
+        save_resume_entry as _save_resume_entry, shared_group_candidates, sibling_group_key,
+        write_updated_config,
     )
     from quant_helpers import load_fisher_sensitivities, quantize_best  # type: ignore
 else:
@@ -41,9 +44,12 @@ else:
     )
     from .calibrate import CalibrationConfig, CalibrationRunner, HessianCache
     from .convert_cli import (
-        build_arg_parser, build_quantization_config, find_tensorfold_bin as _find_tensorfold_bin,
-        load_channel_fisher_map, load_resume_entry as _load_resume_entry, probe_and_plan_empirical,
-        run_post_check, save_resume_entry as _save_resume_entry, write_updated_config,
+        apply_qep_weight, build_arg_parser, build_quantization_config,
+        find_tensorfold_bin as _find_tensorfold_bin, load_cache_aux_npy, load_channel_fisher_map,
+        load_resume_entry as _load_resume_entry, postprocess_quantized_layer, probe_and_plan_empirical,
+        resolve_shared_hessian, resolve_stacked_gate_up_hessian, run_post_check,
+        save_resume_entry as _save_resume_entry, shared_group_candidates, sibling_group_key,
+        write_updated_config,
     )
     from .quant_helpers import load_fisher_sensitivities, quantize_best
 
@@ -333,6 +339,8 @@ def convert_model(
     auto_codebook: bool = False, fisher_json: Optional[str] = None, fisher_safetensors: Optional[str] = None,
     empirical_bpw: bool = False, homogeneous_moe: bool = False, batch_experts: int = 1,
     lib_path: Optional[Union[str, Path]] = None, post_check: bool = False, verbose: bool = True,
+    qep_alpha: float = 0.0, qep_damp: float = 0.05, absorb_bias: bool = False,
+    finetune_scales: bool = False, finetune_steps: int = 30,
 ) -> Dict[str, Any]:
     """Convert a Hugging Face safetensors checkpoint into a sharded EXL3 checkpoint on Metal/CUDA."""
     src_dir, dst_dir = Path(model_dir), Path(out_dir)
@@ -377,27 +385,64 @@ def convert_model(
     cbs = ("mul1", "mcg") if auto_codebook else (codebook,)
     t0 = time.monotonic()
 
-    def _record_and_emit(prefix: str, bits: float, qt: QuantizedTensor, from_resume: bool = False) -> None:
+    def _read_bias_f32(prefix: str) -> Optional[Any]:
+        bias_name = f"{prefix}.bias"
+        if _np is None or bias_name not in reader.tensors:
+            return None
+        b_raw = decode_to_f32_bytes(reader.read_bytes(bias_name), reader.tensors[bias_name].dtype)
+        return _np.frombuffer(b_raw, dtype="<f4").copy()
+
+    def _load_postproc_aux(
+        prefix: str, has_bias: bool, fallback_prefixes: Sequence[str] = ()
+    ) -> Tuple[Optional[Any], Optional[Any], bool]:
+        mean_x = (
+            load_cache_aux_npy(cache, prefix, ".mx.npy", fallback_prefixes)
+            if (absorb_bias and has_bias and _np is not None) else None
+        )
+        x_act = (
+            load_cache_aux_npy(cache, prefix, ".x.npy", fallback_prefixes)
+            if (finetune_scales and finetune_steps > 0 and _np is not None) else None
+        )
+        return mean_x, x_act, (mean_x is not None or x_act is not None)
+
+    def _to_f32_hessian(h: Any) -> Any:
+        if h is not None and _np is not None and isinstance(h, _np.ndarray):
+            return _np.ascontiguousarray(h, dtype=_np.float32)
+        return h
+
+    def _record_and_emit(
+        prefix: str, bits: float, qt: QuantizedTensor, from_resume: bool = False,
+        bias_override_f32: Optional[Any] = None, extra_report: Optional[Dict[str, Any]] = None,
+    ) -> None:
         if not from_resume:
             if resume:
                 _save_resume_entry(resume_dir, prefix, qt)
-            layer_reports.append({
+            rep: Dict[str, Any] = {
                 "name": prefix, "bits": bits, "k": qt.k, "n": qt.n, "snr_db": qt.stats.snr_db,
                 "rel_err": qt.stats.rel_err, "proxy_err": qt.stats.proxy_err, "data_free": qt.stats.data_free,
-            })
+            }
+            if extra_report:
+                rep.update(extra_report)
+            layer_reports.append(rep)
             if verbose:
                 mode = "data-free" if qt.stats.data_free else "ldlq"
                 print(f"  [{len(layer_reports)}/{len(layers)}] {prefix} ({qt.k}x{qt.n}, {bits:.1f}bpw) snr={qt.stats.snr_db:.2f} dB ({mode})", flush=True)
         bias_name = f"{prefix}.bias"
-        bias_f16 = (
-            encode_to_f16_bytes(reader.read_bytes(bias_name), reader.tensors[bias_name].dtype, pad_len=qt.n)
-            if bias_name in reader.tensors else None
-        )
+        if bias_override_f32 is not None and _np is not None:
+            bias_f16 = encode_to_f16_bytes(
+                _np.ascontiguousarray(bias_override_f32, dtype="<f4").tobytes(), "F32", pad_len=qt.n
+            )
+        elif bias_name in reader.tensors:
+            bias_f16 = encode_to_f16_bytes(
+                reader.read_bytes(bias_name), reader.tensors[bias_name].dtype, pad_len=qt.n
+            )
+        else:
+            bias_f16 = None
         emit_exl3_layer(writer, prefix, qt, bias_f16=bias_f16)
 
     def _quant_and_emit(
         quantizer: Exl3MetalQuantizer, prefix: str, bits: float, shape_2d: Tuple[int, int], w_loader: Any,
-        transpose_nk: bool = True,
+        transpose_nk: bool = True, fallback_prefixes: Sequence[str] = (),
     ) -> None:
         halves = int(round(bits * 2.0))
         qt = _load_resume_entry(resume_dir, prefix, halves, codebook.lower()) if (resume and not auto_codebook) else None
@@ -405,16 +450,130 @@ def convert_model(
             _record_and_emit(prefix, bits, qt, from_resume=True)
             return
         loaded = cache.load(prefix) if cache is not None else None
+        h_raw = loaded[0] if loaded is not None else None
         out_sens = chan_sens.get(prefix)
+        has_bias = f"{prefix}.bias" in reader.tensors
+        mean_x, x_act, need_wq = _load_postproc_aux(prefix, has_bias, fallback_prefixes)
+        w_raw = w_loader()
+        w_orig_arr: Any = None
+        w_in: Any = w_raw
+        if _np is not None and (qep_alpha > 0.0 or need_wq):
+            if isinstance(w_raw, (bytes, bytearray, memoryview)):
+                w_orig_arr = _np.frombuffer(w_raw, dtype="<f4").reshape(shape_2d).copy()
+            else:
+                w_orig_arr = _np.ascontiguousarray(w_raw, dtype=_np.float32).reshape(shape_2d)
+            w_in = apply_qep_weight(
+                w_orig_arr, transpose_nk, h_raw, cache, prefix, qep_alpha, qep_damp, fallback_prefixes
+            )
         qt = quantize_best(
-            quantizer, w_loader(), hessian=(loaded[0] if loaded is not None else None), bits=bits,
+            quantizer, w_in, hessian=_to_f32_hessian(h_raw), bits=bits,
             codebooks=cbs, seeds=(seed,), transpose_nk=transpose_nk, out_scales=out_scales, refit_svh=refit_svh,
             damp=damp, shape=shape_2d, fast_sram=fast_sram, suh_alpha=suh_alpha,
             out_sens=out_sens, svh_gamma=svh_gamma if out_sens is not None else 0.0,
             refine_pass=refine_pass, per_group_g=per_group_g, intra_tile_weights=intra_tile_weights,
-            block_actorder=block_actorder,
+            block_actorder=block_actorder, return_weight_q=need_wq,
         )
-        _record_and_emit(prefix, bits, qt)
+        bias_override, extra = (
+            postprocess_quantized_layer(
+                qt, w_orig_arr, transpose_nk, _read_bias_f32(prefix), mean_x, x_act,
+                absorb_bias, finetune_scales, finetune_steps,
+            )
+            if need_wq else (None, {})
+        )
+        _record_and_emit(prefix, bits, qt, bias_override_f32=bias_override, extra_report=extra)
+
+    def _try_quant_sibling_group(
+        quantizer: Exl3MetalQuantizer, gk: Tuple[str, str, int], group_names: Sequence[str],
+        processed_names: set[str],
+    ) -> bool:
+        if auto_codebook or _np is None or not hasattr(quantizer._lib, "tf_exl3_prepare_hessian"):
+            return False
+        parent, kind, k = gk
+        cached_entries: List[Tuple[str, QuantizedTensor]] = []
+        pending: List[str] = []
+        if resume:
+            for gname in group_names:
+                pfx = gname[:-7]
+                halves = int(round(plan[gname] * 2.0))
+                resumed_qt = _load_resume_entry(resume_dir, pfx, halves, codebook.lower())
+                if resumed_qt is not None:
+                    cached_entries.append((gname, resumed_qt))
+                else:
+                    pending.append(gname)
+            if len(pending) < 2:
+                return False
+        else:
+            pending = list(group_names)
+        prefixes = [n[:-7] for n in pending]
+        h_shared = resolve_shared_hessian(cache, parent, kind, prefixes, k)
+        if h_shared is None:
+            return False
+        for gname, resumed_qt in cached_entries:
+            _record_and_emit(gname[:-7], plan[gname], resumed_qt, from_resume=True)
+            processed_names.add(gname)
+        fb = shared_group_candidates(parent, kind)
+        ws_orig: List[Any] = []
+        ws_quant: List[Any] = []
+        aux_list: List[Tuple[Optional[Any], Optional[Any], bool]] = []
+        bits_list: List[float] = []
+        ns_list: List[int] = []
+        out_senses: List[Optional[Any]] = []
+        for gname, pfx in zip(pending, prefixes):
+            gmeta = reader.tensors[gname]
+            shp = (gmeta.shape[0], gmeta.shape[1])
+            w_arr = _np.frombuffer(reader.read_f32_bytes(gname), dtype="<f4").reshape(shp).copy()
+            ws_orig.append(w_arr)
+            ws_quant.append(apply_qep_weight(w_arr, True, h_shared, cache, pfx, qep_alpha, qep_damp, fb))
+            aux_list.append(_load_postproc_aux(pfx, f"{pfx}.bias" in reader.tensors, fb))
+            bits_list.append(plan[gname])
+            ns_list.append(int(gmeta.shape[0]))
+            out_senses.append(chan_sens.get(pfx))
+        h_shared_f32 = _np.ascontiguousarray(h_shared, dtype=_np.float32)
+        can_batch_prep = (
+            len(set(ns_list)) == 1 and len(set(bits_list)) == 1
+            and all(s is None for s in out_senses)
+            and hasattr(quantizer._lib, "tf_exl3_quantize_batch_prepared_v3")
+        )
+        any_need_wq = any(a[2] for a in aux_list)
+        with quantizer.prepare_hessian(
+            h_shared_f32, k, ref_weight=ws_quant[0], bits=bits_list[0], codebook=codebook,
+            transpose_nk=True, out_scales=out_scales, damp=damp, seed=seed, suh_alpha=suh_alpha,
+            intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
+        ) as prep:
+            if can_batch_prep:
+                qts = quantizer.quantize_batch_prepared(
+                    prep, ws_quant, bits=bits_list[0], codebook=codebook, transpose_nk=True,
+                    out_scales=out_scales, refit_svh=refit_svh, damp=damp, seed=seed,
+                    fast_sram=fast_sram, return_weight_q=any_need_wq, refine_pass=refine_pass,
+                    per_group_g=per_group_g, intra_tile_weights=intra_tile_weights,
+                    block_actorder=block_actorder,
+                )
+            else:
+                qts = [
+                    quantizer.quantize_prepared(
+                        prep, ws_quant[i], bits=bits_list[i], codebook=codebook, transpose_nk=True,
+                        out_scales=out_scales, refit_svh=refit_svh, damp=damp, seed=seed + i,
+                        fast_sram=fast_sram, return_weight_q=aux_list[i][2], refine_pass=refine_pass,
+                        out_sens=out_senses[i], svh_gamma=svh_gamma if out_senses[i] is not None else 0.0,
+                        per_group_g=per_group_g, intra_tile_weights=intra_tile_weights,
+                        block_actorder=block_actorder,
+                    )
+                    for i in range(len(pending))
+                ]
+        for i, (gname, pfx, qt) in enumerate(zip(pending, prefixes, qts)):
+            mean_x, x_act, need_wq = aux_list[i]
+            bias_override, extra = (
+                postprocess_quantized_layer(
+                    qt, ws_orig[i], True, _read_bias_f32(pfx), mean_x, x_act,
+                    absorb_bias, finetune_scales, finetune_steps,
+                )
+                if need_wq else (None, {})
+            )
+            extra["shared_hessian"] = True
+            extra["prepared_batch"] = can_batch_prep
+            _record_and_emit(pfx, bits_list[i], qt, bias_override_f32=bias_override, extra_report=extra)
+            processed_names.add(gname)
+        return True
 
     with Exl3MetalQuantizer(lib_path=lib_path, workspace_mib=workspace_mib) as quantizer:
         if not plan and target_bpw is not None and empirical_bpw:
@@ -423,10 +582,17 @@ def convert_model(
                 quantizer, reader, layers, stacked_specs, cache, target_bpw, codebook, fisher_json,
                 out_scales, fast_sram, suh_alpha, seed, homogeneous_moe, fixed,
             )
+        sibling_groups: Dict[Tuple[str, str, int], List[str]] = {}
+        for name in reader.order:
+            if name in plan and name not in stacked_specs:
+                gk = sibling_group_key(name, reader.tensors[name].shape[1])
+                if gk is not None:
+                    sibling_groups.setdefault(gk, []).append(name)
+        processed_names: set[str] = set()
         if verbose:
             print(f"[exl3] plan: {format_plan_summary(layers, plan)} (codebook={codebook})")
         for name in reader.order:
-            if name in consumed_biases:
+            if name in consumed_biases or name in processed_names:
                 continue
             meta = reader.tensors[name]
             if name in stacked_specs:
@@ -439,19 +605,84 @@ def convert_model(
                     s0 = specs[0]
                     cnt = s0.n * s0.k
                     shp = (s0.n, s0.k) if s0.transpose_nk else (s0.k, s0.n)
+                    clean_st = name[:-7] if name.endswith(".weight") else name
+                    fb_st = (clean_st,)
+                    h_shared_gu = (
+                        resolve_stacked_gate_up_hessian(cache, name, specs)
+                        if hasattr(quantizer._lib, "tf_exl3_prepare_hessian")
+                        and hasattr(quantizer._lib, "tf_exl3_quantize_batch_prepared_v3")
+                        else None
+                    )
+                    if h_shared_gu is not None:
+                        ref_w0 = _np.frombuffer(reader.read_slice_f32_bytes(name, 0, cnt), dtype="<f4").reshape(shp).copy()
+                        h_gu_f32 = _np.ascontiguousarray(h_shared_gu, dtype=_np.float32)
+                        with quantizer.prepare_hessian(
+                            h_gu_f32, s0.k, ref_weight=ref_w0, bits=plan[s0.name], codebook=codebook,
+                            transpose_nk=s0.transpose_nk, out_scales=out_scales, damp=damp, seed=seed,
+                            suh_alpha=suh_alpha, intra_tile_weights=intra_tile_weights,
+                            block_actorder=block_actorder,
+                        ) as prep_gu:
+                            for b0 in range(0, len(specs), batch_experts):
+                                chunk = specs[b0 : b0 + batch_experts]
+                                ws_orig = [
+                                    _np.frombuffer(reader.read_slice_f32_bytes(name, (b0 + i) * cnt, cnt), dtype="<f4").reshape(shp).copy()
+                                    for i in range(len(chunk))
+                                ]
+                                ws_q = [
+                                    apply_qep_weight(w, s0.transpose_nk, h_shared_gu, cache, sp.prefix, qep_alpha, qep_damp, fb_st)
+                                    for w, sp in zip(ws_orig, chunk)
+                                ]
+                                auxs = [_load_postproc_aux(sp.prefix, f"{sp.prefix}.bias" in reader.tensors, fb_st) for sp in chunk]
+                                qts = quantizer.quantize_batch_prepared(
+                                    prep_gu, ws_q, bits=plan[s0.name], codebook=codebook,
+                                    transpose_nk=s0.transpose_nk, out_scales=out_scales, refit_svh=refit_svh,
+                                    damp=damp, seed=seed + b0, fast_sram=fast_sram,
+                                    return_weight_q=any(a[2] for a in auxs), refine_pass=refine_pass,
+                                    per_group_g=per_group_g, intra_tile_weights=intra_tile_weights,
+                                    block_actorder=block_actorder,
+                                )
+                                for sp, qt, w_o, (mx, xa, need_wq) in zip(chunk, qts, ws_orig, auxs):
+                                    b_ov, extra = (
+                                        postprocess_quantized_layer(
+                                            qt, w_o, s0.transpose_nk, _read_bias_f32(sp.prefix), mx, xa,
+                                            absorb_bias, finetune_scales, finetune_steps,
+                                        )
+                                        if need_wq else (None, {})
+                                    )
+                                    extra["shared_hessian"] = True
+                                    extra["prepared_batch"] = True
+                                    _record_and_emit(sp.prefix, plan[sp.name], qt, bias_override_f32=b_ov, extra_report=extra)
+                        continue
                     for b0 in range(0, len(specs), batch_experts):
                         chunk = specs[b0 : b0 + batch_experts]
-                        ws = [_np.frombuffer(reader.read_slice_f32_bytes(name, (b0 + i) * cnt, cnt), dtype="<f4").reshape(shp) for i in range(len(chunk))]
+                        ws_orig = [
+                            _np.frombuffer(reader.read_slice_f32_bytes(name, (b0 + i) * cnt, cnt), dtype="<f4").reshape(shp).copy()
+                            for i in range(len(chunk))
+                        ]
                         hs_loaded = [cache.load(sp.prefix) if cache is not None else None for sp in chunk]
+                        hs_raw = [h[0] if h is not None else None for h in hs_loaded]
+                        ws_q = [
+                            apply_qep_weight(w, s0.transpose_nk, h_r, cache, sp.prefix, qep_alpha, qep_damp)
+                            for w, h_r, sp in zip(ws_orig, hs_raw, chunk)
+                        ]
                         hs = [_np.ascontiguousarray(h[0], dtype=_np.float32) for h in hs_loaded] if all(h is not None for h in hs_loaded) else None
+                        auxs = [_load_postproc_aux(sp.prefix, f"{sp.prefix}.bias" in reader.tensors) for sp in chunk]
                         qts = quantizer.quantize_batch(
-                            ws, hessians=hs, bits=plan[s0.name], codebook=codebook, transpose_nk=s0.transpose_nk,
+                            ws_q, hessians=hs, bits=plan[s0.name], codebook=codebook, transpose_nk=s0.transpose_nk,
                             out_scales=out_scales, refit_svh=refit_svh, damp=damp, seed=seed + b0,
-                            fast_sram=fast_sram, refine_pass=refine_pass, suh_alpha=suh_alpha,
-                            per_group_g=per_group_g, intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
+                            fast_sram=fast_sram, return_weight_q=any(a[2] for a in auxs), refine_pass=refine_pass,
+                            suh_alpha=suh_alpha, per_group_g=per_group_g, intra_tile_weights=intra_tile_weights,
+                            block_actorder=block_actorder,
                         )
-                        for sp, qt in zip(chunk, qts):
-                            _record_and_emit(sp.prefix, plan[sp.name], qt)
+                        for sp, qt, w_o, (mx, xa, need_wq) in zip(chunk, qts, ws_orig, auxs):
+                            b_ov, extra = (
+                                postprocess_quantized_layer(
+                                    qt, w_o, s0.transpose_nk, _read_bias_f32(sp.prefix), mx, xa,
+                                    absorb_bias, finetune_scales, finetune_steps,
+                                )
+                                if need_wq else (None, {})
+                            )
+                            _record_and_emit(sp.prefix, plan[sp.name], qt, bias_override_f32=b_ov, extra_report=extra)
                     continue
                 for idx, spec in enumerate(specs):
                     count = spec.n * spec.k
@@ -465,10 +696,15 @@ def convert_model(
             if name not in plan:
                 writer.add_tensor(name, meta.dtype, meta.shape, reader.read_bytes(name))
                 continue
+            gk = sibling_group_key(name, meta.shape[1])
+            if gk is not None and len(sibling_groups.get(gk, ())) >= 2:
+                if _try_quant_sibling_group(quantizer, gk, sibling_groups[gk], processed_names):
+                    continue
             _quant_and_emit(
                 quantizer, name[:-7], plan[name], (meta.shape[0], meta.shape[1]),
                 lambda n=name: reader.read_f32_bytes(n),
             )
+            processed_names.add(name)
     shards = writer.finalize()
     if resume_dir.is_dir():
         shutil.rmtree(resume_dir, ignore_errors=True)
@@ -513,6 +749,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         auto_codebook=args.auto_codebook, fisher_json=args.fisher_json, fisher_safetensors=args.fisher_safetensors,
         empirical_bpw=args.empirical_bpw, homogeneous_moe=args.homogeneous_moe, batch_experts=args.batch_experts,
         lib_path=args.lib, post_check=args.post_check, verbose=not args.quiet,
+        qep_alpha=args.qep_alpha, qep_damp=args.qep_damp, absorb_bias=args.absorb_bias,
+        finetune_scales=args.finetune_scales, finetune_steps=args.finetune_steps,
     )
     return 0
 

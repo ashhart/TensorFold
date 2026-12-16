@@ -1,8 +1,12 @@
 //! C-ABI shared library entry points for the EXL3 quantizer (`libtf_exl3_quant`).
 const std = @import("std");
+const builtin = @import("builtin");
 const params = @import("params.zig");
 const pack = @import("pack.zig");
 const eng = @import("engine.zig");
+
+/// Activates Metal 4 command queue and residency sets in `libtf_exl3_quant` on macOS.
+pub const tf_metal4 = builtin.os.tag == .macos;
 
 const gpa = std.heap.c_allocator;
 
