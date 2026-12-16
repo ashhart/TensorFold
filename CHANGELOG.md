@@ -26,14 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
 
-- Fixed desktop question-card race where stale async status checks reopened settled forms.
-
-- Validated persisted desktop sidebar collapsed-project preferences before creating Set.
-
-
-
-
-
 - Fixed mlx_tf TFQ metadata validation and writer to reject inverted offsets, zero dimensions, and invalid rates before writing.
 
 - Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
