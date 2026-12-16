@@ -176,8 +176,8 @@ fn fileDigest(a: std.mem.Allocator, io: std.Io, path: []const u8, h: *std.crypto
     }
 }
 
-/// The library's gather: every rank's part r (`parts[r]`, `bytes[r]`; its own already in place) whole on every rank.
-pub const Gather = *const fn (?*anyopaque, [*]const ?*anyopaque, [*]const u64, ?*anyopaque) callconv(.c) c_int;
+/// The library's exchanges by op: 0 gathers parts, 1 all-gathers in place, 2 and 3 reduce-scatter FP32 or BF16.
+pub const Gather = *const fn (?*anyopaque, c_int, [*]const ?*anyopaque, [*]const u64, ?*anyopaque) callconv(.c) c_int;
 
 pub const Ranks = if (builtin.os.tag == .linux) LinuxRanks else StubRanks;
 
@@ -217,7 +217,7 @@ const StubRanks = struct {
     pub fn ending(_: *StubRanks) bool {
         return false;
     }
-    pub fn gather(_: ?*anyopaque, _: [*]const ?*anyopaque, _: [*]const u64, _: ?*anyopaque) callconv(.c) c_int {
+    pub fn gather(_: ?*anyopaque, _: c_int, _: [*]const ?*anyopaque, _: [*]const u64, _: ?*anyopaque) callconv(.c) c_int {
         return -1;
     }
 };
@@ -231,6 +231,10 @@ const LinuxRanks = struct {
     ids: std.ArrayList(u32) = .empty,
     watcher: ?std.Thread = null, // `watch`, from the handshake on; `quiet` stops it before a clean stop lets go
     quiet: std.atomic.Value(bool) = .init(false),
+    /// ncclReduceScatter, from the session's NCCL library (the fast tier's token split sums partial rows with it).
+    reduce_scatter: ?ReduceScatter = null,
+
+    const ReduceScatter = *const fn (cuda.abi.DevicePtr, cuda.abi.DevicePtr, usize, cuda.nccl.DataType, cuda.nccl.RedOp, cuda.nccl.Comm, cuda.abi.Stream) callconv(.c) cuda.nccl.Result;
 
     /// Rank 0 listens on `master` (`--master`, else TF_TP_MASTER); the session's bootstrap proves the rank key.
     pub fn open(gpa: std.mem.Allocator, d: *const cuda.Driver, o: Options, mine: Identity) !*LinuxRanks {
@@ -252,6 +256,8 @@ const LinuxRanks = struct {
         try s.inner.open(d, cfg, "");
         errdefer s.inner.close();
         try s.verify(d, mine);
+        var nccl_lib = s.inner.nccl.lib.lib; // a copy of the handle: lookup only reads the symbol table
+        s.reduce_scatter = nccl_lib.lookup(ReduceScatter, "ncclReduceScatter");
         s.watcher = try std.Thread.spawn(.{}, watchRanks, .{s});
         std.log.info("Clef-2: rank {d} of {d} up, experts, attention and gated-delta heads split", .{ o.rank, o.world });
         return s;
@@ -355,8 +361,8 @@ const LinuxRanks = struct {
         return s.ids.items;
     }
 
-    /// One NCCL group: two ranks send and receive; more broadcast each part from its rank (a ring all-gather of parts).
-    pub fn gather(ctx: ?*anyopaque, parts: [*]const ?*anyopaque, bytes: [*]const u64, stream: ?*anyopaque) callconv(.c) c_int {
+    /// One NCCL call or group: parts go by send/recv (two ranks) or a broadcast from each rank (a ring all-gather).
+    pub fn gather(ctx: ?*anyopaque, op: c_int, parts: [*]const ?*anyopaque, bytes: [*]const u64, stream: ?*anyopaque) callconv(.c) c_int {
         const s: *LinuxRanks = @ptrCast(@alignCast(ctx orelse return -1));
         if (s.ending()) return -1; // an aborted communicator is gone
         const n = &s.inner.nccl;
@@ -367,6 +373,22 @@ const LinuxRanks = struct {
                 return @intFromPtr(p);
             }
         }.ptr;
+        switch (op) {
+            1 => {
+                const base = at(parts[0]);
+                const own = base + @as(cuda.abi.DevicePtr, s.rank) * bytes[0];
+                n.lib.check(api.ncclAllGather(own, base, @intCast(bytes[0]), .u8, n.comm, st), "ncclAllGather") catch return -1;
+                return 0;
+            },
+            2, 3 => {
+                const f = s.reduce_scatter orelse return -1;
+                const t: cuda.nccl.DataType = if (op == 2) .f32 else .bf16;
+                n.lib.check(f(at(parts[0]), at(parts[1]), @intCast(bytes[0]), t, .sum, n.comm, st), "ncclReduceScatter") catch return -1;
+                return 0;
+            },
+            0 => {},
+            else => return -1,
+        }
         n.lib.check(api.ncclGroupStart(), "ncclGroupStart") catch return -1;
         var status: c_int = 0;
         if (s.world == 2) {
