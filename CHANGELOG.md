@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: round readiness ages before choosing their unit (#8747)
+
 - app: keep a configured provider's settings when discovery finds it again (#8746)
 
 - cluster-node: decode native CLI output across pipe chunk boundaries (#8745)
