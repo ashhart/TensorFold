@@ -167,6 +167,12 @@ pub fn Gpu(comptime C: type) type {
         pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
             if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
             g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, p);
+            const projection = &g.projection.?;
+            if (projection.auto_bf16 != .pending or reader.stats.routed != .fp8_block128) return;
+            const ctx = g.backend.context orelse return;
+            if (!try @import("cuda_fast_projection.zig").qualified(g.c, ctx)) return;
+            const ready = try projection.prepareBf16Decode();
+            std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 M=1 {s}", .{if (ready) "enabled" else "scalar (fast image unavailable)"});
         }
         pub fn usesTfp6(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
