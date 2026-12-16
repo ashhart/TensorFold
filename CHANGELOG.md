@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Recover malformed saved check sets
+
 - Recover unreadable saved comparisons
 
 - web: keep invalid numeric readings out of monitor history
