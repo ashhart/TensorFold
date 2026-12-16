@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added explicit empty prompt validation in MLX engine wave prefill.
+
 - Preserved OutOfMemory error mapping in Vulkan engine C API image encoding.
 
 - Validated image embedding rows against placeholder token counts in Vulkan engine prefill.
