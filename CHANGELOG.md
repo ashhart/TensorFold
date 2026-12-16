@@ -20,10 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: leave the workspace label out of the thread recap's changed files (#9083)
 
-- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
-
-
-
 - tools/bench_agent_compare: guard truncated token_exact and huge int seconds (#9089)
 
 - fix(vulkan_tf): convert timestamps below the first tick without trapping (#9088)
