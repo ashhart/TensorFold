@@ -190,6 +190,7 @@ class Series:
             try:
                 doc["restored"] = self.switch(before) if before else None
             except Exception as exc:  # noqa: BLE001
+                outcome = "failed"
                 doc["restore_error"] = f"the engine could not be put back: {exc}"[:400]
             doc["status"] = outcome
             doc["progress"] = None
