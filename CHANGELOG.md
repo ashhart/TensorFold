@@ -10,10 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - session-import: skip Codex subagent rollouts (#9164)
 
-- connector-spine: sent-message records need no approval (#9165)
-
-- session-import: skip Codex subagent rollouts (#9164)
-
 - tickets: reject remaining plural failures after zero counts (#9162)
 
 - agent: support root SSH workspaces through canonical containment (#9161)
