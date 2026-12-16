@@ -22,14 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- web: refuse checks for a living copy that does not exist
-
-- web: answer 502 when a fleet peer's living answer is not an
-
-- tools: guard quality_receipt math against overflow, NaN, and
-
-- web: refuse true and fractions as a Myelin Hive kernel id
-
 - electron: treat calendar DTEND as exclusive when filtering a
 
 - tools: harden cuda_round_attribution JSON, type, and header
