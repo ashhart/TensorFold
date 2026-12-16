@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a padded model name cannot skip the profile revision check (#8759)
+
+- app: Chinese language tags from other regions stay Chinese (#8758)
+
 - app: Kokoro streaming does not time out while a chunk is playing (#8757)
 
 - app: a match in a partly scanned message no longer fails as changed (#8756)
