@@ -71,7 +71,9 @@ export function providerStatusView(
 ): ProviderStatusView | null {
   if (!snapshot || !snapshot.raw) return null
   if (now - snapshot.updatedAt > staleAfterMs) return null
-  const views = usageWindowViews(codexRateLimitsToWindows(snapshot.raw), now)
+  // A window that reset after the snapshot was taken no longer has the usage the snapshot reported.
+  const current = codexRateLimitsToWindows(snapshot.raw).filter((w) => w.resetsAt == null || w.resetsAt <= snapshot.updatedAt || w.resetsAt > now)
+  const views = usageWindowViews(current, now)
   if (!views.length) return null
   return {
     providerId: snapshot.providerId,
