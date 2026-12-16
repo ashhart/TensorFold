@@ -127,6 +127,15 @@ fn int(o: std.json.ObjectMap, key: []const u8) !i64 {
     return if (v == .integer) v.integer else error.BadConfig;
 }
 
+fn u32Field(o: std.json.ObjectMap, key: []const u8) !u32 {
+    return std.math.cast(u32, try int(o, key)) orelse error.BadConfig;
+}
+
+fn optInt(o: std.json.ObjectMap, key: []const u8, default: i64) !i64 {
+    const v = o.get(key) orelse return default;
+    return if (v == .integer) v.integer else error.BadConfig;
+}
+
 fn float(o: std.json.ObjectMap, key: []const u8) !f64 {
     const v = o.get(key) orelse return error.BadConfig;
     return switch (v) {
@@ -145,34 +154,35 @@ fn str(o: std.json.ObjectMap, key: []const u8) ?[]const u8 {
 pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
     defer parsed.deinit();
+    if (parsed.value != .object) return error.BadConfig;
     const t = parsed.value.object;
     if (!std.mem.eql(u8, str(t, "model_type") orelse "", "glm_moe_dsa")) return error.NotGlmMoeDsa;
     var c: Config = .{};
-    c.hidden = @intCast(try int(t, "hidden_size"));
-    c.layers = @intCast(try int(t, "num_hidden_layers"));
-    c.vocab = @intCast(try int(t, "vocab_size"));
+    c.hidden = try u32Field(t, "hidden_size");
+    c.layers = try u32Field(t, "num_hidden_layers");
+    c.vocab = try u32Field(t, "vocab_size");
     c.eps = @floatCast(try float(t, "rms_norm_eps"));
-    c.dense_layers = @intCast(try int(t, "first_k_dense_replace"));
-    c.dense_inter = @intCast(try int(t, "intermediate_size"));
-    c.experts = @intCast(try int(t, "n_routed_experts"));
-    c.topk = @intCast(try int(t, "num_experts_per_tok"));
-    c.moe_inter = @intCast(try int(t, "moe_intermediate_size"));
+    c.dense_layers = try u32Field(t, "first_k_dense_replace");
+    c.dense_inter = try u32Field(t, "intermediate_size");
+    c.experts = try u32Field(t, "n_routed_experts");
+    c.topk = try u32Field(t, "num_experts_per_tok");
+    c.moe_inter = try u32Field(t, "moe_intermediate_size");
     c.routed_scale = @floatCast(try float(t, "routed_scaling_factor"));
-    c.heads = @intCast(try int(t, "num_attention_heads"));
-    c.nope = @intCast(try int(t, "qk_nope_head_dim"));
-    c.rope = @intCast(try int(t, "qk_rope_head_dim"));
-    c.v_dim = @intCast(try int(t, "v_head_dim"));
-    c.q_lora = @intCast(try int(t, "q_lora_rank"));
-    c.kv_lora = @intCast(try int(t, "kv_lora_rank"));
-    c.i_heads = @intCast(try int(t, "index_n_heads"));
-    c.i_dim = @intCast(try int(t, "index_head_dim"));
-    c.i_topk = @intCast(try int(t, "index_topk"));
-    c.mtp = @intCast(try int(t, "num_nextn_predict_layers"));
+    c.heads = try u32Field(t, "num_attention_heads");
+    c.nope = try u32Field(t, "qk_nope_head_dim");
+    c.rope = try u32Field(t, "qk_rope_head_dim");
+    c.v_dim = try u32Field(t, "v_head_dim");
+    c.q_lora = try u32Field(t, "q_lora_rank");
+    c.kv_lora = try u32Field(t, "kv_lora_rank");
+    c.i_heads = try u32Field(t, "index_n_heads");
+    c.i_dim = try u32Field(t, "index_head_dim");
+    c.i_topk = try u32Field(t, "index_topk");
+    c.mtp = try u32Field(t, "num_nextn_predict_layers");
     const rp = t.get("rope_parameters") orelse return error.BadConfig;
     if (rp != .object or !std.mem.eql(u8, str(rp.object, "rope_type") orelse "", "default")) return error.UnsupportedRope;
     c.rope_theta = try float(rp.object, "rope_theta");
     const types = t.get("indexer_types") orelse return error.BadConfig;
-    if (types != .array or types.array.items.len != c.layers or c.layers + c.mtp > max_layers) return error.BadConfig;
+    if (types != .array or types.array.items.len != c.layers or c.layers > max_layers or c.mtp > max_layers - c.layers) return error.BadConfig;
     for (types.array.items, 0..) |v, i| {
         if (v != .string) return error.BadConfig;
         if (std.mem.eql(u8, v.string, "full")) c.full.set(i) else if (!std.mem.eql(u8, v.string, "shared")) return error.BadConfig;
@@ -182,9 +192,12 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
     if (c.mtp > 0) c.full.set(c.layers);
     if (t.get("eos_token_id")) |v| if (v == .array and v.array.items.len <= 3) {
         c.eos_n = @intCast(v.array.items.len);
-        for (v.array.items, 0..) |e, i| c.eos[i] = @intCast(e.integer);
+        for (v.array.items, 0..) |e, i| {
+            if (e != .integer) return error.BadConfig;
+            c.eos[i] = std.math.cast(u32, e.integer) orelse return error.BadConfig;
+        }
     };
-    const plain = (if (t.get("n_group")) |v| v.integer else 1) == 1 and (if (t.get("topk_group")) |v| v.integer else 1) == 1;
+    const plain = (try optInt(t, "n_group", 1)) == 1 and (try optInt(t, "topk_group", 1)) == 1;
     const sigmoid = std.mem.eql(u8, str(t, "scoring_func") orelse "sigmoid", "sigmoid");
     const shaped = c.hidden == 6144 and c.kv_lora == 512 and c.rope == 64 and c.nope == 192 and c.v_dim == 256 and
         c.q_lora == 2048 and c.i_heads == 32 and c.i_dim == 128 and c.i_topk == 2048 and c.moe_inter == 2048;
@@ -363,4 +376,41 @@ test "GLM-5.3 Metal checkpoint: refusal precedence between .tffp5 and .tffp6 is 
     try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L01.tffp6", .data = "" });
     const why = checkpointRefusal(t.io, path) orelse return error.ExpectedTfqRefusal;
     try t.expectStringStartsWith(why, "GLM-5.3 TFQ v6 (.tffp6) checkpoints are not supported on Metal");
+}
+
+test "glm_moe_dsa config refuses non-object roots, wrong JSON types and wrapped layer counts" {
+    const gpa = std.testing.allocator;
+    const base =
+        \\{"model_type": "glm_moe_dsa", "hidden_size": 6144, "num_hidden_layers": 2, "vocab_size": 8192,
+        \\"rms_norm_eps": 1e-05, "first_k_dense_replace": 1, "intermediate_size": 12288, "n_routed_experts": 16,
+        \\"num_experts_per_tok": 8, "moe_intermediate_size": 2048, "routed_scaling_factor": 2.5,
+        \\"num_attention_heads": 64, "qk_nope_head_dim": 192, "qk_rope_head_dim": 64, "v_head_dim": 256,
+        \\"q_lora_rank": 2048, "kv_lora_rank": 512, "index_n_heads": 32, "index_head_dim": 128,
+        \\"index_topk": 2048, "num_nextn_predict_layers": 1, "n_group": 1, "topk_group": 1,
+        \\"rope_parameters": {"rope_theta": 8000000, "rope_type": "default"}, "eos_token_id": [1],
+        \\"indexer_types": ["full", "shared"]}
+    ;
+    _ = try parse(gpa, base);
+    try std.testing.expectError(error.BadConfig, parse(gpa, "[1]"));
+    const cases = [_][2][]const u8{
+        .{ "\"eos_token_id\": [1]", "\"eos_token_id\": [\"a\"]" },
+        .{ "\"eos_token_id\": [1]", "\"eos_token_id\": [-1]" },
+        .{ "\"n_group\": 1", "\"n_group\": []" },
+        .{ "\"hidden_size\": 6144", "\"hidden_size\": -1" },
+    };
+    for (cases) |c| {
+        const bad = try std.mem.replaceOwned(u8, gpa, base, c[0], c[1]);
+        defer gpa.free(bad);
+        try std.testing.expectError(error.BadConfig, parse(gpa, bad));
+    }
+    var types: std.ArrayList(u8) = .empty;
+    defer types.deinit(gpa);
+    for (0..1000) |i| try types.print(gpa, "{s}\"full\"", .{if (i > 0) ", " else ""});
+    const w1 = try std.mem.replaceOwned(u8, gpa, base, "\"num_hidden_layers\": 2", "\"num_hidden_layers\": 1000");
+    defer gpa.free(w1);
+    const w2 = try std.mem.replaceOwned(u8, gpa, w1, "\"num_nextn_predict_layers\": 1", "\"num_nextn_predict_layers\": 4294966296");
+    defer gpa.free(w2);
+    const w3 = try std.mem.replaceOwned(u8, gpa, w2, "\"full\", \"shared\"", types.items);
+    defer gpa.free(w3);
+    try std.testing.expectError(error.BadConfig, parse(gpa, w3));
 }
