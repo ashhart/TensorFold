@@ -3,9 +3,13 @@ import argparse
 import http.client
 import json
 import math
+import os
+from pathlib import Path
 import sys
+import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from bench_auth import authorize, read_api_key, redact
@@ -40,6 +44,123 @@ TURNS = (
 )
 ANSWER = {"rate": '{"q_W": <number>, "Th_out_C": <number>, "Tc_out_C": <number>}',
           "size": '{"UA_W_per_K": <number>}', "cells": '{"Th_out_C": <number>}'}
+_MAX_JSON_DEPTH = 128
+_MAX_RESPONSE_BYTES = 16 << 20
+
+
+def _valid_http_base(url: str) -> str:
+    if type(url) is not str or not url or any(ord(c) < 32 or ord(c) == 127 for c in url):
+        raise ValueError("base URL must be an http:// or https:// URL without control characters")
+    parsed = urllib.parse.urlsplit(url)
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("base URL has an invalid port") from exc
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.query or parsed.fragment:
+        raise ValueError("base URL must use http:// or https:// with a host and no query or fragment")
+    return url.rstrip("/")
+
+
+def _valid_timeout(timeout) -> float:
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError("timeout must be a positive finite number")
+    try:
+        value = float(timeout)
+    except OverflowError as exc:
+        raise ValueError("timeout must be a positive finite number") from exc
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError("timeout must be a positive finite number")
+    return value
+
+
+def _check_json_depth(text: str, limit: int = _MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > limit:
+                raise ValueError("JSON nesting exceeds depth limit")
+        elif ch in "]}":
+            if depth > 0:
+                depth -= 1
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON number: {token}")
+    return value
+
+
+def _loads_json(raw):
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+    if not isinstance(text, str):
+        raise ValueError("expected JSON text or bytes")
+    _check_json_depth(text)
+    return json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
+
+
+def _scan_object_span(text: str, start: int, limit: int = _MAX_JSON_DEPTH) -> tuple[str, int]:
+    depth = 0
+    max_depth = 0
+    in_string = False
+    escaped = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > max_depth:
+                max_depth = depth
+        elif ch in "]}":
+            depth -= 1
+            if depth == 0:
+                return ("deep" if max_depth > limit else "ok"), idx + 1
+            if depth < 0:
+                return "bad", start + 1
+    return "bad", start + 1
+
+
+def _write_json_atomic(path: str | Path, document: dict) -> None:
+    payload = json.dumps(document, indent=1, allow_nan=False) + "\n"
+    target = Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.resolve().parent, prefix=".eval-hx-", delete=False
+        ) as handle:
+            temporary = handle.name
+            handle.write(payload)
+        os.replace(temporary, target)
+        temporary = None
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
 
 
 class EvalError(RuntimeError):
@@ -102,18 +223,27 @@ def prompt(turn: dict) -> str:
 
 def answer_json(text: str, keys=()) -> dict | None:
     """The last JSON object in a reply that holds one of keys (any, without keys), among prose or code fences."""
+    if not isinstance(text, str):
+        return None
     if "</think>" in text:
         text = text.rsplit("</think>", 1)[1]
-    decoder, found, i = json.JSONDecoder(), [], text.find("{")
+    found, i = [], text.find("{")
     while i >= 0:
-        try:
-            value, end = decoder.raw_decode(text, i)
-        except ValueError:
-            i = text.find("{", i + 1)
+        status, end = _scan_object_span(text, i)
+        if status == "deep":
+            i = text.find("{", end)
             continue
-        if isinstance(value, dict):
-            found.append(value)
-        i = text.find("{", end)
+        if status == "ok":
+            try:
+                value = json.loads(text[i:end])
+            except ValueError:
+                i = text.find("{", i + 1)
+                continue
+            if isinstance(value, dict):
+                found.append(value)
+            i = text.find("{", end)
+            continue
+        i = text.find("{", i + 1)
     keyed = [v for v in found if any(k in v for k in keys)]
     return (keyed or found or [None])[-1]
 
@@ -162,21 +292,28 @@ class Client:
     """Posts chat requests with the run_python tool to an OpenAI-compatible server."""
 
     def __init__(self, base_url: str, model: str, fields: dict, api_key: str | None = None, timeout: float = 3600):
-        self.url, self.model, self.fields = base_url.rstrip("/"), model, fields
-        self.api_key, self.timeout = api_key, timeout
+        self.url = _valid_http_base(base_url)
+        self.model, self.fields = model, fields
+        self.api_key, self.timeout = api_key, _valid_timeout(timeout)
 
     def request(self, path: str, body: dict | None = None) -> dict:
-        data = None if body is None else json.dumps(body).encode()
+        try:
+            data = None if body is None else json.dumps(body, allow_nan=False).encode()
+        except (TypeError, ValueError) as exc:
+            raise EvalError(redact(f"request encoding failed: {exc}", self.api_key)) from None
         req = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": "application/json"})
         authorize(req, self.api_key)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read())
+                raw = resp.read(_MAX_RESPONSE_BYTES + 1)
+                if len(raw) > _MAX_RESPONSE_BYTES:
+                    raise ValueError("response exceeds 16 MiB")
+                return _loads_json(raw)
         except urllib.error.HTTPError as exc:
             detail = exc.read(2000).decode("utf-8", errors="replace")
             raise EvalError(redact(f"HTTP {exc.code}: {detail}", self.api_key)) from None
         except (OSError, ValueError, http.client.HTTPException) as exc:
-            raise EvalError(f"request failed: {type(exc).__name__}: {exc}") from None
+            raise EvalError(redact(f"request failed: {type(exc).__name__}: {exc}", self.api_key)) from None
 
     def chat(self, messages: list[dict]) -> dict:
         body = {"model": self.model, "messages": messages, "tools": [TOOL], "tool_choice": "auto", **self.fields}
@@ -201,13 +338,15 @@ class Client:
 
 def call_code(call: dict) -> str | None:
     """The code string of a well-formed run_python call: valid JSON arguments holding a code string."""
+    if not isinstance(call, dict):
+        return None
     function = call.get("function")
     if not isinstance(function, dict):
         return None
     args = function.get("arguments")
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = _loads_json(args)
         except ValueError:
             return None
     if function.get("name") != "run_python" or not isinstance(args, dict) or not isinstance(args.get("code"), str):
@@ -374,9 +513,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     for name in ("max_tool_calls", "runs", "exec_memory_mb", "tool_output_chars", "thinking_budget", "max_tokens"):
         if getattr(args, name) is not None and getattr(args, name) < 1:
             p.error(f"--{name.replace('_', '-')} must be greater than 0")
-    if (not math.isfinite(args.temperature) or not math.isfinite(args.exec_timeout) or args.exec_timeout <= 0
+    if (not math.isfinite(args.temperature) or args.temperature < 0
+            or not math.isfinite(args.exec_timeout) or args.exec_timeout <= 0
             or not math.isfinite(args.request_timeout) or args.request_timeout <= 0):
-        p.error("--temperature must be finite and the timeouts finite and greater than 0")
+        p.error("--temperature must be finite and nonnegative and the timeouts finite and greater than 0")
+    try:
+        args.base_url = _valid_http_base(args.base_url)
+    except ValueError as exc:
+        p.error(str(exc))
     args.api_key = read_api_key(p, args.api_key_env)
     return args
 
@@ -412,8 +556,7 @@ def main(argv: list[str] | None = None) -> int:
               "request_fields": fields, "tolerance": TOLERANCE, "runs": runs,
               "runs_passing_every_turn": sum(r["passed"] == len(TURNS) for r in runs)}
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as f:
-            json.dump(redact(result, args.api_key), f, indent=1)
+        _write_json_atomic(args.out, redact(result, args.api_key))
     return 0 if result["runs_passing_every_turn"] == len(runs) else 1
 
 
