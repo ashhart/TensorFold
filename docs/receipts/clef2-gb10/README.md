@@ -61,13 +61,13 @@ python3 -I -B docs/receipts/clef2-gb10/clef_replay.py
 
 The optional `--check-cuda-vision` check compares the complete text control and eight visual responses against GB10 at `0a2500466`. Adding `--prefill` checks all five prefill boundaries as well. Either mismatch exits nonzero. Both backends returned SHA-256 `f4d1b769a1b9e730fbca30ff464a0bc8e92f3b2c4cded53b0b11ca52b2f12eea` for the ordered array serialized with `json.dumps(replies, sort_keys=True, allow_nan=False)`. The largest visual shift from the publisher's BF16 probabilities was 0.000222474. The ordinary image and video checks still use the tolerance and replay checks above.
 
-I tested the production code at `f07a98977` with the additional host tests at `12cce0f32`. Metal reproduced all three GB10 response checksums across 96 records, 281 questions and 722 options. All nine repeats were stable. No top choice changed or probability crossed 0.5 relative to the publisher reference. The largest absolute difference was 0.004191935. The five boundary responses reproduced `1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc`. I sent the 258-token control (`original[0]`), disconnected 1.5 seconds into the 8,192-token request (`original[31]`), then sent the control again. Both complete control replies were identical.
+I built the server at `72990062e` on top of the CUDA vision changes at `0a2500466`. Metal reproduced all three GB10 response checksums across 96 records, 281 questions and 722 options. All nine repeats were stable. No top choice changed or probability crossed 0.5 relative to the publisher reference. The largest absolute difference was 0.004191935. The five boundary responses reproduced `1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc`. I sent the 258-token control (`original[0]`), disconnected 1.5 seconds into the 8,192-token request (`original[31]`), then sent the control again. Both complete control replies were identical.
 
 With `--vision` enabled, I sent `original[0]` and `original[1]` separately, then released two clients together from a barrier on three runs. All six queued replies were identical to their solo controls on the single lane. The ordered pair had SHA-256 `5bae4a5cf9fe16da2e8f2f4c43157f95c002c97ca8294ef53c25caeea875b116` using `clef_replay.digest(pair, ordered=False)` to sort object keys.
 
 With `--vision` omitted, the text smoke test passed. A valid red PNG from the visual controls returned HTTP 400. The 129-token text control matched its complete reply before the refusal.
 
-The ReleaseFast executable had SHA-256 `2d828f832f65bc120956da8dced2cb064e2754dddc06ae12405589a7cf0157dc`. A single warmed loopback replay took 21.839, 22.570, 23.919, 24.658 and 103.499 seconds respectively for 2,048, 2,049, 2,050, 2,051 and 8,192 input tokens. These times include the decision head. No tokens were generated. As negative controls I added a field to a copy of the 129-token reply and, separately, to the 2,049-token reply. Both hash checks rejected the changed records with choices and probabilities intact.
+The ReleaseFast executable had SHA-256 `e941b67b34a354199651e11838630701cdc7cc02664abc2d2a28b2b21c04bc5d`. A single warmed loopback replay took 32.072, 31.259, 31.827, 30.477 and 124.751 seconds respectively for 2,048, 2,049, 2,050, 2,051 and 8,192 input tokens. These times include the decision head. No tokens were generated. As negative controls I added a field to a copy of the 129-token reply and, separately, to the 2,049-token reply. Both hash checks rejected the changed records with choices and probabilities intact.
 
 These checks cover the System One responses for the pinned synthetic inputs. Intermediate tensors can differ despite identical replies. This comparison does not establish parity for quantized checkpoints, generation, arbitrary media or other GPU and library versions.
 
@@ -76,8 +76,7 @@ These checks cover the System One responses for the pinned synthetic inputs. Int
 Stop the server before running these checks. The offline compiler checks the launch limits for three M1 and three M2 targets. Only the M5 Max ran the kernels.
 
 ```sh
-zig build test-clef2-metal-host -Dcpu=apple_m1 --summary all
-zig build test-qwen4-readout-host test-qwen4-host test-qwen4-metal-stages-host \
+zig build test-clef2-metal-host test-qwen4-readout-host test-qwen4-host test-qwen4-metal-stages-host \
   test-golden test-steer test-kernel-contract -Dcpu=apple_m1 -j6 --summary all
 zig test -framework Accelerate -lc --dep core -Mroot=zig/src/core/joint_schema/accelerate_test.zig \
   --dep sys --dep bf16_round -Mcore=zig/src/core/root.zig \
@@ -93,7 +92,7 @@ zig build tf-kernel-contract -Dcpu=apple_m1
 )
 ```
 
-From fresh build caches, the Clef-2 host step passed 72 tests and the Qwen4, golden, steering and contract steps passed 1,093 tests. The standalone Accelerate test passed. The native admission checks cover ordinary checkpoints without a joint head and reject drafts, multiple lanes and TFP6 before loading Clef-2 weights. Both contract seeds exited 0. All 31 Clef-2 kernels passed gates 1 through 4, all 31 planted errors were detected and there were no launch limit violations. This result covers the filtered contract only.
+With a fresh build cache, the combined host and golden checks passed 1,165 tests across 170 build steps. The standalone Accelerate test passed. The native admission checks cover ordinary checkpoints without a joint head and reject drafts, multiple lanes and TFP6 before loading Clef-2 weights. Both contract seeds exited 0. All 31 Clef-2 kernels passed gates 1 through 4, all 31 planted errors were detected and there were no launch limit violations. This result covers the filtered contract only.
 
 ## Reproduce the 96-record BF16 check
 
