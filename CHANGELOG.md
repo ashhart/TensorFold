@@ -30,10 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: round decode seconds before choosing their precision (#8832)
 
-- app: name Windows drive and UNC paths by their last segment (#8831)
-
-- app: only treat a whole-word "me" after "send" as email delivery (#8830)
-
 - app: keep the transcript review open while Escape cancels IME input (#8838)
 
 - app: merge a provider Connect result into the latest draft (#8837)
