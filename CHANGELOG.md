@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_prose: guard HTTP/SSE JSON depth, URLs, response shapes, and atomic output writes
+
 - web: bound JSON depth in engine discovery responses
 
 - web: ignore invalid discrete GPU memory telemetry
