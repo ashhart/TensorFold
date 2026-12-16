@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server/compact: saturate the prompt plus reply sum in over().
+
 - platform: match chip bandwidth rows only as whole words.
 
 - server/compact: saturate the prompt plus reply sum in over().
