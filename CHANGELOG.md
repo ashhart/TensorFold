@@ -14,12 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Normalized split CRLF delimiters across chunk boundaries in remote SSE parsing.
 
-- Prevented desktop remote pairing from reporting success when session token storage fails.
-
-- Preserved newest timestamps when deduplicating desktop prompt input history.
-
-- Normalized split CRLF delimiters across chunk boundaries in remote SSE parsing.
-
 - Rejected partial hidden-row truncation in MLX engine embedding prefill staging.
 
 - Preserved decoding entries for sparse vocabulary IDs in the Vulkan engine tokenizer.
@@ -27,8 +21,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Matched non-punctuation added tokens across all scan positions in the Vulkan engine tokenizer.
 
 
-
-- Preserved active login cancellation handles when an earlier cancelled login completes.
 
 - Validated original MoE projection dimensions across TFQ shards in the Vulkan engine.
 
