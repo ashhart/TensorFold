@@ -159,7 +159,7 @@ inline void product(Ctx& c, const B* a, const B* b, B* out, int m, int n, int k,
 } // namespace delta_detail
 
 // Split over ranks, each runs the recurrence for its share of value heads (and their key heads), then they gather z.
-inline void delta(Ctx& c, const Weights& w, const B* x, B* out, int n) {
+inline void delta(Ctx& c, const Weights& w, const B* x, B* out, int n, int out_row = 0, int out_rows = -1) {
     using namespace delta_detail;
     B *packed = c.alloc<B>(size_t(n) * 8192), *z = c.alloc<B>(size_t(n) * 4096);
     B *b = c.alloc<B>(size_t(n) * heads), *a = c.alloc<B>(size_t(n) * heads);
@@ -247,6 +247,8 @@ inline void delta(Ctx& c, const Weights& w, const B* x, B* out, int n) {
         for (int r = 0; r < c.split.world; ++r) blocks[r] = {0, n, size_t(r) * count * dim * 2, size_t(count) * dim * 2};
         c.gather_blocks(z, 8192, blocks);
     }
-    c.linear(z, w("linear_attn.out_proj.weight"), out, n, 2048, 4096);  // every rank runs the whole projection
+    if (out_rows < 0) out_rows = n;
+    c.linear(z + size_t(out_row) * 4096, w("linear_attn.out_proj.weight"), out + size_t(out_row) * 2048, out_rows, 2048,
+             4096);
 }
 } // namespace clef

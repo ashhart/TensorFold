@@ -279,8 +279,9 @@ inline void sdpa(Ctx& c, const B* q, const B* k, const B* v, const B* qg, const 
 }
 } // namespace full_attn
 
-// `fused` (fast tier) runs the flash kernel instead of the exact chunked one.
-inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool fused = false) {
+// `fused` (fast tier) runs the flash kernel, not the exact chunked one; out gets rows [out_row, out_row + out_rows).
+inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool fused = false, int out_row = 0,
+                      int out_rows = -1) {
     if (n <= 0 || n > 8192) throw std::runtime_error("Clef-2 CUDA attention supports 1 to 8192 tokens");
     B* cs = c.alloc<B>(n*64);
     full_attn::rotary<<<(n+7)/8, 256>>>(cs, n);
@@ -296,6 +297,7 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool 
     B* v0 = c.alloc<B>(n * 512);
     c.linear(x, w("self_attn.k_proj.weight"), k0, n, 512, 2048);
     c.linear(x, w("self_attn.v_proj.weight"), v0, n, 512, 2048);
+    // prepare's results for the columns of qg left unset are never read.
     full_attn::prepare<<<18 * n, 256>>>(qg, k0, v0, w("self_attn.q_norm.weight"),
         w("self_attn.k_norm.weight"), cs, q, k, v, n);
     CUDA_TRY(cudaGetLastError());
@@ -324,6 +326,9 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool 
     } else {
         full_attn::sdpa(c, q, k, v, qg, mask, y, n);
     }
-    c.linear(y, w("self_attn.o_proj.weight"), out, n, 2048, 4096);
+    // The output projection writes only rows [out_row, out_row + out_rows): a token split's own rows, all n by default.
+    if (out_rows < 0) out_rows = n;
+    c.linear(y + size_t(out_row) * 4096, w("self_attn.o_proj.weight"), out + size_t(out_row) * 2048, out_rows, 2048,
+             4096);
 }
 } // namespace clef

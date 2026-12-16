@@ -50,7 +50,7 @@ struct Model {
     size_t bound_bytes=0;
     bool busy=false;
     // Fast tier (clef_configure): bit 0 MXFP8 experts (own copies), 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
-    uint32_t fast=0;
+    uint32_t fast=0;  // bit 5: a rank split stays byte-identical to one rank (the exact split), not the token split
     // The rank share the fast experts are prepared for (clef_share): rank `share` of `shares` keeps only its experts.
     int share=0, shares=1;
     std::vector<mx8::Experts> mx8=std::vector<mx8::Experts>(40);
@@ -81,12 +81,20 @@ struct Model {
         if(!ids || n<=0 || n>8192)throw Refused("Invalid Clef-2 record");
         c.reserve((64ull<<20)+size_t(n)*(192ull<<10));
         busy=true;
-        auto* result=c.alloc<B>(n*2048);
+        // Token split (fast experts, no TF_CLEF_FAST_EXACT_SPLIT): from layer 1, per-token work on own rows only.
+        const Tokens shards=c.split.on() && (fast&1) && !(fast&32) && !trace ? Tokens::of(n,c.split.rank,c.split.world) : Tokens{};
+        // Mixes, output projections, shared expert, injects; layer 0 and PLE run as the exact split, so h is whole.
+        const int padded=shards.on?shards.padded:n;  // records too short for four rows a rank stay exact
+        auto* result=c.alloc<B>(padded*2048);
         auto* h=c.alloc<float>(n*8192);
         auto* mix32=c.alloc<float>(n*2048);
-        auto* x=c.alloc<B>(n*2048);
-        auto* b=c.alloc<B>(n*2048);
+        auto* x=c.alloc<B>(padded*2048);
+        auto* b=c.alloc<B>(padded*2048);
         auto* coeff=c.alloc<B>(n*4);
+        // Rows this rank works on: all n, or its own shard once the split has sharded.
+        bool sharded=false;
+        auto first_row=[&]{return sharded?shards.row:0;};
+        auto rows=[&]{return sharded?shards.rows:n;};
         const auto start=c.mark();
         auto show=[&](int layer,const char* stage,void* p,int width,bool fp32){
             if(trace)trace(layer,stage,p,int64_t(n)*width,fp32);
@@ -112,15 +120,24 @@ struct Model {
             else residual::inject<<<n*32,256>>>(h,static_cast<const float*>(out),coeff,first);
         };
         auto inject=[&](const void* out,bool bf16,bool first){
+            if(bf16)out=static_cast<const B*>(out)+size_t(first_row())*2048;
+            else out=static_cast<const float*>(out)+size_t(first_row())*2048;
             if(fold){pending=out;pending_bf16=bf16;pending_first=first;}
             else launch_inject(out,bf16,first);
         };
         auto fold_mix=[&](const Weights& w,auto* out,B* inject_out,const std::string& prefix,bool first){
             const bool fuse=fast&8;
-            if(pending && pending_bf16)mix(c,w,h,out,inject_out,n,prefix,first,static_cast<const B*>(pending),coeff,pending_first,fuse);
-            else if(pending)mix(c,w,h,out,inject_out,n,prefix,first,static_cast<const float*>(pending),coeff,pending_first,fuse);
-            else mix<std::remove_pointer_t<decltype(out)>,B>(c,w,h,out,inject_out,n,prefix,first,nullptr,nullptr,false,fuse);
+            const int r0=first_row(), m=rows();
+            float* hr=h+size_t(r0)*8192;
+            B* cr=coeff+size_t(r0)*4;
+            auto* o=out+size_t(r0)*2048;
+            B* io=inject_out?cr:nullptr;
+            if(pending && pending_bf16)mix(c,w,hr,o,io,m,prefix,first,static_cast<const B*>(pending),cr,pending_first,fuse);
+            else if(pending)mix(c,w,hr,o,io,m,prefix,first,static_cast<const float*>(pending),cr,pending_first,fuse);
+            else mix<std::remove_pointer_t<decltype(out)>,B>(c,w,hr,o,io,m,prefix,first,nullptr,nullptr,false,fuse);
             pending=nullptr;
+            // Every rank needs every row of a block's input: the ranks all-gather their shards.
+            if(sharded)c.split.all_gather(out,size_t(shards.shard)*2048*sizeof(*out));
         };
         for(int layer=0;layer<40;layer++){
             const Weights w{table,"layers."+std::to_string(layer)+"."};
@@ -135,6 +152,7 @@ struct Model {
                 show(layer,"p",change,8192,true);
                 residual::add<<<n*32,256>>>(h,change);
                 c.rewind(start);
+                sharded=shards.on;
             }
             auto project=[&](const char* prefix,const char* name){
                 if(layer==0){
@@ -150,14 +168,18 @@ struct Model {
                 c.rewind(start);
             };
             project("attn_hyper_connection.","a");
-            if(layer%4==3)attention(c,w,x,b,n,fast&2);
-            else if(fast&4)delta_fused(c,w,x,b,n);
-            else delta(c,w,x,b,n);
+            if(layer%4==3)attention(c,w,x,b,n,fast&2,first_row(),rows());
+            else if(fast&4)delta_fused(c,w,x,b,n,first_row(),rows(),sharded?&shards:nullptr);
+            else delta(c,w,x,b,n,first_row(),rows());
             c.rewind(start);
             show(layer,"b",b,2048,false);
             inject(b,true,layer==0);
             project("mlp_hyper_connection.","m");
-            if(layer && (fast&1)){
+            if(layer && (fast&1) && sharded){
+                // The token split's experts leave each rank its own rows' BF16 sum.
+                moe_mx8(c,w,mx8[layer],x,b,n,error,&shards);
+                inject(b,true,false);
+            }else if(layer && (fast&1)){
                 moe_mx8(c,w,mx8[layer],x,mix32,n,error);
                 show(layer,"e",mix32,2048,true);
                 inject(mix32,false,false);
@@ -265,8 +287,8 @@ extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}
 // Fast tier, set before binding (0: exact): bit 0 MXFP8 experts, 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
 extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
     return protect([&]{
-        if(!m || !m->table.empty() || (fast&~31u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");
-        m->fast=fast;
+        if(!m || !m->table.empty() || (fast&~63u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");
+        m->fast=fast;  // bit 5: a rank split stays byte-identical to one rank
         if(fast&1){
             CUDA_TRY(cudaMalloc(&m->error,sizeof(int)));
             CUDA_TRY(cudaMemset(m->error,0,sizeof(int)));
@@ -284,7 +306,7 @@ extern "C" int clef_share(Model* m,int rank,int world) noexcept{
 // 1 when the library keeps its own copies of the routed experts, so the engine may free the BF16 originals.
 extern "C" uint32_t clef_copies_experts(Model* m) noexcept{return m && (m->fast&1)?1:0;}
 // Two or four ranks split every record from here on: all bind the whole checkpoint and run the same ids in order.
-constexpr uint32_t split_fast=1|2|4|8|16;  // fast-tier bits a split allows: kernels that know their rank's share
+constexpr uint32_t split_fast=1|2|4|8|16|32;  // fast-tier bits a split allows: kernels that know their rank's share
 extern "C" int clef_split(Model* m,int rank,int world,Gather gather,void* ctx) noexcept{
     return protect([&]{
         if(!m||m->busy||(world!=2&&world!=4)||rank<0||rank>=world||!gather)throw std::runtime_error("Invalid Clef-2 rank split");
