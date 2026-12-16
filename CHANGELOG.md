@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace: refuse Git pathspec magic in selected workspace paths (#9214)
+
 - visualize: leave null grid slots to the automatic layout (#9204)
 
 - workspace: refuse Git pathspec magic in selected workspace paths (#9214)
