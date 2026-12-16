@@ -2,7 +2,7 @@
 const std = @import("std");
 const c = @import("contract.zig");
 const norms_ref = @import("../norms_ref.zig");
-const act_ref = @import("../act_ref.zig");
+const erf = @import("bf16_round").erf;
 
 /// What a gate asks the inputs to hold: ordinary values, NaN and infinities at known places, or sums that test fp32.
 pub const Fill = enum { random, nonfinite, stress };
@@ -281,7 +281,7 @@ pub const Rows = struct {
 
 /// The exact GELU x / 2 (1 + erf(x / sqrt 2)) in float64, as the kernel's formula (NaN where -inf meets 0).
 pub fn gelu(x: f64) f64 {
-    return 0.5 * x * (1 + act_ref.erf(x / std.math.sqrt2));
+    return 0.5 * x * (1 + erf(x / std.math.sqrt2));
 }
 
 /// What an fp32 erff of 2 ulps adds to |gelu(x) - gelu64(x)|: x / 2 times its absolute error near +-1.
