@@ -72,7 +72,9 @@ export async function checkEditedSyntax(path: string, content: string): Promise<
   if (text.length > MAX_GATED_BYTES) return { checked: false, ok: true }
 
   if (loader === 'json') {
-    try { JSON.parse(JSONC_PATH.test(String(path || '')) ? jsoncToJson(text) : text); return { checked: true, ok: true } }
+    // JSON.parse rejects a leading byte order mark that some editors save; Node's own JSON loader skips it.
+    const json = text.replace(/^\uFEFF/, '')
+    try { JSON.parse(JSONC_PATH.test(String(path || '')) ? jsoncToJson(json) : json); return { checked: true, ok: true } }
     catch (e: any) { return { checked: true, ok: false, error: `JSON parse error: ${e?.message ?? e}` } }
   }
 
