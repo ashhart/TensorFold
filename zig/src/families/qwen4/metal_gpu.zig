@@ -1,9 +1,9 @@
 //! Dense graph operations on one Metal inference session; all layer arithmetic stays on the device.
 const std = @import("std");
 const cfg = @import("config.zig");
-const core = @import("core");
 pub const clef_sources = @import("metal_clef_sources.zig");
 pub const ClefVision = @import("metal_clef_vision.zig").Kernels;
+const core = @import("core");
 pub fn Gpu(comptime M: type) type {
     const B = @import("metal_storage.zig").Backend(M);
     const Model = @import("model.zig").Model(B);
