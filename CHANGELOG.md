@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
+
+
 - main: keep the builder's claim when a room review worker starts (#8823)
 
 
