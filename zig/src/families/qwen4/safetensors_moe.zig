@@ -25,7 +25,8 @@ pub const Format = enum {
 
 pub const DirFormat = enum { none, nvfp4, fp8_block128, bf16 };
 
-fn same(e: st.Entry, dtype: st.DType, dims: []const usize) bool {
+/// True when an entry holds exactly this dtype and shape and its byte span is that size.
+pub fn same(e: st.Entry, dtype: st.DType, dims: []const usize) bool {
     if (e.dtype != dtype or e.rank != dims.len) return false;
     for (dims, 0..) |d, i| if (e.shape[i] != d) return false;
     var nbytes: usize = dtype.size();
