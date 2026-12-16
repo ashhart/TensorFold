@@ -108,7 +108,7 @@ export function InstalledRow({ model, status, onLoad, onUnload, onDelete, onTask
           </div>
         </div>
       </div>
-      {confirming && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[13px] text-ink-2"><span className="min-w-0 flex-1 break-words">{tx("Delete ")}{model.repo}{model.weightsBytes != null ? ` (${formatBytes(model.weightsBytes)})` : ''} {tx("from the shared Hugging Face cache at ")}{hubCache}{tx("? Other apps that read this cache lose it too.")}</span>{deleteError && <p role="alert" className="w-full text-danger">{deleteError}</p>}<Button size="xs" variant="danger" icon="trash" onClick={() => void remove()} disabled={busy}>{busy ? tx("Deleting") : tx("Delete")}</Button><Button size="xs" variant="ghost" onClick={() => setConfirming(false)} disabled={busy}>{tx("Cancel")}</Button></div>}
+      {confirming && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[13px] text-ink-2"><span className="min-w-0 flex-1 break-words">{tx("Delete ")}{model.repo}{model.weightsBytes != null ? ` (${formatBytes(model.weightsBytes)})` : ''} {tx("from the shared Hugging Face cache at ")}{hubCache}{tx("? Other apps that read this cache lose it too.")}</span>{deleteError && <p role="alert" className="w-full text-danger">{deleteError}</p>}<Button size="xs" variant="danger" icon="trash" onClick={() => void remove()} disabled={busy}>{busy ? tx("Deleting") : tx("Delete")}</Button><Button size="xs" variant="ghost" onClick={() => { setConfirming(false); setDeleteError(null) }} disabled={busy}>{tx("Cancel")}</Button></div>}
     </div>
   )
 }
