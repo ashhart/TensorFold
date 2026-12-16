@@ -7,6 +7,15 @@ const emitWgSum = drafter.emitWgSum;
 const loadParamF32 = drafter.loadParamF32;
 const loadParamU32 = drafter.loadParamU32;
 
+/// buildDflashQkRopeStore stages a head in 256 floats; the block attention gives each of 4 waves a 256-float row.
+pub const max_head_dim = 256;
+
+pub fn checkGeometry(c: drafter.DFlashConfig, has_dyn_conv: bool) error{UnsupportedDrafterGeometry}!void {
+    if (c.head_dim == 0 or c.head_dim > max_head_dim) return error.UnsupportedDrafterGeometry;
+    if (c.num_kv_heads == 0 or c.num_heads % c.num_kv_heads != 0) return error.UnsupportedDrafterGeometry;
+    if (has_dyn_conv and (c.conv_group == 0 or c.hidden_size % c.conv_group != 0)) return error.UnsupportedDrafterGeometry;
+}
+
 pub fn buildDflashBf16RowToF16Safe(a: std.mem.Allocator) ![]u32 {
     var b = Builder.init(a, 256, 1, 1);
     defer b.deinit();
@@ -370,4 +379,18 @@ pub fn buildDflashQkRopeStore(a: std.mem.Allocator) ![]u32 {
 
     b.ifEnd(if_q);
     return try b.finish();
+}
+
+test "DFlash drafter heads past the 256-float stages, uneven KV groups or untiled conv groups refuse before drafting" {
+    const t = std.testing;
+    const bad = error.UnsupportedDrafterGeometry;
+    try checkGeometry(.{}, true);
+    try checkGeometry(.{ .head_dim = 256 }, true);
+    try checkGeometry(.{ .conv_group = 24 }, false);
+    try t.expectError(bad, checkGeometry(.{ .num_heads = 16, .num_kv_heads = 4, .head_dim = 5120 / 16 }, false));
+    try t.expectError(bad, checkGeometry(.{ .head_dim = 0 }, false));
+    try t.expectError(bad, checkGeometry(.{ .num_kv_heads = 6 }, false));
+    try t.expectError(bad, checkGeometry(.{ .num_kv_heads = 0 }, false));
+    try t.expectError(bad, checkGeometry(.{ .conv_group = 0 }, true));
+    try t.expectError(bad, checkGeometry(.{ .conv_group = 24 }, true));
 }
