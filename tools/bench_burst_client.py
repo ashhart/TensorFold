@@ -47,21 +47,33 @@ def parse(stream, start):
     ids, parts = [], []
     finish = usage = first = None
     for line in stream:
-        if not line.startswith(b"data: "):
+        if not line.startswith(b"data:"):
             continue
-        if line.strip() == b"data: [DONE]":
+        payload = line[5:].strip()
+        if payload == b"[DONE]":
             break
-        event = json.loads(line[6:])
-        if "error" in event:
+        event = json.loads(payload)
+        if not isinstance(event, dict):
+            raise ValueError("Invalid stream event")
+        if event.get("error") is not None:
             raise ValueError("Stream failed")
         if event.get("object") == "tensorfold.token.chunk":
-            if event["version"] != 1 or event["offset"] != len(ids):
+            if (type(event.get("version")) is not int or event["version"] != 1
+                    or type(event.get("offset")) is not int or event["offset"] != len(ids)):
                 raise ValueError("Discontinuous committed stream")
-            ids.extend(event["token_ids"])
+            tokens = event.get("token_ids")
+            if not isinstance(tokens, list) or any(type(t) is not int for t in tokens):
+                raise ValueError("Invalid committed tokens")
+            ids.extend(tokens)
             if first is None and ids:
                 first = time.monotonic() - start
-        for c in event.get("choices", []):
-            parts.append(c.get("delta", {}).get("content") or "")
+        choices = event.get("choices")
+        for c in choices if isinstance(choices, list) else []:
+            if not isinstance(c, dict):
+                continue
+            delta = c.get("delta")
+            if isinstance(delta, dict):
+                parts.append(delta.get("content") or "")
             finish = c.get("finish_reason") or finish
         usage = event.get("usage") or usage
     else:
