@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Preserved newly typed desktop loop goal text when an earlier start request resolves.
+
 - Fixed desktop terminal input handler to respect active IME composition.
 
 - Fixed desktop weekly token usage Monday boundary calculation across DST transitions.
