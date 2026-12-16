@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop artifact preview race on rapid selection, close, or thread switches.
+
 
 
 - Preserved OutOfMemory error mapping in Vulkan engine C API image encoding.
