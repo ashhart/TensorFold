@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added opt-in compensated-TwoSum fast decode for 1-8 row EXL3 on DeepSeek-V4.1 Metal (carries #7958). Thanks to @EugeneClaw.
+
 - web: bound benchmark stream and error JSON nesting
 
 - web: bound AMD telemetry JSON before searching sensors
