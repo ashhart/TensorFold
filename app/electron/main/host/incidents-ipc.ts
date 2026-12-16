@@ -181,7 +181,7 @@ Make the SMALLEST change that implements the mitigation; do no unrelated work. A
           const cur = store.incidents.find((i) => i.id === id)
           if (!cur) return
           const mm = cur.mitigations.find((x) => x.id === mitigationId)
-          if (!mm) return
+          if (!mm || mm.missionId !== started.id || mm.status === 'applied') return
           const fin = deps.getMission(started.id)
           if (fin.status === 'completed') { mm.status = 'applied'; cur.timeline.push({ id: newIncidentEventId(), kind: 'mitigation', text: `Mitigation applied via mission ${started.id}.`, at: Date.now(), source: 'agent' }) }
           else {
