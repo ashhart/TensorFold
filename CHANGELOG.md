@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cluster-node: a cancelled stop that stopped the process completes (#8854)
+
 
 
 - vulkan_tf: validate Llama3 and YaRN RoPE scaling divisors in config parser (#8842)
