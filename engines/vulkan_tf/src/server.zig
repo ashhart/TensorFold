@@ -2,6 +2,7 @@
 const Inkling2Snapshots = @import("server_inkling.zig").Inkling2Snapshots;
 const Model = @import("model.zig").Model;
 const Tokenizer = @import("tokenizer.zig").Tokenizer;
+const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
 const batch_mod = @import("batch.zig");
 const drafter_mod = @import("drafter.zig");
 pub const findInkling2SystemPrefixEnd = @import("server_inkling.zig").findInkling2SystemPrefixEnd;
@@ -404,8 +405,12 @@ pub const ServerEngine = struct {
                 sendError(sock, 503, "engine_unavailable", "Qwen4 Ultra inference is unavailable");
                 return;
             }
+            const device = try jsonEscapedAlloc(self.a, self.deviceName());
+            defer self.a.free(device);
+            const name = try jsonEscapedAlloc(self.a, self.model_name);
+            defer self.a.free(name);
             const txt = try std.fmt.allocPrint(self.a, "{{\"status\":\"ok\",\"engine\":\"tensorfold-vulkan_tf\",\"version\":\"0.1.0\",\"device\":\"{s}\",\"arch\":\"{s}\",\"chat_style\":\"{s}\",\"wmma\":{},\"uma\":{},\"ray_query\":{},\"vision\":{},\"speculative\":{},\"prefix_cache\":{},\"paged_kv\":{},\"qk4_packed\":{},\"tfq3\":{},\"model\":\"{s}\",\"max_context\":{d},\"slots\":{d}}}", .{
-                self.deviceName(),
+                device,
                 self.archName(),
                 @tagName(self.tok.chat_style),
                 self.useWmma(),
@@ -417,7 +422,7 @@ pub const ServerEngine = struct {
                 self.backend == .inkling2 and self.backend.inkling2.global_pages != null,
                 self.hasQk4Packed(),
                 self.hasTfq3(),
-                self.model_name,
+                name,
                 self.maxContext(),
                 if (self.slots) |*t| t.slots.len else 1,
             });
@@ -427,8 +432,10 @@ pub const ServerEngine = struct {
         }
 
         if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, path, "/v1/models")) {
+            const name = try jsonEscapedAlloc(self.a, self.model_name);
+            defer self.a.free(name);
             const txt = try std.fmt.allocPrint(self.a, "{{\"object\":\"list\",\"data\":[{{\"id\":\"{s}\",\"object\":\"model\",\"owned_by\":\"tensorfold\",\"arch\":\"{s}\",\"context_length\":{d},\"vision\":{}}}]}}", .{
-                self.model_name, self.archName(), self.maxContext(), self.vision != null,
+                name, self.archName(), self.maxContext(), self.vision != null,
             });
             defer self.a.free(txt);
             sendJson(sock, 200, txt);
@@ -499,6 +506,13 @@ pub const ServerEngine = struct {
     pub const releaseSlotSession = slots_mod.Methods.releaseSlotSession;
 };
 
+fn jsonEscapedAlloc(a: std.mem.Allocator, s: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try appendJsonEscaped(a, &out, s);
+    return out.toOwnedSlice(a);
+}
+
 fn resolveTurnEndId(a: std.mem.Allocator, tok: *const Tokenizer) u32 {
     const s = tok.turnEndToken();
     if (s.len == 0) return 0;
@@ -510,4 +524,66 @@ fn resolveTurnEndId(a: std.mem.Allocator, tok: *const Tokenizer) u32 {
 test {
     _ = @import("server_inkling.zig");
     _ = @import("server_request.zig");
+}
+
+test "health and model listings JSON-escape the served model and device names" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const model_mod = @import("model.zig");
+    const Fake = struct {
+        extern "c" fn socketpair(domain: c_int, kind: c_int, protocol: c_int, sv: *[2]c_int) c_int;
+        extern "c" fn shutdown(fd: c_int, how: c_int) c_int;
+        fn available(_: *anyopaque) bool {
+            return true;
+        }
+        fn encode(_: *anyopaque, _: std.mem.Allocator, _: qwen4.Prompt) anyerror![]u32 {
+            return error.Unsupported;
+        }
+        fn generate(_: *anyopaque, _: []const u32, _: u32, _: model_mod.TokenCallback, _: ?*anyopaque) anyerror!model_mod.GenStats {
+            return error.Unsupported;
+        }
+    };
+    const a = std.testing.allocator;
+    var tok = try Tokenizer.loadFromSlice(a, "{\"model\":{\"vocab\":{\"a\":0},\"merges\":[]}}");
+    defer tok.deinit();
+    var backend_ctx: u8 = 0;
+    const name = "team \"a\\b\"\n";
+    const device = "GPU \"x\"";
+    var srv = ServerEngine.initQwen4(a, .{
+        .ctx = &backend_ctx,
+        .device = device,
+        .context = 4096,
+        .uma = false,
+        .available = Fake.available,
+        .encode = Fake.encode,
+        .generate = Fake.generate,
+    }, &tok, name);
+    defer srv.deinit();
+    for ([_][]const u8{ "/health", "/v1/models" }) |path| {
+        var sv: [2]c_int = undefined;
+        if (Fake.socketpair(1, 1, 0, &sv) != 0) return error.SocketPairFailed;
+        defer net.closeSock(sv[0]);
+        defer net.closeSock(sv[1]);
+        const head: http.RequestHead = .{ .method = "GET", .target = path, .path = path, .version = "HTTP/1.1", .content_length = 0, .header_end = 0, .total_bytes = 0 };
+        try srv.dispatchRequest(sv[0], head, "");
+        if (Fake.shutdown(sv[0], 1) != 0) return error.ShutdownFailed;
+        var wire: std.ArrayList(u8) = .empty;
+        defer wire.deinit(a);
+        var buf: [2048]u8 = undefined;
+        while (true) {
+            const n = net.recvChunk(sv[1], &buf);
+            if (n < 0) return error.ReceiveFailed;
+            if (n == 0) break;
+            try wire.appendSlice(a, buf[0..@intCast(n)]);
+        }
+        const body_at = (std.mem.indexOf(u8, wire.items, "\r\n\r\n") orelse return error.MissingBody) + 4;
+        const parsed = try std.json.parseFromSlice(std.json.Value, a, wire.items[body_at..], .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        if (std.mem.eql(u8, path, "/health")) {
+            try std.testing.expectEqualStrings(name, obj.get("model").?.string);
+            try std.testing.expectEqualStrings(device, obj.get("device").?.string);
+        } else {
+            try std.testing.expectEqualStrings(name, obj.get("data").?.array.items[0].object.get("id").?.string);
+        }
+    }
 }
