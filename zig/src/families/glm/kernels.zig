@@ -578,3 +578,10 @@ test "glm_tap_mean_ring unique source anchor in glm_glue.metal" {
     try std.testing.expect(std.mem.indexOf(u8, sources.glm_glue, "kernel void glm_tap_mean_ring(") != null);
     try std.testing.expect(std.mem.indexOf(u8, sources.glm_glue, "GlmTapRingArgs") != null);
 }
+
+test "glm_rms_row shares the ops file's tf_rms_row (#2251)" {
+    try std.testing.expect(std.mem.indexOf(u8, sources.glm_glue, "inline void tf_rms_row(") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sources.ops_embed_norm, "inline void tf_rms_row(") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sources.glm_glue, "#include \"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, sources.ops_embed_norm, "#include \"") == null);
+}
