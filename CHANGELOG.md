@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- main: do not post a room seat's streamed tokens to webhooks (#9700).
+
 - main: let a raised local model threshold apply above 24k (#9699).
 
 - inkling2: CUDA FP8 KV pages and image tower scratch and launch plan (#9625).
