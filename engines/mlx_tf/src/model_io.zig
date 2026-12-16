@@ -7,9 +7,15 @@ const executeForward = owner_mod.Model.executeForward;
 const owner_life = @import("owner_lifecycle.zig");
 const staging = @import("model_staging.zig");
 
+/// Each staged token indexes the embedding table on the GPU, whose lookup kernels do not clamp it.
+fn checkTokens(self: anytype, tokens: []const u32) error{TokenOutOfRange}!void {
+    for (tokens) |tok| if (tok >= self.c.vocab_size) return error.TokenOutOfRange;
+}
+
 /// Chunked prefill refusing zero chunk capacity and checking `pos + prompt.len` without integer overflow.
 pub fn prefillGeneric(self: anytype, prompt: []const u32, chunk_size: u32) !u32 {
     if (prompt.len == 0) return error.EmptyPrompt;
+    try checkTokens(self, prompt);
     if (self.pos > self.max_context or prompt.len > self.max_context - self.pos) return error.ContextLengthExceeded;
     const req = if (chunk_size == 0) self.prefillChunkSize() else chunk_size;
     const cap = @min(req, self.max_rows);
@@ -33,6 +39,7 @@ pub fn forwardCommitChainGeneric(
     need_full_logits: bool,
     t_start: f64,
 ) !u32 {
+    try checkTokens(self, tokens);
     const rows = try staging.stageChain(self, tokens);
 
     try self.executeForward(rows, want_logits, true, false, need_full_logits, false, 0, t_start);
@@ -126,6 +133,7 @@ const HostModel = struct {
     scan_steps_buf: HostBuf = .{},
     out_tok_buf: HostBuf = .{},
     leave_pending: bool = false,
+    c: struct { vocab_size: usize = 64 } = .{},
 
     fn prefillChunkSize(self: *const HostModel) u32 {
         return self.max_rows;
@@ -196,4 +204,21 @@ test "model_io: prefillGeneric refuses zero chunk capacity and context overflow 
     const tok = try prefillGeneric(&m, &.{ 1, 2, 3, 4, 5 }, 2);
     try std.testing.expectEqual(@as(u32, 99), tok);
     try std.testing.expectEqual(@as(u32, 5), m.pos);
+}
+
+test "model_io: token ids past the vocabulary refuse before staging, committing or moving pos" {
+    var out_sink: HostBuf = .{};
+    var ctx: HostCtx = .{ .out_buf = &out_sink, .gpu_result = 11 };
+    var m: HostModel = .{ .ctx = &ctx, .max_rows = 2, .c = .{ .vocab_size = 16 } };
+    ctx.out_buf = &m.out_tok_buf;
+    m.tokens_buf.storage[0] = 0xAAAA;
+
+    try std.testing.expectError(error.TokenOutOfRange, forwardCommitChainGeneric(&m, &.{ 3, 16 }, true, false, 0.0));
+    try std.testing.expectError(error.TokenOutOfRange, prefillGeneric(&m, &.{ 1, 2, std.math.maxInt(u32) }, 2));
+    try std.testing.expectEqual(@as(u32, 0), m.pos);
+    try std.testing.expectEqual(@as(u32, 0xAAAA), m.tokens_buf.storage[0]);
+
+    try std.testing.expectEqual(@as(u32, 11), try prefillGeneric(&m, &.{ 0, 15, 7 }, 2));
+    try std.testing.expectEqual(@as(u32, 3), m.pos);
+    try std.testing.expectEqual(@as(u32, 7), m.tokens_buf.storage[0]);
 }
