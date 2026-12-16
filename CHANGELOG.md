@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/boxq/ek_stream: guard malformed types, huge ints, and bool timestamps in row_errors (#9141)
+
 - tools/bench_image_session: handle compact SSE DONE and null error/choices fields (#9140)
 
 - tools/boxq/ek_stream: guard malformed types, huge ints, and bool timestamps in row_errors (#9141)
