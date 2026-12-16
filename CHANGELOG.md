@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: perf_receipt record-group survives a stream without
+
+- fix(settings): wait for the phone to disconnect before
+
 - tools/exl3_quant: drop an earlier conversion's shards from
 
 - fix(thread): explain message edits the host always refuses
