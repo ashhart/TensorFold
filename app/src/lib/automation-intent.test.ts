@@ -125,4 +125,30 @@ console.log('automation-intent tests:')
   ok('timezone: explicit IANA zones, reviewed device default, invalid zones and elapsed-time intervals')
 }
 
+{
+  for (const text of [
+    'daily at 25:00 summarize alerts',
+    'daily at 9:99 summarize alerts',
+    'daily at 13pm summarize alerts',
+    'daily at 0am summarize alerts',
+    'at 24:00 summarize alerts',
+    'every 2 hours at 25:00 summarize alerts',
+  ]) assert.throws(() => parseAutomationIntent(text, 'UTC'), /clock time/i, `${text} must not become a different schedule`)
+  for (const [text, hour, minute] of [
+    ['daily at 12am summarize alerts', 0, 0],
+    ['daily at 12pm summarize alerts', 12, 0],
+    ['daily at 1am summarize alerts', 1, 0],
+    ['daily at 11:59 pm summarize alerts', 23, 59],
+    ['daily at 0:00 summarize alerts', 0, 0],
+    ['daily at 23:59 summarize alerts', 23, 59],
+  ] as const) {
+    const parsed = parseAutomationIntent(text, 'UTC')
+    assert.equal(parsed.scheduleKind, 'daily')
+    assert.equal(parsed.atHour, hour, text)
+    assert.equal(parsed.atMinute, minute, text)
+  }
+  assert.equal(parseAutomationIntent('look at 50 tickets and triage them').scheduleKind, 'manual', 'a bare count is not a clock time')
+  ok('explicit invalid clock times are rejected while boundary clock times stay exact')
+}
+
 console.log(`  ${passed} passed`)
