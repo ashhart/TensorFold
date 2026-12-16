@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: handoff: give a non-active target provider its own default account.
+
 - App: clusters: re-check the deployment is ready before using its endpoint.
 
 - App: clear the preview error when a listed candidate is chosen.
