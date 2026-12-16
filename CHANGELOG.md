@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep a failed backup access check visible after a mode switch.
 
-- app: clear a cluster read error once a later poll succeeds.
-
-- app: keep a failed backup access check visible after a mode switch.
-
-
-
 - Reject checkpoint shards with unindexed tensor data.
 
 - plugin-runtime: advertise a nested tool schema's description and params.
