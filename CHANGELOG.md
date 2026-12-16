@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: leave the workspace label out of the thread recap's changed files (#9083)
+
 - fix(vulkan_tf): bound the memory heap and type scans by their arrays (#9087)
 
 - fix(vulkan_tf): scale Gemma 3 27B GGUF queries by hidden / heads (#9086)
