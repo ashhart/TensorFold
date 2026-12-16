@@ -97,6 +97,8 @@ class Handler(BaseHTTPRequestHandler):
             ids[0] += 100
         if server.fault == "concurrent" and concurrent:
             ids[3] += 100
+        if server.fault == "plain_concurrent" and concurrent and body.get("draft") is False:
+            ids[3] += 100
         if server.fault == "empty":
             ids = []
         if server.fault == "cached" and out["cached"] > 0:
@@ -136,14 +138,14 @@ class Running:
         self.thread.join()
 
 
-def invoke(url, fresh, fault, tmp, full=False, stops=("budget",), item=PROMPT):
+def invoke(url, fresh, fault, tmp, full=False, stops=("budget",), item=PROMPT, extra=()):
     prompts = Path(tmp) / "prompts.json"
     output = Path(tmp) / f"{fault}.json"
     prompts.write_text(json.dumps([item]))
     argv = ["exact_restarts.py", "--base", url, "--fresh-base", fresh, "--prompts", str(prompts),
             "--output", str(output), "--build-id", "public-build", "--checkpoint-id", "public-checkpoint",
             "--checkpoint-sha256", "b" * 64, "--family", "public-family", "--quant", "public-quant",
-            "--tokens", "8", "--eos-tokens", "8", "--skip", "restart"]
+            "--tokens", "8", "--eos-tokens", "8", "--skip", "restart", *extra]
     if not full:
         argv += ["--streams", "1", "4", "--sampling", "greedy", "--stops", *stops]
     with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
@@ -152,9 +154,9 @@ def invoke(url, fresh, fault, tmp, full=False, stops=("budget",), item=PROMPT):
 
 
 class ReceiptTests(unittest.TestCase):
-    def matrix(self, fault=None, full=False, stops=("budget",)):
+    def matrix(self, fault=None, full=False, stops=("budget",), extra=()):
         with tempfile.TemporaryDirectory() as tmp, Running(fault) as url, Running(disabled=True) as fresh:
-            return invoke(url, fresh, fault or "clean", tmp, full, stops)
+            return invoke(url, fresh, fault or "clean", tmp, full, stops, extra=extra)
 
     def test_clean_receipt_covers_the_whole_matrix_and_has_no_private_data(self):
         code, report = self.matrix(full=True)
@@ -189,6 +191,23 @@ class ReceiptTests(unittest.TestCase):
                 rows = [r for r in report["comparisons"] if r["kind"] == kind and r["first_diff"] is not None]
                 self.assertTrue(rows)
                 self.assertIn("near-tie", rows[0]["candidate_request"])
+
+    def test_qualified_plain_cell_is_compared_with_its_draft_and_concurrent_cells(self):
+        cell = "near-tie/greedy/budget/{}/{}/{}/peer{}".format
+        code, report = self.matrix()
+        self.assertEqual(code, 0, report["failures"])
+        pairs = {(r["kind"], r["reference_request"], r["candidate_request"]): r["equal"]
+                 for r in report["comparisons"]}
+        self.assertTrue(pairs[("drafted_vs_plain", cell("s1", "plain", "cold", 0),
+                               cell("s1", "draft", "first", 0))])
+        for phase, solo in (("first", "cold"), ("repeat", "warm")):
+            for peer in range(4):
+                self.assertTrue(pairs[("solo_vs_concurrent", cell("s1", "plain", solo, 0),
+                                       cell("s4", "plain", phase, peer))])
+        code, report = self.matrix("plain_concurrent", extra=("--skip", "draft"))
+        self.assertEqual(code, 1)
+        self.assertTrue(any(r["kind"] == "solo_vs_concurrent" and r["first_diff"] is not None
+                            for r in report["comparisons"]))
 
     def test_draft_and_concurrent_divergences_fail(self):
         for fault, kind in (("draft", "drafted_vs_plain"), ("concurrent", "solo_vs_concurrent")):
