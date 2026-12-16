@@ -99,8 +99,8 @@ def clean(conf: Path, kind: str, older_than_days: float | None, *, dry_run: bool
                     series_removed = _drop_empty_series(db, ids)
                 else:
                     removed = db.execute(f"delete from {k.table}{where}", args).rowcount
-                if k.id == "usage" and cutoff is None:
-                    db.execute("delete from state")    # the baseline goes too: the next reading starts afresh
+            if not dry_run and k.id == "usage" and cutoff is None:
+                db.execute("delete from state")    # the baseline goes too: the next reading starts afresh
     if removed or series_removed:
         with sqlite3.connect(p, timeout=10) as db:
             db.execute("vacuum")                   # give the space back
