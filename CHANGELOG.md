@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. Thanks to @ThinkOffApp.
+
 Qwen4 Metal: allow 256-row opt-in TFQ prefill via TF_QWEN4_TFP6_PREFILL_ROWS (refs #6671).
 
 - fabric: validate pulled frame byte counts and pin active KV exports (#9710).
