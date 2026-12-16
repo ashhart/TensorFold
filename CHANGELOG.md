@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf/model_pipelines: refuse MoE routing the router kernel clamps (#9185)
+
+- quality_receipt: guard malformed replies in qr_collect (#9184)
+
 - vulkan_tf/ergo: release each base pipeline once when a TFQ pipeline fails (#9183)
 
 - fsr_profile: enforce strict JSON, window, resident_tps, and SSD guards (#9182)
