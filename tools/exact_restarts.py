@@ -278,7 +278,10 @@ def main():
         run_args = args
         if focused:
             run_args = argparse.Namespace(**vars(args))
-            run_args.streams, run_args.sampling, run_args.stops = [1], ["greedy"], ["budget"]
+            # Keep the restart to one plain cell that also ran in the reference matrix.
+            run_args.streams = [min(args.streams)]
+            run_args.sampling = ["greedy"] if "greedy" in args.sampling else args.sampling[:1]
+            run_args.stops = ["budget"] if "budget" in args.stops else args.stops[:1]
             run_args.skip = [*args.skip, "draft"]
         try:
             if run_args.base:
@@ -336,9 +339,12 @@ def main():
                                       for r in rc.compare_results(reference, candidate, "cross_binary")]
         if "restart" not in args.skip:
             restarted = execute("restart", args.bin, focused=True)
+            pairs = rc.compare_results(reference, restarted, "restart")
+            if not restarted["failures"] and (not pairs or len(pairs) != len(restarted["results"])):
+                restarted["failures"].append({"request": "runtime:restart",
+                                              "reason": "incomplete restart comparisons against the reference run"})
             fold("restart", restarted, internal=False)
-            report["comparisons"] += [{**r, "runtime": "restart"}
-                                      for r in rc.compare_results(reference, restarted, "restart")]
+            report["comparisons"] += [{**r, "runtime": "restart"} for r in pairs]
 
     primary = "attached" if args.base else "reference"
     report["coverage"] = report["runs"][primary]["coverage"]
