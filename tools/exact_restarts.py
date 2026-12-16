@@ -36,7 +36,8 @@ def request_ids(base, item, tokens, api_key=None, timeout=600):
         req.add_header("Authorization", f"Bearer {api_key}")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         reply = json.load(resp)
-    ids = reply.get("tensorfold", {}).get("token_ids")
+    runtime = reply.get("tensorfold") if isinstance(reply, dict) else None
+    ids = runtime.get("token_ids") if isinstance(runtime, dict) else None
     if not isinstance(ids, list):
         raise RuntimeError(f"{item['name']}: reply carried no tensorfold.token_ids")
     return ids
@@ -70,11 +71,14 @@ def first_diff(a, b):
 def compare(named, runs):
     """`runs`: {label: {name: ids}} — first-diff position per prompt per pair, plus flip counts."""
     labels = list(runs)
+    if not labels:
+        return {"rows": [], "flips": 0, "total": 0}
     rows, flips = [], 0
     for name in named:
         base = runs[labels[0]].get(name)
         for label in labels[1:]:
-            pos = None if base is None else first_diff(base, runs[label].get(name, []))
+            other = runs[label].get(name)
+            pos = 0 if base is None or other is None else first_diff(base, other)
             rows.append({"prompt": name, "pair": f"{labels[0]} vs {label}", "first_diff": pos})
             flips += pos is not None
     return {"rows": rows, "flips": flips, "total": len(rows)}
@@ -93,6 +97,7 @@ class Server:
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 tail = (self.process.stderr.read() or "")[-2000:]
+                self.stop()
                 raise ServerFailed(f"server exited {self.process.returncode}: {tail}")
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{self.port}/v1/models", timeout=1).close()
@@ -197,7 +202,7 @@ def main():
         args.streams = [1]
 
     def digest(value, field):
-        if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+        if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
             ap.error(f"--{field} must be 64 lowercase hexadecimal characters")
 
     try:
@@ -225,7 +230,10 @@ def main():
             if not isinstance(recording, dict):
                 raise ValueError("recording must be a JSON object")
             recording_sha = hashlib.sha256(raw).hexdigest()
-            if recording.get("identity", {}).get("checkpoint") not in (None, args.checkpoint_id):
+            identity = recording.get("identity")
+            if identity is not None and not isinstance(identity, dict):
+                raise ValueError("recording identity must be a JSON object")
+            if (identity or {}).get("checkpoint") not in (None, args.checkpoint_id):
                 ap.error("recording checkpoint identity differs from --checkpoint-id")
             selected = dd.select_prompts(recording, args.near_tie_cases, args.lookback, args.near_tie_tokens)
             prompts = [{"name": case["id"], "kind": "completion", "prompt": case["prompt"],
@@ -257,7 +265,10 @@ def main():
             if type(offset) is not int or not 0 <= offset < len(expected):
                 raise ValueError("invalid near-tie offset")
             digest(item.get("recording_sha256", ""), "prompt recording_sha256")
-            tie = dd.top2(item.get("near_tie"), item["near_tie"].get("position", 0))
+            raw_tie = item.get("near_tie")
+            if not isinstance(raw_tie, dict):
+                raise ValueError("near_tie must be a JSON object")
+            tie = dd.top2(raw_tie, raw_tie.get("position", 0))
             if not dd.near(tie) or tie["ids"][0] != expected[offset]:
                 raise ValueError("near-tie evidence is not aligned with the expected greedy window")
     except (ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as e:
