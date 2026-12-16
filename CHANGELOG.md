@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: let footnote links in chat scroll to their note (#8894)
+
 
 
 - web: refuse a saved chat message without text (#8890)
