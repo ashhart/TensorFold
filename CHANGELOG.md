@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: prevent vacuous reuse qualification and type coercion in bench_cache.
+
 - electron: accept a leading byte order mark in the JSON edit gate.
 
 - electron: keep git hygiene fixes to the values the scan reported.
