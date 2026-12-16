@@ -12,12 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- Preserved decoding entries for sparse vocabulary IDs in the Vulkan engine tokenizer.
-
-- Matched non-punctuation added tokens across all scan positions in the Vulkan engine tokenizer.
-
-
-
 - Preserved active login cancellation handles when an earlier cancelled login completes.
 
 - Preserved newest timestamps when deduplicating desktop prompt input history.
