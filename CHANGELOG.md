@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: opt-in reasoning_effort auto lands thinking with a cue, then the close (Fixes #7696) (#8827)
+
 - Add opt-in strict draft-vs-target metadata validation at load time (`TF_STRICT_DRAFTER_METADATA_CHECK`).
 
 - **Unbounded core stream concurrency (`--parallel 0|auto|unlimited`):** Replaces hardcoded small-stream ceilings in core CLI, auto-fit, KV pool ownership, and lane admission with dynamic memory-bounded stream scaling.
