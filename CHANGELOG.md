@@ -18,12 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: guard quality_receipt math against overflow, NaN, and
 
-- electron: keep iMessage email handles distinct in the contact
-
-- electron: do not resend a connector POST that may have been
-
-
-
 - web: refuse true and fractions as a Myelin Hive kernel id
 
 - electron: treat calendar DTEND as exclusive when filtering a
