@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix: bound conversation metadata depth before serialization (#9719).
+
 - fix: preserve IPv6 scope when detecting local engines (#9718).
 
 - fix: preserve string types in OMP YAML recipes (#9717).
