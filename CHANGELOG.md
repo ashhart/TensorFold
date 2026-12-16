@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): handle null rope_parameters and reject invalid rope objects (#8949)
+
 - fix(mlx_tf): guard Qwen vision patch_k and merged_dim overflows (#8948)
 
 - fix(mlx_tf): reject commitGenerated when live prefix state is empty (#8947)
