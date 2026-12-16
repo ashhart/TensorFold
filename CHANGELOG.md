@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Exactness-gated recipe selector:** Add `core/tune_select.zig` per-device recipe selection contract with exhaustive verification tests.
+
 - **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
 
 - **DeepSeek-V4.1 Metal Apple10 register-lean decode:** Add opt-in register-lean EXL3 Metal kernels with exact TwoSum reduction order.
