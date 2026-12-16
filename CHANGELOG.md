@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- settings: show Matrix verification only under its account (#8768)
+
 - incidents: delete incidents on the host, not only in the list (#8767)
 
 - app: a terminal hyperlink split after its ESC is still stripped (#8766)
