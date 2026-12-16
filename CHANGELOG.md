@@ -44,41 +44,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - checkpoints: revert a turn whose file snapshot was undone (#8853)
 
-- app: post-run memory dedup compares whole words (#8811)
-
 - app: an empty export message names attachments only when it had some (#8840)
 
 - app: keep a menu open while Escape cancels IME composition (#8836)
-
-- app: event spine keeps its sequence after a purge and restart (#8815)
-
-
-
-
-
-
-
-
-
-- fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
-
-- app: wait for IME composition in the room prompt (#8803)
-
-- app: in-place sed, awk and find -fprint are not read-only commands (#8814)
-
-- app: a "Not approved" review pass no longer counts as an approval (#8813)
-
-- app: resolving one approval keeps a paused mission paused (#8812)
-
-- fix(vulkan_tf): refuse stream delta ids past the vocabulary before staging (#8810)
-
-- fix(vulkan_tf): refuse a NULL prompt with a length in vktf_generate (#8809)
-
-- fix(vulkan_tf): refuse token ids past the vocabulary before the forward (#8808)
-
-- fix(mlx_tf): refuse sliding windows past u32 when a layer slides (#8807)
-
-- fix(mlx_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8806)
 
 - app: end a read aloud when a newer read or Stop replaces it (#8833)
 
