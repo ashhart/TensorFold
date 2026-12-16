@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a match in a partly scanned message no longer fails as changed (#8756)
+
 - app: a dropped plan step is not counted as open or unfinished work (#8755)
 
 - app: wait for IME composition in the custom terminal command (#8754)
