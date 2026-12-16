@@ -108,7 +108,11 @@ def validate(body: object) -> dict:
         if f is not None and (not _name_ok(f)):
             raise ValueError(f"folder must be a name of 1 to {FOLDER_CHARS} characters without a slash, or null for none")
         out["folder"] = f.strip() if isinstance(f, str) else None
-    if len(json.dumps(out)) > MAX_BYTES:
+    try:
+        size = len(json.dumps(out, allow_nan=False))
+    except ValueError:                        # kept as Infinity or NaN, no page could open the conversation again
+        raise ValueError("numbers in a conversation must be finite") from None
+    if size > MAX_BYTES:
         raise ValueError("this conversation is too large to keep (8 MB)")
     return out
 
