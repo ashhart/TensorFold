@@ -34,6 +34,11 @@ function findIncident(id: string): Incident {
   return inc
 }
 
+// A scan or postmortem outlives its incident when it is deleted or purged; emitting it would bring it back.
+function assertIncidentKept(inc: Incident) {
+  if (!store.incidents.includes(inc)) throw new Error('Incident not found.')
+}
+
 function touchIncident(inc: Incident, emitIncident: (incident: Incident) => void) {
   inc.updatedAt = Date.now()
   persistIncidents()
@@ -217,6 +222,7 @@ Make the SMALLEST change that implements the mitigation; do no unrelated work. A
       inc.scan = { status: 'error', error: String(e?.message ?? e), ranAt: Date.now() }
       await auditEvent('incident.scan', { id: inc.id, ok: false })
     }
+    assertIncidentKept(inc)
     touchIncident(inc, deps.emitIncident)
     return inc
   })
@@ -239,6 +245,7 @@ ${mitigationsText}
 
 Sections: Summary, Impact, Timeline, Root cause, Resolution, Action items (each with an [owner] placeholder), Lessons learned.`
     const postmortem = await runReadonlyAgentScan(deps, inc.cwd, prompt, { maxSteps: 8, timeoutMs: 3 * 60_000 })
+    assertIncidentKept(inc)
     inc.postmortem = postmortem
     inc.postmortemAt = Date.now()
     if (inc.status === 'resolved') inc.status = 'closed'
