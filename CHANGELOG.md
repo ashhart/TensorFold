@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep skill review verdicts outside failed JSON candidates (#8919)
+
 - app: keep Mattermost verification tied to source credentials (#8918)
 
 - app: preserve successful library purges across failed refreshes (#8917)
