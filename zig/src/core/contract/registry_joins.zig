@@ -124,6 +124,7 @@ pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
     @import("tfq3_grouped_pending.zig").records;
 pub const metal_before = @import("w4a8_metal_records.zig").records ++ @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++
+    @import("clef_metal_records.zig").records ++
     @import("scale_index_records.zig").metal ++
     @import("lfm3_records.zig").metal;
 pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8_records.zig").metal ++ @import("penalties_records.zig").records ++
