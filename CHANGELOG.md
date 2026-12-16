@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the room prompt (#8803)
+
 - app: keep a menu open while Escape cancels IME composition (#8836)
 
 - app: show a local TTS check only for the endpoint it probed (#8835)
