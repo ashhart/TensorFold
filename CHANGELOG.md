@@ -32,12 +32,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: ignore IME-settling keys in the command palette query (#8869)
 
-- fix(vulkan_tf): refuse tap layers the target cannot capture (#8868)
-
-- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
-
-
-
 - app: show a finished background sub-agent's own status in the agent tree (#8893)
 
 - web: give a shared IPv6 loopback engine by this machine's name in Connect (#8892)
