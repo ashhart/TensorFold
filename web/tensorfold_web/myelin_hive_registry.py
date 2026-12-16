@@ -10,6 +10,9 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from fastapi import FastAPI, Request          # module level: the routes' annotations are strings, read from here
+from fastapi.responses import JSONResponse
+
 from .myelin_hive import SCHEMA, normalize_backend, normalize_chip, pinned_keys, verify_pckg, vote_message
 
 
@@ -130,9 +133,6 @@ class HiveRegistryStore:
 
 
 def create_registry_app(store_path: Path | None = None, publishers: Iterable[str] = (), crypto: Any = None):
-    from fastapi import FastAPI, Request
-    from fastapi.responses import JSONResponse
-
     app = FastAPI(title="TensorFold Myelin Hive Registry")
     store = HiveRegistryStore(store_path, publishers, crypto)
     app.state.store = store
