@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: keep the hive registry listing when a genome's gain is no number.
+
 - web: refuse Myelin Hive publish and activate when the engine gives no answer.
 
 - web: match approved facts whose verb ends in -es or -ies.
