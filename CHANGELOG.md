@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: create a room worktree inside an enclosing repository.
+
 - electron: count learned suggestions in local memory records.
 
 - electron: let a crashed renderer close without a draft flush ack.
