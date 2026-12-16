@@ -134,6 +134,7 @@ test {
     _ = @import("frames_constructor_test.zig");
     _ = @import("metal_stages_test.zig");
     _ = @import("metal_clef.zig");
+    _ = @import("metal_clef_vision.zig");
     _ = @import("cuda_exl3_lane.zig");
     _ = @import("moe_quant.zig");
     _ = @import("metal_tfq6_plan.zig");
