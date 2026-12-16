@@ -155,6 +155,7 @@ const linux_host = [_][]const u8{
     "test-dsv41-direct-host",
     "test-dsv41-engram-alloc",
     "test-dsv41-env-host",
+    "test-dsv41-headk4-host",
     "test-dsv41-kv",
     "test-dsv41-serve-host",
     "test-dsv41-serve-line-host",
