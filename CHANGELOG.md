@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop context preview so switching projects clears prior memory entries and rejects stale reloads.
+
 
 
 - Fixed desktop Git tools so remote and SSH workspaces do not call the local worktree setter.
