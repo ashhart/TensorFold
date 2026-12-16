@@ -95,6 +95,8 @@ export function createAutomationRuntime(deps: AutomationRuntimeDeps): Automation
     try { a.nextRunAt = computeNextRun(a); a.scheduleError = null }
     catch (error) { a.nextRunAt = null; a.scheduleError = error instanceof Error ? error.message : 'Fix this automation schedule before it can run.' }
     a.updatedAt = Date.now()
+    // A run that ends after its automation was deleted must not publish the deleted record again.
+    if (!store.automations.includes(a)) return
     persistAutomations()
     deps.emitAutomation(a)
   }
