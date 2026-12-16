@@ -10,10 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
-
-
-
 - fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
 
 - mlx_tf: safetensors maps nothing on Windows, so its tests link there (#8865)
