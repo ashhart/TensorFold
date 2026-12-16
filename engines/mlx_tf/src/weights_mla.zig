@@ -95,6 +95,7 @@ fn scalarCapacity(t: st.Tensor, count: usize) !void {
 }
 
 fn affineLayout(w: st.Tensor, s: st.Tensor, b: st.Tensor, rows: usize, k: usize) !AffineLayout {
+    if (w.dtype != .u32) return error.InvalidCheckpoint;
     if (rows == 0 or k == 0 or s.rank == 0 or s.rank > s.shape.len) return error.InvalidCheckpoint;
     const groups = s.shape[s.rank - 1];
     if (groups == 0 or groups > k or k % groups != 0) return error.InvalidCheckpoint;
@@ -183,4 +184,20 @@ pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li:
             }
         }
     }
+}
+
+test "MLA affine codes require U32 storage" {
+    const t = std.testing;
+    const values = [_]f32{ 1.0, 2.0 };
+    const scale = [_]f32{1.0};
+    var w = st.Tensor{ .bytes = std.mem.sliceAsBytes(&values), .dtype = .f32, .shape = .{ 1, 2, 0, 0, 0, 0 }, .rank = 2 };
+    const sb = st.Tensor{ .bytes = std.mem.sliceAsBytes(&scale), .dtype = .f32, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 };
+    for ([_]st.DType{ .f32, .bf16, .f16, .other }) |dtype| {
+        w.dtype = dtype;
+        try t.expectError(error.InvalidCheckpoint, affineLayout(w, sb, sb, 1, 64));
+    }
+    w.dtype = .u32;
+    const layout = try affineLayout(w, sb, sb, 1, 64);
+    try t.expectEqual(@as(usize, 1), layout.bits);
+    try t.expectEqual(@as(usize, 64), layout.gs);
 }

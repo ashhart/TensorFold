@@ -298,22 +298,47 @@ pub fn readFileAlloc(a: std.mem.Allocator, path: []const u8) Error![]u8 {
         if (fd < 0) return error.FileNotFound;
         defer _ = posix.close(fd);
 
+        // The size is only a capacity hint: procfs does not seek to its end, and sysfs reports 4096 bytes.
         const size = posix.lseek(fd, 0, posix.SEEK_END);
-        if (size < 0) return error.IoFailed;
-        if (posix.lseek(fd, 0, posix.SEEK_SET) < 0) return error.IoFailed;
+        if (size > 0 and posix.lseek(fd, 0, posix.SEEK_SET) < 0) return error.IoFailed;
 
-        const total: usize = @intCast(size);
-        const buf = try a.alloc(u8, total);
-        errdefer a.free(buf);
-
-        var off: usize = 0;
-        while (off < total) {
-            const n = posix.read(fd, buf.ptr + off, total - off);
-            if (n <= 0) return error.IoFailed;
-            off += @intCast(n);
+        var out: std.ArrayList(u8) = try .initCapacity(a, @as(usize, @intCast(@max(size, 0))) +| 1);
+        errdefer out.deinit(a);
+        while (true) {
+            try out.ensureUnusedCapacity(a, 1);
+            const spare = out.unusedCapacitySlice();
+            const n = posix.read(fd, spare.ptr, spare.len);
+            if (n < 0) return error.IoFailed;
+            if (n == 0) return out.toOwnedSlice(a);
+            out.items.len += @intCast(n);
         }
-        return buf;
     }
+}
+
+test "readFileAlloc reads procfs and sysfs files to EOF, whatever size they report" {
+    if (comptime is_windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const stat = readFileAlloc(a, "/proc/self/stat") catch |err| return if (err == error.FileNotFound) error.SkipZigTest else err;
+    defer a.free(stat);
+    try std.testing.expect(stat.len > 0 and stat[stat.len - 1] == '\n');
+    const mtu = readFileAlloc(a, "/sys/class/net/lo/mtu") catch |err| return if (err == error.FileNotFound) {} else err;
+    defer a.free(mtu);
+    try std.testing.expect(mtu.len > 1 and mtu.len < 4096 and mtu[mtu.len - 1] == '\n');
+}
+
+test "readFileAlloc returns a regular file's bytes exactly" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data = "{\"hidden_size\": 8}\n";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = data });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    const path = try std.fs.path.join(a, &.{ dir, "config.json" });
+    defer a.free(path);
+    const got = try readFileAlloc(a, path);
+    defer a.free(got);
+    try std.testing.expectEqualStrings(data, got);
 }
 
 pub fn writeFile(a: std.mem.Allocator, path: []const u8, data: []const u8) Error!void {

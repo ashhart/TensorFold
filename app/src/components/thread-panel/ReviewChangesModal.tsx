@@ -9,10 +9,11 @@ import { basename } from '../../lib/format'
 import type { GitDiffFile } from '../../lib/types'
 import { STATUS_TINT } from './primitives'
 
-function diffLineClass(line: string) {
+// Inside a hunk a removed "-- note" or added "++i" line is content, not a "---"/"+++" file header.
+function diffLineClass(line: string, inHunk: boolean) {
   if (line.startsWith('@@')) return 'bg-accent/10 text-accent'
-  if (line.startsWith('+') && !line.startsWith('+++')) return 'bg-positive/10 text-positive'
-  if (line.startsWith('-') && !line.startsWith('---')) return 'bg-danger/10 text-danger'
+  if (line.startsWith('+') && (inHunk || !line.startsWith('+++'))) return 'bg-positive/10 text-positive'
+  if (line.startsWith('-') && (inHunk || !line.startsWith('---'))) return 'bg-danger/10 text-danger'
   if (line.startsWith('diff --git') || line.startsWith('index ') || line.startsWith('---') || line.startsWith('+++')) return 'text-ink-3'
   return 'text-ink-2'
 }
@@ -45,12 +46,13 @@ export function ReviewChangesModal({
   const additions = files.reduce((sum, f) => sum + f.additions, 0)
   const deletions = files.reduce((sum, f) => sum + f.deletions, 0)
   const lines = active?.diff.split('\n') ?? []
+  const firstHunk = lines.findIndex((line) => line.startsWith('@@'))
 
   // Ask why this changed (VST-040): seed the composer with a reference naming the file + a
   // bounded hunk excerpt, then jump to the thread so the user can send the question.
   const askWhy = () => {
     if (!active) return
-    const hunk = active.diff.split('\n').filter((l) => /^[+-]/.test(l) && !/^[+-]{3}/.test(l)).slice(0, 24).join('\n')
+    const hunk = lines.filter((l, i) => /^[+-]/.test(l) && ((firstHunk >= 0 && i > firstHunk) || !/^[+-]{3}/.test(l))).slice(0, 24).join('\n')
     const reference = `Why did \`${active.path}\` change this way?\n\n\`\`\`diff\n${hunk || active.diff.slice(0, 1500)}\n\`\`\`\n\n`
     seedComposer(reference)
     setView({ name: 'thread', id: threadId })
@@ -122,7 +124,7 @@ export function ReviewChangesModal({
               ) : active ? (
                 <pre className={clsx('select-text py-2 font-mono text-[13px] leading-5', wrap ? 'whitespace-pre-wrap break-words' : 'min-w-max')}>
                   {lines.map((line, i) => (
-                    <div key={`${active.path}:${i}`} className={clsx('px-3', wrap && 'flex gap-4', diffLineClass(line))}>
+                    <div key={`${active.path}:${i}`} className={clsx('px-3', wrap && 'flex gap-4', diffLineClass(line, firstHunk >= 0 && i > firstHunk))}>
                       <span className={clsx('inline-block w-10 select-none text-right text-ink-4', !wrap && 'mr-4', wrap && 'shrink-0')}>{i + 1}</span>
                       <span className={clsx(wrap && 'min-w-0 flex-1')}>{line || ' '}</span>
                     </div>

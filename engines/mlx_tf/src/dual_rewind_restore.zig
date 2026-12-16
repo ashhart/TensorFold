@@ -8,6 +8,18 @@ const RewindReport = owner_mod.RewindReport;
 const nowMs = owner_mod.nowMs;
 const std = owner_mod.std;
 
+pub fn clampDecay(alpha_f: f32) f64 {
+    if (!std.math.isFinite(alpha_f)) return 1e-12;
+    return std.math.clamp(@as(f64, alpha_f), 1e-12, 1.0);
+}
+
+pub fn buildRewindParams(nk: usize, nv: usize, cur_pos: u32, target_pos: u32) Error!GdnRewindParams {
+    const nk_u32 = std.math.cast(u32, nk) orelse return error.InvalidRewindConfig;
+    const nv_u32 = std.math.cast(u32, nv) orelse return error.InvalidRewindConfig;
+    if (nk_u32 == 0 or nv_u32 == 0) return error.InvalidRewindConfig;
+    return .{ .nk = nk_u32, .nv = nv_u32, .cur_pos = cur_pos, .target_pos = target_pos };
+}
+
 pub fn planRewindHeads(
     n_lin: usize,
     nv: usize,
@@ -92,8 +104,7 @@ pub fn planRewindHeads(
                     for (target_pos..cur_pos) |t| {
                         const off = (t * nv + h) * 4;
                         const alpha_f: f32 = @bitCast(std.mem.readInt(u32, dec_slice[off..][0..4], .little));
-                        const alpha: f64 = @max(alpha_f, 1e-12);
-                        log_err_back += -@log(alpha);
+                        log_err_back += -@log(clampDecay(alpha_f));
                     }
 
                     var opt_start = target_pos;
@@ -102,7 +113,7 @@ pub fn planRewindHeads(
                         opt_start -= 1;
                         const off = (@as(usize, opt_start) * nv + h) * 4;
                         const alpha_f: f32 = @bitCast(std.mem.readInt(u32, dec_slice[off..][0..4], .little));
-                        acc_log += @log(@max(alpha_f, 1e-12));
+                        acc_log += @log(clampDecay(alpha_f));
                         if (acc_log <= -14.0) break;
                     }
                     const log_err_fwd: f64 = if (opt_start == 0) -100.0 else acc_log;
@@ -123,7 +134,7 @@ pub fn planRewindHeads(
                                 opt_start -= 1;
                                 const off = (@as(usize, opt_start) * nv + h) * 4;
                                 const alpha_f: f32 = @bitCast(std.mem.readInt(u32, dec_slice[off..][0..4], .little));
-                                acc_log += @log(@max(alpha_f, 1e-12));
+                                acc_log += @log(clampDecay(alpha_f));
                             }
                             modes[idx] = 1;
                             starts[idx] = opt_start;
@@ -209,7 +220,10 @@ pub const Methods = struct {
         try @import("owner_lifecycle.zig").admitStaging(m);
 
         const t0 = nowMs();
+        const rp = try buildRewindParams(self.nk, self.nv, cur_pos, target_pos);
         const total_heads = std.math.mul(usize, self.n_lin, self.nv) catch return error.InvalidRewindConfig;
+        const head_bytes = std.math.mul(usize, total_heads, @sizeOf(u32)) catch return error.BufferTooSmall;
+        if (self.head_mode_buf.len < head_bytes or self.head_start_buf.len < head_bytes) return error.BufferTooSmall;
         const modes = self.head_mode_buf.slice(u32, total_heads);
         const starts = self.head_start_buf.slice(u32, total_heads);
 
@@ -232,13 +246,6 @@ pub const Methods = struct {
         var cb = m.ctx.beginCommandBuffer();
         var enc = cb.beginCompute();
         enc.setPipeline(pipe);
-
-        const rp = GdnRewindParams{
-            .nk = std.math.cast(u32, self.nk) orelse return error.InvalidRewindConfig,
-            .nv = std.math.cast(u32, self.nv) orelse return error.InvalidRewindConfig,
-            .cur_pos = cur_pos,
-            .target_pos = target_pos,
-        };
 
         for (0..self.n_lin) |li| {
             enc.setBuffer(self.tape_k_buf, li * self.k_layer_stride, 0);
@@ -274,3 +281,56 @@ pub const Methods = struct {
         return rep;
     }
 };
+
+test "dual_rewind_restore: non-finite and >1.0 decays cannot spoof backward inverse error" {
+    const a = std.testing.allocator;
+    const n_lin: usize = 1;
+    const nv: usize = 2;
+    const tape_len: u32 = 16;
+    const dec_stride: usize = @as(usize, tape_len) * nv * 4;
+    const dec_buf = try a.alloc(u8, n_lin * dec_stride);
+    defer a.free(dec_buf);
+
+    for (0..tape_len) |t| {
+        const h0: f32 = if (t == 12) std.math.inf(f32) else 0.999;
+        const h1: f32 = if (t == 12) 1e10 else if (t == 13) 0.001 else 0.999;
+        std.mem.writeInt(u32, dec_buf[(t * nv + 0) * 4 ..][0..4], @bitCast(h0), .little);
+        std.mem.writeInt(u32, dec_buf[(t * nv + 1) * 4 ..][0..4], @bitCast(h1), .little);
+    }
+
+    var modes: [2]u32 = undefined;
+    var starts: [2]u32 = undefined;
+    const rep_cert = try planRewindHeads(n_lin, nv, 14, 12, tape_len, false, 0, .dual_rewind_certified, 2, dec_buf, dec_stride, &modes, &starts);
+    try std.testing.expectEqual(@as(usize, 0), rep_cert.heads_backward);
+    try std.testing.expectEqual(@as(usize, 2), rep_cert.heads_forward);
+    try std.testing.expectEqual(@as(u32, 1), modes[0]);
+    try std.testing.expectEqual(@as(u32, 1), modes[1]);
+    try std.testing.expect(std.math.isFinite(rep_cert.avg_steps));
+
+    for ([_]RewindPolicy{ .dual_rewind_minimax, .dual_rewind_fixed_w }) |pol| {
+        const rep = try planRewindHeads(n_lin, nv, 14, 12, tape_len, false, 0, pol, 2, dec_buf, dec_stride, &modes, &starts);
+        try std.testing.expectEqual(@as(u32, 1), modes[0]);
+        try std.testing.expect(std.math.isFinite(rep.avg_steps));
+    }
+
+    // Valid contractive decays remain bit-identical to @max(alpha_f, 1e-12), while non-finite and >1 clamp safely.
+    for ([_]f32{ 0.0, 1e-15, 1e-12, 0.05, 0.5, 0.999, 1.0 }) |v| {
+        try std.testing.expectEqual(@as(f64, @max(@as(f64, v), 1e-12)), clampDecay(v));
+    }
+    try std.testing.expectEqual(@as(f64, 1e-12), clampDecay(std.math.nan(f32)));
+    try std.testing.expectEqual(@as(f64, 1e-12), clampDecay(std.math.inf(f32)));
+    try std.testing.expectEqual(@as(f64, 1e-12), clampDecay(-std.math.inf(f32)));
+    try std.testing.expectEqual(@as(f64, 1.0), clampDecay(2.5));
+
+    // buildRewindParams rejects zero or u32-overflowing nk/nv before any Metal encoder is opened.
+    try std.testing.expectError(error.InvalidRewindConfig, buildRewindParams(0, 8, 14, 12));
+    try std.testing.expectError(error.InvalidRewindConfig, buildRewindParams(8, 0, 14, 12));
+    if (@bitSizeOf(usize) > 32) {
+        const big: usize = @as(usize, std.math.maxInt(u32)) + 1;
+        try std.testing.expectError(error.InvalidRewindConfig, buildRewindParams(big, 8, 14, 12));
+        try std.testing.expectError(error.InvalidRewindConfig, buildRewindParams(8, big, 14, 12));
+    }
+    const ok_rp = try buildRewindParams(128, 32, 14, 12);
+    try std.testing.expectEqual(@as(u32, 128), ok_rp.nk);
+    try std.testing.expectEqual(@as(u32, 32), ok_rp.nv);
+}

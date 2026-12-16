@@ -32,7 +32,7 @@ from .living_teacher import (
 
 PREFIX = "living:"                 # a model id naming a copy, as TensorFold Web's settings keep it
 
-NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")     # no dot: nothing a copy is named can look like another's files
+NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")  # no dot: nothing a copy is named can look like another's files
 
 KEPT = ("kept", "partly kept")                       # outcomes that left something in the weights
 

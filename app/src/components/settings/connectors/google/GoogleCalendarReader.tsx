@@ -20,7 +20,18 @@ export function GoogleCalendarReader({ account, refresh }: { account: GoogleWork
   const [events, setEvents] = useState<GoogleWorkspacePage<GoogleWorkspaceEvent> | null>(null)
   const [availability, setAvailability] = useState<GoogleWorkspaceAvailability | null>(null)
   const [editing, setEditing] = useState<GoogleWorkspaceEvent | 'new' | null>(null)
-  const loadCalendars = (pageToken?: string) => requests.run('calendars', () => api.googleWorkspaceCalendars(account.id, { limit: 20, pageToken }), (page) => { setCalendars((current) => ({ ...page, items: pageToken ? [...current.items, ...page.items.filter((item) => !current.items.some((existing) => existing.id === item.id))] : page.items })); if (!pageToken && page.items[0]) setCalendarId(page.items[0].id) })
+  // Search later pages before deciding that the chosen calendar is gone.
+  const loadCalendars = (pageToken?: string) => requests.run('calendars', async () => {
+    let page = await api.googleWorkspaceCalendars(account.id, { limit: 20, pageToken })
+    while (!pageToken && calendarId && page.nextPageToken && !page.items.some((item) => item.id === calendarId)) {
+      const next = await api.googleWorkspaceCalendars(account.id, { limit: 20, pageToken: page.nextPageToken })
+      page = { ...next, items: [...page.items, ...next.items.filter((item) => !page.items.some((existing) => existing.id === item.id))] }
+    }
+    return page
+  }, (page) => {
+    setCalendars((current) => ({ ...page, items: pageToken ? [...current.items, ...page.items.filter((item) => !current.items.some((existing) => existing.id === item.id))] : page.items }))
+    if (!pageToken) setCalendarId((current) => page.items.some((item) => item.id === current) ? current : page.items[0]?.id ?? '')
+  })
   useEffect(() => { void loadCalendars() }, [account.id, account.revision])
   const calendar = calendars.items.find((item) => item.id === calendarId)
   const rangeError = timedEventError(timeMin, timeMax, zone)

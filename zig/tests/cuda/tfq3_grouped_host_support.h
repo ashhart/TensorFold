@@ -1,4 +1,5 @@
 // Host execution of TFQ3 CUDA bodies: one OS thread per CUDA thread, real block and warp barriers and shuffles.
+#include <float.h>
 #include <math.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -162,6 +163,14 @@ template <class T> T __shfl_xor_sync(unsigned, T x, int off) {
 }
 
 namespace qmm_frag {
+// IEEE binary128 for the one rounding below: Clang has __float128 on x86_64 only; aarch64 Linux's long double is it.
+#if defined(__x86_64__)
+using quad = __float128;
+#else
+using quad = long double;
+static_assert(LDBL_MANT_DIG == 113, "the host mma oracle sums in IEEE binary128, which this target has no type for");
+#endif
+
 inline float frag_half(uint32_t reg, uint32_t k) { return __half2float({uint16_t(k & 1u ? reg >> 16 : reg)}); }
 
 // mma.sync m16n8k16 row.col f32.f16.f16.f32 by its PTX fragment layout: one rounding of the exact sum per call.
@@ -174,12 +183,12 @@ inline void mma_f16_v(float (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)
   const uint32_t g = l >> 2, t = (l & 3u) * 2u;
   for (uint32_t i = 0; i < 4u; ++i) {
     const uint32_t row = g + (i >= 2u ? 8u : 0u), col = t + (i & 1u);
-    __float128 s = d[i];
+    quad s = d[i];
     for (uint32_t k = 0; k < 16u; ++k) {
       const uint32_t a_reg = (row >= 8u ? 1u : 0u) + (k >= 8u ? 2u : 0u);
       const float av = frag_half(blk->frag_a[w][(row & 7u) * 4u + (k & 7u) / 2u][a_reg], k);
       const float bv = frag_half(blk->frag_b[w][col * 4u + (k & 7u) / 2u][k >= 8u ? 1u : 0u], k);
-      s += __float128(av) * __float128(bv);
+      s += quad(av) * quad(bv);
     }
     d[i] = float(s);
   }

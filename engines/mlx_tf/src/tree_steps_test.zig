@@ -204,3 +204,27 @@ test "tree steps: every seeded random tree up to 128 rows matches the base or is
     }
     try std.testing.expect(matched > 3000 and refused > 0);
 }
+
+test "tree steps: pushChildFrames enforces stack capacity without overflow or partial writes" {
+    const sentinel = tree.Frame{ .node = 0xDEAD, .restore_slot = 7, .free_after_restore = false };
+    var stack: [4]tree.Frame = @splat(sentinel);
+    var sp: usize = 2;
+    try tree.pushChildFrames(&stack, &sp, &.{ 10, 20 }, 3);
+    try std.testing.expectEqual(@as(usize, 4), sp);
+    try std.testing.expectEqual(tree.Frame{ .node = 20, .restore_slot = 3, .free_after_restore = true }, stack[2]);
+    try std.testing.expectEqual(tree.Frame{ .node = 10, .restore_slot = 0, .free_after_restore = false }, stack[3]);
+
+    var short_stack: [4]tree.Frame = @splat(sentinel);
+    var sp_over: usize = 3;
+    try std.testing.expectError(error.TreeTooLarge, tree.pushChildFrames(&short_stack, &sp_over, &.{ 10, 20 }, 3));
+    try std.testing.expectEqual(@as(usize, 3), sp_over);
+    try std.testing.expectEqual(sentinel, short_stack[3]);
+
+    var sp_oob: usize = 5;
+    try std.testing.expectError(error.TreeTooLarge, tree.pushChildFrames(&short_stack, &sp_oob, &.{1}, 1));
+    try std.testing.expectEqual(@as(usize, 5), sp_oob);
+
+    var sp_max: usize = std.math.maxInt(usize);
+    try std.testing.expectError(error.TreeTooLarge, tree.pushChildFrames(&short_stack, &sp_max, &.{ 1, 2 }, 1));
+    try std.testing.expectEqual(std.math.maxInt(usize), sp_max);
+}

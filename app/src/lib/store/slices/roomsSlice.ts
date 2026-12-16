@@ -7,6 +7,9 @@ import { projectedHostId, projectionOriginsMatch, quarantineProjectionCollision 
 import type { Slice } from '../types'
 import type { Attachment, Room, RoomManualMemoryCommand, TicketStatus } from '../../types'
 
+// A remote start returns the host's own room record, without the Orchestrator this controller routed it to.
+const startedRoom = (room: Room, hostId: string | null): Room => hostId ? { ...room, orchestratorHostId: hostId } : room
+
 export const roomsSlice: Slice = (set, get) => ({
   rooms: [] as Room[],
   roomStatus: {} as Record<string, Room['state']>,
@@ -17,7 +20,8 @@ export const roomsSlice: Slice = (set, get) => ({
     const r = hostId
       ? await api.createRemoteOrchestratorRoom(hostId, projectId, name || 'New room')
       : await api.createRoom(projectId, name || 'New room')
-    set((st) => ({ rooms: [r, ...st.rooms], view: { name: 'room', id: r.id } }))
+    // A remote create pushes room:update before the reply, so the room may already be listed.
+    set((st) => ({ rooms: [r, ...st.rooms.filter((room) => room.id !== r.id)], view: { name: 'room', id: r.id } }))
     return r
   },
   async deleteRoom(id) {
@@ -130,8 +134,8 @@ export const roomsSlice: Slice = (set, get) => ({
       }))
       try {
         const result = hostId ? await api.startRemoteOrchestratorRoom(hostId, roomId, problem, attachments) : await api.startRoom(roomId, problem, attachments)
-        if (result.room) set((st) => ({ rooms: st.rooms.map((r) => (r.id === roomId ? result.room! : r)), roomStatus: { ...st.roomStatus, [roomId]: result.room!.state } }))
-      } catch (e: any) { get().applyRoomEvent({ roomId, type: 'error', message: String(e?.message ?? e), fatal: true }) }
+        if (result.room) set((st) => ({ rooms: st.rooms.map((r) => (r.id === roomId ? startedRoom(result.room!, hostId) : r)), roomStatus: { ...st.roomStatus, [roomId]: result.room!.state } }))
+      } catch (e: any) { get().applyRoomEvent({ roomId, type: 'error', message: String(e?.message ?? e), fatal: true, orchestratorHostId: hostId }) }
     })
   },
   async startRoomFromTicket(ticketId, roomId) {
@@ -215,9 +219,9 @@ export const roomsSlice: Slice = (set, get) => ({
         }))
         try {
           const result = roomHostId ? await api.startRemoteOrchestratorRoom(roomHostId, configured.id, problem) : await api.startRoom(configured.id, problem)
-          if (result.room) set((st) => ({ rooms: st.rooms.map((room) => room.id === configured.id ? result.room! : room), roomStatus: { ...st.roomStatus, [configured.id]: result.room!.state } }))
+          if (result.room) set((st) => ({ rooms: st.rooms.map((room) => room.id === configured.id ? startedRoom(result.room!, roomHostId) : room), roomStatus: { ...st.roomStatus, [configured.id]: result.room!.state } }))
         } catch (error) {
-          get().applyRoomEvent({ roomId: configured.id, type: 'error', message: runErrorMessage(error), fatal: true })
+          get().applyRoomEvent({ roomId: configured.id, type: 'error', message: runErrorMessage(error), fatal: true, orchestratorHostId: roomHostId })
         }
     })
   },

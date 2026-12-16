@@ -17,9 +17,9 @@ const Masks = @import("../../core/grammar_mask.zig").Masks;
 const slot_masks = @import("slot_masks.zig");
 const warmup = @import("warmup.zig");
 const slots_drafts = @import("slots_drafts.zig");
+const slots_ring = @import("slots_ring.zig");
 const lanes = @import("lanes");
 const rp = @import("round_prof.zig");
-const round_fence = @import("round_fence.zig");
 
 /// Handles of tokens on the GPU: queued rounds' picks and the host tokens they read, a slot each.
 const ring_len = 64;
@@ -92,14 +92,15 @@ pub const Slots = struct {
     pub fn init(gpa: std.mem.Allocator, e: *Engine, n: u32) !Slots {
         const slots = try gpa.alloc(Slot, @max(n, 1));
         errdefer gpa.free(slots);
+        const A = e.c.actBytes();
         for (slots, 0..) |*slot, i| slot.* = .{
             .s = if (i == 0) e.s else try st.initState(&e.arena, &e.c, if (pool_mod.on(e)) 0 else e.s.cap, &e.s),
             .held = try e.arena.buffer(st.max_rows * 4),
-            .last = try e.arena.buffer(@as(usize, e.c.hidden) * 2),
+            .last = try e.arena.buffer(@as(usize, e.c.hidden) * A),
         };
         const prof = try rp.fromEnvironment(gpa);
         errdefer rp.destroy(prof, gpa);
-        const plane = @as(usize, st.max_rows) * e.c.hidden * 2;
+        const plane = @as(usize, st.max_rows) * e.c.hidden * A;
         var sl: Slots = .{ .gpa = gpa, .e = e, .slots = slots, .prof = prof, .log = platform.c.getenv("GLM_WINDOWS") != null, .rows = try e.arena.buffer(plane), .ids = try e.arena.buffer(st.max_rows * 4), .lasts = try e.arena.buffer(plane), .picks = try e.arena.buffer(st.max_rows * 4), .ring = try e.arena.buffer(ring_len * 4) };
         if (pool_mod.on(e)) pool_mod.setUp(&sl);
         return sl;
@@ -256,7 +257,8 @@ pub const Slots = struct {
         const e = sl.e;
         const slot = try sl.slotAt(i);
         const P = slot.prompt_len;
-        if (n == 0 or at != slot.s.pos or at + n > P or n > @max(e.chunk_rows, st.max_rows)) return error.ChunkOutOfStep;
+        const cap_n = if (e.pr == null) st.max_rows else @max(e.chunk_rows, st.max_rows);
+        if (n == 0 or at != slot.s.pos or at > P or n > P - at or n > cap_n) return error.ChunkOutOfStep;
         kept_mod.overwrite(sl, i, at); // what the backend did not copy out goes stale
         const D = e.c.hidden;
         const last = at + n == P;
@@ -276,12 +278,12 @@ pub const Slots = struct {
             px.sc = &pr.streams;
             prompt_mod.backbone(pr, &px, &b, ids, n, at);
             fwd.flipKda(&x);
-            if (last) Engine.copyRow(&x, b.enc, pr.streams.hidden.at(@as(usize, n - 1) * D * 2), slot.last, D);
+            if (last) Engine.copyRow(&x, b.enc, pr.streams.hidden.at(@as(usize, n - 1) * D * e.c.actBytes()), slot.last, D);
             if (slot.mtp and absorb > 0) prompt_mod.mtp(pr, &px, b.enc, pr.streams.hidden, next, absorb, at);
         } else {
             fwd.backbone(&x, &b, ids, n, at);
             fwd.flipKda(&x);
-            if (last) Engine.copyRow(&x, b.enc, e.sc.hidden.at(@as(usize, n - 1) * D * 2), slot.last, D);
+            if (last) Engine.copyRow(&x, b.enc, e.sc.hidden.at(@as(usize, n - 1) * D * e.c.actBytes()), slot.last, D);
             if (slot.mtp and absorb > 0) mtp.absorb(&x, b.enc, e.sc.hidden, next, absorb, at);
         }
         if (slot.mtp and absorb > 0) slot.s.mtp_pos = at + absorb;
@@ -372,79 +374,26 @@ pub const Slots = struct {
 
     /// A handle for host token `t`: its ring slot.
     pub fn ringPut(sl: *Slots, t: u32) u32 {
-        const h = sl.ring_at;
-        sl.ring_at = (h + 1) % ring_len;
-        Engine.u32s(sl.ring, ring_len)[h] = t;
-        return h;
+        return slots_ring.ringPut(sl, t);
     }
 
     /// Handle `h`'s token, once the round writing it has finished.
     pub fn ringGet(sl: *Slots, h: u32) !u32 {
-        if (h >= ring_len) return error.HandleOutOfStep;
-        if (sl.ring_cb[h]) |cb| {
-            sl.ring_cb[h] = null;
-            defer mtl.objc.release(cb.id);
-            cb.wait();
-            sl.e.gpu = .{ cb.gpuStart(), cb.gpuEnd() };
-            if (cb.failure()) |msg| {
-                round_fence.release(sl.e.event, sl.ring_ev[h], &sl.ring_cb, &sl.ring_ev); // its own counter only
-                std.log.err("glm: a queued round failed: {s}", .{msg});
-                if (sl.e.ep) |ep| ep.gpuFailed();
-                return error.GpuFailed;
-            }
-        }
-        try sl.e.checkPair();
-        return Engine.u32s(sl.ring, ring_len)[h];
+        return slots_ring.ringGet(sl, h);
     }
 
     /// Queued rounds the host will not read (their work done): their command buffers let go.
     fn dropRing(sl: *Slots) void {
-        for (&sl.ring_cb) |*cb| if (cb.*) |c| {
-            c.wait();
-            mtl.objc.release(c.id);
-            cb.* = null;
-        };
+        slots_ring.dropRing(sl);
     }
 
     /// Slot `i`'s next row queued ahead: its token from `from`, the row before settled; `sampling` arms its keyed draw.
     pub fn queueRound(sl: *Slots, i: u32, from: u32, sampling: ?lanes.Sampling) !u32 {
-        const e = sl.e;
         const slot = try sl.slotAt(i);
         if (from >= ring_len) return error.HandleOutOfStep;
         if (slot.rows > 0) sl.settle(slot, slot.rows);
         try sl.flush();
-        if (slot.s.pos + 2 > slot.s.cap) return error.ContextFull;
-        if (sl.fence == null) sl.fence = try Fence.init(e.device);
-        const fence = sl.fence.?;
-        const to = sl.ring_at;
-        if (sl.ring_cb[to] != null) return error.HandleOutOfStep; // a round 64 handles back is still unread
-        sl.ring_at = (to + 1) % ring_len;
-        const pool = mtl.objc.Pool.push();
-        defer pool.pop();
-        const cb = e.queue.commandBuffer();
-        var pass: Pass = .{ .cb = cb, .enc = cb.compute(.serial) };
-        fence.wait(pass.enc); // after the round queued before it; synchronous work has finished before this is encoded
-        var x = sl.ctx(slot);
-        const draws = @import("draw_rule.zig").promptDraws(sampling, slot.s.pos + 1, e.c.vocab);
-        x.draws = &draws;
-        copyWords(&x, pass.enc, sl.ring.at(@as(usize, from) * 4), e.sc.ids, 1);
-        fwd.backbone(&x, &pass, e.sc.ids, 1, slot.s.pos);
-        fwd.head(&x, &pass, e.sc.hidden, e.sc.logits, sl.ring.at(@as(usize, to) * 4), 1);
-        fence.update(pass.enc);
-        pass.enc.end();
-        e.ev += 1;
-        cb.signal(e.event, e.ev); // a synchronous window after it waits for this
-        cb.commit();
-        if (e.ep) |ep| ep.submit();
-        sl.ring_cb[to] = .{ .id = mtl.objc.retain(cb.id) };
-        sl.ring_ev[to] = e.ev;
-        slot.row0 = 0;
-        slot.rows = 1;
-        slot.width = 1;
-        if (sl.prof) |p| p.queued += 1;
-        sl.windows += 1;
-        slot.seen = sl.windows;
-        return to;
+        return slots_ring.queueRound(sl, slot, from, sampling, copyWords);
     }
 
     /// The last window's first `kept` rows of slot `i` stay in its caches.
@@ -502,12 +451,13 @@ pub const Slots = struct {
         const pass = sl.encoder();
         var input = sl.rows;
         var row: u32 = 0;
+        const A = e.c.actBytes();
         for (order[0..reqs.len], segs[0..reqs.len]) |k, *g| {
             const r = reqs[k];
             const slot = &sl.slots[r.slot];
             const n: u32 = @intCast(r.follow.len);
-            const h = if (r.prompt) slot.last else e.sc.hidden.at(@as(usize, slot.row0) * D * 2);
-            if (direct) input = h else copyWords(&x, pass.enc, h, sl.rows.at(row * D * 2), @intCast(n * D / 2));
+            const h = if (r.prompt) slot.last else e.sc.hidden.at(@as(usize, slot.row0) * D * A);
+            if (direct) input = h else copyWords(&x, pass.enc, h, sl.rows.at(row * D * A), e.c.actWords(n * D));
             @memcpy(ids[row..][0..n], r.follow);
             g.* = .{ .s = &slot.s, .row0 = row, .rows = n, .pos = slot.s.mtp_pos };
             row += n;
@@ -525,10 +475,10 @@ pub const Slots = struct {
             if (reqs[k].depth == 0) continue;
             const at_r = g.row0 + g.rows - 1;
             if (drafting == 0) solo_row = at_r;
-            const at = at_r * D * 2;
+            const at = at_r * D * A;
             if (!direct or !x.q_normed) {
-                copyWords(&x, pass.enc, e.sc.m_x.at(at), sl.lasts.at(i * D * 2), @intCast(D / 2));
-                copyWords(&x, pass.enc, e.sc.m_xn.at(at), sl.rows.at(i * D * 2), @intCast(D / 2));
+                copyWords(&x, pass.enc, e.sc.m_x.at(at), sl.lasts.at(i * D * A), e.c.actWords(D));
+                copyWords(&x, pass.enc, e.sc.m_xn.at(at), sl.rows.at(i * D * A), e.c.actWords(D));
             }
             lasts[i] = .{ .s = &slot.s, .row0 = @intCast(i), .rows = 1, .pos = slot.s.mtp_pos - 1 };
             drafting += 1;

@@ -96,7 +96,7 @@ export function createArtifactRecord(input: CreateArtifactInput, now = Date.now(
     inlineText: inline ? inline.slice(0, MAX_INLINE_ARTIFACT_CHARS) : null,
     inlineTruncated: !!inline && inline.length > MAX_INLINE_ARTIFACT_CHARS,
     mimeType: input.mimeType?.trim() || null,
-    sizeBytes: typeof input.sizeBytes === 'number' && input.sizeBytes >= 0 ? Math.floor(input.sizeBytes) : inline ? inline.length : null,
+    sizeBytes: typeof input.sizeBytes === 'number' && input.sizeBytes >= 0 ? Math.floor(input.sizeBytes) : inline ? Buffer.byteLength(inline, 'utf8') : null,
     provenance: {
       threadId: input.provenance.threadId,
       runId: input.provenance.runId ?? null,

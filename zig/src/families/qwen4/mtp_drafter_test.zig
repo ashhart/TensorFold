@@ -6,9 +6,9 @@ const L = @import("core").lanes;
 const cfg = @import("config.zig");
 const support = @import("engine_test.zig");
 const lanes = @import("drafted_lanes_test.zig");
-const E = @import("engine.zig").Engine(support.G);
+pub const E = @import("engine.zig").Engine(support.G);
 /// Zero arithmetic makes every draft token 0; this target picks 0 at most positions, so deep chains are accepted.
-const D = struct {
+pub const D = struct {
     rows: usize = 16,
     out: [256]u32 = @splat(0),
     pub const bytes = lanes.D.bytes;
@@ -21,14 +21,14 @@ const D = struct {
         @memcpy(out, d.out[off / 4 ..][0..out.len]);
     }
 };
-const A = @import("lanes_adapter.zig").Adapter(E, D, L);
-const M = @import("mtp_drafter.zig").Drafter(E, A, L);
+pub const A = @import("lanes_adapter.zig").Adapter(E, D, L);
+pub const M = @import("mtp_drafter.zig").Drafter(E, A, L);
 
-const Pack = struct {
+pub const Pack = struct {
     tmp: t.TmpDir,
     mem: std.heap.ArenaAllocator,
     path: []const u8,
-    fn open(fields: []const u8, mtp: bool) !Pack {
+    pub fn open(fields: []const u8, mtp: bool) !Pack {
         return openWith(fields, mtp, &.{});
     }
     /// `swaps`: fixture key texts, each present once, replaced (the device's stream count and context).
@@ -49,7 +49,7 @@ const Pack = struct {
         try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, mem.allocator(), &c, mtp);
         return .{ .tmp = tmp, .mem = mem, .path = try std.fmt.allocPrint(mem.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
     }
-    fn close(k: *Pack) void {
+    pub fn close(k: *Pack) void {
         k.tmp.cleanup();
         k.mem.deinit();
     }
@@ -167,6 +167,8 @@ fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize) !void {
     while (core.activeCount() > 0) try core.step();
     try t.expect(cold.drafted > 0 and cold.accepted > 0);
     try t.expect(std.mem.indexOfScalar(u32, cold.emitted(), 9) != null);
+    const cold_head = try a.dupe(u32, head.lanes[0].state.history()); // a mark inside the prompt keeps these rows
+    defer a.free(cold_head);
     for (0..2) |_| {
         var resumed = try L.Stream.init(a, .{ .id = "resumed", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut } });
         defer resumed.deinit(a);
@@ -178,8 +180,8 @@ fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize) !void {
         try t.expectEqual(cut, resumed.cached);
         try t.expect(resumed.drafts);
         try t.expect(resumed.drafted > 0 and resumed.accepted > 0);
-        try t.expectEqual(@as(u64, cut), head.lanes[0].shift);
-        try t.expect(head.lanes[0].state.pos > 0 and head.lanes[0].state.pos <= resumed.cache_len - cut + 3);
+        try t.expectEqual(@as(u64, if (cut < prompt.len) 0 else cut), head.lanes[0].shift);
+        if (cut < prompt.len) try t.expectEqualSlices(u32, cold_head, head.lanes[0].state.history()) else try t.expect(head.lanes[0].state.pos > 0 and head.lanes[0].state.pos <= resumed.cache_len - cut + 3);
         try t.expectEqualSlices(u32, cold.emitted(), resumed.emitted());
     }
     var invalid = try L.Stream.init(a, .{ .id = "invalid", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut - 1 } });

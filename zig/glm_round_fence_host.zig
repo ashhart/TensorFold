@@ -102,9 +102,14 @@ test "GLM round fence: ringGet and plain rounds carry each round's own counter i
     _ = &@import("src/families/glm/plain_rounds.zig").run;
     const slots = try source("zig/src/families/glm/slots.zig");
     defer t.allocator.free(slots);
-    try t.expectEqual(@as(usize, 1), std.mem.count(u8, slots, "round_fence.release(sl.e.event, sl.ring_ev[h], &sl.ring_cb, &sl.ring_ev);"));
-    try t.expectEqual(@as(usize, 1), std.mem.count(u8, slots, "sl.ring_cb[to] = .{ .id = mtl.objc.retain(cb.id) };\n        sl.ring_ev[to] = e.ev;"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, slots, "return slots_ring.ringGet(sl, h);"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, slots, "return slots_ring.queueRound(sl, slot, from, sampling, copyWords);"));
     try t.expect(std.mem.indexOf(u8, slots, "event.set(") == null);
+    const ring = try source("zig/src/families/glm/slots_ring.zig");
+    defer t.allocator.free(ring);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, ring, "round_fence.release(sl.e.event, sl.ring_ev[h], &sl.ring_cb, &sl.ring_ev);"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, ring, "sl.ring_cb[to] = .{ .id = mtl.objc.retain(cb.id) };\n    sl.ring_ev[to] = e.ev;"));
+    try t.expect(std.mem.indexOf(u8, ring, "event.set(") == null);
     const plain = try source("zig/src/families/glm/plain_rounds.zig");
     defer t.allocator.free(plain);
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, plain, "round_fence.release(e.event, p.ev, queued, &.{if (later) |n| n.ev else 0});"));

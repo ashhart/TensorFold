@@ -223,3 +223,36 @@ test "dsv41 metal exl3 activation oracle: one non-finite value makes the whole 3
     ref.actq32(&finite, &out);
     for (out) |h| try testing.expect(h != 0x7fc0);
 }
+
+test "dsv41 metal exl3 reglean: the lean slot kernels leave a layer's routed outputs and streams byte for byte" {
+    const a = testing.allocator;
+    const r = try fixture.Rig.initWith(a, testing.io, config(), 2048, 43);
+    defer r.deinit();
+    const c = &r.c;
+    const p0 = 1101;
+    const rows = 9;
+    fixture.fillPast(c, &r.slot, p0, 7);
+    fixture.fillInput(r, rows, 11);
+    const routed = rows * c.topk * c.hidden * 2;
+    const streams = rows * 4 * c.hidden * 2;
+    var got: [2][]u8 = undefined;
+    var made: usize = 0;
+    defer for (got[0..made]) |g| a.free(g);
+    const x3 = &r.p.x3.?;
+    for ([_]bool{ false, true }) |lean| {
+        var next = try pkg.experts_exl3.Pipelines.loadWith(r.device, .{ .lean = lean });
+        std.mem.swap(pkg.experts_exl3.Pipelines, &x3.experts, &next);
+        next.deinit();
+        try r.s.writeRows(c, p0, rows);
+        const ctx = r.ctx(&r.slot, p0, rows);
+        const pass = fixture.Pass.begin(r.queue);
+        const st = r.streams();
+        const pr = r.pres();
+        try pkg.layer.encode(&ctx, pass.e, &r.layers[1], .{ .x = st[0], .pre = pr[0], .x_out = st[1], .pre_out = pr[1] });
+        try pass.finish();
+        got[made] = try std.mem.concat(a, u8, &.{ host(u8, r.s.eout.buf, r.s.eout.off, routed), host(u8, st[1].buf, st[1].off, streams) });
+        made += 1;
+        std.debug.print("dsv41 metal exl3 reglean: lean={} up {d} and down {d} threads a threadgroup at most\n", .{ lean, x3.experts.up.maxThreads(), x3.experts.down.maxThreads() });
+    }
+    try testing.expectEqualSlices(u8, got[0], got[1]);
+}

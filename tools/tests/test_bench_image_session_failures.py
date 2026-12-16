@@ -130,6 +130,22 @@ class ImageSessionFailures(unittest.TestCase):
             self.assertIsNone(got["cached_tokens"])
             self.assertEqual(got["reply"], "budget reached" if chunks else "")
 
+    def test_compact_done_null_choices_usage_and_null_error_chunks_succeed(self):
+        wire = (event({"error": None, "choices": [{"delta": {"content": "hello"}}]})
+                + event({"choices": None, "usage": {"completion_tokens": 3,
+                                                    "prompt_tokens_details": {"cached_tokens": 2}}})
+                + b"data:[DONE]\n\n")
+        with patch.object(bench_image_session.urllib.request, "urlopen", return_value=io.BytesIO(wire)):
+            got = bench_image_session.turn("http://unused", "fixture", [], 4, 0, None, None)
+        self.assertEqual(got["reply"], "hello")
+        self.assertEqual(got["completion_tokens"], 3)
+        self.assertEqual(got["cached_tokens"], 2)
+
+        with patch.object(bench_image_session.urllib.request, "urlopen",
+                          return_value=io.BytesIO(b"data: null\n\n" + DONE)):
+            with self.assertRaises(RuntimeError):
+                bench_image_session.turn("http://unused", "fixture", [], 4, 0, None, None)
+
 
 if __name__ == "__main__":
     unittest.main()

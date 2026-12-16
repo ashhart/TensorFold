@@ -251,7 +251,7 @@ pub const Engine = struct {
     }
 
     pub fn deinit(e: *Engine) void {
-        e.stream.synchronize() catch {};
+        cuda.completion.drain(e.d, e.stream, "GLM engine did not drain before its graphs and buffers were freed");
         if (e.shared_side) |*side| side.deinit();
         held_shares.deinit(e);
         e.processor_rows.deinit();

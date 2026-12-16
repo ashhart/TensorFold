@@ -42,8 +42,8 @@ pub fn ConstPages(comptime Buffer: type) type {
         /// `len` fresh bytes, moving to the next page instead of wrapping; null when all pages hold live bytes.
         pub fn reserve(self: *Self, len: usize, owner: anytype) ?Slot {
             const first = self.pages[0] orelse return null;
+            if (len == 0 or len > first.len or self.page >= max_const_pages) return null;
             const aligned = (std.math.add(usize, len, 63) catch return null) & ~@as(usize, 63);
-            if (len > first.len or self.page >= max_const_pages) return null;
             while (true) {
                 const p = self.pages[self.page] orelse blk: {
                     const made = owner.allocBuffer(first.len) catch return null;
@@ -54,9 +54,12 @@ pub fn ConstPages(comptime Buffer: type) type {
                 };
                 if (self.bump <= p.len and len <= p.len - self.bump) {
                     const off = self.bump;
+                    const off_u64 = std.math.cast(u64, off) orelse return null;
+                    const addr = std.math.add(u64, p.gpu_addr, off_u64) catch return null;
+                    if (len > std.math.maxInt(u64) - addr) return null;
                     const rem = p.len - self.bump;
                     self.bump = if (aligned <= rem) self.bump + aligned else p.len;
-                    return .{ .ptr = p.ptr + off, .addr = p.gpu_addr + off };
+                    return .{ .ptr = p.ptr + off, .addr = addr };
                 }
                 if (self.bump == 0 or self.page + 1 >= max_const_pages) return null;
                 self.page += 1;
@@ -168,4 +171,39 @@ pub fn hashBytes(bytes: []const u8) u64 {
         h *%= 0x100000001b3;
     }
     return h;
+}
+
+test "ConstPages.reserve rejects zero-length requests and GPU address overflow" {
+    const FakeBuf = struct {
+        ptr: [*]u8,
+        gpu_addr: u64,
+        len: usize,
+        pub fn deinit(_: @This()) void {}
+    };
+    const NoAllocOwner = struct {
+        pub fn allocBuffer(_: *@This(), _: usize) !FakeBuf {
+            return error.OutOfMemory;
+        }
+        pub fn commitResidency(_: *@This()) void {}
+    };
+
+    var storage: [128]u8 = @splat(0);
+    var owner = NoAllocOwner{};
+
+    var full = ConstPages(FakeBuf){};
+    full.pages[0] = .{ .ptr = &storage, .gpu_addr = 0x1000, .len = 64 };
+    try std.testing.expect(full.reserve(64, &owner) != null);
+    try std.testing.expectEqual(@as(?ConstPages(FakeBuf).Slot, null), full.reserve(0, &owner));
+
+    var enc = EncoderCache{};
+    try std.testing.expectError(error.ConstantPagesExhausted, enc.stageConstant(&full, &owner, &.{}));
+
+    var high = ConstPages(FakeBuf){};
+    high.pages[0] = .{ .ptr = &storage, .gpu_addr = std.math.maxInt(u64) - 32, .len = 128 };
+    try std.testing.expectEqual(@as(?ConstPages(FakeBuf).Slot, null), high.reserve(64, &owner));
+    try std.testing.expectEqual(@as(usize, 0), high.bump);
+    const ok = high.reserve(32, &owner) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(std.math.maxInt(u64) - 32, ok.addr);
+    try std.testing.expectEqual(@as(?ConstPages(FakeBuf).Slot, null), high.reserve(16, &owner));
+    try std.testing.expectEqual(@as(usize, 64), high.bump);
 }

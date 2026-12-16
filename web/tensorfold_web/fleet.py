@@ -33,6 +33,12 @@ def normalize_url(value: object) -> str:
         raise ValueError("the address must not carry a user or password: the token goes in its own field")
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ValueError("give TensorFold Web's address only, without a path")
+    try:
+        port = parts.port                          # raises on a port that is not a number or past 65535
+    except ValueError:
+        port = 0
+    if port == 0:
+        raise ValueError("the port must be a number from 1 to 65535, such as http://spark.local:8090")
     return f"{parts.scheme}://{parts.netloc}"
 
 
@@ -162,7 +168,7 @@ def probe(peer: dict) -> dict:
             out.update(summary(rm.json(), re.json()), reachable=True)
     except httpx.HTTPStatusError as exc:
         out["error"] = f"its TensorFold Web answered {exc.response.status_code}"
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:     # a peer kept before ports were checked too
         out["error"] = f"not reachable: {type(exc).__name__}"
     finally:
         out["ms"] = round((time.monotonic() - t0) * 1000)
@@ -186,6 +192,15 @@ def engine_skew(here: str | None, there: str | None) -> str | None:
     if not here or not there or "Python" in here or "Python" in there or here == there:
         return None
     return f"it runs TensorFold {there}, this one {here}: {ENGINE_SKEW}"
+
+
+def _object(r: httpx.Response) -> dict:
+    """A peer's JSON answer, which must be an object to be read as a TensorFold Web's."""
+
+    got = r.json()
+    if not isinstance(got, dict):
+        raise ValueError("the answer is not a JSON object")
+    return got
 
 
 def test(url: str, token: str | None, *, own_hostname: str, own_version: str,
@@ -230,12 +245,12 @@ def test(url: str, token: str | None, *, own_hostname: str, own_version: str,
             step = "token"
             t0 = time.monotonic()
             if r.status_code == 200 and not token:
-                machine = r.json()
+                machine = _object(r)
                 add("token", "The token opens it", "skip", "this TensorFold Web asks for no token (loopback only, or open)")
             else:
                 r = _get(c, url, "/api/machine", token)
                 if r.status_code == 200:
-                    machine = r.json()
+                    machine = _object(r)
                     add("token", "The token opens it", "pass", "accepted", t0)
                 else:
                     add("token", "The token opens it", "fail", "no token given: paste the one in its web-token file"
@@ -262,7 +277,7 @@ def test(url: str, token: str | None, *, own_hostname: str, own_version: str,
             t0 = time.monotonic()
             r = _get(c, url, "/api/engine", token)
             if r.status_code == 200:
-                e = r.json()
+                e = _object(r)
                 add("engine", "Its engine", "pass" if e.get("status") == "running" else "warn",
                     f"serving {e.get('model')}" if e.get("status") == "running" else f"{e.get('status')}: nothing served now",
                     t0)

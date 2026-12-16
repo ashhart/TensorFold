@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import queue
+import subprocess
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -111,7 +112,7 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
             return {"binary": None, "version": None, "flags": {}}
         try:
             return {"binary": binary, "version": native.version_of(binary), "flags": native.serve_flags(binary)}
-        except (RuntimeError, ValueError, OSError) as exc:
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:  # Includes timeouts.
             raise HTTPException(502, f"the engine did not describe its flags: {exc}") from exc
 
     @app.post("/api/engine/stop")

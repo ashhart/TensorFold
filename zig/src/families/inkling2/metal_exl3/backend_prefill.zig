@@ -58,7 +58,7 @@ pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.St
             break :blk if (tail > base + at) @min(rows - 1, tail - (base + at)) else 0;
         } else 0;
         const is_last = end == ids.len;
-        const has_mark = if (stream) |sm| std.mem.indexOfScalar(u32, sm.reuse.marks, @intCast(cache.len + rows)) != null else false;
+        const has_mark = if (stream) |sm| prefill_steps.hasMark(sm.reuse.marks, cache.len + rows) else false;
         const need_logits = is_last or self.model.tail_hash;
         const async_chain = !is_last and !capture and !has_mark and !self.model.tail_hash and !(self.model.stage_ms and self.model.stage_ms_prefill) and rows > st.batch_rows;
         const rows_of: []const fwd.ImageRows = if (pictures) |p| p.chunk(base + at, base + end) else &.{};

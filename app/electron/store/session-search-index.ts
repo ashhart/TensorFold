@@ -198,8 +198,9 @@ export function selectSessionSearchCandidates(
   try {
     const db = openIndex(file)
     const match = terms.map((term) => `"${blind(term)}"`).join(' OR ')
-    const clauses = ['thread_search_fts MATCH ?']
-    const params: Array<string | number> = [match]
+    // Rank only threads this caller may search, so stale or out-of-policy rows cannot use up the cap.
+    const clauses = ['thread_search_fts MATCH ?', 's.thread_id IN (SELECT value FROM json_each(?))']
+    const params: Array<string | number> = [match, JSON.stringify(visible.map((thread) => thread.id))]
     if (options.projectId) {
       clauses.push('s.project_key = ?')
       params.push(blind(`project:${options.projectId}`))

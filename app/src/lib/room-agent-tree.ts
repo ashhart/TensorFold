@@ -198,7 +198,8 @@ function makeSubAgentNode(event: RichRoomEvent, fallbackSeat: RoomAgentTreeNode)
 
 function subAgentStatus(event: RichRoomEvent): RoomAgentNodeStatus {
   const raw = firstCleanString(event.status, event.args?.status, nestedValue(event.subAgent, 'status'), nestedValue(event.args?.subAgent, 'status'))
-  if (/fail|error/i.test(raw) || /sub-agent failed/i.test(event.text)) return 'failed'
+  // A refused delegation sets no status and a thrown one keeps "running"; only the event text reports either.
+  if (/fail|error/i.test(raw) || /sub-agent failed|^\w+:\s*(?:cannot delegate|tool error)\b/i.test(event.text)) return 'failed'
   if (/run|active|queued|pending/i.test(raw)) return 'active'
   return 'done'
 }

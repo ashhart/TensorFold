@@ -78,7 +78,8 @@ fn run(a: std.mem.Allocator, vendor: ?u32, timeout: u64) !u8 {
     defer staging.deinit();
     var draw = greedy_k.Greedy.init(a, &dev, &cmds, staging, timeout, shaderSet(), null);
     defer draw.deinit();
-    var ctl = greedy_k.Greedy.init(a, &dev, &cmds, staging, timeout, shaderSet(), &controls.fmax_max);
+    const ctl_spv: []align(4) const u8 = if (vk.greedy.scanFolds(dev.v11)) &controls.fmax_max_sg else &controls.fmax_max;
+    var ctl = greedy_k.Greedy.init(a, &dev, &cmds, staging, timeout, shaderSet(), ctl_spv);
     defer ctl.deinit();
     var kernels = [_]g.Kernel{ draw.kernel(), ctl.kernel() };
     var t: g.Tally = .{};

@@ -73,6 +73,12 @@ pub const Tokenizer = struct {
         const vocab_obj = jsonObj(model.get("vocab")) orelse return error.InvalidTokenizer;
 
         var max_id: usize = vocab_obj.count();
+        for (vocab_obj.values()) |value| {
+            const id = jsonUint(value, u32) orelse return error.InvalidTokenizer;
+            const next = std.math.add(usize, id, 1) catch return error.InvalidTokenizer;
+            if (next > max_vocab_size) return error.InvalidTokenizer;
+            if (next > max_id) max_id = next;
+        }
         if (root.get("added_tokens")) |at| {
             if (at == .array) {
                 for (at.array.items) |item| {
@@ -207,7 +213,9 @@ pub const Tokenizer = struct {
                     const lid = tok.piece_to_id.get(left_s) orelse continue;
                     const rid = tok.piece_to_id.get(right_s) orelse continue;
                     const key = packPair(lid, rid);
-                    try tok.merges.put(a, key, @intCast(rank));
+                    if (!tok.merges.contains(key)) {
+                        try tok.merges.put(a, key, @intCast(rank));
+                    }
                 }
             }
         }
@@ -283,7 +291,11 @@ pub const Tokenizer = struct {
                 i += 1;
                 continue;
             };
-            if (i + seq_len > piece.len) break;
+            if (i + seq_len > piece.len) {
+                try out.append(self.a, piece[i]);
+                i += 1;
+                continue;
+            }
             const cp = std.unicode.utf8Decode(piece[i .. i + seq_len]) catch {
                 try out.append(self.a, piece[i]);
                 i += 1;
@@ -383,4 +395,44 @@ pub fn jsonUint(v: ?std.json.Value, comptime T: type) ?T {
 
 test {
     _ = @import("tokenizer_test.zig");
+}
+
+test "sparse vocabulary IDs keep their decoding entries" {
+    const a = std.testing.allocator;
+    var tok = try Tokenizer.loadFromSlice(a, "{\"model\":{\"vocab\":{\"a\":0,\"b\":7},\"merges\":[]}}");
+    defer tok.deinit();
+    try std.testing.expectEqual(@as(u32, 7), tok.piece_to_id.get("b").?);
+    try std.testing.expectEqual(@as(usize, 8), tok.vocab_size);
+    try std.testing.expectEqualStrings("a", tok.decodeToken(0));
+    try std.testing.expectEqualStrings("b", tok.decodeToken(7));
+    const text = try tok.decode(a, &.{ 0, 7 });
+    defer a.free(text);
+    try std.testing.expectEqualStrings("ab", text);
+    const too_wide = "{\"model\":{\"vocab\":{\"a\":16777216},\"merges\":[]}}";
+    try std.testing.expectError(error.InvalidTokenizer, Tokenizer.loadFromSlice(a, too_wide));
+}
+
+test "duplicate BPE merges keep earliest rank and decodeByteLevel preserves truncated UTF-8 tails" {
+    const a = std.testing.allocator;
+    const json =
+        \\{"model":{"vocab":{"a":0,"b":1,"c":2,"ab":3,"bc":4},
+        \\"merges":["a b","b c","a b"]}}
+    ;
+    var tok = try Tokenizer.loadFromSlice(a, json);
+    defer tok.deinit();
+
+    // Earliest rank (0) must win for "a b" so "abc" merges "ab"+"c" instead of "a"+"bc".
+    try std.testing.expectEqual(@as(u32, 0), tok.merges.get(packPair(0, 1)).?);
+    const ids = try tok.encode(a, "abc");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ 3, 2 }, ids);
+
+    // Truncated trailing UTF-8 sequence bytes must be preserved raw instead of dropped.
+    const trunc = try tok.decodeByteLevel("a\xE2\x96");
+    defer a.free(trunc);
+    try std.testing.expectEqualSlices(u8, "a\xE2\x96", trunc);
+
+    const valid = try tok.decodeByteLevel("\xC4\xA0ab");
+    defer a.free(valid);
+    try std.testing.expectEqualStrings(" ab", valid);
 }

@@ -89,6 +89,43 @@ test "security: a render stops at its steps, its recursion and its memory, and s
     try rendered("{{ ('' * 1000000000000000000) | length }}|{{ ([] * 1000000000000000000) | length }}", null, "0|0", null);
 }
 
+test "security: a value nested without end stops every walk of it at the nesting limit, and request JSON stays inside" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const limit = "nested more than 1100 levels deep";
+    // a namespace that holds itself has no end to print
+    try rendered("{% set ns = namespace() %}{% set ns.self = ns %}{{ ns }}", null, "", limit);
+    // nor in practice has a list a loop nests: printing, JSON, ordering and sorting stop at the limit
+    const deep = "{% set ns = namespace(x=[1], y=[2]) %}{% for i in range(100000) %}{% set ns.x = [ns.x] %}{% set ns.y = [ns.y, 0] %}{% endfor %}";
+    for ([_][]const u8{ "ns.x", "ns.x | tojson", "ns.x < ns.y", "[ns.y, ns.x] | sort" }) |walk|
+        try rendered(try std.mem.concat(a, u8, &.{ deep, "{{ ", walk, " }}" }), null, "", limit);
+    // equality has no failure to raise: a value equals itself at any depth, and no other nested past the limit
+    try rendered(try std.mem.concat(a, u8, &.{ deep, "{{ ns.x == ns.x }}|{{ ns.x in [ns.x] }}|{{ [ns.x].count(ns.x) }}|{{ ns.x == ns.y }}" }), null, "True|True|1|False", null);
+    const twins = "{% set ns = namespace(x=[1], z=[1]) %}{% for i in range(2000) %}{% set ns.x = [ns.x] %}{% set ns.z = [ns.z] %}{% endfor %}";
+    try rendered(twins ++ "{{ ns.x == ns.z }}|{{ ns.x == ns.x }}|{{ [[1]] == [[1]] }}", null, "False|True|True", null);
+    // request JSON at its deepest, 1001 arrays, still prints, serializes and compares, a template's list around it too
+    const request = try nested(a, "", "[", 1001, "", "]", "");
+    var t = try template.compile(a, "{{ messages | tojson }}|{{ [messages] }}|{{ messages == messages }}|{{ messages < messages }}", null);
+    defer t.deinit();
+    const out = try template.render(a, &t, try std.json.parseFromSliceLeaky(std.json.Value, a, request, .{}), .null, .null, true, null);
+    try std.testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ request, "|[", request, "]|True|False" }), out);
+}
+
+test "security: integers at the ends of i64 slice, range and divide as Python's do, and none overflows" {
+    // a step past the last index ends the slice, whatever the sequence
+    try rendered("{{ 'abc'[1::9223372036854775807] }}|{{ [1, 2, 3][1::9223372036854775807] }}|{{ 'abc'[::-9223372036854775807] }}", null, "b|[2]|c", null);
+    // a range's length and items are exact where its bounds are 2^64 apart; one too long is refused as any other
+    try rendered("{{ range(-2, 9223372036854775807) | length }}", null, "", "Range too big");
+    try rendered("{{ range(9223372036854775807, -9223372036854775807 - 1, -1) | length }}", null, "", "Range too big");
+    const ranges = "{{ range(0, 1, -9223372036854775807 - 1) | list }}|{{ range(9223372036854775807, -9223372036854775807 - 1, -9223372036854775807 - 1) | list }}" ++
+        "|{{ range(-9223372036854775807 - 1, 9223372036854775807, 4611686018427387904) | list }}";
+    try rendered(ranges, null, "[]|[9223372036854775807, -1]|[-9223372036854775808, -4611686018427387904, 0, 4611686018427387904]", null);
+    // the one remainder a processor's signed divide cannot take
+    const least = "(-9223372036854775807 - 1)";
+    try rendered("{{ " ++ least ++ " % -1 }}|{{ 7 % -1 }}|{{ " ++ least ++ " is divisibleby(-1) }}|{{ 7 is divisibleby(-1) }}", null, "0|0|True|True", null);
+}
+
 test "security: a loop's filter takes a step for each item it tests" {
     // the filter runs no statement list, so each item it tests is counted where it is tested
     try rendered("{% for b in range(100000) if b < 0 %}{% endfor %}done", .{ .steps = 50_000 }, "", "ran more than 50000 steps");

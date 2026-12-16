@@ -318,3 +318,46 @@ test "draft_round fuses absorb and hold" {
     try std.testing.expectEqual(@as(u32, 1), mock.absorbs);
     try std.testing.expectEqual(@as(u32, 0), mock.holds);
 }
+
+test "an undrafted stream refused for lane memory frees the one-stream gate on both prompt paths" {
+    const plain = try fixture.run(&.{.{ .prompt = &fixture.p2, .drafts = false }}, .plain, false);
+    defer fixture.freeOut(plain);
+    for ([_]bool{ false, true }) |stepped| {
+        var target: fake.Fake = .{ .gpa = gpa };
+        defer target.deinit();
+        var head: fixture.FakeDrafter = .{ .facts_ = .{ .depth = 6, .step_ms = 0.5, .one_stream = true } };
+        defer head.deinit();
+        var wrapped = try Drafted.init(gpa, if (stepped) target.stepped() else target.backend(), head.drafter());
+        defer wrapped.deinit();
+        var cfg = try Config.init(gpa, wrapped.facts(fixture.base()), 16, 15);
+        defer cfg.deinit(gpa);
+        var clock: fake.FixedClock = .{};
+        var engine = Engine.init(gpa, &cfg, wrapped.backend(), clock.clock());
+        defer engine.deinit();
+
+        // no lane memory yet: the undrafted pass refuses holding nothing, and the host requeues it without a release
+        target.memory_lanes = 0;
+        var a = try sm.Stream.init(gpa, .{ .id = "a", .prompt = &fixture.p1, .max_new = 8, .eos = &.{96}, .drafts = false });
+        defer a.deinit(gpa);
+        if (stepped) {
+            try std.testing.expectError(error.LaneMemory, engine.fillStream(&a, true));
+        } else try std.testing.expectError(error.LaneMemory, engine.addStream(&a));
+        try std.testing.expectEqual(@as(usize, 0), target.lanes.count());
+        try std.testing.expectEqual(@as(usize, 0), wrapped.others.count() + wrapped.lanes.count());
+
+        // memory back: the next request is admitted, drafts, and still matches the one-token decode
+        target.memory_lanes = null;
+        var pb = try SuffixLookup.init(gpa, .{ .min_match = 4 });
+        defer pb.deinit();
+        var b = try sm.Stream.init(gpa, .{ .id = "b", .prompt = &fixture.p2, .max_new = 40, .eos = &.{96}, .proposer = pb.proposer() });
+        defer b.deinit(gpa);
+        if (stepped) {
+            var first = true;
+            while (!try engine.fillStream(&b, first)) first = false;
+        } else try engine.addStream(&b);
+        try std.testing.expectEqual(@as(u32, 1), head.opens);
+        while (engine.activeCount() > 0) try engine.step();
+        try std.testing.expect(b.finished);
+        try std.testing.expectEqualSlices(u32, plain.tokens[0], b.emitted());
+    }
+}

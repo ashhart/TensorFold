@@ -65,15 +65,20 @@ function normalizedMime(response: Response): string {
   return String(response.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase()
 }
 
-function requireAudioResponse(response: Response, label: string): string {
+// Cancel a refused body like every other early exit, so its pinned connection closes now instead of at GC.
+async function requireAudioResponse(response: Response, label: string): Promise<string> {
   const mime = normalizedMime(response)
-  if (!mime.startsWith('audio/')) throw new Error(`${label} returned a non-audio response (${mime || 'missing content-type'}).`)
+  if (!mime.startsWith('audio/')) {
+    await discardResponseBody(response)
+    throw new Error(`${label} returned a non-audio response (${mime || 'missing content-type'}).`)
+  }
   return mime
 }
 
-function requireJsonResponse(response: Response, label: string): void {
+async function requireJsonResponse(response: Response, label: string): Promise<void> {
   const mime = normalizedMime(response)
   if (mime !== 'application/json' && !mime.endsWith('+json')) {
+    await discardResponseBody(response)
     throw new Error(`${label} returned a non-JSON response (${mime || 'missing content-type'}).`)
   }
 }
@@ -107,13 +112,13 @@ export async function readBoundedVoiceBody(response: Response, maxBytes: number,
 }
 
 async function boundedAudio(response: Response, label: string): Promise<{ buffer: Buffer; mimeType: string }> {
-  const mimeType = requireAudioResponse(response, label)
+  const mimeType = await requireAudioResponse(response, label)
   const buffer = await readBoundedVoiceBody(response, MAX_TTS_AUDIO_BYTES, `${label} audio`)
   return { buffer, mimeType }
 }
 
 async function boundedJson(response: Response, label: string): Promise<unknown> {
-  requireJsonResponse(response, label)
+  await requireJsonResponse(response, label)
   const buffer = await readBoundedVoiceBody(response, MAX_STT_RESPONSE_BYTES, label)
   try { return JSON.parse(buffer.toString('utf8')) } catch { return null }
 }

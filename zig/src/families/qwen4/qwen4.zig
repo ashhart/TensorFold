@@ -159,6 +159,7 @@ test {
     _ = @import("drafted_lanes_test.zig");
     _ = @import("mtp_host.zig");
     _ = @import("mtp_drafter_test.zig");
+    _ = @import("mtp_resume_test.zig");
     _ = @import("mtp_prompt_test.zig");
     _ = @import("numeric_engine_test.zig");
     _ = @import("numeric_lanes_test.zig");
@@ -173,6 +174,7 @@ test {
     _ = @import("arena_test.zig");
     _ = @import("snapshot_test.zig");
     _ = @import("source_test.zig");
+    _ = @import("metal_ple_rounding_test.zig");
     _ = @import("rounding_bound.zig");
     _ = attention_plan;
     _ = native_admission;
@@ -215,6 +217,7 @@ test {
     _ = @import("metal_hc_slice_test.zig");
     _ = @import("safetensors_moe_test.zig");
     _ = @import("metal_q8_test.zig");
+    _ = @import("metal_nax_q8_test.zig");
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");

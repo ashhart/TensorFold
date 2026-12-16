@@ -7,6 +7,7 @@ import { parseThreadMemoryPolicy } from '../../shared/thread-memory-policy'
 import { validateComposerDraftScope, validateComposerDraftSnapshot } from '../../shared/composer-drafts'
 import { validateEngineModelProfileSets } from '../../shared/model-profiles'
 import { validateBackupRunRecovery } from './recovery-validation'
+import { isReasoningEffortSetting } from '../../shared/reasoning-effort'
 
 export const invalidRecord = (): never => { throw new Error('Invalid or unsupported nested workspace backup record.') }
 export function backupObject(value: unknown): Record<string, any> {
@@ -144,7 +145,7 @@ export function validateTimeline(value: unknown): void {
 export function validateBotRecord(input: unknown, captured = false): void {
   const value = backupObject(input)
   const common = ['name', 'role', 'instructions', 'providerId', 'providerAccountId', 'model', 'approvalScope', 'executionTarget', 'toolScope']
-  backupFields(value, captured ? ['presetId', ...common, 'capturedAt'] : ['id', ...common, 'lane', 'paused', 'archivedAt', 'createdAt', 'updatedAt'])
+  backupFields(value, captured ? ['presetId', ...common, 'reasoningEffort', 'capturedAt'] : ['id', ...common, 'lane', 'paused', 'archivedAt', 'createdAt', 'updatedAt'])
   backupId(captured ? value.presetId : value.id)
   if (!/^[A-Za-z0-9_-]{1,100}$/u.test(String(captured ? value.presetId : value.id))) invalidRecord()
   backupText(value.name, 80, false)
@@ -153,7 +154,7 @@ export function validateBotRecord(input: unknown, captured = false): void {
   if (value.approvalScope !== undefined) enumValue(value.approvalScope, ['readonly', 'review'])
   if (value.executionTarget !== undefined) enumValue(value.executionTarget, ['workspace', 'vm'])
   normalizeBotToolScope(value.toolScope)
-  if (captured) optionalNumbers(value, ['capturedAt'])
+  if (captured) { optionalNumbers(value, ['capturedAt']); if (value.reasoningEffort !== undefined && !isReasoningEffortSetting(value.reasoningEffort)) invalidRecord() }
   else { if (value.lane !== undefined) enumValue(value.lane, ['planning', 'development', 'review', 'research', 'operations']); if (value.paused !== undefined) bool(value.paused); optionalNumbers(value, ['createdAt', 'updatedAt']); if (value.archivedAt !== undefined && value.archivedAt !== null) backupNumber(value.archivedAt, true) }
 }
 

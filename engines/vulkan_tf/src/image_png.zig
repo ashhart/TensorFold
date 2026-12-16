@@ -96,12 +96,16 @@ pub fn writePngRowToRgb(
                     dst_rgb[d + 1] = if (is_trans) 255 else g;
                     dst_rgb[d + 2] = if (is_trans) 255 else b;
                 } else {
-                    const r = scan[px * 6 + 0];
-                    const g = scan[px * 6 + 2];
-                    const b = scan[px * 6 + 4];
-                    dst_rgb[d + 0] = r;
-                    dst_rgb[d + 1] = g;
-                    dst_rgb[d + 2] = b;
+                    const r16 = std.mem.readInt(u16, scan[px * 6 + 0 ..][0..2], .big);
+                    const g16 = std.mem.readInt(u16, scan[px * 6 + 2 ..][0..2], .big);
+                    const b16 = std.mem.readInt(u16, scan[px * 6 + 4 ..][0..2], .big);
+                    const is_trans = (trns.len >= 6 and
+                        r16 == std.mem.readInt(u16, trns[0..2], .big) and
+                        g16 == std.mem.readInt(u16, trns[2..4], .big) and
+                        b16 == std.mem.readInt(u16, trns[4..6], .big));
+                    dst_rgb[d + 0] = if (is_trans) 255 else @intCast(r16 >> 8);
+                    dst_rgb[d + 1] = if (is_trans) 255 else @intCast(g16 >> 8);
+                    dst_rgb[d + 2] = if (is_trans) 255 else @intCast(b16 >> 8);
                 }
             },
             3 => {
@@ -290,4 +294,14 @@ pub fn decodePng(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         }
     }
     return .{ .width = w, .height = h, .pixels = rgb };
+}
+
+test "image_png: RGB16 PNG transparency compares every sample bit" {
+    const scan = [_]u8{ 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0x12, 0x35, 0x56, 0x78, 0x9a, 0xbc };
+    const key = [_]u8{ 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc };
+    var out: [6]u8 = undefined;
+    writePngRowToRgb(&out, 2, 0, 0, 1, 2, &scan, 2, 16, &.{}, &key);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 255, 255, 0x12, 0x56, 0x9a }, &out);
+    writePngRowToRgb(&out, 2, 0, 0, 1, 2, &scan, 2, 16, &.{}, &.{});
+    try std.testing.expectEqualSlices(u8, &.{ 0x12, 0x56, 0x9a, 0x12, 0x56, 0x9a }, &out);
 }

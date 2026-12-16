@@ -442,8 +442,7 @@ pub const Store = struct {
                 bmeta_buf = db;
             }
 
-            const si = store.dense_shards.items.len;
-            try store.dense_shards.append(a, .{
+            try appendDenseShard(&store, .{
                 .mapped = if (used_zc) mapped else null,
                 .scales_buf = sc_buf,
                 .su_sv_buf = su_sv_buf,
@@ -456,13 +455,6 @@ pub const Store = struct {
             store.total_bytes += sc_buf.len + wt_buf.len;
             if (su_sv_buf) |b| store.total_bytes += b.len;
             if (bmeta_buf) |b| store.total_bytes += b.len;
-
-            for (store.dense_shards.items[si].metas, 0..) |*m, mi| {
-                const key = canonicalModule(m.nameSlice());
-                const gop = try store.dense_index.getOrPut(a, key);
-                if (gop.found_existing) return error.Tfq5DuplicateTensor;
-                gop.value_ptr.* = .{ .shard_idx = si, .meta_idx = mi };
-            }
         }
 
         return store;
@@ -522,3 +514,40 @@ pub const Store = struct {
         self.tables.deinit();
     }
 };
+
+fn appendDenseShard(store: *Store, shard: LoadedDenseShard) !void {
+    const si = store.dense_shards.items.len;
+    for (shard.metas, 0..) |*m, mi| {
+        const key = canonicalModule(m.nameSlice());
+        const gop = try store.dense_index.getOrPut(store.a, key);
+        if (gop.found_existing) return error.Tfq5DuplicateTensor;
+        gop.value_ptr.* = .{ .shard_idx = si, .meta_idx = mi };
+    }
+    try store.dense_shards.append(store.a, shard);
+}
+
+test "failed dense publication leaves current resources locally owned" {
+    const t = std.testing;
+    var metas = [_]Tfp5TensorMeta{.{ .R = 128, .C = 128, .orig_R = 128, .orig_C = 128, .rate_x2 = 6, .word_count = 1536 }};
+    try metas[0].setName("model.layers.0.self_attn.q_proj.weight");
+    const shard = LoadedDenseShard{ .scales_buf = undefined, .weights_buf = undefined, .metas = &metas };
+    for ([_]usize{ 0, 1 }) |fail_index| {
+        var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = fail_index });
+        var s = Store{ .a = failing.allocator(), .ctx = undefined, .tables = undefined };
+        defer s.dense_index.deinit(s.a);
+        defer s.dense_shards.deinit(s.a);
+        try t.expectError(error.OutOfMemory, appendDenseShard(&s, shard));
+        try t.expect(failing.has_induced_failure);
+        try t.expectEqual(@as(usize, 0), s.dense_shards.items.len);
+    }
+    var s = Store{ .a = t.allocator, .ctx = undefined, .tables = undefined };
+    defer s.dense_index.deinit(s.a);
+    defer s.dense_shards.deinit(s.a);
+    try appendDenseShard(&s, shard);
+    try t.expectEqual(@as(usize, 1), s.dense_shards.items.len);
+    const entry = s.dense_index.get("layers.0.self_attn.q_proj").?;
+    try t.expectEqual(@as(usize, 0), entry.shard_idx);
+    try t.expectEqual(@as(usize, 0), entry.meta_idx);
+    try t.expectError(error.Tfq5DuplicateTensor, appendDenseShard(&s, shard));
+    try t.expectEqual(@as(usize, 1), s.dense_shards.items.len);
+}

@@ -68,3 +68,22 @@ test "wave sse: a failed write stops formatting and writing later deltas" {
     try std.testing.expect(s.broken);
     try std.testing.expectEqual(@as(usize, 1), writes);
 }
+
+test "wave sse: out-of-bounds stream index and null emit context latch broken instead of panicking" {
+    defer sent.clearAndFree(std.testing.allocator);
+    const FakeTok = struct {
+        pub fn decodeToken(_: *@This(), _: u32) []const u8 {
+            return "tok";
+        }
+    };
+    const EmitWave = @import("server_wave_sse.zig").WaveSse(FakeTok, sink);
+    EmitWave.emit(null, 0, 0);
+
+    var s = wave(std.testing.allocator, 0);
+    defer s.deinit();
+    s.push(labels.len, "oob");
+    try std.testing.expect(s.broken);
+    try std.testing.expectEqual(@as(usize, 0), sent.items.len);
+    s.push(0, "after");
+    try std.testing.expectEqual(@as(usize, 0), sent.items.len);
+}

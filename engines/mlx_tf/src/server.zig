@@ -81,7 +81,9 @@ pub const StopMatcher = struct {
     /// Return earliest index where any stop sequence occurs in `text`, or null.
     pub fn findEarliest(self: StopMatcher, text: []const u8) ?usize {
         var best: ?usize = null;
-        for (self.stops[0..self.count]) |st| {
+        const n = @min(self.count, self.stops.len);
+        for (self.stops[0..n]) |st| {
+            if (st.len == 0) continue;
             if (std.mem.indexOf(u8, text, st)) |pos| {
                 if (best == null or pos < best.?) best = pos;
             }
@@ -91,8 +93,14 @@ pub const StopMatcher = struct {
 
     /// Whether a stop sequence ends past `old_len`, given none occurs in `text[0..old_len]`; scans only that tail.
     pub fn endsAfter(self: StopMatcher, text: []const u8, old_len: usize) bool {
-        if (self.count == 0) return false;
-        return self.findEarliest(text[@min(old_len, text.len) -| (self.max_len - 1)..]) != null;
+        const n = @min(self.count, self.stops.len);
+        if (n == 0) return false;
+        var span = self.max_len;
+        if (span == 0) {
+            for (self.stops[0..n]) |st| span = @max(span, st.len);
+            if (span == 0) return false;
+        }
+        return self.findEarliest(text[@min(old_len, text.len) -| (span - 1)..]) != null;
     }
 };
 
@@ -195,6 +203,7 @@ pub const ServerEngine = struct {
     }
 
     pub fn serveHost(self: *ServerEngine, host: []const u8, port: u16) !void {
+        const ipv4 = try listenIpv4(host);
         _ = signal(SIGPIPE, SIG_IGN);
 
         const srv_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -204,7 +213,6 @@ pub const ServerEngine = struct {
         const one: c_int = 1;
         _ = setsockopt(srv_fd, SOL_SOCKET, SO_REUSEADDR, &one, @sizeOf(c_int));
 
-        const ipv4 = parseIpv4(host) orelse 0x7F000001;
         const addr = SockAddrIn{
             .sin_port = std.mem.nativeToBig(u16, port),
             .sin_addr = std.mem.nativeToBig(u32, ipv4),
@@ -310,13 +318,18 @@ pub const ServerEngine = struct {
     pub const handleStreamParallel = @import("server_stream.zig").handleStreamParallel;
 };
 
+fn listenIpv4(host: []const u8) error{InvalidHost}!u32 {
+    return parseIpv4(host) orelse error.InvalidHost;
+}
+
 fn parseIpv4(host: []const u8) ?u32 {
     if (std.mem.eql(u8, host, "localhost")) return 0x7F000001;
     var parts = std.mem.splitScalar(u8, host, '.');
     var out: u32 = 0;
     var count: usize = 0;
     while (parts.next()) |p| {
-        if (count >= 4) return null;
+        if (count >= 4 or p.len == 0 or p.len > 3) return null;
+        for (p) |ch| if (!std.ascii.isDigit(ch)) return null;
         const v = std.fmt.parseInt(u8, p, 10) catch return null;
         out = (out << 8) | @as(u32, v);
         count += 1;
@@ -388,4 +401,13 @@ pub fn getJsonBool(obj: std.json.ObjectMap, key: []const u8, fallback: bool) boo
         .bool => |b| b,
         else => fallback,
     };
+}
+
+test "server: a listen host that is not dotted-decimal IPv4 or localhost refuses instead of binding" {
+    for ([_][]const u8{ "::", "example.local", "1.2.3", "1.2.3.", "", "+127.0.0.1", "127.0.0.1_0", "127.0.0.0001", "127.0.0.256" }) |host| {
+        try std.testing.expectEqual(@as(?u32, null), parseIpv4(host));
+        try std.testing.expectError(error.InvalidHost, listenIpv4(host));
+    }
+    try std.testing.expectEqual(@as(u32, 0x7F000001), try listenIpv4("localhost"));
+    try std.testing.expectEqual(@as(u32, 0x7F000001), try listenIpv4("127.0.0.1"));
 }

@@ -23,6 +23,14 @@ const F_NOCACHE: i32 = 48; // sys/fcntl.h: turn data caching off/on
 const F_RDAHEAD: i32 = 45; // sys/fcntl.h: turn read-ahead off/on
 const AT_FDCWD: i32 = -2; // fcntl.h: the process's working directory
 
+/// The most records a layer caches: 8,388,608 x 280 B is about 2.2 GiB a layer.
+pub const max_cap: u32 = 8_388_608;
+
+/// A cache cap clamped to `max_cap`, so an oversized TF_DSV41_ENGRAM_CACHE cannot exhaust unified memory.
+pub fn clampCap(cap: u32) u32 {
+    return @min(cap, max_cap);
+}
+
 pub const Stats = struct { hits: u64 = 0, waited: u64 = 0, misses: u64 = 0, issued: u64 = 0, reads: u64 = 0, bytes: u64 = 0, wait_ns: u64 = 0, decode_ns: u64 = 0, settle_ns: u64 = 0 };
 
 pub const Rows = struct {
@@ -51,6 +59,8 @@ pub const Rows = struct {
     pub fn openWithIo(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32, world: u32, layer_ids: []const u32, cap: u32) !*Rows {
         _ = io; // Darwin reads through its own pread on the reader threads, not std.Io
         if (cap < 4096) return error.EngramCacheTooSmall;
+        const safe_cap = clampCap(cap);
+        if (safe_cap != cap) std.log.scoped(.dsv41).warn("engram: cache cap {d} clamped to {d} records a layer", .{ cap, safe_cap });
         const r = try gpa.create(Rows);
         errdefer gpa.destroy(r);
         const owned = try format.storage(Table, gpa, layer_ids.len);
@@ -58,7 +68,7 @@ pub const Rows = struct {
         errdefer gpa.free(tables);
         const lut = owned.lut;
         errdefer gpa.destroy(lut);
-        r.* = .{ .gpa = gpa, .tables = tables, .ring = null, .lut = lut, .cap = cap };
+        r.* = .{ .gpa = gpa, .tables = tables, .ring = null, .lut = lut, .cap = safe_cap };
         fillTable(r.lut);
         var made: usize = 0;
         errdefer for (r.tables[0..made]) |*t| r.closeTable(t);
@@ -67,7 +77,7 @@ pub const Rows = struct {
             const p = try std.fmt.bufPrint(nb[0 .. nb.len - 1], "{s}/engram-l{d}-r{d}of{d}.bin", .{ dir, l, rank, world });
             nb[p.len] = 0;
             const path = nb[0..p.len :0];
-            t.* = try openTable(gpa, path, cap);
+            t.* = try openTable(gpa, path, safe_cap);
             made += 1;
             if (t.h.layer != l) return error.BadEngramShard;
         }
@@ -235,24 +245,25 @@ pub const Rows = struct {
     pub fn openTable(gpa: std.mem.Allocator, path: [:0]const u8, cap: u32) !Table {
         const fd = c.openat(AT_FDCWD, path, c.O{ .ACCMODE = .RDONLY, .CLOEXEC = true }, @as(u32, 0));
         if (fd < 0) {
-            std.log.scoped(.dsv41).err("engram: cannot open {s}", .{path});
+            if (!quiet) std.log.scoped(.dsv41).err("engram: cannot open {s}", .{path});
             return error.FileNotFound;
         }
+        errdefer _ = c.close(fd);
         // uncached reads with read-ahead off: these are one-shot positional reads, not a stream
         _ = c.fcntl(fd, F_NOCACHE, @as(i32, 1));
         _ = c.fcntl(fd, F_RDAHEAD, @as(i32, 0));
         var st: posix.Stat = undefined;
-        if (c.fstat(fd, &st) < 0) {
-            _ = c.close(fd);
-            return error.StatFailed;
-        }
+        if (c.fstat(fd, &st) < 0) return error.StatFailed;
         const size = @as(u64, @intCast(st.size));
+        const safe_cap = clampCap(cap);
+        if (safe_cap != cap) std.log.scoped(.dsv41).warn("engram: cache cap {d} clamped to {d} records a layer", .{ cap, safe_cap });
+        const row_width: usize = @intCast(format.row_bytes);
+        if (@as(usize, safe_cap) > std.math.maxInt(usize) / row_width) return error.EngramCacheTooLarge;
         const hb = try gpa.alignedAlloc(u8, .fromByteUnits(page), page);
-        errdefer gpa.free(hb);
+        defer gpa.free(hb); // exactly one free on every path, including tableStorage's failure
         try preadAll(fd, 48, hb[0..48], 0);
         const h = try format.Header.parse(hb[0..48], size);
-        gpa.free(hb);
-        return engram_io.tableStorage(gpa, fd, false, h, size, cap);
+        return engram_io.tableStorage(gpa, fd, false, h, size, safe_cap);
     }
     pub fn closeTable(r: *Rows, t: *Table) void {
         _ = c.close(t.fd);

@@ -10,17 +10,21 @@ pub const Error = error{InvalidVisionGeometry};
 /// Quarter-frequency slots in the RoPE table builder: head_dim / 4 may not exceed this.
 pub const max_rope_freqs = 64;
 
-/// Rows the merge-block walk writes for a `grid_h` x `grid_w` grid, each `width` wide; null on overflow.
+/// Elements written by the `grid_h` x `grid_w` merge-block walk at stride `width`, or null on bad geometry/overflow.
 fn walkedLen(ms: usize, grid_h: u32, grid_w: u32, width: usize) ?usize {
-    const rows = std.math.mul(usize, @as(usize, grid_h) / ms * ms, @as(usize, grid_w) / ms * ms) catch return null;
-    return std.math.mul(usize, rows, width) catch null;
+    if (ms == 0 or width == 0 or grid_h == 0 or grid_w == 0) return null;
+    const gh: usize = grid_h;
+    const gw: usize = grid_w;
+    if (gh % ms != 0 or gw % ms != 0) return null;
+    const rows = std.math.mul(usize, gh, gw) catch return null;
+    return std.math.mul(usize, rows, width) catch return null;
 }
 
 /// Bilinear pos_embed for every patch; `pos` is the [side * side, hidden] table, side = round(sqrt(num_pos)).
 pub fn qwenPosEmbed(c: VisionConfig, pos: []const f32, dst: []u16, grid_h: u32, grid_w: u32) Error!void {
     const vh = c.hidden_size;
     const ms = c.spatial_merge_size;
-    if (ms == 0) return error.InvalidVisionGeometry;
+    if (vh == 0 or ms == 0) return error.InvalidVisionGeometry;
     const side: usize = @intFromFloat(@round(@sqrt(@as(f64, @floatFromInt(c.num_position_embeddings)))));
     if (side == 0) return error.InvalidVisionGeometry;
     const side_sq = std.math.mul(usize, side, side) catch return error.InvalidVisionGeometry;
@@ -42,8 +46,8 @@ pub fn qwenPosEmbed(c: VisionConfig, pos: []const f32, dst: []u16, grid_h: u32, 
                     const px = bw * ms + iw;
                     const hy: f64 = if (grid_h > 1) (@as(f64, @floatFromInt(py)) * side_f) / @as(f64, @floatFromInt(grid_h - 1)) else 0.0;
                     const wx: f64 = if (grid_w > 1) (@as(f64, @floatFromInt(px)) * side_f) / @as(f64, @floatFromInt(grid_w - 1)) else 0.0;
-                    const h0: usize = @intFromFloat(@floor(hy));
-                    const w0: usize = @intFromFloat(@floor(wx));
+                    const h0: usize = @min(@as(usize, @intFromFloat(@floor(hy))), side - 1);
+                    const w0: usize = @min(@as(usize, @intFromFloat(@floor(wx))), side - 1);
                     const h1: usize = @min(h0 + 1, side - 1);
                     const w1: usize = @min(w0 + 1, side - 1);
                     const dh: f32 = @floatCast(hy - @as(f64, @floatFromInt(h0)));
@@ -72,8 +76,9 @@ pub fn qwenPosEmbed(c: VisionConfig, pos: []const f32, dst: []u16, grid_h: u32, 
 
 /// 2D vision RoPE cos/sin tables, [patch, head_dim / 2] each: row frequencies, then column frequencies.
 pub fn qwenRopeTables(c: VisionConfig, cos_dst: []f32, sin_dst: []f32, grid_h: u32, grid_w: u32) Error!void {
-    if (c.num_heads == 0) return error.InvalidVisionGeometry;
+    if (c.num_heads == 0 or c.hidden_size == 0 or c.hidden_size % c.num_heads != 0) return error.InvalidVisionGeometry;
     const hd = c.headDim();
+    if (hd == 0 or hd % 4 != 0) return error.InvalidVisionGeometry;
     const half_d = hd / 2;
     const q_d = hd / 4;
     if (q_d > max_rope_freqs) return error.InvalidVisionGeometry;
@@ -122,3 +127,44 @@ pub const Methods = struct {
         return qwenRopeTables(self.c, cos_dst, sin_dst, grid_h, grid_w);
     }
 };
+
+test "vision_positions: non-multiple-of-4 head_dim, zero hidden, and unaligned grids refuse" {
+    const t = std.testing;
+    var table: [16 * 12]f32 = @splat(1.0);
+    var dst: [6 * 6 * 12]u16 = @splat(0);
+    var cos_t: [6 * 6 * 4]f32 = @splat(std.math.nan(f32));
+    var sin_t: [6 * 6 * 4]f32 = @splat(std.math.nan(f32));
+
+    // head_dim=6 (half_d=3, q_d=1) previously left cos_t[row*3 + 2] uninitialized instead of refusing.
+    const c_hd6 = VisionConfig{ .kind = .qwen35_vl, .hidden_size = 12, .num_heads = 2, .num_position_embeddings = 16, .spatial_merge_size = 2 };
+    try t.expectError(error.InvalidVisionGeometry, qwenRopeTables(c_hd6, &cos_t, &sin_t, 4, 4));
+
+    // head_dim=2 (q_d=0) and misaligned hidden_size % num_heads != 0 must refuse.
+    const c_hd2 = VisionConfig{ .kind = .qwen35_vl, .hidden_size = 4, .num_heads = 2, .num_position_embeddings = 16, .spatial_merge_size = 2 };
+    try t.expectError(error.InvalidVisionGeometry, qwenRopeTables(c_hd2, &cos_t, &sin_t, 4, 4));
+    const c_rem = VisionConfig{ .kind = .qwen35_vl, .hidden_size = 10, .num_heads = 2, .num_position_embeddings = 16, .spatial_merge_size = 2 };
+    try t.expectError(error.InvalidVisionGeometry, qwenRopeTables(c_rem, &cos_t, &sin_t, 4, 4));
+
+    // Zero hidden_size, zero grid dims, and non-merge-aligned grids must refuse in both helpers.
+    const c_zero = VisionConfig{ .kind = .qwen35_vl, .hidden_size = 0, .num_heads = 2, .num_position_embeddings = 16, .spatial_merge_size = 2 };
+    try t.expectError(error.InvalidVisionGeometry, qwenPosEmbed(c_zero, &table, &dst, 4, 4));
+    try t.expectError(error.InvalidVisionGeometry, qwenRopeTables(c_zero, &cos_t, &sin_t, 4, 4));
+
+    const c_ok = VisionConfig{ .kind = .qwen35_vl, .hidden_size = 8, .num_heads = 2, .num_position_embeddings = 16, .spatial_merge_size = 2 };
+    try t.expectError(error.InvalidVisionGeometry, qwenPosEmbed(c_ok, &table, &dst, 0, 4));
+    try t.expectError(error.InvalidVisionGeometry, qwenPosEmbed(c_ok, &table, &dst, 5, 4));
+    try t.expectError(error.InvalidVisionGeometry, qwenRopeTables(c_ok, &cos_t, &sin_t, 4, 0));
+    try t.expectError(error.InvalidVisionGeometry, qwenRopeTables(c_ok, &cos_t, &sin_t, 4, 3));
+
+    // Valid head_dim=8 (half_d=4, q_d=2) initializes every cos/sin slot with finite values.
+    const c_hd8 = VisionConfig{ .kind = .qwen35_vl, .hidden_size = 16, .num_heads = 2, .num_position_embeddings = 16, .spatial_merge_size = 2 };
+    var cos8: [4 * 4 * 4]f32 = @splat(std.math.nan(f32));
+    var sin8: [4 * 4 * 4]f32 = @splat(std.math.nan(f32));
+    try qwenRopeTables(c_hd8, &cos8, &sin8, 4, 4);
+    for (cos8, sin8) |cv, sv| {
+        try t.expect(std.math.isFinite(cv));
+        try t.expect(std.math.isFinite(sv));
+    }
+    try t.expectEqual(@as(f32, 1.0), cos8[0]);
+    try t.expectEqual(@as(f32, 0.0), sin8[0]);
+}

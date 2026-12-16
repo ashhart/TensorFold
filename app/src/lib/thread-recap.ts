@@ -48,10 +48,14 @@ export function buildThreadRecap(timeline: TimelineItem[]): ThreadRecap {
     } else if (item.kind === 'tool') {
       const tool = item.tool ?? ''
       if (item.command) commands++
+      // Only a completed edit changed files; state-less legacy rows still count, and a patch lists its files.
+      const completed = !item.state || item.state === 'ok'
       if (item.path) {
-        if (EDIT_TOOLS.has(tool)) changed.add(item.path)
+        // An edit reporting changedPaths is credited there; a multi-file patch's path is a label (`workspace`).
+        if (EDIT_TOOLS.has(tool)) { if (completed && !item.changedPaths?.length) changed.add(item.path) }
         else if (READ_TOOLS.has(tool)) read.add(item.path)
       }
+      if (completed) for (const path of item.changedPaths ?? []) changed.add(path)
     }
   }
 

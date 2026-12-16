@@ -48,6 +48,8 @@ pub fn loadErgoLinear(
         std.debug.print("Missing Ergo linear tensor: {s}\n", .{ckpt_names[0]});
         return error.MissingTensor;
     };
+    // The buffer holds [expected_n, expected_k] and copyRawAsBf16 copies the whole tensor: the shapes must match.
+    if (t.rank != 2 or t.shape[0] != expected_n or t.shape[1] != expected_k) return error.InvalidShape;
     const byte_len = align64(expected_n * expected_k * 2);
     const buf = try allocTracked(w, ctx, byte_len);
     try copyRawAsBf16(buf.ptr, t);
@@ -253,5 +255,26 @@ pub fn loadErgo(
                 }
             }
         }
+    }
+}
+
+test "loadErgoLinear refuses a BF16 tensor whose shape is not [n, k] before it allocates" {
+    const a = std.testing.allocator;
+    var raw: [5 * 8 * 4]u8 = @splat(0);
+    var ck: st.Checkpoint = .{ .a = a };
+    defer ck.tensors.deinit(a);
+    const names = [_][]const u8{ "output.weight", "lm_head.weight" };
+    // n = 4, k = 8: extra rows, extra columns, transposed, flattened, and an F32 tensor with extra rows.
+    const cases = [_]st.Tensor{
+        .{ .bytes = raw[0 .. 5 * 8 * 2], .dtype = .bf16, .shape = .{ 5, 8, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0 .. 4 * 9 * 2], .dtype = .bf16, .shape = .{ 4, 9, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0 .. 8 * 4 * 2], .dtype = .bf16, .shape = .{ 8, 4, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0 .. 32 * 2], .dtype = .bf16, .shape = .{ 32, 0, 0, 0, 0, 0 }, .rank = 1 },
+        .{ .bytes = raw[0 .. 5 * 8 * 4], .dtype = .f32, .shape = .{ 5, 8, 0, 0, 0, 0 }, .rank = 2 },
+    };
+    for (cases, 0..) |t, i| {
+        try ck.tensors.put(a, names[i % 2], t);
+        defer _ = ck.tensors.remove(names[i % 2]);
+        try std.testing.expectError(error.InvalidShape, loadErgoLinear(undefined, undefined, &ck, null, "output", &names, 4, 8));
     }
 }

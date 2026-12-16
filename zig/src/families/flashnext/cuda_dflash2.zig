@@ -312,22 +312,38 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try lane.graph_exec.?.launchOn(stream);
             }
 
+            /// Drains `stream` (or its context) before clearing warm-up graphs and freeing temporary buffers.
+            pub fn drainWarmCleanup(stream: cuda.Stream, graphs: anytype, round_graph: anytype, graph_gpa: std.mem.Allocator, seq_gpa: std.mem.Allocator, lane: anytype, draft_buf: anytype, seq: anytype) cuda.keyed_graph.Drain {
+                const drained = cuda.keyed_graph.drain(stream);
+                if (drained.drained) {
+                    graphs.clear(graph_gpa);
+                    round_graph.clear();
+                    lane.deinit();
+                    draft_buf.deinit();
+                    seq.deinit(seq_gpa);
+                }
+                return drained;
+            }
+
             /// Load-time warmup and timing of block-8 draft + absorb + verify widths for core/lanes depth pricing.
             pub fn warm(self: *Drafter, comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream) !void {
                 const prompt_len: usize = 96;
                 const timed = @min(@min(mtp.window(), max_timed_windows), e.chunk);
                 const cap: usize = 256;
                 var seq = try e.newSeq(cap);
-                defer seq.deinit(self.gpa);
-                var d = try mtp.Draft.initVerifyOnly(self.gpa, e.driver, stream, cap, e.heads);
-                defer d.deinit();
-                var lane = try Lane.init(e.driver, e.chunk);
-                defer lane.deinit();
-                defer {
-                    stream.synchronize() catch {};
-                    e.graphs.clear(e.gpa);
-                    e.round_graph.clear();
-                }
+                var d = mtp.Draft.initVerifyOnly(self.gpa, e.driver, stream, cap, e.heads) catch |err| {
+                    seq.deinit(self.gpa);
+                    return err;
+                };
+                var lane = Lane.init(e.driver, e.chunk) catch |err| {
+                    d.deinit();
+                    seq.deinit(self.gpa);
+                    return err;
+                };
+                var cleaned = false;
+                errdefer if (!cleaned) {
+                    _ = drainWarmCleanup(stream, &e.graphs, &e.round_graph, e.gpa, self.gpa, &lane, &d, &seq);
+                };
                 var prompt_ids: [prompt_len]u32 = undefined;
                 for (&prompt_ids, 0..) |*t, i| t.* = @intCast(1000 + (i * 7919) % 200_000);
                 var at: usize = 0;
@@ -379,6 +395,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const c8 = if (timed >= 8) self.window_costs[7].ms else c4;
                 const c16 = if (timed >= 16) self.window_costs[15].ms else c8;
                 std.log.info("flashnext CUDA DFlash2: timed block={d:.2}ms absorb4={d:.2}ms (step={d:.3}ms); verify+draw 1={d:.2} 2={d:.2} 4={d:.2} 8={d:.2} 16={d:.2}ms", .{ block_ms, absorb_ms, self.step_ms, c1, c2, c4, c8, c16 });
+                cleaned = true;
+                if (drainWarmCleanup(stream, &e.graphs, &e.round_graph, e.gpa, self.gpa, &lane, &d, &seq).err) |err| return err;
             }
 
             /// Draft up to `count` tokens (at most 7) into `out` at `position` with anchor `pending`.

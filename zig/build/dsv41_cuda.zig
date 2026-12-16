@@ -68,6 +68,9 @@ pub fn steps(b: *std.Build) void {
     const common_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("cuda").? }));
     const host = b.addRunArtifact(b.addTest(.{ .root_module = planner }));
     const host_step = b.step("test-dsv41-cuda-host", "DeepSeek launch plans and binding contracts without device calls");
+    const chunk_keys = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/chunk_keys_test.zig"), .target = b.graph.host }) }));
+    b.step("test-dsv41-chunk-keys-host", "DeepSeek prefill rows' cached keys and rings under every chunk split, faults planted").dependOn(&chunk_keys.step);
+    host_step.dependOn(&chunk_keys.step);
     host_step.dependOn(&host.step);
     host_step.dependOn(&binding_tests.step);
     host_step.dependOn(&common_tests.step);
@@ -80,6 +83,9 @@ pub fn steps(b: *std.Build) void {
     const coal4 = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/coal4_test.zig"), .target = b.graph.host, .optimize = .Debug }) }));
     b.step("test-dsv41-coal4-host", "Coal4 opt-in MoE coalescing: off is byte-identical, free-ride rule, grouped scatter exactness").dependOn(&coal4.step);
     host_step.dependOn(&coal4.step);
+    const drem = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/drem_test.zig"), .target = b.graph.host, .optimize = .Debug }) }));
+    b.step("test-dsv41-drem-host", "DREM opt-in doomed draft-row masking: off is byte-identical, kept rows commit the exact stream").dependOn(&drem.step);
+    host_step.dependOn(&drem.step);
     const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
     const cross = b.addTest(.{ .root_module = module(b, target, "cuda_test.zig", true) });
     _ = cross.getEmittedBin();

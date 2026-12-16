@@ -40,12 +40,14 @@ export const LEGACY_STATE_FILES = [
 ]
 
 export function safeSegment(value: string): string {
-  return String(value || 'item')
+  const segment = String(value || 'item')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 80) || 'item'
+  // A dot-only segment ("." or "..") would join into a path as the same folder or its parent.
+  return /^\.+$/.test(segment) ? 'item' : segment
 }
 
 export function makeRemoteControlToken(): string {

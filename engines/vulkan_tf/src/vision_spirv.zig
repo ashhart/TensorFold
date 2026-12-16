@@ -114,7 +114,8 @@ fn buildVitLayerNormImpl(a: std.mem.Allocator, comptime full_wave32: bool) ![]u3
     const tu32 = b.typeU32();
     const tf32 = b.typeF32();
     const shared_sum = b.declareWorkgroupArray(tf32, if (full_wave32) 8 else 64);
-    const shared_var = if (full_wave32) b.declareWorkgroupArray(tf32, 8) else shared_sum;
+    // Its own array: subgroup 0's first variance partial must not hit shared_sum[0] while lanes still read the mean.
+    const shared_var = b.declareWorkgroupArray(tf32, if (full_wave32) 8 else 64);
     const x_addr = b.loadSlot(0);
     const w_addr = b.loadSlot(1);
     const b_addr = b.loadSlot(2);

@@ -17,9 +17,15 @@ const freeScratch = owner_mod.Model.freeScratch;
 const max_splits = owner_mod.Model.max_splits;
 const reset = owner_mod.Model.reset;
 
+/// Ergo attention kernels fix the head at 128 lanes and `ergo_inv_freq` holds 256 pairs: refuse any other width.
+fn checkErgoHeadDim(c: ModelConfig) error{UnsupportedHeadDim}!void {
+    if (c.arch == .ergo and c.head_dim != 128) return error.UnsupportedHeadDim;
+}
+
 pub const Methods = struct {
     pub fn init(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, opts: Options) !Model {
         const c = try ModelConfig.load(a, model_dir);
+        try checkErgoHeadDim(c);
         var w = try ModelWeights.load(a, ctx, c, model_dir);
         errdefer w.deinit();
         var p = try Pipelines.compile(ctx, c.arch, w.tfq3_store != null, w.tfq5_store != null, c.moe_style == .swiglu_softmax);
@@ -42,8 +48,8 @@ pub const Methods = struct {
         const max_groups = @max(@as(usize, 1), layout.groupsForDim(@max(@max(c.hidden_size, max_act_dim), @max(c.q_lora_rank, c.kv_lora_rank))));
         const chunks: usize = (c.vocab_size + 1023) / 1024;
 
-        const gdn_vl = layout.gdn(c, verify_rows);
-        const gdn_pf_vl = layout.gdn(c, max_rows);
+        const gdn_vl = try layout.gdnChecked(c, verify_rows);
+        const gdn_pf_vl = try layout.gdnChecked(c, max_rows);
 
         var m = Model{
             .a = a,
@@ -183,7 +189,7 @@ pub const Methods = struct {
         const n_mamba = c.numMambaLayers();
         const is_nem = (c.arch == .nemotron_h);
         const is_ergo = (c.arch == .ergo);
-        const moe_sb = layout.moeScratchWithShared(c, max_rows, shared_moe.has_shared);
+        const moe_sb = try layout.moeScratchWithSharedChecked(c, max_rows, shared_moe.has_shared);
         m.mamba_state_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_state_stride));
         m.mamba_hist_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
         m.mamba_hist_alt_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
@@ -228,7 +234,7 @@ pub const Methods = struct {
             m.tfq3_yr_buf = try m.allocScratch(m.tfq3_yr_elems * 4);
         }
 
-        // Precompute exact f64 RoPE inverse frequencies (default / Llama 3 piecewise / linear / YaRN / Gemma 3-4 dual & proportional RoPE)
+        // Precompute f64 RoPE inverse frequencies (default, Llama 3, linear, YaRN, and Gemma 3-4 dual/proportional)
         const inv_f = m.inv_freq_buf.slice(f32, rope_pairs);
         if (c.is_gemma4) {
             const gdim: f64 = @floatFromInt(c.maxHeadDim());
@@ -292,3 +298,30 @@ pub const Methods = struct {
         return m;
     }
 };
+
+test "model init: an ergo checkpoint whose head is not 128 wide refuses before any weight loads" {
+    var c: ModelConfig = .{
+        .arch = .ergo,
+        .hidden_size = 2048,
+        .intermediate_size = 5632,
+        .num_layers = 4,
+        .vocab_size = 151936,
+        .num_heads = 16,
+        .num_kv_heads = 4,
+        .head_dim = 128,
+        .rms_eps = 1e-6,
+        .rope_dims = 128,
+        .rope_theta = 1e6,
+    };
+    try checkErgoHeadDim(c);
+    for ([_]usize{ 0, 64, 256, 514, 1024 }) |hd| {
+        c.head_dim = hd;
+        try std.testing.expectError(error.UnsupportedHeadDim, checkErgoHeadDim(c));
+    }
+    c.arch = .qwen35_hybrid;
+    c.head_dim = 256;
+    try checkErgoHeadDim(c);
+    c.arch = .qwen2_dense;
+    c.head_dim = 64;
+    try checkErgoHeadDim(c);
+}

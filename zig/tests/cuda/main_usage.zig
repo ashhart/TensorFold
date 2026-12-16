@@ -188,6 +188,8 @@ pub const usage =
     \\  qmmf-prompt-bench        rank0 normal-main weighted A-B-A timings, plus separate MTP hidden timings
     \\  qmm-prefill-many-bench    same-process A-B-A screening for the GB10 launch fusion
     \\  prompt-swiglu-contract    the lean gate/up SwiGLU pair against two products and the act kernel, controls red
+    \\  thor-nvfp4-unpack-contract  Thor's packed NVFP4 prompt weight expansion and its planted scale control
+    \\  thor-w4a16-contract        Thor's full gate/up and activation replacement, row bound, controls and cleanup
     \\  prompt-swiglu-bench       same-process A-B-A: the lean SwiGLU pair against two products and the act kernel
     \\  int4-contract             the GPTQ int4 experts and head through gates 1-4 on this GPU, each planted control red
     \\  fitq-contract             FITQ decode rows, producers, fused producers and routed experts through gates 1-4, controls red

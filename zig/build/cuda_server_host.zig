@@ -29,6 +29,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-http-deadline-speech-host", "Pipelined request budgets, HTTP limits and X-Cfg-Gamma for every f32").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "http deadline:", "HTTP limits:", "speech metadata:" } })).step);
     b.step("test-cache-why-host", "Cache miss metadata, metrics and unchanged replies with diagnostics off").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"cache why:"} })).step);
     b.step("test-parallel-tool-order-host", "Flash Next's positional tool results in call order on every backend").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "parallel tool order:", "Flash Next positional tool results" } })).step);
+    b.step("test-stream-context-http-host", "A chat or completion stream over the window: HTTP 400 before its head").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "context http:", "--check-request refuses a 5-image", "context gate: pre-prepare" } })).step);
     // the server tests compile the real server's module, build_options included, so a route's release analyzes too
     server_tests.addOptions("build_options", build_options);
     // the plan shape is pure host arithmetic: its own step, so it runs on Windows too (the native root is POSIX)

@@ -31,9 +31,14 @@ function norm(name: string): string {
   return (name || '').trim().toLowerCase().replace(/^\//, '').replace(/\s+/g, '-')
 }
 
+// Names match as in the skill curator: `$deploy_app`, `/deploy-app` and "Deploy app" are one name.
+function sameNameKey(name: string): string {
+  return (name || '').trim().toLowerCase().replace(/^[$/]/, '').replace(/[\s_]+/g, '-')
+}
+
 /** True when an equivalent skill/command/pending-suggestion already exists. */
 export function isDuplicateSuggestion(input: SuggestionInput, corpus: SuggestionCorpus): boolean {
-  const key = norm(input.name)
+  const key = sameNameKey(input.name)
   if (!key) return true // nameless → not worth filing
   // An IMPROVEMENT intentionally matches an existing skill by name — it must not be
   // blocked by it. It's a duplicate only if another improvement of the SAME skill is
@@ -41,10 +46,10 @@ export function isDuplicateSuggestion(input: SuggestionInput, corpus: Suggestion
   if (input.targetSkillId) {
     return (corpus.pending ?? []).some((p) => p.status === 'pending' && p.targetSkillId === input.targetSkillId)
   }
-  if ((corpus.skills ?? []).some((s) => norm(s.name) === key)) return true
-  if ((corpus.commands ?? []).some((c) => norm(c.name) === key)) return true
+  if ((corpus.skills ?? []).some((s) => sameNameKey(s.name) === key)) return true
+  if ((corpus.commands ?? []).some((c) => sameNameKey(c.name) === key)) return true
   // Same kind already pending with the same name = duplicate; dismissed ones don't block.
-  if ((corpus.pending ?? []).some((p) => p.status === 'pending' && p.kind === input.kind && norm(p.name) === key)) return true
+  if ((corpus.pending ?? []).some((p) => p.status === 'pending' && p.kind === input.kind && sameNameKey(p.name) === key)) return true
   return false
 }
 

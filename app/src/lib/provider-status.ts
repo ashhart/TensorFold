@@ -34,7 +34,8 @@ export function codexWindowToUsageWindow(
     id,
     label,
     kind,
-    used: Math.max(0, Math.min(100, Math.round(window.usedPercent))),
+    // Rounding must not turn 99.5-99.99% into 100: the usage views treat 100 as "Limit reached".
+    used: window.usedPercent >= 100 ? 100 : Math.max(0, Math.min(99, Math.round(window.usedPercent))),
     limit: 100,
     resetsAt,
     startedAt,

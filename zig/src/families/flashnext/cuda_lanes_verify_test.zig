@@ -129,6 +129,43 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(@as(usize, 1), o.log.draw_groups);
         }
 
+        test "shared verify dispatch: TF_FLASHNEXT_TP_SHARED_DRAWS=1 draws a TP=2 group at once; unset keeps each window's draw" {
+            const root = @import("cuda_lanes_verify.zig");
+            defer root.tp_draws.store(0, .monotonic);
+            var log: Log = .{};
+            var ranks: Owner.Ranks = .{ .log = &log };
+            var o: Owner = .{};
+            o.ranks = &ranks;
+            root.tp_draws.store(1, .monotonic);
+            try run(&o, &.{ 2, 3, 2 }, 64);
+            try t.expectEqual(@as(usize, 0), o.log.draw_groups);
+            try t.expectEqualStrings("ddd", o.log.order[0..o.log.order_n]);
+            root.tp_draws.store(2, .monotonic);
+            log = .{};
+            try run(&o, &.{ 2, 3, 2 }, 64);
+            try t.expectEqualSlices(usize, &.{103}, log.calls[0..log.n]);
+            try t.expectEqual(@as(usize, 0), o.log.n);
+            try t.expectEqual(@as(usize, 1), o.log.draw_groups);
+            try t.expectEqualStrings("d", o.log.order[0..o.log.order_n]);
+            // a lone window and a split group still draw alone; penalties follow the draw's choice
+            try run(&o, &.{4}, 64);
+            try t.expectEqual(@as(usize, 0), o.log.draw_groups);
+            try run(&o, &.{ 3, 3 }, 4);
+            try t.expectEqual(@as(usize, 0), o.log.draw_groups);
+            try runPenalized(&o, &.{ 2, 3, 2 }, 64, &.{1});
+            try t.expectEqualSlices(usize, &.{1003}, o.log.pens[0..o.log.pens_n]);
+            try t.expectEqualStrings("pd", o.log.order[0..o.log.order_n]);
+        }
+
+        test "shared verify dispatch: TF_FLASHNEXT_TP_SHARED_DRAWS is exactly 0 or 1, off when unset" {
+            const env = @import("sys").environment;
+            const name = @import("cuda_lanes_verify.zig").tp_shared_draws;
+            try t.expect(!try env.value(bool, name, null, false));
+            try t.expect(!try env.value(bool, name, "0", false));
+            try t.expect(try env.value(bool, name, "1", false));
+            for ([_][]const u8{ "", " ", "2", "on", "true", "1 " }) |raw| try t.expectError(error.InvalidEnvironment, env.value(bool, name, raw, false));
+        }
+
         test "shared verify dispatch: penalized windows are lowered after their pass and before any draw; none: no call" {
             var o: Owner = .{};
             try run(&o, &.{ 2, 3, 2 }, 64);

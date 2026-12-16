@@ -30,7 +30,9 @@ export function BotRoutineSetup({ bot, onClose }: { bot: AgentPreset; onClose: (
     if (busy) return
     setBusy(true); setError('')
     try {
-      const [atHour, atMinute] = time.split(':').map(Number)
+      // A cleared time field reads '' and was saved as midnight; NaN lets the routine check refuse it.
+      const parts = /^(\d{1,2}):(\d{2})/.exec(time)
+      const atHour = parts ? Number(parts[1]) : NaN, atMinute = parts ? Number(parts[2]) : NaN
       const config = buildPersonalRoutine({ kind, botId: bot.id, providerId: bot.providerId, providerAccountId: bot.providerAccountId, model: bot.model, timeZone, atHour, atMinute,
         sourceScope: sources.filter((source) => selected.includes(`${source.connectorId}:${source.sourceId}`)).map(({ connectorId, sourceId }) => ({ connectorId, sourceId })),
       })

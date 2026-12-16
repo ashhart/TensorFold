@@ -283,3 +283,59 @@ test "wave32 inter-subgroup fold matches legacy exact FP32 bits across subgroup 
     try std.testing.expectEqual(@as(f32, 8.0), truncated_w32);
     try std.testing.expect(@as(u32, @bitCast(truncated_w32)) != @as(u32, @bitCast(true_total)));
 }
+
+/// Workgroup arrays stored into before and after the `split`-th workgroup barrier of a kernel's SPIR-V.
+const Stores = struct { before: [8]u32 = undefined, nb: usize = 0, after: [8]u32 = undefined, na: usize = 0 };
+
+fn note(ids: *[8]u32, n: *usize, id: u32) !void {
+    if (std.mem.indexOfScalar(u32, ids[0..n.*], id) != null) return;
+    if (n.* == ids.len) return error.TooManyArrays;
+    ids[n.*] = id;
+    n.* += 1;
+}
+
+fn workgroupStores(a: std.mem.Allocator, words: []const u32, split: usize) !Stores {
+    var consts = std.AutoHashMap(u32, u32).init(a);
+    defer consts.deinit();
+    var arrays = std.AutoHashMap(u32, void).init(a);
+    defer arrays.deinit();
+    var chains = std.AutoHashMap(u32, u32).init(a);
+    defer chains.deinit();
+    var out: Stores = .{};
+    var barriers: usize = 0;
+    var pos: usize = 5;
+    while (pos < words.len) {
+        const wc: usize = words[pos] >> 16;
+        const op: u16 = @truncate(words[pos] & 0xffff);
+        if (wc == 0 or pos + wc > words.len) return error.InvalidSpirv;
+        if (op == spv.Op.constant and wc == 4) {
+            try consts.put(words[pos + 2], words[pos + 3]);
+        } else if (op == spv.Op.variable and wc >= 4 and words[pos + 3] == spv.StorageClass.workgroup) {
+            try arrays.put(words[pos + 2], {});
+        } else if (op == spv.Op.access_chain and wc >= 4 and arrays.contains(words[pos + 3])) {
+            try chains.put(words[pos + 2], words[pos + 3]);
+        } else if (op == spv.Op.store and wc >= 3) {
+            if (chains.get(words[pos + 1])) |array| {
+                if (barriers < split) try note(&out.before, &out.nb, array) else try note(&out.after, &out.na, array);
+            }
+        } else if (op == spv.Op.control_barrier and wc == 4) {
+            if (consts.get(words[pos + 1]) == spv.Scope.workgroup) barriers += 1;
+        }
+        pos += wc;
+    }
+    return out;
+}
+
+test "vision LayerNorm: the variance sum never stores into the array the mean is still read from" {
+    const a = std.testing.allocator;
+    inline for (.{ vspv.buildVitLayerNorm, vspv.buildVitLayerNormWave32 }) |build| {
+        const words = try build(a);
+        defer a.free(words);
+        // The mean's reduction ends at half of the kernel's barriers; no barrier follows its broadcast read.
+        const s = try workgroupStores(a, words, try countWorkgroupBarriers(a, words) / 2);
+        try std.testing.expect(s.nb > 0 and s.na > 0);
+        for (s.before[0..s.nb]) |mean_array| {
+            try std.testing.expect(std.mem.indexOfScalar(u32, s.after[0..s.na], mean_array) == null);
+        }
+    }
+}

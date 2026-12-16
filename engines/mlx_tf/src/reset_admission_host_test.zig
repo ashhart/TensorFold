@@ -180,7 +180,12 @@ test "reset admission: every request reset is checked and every Model staging en
     try t.expect(std.mem.indexOf(u8, stg, "if (vis_embs.len == 0) return self.prefill(prompt, chunk_size);\n    try owner_life.admitStaging(self);") != null);
     try t.expect(std.mem.indexOf(u8, stg, "defer _ = owner_life.releaseRetainedSplice(self);") != null);
     const admit = "@import(\"owner_lifecycle.zig\").admitStaging(";
-    try t.expectEqual(@as(usize, 2), std.mem.count(u8, @embedFile("model_verify.zig"), admit));
+    const verify = @embedFile("model_verify.zig");
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, verify, admit));
+    try t.expect(std.mem.indexOf(u8, verify, "const plan = try keep_stage.stage(self, accepted_rows);") != null);
+    const keep = @embedFile("commit_keep_stage.zig");
+    const keep_admit = std.mem.indexOf(u8, keep, "try owner_life.admitStaging(m);").?;
+    try t.expect(keep_admit < std.mem.indexOf(u8, keep, "m.scan_steps_buf.slice(").?);
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, @embedFile("batch.zig"), admit));
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, @embedFile("batch_step.zig"), admit));
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, @embedFile("dual_rewind_restore.zig"), admit));

@@ -6,6 +6,9 @@ pub const ops = @import("ops.zig");
 pub const encoder = @import("encoder.zig");
 pub const decoder = @import("decoder.zig");
 pub const alignment = @import("alignment.zig");
+pub const detect = @import("detect.zig");
+pub const frontend = @import("frontend.zig");
+pub const index = @import("index.zig");
 
 pub const Config = config.Config;
 pub const Weights = weights.Weights;
@@ -22,4 +25,6 @@ test {
     _ = @import("config_test.zig");
     _ = @import("layout_test.zig");
     _ = @import("forward_test.zig");
+    _ = @import("contract_test.zig");
+    _ = @import("index_test.zig");
 }

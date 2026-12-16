@@ -1,5 +1,6 @@
 // Sampler supporting greedy argmax, temperature, top-k, top-p, min-p, and repetition penalties.
 const std = @import("std");
+const topk = @import("sampler_topk.zig");
 
 pub const SamplingParams = struct {
     temperature: f32 = 0.0,
@@ -33,10 +34,7 @@ pub const Rng = struct {
     }
 };
 
-pub const Cand = struct {
-    id: u32,
-    prob: f32,
-};
+pub const Cand = topk.Cand;
 
 pub const ArgmaxResult = struct {
     id: u32,
@@ -93,17 +91,7 @@ pub fn argmaxBf16(logits_bf16: []const u16) ArgmaxResult {
 fn filterAndNormalize(cands: *std.ArrayList(Cand), params: SamplingParams) bool {
     if (cands.items.len == 0) return false;
 
-    std.mem.sort(Cand, cands.items, {}, struct {
-        fn lessThan(_: void, lhs: Cand, rhs: Cand) bool {
-            if (lhs.prob != rhs.prob) return lhs.prob > rhs.prob;
-            return lhs.id < rhs.id;
-        }
-    }.lessThan);
-
-    var keep_len = cands.items.len;
-    if (params.top_k > 0 and keep_len > params.top_k) {
-        keep_len = params.top_k;
-    }
+    var keep_len = topk.sort(cands.items, params.top_k);
     if (std.math.isFinite(params.min_p) and params.min_p > 0.0) {
         var cut_len: usize = 1;
         while (cut_len < keep_len and cands.items[cut_len].prob >= params.min_p) : (cut_len += 1) {}

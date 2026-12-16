@@ -5,8 +5,13 @@ const GdnScanParams = owner_mod.GdnScanParams;
 const KvCompactParams = owner_mod.KvCompactParams;
 const Model = owner_mod.Model;
 const nowMs = owner_mod.nowMs;
-const std = owner_mod.std;
 const verify_exec = @import("verify_tree_exec.zig");
+const keep_stage = @import("commit_keep_stage.zig");
+
+/// Verify rows index the embedding table on the GPU like prefill rows, so a draft id past the vocab refuses first.
+fn checkVerifyTokens(self: anytype, tokens: []const u32) error{TokenOutOfRange}!void {
+    for (tokens) |tok| if (tok >= self.c.vocab_size) return error.TokenOutOfRange;
+}
 
 pub const Methods = struct {
     pub fn verifyChain(self: *Model, tokens: []const u32) ![]const u32 {
@@ -19,28 +24,21 @@ pub const Methods = struct {
     }
 
     pub fn verifyTree(self: *Model, tokens: []const u32, parents: []const i32, is_tree: bool) ![]const u32 {
+        try checkVerifyTokens(self, tokens);
         try @import("owner_lifecycle.zig").admitStaging(self);
         return verify_exec.verifyTree(self, tokens, parents, is_tree, nowMs());
     }
 
+    /// `accepted_rows` must be strictly increasing rows of the last verify; anything else refuses before staging.
     pub fn commitKeep(self: *Model, accepted_rows: []const u32) !void {
-        const keep_len: u32 = @intCast(accepted_rows.len);
-        std.debug.assert(keep_len > 0 and keep_len <= self.verify_rows);
-        try @import("owner_lifecycle.zig").admitStaging(self);
+        const plan = try keep_stage.stage(self, accepted_rows);
+        const keep_len = plan.keep_len;
+        const contiguous = plan.contiguous;
 
-        var contiguous = true;
-        const step_dst = self.scan_steps_buf.slice(u32, keep_len);
-        const keep_dst = self.keep_rows_buf.slice(u32, keep_len);
-        for (accepted_rows, 0..) |r, i| {
-            step_dst[i] = r;
-            keep_dst[i] = r;
-            if (r != i) contiguous = false;
-        }
-
-        // Compute new 3-tap history sources from [hist0, hist1, hist2, keep_qkv[accepted_rows...]]
-        const hist_src0: u32 = if (keep_len >= 3) 3 + accepted_rows[keep_len - 3] else if (keep_len == 2) 2 else 1;
-        const hist_src1: u32 = if (keep_len >= 2) 3 + accepted_rows[keep_len - 2] else 2;
-        const hist_src2: u32 = 3 + accepted_rows[keep_len - 1];
+        // New 3-tap history sources from [hist0, hist1, hist2, keep_qkv[accepted_rows...]]
+        const hist_src0 = plan.hist_src[0];
+        const hist_src1 = plan.hist_src[1];
+        const hist_src2 = plan.hist_src[2];
 
         const c = self.c;
         const n_lin = c.numLinearLayers();
@@ -129,3 +127,11 @@ pub const Methods = struct {
         self.pos += keep_len;
     }
 };
+
+test "verify: a drafted id past the target vocab refuses before any row is staged" {
+    const Fake = struct { c: struct { vocab_size: usize } };
+    const m: Fake = .{ .c = .{ .vocab_size = 16 } };
+    try checkVerifyTokens(&m, &.{ 0, 7, 15 });
+    try @import("std").testing.expectError(error.TokenOutOfRange, checkVerifyTokens(&m, &.{ 1, 16 }));
+    try @import("std").testing.expectError(error.TokenOutOfRange, checkVerifyTokens(&m, &.{0xFFFF_FFFF}));
+}

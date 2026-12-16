@@ -29,6 +29,9 @@ export function useProviderSettings({ draft, editDraft, commit, patch, save }: S
   const [copiedLoginAccount, setCopiedLoginAccount] = useState<string | null>(null)
   const [conn, setConn] = useState<Record<string, { state: 'loading' | 'ok' | 'error'; msg?: string }>>({})
   const pendingSetupId = useRef<string | null>(null)
+  // A late model list from Connect is merged into the newest draft, not the one captured at click time.
+  const latestDraft = useRef(draft)
+  latestDraft.current = draft
 
   const updateProvider = (id: string, p: Partial<Provider>) =>
     editDraft((d) => ({ ...d, providers: d.providers.map((x) => (x.id === id ? { ...x, ...p } : x)) }))
@@ -427,7 +430,8 @@ export function useProviderSettings({ draft, editDraft, commit, patch, save }: S
       const models = await api.fetchModels(p)
       if (!models.length) { setConn((c) => ({ ...c, [p.id]: { state: 'error', msg: 'No models returned' } })); return }
       // Keep disabled models unchecked, and enable new IDs only when the previous catalogue is known.
-      commitProviders(draft.providers.map((x) => {
+      const current = latestDraft.current
+      const next = { ...current, providers: current.providers.map((x) => {
         if (x.id !== p.id) return x
         const prevSelected = x.models ?? []
         const kept = prevSelected.filter((m) => models.includes(m))
@@ -436,7 +440,10 @@ export function useProviderSettings({ draft, editDraft, commit, patch, save }: S
         const brandNew = models.filter((m) => !prevCatalogue.includes(m) && !prevSelected.includes(m))
         const nextModels = Array.from(new Set([...kept, ...brandNew]))
         return { ...x, models: nextModels, discoveredModels: models }
-      }))
+      }) }
+      // Advance the ref now: another Connect reply may merge before the committed draft renders.
+      latestDraft.current = next
+      commit(next)
       setConn((c) => ({ ...c, [p.id]: { state: 'ok', msg: `${models.length} model${models.length > 1 ? 's' : ''}` } }))
     } catch (e: any) {
       const msg = String(e?.message || '').replace(/^Error invoking remote method '[^']+':\s*/, '').replace(/^Error:\s*/, '') || 'Connection failed'

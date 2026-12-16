@@ -87,3 +87,21 @@ test "stop scan: random generations and stop sets stop on the same token as a fu
         try std.testing.expectEqual(try fullRescan(a, sm, pieces[0..n_pieces]), try tailScan(a, sm, pieces[0..n_pieces]));
     }
 }
+
+test "stop scan: zero max_len, oversized count, and empty stop entries never panic or falsely match" {
+    var zero_max: StopMatcher = .{ .count = 1, .max_len = 0 };
+    zero_max.stops[0] = "END";
+    try std.testing.expect(!zero_max.endsAfter("hello", 2));
+    try std.testing.expect(zero_max.endsAfter("hiEND", 2));
+
+    var empty_stop: StopMatcher = .{ .count = 1, .max_len = 1 };
+    empty_stop.stops[0] = "";
+    try std.testing.expectEqual(@as(?usize, null), empty_stop.findEarliest("abc"));
+    try std.testing.expect(!empty_stop.endsAfter("abc", 1));
+
+    var wide_count: StopMatcher = .{ .count = 12, .max_len = 3 };
+    for (&wide_count.stops) |*slot| slot.* = "";
+    wide_count.stops[0] = "END";
+    try std.testing.expectEqual(@as(?usize, 3), wide_count.findEarliest("abcEND"));
+    try std.testing.expect(wide_count.endsAfter("abcEND", 4));
+}

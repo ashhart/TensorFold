@@ -1,4 +1,5 @@
 //! kernels inkling2 implementation.
+const builtin = @import("builtin");
 const std = @import("std");
 const spv = @import("spv.zig");
 const module_owner = @import("kernels_inkling2.zig");
@@ -6,12 +7,18 @@ const Builder = module_owner.Builder;
 const spirv_val_c_io = module_owner.spirv_val_c_io;
 var tmp_serial = std.atomic.Value(u32).init(0);
 
+/// Numeric process ID across POSIX (`pid_t`) and Windows (`DWORD`), avoiding pointer-typed handle formatting.
+pub fn processId() u64 {
+    if (builtin.os.tag == .windows) return @intCast(std.os.windows.GetCurrentProcessId());
+    return @intCast(std.c.getpid());
+}
+
 /// A fresh `/tmp/vktf_ink2_<tag>_<pid>_<n>.spv` for this process and call; `tag` is limited to `[A-Za-z0-9_]`.
 pub fn tmpPath(a: std.mem.Allocator, tag: []const u8) ![:0]u8 {
     if (tag.len == 0) return error.TempFileNameInvalid;
     for (tag) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '_') return error.TempFileNameInvalid;
     const n = tmp_serial.fetchAdd(1, .monotonic);
-    return std.fmt.allocPrintSentinel(a, "/tmp/vktf_ink2_{s}_{d}_{d}.spv", .{ tag, std.c.getpid(), n }, 0);
+    return std.fmt.allocPrintSentinel(a, "/tmp/vktf_ink2_{s}_{d}_{d}.spv", .{ tag, processId(), n }, 0);
 }
 
 /// `s` as one POSIX shell word: single-quoted, each embedded quote closed, escaped and reopened.
@@ -69,10 +76,12 @@ pub fn validateWithKhronosSpirvVal(a: std.mem.Allocator, tool: []const u8, name:
 
 const t = std.testing;
 const words_fixture = [_]u32{ 0x07230203, 0x00010300, 0, 1, 0 };
-extern "c" fn symlink(target: [*:0]const u8, link: [*:0]const u8) c_int;
-extern "c" fn mkdtemp(template: [*:0]u8) ?[*:0]u8;
-extern "c" fn rmdir(path: [*:0]const u8) c_int;
-extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
+const posix = struct {
+    extern "c" fn symlink(target: [*:0]const u8, link: [*:0]const u8) c_int;
+    extern "c" fn mkdtemp(template: [*:0]u8) ?[*:0]u8;
+    extern "c" fn rmdir(path: [*:0]const u8) c_int;
+    extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
+};
 
 fn exists(path: [*:0]const u8) bool {
     return spirv_val_c_io.access(path, 0) == 0;
@@ -85,7 +94,7 @@ const Owned = struct {
 
     fn init(o: *Owned) !void {
         o.* = .{};
-        _ = mkdtemp(&o.dir) orelse return error.SkipZigTest;
+        _ = posix.mkdtemp(&o.dir) orelse return error.SkipZigTest;
     }
 
     fn nonce(o: *const Owned) []const u8 {
@@ -104,13 +113,13 @@ const Owned = struct {
 
     /// rmdir succeeds only on an empty directory, so an entry this invocation did not create is never deleted.
     fn deinit(o: *Owned) void {
-        _ = rmdir(&o.dir);
+        _ = posix.rmdir(&o.dir);
     }
 };
 
 /// Plants a link to `target` at `link` only if nothing is there; the caller removes `link` only after this succeeds.
 fn plantLink(target: [*:0]const u8, link: [*:0]const u8) !void {
-    if (symlink(target, link) != 0) return error.SkipZigTest;
+    if (posix.symlink(target, link) != 0) return error.SkipZigTest;
 }
 
 fn expectKept(path: [*:0]const u8) !void {
@@ -121,12 +130,13 @@ fn expectKept(path: [*:0]const u8) !void {
 
 fn expectLinksTo(link: [*:0]const u8, target: []const u8) !void {
     var buf: [128]u8 = undefined;
-    const n = readlink(link, &buf, buf.len);
+    const n = posix.readlink(link, &buf, buf.len);
     try t.expect(n > 0);
     try t.expectEqualStrings(target, buf[0..@intCast(n)]);
 }
 
 test "SPIR-V temp file: a write whose buffered bytes fail at close is refused, not handed to spirv-val" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const full = spirv_val_c_io.fopen("/dev/full", "wb") orelse return error.SkipZigTest;
     try t.expectError(error.TempFileWriteFailed, writeOpened(full, &words_fixture));
     try t.expectError(error.TempFileOpenFailed, writeSpirvTmpFile("/nonexistent-vktf-dir/x.spv", &words_fixture));
@@ -134,6 +144,7 @@ test "SPIR-V temp file: a write whose buffered bytes fail at close is refused, n
 }
 
 test "SPIR-V temp file: a link planted at the old fixed path or the next fresh path is neither followed nor removed" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var own: Owned = undefined;
     try own.init();
     defer own.deinit();
@@ -153,7 +164,7 @@ test "SPIR-V temp file: a link planted at the old fixed path or the next fresh p
     var next_tag_buf: [48]u8 = undefined;
     const next_tag = try own.tag(&next_tag_buf, "next_probe");
     var next_buf: [96]u8 = undefined;
-    const next = try std.fmt.bufPrintSentinel(&next_buf, "/tmp/vktf_ink2_{s}_{d}_{d}.spv", .{ next_tag, std.c.getpid(), tmp_serial.load(.monotonic) }, 0);
+    const next = try std.fmt.bufPrintSentinel(&next_buf, "/tmp/vktf_ink2_{s}_{d}_{d}.spv", .{ next_tag, processId(), tmp_serial.load(.monotonic) }, 0);
     try plantLink(victim, next);
     defer _ = spirv_val_c_io.remove(next);
     try t.expectError(error.TempFileOpenFailed, validateWithKhronosSpirvVal(t.allocator, "true", next_tag, &words_fixture));
@@ -162,6 +173,7 @@ test "SPIR-V temp file: a link planted at the old fixed path or the next fresh p
 }
 
 test "SPIR-V temp file: the tool path reaches the shell as one word, so its text never runs as commands" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var own: Owned = undefined;
     try own.init();
     defer own.deinit();
@@ -176,6 +188,7 @@ test "SPIR-V temp file: the tool path reaches the shell as one word, so its text
 }
 
 test "SPIR-V temp file: each call owns a fresh path and removes exactly that file" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var own: Owned = undefined;
     try own.init();
     defer own.deinit();
@@ -190,7 +203,7 @@ test "SPIR-V temp file: each call owns a fresh path and removes exactly that fil
     const next = tmp_serial.load(.monotonic);
     try validateWithKhronosSpirvVal(t.allocator, "true", fresh_tag, &words_fixture);
     var buf: [96]u8 = undefined;
-    for ([_]u32{ next, next + 1 }) |n| try t.expect(!exists(try std.fmt.bufPrintSentinel(&buf, "/tmp/vktf_ink2_{s}_{d}_{d}.spv", .{ fresh_tag, std.c.getpid(), n }, 0)));
+    for ([_]u32{ next, next + 1 }) |n| try t.expect(!exists(try std.fmt.bufPrintSentinel(&buf, "/tmp/vktf_ink2_{s}_{d}_{d}.spv", .{ fresh_tag, processId(), n }, 0)));
     try t.expectEqual(next + 2, tmp_serial.load(.monotonic));
     const word = try shellWord(t.allocator, "a'b c");
     defer t.allocator.free(word);
@@ -198,6 +211,7 @@ test "SPIR-V temp file: each call owns a fresh path and removes exactly that fil
 }
 
 test "SPIR-V temp file: the fixtures name only paths carrying their own mkdtemp nonce" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var one: Owned = undefined;
     try one.init();
     defer one.deinit();
@@ -217,4 +231,22 @@ test "SPIR-V temp file: the fixtures name only paths carrying their own mkdtemp 
     one.deinit();
     try t.expect(exists(&one.dir));
     try expectKept(foreign);
+}
+
+test "SPIR-V temp file: processId and tmpPath format cleanly across POSIX and Windows" {
+    const pid = processId();
+    try t.expect(pid > 0);
+    const serial_before = tmp_serial.load(.monotonic);
+    const first = try tmpPath(t.allocator, "cross_tag");
+    defer t.allocator.free(first);
+    const second = try tmpPath(t.allocator, "cross_tag");
+    defer t.allocator.free(second);
+    var expected_buf: [96]u8 = undefined;
+    const expected_first = try std.fmt.bufPrint(&expected_buf, "/tmp/vktf_ink2_cross_tag_{d}_{d}.spv", .{ pid, serial_before });
+    try t.expectEqualStrings(expected_first, first);
+    try t.expect(!std.mem.eql(u8, first, second));
+    try t.expectError(error.TempFileNameInvalid, tmpPath(t.allocator, "bad/tag"));
+    const word = try shellWord(t.allocator, "a'b");
+    defer t.allocator.free(word);
+    try t.expectEqualStrings("'a'\\''b'", word);
 }

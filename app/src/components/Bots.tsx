@@ -126,7 +126,8 @@ export function Bots() {
         const history = threads.filter((thread) => thread.bot?.presetId === bot.id && !thread.archivedAt).sort((a, b) => b.updatedAt - a.updatedAt)
         const compatible = mostRecentCompatibleBotChat(bot, providers, history)
         const running = history.find((thread) => ['thinking', 'streaming', 'tool', 'awaiting'].includes(statuses[thread.id] ?? '') || thread.status === 'running')
-        const awaiting = running && statuses[running.id] === 'awaiting'
+        // Any chat awaiting approval needs the user, even when a newer chat of the same bot is still working.
+        const awaiting = history.some((thread) => statuses[thread.id] === 'awaiting')
         const problem = botProblem(bot, providers)
         const toolSelection = inspectBotToolScope(bot.toolScope)
         const provider = providers.find((item) => item.id === bot.providerId)

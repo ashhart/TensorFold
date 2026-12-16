@@ -24,9 +24,17 @@ const validRateX2 = tfq5.validRateX2;
 const xxh64 = tfq5.xxh64;
 
 pub fn writeRowblkMeta(rowblk_rates: []const u8, nbr: u32, nbc: u32, dst: []u8) !u64 {
-    if (rowblk_rates.len < nbr) return error.Tfq5BadRowblkMeta;
-    const need: usize = @intCast(rowblkMetaBytes(nbr));
+    if (nbr == 0 or nbc == 0 or rowblk_rates.len < nbr) return error.Tfq5BadRowblkMeta;
+    const need = std.math.cast(usize, rowblkMetaBytes(nbr)) orelse return error.Tfq5BadRowblkMeta;
     if (dst.len < need) return error.Tfq5BadRowblkMeta;
+    // Validate rates and cumulative word-count overflow before modifying destination bytes.
+    var total: u64 = 0;
+    for (0..nbr) |br| {
+        const r = rowblk_rates[br];
+        if (!validRateX2(r)) return error.Tfq5BadRowblkMeta;
+        const step: u64 = @as(u64, nbc) * 256 * @as(u64, r);
+        total = std.math.add(u64, total, step) catch return error.Tfq5BadRowblkMeta;
+    }
     const pad: usize = @intCast(rowblkMetaPadBytes(nbr));
     const offs_off: usize = @as(usize, nbr) + pad;
     @memcpy(dst[0..nbr], rowblk_rates[0..nbr]);
@@ -34,10 +42,9 @@ pub fn writeRowblkMeta(rowblk_rates: []const u8, nbr: u32, nbc: u32, dst: []u8) 
     var cur: u64 = 0;
     for (0..nbr) |br| {
         const r = rowblk_rates[br];
-        if (!validRateX2(r)) return error.Tfq5BadRowblkMeta;
         std.mem.writeInt(u64, dst[offs_off + br * 8 ..][0..8], cur, .little);
         const step: u64 = @as(u64, nbc) * 256 * @as(u64, r);
-        cur = std.math.add(u64, cur, step) catch return error.Tfq5BadRowblkMeta;
+        cur += step;
     }
     std.mem.writeInt(u64, dst[offs_off + @as(usize, nbr) * 8 ..][0..8], cur, .little);
     return cur;
@@ -148,6 +155,7 @@ pub fn validateTfp5TensorMeta(
     if (@as(u64, m.sc_off) + expected_sc > hdr.total_scale_halfs) return error.Tfq5BadBounds;
     if (m.word_off > hdr.total_weight_words or m.word_count > hdr.total_weight_words - m.word_off) return error.Tfq5BadBounds;
 
+    if (hdr.off_weights < hdr.off_su_sv) return error.Tfq5BadBounds;
     const su_sv_halfs: u64 = (hdr.off_weights - hdr.off_su_sv) / 2;
     if (m.hasSu()) {
         if (@as(u64, m.su_off) + m.C > su_sv_halfs) return error.Tfq5BadBounds;
@@ -394,4 +402,38 @@ pub fn parseMoeShardMetas(
         .rb_rates = owned_rates,
         .rb_woffs = owned_woffs,
     };
+}
+
+test "TFQ tensor meta rejects inverted su_sv and weights offsets without underflow" {
+    var hdr = std.mem.zeroes(Tfp5Header);
+    hdr.off_su_sv = 16384;
+    hdr.off_weights = 0;
+    hdr.total_scale_halfs = 2;
+    hdr.total_weight_words = 10000;
+
+    var meta = std.mem.zeroes(Tfp5TensorMeta);
+    meta.R = 128;
+    meta.C = 128;
+    meta.orig_R = 128;
+    meta.orig_C = 128;
+    meta.rate_x2 = 6;
+    meta.flags = tfq5.flag_has_su;
+    meta.su_off = 0;
+    meta.word_count = tensorU32Words(128, 128, 6);
+
+    try std.testing.expectError(error.Tfq5BadBounds, validateTfp5TensorMeta(&hdr, &.{}, &meta, null, null));
+}
+
+test "TFQ row-block writer refuses zero dimensions and invalid rates without mutating dst" {
+    var dst: [48]u8 = @splat(0xA5);
+    try std.testing.expectError(error.Tfq5BadRowblkMeta, writeRowblkMeta(&.{}, 0, 1, &dst));
+    try std.testing.expect(std.mem.allEqual(u8, &dst, 0xA5));
+    try std.testing.expectError(error.Tfq5BadRowblkMeta, writeRowblkMeta(&.{6}, 1, 0, &dst));
+    try std.testing.expect(std.mem.allEqual(u8, &dst, 0xA5));
+    try std.testing.expectError(error.Tfq5BadRowblkMeta, writeRowblkMeta(&.{ 6, 99 }, 2, 1, &dst));
+    try std.testing.expect(std.mem.allEqual(u8, &dst, 0xA5));
+
+    const words = try writeRowblkMeta(&.{ 3, 6 }, 2, 2, &dst);
+    try std.testing.expectEqual(@as(u64, 4608), words);
+    try std.testing.expect(validateRowblkMeta(&dst, 2, 2, words, null, null));
 }

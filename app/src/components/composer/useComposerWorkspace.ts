@@ -246,14 +246,20 @@ export function useComposerWorkspace(state: ComposerState) {
     setPick({ kind: '$', query: '', start: pos - 1 }); setPIdx(0)
     requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(pos, pos) })
   }
+  // Closing the Controller prompt cancels its pending enable or capture, so a late result never reopens it.
+  const controllerCloses = useRef(0)
+  useEffect(() => { if (!controllerModal) controllerCloses.current++ }, [controllerModal])
   const attachControllerSnapshot = async () => {
+    const session = controllerCloses.current
     setControllerBusy(true)
     setControllerError('')
     try {
       const snapshot = await api.captureController()
+      if (controllerCloses.current !== session) return
       setControllerPreview(snapshot)
       setControllerModal(true)
     } catch (e: any) {
+      if (controllerCloses.current !== session) return
       setControllerError(String(e?.message || e || 'Controller could not capture the current window.').replace(/^Error invoking remote method '[^']+':\s*/, '').replace(/^Error:\s*/, ''))
       setControllerModal(true)
     } finally {
@@ -275,6 +281,7 @@ export function useComposerWorkspace(state: ComposerState) {
     }
   }
   const enableControllerAndCapture = async () => {
+    const session = controllerCloses.current
     setControllerBusy(true)
     setControllerError('')
     try {
@@ -289,6 +296,7 @@ export function useComposerWorkspace(state: ComposerState) {
     } finally {
       setControllerBusy(false)
     }
+    if (controllerCloses.current !== session) return
     await attachControllerSnapshot()
   }
   const insertControllerPreview = () => {

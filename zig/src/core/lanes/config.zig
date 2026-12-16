@@ -9,7 +9,7 @@ pub const Cost = alloc.Cost;
 
 pub const DraftKv = struct {
     bytes: u64,
-    dtype: enum { bf16, f16, fp8, fp8_bf16 },
+    dtype: enum { bf16, f16, fp8, fp8_bf16, f32 },
     scope: enum { stream, stream_limit, rank } = .stream,
 };
 
@@ -44,6 +44,7 @@ pub const Model = struct {
     floor_rates: bool = false, // Constants.floor_rates: a head whose steps cost more than the floor's cut saves
     drafts: u32 = 1, // head drafts a round at most
     window_costs: []const Cost = &.{}, // forward ms by exact window width (timed at load)
+    opening_costs: []const Cost = &.{}, // opening prices for streams outside a shared forward
     window_costs_lone: bool = false, // window_costs price a lone stream only; shared forwards use shared_costs
     shared_drafts: u32 = 0, // allocate_shared_drafts: a shared round's most head drafts a stream (0: drafts)
     shared_mtp_cap: u32 = 0, // most head drafts a stream chains in a shared round; a lone one chains `drafts` (0: off)
@@ -129,6 +130,7 @@ pub const Config = struct {
     timed: bool = true, // false: rounds priced from the cost tables alone, no wall clock (a request drafts the same whatever the load or the requests before it)
     depth_prior: []f64,
     family_costs: Table,
+    opening_costs: Table = .{},
     shared_costs: Table,
     lane_costs: Table, // window ms by rows to 64 (lanes/plan_lanes.zig)
     mtp_step_ms: f64,
@@ -158,11 +160,10 @@ pub const Config = struct {
         const prior = if (m.draft_prior.len > 0) m.draft_prior else &default_prior;
         const streams = (width >= 2 or m.plain_share) and m.streams_exact and m.hidden_rows;
         const batch_rows: u32 = if (m.batch_rows != 0) m.batch_rows else 32;
-        var family_costs: Table = .{};
+        var family_costs = try windowTable(gpa, m.window_costs, width);
         errdefer family_costs.deinit(gpa);
-        for (m.window_costs) |c| {
-            if (c.width >= 1 and c.width <= width) try family_costs.put(gpa, c.width, c.ms);
-        }
+        var opening_costs = try windowTable(gpa, m.opening_costs, width);
+        errdefer opening_costs.deinit(gpa);
         // shared forwards: window costs then timed shared rows (a later table overrides), extended to batch_rows
         var timed: std.ArrayList(Cost) = .empty;
         defer timed.deinit(gpa);
@@ -221,6 +222,7 @@ pub const Config = struct {
             .replay_runs = m.replay_runs,
             .depth_prior = depth_prior,
             .family_costs = family_costs,
+            .opening_costs = opening_costs,
             .shared_costs = try alloc.extendCosts(gpa, timed.items, batch_rows),
             .lane_costs = try alloc.extendCosts(gpa, m.lane_costs, 64),
             .mtp_step_ms = m.mtp_step_ms,
@@ -245,9 +247,19 @@ pub const Config = struct {
         };
     }
 
+    fn windowTable(gpa: Allocator, costs: []const Cost, width: u32) !Table {
+        var table: Table = .{};
+        errdefer table.deinit(gpa);
+        for (costs) |c| {
+            if (c.width >= 1 and c.width <= width) try table.put(gpa, c.width, c.ms);
+        }
+        return table;
+    }
+
     pub fn deinit(c: *Config, gpa: Allocator) void {
         gpa.free(c.depth_prior);
         c.family_costs.deinit(gpa);
+        c.opening_costs.deinit(gpa);
         c.shared_costs.deinit(gpa);
         c.lane_costs.deinit(gpa);
     }

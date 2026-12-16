@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import platform
@@ -38,12 +39,16 @@ def canonical_sha256(obj: object) -> str:
 
 def load_pack(path: Path = DEFAULT_PACK) -> dict:
     pack = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(pack, dict):
+        raise ValueError("prompt pack must be a JSON object")
     if pack.get("schema") != SCHEMA_PACK:
         raise ValueError(f"unsupported prompt pack schema: {pack.get('schema')!r}")
     cats = pack.get("categories")
     if not isinstance(cats, dict):
         raise ValueError("prompt pack missing categories")
-    cat_hashes = pack.get("category_sha256", {})
+    cat_hashes = pack.get("category_sha256")
+    if not isinstance(cat_hashes, dict):
+        raise ValueError("prompt pack missing category_sha256")
     for cell in ALL_CELLS:
         if cell not in cats:
             raise ValueError(f"prompt pack missing required cell {cell!r}")
@@ -86,34 +91,64 @@ def post_chat_stream(
     token_ids: list[int] = []
     completion_tokens = 0
 
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        for raw_line in resp:
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line or not line.startswith("data:"):
-                continue
-            body = line[5:].strip()
-            if body == "[DONE]":
-                break
-            event = json.loads(body)
-            if "error" in event:
-                raise StreamError("server sent an error during the stream")
-            usage = event.get("usage")
-            if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), int):
-                completion_tokens = usage["completion_tokens"]
-            choices = event.get("choices") or []
-            if not choices:
-                continue
-            delta = choices[0].get("delta") or {}
-            text = delta.get("content")
-            if text:
-                if first_tok_t is None:
-                    first_tok_t = time.perf_counter()
-                chunks.append(text)
-            tid = delta.get("token_id")
-            if isinstance(tid, int):
-                token_ids.append(tid)
-        else:
-            raise StreamError("stream ended before [DONE]")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                body = line[5:].strip()
+                if body == "[DONE]":
+                    break
+                try:
+                    event = json.loads(body)
+                except ValueError:
+                    raise StreamError("malformed SSE JSON") from None
+                if not isinstance(event, dict):
+                    raise StreamError("SSE payload must be a JSON object")
+                if event.get("error") is not None:
+                    raise StreamError("server sent an error during the stream")
+                usage = event.get("usage")
+                if usage is not None:
+                    if not isinstance(usage, dict):
+                        raise StreamError("invalid usage payload")
+                    ct = usage.get("completion_tokens")
+                    if ct is not None:
+                        if type(ct) is not int or ct < 0:
+                            raise StreamError("invalid completion_tokens")
+                        completion_tokens = ct
+                choices = event.get("choices")
+                if choices is None:
+                    continue
+                if not isinstance(choices, list):
+                    raise StreamError("invalid choices payload")
+                if not choices:
+                    continue
+                first_choice = choices[0]
+                if not isinstance(first_choice, dict):
+                    raise StreamError("invalid choice entry")
+                delta = first_choice.get("delta")
+                if delta is None:
+                    continue
+                if not isinstance(delta, dict):
+                    raise StreamError("invalid delta payload")
+                text = delta.get("content")
+                if text is not None:
+                    if not isinstance(text, str):
+                        raise StreamError("invalid delta content")
+                    if text:
+                        if first_tok_t is None:
+                            first_tok_t = time.perf_counter()
+                        chunks.append(text)
+                tid = delta.get("token_id")
+                if tid is not None:
+                    if type(tid) is not int or tid < 0:
+                        raise StreamError("invalid delta token_id")
+                    token_ids.append(tid)
+            else:
+                raise StreamError("stream ended before [DONE]")
+    except (OSError, http.client.HTTPException) as exc:
+        raise StreamError(f"stream transport failed: {type(exc).__name__}") from None
 
     t1 = time.perf_counter()
     if not chunks and not token_ids:

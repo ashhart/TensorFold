@@ -24,11 +24,15 @@ const tap_layers = model.tap_layers;
 
 /// The post-attention residual and norm (with group sums on multi-row).
 pub fn postAttention(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.LayerWeights) void {
+    _ = li;
+    postAttentionOn(self, f, enc, lw);
+}
+
+fn postAttentionOn(self: anytype, f: anytype, enc: anytype, lw: anytype) void {
     const c = f.c;
     const use_res_fusion = f.use_res_fusion;
     const norm_sums_stride = f.norm_sums_stride;
     const rows = f.rows;
-    _ = li;
     // Post-attention residual + norm (+ sums on multi-row)
     if (c.has_post_norms) {
         enc.setPipeline(self.p.norm_res_norm_sums);
@@ -47,7 +51,7 @@ pub fn postAttention(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_
             .eps = c.rms_eps,
         }, 7);
         enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-    } else if (use_res_fusion) {
+    } else if (use_res_fusion and !(lw.kind == .short_conv and lw.short_conv.out_bias != null)) {
         self.dispatchRmsNorm1(enc, self.h_buf.view(0), lw.post_attn_norm, self.normed_buf.view(0));
     } else {
         enc.setPipeline(self.p.add_rms_norm_sums);
@@ -510,4 +514,79 @@ pub fn postMlp(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.La
         }
         enc.barrier();
     }
+}
+
+test "postAttention adds short_conv delta_buf when out_bias is present under residual fusion" {
+    const Pipe = enum { none, norm_res_norm_sums, rms_norm1, add_rms_norm_sums };
+    const FakeBuf = struct {
+        id: u32,
+        fn view(self: @This(), off: usize) mtl.BufferRef {
+            return .{ .buf_id = @ptrFromInt(self.id), .offset = off, .gpu_addr = 0, .ptr = @ptrFromInt(self.id) };
+        }
+    };
+    const FakeEnc = struct {
+        pipe: Pipe = .none,
+        barriers: usize = 0,
+        dispatches: usize = 0,
+        fn setPipeline(self: *@This(), p: Pipe) void {
+            self.pipe = p;
+        }
+        fn setBuffer(_: *@This(), _: FakeBuf, _: usize, _: u32) void {}
+        fn setRef(_: *@This(), _: mtl.BufferRef, _: u32) void {}
+        fn setValue(_: *@This(), _: anytype, _: u32) void {}
+        fn dispatchGroups(self: *@This(), _: anytype, _: anytype) void {
+            self.dispatches += 1;
+        }
+        fn barrier(self: *@This()) void {
+            self.barriers += 1;
+        }
+    };
+    const FakeModel = struct {
+        p: struct { norm_res_norm_sums: Pipe = .norm_res_norm_sums, add_rms_norm_sums: Pipe = .add_rms_norm_sums } = .{},
+        h_buf: FakeBuf = .{ .id = 1 },
+        delta_buf: FakeBuf = .{ .id = 2 },
+        normed_buf: FakeBuf = .{ .id = 3 },
+        sums_buf: FakeBuf = .{ .id = 4 },
+        fn dispatchRmsNorm1(_: *@This(), enc: *FakeEnc, _: mtl.BufferRef, _: mtl.BufferRef, _: mtl.BufferRef) void {
+            enc.pipe = .rms_norm1;
+            enc.dispatches += 1;
+        }
+    };
+    const FakeFwd = struct {
+        c: struct { has_post_norms: bool = false, hidden_size: usize = 64, rms_eps: f32 = 1e-5 } = .{},
+        use_res_fusion: bool = true,
+        norm_sums_stride: u32 = 0,
+        rows: u32 = 1,
+    };
+    const FakeLayer = struct {
+        kind: enum { full, short_conv },
+        post_attn_norm: mtl.BufferRef,
+        layer_scalar: mtl.BufferRef,
+        pre_ff_norm: mtl.BufferRef,
+        short_conv: struct { out_bias: ?mtl.BufferRef = null } = .{},
+    };
+    const ref = mtl.BufferRef{ .buf_id = @ptrFromInt(8), .offset = 0, .gpu_addr = 0, .ptr = @ptrFromInt(8) };
+    var m = FakeModel{};
+    var f = FakeFwd{};
+
+    const sc_with_bias = FakeLayer{ .kind = .short_conv, .post_attn_norm = ref, .layer_scalar = ref, .pre_ff_norm = ref, .short_conv = .{ .out_bias = ref } };
+    var enc = FakeEnc{};
+    postAttentionOn(&m, &f, &enc, sc_with_bias);
+    try std.testing.expectEqual(Pipe.add_rms_norm_sums, enc.pipe);
+    try std.testing.expectEqual(@as(usize, 1), enc.barriers);
+
+    const sc_no_bias = FakeLayer{ .kind = .short_conv, .post_attn_norm = ref, .layer_scalar = ref, .pre_ff_norm = ref, .short_conv = .{ .out_bias = null } };
+    enc = .{};
+    postAttentionOn(&m, &f, &enc, sc_no_bias);
+    try std.testing.expectEqual(Pipe.rms_norm1, enc.pipe);
+
+    const full_lw = FakeLayer{ .kind = .full, .post_attn_norm = ref, .layer_scalar = ref, .pre_ff_norm = ref };
+    enc = .{};
+    postAttentionOn(&m, &f, &enc, full_lw);
+    try std.testing.expectEqual(Pipe.rms_norm1, enc.pipe);
+
+    f.c.has_post_norms = true;
+    enc = .{};
+    postAttentionOn(&m, &f, &enc, sc_with_bias);
+    try std.testing.expectEqual(Pipe.norm_res_norm_sums, enc.pipe);
 }

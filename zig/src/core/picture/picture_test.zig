@@ -526,3 +526,41 @@ test "picture.headerSize parses PNG, JPEG SOF0/SOF2 and WebP variants and reject
     std.mem.writeInt(u32, png[16..20], 0, .big);
     try std.testing.expectEqual(@as(?[2]u32, null), picture.headerSize(&png));
 }
+
+test "security: PNG text that no keyword keeps holds no memory after its chunk, and kept text outlives later chunks" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const png = picture.test_png;
+    const megabyte = try png.zeros(a, (1 << 20) - 4096);
+    const turned = try png.stored(a, "<x tiff:Orientation=\"6\"/>");
+    // text Pillow never counted: an empty keyword, and international chunks whose language tag is not UTF-8
+    const ztxt = try std.mem.concat(a, u8, &.{ "\x00\x00", megabyte });
+    const itxt = try std.mem.concat(a, u8, &.{ "note\x00\x01\x00\xff\x00\x00", megabyte });
+    const uncounted = [_]struct { *const [4]u8, []const u8 }{
+        .{ "zTXt", ztxt },
+        .{ "iTXt", itxt },
+        .{ "iTXt", try std.mem.concat(a, u8, &.{ "XML:com.adobe.xmp\x00\x01\x00\xff\x00\x00", megabyte }) },
+    };
+    const room = try gpa.alloc(u8, 64 << 20);
+    defer gpa.free(room);
+    for (uncounted) |c| {
+        const bodies = try a.alloc([]const u8, 200);
+        @memset(bodies, c[1]);
+        var limited: std.heap.FixedBufferAllocator = .init(room);
+        const rgb = try picture.decode(std.testing.io, limited.allocator(), try png.extended(a, 2, 1, c[0], bodies));
+        try std.testing.expectEqual(@as(usize, 2), rgb.width);
+    }
+    // XMP a chunk sets turns the picture, whichever chunk carries it and whatever inflates after it
+    const kept = [_]struct { *const [4]u8, []const u8, []const u8 }{
+        .{ "zTXt", try std.mem.concat(a, u8, &.{ "XML:com.adobe.xmp\x00\x00", turned }), ztxt },
+        .{ "iTXt", try std.mem.concat(a, u8, &.{ "XML:com.adobe.xmp\x00\x01\x00en\x00\x00", turned }), itxt },
+        .{ "iTXt", try std.mem.concat(a, u8, &.{ "XML:com.adobe.xmp\x00\x01\x00\xff\x00\x00", turned }), itxt },
+    };
+    for (kept) |c| {
+        const rgb = try picture.decode(std.testing.io, a, try png.extended(a, 2, 1, c[0], &.{ c[1], c[2], c[2] }));
+        try std.testing.expectEqual(@as(usize, 1), rgb.width);
+        try std.testing.expectEqual(@as(usize, 2), rgb.height);
+    }
+}

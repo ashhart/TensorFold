@@ -8,23 +8,19 @@
 const std = @import("std");
 const mtl = @import("metal4.zig");
 const w_mod = @import("weights.zig");
-
 const Buffer = mtl.Buffer;
 const BufferRef = mtl.BufferRef;
 const Tfq3Matrix = w_mod.Tfq3Matrix;
-
 extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
 extern "c" fn close(fd: c_int) c_int;
 extern "c" fn lseek(fd: c_int, offset: i64, whence: c_int) i64;
 extern "c" fn mmap(addr: ?*anyopaque, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) ?*anyopaque;
 extern "c" fn munmap(addr: *anyopaque, len: usize) c_int;
-
 const O_RDONLY: c_int = 0;
 const SEEK_END: c_int = 2;
 const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_PRIVATE: c_int = 2;
-
 pub const page_size: usize = 16384;
 pub const magic_pwv3: u32 = 0x33565750; // "PWV3"
 pub const magic_tfpn: u32 = 0x4E504654; // "TFPN"
@@ -32,7 +28,6 @@ pub const magic_tfpw: u32 = 0x57504654; // "TFPW"
 pub const format_version: u32 = 3;
 pub const tables_filename = "pw_v3_tables.bin";
 pub const tables_bytes: usize = 16384;
-
 pub const PwV3TablesFile = extern struct {
     magic: u32,
     version: u32,
@@ -51,7 +46,6 @@ pub const PwV3TablesFile = extern struct {
     c64_5: [64][4]u16,
     pad1: [16384 - 10816]u8,
 };
-
 pub const TfpnHeader = extern struct {
     magic: u32,
     version: u32,
@@ -64,7 +58,6 @@ pub const TfpnHeader = extern struct {
     total_weight_words: u64,
     pad1: u64,
 };
-
 pub const TfpnTensorMeta = extern struct {
     name: [80]u8,
     R: u32,
@@ -75,13 +68,11 @@ pub const TfpnTensorMeta = extern struct {
     word_count: u64,
     snr_db: f32,
     pad: [3]u32,
-
     pub fn nameSlice(self: *const TfpnTensorMeta) []const u8 {
         const end = std.mem.indexOfScalar(u8, &self.name, 0) orelse self.name.len;
         return self.name[0..end];
     }
 };
-
 pub const TfpwHeader = extern struct {
     magic: u32,
     version: u32,
@@ -100,7 +91,6 @@ pub const TfpwHeader = extern struct {
     reserved1: [4]u64,
     meta_tag: [32]u8,
 };
-
 pub const TfpwExpertMeta = extern struct {
     b_bits: u32,
     heat_rank: u32,
@@ -115,7 +105,6 @@ pub const TfpwExpertMeta = extern struct {
     down_snr_db: f32,
     reserved: [2]u32,
 };
-
 comptime {
     if (@sizeOf(PwV3TablesFile) != 16384) @compileError("PwV3TablesFile size mismatch");
     if (@sizeOf(TfpnHeader) != 64) @compileError("TfpnHeader size mismatch");
@@ -123,18 +112,14 @@ comptime {
     if (@sizeOf(TfpwHeader) != 144) @compileError("TfpwHeader size mismatch");
     if (@sizeOf(TfpwExpertMeta) != 64) @compileError("TfpwExpertMeta size mismatch");
 }
-
 pub fn align16K(n: usize) usize {
     return (n + page_size - 1) & ~(page_size - 1);
 }
-
 fn align16KChecked(n: usize) !usize {
     if (n > std.math.maxInt(usize) - (page_size - 1)) return error.Tfq3BadBounds;
     return align16K(n);
 }
-
 const TfpnSpans = struct { sc_off: usize, sc_len: usize, wt_off: usize, wt_len: usize };
-
 fn tfpnShardSpans(hdr: *const TfpnHeader, file_len: usize) !TfpnSpans {
     const meta_bytes = std.math.mul(usize, @as(usize, hdr.num_tensors), @sizeOf(TfpnTensorMeta)) catch return error.Tfq3BadBounds;
     const meta_off_file = std.math.cast(usize, hdr.off_meta) orelse return error.Tfq3BadBounds;
@@ -156,7 +141,6 @@ fn tfpnShardSpans(hdr: *const TfpnHeader, file_len: usize) !TfpnSpans {
     }
     return .{ .sc_off = sc_off_file, .sc_len = sc_map_len, .wt_off = wt_off_file, .wt_len = wt_map_len };
 }
-
 fn validateTensorMeta(hdr: *const TfpnHeader, m: *const TfpnTensorMeta) !void {
     if (canonicalModule(m.nameSlice()).len == 0) return error.Tfq3BadTensorMeta;
     if ((m.b_bits != 3 and m.b_bits != 4 and m.b_bits != 5) or
@@ -192,10 +176,8 @@ pub fn canonicalModule(raw: []const u8) []const u8 {
     }
     return s;
 }
-
 const MappedFile = struct {
     bytes: []u8,
-
     fn map(a: std.mem.Allocator, path: []const u8) !?MappedFile {
         const zpath = try a.dupeSentinel(u8, path, 0);
         defer a.free(zpath);
@@ -213,24 +195,20 @@ const MappedFile = struct {
         const ptr: [*]u8 = @ptrCast(raw.?);
         return .{ .bytes = ptr[0..len] };
     }
-
     fn deinit(self: MappedFile) void {
         _ = munmap(@ptrCast(self.bytes.ptr), self.bytes.len);
     }
 };
-
 const TfpnShard = struct {
     map: MappedFile,
     scales_buf: Buffer,
     weights_buf: Buffer,
     metas: []TfpnTensorMeta,
 };
-
 const Entry = struct {
     shard_idx: usize,
     meta_idx: usize,
 };
-
 pub const Found = struct {
     tfq3: Tfq3Matrix,
     shard_idx: usize,
@@ -238,7 +216,6 @@ pub const Found = struct {
     word_count: u64,
     sc_off: u32,
 };
-
 pub fn canFusePair(a: Found, b: Found) bool {
     if (a.shard_idx != b.shard_idx) return false;
     if (a.tfq3.k != b.tfq3.k or a.tfq3.bits != b.tfq3.bits) return false;
@@ -252,7 +229,6 @@ pub fn canFusePair(a: Found, b: Found) bool {
     const next_word_off = std.math.add(u64, a.word_off, a.word_count) catch return false;
     return b.word_off == next_word_off;
 }
-
 pub fn fusePair(a: Found, b: Found) Tfq3Matrix {
     return .{
         .words = a.tfq3.words,
@@ -264,7 +240,6 @@ pub fn fusePair(a: Found, b: Found) Tfq3Matrix {
         .sr_split = a.tfq3.n,
     };
 }
-
 fn validateTables(bytes: []const u8) !void {
     if (bytes.len < tables_bytes) return error.Tfq3InvalidTables;
     const magic = std.mem.readInt(u32, bytes[0..4], .little);
@@ -276,7 +251,6 @@ fn validateTables(bytes: []const u8) !void {
         if (!std.math.isFinite(s)) return error.Tfq3InvalidTables;
     }
 }
-
 fn listTffpwFiles(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
     const zdir = try a.dupeSentinel(u8, dir, 0);
     defer a.free(zdir);
@@ -292,7 +266,8 @@ fn listTffpwFiles(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
     while (std.c.readdir(dp)) |ent| {
         const name = ent.name[0..ent.namlen];
         if (std.mem.endsWith(u8, name, ".tffpw")) {
-            try out.append(a, try a.dupe(u8, name));
+            try out.ensureUnusedCapacity(a, 1);
+            out.appendAssumeCapacity(try a.dupe(u8, name));
         }
     }
     std.mem.sort([]u8, out.items, {}, struct {
@@ -595,4 +570,27 @@ test "tfpnShardSpans refuses malformed tensor metadata and non-finite tables" {
     try validateTensorMeta(&hdr, &meta);
     meta.sc_off = 2;
     try std.testing.expectError(error.Tfq3BadBounds, validateTensorMeta(&hdr, &meta));
+}
+
+fn listTffpwNamesCheck(a: std.mem.Allocator, dir: []const u8) !void {
+    const names = try listTffpwFiles(a, dir);
+    defer {
+        for (names) |name| a.free(name);
+        a.free(names);
+    }
+    try std.testing.expectEqual(@as(usize, 2), names.len);
+    try std.testing.expectEqualStrings("a.tffpw", names[0]);
+    try std.testing.expectEqualStrings("b.tffpw", names[1]);
+}
+
+test "tfq3: shard listing owns every name across OOM" {
+    if (comptime @import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "a.tffpw", "b.tffpw", "skip.bin" }) |name| {
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "x" });
+    }
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, listTffpwNamesCheck, .{dir});
 }

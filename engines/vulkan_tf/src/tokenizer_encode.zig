@@ -5,6 +5,7 @@ const SpecialToken = owner.SpecialToken;
 const Tokenizer = owner.Tokenizer;
 const nextPreToken = owner.nextPreToken;
 const bpe = @import("tokenizer_bpe.zig");
+const score = @import("tokenizer_score.zig");
 
 /// ByteLevel chunks up to this many bytes keep their byte and symbol scratch on the stack.
 pub const stack_chunk_max = 128;
@@ -17,7 +18,7 @@ pub const Methods = struct {
         var pos: usize = 0;
         var plain_start: usize = 0;
         while (pos < text.len) {
-            const matched = if (text[pos] == '<' or text[pos] == '[') self.added_index.match(text[pos..]) else null;
+            const matched = self.added_index.match(text[pos..]);
             if (matched) |sp| {
                 if (pos > plain_start) {
                     try self.encodePlain(a, text[plain_start..pos], &ids);
@@ -90,6 +91,9 @@ pub const Methods = struct {
             }
             return;
         }
+        if (syms.items.len > score.scan_max) {
+            return score.mergeByScore(a, buf.items, syms.items, &self.piece_to_id, self.scores, out);
+        }
         while (syms.items.len >= 2) {
             var best_score: f32 = -std.math.inf(f32);
             var best_idx: usize = std.math.maxInt(usize);
@@ -154,3 +158,26 @@ pub const Methods = struct {
         }
     }
 };
+
+test "added tokens match without angle or bracket prefix" {
+    const a = std.testing.allocator;
+    const json =
+        \\{"model":{"vocab":{"Z":0,"x":1},"merges":[]},"added_tokens":[
+        \\{"id":2,"content":"ZZ","special":true},
+        \\{"id":3,"content":"ZZZ","special":true},
+        \\{"id":4,"content":"<X>","special":true}]}
+    ;
+    var tok = try Tokenizer.loadFromSlice(a, json);
+    defer tok.deinit();
+    const cases = [_]struct { text: []const u8, want: []const u32 }{
+        .{ .text = "xZZx", .want = &.{ 1, 2, 1 } },
+        .{ .text = "ZZZ", .want = &.{3} },
+        .{ .text = "<X>", .want = &.{4} },
+        .{ .text = "xZ", .want = &.{ 1, 0 } },
+    };
+    for (cases) |c| {
+        const got = try tok.encode(a, c.text);
+        defer a.free(got);
+        try std.testing.expectEqualSlices(u32, c.want, got);
+    }
+}
