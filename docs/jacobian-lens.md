@@ -20,10 +20,11 @@ python3 tools/jacobian_lens_readout.py --recording rows/1234-0/0 \
 Required arguments:
 
 - `--recording BASE|N.json|RUN_DIR` selects one completed stream prefix (the path without its extension,
-  or its `.json` summary), or one run directory containing direct numeric stream summaries. Directory
-  streams are sorted numerically. Unrelated files and `.top` files are ignored. A directory with no numeric
-  summaries is refused, and an orphan numeric `.st`, `.tok`, `.pos` or `.kind` without its summary is
-  refused so incomplete streams cannot silently disappear. Search is never recursive across process
+  or its `.json` summary), or one run directory containing direct canonical numeric stream summaries (`0` or
+  a nonzero decimal without leading zeros). Directory streams are sorted numerically. Unrelated files and
+  `.top` files are ignored. A directory with no numeric summaries is refused, noncanonical numeric names
+  such as `03` are refused, and an orphan numeric `.st`, `.tok`, `.pos` or `.kind` without its exact summary
+  is refused so incomplete streams cannot silently disappear. Search is never recursive across process
   directories.
 - `--model DIR` points at a local plain HF Qwen3.5 checkpoint directory.
 - `--lens FILE` points at a local Jacobian lens safetensors file.
@@ -45,7 +46,9 @@ Exit status is 0 for success and `--help`, 2 for command syntax errors, and 1 fo
 missing NumPy or numeric failures. Preflight validates the config, lens, model tensor descriptors, every
 selected stream and the layer selection before emitting anything or projecting a row. A late I/O or numeric
 error can leave partial stdout; discard output whenever the exit status is nonzero. Stdout carries JSON Lines
-only; warnings and short errors go to stderr. Argparse abbreviations are disabled.
+only; warnings and short errors go to stderr. Argparse abbreviations are disabled. A closed stdout pipe is
+caught during write or the final flush, prints a short `BrokenPipe` error, redirects the failed stdout stream
+to avoid a shutdown flush error, and exits 1 without a traceback.
 
 ## Output schema
 
@@ -99,8 +102,9 @@ required:
 
 The recorder copies backend bytes verbatim. The supported residual interpretation is the Qwen3.5 tap
 captured after block `i` when `t == i`, before final norm (`cuda_forward.zig` `captureTap` and
-`qwen35_rows.cuh` `tf_q35_tap`). Layer indices are zero-based; the width may be `H` or merged BF16 `H + R`.
-The recorder's device ring is `[position % capacity, tap slot, channel]`, so a compatible `.st` file must
+`qwen35_rows.cuh` `tf_q35_tap`). Layer indices are zero-based; the hidden width is always `H`
+(`hidden_size`), with the kernel writing BF16 values of merged `H`, or BF16 `(H + R)` when pending, both
+`H` wide. The recorder's device ring is `[position % capacity, tap slot, channel]`, so a compatible `.st` file must
 already be linearized into committed row order. This tool does not reconstruct a ring, shift layer numbers,
 or infer residual status from width alone. Cached prefix rows are absent; the first prompt row present can
 have a nonzero position.
@@ -137,9 +141,16 @@ text config must provide positive integers `hidden_size` (`d`), `num_hidden_laye
 (`V`), and a finite positive `rms_norm_eps`. Epsilon is never guessed from lens `fit_settings`.
 
 `tie_word_embeddings` follows `qwen3_5/config.zig`: read a boolean from `text_config` then root, absent means
-false, non-booleans and root/text disagreements are refused. Quantized formats (`quantization`,
-`quantization_config`) and nontrivial logit scaling or softcap fields are refused by name with
-`UnsupportedModel`. A generic LayerNorm, bias, gain override or extra logit scale is not supported.
+false, non-booleans and root/text disagreements are refused as `BadTiedHead` with the config path in the
+diagnostic. Quantized formats (`quantization`, `quantization_config`) are refused by name with
+`UnsupportedModel`. Recognized logit scaling keys are `logit_scale`, `logits_scale`, `logit_scaling`,
+`logits_scaling` and `output_multiplier`; any present non-null value other than 1 is refused by name.
+Recognized softcap keys are `logit_softcap`, `logits_softcap`, `logit_softcapping`, `final_logit_softcap`,
+`final_logit_softcapping` and `softcap`; any present non-null value other than 0 is refused by name. Missing,
+null and trivial identity values are accepted so legitimate configs load. Unsupported output or norm bias
+tensors (`lm_head.bias`, `model.norm.bias`, their text/language_model-prefixed variants and tied embedding
+biases) are refused by name as `UnsupportedModel` in both single-file and indexed layouts rather than
+ignored. A generic LayerNorm, bias, gain override or extra logit scale is not supported.
 
 Weights come from `model.safetensors` or, when present (preferred), `model.safetensors.index.json`'s
 `weight_map` mapping keys to local shard basenames. Index JSON must be valid with no duplicate keys, every
@@ -176,8 +187,11 @@ Jacobian matrices are stored as `J[output, input]` of shape `[d, d]`. For each r
    before `exp` and dividing by the full sum. Ranking is descending logits with exact ties going to lower
    token ID, implemented as stable argsort of negative logits in original ID order.
 
-This is an offline estimate. It makes no device bit-equivalence or model quality claim; the logit lens is the
-identity-Jacobian control.
+Converted RMS epsilon must remain finite and positive in float32. Nonfinite projection values, RMS squares,
+mean reductions, denominators, normalized quotients, gains, logits or probabilities raise
+`NonFiniteReadout`; NumPy runtime warnings are suppressed and finite inputs that overflow float32 squares are
+refused instead of producing a uniform distribution. This is an offline estimate. It makes no device
+bit-equivalence or model quality claim; the logit lens is the identity-Jacobian control.
 
 ## Errors
 
@@ -193,7 +207,7 @@ actual values, with no traceback for malformed inputs. Categories include:
   `RecordingWidthMismatch`, `RecordingLayerOutOfRange`, `RecordingIdentityMismatch`, `BadRecordingSize`,
   `BadRecordingToken`, `BadRecordingPosition`, `BadRecordingKind`, `MissingRecordedLayer`,
   `MissingLensLayer`.
-- CLI and numeric: `BadTopK`, `BadLayerFilter`, `MissingNumPy`, `NonFiniteReadout`.
+- CLI and numeric: `BadTopK`, `BadLayerFilter`, `MissingNumPy`, `NonFiniteReadout`, `BrokenPipe`.
 
 Main's recorder summaries contain no recorded model identity. When selected streams lack recorded
 `model_id`/`revision`, the tool warns once on stderr that checkpoint provenance must be verified by the
@@ -202,10 +216,10 @@ caller. Recordings supplied by other tools may include those fields; mismatches 
 
 ## Memory bounds and synthetic validation
 
-Recordings are mapped read-only during output; summary, token, position and kind files are checked in chunks
-during preflight. Lens matrices are read one at a time, the unembedding is streamed in vocabulary tiles, and
-JSON is written row by row without collecting all output. The tool avoids widening an entire large
-unembedding or materializing every Jacobian.
+Recordings are mapped read-only during output. JSON summary files are read whole, while `.st`, `.tok`, `.pos`
+and `.kind` files are checked in chunks during preflight. Lens matrices are read one at a time, the
+unembedding is streamed in vocabulary tiles, and JSON is written row by row without collecting all output.
+The tool avoids widening an entire large unembedding or materializing every Jacobian.
 
 `tools/tests/test_jacobian_lens_readout.py` is a standard-library `unittest` suite that uses synthetic
 temporary fixtures only: no checked-in weights, no GPU, no model download and no engine import. It checks
@@ -254,6 +268,7 @@ receipts, checkpoint quality numbers or GPU results are claimed here.
   RMSNorm `(1 + w)` gain and BF16/F16/F32 consumed tensors are supported. Quantized weights, MLX shifted
   norms, packed heads, adapters, generic LayerNorm/bias/gain overrides and nontrivial logit scaling or
   softcaps are refused rather than approximated.
-- **Offline estimate precision.** Projection and norms are float32 and softmax/ranking uses float64 probs;
-  #6880 used float64 throughout. Results are not expected to be bit-identical to device logits, and `.top`
-  logprob rows are never compared.
+- **Offline estimate precision.** Projection and norms use float32; stable full-vocabulary softmax uses
+  float64 probabilities, while descending ranking uses the float32 logits with exact ties toward the lower
+  token ID. #6880 used float64 throughout. Results are not expected to be bit-identical to device logits, and
+  `.top` logprob rows are never compared.
