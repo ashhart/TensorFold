@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop artifact preview race on rapid selection, close, or thread switches.
+
 
 
 - Validated image embedding rows against placeholder token counts in Vulkan engine prefill.
