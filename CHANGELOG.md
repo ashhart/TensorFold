@@ -48,10 +48,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: refuse a saved chat message without text (#8890)
 
-- web: refuse a fleet address whose port is not a port (#8889)
-
-- web: accept only ASCII letters as a currency code (#8903)
-
 - main: read Slack and Discord routine grants as the connectors do (#8882)
 
 - main: apply the selected account only to the active provider (#8881)
