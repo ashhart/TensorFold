@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- host-digest: list dead-lettered jobs under Needs attention.
+
 - tools: harden comfyui installer archive extraction and verification.
 
 - tools: guard bench_trace_slo against integer overflow and bad rows.
