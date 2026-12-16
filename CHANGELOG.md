@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- codex-cli: treat a CLI killed by a signal as a failed run
+
 - tools/ci_scope: count a moved file under its old path too
 
 
