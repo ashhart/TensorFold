@@ -11,6 +11,30 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the supported depth")
+        elif char in "]}":
+            depth -= 1
+
+
 CANDIDATES = ("~/.local/bin/tool-eval-bench", "~/peers/tool-eval-bench/bin/tool-eval-bench")
 # where uv lives when a service's PATH leaves it out: its own installer, cargo, Homebrew
 UV_CANDIDATES = ("~/.local/bin/uv", "~/.cargo/bin/uv", "/opt/homebrew/bin/uv", "/usr/local/bin/uv")
@@ -96,6 +120,7 @@ class Run:
         for line in self.proc.stderr:
             line = line.strip()
             try:
+                _check_json_depth(line)
                 event = json.loads(line)
             except ValueError:
                 self.lines = [*self.lines[-40:], line]      # its own messages, kept for the error said if it fails
@@ -120,7 +145,9 @@ class Run:
         if self.proc.returncode != 0 or not self.result.exists():
             raise RuntimeError(f"tool-eval-bench stopped ({self.proc.returncode}): "
                                + (" ".join(self.lines[-3:]) or "no message")[:300])
-        return json.loads(self.result.read_text())
+        text = self.result.read_text()
+        _check_json_depth(text)
+        return json.loads(text)
 
     def close(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
