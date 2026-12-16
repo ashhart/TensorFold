@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Unbounded core stream concurrency (`--parallel 0|auto|unlimited`):** Replaces hardcoded small-stream ceilings in core CLI, auto-fit, KV pool ownership, and lane admission with dynamic memory-bounded stream scaling.
+
 - **Qwen4 Metal4 exact kernel selection & cumulative MTP budget accounting:** Keeps `TF_METAL4=1` on exact Metal 3 Qwen4 kernels by default (fixing greedy `token_sha` drift) and accounts for cumulative per-lane MTP state budgets during memory admission.
 
 - app: refuse IPv4-mapped loopback and private update hosts.
