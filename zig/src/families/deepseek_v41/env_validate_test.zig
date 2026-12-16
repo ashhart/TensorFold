@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 95, 51, 34, 51 }, counts);
+    try t.expectEqual([4]usize{ 96, 51, 34, 51 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
@@ -204,6 +204,14 @@ test "DeepSeek strict env: the split registry admits lane allocation once and de
         matches += 1;
     };
     try t.expectEqual(@as(usize, 1), matches);
+    try t.expect(!(try e.value(bool, name, null, false)));
+    try t.expect(!(try e.value(bool, name, "0", false)));
+    try t.expect(try e.value(bool, name, "1", false));
+    try check(name, "2", false);
+}
+
+test "DeepSeek strict env: sink rejection defaults off and accepts only a boolean flag" {
+    const name = "TF_DSV41_SINK_REJECTION";
     try t.expect(!(try e.value(bool, name, null, false)));
     try t.expect(!(try e.value(bool, name, "0", false)));
     try t.expect(try e.value(bool, name, "1", false));

@@ -15,6 +15,7 @@ const spec_mod = @import("spec.zig");
 const first_mask = @import("lanes_first.zig");
 pub const max_block = 16;
 pub const Options = struct {
+    sink_rejection: bool = false,
     shape: dspark.Shape,
     depth: depth.Settings = .{},
     siblings: u32 = 0, // first-position siblings (TF_DSV41_TREE - 1; 0: chains only)
@@ -360,7 +361,9 @@ pub const Lanes = struct {
             @memcpy(o.drafts, tokens[1..]);
             if (x.policy.depth.set.hybrid.enabled) st.hybrid.recordWindow(tokens.len, parents, st.mtp_n);
         }
-        if (x.spec != null) x.armSpec(windows, segs);
+        const guarded = x.opts.sink_rejection and segs.len == 1 and @import("sink_rejection.zig").eligible(windows[0], segs[0]);
+        if (guarded) segs[0].sink = @import("sink_rejection.zig").bounds(windows[0].stream);
+        if (x.spec != null and !guarded) x.armSpec(windows, segs);
         try x.target.window(segs, choices);
         for (windows) |w| {
             const st = try x.get(w.stream);
