@@ -34,8 +34,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
 
-- app: only treat a whole-word "me" after "send" as email delivery (#8830)
-
 - app: wait for IME composition in the project tag field (#8802)
 
 - app: report only the newest CLI detection result (#8801)
