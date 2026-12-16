@@ -203,19 +203,20 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const pickLocal = (p: LocalRuntimePreset) => {
     setPreset(p)
     setMode('local')
+    setApiKey('')
     setFoundModels(null)
     setError('')
     setProviderStep('configure')
-    if (p.source && DISCOVERY_SOURCES.includes(p.source as ProviderDiscoveryKind)) void detect(p.source as ProviderDiscoveryKind)
+    if (p.source && DISCOVERY_SOURCES.includes(p.source as ProviderDiscoveryKind)) void detect(p.source as ProviderDiscoveryKind, '')
   }
 
-  const detect = async (kind: ProviderDiscoveryKind) => {
+  const detect = async (kind: ProviderDiscoveryKind, key = apiKey) => {
     setBusy(true)
     setError('')
     setFoundModels(null)
     try {
       // Pass the typed address so a provider on another machine is probed, not just localhost.
-      const result = await api.discoverLocalProvider(kind, localPath.trim() || undefined, apiKey.trim() || undefined)
+      const result = await api.discoverLocalProvider(kind, localPath.trim() || undefined, key.trim() || undefined)
       if (result.found && result.models.length) setFoundModels(result.models)
       else setError(result.message || t("setup.noServer"))
     } catch (e: any) {
