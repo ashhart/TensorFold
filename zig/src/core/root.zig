@@ -16,6 +16,8 @@ pub const exl3_ngram = @import("exl3_ngram.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
+/// Opt-in host-RAM LRU of merged vision embeddings, content-keyed: see vision_embed_cache.zig.
+pub const vision_embed_cache = @import("vision_embed_cache.zig");
 pub const checkpoint_identity = @import("checkpoint_identity.zig");
 pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
 pub const artifact_resolution = @import("artifact_resolution.zig");
@@ -23,6 +25,7 @@ pub const deployment_fit = @import("deployment_fit.zig");
 pub const low_memory_plan = @import("low_memory_plan.zig");
 pub const low_memory_plan_bridge = @import("low_memory_plan_bridge.zig");
 pub const fit_request = @import("fit_request.zig");
+pub const parallel = @import("parallel.zig");
 pub const fit_domains = @import("fit_domains.zig");
 pub const fit_receipt = @import("fit_receipt.zig");
 pub const fit_contract = @import("fit_contract.zig");
@@ -68,6 +71,7 @@ pub const nvfp4_slice = @import("nvfp4_slice.zig");
 pub const registry = @import("registry.zig");
 pub const tuning = @import("tuning.zig");
 pub const tune_profile = @import("tune_profile.zig");
+pub const tune_select = @import("tune_select.zig");
 pub const tune_runner = @import("tune_runner.zig");
 pub const norms_ref = @import("norms_ref.zig");
 pub const l2_ref = @import("l2_ref.zig");
@@ -86,6 +90,8 @@ pub const sparse_index = @import("sparse_index.zig");
 pub const sparse_topology = @import("sparse_topology.zig");
 pub const nvfp4_store = @import("nvfp4_store.zig");
 pub const nvfp4_round = @import("nvfp4_round.zig");
+/// The NVFP4 W4A16 gate/up prefill contract: exact decode, packed tiles and K16 step sums on the host.
+pub const w4a16_gate_up = @import("w4a16_gate_up.zig");
 pub const index_rows = @import("index_rows.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
@@ -117,11 +123,14 @@ pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
 pub const loop_order = @import("loop_order.zig");
 pub const nanbeige43 = @import("nanbeige43.zig");
+pub const draft_metadata = @import("draft_metadata.zig");
 pub const rope_words = @import("rope_words.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
 pub const state_walk = @import("state_walk.zig");
 pub const resource_limits = @import("resource_limits");
 pub const scale_pairs = @import("scale_pairs.zig");
+pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
+pub const cuda_vmm_sleep_cuda = @import("cuda_vmm_sleep_cuda.zig");
 
 test {
     _ = rope_words;
@@ -132,6 +141,7 @@ test {
     _ = sparse_topology;
     _ = nvfp4_store;
     _ = nvfp4_round;
+    _ = w4a16_gate_up;
     _ = index_rows;
     _ = torch_pth;
     _ = wav;
@@ -195,6 +205,7 @@ test {
     _ = artifact_resolution;
     _ = deployment_fit;
     _ = low_memory_plan;
+    _ = parallel;
     _ = fit_contract;
     _ = @import("expert_strip_test.zig");
     _ = @import("workspace_manifest_test.zig");
@@ -220,6 +231,7 @@ test {
     _ = kv_pool;
     _ = kv_prompts;
     _ = state_walk;
+    _ = vision_embed_cache;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");

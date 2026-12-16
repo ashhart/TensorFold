@@ -110,6 +110,17 @@ class TestQuantV3Helpers(unittest.TestCase):
         self.assertGreater(plan["layers.0.v_proj"], plan["layers.8.gate_proj"])
         self.assertGreater(plan["layers.15.down_proj"], plan["layers.8.up_proj"])
 
+    def test_no_quantiser_tool_runs_code_from_the_checkpoint_it_reads(self) -> None:
+        """A checkpoint folder is input: its tokenizer loads from local files and never runs the folder's Python."""
+        tools = sorted(Path(__file__).resolve().parent.glob("*.py"))
+        sources = {p.name: p.read_text(encoding="utf-8") for p in tools if p.name != Path(__file__).name}
+        for name, text in sources.items():
+            self.assertNotIn("trust_remote_code=True", text, name)
+        loads = [(name, line) for name, text in sources.items() for line in text.splitlines() if "AutoTokenizer.from_pretrained(" in line]
+        self.assertGreaterEqual(len(loads), 3)
+        for name, line in loads:
+            self.assertIn("local_files_only=True", line, name)
+
 
 if __name__ == "__main__":
     unittest.main()

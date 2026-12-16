@@ -178,7 +178,7 @@ pub const PrefixCacheState = struct {
         next_tok: ?u32,
     ) !?usize {
         const live_len = self.live_tokens.items.len;
-        if (model_pos < live_len) {
+        if (live_len == 0 or model_pos < live_len) {
             self.invalidate();
             return null;
         }
@@ -516,6 +516,27 @@ test "prefix_cache_state: failed commitPrefilled invalidates stale cache state" 
 
     try testing.expectError(error.OutOfMemory, st.commitPrefilled(extra));
     try testing.expect(failing.has_induced_failure);
+    try testing.expectEqual(@as(usize, 0), st.live_tokens.items.len);
+    for (st.checkpoints) |cp| try testing.expect(!cp.valid);
+}
+
+test "prefix_cache_state: commitGenerated refuses empty or invalidated live state" {
+    var st = try PrefixCacheState.init(testing.allocator, 2, 999);
+    defer st.deinit();
+
+    const gen = [_]u32{ 100, 101, 102, 103 };
+    try testing.expectEqual(@as(?usize, null), try st.commitGenerated(3, &gen, 104));
+    try testing.expectEqual(@as(usize, 0), st.live_tokens.items.len);
+    for (st.checkpoints) |cp| try testing.expect(!cp.valid);
+
+    const fresh_plan = try st.planPrefill(gen[0..3], false);
+    try testing.expectEqual(@as(?usize, null), fresh_plan.hit_idx);
+    try testing.expectEqual(@as(u32, 0), fresh_plan.hit_len);
+
+    try st.commitPrefilled(&.{ 1, 2 });
+    st.recordCheckpoint(0, 2, 9, true);
+    st.invalidate();
+    try testing.expectEqual(@as(?usize, null), try st.commitGenerated(2, &.{ 50, 51, 52 }, 53));
     try testing.expectEqual(@as(usize, 0), st.live_tokens.items.len);
     for (st.checkpoints) |cp| try testing.expect(!cp.valid);
 }

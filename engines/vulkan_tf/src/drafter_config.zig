@@ -43,6 +43,11 @@ pub const DFlashConfig = struct {
         return self.target_layer_ids[0..self.num_target_layers];
     }
 
+    /// Embedding rows, taps and LM head inputs all take the target's width, so the drafter must share it.
+    pub fn checkTarget(self: DFlashConfig, target_hidden: usize) error{DrafterTargetMismatch}!void {
+        if (self.hidden_size != target_hidden) return error.DrafterTargetMismatch;
+    }
+
     pub fn load(a: std.mem.Allocator, drafter_dir: []const u8) !DFlashConfig {
         var cfg = DFlashConfig{};
         const path = try std.fs.path.join(a, &.{ drafter_dir, "config.json" });
@@ -84,6 +89,13 @@ pub const DFlashConfig = struct {
         }
         parseTargetLayers(root, &cfg);
         cfg.trained_block = @min(getU32(root, "trained_block_size", cfg.block_size), cfg.block_size);
+        // The tap ring takes `% window_size` and `win - 1`: a zero window divides by zero or underflows.
+        if (cfg.window_size == 0) return error.InvalidConfig;
+        // A block is the pending token and `block_size - 1` masks: a zero block underflows that count.
+        if (cfg.block_size == 0) return error.InvalidConfig;
+        // Norms divide by sqrt(mean + eps) and RoPE takes fractional powers of theta: both must be finite and positive.
+        if (!(std.math.isFinite(cfg.rms_eps) and cfg.rms_eps > 0.0)) return error.InvalidConfig;
+        if (!(std.math.isFinite(cfg.rope_theta) and cfg.rope_theta > 0.0)) return error.InvalidConfig;
         return cfg;
     }
 };
@@ -161,4 +173,79 @@ test "drafter config out-of-range numeric fields fall back instead of panicking"
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"hidden_size\":5000000000,\"target_layer_ids\":[5000000000]}" });
     const loaded = try DFlashConfig.load(a, dir);
     try std.testing.expectEqual((DFlashConfig{}).hidden_size, loaded.hidden_size);
+}
+
+test "drafter config refuses a zero ring window or block size before the drafter divides or underflows by it" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    // Each body sets one zero size that `% window_size`, `win - 1` or `block_size - 1` would trip on.
+    const bad = [_][]const u8{
+        "{\"sliding_window\":0}",
+        "{\"window_size\":0}",
+        "{\"block_size\":0}",
+        "{\"dflash_config\":{\"block_size\":0}}",
+        "{\"sliding_window\":0.5,\"block_size\":16}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expectError(error.InvalidConfig, DFlashConfig.load(a, dir));
+    }
+
+    // Positive sizes, and a null window that keeps the default, load as before.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"sliding_window\":1,\"block_size\":1}" });
+    const tiny = try DFlashConfig.load(a, dir);
+    try std.testing.expectEqual(@as(u32, 1), tiny.window_size);
+    try std.testing.expectEqual(@as(u32, 1), tiny.block_size);
+    try std.testing.expectEqual(@as(u32, 1), tiny.trained_block);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"sliding_window\":null,\"dflash_config\":{\"block_size\":16}}" });
+    const usual = try DFlashConfig.load(a, dir);
+    try std.testing.expectEqual((DFlashConfig{}).window_size, usual.window_size);
+    try std.testing.expectEqual(@as(u32, 16), usual.block_size);
+}
+
+test "drafter config refuses normalization and rotary parameters that are not finite and positive" {
+    const t = std.testing;
+    const a = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const bad = [_][]const u8{
+        "{\"rms_norm_eps\":0}",
+        "{\"rms_norm_eps\":-1}",
+        "{\"rms_norm_eps\":1e100}",
+        "{\"rope_theta\":0}",
+        "{\"rope_theta\":-1}",
+        "{\"rope_parameters\":{\"rope_theta\":-1}}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try t.expectError(error.InvalidConfig, DFlashConfig.load(a, dir));
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{}" });
+    const defaults = try DFlashConfig.load(a, dir);
+    try t.expectEqual((DFlashConfig{}).rms_eps, defaults.rms_eps);
+    try t.expectEqual((DFlashConfig{}).rope_theta, defaults.rope_theta);
+    const good = "{\"rms_norm_eps\":0.0001,\"rope_parameters\":{\"rope_theta\":10000}}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = good });
+    const cfg = try DFlashConfig.load(a, dir);
+    try t.expectEqual(@as(f32, 0.0001), cfg.rms_eps);
+    try t.expectEqual(@as(f64, 10000.0), cfg.rope_theta);
+}
+
+test "drafter config refuses a target whose hidden width is not the drafter's" {
+    const cfg = DFlashConfig{};
+    try std.testing.expectError(error.DrafterTargetMismatch, cfg.checkTarget(4096));
+    try std.testing.expectError(error.DrafterTargetMismatch, cfg.checkTarget(6144));
+    try std.testing.expectError(error.DrafterTargetMismatch, cfg.checkTarget(@as(usize, cfg.hidden_size) << 32));
+    try cfg.checkTarget(5120);
+    const small = DFlashConfig{ .hidden_size = 2048 };
+    try small.checkTarget(2048);
+    try std.testing.expectError(error.DrafterTargetMismatch, small.checkTarget(5120));
 }

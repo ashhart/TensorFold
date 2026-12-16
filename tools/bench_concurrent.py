@@ -30,10 +30,15 @@ Standard library only.
 
 import argparse
 import json
+import math
+import os
+from pathlib import Path
 import statistics
 import sys
+import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 from bench_evidence import token_equal
@@ -49,6 +54,115 @@ if sys.version_info < (3, 11):
              "TensorFold's tools use PEP 604 unions. Try: python3.12 tools/bench_concurrent.py ...")
 
 MIN_PIECES = 4           # text pieces a reply needs before its span is timed
+_MAX_JSON_DEPTH = 128
+
+
+def _valid_http_base(url: str, *, allow_bare: bool = False) -> str:
+    if type(url) is not str or not url.strip() or any(ord(c) < 32 or ord(c) == 127 for c in url):
+        raise ValueError("base URL must be an http:// or https:// URL without control characters")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        _ = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("base URL is malformed or has an invalid port") from exc
+    if parsed.query or parsed.fragment:
+        raise ValueError("base URL must not include a query or fragment")
+    if parsed.scheme:
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("base URL must use http:// or https:// with a host")
+    elif not allow_bare or "://" in url:
+        raise ValueError("base URL must use http:// or https:// with a host")
+    return url.rstrip("/")
+
+
+def _finite_number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        out = float(value)
+    except OverflowError:
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _safe_div(num, den) -> float | None:
+    try:
+        out = num / den
+    except (OverflowError, ZeroDivisionError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _check_json_depth(text: str, limit: int = _MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > limit:
+                raise ValueError("JSON nesting exceeds depth limit")
+        elif ch in "]}":
+            if depth > 0:
+                depth -= 1
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON number: {token}")
+    return value
+
+
+def _unique_pairs(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key: {key}")
+        out[key] = value
+    return out
+
+
+def _loads_json(text: str):
+    _check_json_depth(text)
+    return json.loads(
+        text,
+        parse_constant=_reject_constant,
+        parse_float=_finite_float,
+        object_pairs_hook=_unique_pairs,
+    )
+
+
+def _write_json_atomic(path: str | Path, document: dict) -> None:
+    payload = json.dumps(document, indent=1, allow_nan=False) + "\n"
+    target = Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.resolve().parent, prefix=".bench-concurrent-", delete=False
+        ) as handle:
+            temporary = handle.name
+            handle.write(payload)
+        os.replace(temporary, target)
+        temporary = None
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
 
 PROMPTS = [
     {"name": "code", "kind": "completion",
@@ -79,6 +193,7 @@ def failed_run(item: dict, seed: int | None, error: str) -> dict:
 
 def _stream(base: str, model: str, item: dict, tokens: int, temperature: float, seed: int | None, draft: bool,
             gate: threading.Barrier | None, api_key: str | None = None, cancel: threading.Event | None = None) -> dict:
+    base = _valid_http_base(base)
     body = {"model": model, "max_tokens": tokens, "temperature": temperature, "stream": True,
             "stream_options": {"include_usage": True}, "ignore_eos": True}
     if seed is not None:
@@ -160,27 +275,66 @@ def together(base: str, model: str, specs: list[tuple[dict, int | None]], tokens
     return out
 
 
+def _measured_run(run: dict) -> bool:
+    if not isinstance(run, dict):
+        return False
+    tps = _finite_number(run.get("decode_tps"))
+    first = _finite_number(run.get("first"))
+    last = _finite_number(run.get("last"))
+    tokens = run.get("tokens")
+    return (
+        tps is not None and first is not None and last is not None and last >= first
+        and type(tokens) is int and tokens >= 1 and _finite_number(tokens) is not None
+    )
+
+
 def aggregates(runs: list[dict]) -> dict:
-    done = [r for r in runs if r["decode_tps"] is not None]
-    out: dict = {"failed": sum(1 for r in runs if r.get("error")), "unmeasured": sum(1 for r in runs if r.get("unmeasured")),
+    done = [r for r in runs if _measured_run(r)]
+    out: dict = {"failed": sum(1 for r in runs if isinstance(r, dict) and r.get("error")),
+                 "unmeasured": sum(1 for r in runs if isinstance(r, dict) and r.get("unmeasured")),
                  "aggregate_tps": 0.0, "steady_overlap_s": None, "measured_decode_requests": len(done),
                  **bench_timing.workload(runs)}
     if not done:
         return out
-    first = min(r["first"] for r in done)
-    last = max(r["last"] for r in done)
-    if last > first:
-        out["aggregate_tps"] = sum(r["tokens"] - 1 for r in done) / (last - first)
+    first = min(float(r["first"]) for r in done)
+    last = max(float(r["last"]) for r in done)
+    span = last - first
+    if math.isfinite(span) and span > 0:
+        rate = _safe_div(sum(r["tokens"] - 1 for r in done), span)
+        if rate is not None:
+            out["aggregate_tps"] = rate
     if len(done) < 2 or len(done) != len(runs) or not out["timing_valid"]:
         return out
-    lo, hi = max(r["first"] for r in done), min(r["last"] for r in done)
-    if hi > lo:
+    lo, hi = max(float(r["first"]) for r in done), min(float(r["last"]) for r in done)
+    overlap = hi - lo
+    if math.isfinite(overlap) and overlap > 0:
         share = 0.0
         for r in done:
-            chars = sum(c for _, c in r["pieces"]) or 1
-            share += r["tokens"] * sum(c for t, c in r["pieces"] if lo <= t <= hi) / chars
-        out["steady_tps"] = share / (hi - lo)
-        out["steady_overlap_s"] = hi - lo
+            pieces = r.get("pieces")
+            if not isinstance(pieces, list):
+                return out
+            chars = 0
+            in_window = 0
+            for pair in pieces:
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    return out
+                t_val = _finite_number(pair[0])
+                c_val = pair[1]
+                if t_val is None or type(c_val) is not int or c_val < 0:
+                    return out
+                chars += c_val
+                if lo <= t_val <= hi:
+                    in_window += c_val
+            part = _safe_div(r["tokens"] * in_window, chars or 1)
+            if part is None:
+                return out
+            share += part
+            if not math.isfinite(share):
+                return out
+        steady = _safe_div(share, overlap)
+        if steady is not None:
+            out["steady_tps"] = steady
+            out["steady_overlap_s"] = overlap
     return out
 
 
@@ -193,7 +347,15 @@ POOLED = ("aggregate_prompt_ttft_tps", "aggregate_prefill_tps", "itl_mean_ms", "
 
 def overlapped(runs: list[dict]) -> bool | None:
     """True when two streams decoded at once (one's first token before another's last); None under two streams."""
-    spans = sorted((r["first"], r["last"]) for r in runs if r.get("first") is not None and r.get("last") is not None)
+    spans = []
+    for r in runs:
+        if not isinstance(r, dict):
+            continue
+        first = _finite_number(r.get("first"))
+        last = _finite_number(r.get("last"))
+        if first is not None and last is not None and first <= last:
+            spans.append((first, last))
+    spans.sort()
     return any(b[0] < a[1] for a, b in zip(spans, spans[1:])) if len(spans) > 1 else None
 
 
@@ -219,23 +381,27 @@ def serial_evidence(alone: dict) -> dict:
 
 def median(values) -> float | None:
     """The median of the values that are not None, rounded to 3 places; None when there are none."""
-    got = [v for v in values if v is not None]
-    return round(statistics.median(got), 3) if got else None
+    got = [num for v in values if (num := _finite_number(v)) is not None]
+    if not got:
+        return None
+    mid = statistics.median(got)
+    return round(mid, 3) if math.isfinite(mid) else None
 
 
 def distinct(path: str) -> list[dict]:
     """``--prompts``' file: a JSON list of {"name", "kind", "prompt"} items with unique names."""
     with open(path, encoding="utf-8") as f:
-        items = json.load(f)
+        items = _loads_json(f.read())
     ok = isinstance(items, list) and len(items) > 0 and all(
-        isinstance(x, dict) and isinstance(x.get("name"), str) and x.get("kind") in ("chat", "completion")
-        and isinstance(x.get("prompt"), str) and len(x["prompt"]) > 0 for x in items)
+        isinstance(x, dict) and isinstance(x.get("name"), str) and x["name"].strip()
+        and x.get("kind") in ("chat", "completion")
+        and isinstance(x.get("prompt"), str) and x["prompt"].strip() for x in items)
     if not ok or len({x["name"] for x in items}) != len(items):
         raise ValueError("--prompts: expected a JSON list of {name, kind, prompt} items with unique names")
     return [{"name": x["name"], "kind": x["kind"], "prompt": x["prompt"]} for x in items]
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser()
     p.add_argument("base")
     p.add_argument("model")
@@ -256,7 +422,13 @@ def main() -> None:
     p.add_argument("--output")
     p.add_argument("--compare-receipt", metavar="FILE", help="flag rows whose thinking label differs from this receipt")
     p.add_argument("--api-key-env", metavar="NAME", help="read the bearer API key from this environment variable")
-    args = p.parse_args()
+    args = p.parse_args(argv)
+    try:
+        args.base = _valid_http_base(args.base, allow_bare=True)
+    except ValueError as exc:
+        p.error(str(exc))
+    if not args.model.strip() or any(ord(c) < 32 or ord(c) == 127 for c in args.model):
+        p.error("model must be a non-empty string without control characters")
     if args.tokens < 1:
         p.error("--tokens must be greater than 0")
     if args.reps < 1:
@@ -399,11 +571,10 @@ def main() -> None:
                 if item is None:
                     cell["thinking_modes"] = sorted({mode for rep in reps for mode in rep.get("thinking_modes", [])})
                 cell = bench_thinking.comparison(cell, previous)
-                print(json.dumps(redact({"label": args.label, **cell}, api_key)), flush=True)
+                print(json.dumps(redact({"label": args.label, **cell}, api_key), allow_nan=False), flush=True)
                 report["cells"].append({**cell, "reps": reps})
     if args.output:
-        with open(args.output, "w") as f:
-            json.dump(redact(report, api_key), f, indent=1)
+        _write_json_atomic(args.output, redact(report, api_key))
 
 
 if __name__ == "__main__":

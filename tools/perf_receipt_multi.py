@@ -29,8 +29,8 @@ def _run_concurrent_round(url, model, prompts, draft, api_key, concurrency):
             pid = futs[fut]
             results[pid] = fut.result()["prompts"][pid]
     elapsed = max(time.perf_counter() - t0, 1e-9)
-    total_toks = sum(r.get("tokens", 0) for r in results.values())
-    total_prompt = sum(r.get("prompt_tokens", 0) for r in results.values())
+    total_toks = sum(r.get("tokens") or 0 for r in results.values())
+    total_prompt = sum(r.get("prompt_tokens") or 0 for r in results.values())
     ttfts = [r["ttft_s"] for r in results.values() if r.get("ttft_s") is not None]
     return {
         "prompts": results,
@@ -47,10 +47,12 @@ def record_rank_group(args):
         raise ValueError("--arm must be 'base' or 'head'")
     if args.workload not in WORKLOADS:
         raise ValueError(f"--workload must be one of {WORKLOADS}")
-    if args.world_size < 1:
+    if type(args.world_size) is not int or args.world_size < 1:
         raise ValueError("--world-size must be >= 1")
-    if args.concurrency < 1:
+    if type(args.concurrency) is not int or args.concurrency < 1:
         raise ValueError("--concurrency must be >= 1")
+    if type(args.rounds) is not int or args.rounds < 1:
+        raise ValueError("--rounds must be >= 1")
     _validate_sha(args.base_sha, "base_sha")
     _validate_sha(args.head_sha, "head_sha")
     for label, text in (("claim", args.claim), ("chip", args.chip), ("checkpoint_id", args.checkpoint_id), ("topology", args.topology)):
@@ -118,11 +120,16 @@ def assemble_rank_groups(records, pairs=1):
     if not records:
         raise ValueError("at least one base and one head rank-group record is required")
     for rec in records:
+        if not isinstance(rec, dict):
+            raise ValueError("rank-group record must be a JSON object")
         chk = dict(rec)
         claimed = chk.pop("record_sha256", "")
         if pr.sha256_bytes(pr.canonical_json(chk)) != claimed:
             raise ValueError(f"rank-group record_sha256 mismatch for group {rec.get('rank_group')}")
     ref = records[0]
+    ref_wl = ref.get("workload")
+    if not isinstance(ref_wl, dict):
+        raise ValueError("rank-group record missing workload object")
     by_group = {}
     for rec in records:
         for key in ("pack_id", "pack_sha256", "world_size", "topology", "checkpoint_id", "chip"):
@@ -130,10 +137,16 @@ def assemble_rank_groups(records, pairs=1):
                 raise ValueError(f"mismatched {key} across rank-group records: {rec.get(key)!r} != {ref.get(key)!r}")
         if rec.get("git") != ref.get("git"):
             raise ValueError("mismatched git base_sha/head_sha across rank-group records")
-        if rec.get("workload", {}).get("profile") != ref.get("workload", {}).get("profile"):
-            raise ValueError("mismatched workload profile across rank-group records")
-        if rec.get("workload", {}).get("concurrency") != ref.get("workload", {}).get("concurrency"):
-            raise ValueError("mismatched concurrency across rank-group records")
+        rec_wl = rec.get("workload")
+        if not isinstance(rec_wl, dict):
+            raise ValueError("rank-group record missing workload object")
+        for wkey in ("profile", "concurrency", "cold_cache", "draft"):
+            if rec_wl.get(wkey) != ref_wl.get(wkey):
+                raise ValueError(f"mismatched workload {wkey} across rank-group records")
+        if not isinstance(rec.get("prompts"), dict) or not rec["prompts"]:
+            raise ValueError("rank-group record missing prompts")
+        if not isinstance(rec.get("rounds"), list) or not rec["rounds"]:
+            raise ValueError("rank-group record missing rounds")
         key = (rec["rank_group"], rec["arm"])
         if key in by_group:
             raise ValueError(f"duplicate rank-group arm record: {key}")
@@ -144,15 +157,24 @@ def assemble_rank_groups(records, pairs=1):
             raise ValueError(f"incomplete base/head pair for rank group {g!r}")
     base_rec = by_group[(groups[0], "base")]
     head_rec = by_group[(groups[0], "head")]
+    expected_prompts = set(base_rec["prompts"])
+    for g in groups:
+        for arm in ("base", "head"):
+            if set(by_group[(g, arm)]["prompts"]) != expected_prompts:
+                raise ValueError(f"mismatched prompt set for rank group {g!r} arm {arm!r}")
     prompt_pairs = {}
     for pid, bdata in sorted(base_rec["prompts"].items()):
         hdata = head_rec["prompts"].get(pid)
-        if not hdata:
-            raise ValueError(f"missing head prompt {pid}")
+        if not isinstance(bdata, dict) or not isinstance(hdata, dict):
+            raise ValueError(f"missing or malformed prompt entry {pid}")
         for g in groups[1:]:
-            if by_group[(g, "base")]["prompts"][pid].get("token_sha256") != bdata.get("token_sha256"):
+            gb = by_group[(g, "base")]["prompts"][pid]
+            gh = by_group[(g, "head")]["prompts"][pid]
+            if not isinstance(gb, dict) or not isinstance(gh, dict):
+                raise ValueError(f"malformed cross-group prompt entry {pid}")
+            if bool(gb.get("skipped")) != bool(bdata.get("skipped")) or gb.get("token_sha256") != bdata.get("token_sha256"):
                 raise ValueError(f"cross-group base token_sha256 divergence on {pid}")
-            if by_group[(g, "head")]["prompts"][pid].get("token_sha256") != hdata.get("token_sha256"):
+            if bool(gh.get("skipped")) != bool(hdata.get("skipped")) or gh.get("token_sha256") != hdata.get("token_sha256"):
                 raise ValueError(f"cross-group head token_sha256 divergence on {pid}")
         if bdata.get("skipped") or hdata.get("skipped"):
             if not (bdata.get("skipped") and hdata.get("skipped")):
@@ -238,27 +260,39 @@ def verify_assembled(receipt, pack_path=pr.DEFAULT_PACK, expect_base=None, expec
     base_errors, _ = pr.verify_receipt(receipt, pack_path=pack_path, expect_base=expect_base, expect_head=expect_head,
                                        min_gain_pct=min_gain_pct, require_speedup=not allow_no_speedup)
     errors = list(base_errors)
-    env = receipt.get("environment", {})
+    env = receipt.get("environment") if isinstance(receipt, dict) else None
+    if not isinstance(env, dict):
+        errors.append("missing or invalid environment object")
+        env = {}
     ws = env.get("world_size")
     groups = env.get("rank_groups")
-    if not isinstance(ws, int) or ws < 1:
+    if type(ws) is not int or ws < 1:
         errors.append("missing or invalid environment.world_size")
-    if not isinstance(groups, list) or not groups:
-        errors.append("missing environment.rank_groups")
-    if expect_world_size is not None and ws != expect_world_size:
+    if (not isinstance(groups, list) or not groups or any(not isinstance(g, str) or not g for g in groups)
+            or len(set(groups)) != len(groups)):
+        errors.append("missing or invalid environment.rank_groups")
+    if expect_world_size is not None and (type(ws) is not int or ws != expect_world_size):
         errors.append(f"world_size mismatch: got {ws}, expected {expect_world_size}")
-    wl = receipt.get("workload", {})
+    wl = receipt.get("workload") if isinstance(receipt, dict) else None
+    if not isinstance(wl, dict):
+        errors.append("missing or invalid workload object")
+        wl = {}
     prof = wl.get("profile")
     if prof not in WORKLOADS:
         errors.append(f"invalid workload.profile: {prof!r}")
     if expect_workload is not None and prof != expect_workload:
         errors.append(f"workload.profile mismatch: got {prof!r}, expected {expect_workload!r}")
-    digests = receipt.get("rank_group_digests", {})
-    if isinstance(groups, list):
+    digests = receipt.get("rank_group_digests") if isinstance(receipt, dict) else None
+    if not isinstance(digests, dict):
+        errors.append("missing or invalid rank_group_digests object")
+    elif isinstance(groups, list):
         for g in groups:
+            if not isinstance(g, str) or not g:
+                continue
             for arm in ("base", "head"):
-                if f"{g}:{arm}" not in digests:
-                    errors.append(f"missing rank_group_digests entry for {g}:{arm}")
+                val = digests.get(f"{g}:{arm}")
+                if not isinstance(val, str) or len(val) != 64 or any(c not in "0123456789abcdef" for c in val):
+                    errors.append(f"missing or invalid rank_group_digests entry for {g}:{arm}")
     return errors
 
 

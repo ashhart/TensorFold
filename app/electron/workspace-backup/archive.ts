@@ -142,6 +142,8 @@ export function buildBackupArchive(snapshot: BackupSnapshot, input: WorkspaceBac
   if (data.conversations.length || data.projects.length) warnings.push('Restored project folders must be selected again; saved history never grants filesystem access.')
   if (data.bots.length) warnings.push('Restored bots are paused and keep their validated confinement target; review their model, permissions and target before running.')
   const clean = sanitize(data as unknown as BackupJson, omitted) as unknown as WorkspaceBackupData
+  // Ahead of the per-attachment warnings, so the 100-warning cap can never drop the credential notice.
+  if (omitted.fields || omitted.values) warnings.push(`Excluded ${omitted.fields} credential/action fields and redacted ${omitted.values} detected credential values.`)
   clean.conversations = clean.conversations.map(portableConversation)
   clean.bots = clean.bots.map(value => portableBot(value))
   validateData(clean)
@@ -151,8 +153,12 @@ export function buildBackupArchive(snapshot: BackupSnapshot, input: WorkspaceBac
   const blobs: BackupArchive['blobs'] = [], used = new Set<string>()
   let total = 0
   for (const attachment of clean.attachments) {
+    const needed = attachment.mediaType.startsWith('image/') ? 'originalBlobId' : 'parsedBlobId'
+    const hasContent = [attachment.originalBlobId, attachment.parsedBlobId].some((id) => !!id && snapshot.blobs.has(id))
     for (const key of ['originalBlobId', 'parsedBlobId'] as const) {
       const id = attachment[key], bytes = id ? snapshot.blobs.get(id) : undefined
+      // An image keeps no parsed copy and a document no original; warn only for a lost or a needed half.
+      if (!id && key !== needed && hasContent) continue
       if (!id || !bytes) { attachment[key] = null; warnings.push(`Attachment ${attachment.name} has no managed ${key === 'originalBlobId' ? 'original' : 'parsed content'}; it must be selected or processed again.`); continue }
       if (used.has(id)) continue
       if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_BLOB_BYTES || backupDigest(bytes) !== id) fail()
@@ -161,7 +167,6 @@ export function buildBackupArchive(snapshot: BackupSnapshot, input: WorkspaceBac
       used.add(id); blobs.push({ id, base64: Buffer.from(bytes).toString('base64') })
     }
   }
-  if (omitted.fields || omitted.values) warnings.push(`Excluded ${omitted.fields} credential/action fields and redacted ${omitted.values} detected credential values.`)
   return { schema: 'tensorfold.workspace-backup/1', createdAt: now, selection, data: clean, blobs, warnings: [...new Set(warnings)].slice(0, 100) }
 }
 

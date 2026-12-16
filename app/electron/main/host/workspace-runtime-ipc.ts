@@ -461,6 +461,8 @@ handle('tickets:generate', async (_e, { projectId, idea, opts }: { projectId: st
   }
   const json = parseJsonLoose(out)
   if (!json?.epic) throw new Error('The model did not return parseable tickets.')
+  // The project can be archived while the model answers, and tickets only belong to an active project.
+  assertTicketRelations(store, projectId, null)
   const created: Ticket[] = []
   const epic = mkTicket(projectId, { title: json.epic.title, body: json.epic.body || '', type: 'epic', status: 'todo', tags: json.epic.tags || [] })
   store.tickets.unshift(epic); created.push(epic)

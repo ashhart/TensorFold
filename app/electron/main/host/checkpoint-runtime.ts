@@ -358,11 +358,14 @@ export function createCheckpointService(deps: CheckpointServiceDeps) {
       let fileWarning: string | undefined
       if (target.kind !== 'chat') {
         const r = recorded.fileRef ? await resolveRunner(target) : null
-        if (recorded.fileRef && r && await isGitRepository(r.runner, r.cwd)) {
-          const res = await restoreCheckpoint(r.runner, r.cwd, recorded.fileRef, agentOwnedPathsFromTurn(target.timeline, turn))
-          if (!res.ok) return { ok: false, turn, error: res.error }
-          preservedPaths = res.preservedPaths
-        } else {
+        const res = recorded.fileRef && r && await isGitRepository(r.runner, r.cwd)
+          ? await restoreCheckpoint(r.runner, r.cwd, recorded.fileRef, agentOwnedPathsFromTurn(target.timeline, turn))
+          : null
+        // A ref that is gone (undoLast deletes it) is an unavailable checkpoint; no file was touched yet
+        const refMissing = !!res && !res.ok && !!res.error?.startsWith('checkpoint ref not found:')
+        if (res && !res.ok && !refMissing) return { ok: false, turn, error: res.error }
+        if (res?.ok) preservedPaths = res.preservedPaths
+        else {
           fileWarning = recorded.fileRef
             ? 'The file checkpoint is unavailable, so only the conversation was reverted.'
             : 'No file checkpoint was captured for this turn, so only the conversation was reverted.'

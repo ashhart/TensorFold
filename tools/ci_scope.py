@@ -132,8 +132,8 @@ def changed_paths(root, base=None, include_untracked=False):
         return []
     mb = subprocess.run(["git", "-C", str(root), "merge-base", "--", ref, "HEAD"],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout.decode().strip()
-    diff = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "-z", "--no-ext-diff", mb, "--"],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+    diff = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "--no-renames", "-z", "--no-ext-diff",
+                           mb, "--"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
     paths = [p.decode("utf-8", "surrogateescape") for p in diff.split(b"\0") if p]
     if include_untracked:
         extra = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--others", "--exclude-standard"],

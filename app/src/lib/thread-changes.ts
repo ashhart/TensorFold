@@ -19,11 +19,16 @@ export interface ChangeTurn {
   files: ChangedFile[]
 }
 
+// A drive-letter or UNC path: its backslashes are separators, unlike a POSIX filename's.
+const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/
+
 // Repo-relative form of a tool path, so it lines up with `git status` paths.
 export function relativeToCwd(path: string, cwd: string): string {
-  const clean = path.replace(/^\.\//, '')
+  const windows = WINDOWS_PATH.test(cwd) || WINDOWS_PATH.test(path)
+  const slashed = (value: string) => windows ? value.replace(/\\/g, '/') : value
+  const clean = slashed(path).replace(/^\.\//, '')
   if (!cwd) return clean
-  const root = cwd.replace(/\/+$/, '') + '/'
+  const root = slashed(cwd).replace(/\/+$/, '') + '/'
   return clean.startsWith(root) ? clean.slice(root.length) : clean
 }
 
@@ -47,6 +52,33 @@ function findGitFile(byPath: Map<string, GitFileChange>, rel: string): GitFileCh
 
 interface Touch { turn: number; diff: DiffLine[] | null }
 
+// A section title is a changed path, or `old -> new` for a move; either path may itself contain ` -> `.
+function sectionPath(title: string, changed: Set<string>): string | null {
+  let path: string | null = changed.has(title) ? title : null
+  for (let at = title.indexOf(' -> '); at >= 0; at = title.indexOf(' -> ', at + 1)) {
+    if (!changed.has(title.slice(0, at)) || !changed.has(title.slice(at + 4))) continue
+    if (path !== null) return null
+    path = title.slice(at + 4)
+  }
+  return path
+}
+
+// Split a patch diff at its `*** title` hunks per final path; null when a title is unresolved or repeated.
+function patchSections(diff: DiffLine[] | undefined, changed: Set<string>): Map<string, DiffLine[]> | null {
+  const sections = new Map<string, DiffLine[]>()
+  let current: DiffLine[] | null = null
+  for (const line of diff ?? []) {
+    const marker = line.type === 'hunk' ? /^\*\*\* (.+)$/.exec(line.text) : null
+    if (marker) {
+      const path = sectionPath(marker[1], changed)
+      if (path === null || sections.has(path)) return null
+      current = [line]
+      sections.set(path, current)
+    } else if (current && !(line.type === 'hunk' && line.text === '')) current.push(line)
+  }
+  return sections.size ? sections : null
+}
+
 export function threadChangeTurns(thread: Pick<Thread, 'timeline'>, git: GitStatus | null, cwd: string): ChangeTurn[] {
   const prompts: string[] = []
   const touched = new Map<string, Touch>()
@@ -56,10 +88,13 @@ export function threadChangeTurns(thread: Pick<Thread, 'timeline'>, git: GitStat
     if (item.kind !== 'tool' || (item.state && item.state !== 'ok')) continue
     const at = Math.max(1, turn)
     const paths = new Set<string>(item.changedPaths ?? [])
-    if (item.path && (item.diff?.length || item.tool === 'edit_file' || item.tool === 'write_file')) paths.add(item.path)
+    // With changedPaths, `***` diff sections name the files; the item path may be a label (`workspace`).
+    const sections = paths.size ? patchSections(item.diff, paths) : null
+    if (!sections && item.path && (item.diff?.length || item.tool === 'edit_file' || item.tool === 'write_file')) paths.add(item.path)
     for (const path of paths) {
       const rel = relativeToCwd(path, cwd)
-      const diff = path === item.path && item.diff?.length ? item.diff : touched.get(rel)?.diff ?? null
+      const own = sections ? sections.get(path) : path === item.path && item.diff?.length ? item.diff : undefined
+      const diff = own ?? touched.get(rel)?.diff ?? null
       touched.delete(rel)
       touched.set(rel, { turn: at, diff })
     }

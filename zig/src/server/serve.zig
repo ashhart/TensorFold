@@ -109,6 +109,7 @@ pub const Setup = struct {
     switch_identity: ?@import("model_switch_text.zig").Identity = null,
     /// A host test's stand-in allocator for the idle manager; null allocates one.
     idle_stub_make: ?@import("idle_unload.zig").StubMake = null,
+    allow_open_network_fixture: bool = false,
 };
 /// `halt` (optional) ends the rounds at a boundary at the drain's deadline, so `close` never meets a running round.
 pub const EngineStop = struct {
@@ -163,7 +164,18 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         std.debug.print("tensorfold: {s}\n", .{why});
         return 2;
     }
-    if (!store.enabled() and !auth.loopback(args.host)) log.line("warning: non-loopback server has no API key; requests are open", .{});
+    const local_sock = s.listener != null or args.listen_fd != null or args.unix_socket != null;
+    const resolved_ip = if (local_sock) null else resolve(io, args.host, args.port);
+    const auth_decision = auth.loopback_policy.evaluateValidated(.{ .host = args.host, .port = args.port, .key_store_enabled = store.enabled(), .require_api_key = args.require_api_key, .local_socket = local_sock, .resolved_ip = resolved_ip });
+    if (auth_decision == .refuse) {
+        if (s.allow_open_network_fixture and auth_decision.refuse == .non_loopback_requires_key) {
+            log.line("warning: non-loopback server has no API key; requests are open", .{});
+        } else {
+            const msg = auth.loopback_policy.formatRefusal(a, args.host, auth_decision.refuse) catch "non-loopback server requires an API key";
+            std.debug.print("tensorfold: {s}\n", .{msg});
+            return 2;
+        }
+    }
     var ids: std.ArrayList([]const u8) = .empty;
     for ([_][]const []const u8{ &.{s.served}, args.alias }) |group| for (group) |raw| {
         const id = std.mem.trim(u8, raw, " \t\r\n");
@@ -349,6 +361,9 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     } else {
         log.line("serving {s} at http://{s}:{d}/v1 (sampling: {s}{s}; drafts: {f}; context: {s}; loaded in {d:.1}s)", .{ s.served, args.host, port, sampling, instruct, drafts, context, loaded });
     }
+    if (auth_decision == .allow) {
+        if (auth.loopback_policy.formatBannerLine(a, args.host, port, local_sock, auth_decision.allow)) |banner| log.line("{s}", .{banner}) else |_| {}
+    }
     log.line("{f}", .{@import("request_limits.zig").Limits.of(srv.info, srv.config.default_max_tokens)}); // /v1/models
     const reserved = args.thinking_reserve > 0 and srv.info.capability(.answer_limit);
     if (args.thinking_reserve > 0 and !srv.info.capability(.answer_limit)) log.line("--thinking-reserve is not applied: this engine cannot limit the answer apart from the reasoning", .{});
@@ -464,9 +479,10 @@ fn seconds(raw: ?[]const u8, default: f64) ?f64 {
 }
 /// ``--host`` as an address: an IP literal, else a name the resolver knows (localhost first).
 fn resolve(io: std.Io, host: []const u8, port: u16) ?std.Io.net.IpAddress {
-    if (std.Io.net.IpAddress.parse(host, port)) |ip| return ip else |_| {}
-    if (std.ascii.eqlIgnoreCase(host, "localhost")) return .{ .ip4 = .loopback(port) };
-    return std.Io.net.IpAddress.resolve(io, host, port) catch null;
+    const clean = auth.loopback_policy.unwrapBracketedHost(host);
+    if (std.Io.net.IpAddress.parse(clean, port)) |ip| return ip else |_| {}
+    if (std.ascii.eqlIgnoreCase(clean, "localhost")) return .{ .ip4 = .loopback(port) };
+    return std.Io.net.IpAddress.resolve(io, clean, port) catch null;
 }
 /// The serving line's thinking-off defaults when they differ from the sampling defaults: ``; thinking off: ...``.
 fn shownInstruct(a: Allocator, instruct: ?json.Value) []const u8 {

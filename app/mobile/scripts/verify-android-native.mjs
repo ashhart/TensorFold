@@ -13,8 +13,16 @@ if (url.protocol !== 'https:' || !/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])
 await promisify(mkdir)(path.join(root, '.expo/native-smoke'), { recursive: true })
 const log = createWriteStream(path.join(root, '.expo/native-smoke/android-native.log'))
 const child = spawn(path.join(root, 'android/gradlew'), ['--project-dir', 'android', ':tensorfold-pinned-network:connectedDebugAndroidTest', '-PreactNativeArchitectures=arm64-v8a', `-Pandroid.testInstrumentationRunnerArguments.pairingLink=${connection.pairingLink}`, '--console=plain', '--max-workers=4'], { cwd: root, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
-for (const output of [child.stdout, child.stderr]) output.on('data', chunk => log.write(String(chunk).replaceAll(connection.pairingLink, '[disposable pairing link]').replaceAll(credential, '[disposable credential]')))
-const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve) })
+const redact = text => text.replaceAll(connection.pairingLink, '[disposable pairing link]').replaceAll(credential, '[disposable credential]')
+// Redact whole lines: a link split across two output chunks would otherwise reach the log.
+for (const output of [child.stdout, child.stderr]) {
+  let rest = ''
+  output.setEncoding('utf8')
+  output.on('data', chunk => { const lines = (rest + chunk).split('\n'); rest = lines.pop(); for (const line of lines) log.write(redact(line) + '\n') })
+  output.on('end', () => { if (rest) log.write(redact(rest)) })
+}
+// 'close' follows the end of both output streams, so the last lines reach the log before it is closed.
+const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
 log.end()
 if (code !== 0) throw new Error('Android native transport checks failed; see .expo/native-smoke/android-native.log.')
 console.log('Android emulator native certificate and paired private bridge checks passed.')

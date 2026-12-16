@@ -81,6 +81,72 @@ class Definitions(unittest.TestCase):
         self.assertIsNone(metrics.pooled([a, {**b, "cache_state": "reused"}])["aggregate_prefill_tps"])
         self.assertEqual(metrics.pooled([a, {**b, "complete": False}])["streams_timed"], 1)
 
+    def test_nonfinite_and_bool_timings_yield_none(self):
+        for bad_ttft in (float("nan"), float("inf")):
+            with self.subTest(ttft_s=bad_ttft):
+                self.assertIsNone(metrics.prompt_ttft_tps(run([0.1, 0.2], 2, ttft_s=bad_ttft)))
+        for bad_times in ([0.1, float("nan"), 0.3], [0.1, float("inf")], [False, True]):
+            with self.subTest(output_times=bad_times):
+                self.assertIsNone(metrics.samples({"complete": True, "tokens": len(bad_times), "output_times": bad_times}))
+        for fields in (dict(first=float("inf")), dict(sent=float("nan")), dict(first=True), dict(sent=False)):
+            with self.subTest(pooled_fields=fields):
+                got = metrics.pooled([run([1.0, 1.1], 2, **fields)])
+                self.assertIsNone(got["aggregate_prompt_ttft_tps"])
+                self.assertIsNone(got["aggregate_prefill_tps"])
+
+    def test_integers_beyond_float_range_yield_none_without_raising(self):
+        huge = 10**400
+        for times in ([huge, huge + 1], [0, huge], [-huge, 0]):
+            with self.subTest(output_times=times):
+                self.assertIsNone(metrics.samples({"complete": True, "tokens": 2, "output_times": times}))
+                got = metrics.request(run(times, 2, ttft_s=0.1, first=0.1))
+                self.assertIsNone(got["itl_mean_ms"])
+                self.assertAlmostEqual(got["prompt_ttft_tps"], 10000)
+        for fields in (dict(ttft_s=huge), dict(first=huge), dict(sent=huge), dict(sent=-huge)):
+            with self.subTest(fields=fields):
+                one = run([1.0, 1.1], 2, **fields)
+                self.assertEqual(metrics.request(one)["prompt_ttft_tps"] is None, "ttft_s" in fields)
+                got = metrics.pooled([one])
+                self.assertIsNone(got["aggregate_prompt_ttft_tps"])
+                self.assertAlmostEqual(got["itl_mean_ms"], 100)
+        self.assertEqual(metrics.samples({"complete": True, "tokens": 2, "output_times": [1, 2]}), ([1000], True))
+
+    def test_overflowing_gaps_and_rates_yield_none_without_raising(self):
+        for times in ([-10**308, 10**308], [0.0, 1e306], [-1e308, 1e308]):
+            with self.subTest(output_times=times):
+                self.assertIsNone(metrics.samples({"complete": True, "tokens": 2, "output_times": times}))
+                got = metrics.request(run([0.1, 0.2], 2, output_times=times))
+                self.assertIsNone(got["itl_mean_ms"])
+                self.assertIsNone(got["chunk_tpot_estimate_ms"])
+        for fields in (dict(prompt_tokens=10**400, ttft_s=1.0), dict(prompt_tokens=1000, ttft_s=1e-320)):
+            with self.subTest(fields=fields):
+                self.assertIsNone(metrics.prompt_ttft_tps(run([0.1, 0.2], 2, **fields)))
+        got = metrics.summary([1e308, 1e308], [1e308, 1e308], 10**400, 2, 1)
+        self.assertIsNone(got["chunk_tpot_estimate_ms"])
+        self.assertIsNone(got["tokens_per_chunk"])
+        for fields in (dict(sent=-1e308, first=1e308), dict(sent=-10**308, first=10**308),
+                       dict(sent=0.0, first=1e-320)):
+            with self.subTest(pooled_span=fields):
+                pooled = metrics.pooled([run([0.1, 0.2], 2, **fields)])
+                self.assertIsNone(pooled["aggregate_prompt_ttft_tps"])
+                self.assertIsNone(pooled["aggregate_prefill_tps"])
+
+    def test_malformed_run_shapes_and_nonbool_complete_yield_none(self):
+        for bad in (
+            None,
+            "not-a-dict",
+            {"complete": "yes", "tokens": 2, "output_times": [0.1, 0.2]},
+            {"complete": True, "tokens": 2, "output_times": {0: 0.1, 1: 0.2}},
+            {"complete": True, "tokens": 2, "output_times": 123},
+            {"complete": True, "tokens": 2, "pieces": [123, 456]},
+            {"complete": True, "tokens": 2, "pieces": [(), ()]},
+            {"complete": True, "tokens": 2, "pieces": 123},
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNone(metrics.samples(bad))
+                self.assertIsNone(metrics.request(bad)["itl_mean_ms"])
+        self.assertEqual(metrics.pooled(["bad", run([0.1, 0.2], 2)])["streams_timed"], 1)
+
 
 def response(texts=("H", "ell", "o", " world"), completion=4, cached=0):
     chunks = [{"choices": [{"text": t}]} for t in texts]

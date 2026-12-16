@@ -81,7 +81,6 @@ export const archivesSlice: Slice = (set, get) => ({
     const nextArchives = mergeArchiveSnapshots([get().archives ?? { projects: [], threads: [], rooms: [], tickets: [] }, ...(localArchives ? [localArchives] : []), remoteSnapshot])
     set((st) => {
       const view: View =
-        kind === 'project' && st.view.name === 'project' && st.view.id === id ? { name: 'projects' } :
         kind === 'room' && st.view.name === 'room' && st.view.id === id ? { name: 'projects' } :
         kind === 'thread' && st.view.name === 'thread' && st.view.id === id ? { name: 'home' } :
         st.view
@@ -89,7 +88,8 @@ export const archivesSlice: Slice = (set, get) => ({
       // Drop buffered agent events for any thread leaving the list; it will never drain them now.
       for (const t of st.threads) if (t.id === id || projectIds.has(t.projectId ?? '')) clearPendingAgentEvents(t.id, projectedHostId(t))
       if (kind === 'project') {
-        return { archives: nextArchives, ...removeProjectOwnedProxyState(st, id, view, remoteOrigin) }
+        // Leave the project's open thread or room too, not only its own page, as a project tombstone does.
+        return { archives: nextArchives, ...removeProjectOwnedProxyState(st, id, { name: 'projects' }, remoteOrigin) }
       }
       const status = { ...st.status }
       const approvals = { ...st.approvals }
@@ -187,6 +187,9 @@ export const archivesSlice: Slice = (set, get) => ({
     const threads = value(loaded[1] as PromiseSettledResult<Thread[]>, current.threads)
     const rooms = value(loaded[2] as PromiseSettledResult<Room[]>, current.rooms)
     const tickets = value(loaded[3] as PromiseSettledResult<Ticket[]>, current.tickets)
+    // The host lists only this machine's records; keep the Orchestrator ones its snapshot sent on connect.
+    const live = get()
+    const remoteOnly = <T extends { orchestratorHostId?: string | null }>(items: T[]) => items.filter((item) => projectedHostId(item) !== null)
     const targetBatch = archivedProject?.archivedAt ?? archivedRoom?.archivedAt ?? null
     const sameOrigin = (item: { orchestratorHostId?: string | null; orchestratorId?: string | null }) => archiveOriginHostId(item) === hostId
     const nextArchives: ArchiveSnapshot = {
@@ -209,14 +212,17 @@ export const archivesSlice: Slice = (set, get) => ({
       archives: nextArchives,
       projects: remoteProject ? mergeOriginBoundRecords(projects, [remoteProject], projectedProjectHostId) : projects,
       threads: mergeThreadLists(threads, [
+        ...remoteOnly(live.threads),
         ...(remoteThread ? [remoteThread] : []),
         ...((remoteClosure?.ok && kind === 'project' ? remoteClosure.threads?.filter((item) => item.projectId === id) : []) ?? []),
       ]),
       rooms: mergeOriginBoundRecords(rooms, [
+        ...remoteOnly(live.rooms),
         ...(remoteRoom ? [remoteRoom] : []),
         ...((remoteClosure?.ok && kind === 'project' ? remoteClosure.rooms?.filter((item) => item.projectId === id) : []) ?? []),
       ], projectedHostId),
       tickets: mergeOriginBoundRecords(tickets, [
+        ...remoteOnly(live.tickets),
         ...(remoteTicket ? [remoteTicket] : []),
         ...((remoteClosure?.ok && kind === 'project'
           ? remoteClosure.tickets?.filter((item) => item.projectId === id)

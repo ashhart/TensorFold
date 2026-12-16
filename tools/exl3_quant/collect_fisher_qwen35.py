@@ -74,7 +74,7 @@ def build_fisher_chunks(bf16_dir: Path, cal_dir: Path, chunks_per_domain: int, s
     """Build disjoint calibration chunks balanced across c4, wiki, code, technical, and multilingual."""
     from transformers import AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(str(bf16_dir), trust_remote_code=True)
+    tok = AutoTokenizer.from_pretrained(str(bf16_dir), local_files_only=True, trust_remote_code=False)
     domains = ("c4.utf8", "wiki.utf8", "code.utf8", "technical.utf8", "multilingual.utf8")
     chunks: List[np.ndarray] = []
     need_per_dom = chunks_per_domain * seq_len

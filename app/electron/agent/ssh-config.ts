@@ -60,6 +60,8 @@ export function tokenizeSshConfigLine(line: string): string[] {
       else cur += ch
       continue
     }
+    // OpenSSH ends the line at an unquoted # that would start a new token; a # inside a token stays literal.
+    if (ch === '#' && !sawChar) break
     if (ch === '"') {
       inQuote = true
       sawChar = true
@@ -186,9 +188,11 @@ export function resolveSshHostSettings(text: string, alias: string): ResolvedSsh
   }
 
   const portNum = Number(values.port)
+  // ssh_config(5): HostName accepts the tokens %h (the alias given on the command line) and %% (a literal %).
+  const hostName = values.hostname ? values.hostname.replace(/%([%h])/g, (_, token: string) => token === 'h' ? alias : '%') : alias
   return {
     alias,
-    hostName: values.hostname || alias,
+    hostName,
     user: values.user,
     port: Number.isInteger(portNum) && portNum > 0 ? portNum : DEFAULT_PORT,
     identityFiles,

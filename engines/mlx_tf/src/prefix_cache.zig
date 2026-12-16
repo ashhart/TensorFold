@@ -32,6 +32,7 @@ pub const HybridPrefixCache = struct {
 
     /// Allocate `max_slots` GPU GDN+conv checkpoint slots (e.g. 4 on 27B, 8 on 0.8B/2B).
     pub fn init(a: std.mem.Allocator, m: *Model, max_slots: usize, im_end_id: u32) !HybridPrefixCache {
+        if (m.c.is_lfm) return error.UnsupportedModel; // a slot holds GDN state, not the LFM2 short-conv history
         const cap = @max(2, max_slots);
         var state = try PrefixCacheState.init(a, cap, im_end_id);
         errdefer state.deinit();
@@ -176,3 +177,11 @@ pub const HybridPrefixCache = struct {
         };
     }
 };
+
+test "prefix cache refuses LFM2 before allocating: no slot keeps the short-conv history that a hit resumes from" {
+    var m: Model = undefined;
+    m.c.is_lfm = true;
+    try std.testing.expectError(error.UnsupportedModel, HybridPrefixCache.init(std.testing.failing_allocator, &m, 4, 7));
+    m.c.is_lfm = false;
+    try std.testing.expectError(error.OutOfMemory, HybridPrefixCache.init(std.testing.failing_allocator, &m, 4, 7));
+}

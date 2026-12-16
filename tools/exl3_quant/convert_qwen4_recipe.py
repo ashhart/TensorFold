@@ -152,7 +152,9 @@ def quantize_layer_experts(
             expected_experts = int(bf.get_slice(gu_key).get_shape()[0])
         with safe_open(shard_path, framework="pt") as f:
             keys = list(f.keys())
-        if shard_matches_codebook(keys, "auto" if auto_codebook else cb, expected_experts * 3):
+            other_bits = any(f.get_slice(k).get_shape()[-1] != round(16 * (dn_bits if ".down_proj." in k else gu_bits))
+                             for k in keys if k.endswith(".trellis"))
+        if not other_bits and shard_matches_codebook(keys, "auto" if auto_codebook else cb, expected_experts * 3):
             print(f"[L{layer:02d}] resuming from existing {shard_name} ({len(keys)} tensors)", flush=True)
             return shard_name, keys, {"resumed": 1.0}
 

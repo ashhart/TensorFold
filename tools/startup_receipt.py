@@ -224,6 +224,10 @@ def main(argv=None):
             warm = warm_checkpoint(model)
             result = attempt(command, env, args.output / f"run-{index + 1}", args.ready_timeout, args.request_timeout)
             result["prewarm"] = warm
+            if result["status"] == "interrupted":
+                summary["runs"].append(result)
+                summary["status"], summary["error"] = "interrupted", "Interrupted"
+                return 130
             if warm_checkpoint(model)["sha256"] != warm["sha256"]:
                 result["status"], result["error"] = "failed", "Checkpoint changed during attempt"
             if file_hash(binary) != summary["binary_sha256"]:

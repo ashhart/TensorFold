@@ -28,6 +28,18 @@ cross-attention over the encoder and a tied head. Two fp32 alignment heads give 
   (128 x 257 + 400 values, dropped on load) is each release's Hub parameter count. A header with a missing, extra,
   retyped or reshaped tensor is refused by name; a tied checkpoint that stores `proj_out.weight` must store the
   embedding's bytes.
+- `detect.zig` classifies a `config.json` without refusing it: v2 when every marker present (`model_type`, the one
+  listed architecture, `encoder_config.model_type`) names v2, v1 by its own names, conflicting when markers
+  disagree, and `other` for every other model and for text that does not parse. It gives each claimed kind a
+  one-line refusal. No serving path calls it yet.
+- `frontend.zig` admits `preprocessor_config.json`: `sampling_rate` must be 16 kHz and `feature_size` the encoder's
+  `num_mel_bins`; `n_fft`, `hop_length` and `win_length`, when present, must be the shared host front end's
+  (`core/mel.zig`: 512, 160, 400). Keys it does not read are left alone until the processor's reference is staged.
+  It also checks a stored featurizer against that geometry (filterbank `[1, mels, n_fft / 2 + 1]`, window
+  `[win_length]`), and refuses a request's audio at any other rate, because nothing resamples.
+- `index.zig` checks a sharded checkpoint's `model.safetensors.index.json` before any shard is opened. Every tensor
+  must map to one `.safetensors` file beside the index, nothing else may be mapped (the featurizer, BatchNorm step
+  counters and a tied `proj_out.weight` excepted), and a stated `total_size` may not be below the map's BF16 bytes.
 - `encoder.zig`, `decoder.zig` and `alignment.zig` run the forward with each op's value in float64, stored where and
   as a torch BF16 forward with eager attention stores it: bf16 activations and logits, fp32 alignment heads.
   Padding follows the reference's masks; the decoder keeps self-attention keys and projects cross-attention keys
@@ -42,7 +54,7 @@ zig build test-cohere-asr-v2-host
 
 ## Not in this package
 
-The log-mel frontend and the prompt template (the processor's side), a checkpoint loader from disk, kernels and
+The log-mel computation and the prompt template (the processor's side), a checkpoint loader from disk, kernels and
 serving. Agreement with torch's own kernels is not yet measured on the released weights: torch sums in fp32 and
 takes its rotary table from its own `pow` and `cos`, so a value that lands on a bf16 rounding boundary can differ.
 That check needs the release's weights and stage dumps from the reference.

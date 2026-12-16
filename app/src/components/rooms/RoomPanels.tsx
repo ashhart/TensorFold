@@ -164,7 +164,8 @@ function RoomTicketQueueItem({ ticket, job, blockers }: { ticket: Ticket; job?: 
   const worker = ticketWorkerLabel(ticket)
   const refs = ticketFileRefsForDisplay(ticket).slice(0, 2)
   const required = ticket.requiredEvidence ?? []
-  const evidence = ticket.evidence ?? []
+  // Reservation notes from start_ticket_work are placeholders, as for the final evidence check and the host.
+  const evidence = (ticket.evidence ?? []).filter((entry) => !/^Reserved for (?:build|review) worker\b/i.test(entry.summary.trim()))
   const caps = ticket.allowedCapabilities ?? []
   const statusTone = ticket.status === 'needs_clarification'
     ? 'text-danger'

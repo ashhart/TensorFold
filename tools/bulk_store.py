@@ -160,7 +160,7 @@ class Ledger:
     @staticmethod
     def failure(record):
         return record["error"] is not None or not 200 <= record["response"]["status_code"] < 300 \
-            or isinstance(record["response"].get("body"), dict) and "error" in record["response"]["body"]
+            or isinstance(record["response"].get("body"), dict) and record["response"]["body"].get("error") is not None
 
     def append(self, index, response, error, elapsed):
         if index != self.count:

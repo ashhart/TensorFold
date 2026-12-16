@@ -12,6 +12,8 @@ export function MarkdownLink({ href, children, ...props }: any) {
       ...props,
       href,
       onClick: (e: React.MouseEvent) => {
+        // A "#fragment" link (a GFM footnote or its back-reference) scrolls in-page, which no guard blocks.
+        if (typeof href === 'string' && href.length > 1 && href.startsWith('#')) return
         e.preventDefault()
         if (href) void api.openExternal(href).catch(() => {})
       },

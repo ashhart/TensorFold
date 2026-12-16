@@ -97,6 +97,8 @@ class Handler(BaseHTTPRequestHandler):
             ids[0] += 100
         if server.fault == "concurrent" and concurrent:
             ids[3] += 100
+        if server.fault == "plain_concurrent" and concurrent and body.get("draft") is False:
+            ids[3] += 100
         if server.fault == "empty":
             ids = []
         if server.fault == "cached" and out["cached"] > 0:
@@ -136,14 +138,14 @@ class Running:
         self.thread.join()
 
 
-def invoke(url, fresh, fault, tmp, full=False, stops=("budget",), item=PROMPT):
+def invoke(url, fresh, fault, tmp, full=False, stops=("budget",), item=PROMPT, extra=()):
     prompts = Path(tmp) / "prompts.json"
     output = Path(tmp) / f"{fault}.json"
     prompts.write_text(json.dumps([item]))
     argv = ["exact_restarts.py", "--base", url, "--fresh-base", fresh, "--prompts", str(prompts),
             "--output", str(output), "--build-id", "public-build", "--checkpoint-id", "public-checkpoint",
             "--checkpoint-sha256", "b" * 64, "--family", "public-family", "--quant", "public-quant",
-            "--tokens", "8", "--eos-tokens", "8", "--skip", "restart"]
+            "--tokens", "8", "--eos-tokens", "8", "--skip", "restart", *extra]
     if not full:
         argv += ["--streams", "1", "4", "--sampling", "greedy", "--stops", *stops]
     with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
@@ -152,9 +154,9 @@ def invoke(url, fresh, fault, tmp, full=False, stops=("budget",), item=PROMPT):
 
 
 class ReceiptTests(unittest.TestCase):
-    def matrix(self, fault=None, full=False, stops=("budget",)):
+    def matrix(self, fault=None, full=False, stops=("budget",), extra=()):
         with tempfile.TemporaryDirectory() as tmp, Running(fault) as url, Running(disabled=True) as fresh:
-            return invoke(url, fresh, fault or "clean", tmp, full, stops)
+            return invoke(url, fresh, fault or "clean", tmp, full, stops, extra=extra)
 
     def test_clean_receipt_covers_the_whole_matrix_and_has_no_private_data(self):
         code, report = self.matrix(full=True)
@@ -189,6 +191,23 @@ class ReceiptTests(unittest.TestCase):
                 rows = [r for r in report["comparisons"] if r["kind"] == kind and r["first_diff"] is not None]
                 self.assertTrue(rows)
                 self.assertIn("near-tie", rows[0]["candidate_request"])
+
+    def test_qualified_plain_cell_is_compared_with_its_draft_and_concurrent_cells(self):
+        cell = "near-tie/greedy/budget/{}/{}/{}/peer{}".format
+        code, report = self.matrix()
+        self.assertEqual(code, 0, report["failures"])
+        pairs = {(r["kind"], r["reference_request"], r["candidate_request"]): r["equal"]
+                 for r in report["comparisons"]}
+        self.assertTrue(pairs[("drafted_vs_plain", cell("s1", "plain", "cold", 0),
+                               cell("s1", "draft", "first", 0))])
+        for phase, solo in (("first", "cold"), ("repeat", "warm")):
+            for peer in range(4):
+                self.assertTrue(pairs[("solo_vs_concurrent", cell("s1", "plain", solo, 0),
+                                       cell("s4", "plain", phase, peer))])
+        code, report = self.matrix("plain_concurrent", extra=("--skip", "draft"))
+        self.assertEqual(code, 1)
+        self.assertTrue(any(r["kind"] == "solo_vs_concurrent" and r["first_diff"] is not None
+                            for r in report["comparisons"]))
 
     def test_draft_and_concurrent_divergences_fail(self):
         for fault, kind in (("draft", "drafted_vs_plain"), ("concurrent", "solo_vs_concurrent")):
@@ -253,9 +272,9 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(any("changed seed" in r["reason"] for r in report["failures"]))
 
-    def test_pair_of_binaries_produces_cross_binary_receipt_without_paths(self):
+    def launched_receipt(self, *options, candidate=False, restart_fault=None):
         base_runner, fresh_runner = Running(), Running(disabled=True)
-        with tempfile.TemporaryDirectory() as tmp, base_runner as base_url, fresh_runner as fresh_url:
+        with tempfile.TemporaryDirectory() as tmp, base_runner, fresh_runner:
             one, two = Path(tmp) / "one.bin", Path(tmp) / "two.bin"
             one.write_bytes(b"one")
             two.write_bytes(b"two")
@@ -269,6 +288,8 @@ class ReceiptTests(unittest.TestCase):
                     self.port = port
 
                 def __enter__(self):
+                    if self.port == base_runner.server.server_port and base_runner.server.requests:
+                        base_runner.server.fault = restart_fault
                     base_runner.server.seen.clear()
                     fresh_runner.server.seen.clear()
                     return self
@@ -276,24 +297,63 @@ class ReceiptTests(unittest.TestCase):
                 def __exit__(self, *exc):
                     return False
 
-            argv = ["exact_restarts.py", "--bin", str(one), "--candidate-bin", str(two), "--model", "public-model",
+            argv = ["exact_restarts.py", "--bin", str(one), "--model", "public-model",
                     "--port", str(base_runner.server.server_port), "--fresh-port",
                     str(fresh_runner.server.server_port),
                     "--prompts", str(prompts), "--output", str(output), "--checkpoint-id", "public-checkpoint",
                     "--checkpoint-sha256", "b" * 64, "--family", "public-family", "--quant", "public-quant",
-                    "--streams", "1", "--sampling", "greedy", "--stops", "budget", "--skip", "restart",
-                    "--skip", "draft"]
+                    "--skip", "draft", *options]
+            if candidate:
+                argv += ["--candidate-bin", str(two)]
             with patch.object(er, "Server", Launched), patch.object(sys, "argv", argv), \
                     contextlib.redirect_stdout(io.StringIO()):
                 code = er.main()
             report_text = output.read_text()
-            report = json.loads(report_text)
-            self.assertEqual(code, 0, report["failures"])
-            self.assertEqual(set(report["builds"]), {"reference", "candidate"})
-            self.assertNotEqual(report["builds"]["reference"], report["builds"]["candidate"])
-            self.assertTrue(any(r["kind"] == "cross_binary" for r in report["comparisons"]))
-            self.assertEqual(sum("--prompt-cache-gib" in argv for argv in calls), 2)
             self.assertNotIn(str(tmp), report_text)
+            return code, json.loads(report_text), calls
+
+    def test_pair_of_binaries_produces_cross_binary_receipt_without_paths(self):
+        code, report, calls = self.launched_receipt("--streams", "1", "--sampling", "greedy", "--stops", "budget",
+                                                    "--skip", "restart", candidate=True)
+        self.assertEqual(code, 0, report["failures"])
+        self.assertEqual(set(report["builds"]), {"reference", "candidate"})
+        self.assertNotEqual(report["builds"]["reference"], report["builds"]["candidate"])
+        self.assertTrue(any(r["kind"] == "cross_binary" for r in report["comparisons"]))
+        self.assertEqual(sum("--prompt-cache-gib" in argv for argv in calls), 2)
+        self.assertNotIn("restart", report["runs"])
+
+    def test_restart_compares_every_request_in_the_selected_cell(self):
+        cells = (("1", "seeded", "budget"), ("2", "greedy", "budget"), ("1", "greedy", "eos"))
+        for streams, sampling, stop in cells:
+            for fault in (None, "warm"):
+                with self.subTest(streams=streams, sampling=sampling, stop=stop, fault=fault):
+                    code, report, _ = self.launched_receipt("--streams", streams, "--sampling", sampling,
+                                                            "--stops", stop, restart_fault=fault)
+                    rows = [r for r in report["comparisons"] if r["kind"] == "restart"]
+                    self.assertTrue(rows)
+                    requests = report["runs"]["restart"]["requests"]
+                    self.assertEqual({r["candidate_request"] for r in rows}, set(requests))
+                    self.assertFalse(report["failures"])
+                    self.assertEqual(any(r["first_diff"] == 0 for r in rows), fault is not None)
+                    self.assertEqual((code, report["status"]), (1, "fail") if fault else (0, "pass"))
+
+    def test_restart_stays_focused_in_a_mixed_matrix(self):
+        code, report, _ = self.launched_receipt("--streams", "2", "1")
+        self.assertEqual(code, 0, report["failures"])
+        coverage = report["runs"]["restart"]["coverage"]
+        self.assertEqual(coverage["streams"], [1])
+        self.assertEqual(coverage["sampling"], ["greedy"])
+        self.assertEqual(coverage["stops"], ["budget"])
+        self.assertEqual(sum(r["kind"] == "restart" for r in report["comparisons"]), 4)
+
+    def test_missing_restart_comparisons_cannot_pass_on_reference_comparisons(self):
+        compare = rc.compare_results
+        for keep in (0, 1):
+            with self.subTest(keep=keep), patch.object(rc, "compare_results", lambda *a, n=keep: compare(*a)[:n]):
+                code, report, _ = self.launched_receipt("--streams", "1", "--sampling", "greedy", "--stops", "budget")
+                self.assertGreater(report["total"], 0)
+                self.assertEqual((code, report["status"]), (1, "fail"))
+                self.assertEqual(report["failures"][0]["runtime"], "restart")
 
     def test_cross_binary_greedy_seeded_eos_and_budget_flips_are_found(self):
         for sampling in ("greedy", "seeded"):
@@ -315,6 +375,57 @@ class ReceiptTests(unittest.TestCase):
         for value in ("root/private/model", "host/name", "user@example.com", "white space", "~model"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 rc.public_id(value, "checkpoint")
+
+    def test_fetch_handles_malformed_shapes_bad_counters_and_http_exceptions(self):
+        import http.client
+
+        spec = {
+            "request": "near-tie/greedy/budget/s1/draft/first/peer0",
+            "body": rc.request_body(PROMPT, 1, "greedy", "budget", 1234, True),
+        }
+
+        def valid_reply():
+            return {
+                "choices": [{"finish_reason": "length", "message": {"content": "ok"}}],
+                "tensorfold": {"token_ids": [7], "drafts": True},
+                "speculative": {"drafted": 2, "accepted": 1},
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1,
+                          "prompt_tokens_details": {"cached_tokens": 0}},
+            }
+
+        def run_raw(payload_bytes):
+            with patch.object(rc.urllib.request, "urlopen", return_value=io.BytesIO(payload_bytes)):
+                return rc.fetch("http://127.0.0.1:1", spec, None, 5)
+
+        self.assertTrue(run_raw(json.dumps(valid_reply()).encode())["ok"])
+        bad_payloads = [
+            b"[]",
+            b"null",
+            b'{"choices": [], "tensorfold": NaN}',
+            json.dumps({**valid_reply(), "tensorfold": "bad"}).encode(),
+            json.dumps({**valid_reply(), "usage": "bad"}).encode(),
+            json.dumps({**valid_reply(), "choices": "bad"}).encode(),
+            json.dumps({**valid_reply(), "choices": [None]}).encode(),
+            json.dumps({**valid_reply(), "choices": [{"finish_reason": "length", "message": "bad"}]}).encode(),
+            json.dumps({**valid_reply(), "choices": [{"finish_reason": "length", "message": {"content": 123}}]}).encode(),
+            json.dumps({**valid_reply(), "speculative": "bad"}).encode(),
+            json.dumps({**valid_reply(), "speculative": {"drafted": True, "accepted": 0}}).encode(),
+            json.dumps({**valid_reply(), "speculative": {"drafted": "2", "accepted": 0}}).encode(),
+            json.dumps({**valid_reply(), "speculative": {"drafted": -1, "accepted": 0}}).encode(),
+            json.dumps({**valid_reply(), "usage": {"prompt_tokens": 5, "completion_tokens": True,
+                                                   "prompt_tokens_details": {"cached_tokens": 0}}}).encode(),
+            b"[" * 1500 + b"]" * 1500,
+        ]
+        for raw in bad_payloads:
+            with self.subTest(raw=raw[:40]):
+                got = run_raw(raw)
+                self.assertFalse(got["ok"])
+                self.assertEqual(got["request"], spec["request"])
+
+        with patch.object(rc.urllib.request, "urlopen", side_effect=http.client.IncompleteRead(b"part")):
+            got = rc.fetch("http://127.0.0.1:1", spec, None, 5)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "request transport failure")
 
 
 if __name__ == "__main__":

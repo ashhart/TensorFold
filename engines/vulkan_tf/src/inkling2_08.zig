@@ -20,52 +20,65 @@ const Pipelines = @import("inkling2_04.zig").Pipelines;
 const std = @import("inkling2_01.zig").std;
 const useLoopYF16 = @import("inkling2_01.zig").useLoopYF16;
 
-test "inkling2 wave 21 fused qkv loop ctrl dispatch abi and conv rollback overlap" {
-    const vk = @import("vk.zig");
-    const Rec = struct {
-        pipe: vk.VkPipeline,
-        epoch: usize,
-        gx: u32,
-        gy: u32,
-        gz: u32,
-        slots: gpu.PushSlots,
-    };
-    const Recorder = struct {
-        cur_pipe: vk.VkPipeline = 0,
-        cur_slots: gpu.PushSlots = .{},
-        epoch: usize = 0,
-        count: usize = 0,
-        recs: [64]Rec = undefined,
+const vk = @import("vk.zig");
+const Rec = struct {
+    pipe: vk.VkPipeline,
+    epoch: usize,
+    gx: u32,
+    gy: u32,
+    gz: u32,
+    slots: gpu.PushSlots,
+};
+const Recorder = struct {
+    cur_pipe: vk.VkPipeline = 0,
+    cur_slots: gpu.PushSlots = .{},
+    epoch: usize = 0,
+    count: usize = 0,
+    recs: [64]Rec = undefined,
 
-        pub fn fromCmd(cmd: vk.VkCommandBuffer) *@This() {
-            return @ptrCast(@alignCast(cmd));
-        }
-        pub fn bindPipeline(cmd: vk.VkCommandBuffer, _: i32, pipe: vk.VkPipeline) callconv(vk.VKAPI_CALL) void {
-            fromCmd(cmd).cur_pipe = pipe;
-        }
-        pub fn pushConstants(cmd: vk.VkCommandBuffer, _: vk.VkPipelineLayout, _: vk.VkShaderStageFlags, _: u32, _: u32, p_vals: *const anyopaque) callconv(vk.VKAPI_CALL) void {
-            const src: *const gpu.PushSlots = @ptrCast(@alignCast(p_vals));
-            fromCmd(cmd).cur_slots = src.*;
-        }
-        pub fn dispatch(cmd: vk.VkCommandBuffer, gx: u32, gy: u32, gz: u32) callconv(vk.VKAPI_CALL) void {
-            const self = fromCmd(cmd);
-            if (self.count < self.recs.len) {
-                self.recs[self.count] = .{
-                    .pipe = self.cur_pipe,
-                    .epoch = self.epoch,
-                    .gx = gx,
-                    .gy = gy,
-                    .gz = gz,
-                    .slots = self.cur_slots,
-                };
-            }
+    pub fn fromCmd(cmd: vk.VkCommandBuffer) *@This() {
+        return @ptrCast(@alignCast(cmd));
+    }
+    pub fn bindPipeline(cmd: vk.VkCommandBuffer, _: i32, pipe: vk.VkPipeline) callconv(vk.VKAPI_CALL) void {
+        fromCmd(cmd).cur_pipe = pipe;
+    }
+    pub fn pushConstants(cmd: vk.VkCommandBuffer, _: vk.VkPipelineLayout, _: vk.VkShaderStageFlags, _: u32, _: u32, p_vals: *const anyopaque) callconv(vk.VKAPI_CALL) void {
+        const src: *const gpu.PushSlots = @ptrCast(@alignCast(p_vals));
+        fromCmd(cmd).cur_slots = src.*;
+    }
+    pub fn dispatch(cmd: vk.VkCommandBuffer, gx: u32, gy: u32, gz: u32) callconv(vk.VKAPI_CALL) void {
+        const self = fromCmd(cmd);
+        if (self.count < self.recs.len) {
+            self.recs[self.count] = .{
+                .pipe = self.cur_pipe,
+                .epoch = self.epoch,
+                .gx = gx,
+                .gy = gy,
+                .gz = gz,
+                .slots = self.cur_slots,
+            };
             self.count += 1;
         }
-        pub fn pipelineBarrier(cmd: vk.VkCommandBuffer, _: vk.VkPipelineStageFlags, _: vk.VkPipelineStageFlags, _: vk.VkDependencyFlags, _: u32, _: ?[*]const vk.VkMemoryBarrier, _: u32, _: ?*const anyopaque, _: u32, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {
-            fromCmd(cmd).epoch += 1;
-        }
-    };
+    }
+    pub fn pipelineBarrier(cmd: vk.VkCommandBuffer, _: vk.VkPipelineStageFlags, _: vk.VkPipelineStageFlags, _: vk.VkDependencyFlags, _: u32, _: ?[*]const vk.VkMemoryBarrier, _: u32, _: ?*const anyopaque, _: u32, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {
+        fromCmd(cmd).epoch += 1;
+    }
+};
 
+test "inkling2 recorder keeps its dispatch trace bounded when full" {
+    var rec: Recorder = .{};
+    const cmd: vk.VkCommandBuffer = @ptrCast(&rec);
+    for (0..rec.recs.len + 2) |i| Recorder.dispatch(cmd, @intCast(i + 1), 2, 3);
+    const recorded = rec.recs[0..rec.count];
+    try std.testing.expectEqual(rec.recs.len, recorded.len);
+    for (recorded, 0..) |entry, i| {
+        try std.testing.expectEqual(@as(u32, @intCast(i + 1)), entry.gx);
+        try std.testing.expectEqual(@as(u32, 2), entry.gy);
+        try std.testing.expectEqual(@as(u32, 3), entry.gz);
+    }
+}
+
+test "inkling2 wave 21 fused qkv loop ctrl dispatch abi and conv rollback overlap" {
     var ctx: gpu.Context = undefined;
     ctx.has_sync2 = false;
     ctx.pipeline_layout = 0;

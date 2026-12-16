@@ -2,11 +2,12 @@ import io
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import tarfile
 import tempfile
 import unittest
-from archive import package, verify
+from archive import package, unpack, verify, verify_inventory
 
 
 class Archives(unittest.TestCase):
@@ -70,6 +71,65 @@ class Archives(unittest.TestCase):
             doc["bytes"] = len(alternate)
             (root / "package.json").write_text(json.dumps(doc))
             self.assertEqual(verify("1.2.4", root), doc)
+
+    def test_unpack_refuses_file_trailing_slash_nonzero_dir_sparse_and_truncated_gzip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            trailing = root / "trailing.tar.gz"
+            with tarfile.open(trailing, "w:gz") as target:
+                member = tarfile.TarInfo("LICENSE/")
+                member.size = 7
+                target.addfile(member, io.BytesIO(b"license"))
+            with self.assertRaises(ValueError):
+                unpack(trailing, root / "out1")
+
+            nonzero_dir = root / "nonzero-dir.tar.gz"
+            with tarfile.open(nonzero_dir, "w:gz") as target:
+                member = tarfile.TarInfo("bin")
+                member.type = tarfile.DIRTYPE
+                member.size = 4
+                target.addfile(member)
+            with self.assertRaises(ValueError):
+                unpack(nonzero_dir, root / "out2")
+
+            truncated = root / "truncated.tar.gz"
+            raw = self.archive(root).read_bytes()
+            truncated.write_bytes(raw[:len(raw) // 2])
+            with self.assertRaises(ValueError):
+                unpack(truncated, root / "out3")
+
+    def test_verify_refuses_symlink_archive_and_malformed_package_json(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = self.archive(root)
+            doc = package("1.2.4", source, root)
+            archive_path = root / f"{doc['id']}.tar.gz"
+            real_copy = root / "real.tar.gz"
+            real_copy.write_bytes(archive_path.read_bytes())
+            archive_path.unlink()
+            os.symlink(real_copy, archive_path)
+            with self.assertRaises(ValueError):
+                verify("1.2.4", root)
+
+            archive_path.unlink()
+            archive_path.write_bytes(real_copy.read_bytes())
+            (root / "runtime.tar.gz").write_bytes(real_copy.read_bytes())
+            verify_inventory(root)
+            (root / "runtime.tar.gz").unlink()
+            os.symlink(real_copy, root / "runtime.tar.gz")
+            with self.assertRaises(ValueError):
+                verify_inventory(root)
+
+            (root / "runtime.tar.gz").unlink()
+            (root / "runtime.tar.gz").write_bytes(real_copy.read_bytes())
+            for bad in (b"\xff\xfe", b"[]", b"{}", json.dumps({**doc, "bytes": True}).encode(),
+                        json.dumps({**doc, "files": ["bad"]}).encode()):
+                with self.subTest(bad=bad[:24]):
+                    (root / "package.json").write_bytes(bad)
+                    with self.assertRaises(ValueError):
+                        verify("1.2.4", root)
+                    with self.assertRaises(ValueError):
+                        verify_inventory(root)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ pub fn steps(b: *std.Build) void {
     const lone_copy = b.step("test-lone-copy-host", "Lone-copy pricing and all existing lane depth/verification regressions without devices");
     b.step("test-lanes-host", "All core lane regressions without devices").dependOn(lone_copy);
     b.step("test-suffix-vote-host", "Suffix agreement, inactive callback and verifier regressions").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"suffix vote:"} })).step);
+    b.step("test-copy-index-host", "Indexed verbatim-suffix copy drafter against a brute-force scan, its caps and skip bar").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"copy index:"} })).step);
+    b.step("test-indexed-suffix-host", "Bounded suffix index, copy-first MTP bypass and exact target verification").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"indexed suffix:"} })).step);
     _ = @import("shard_helper.zig").attach(b, lone_copy, b.addTest(.{ .root_module = lanes }), 4);
     b.step("test-draft-replay-host", "MTP and DFlash2-style drafting replayed from kept states mid-reply, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"draft replay:"} })).step);
     b.step("test-draft-hint-host", "Non-binding grammar draft hint exactness, zero-masking and miss-bypass checks without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"draft hint:"} })).step);
@@ -52,6 +54,7 @@ pub fn steps(b: *std.Build) void {
     b.step("test-lane-halt-host", "Halt ordering with a fake backend and no GPU dependencies").dependOn(&b.addRunArtifact(halt).step);
     b.step("test-lane-lone-host", "Existing lone-driver handoff and reclaim with a fake backend").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"lone driver"} })).step);
     b.step("test-priced-shared-startup-host", "Priced recording targets and actual unpriced startup refusal").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{ "lane_root_copy_test", "lane_host_first_test", "lane_host_many_test", "unpriced" } })).step);
+    @import("unbounded_core_host.zig").steps(b, lanes, api);
     const lane_api = b.step("test-lane-api-host", "Shared lane host and engine API CPU regressions");
     _ = @import("shard_helper.zig").attach(b, lane_api, b.addTest(.{ .root_module = api }), 4);
     b.step("test-drafter-shared-prices-host", "Legacy drafter prices and explicitly measured shared rounds through the real configuration").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"drafter shared prices:"} })).step);
@@ -72,6 +75,7 @@ pub fn steps(b: *std.Build) void {
     b.step("test-rows-prefetch-host", "Disk states read ahead for queued requests: equality, cancellation, fallbacks").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"prefetch:"} })).step);
     b.step("test-embedding-lane-host", "Prompt-only embedding jobs on the actual lane worker without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"embedding lane:"} })).step);
     b.step("test-prefill-service-host", "The opt-in prompt-row budget beside decoding streams on the lane host with a fake backend").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"prefill service:"} })).step);
+    b.top_level_steps.get("test-indexed-suffix-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"indexed suffix:"} })).step);
     const copies = b.step("test-root-copy-host", "Root copy precedence, drafter absorption and real worker checks without GPU");
     copies.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "root copy:", "earlier answer realigns" } })).step);
     copies.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"root copy:"} })).step);

@@ -24,7 +24,8 @@ pub const Failure = struct {
 
 pub fn freeDeviceBytes(props: *const vk.VkPhysicalDeviceMemoryProperties, budget: []const u64, usage: []const u64) u64 {
     var free: u64 = 0;
-    for (0..props.memoryHeapCount) |i| {
+    const count = @min(@min(@as(usize, props.memoryHeapCount), props.memoryHeaps.len), @min(budget.len, usage.len));
+    for (0..count) |i| {
         if (props.memoryHeaps[i].flags & vk.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT == 0) continue;
         free +|= @min(props.memoryHeaps[i].size, budget[i]) -| usage[i];
     }
@@ -47,12 +48,19 @@ pub fn require(failure: Failure) error{OutOfDeviceMemory}!void {
     if (failure.free) |free| if (failure.needed > free) return error.OutOfDeviceMemory;
 }
 
+const fallback_body = "{\"error\":{\"message\":\"Out of device memory.\",\"type\":\"out_of_memory\",\"code\":\"out_of_memory\"}}";
+const fallback_sse = "data: " ++ fallback_body ++ "\n\ndata: [DONE]\n\n";
+const fallback_http = std.fmt.comptimePrint(
+    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{s}",
+    .{ fallback_body.len, fallback_body },
+);
+
 pub fn response(failure: Failure, streaming: bool, buf: []u8) []const u8 {
     var msg: [384]u8 = undefined;
     var body_buf: [512]u8 = undefined;
-    const body = std.fmt.bufPrint(&body_buf, "{{\"error\":{{\"message\":\"{s}\",\"type\":\"out_of_memory\",\"code\":\"out_of_memory\"}}}}", .{failure.message(&msg)}) catch unreachable;
-    if (streaming) return std.fmt.bufPrint(buf, "data: {s}\n\ndata: [DONE]\n\n", .{body}) catch unreachable;
-    return std.fmt.bufPrint(buf, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch unreachable;
+    const body = std.fmt.bufPrint(&body_buf, "{{\"error\":{{\"message\":\"{s}\",\"type\":\"out_of_memory\",\"code\":\"out_of_memory\"}}}}", .{failure.message(&msg)}) catch fallback_body;
+    if (streaming) return std.fmt.bufPrint(buf, "data: {s}\n\ndata: [DONE]\n\n", .{body}) catch fallback_sse;
+    return std.fmt.bufPrint(buf, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch fallback_http;
 }
 
 test "Inkling memory: device budget counts local heaps once, excludes host heaps and saturates overuse" {
@@ -161,4 +169,26 @@ test "FX118 missing and malformed reserve options preserve the default" {
         try ReserveTestEnv.set(raw);
         try std.testing.expectEqual(@as(u64, 1073741824), reserveBytes());
     }
+}
+
+test "memory_status guards heap bounds and short response buffers" {
+    var props = vk.VkPhysicalDeviceMemoryProperties{};
+    props.memoryHeapCount = 32;
+    props.memoryHeaps[0] = .{ .size = 1000, .flags = vk.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT };
+    props.memoryHeaps[1] = .{ .size = 500, .flags = vk.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT };
+    try std.testing.expectEqual(@as(u64, 400), freeDeviceBytes(&props, &.{ 800, 300 }, &.{ 500, 200 }));
+
+    const failure: Failure = .{ .operation = .buffer, .context = 8192, .needed = 4096, .free = 1024 };
+    var tiny: [16]u8 = undefined;
+    const http = response(failure, false, &tiny);
+    try std.testing.expect(std.mem.startsWith(u8, http, "HTTP/1.1 503 Service Unavailable\r\n"));
+    const body_start = std.mem.indexOf(u8, http, "\r\n\r\n").? + 4;
+    const body = http[body_start..];
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, body, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("out_of_memory", parsed.value.object.get("error").?.object.get("code").?.string);
+
+    const sse = response(failure, true, &tiny);
+    try std.testing.expect(std.mem.startsWith(u8, sse, "data: {\"error\":"));
+    try std.testing.expect(std.mem.endsWith(u8, sse, "data: [DONE]\n\n"));
 }

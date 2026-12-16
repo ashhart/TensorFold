@@ -56,7 +56,8 @@ export function applyPowerSettings(): void {
   })
   proc.on('exit', (code, signal) => {
     if (caffeinateProcess === proc) caffeinateProcess = null
-    if (!caffeinateWanted || signal === 'SIGTERM') return
+    // Only a kill this app sent is deliberate; an outside SIGTERM (killall, a cleanup tool) needs a respawn.
+    if (!caffeinateWanted || proc.killed) return
     updatePowerError(code == null ? `caffeinate exited: ${signal ?? 'unknown signal'}` : `caffeinate exited with code ${code}`)
     // The user still wants the machine awake but caffeinate died unexpectedly
     // (OS kill, crash, sleep/wake reap). Nothing else re-applies power settings,

@@ -424,6 +424,7 @@ pub fn testValue(c: *Ctx, name: []const u8, value: Value, pos: []const Value, kw
         if (n == 0) return rt.fail("integer division or modulo by zero", .{});
         if (value == .float) return @mod(value.float, @as(f64, @floatFromInt(n))) == 0;
         if (value != .int and value != .boolean) return rt.fail("unsupported operand type(s) for %", .{});
+        if (n == -1) return true;
         return @mod(if (value == .int) value.int else @intFromBool(value.boolean), n) == 0;
     }
     if (eq(u8, name, "sameas")) return switch (value) {

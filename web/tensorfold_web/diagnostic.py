@@ -54,8 +54,8 @@ def backend_check(m: dict) -> Check:
         ceiling = m.get("gpu_ceiling_bytes")
         extra = f"; the GPU may use {ceiling / GB:.0f} GB of {m['ram_bytes'] / GB:.0f}" if ceiling else ""
         return Check("backend", "Graphics backend", "pass", f"{m.get('chip')}, Metal through MLX{extra}")
-    if m.get("backend") == "cuda":
-        return Check("backend", "Graphics backend", "pass", m.get("backend_note") or "CUDA")
+    if m.get("backend") in ("cuda", "hip"):
+        return Check("backend", "Graphics backend", "pass", m.get("backend_note") or m["backend"].upper())
     if sys.platform.startswith("linux") and _amd_gpu():
         return Check("backend", "Graphics backend", "warn", "an AMD GPU; TensorFold's ROCm support is not released "
                      "yet (upstream issue #426)", "watch the TensorFold releases; meanwhile point TensorFold Web at an "
@@ -109,18 +109,30 @@ def _port_answers(host: str, port: int) -> bool:
 
 
 def port_check(engine_url: str, status: str, remote: bool) -> Check:
-    parts = urlsplit(engine_url)
-    host, port = parts.hostname or "127.0.0.1", parts.port or 8080
-    label = f"Engine port {port}"
-    if status in ("running", "starting", "unauthorized"):
-        return Check("port", label, "pass", f"TensorFold answers at {engine_url}")
-    if remote:
-        return Check("port", label, "fail", f"nothing answers at {engine_url}",
-                     "start the engine on that machine, or correct its address in Settings")
-    if _port_answers(host, port):
-        return Check("port", label, "fail", f"another program holds port {port}",
-                     f"stop it, or give the engine another port in Settings (Engine address, e.g. http://127.0.0.1:{port + 1})")
-    return Check("port", label, "pass", f"free for the engine at {engine_url}")
+    try:
+        if not isinstance(engine_url, str) or any(ord(c) <= 32 or ord(c) == 127 for c in engine_url):
+            raise ValueError("invalid address")
+        parts = urlsplit(engine_url)
+        host = parts.hostname
+        port = parts.port
+        if parts.scheme not in ("http", "https") or not host or parts.netloc.endswith(":") or port == 0:
+            raise ValueError("invalid address")
+        host = host.encode("idna").decode("ascii")
+        if port is None:
+            port = 443 if parts.scheme == "https" else 80
+        label = f"Engine port {port}"
+        if status in ("running", "starting", "unauthorized"):
+            return Check("port", label, "pass", f"TensorFold answers at {engine_url}")
+        if remote:
+            return Check("port", label, "fail", f"nothing answers at {engine_url}",
+                         "start the engine on that machine, or correct its address in Settings")
+        if _port_answers(host, port):
+            return Check("port", label, "fail", f"another program holds port {port}",
+                         f"stop it, or give the engine another port in Settings (Engine address, e.g. http://127.0.0.1:{port + 1})")
+        return Check("port", label, "pass", f"free for the engine at {engine_url}")
+    except ValueError:
+        return Check("port", "Engine port", "fail", "the engine address is not a valid HTTP or HTTPS URL",
+                     "correct the engine address in Settings")
 
 
 def folder_check(root: Path, remote: bool) -> Check:

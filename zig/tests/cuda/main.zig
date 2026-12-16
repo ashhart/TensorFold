@@ -451,6 +451,8 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     }
     if (std.mem.eql(u8, cmd, "qmm-prefill-many-bench")) return qmm_prefill_many_contract.bench(gpu);
     if (std.mem.eql(u8, cmd, "prompt-swiglu-contract")) return @import("contract_prompt_swiglu.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "thor-nvfp4-unpack-contract")) return @import("contract_nvfp4_thor.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "thor-w4a16-contract")) return @import("contract_thor_w4a16.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "prompt-swiglu-bench")) return @import("contract_prompt_swiglu.zig").bench(gpu);
     if (std.mem.eql(u8, cmd, "int4-contract")) return @import("contract_int4_run.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "fitq-contract")) return @import("contract_fitq_run.zig").run(gpu);

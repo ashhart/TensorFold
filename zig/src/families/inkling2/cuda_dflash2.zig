@@ -214,8 +214,20 @@ pub const Drafter = struct {
     lone: [cfg.max_block_size]lanes.config.Cost = undefined, // a lone round's verify forward by rows (one slot)
     n_lone: usize = 0,
 
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, target: *const engine.Model, target_kernels: *const engine.Kernels, s: cuda.Stream, dir: []const u8) !*Drafter {
-        const c = try cfg.readConfig(gpa, io, dir, &target.w.c);
+    pub fn initForTarget(
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        target: *const engine.Model,
+        target_kernels: *const engine.Kernels,
+        s: cuda.Stream,
+        target_dir: ?[]const u8,
+        dir: []const u8,
+    ) !*Drafter {
+        var diag: core.draft_metadata.Diagnostic = .{};
+        const c = cfg.readConfigForTarget(gpa, io, target_dir, dir, &target.w.c, &diag) catch |err| {
+            if (diag.len > 0) std.log.err("inkling2 CUDA DFlash2 metadata refused ({s}): {s}", .{ @errorName(err), diag.text() });
+            return err;
+        };
         var ck = try core.Checkpoint.openModel(gpa, io, dir);
         defer ck.close();
         defer ck.release();
@@ -235,6 +247,10 @@ pub const Drafter = struct {
         try d.priceLone();
         std.log.info("inkling2 CUDA DFlash2: loaded {s} (layers={d}, block={d}, top_k={d}, block_ms={d:.2})", .{ dir, c.layers, c.block, c.top_k, d.step_ms * @as(f64, @floatFromInt(c.block - 1)) });
         return d;
+    }
+
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, target: *const engine.Model, target_kernels: *const engine.Kernels, s: cuda.Stream, dir: []const u8) !*Drafter {
+        return initForTarget(gpa, io, target, target_kernels, s, null, dir);
     }
 
     pub fn deinit(d: *Drafter) void {
@@ -550,6 +566,11 @@ pub const Drafter = struct {
 };
 
 /// Entry point used by cuda_native.openDrafter after the real target model and stream exist.
+pub fn openForTarget(gpa: std.mem.Allocator, io: std.Io, target: *const engine.Model, target_kernels: *const engine.Kernels, s: cuda.Stream, target_dir: []const u8, dir: []const u8) !Opened {
+    const d = try Drafter.initForTarget(gpa, io, target, target_kernels, s, target_dir, dir);
+    return d.opened();
+}
+
 pub fn open(gpa: std.mem.Allocator, io: std.Io, target: *const engine.Model, target_kernels: *const engine.Kernels, s: cuda.Stream, dir: []const u8) !Opened {
     const d = try Drafter.init(gpa, io, target, target_kernels, s, dir);
     return d.opened();

@@ -47,8 +47,9 @@ export function createRoomSupervisorHelpers(deps: RoomSupervisorHelperDeps): Roo
     return item
   }
 
+  // An archived ticket is off the board: it must not hold the final gate, park the room or be claimed by a seat
   function ticketsForRoom(room: Room): Ticket[] {
-    return store.tickets.filter((ticket) => ticket.projectId === room.projectId && ticket.roomId === room.id)
+    return store.tickets.filter((ticket) => ticket.projectId === room.projectId && ticket.roomId === room.id && !ticket.archivedAt)
   }
 
   function patchRoomSupervisorJob(job: Job | null, room: Room, project: Project | null, patch: RoomSupervisorMetadataPatch = {}): Job | null {
@@ -94,6 +95,8 @@ export function createRoomSupervisorHelpers(deps: RoomSupervisorHelperDeps): Roo
       args: { left: left.length, activeWorkers, nextWakeAt },
     })
     const nextJob = patchRoomSupervisorJob(job, room, project, { currentTurnSeat: null })
+    // A job finished meanwhile (for example moved to dead letter) stays finished and is never set to paused again
+    if (nextJob && deps.terminalJobStates.has(nextJob.status)) return true
     deps.patchJob(nextJob ?? job, {
       status: 'paused',
       blockedReason: reason,

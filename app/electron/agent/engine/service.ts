@@ -122,7 +122,7 @@ export class EngineService {
     this.supervisor = new EngineSupervisor({
       binary: () => this.binary(),
       env: () => this.env,
-      info: (repo) => this.info(repo),
+      info: (repo, settings) => this.installedModels.info(repo, settings),
       resolveModelArgument: (repo) => this.installedModels.argument(repo),
       drafterFor: (repo) => this.installedModels.requiredDrafter(repo),
       drafterBytes: (repo) => this.installedModels.cachedBytes(repo),

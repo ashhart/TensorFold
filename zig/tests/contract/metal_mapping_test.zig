@@ -192,6 +192,24 @@ test "Metal launch map: Qwen4 Metal 4 NAX launches are M5-only and non-NAX launc
     try std.testing.expectEqual(@as(usize, 11), df_base_count);
 }
 
+test "Metal launch map: the opt-in EXL3 fast decode launches are mapped on M3 and M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 fast decode ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        const fused = std.mem.indexOf(u8, d.name, "decode_out_") != null;
+        try std.testing.expectEqual(@as(u32, if (fused) 512 else 256), d.threads);
+        try std.testing.expectEqual(@as(u32, if (fused) 512 else 256), d.reserved);
+        const rows: u32 = if (std.mem.endsWith(u8, d.name, "_r1")) 1 else if (std.mem.endsWith(u8, d.name, "_r2")) 2 else 4;
+        try std.testing.expectEqual(rows * (if (fused) @as(u32, 4096) else 2048), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 6), count);
+}
+
 test "Metal launch map: all three EXL3 split stages are mapped on M3 and M5" {
     var count: usize = 0;
     for (registry.all_metal) |d| {

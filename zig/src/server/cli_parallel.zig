@@ -1,15 +1,17 @@
 //! Parsing for --parallel, shared by argument validation and engine requests.
 const std = @import("std");
+const typed = @import("core").parallel;
 
-/// ``--parallel``: "auto" is up to 64 requests at once; a number caps it.
+/// ``--parallel``: auto, unlimited or 0 pre-size `typed.presize` for the engine's memory fit; a number is exact.
 pub fn parallel(text: []const u8) ?u32 {
-    const t = std.mem.trim(u8, text, " ");
-    if (std.ascii.eqlIgnoreCase(t, "auto")) return 64;
-    const n = std.fmt.parseInt(i64, t, 10) catch return null;
-    return @intCast(@max(1, @min(n, 4096)));
+    return (typed.parse(text) orelse return null).lanes();
 }
 
-/// ``--parallel`` named a number (an engine that fits fewer refuses), not "auto" (it serves what fits).
+/// ``--parallel`` named a number (an engine that fits fewer refuses), not auto (it serves what fits).
 pub fn parallelFixed(text: []const u8) bool {
-    return !std.ascii.eqlIgnoreCase(std.mem.trim(u8, text, " "), "auto") and parallel(text) != null;
+    return (typed.parse(text) orelse return false).isFixed();
+}
+
+test {
+    _ = @import("cli_parallel_test.zig");
 }

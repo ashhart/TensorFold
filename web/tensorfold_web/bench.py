@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import re
 import statistics
 import threading
 import time
@@ -39,6 +40,30 @@ from .bench_stream import (
     text_digest,
     thought,
 )
+
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds 128 levels")
+        elif char in "]}":
+            depth -= 1
+
 
 SCHEMA = 2
 
@@ -104,7 +129,9 @@ def suites_digest(data: dict) -> str:
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:12]
 
 def load_suites() -> dict:
-    data = json.loads(resources.files("tensorfold_web.data").joinpath("suites.json").read_text(encoding="utf-8"))
+    text = resources.files("tensorfold_web.data").joinpath("suites.json").read_text(encoding="utf-8")
+    _check_json_depth(text)
+    data = json.loads(text)
     data["digest"] = suites_digest(data)
     passages = data.get("passages", {})
     for suite in data["suites"]:
@@ -171,13 +198,25 @@ class Bench(BenchModes):
                drafts: bool = True, tags: dict | None = None, max_concurrency: int | None = None,
                full: bool = False, kl_load: int = 0, reference: tuple[str, str | None, str] | None = None,
                kl_text: str | None = None) -> dict:
-        if mode not in MODES:
+        if not isinstance(mode, str) or mode not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
         if self.busy():
             raise RuntimeError("a run is already going; cancel it or wait")
+        if suites is not None and (not isinstance(suites, list) or not all(isinstance(s, str) for s in suites)):
+            raise ValueError("suites must be a list of strings")
+        for name, value in (("exactness", exactness), ("drafts", drafts), ("full", full)):
+            if value is not True and value is not False:
+                raise ValueError(f"{name} must be true or false")
         if kl_text is not None and (mode != "kl" or not isinstance(kl_text, str) or not kl_text.strip()
                                     or len(kl_text) > kl.TEXT_MAX):
             raise ValueError(f"a fixed text is for a KL run, 1 to {kl.TEXT_MAX:,} characters")
+        for name, value, low, high in (("max_context", max_context, 1, None),
+                                       ("max_concurrency", max_concurrency, 1, LEVELS[-1]),
+                                       ("kl_load", kl_load, 0, LEVELS[-1])):
+            if (value is not None or name == "kl_load") and (isinstance(value, bool) or not isinstance(value, int)
+                                      or value < low or (high is not None and value > high)):
+                raise ValueError(f"{name} must be an integer from {low}"
+                                 + (f" to {high}" if high is not None else " upward"))
         self._kl_reference = reference          # only once no run is going: a refused start leaves the running one's
         # the built-in suites, then the user's; a profile without a choice runs the built-in ones only
         data = {**self.suites, "suites": self.suites["suites"] + [custom_suites.as_bench(c) for c in self.custom.list()]}
@@ -323,7 +362,8 @@ class Bench(BenchModes):
                                      "samples": sampler.samples}
                     written = [r["m"]["tokens"] for r in results if not r.get("error")]
                     # Per-token energy needs every reply counted; partial counts cannot absorb the whole run's energy.
-                    run["hardware"] = sampler.report(sum(written) if written and None not in written else None)
+                    run["hardware"] = sampler.report(sum(written) if written and None not in written
+                                                     and not any(r.get("error") for r in results) else None)
                     if run["hardware"] and run["mode"] not in PER_TOKEN_MODES:
                         # Do not charge prefill work, repeats and probes to its few output tokens.
                         run["hardware"].update(j_per_token=None, j_per_token_above_idle=None,
@@ -384,13 +424,14 @@ PLAIN_ERRORS = (
     ("ConnectError", "The engine does not answer: it may have stopped or run out of memory. See Monitor and its log."),
     ("ReadTimeout", "The engine took longer than ten minutes on one reply."),
     ("RemoteProtocolError", "The engine closed the connection in the middle of a reply."),
-    ("401", "The engine refused TensorFold Web's key. Check the key in Settings."),
-    ("warm-up failed: 400", "The engine refused the warm-up request; its message is in the receipt."),
+    ("401:", "The engine refused TensorFold Web's key. Check the key in Settings."),
+    ("warm-up failed: 400:", "The engine refused the warm-up request; its message is in the receipt."),
 )
 
 def plain_error(text: str) -> str:
     for needle, said in PLAIN_ERRORS:
-        if needle in text:
+        # a status is written "401: ...", so 401 inside "34012 tokens" or "request id 4019" is not a refused key
+        if re.search(r"(?<!\d)" + re.escape(needle), text):
             return said
     return text[:500]
 

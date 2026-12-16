@@ -47,13 +47,14 @@ export function parsePairingInput(value: string, host = '', allowAndroidEmulator
 
 function pairingHost(url: URL, allowAndroidEmulator: boolean): { baseUrl: string; certificatePin?: string } {
   const fields = new URLSearchParams(url.hash.replace(/^#/, ''))
-  const pin = fields.get('pin') || fields.get('cert')
-  if (fields.get('pin') && fields.get('cert') && fields.get('pin')!.toLowerCase() !== fields.get('cert')!.toLowerCase()) throw new HostError('This pairing link contains conflicting certificate pins.')
-  if (pin && (!/^[a-fA-F0-9]{64}$/.test(pin) || url.protocol !== 'https:')) throw new HostError('This pairing link contains an invalid HTTPS certificate pin.')
+  // A present but empty pin is malformed, so it must fail validation instead of turning pinning off.
+  const pin = fields.has('pin') ? fields.get('pin') : fields.get('cert')
+  if (fields.has('pin') && fields.has('cert') && fields.get('pin')!.toLowerCase() !== fields.get('cert')!.toLowerCase()) throw new HostError('This pairing link contains conflicting certificate pins.')
+  if (pin !== null && (!/^[a-fA-F0-9]{64}$/.test(pin) || url.protocol !== 'https:')) throw new HostError('This pairing link contains an invalid HTTPS certificate pin.')
   if (fields.has('v') && fields.get('v') !== '1') throw new HostError('This pairing link version is not supported.')
   if (fields.has('expires') && (!Number.isFinite(Number(fields.get('expires'))) || Number(fields.get('expires')) < Date.now())) throw new HostError('This pairing link expired; create a new link on your Mac.')
   url.searchParams.delete('pair'); url.hash = ''
-  return { baseUrl: validateHost(url.href, allowAndroidEmulator), ...(pin ? { certificatePin: pin.toLowerCase() } : {}) }
+  return { baseUrl: validateHost(url.href, allowAndroidEmulator), ...(pin !== null ? { certificatePin: pin.toLowerCase() } : {}) }
 }
 
 async function responseJson(response: Response): Promise<unknown> {
@@ -94,7 +95,8 @@ export class StudioClient {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store',
       })
       if (response.url && new URL(response.url).origin !== new URL(endpoint).origin) throw new HostError('The host tried to redirect the device connection.')
-      const result = await responseJson(response) as { error?: string }
+      // An error status keeps its meaning even when a proxy answers it with a body that is not JSON.
+      const result = await responseJson(response).catch((error: unknown) => { if (response.ok) throw error; return {} }) as { error?: string }
       if (!response.ok) throw new HostError(response.status === 401 ? 'This device pairing was revoked or expired; pair again in TensorFold.' : response.status === 403 ? 'The host does not permit this action for your session.' : response.status === 409 ? 'The task is busy; refresh before trying again.' : 'The host could not complete this action.', response.status, result?.error ?? 'host_error')
       return result as T
     } catch (error) {
@@ -108,7 +110,7 @@ export class StudioClient {
     const timeout = setTimeout(() => controller.abort(), 15_000)
     try {
       const response = await fetchImpl(`${clean}/v1/auth/pair`, { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify({ credential, clientInfo: clientInfo.slice(0, 120) }), redirect: 'error', credentials: 'omit', signal: controller.signal })
-      const result = await responseJson(response) as { token?: string; sessionId?: string; label?: string; error?: string }
+      const result = await responseJson(response).catch((error: unknown) => { if (response.ok) throw error; return {} }) as { token?: string; sessionId?: string; label?: string; error?: string }
       if (!response.ok || !result.token || !result.sessionId) throw new HostError(result.error === 'already_consumed' ? 'That code was already used; create a new pairing link on your Mac.' : result.error === 'expired' ? 'That pairing code expired; create a new link on your Mac.' : response.status === 429 ? 'Too many pairing attempts; wait before trying again.' : 'Pairing failed; check the host URL and create a fresh link in TensorFold.', response.status, result.error)
       return { baseUrl: clean, token: result.token, sessionId: result.sessionId, label: result.label || 'This phone', ...(certificatePin ? { certificatePin } : {}) }
     } catch (error) { if (error instanceof HostError) throw error; throw new HostError('Could not reach TensorFold; check the private host connection and try again.') }

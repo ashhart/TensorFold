@@ -6,8 +6,10 @@ import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(path.join(root, 'package.json'))
-const output = process.argv[2]
-if (!output || !path.isAbsolute(output) || output === root || output.startsWith(`${root}/`)) throw new Error('Supply an absolute private output directory outside the app source.')
+const output = process.argv[2] && path.isAbsolute(process.argv[2]) ? path.resolve(process.argv[2]) : ''
+const within = (inner, outer) => inner === outer || inner.startsWith(outer.endsWith(path.sep) ? outer : outer + path.sep)
+// Resolve '..' before comparing; the app source, a folder inside it, or a folder holding it is refused.
+if (!output || within(output, root) || within(root, output)) throw new Error('Supply an absolute private output directory outside the app source.')
 await mkdir(output, {recursive: true})
 const projectFolder = path.join(output, 'TensorFoldWatchQA.xcodeproj')
 await mkdir(projectFolder, {recursive: true})

@@ -6,8 +6,12 @@ every later head, so the IDs never depend on the tokenizer build under test. Sta
 """
 import hashlib
 import json
+import math
 import random
+import re
 import urllib.request
+
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 KINDS = ("json", "code", "prose")
 SEED = 1210  # sampled request seed; batch stream i uses SEED + i
@@ -57,10 +61,27 @@ def text(kind: str, units: int, seed: int = 1210) -> str:
     return sep.join(parts) + "\n\n" + QUESTION[kind]
 
 
+def _loads(raw):
+    def reject(_):
+        raise ValueError("nonfinite JSON number")
+    try:
+        return json.loads(raw, parse_constant=reject)
+    except RecursionError as exc:
+        raise ValueError("deeply nested JSON") from exc
+
+
+def _valid_ids(ids) -> bool:
+    return isinstance(ids, list) and bool(ids) and all(type(t) is int and 0 <= t <= 0xffffffff for t in ids)
+
+
 def post(base: str, path: str, body: dict, timeout: float = 600) -> dict:
-    req = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(base + path, data=json.dumps(body, allow_nan=False).encode(),
+                                 headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read())
+        data = _loads(resp.read())
+    if not isinstance(data, dict):
+        raise ValueError("tokenize response must be a JSON object")
+    return data
 
 
 def render(base: str, content: str, tools: list | None = None) -> list[int]:
@@ -69,21 +90,25 @@ def render(base: str, content: str, tools: list | None = None) -> list[int]:
     if tools:
         body["tools"] = tools
     ids = post(base, "/tokenize", body).get("tokens")
-    if not isinstance(ids, list) or not all(type(t) is int and t >= 0 for t in ids):
+    if not _valid_ids(ids):
         raise ValueError("tokenize returned no token ids")
     return ids
 
 
 def fit(tokenize, kind: str, target: int, low: float = PIN_LOW) -> tuple[list[int], int]:
     """Grow then bisect the unit count until the rendered prompt has between ``low*target`` and ``target`` tokens."""
-    if target < 64:
+    if type(target) is not int or target < 64:
         raise ValueError("target must be at least 64 tokens")
-    lo, hi, best = 0, 1, None
+    if type(low) not in (int, float) or not (0 < low <= 1.0):
+        raise ValueError("low must be finite in (0, 1]")
+    lo, hi, best, prev_len = 0, 1, None, -1
     while True:
         ids = tokenize(text(kind, hi))
         if len(ids) > target:
             break
-        best, lo, hi = (ids, hi), hi, hi * 2
+        if len(ids) <= prev_len:
+            raise ValueError(f"tokenizer did not grow {kind} prompt length")
+        best, lo, hi, prev_len = (ids, hi), hi, hi * 2, len(ids)
         if len(ids) >= low * target:
             return best
     while hi - lo > 1:
@@ -102,6 +127,8 @@ def fit(tokenize, kind: str, target: int, low: float = PIN_LOW) -> tuple[list[in
 
 def target_tokens(context: int, generate: int, headroom: int = 64) -> int:
     """Prompt budget that leaves room for the reply and the template's tail inside ``context``."""
+    if any(type(v) is not int for v in (context, generate, headroom)) or generate < 0 or headroom < 0:
+        raise ValueError("context, generate and headroom must be integers")
     return context - generate - headroom
 
 
@@ -126,11 +153,22 @@ def pin(base: str, contexts: list[int], generate: int, latency: int = 16384) -> 
 
 def load(path) -> dict:
     """A pinned prompt file, with each prompt's digest re-checked."""
-    with open(path) as f:
-        doc = json.load(f)
-    if doc.get("schema") != 1 or not isinstance(doc.get("prompts"), dict):
+    with open(path, encoding="utf-8") as f:
+        doc = _loads(f.read())
+    if not isinstance(doc, dict) or type(doc.get("schema")) is not int or doc["schema"] != 1:
         raise ValueError("not an EK prompt file")
-    for name, row in doc["prompts"].items():
-        if digest(row["ids"]) != row["sha256"]:
+    if type(doc.get("generate")) is not int or doc["generate"] <= 0:
+        raise ValueError("EK prompt file has invalid generate count")
+    prompts = doc.get("prompts")
+    if not isinstance(prompts, dict) or not prompts:
+        raise ValueError("not an EK prompt file")
+    for name, row in prompts.items():
+        if not isinstance(row, dict):
+            raise ValueError(f"prompt {name} is not an object")
+        ids = row.get("ids")
+        if not _valid_ids(ids):
+            raise ValueError(f"prompt {name} has invalid token ids")
+        expected = row.get("sha256")
+        if not isinstance(expected, str) or not SHA256_RE.fullmatch(expected) or digest(ids) != expected:
             raise ValueError(f"prompt {name} does not match its digest")
     return doc

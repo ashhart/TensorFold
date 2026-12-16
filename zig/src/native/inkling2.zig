@@ -183,14 +183,14 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     }
     const drafter: ?AttachedDrafter = if (drafter_dir) |dir| blk: {
         if (dflash2_weights.isDFlash2Dir(gpa, io, dir)) {
-            const df = dflash2.Drafter.init(gpa, io, model.device, model, dir) catch |err| {
+            const df = dflash2.Drafter.initForTarget(gpa, io, model.device, model, o.dir, dir) catch |err| {
                 problem.* = try std.fmt.allocPrint(a, "--drafter: Inkling 2 Mini DFlash2 cannot load {s} ({s})", .{ dir, @errorName(err) });
                 model.deinit();
                 return null;
             };
             break :blk .{ .dflash2 = df };
         }
-        const ds = dspark.Drafter.init(gpa, io, model.device, model, dir) catch |err| {
+        const ds = dspark.Drafter.initForTarget(gpa, io, model.device, model, o.dir, dir) catch |err| {
             problem.* = try std.fmt.allocPrint(a, "--drafter: Inkling 2 Mini DSpark cannot load {s} ({s})", .{ dir, @errorName(err) });
             model.deinit();
             return null;

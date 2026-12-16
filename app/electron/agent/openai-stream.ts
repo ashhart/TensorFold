@@ -220,6 +220,11 @@ export async function* streamJsonCompletion(res: Response, credential?: string, 
   const reasoning = contentToText(message.reasoning_content ?? message.reasoning ?? choice.reasoning_content ?? choice.reasoning)
   const content = contentToText(message.content ?? choice.text ?? json.output_text)
   const toolCalls = normalizeToolCalls(message.tool_calls ?? choice.tool_calls)
+  // The same caps the streaming path enforces in openai.ts, so a JSON reply cannot exceed them.
+  if (toolCalls.length > PROVIDER_MAX_TOOL_CALLS) throw new Error('Provider emitted too many tool calls.')
+  if (toolCalls.reduce((total, call) => total + call.function.arguments.length, 0) > PROVIDER_TOOL_ARGUMENTS_MAX_CHARS) {
+    throw new Error('Provider tool-call arguments exceeded the safety limit.')
+  }
   assertCredentialFreeToolIdentifiers(toolCalls, credential)
   const finishReason = providerFinishReason(choice.finish_reason ?? json.finish_reason, credential)
   const privacy = credentialChunkStream(credential)

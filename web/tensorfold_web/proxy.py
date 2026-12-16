@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 import httpx
 from fastapi import Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
@@ -56,9 +56,10 @@ class Proxy:
         try:
             upstream = self._client.build_request(request.method, url, headers=headers, content=bytes(body), params=params)
             resp = await self._client.send(upstream, stream=True)
+        except httpx.InvalidURL as exc:  # InvalidURL is not an HTTPError.
+            return JSONResponse({"error": {"message": f"not a path the relay can send: {exc}"}}, status_code=400)
         except httpx.HTTPError as exc:
-            return Response(content=f'{{"error":{{"message":"engine unreachable: {exc}"}}}}', status_code=502,
-                            media_type="application/json")
+            return JSONResponse({"error": {"message": f"engine unreachable: {exc}"}}, status_code=502)
         out_headers = {k: v for k, v in resp.headers.items() if k.lower() not in HOP}
 
         async def body_iter():

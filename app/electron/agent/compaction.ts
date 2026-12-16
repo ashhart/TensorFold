@@ -17,6 +17,10 @@ export function estimateTokens(messages: ApiMessage[]): number {
 
 export const kfmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n))
 
+// Head and tail cuts that never split a surrogate pair, so a shortened transcript stays valid UTF-16.
+const headCut = (text: string, n: number) => text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(n - 1)) ? n - 1 : n)
+const tailCut = (text: string, n: number) => text.slice(/[\uDC00-\uDFFF]/.test(text.charAt(text.length - n)) ? 1 - n : -n)
+
 // Flatten messages to a bounded transcript for the summarizer.
 export function renderTranscript(msgs: ApiMessage[]): string {
   const parts = msgs.map((m) => {
@@ -29,7 +33,7 @@ export function renderTranscript(msgs: ApiMessage[]): string {
   })
   let text = parts.join('\n\n')
   const CAP = 48_000
-  if (text.length > CAP) text = text.slice(0, 30_000) + '\n\n…[middle elided]…\n\n' + text.slice(-18_000)
+  if (text.length > CAP) text = headCut(text, 30_000) + '\n\n…[middle elided]…\n\n' + tailCut(text, 18_000)
   return text
 }
 
@@ -75,9 +79,9 @@ export function deterministicCompactionSummary(messages: ApiMessage[], maxChars 
     const marker = '\n[message middle omitted]\n'
     const head = Math.max(60, Math.floor((perMessage - marker.length) * 0.6))
     const tail = Math.max(40, perMessage - marker.length - head)
-    return `${text.slice(0, head)}${marker}${text.slice(-tail)}`
+    return `${headCut(text, head)}${marker}${tailCut(text, tail)}`
   })
-  return `${omission}${rendered.join(separator)}`.slice(0, maxChars)
+  return headCut(`${omission}${rendered.join(separator)}`, maxChars)
 }
 
 // ---- Anti-thrash (pure decision logic; compactThread in loop.ts owns the I/O) ----

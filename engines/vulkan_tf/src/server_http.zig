@@ -65,12 +65,16 @@ fn parseHeaderLines(headers: []const u8, skip_request_line: bool) HttpParseError
         for (name) |c| {
             if (!isTokenChar(c)) return error.InvalidHeader;
         }
+        const raw_field = line[colon + 1 ..];
+        for (raw_field) |c| {
+            if (c == 0) return error.InvalidHeader;
+        }
         if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
             return error.TransferEncodingNotSupported;
         }
         if (std.ascii.eqlIgnoreCase(name, "content-length")) {
             if (seen_cl) return error.ConflictingContentLength;
-            const raw_val = std.mem.trim(u8, line[colon + 1 ..], " \t");
+            const raw_val = std.mem.trim(u8, raw_field, " \t");
             cl_val = try parseDecimalUsize(raw_val);
             seen_cl = true;
         }
@@ -145,11 +149,93 @@ pub fn parseRequestHead(raw: []const u8, max_bytes: usize) HttpParseError!?Reque
     };
 }
 
+const fallback_error_body = "{\"error\":{\"message\":\"request error\",\"type\":\"invalid_request_error\"}}";
+
+fn writeEscapedJsonStr(buf: []u8, pos: *usize, s: []const u8) error{NoSpaceLeft}!void {
+    const hex = "0123456789abcdef";
+    for (s) |c| {
+        const esc: []const u8 = switch (c) {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            else => {
+                if (c < 0x20) {
+                    if (pos.* + 6 > buf.len) return error.NoSpaceLeft;
+                    buf[pos.*..][0..6].* = .{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0x0f] };
+                    pos.* += 6;
+                    continue;
+                }
+                if (pos.* + 1 > buf.len) return error.NoSpaceLeft;
+                buf[pos.*] = c;
+                pos.* += 1;
+                continue;
+            },
+        };
+        if (pos.* + esc.len > buf.len) return error.NoSpaceLeft;
+        @memcpy(buf[pos.*..][0..esc.len], esc);
+        pos.* += esc.len;
+    }
+}
+
+/// Formats a JSON error envelope with RFC 8259 string escaping, falling back safely if `buf` is too small.
+pub fn formatErrorBody(buf: []u8, err_type: []const u8, msg: []const u8) []const u8 {
+    const p0 = "{\"error\":{\"message\":\"";
+    const p1 = "\",\"type\":\"";
+    const p2 = "\"}}";
+    var pos: usize = 0;
+    if (buf.len < p0.len) return fallback_error_body;
+    @memcpy(buf[pos..][0..p0.len], p0);
+    pos += p0.len;
+    writeEscapedJsonStr(buf, &pos, msg) catch return fallback_error_body;
+    if (pos + p1.len > buf.len) return fallback_error_body;
+    @memcpy(buf[pos..][0..p1.len], p1);
+    pos += p1.len;
+    writeEscapedJsonStr(buf, &pos, err_type) catch return fallback_error_body;
+    if (pos + p2.len > buf.len) return fallback_error_body;
+    @memcpy(buf[pos..][0..p2.len], p2);
+    pos += p2.len;
+    return buf[0..pos];
+}
+
 pub fn sendError(sock: net.Socket, status: u16, err_type: []const u8, msg: []const u8) void {
     var buf: [512]u8 = undefined;
-    const body = std.fmt.bufPrint(&buf, "{{\"error\":{{\"message\":\"{s}\",\"type\":\"{s}\"}}}}", .{ msg, err_type }) catch
-        "{\"error\":{\"message\":\"request error\",\"type\":\"invalid_request_error\"}}";
-    sendJson(sock, status, body);
+    sendJson(sock, status, formatErrorBody(&buf, err_type, msg));
+}
+
+/// After a stream's SSE header, a failure is an SSE error event and [DONE], never a second HTTP response.
+pub fn sendFailureWith(
+    ctx: anytype,
+    comptime sendFn: fn (@TypeOf(ctx), []const u8) bool,
+    a: std.mem.Allocator,
+    streaming: bool,
+    status: u16,
+    err_type: []const u8,
+    msg: []const u8,
+) void {
+    var buf: [512]u8 = undefined;
+    const body = formatErrorBody(&buf, err_type, msg);
+    if (!streaming) return sendJsonWith(ctx, sendFn, a, status, body);
+    var sse: [buf.len + 32]u8 = undefined;
+    _ = sendFn(ctx, std.fmt.bufPrint(&sse, "data: {s}\n\ndata: [DONE]\n\n", .{body}) catch return);
+}
+
+pub fn sendFailure(sock: net.Socket, streaming: bool, status: u16, err_type: []const u8, msg: []const u8) void {
+    sendFailureWith(sock, net.sendAll, std.heap.c_allocator, streaming, status, err_type, msg);
+}
+
+/// The reply for a handler error; device-memory failures with recorded details are reported by the caller.
+pub fn sendRequestFailureWith(ctx: anytype, comptime sendFn: fn (@TypeOf(ctx), []const u8) bool, a: std.mem.Allocator, streaming: bool, err: anyerror) void {
+    const r: struct { u16, []const u8, []const u8 } = switch (err) {
+        error.OutOfDeviceMemory => .{ 503, "out_of_memory", "device memory exhausted; allocation details unavailable" },
+        error.OutOfMemory, error.StreamMemoryBudgetExceeded => .{ 503, "stream_memory_budget_exceeded", "stream memory/KV admission failed" },
+        error.StreamKvBudgetExceeded => .{ 400, "stream_kv_budget_exceeded", "stream delta exceeds suffix KV capacity" },
+        else => .{ 500, "internal_error", "internal server error" },
+    };
+    sendFailureWith(ctx, sendFn, a, streaming, r[0], r[1], r[2]);
 }
 
 pub const stack_coalesce_cap: usize = 4096;

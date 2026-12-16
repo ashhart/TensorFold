@@ -186,7 +186,14 @@ function buildFlowLayout(nodes: VisualizationNode[], edges: VisualizationEdge[])
   }
   for (const [c, list] of byCol) {
     list.sort((a, b) => (a.row ?? 999) - (b.row ?? 999) || nodes.indexOf(a) - nodes.indexOf(b))
-    list.forEach((n, i) => row.set(n.id, n.row == null ? i : n.row))
+    // A node without a row takes its list slot or the next unclaimed one, so it never covers a placed node.
+    const taken = new Set(list.flatMap((n) => n.row == null ? [] : [n.row]))
+    list.forEach((n, i) => {
+      if (n.row != null) { row.set(n.id, n.row); return }
+      let slot = i
+      while (taken.has(slot)) slot++
+      taken.add(slot); row.set(n.id, slot)
+    })
     byCol.set(c, list)
   }
   const maxCol = Math.max(0, ...Array.from(col.values()))

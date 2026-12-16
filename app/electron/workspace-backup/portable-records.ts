@@ -21,7 +21,7 @@ export function portableBot(input: unknown, captured = false): BackupRecord {
     ...(!captured ? { lane: value.lane ?? 'operations' } : {}), providerId: value.providerId ?? '', providerAccountId: null, model: value.model ?? '', instructions: value.instructions ?? '',
     approvalScope: captured ? 'readonly' : value.approvalScope ?? 'readonly', executionTarget: value.executionTarget ?? 'workspace',
     ...(captured ? { toolScope: { mode: 'selected', names: [] } } : scope ? { toolScope: scope as unknown as BackupRecord } : {}),
-    ...(captured ? { capturedAt: value.capturedAt ?? 0 } : { paused: true, ...(value.archivedAt !== undefined ? { archivedAt: value.archivedAt } : {}), createdAt: value.createdAt ?? 0, updatedAt: value.updatedAt ?? 0 }) }
+    ...(captured ? { ...(value.reasoningEffort !== undefined ? { reasoningEffort: value.reasoningEffort } : {}), capturedAt: value.capturedAt ?? 0 } : { paused: true, ...(value.archivedAt !== undefined ? { archivedAt: value.archivedAt } : {}), createdAt: value.createdAt ?? 0, updatedAt: value.updatedAt ?? 0 }) }
 }
 
 export function portableConversation(input: BackupRecord): BackupRecord {

@@ -37,12 +37,10 @@ fn writeChunk(a: Allocator, out: *std.ArrayList(u8), kind: *const [4]u8, data: [
     try out.appendSlice(a, &sum);
 }
 
-/// Returns a complete valid 1-bit grayscale solid-black PNG of `w` x `h` pixels (~14 KB for 4576 x 3900).
-pub fn solid(a: Allocator, w: u32, h: u32) Allocator.Error![]u8 {
-    const row_bytes: u64 = 1 + (@as(u64, w) + 7) / 8;
-    const total: u64 = row_bytes * h;
+/// A zlib stream of `total` zero bytes, about one byte for every 160.
+pub fn zeros(a: Allocator, total: u64) Allocator.Error![]u8 {
     var z: std.ArrayList(u8) = .empty;
-    defer z.deinit(a);
+    errdefer z.deinit(a);
     try z.appendSlice(a, &.{ 0x78, 0x01 });
     var b: Bits = .{ .out = &z, .a = a };
     try b.put(0b011, 3); // BFINAL=1, BTYPE=01 (fixed Huffman)
@@ -62,6 +60,46 @@ pub fn solid(a: Allocator, w: u32, h: u32) Allocator.Error![]u8 {
     var adler_be: [4]u8 = undefined;
     std.mem.writeInt(u32, &adler_be, adler, .big);
     try z.appendSlice(a, &adler_be);
+    return z.toOwnedSlice(a);
+}
+
+/// A zlib stream that stores `bytes`, at most 65535 of them, in one block as they are.
+pub fn stored(a: Allocator, bytes: []const u8) Allocator.Error![]u8 {
+    var z: std.ArrayList(u8) = .empty;
+    errdefer z.deinit(a);
+    const len: u16 = @intCast(bytes.len);
+    try z.appendSlice(a, &.{ 0x78, 0x01, 0x01, @truncate(len), @truncate(len >> 8), @truncate(~len), @truncate(~len >> 8) });
+    try z.appendSlice(a, bytes);
+    var s1: u32 = 1;
+    var s2: u32 = 0;
+    for (bytes) |x| {
+        s1 = (s1 + x) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    var adler_be: [4]u8 = undefined;
+    std.mem.writeInt(u32, &adler_be, (s2 << 16) | s1, .big);
+    try z.appendSlice(a, &adler_be);
+    return z.toOwnedSlice(a);
+}
+
+/// `solid` with a chunk of `kind` for each of `bodies`, in order, between its image data and its end.
+pub fn extended(a: Allocator, w: u32, h: u32, kind: *const [4]u8, bodies: []const []const u8) Allocator.Error![]u8 {
+    const base = try solid(a, w, h);
+    defer a.free(base);
+    const iend = base.len - 12;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.appendSlice(a, base[0..iend]);
+    for (bodies) |body| try writeChunk(a, &out, kind, body);
+    try out.appendSlice(a, base[iend..]);
+    return out.toOwnedSlice(a);
+}
+
+/// Returns a complete valid 1-bit grayscale solid-black PNG of `w` x `h` pixels (~14 KB for 4576 x 3900).
+pub fn solid(a: Allocator, w: u32, h: u32) Allocator.Error![]u8 {
+    const row_bytes: u64 = 1 + (@as(u64, w) + 7) / 8;
+    const z = try zeros(a, row_bytes * h);
+    defer a.free(z);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
     try out.appendSlice(a, "\x89PNG\r\n\x1a\n");
@@ -70,7 +108,7 @@ pub fn solid(a: Allocator, w: u32, h: u32) Allocator.Error![]u8 {
     std.mem.writeInt(u32, ihdr[4..8], h, .big);
     @memcpy(ihdr[8..], &[_]u8{ 1, 0, 0, 0, 0 });
     try writeChunk(a, &out, "IHDR", &ihdr);
-    try writeChunk(a, &out, "IDAT", z.items);
+    try writeChunk(a, &out, "IDAT", z);
     try writeChunk(a, &out, "IEND", "");
     return out.toOwnedSlice(a);
 }

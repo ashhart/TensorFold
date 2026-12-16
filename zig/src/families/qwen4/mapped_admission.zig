@@ -125,7 +125,7 @@ pub fn select(c: *const cfg.Config, backend: admission.Backend, weights: Weights
     if (chosen == null and !r.cache_fixed) {
         if (try attempt(c, .metal, weights, o, least_streams, o.capacity, 0, limit, p)) |zero| {
             var s = zero;
-            const draw_bytes = try draw.requestedBytes(c.vocab, s.plan.rows, least_streams);
+            const draw_bytes = try draw.requestedBytes(c.vocab, try admission.verifyRows(s.options), least_streams);
             s.cache = @min(r.cache, limit - s.plan.device - draw_bytes);
             s.options.budget -= s.cache;
             chosen = s;

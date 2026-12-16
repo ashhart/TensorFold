@@ -3,7 +3,8 @@ import type { Automation } from '../../lib/types'
 
 export function briefOutputLines(automation: Automation | null) {
   const output = automation?.runs.find((run) => run.status === 'ok' && run.output)?.output ?? ''
-  return output.split('\n').map((line) => line.replace(/^\s*\d+[.)]\s*/, '').trim()).filter(Boolean)
+  // A list marker needs a space after it, so a line opening with a decimal such as "1.5 hours" keeps its number.
+  return output.split('\n').map((line) => line.replace(/^\s*\d+[.)](?:\s+|$)/, '').trim()).filter(Boolean)
 }
 
 export function firstLine(text: string) {

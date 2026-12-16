@@ -120,11 +120,17 @@ pub fn uploadTensorBf16(self: *VisionEncoder, ckpt: *const st.Checkpoint, name: 
 
 pub fn uploadOptionalBiasBf16(self: *VisionEncoder, ckpt: *const st.Checkpoint, name: []const u8, len: usize) !Buffer {
     if (ckpt.getOptional(name)) |t| {
+        try requireBiasLen(t, len);
         const vals = try dequantOrConvertToBf16(self.a, ckpt, name, t);
         defer self.a.free(vals);
         return self.allocUploadBf16(vals);
     }
     return self.allocZerosBf16(len);
+}
+
+/// The encoder reads `len` bias values whether or not the bias exists, so a present one must hold exactly `len`.
+fn requireBiasLen(t: st.Tensor, len: usize) !void {
+    if (t.dtype == .u32 or (t.checkedElemCount() catch return error.InvalidCheckpoint) != len) return error.InvalidCheckpoint;
 }
 
 pub fn collapseQwenPatchWeight(a: std.mem.Allocator, c: VisionConfig, pw_t: st.Tensor, pw_raw: []const u16) ![]u16 {
@@ -555,4 +561,31 @@ pub fn dequantOrConvertToBf16(a: std.mem.Allocator, ckpt: *const st.Checkpoint, 
         return out;
     }
     return error.InvalidCheckpoint;
+}
+
+test "uploadOptionalBiasBf16 refuses a present bias whose length is not the one the encoder reads" {
+    const a = std.testing.allocator;
+    const raw: [64]u8 = @splat(0);
+    var ck: st.Checkpoint = .{ .a = a };
+    defer ck.tensors.deinit(a);
+    var enc: VisionEncoder = undefined;
+    enc.a = a;
+    const bad = [_]st.Tensor{
+        .{ .bytes = raw[0..6], .dtype = .bf16, .shape = .{ 3, 0, 0, 0, 0, 0 }, .rank = 1 },
+        .{ .bytes = raw[0..10], .dtype = .f16, .shape = .{ 5, 0, 0, 0, 0, 0 }, .rank = 1 },
+        .{ .bytes = raw[0..12], .dtype = .f32, .shape = .{ 3, 0, 0, 0, 0, 0 }, .rank = 1 },
+        .{ .bytes = raw[0..16], .dtype = .bf16, .shape = .{ 2, 4, 0, 0, 0, 0 }, .rank = 2 },
+        .{ .bytes = raw[0..16], .dtype = .u32, .shape = .{ 4, 0, 0, 0, 0, 0 }, .rank = 1 },
+    };
+    for (bad) |t| {
+        try ck.tensors.put(a, "v.norm.bias", t);
+        try std.testing.expectError(error.InvalidCheckpoint, uploadOptionalBiasBf16(&enc, &ck, "v.norm.bias", 4));
+    }
+}
+
+test "requireBiasLen accepts a BF16, F16 or F32 bias of exactly len values" {
+    const raw: [16]u8 = @splat(0);
+    try requireBiasLen(.{ .bytes = raw[0..8], .dtype = .bf16, .shape = .{ 4, 0, 0, 0, 0, 0 }, .rank = 1 }, 4);
+    try requireBiasLen(.{ .bytes = raw[0..8], .dtype = .f16, .shape = .{ 4, 0, 0, 0, 0, 0 }, .rank = 1 }, 4);
+    try requireBiasLen(.{ .bytes = raw[0..16], .dtype = .f32, .shape = .{ 1, 4, 0, 0, 0, 0 }, .rank = 2 }, 4);
 }

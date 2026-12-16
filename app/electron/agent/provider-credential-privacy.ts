@@ -2,7 +2,8 @@
 // Diagnostics and ordinary model text otherwise retain their content.
 const MASK = '[redacted credential]'
 function escapeRegex(value: string): string { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
-function normalizePercent(value: string): string { return value.replace(/%[0-9a-f]{2}/gi, (part) => part.toUpperCase()) }
+// Upper-case a partial escape at a chunk end ("%c") too, so the prefix hold-back still sees the credential.
+function normalizePercent(value: string): string { return value.replace(/%[0-9a-f]{1,2}/gi, (part) => part.toUpperCase()) }
 function variants(credential?: string): string[] {
   if (!credential?.trim()) return []
   // Fetch trims trailing header whitespace, and Bearer parsers commonly trim the token.

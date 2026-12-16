@@ -60,7 +60,7 @@ pub fn fnvUpdate(h: *u64, bytes: []const u8) void {
 
 pub fn computeDflashFingerprint(a: std.mem.Allocator, drafter_dir: []const u8, c: DFlashConfig, maps: []const []const u8) u64 {
     var h: u64 = 0xcbf29ce484222325;
-    fnvUpdate(&h, "dflash_qk4_v1");
+    fnvUpdate(&h, "dflash_qk4_v2");
     fnvUpdate(&h, &pcache.cache_magic);
     const ver = pcache.cache_version;
     const te = kpack.QK4_TILE_ELEMS;
@@ -99,7 +99,9 @@ pub fn computeDflashFingerprint(a: std.mem.Allocator, drafter_dir: []const u8, c
     fnvUpdate(&h, std.mem.asBytes(&shard_cnt));
     for (maps) |m| {
         const sz: u64 = m.len;
+        const digest: u64 = std.hash.XxHash64.hash(0, m);
         fnvUpdate(&h, std.mem.asBytes(&sz));
+        fnvUpdate(&h, std.mem.asBytes(&digest));
     }
     return h;
 }
@@ -172,4 +174,23 @@ test "FX117 cache allocation failures disable recording without advancing bytes"
         try std.testing.expectEqual(@as(usize, 7), state.bytes);
         try std.testing.expectEqual(@as(usize, 0), writer.items.items.len);
     }
+}
+
+test "drafter cache fingerprint reflects shard content and order" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "{}" });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    const c = DFlashConfig{};
+    const old = [_]u8{ 0, 1, 2, 3 };
+    const changed = [_]u8{ 0, 1, 2, 4 };
+    const first = computeDflashFingerprint(a, dir, c, &.{&old});
+    try std.testing.expectEqual(first, computeDflashFingerprint(a, dir, c, &.{&old}));
+    try std.testing.expect(first != computeDflashFingerprint(a, dir, c, &.{&changed}));
+    const ordered = computeDflashFingerprint(a, dir, c, &.{ &old, &changed });
+    try std.testing.expect(ordered != computeDflashFingerprint(a, dir, c, &.{ &changed, &old }));
+    const longer = [_]u8{ 0, 1, 2, 3, 4 };
+    try std.testing.expect(first != computeDflashFingerprint(a, dir, c, &.{&longer}));
 }

@@ -62,7 +62,7 @@ test "context gate: late refusals at both windows terminate once and the same se
     };
 }
 
-test "context gate: pre-prepare and compact-prepare refusals retain stream and whole contracts" {
+test "context gate: pre-prepare and compact-prepare refusals of a plain chat stream are HTTP 400 like whole replies" {
     for ([_]bool{ false, true }) |compacting| for ([_]bool{ false, true }) |streaming| {
         var r: fixture.Rig = .{};
         try r.start(false);
@@ -76,12 +76,10 @@ test "context gate: pre-prepare and compact-prepare refusals retain stream and w
         var got: fixture.Got = .{ .a = a };
         try ask(&r, a, &conn, &got, try body(a, streaming, false));
         try t.expectEqual(@as(usize, 0), r.eng.prompts.items.len);
-        if (streaming) {
-            try t.expectEqual(@as(usize, 1), got.opens);
-            try t.expectEqual(@as(usize, 1), got.errors);
-            try t.expectEqual(@as(usize, 1), got.terminals);
-            try t.expectEqual(@as(usize, 0), got.replies);
-        } else try t.expectEqual(@as(?u16, 400), got.status);
+        try t.expectEqual(@as(?u16, 400), got.status);
+        try t.expectEqual(@as(usize, 1), got.replies);
+        try t.expectEqual(@as(usize, 0), got.opens);
+        try t.expectEqual(@as(usize, 0), got.errors);
         try clean(&r);
         r.srv.info.context_window = 4096;
         try next(&r, a);

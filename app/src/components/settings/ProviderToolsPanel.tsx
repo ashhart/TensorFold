@@ -76,9 +76,9 @@ function defaultBinary(tool: CliToolStatus) {
 function configuredBinary(draft: Settings, tool: CliToolStatus) {
   const transport = providerTransportForTool(tool.id)
   const providerPath = transport
-    ? draft.providers.find((provider) => provider.transport === transport)?.cliPath?.trim()
+    ? draft.providers.find((provider) => provider.transport === transport)?.cliPath
     : ''
-  const configured = providerPath || draft.cliToolOverrides?.[tool.id]?.binaryPath || ''
+  const configured = (providerPath?.trim() ? providerPath : '') || draft.cliToolOverrides?.[tool.id]?.binaryPath || ''
   const trimmed = configured.trim()
   const fallback = defaultBinary(tool)
   return trimmed && trimmed !== fallback && trimmed !== tool.command?.trim() ? configured : ''
@@ -89,7 +89,7 @@ function patchToolBinary(draft: Settings, tool: CliToolStatus, value: string): S
   if (transport) {
     return {
       ...draft,
-      providers: draft.providers.map((provider) => provider.transport === transport ? { ...provider, cliPath: value.trim() } : provider),
+      providers: draft.providers.map((provider) => provider.transport === transport ? { ...provider, cliPath: value } : provider),
     }
   }
   const overrides = { ...(draft.cliToolOverrides ?? {}) }
@@ -134,7 +134,8 @@ export function ProviderToolsPanel({ ctx }: { ctx: SettingsSectionContext }) {
   }, [tools, tx])
 
   const saveBinary = (tool: CliToolStatus, value: string) => {
-    const next = patchToolBinary(ctx.draft, tool, value)
+    // Spaces typed into the draft stay until Save, so a path such as "Application Support" can be typed.
+    const next = patchToolBinary(ctx.draft, tool, value.trim())
     ctx.commit(next)
     setRefreshNonce((nonce) => nonce + 1)
   }

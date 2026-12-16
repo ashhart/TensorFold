@@ -43,7 +43,8 @@ async function canonicalParent(root: string, lexicalParent: string): Promise<str
   for (const segment of missing) {
     const desired = path.join(current, segment)
     const temp = path.join(current, `.vontra-dir-${process.pid}-${randomUUID()}`)
-    await fs.mkdir(temp, { mode: 0o700 })
+    // The umask applies, so a new parent gets the same mode as `mkdir -p` instead of owner-only access.
+    await fs.mkdir(temp, { mode: 0o777 })
     try {
       // Same random-source rename property as the file write: if the canonical
       // parent path is swapped, the unpredictable temp source disappears and the

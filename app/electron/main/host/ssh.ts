@@ -94,6 +94,7 @@ export class SshManager {
   private pendingSecrets = new Map<string, PendingPrompt<string | null>>()
   private pendingTrust = new Map<string, PendingPrompt<boolean>>()
   private states = new Map<string, SshConnectionState>()
+  private disconnects = new Map<string, number>()
 
   constructor(private readonly deps: SshManagerDeps) {}
 
@@ -160,7 +161,12 @@ export class SshManager {
     for (const promptId of [...this.pendingSecrets.keys()]) this.takePending(this.pendingSecrets, promptId)?.reject(error)
   }
 
+  private generation(hostId: string) { return this.disconnects.get(hostId) ?? 0 }
+
   disconnect(hostId: string) {
+    this.disconnects.set(hostId, this.generation(hostId) + 1)
+    // A Connect after this must start a fresh attempt instead of joining the one this disconnect cancels.
+    this.connecting.delete(hostId)
     const active = this.sessions.get(hostId)
     if (active) { try { active.session.close() } catch { /* already closed */ } }
     this.sessions.delete(hostId)
@@ -184,12 +190,12 @@ export class SshManager {
     const inFlight = this.connecting.get(hostId)
     if (inFlight) return inFlight
 
-    const attempt = this.connect(hostId)
+    const attempt = this.connect(hostId, this.generation(hostId))
     this.connecting.set(hostId, attempt)
     try {
       return await attempt
     } finally {
-      this.connecting.delete(hostId)
+      if (this.connecting.get(hostId) === attempt) this.connecting.delete(hostId)
     }
   }
 
@@ -201,7 +207,8 @@ export class SshManager {
     return session
   }
 
-  private async connect(hostId: string): Promise<SshBackend> {
+  private async connect(hostId: string, generation: number): Promise<SshBackend> {
+    const current = () => this.generation(hostId) === generation
     const host = await this.resolveHost(hostId)
     if (!host) throw new Error(`Unknown SSH host: ${hostId}`)
 
@@ -209,6 +216,10 @@ export class SshManager {
     // clean up exactly these entries — never another in-flight attempt's pending resolver.
     const trustPromptIds = new Set<string>()
     const secretPromptIds = new Set<string>()
+    // A failed attempt's late close must not drop a retry's session; a live attempt reports only its own drops.
+    let failed = false
+    let attemptSession: SshSession | null = null
+    const ownsHostState = (state: SshConnectionState) => !failed && (!attemptSession || this.sessions.get(hostId)?.session === attemptSession)
 
     const connDeps: SshConnectionDeps = {
       clientFactory: this.deps.clientFactory ?? createSsh2Client,
@@ -263,7 +274,7 @@ export class SshManager {
       }),
       expandPath: (p) => expandTilde(p, this.home()),
       agentSock: this.deps.agentSock ? this.deps.agentSock() : process.env.SSH_AUTH_SOCK,
-      emitState: (state) => this.setState(state),
+      emitState: (state) => { if (current() && ownsHostState(state)) this.setState(state) },
       now: () => this.now(),
       interactivePrompts: this.deps.interactivePrompts ? this.deps.interactivePrompts() : true,
     }
@@ -272,6 +283,7 @@ export class SshManager {
     try {
       session = await connectSsh(host, connDeps)
     } catch (err) {
+      failed = true
       // The transport can fail (socket drop/timeout/auth error) while a trust prompt OR a
       // passphrase/password prompt registered above is still awaiting the renderer's answer.
       // connectSsh never resolves those prompts itself in this case, so without this cleanup the
@@ -284,8 +296,13 @@ export class SshManager {
       for (const promptId of secretPromptIds) {
         this.takePending(this.pendingSecrets, promptId)?.resolve(null)
       }
-      this.setState({ hostId, phase: 'error', lastError: err instanceof Error ? err.message : String(err) })
+      if (current()) this.setState({ hostId, phase: 'error', lastError: err instanceof Error ? err.message : String(err) })
       throw err
+    }
+    if (!current()) {
+      // A disconnect made while this attempt was connecting wins; its state already belongs to any newer attempt.
+      try { session.close() } catch { /* already closed */ }
+      throw new Error('SSH connection was cancelled because the host was disconnected while connecting.')
     }
 
     const remoteDir = host.lastRemoteDir || '.'
@@ -293,6 +310,7 @@ export class SshManager {
     const state: SshConnectionState = { hostId, phase: 'connected', connectedAt: this.now() }
     this.sessions.set(hostId, { session, backend, state })
     this.states.set(hostId, state)
+    attemptSession = session
     return backend
   }
 
