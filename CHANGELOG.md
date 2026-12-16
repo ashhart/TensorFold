@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(agent_loop): add adaptive draft controller and fair SPF scheduler
+
 - web: bound benchmark stream and error JSON nesting
 
 - web: bound AMD telemetry JSON before searching sensors
