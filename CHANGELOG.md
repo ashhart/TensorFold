@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: name what a quality, tool or fixed-text run asked in its HTML report (#9637).
+
 - web: send the relay's engine-unreachable answer as valid JSON (#9635).
 
 - **GLM CUDA warm-turn handling fix (Fixes #6628):** Fixes GLM CUDA warm-turn snapshot/cache reuse with host snapshot regression coverage.
