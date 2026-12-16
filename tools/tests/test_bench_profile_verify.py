@@ -486,6 +486,29 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(verdict["metadata"]["matched_in_receipts"]["profile"], "glm53-cuda")
         self.assertNotIn("did not run cold", text)  # its resumed cache counts are read, not guessed
 
+    def test_duplicate_gate_record_cannot_overwrite_failure(self):
+        def change(receipts):
+            gates = receipts["candidate_conformance"]["gates"]
+            gates.insert(0, {"gate": "concurrent == solo", "passed": False, "counts": "1 failed"})
+        self.fails(change, "duplicate", "concurrent == solo")
+
+    def test_int_and_bool_keys_cannot_collide_or_bypass_resumed_check(self):
+        def solo_collision(receipts):
+            for arm in ("stable_conformance", "candidate_conformance"):
+                rows = receipts[arm]["rows"]
+                row = copy.deepcopy(self.rows(receipts, arm, "solo")[0])
+                row["key"] = [*row["key"][:-1], 1 if row["key"][-1] is True else 0]
+                rows.append(row)
+        self.fails(solo_collision, "collides across int and bool")
+
+        def resumed_bool_turn(receipts):
+            for arm in ("stable_conformance", "candidate_conformance"):
+                for row in self.rows(receipts, arm, "resumed"):
+                    if row["key"][-1] == 0:
+                        row["key"] = [*row["key"][:-1], False]
+                        row["sha"] = sha("tampered-bool-turn")
+        self.fails(resumed_bool_turn, "has no nonnegative turn index")
+
 
 if __name__ == "__main__":
     unittest.main()
