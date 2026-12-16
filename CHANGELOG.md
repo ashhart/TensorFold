@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - Added standalone certified symmetric INT8 QSA contract module and host tests.
 
 - Added opt-in lossless host vision embedding LRU cache foundation.
