@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- bench_burst_client: handle compact SSE framing and null optional fields (#9187)
+
 - google-workspace: ignore inherited keys when naming OAuth errors (#9168)
 
 - loop-blockers: do not treat 'Unexpected token' as a missing secret (#9167)
