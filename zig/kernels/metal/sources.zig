@@ -126,7 +126,7 @@ pub const core_grammar_mask = @embedFile("core/grammar_mask.metal");
 pub const counter_probe = @embedFile("core/counter_probe.metal");
 
 /// Routed experts with an expert's member rows two or four at a time (each row's sums unchanged).
-pub const nemotron_experts = @embedFile("nemotron_experts.metal");
+pub const nemotron_experts = @embedFile("nemotron/rowdot.h") ++ "\n" ++ @embedFile("nemotron_experts.metal");
 
 /// Tree windows: Mamba by parent, attention by logical key position, KV compaction, row gathers, draft top-k.
 pub const nemotron_tree = @embedFile("nemotron_tree.metal");
