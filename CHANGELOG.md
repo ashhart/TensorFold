@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in strict draft-vs-target metadata validation at load time (`TF_STRICT_DRAFTER_METADATA_CHECK`).
+
 - sessions: keep failed-restore cleanup by logical identity and rollback/protect slot pool growth reservations (#9830, fixes #9826). Thanks to @Agent-Mirak.
 
 - **Unbounded core stream concurrency (`--parallel 0|auto|unlimited`):** Replaces hardcoded small-stream ceilings in core CLI, auto-fit, KV pool ownership, and lane admission with dynamic memory-bounded stream scaling.
