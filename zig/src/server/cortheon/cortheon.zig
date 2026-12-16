@@ -135,7 +135,7 @@ pub const Turn = struct {
         const list = a.alloc(Value, input.messages.array.len + 1) catch return;
         @memcpy(list[0 .. list.len - 1], input.messages.array);
         list[list.len - 1] = message;
-        const text = json.stringify(a, .{ .array = t.hidden.items }, .{ .ascii = false }) catch return;
+        const text = memory.kept(a, t.hidden.items, t.seen.shown.items) catch return;
         const key = (memory.replyKey(a, list, list.len - 1) catch return) ^ t.salt;
         t.state.memory.put(key, text);
     }
@@ -185,7 +185,8 @@ fn utility(a: Allocator, input: *const chat.Input) bool {
 }
 
 fn start(state: *State, srv: *Server, a: Allocator, id: []const u8, input: *chat.Input) !*Turn {
-    const spliced = try memory.splice(a, &state.memory, input.messages.array, input.cache_salt);
+    const kept = try memory.spliceShown(a, &state.memory, input.messages.array, input.cache_salt);
+    const spliced = kept.messages;
     var first: ?[]const u8 = null;
     var latest: []const u8 = "";
     for (spliced) |m| if (roleIs(m, "user")) {
@@ -208,7 +209,9 @@ fn start(state: *State, srv: *Server, a: Allocator, id: []const u8, input: *chat
         .salt = input.cache_salt,
         .today = try today(a, srv.io),
     };
-    for (spliced) |m| if (!roleIs(m, "assistant")) try t.seen.addFrom(a, try memory.text(a, m));
+    // client messages show URLs; prior-turn tools pass them as data because their text can quote the model
+    for (input.messages.array) |m| if (!roleIs(m, "assistant")) try t.seen.addFrom(a, try memory.text(a, m));
+    for (kept.shown) |url| try t.seen.add(a, url);
     const note = try program.note(a, task, calls_per_reply);
     const list = try a.alloc(Value, spliced.len + @intFromBool(!roleIs(spliced[0], "system")));
     if (roleIs(spliced[0], "system")) {
