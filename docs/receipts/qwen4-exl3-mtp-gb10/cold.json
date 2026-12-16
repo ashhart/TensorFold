@@ -4,7 +4,7 @@
       "prompt_tokens": 2048,
       "cached_tokens": 0,
       "tokens": 16,
-      "ttft_s": 10.596557273005601,
+      "ttft_s": 9.957389206974767,
       "token_sha256": "f0a22a5c4d108118b5a9ffcb3455a7875bc60a905556bbddfaa8019b1d69d4ad",
       "output_sha256": "f5ce5f11f3d1aa41e627121f5613dfdc6dc5b242ca65aadadf77346ec97a5cbe"
     },
@@ -12,7 +12,7 @@
       "prompt_tokens": 2048,
       "cached_tokens": 0,
       "tokens": 16,
-      "ttft_s": 10.192690392024815,
+      "ttft_s": 10.216585015063174,
       "token_sha256": "f0a22a5c4d108118b5a9ffcb3455a7875bc60a905556bbddfaa8019b1d69d4ad",
       "output_sha256": "f5ce5f11f3d1aa41e627121f5613dfdc6dc5b242ca65aadadf77346ec97a5cbe"
     }
@@ -22,7 +22,7 @@
       "prompt_tokens": 8192,
       "cached_tokens": 0,
       "tokens": 16,
-      "ttft_s": 42.98103169299429,
+      "ttft_s": 40.34113585797604,
       "token_sha256": "bee1527904512659caa36a387cfab4a97756de7aad8c1b56e0f21450601e332a",
       "output_sha256": "12ec099bab338536afb7a828d8cd051386be4cac4e2e2faadd2b16767c95b0b5"
     },
@@ -30,7 +30,7 @@
       "prompt_tokens": 8192,
       "cached_tokens": 0,
       "tokens": 16,
-      "ttft_s": 41.48017371702008,
+      "ttft_s": 41.575987824006006,
       "token_sha256": "bee1527904512659caa36a387cfab4a97756de7aad8c1b56e0f21450601e332a",
       "output_sha256": "12ec099bab338536afb7a828d8cd051386be4cac4e2e2faadd2b16767c95b0b5"
     }
