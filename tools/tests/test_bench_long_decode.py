@@ -1,7 +1,12 @@
 """bench_long_decode's fixture and verdict, without a model."""
+import contextlib
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bench_long_decode as bld
 
@@ -49,6 +54,68 @@ class LongDecode(unittest.TestCase):
         self.assertEqual(bld.median_tps(rows, 0), 120)
         self.assertEqual(bld.median_tps(rows, 1), 90)
         self.assertIsNone(bld.median_tps(rows, 0.6))
+
+    def test_qualify_and_median_reject_booleans_nonfinite_and_malformed_rows(self):
+        self.assertFalse(bld.qualify({"complete": "yes", "error": None}, [row()]))
+        self.assertFalse(bld.qualify(FIRST, [row(complete=1)]))
+        self.assertFalse(bld.qualify(FIRST, [dict(row(), tokens=True)]))
+        self.assertFalse(bld.qualify(FIRST, [dict(row(), tokens=-5)]))
+        self.assertFalse(bld.qualify(FIRST, [row(cached=True)], min_cached=1))
+        self.assertFalse(bld.qualify(FIRST, [row(cached="150000")], min_cached=1))
+        self.assertFalse(bld.qualify(FIRST, [row(t=1)], 0, [row(t=True)]))
+        self.assertFalse(bld.qualify(FIRST, [row(t=0)], 0, [row(t=False)]))
+        huge = 10 ** 400
+        self.assertFalse(bld.qualify(FIRST, [row(t=0)], 0, [row(t=huge)]))
+        self.assertFalse(bld.qualify(FIRST, [row(t=huge)], 0, [row(t=huge)]))
+        self.assertFalse(bld.qualify(FIRST, [row()], 0, "x"))
+        self.assertFalse(bld.qualify(FIRST, [row()], 0, [None]))
+        self.assertFalse(bld.same_reply({"token_sha256": "a" * 64}, {"token_sha256": "a" * 64}))
+        self.assertFalse(bld.same_reply(row(), None))
+        bad_speeds = [
+            dict(row(t=0), decode_tps=True),
+            dict(row(t=0), decode_tps=float("nan")),
+            dict(row(t=0), decode_tps=float("inf")),
+            dict(row(t=0), decode_tps=huge),
+            dict(row(t=0), decode_tps=huge),
+            dict(row(t=huge), decode_tps=150.0),
+            dict(row(t=False), decode_tps=150.0),
+        ]
+        self.assertIsNone(bld.median_tps(bad_speeds, 0))
+        self.assertIsNone(bld.median_tps([dict(row(t=huge), decode_tps=150.0)], huge))
+        self.assertEqual(bld.median_tps([dict(row(t=huge), decode_tps=150.0), dict(row(t=0), decode_tps=120.0)], 0), 120.0)
+
+    def test_main_rejects_negative_min_cached_and_malformed_compare_file(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as caught:
+                bld.main(["http://127.0.0.1:8080", "demo", "--min-cached", "-1"])
+        self.assertEqual(caught.exception.code, 2)
+
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / "bad.json"
+            bad.write_text("[]", encoding="utf-8")
+            with mock.patch.object(bld.bench, "stream") as stream_mock, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    bld.main([
+                        "http://127.0.0.1:8080", "demo", "--context-words", "2", "--tokens", "4",
+                        "--reps", "1", "--compare-file", str(bad),
+                    ])
+            self.assertEqual(caught.exception.code, 2)
+            stream_mock.assert_not_called()
+
+            _, fixture_sha = bld.fixture(2, 1234)
+            bad_rows = Path(folder) / "bad-rows.json"
+            bad_rows.write_text(
+                json.dumps({"fixture_sha256": fixture_sha, "requested_reply_tokens": True, "rows": "nope"}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(bld.bench, "stream") as stream_mock, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    bld.main([
+                        "http://127.0.0.1:8080", "demo", "--context-words", "2", "--tokens", "1",
+                        "--reps", "1", "--compare-file", str(bad_rows),
+                    ])
+            self.assertEqual(caught.exception.code, 2)
+            stream_mock.assert_not_called()
 
 
 if __name__ == "__main__":

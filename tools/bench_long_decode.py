@@ -11,6 +11,7 @@ earlier report's reply by reply (exit 1 otherwise), e.g. a decode kernel switch 
 import argparse
 import hashlib
 import json
+import math
 import re
 import statistics
 import sys
@@ -40,9 +41,28 @@ def sha(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
+def _finite_num(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _pos_int(value):
+    return type(value) is int and value > 0
+
+
+def _nonneg_int(value):
+    return type(value) is int and value >= 0
+
+
 def same_reply(a, b):
     """Token and output hashes equal, and tool-call hashes when either side made one."""
-    if token_equal(a, b) is not True or a["output_sha256"] != b.get("output_sha256"):
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    if token_equal(a, b) is not True or not sha(a.get("output_sha256")) or a["output_sha256"] != b.get("output_sha256"):
         return False
     if a.get("tool_sha256") is None and b.get("tool_sha256") is None:
         return True
@@ -59,21 +79,31 @@ def fixture(context_words, seed):
 def qualify(first, rows, min_cached=0, reference=None):
     """The first request completed; every reply completed with observed output, reused at least `min_cached`
     cached tokens, and (with a reference) has the reference reply's token and output hashes."""
-    if not first or first.get("error") or not first.get("complete"):
+    if not _nonneg_int(min_cached):
         return False
-    if not rows or any(r.get("error") or not r.get("complete") or not r.get("tokens") or not sha(r.get("output_sha256"))
-                       for r in rows):
+    if not isinstance(first, dict) or first.get("error") or first.get("complete") is not True:
         return False
-    if any(r.get("cache_state") != "reused" or (r.get("cached_tokens") or 0) < min_cached for r in rows):
+    if not isinstance(rows, list) or not rows:
         return False
+    for r in rows:
+        if (not isinstance(r, dict) or r.get("error") or r.get("complete") is not True
+                or not _pos_int(r.get("tokens")) or not sha(r.get("output_sha256"))):
+            return False
+        if r.get("cache_state") != "reused" or not _nonneg_int(r.get("cached_tokens")) or r["cached_tokens"] < min_cached:
+            return False
     if reference is None:
         return True
-    return len(reference) == len(rows) and all(a.get("temperature") == b.get("temperature") and same_reply(a, b)
-                                               for a, b in zip(rows, reference))
+    if not isinstance(reference, list) or len(reference) != len(rows):
+        return False
+    return all(isinstance(b, dict) and _finite_num(a.get("temperature")) and _finite_num(b.get("temperature"))
+               and a["temperature"] == b["temperature"] and same_reply(a, b) for a, b in zip(rows, reference))
 
 
 def median_tps(rows, temperature):
-    v = [r["decode_tps"] for r in rows if r.get("temperature") == temperature and r.get("decode_tps")]
+    if not isinstance(rows, list) or not _finite_num(temperature):
+        return None
+    v = [r["decode_tps"] for r in rows if isinstance(r, dict) and _finite_num(r.get("temperature"))
+         and r["temperature"] == temperature and _finite_num(r.get("decode_tps")) and r["decode_tps"] > 0]
     return statistics.median(v) if v else None
 
 
@@ -96,13 +126,20 @@ def main(argv=None):
     temps = [float(x) for x in args.temperatures.split(",")]
     if min(args.context_words, args.tokens, args.reps) < 1:
         p.error("context-words, tokens and reps must be positive")
+    if args.min_cached < 0:
+        p.error("min-cached must be non-negative")
     message, fixture_sha = fixture(args.context_words, args.seed)
     reference = None
     if args.compare_file:
-        with open(args.compare_file, encoding="utf-8") as f:
-            other = json.load(f)
-        if other.get("fixture_sha256") != fixture_sha or other.get("requested_reply_tokens") != args.tokens:
-            p.error("the compared report used another fixture or reply length")
+        try:
+            with open(args.compare_file, encoding="utf-8") as f:
+                other = json.load(f)
+        except (OSError, ValueError):
+            p.error("cannot read comparison report")
+        if (not isinstance(other, dict) or other.get("fixture_sha256") != fixture_sha
+                or type(other.get("requested_reply_tokens")) is not int
+                or other["requested_reply_tokens"] != args.tokens or not isinstance(other.get("rows"), list)):
+            p.error("the compared report used another fixture, reply length, or malformed rows")
         reference = other["rows"]
     base = args.base.rstrip("/")
     first = receipt(bench.stream(base, args.model, {"name": "first", "kind": "chat", "prompt": message, "thinking_switch": True},
@@ -118,7 +155,7 @@ def main(argv=None):
               "rows": rows, "decode_tps_median": {str(t): median_tps(rows, t) for t in temps},
               "equal_reference": None if reference is None else qualify(first, rows, args.min_cached, reference),
               "qualified": qualify(first, rows, args.min_cached, reference)}
-    encoded = json.dumps(redact(report, api_key), indent=2) + "\n"
+    encoded = json.dumps(redact(report, api_key), indent=2, allow_nan=False) + "\n"
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(encoded)
