@@ -24,10 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - rooms: parking a room never revives its finished job (#8855)
 
-- cluster-node: a cancelled stop that stopped the process completes (#8854)
-
-- checkpoints: revert a turn whose file snapshot was undone (#8853)
-
 - fix(vulkan_tf): refuse non-float tensors in the BF16 and F32 converters (#8861)
 
 - fix(mlx_tf): refuse vision patches that do not fill their grid (#8860)
