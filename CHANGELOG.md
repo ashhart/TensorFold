@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: terminal backlog cap does not cut inside colon or private CSI codes (#8850)
+
 - app: sub-agent presets ignore names inherited from Object.prototype (#8849)
 
 - app: the event spine restores the first append after a crash (#8848)
