@@ -228,7 +228,8 @@ experts as MXFP8 or MXFP4 and full attention as one flash kernel
 ([receipt](receipts/clef2-gb10/README.md#the-opt-in-fast-tier-mxfp8-or-mxfp4-experts-and-flash-attention)). `TF_CLEF_FAST_DELTA=1` runs the gated delta-net in one launch a layer and `TF_CLEF_FAST_MIX=1` each
 hyper-connection mix in two fused passes
 ([receipt](receipts/clef2-gb10/README.md#the-fast-tier-one-launch-gated-delta-net-and-fused-hyper-connection-mixes)). At `--tp 2|4` one record runs on two or four GB10s, bit for bit, the fast tier included
-([receipt](receipts/clef2-gb10/README.md#two-and-four-ranks-one-record-split-across-dgx-sparks-bit-for-bit)).
+([receipt](receipts/clef2-gb10/README.md#two-and-four-ranks-one-record-split-across-dgx-sparks-bit-for-bit)). The fast tier can also split by tokens, 1.50× on two GB10s and 1.97× on four at 3,357 tokens
+([receipt](receipts/clef2-gb10/README.md#the-fast-tier-split-by-tokens)).
 
 | Optimization | q27 | lfm2 | llama | step5 |
 | --- | --- | --- | --- | --- |
