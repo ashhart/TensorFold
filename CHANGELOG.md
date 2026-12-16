@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: answer 502 when a fleet peer's living answer is not an
+
 - tools: guard quality_receipt math against overflow, NaN, and
 
 - electron: apply the read policy to SSH workspace listings and stats.
