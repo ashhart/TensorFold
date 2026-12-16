@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: clusters: re-check the deployment is ready before using its endpoint.
+
 - App: clear the preview error when a listed candidate is chosen.
 
 - App: show one delivery status on a sent message card.
