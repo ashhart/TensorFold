@@ -70,11 +70,15 @@ def file_digest(path: Path) -> dict:
 def load_receipt(path, check: str, name: str, verdict: Verdict):
     """One receipt file's JSON, or None after recording why it cannot be read."""
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
     except OSError as exc:
         verdict.fail(check, f"{name}: cannot read the receipt ({exc.strerror or type(exc).__name__})")
     except ValueError as exc:
         verdict.fail(check, f"{name}: the receipt is not valid JSON ({str(exc)[:80]})")
+    else:
+        if data is None:
+            verdict.fail(check, f"{name}: the receipt is JSON null")
+        return data
     return None
 
 
