@@ -207,8 +207,12 @@ fn appendCompactJsonDepth(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.
     }
 }
 
-fn lookupToolNameById(msgs: []const std.json.Value, tool_call_id: []const u8) ?[]const u8 {
-    for (msgs) |item| {
+/// Server tool-call ids restart at call_0 in every reply, so the nearest earlier assistant call with the id wins.
+fn lookupToolNameById(earlier: []const std.json.Value, tool_call_id: []const u8) ?[]const u8 {
+    var i = earlier.len;
+    while (i > 0) {
+        i -= 1;
+        const item = earlier[i];
         if (item != .object) continue;
         const mo = item.object;
         const rv = mo.get("role") orelse continue;
@@ -268,7 +272,7 @@ pub fn formatInkling2ChatRequest(a: std.mem.Allocator, obj: std.json.ObjectMap, 
     const effort = @import("inkling2_effort.zig").resolve(obj, &eff_buf);
     var effort_emitted = false;
 
-    for (msgs) |item| {
+    for (msgs, 0..) |item, mi| {
         if (item != .object) continue;
         const mo = item.object;
         const rv = mo.get("role") orelse continue;
@@ -302,7 +306,7 @@ pub fn formatInkling2ChatRequest(a: std.mem.Allocator, obj: std.json.ObjectMap, 
             if (header_name.len == 0) {
                 if (mo.get("tool_call_id")) |idv| {
                     if (idv == .string and idv.string.len > 0) {
-                        header_name = lookupToolNameById(msgs, idv.string) orelse "";
+                        header_name = lookupToolNameById(msgs[0..mi], idv.string) orelse "";
                     }
                 }
             }
