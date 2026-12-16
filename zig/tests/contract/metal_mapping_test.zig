@@ -287,5 +287,5 @@ test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only a
         try std.testing.expect(!launches.supported(.{ .units = false }, d));
         try std.testing.expect(launches.supported(.{ .units = true }, d));
     }
-    try std.testing.expectEqual(@as(usize, 20), count);
+    try std.testing.expectEqual(@as(usize, 27), count);
 }
