@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: recover bounded catalog size cache before decoding
+
 - web: recover bounded brand state before decoding
 
 - web: contain invalid hostname encoding in diagnostics
