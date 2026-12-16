@@ -230,7 +230,8 @@ export function isLmStudioProvider(provider: Provider): boolean {
 export function isOpenRouterProvider(provider: Provider): boolean {
   if (provider.source === 'openrouter') return true
   try {
-    return new URL(provider.baseUrl).hostname.endsWith('openrouter.ai')
+    const host = new URL(provider.baseUrl).hostname.replace(/\.$/, '')
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai')
   } catch {
     return false
   }
