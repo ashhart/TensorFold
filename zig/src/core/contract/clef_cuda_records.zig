@@ -51,6 +51,8 @@ const entries = [_]Entry{
     .{ .name = "residual.cast", .symbol = "_ZN4clef8residual4castEPKfP13__nv_bfloat16", .threads = 256, .regs = 10 },
     .{ .name = "residual.inject_bf16", .symbol = "_ZN4clef8residual6injectI13__nv_bfloat16EEvPfPKT_PKS2_b", .threads = 256, .regs = 14 },
     .{ .name = "residual.inject_f32", .symbol = "_ZN4clef8residual6injectIfEEvPfPKT_PK13__nv_bfloat16b", .threads = 256, .regs = 16 },
+    .{ .name = "expert.inject_normalize_bf16", .symbol = "_ZN4clef13expert_detail16inject_normalizeI13__nv_bfloat16EEvPfPKT_PKS2_bS8_S3_PS2_i", .threads = 256, .regs = 80 },
+    .{ .name = "expert.inject_normalize_f32", .symbol = "_ZN4clef13expert_detail16inject_normalizeIfEEvPfPKT_PK13__nv_bfloat16bS8_S2_PS6_i", .threads = 256, .regs = 80 },
 };
 
 /// Resolve contract probes against the same mangled CUDA symbols as the limits audit.
