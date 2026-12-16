@@ -32,6 +32,7 @@ pub const Set = struct {
     attention: Cases(@import("contract_clef_attention.zig").Case) = .{},
     delta: Cases(@import("contract_clef_delta.zig").Case) = .{},
     experts: Cases(@import("contract_clef_experts.zig").Case) = .{},
+    inject: Cases(@import("contract_clef_inject.zig").Case) = .{},
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const image = try @import("contract_limits.zig").image("clef_cuda");
@@ -50,10 +51,12 @@ pub const Set = struct {
         try set.attention.append(gpu, s, module, a, list);
         try set.delta.append(gpu, s, module, a, list);
         try set.experts.append(gpu, s, module, a, list);
+        try set.inject.append(gpu, s, module, a, list);
         return set;
     }
 
     fn freeCases(set: *Set) void {
+        set.inject.deinit();
         set.experts.deinit();
         set.delta.deinit();
         set.attention.deinit();
