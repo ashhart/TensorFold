@@ -21,7 +21,7 @@ const entries = [_]Entry{
     .{ .name = "expert.normalize_warp", .symbol = "_ZN4clef13expert_detail14normalize_warpEPKfPK13__nv_bfloat16PfPS3_i", .threads = 256, .regs = 24 },
     .{ .name = "expert.activate", .symbol = "_ZN4clef13expert_detail8activateEP13__nv_bfloat16S2_i", .threads = 256, .regs = 18 },
     .{ .name = "expert.gated", .symbol = "_ZN4clef13expert_detail5gatedEPK13__nv_bfloat16S3_PS1_i", .threads = 512, .regs = 17 },
-    .{ .name = "expert.route", .symbol = "_ZN4clef13expert_detail5routeEPK13__nv_bfloat16PiPS1_S4_", .threads = 32, .regs = 38, .static = 64 },
+    .{ .name = "expert.route", .symbol = "_ZN4clef13expert_detail5routeEPK13__nv_bfloat16PiPS1_S4_", .threads = 32, .regs = 38, .static = 128 },
     .{ .name = "expert.positions", .symbol = "_ZN4clef13expert_detail9positionsEPKiS2_Pii", .threads = 32, .regs = 24 },
     .{ .name = "expert.gather", .symbol = "_ZN4clef13expert_detail6gatherEPK13__nv_bfloat16PKiPS1_", .threads = 256, .regs = 40 },
     .{ .name = "expert.unpack", .symbol = "_ZN4clef13expert_detail6unpackEPK13__nv_bfloat16PS1_i", .threads = 256, .regs = 11 },
@@ -41,7 +41,7 @@ const entries = [_]Entry{
     .{ .name = "full_attn.rotary", .symbol = "_ZN4clef9full_attn6rotaryEP13__nv_bfloat16i", .threads = 256, .regs = 25 },
     .{ .name = "full_attn.prepare", .symbol = "_ZN4clef9full_attn7prepareEPK13__nv_bfloat16S3_S3_S3_S3_S3_PS1_S4_S4_i", .threads = 256, .regs = 24, .static = 1536 },
     .{ .name = "full_attn.index_vectors", .symbol = "_ZN4clef9full_attn13index_vectorsEPK13__nv_bfloat16S3_S3_S3_PS1_S4_i", .threads = 128, .regs = 32, .static = 1024 },
-    .{ .name = "full_attn.select_groups", .symbol = "_ZN4clef9full_attn13select_groupsEPK13__nv_bfloat16Phi", .threads = 256, .regs = 64, .static = 9280 },
+    .{ .name = "full_attn.select_groups", .symbol = "_ZN4clef9full_attn13select_groupsEPK13__nv_bfloat16Phi", .threads = 256, .regs = 64, .static = 9344 },
     .{ .name = "full_attn.softmax", .symbol = "_ZN4clef9full_attn7softmaxEPKfPKhP13__nv_bfloat16P6float4ii", .threads = 256, .regs = 31 },
     .{ .name = "full_attn.combine", .symbol = "_ZN4clef9full_attn7combineEPKfPK6float4PfPK13__nv_bfloat16PS7_ii", .threads = 256, .regs = 22 },
     .{ .name = "full_attn.tile_mma_score", .symbol = "_ZN4clef9full_attn8tile_mmaILb1EEEvPK13__nv_bfloat16S4_Pfii", .threads = 128, .regs = 33 },
@@ -54,10 +54,11 @@ const entries = [_]Entry{
     .{ .name = "expert.inject_normalize_bf16", .symbol = "_ZN4clef13expert_detail16inject_normalizeI13__nv_bfloat16EEvPfPKT_PKS2_bS8_S3_PS2_i", .threads = 256, .regs = 80 },
     .{ .name = "expert.inject_normalize_f32", .symbol = "_ZN4clef13expert_detail16inject_normalizeIfEEvPfPKT_PK13__nv_bfloat16bS8_S2_PS6_i", .threads = 256, .regs = 80 },
     .{ .name = "mx8.quantize", .symbol = "_ZN4clef3mx88quantizeEPK13__nv_bfloat16PhS4_iibb", .threads = 256, .regs = 20 },
-    .{ .name = "mx8.plan", .symbol = "_ZN4clef3mx84planILi256EEEvPKiPiP4int4S4_iS4_", .threads = 256, .regs = 34, .static = 2368 },
+    .{ .name = "mx8.plan", .symbol = "_ZN4clef3mx84planILi256EEEvPKiPiP4int4S4_iS4_", .threads = 256, .regs = 34, .static = 2432 },
     .{ .name = "mx8.positions", .symbol = "_ZN4clef3mx89positionsEPKiS2_PiS3_S3_i", .threads = 256, .regs = 18 },
     .{ .name = "mx8.gemm", .symbol = "_ZN4clef3mx84gemmILb0ELi256ELb0EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 190 },
     .{ .name = "mx8.gemm_gated", .symbol = "_ZN4clef3mx84gemmILb1ELi256ELb0EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 190 },
+    .{ .name = "full_attn.flash", .symbol = "_ZN4clef9full_attn10flash_impl12flash_kernelILi8ELi32ELb0EEEvPK13__nv_bfloat16S5_S5_S5_PKhPS3_ii", .threads = 256, .regs = 253 },
     .{ .name = "mx8.quantize4", .symbol = "_ZN4clef3mx89quantize4EPK13__nv_bfloat16PhS4_iib", .threads = 256, .regs = 27 },
     .{ .name = "mx8.gemm_w4", .symbol = "_ZN4clef3mx84gemmILb0ELi256ELb1EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 192 },
     .{ .name = "mx8.gemm_gated_w4", .symbol = "_ZN4clef3mx84gemmILb1ELi256ELb1EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 192 },
@@ -82,15 +83,32 @@ fn bound(name: []const u8) u32 {
     return if (std.mem.startsWith(u8, name, "mx8.gemm")) 256 else 0;
 }
 
+/// Other launches whose loaders raise the shared-memory limit, with the __launch_bounds__ they declare.
+const Wide = struct { name: []const u8, dynamic: u32, bound: u32 };
+const wide = [_]Wide{
+    .{ .name = "full_attn.flash", .dynamic = 98580, .bound = 256 },
+};
+
+fn launchDynamic(name: []const u8) u32 {
+    for (wide) |w| if (std.mem.eql(u8, w.name, name)) return w.dynamic;
+    return dynamic(name);
+}
+
+fn launchBound(name: []const u8) u32 {
+    for (wide) |w| if (std.mem.eql(u8, w.name, name)) return w.bound;
+    return bound(name);
+}
+
 pub const records = blk: {
+    @setEvalBranchQuota(100_000);
     var result: [entries.len]registry.CudaRecord = undefined;
     for (entries, 0..) |e, i| {
         var usage = registry.none;
         for (limits.sms, 0..) |target, j| {
-            if (target.sm == 121) usage[j] = .{ .regs = e.regs, .static = e.static, .bound = bound(e.name) };
+            if (target.sm == 121) usage[j] = .{ .regs = e.regs, .static = e.static, .bound = launchBound(e.name) };
         }
         result[i] = .{
-            .launch = .{ .name = "clef_cuda " ++ e.name, .symbol = e.symbol, .image = "clef_cuda", .threads = e.threads, .dynamic = dynamic(e.name), .opt_in = dynamic(e.name) > 48 * 1024, .min_sm = 121, .max_sm = 121 },
+            .launch = .{ .name = "clef_cuda " ++ e.name, .symbol = e.symbol, .image = "clef_cuda", .threads = e.threads, .dynamic = launchDynamic(e.name), .opt_in = launchDynamic(e.name) > 48 * 1024, .min_sm = 121, .max_sm = 121 },
             .usage = usage,
             .later_pending = true,
         };
