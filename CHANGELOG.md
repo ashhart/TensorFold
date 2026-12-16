@@ -26,12 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- web: give a shared IPv6 loopback engine by this machine's name in Connect (#8892)
-
-- web: refuse a saved chat message without text (#8890)
-
-- web: refuse a fleet address whose port is not a port (#8889)
-
 - app: leave IME Escape to the model settings profile name (#8873)
 
 - app: keep model drawers open while Escape cancels IME input (#8872)
@@ -41,8 +35,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: show a Google Chat verification only under its space (#8870)
 
 - app: ignore IME-settling keys in the command palette query (#8869)
-
-- web: write small energy costs as decimals in Bench reports (#8891)
 
 - fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
 
