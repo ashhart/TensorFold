@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: accept only ASCII letters as a currency code (#8903)
+
 - web: refuse a fleet address whose port is not a port (#8889)
 
 - app: ignore IME-settling keys in the model picker search (#8871)
