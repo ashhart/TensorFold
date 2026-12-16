@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): replace ill-formed UTF-8 in JSON reply strings.
+
 - fix(vulkan_tf): refuse Ergo TFQ MoE shards that disagree with config.
 
 - fix(mlx_tf): refuse request bodies cut short of Content-Length.
