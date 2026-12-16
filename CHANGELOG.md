@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: attach a plain Dockerfile or Makefile as text (#8786)
+
 - fix(mlx_tf): validate rope_scaling numerics and clamp EOS slice bounds (#8792)
 
 - app: a refused update check no longer stays on "Checking" (#8791)
