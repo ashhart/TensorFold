@@ -28,6 +28,8 @@ pub const State = struct {
     readmissions: u64 = 0,
     drops: u64 = 0,
     restore_errors: u64 = 0,
+    committed_rounds: u64 = 0,
+    step_committed: usize = 0,
 
     pub fn deinit(st: *State, gpa: Allocator, b: be.Backend) void {
         const drop = b.vtable.drop_swap;
@@ -109,7 +111,7 @@ pub fn evict(e: *Engine, s: *Stream) !bool {
         .stream = s,
         .swap = swap,
         .pages_needed = needed,
-        .evicted_at_round = e.steps,
+        .evicted_at_round = e.preempt.committed_rounds,
     });
     e.preempt.evictions += 1;
     return true;
@@ -228,24 +230,34 @@ pub fn readmit(e: *Engine) !void {
         i += 1;
     }
     while (e.preempt.paused.items.len > 0) {
-        const entry = e.preempt.paused.items[0];
         const active = activeNonPaused(e);
         const stats = pool_stats(e.backend.ptr);
+        var pick: usize = 0;
         if (active > 0) {
-            if (e.steps -| entry.evicted_at_round < e.preempt.policy.cooldown_rounds) break;
+            const entry = e.preempt.paused.items[0];
+            if (e.preempt.committed_rounds -| entry.evicted_at_round < e.preempt.policy.cooldown_rounds) break;
             const need = @as(u64, entry.pages_needed) + @as(u64, e.preempt.policy.hysteresis_margin);
             if (@as(u64, stats.free_pages) < need) break;
         } else {
-            if (stats.total_pages < entry.pages_needed) {
-                _ = e.preempt.paused.orderedRemove(0);
+            var found: ?usize = null;
+            for (e.preempt.paused.items, 0..) |cand, idx| {
+                if (cand.pages_needed <= stats.free_pages) {
+                    found = idx;
+                    break;
+                }
+            }
+            if (found) |idx| {
+                pick = idx;
+            } else {
+                // Zero active streams remain and no paused stream fits free_pages: reap instead of livelocking.
+                const entry = e.preempt.paused.orderedRemove(0);
                 drop_swap(e.backend.ptr, entry.swap);
                 e.preempt.drops += 1;
-                failPaused(e, entry.stream, "preempted lane exceeds KV page pool", .length);
+                failPaused(e, entry.stream, "preempted lane exceeds available KV pages", .length);
                 continue;
             }
-            if (stats.free_pages < entry.pages_needed) break;
         }
-        _ = e.preempt.paused.orderedRemove(0);
+        const entry = e.preempt.paused.orderedRemove(pick);
         restore_lane(e.backend.ptr, entry.stream, entry.swap) catch |err| {
             drop_swap(e.backend.ptr, entry.swap);
             e.preempt.drops += 1;
