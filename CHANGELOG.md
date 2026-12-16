@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hardened chat template evaluation and HuggingFace tokenizer regex/post-processor bounds.
+
 - Reused a single scratch buffer for discarded PNG text chunks to cap memory usage.
 
 
