@@ -12,6 +12,29 @@ import struct
 import subprocess
 from dataclasses import dataclass
 
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the supported depth")
+        elif char in "]}":
+            depth -= 1
+
 
 @dataclass
 class Reading:
@@ -312,6 +335,7 @@ class AmdSmi(Source):
     def _metric(self, *flags: str) -> object:
         out = subprocess.run(["amd-smi", "metric", *flags, "--json"], capture_output=True, text=True, timeout=5,
                              check=False).stdout
+        _check_json_depth(out)
         return json.loads(out)
 
     def read(self) -> Reading | None:
