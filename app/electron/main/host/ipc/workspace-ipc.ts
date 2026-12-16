@@ -180,6 +180,9 @@ handle('threads:create', async (_e, { cwd, kind = 'task', projectId = null, comm
   // Folder checks above yield; a simultaneous retry may have completed meanwhile.
   const concurrent = priorCreatedThread()
   if (concurrent) return concurrent
+  // The project may also have been archived or removed meanwhile; its archive would miss this thread.
+  const currentProject = projectId ? store.projects.find((p) => p.id === projectId) : null
+  if (projectId && (!currentProject || currentProject.archivedAt)) throw new Error('Choose an active project before creating a thread.')
   const t: Thread = {
     id: randomUUID(),
     ...(incognito ? { incognito: true } : {}),
