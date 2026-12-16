@@ -105,9 +105,10 @@ def make_mock_env(root: Path, *, os_name: str, arch_name: str,
                   gpu_mode: str = "cpu", driver_ver: str = "580.95.05",
                   rocm_gfx: str = "gfx1201", groups: str = "users",
                   home_dir: Path | None = None, shell: str = "/bin/zsh",
-                  omit_tools: tuple[str, ...] = (), rosetta: bool = False) -> dict[str, str]:
+                  omit_tools: tuple[str, ...] = (), rosetta: bool = False,
+                  kfd_present: bool = False) -> dict[str, str]:
     """Build an isolated PATH and environment with mocked uname and GPU probe tools."""
-    tag = f"{os_name}-{arch_name}-{gpu_mode}-{driver_ver}-{'r' if rosetta else 'n'}-{'_'.join(omit_tools)}"
+    tag = f"{os_name}-{arch_name}-{gpu_mode}-{driver_ver}-{'r' if rosetta else 'n'}-{'k' if kfd_present else 'nk'}-{'_'.join(omit_tools)}"
     shim_dir = root / f"shims-{tag}"
     shim_dir.mkdir(parents=True, exist_ok=True)
     write_executable(
@@ -120,6 +121,7 @@ def make_mock_env(root: Path, *, os_name: str, arch_name: str,
         write_executable(shim_dir / "nvidia-smi", f'echo "{driver_ver}"\n')
     elif gpu_mode == "rocm":
         write_executable(shim_dir / "rocminfo", f'echo "  Name:                    {rocm_gfx}"\n')
+    if gpu_mode == "rocm" or kfd_present:
         write_executable(shim_dir / "id", f'if [ "${{1:-}}" = "-nG" ]; then echo "{groups}"; else echo "tester"; fi\n')
 
     tool_dir = root / f"sys-tools-{tag}"
@@ -140,6 +142,12 @@ def make_mock_env(root: Path, *, os_name: str, arch_name: str,
     tmp_dir.mkdir(parents=True, exist_ok=True)
     home = home_dir or (root / "home")
     home.mkdir(parents=True, exist_ok=True)
+    if kfd_present:
+        kfd_file = root / f"kfd-{tag}"
+        kfd_file.write_text("", encoding="utf-8")
+        kfd_env = str(kfd_file)
+    else:
+        kfd_env = ""
     return {
         "PATH": f"{shim_dir}:{tool_dir}",
         "HOME": str(home),
@@ -147,6 +155,7 @@ def make_mock_env(root: Path, *, os_name: str, arch_name: str,
         "SHELL": shell,
         "NO_COLOR": "1",
         "LC_ALL": "C",
+        "INSTALL_KFD_PATH": kfd_env,
     }
 
 
@@ -286,6 +295,38 @@ class InstallShellTests(unittest.TestCase):
         self.assertEqual(res_old.returncode, 0, res_old.stderr)
         self.assertIn("linux-aarch64", res_old.stdout)
         self.assertIn("R580+", res_old.stderr)
+
+    def test_kfd_device_detection_and_explicit_cuda_override_on_rocm_host(self):
+        build_archive(self.web_root, "1.4.4", "linux-x86_64", "libtfgrammar.so")
+        env_kfd = make_mock_env(self.root, os_name="Linux", arch_name="x86_64", gpu_mode="cpu", kfd_present=True)
+        res_kfd = self.run_installer(["--version", "1.4.4", "--prefix", str(self.root / "kfd-deny"), "--base-url", self.base_url], env_kfd)
+        self.assertNotEqual(res_kfd.returncode, 0)
+        self.assertIn("AMD ROCm (/dev/kfd detected)", res_kfd.stdout)
+        self.assertIn("backend 'rocm'", res_kfd.stderr)
+        self.assertIn("render,video", res_kfd.stderr)
+        self.assertEqual(self.requests, [])
+
+        prefix_kfd = self.root / "kfd-cuda-stage"
+        res_stage_kfd = self.run_installer(
+            ["--backend", "cuda", "--version", "1.4.4", "--prefix", str(prefix_kfd), "--base-url", self.base_url],
+            env_kfd,
+        )
+        self.assertEqual(res_stage_kfd.returncode, 0, res_stage_kfd.stderr + res_stage_kfd.stdout)
+        self.assertTrue((prefix_kfd / "tensorfold").is_file())
+
+        env_rocm_kfd = make_mock_env(self.root, os_name="Linux", arch_name="x86_64", gpu_mode="rocm",
+                                     rocm_gfx="gfx1201", kfd_present=True)
+        res_stage_rocm = self.run_installer(
+            ["--dry-run", "--backend", "cuda", "--version", "1.4.4", "--prefix", str(self.root / "rocm-cuda-dry")],
+            env_rocm_kfd,
+        )
+        self.assertEqual(res_stage_rocm.returncode, 0, res_stage_rocm.stderr)
+        self.assertIn("tensorfold-1.4.4-linux-x86_64.tar.gz", res_stage_rocm.stdout)
+
+        env_mac = make_mock_env(self.root, os_name="Darwin", arch_name="arm64")
+        res_mac_cuda = self.run_installer(["--dry-run", "--backend", "cuda", "--version", "1.4.4"], env_mac)
+        self.assertNotEqual(res_mac_cuda.returncode, 0)
+        self.assertIn("Linux only", res_mac_cuda.stderr)
 
     def test_sha256_mismatch_and_filename_mismatch_refused_without_partial_files(self):
         env = make_mock_env(self.root, os_name="Linux", arch_name="x86_64", gpu_mode="cuda")
