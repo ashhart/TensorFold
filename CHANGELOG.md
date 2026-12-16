@@ -12,8 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- app: merge a provider Connect result into the latest draft (#8837)
-
 - app: show a local TTS check only for the endpoint it probed (#8835)
 
 - **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
@@ -25,8 +23,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
 
 - app: wait for IME composition in the room prompt (#8803)
-
-- app: keep a menu open while Escape cancels IME composition (#8836)
 
 - fix(vulkan_tf): refuse token ids past the vocabulary before the forward (#8808)
 
