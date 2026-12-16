@@ -18,6 +18,8 @@ pub const Server = server.Server;
 pub const Config = server.Config;
 
 test {
+    _ = @import("raidflash_engine_test.zig");
+    _ = @import("raidflash_http_test.zig");
     _ = @import("cache_flush.zig");
     _ = @import("qwen4_release_assets_test.zig");
     _ = @import("qwen4_release_assets.zig");

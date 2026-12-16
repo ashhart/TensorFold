@@ -1,0 +1,471 @@
+//! In-engine RAIDFLASH occupancy packer for TensorFold 1.4.2 (DeepSeek-V4.1 port).
+//! Seed, sister lanes, judge and concat are engine.submit in this process (shared GPU/KV).
+//! HTTP is only the client door: POST /v1/raidflash/complete and GET /health.raidflash.
+//! Chat /v1/chat/completions stays k=1. No /reason, inject, ForceHub, or sister HTTP.
+//! 1.4.2 has no tfkv.zig: the health block reports seats and k_codo only.
+const std = @import("std");
+const json = @import("json");
+const errors = @import("errors.zig");
+const http_body = @import("http_body.zig");
+const routes = @import("routes.zig");
+const chat = @import("chat.zig");
+const messages = @import("messages.zig");
+const openai = @import("openai.zig");
+const occupancy = @import("engine_api").occupancy;
+const clock = @import("clock.zig");
+const Server = @import("server.zig").Server;
+const Conn = @import("http_conn.zig").Conn;
+const Value = json.Value;
+const Cx = errors.Cx;
+const Allocator = std.mem.Allocator;
+
+pub const path = "/v1/raidflash/complete";
+const stripe_cap: u32 = 8192;
+
+pub fn isRoute(route: []const u8) bool {
+    return std.mem.eql(u8, route, path) or std.mem.eql(u8, route, "/raidflash/complete");
+}
+
+pub fn isHealthRoute(route: []const u8) bool {
+    return std.mem.eql(u8, route, "/health.raidflash") or std.mem.eql(u8, route, "/v1/health/raidflash");
+}
+
+pub fn health(srv: *Server, conn: *Conn, a: Allocator) void {
+    const o = json.newObject(a) catch return;
+    o.put(a, "raidflash", .{ .bool = true }) catch return;
+    o.put(a, "k_codo", json.intValue(a, occupancy.k_codo_packer) catch return) catch return;
+    o.put(a, "parallel", json.intValue(a, seatsOf(srv)) catch return) catch return;
+    o.put(a, "protocol", .{ .string = "lanes-occupancy-1.4.2" }) catch return;
+    routes.sendValue(conn, a, 200, .{ .object = o });
+}
+
+pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
+    var cx: Cx = .{ .a = a };
+    const body = http_body.readJson(conn, &cx) catch {
+        const err = openai.errorBody(a, &cx, "document") catch return;
+        return routes.sendValue(conn, a, cx.status(), openai.wrapError(a, err) catch return);
+    };
+    const out = run(srv, a, body, .{ .conn = conn }, &cx) catch |e| {
+        if (e == error.Cancelled) return;
+        if (e == error.OutOfMemory) cx.message = "out of memory";
+        if (cx.message.len == 0) cx.message = "raidflash failed";
+        const err = openai.errorBody(a, &cx, "document") catch return;
+        return routes.sendValue(conn, a, cx.status(), openai.wrapError(a, err) catch return);
+    };
+    routes.sendValue(conn, a, 200, out);
+}
+
+const LaneOut = struct {
+    content: []const u8,
+    prompt_tokens: usize = 0,
+    cached_tokens: usize = 0,
+    completion_tokens: usize = 0,
+};
+
+/// Client-left check for occupancy lanes. Sisters never speak HTTP.
+pub const Cancel = struct {
+    conn: ?*Conn = null,
+    pub fn check(self: Cancel) bool {
+        return if (self.conn) |c| c.peerGone() else false;
+    }
+    pub fn beat(_: Cancel, _: i96) error{Closed}!bool {
+        return false;
+    }
+};
+
+fn seatsOf(srv: *const Server) u32 {
+    return if (srv.info.lanes > 0) srv.info.lanes else occupancy.default_parallel;
+}
+
+fn clampU32(n: i64, lo: u32, hi: u32) u32 {
+    const top = if (hi < lo) lo else hi;
+    if (n <= lo) return lo;
+    if (n >= top) return top;
+    return @intCast(n);
+}
+
+fn intOr(v: Value, key: []const u8, d: i64) i64 {
+    if (v.get(key)) |x| if (x.int64()) |n| return n;
+    return d;
+}
+
+fn pickStr(rf: Value, raw: Value, key: []const u8) ?[]const u8 {
+    return rf.strField(key) orelse raw.strField(key);
+}
+
+fn prefixBytes(n: usize) u32 {
+    return @intCast(@min(n, std.math.maxInt(u32)));
+}
+
+fn sectionsOf(a: Allocator, rf: Value, raw: Value) ![]const []const u8 {
+    const src = rf.get("sections") orelse raw.get("sections") orelse return &.{};
+    if (src != .array or src.array.len == 0) return &.{};
+    const out = try a.alloc([]const u8, src.array.len);
+    for (src.array, out, 0..) |item, *slot, i| {
+        slot.* = if (item == .string) item.string else try std.fmt.allocPrint(a, "parte-{d}", .{i + 1});
+    }
+    return out;
+}
+
+const shared_pad: []const u8 = " RAIDFLASH shared-prefix pad.";
+
+fn sisterSystem(a: Allocator, document: []const u8) ![]const u8 {
+    const need: usize = occupancy.min_shared_prefix_bytes;
+    if (document.len >= need) return document;
+    const out = try a.alloc(u8, need);
+    @memcpy(out[0..document.len], document);
+    var i = document.len;
+    if (i < out.len) {
+        out[i] = '\n';
+        i += 1;
+    }
+    while (i < out.len) {
+        const n = @min(shared_pad.len, out.len - i);
+        @memcpy(out[i .. i + n], shared_pad[0..n]);
+        i += n;
+    }
+    return out;
+}
+
+fn sisterPrompt(a: Allocator, i: u32, k: u32, section: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "<<{d}/{d} {s}>>\nSolo esta tira. End with FIN{d}.", .{ i + 1, k, section, i });
+}
+
+fn stripFin(text: []const u8, i: u32) []const u8 {
+    var body = std.mem.trim(u8, text, " \t\r\n");
+    var buf: [16]u8 = undefined;
+    const mark = std.fmt.bufPrint(&buf, "FIN{d}", .{i}) catch return body;
+    if (std.mem.endsWith(u8, body, mark)) body = std.mem.trimEnd(u8, body[0 .. body.len - mark.len], " \t\r\n");
+    return body;
+}
+
+fn utf8Floor(s: []const u8, cap: usize) []const u8 {
+    if (s.len <= cap) return s;
+    var i = cap;
+    while (i > 0 and s[i] & 0xC0 == 0x80) i -= 1;
+    return s[0..i];
+}
+
+fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens: u32, thinking: bool, gone: Cancel) error{ Refused, OutOfMemory, Failed, Cancelled }!LaneOut {
+    const a = cx.a;
+    const user = try json.newObject(a);
+    try user.put(a, "role", .{ .string = "user" });
+    try user.put(a, "content", .{ .string = text });
+    var msgs: []Value = undefined;
+    if (sys) |s| {
+        const syso = try json.newObject(a);
+        try syso.put(a, "role", .{ .string = "system" });
+        try syso.put(a, "content", .{ .string = s });
+        msgs = try a.alloc(Value, 2);
+        msgs[0] = .{ .object = syso };
+        msgs[1] = .{ .object = user };
+    } else {
+        msgs = try a.alloc(Value, 1);
+        msgs[0] = .{ .object = user };
+    }
+    const fields = try json.newObject(a);
+    try fields.put(a, "enable_thinking", .{ .bool = thinking });
+    try fields.put(a, "draft", .{ .bool = true });
+    const input: chat.Input = .{
+        .messages = try messages.normalize(cx, .{ .array = msgs }, "system", srv.needs_user_after_tool),
+        .max_tokens = @as(i64, max_tokens),
+        .temperature = 0,
+        .fields = .{ .object = fields },
+        .own = true,
+    };
+    const prepared = chat.prepare(srv, cx, input, gone) catch |e| {
+        if (e == error.Cancelled) return error.Cancelled;
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        return if (cx.message.len > 0) error.Refused else error.Failed;
+    };
+    const reply = chat.generate(srv, cx, prepared, null, gone) catch |e| {
+        if (e == error.Cancelled) return error.Cancelled;
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        return if (cx.message.len > 0) error.Refused else error.Failed;
+    };
+    return .{
+        .content = reply.content,
+        .prompt_tokens = reply.prompt_tokens,
+        .cached_tokens = reply.cached_tokens,
+        .completion_tokens = reply.completion_tokens,
+    };
+}
+
+const Worker = struct {
+    srv: *Server,
+    sys: []const u8,
+    text: []const u8,
+    max_tokens: u32,
+    gone: Cancel,
+    out: ?LaneOut = null,
+    err: bool = false,
+    cancelled: bool = false,
+
+    fn run(self: *Worker) void {
+        var arena = std.heap.ArenaAllocator.init(self.srv.gpa);
+        defer arena.deinit();
+        var cx: Cx = .{ .a = arena.allocator() };
+        const got = oneLane(self.srv, &cx, self.sys, self.text, self.max_tokens, false, self.gone) catch |e| {
+            self.cancelled = e == error.Cancelled;
+            self.err = true;
+            return;
+        };
+        const c = self.srv.gpa.dupe(u8, got.content) catch {
+            self.err = true;
+            return;
+        };
+        self.out = .{
+            .content = c,
+            .prompt_tokens = got.prompt_tokens,
+            .cached_tokens = got.cached_tokens,
+            .completion_tokens = got.completion_tokens,
+        };
+    }
+};
+
+/// sys and prompts stay on the request arena; workers join before that arena dies.
+fn parallelLanes(srv: *Server, a: Allocator, sys: []const u8, prompts: []const []const u8, max_tokens: u32, gone: Cancel) error{ OutOfMemory, Failed, Cancelled }![]LaneOut {
+    const n = prompts.len;
+    if (n == 0) return &.{};
+    const workers = try a.alloc(Worker, n);
+    const threads = try a.alloc(std.Thread, n);
+    var spawned: usize = 0;
+    var joined = false;
+    errdefer if (!joined) {
+        for (threads[0..spawned]) |t| t.join();
+    };
+    defer {
+        for (workers[0..spawned]) |w| {
+            if (w.out) |o| srv.gpa.free(o.content);
+        }
+    }
+    for (workers, threads, prompts) |*w, *th, prompt| {
+        w.* = .{ .srv = srv, .sys = sys, .text = prompt, .max_tokens = max_tokens, .gone = gone };
+        th.* = std.Thread.spawn(.{ .stack_size = 8 << 20 }, Worker.run, .{w}) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Failed;
+        spawned += 1;
+    }
+    for (threads[0..spawned]) |t| t.join();
+    joined = true;
+    var cancelled: usize = 0;
+    var bag: std.ArrayList(LaneOut) = .empty;
+    try bag.ensureTotalCapacity(a, n);
+    for (workers[0..spawned]) |*w| {
+        if (w.cancelled) cancelled += 1;
+        if (w.err) continue;
+        const got = w.out orelse continue;
+        const content = try a.dupe(u8, got.content);
+        srv.gpa.free(got.content);
+        w.out = null;
+        bag.appendAssumeCapacity(.{
+            .content = content,
+            .prompt_tokens = got.prompt_tokens,
+            .cached_tokens = got.cached_tokens,
+            .completion_tokens = got.completion_tokens,
+        });
+    }
+    if (cancelled == n) return error.Cancelled;
+    if (bag.items.len != n) return error.Failed;
+    return bag.items;
+}
+
+fn decideOf(
+    kind: []const u8,
+    sections: []const []const u8,
+    document_len: u32,
+    stripe: u32,
+    causal: bool,
+    vote: bool,
+    parallel: u32,
+    k_explicit: ?u32,
+) occupancy.PackerDecision {
+    if (std.ascii.eqlIgnoreCase(kind, "tools"))
+        return occupancy.decideReAct(sections, causal, document_len, parallel);
+    if (std.ascii.eqlIgnoreCase(kind, "debug"))
+        return occupancy.decideDebug(prefixBytes(sections.len), causal, document_len, parallel);
+    if (std.ascii.eqlIgnoreCase(kind, "cot")) {
+        const n: u32 = if (sections.len >= 2) @intCast(sections.len) else (k_explicit orelse 4);
+        return occupancy.decideCoT(n, vote, document_len, parallel);
+    }
+    const spine: occupancy.Spine = if (sections.len > 0) .explicit else .none;
+    return occupancy.decidePacker(prefixBytes(sections.len), spine, document_len, stripe, false, parallel, 1, 0, k_explicit);
+}
+
+fn needsJudge(why: []const u8) bool {
+    return std.mem.eql(u8, why, "raid_debug") or std.mem.eql(u8, why, "raid_cot_vote");
+}
+
+fn judgePrompt(a: Allocator, why: []const u8, sections: []const []const u8, lanes: []const LaneOut) ![]const u8 {
+    var buf: std.ArrayList(u8) = .empty;
+    const head: []const u8 = if (std.mem.eql(u8, why, "raid_cot_vote"))
+        "Cita cada pensamiento por numero y elige UNO. La respuesta es tu veredicto, no el pegote.\n\n"
+    else
+        "Cita cada hipotesis por numero y elige UN acto. La respuesta es el act, no el concat.\n\n";
+    try buf.appendSlice(a, head);
+    for (lanes, 0..) |la, i| {
+        const title = if (i < sections.len) sections[i] else "lane";
+        const body = utf8Floor(stripFin(la.content, @intCast(i)), 220);
+        try buf.appendSlice(a, try std.fmt.allocPrint(a, "## {d}. {s}: {s}\n", .{ i + 1, title, body }));
+    }
+    return buf.items;
+}
+
+fn propagate(cx: *Cx, e: anyerror, msg: []const u8) error{ Refused, OutOfMemory, Failed, Cancelled } {
+    return switch (e) {
+        error.Cancelled => error.Cancelled,
+        error.OutOfMemory => error.OutOfMemory,
+        else => cx.refuse(msg),
+    };
+}
+
+pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{ Refused, OutOfMemory, Failed, Cancelled }!Value {
+    const rf = raw.get("raidflash") orelse raw;
+    const document = pickStr(rf, raw, "document") orelse "";
+    if (document.len == 0) return cx.refuse("raidflash: document required");
+    const kind = pickStr(rf, raw, "kind") orelse "files";
+    const causal = json.truthyField(rf, "causal") or json.truthyField(raw, "causal");
+    const vote_field = rf.get("vote") orelse raw.get("vote");
+    const vote = if (vote_field) |v| v.truthy() else std.ascii.eqlIgnoreCase(kind, "cot");
+    const parallel = seatsOf(srv);
+    const stripe = clampU32(intOr(rf, "stripe_tokens", intOr(raw, "max_tokens", 256)), 1, stripe_cap);
+    const k_ask = intOr(rf, "k", intOr(raw, "k", 0));
+    const k_explicit: ?u32 = if (k_ask > 0) clampU32(k_ask, 1, parallel) else null;
+    const sections = try sectionsOf(a, rf, raw);
+    const decision = decideOf(kind, sections, prefixBytes(document.len), stripe, causal, vote, parallel, k_explicit);
+    var live = sections;
+    if (decision.raid and live.len < 2) {
+        const n = @min(@max(decision.k, 2), occupancy.parteN.len);
+        live = occupancy.parteN[0..n];
+    }
+
+    const t0 = clock.nowNs(srv.io);
+    var seed: LaneOut = .{ .content = "" };
+    var sisters: []LaneOut = &.{};
+    var merged: []const u8 = "";
+    var judged = false;
+    if (!decision.raid) {
+        const thinking = json.truthyField(rf, "thinking") or json.truthyField(raw, "enable_thinking");
+        const lane = oneLane(srv, cx, null, document, stripe, thinking, gone) catch |e| return propagate(cx, e, "raidflash lane failed");
+        sisters = try a.alloc(LaneOut, 1);
+        sisters[0] = lane;
+        merged = lane.content;
+    } else {
+        const sys = try sisterSystem(a, document);
+        // Un job = un NIXL (P→D) + k tiras CUDA. skip_seed / nixl: el ENCARGO ya está
+        // adoptado; las hermanas solo decodifican.
+        const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
+        if (decision.seed_tokens > 0 and !skip_seed) {
+            seed = oneLane(srv, cx, sys, "Prepara el ENCARGO. No escribas secciones.", decision.seed_tokens, false, gone) catch |e| return propagate(cx, e, "raidflash seed failed");
+            seed.completion_tokens = 0;
+        }
+        const n_sec: u32 = prefixBytes(live.len);
+        const width = @max(decision.k, 1);
+        var bag: std.ArrayList(LaneOut) = .empty;
+        try bag.ensureTotalCapacity(a, n_sec);
+        var offset: u32 = 0;
+        while (offset < n_sec) {
+            const end = @min(offset + width, n_sec);
+            const chunk = live[offset..end];
+            const prompts = try a.alloc([]const u8, chunk.len);
+            for (prompts, chunk, 0..) |*slot, sec, i| {
+                slot.* = try sisterPrompt(a, offset + @as(u32, @intCast(i)), n_sec, sec);
+            }
+            try bag.appendSlice(a, try parallelLanes(srv, a, sys, prompts, stripe, gone));
+            offset = end;
+        }
+        sisters = bag.items;
+        var texts: std.ArrayList([]const u8) = .empty;
+        try texts.ensureTotalCapacity(a, sisters.len);
+        for (sisters, 0..) |s, i| texts.appendAssumeCapacity(stripFin(s.content, @intCast(i)));
+        merged = try std.mem.join(a, "\n\n", texts.items);
+        if (needsJudge(decision.why)) {
+            const jp = try judgePrompt(a, decision.why, live, sisters);
+            const judge = oneLane(srv, cx, sys, jp, stripe, false, gone) catch |e| return propagate(cx, e, "raidflash judge failed");
+            seed.prompt_tokens += judge.prompt_tokens;
+            seed.cached_tokens += judge.cached_tokens;
+            seed.completion_tokens += judge.completion_tokens;
+            merged = judge.content;
+            judged = true;
+        }
+    }
+    const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
+    const nixl = json.truthyField(rf, "nixl") or json.truthyField(raw, "nixl");
+    return finish(srv, a, raw, decision, kind, live, seed, sisters, merged, judged, t0, skip_seed, nixl);
+}
+
+fn finish(
+    srv: *Server,
+    a: Allocator,
+    raw: Value,
+    decision: occupancy.PackerDecision,
+    kind: []const u8,
+    live: []const []const u8,
+    seed: LaneOut,
+    sisters: []const LaneOut,
+    merged: []const u8,
+    judged: bool,
+    t0: i96,
+    skip_seed: bool,
+    nixl: bool,
+) Allocator.Error!Value {
+    var prompt_tokens: usize = seed.prompt_tokens;
+    var completion_tokens: usize = seed.completion_tokens;
+    var cached_tokens: usize = seed.cached_tokens;
+    for (sisters) |s| {
+        prompt_tokens += s.prompt_tokens;
+        completion_tokens += s.completion_tokens;
+        cached_tokens += s.cached_tokens;
+    }
+    const wall_s = clock.seconds(@max(@as(i96, 1), clock.nowNs(srv.io) - t0));
+    const agg: f64 = @as(f64, @floatFromInt(completion_tokens)) / wall_s;
+    const waves = occupancy.wavePlan(@max(prefixBytes(live.len), 1), @max(decision.k, 1)).waves;
+
+    const usage = try json.newObject(a);
+    try usage.put(a, "prompt_tokens", try json.intValue(a, prompt_tokens));
+    try usage.put(a, "completion_tokens", try json.intValue(a, completion_tokens));
+    try usage.put(a, "total_tokens", try json.intValue(a, prompt_tokens + completion_tokens));
+    const details = try json.newObject(a);
+    try details.put(a, "cached_tokens", try json.intValue(a, cached_tokens));
+    try usage.put(a, "prompt_tokens_details", .{ .object = details });
+
+    const msg = try json.newObject(a);
+    try msg.put(a, "role", .{ .string = "assistant" });
+    try msg.put(a, "content", .{ .string = merged });
+    const choice = try json.newObject(a);
+    try choice.put(a, "index", try json.intValue(a, 0));
+    try choice.put(a, "message", .{ .object = msg });
+    try choice.put(a, "finish_reason", .{ .string = "stop" });
+    const choices = try a.alloc(Value, 1);
+    choices[0] = .{ .object = choice };
+
+    const block = try json.newObject(a);
+    try block.put(a, "k", try json.intValue(a, decision.k));
+    try block.put(a, "n_sections", try json.intValue(a, live.len));
+    try block.put(a, "waves", try json.intValue(a, waves));
+    try block.put(a, "mode", .{ .string = if (decision.raid) "raid" else "vanilla" });
+    try block.put(a, "why", .{ .string = decision.why });
+    try block.put(a, "kind", .{ .string = kind });
+    try block.put(a, "judged", .{ .bool = judged });
+    try block.put(a, "packed", .{ .bool = decision.raid });
+    try block.put(a, "skip_seed", .{ .bool = skip_seed });
+    try block.put(a, "nixl", .{ .bool = nixl });
+    try block.put(a, "agg_tok_s", .{ .float = agg });
+    const lanes_arr = try a.alloc(Value, sisters.len);
+    for (sisters, 0..) |s, i| {
+        const lo = try json.newObject(a);
+        try lo.put(a, "i", try json.intValue(a, i));
+        try lo.put(a, "content", .{ .string = s.content });
+        try lo.put(a, "completion_tokens", try json.intValue(a, s.completion_tokens));
+        lanes_arr[i] = .{ .object = lo };
+    }
+    try block.put(a, "lanes", .{ .array = lanes_arr });
+
+    const o = try json.newObject(a);
+    try o.put(a, "id", .{ .string = "chatcmpl-rf-native" });
+    try o.put(a, "object", .{ .string = "chat.completion" });
+    try o.put(a, "created", try json.intValue(a, std.Io.Clock.real.now(srv.io).toSeconds()));
+    try o.put(a, "model", .{ .string = openai.replyModel(srv, raw) });
+    try o.put(a, "choices", .{ .array = choices });
+    try o.put(a, "usage", .{ .object = usage });
+    try o.put(a, "raidflash", .{ .object = block });
+    return .{ .object = o };
+}

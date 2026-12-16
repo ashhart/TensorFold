@@ -25,6 +25,11 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-pair-health-host", "Pair failure status, public health and follower owner shutdown without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair_server, .filters = &.{"pair failure:"} })).step);
     const server_json = @import("server.zig").addTo(b, server_tests, host, .debug);
     b.step("test-cache-why-host", "Cache miss metadata, metrics and unchanged replies with diagnostics off").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"cache why:"} })).step);
+    // RAIDFLASH port: a focused root (raidflash_tests_root.zig) keeps the suite compiling
+    // where root.zig's full test block hits the pre-existing aarch64 speech_encode variadic test.
+    const raidflash_tests = @import("server.zig").plain(b, "zig/src/server/raidflash_tests_root.zig", host, .debug, mods.lanes);
+    raidflash_tests.addOptions("build_options", build_options);
+    b.step("test-raidflash-host", "In-engine RAIDFLASH occupancy packer: HTTP envelope and lanes on the CPU fake engine").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = raidflash_tests, .filters = &.{"RAIDFLASH"} })).step);
     // the server tests compile the real server's module, build_options included, so a route's release analyzes too
     server_tests.addOptions("build_options", build_options);
     // the plan shape is pure host arithmetic: its own step, so it runs on Windows too (the native root is POSIX)
