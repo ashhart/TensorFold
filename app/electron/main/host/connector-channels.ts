@@ -58,6 +58,14 @@ export function createConnectorChannels(deps: {
   // inline prompt and parks a promise here; an inbound button callback (resolveChannelApproval)
   // or a "/approve" reply (resolveChannelApprovalByThread) resolves it — block-until-answered.
   const approvalRegistry = createChannelApprovalRegistry()
+
+  // An unaudited prompt is withdrawn before the in-app gate takes over, so its buttons cannot answer it.
+  async function auditApprovalPrompt(platform: string, threadKey: string, token: string): Promise<void> {
+    try {
+      await auditEvent('connector.approval_prompt', { platform, threadKey: auditPreview(threadKey), inline: true })
+    } catch (e) { approvalRegistry.resolve(token, 'deny'); throw e }
+  }
+
   const telegramApiFetch = createTelegramApiFetch()
 
   // Post a Telegram message with an optional inline keyboard. Mirrors the bot-polling sender
@@ -190,7 +198,7 @@ export function createConnectorChannels(deps: {
       try {
         await postSlackMessage(source, addr.conversation, approvalNotice(request), addr.message ?? undefined, slackApprovalBlocks(request, token))
       } catch (e) { approvalRegistry.resolve(token, 'deny'); throw e }
-      await auditEvent('connector.approval_prompt', { platform: 'slack', threadKey: auditPreview(addr.raw), inline: true })
+      await auditApprovalPrompt('slack', addr.raw, token)
       return promise
     } },
     { platform: 'discord', supportsInlineApproval: true,
@@ -241,7 +249,7 @@ export function createConnectorChannels(deps: {
       try {
         await postDiscordMessage(source, addr.conversation, approvalNotice(request), undefined, discordApprovalComponents(token))
       } catch (e) { approvalRegistry.resolve(token, 'deny'); throw e }
-      await auditEvent('connector.approval_prompt', { platform: 'discord', threadKey: auditPreview(addr.raw), inline: true })
+      await auditApprovalPrompt('discord', addr.raw, token)
       return promise
     } },
     { platform: 'telegram', supportsInlineApproval: true,
@@ -278,7 +286,7 @@ export function createConnectorChannels(deps: {
       const { token, promise } = approvalRegistry.create('telegram', addr.raw)
       const ok = await sendTelegramApprovalPrompt(addr.conversation, approvalNotice(request), telegramApprovalKeyboard(token))
       if (!ok) { approvalRegistry.resolve(token, 'deny'); throw new Error('Telegram bot is not configured.') }
-      await auditEvent('connector.approval_prompt', { platform: 'telegram', threadKey: auditPreview(addr.raw), inline: true })
+      await auditApprovalPrompt('telegram', addr.raw, token)
       return promise
     } },
   ]
