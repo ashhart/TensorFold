@@ -22,8 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop webhook settings so completing a save only closes the submitted draft object.
 
-- **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
-
 - Fixed desktop conversation search keyboard navigation to ignore IME composition events.
 
 - Fixed desktop project skills trust controls to serialize mutations across awaited recovery reads.
