@@ -571,6 +571,23 @@ class JacobianLensReadoutTests(unittest.TestCase):
         p.stderr.close()
         self.assertEqual(code, 1, err)
         self.assertNotIn("Traceback", err)
+        self.assertNotIn("Exception ignored in", err)
         self.assertIn("BrokenPipe", err)
+    def test_closed_stdout_pipe_help_and_late_failure(self):
+        c = self.fresh()
+        big = [2.0 ** 70, 0, 0, 0]
+        write_rec(c.base10, rows=1, first_row=20, prompt_len=21, taps=[0, 2], tokens=[1],
+                  positions=[20], kinds=[0], features=[[big, big]])
+        base = [sys.executable, "-B", str(TOOL)]
+        args = ["--recording", str(c.rows), "--model", str(c.model), "--lens", str(c.lens)]
+        for argv in (base + ["--help"], base + args):
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            p.stdout.close()
+            code = p.wait(timeout=30); err = p.stderr.read(); p.stderr.close()
+            self.assertEqual(code, 1, (argv, err))
+            self.assertNotIn("Traceback", err)
+            self.assertNotIn("Exception ignored in", err)
+        normal_help = self.cli("--help")
+        self.assertEqual((normal_help.returncode, normal_help.stderr), (0, ""))
 if __name__ == "__main__":
     unittest.main()

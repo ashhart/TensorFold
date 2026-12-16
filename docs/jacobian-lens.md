@@ -47,8 +47,10 @@ missing NumPy or numeric failures. Preflight validates the config, lens, model t
 selected stream and the layer selection before emitting anything or projecting a row. A late I/O or numeric
 error can leave partial stdout; discard output whenever the exit status is nonzero. Stdout carries JSON Lines
 only; warnings and short errors go to stderr. Argparse abbreviations are disabled. A closed stdout pipe is
-caught during write or the final flush, prints a short `BrokenPipe` error, redirects the failed stdout stream
-to avoid a shutdown flush error, and exits 1 without a traceback.
+caught on write or the final stdout flush of every exit path, including argparse `--help`/`SystemExit` and
+error returns; the tool prints a short `BrokenPipe` error, redirects the failed stdout stream to avoid a second
+shutdown flush error, and exits 1 without a traceback. When stdout is healthy, the original status is
+preserved: 0 for help or success, 2 for syntax errors, and 1 for validation, I/O or numeric errors.
 
 ## Output schema
 
