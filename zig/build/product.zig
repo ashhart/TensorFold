@@ -140,7 +140,7 @@ fn installClefCuda(b: *std.Build, nvcc: ?[]const u8, version: ?std.Build.LazyPat
         if (guard) |g| run.step.dependOn(g);
         run.addFileInput(version.?);
         run.addFileArg(b.path("tools/clef2_cuda/clef_cuda.cu"));
-        for ([_][]const u8{ "common", "attention", "delta", "experts", "flash", "moe_mx8", "ple" }) |header|
+        for ([_][]const u8{ "common", "attention", "delta", "delta_fused", "experts", "flash", "moe_mx8", "ple" }) |header|
             run.addFileInput(b.path(b.fmt("tools/clef2_cuda/{s}.cuh", .{header})));
         run.addArgs(&.{ "-lcublas", "-o" });
         break :blk run.addOutputFileArg(name);
