@@ -34,7 +34,8 @@ export function WorkspaceBackupPanel({ client = api, disabled = false }: { clien
     return () => { mounted.current = false; epoch.current++; void client.workspaceBackupCancel().catch(() => {}) }
   }, [client])
   const unavailable = disabled || !inventory?.available
-  const invalidate = () => { setPreview(null); setConfirmed(false); setError(''); setStatus('') }
+  // Without an inventory the only error is the failed access check, so a mode switch must not hide it.
+  const invalidate = () => { setPreview(null); setConfirmed(false); if (inventory) setError(''); setStatus('') }
   const chooseMode = (next: 'export' | 'restore') => { invalidate(); setMode(next); setPassword(''); void client.workspaceBackupCancel().catch(() => {}) }
   const patch = (next: Partial<WorkspaceBackupSelection>) => { invalidate(); setSelection(previous => ({ ...previous, ...next })) }
   const run = async (label: string, work: () => Promise<void>) => {
