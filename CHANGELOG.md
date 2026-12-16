@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: perf_receipt record-group survives a stream without
+
 
 
 - tools: evidence_index keeps stdout JSON-only without --output
