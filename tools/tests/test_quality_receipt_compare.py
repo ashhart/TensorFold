@@ -261,6 +261,24 @@ class Compare(unittest.TestCase):
             self.assertEqual([(c["value"], c["measured"], c["passed"]) for c in rc["checks"]], [(0, 0, False)])
             self.assertEqual(rc["verdict"], "fail")
 
+    def test_missing_or_non_int_decode_ids_non_list_fill_and_duplicate_paths_fail(self):
+        cases = {
+            "missing_decode_id_best": lambda r, o: (
+                o["items"]["code-1"]["decode_rows"][1].pop("id"),
+                o["items"]["code-1"]["decode_rows"][1].pop("best"),
+            ),
+            "null_decode_id_best": lambda r, o: o["items"]["code-1"]["decode_rows"][1].update(id=None, best=None),
+            "bool_decode_id_best": lambda r, o: o["items"]["code-1"]["decode_rows"][1].update(id=True, best=True),
+            "non_list_fill": lambda r, o: o["items"]["code-1"]["prompt_rows"][1].update(fill="bad"),
+            "duplicate_paths": lambda r, o: (r.update(paths=["prompt", "prompt"]), o.update(paths=["prompt", "prompt"])),
+        }
+        for name, spoil in cases.items():
+            with self.subTest(case=name):
+                ref, opt = arms()
+                spoil(ref, opt)
+                with self.assertRaises(QualityError):
+                    compare(ref, opt)
+
 
 if __name__ == "__main__":
     unittest.main()
