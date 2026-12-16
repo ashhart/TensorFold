@@ -85,6 +85,8 @@ pub const qsa_attn_contract = @import("qsa_attn_contract.zig");
 pub const qsa_backward = @import("qsa_backward.zig");
 pub const qsa_control_source = @import("qsa_control_source.zig");
 pub const cuda_ple = @import("cuda_ple.zig");
+pub const cuda_wide_prefill = @import("cuda_wide_prefill.zig");
+pub const prompt_rows = @import("prompt_rows.zig");
 pub const metal_ple = @import("metal_ple.zig");
 pub const metal_gdn = @import("metal_gdn.zig");
 pub const loop4hc_config = @import("loop4hc_config.zig");
@@ -150,6 +152,7 @@ test {
     _ = @import("kv_runs_test.zig");
     _ = @import("state_test.zig");
     _ = @import("batch_state_test.zig");
+    _ = @import("tfp6_prefill_rows.zig");
     _ = @import("engine_test.zig");
     _ = @import("profile_test.zig");
     _ = @import("mtp_config.zig");

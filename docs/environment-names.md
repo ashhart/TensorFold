@@ -952,6 +952,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_ITEMS` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_OVERLAP` | release, tool, test | other |
+| `TF_QWEN4_CUDA_WIDE_PREFILL` | release, tool, test | other |
 | `TF_QWEN4_DFLASH_SHARED_2` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |

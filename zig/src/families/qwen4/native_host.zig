@@ -134,6 +134,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
             const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
             const tfp6_rows: usize = if ((comptime E.Gpu.kind == .metal) and uses_tfp6) try @import("tfp6_prefill_rows.zig").read() else 0;
+            const cuda_wide = if (comptime E.Gpu.kind == .cuda) try @import("cuda_wide_prefill.zig").read() else false;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
             if (o.drafts) if (o.drafter) |dir| {
                 // the reader layout the engine will use: packed TFP6 shared experts where the device takes them
@@ -182,10 +183,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
-                const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(if (wide_prefill) metal_pw[pw_start..] else null, if (is_metal4) tfp6_rows else 0);
+                const prefill_candidates = if (comptime E.Gpu.kind == .cuda) @import("cuda_wide_prefill.zig").candidates(cuda_wide, o.loops != null) else @import("tfp6_prefill_rows.zig").candidates(if (wide_prefill) metal_pw[pw_start..] else null, if (is_metal4) tfp6_rows else 0);
                 var opened = false;
                 for (prefill_candidates) |pw| {
-                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
+                    const rings = drafterRings(h, streams, o.drafts, pw, cap);
+                    if (rings > room - cache - draw) continue;
+                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw - rings, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
                     h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                         if (err == error.Qwen4PathDoesNotFit) continue;
                         return err;
@@ -290,6 +293,15 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const b = if (h.bound) |*b| b else return 0;
             const extra = if (@hasDecl(P, "draftExtraBytes")) h.p.?.draftExtraBytes(b.graph.config.vocab, b.graph.config.hidden) else 0;
             return Dflash.deviceBytes(&b.graph, streams) + extra;
+        }
+        /// Tap-ring bytes a CUDA prefill window adds past the serving window's (drafterBytes charges those).
+        fn drafterRings(h: *Self, streams: usize, drafts: bool, window: usize, capacity: usize) u64 {
+            if (comptime (E.Gpu.kind != .cuda or !has_draft)) return 0;
+            if (!drafts) return 0;
+            const b = if (h.bound) |*b| b else return 0;
+            const at = @import("cuda_wide_prefill.zig").rows(window, capacity);
+            const serving = @import("native_admission.zig").serving_window;
+            return Dflash.ringBytes(&b.graph, streams, at) -| Dflash.ringBytes(&b.graph, streams, serving);
         }
         fn healthy(p: *anyopaque) bool {
             const h: *Self = @ptrCast(@alignCast(p));
