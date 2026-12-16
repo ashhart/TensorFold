@@ -48,6 +48,7 @@ test {
     _ = @import("auth_scope_test.zig");
     _ = @import("family_sampling.zig");
     _ = @import("auth_scope_http_test.zig");
+    _ = @import("page_headers_test.zig");
     _ = @import("request_id.zig");
     _ = @import("request_id_test.zig");
     _ = @import("responses_count_test.zig");
