@@ -134,9 +134,10 @@ pub fn listTffp5Files(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
     }
 
     while (std.c.readdir(dp)) |ent| {
-        const name = ent.name[0..ent.namlen];
+        const name = if (@hasField(@TypeOf(ent.*), "namlen")) ent.name[0..ent.namlen] else std.mem.sliceTo(&ent.name, 0);
         if (std.mem.endsWith(u8, name, ".tffp5")) {
-            try out.append(a, try a.dupe(u8, name));
+            try out.ensureUnusedCapacity(a, 1);
+            out.appendAssumeCapacity(try a.dupe(u8, name));
         }
     }
     std.mem.sort([]u8, out.items, {}, struct {
@@ -559,4 +560,24 @@ test "tfq5_store: checkedRowblkResize refuses unaligned rows and u32/usize overf
     if (@bitSizeOf(usize) > 32) {
         try std.testing.expectError(error.Tfq5BadBounds, checkedRowblkResize(@as(usize, std.math.maxInt(u32)) + 1, 0, 128));
     }
+}
+
+test "tfq5_store: listing releases names at every allocation refusal" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.tffp5", .data = "" });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    const listOne = struct {
+        fn run(a: std.mem.Allocator, path: []const u8) !void {
+            const names = try listTffp5Files(a, path);
+            defer {
+                for (names) |n| a.free(n);
+                a.free(names);
+            }
+            try std.testing.expectEqual(@as(usize, 1), names.len);
+            try std.testing.expectEqualStrings("a.tffp5", names[0]);
+        }
+    }.run;
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, listOne, .{dir});
 }
