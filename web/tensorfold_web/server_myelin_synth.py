@@ -19,6 +19,14 @@ def owner_only(request: Request) -> None:
         raise HTTPException(403, NOT_OWNER)
 
 
+async def _body(request: Request) -> Any:
+    raw = await request.body()
+    try:
+        return await request.json() if raw else {}
+    except ValueError as exc:                         # JSONDecodeError and UnicodeDecodeError: a client's mistake
+        raise HTTPException(400, "the body is not JSON") from exc
+
+
 def install(app: FastAPI, s: settings_mod.Settings, eng: Any) -> SelfSynthesizer:
     def _auto_publish(kind: str, tid: int) -> None:
         hive = getattr(app.state, "myelin_hive", None)
@@ -45,7 +53,7 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any) -> SelfSynthesizer
     @app.post("/api/myelin/synth/config")
     async def myelin_synth_config(request: Request):
         owner_only(request)
-        body = await request.json() if (await request.body()) else {}
+        body = await _body(request)
         try:
             return synth.configure(body if isinstance(body, dict) else {})
         except ValueError as exc:
@@ -56,8 +64,7 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any) -> SelfSynthesizer
     @app.post("/api/myelin/synth/step")
     async def myelin_synth_step(request: Request):
         owner_only(request)
-        raw = await request.body()
-        body = await request.json() if raw else {}
+        body = await _body(request)
         kind = body.get("target_kind") if isinstance(body, dict) else None
         tid = body.get("target_id") if isinstance(body, dict) else None
         return await asyncio.to_thread(synth.trigger_once, kind, tid)
