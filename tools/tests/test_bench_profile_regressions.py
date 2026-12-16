@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench_profile_guards import reply_problem  # noqa: E402
+from bench_profile_guards import Verdict, compare_rows, reply_problem  # noqa: E402
 from bench_profile_qualify import report  # noqa: E402
 from bench_profile_verify import verify_bundle  # noqa: E402
 from fake_profile_receipts import META, cell, clean_bundle, resumed_receipt, sha, solo_receipt  # noqa: E402
@@ -129,6 +129,14 @@ class ProfileRegressions(unittest.TestCase):
             reason = reply_problem(row, 'token_sha256')
             self.assertIsNotNone(reason)
             self.assertNotIn(marker, reason)
+
+    def test_compare_rows_fails_closed_when_stable_is_empty(self):
+        row = {'status': 200, 'sha': sha('ok'), 'tokens': 8}
+        for stable_rows, cand_rows in (([], [row]), ([], [])):
+            with self.subTest(stable=len(stable_rows), candidate=len(cand_rows)):
+                verdict = Verdict()
+                compare_rows('conformance', 'solo ["poem"]', stable_rows, cand_rows, verdict)
+                self.assertTrue(verdict.failures)
 
 
 if __name__ == '__main__':
