@@ -46,10 +46,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: translate built-in model details that start with the engine format (#9040)
 
-- app: show release-note labels ending in a colon as section titles (#9068)
-
-- app: keep leading decimals in Command Centre brief lines (#9067)
-
 - app: explain a failed API key copy as a missing connection (#9066)
 
 - whatsapp: shred plaintext left by an interrupted credential migration (#9065)
