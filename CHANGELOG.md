@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(assistant): keep message counts on attention rows
+
 - web: refuse true and fractions as a Myelin Hive kernel id
 
 - web: answer 502 when a fleet peer's living answer is not an
