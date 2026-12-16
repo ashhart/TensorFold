@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import json
+import math
 import platform
 import shutil
 import struct
@@ -208,7 +209,8 @@ class MacSMC(Source):
 
 def _number(text: str) -> float | None:
     try:
-        return float(str(text).strip().split()[0])
+        value = float(str(text).strip().split()[0])
+        return value if math.isfinite(value) else None
     except (ValueError, IndexError):
         return None
 
@@ -254,7 +256,10 @@ class NvidiaSmi(Source):
             if masks:
                 reasons = {name for m in masks for bit, name in NVIDIA_SLOWDOWN.items() if m & bit}
                 throttled = bool(reasons)
-        return Reading(watts=sum(watts) if all(w is not None for w in watts) else None, gpu_c=max(temps) if temps else None,
+        total = sum(watts) if all(w is not None for w in watts) else None
+        if total is not None and not math.isfinite(total):
+            total = None
+        return Reading(watts=total, gpu_c=max(temps) if temps else None,
                        throttled=throttled, reasons=tuple(sorted(reasons)))
 
 
