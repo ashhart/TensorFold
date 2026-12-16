@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
+
 - web: count every try in the prefill sweep's time limit.
 
 - eval_sandbox: bound small-limit output and reap interrupted runs.
