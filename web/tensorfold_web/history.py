@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import sqlite3
 import threading
 import time
@@ -14,17 +15,28 @@ KEEP_S = 8 * 3600.0
 FIELDS = ("decode_tps", "prefill_tps", "connections", "kv_fill", "engine_bytes", "available_bytes")
 
 
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def row_of(info: dict) -> dict:
     """The figures of one reading; None where the engine is down or did not report them."""
 
     if info.get("status") != "running":
         return dict.fromkeys(FIELDS)
     mem, mm = info.get("memory") or {}, info.get("machine_memory") or {}
-    engine = next((mem[k] for k in ("active", "footprint") if isinstance(mem.get(k), (int, float))), None)
-    return {"decode_tps": info.get("decode_tps"), "prefill_tps": info.get("prefill_tps"),
+    engine = next((mem[k] for k in ("active", "footprint") if _number(mem.get(k)) is not None), None)
+    values = {"decode_tps": info.get("decode_tps"), "prefill_tps": info.get("prefill_tps"),
             "connections": info.get("connections"), "kv_fill": info.get("kv_fill"),
             "engine_bytes": engine if engine is not None else mm.get("engine"),
             "available_bytes": mm.get("available")}
+    return {key: _number(value) for key, value in values.items()}
 
 
 class History:
