@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: end a read aloud when a newer read or Stop replaces it (#8833)
+
 - app: name Windows drive and UNC paths by their last segment (#8831)
 
 - app: only treat a whole-word "me" after "send" as email delivery (#8830)
