@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): render DeepSeek system prompts as the chat
+
 - security: mask a quoted secret value whole in audit previews
 
 - fix(vulkan_tf): stop Qwen4 chat at added-only <|im_end|>
