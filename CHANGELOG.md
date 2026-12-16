@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: enforce full JSON depth guards across bench_cache_agents tokenizer and SSE paths (#9891)
+
 - web: harden storage metadata JSON depth and size guards (#9887)
 
 - web: harden history store JSON depth and corrupt-file recovery (#9886)
