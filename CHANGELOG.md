@@ -30,14 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Preserved concurrent desktop settings edits when async connector sync commits complete.
 
-- Fixed desktop question-card race where stale async status checks reopened settled forms.
-
-- Validated persisted desktop sidebar collapsed-project preferences before creating Set.
-
-
-
-
-
 - Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
 
 - **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
