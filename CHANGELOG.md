@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. Thanks to @ThinkOffApp.
+
 - tools/bench_prose: guard HTTP/SSE JSON depth, URLs, response shapes, and atomic output writes
 
 - web: bound JSON depth in engine discovery responses
