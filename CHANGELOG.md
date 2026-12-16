@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes(copy_index): add verify-outcome backoff to skip-chain proposals (#9646).
+
 - tools/qwen27/record_oracle: guard /health HTTP parsing, token_ids, and atomic oracle writes (#9760).
 
 - tools/clef_serving: guard URLs, JSON depth, worker errors, judge bounds, and report writes (#9758).
