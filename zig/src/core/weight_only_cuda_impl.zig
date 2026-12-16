@@ -3,7 +3,7 @@ const std = @import("std");
 pub fn Adapter(comptime wo: type, comptime cuda: type) type {
     return struct {
         pub const Control = enum(u3) { production, nan, repeat, tail, sums };
-        pub const Options = struct { fast: bool = false, fused_argmax: bool = false };
+        pub const Options = struct { fast: ?bool = false, fused_argmax: bool = false };
         pub const names = [_][:0]const u8{
             "tf_qwen4_projection",          "tf_qwen4_projection_bad_nan",  "tf_qwen4_projection_bad_repeat",
             "tf_qwen4_projection_bad_tail", "tf_qwen4_projection_bad_sums",
@@ -63,31 +63,38 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             wide4_count: usize = 0,
             split_fns: [split_names.len]cuda.Function = undefined,
             split_count: usize = 0,
+            // Only the Qwen4 loader may promote an unset override after checking device and weights.
+            auto_bf16: enum { off, pending, ready } = .off,
             argmax_fns: [argmax_names.len]cuda.Function = undefined,
             argmax_count: usize = 0,
             /// Older projection images may lack individual tile kernels.
             pub fn optionalFunction(self: *const Kernels, name: [:0]const u8) !?cuda.Function {
-                const m = self.module;
-                var f: cuda.abi.Function = null;
-                const result = m.d.api.cuModuleGetFunction(&f, m.handle, name.ptr);
-                if (result == cuda.abi.error_not_found) return null;
-                try m.d.check(result, "cuModuleGetFunction");
-                return .{ .d = m.d, .handle = f };
+                return self.module.optionalFunction(name);
+            }
+            /// Only absence opts into device selection. Preserve the old scalar default for blanks.
+            pub fn fastOverride(raw: ?[]const u8) !?bool {
+                if (raw == null) return null;
+                return try @import("sys").environment.value(bool, "TF_QWEN4_FAST_PROJ", raw, false);
             }
             pub fn load(d: *const cuda.Driver, image: []const u8, controls: bool) !Kernels {
                 return loadWithOptions(d, image, controls, .{
-                    .fast = try wo.fastProjEnabled(),
+                    .fast = try fastOverride(@import("sys").getenv("TF_QWEN4_FAST_PROJ")),
                     .fused_argmax = try wo.fusedArgmaxEnabled(),
                 });
             }
             pub fn loadWithOptions(d: *const cuda.Driver, image: []const u8, controls: bool, opts: Options) !Kernels {
-                var out: Kernels = .{ .module = try cuda.Module.load(d, image), .controls = controls, .fast_enabled = opts.fast };
+                var out: Kernels = .{
+                    .module = try cuda.Module.load(d, image),
+                    .controls = controls,
+                    .fast_enabled = opts.fast orelse false,
+                    .auto_bf16 = if (opts.fast == null and !controls) .pending else .off,
+                };
                 errdefer out.module.unload();
                 for (names[0..if (controls) names.len else 1], 0..) |name, i| {
                     out.fns[i] = try out.module.function(name);
                     if (try out.fns[i].attribute(.max_threads_per_block) < 128) return error.WeightOnlyThreads;
                 }
-                if (opts.fast) {
+                if (out.fast_enabled) {
                     const fast_total = if (controls) fast_names.len else fast_bases.len;
                     for (fast_names[0..fast_total], 0..) |name, i| {
                         out.fast_fns[i] = try out.module.function(name);
@@ -95,7 +102,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                         out.fast_count = i + 1;
                     }
                 }
-                if (opts.fast) {
+                if (out.fast_enabled) {
                     // An image without the F16 tiles keeps the reference kernel for F16 weights.
                     for (f16_names, 0..) |name, i| {
                         out.f16_fns[i] = try out.optionalFunction(name) orelse break;
@@ -103,7 +110,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                         out.f16_count = i + 1;
                     }
                 }
-                if (opts.fast) {
+                if (out.fast_enabled) {
                     // An image without the wide tiles keeps the row tiles for every pass.
                     for (wide_names, 0..) |name, i| {
                         out.wide_fns[i] = try out.optionalFunction(name) orelse break;
@@ -135,6 +142,21 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 }
                 return out;
             }
+            /// Resolve just the two aligned BF16 decode kernels. Publish neither on a partial image.
+            pub fn prepareBf16Decode(k: *Kernels) !bool {
+                if (k.auto_bf16 != .pending) return false;
+                k.auto_bf16 = .off;
+                const kinds = [_]wo.FastKind{ .bf16_k512_m1_n2, .bf16_k512_m1 };
+                for (kinds, 0..) |kind, i| {
+                    std.debug.assert(@backingInt(kind) == i);
+                    const f = try k.module.optionalFunction(fast_bases[i]) orelse return false;
+                    if (try f.attribute(.max_threads_per_block) < 128) return false;
+                    k.fast_fns[i] = f;
+                }
+                k.fast_count = kinds.len;
+                k.auto_bf16 = .ready;
+                return true;
+            }
             /// A failed drain retains the module so queued functions cannot outlive it; the caller owns retry/teardown.
             pub fn close(k: *Kernels, stream: cuda.Stream) !void {
                 if (stream.d != k.module.d) return error.WeightOnlyContext;
@@ -146,11 +168,11 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 return k.argmax_count == argmax_names.len and p.format == .bf16;
             }
             pub fn encode(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
-                if (k.fast_enabled and p.format != .f16) return k.testEncodeFast(stream, p, x, w, s, b, out, .production, 0);
-                if (k.fast_enabled and k.f16_count == f16_names.len) {
+                if (k.fast_enabled and p.format == .f16 and k.f16_count == f16_names.len) {
                     if (try k.encodeF16(stream, p, x, w, s, b, out)) return;
                 }
-                return k.testEncode(stream, p, x, w, s, b, out, .production, 0);
+                const mode: Mode = if (k.fast_enabled and p.format != .f16) .fast else if (k.auto_bf16 == .ready and p.format == .bf16 and p.rows == 1) .decode else .scalar;
+                return k.launchProjection(stream, p, x, w, s, b, out, .production, 0, mode);
             }
             /// Use the lowest occupancy across the available tile kernels.
             fn wideDevice(d: *const cuda.Driver, tiles: []const cuda.Function) !wo.WideDevice {
@@ -317,39 +339,37 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             }
             /// Contract images alone expose controls; production cannot select a planted variant.
             pub fn testEncode(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View, control: Control, repetition: c_int) !void {
-                if (control != .production and !k.controls) return error.WeightOnlyControl;
-                if (stream.d != k.module.d) return error.WeightOnlyContext;
-                const d = stream.d;
-                const ranges = [_]wo.Range{ try x.range(d), try w.range(d), try s.range(d), try b.range(d), try out.range(d) };
-                try wo.buffers(p, ranges[0], ranges[1], ranges[2], ranges[3], ranges[4]);
-                var args: cuda.Args = .{};
-                for (ranges) |v| args.add(@as(u64, @intCast(v.address)));
-                args.add(p);
-                args.add(repetition);
-                try cuda.launch.launch(k.fns[@backingInt(control)], .{
-                    .grid = .{ .x = @intCast((@as(usize, @intCast(p.n)) + 3) / 4), .y = @intCast(p.rows) },
-                    .block = .{ .x = 128 },
-                }, stream, &args);
+                return k.launchProjection(stream, p, x, w, s, b, out, control, repetition, .scalar);
             }
             pub fn encodeFast(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
                 return k.testEncodeFast(stream, p, x, w, s, b, out, .production, 0);
             }
             pub fn testEncodeFast(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View, control: Control, repetition: c_int) !void {
+                return k.launchProjection(stream, p, x, w, s, b, out, control, repetition, .fast);
+            }
+            const Mode = enum { scalar, fast, decode };
+            fn launchProjection(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View, control: Control, repetition: c_int, mode: Mode) !void {
                 if (control != .production and !k.controls) return error.WeightOnlyControl;
                 if (stream.d != k.module.d) return error.WeightOnlyContext;
                 const d = stream.d;
                 const ranges = [_]wo.Range{ try x.range(d), try w.range(d), try s.range(d), try b.range(d), try out.range(d) };
                 try wo.buffers(p, ranges[0], ranges[1], ranges[2], ranges[3], ranges[4]);
-                const plan = wo.fastPlan(p, ranges[0], ranges[1]) orelse return error.WeightOnlyShape;
-                const idx = @as(usize, @backingInt(control)) * fast_bases.len + @as(usize, @backingInt(plan.kind));
-                if (idx >= k.fast_count) return error.WeightOnlyControl;
                 var args: cuda.Args = .{};
                 for (ranges) |v| args.add(@as(u64, @intCast(v.address)));
                 args.add(p);
                 args.add(repetition);
-                try cuda.launch.launch(k.fast_fns[idx], .{
-                    .grid = .{ .x = @intCast(plan.grid_x), .y = @intCast(plan.grid_y) },
-                    .block = .{ .x = @intCast(plan.threads) },
+                if (mode != .scalar) {
+                    const plan = wo.fastPlan(p, ranges[0], ranges[1]) orelse return error.WeightOnlyShape;
+                    const idx = @as(usize, @backingInt(control)) * fast_bases.len + @as(usize, @backingInt(plan.kind));
+                    if (idx < k.fast_count) return cuda.launch.launch(k.fast_fns[idx], .{
+                        .grid = .{ .x = @intCast(plan.grid_x), .y = @intCast(plan.grid_y) },
+                        .block = .{ .x = @intCast(plan.threads) },
+                    }, stream, &args);
+                    if (mode == .fast) return error.WeightOnlyControl;
+                }
+                try cuda.launch.launch(k.fns[@backingInt(control)], .{
+                    .grid = .{ .x = @intCast((@as(usize, @intCast(p.n)) + 3) / 4), .y = @intCast(p.rows) },
+                    .block = .{ .x = 128 },
                 }, stream, &args);
             }
             pub fn encodeArgmax(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, parts: View, out: View) !void {
