@@ -49,11 +49,13 @@ export function EngineAdvancedSettings() {
     setError('')
     const map: EngineEnvOverrides = {}
     for (const row of rows) map[row.name] = row.value
+    const sent = JSON.stringify(rows)
     try {
       // Normalise locally for the same error text the main process would give, then persist there.
       normalizeEngineEnvOverrides(map)
       const next = await api.engineSetEnvOverrides(map)
-      setSaved(next); setRows(toRows(next))
+      // Rows edited while the save was in flight stay as typed and show as unsaved against the new saved map.
+      setSaved(next); setRows((current) => (JSON.stringify(current) === sent ? toRows(next) : current))
     } catch (e) { setError(String((e as Error)?.message ?? e)) } finally { setSaving(false) }
   }
 
