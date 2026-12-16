@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Reject non-string bot responsibility lanes.
+
 - app: read theme colours that carry an alpha byte.
 
 - app: find a tag's colour when its saved spacing differs.
