@@ -236,7 +236,11 @@ export class SshBackend implements WorkspaceBackend {
       `b=$(cd -- "$d" 2>/dev/null && pwd -P) || { printf '/__vontra_reject__'; exit 0; }; ` +
       `printf '%s%s/%s' "$b" "$r" '${base}'; fi`
     return this.exec(`realpath -m -- ${full} 2>/dev/null || { ${fallback}; }`, { signal: options.signal, timeoutMs: options.timeoutMs })
-      .then((r) => r.stdout.trim().replace(/\/+$/, ''))
+      .then((r) => {
+        const canonical = r.stdout.trim()
+        if (canonical === '/__vontra_reject__') return ''
+        return canonical.replace(/\/+$/, '') || (canonical ? '/' : '')
+      })
   }
   async assertContained(absPath: string, access?: WorkspacePathAccess, options: WorkspaceReadOptions = {}): Promise<void> {
     if (access) assertWorkspacePathPolicy(this.rootCwd, absPath, access, path.posix)
@@ -261,7 +265,8 @@ export class SshBackend implements WorkspaceBackend {
       throw new Error(`Cannot verify workspace containment for "${absPath}" (workspace root could not be canonicalized).`)
     }
     const canon = await this.resolveRemotePath(absPath, options)
-    if (!canon || (canon !== root && !canon.startsWith(root + '/'))) {
+    const prefix = root === '/' ? '/' : root + '/'
+    if (!canon || (canon !== root && !canon.startsWith(prefix))) {
       throw new Error(`Path "${absPath}" escapes the workspace through a symlink.`)
     }
     if (access) {
