@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: guard bench_timing against overflow and malformed run shapes.
+
 - fix(vulkan_tf): skip dotfile packs when listing TFQ shards.
 
 - fix(mlx_tf): tie split-MLA affine codes and scales to the config's rows.
