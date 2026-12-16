@@ -36,8 +36,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: a refused update check no longer stays on "Checking" (#8791)
 
-- **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
-
 - fix(vulkan_tf): require vision biases to hold the length the encoder reads (#8775)
 
 - fix(vulkan_tf): check MLA q_a/kv_a norm and bias widths before loading (#8774)
