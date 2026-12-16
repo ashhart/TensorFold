@@ -138,6 +138,22 @@ pub fn validateParsedConfig(cfg: *const ModelConfig, partial_rotary: f64) error{
     {
         return error.InvalidConfig;
     }
+    if (cfg.rope_type == .llama3) {
+        if (!std.math.isFinite(cfg.rope_low_freq_factor) or cfg.rope_low_freq_factor <= 0.0 or
+            !std.math.isFinite(cfg.rope_high_freq_factor) or cfg.rope_high_freq_factor <= 0.0 or
+            cfg.rope_high_freq_factor <= cfg.rope_low_freq_factor)
+        {
+            return error.InvalidConfig;
+        }
+    }
+    if (cfg.rope_type == .yarn) {
+        if (!std.math.isFinite(cfg.rope_beta_fast) or cfg.rope_beta_fast <= 0.0 or
+            !std.math.isFinite(cfg.rope_beta_slow) or cfg.rope_beta_slow <= 0.0 or
+            cfg.rope_theta == 1.0)
+        {
+            return error.InvalidConfig;
+        }
+    }
     if (!std.math.isFinite(partial_rotary) or partial_rotary < 0.0) return error.InvalidConfig;
     if (cfg.rope_dims > cfg.head_dim) return error.InvalidConfig;
     if (!std.math.isFinite(cfg.global_attention_scale) or !std.math.isFinite(cfg.routed_scaling_factor)) {
@@ -252,4 +268,38 @@ test "sliding windows past u32 refuse when a layer slides and load unchanged oth
     try validateParsedConfig(&cfg, 1);
     cfg.layer_is_sliding[1] = true;
     try std.testing.expectError(error.InvalidConfig, validateParsedConfig(&cfg, 1));
+}
+
+test "llama3 and yarn RoPE scaling refuse non-positive, inverted, or degenerate divisors" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const base_dims = "\"model_type\":\"llama\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000";
+    const bad_json = [_][]const u8{
+        "{" ++ base_dims ++ ",\"rope_scaling\":{\"rope_type\":\"llama3\",\"factor\":8.0,\"low_freq_factor\":0.0,\"high_freq_factor\":4.0}}",
+        "{" ++ base_dims ++ ",\"rope_scaling\":{\"rope_type\":\"llama3\",\"factor\":8.0,\"low_freq_factor\":-1.0,\"high_freq_factor\":4.0}}",
+        "{" ++ base_dims ++ ",\"rope_scaling\":{\"rope_type\":\"llama3\",\"factor\":8.0,\"low_freq_factor\":4.0,\"high_freq_factor\":4.0}}",
+        "{" ++ base_dims ++ ",\"rope_scaling\":{\"rope_type\":\"llama3\",\"factor\":8.0,\"low_freq_factor\":5.0,\"high_freq_factor\":4.0}}",
+        "{" ++ base_dims ++ ",\"rope_scaling\":{\"rope_type\":\"yarn\",\"factor\":4.0,\"beta_fast\":0.0,\"beta_slow\":1.0}}",
+        "{" ++ base_dims ++ ",\"rope_scaling\":{\"rope_type\":\"yarn\",\"factor\":4.0,\"beta_fast\":32.0,\"beta_slow\":-1.0}}",
+        "{" ++ base_dims ++ ",\"rope_theta\":1.0,\"rope_scaling\":{\"rope_type\":\"yarn\",\"factor\":4.0,\"beta_fast\":32.0,\"beta_slow\":1.0}}",
+    };
+    for (bad_json) |body| {
+        try std.testing.expectError(error.InvalidConfig, ModelConfig.parseJsonBytes(a, body));
+    }
+
+    var bad_nan = mlaValidationFixture();
+    bad_nan.rope_type = .llama3;
+    bad_nan.rope_low_freq_factor = std.math.nan(f64);
+    try std.testing.expectError(error.InvalidConfig, validateParsedConfig(&bad_nan, 1.0));
+
+    bad_nan.rope_type = .yarn;
+    bad_nan.rope_beta_fast = std.math.inf(f64);
+    try std.testing.expectError(error.InvalidConfig, validateParsedConfig(&bad_nan, 1.0));
+
+    const ok_llama3 = try ModelConfig.parseJsonBytes(a, "{" ++ base_dims ++ ",\"rope_scaling\":{\"rope_type\":\"llama3\",\"factor\":8.0,\"low_freq_factor\":1.0,\"high_freq_factor\":4.0}}");
+    try std.testing.expectEqual(RopeType.llama3, ok_llama3.rope_type);
+    const ok_yarn = try ModelConfig.parseJsonBytes(a, "{" ++ base_dims ++ ",\"rope_scaling\":{\"rope_type\":\"yarn\",\"factor\":4.0,\"beta_fast\":32.0,\"beta_slow\":1.0}}");
+    try std.testing.expectEqual(RopeType.yarn, ok_yarn.rope_type);
 }
