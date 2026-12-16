@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools/boxq/ek_run: guard preflight CLI inputs, dflash2 drafter, health probe, and campaign saves
 
-- tools/bench_concurrent: guard prompt JSON depth, numeric spans, URLs, and atomic writes
-
-- web: skip release versions with oversized numeric components
-
 - web: bound request JSON nesting before framework decoding
 
 - web: treat malformed bracketed HTTP authorities as absent
