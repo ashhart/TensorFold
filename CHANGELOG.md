@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: withhold total GPU power when a card has no reading
 
+
+
 - fix(command-centre): show no time limit for the Unbounded run
 
 - fix(command-centre): create a mission once per Create click
