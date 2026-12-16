@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: take a file badge's extension from the file name (#8967)
+
+- app: leave an open thread or room when archiving its project (#8966)
+
 - tools: fail an untimed XPU context run instead of crashing (#8955)
 
 - tools: keep the unrecovered-deletion reason in living-weights receipts (#8954)
