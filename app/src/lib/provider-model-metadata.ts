@@ -343,7 +343,11 @@ export function formatContextTokens(tokens: number): string {
   if (tokens >= 1_000_000) return Number.isInteger(tokens / 1_000_000) ? `${tokens / 1_000_000}M` : `${(tokens / 1_000_000).toFixed(1)}M`
   if (tokens >= 1000) {
     const value = tokens / 1000
-    return Number.isInteger(value) ? `${value}k` : `${value.toFixed(value >= 100 ? 0 : 1)}k`
+    if (Number.isInteger(value)) return `${value}k`
+    const rounded = value.toFixed(value >= 100 ? 0 : 1)
+    // Rounding can reach the next unit or width: 999,500 reads 1M and 99,950 reads 100k, never 1000k or 100.0k.
+    if (Number(rounded) >= 1000) return '1M'
+    return `${Number(rounded) >= 100 ? Number(rounded) : rounded}k`
   }
   return String(Math.round(tokens))
 }
