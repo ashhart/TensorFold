@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop cluster plan peer proof validation to enforce strict verification.
+
+- Fixed desktop fanout winner selection when the winning branch is already committed locally.
+
 - Fixed desktop safe-segment validator to accept benign filenames containing internal dots while blocking traversal.
 
 - Fixed desktop board generation so resolving an earlier request does not overwrite newer idea input.
