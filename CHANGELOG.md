@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: give Latin callers a time when they ask for one (#9038)
+
 - app: show release-note labels ending in a colon as section titles (#9068)
 
 - app: keep leading decimals in Command Centre brief lines (#9067)
