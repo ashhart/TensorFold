@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_agent_trace: guard URLs, JSON decoding, fixture
+
 - tools/bench_adaptive: guard receipt shapes, finite
 
 - core(tests): let ctime leave its tick in the same-size digest rewrite test.
