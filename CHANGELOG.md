@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(tools): harden replay_request journal skipping, output parsing, and origin validation (#9641).
+
 - fix(tools): validate qr_collect server origins, payloads, follow batches, and Unix sockets (#9640).
 
 - fix(tools): guard ek_cells request validation, barrier aborts, timings, and failed resumes (#9639).
