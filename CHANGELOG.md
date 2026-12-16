@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ignore non-finite samples in engine metrics scrapes (#9685).
+
 - Read hourly usage independently of the daily window (#9684).
 
 - Withhold per-token energy when measured requests fail (#9683).
