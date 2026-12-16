@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop terminal input handler to respect active IME composition.
+
 - Fixed desktop weekly token usage Monday boundary calculation across DST transitions.
 
 - Hardened chat template evaluation and HuggingFace tokenizer regex/post-processor bounds.
