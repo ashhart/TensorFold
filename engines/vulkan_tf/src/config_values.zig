@@ -148,6 +148,12 @@ pub fn validateParsedConfig(cfg: *const ModelConfig, partial_rotary: f64) error{
     if (!std.math.isFinite(cfg.final_logit_softcap) or cfg.final_logit_softcap < 0.0) return error.InvalidConfig;
     if (cfg.has_quant_config and (cfg.bits == 0 or cfg.group_size == 0)) return error.InvalidConfig;
     if (cfg.max_position == 0) return error.InvalidConfig;
+    // Forwards narrow the window to u32 on sliding layers: refuse a wider one here instead of trapping there.
+    if (cfg.sliding_window > std.math.maxInt(u32)) {
+        for (cfg.layer_is_sliding[0..@min(cfg.num_layers, config.max_layers)]) |sliding| {
+            if (sliding) return error.InvalidConfig;
+        }
+    }
     if (cfg.n_routed_experts > 0 and cfg.n_group > 0) {
         if (cfg.topk_group == 0 or cfg.topk_group > cfg.n_group or cfg.n_routed_experts % cfg.n_group != 0) {
             return error.InvalidConfig;
@@ -223,4 +229,27 @@ test "FX116R MLA validation preserves representable geometry and exact fields" {
     try std.testing.expectError(error.InvalidConfig, validateParsedConfig(&zero, 1));
     zero.use_mla = false;
     try validateParsedConfig(&zero, 1);
+}
+
+test "sliding windows past u32 refuse when a layer slides and load unchanged otherwise" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dims = "\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000";
+    const mistral = "{\"model_type\":\"mistral\"," ++ dims ++ ",\"sliding_window\":";
+    try std.testing.expectError(error.InvalidConfig, ModelConfig.parseJsonBytes(a, mistral ++ "4294967296}"));
+    const edge = try ModelConfig.parseJsonBytes(a, mistral ++ "4294967295}");
+    try std.testing.expectEqual(@as(usize, std.math.maxInt(u32)), edge.sliding_window);
+    try std.testing.expect(edge.layer_is_sliding[0] and edge.layer_is_sliding[1]);
+    const full = "{\"model_type\":\"gemma3\"," ++ dims ++ ",\"sliding_window\":4294967296," ++
+        "\"layer_types\":[\"full_attention\",\"full_attention\"]}";
+    const unused = try ModelConfig.parseJsonBytes(a, full);
+    try std.testing.expectEqual(@as(usize, 1 << 32), unused.sliding_window);
+
+    var cfg = mlaValidationFixture();
+    cfg.sliding_window = 1 << 32;
+    cfg.layer_is_sliding[2] = true;
+    try validateParsedConfig(&cfg, 1);
+    cfg.layer_is_sliding[1] = true;
+    try std.testing.expectError(error.InvalidConfig, validateParsedConfig(&cfg, 1));
 }
