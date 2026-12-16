@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mobile: let the QR scanner accept the Android emulator host (#8826)
+
 - mobile: refuse an empty certificate pin in pairing links (#8825)
 
 - search filters: end a DST-gap day at the next midnight (#8824)
