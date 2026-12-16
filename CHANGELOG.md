@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: keep Orchestrator records when restoring an archived item.
+
 - App: clear the checking indicator in KokoroVoiceCard when the initial availability check fails.
 
 - vulkan: refuse LFM2 conv caches past 8 taps and MLA heads past 1024.
