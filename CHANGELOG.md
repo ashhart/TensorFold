@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: apply tool-call limits to JSON provider replies.
+
 - electron: bind the Google Chat access token to its API host on save.
 
 - electron: include patch move targets in the apply_patch approval key.
