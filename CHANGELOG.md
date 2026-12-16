@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: stop Controller capture after its prompt is cancelled (#8751)
+
 - project skills: keep a revoke made while a trust rescans (#8779)
 
 - remote control: keep Google-local chats out of the doctor count (#8778)
