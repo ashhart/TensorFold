@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cli: add leaf live telemetry HUD module for tensorfold top
+
 - web: validate engine identification inputs (#9880)
 
 - docs: enforce serve flag arity and chat mode exclusions in quickstart doc validator
