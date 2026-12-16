@@ -252,9 +252,8 @@ export async function executeAgentTool(name: string, args: Record<string, any>, 
         const result = await runSandboxedCommand(command, {
           cwd: ctx.cwd,
           profile,
-          // Only a command already classified as network-bearing can use the task
-          // network toggle. Opaque build/interpreter profiles remain network-denied.
-          allowNetwork: taskSandboxNetworkOverride(profile, ctx.allowSandboxNetwork),
+          // Only standalone installs or fetches get network; compound installs and opaque profiles stay denied.
+          allowNetwork: taskSandboxNetworkOverride(profile, ctx.allowSandboxNetwork, command),
           timeoutMs: 120_000,
           maxBuffer: 8 * 1024 * 1024,
           signal: ctx.signal,
