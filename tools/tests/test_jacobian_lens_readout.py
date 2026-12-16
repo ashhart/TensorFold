@@ -347,7 +347,8 @@ class JacobianLensReadoutTests(unittest.TestCase):
             ({"gap": "a one-token round"}, "RecordingGap"), ({"rows": True}, "BadRecordingSummary"),
             ({"rows": 0}, "BadRecordingSummary"), ({"rows": "2"}, "BadRecordingSummary"),
             ({"taps": [2, 0, 0]}, "BadRecordingSummary"), ({"taps": []}, "BadRecordingSummary"),
-            ({"taps": [2, 9]}, "RecordingLayerOutOfRange")]:
+            ({"taps": [2, 9]}, "RecordingLayerOutOfRange"),
+            ({"pad": json.loads("[" * 128 + "]" * 128)}, "BadRecordingSummary")]:
             c = self.fresh()
             path = Path(str(c.base2) + ".json")
             doc = json.loads(path.read_text())
@@ -377,7 +378,8 @@ class JacobianLensReadoutTests(unittest.TestCase):
         for base in (c.base2, c.base10):
             path = Path(str(base) + ".json")
             doc = json.loads(path.read_text())
-            doc.update(model_id="example/model", revision="abc123", hidden_size=4)
+            doc.update(model_id="example/model", revision="abc123", hidden_size=4,
+                       pad=json.loads("[" * 127 + "]" * 127))
             path.write_text(json.dumps(doc))
         p, _ = self.run_ok(c)
         self.assertNotIn("provenance", p.stderr)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline Jacobian-lens readout for compatible TensorFold recording streams."""
-import argparse, json, math, mmap, os, re, struct, sys
+import argparse, itertools, json, math, mmap, os, re, struct, sys
 from pathlib import Path
 DTYPE_SIZES = {"BOOL": 1, "U8": 1, "I8": 1, "U16": 2, "I16": 2, "F16": 2, "BF16": 2, "U32": 4, "I32": 4,
                "F32": 4, "U64": 8, "I64": 8, "F64": 8, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1}
@@ -37,7 +37,11 @@ def _pairs(pairs):
     return out
 def _bad_constant(text):
     raise ValueError("invalid JSON constant %s" % text)
+JSON_TOKEN_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)|[][{}]', re.S)
+def json_depth(text):
+    return max(itertools.accumulate((t in "[{") - (t in "]}") for t in JSON_TOKEN_RE.findall(text)), default=0)
 def load_json_text(text, category, where):
+    if (depth := json_depth(text)) > 128: err(category, "%s: JSON nesting depth %d exceeds 128" % (where, depth))
     try: obj = json.loads(text, object_pairs_hook=_pairs, parse_constant=_bad_constant)
     except Exception as error:
         if isinstance(error, _DuplicateKey): err(category, "%s: duplicate JSON key %r" % (where, error.args[0]))
