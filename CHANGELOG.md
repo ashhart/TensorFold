@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep model drawers open while Escape cancels IME input (#8872)
+
 
 
 - fix(vulkan_tf): refuse tap layers the target cannot capture (#8868)
