@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - electron: count learned suggestions in local memory records.
 
-- electron: let a crashed renderer close without a draft flush ack.
-
-- electron: keep revoked approval rules revoked on a failed rule write.
-
 - google: select the first account once its sign-in completes.
 
 - models: clear a status-check error once the comparison finishes.
