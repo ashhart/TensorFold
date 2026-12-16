@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: keep every Codex agent message, not only the first
+
 - tools/glm_prefill_trace: enforce strict integer, JSON and
 
 - tools/boxq/ek_prompts: harden prompt loading, bisection and
