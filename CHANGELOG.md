@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
+
 - fix(mlx_tf): refuse token ids past the vocabulary before staging a chain (#8734)
 
 - fix(mlx_tf): refuse an Ergo-dspark mask token outside the target vocabulary (#8733)
