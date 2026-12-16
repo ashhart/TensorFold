@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in aarch64 Linux SME2 CPU projection contract (`TF_CPU_AARCH64_SME2`, refs #7459):** Adds strict capability-admission scaffolding and conflict checks for Ling F32 CPU projections while keeping default execution and portable arithmetic bit-identical.
+
 - Preserved existing skill ID and enabled state when opening a suggestion edit in desktop Skills.
 
 - Aligned Vulkan Ergo RoPE64 shader quadrant conversion with host behavior outside u32.
