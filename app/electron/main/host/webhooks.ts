@@ -16,11 +16,13 @@ export function compactWebhookData(kind: WebhookEventKind, data: unknown): Recor
     status: obj.status,
     item: obj.item ? { kind: obj.item.kind, title: obj.item.title, path: obj.item.path, state: obj.item.state, meta: obj.item.meta } : undefined,
   }
+  // A status event carries its `state`; a room event keeps its seat and tick under `item`.
   if (kind === 'room') return {
     roomId: obj.roomId,
     type: obj.type,
-    seat: obj.seat,
-    tick: obj.tick,
+    state: obj.state,
+    seat: obj.seat ?? obj.item?.seat,
+    tick: obj.tick ?? obj.item?.tick,
     text: auditPreview(obj.text, 1000),
   }
   if (kind === 'ticket') return {
@@ -163,6 +165,8 @@ function webhookAllowsEvent(endpoint: WebhookEndpoint, kind: WebhookEventKind): 
 }
 
 export function emitOutboundWebhooks(kind: WebhookEventKind, data: unknown): void {
+  // A room seat streams its reply as per-token deltas; each would be a checked POST, a save and an audit entry.
+  if (kind === 'room' && (data as { type?: unknown } | null)?.type === 'delta') return
   const endpoints = store.webhooks.filter((w) => w.direction === 'outbound' && w.enabled && webhookAllowsEvent(w, kind))
   for (const endpoint of endpoints) {
     void deliverOutboundWebhook(endpoint, kind, data).then((record) => {
