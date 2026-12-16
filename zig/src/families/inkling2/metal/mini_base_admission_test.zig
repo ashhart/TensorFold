@@ -254,3 +254,7 @@ test "inkling2 mini base parity: Base and Instruct share production admission, l
     two.text.loop.?.passes = 2;
     try t.expectError(error.UnsupportedInkling2Loop, admission.layout(t.allocator, t.io, pt.path, &two));
 }
+
+test {
+    _ = @import("tfq6_admission_test.zig");
+}

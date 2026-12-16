@@ -274,6 +274,8 @@ pub fn precisionsWithDir(gpa: std.mem.Allocator, io: std.Io, entries: st.Header,
         } else if (hasLayerTfpw(gpa, io, dir, i)) {
             out[i] = .tfq3;
             any_tfq3 = true;
+        } else if (@import("tfq6_sidecars.zig").present(gpa, io, dir, i)) {
+            return error.TfqExpertSidecarsUnsupported;
         } else {
             return error.NoExperts;
         }
