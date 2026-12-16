@@ -32,7 +32,10 @@ pub fn Gpu(comptime M: type) type {
     return struct {
         const Self = @This();
         pub const has_clef = @hasDecl(M, "Pipeline") and @hasDecl(M, "CompileOptions") and @hasDecl(M, "built");
-        const Clef = if (has_clef) @import("metal_clef.zig").Kernels(M) else void;
+        const decision = @import("metal_clef.zig");
+        const Clef = if (has_clef) decision.Kernels(M) else void;
+        pub const decision_window = if (has_clef and decision.tiled) decision.tile_rows else 0;
+        pub const decision_workspace = if (decision_window != 0) decision.tile_scratch + @import("metal_clef_record.zig").bytes(8192) else 0;
         pub fn enableClef(g: *Self) !void {
             if (!has_clef or g.bf16_moe == null or g.q8 != null or g.loop4hc != null or g.hc_cascade != null)
                 return error.Clef2MetalRequiresBf16;
