@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: draw the seven icons components ask for but the set lacks.
+
 - App: keep Orchestrator records when restoring an archived item.
 
 - App: clear the checking indicator in KokoroVoiceCard when the initial availability check fails.
