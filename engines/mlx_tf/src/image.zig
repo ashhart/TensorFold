@@ -108,11 +108,38 @@ pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
         try std.base64.standard.Decoder.decode(out, clean.items);
         return out;
     }
-    const path = if (std.mem.startsWith(u8, source, "file://")) source["file://".len..] else source;
+    const is_uri = std.mem.startsWith(u8, source, "file://");
+    const path = if (is_uri) try fileUriPath(a, source["file://".len..]) else source;
+    defer if (is_uri) a.free(path);
     if (path.len == 0) return error.InvalidImage;
     const mapped = try st.mapFile(a, path);
     defer st.unmapFile(mapped);
     return try a.dupe(u8, mapped);
+}
+
+/// The local path a file URI names (RFC 8089): drop a localhost authority, then decode %XX escapes.
+fn fileUriPath(a: std.mem.Allocator, uri_rest: []const u8) ![]u8 {
+    const rest = if (std.ascii.startsWithIgnoreCase(uri_rest, "localhost/")) uri_rest["localhost".len..] else uri_rest;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.ensureTotalCapacity(a, rest.len);
+    var i: usize = 0;
+    while (i < rest.len) {
+        if (rest[i] == '%' and i + 2 < rest.len) {
+            const hi = std.fmt.charToDigit(rest[i + 1], 16) catch null;
+            const lo = std.fmt.charToDigit(rest[i + 2], 16) catch null;
+            if (hi != null and lo != null) {
+                const byte = hi.? * 16 + lo.?;
+                if (byte == 0) return error.InvalidFileUri;
+                out.appendAssumeCapacity(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.appendAssumeCapacity(rest[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(a);
 }
 
 pub const RgbaLayout = struct {
@@ -503,4 +530,35 @@ test "smartResizeQwen keeps extreme aspect ratios within max_pixels" {
     try std.testing.expectEqual([2]u32{ 32768, 32 }, smartResizeQwen(1 << 26, 1, 32, 65536, max));
     try std.testing.expectEqual([2]u32{ 64, 14464 }, smartResizeQwen(200, 40000, 32, 65536, max));
     try std.testing.expectEqual([2]u32{ 28, 28 }, smartResizeQwen(64, 64, 28, 0, 0));
+}
+
+test "file URIs decode percent escapes and a localhost authority before opening" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "my image#1.png", .data = "spaced" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "100%.png", .data = "percent" });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    const Case = struct { fmt: []const u8, want: []const u8 };
+    const cases = [_]Case{
+        .{ .fmt = "file://{s}/my%20image%231.png", .want = "spaced" },
+        .{ .fmt = "file://localhost{s}/my%20image%231.png", .want = "spaced" },
+        .{ .fmt = "file://LOCALHOST{s}/my%20image%231.png", .want = "spaced" },
+        .{ .fmt = "file://{s}/my image#1.png", .want = "spaced" },
+        .{ .fmt = "{s}/my image#1.png", .want = "spaced" },
+        .{ .fmt = "file://{s}/100%25.png", .want = "percent" },
+        .{ .fmt = "file://{s}/100%.png", .want = "percent" },
+    };
+    inline for (cases) |c| {
+        const uri = try std.fmt.allocPrint(a, c.fmt, .{dir});
+        defer a.free(uri);
+        const got = try loadImageSource(a, uri);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(c.want, got);
+    }
+    const nul = try std.fmt.allocPrint(a, "file://{s}/my%00image.png", .{dir});
+    defer a.free(nul);
+    try std.testing.expectError(error.InvalidFileUri, loadImageSource(a, nul));
+    try std.testing.expectError(error.InvalidImage, loadImageSource(a, "file://"));
 }
