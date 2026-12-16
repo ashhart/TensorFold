@@ -22,6 +22,10 @@ import { BrowserConnector } from './connectors/BrowserConnector'
 import { BotControlConnector } from './connectors/BotControlConnector'
 import { WhatsAppBridgeConnector } from './connectors/WhatsAppBridgeConnector'
 
+// Disconnected accounts stay listed; only reauthorization or an unconfirmed revocation needs attention.
+const googleStatusLabel = (accounts: Array<{ status: string; lastError?: string }>) => accounts.some((account) => account.status === 'connected') ? 'Connected'
+  : accounts.some((account) => account.status === 'needs-reauthorization' || !!account.lastError) ? 'Needs attention' : 'Set up'
+
 export function ConnectorsSettings({ ctx }: { ctx: SettingsSectionContext }) {
   const tx = useAuthoredText()
   const [selected, setSelected] = useState<ConnectorSetupId | null>(() => consumeConnectorSetup())
@@ -34,7 +38,7 @@ export function ConnectorsSettings({ ctx }: { ctx: SettingsSectionContext }) {
     try {
       const [assistant, google] = await Promise.all([api.getAssistantSnapshot(), api.googleWorkspaceStatus()])
       setSnapshot(assistant)
-      setGoogleStatus(google.accounts.some((account) => account.status === 'connected') ? 'Connected' : google.accounts.length ? 'Needs attention' : 'Set up')
+      setGoogleStatus(googleStatusLabel(google.accounts))
       setError('')
     }
     catch (reason) { setError(reason instanceof Error ? reason.message : tx("Connection status could not be read.")) }
@@ -43,7 +47,7 @@ export function ConnectorsSettings({ ctx }: { ctx: SettingsSectionContext }) {
   useEffect(() => {
     let active = true
     void api.getAssistantSnapshot().then((next) => { if (active) setSnapshot(next) }).catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : tx("Connection status could not be read.")) })
-    void api.googleWorkspaceStatus().then((google) => { if (active) setGoogleStatus(google.accounts.some((account) => account.status === 'connected') ? 'Connected' : google.accounts.length ? 'Needs attention' : 'Set up') }).catch(() => { if (active) setGoogleStatus('Status unavailable') })
+    void api.googleWorkspaceStatus().then((google) => { if (active) setGoogleStatus(googleStatusLabel(google.accounts)) }).catch(() => { if (active) setGoogleStatus('Status unavailable') })
     return () => { active = false }
   }, [selected])
   useEffect(() => {
