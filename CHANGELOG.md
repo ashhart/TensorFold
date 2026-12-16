@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: base the 80-match tool note on the searched MCP tools (#9191)
+
 - vulkan_tf/model_init: refuse GDN and Mamba geometry the scan kernels ignore (#9186)
 
 - vulkan_tf/model_pipelines: refuse MoE routing the router kernel clamps (#9185)
