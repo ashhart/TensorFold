@@ -141,12 +141,13 @@ export function groupEventsIntoThreads<T extends { id: string; threadKey?: strin
 // stable as new messages land. Items without a threadKey pass through untouched.
 // Used for the Assistant "attention" list, which emits one item per message (e.g.
 // iMessage/Slack), so a conversation would otherwise show as many separate rows.
-export function combineItemsByThread<T extends { id: string; threadKey?: string; count?: number }>(items: T[]): T[] {
+export function combineItemsByThread<T extends { id: string; threadKey?: string; count?: number; action?: string }>(items: T[]): T[] {
   const byThread = new Map<string, T>()
   const out: T[] = []
   for (const item of items) {
     const key = item.threadKey?.trim()
-    if (!key) { out.push(item); continue }
+    // The host keeps each approval as its own row; folding it would hide the decision behind a newer message.
+    if (!key || item.action === 'Review') { out.push(item); continue }
     const existing = byThread.get(key)
     if (existing) {
       existing.count = (existing.count ?? 1) + (item.count ?? 1)
