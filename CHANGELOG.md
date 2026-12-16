@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: omit oversized integer rates from benchmark summaries
+
 - tools/release: harden standalone archive budgets, symlinks, and header guards
 
 - tools/living_weights_v2: harden ledger JSON depth, input types, and query filtering
