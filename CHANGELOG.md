@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: refuse binary attachments whose MIME type starts like a text type.
+
 - Desktop app prices single-stream (`--parallel 1`) Qwen memory floor when the automatic multi-stream estimate exceeds the app budget, fixing #8452. Thanks to @jamesadcock.
 
 - fix(tools): harden rank-group assembly and verification checks in perf_receipt_multi (#9224)
