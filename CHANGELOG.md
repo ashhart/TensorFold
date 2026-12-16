@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- checkpoints: revert a turn whose file snapshot was undone (#8853)
+
 - vulkan_tf: keep earliest duplicate BPE merge rank and preserve UTF-8 tails (#8843)
 
 - vulkan_tf: validate Llama3 and YaRN RoPE scaling divisors in config parser (#8842)
