@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: a preview question "did the user" turns to "did I", not
+
 - web: refuse a conversation holding a number JSON cannot carry
 
 - thread-title: keep an automatic title off a surrogate pair
