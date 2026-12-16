@@ -30,10 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - engine: name a proxy set without a scheme correctly in pull errors.
 
-- sandbox: keep every name of a shared system directory on Linux.
-
-- attachments: do not cut an emoji in half in attachment names.
-
 - server/tool_json_cut: keep a cut call with an empty member value as text.
 
 - server/media_job_routes: answer /v1/images/jobs/cancel instead of crashing.
