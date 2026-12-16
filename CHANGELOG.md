@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: validate quality_receipt prompt packs and bound needle fitting.
+
 - tools: guard bench_warm_turns streaming, comparison hashes, and delays.
 
 - tools: validate bench_tail_turns compare files upfront and harden qualify.
