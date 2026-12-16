@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: fail a recipe check, not the whole test, on an answer of
+
 - web: read a download's status without adding it to the
 
 - web: refuse checks for a living copy that does not exist
