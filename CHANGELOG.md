@@ -28,14 +28,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Include experiment tests in the generated test command.
 
-- fix(vulkan_tf): refuse GGUF norms whose length is not hidden_size.
-
-- fix(mlx_tf): refuse a Nemotron-H final norm the BF16 norm kernel would misread.
-
-- fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
-
-- fix(vulkan_tf): keep cached greedy continuations exact after EOS and sampled runs.
-
 - web: say so when a quality run graded nothing.
 
 
