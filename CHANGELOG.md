@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(web): preserve empty unrelated question selections
+
 - spine: page a first-run baseline to the head of the spine
 
 - rooms: leave archived tickets out of the room supervisor's
