@@ -5,9 +5,11 @@ const exports = @import("lane_export.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 const modes = @import("cache_modes.zig");
+const inflight = @import("agent_loop/inflight_prefix.zig");
+const wiring = @import("agent_loop/runtime_wiring.zig");
 
 /// A queued request's wait for `leader` to stand at `at` from `since`; `whole`: it covers the leader's whole fill.
-pub const Waiting = struct { leader: ?*const Job = null, id: api.Id = 0, at: u32 = 0, since: i96 = 0, waited: bool = false, whole: bool = false };
+pub const Waiting = struct { leader: ?*const Job = null, id: api.Id = 0, at: u32 = 0, since: i96 = 0, waited: bool = false, whole: bool = false, waiter_ticket: ?inflight.WaiterTicket = null };
 
 /// The wait's bound (TENSORFOLD_PREFIX_WAIT_MS, 0: off) and what it did.
 pub const Wait = struct {
@@ -16,8 +18,14 @@ pub const Wait = struct {
     waits: u64 = 0, // requests that waited for another fill's cut
     joins: u64 = 0, // of them, whole-fill joins: identical prompts that waited for a leader's whole fill
     timeouts: u64 = 0, // of them, released at the bound with the cut not reached
+    inflight: wiring.InflightPrefixTracker = .{},
 
     pub const default_ms: u32 = 60_000;
+
+    /// Releases any lazily allocated in-flight prefix coordinator state on host shutdown.
+    pub fn deinit(self: *Wait) void {
+        self.inflight.deinit();
+    }
 
     pub fn fromEnv() Wait {
         return .{ .ns = @as(i96, @import("sys").environment.read(u32, "TENSORFOLD_PREFIX_WAIT_MS", default_ms) catch default_ms) * std.time.ns_per_ms };
@@ -71,6 +79,12 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
     if (best.leader == null) return false;
     best.since = std.Io.Clock.awake.now(h.io).toNanoseconds();
     best.waited = true;
+    if (best.whole) {
+        const l = best.leader.?;
+        const rev = wiring.modelRevisionHash(h.info_);
+        const tag = wiring.kvLayoutTag(h.info_, r.cacheSalt() orelse 0);
+        best.waiter_ticket = h.prefix.inflight.registerOrJoin(h.gpa, @intFromPtr(l), l.id, job.id, rev, l.request.prompt, tag);
+    }
     job.prefix = best;
     h.prefix.waits += 1;
     if (best.whole) h.prefix.joins += 1;
@@ -117,8 +131,42 @@ pub fn release(h: *LaneHost) void {
                 now = t;
                 if (t - w.since < h.prefix.ns) continue;
                 h.prefix.timeouts += 1;
+            } else if (w.whole) {
+                h.prefix.inflight.finishLeader(@intFromPtr(l));
             }
+        } else if (w.whole) {
+            h.prefix.inflight.cancelLeader(@intFromPtr(leader));
+        }
+        if (job.prefix.waiter_ticket) |ticket| {
+            h.prefix.inflight.detachWaiter(ticket);
+            job.prefix.waiter_ticket = null;
         }
         job.prefix.leader = null;
     }
+    sweepLeaders(h);
+}
+
+/// Retires a finishing or cancelled job's waiter ticket and leader tracking under the host lock.
+pub fn retireJob(h: *LaneHost, job: *Job) void {
+    if (job.prefix.waiter_ticket) |ticket| {
+        h.prefix.inflight.detachWaiter(ticket);
+        job.prefix.waiter_ticket = null;
+    }
+    job.prefix.leader = null;
+    const ptr = @intFromPtr(job);
+    if (job.prefilled != null) h.prefix.inflight.finishLeader(ptr) else h.prefix.inflight.cancelLeader(ptr);
+}
+
+/// Retires tracked leaders that have completed prefill or left h.filling even if all waiters detached.
+fn sweepLeaders(h: *LaneHost) void {
+    if (h.prefix.inflight.leaderCount() == 0) return;
+    var active_buf: [64]usize = undefined;
+    var count: usize = 0;
+    for (h.filling.items) |l| {
+        if (l.prefilled == null and count < active_buf.len) {
+            active_buf[count] = @intFromPtr(l);
+            count += 1;
+        }
+    }
+    h.prefix.inflight.sweepInactiveLeaders(active_buf[0..count]);
 }

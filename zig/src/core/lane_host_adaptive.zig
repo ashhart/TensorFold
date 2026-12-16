@@ -7,6 +7,15 @@ pub const Controller = struct {
     window: @import("lane_host_continuity.zig").Window = .{},
     round_ns: u64 = 0,
     row_ns: u64 = 0,
+    spf_enabled: bool = false,
+    spf_cfg: @import("agent_loop/shortest_prefill.zig").Config = .{},
+
+    /// Enables opt-in Shortest-Prefill-First admission and quantum bounding.
+    pub fn enableSpf(self: *Controller, cfg: @import("agent_loop/shortest_prefill.zig").Config) !void {
+        try cfg.validate();
+        self.spf_cfg = cfg;
+        self.spf_enabled = true;
+    }
 
     fn smooth(old: u64, fresh: u64) u64 {
         if (old == 0) return fresh;
@@ -35,7 +44,8 @@ pub const Controller = struct {
 /// Give one eligible request a turn, using the host's existing age and remaining-row order.
 pub fn visit(h: *LaneHost, at: usize) void {
     const live = fill.runnable(h);
-    const bound = if (h.share.rows == 0) h.share.tokens else @min(h.share.tokens, h.share.rows);
+    var bound = if (h.share.rows == 0) h.share.tokens else @min(h.share.tokens, h.share.rows);
+    if (h.share.balance.spf_enabled) bound = @min(bound, h.share.balance.spf_cfg.max_prefill_quantum);
     h.share.call_rows = h.share.balance.cap(@intCast(bound), live);
     defer h.share.call_rows = 0;
     if (live == 0 or !h.core.backend.chunk_invariant or !h.core.backend.vtable.reports_fill) {
