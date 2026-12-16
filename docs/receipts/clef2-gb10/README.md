@@ -210,3 +210,103 @@ Response digests use the same sorted JSON as the smoke client. For each state gr
 ### Build and device coverage
 
 The candidate passed all 173 host and cross-build steps with 1,143 tests passing and one skipped. The SM121 diagnostic runner used the same CUDA sources and launcher code, with the separate K32 registration change at `3fa64a811` applied to the test registry only. The two filters from the kernel and host section above passed 53/53 and 38/38 kernels, catching all 52 and 38 respective controls. A further filter for `'Qwen4 GDN' 'Qwen4 PLE' qwen4_gdn qwen4_ple` passed 16/16 kernels and caught all 56 controls. No live resource records differed. The filters overlap. The fast-projection suite passed 127 byte-for-byte cases.
+## Exact attention chunks, warp mixer RMS and resident host tables
+
+The candidate adds three changes to the decision engine above, at `5c797a44f`. Attention chunks launch only the positions that still have keys, and a position finishes in the chunk that holds its last keys. From four rows on, the hyper-connection RMS runs a warp per item, and combine recomputes the normalised values from the residual. `clef_finish_bind` prefaults the embedding and PLE n-gram tables after binding. Every reply is bit for bit unchanged.
+
+### Matched release runs
+
+Both builds used the same Linux GB10, Zig 0.17.0, CUDA 13.0.88, build command, checkpoint and serve command as the BF16 execution section. The baseline is `5c797a44f`, and the candidate is its child with the three commits. Visits ran in the order baseline, candidate, candidate, baseline. Each visit started a fresh process after evicting the checkpoint's pages with `posix_fadvise(POSIX_FADV_DONTNEED)`. Warm timings followed a read of the embedding and PLE shard files on both builds, so the baseline is not charged for page faults there.
+
+```sh
+python3 -I -B docs/receipts/clef2-gb10/clef_replay.py
+python3 tools/clef2_smoke.py --check-reference --prefill
+python3 -I -B docs/receipts/clef2-gb10/clef_time.py --cold 2048   # first, right after the server is ready
+python3 -I -B docs/receipts/clef2-gb10/clef_time.py --cold 8192
+python3 -I -B docs/receipts/clef2-gb10/clef_time.py --reps 3
+python3 -I -B docs/receipts/clef2-gb10/clef_time.py --sweep
+```
+
+`clef_time.py` reuses the replay fixture's records. It sends one warm-up, then passes in forward, reverse and forward order, and reports the median, minimum and maximum of complete loopback requests. The table shows each visit's median.
+
+| Input tokens | Baseline, visits 1 / 4 | Candidate, visits 2 / 3 | Speedup |
+|---:|---:|---:|---:|
+| 258 | 0.3680 / 0.3680 | 0.3645 / 0.3612 | 1.01× |
+| 1690 | 0.8783 / 0.8801 | 0.8207 / 0.8219 | 1.07× |
+| 2048 | 1.0163 / 1.0090 | 0.9274 / 0.9359 | 1.09× |
+| 2049 | 1.0236 / 1.0220 | 0.9362 / 0.9420 | 1.09× |
+| 2050 | 1.0200 / 1.0202 | 0.9389 / 0.9417 | 1.08× |
+| 2051 | 1.0186 / 1.0207 | 0.9340 / 0.9431 | 1.09× |
+| 8192 | 4.9085 / 4.8809 | 3.8422 / 3.8615 | 1.27× |
+
+The 96 records back to back took 45.384 and 45.241 s on the baseline, or 2.115 and 2.122 decisions/s, against 43.370 and 43.330 s on the candidate, or 2.214 and 2.216 decisions/s. Most of these records are short: they total 46,687 input tokens.
+
+| First requests after ready, seconds | Baseline, visits 1 / 4 | Candidate, visits 2 / 3 |
+|---|---:|---:|
+| 2,048 tokens, first then second | 2.1538, 1.0172 / 2.1089, 1.0045 | 1.4925, 0.9303 / 1.4563, 0.9225 |
+| 8,192 tokens next, first then second | 4.9398, 4.8911 / 4.9405, 4.8860 | 3.8848, 3.8335 / 3.9179, 3.8542 |
+| Page cache when ready | 0.9 / 0.5 GiB | 39.7 / 39.6 GiB |
+| Ready after process start | 61.5 / 56.4 s | 75.5 / 76.6 s |
+| Process high-water RSS | 55.4 / 57.1 GiB | 57.1 / 57.1 GiB |
+
+On the baseline the first new record faults its PLE rows in from disk. Both builds still pay a smaller first-request cost that does not depend on the tables. The prefault adds about 17 s to startup. The tables are mapped file pages, so the kernel can still reclaim them under memory pressure. Admission is unchanged.
+
+All three ordered response hashes matched the receipt on both builds (`db8e63a8…`, `a48f1846…`, `73ddc024…`), with no top changes, crossings or unstable repeats. The largest shift was 0.004191935 on the refund option. The smoke client passed on both builds with the boundary digest `1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc`.
+
+| SHA-256 | Baseline | Candidate |
+|---|---|---|
+| Serving executable | `38288c9a2c350fd4c186a39ff0b28c72890eac4194fe1562e3dd2ed1735baccd` | `2b52660230f2d458633b988b69a9fba9fd4141ce889b664b79bf21f858e640cc` |
+| Mapped library | `a5b01ef1a2a1cd187a1bc125b9ce26ba9bb9c749e2de1d4c397a260ae565eed8` | `a32e23356a93d22916c5bd7beccdee9bb9af54ea13fa2126a36d1bfa41dbac71` |
+
+### Kernel coverage
+
+The contract registers `expert.normalize_warp`, `expert.combine_fused_bf16` and `expert.combine_fused_f32`. The block-form `expert.normalize` case now runs the one-to-three-row launches it still serves. The attention cases launch the chunk-start grids, require rows before the chunk to keep their inputs or poisoned outputs, and check positions that finish in a middle chunk. The softmax and combine records follow the recompiled kernels. The runner again needs the K32 registration fix `3fa64a811`, as above, in the runner checkout only.
+
+```sh
+zig build install-cuda-contract-runner -Dsm=121 -Dnvcc=/usr/local/cuda/bin/nvcc -Doptimize=debug -j8
+zig-out/bin/tf-cuda-test kernel-contract clef_cuda --jobs 6
+```
+
+```text
+(filtered) SUMMARY 39 kernels: 39 pass gates 1-4, 0 fail, 0 known findings; 39 controls: 39 red as planted, 0 missed; 0 limit problems; gates 56145 ms, limits 53 ms
+```
+
+With the baseline's `attention.cuh` in the same runner, the updated cases failed as expected. Softmax, combine and both `tile_mma` cases failed the shapes gate at 129 positions with the chunk at 128. Softmax and combine also failed the sums gate, and their register records showed the baseline's 29 and 23. Only SM121 ran on hardware.
+
+## Inject folded into the next mix, and decision slots leased without zeroing
+
+Two more bit-exact changes to the decision path above.
+
+- **The residual inject runs inside the next mix's normalization.** After every attention, delta-net and MoE block,
+  `residual::inject` read and wrote the n × 8192 FP32 streams, and the next hyper-connection mix read them again to
+  normalize them. Without tracing, the inject now waits and runs inside the next mix's normalization
+  (`expert.inject_normalize`): h receives the same values and the RMS reduction the same products in the same order.
+  Mixes also write their BF16 rows directly instead of FP32 rows and a cast, which rounds the same way. Tracing keeps
+  the old sequence.
+- **A decision leases its slot without zeroing the state.** Each decision leased an engine slot, and the lease zeroed
+  the slot's recurrent state frames, 1.16 GB on the engine's stream: about 6 ms with every SM busy, ahead of the
+  library's first kernel. A decision on lent rows never runs a forward pass on its slot, so nothing reads that state.
+  The joint readout now says when it lends its rows, and the lanes adapter skips that one zeroing for such a lease;
+  every other lease zeroes as before.
+
+### Checks
+
+`clef_replay.py` matched all three ordered reply hashes (`db8e63a8…`, `a48f1846…`, `73ddc024…`) on the parent and on
+this change, with no top changes, crossings or unstable repeats.
+
+### Matched runs
+
+Same GB10, build command, checkpoint and serve command as above; the parent is #8149. `clef_time.py --reps 3`:
+
+| Input tokens | #8149 | This change | #8149 → This change |
+|---:|---:|---:|---:|
+| 258 | 0.3642 | 0.3587 | 1.02× |
+| 1690 | 0.8160 | 0.7866 | 1.04× |
+| 2048 | 0.9353 | 0.8912 | 1.05× |
+| 2051 | 0.9462 | 0.9013 | 1.05× |
+| 8192 | 3.8349 | 3.7205 | 1.03× |
+
+`clef_time.py --sweep` (96 records, 46,687 input tokens): #8149 2.20; This change 2.26 decisions/s.
+
+The kernel contract registers `expert.inject_normalize_bf16` and `expert.inject_normalize_f32`. Their cases compare
+the fused kernel with `residual.inject` followed by `expert.normalize_warp` byte for byte, with a planted control.
