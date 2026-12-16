@@ -194,6 +194,15 @@ def engine_skew(here: str | None, there: str | None) -> str | None:
     return f"it runs TensorFold {there}, this one {here}: {ENGINE_SKEW}"
 
 
+def _object(r: httpx.Response) -> dict:
+    """A peer's JSON answer, which must be an object to be read as a TensorFold Web's."""
+
+    got = r.json()
+    if not isinstance(got, dict):
+        raise ValueError("the answer is not a JSON object")
+    return got
+
+
 def test(url: str, token: str | None, *, own_hostname: str, own_version: str,
          own_engine_version: str | None = None) -> dict:
     """What passed, failed or was skipped when reaching a TensorFold Web at ``url``, step by step."""
@@ -236,12 +245,12 @@ def test(url: str, token: str | None, *, own_hostname: str, own_version: str,
             step = "token"
             t0 = time.monotonic()
             if r.status_code == 200 and not token:
-                machine = r.json()
+                machine = _object(r)
                 add("token", "The token opens it", "skip", "this TensorFold Web asks for no token (loopback only, or open)")
             else:
                 r = _get(c, url, "/api/machine", token)
                 if r.status_code == 200:
-                    machine = r.json()
+                    machine = _object(r)
                     add("token", "The token opens it", "pass", "accepted", t0)
                 else:
                     add("token", "The token opens it", "fail", "no token given: paste the one in its web-token file"
@@ -268,7 +277,7 @@ def test(url: str, token: str | None, *, own_hostname: str, own_version: str,
             t0 = time.monotonic()
             r = _get(c, url, "/api/engine", token)
             if r.status_code == 200:
-                e = r.json()
+                e = _object(r)
                 add("engine", "Its engine", "pass" if e.get("status") == "running" else "warn",
                     f"serving {e.get('model')}" if e.get("status") == "running" else f"{e.get('status')}: nothing served now",
                     t0)
