@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 Metal shared NAX funnel planner:** Add shared NAX window planner and checked host oracle with overflow-safe sizing.
+
 - Blocked automatic local application of remote projected actions in the desktop renderer.
 
 - Hardened paired-device room projection with an explicit allowlist and replaced backtracking workbook/PDF text regexes with linear-time scanners.
