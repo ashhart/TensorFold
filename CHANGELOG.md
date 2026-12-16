@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(google): show why a reviewed Google action failed
+
 
 
 - tools/exl3_quant: drop an earlier conversion's shards from
