@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mobile: refill the pairing form when the same link arrives again (#9023)
+
 - mobile: keep the HTTP status of error responses that are not JSON (#9022)
 
 - app: keep build output artifacts from invalidating run receipt checks (#9026)
