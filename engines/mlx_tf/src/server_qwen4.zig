@@ -14,11 +14,15 @@ pub const Sink = struct {
     out: *std.ArrayList(u32),
     emit: ?*const fn (?*anyopaque, u32) void,
     ctx: ?*anyopaque,
+    /// Asked after each kept id; true ends the reply there, as a matched stop sequence does.
+    stop: ?*const fn (?*anyopaque, u32) anyerror!bool = null,
+    stop_ctx: ?*anyopaque = null,
 
     pub fn token(s: *Sink, id: u32) !bool {
         try s.out.append(s.a, id);
         if (s.emit) |f| f(s.ctx, id);
-        return true;
+        const f = s.stop orelse return true;
+        return !try f(s.stop_ctx, id);
     }
 };
 
