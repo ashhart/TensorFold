@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
+
 - Reject conflicting positive and near-miss lesson probes.
 
 - Normalize whitespace before checking negated recall answers.
