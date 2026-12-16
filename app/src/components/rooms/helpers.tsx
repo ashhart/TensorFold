@@ -140,7 +140,8 @@ export function pickProvider(providers: Provider[], want: 'cloud' | 'local', fal
   const byDefault = fallback?.providerId ? providers.find((p) => p.id === fallback.providerId && p.models.length > 0) : null
   const provider = preferred ?? byDefault ?? providers.find((p) => p.models.length > 0) ?? providers[0] ?? null
   const accounts = provider ? providerAccountChoices(provider) : []
-  const requestedAccountId = provider && fallback?.providerId === provider.id ? fallback.providerAccountId ?? provider.defaultAccountId ?? null : provider?.defaultAccountId ?? null
+  // An explicit null is the project's chosen provider key; only an omitted account falls back to the default one.
+  const requestedAccountId = provider && fallback?.providerId === provider.id && fallback.providerAccountId !== undefined ? fallback.providerAccountId : provider?.defaultAccountId ?? null
   const account = accounts.find((choice) => choice.id === requestedAccountId) ?? accounts[0] ?? null
   const models = account?.models?.length ? account.models : (provider?.models ?? [])
   const model = provider && fallback?.providerId === provider.id && fallback.model && models.includes(fallback.model) ? fallback.model : (models[0] ?? '')
