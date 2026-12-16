@@ -20,12 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(thread): explain message edits the host always refuses
 
-- tools: evidence_index keeps stdout JSON-only without --output
-
-- fix(google): show why a reviewed Google action failed
-
-
-
 - tools/bench_cache_pool: guard reply shapes, integer token
 
 - tools/bench_cache_agents: guard History deltas, stream
