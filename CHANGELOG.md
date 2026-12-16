@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - electron: gate a room's FINAL on the message its transcript
 
+
+
 - fix(web): clear usage state when no readings remain
 
 
