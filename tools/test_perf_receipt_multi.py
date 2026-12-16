@@ -176,6 +176,55 @@ class MultiRankReceiptTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prm.assemble_rank_groups([base, make_group_record("g0", "head", 110.0)])
 
+    def test_verify_assembled_rejects_bool_world_size_null_sections_and_bad_digests(self):
+        recs = [make_group_record("g0", "base", 100.0), make_group_record("g0", "head", 110.0)]
+        receipt = prm.assemble_rank_groups(recs)
+
+        bool_ws = json.loads(json.dumps(receipt))
+        bool_ws["environment"]["world_size"] = True
+        errs = prm.verify_assembled(bool_ws, expect_world_size=1)
+        self.assertTrue(any("world_size" in e for e in errs))
+
+        for field in ("environment", "workload", "rank_group_digests"):
+            with self.subTest(null_field=field):
+                broken = json.loads(json.dumps(receipt))
+                broken[field] = None
+                errs = prm.verify_assembled(broken)
+                self.assertTrue(errs)
+
+        bad_digest = json.loads(json.dumps(receipt))
+        bad_digest["rank_group_digests"]["g0:base"] = ""
+        errs = prm.verify_assembled(bad_digest)
+        self.assertTrue(any("rank_group_digests" in e for e in errs))
+
+    def test_assemble_rejects_empty_rounds_extra_prompts_and_workload_flag_mismatch(self):
+        b0 = make_group_record("g0", "base", 100.0)
+        h0 = make_group_record("g0", "head", 110.0)
+        del h0["record_sha256"]
+        h0["prompts"]["extra_prompt"] = dict(next(iter(h0["prompts"].values())))
+        h0["record_sha256"] = pr.sha256_bytes(pr.canonical_json(h0))
+        with self.assertRaises(ValueError):
+            prm.assemble_rank_groups([b0, h0])
+
+        h_empty = make_group_record("g0", "head", 110.0)
+        del h_empty["record_sha256"]
+        h_empty["rounds"] = []
+        h_empty["record_sha256"] = pr.sha256_bytes(pr.canonical_json(h_empty))
+        with self.assertRaises(ValueError):
+            prm.assemble_rank_groups([b0, h_empty])
+
+        h_draft = make_group_record("g0", "head", 110.0)
+        del h_draft["record_sha256"]
+        h_draft["workload"]["draft"] = True
+        h_draft["record_sha256"] = pr.sha256_bytes(pr.canonical_json(h_draft))
+        with self.assertRaises(ValueError):
+            prm.assemble_rank_groups([b0, h_draft])
+
+        args = group_args("base")
+        args.rounds = 0
+        with self.assertRaises(ValueError):
+            prm.record_rank_group(args)
+
 
 if __name__ == "__main__":
     unittest.main()
