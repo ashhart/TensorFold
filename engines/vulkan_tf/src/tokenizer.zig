@@ -73,6 +73,12 @@ pub const Tokenizer = struct {
         const vocab_obj = jsonObj(model.get("vocab")) orelse return error.InvalidTokenizer;
 
         var max_id: usize = vocab_obj.count();
+        for (vocab_obj.values()) |value| {
+            const id = jsonUint(value, u32) orelse return error.InvalidTokenizer;
+            const next = std.math.add(usize, id, 1) catch return error.InvalidTokenizer;
+            if (next > max_vocab_size) return error.InvalidTokenizer;
+            if (next > max_id) max_id = next;
+        }
         if (root.get("added_tokens")) |at| {
             if (at == .array) {
                 for (at.array.items) |item| {
@@ -383,4 +389,19 @@ pub fn jsonUint(v: ?std.json.Value, comptime T: type) ?T {
 
 test {
     _ = @import("tokenizer_test.zig");
+}
+
+test "sparse vocabulary IDs keep their decoding entries" {
+    const a = std.testing.allocator;
+    var tok = try Tokenizer.loadFromSlice(a, "{\"model\":{\"vocab\":{\"a\":0,\"b\":7},\"merges\":[]}}");
+    defer tok.deinit();
+    try std.testing.expectEqual(@as(u32, 7), tok.piece_to_id.get("b").?);
+    try std.testing.expectEqual(@as(usize, 8), tok.vocab_size);
+    try std.testing.expectEqualStrings("a", tok.decodeToken(0));
+    try std.testing.expectEqualStrings("b", tok.decodeToken(7));
+    const text = try tok.decode(a, &.{ 0, 7 });
+    defer a.free(text);
+    try std.testing.expectEqualStrings("ab", text);
+    const too_wide = "{\"model\":{\"vocab\":{\"a\":16777216},\"merges\":[]}}";
+    try std.testing.expectError(error.InvalidTokenizer, Tokenizer.loadFromSlice(a, too_wide));
 }
