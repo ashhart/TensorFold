@@ -1,6 +1,8 @@
 // TensorFold TFQ v6 (TFQ, 1.5..6.0 bpw zero-LUT pure-ALU IH-4 SWAR) CUDA kernel entry points.
 #include "tfq6_dense.cuh"
 #include "tfq6_moe_staged.cuh"
+#include "tfq6_moe_half.cuh"
+#include "tfq6_moe_group.cuh"
 
 #define DEFINE_TFQ6_RATE_KERNELS(R) \
 extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_decode_a16_r##R( \
@@ -93,6 +95,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_prefill_a8_mixed(
     TFQ6_MIXED_SWITCH(rowblk_rates[br], DO_PFA8)
     #undef DO_PFA8
 }
+#include "tfq6_rows.cuh"
 #undef TFQ6_MIXED_SWITCH
 
 // Remaps global routed expert ids into [0, count) for EP-in-TP ranks, setting non-owned ids to -1.
