@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cluster-node: report a revision without config.json as not staged (#8819)
+
 
 
 
