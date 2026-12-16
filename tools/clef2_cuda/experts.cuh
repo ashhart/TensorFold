@@ -1,5 +1,6 @@
 #pragma once
 #include "common.cuh"
+#include <type_traits>
 
 namespace clef {
 namespace expert_detail {
@@ -64,6 +65,50 @@ __global__ void normalize_warp(const float* h, const B* scale, float* inv_out, B
     for (int j = t; j < 2048; j += 32) {
         const int i = base + j;
         projected[i] = __float2bfloat16_rn(__fmul_rn(h[i], inv) * (1.0f + f(scale[i % 8192])));
+    }
+}
+
+// residual::inject of the block before, folded into normalize_warp: h receives the same values and the reduction
+// the same products in the same order, so the result is bit-identical to running the two kernels in turn.
+template<class T>
+__global__ void inject_normalize(float* h, const T* x, const B* coeff, bool first_inject, const B* scale,
+                                 float* inv_out, B* projected, int items) {
+    const int item = blockIdx.x * 8 + threadIdx.x / 32, t = threadIdx.x % 32;
+    if (item >= items) return;
+    const int base = item * 2048, row = item / 4;
+    const float w = f(coeff[item]);
+    float4 v[16];
+    float acc[4] = {};
+    #pragma unroll
+    for (int s = 0; s < 16; ++s) {
+        const int j = t * 4 + s * 128;
+        float4 hv = *reinterpret_cast<const float4*>(h + base + j);
+        float* e = &hv.x;
+        #pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            float add = __fmul_rn(float(x[row * 2048 + j + q]), w);
+            if constexpr (std::is_same_v<T, B>) add = round_bf(add);
+            const float sum = e[q] + add;
+            e[q] = first_inject ? round_bf(sum) : sum;
+        }
+        *reinterpret_cast<float4*>(h + base + j) = hv;
+        acc[0] += __fmul_rn(hv.x, hv.x);
+        acc[1] += __fmul_rn(hv.y, hv.y);
+        acc[2] += __fmul_rn(hv.z, hv.z);
+        acc[3] += __fmul_rn(hv.w, hv.w);
+        v[s] = hv;
+    }
+    float ss = acc[0] + acc[1] + acc[2] + acc[3];
+    #pragma unroll
+    for (int d = 16; d; d /= 2) ss += __shfl_down_sync(0xffffffffu, ss, d);
+    const float inv = rsqrtf(__shfl_sync(0xffffffffu, ss, 0) / 2048.0f + 1e-6f);
+    if (t == 0) inv_out[item] = inv;
+    #pragma unroll
+    for (int s = 0; s < 16; ++s) {
+        const int j = t * 4 + s * 128, i = base + j;
+        const float* e = &v[s].x;
+        #pragma unroll
+        for (int q = 0; q < 4; ++q) projected[i + q] = __float2bfloat16_rn(__fmul_rn(e[q], inv) * (1.0f + f(scale[(i + q) % 8192])));
     }
 }
 
@@ -219,9 +264,11 @@ __global__ void reduce(const B* routed, const B* weights, const int* position,
 }
 } // namespace expert_detail
 
-template<class Out>
-inline void mix(Ctx& c,const Weights& w,const float* h,Out* out,B* inject,int n,
-                const std::string& prefix,bool first) {
+// `pending`, when given, is the previous block's output still to be injected into h (see inject_normalize).
+template<class Out,class P=B>
+inline void mix(Ctx& c,const Weights& w,float* h,Out* out,B* inject,int n,
+                const std::string& prefix,bool first,const P* pending=nullptr,const B* pending_coeff=nullptr,
+                bool pending_first=false) {
     namespace ex=expert_detail;
     // From four rows a warp per item reduces bit for bit, and combine recomputes the normalised values.
     const bool fused=n>=4;
@@ -230,7 +277,10 @@ inline void mix(Ctx& c,const Weights& w,const float* h,Out* out,B* inject,int n,
     auto* projections=c.alloc<B>(n*8192);
     auto* low=c.alloc<B>(n*256);
     auto* high=c.alloc<B>(n*8192);
-    if(fused)ex::normalize_warp<<<(n*4+7)/8,256>>>(h,w(prefix+"hc_norm.weight"),inv,projections,n*4);
+    if(pending && !fused)throw std::runtime_error("A pending inject needs at least four rows");
+    if(pending)ex::inject_normalize<<<(n*4+7)/8,256>>>(h,pending,pending_coeff,pending_first,w(prefix+"hc_norm.weight"),
+        inv,projections,n*4);
+    else if(fused)ex::normalize_warp<<<(n*4+7)/8,256>>>(h,w(prefix+"hc_norm.weight"),inv,projections,n*4);
     else ex::normalize<<<n*4,n==1?128:64>>>(h,w(prefix+"hc_norm.weight"),norm,projections,first);
     c.linear(projections,w(prefix+"input_mix_weight_down.weight"),low,n,256,8192);
     if(inject) c.linear(projections,w(prefix+"block_inject_weight.weight"),inject,n,4,8192);
