@@ -263,31 +263,31 @@ class ShardedSafetensorsWriter:
         self._staging_bytes = 0
 
     def finalize(self) -> List[Path]:
-        """Atomically rename staged shards to final names and emit index JSON if multi-shard."""
+        """Atomically rename staged shards, emit index JSON if multi-shard, drop an earlier run's other shards."""
         self._flush_shard()
         if not self._shard_paths:
             raise RuntimeError("No tensors were written before finalize()")
         index_path = self.out_dir / "model.safetensors.index.json"
-        if len(self._shard_paths) == 1:
-            final_path = self.out_dir / "model.safetensors"
-            os.replace(self._shard_paths[0], final_path)
-            if index_path.is_file():
-                index_path.unlink()
-            return [final_path]
         total = len(self._shard_paths)
         finals: List[Path] = []
         weight_map: Dict[str, str] = {}
         for i, (tmp_path, names) in enumerate(zip(self._shard_paths, self._shard_tensors), 1):
-            fname = f"model-{i:05d}-of-{total:05d}.safetensors"
+            fname = "model.safetensors" if total == 1 else f"model-{i:05d}-of-{total:05d}.safetensors"
             dst = self.out_dir / fname
             os.replace(tmp_path, dst)
             finals.append(dst)
             for name in names:
                 weight_map[name] = fname
-        index_obj = {"metadata": {"total_size": self.total_size}, "weight_map": weight_map}
-        tmp_idx = index_path.with_suffix(".json.tmp")
-        tmp_idx.write_text(json.dumps(index_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp_idx, index_path)
+        if total > 1:
+            index_obj = {"metadata": {"total_size": self.total_size}, "weight_map": weight_map}
+            tmp_idx = index_path.with_suffix(".json.tmp")
+            tmp_idx.write_text(json.dumps(index_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            os.replace(tmp_idx, index_path)
+        keep = finals + ([index_path] if total > 1 else [])
+        stale = [index_path, self.out_dir / "model.safetensors",
+                 *self.out_dir.glob("model-?????-of-?????.safetensors")]
+        for path in [p for p in stale if p not in keep and p.is_file()]:
+            path.unlink()
         return finals
 
 
