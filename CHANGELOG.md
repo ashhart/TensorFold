@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan: refuse LFM2 conv caches past 8 taps and MLA heads past 1024.
+
 - vulkan: refuse DFlash drafter geometry its kernels index past.
 
 - assistant: keep focus inside the outbound review dialog.
