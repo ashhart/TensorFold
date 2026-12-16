@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- assistant: show approval errors after a reviewed approval leaves.
+
 - tools: harden JSON, phase, and pairing validation in startup_receipt_format.
 
 - tools: guard large ints, boolean metrics, and ratio overflow in bench_trace_compare.
