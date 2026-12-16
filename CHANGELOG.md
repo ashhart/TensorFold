@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: only treat a whole-word "me" after "send" as email delivery (#8830)
+
 - app: resolving one approval keeps a paused mission paused (#8812)
 
 - app: post-run memory dedup compares whole words (#8811)
