@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Preserved active login cancellation handles when an earlier cancelled login completes.
+
 - Preserved newest timestamps when deduplicating desktop prompt input history.
 
 - Normalized split CRLF delimiters across chunk boundaries in remote SSE parsing.
