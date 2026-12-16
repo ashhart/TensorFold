@@ -6,7 +6,7 @@
 // Strip ANSI escape sequences (colour, cursor moves, OSC) so the reference reads as plain
 // text — the model doesn't need the terminal's rendering codes, and they bloat the context.
 // eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]/g
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI, '')
