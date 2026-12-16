@@ -107,6 +107,8 @@ pub fn main(init: std.process.Init) !u8 {
             return 0;
         };
     }
+    // bare invocation on a live TTY opens the hardware-ranked model picker; non-TTY keeps usage and exit 2
+    if (argv.len == 1 and checkpoint_cli.interactive_picker.isInteractiveTty(io)) return checkpoint_cli.runZeroArgInteractive(init);
     // the checkpoint commands need no model, GPU or driver either
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "start")) return server_start.main(init, argv[2..]);
     if (argv.len >= 2 and checkpoint_cli.wants(@ptrCast(argv[1..]))) return checkpoint_cli.main(init, argv[1..]);

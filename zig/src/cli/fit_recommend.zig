@@ -251,7 +251,7 @@ fn rankAdmissionError(hw: HardwareProfile, c: Candidate) ?[]const u8 {
     };
 }
 
-fn effectiveCandidate(hw: HardwareProfile, c: Candidate, target_ctx: u32) Candidate {
+pub fn effectiveCandidate(hw: HardwareProfile, c: Candidate, target_ctx: u32) Candidate {
     const ranks: u64 = targetRanks(hw);
     var eff = c;
     if (hw.backend == .hip and eff.hip_stream_fixed_bytes > 0) eff.stream_fixed_bytes = @max(eff.stream_fixed_bytes, eff.hip_stream_fixed_bytes);
@@ -342,14 +342,22 @@ fn refused(c: Candidate, fit: FitTier, usable: u64, reason: []const u8) Recommen
     return .{ .rank = 0, .candidate = c, .fit = fit, .fits = false, .score = 0, .usable_mem_bytes = usable, .estimated_footprint_bytes = c.weights_bytes, .headroom_bytes = 0, .recommended_parallel = 0, .recommended_context = c.default_context, .recommended_drafts = .off, .recommended_prefill_chunk = 0, .recommended_spill = .off, .est_tok_s = 0, .reason = reason };
 }
 
+pub const AdmissionDenial = struct { fit: FitTier, reason: []const u8 };
+
+/// Enforces exactness, backend mask, multi-node, Metal 4, and rank-layout admission rules for `c` on `hw`.
+pub fn admissionError(hw: HardwareProfile, c: Candidate) ?AdmissionDenial {
+    if (!c.exact_kv_default) return .{ .fit = .lossy_rejected, .reason = "rejected: only 100% bit-exact bf16 KV defaults are recommended" };
+    if (!c.backends.supports(hw.backend)) return .{ .fit = .unsupported_backend, .reason = "unsupported backend on this machine" };
+    if (c.min_nodes > @max(1, hw.node_count)) return .{ .fit = .cluster_required, .reason = "requires multi-node cluster" };
+    if (c.requires_metal4 and hw.backend == .metal and !hw.supports_metal4) return .{ .fit = .unsupported_hardware, .reason = "requires Metal 4 hardware" };
+    if (rankAdmissionError(hw, c)) |why| return .{ .fit = .unsupported_hardware, .reason = why };
+    return null;
+}
+
 /// Evaluates one candidate against hardware, native backend caps, and intent under audited bit-exact bounds.
 pub fn evaluate(hw: HardwareProfile, intent: Intent, c: Candidate) Recommendation {
     const usable = usableMemoryBytes(hw);
-    if (!c.exact_kv_default) return refused(c, .lossy_rejected, usable, "rejected: only 100% bit-exact bf16 KV defaults are recommended");
-    if (!c.backends.supports(hw.backend)) return refused(c, .unsupported_backend, usable, "unsupported backend on this machine");
-    if (c.min_nodes > @max(1, hw.node_count)) return refused(c, .cluster_required, usable, "requires multi-node cluster");
-    if (c.requires_metal4 and hw.backend == .metal and !hw.supports_metal4) return refused(c, .unsupported_hardware, usable, "requires Metal 4 hardware");
-    if (rankAdmissionError(hw, c)) |why| return refused(c, .unsupported_hardware, usable, why);
+    if (admissionError(hw, c)) |denial| return refused(c, denial.fit, usable, denial.reason);
 
     const raw_default = if (c.default_context > 0) c.default_context else 32768;
     const model_trained = if (c.max_context > 0) c.max_context else raw_default;
