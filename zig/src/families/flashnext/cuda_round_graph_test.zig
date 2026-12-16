@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Plain-round capture ordering and graph-before-communicator abort on a recording driver.
+        //! Plain-round ordering and pinned upload/abort lifecycle gaps on a recording driver.
         const std = @import("std");
         const cuda = @import("cuda");
         const abi = cuda.abi;
@@ -15,6 +15,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         const Fake = struct {
             var capturing = false;
+            var upload_fails = false;
+            var sync_calls: usize = 0;
+            var ctx_sync_calls: usize = 0;
             var captures: usize = 0;
             var capture_copies: usize = 0;
             var instantiates: usize = 0;
@@ -64,9 +67,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return 0;
             }
             fn sync(_: abi.Stream) callconv(.c) abi.Result {
+                sync_calls += 1;
                 return 0;
             }
             fn contextSync() callconv(.c) abi.Result {
+                ctx_sync_calls += 1;
                 return 0;
             }
             fn begin(_: abi.Stream, _: abi.CaptureMode) callconv(.c) abi.Result {
@@ -103,7 +108,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return 0;
             }
             fn upload(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
-                return 0;
+                return if (upload_fails) abi.error_not_ready else 0;
             }
             fn launch(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
                 std.debug.assert(!capturing and copies == 4 * (launches + 1));
@@ -113,6 +118,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             fn driver() cuda.Driver {
                 capturing = false;
+                upload_fails = false;
+                sync_calls = 0;
+                ctx_sync_calls = 0;
                 captures = 0;
                 instantiates = 0;
                 launches = 0;
@@ -300,7 +308,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(@as(usize, 4), Fake.launches);
         }
 
-        test "rank graphs: collective abort releases the decode graph before ncclCommAbort" {
+        test "rank graphs: pinned collective abort destroys before communicator abort without draining" {
             var d = Fake.driver();
             var cache: round.Cache = .{ .exec = .{ .d = &d, .handle = @ptrFromInt(2) }, .key = .{ .count = 1, .scratch = 1, .scores = 2, .output = 3 } };
             defer cache.clear();
@@ -309,6 +317,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             c.api.ncclCommAbort = Fake.abort;
             if (@hasField(collective.Collective, "round_graph")) c.round_graph = &cache;
             c.abort();
+            try t.expectEqual(@as(usize, 0), Fake.sync_calls + Fake.ctx_sync_calls);
             try t.expectEqual(@as(usize, 2), Fake.order_len);
             try t.expectEqual(.graph_destroy, Fake.order[0]);
             try t.expectEqual(.comm_abort, Fake.order[1]);
@@ -316,6 +325,31 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (@hasField(collective.Collective, "round_graph")) try t.expect(c.round_graph == null);
             c.abort();
             try t.expectEqual(@as(usize, 2), Fake.order_len);
+        }
+
+        test "rank graphs: pinned failed upload destroys its executable without a completion wait" {
+            var d = Fake.driver();
+            defer cuda.copy_source.synchronizeContext(&d) catch unreachable;
+            var cache: round.Cache = .{};
+            defer cache.clear();
+            var scratch: Scratch = .{};
+            var buffers: [2][3][]u8 = @splat(@splat(&.{}));
+            defer for (buffers) |row| for (row) |b| t.allocator.free(b);
+            var gram: ple.Ngram = undefined;
+            try ngram(&gram, &buffers);
+            var history = [2]i64{ 99, 99 };
+            var seq: parts.SeqState = undefined;
+            seq.history = &history;
+            const lanes = [_]parts.Lane{.{ .seq = seq, .pos = 5 }};
+            var pass: Pass = .{ .s = &scratch, .stream = .{ .d = &d, .handle = null }, .m = .{ .ngram = &gram }, .seq = seq, .lanes = &lanes };
+            const key: round.Key = .{ .count = 1, .scratch = 1, .scores = 2, .output = 3 };
+            Fake.upload_fails = true;
+            try t.expectError(error.NotReady, cache.run(key, &pass, &.{7}));
+            try t.expectEqual(@as(usize, 0), Fake.sync_calls + Fake.ctx_sync_calls);
+            try t.expectEqual(@as(usize, 1), Fake.order_len);
+            try t.expectEqual(.graph_destroy, Fake.order[0]);
+            try t.expect(cache.exec == null and cache.key == null);
+            try t.expectEqual(@as(usize, 0), Fake.launches);
         }
     };
 }
