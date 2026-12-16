@@ -190,11 +190,12 @@ fn acceptAs(fd: posix.socket_t, secret: *const Secret, allowed: []const Purpose,
     ch[8..12].* = word(@intFromBool(secret.keyed));
     ch[12..44].* = mine;
     ch[44..76].* = proof(&secret.key, .acceptor, purpose, rank, world, theirs, &mine);
-    try sendAll(fd, &ch, until); // the challenge tells a connector with a key that this end has none
+    // The challenge tells a connector with a key that this end has none.
+    try sendAll(fd, &ch, @min(until, nowMs() +| first_ms));
     if (stranger) return error.RankAuthKeyRequired;
     if (their_keyed != secret.keyed) return if (their_keyed) error.RankAuthPeerHasKey else error.RankAuthPeerHasNoKey;
     var got: key.Proof = undefined;
-    try recvAll(fd, &got, until);
+    try recvAll(fd, &got, @min(until, nowMs() +| first_ms));
     if (!key.same(&got, &proof(&secret.key, .connector, purpose, rank, world, &mine, theirs))) return error.RankAuthWrongKey;
     return .{ .purpose = purpose, .rank = rank, .world = world, .session = session(&secret.key, purpose, theirs, &mine) };
 }
