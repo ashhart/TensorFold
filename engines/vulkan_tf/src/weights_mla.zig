@@ -134,12 +134,24 @@ pub fn assembleMlaKvBInto(ckpt: *const st.Checkpoint, prefix: []const u8, li: us
     }
 }
 
+/// The q_a/kv_a norms and biases are read at their projection's width: they must hold exactly that many values.
+fn requireLen(t: st.Tensor, len: usize) !void {
+    if ((t.checkedElemCount() catch return error.ShapeMismatch) != len) return error.ShapeMismatch;
+}
+
 pub fn loadMlaLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !MlaLayerWeights {
     var nb: [160]u8 = undefined;
     const q_out = c.num_heads * c.mlaQHeadDim();
     const kv_a_out = c.mlaKvAOut();
     const kv_b_out = c.mlaKvBOut();
     const o_k = c.num_heads * c.v_head_dim;
+
+    if (c.q_lora_rank > 0) {
+        try requireLen(try getLayer(ckpt, &nb, prefix, li, "self_attn.q_a_layernorm.weight"), c.q_lora_rank);
+        if (getLayerOpt(ckpt, &nb, prefix, li, "self_attn.q_a_proj.bias")) |qab| try requireLen(qab, c.q_lora_rank);
+    }
+    try requireLen(try getLayer(ckpt, &nb, prefix, li, "self_attn.kv_a_layernorm.weight"), c.kv_lora_rank);
+    if (getLayerOpt(ckpt, &nb, prefix, li, "self_attn.kv_a_proj_with_mqa.bias")) |kvab| try requireLen(kvab, kv_a_out);
 
     var out = MlaLayerWeights{ .has_q_lora = c.q_lora_rank > 0 };
     if (c.q_lora_rank > 0) {
@@ -195,5 +207,43 @@ test "weights_mla: MLA refuses fractional packed bit widths" {
         const layout = try affineLayout(w, s, b, 2, 64);
         try std.testing.expectEqual(bits, layout.bits);
         try std.testing.expectEqual(@as(usize, 64), layout.gs);
+    }
+}
+
+const test_raw: [256]u8 = @splat(0);
+
+fn putTest(ck: *st.Checkpoint, key: []const u8, dt: st.DType, len: usize) !void {
+    const n = len * @as(usize, if (dt == .f32) 4 else 2);
+    try ck.tensors.put(ck.a, key, .{ .bytes = test_raw[0..n], .dtype = dt, .shape = .{ len, 0, 0, 0, 0, 0 }, .rank = 1 });
+}
+
+test "loadMlaLayer refuses q_a/kv_a norms and biases that do not match their projection width before loading" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    // q_lora_rank 8, kv_lora_rank 16 and rope 4, so kv_a_proj_with_mqa is 20 wide.
+    const c: ModelConfig = .{ .hidden_size = 32, .intermediate_size = 32, .num_layers = 1, .vocab_size = 8, .num_heads = 2, .num_kv_heads = 2, .head_dim = 8, .rms_eps = 1e-6, .rope_dims = 4, .rope_theta = 1e4, .q_lora_rank = 8, .kv_lora_rank = 16, .qk_nope_head_dim = 8, .qk_rope_head_dim = 4, .v_head_dim = 8 };
+    const Bad = struct { key: []const u8, dt: st.DType = .bf16, len: usize };
+    const bad = [_]Bad{
+        .{ .key = "m.layers.0.self_attn.q_a_layernorm.weight", .len = 4 },
+        .{ .key = "m.layers.0.self_attn.q_a_layernorm.weight", .dt = .f32, .len = 16 },
+        .{ .key = "m.layers.0.self_attn.kv_a_layernorm.weight", .len = 8 },
+        .{ .key = "m.layers.0.self_attn.kv_a_layernorm.weight", .len = 20 },
+        .{ .key = "m.layers.0.self_attn.q_a_proj.bias", .len = 7 },
+        .{ .key = "m.layers.0.self_attn.kv_a_proj_with_mqa.bias", .len = 16 },
+        .{ .key = "m.layers.0.self_attn.kv_a_proj_with_mqa.bias", .dt = .f32, .len = 21 },
+    };
+    for (bad) |b| {
+        ck.tensors.clearRetainingCapacity();
+        try putTest(&ck, "m.layers.0.self_attn.q_a_layernorm.weight", .bf16, 8);
+        try putTest(&ck, "m.layers.0.self_attn.kv_a_layernorm.weight", .bf16, 16);
+        try putTest(&ck, b.key, b.dt, b.len);
+        try std.testing.expectError(error.ShapeMismatch, loadMlaLayer(undefined, undefined, &ck, "m.", 0, c));
+    }
+}
+
+test "requireLen accepts a norm or bias of exactly the projection width in any float dtype" {
+    for ([_]st.DType{ .bf16, .f16, .f32 }) |dt| {
+        const t: st.Tensor = .{ .bytes = test_raw[0 .. 20 * dt.byteSize()], .dtype = dt, .shape = .{ 20, 0, 0, 0, 0, 0 }, .rank = 1 };
+        try requireLen(t, 20);
     }
 }
