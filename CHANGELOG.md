@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace: create missing write parents with the umask mode, not 0700 (#8977)
+
 - fix(vulkan_tf): treat a null Qwen4 sampling field as its default (#8961)
 
 - fix(mlx_tf): treat a null Qwen4 sampling field as its default (#8960)
