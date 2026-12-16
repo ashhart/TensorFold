@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: refuse IPv4-mapped loopback and private update hosts.
+
 - app: refuse the app folder itself as memory qualification evidence.
 
 - tools: read ledger backends from standalone letters, once each.
