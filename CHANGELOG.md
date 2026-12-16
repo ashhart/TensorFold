@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: skip release versions with oversized numeric components
+
 - web: tolerate unusable health numbers
 
 - tools/lfm3/synthetic_image: guard JSON depth, uint32 encoding, pin validation, and atomic writes
