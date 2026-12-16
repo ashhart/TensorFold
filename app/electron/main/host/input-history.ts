@@ -44,18 +44,18 @@ export function inputHistoryOwner(raw: InputHistoryScope): { key: string; eligib
   return { key, eligible: thread => ordinary(thread) && thread.providerId === raw.providerId && (thread.providerAccountId ?? null) === raw.accountId && workspace(thread) === selected }
 }
 function entries(owner: ReturnType<typeof inputHistoryOwner>, before: number): { entries: InputHistoryEntry[]; partial: boolean } {
-  const rows: InputHistoryEntry[] = [], seen = new Set<string>()
+  const latest = new Map<string, InputHistoryEntry>()
   let visited = 0, partial = false
   const candidates = store.threads.filter(thread => { try { return owner.eligible(thread) } catch { return false } }).sort((a, b) => b.updatedAt - a.updatedAt)
   outer: for (const thread of candidates) for (let index = thread.timeline.length - 1; index >= 0; index--) {
     if (++visited > 10_000) { partial = true; break outer }
     const item = thread.timeline[index]
     if (item.kind !== 'user' || item.memorySource !== 'user' || !item.text?.trim() || !Number.isSafeInteger(item.createdAt) || item.createdAt! <= before || item.text.length > 32_000 || 'quotedMessages' in item) continue
-    if (seen.has(item.text)) continue
-    seen.add(item.text)
-    rows.push({ id: hash([thread.id, item.id, item.text, item.createdAt]), text: item.text, createdAt: item.createdAt! })
+    // Thread activity order is not prompt order: a repeated prompt is represented by its newest occurrence.
+    if ((latest.get(item.text)?.createdAt ?? -Infinity) >= item.createdAt!) continue
+    latest.set(item.text, { id: hash([thread.id, item.id, item.text, item.createdAt]), text: item.text, createdAt: item.createdAt! })
   }
-  rows.sort((a, b) => b.createdAt - a.createdAt)
+  const rows = [...latest.values()].sort((a, b) => b.createdAt - a.createdAt)
   return { entries: rows.slice(0, 30), partial: partial || rows.length > 30 }
 }
 function capture(scope: InputHistoryScope) {
