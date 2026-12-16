@@ -227,7 +227,9 @@ continues to use its existing packed layout. Its attention chunks launch only th
 mixer RMS runs a warp per item, and the host tables are prefaulted after binding, all bit for bit
 ([receipt](receipts/clef2-gb10/README.md#exact-attention-chunks-warp-mixer-rms-and-resident-host-tables)). The residual inject now runs inside the next mix's
 normalization, and a decision's slot lease skips zeroing the state it never reads, both bit for bit
-([receipt](receipts/clef2-gb10/README.md#inject-folded-into-the-next-mix-and-decision-slots-leased-without-zeroing)).
+([receipt](receipts/clef2-gb10/README.md#inject-folded-into-the-next-mix-and-decision-slots-leased-without-zeroing)). An opt-in fast tier, outside the exact receipts, runs the routed
+experts as MXFP8 or MXFP4 and full attention as one flash kernel
+([receipt](receipts/clef2-gb10/README.md#the-opt-in-fast-tier-mxfp8-or-mxfp4-experts-and-flash-attention)).
 
 | Optimization | q27 | lfm2 | llama | step5 |
 | --- | --- | --- | --- | --- |
