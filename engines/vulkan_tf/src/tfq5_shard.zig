@@ -99,6 +99,8 @@ pub fn parseTfp5Bytes(bytes: []const u8, verify_checksums: bool) Error!ParsedTfp
         if ((m.flags & flag_per_rowblk_rate) != 0) {
             if (m.rate_x2 != 0) return error.Tfq5BadRate;
             if (m.block_meta_off < hdr.off_su_sv or m.block_meta_off >= hdr.off_weights) return error.Tfq5BadRowblkMeta;
+            // Kernels read the row-block word offsets as 8-byte aligned u64s; the writer aligns blocks to 8.
+            if ((m.block_meta_off & 7) != 0) return error.Tfq5BadRowblkMeta;
             const bm_off: usize = @intCast(m.block_meta_off);
             const bm_need: usize = @intCast(rowblkMetaBytes(nbr));
             if (bm_off > off_weights or bm_need > off_weights - bm_off) return error.Tfq5BadRowblkMeta;
@@ -393,4 +395,35 @@ test "MoE projections agree on original dimensions" {
     rev = .{ metas[2], metas[1], metas[0] };
     rev[2].orig_C -= 1;
     try std.testing.expectError(error.Tfq5InvalidMoeLayout, readMoeTestShard(a, &rev));
+}
+
+fn rowblkPairShard(a: std.mem.Allocator, second_rel: u64) ![]u8 {
+    const writeRowblkMeta = @import("tfq5_format.zig").writeRowblkMeta;
+    var bm: [64]u8 = @splat(0);
+    _ = try writeRowblkMeta(&.{6}, 1, bm[0..24]);
+    _ = try writeRowblkMeta(&.{6}, 1, bm[@intCast(second_rel)..][0..24]);
+    var metas: [2]Tfp5TensorMeta = undefined;
+    for (&metas, 0..) |*m, i| {
+        m.* = .{ .R = 128, .C = 128, .orig_R = 128, .orig_C = 128, .rate_x2 = 0, .flags = flag_per_rowblk_rate, .sc_off = @intCast(i), .word_off = i * 1536, .word_count = 1536 };
+    }
+    try metas[0].setName("layers.0.mlp.up_proj");
+    try metas[1].setName("layers.0.mlp.down_proj");
+    const words: [2 * 1536]u32 = @splat(0x5a5a5a5a);
+    return writeTfp5ShardBytes(a, &metas, &.{ 0x3c00, 0x3c00 }, &.{}, &words, bm[0 .. second_rel + 24], &.{ 0, second_rel });
+}
+
+test "row-block metadata the kernels would read with misaligned u64 loads is refused" {
+    const a = std.testing.allocator;
+    for ([_]u64{ 24, 32 }) |rel| {
+        const ok = try rowblkPairShard(a, rel);
+        defer a.free(ok);
+        const parsed = try parseTfp5Bytes(ok, true);
+        try std.testing.expectEqual(@as(u64, 0), (parsed.metas[1].block_meta_off - parsed.metas[0].block_meta_off) % 8);
+    }
+    // 28 bytes after the first: the GPU copy starts at the first block, so the second u64 table is off by 4.
+    for ([_]u64{ 25, 28, 31 }) |rel| {
+        const bad = try rowblkPairShard(a, rel);
+        defer a.free(bad);
+        try std.testing.expectError(error.Tfq5BadRowblkMeta, parseTfp5Bytes(bad, true));
+    }
 }
