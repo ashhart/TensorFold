@@ -134,6 +134,8 @@ pub const Backend = struct {
         /// Absorb kept rows and hold drafts for the next round (one batch for a shared round).
         draft: *const fn (ptr: *anyopaque, requests: []const DraftRequest) anyerror!void,
         draft_capacity: ?*const fn (*anyopaque, *Stream) u32 = null, // current per-stream proposal capacity
+        /// Set a shared round's head drafts a stream (`out`, as `whos`) in place of the depth rule's; all are verified.
+        shared_depths: ?*const fn (ptr: *anyopaque, whos: []const @import("depth.zig").Who, out: []i64) void = null,
         proposal_draft: ?*const fn (*anyopaque, []const DraftRequest) anyerror!void = null,
         clear_proposals: ?*const fn (*anyopaque, *Stream) void = null,
         /// Undo an early speculation whose round was cut (the drafts come from a late request instead).

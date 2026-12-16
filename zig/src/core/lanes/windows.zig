@@ -330,6 +330,10 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         if (pick.trial) |rows| plans[0].cost_probe_rows = rows;
         break :blk pick.counts;
     } else try sharedCounts(e, a, plans, fixed, probs, explicit);
+    // the family set a shared round's head drafts (Backend.shared_depths): the round verifies them all
+    if (plans.len > 1 and e.backend.vtable.shared_depths != null) for (counts, plans) |*c, p| {
+        if (p.kind == .head and !p.context_copy) c.* = @intCast(p.count());
+    };
     if (live) {
         // a depth probe asks one draft past the priced width: keep it, or the acceptance it explores never moves
         keepProbe(&plans[0], counts);

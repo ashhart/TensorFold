@@ -72,6 +72,7 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
         try e.rule.budgetsFor(whos, win.probe(e), sampled, budgets, plans.len)
     else
         try e.rule.budgets(whos, win.probe(e), sampled, budgets);
+    if (e.backend.vtable.shared_depths) |set| if (!calibration and whos.len > 0) set(e.backend.ptr, whos, budgets);
     const ids = try a.alloc(ev.Value, heads.items.len);
     for (ids, heads.items) |*id, i| id.* = str(plans[i].stream.id);
     try trail.event(e, &.{ f("ev", str("budgets")), f("streams", .{ .list = ids }), f("depths", .{ .i64s = budgets }) });

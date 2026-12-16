@@ -20,6 +20,11 @@ pub fn vtable(comptime H: type, v: be.Backend.VTable) be.Backend.VTable {
                 return x.inner.vtable.readout_finish.?(x.inner.ptr, s, logits);
             }
         }.f else null,
+        .shared_depths = if (v.shared_depths != null) struct {
+            fn f(p: *anyopaque, whos: []const lanes.depth.Who, out: []i64) void {
+                H.bind(p).inner.vtable.shared_depths.?(H.bind(p).inner.ptr, whos, out);
+            }
+        }.f else null,
         .prefill = struct {
             fn f(p: *anyopaque, s: *lanes.Stream) anyerror!void {
                 const x = H.bind(p);
