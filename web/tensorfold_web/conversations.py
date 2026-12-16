@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 MAX_MESSAGES = 2000
+MAX_DEPTH = 64
 MAX_BYTES = 8 * 1024 * 1024        # one conversation, as JSON
 FOLDER_CHARS = 60
 
@@ -108,6 +109,14 @@ def validate(body: object) -> dict:
         if f is not None and (not _name_ok(f)):
             raise ValueError(f"folder must be a name of 1 to {FOLDER_CHARS} characters without a slash, or null for none")
         out["folder"] = f.strip() if isinstance(f, str) else None
+    pending = [(out, 0)]
+    while pending:
+        value, depth = pending.pop()
+        if isinstance(value, (dict, list)):
+            if depth > MAX_DEPTH:
+                raise ValueError(f"conversation metadata exceeds maximum depth of {MAX_DEPTH}")
+            children = value.values() if isinstance(value, dict) else value
+            pending.extend((child, depth + 1) for child in children)
     try:
         size = len(json.dumps(out, allow_nan=False))
     except ValueError:                        # kept as Infinity or NaN, no page could open the conversation again
