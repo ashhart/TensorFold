@@ -35,7 +35,7 @@ fn tokenEdges(t: model_text.Text, a: Allocator, text: []const u8, ids: []const u
     var next: usize = 0;
     for (ids, 0..) |id, i| {
         while (next < bytes.len and bytes[next] < at) next += 1;
-        if (i > 0 and next < bytes.len and bytes[next] == at) try edges.append(a, .{ .byte = at, .token = i });
+        if (i > 0 and next < bytes.len and bytes[next] == at and isUtf8Boundary(text, at)) try edges.append(a, .{ .byte = at, .token = i });
         if (next == bytes.len) break;
         // a fused unknown, a normalizer or a context-dependent decoder ends the proof here
         const slot = try seen.getOrPut(a, id);
@@ -56,4 +56,61 @@ fn slice(a: Allocator, r: model_text.Rendered, cursor: *usize, start: usize, end
         try spans.append(a, .{ @max(start, p[0]) - start, @min(end, p[1]) - start });
     }
     return .{ .text = r.text[start..end], .spans = spans.items };
+}
+
+/// True when `bytes` ends on a complete UTF-8 codepoint boundary (no truncated trailing multi-byte sequence).
+fn utf8TailComplete(bytes: []const u8) bool {
+    if (bytes.len == 0) return true;
+    var i: usize = bytes.len;
+    const min_i: usize = bytes.len -| 4;
+    while (i > min_i) {
+        i -= 1;
+        if ((bytes[i] & 0xC0) != 0x80) {
+            const need: usize = switch (bytes[i]) {
+                0x00...0x7F => 1,
+                0xC2...0xDF => 2,
+                0xE0...0xEF => 3,
+                0xF0...0xF4 => 4,
+                else => return false,
+            };
+            if (bytes.len - i != need) return false;
+            _ = std.unicode.utf8Decode(bytes[i..]) catch return false;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// True when byte offset `at` lies on a valid UTF-8 codepoint boundary within `text`.
+pub fn isUtf8Boundary(text: []const u8, at: usize) bool {
+    if (at > text.len) return false;
+    if (at == 0) return true;
+    if (at < text.len and (text[at] & 0xC0) == 0x80) return false;
+    return utf8TailComplete(text[0..at]);
+}
+
+/// Retreats token checkpoint `at` to the deepest index <= `at` on a complete UTF-8 codepoint.
+pub fn snapSafeUtf8TokenBoundary(t: model_text.Text, a: Allocator, ids: []const u32, at: usize) Allocator.Error!usize {
+    const limit = @min(at, ids.len);
+    if (limit == 0) return 0;
+    var seen: std.AutoHashMapUnmanaged(u32, ?[]const u8) = .empty;
+    var tail: [4]u8 = undefined;
+    var tail_len: usize = 0;
+    var safe: usize = 0;
+    for (ids[0..limit], 0..) |id, i| {
+        const slot = try seen.getOrPut(a, id);
+        if (!slot.found_existing) slot.value_ptr.* = try t.tokenBytes(a, id);
+        const own = slot.value_ptr.* orelse return safe;
+        for (own) |b| {
+            if (tail_len == tail.len) {
+                std.mem.copyForwards(u8, tail[0..3], tail[1..4]);
+                tail[3] = b;
+            } else {
+                tail[tail_len] = b;
+                tail_len += 1;
+            }
+        }
+        if (utf8TailComplete(tail[0..tail_len])) safe = i + 1;
+    }
+    return safe;
 }
