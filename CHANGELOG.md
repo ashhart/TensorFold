@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: offer the conversation-too-large recovery for llama.cpp and Gemini (#9080)
+
 - vulkan_tf: check GGUF attention bias lengths before loading (#9079)
 
 - mlx_tf: guard vision tensor alignment and bf16 upload byte overflow (#9078)
