@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: give plain-string sub-agent tasks the batch agent preset (#9617).
+
 - electron: expand %h and %% in an ssh config HostName (#9616).
 
 - electron: probe the typed local port when discovering Ollama or LM Studio (#9615).
