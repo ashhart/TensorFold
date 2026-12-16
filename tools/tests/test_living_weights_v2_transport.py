@@ -79,6 +79,12 @@ class TransportTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(TransportError):
                 Client(url, self.key)
 
+    def test_empty_user_or_password_only_credentials_refused(self):
+        for url in ("http://:pass@127.0.0.1:8080", "http://@127.0.0.1:8080", "https://:pass@example.org"):
+            for remote in (False, True):
+                with self.subTest(url=url, remote=remote), self.assertRaises(TransportError):
+                    Client(url, self.key, allow_remote=remote)
+
     def test_allow_remote_explicit(self):
         client = Client("https://example.org", self.key, allow_remote=True)
         self.assertEqual(client.base_url, "https://example.org")
