@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: a restore that fails serves the living copy again.
+
 - web: a comparison cancelled in its last configuration is cancelled.
 
 - web: opening a fleet machine without a link code is a 502, not a 500.
