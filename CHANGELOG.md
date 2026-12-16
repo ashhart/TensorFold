@@ -20,12 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop engine state refresh so stale snapshot responses do not overwrite newer push events.
 
-- Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
-
-
-
-
-
 - Fixed desktop workspace Git status parser to decode C-quoted paths.
 
 - Fixed desktop automation provider selection to resolve the default account consistently.
