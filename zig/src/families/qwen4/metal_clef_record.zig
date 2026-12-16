@@ -108,7 +108,7 @@ pub fn forward(e: anytype, state: anytype, stream: anytype, joint: anytype, req:
             const m = (try o.hyper(layer, .mlp, res, true)).?;
             try copy(e.backend, try x.subRows(start, len), m.mixed);
             try copy(e.backend, try inject.subRows(start, len), m.injection.?);
-            try e.gpu.project(l.router.?, m.mixed, try logits.subRows(start, len));
+            try o.projectInto(l.router.?, m.mixed, try logits.subRows(start, len));
             if (start / tile % 4 == 3) try e.gpu.flush();
         }
         try state.captured(layer);
