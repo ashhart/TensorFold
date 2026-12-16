@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: open Connect for an engine that lists no model (#8907)
+
 - web: keep a copy's check questions whole when their types are off (#8906)
 
 - web: refuse a Hive genome whose parts are not objects (#8905)
