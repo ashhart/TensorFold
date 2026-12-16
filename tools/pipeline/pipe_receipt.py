@@ -2,6 +2,7 @@
 """Pipelined rounds (RFC #2005) receipt: token checks and tok/s cells, two boxes against the best single box."""
 import argparse
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -131,6 +132,16 @@ def parse_pipe(text):
 
 def compare(ref, got, streams, tokens):
     """Two token files: equal, or the first stream and position that differ."""
+    expected = 4 * streams * tokens
+    if streams <= 0 or tokens <= 0 or len(ref) != expected or len(got) != expected:
+        if ref != got and tokens > 0:
+            n = 4 * tokens
+            for s in range(max(streams, 0)):
+                a, b = ref[s * n:(s + 1) * n], got[s * n:(s + 1) * n]
+                if a != b:
+                    at = next((i for i in range(min(len(a), len(b)) // 4) if a[4 * i:4 * i + 4] != b[4 * i:4 * i + 4]), None)
+                    return {"equal": False, "stream": s, "token": at, "lengths": [len(ref), len(got)], "expected": expected}
+        return {"equal": False, "stream": None, "token": None, "lengths": [len(ref), len(got)], "expected": expected}
     if ref == got:
         return {"equal": True}
     n = 4 * tokens
@@ -144,7 +155,8 @@ def compare(ref, got, streams, tokens):
 
 def prefix_equal(solo, many, tokens):
     """Stream 0 of a many-stream file against a one-stream run of the same prompt."""
-    return solo[:4 * tokens] == many[:4 * tokens]
+    need = 4 * tokens
+    return tokens > 0 and len(solo) >= need and len(many) >= need and solo[:need] == many[:need]
 
 
 def verdicts(checks_):
@@ -229,12 +241,14 @@ class Runner:
             text, rc, data = p.stdout + p.stderr, p.returncode, tok.read_bytes() if tok.exists() else b""
         else:
             rtok = f"{self.a.peer_out}/{name}.tok"
-            cmd = self.remote(env, self.argv(self.a.peer_bin, rtok)) + f" && cat {shlex.quote(rtok)} | base64 -w0"
+            cmd = self.remote(env, self.argv(self.a.peer_bin, rtok)) + f" 1>&2 && cat {shlex.quote(rtok)} | base64 -w0"
             p = subprocess.run(["ssh", "-o", "BatchMode=yes", self.a.peer_ssh, cmd], capture_output=True, text=True,
                                timeout=1900)
             text, rc = p.stderr, p.returncode
-            data = base64.b64decode(p.stdout.strip()) if rc == 0 and p.stdout.strip() else b""
-            text = "\n".join([text, "\n".join(ln for ln in p.stdout.splitlines() if ln.startswith("pipe "))])
+            try:
+                data = base64.b64decode(p.stdout.strip(), validate=True) if rc == 0 and p.stdout.strip() else b""
+            except binascii.Error:
+                data, rc = b"", rc or 1
         (self.out / f"{name}.log").write_text(text)
         return self.record(name, set_, rc, text, data, dropped)
 
@@ -286,7 +300,7 @@ def checks(r, a):
     t = a.check_tokens
     base = {"streams": a.check_streams, "tokens": t}
     ref = r.whole({**base, "k": 0})
-    out = {"reference": ref["name"]}
+    out = {"reference": ref["name"], "reference_ok": ref["ok"]}
     for k in (1, 2):
         got = r.ring({**base, "k": k})
         out[f"two_boxes_k{k}"] = {"ok": got["ok"], **compare(ref["_data"], got["_data"], a.check_streams, t)}
@@ -301,7 +315,7 @@ def checks(r, a):
         d2 = r.ring({**base, "k": 2, "draft": a.draft})
         out["drafted_two_boxes_k2"] = {"ok": d2["ok"], "kept_drafts": (d2["summary"] or {}).get("kept_drafts"),
                                        **compare(ref["_data"], d2["_data"], a.check_streams, t)}
-    out["pass"] = all(v.get("ok") and v.get("equal") for k, v in out.items() if isinstance(v, dict))
+    out["pass"] = bool(ref["ok"]) and all(v.get("ok") and v.get("equal") for v in out.values() if isinstance(v, dict))
     return out
 
 
