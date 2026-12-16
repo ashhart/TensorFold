@@ -49,7 +49,7 @@ export function eligibleHelperRoute(input: { role: ModelHelperRole; preferred?: 
   const qualified = selected.report ? currentModelQualification([selected.report], selected.route) : null
   const fit = modelTaskFit({ local: selected.local, report: qualified, requirements: input.requirements })
   if (fit.disabledReason) return { route: null, reason: fit.disabledReason }
-  const required: ModelCheck[] = ['text', ...(input.requirements.images ? ['vision' as const] : []), ...(input.requirements.tools ? ['tools' as const] : [])]
+  const required: ModelCheck[] = ['text', ...fit.requested]
   if (required.some(check => qualified?.checks[check].state !== 'observed')) return { route: null, reason: 'The chosen helper has not passed the required capability checks for this job.' }
   return { route: { ...selected.route }, reason: null }
 }
