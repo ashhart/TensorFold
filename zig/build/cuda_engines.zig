@@ -144,6 +144,8 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "ernie5_5_cuda", .module = @import("ernie5_5_cuda.zig").served(b, target, optimize, cuda, core, lanes, api, @import("tp.zig").moduleWith(b, target, optimize, cuda, verbs)) },
             .{ .name = "muse_glimmer_cuda", .module = @import("muse_glimmer_cuda.zig").nativeModule(b, target, optimize, cuda, core, lanes) },
             .{ .name = "uocr_cuda", .module = uocrCuda(b, target, optimize, cuda, core, lanes) },
+            // Clef-2 at --tp 2|4: the decision split's rank session
+            .{ .name = "tp", .module = @import("tp.zig").moduleWith(b, target, optimize, cuda, verbs) },
         },
     });
     mod.addImport("dspark_options", cuda.import_table.get("dspark_options") orelse b.addOptions().createModule());

@@ -310,6 +310,7 @@ fn jointHead(b: *std.Build, root: *std.Build.Module, target: std.Build.ResolvedT
     const qwen35 = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda.zig"), .target = target });
     qwen35.addImport("cuda_joint_schema", joint);
     root.addImport("qwen35", qwen35);
+    root.addImport("tp", @import("tp.zig").module(b, target, .Debug, cu)); // the decision split's rank session
 }
 
 pub fn crossBodies(b: *std.Build, parent: *std.Build.Step) void {
