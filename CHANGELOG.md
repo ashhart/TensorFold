@@ -12,8 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools/comfyui_runtime: clean up partial downloads and guard network errors.
 
-- attachments: do not cut an emoji in half in attachment names.
-
 - electron: keep a stalled mission waiting while approvals are pending.
 
 - vulkan_tf: end a Gemma 2 turn at <end_of_turn>, not <start_of_turn>.
