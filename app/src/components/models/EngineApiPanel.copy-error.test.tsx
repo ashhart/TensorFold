@@ -16,6 +16,7 @@ const { EngineApiPanel } = load('src/components/models/EngineApiPanel.tsx', {
   '../../lib/learning': { useLearning: () => ({ snapshot: null }) },
   '../../lib/engine-workspace': { engineBaseUrl: () => 'http://127.0.0.1:8080/v1', engineCurl: () => 'curl request' },
   '../../lib/desktop-mode': { changeDesktopMode: async () => {} },
+  '../onboarding/AgentConnectCard': { AgentConnectCard: () => null },
 })
 const render = () => hook.render(() => EngineApiPanel({ onModels: () => {} }))
 const button = (label: string) => find(render(), (node) => node.type === Button && text(node) === label)

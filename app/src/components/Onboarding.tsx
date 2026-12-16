@@ -8,26 +8,8 @@ import { api } from '../lib/ipc'
 import { Icon, type IconName } from '../lib/icons'
 import { BrandIcon, providerBrand } from '../lib/brand'
 import { Button, Input } from './ui'
-import {
-  CLOUD_PROVIDER_PRESETS,
-  LOCAL_RUNTIME_PRESETS,
-  newProviderId,
-  providerPresetNeedsApiKey,
-  type CloudProviderPreset,
-  type LocalRuntimePreset,
-} from './settings/shared'
-import {
-  onboardingPreviouslyCompleted,
-  readOnboardingDraft,
-  saveOnboardingDraft,
-  ONBOARDING_STEPS,
-  nextOnboardingStep,
-  onboardingStepIndex,
-  previousOnboardingStep,
-  onboardingProviderVisible,
-  type OnboardingStepId,
-  type OnboardingDesktopMode,
-} from './onboarding-model'
+import { CLOUD_PROVIDER_PRESETS, LOCAL_RUNTIME_PRESETS, newProviderId, providerPresetNeedsApiKey, type CloudProviderPreset, type LocalRuntimePreset } from './settings/shared'
+import { onboardingPreviouslyCompleted, readOnboardingDraft, saveOnboardingDraft, ONBOARDING_STEPS, nextOnboardingStep, onboardingStepIndex, previousOnboardingStep, onboardingProviderVisible, type OnboardingStepId, type OnboardingDesktopMode } from './onboarding-model'
 export { ONBOARDED_KEY, ONBOARDING_STEPS, nextOnboardingStep, onboardingStepIndex, previousOnboardingStep, shouldShowOnboarding } from './onboarding-model'
 import type { Provider, ProviderDiscoveryKind, Readiness } from '../lib/types'
 import { EngineChoice } from './models/EngineChoice'
@@ -38,6 +20,8 @@ import { finishOnboardingLanding } from '../lib/onboarding-landing'
 import { FirstAnswerStep } from './onboarding/first-answer/FirstAnswerStep'
 import { Field } from './onboarding/Field'
 import { QuickStartCard } from './onboarding/QuickStartCard'
+import { AgentConnectCard } from './onboarding/AgentConnectCard'
+import { engineBaseUrl } from '../lib/engine-workspace'
 import { MinimalSetupGuide } from './onboarding/first-answer/MinimalSetupGuide'
 import { firstAnswerNextAction, readFirstAnswerStarter, saveFirstAnswerStarter, type FirstAnswerStarterId, type FirstAnswerReadiness } from './onboarding/first-answer/model'
 import { openFirstAnswerDraft } from './onboarding/first-answer/transition'
@@ -109,6 +93,13 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const currentStep = ONBOARDING_STEPS[onboardingStepIndex(tourStep)]
   const currentStepIndex = onboardingStepIndex(tourStep)
   const selectedModel = desktopMode === 'minimal' && activeProvider?.id !== ENGINE_PROVIDER_ID ? engine?.status.model ?? null : activeModel
+  const engineEndpoint = engineBaseUrl(engine?.status)
+  const runningEngineModel = engineEndpoint ? engine?.status.model ?? null : null
+  const chosenLocalModel = activeProvider?.id === ENGINE_PROVIDER_ID || desktopMode === 'minimal' ? selectedModel : null
+  const agentEndpointReady = Boolean(engineEndpoint && runningEngineModel && (!chosenLocalModel || chosenLocalModel === runningEngineModel))
+  const agentBaseUrl = agentEndpointReady ? engineEndpoint : null
+  const agentModel = agentEndpointReady ? runningEngineModel : chosenLocalModel
+  const copyAgentText = async (value: string): Promise<boolean> => { try { return typeof api.writeClipboard === 'function' ? Boolean((await api.writeClipboard(value))?.ok) : false } catch { return false } }
   const selectedModelLabel = selectedModel && (desktopMode === 'minimal' || activeProvider?.id === ENGINE_PROVIDER_ID)
     ? engine?.installed.find((model) => model.repo === selectedModel)?.title || selectedModel
     : selectedModel
@@ -359,7 +350,10 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             <div className="mt-4 rounded-xl border border-line px-4 py-3 text-[13px] leading-relaxed text-ink-2"><span className="font-medium text-ink">{t("setup.downloaded")}</span>{' '}{t("setup.scanFolders")}{' '}<button type="button" disabled={busy} className="text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40" onClick={() => openSettings('library')}>{t("setup.modelFolders")}</button>. {t("setup.originalFiles")}</div>
           </>}
 
-          {tourStep === 'guide' && (desktopMode === 'minimal' ? <MinimalSetupGuide model={selectedModelLabel} /> : <FirstAnswerStep starter={starter} onStarter={(id) => { setStarter(id); saveFirstAnswerStarter(id) }} model={selectedModelLabel} readiness={firstAnswerReadiness} disabled={finishing} />)}
+          {tourStep === 'guide' && <div className="space-y-4">
+            {desktopMode === 'minimal' ? <MinimalSetupGuide model={selectedModelLabel} /> : <FirstAnswerStep starter={starter} onStarter={(id) => { setStarter(id); saveFirstAnswerStarter(id) }} model={selectedModelLabel} readiness={firstAnswerReadiness} disabled={finishing} />}
+            <AgentConnectCard baseUrl={agentBaseUrl} model={agentModel} serverReady={agentEndpointReady} busy={busy || finishing} onCopyCommand={copyAgentText} />
+          </div>}
           {error && !(tourStep === 'connect' && providerStep === 'configure') && <div role="alert" className="mt-4 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[13px] text-danger"><span>{t("setup.error")} </span>{!known(error) && <span>{t("common.diagnostic")}: </span>}{authored(error)}</div>}
 
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
