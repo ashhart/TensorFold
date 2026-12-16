@@ -8,6 +8,20 @@ const Bind = *const fn (Handle, [*]const u8, i64, u64, [*]const usize, c_int, c_
 const Forward = *const fn (Handle, [*]const u32, i64, *u64, ?*anyopaque) callconv(.c) c_int;
 const Abi = *const fn () callconv(.c) u32;
 const Finish = *const fn (Handle) callconv(.c) c_int;
+const Configure = *const fn (Handle, u32) callconv(.c) c_int;
+const Copies = *const fn (Handle) callconv(.c) u32;
+
+/// The opt-in fast tier's switches as the library's bits; all off keeps the exact path.
+pub fn fastBits() !u32 {
+    const env = @import("sys").environment;
+    var bits: u32 = 0;
+    switch (try env.read(u64, "TF_CLEF_FAST_EXPERTS", 0)) {
+        0 => {},
+        1 => bits |= 1,
+        else => bits |= 1 | 16,
+    }
+    return bits;
+}
 
 pub const Precision = struct {
     lib: std.DynLib,
@@ -78,6 +92,14 @@ pub const Precision = struct {
         const finish = lib.lookup(Finish, "clef_finish_bind") orelse return error.IncompatibleClefPrecision;
         const ctx = create() orelse return error.OutOfMemory;
         errdefer drop(ctx);
+        const fast = try fastBits();
+        if (fast != 0) {
+            const configure = lib.lookup(Configure, "clef_configure") orelse return error.IncompatibleClefPrecision;
+            if (configure(ctx, fast) != 0) return error.PrecisionBindFailed;
+            std.log.info("Clef-2 fast tier {x}: approximate, outside the exact receipts", .{fast});
+        }
+        // A library that keeps its own copies of the routed experts lets the engine free its BF16 originals.
+        const copies = if (lib.lookup(Copies, "clef_copies_experts")) |f| f(ctx) == 1 else false;
 
         var copied: u64 = 0;
         for (e.reader.header.keys()) |name| {
@@ -117,6 +139,13 @@ pub const Precision = struct {
                 copied += t.bytes.len;
             }
             if (bind(ctx, key.ptr, @intCast(key.len), ptr, &t.shape, t.rank, dtype, location) != 0) return error.PrecisionBindFailed;
+            if (copies) if (std.mem.indexOf(u8, key, ".mlp.experts.")) |end| {
+                const l = &experts.layers[try expertLayer(key, end)];
+                const b = if (std.mem.endsWith(u8, key, "gate_up_proj")) &l.up else &l.down;
+                const d = b.d;
+                b.free();
+                b.* = .{ .d = d, .ptr = 0, .len = 0 };
+            };
         }
 
         if (finish(ctx) != 0) return error.PrecisionBindFailed;
