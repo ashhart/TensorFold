@@ -450,8 +450,19 @@ def _window(client: httpx.Client, base: str, c: Ctx, models: dict) -> int | None
     window = row.get("context_length") or row.get("max_model_len")
     if not window:
         t = client.post(base + "/tokenize", json={"model": c.model, "prompt": ""}, headers=_headers(c.key))
-        window = t.json().get("max_model_len") if t.status_code == 200 else None
-    return int(window) if window else None
+        body = t.json() if t.status_code == 200 else {}
+        if not isinstance(body, dict):
+            raise ValueError("tokenize response must be an object")
+        window = body.get("max_model_len")
+    if window is None:
+        return None
+    try:
+        value = int(window)
+        if isinstance(window, bool) or value <= 0 or isinstance(window, float) and window != value:
+            raise ValueError("invalid window")
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("served window must be a positive integer") from exc
+    return value
 
 
 def served_window(c: Ctx) -> int | None:
