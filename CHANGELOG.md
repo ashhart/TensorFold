@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/draft_vocab_responses: guard JSON depth, float overflow, bucket types, and encoding (#9721).
+
 - tools/clef_e2e: guard probability types, HTTP URLs, JSON depth, and compare shapes (#9720).
 
 - fix: bound conversation metadata depth before serialization (#9719).
