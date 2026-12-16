@@ -47,13 +47,14 @@ export function parsePairingInput(value: string, host = '', allowAndroidEmulator
 
 function pairingHost(url: URL, allowAndroidEmulator: boolean): { baseUrl: string; certificatePin?: string } {
   const fields = new URLSearchParams(url.hash.replace(/^#/, ''))
-  const pin = fields.get('pin') || fields.get('cert')
-  if (fields.get('pin') && fields.get('cert') && fields.get('pin')!.toLowerCase() !== fields.get('cert')!.toLowerCase()) throw new HostError('This pairing link contains conflicting certificate pins.')
-  if (pin && (!/^[a-fA-F0-9]{64}$/.test(pin) || url.protocol !== 'https:')) throw new HostError('This pairing link contains an invalid HTTPS certificate pin.')
+  // A present but empty pin is malformed, so it must fail validation instead of turning pinning off.
+  const pin = fields.has('pin') ? fields.get('pin') : fields.get('cert')
+  if (fields.has('pin') && fields.has('cert') && fields.get('pin')!.toLowerCase() !== fields.get('cert')!.toLowerCase()) throw new HostError('This pairing link contains conflicting certificate pins.')
+  if (pin !== null && (!/^[a-fA-F0-9]{64}$/.test(pin) || url.protocol !== 'https:')) throw new HostError('This pairing link contains an invalid HTTPS certificate pin.')
   if (fields.has('v') && fields.get('v') !== '1') throw new HostError('This pairing link version is not supported.')
   if (fields.has('expires') && (!Number.isFinite(Number(fields.get('expires'))) || Number(fields.get('expires')) < Date.now())) throw new HostError('This pairing link expired; create a new link on your Mac.')
   url.searchParams.delete('pair'); url.hash = ''
-  return { baseUrl: validateHost(url.href, allowAndroidEmulator), ...(pin ? { certificatePin: pin.toLowerCase() } : {}) }
+  return { baseUrl: validateHost(url.href, allowAndroidEmulator), ...(pin !== null ? { certificatePin: pin.toLowerCase() } : {}) }
 }
 
 async function responseJson(response: Response): Promise<unknown> {
