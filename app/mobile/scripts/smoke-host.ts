@@ -55,8 +55,7 @@ const saveLink = async () => {
 await saveLink()
 await save()
 console.log('Native UI fixture ready; pairing data is in .expo/native-smoke/connection.json, never a real profile.')
-process.stdin.on('data', (data) => {
-  const command = String(data).trim()
+const apply = (command: string) => {
   if (command === 'new-link') {
     void saveLink()
   }
@@ -64,8 +63,16 @@ process.stdin.on('data', (data) => {
   if (command === 'model-ready') engine.state = 'ready'
   if (command === 'viewer' || command === 'operator') process.env.VONTRA_SECURITY_ROLE = command
   if (command === 'revoke') registry.listSessions().forEach((session) => registry.revokeSession(session.id))
+}
+// Commands are lines: one read can hold several of them, or only part of one.
+let partial = ''
+process.stdin.on('data', (data) => {
+  const lines = (partial + String(data)).split('\n')
+  partial = lines.pop() ?? ''
+  lines.forEach(line => apply(line.trim()))
   void save()
 })
+process.stdin.on('end', () => { if (partial.trim()) { apply(partial.trim()); void save() } })
 const stop = () => { void bridge.stop().then(() => server.stop()).then(() => process.exit(0)) }
 process.on('SIGTERM', stop)
 process.on('SIGINT', stop)
