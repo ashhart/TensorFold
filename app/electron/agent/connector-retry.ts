@@ -50,8 +50,10 @@ function abortError(): Error {
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(abortError()); return }
-    const timer = setTimeout(resolve, Math.max(0, ms))
-    signal?.addEventListener?.('abort', () => { clearTimeout(timer); reject(abortError()) }, { once: true })
+    // A completed wait must detach its listener too; { once } only removes it when abort is dispatched.
+    const onAbort = () => { clearTimeout(timer); reject(abortError()) }
+    const timer = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve() }, Math.max(0, ms))
+    signal?.addEventListener?.('abort', onAbort, { once: true })
   })
 }
 
