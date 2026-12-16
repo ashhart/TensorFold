@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed aarch64-linux host test compilation in grouped CUDA host oracle and speech encode C-varargs tests.
+
 - Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
 
 - Added explicit empty prompt validation in MLX engine wave prefill.
