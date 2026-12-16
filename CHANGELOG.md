@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(agent_loop): add in-flight prefix sharing and partial-resume planner
+
 - native: add hardware-first bit-exact auto-serve defaults planner
 
 - packaging: add cross-OS one-line installers and local-only verification suite
