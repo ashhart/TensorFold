@@ -8,6 +8,7 @@ const prefix = @import("lane_host_prefix.zig");
 const fetch = @import("lane_host_fetch.zig");
 const pressure = @import("lane_host_pressure.zig");
 const ledger = @import("lane_host_ledger.zig");
+const warm = @import("lane_host_warm.zig");
 const Wait = @import("wait_reason.zig").Wait;
 
 /// Strict input limits cap waiting jobs before the queue's insertion allocation.
@@ -85,6 +86,7 @@ fn passedFor(h: *LaneHost, job: *const Job) ?Wait {
     if (prefix.waiting(job)) return .prefix_cut;
     if (fetch.held(h, job)) return .state_read;
     if (@import("lane_remote.zig").held(job)) return .remote_fill;
+    if (warm.held(h, job)) return .engine_busy;
     return null;
 }
 

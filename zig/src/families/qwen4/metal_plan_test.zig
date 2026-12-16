@@ -277,7 +277,7 @@ fn RowsEngine(comptime backend: @import("native_admission.zig").Backend) type {
     };
 }
 
-test "plan: prompt rows: only a last-only Metal pass takes the TFQ window; every other pass keeps 16 rows" {
+test "plan: prompt rows: only last-only Metal and CUDA passes take wide windows; every other pass keeps 16 rows" {
     const rows = @import("prompt_rows.zig").rows;
     for ([_]usize{ 0, 16, 32, 64, 128, 256 }) |pw| {
         const wide = @max(pw, 16);
@@ -297,7 +297,9 @@ test "plan: prompt rows: only a last-only Metal pass takes the TFQ window; every
         e.loop4hc = null;
         e.gpu.last_only = false;
         try t.expectEqual(@as(usize, 16), rows(e));
-        try t.expectEqual(@as(usize, 16), rows(RowsEngine(.cuda){ .o = o, .gpu = .{ .last_only = true } }));
+        try t.expectEqual(wide, rows(RowsEngine(.cuda){ .o = o, .gpu = .{ .last_only = true } }));
+        try t.expectEqual(@as(usize, 16), rows(RowsEngine(.cuda){ .o = o, .gpu = .{ .last_only = false } }));
+        try t.expectEqual(@as(usize, 16), rows(RowsEngine(.vulkan){ .o = o, .gpu = .{ .last_only = true } }));
     }
     // a short context caps the pass at the context, never past it
     const short: RowsEngine(.metal) = .{ .o = .{ .capacity = 100, .prefill_window = 256, .budget = 0 }, .gpu = .{ .last_only = true } };
