@@ -69,6 +69,7 @@ pub const Sink = struct {
     e: *Engine,
     measure: bool,
     at: usize = 0,
+    fitq: ?core.fitq.Index = null, // a FITQ model's records, which a dry run checks against the geometry
 
     pub fn alloc(s: *Sink, bytes: usize) !u64 {
         if (!s.measure) return s.e.alloc(bytes);
@@ -338,7 +339,7 @@ pub fn hasBf16Embed(ck: *core.Checkpoint, g: geometry.Geometry) bool {
 }
 
 pub fn measure(e: *Engine, ck: *core.Checkpoint) !usize {
-    var s: Sink = .{ .e = e, .measure = true };
+    var s: Sink = .{ .e = e, .measure = true, .fitq = ck.fitq };
     try all(&s, ck);
     return aligned(s.at) + 256;
 }

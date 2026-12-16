@@ -157,6 +157,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const fitq_owner_run = b.addRunArtifact(b.addTest(.{ .root_module = fitq_owner, .filters = &.{"FITQ "} }));
     b.step("test-qwen35-fitq-owner-host", "The real FITQ kit through late startup failures and its shared storage plan").dependOn(&fitq_owner_run.step);
     step.dependOn(&fitq_owner_run.step);
+    const fitq_contract = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda_fitq_contract_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "qwen_vision", .module = mods.qwen_vision }, .{ .name = "engine_api", .module = mods.qwen35.import_table.get("engine_api").? } } });
+    const fitq_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = fitq_contract, .filters = &.{"FITQ contract:"} }));
+    b.step("test-qwen35-fitq-contract-host", "FITQ folders: detection, and the dry run refusing what the dense kit cannot serve").dependOn(&fitq_contract_run.step);
+    step.dependOn(&fitq_contract_run.step);
     const formats = b.createModule(.{ .root_source_file = b.path("zig/qwen35_formats_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "qwen_vision", .module = mods.qwen_vision } } });
     const formats_run = b.addRunArtifact(b.addTest(.{ .root_module = formats, .filters = &.{"format coexistence:"} }));
     b.step("test-qwen35-formats-host", "MLX, ModelOpt and EXL3 admission and actual embedding dispatch without devices").dependOn(&formats_run.step);
