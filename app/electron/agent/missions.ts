@@ -273,7 +273,9 @@ export function resolveMissionApproval(mission: Mission, approvalId: string, dec
   // A mission can be flipped to 'stalled' by the heartbeat check while it waits for approval; once
   // the approval resolves it must resume, not stay stalled forever (lost resumption).
   const resumable = mission.status === 'waiting_approval' || mission.status === 'stalled'
-  const nextStatus: MissionStatus = pendingApprovals.length ? 'waiting_approval' : resumable ? 'running' : mission.status
+  // A paused or terminal mission keeps its status while approvals remain; it never jumps to waiting_approval.
+  const stillWaiting = isLegalMissionTransition(mission.status, 'waiting_approval') ? 'waiting_approval' : mission.status
+  const nextStatus: MissionStatus = pendingApprovals.length ? stillWaiting : resumable ? 'running' : mission.status
   const heartbeat = nextStatus === 'running' && mission.status === 'stalled'
     ? nextHeartbeat(mission.heartbeat, now) // clear the missed-heartbeat state so it isn't immediately re-stalled
     : mission.heartbeat
