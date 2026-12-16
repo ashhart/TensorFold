@@ -76,6 +76,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     preflight_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 EXLR8 experts: selected", "Qwen4 EXLR8 experts: variant" } })).step);
     const expert_step = b.step("test-qwen4-exlr8-host", "Selected EXLR8 profiles, exact unit packing and GPU template selection");
     expert_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 EXLR8 experts:"} })).step);
+    const sf_metal = b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal safetensors experts:"} });
+    const sf_metal_about = "Zero-copy Metal NVFP4 and Block-FP8 routed-expert map, plan and binary64 reference";
+    b.step("test-qwen4-metal-sf-experts-host", sf_metal_about).dependOn(&b.addRunArtifact(sf_metal).step);
     @import("qwen4_dflash2_cuda_host.zig").wire(b, m);
     @import("qwen4_dflash2_metal_host.zig").wire(b, m);
     @import("qwen4_coupled_metal_host.zig").wire(b, m);
