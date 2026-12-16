@@ -17,6 +17,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, st
         prefill.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"NVFP4 prefill:"} })).step);
     }
     step.dependOn(prefill);
+    @import("w4a16_gate_up_host.zig").cross(b, cuda, core);
     const compiled = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/nvfp4_prefill_compile.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
     const object = b.addObject(.{ .name = "nvfp4-prefill-contract", .root_module = compiled });
     _ = object.getEmittedBin();
