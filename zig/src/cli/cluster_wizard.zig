@@ -134,6 +134,10 @@ pub const ClusterState = struct {
         errdefer a.free(dup_auth);
         const dup_iface = if (iface) |v| try a.dupe(u8, v) else null;
         errdefer if (dup_iface) |v| a.free(v);
+        if (self.role != role or !std.mem.eql(u8, &self.cluster_id, &tok.cluster_id)) {
+            for (self.peers.items) |*p| p.deinit(a);
+            self.peers.clearRetainingCapacity();
+        }
         if (self.issued_secret) |*s| std.crypto.secureZero(u8, s);
         if (self.session_key) |*s| std.crypto.secureZero(u8, s);
         if (self.cluster_name) |s| a.free(s);
@@ -203,7 +207,7 @@ pub const CoordinatorAcceptor = struct {
         defer std.crypto.secureZero(u8, &c_nonce);
         try self.io.randomSecure(&c_nonce);
         if (std.crypto.timing_safe.eql(Nonce, c_nonce, hello.joiner_nonce)) return error.PeerAuthFailed;
-        const c_proof = handshakeProof(secret, .coordinator, hello.cluster_id, hello.requested_transport, &hello.joiner_nonce, &c_nonce);
+        const c_proof = handshakeProof(secret, .coordinator, hello.cluster_id, hello.requested_transport, &hello.joiner_nonce, &c_nonce, hello.joiner_name, hello.joiner_endpoint);
         self.pending = .{ .cluster_id = hello.cluster_id, .transport = hello.requested_transport, .joiner_nonce = hello.joiner_nonce, .coordinator_nonce = c_nonce };
         const pend = &self.pending.?;
         @memcpy(pend.name_buf[0..hello.joiner_name.len], hello.joiner_name);
@@ -220,7 +224,7 @@ pub const CoordinatorAcceptor = struct {
         const secret = if (self.state.issued_secret) |*s| s else return error.CoordinatorNotInitialized;
         const now = currentUnixSeconds(self.io, self.now_unix_s);
         try net.checkTimestampWindow(self.state.token_issued_at, self.state.token_expires_at, now);
-        if (!verifyHandshakeProof(secret, .joiner, pend.cluster_id, pend.transport, &pend.coordinator_nonce, &pend.joiner_nonce, &confirm.joiner_proof)) return error.PeerAuthFailed;
+        if (!verifyHandshakeProof(secret, .joiner, pend.cluster_id, pend.transport, &pend.coordinator_nonce, &pend.joiner_nonce, pend.name_buf[0..pend.name_len], pend.ep_buf[0..pend.ep_len], &confirm.joiner_proof)) return error.PeerAuthFailed;
         var sk = deriveRankSessionKey(secret, pend.cluster_id, &pend.coordinator_nonce, &pend.joiner_nonce);
         defer std.crypto.secureZero(u8, &sk);
         try self.state.addPeer(self.a, pend.name_buf[0..pend.name_len], pend.ep_buf[0..pend.ep_len], pend.transport, true, now);
@@ -441,12 +445,16 @@ pub fn verifyTokenUri(a: Allocator, raw_uri: []const u8, now_unix_s: i64) !JoinT
     return JoinToken.initOwned(a, cluster_id, f.name, f.endpoint, caps, issued_at, expires_at, &secret, &got_mac);
 }
 
-pub fn handshakeProof(secret: *const Secret, role: HandshakeRole, cluster_id: ClusterId, transport: net.SelectedTransport, peer_nonce: *const Nonce, own_nonce: *const Nonce) Mac {
-    return hmacParts(secret, &.{ "TFJOIN-hs-v1\x00", &[_]u8{@backingInt(role)}, &cluster_id, &[_]u8{@backingInt(transport)}, peer_nonce, own_nonce });
+pub fn handshakeProof(secret: *const Secret, role: HandshakeRole, cluster_id: ClusterId, transport: net.SelectedTransport, peer_nonce: *const Nonce, own_nonce: *const Nonce, joiner_name: []const u8, joiner_endpoint: []const u8) Mac {
+    var nlen: [2]u8 = undefined;
+    var elen: [2]u8 = undefined;
+    std.mem.writeInt(u16, &nlen, @intCast(joiner_name.len), .little);
+    std.mem.writeInt(u16, &elen, @intCast(joiner_endpoint.len), .little);
+    return hmacParts(secret, &.{ "TFJOIN-hs-v2\x00", &[_]u8{@backingInt(role)}, &cluster_id, &[_]u8{@backingInt(transport)}, peer_nonce, own_nonce, &nlen, joiner_name, &elen, joiner_endpoint });
 }
 
-pub fn verifyHandshakeProof(secret: *const Secret, role: HandshakeRole, cluster_id: ClusterId, transport: net.SelectedTransport, peer_nonce: *const Nonce, own_nonce: *const Nonce, got: *const Mac) bool {
-    var want = handshakeProof(secret, role, cluster_id, transport, peer_nonce, own_nonce);
+pub fn verifyHandshakeProof(secret: *const Secret, role: HandshakeRole, cluster_id: ClusterId, transport: net.SelectedTransport, peer_nonce: *const Nonce, own_nonce: *const Nonce, joiner_name: []const u8, joiner_endpoint: []const u8, got: *const Mac) bool {
+    var want = handshakeProof(secret, role, cluster_id, transport, peer_nonce, own_nonce, joiner_name, joiner_endpoint);
     defer std.crypto.secureZero(u8, &want);
     return std.crypto.timing_safe.eql(Mac, got.*, want);
 }
@@ -505,8 +513,8 @@ fn runJoin(a: Allocator, io: std.Io, args: JoinArgs, ctx: *RunContext, out: *std
         var ch = try ex.begin(ex.ctx, .{ .cluster_id = tok.cluster_id, .requested_transport = selected, .joiner_nonce = joiner_nonce, .joiner_name = ctx.local_node_name, .joiner_endpoint = ctx.local_endpoint });
         defer std.crypto.secureZero(u8, std.mem.asBytes(&ch));
         if (std.crypto.timing_safe.eql(Nonce, ch.coordinator_nonce, joiner_nonce)) return error.PeerAuthFailed;
-        if (!verifyHandshakeProof(&tok.secret, .coordinator, tok.cluster_id, selected, &joiner_nonce, &ch.coordinator_nonce, &ch.coordinator_proof)) return error.PeerAuthFailed;
-        var j_proof = handshakeProof(&tok.secret, .joiner, tok.cluster_id, selected, &ch.coordinator_nonce, &joiner_nonce);
+        if (!verifyHandshakeProof(&tok.secret, .coordinator, tok.cluster_id, selected, &joiner_nonce, &ch.coordinator_nonce, ctx.local_node_name, ctx.local_endpoint, &ch.coordinator_proof)) return error.PeerAuthFailed;
+        var j_proof = handshakeProof(&tok.secret, .joiner, tok.cluster_id, selected, &ch.coordinator_nonce, &joiner_nonce, ctx.local_node_name, ctx.local_endpoint);
         defer std.crypto.secureZero(u8, &j_proof);
         try ex.finish(ex.ctx, .{ .joiner_proof = j_proof });
         var sk = deriveRankSessionKey(&tok.secret, tok.cluster_id, &ch.coordinator_nonce, &joiner_nonce);
