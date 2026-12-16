@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_fill: guard empty pieces, thread errors, and CLI numeric bounds.
+
 - tools/compare_cache_pool: enforce strict types and non-finite receipt checks.
 
 - tools/bench_xpu_context: guard non-finite metrics, bool counts, and short runs.
