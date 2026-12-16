@@ -33,6 +33,12 @@ def normalize_url(value: object) -> str:
         raise ValueError("the address must not carry a user or password: the token goes in its own field")
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ValueError("give TensorFold Web's address only, without a path")
+    try:
+        port = parts.port                          # raises on a port that is not a number or past 65535
+    except ValueError:
+        port = 0
+    if port == 0:
+        raise ValueError("the port must be a number from 1 to 65535, such as http://spark.local:8090")
     return f"{parts.scheme}://{parts.netloc}"
 
 
@@ -162,7 +168,7 @@ def probe(peer: dict) -> dict:
             out.update(summary(rm.json(), re.json()), reachable=True)
     except httpx.HTTPStatusError as exc:
         out["error"] = f"its TensorFold Web answered {exc.response.status_code}"
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:     # a peer kept before ports were checked too
         out["error"] = f"not reachable: {type(exc).__name__}"
     finally:
         out["ms"] = round((time.monotonic() - t0) * 1000)
