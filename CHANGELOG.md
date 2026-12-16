@@ -42,10 +42,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - workspace-backup: keep a bot chat's captured reasoning effort (#9172)
 
-- artifacts: redact into the record's current slot after the file read (#9171)
-
-- rooms: link RE: #<id> replies for every verb (#9169)
-
 - flashnext(cuda): stage the TF_FLASHNEXT_HEAD_MXFP8 lm_head loader (Refs #7383) (#8900)
 
 - inkling2: CUDA FP8 KV row addresses and image tile framing contract (Refs #7448) (#8920)
