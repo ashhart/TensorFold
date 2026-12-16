@@ -16,6 +16,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, flashnext: *std.Build.Modul
     const closure = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_draft_closure_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     var closure_imports = flashnext.import_table.iterator();
     while (closure_imports.next()) |entry| closure.addImport(entry.key_ptr.*, entry.value_ptr.*);
+    b.step("test-indexed-suffix-flashnext-host", "Copy-only absorption beside MTP drafting at both Flash Next geometries").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = closure, .filters = &.{"indexed suffix:"} })).step);
     b.step("test-flashnext-draft-closure-host", "Production draft entries and select keys at both window geometries").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = closure, .filters = &.{ "Flash Next long context:", "decode graph keys" } })).step);
     b.step("test-flashnext-long-context-host", "Long windows with MTP drafts: select-form graph keys, draft rooms, score reservations, 64-bit kept-state walks").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnext, .filters = &.{ "Flash Next long context:", "rank graphs:", "window graphs:", "decode graph keys", "the cluster form takes" } })).step);
     b.step("test-flashnext-prompt-failure-host", "A failed prompt-buffer fill frees the current and earlier buffers").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnext, .filters = &.{"a failed fill frees the buffer it was filling and every one before it"} })).step);

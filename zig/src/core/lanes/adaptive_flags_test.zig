@@ -17,7 +17,7 @@ fn reader(comptime name: [:0]const u8) !void {
         } else _ = sys.env.unsetenv(name.ptr);
         var cfg = try Config.init(a, .{}, 8, 7);
         defer cfg.deinit(a);
-        const enabled = if (comptime std.mem.eql(u8, name, "TF_EDIT_CACHE")) cfg.edit_cache else if (comptime std.mem.eql(u8, name, "TF_SUFFIX_VOTE")) cfg.suffix_vote else cfg.k.adaptive_depth;
+        const enabled = if (comptime std.mem.eql(u8, name, "TF_EDIT_CACHE")) cfg.edit_cache else if (comptime std.mem.eql(u8, name, "TF_SUFFIX_VOTE")) cfg.suffix_vote else if (comptime std.mem.eql(u8, name, "TF_INDEXED_SUFFIX")) cfg.indexed_suffix else cfg.k.adaptive_depth;
         try std.testing.expectEqual(raw != null and std.mem.eql(u8, raw.?, "1"), enabled);
     }
     for ([_][:0]const u8{ "", " ", "\t", "\n", "2", "true", " 1" }) |raw| {
@@ -66,4 +66,8 @@ test "adaptive flags: TF_Q27_PATH_BOUND and TF_Q27_PATH_ROWS accept their values
         defer a.free(message);
         try std.testing.expect(std.mem.indexOf(u8, message, "TF_Q27_PATH_ROWS") != null);
     }
+}
+
+test "indexed suffix: default-off strict production setting" {
+    try reader("TF_INDEXED_SUFFIX");
 }

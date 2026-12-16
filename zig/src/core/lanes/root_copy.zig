@@ -16,8 +16,11 @@ pub fn prepare(e: *Engine, requests: []const be.DraftRequest) ![]const be.DraftR
             const most = @min(@as(i64, e.cfg.max_copy), s.draftRoom() - 1);
             const got = p.proposeAfter(s.context.items, &.{pending}, most) catch continue;
             const least: usize = if (e.alone and e.cfg.context_copies) 1 else 2;
-            break :blk got.len >= least and p.eligible(e.cfg.enter_match);
-        } else (try win.copyProposal(e, s)).tokens.len > 0;
+            break :blk got.len >= least and p.eligible(e.cfg.enter_match) and skip(e, p, got.len);
+        } else blk: {
+            const got = (try win.copyProposal(e, s)).tokens;
+            break :blk got.len > 0 and if (s.proposer) |p| skip(e, p, got.len) else true;
+        };
         if (!copies) continue;
         if (out == null) out = e.arena.allocator().dupe(be.DraftRequest, requests) catch return requests;
         out.?[i].depth = 0;
@@ -25,4 +28,9 @@ pub fn prepare(e: *Engine, requests: []const be.DraftRequest) ![]const be.DraftR
         out.?[i].ranks = false;
     }
     return out orelse requests;
+}
+
+fn skip(e: *const Engine, p: @import("proposer.zig").Proposer, count: usize) bool {
+    const check = p.vtable.skip_chain orelse return true;
+    return check(p.ptr, @min(count, e.cfg.copy_cap orelse count));
 }

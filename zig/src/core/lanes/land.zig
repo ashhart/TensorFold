@@ -14,5 +14,6 @@ pub fn land(e: *Engine, s: *Stream, next: bool) !u32 {
         return err;
     };
     const drawn = try e.backend.read(queued); // a ring holds an unread draw's slot until the ring wraps onto it
+    if (forced == null) if (s.proposer) |pr| pr.round(1, 0);
     return forced orelse drawn;
 }
