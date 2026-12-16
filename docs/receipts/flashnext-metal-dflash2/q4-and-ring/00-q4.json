@@ -1,0 +1,585 @@
+{
+  "arm": "q4",
+  "flags": [
+    "--name",
+    "flashnext",
+    "--context",
+    "8192",
+    "--parallel",
+    "1",
+    "--ssd-experts",
+    "4",
+    "--ple-on-ssd",
+    "--prompt-cache-gib",
+    "0",
+    "--no-update-check",
+    "--no-thinking",
+    "--drafter",
+    "<drafter-checkpoint>",
+    "--drafter-bits",
+    "4"
+  ],
+  "rows": [
+    {
+      "name": "prose",
+      "mode": "plain",
+      "request": {
+        "model": "flashnext",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Explain how a public library decides which books to buy. Include a concrete example and a paragraph on the tradeoffs."
+          }
+        ],
+        "temperature": 0,
+        "enable_thinking": false,
+        "seed": 1234,
+        "max_tokens": 32,
+        "return_token_ids": true,
+        "ignore_eos": true,
+        "draft": false,
+        "stream": false
+      },
+      "usage": {
+        "prompt_tokens": 36,
+        "completion_tokens": 32,
+        "total_tokens": 68,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "tensorfold": {
+        "enable_thinking": false,
+        "reasoning_effort": "none",
+        "engine": "flashnext-zig",
+        "tokens_per_second": 6.2791774449718085,
+        "seconds": 4.936952375,
+        "prefill_seconds": 3.197067875,
+        "prefill_widths": [],
+        "prefill_raised": [],
+        "time_to_first_token": 3.197618083,
+        "sampling": "greedy",
+        "drafts": false,
+        "token_sha": "0ad7a48350d7",
+        "token_sha256": "0ad7a48350d74e7353fadbcedde19fc2b824d4a75de3029738a91f6995911967",
+        "token_ids": [
+          12312,
+          19573,
+          635,
+          524,
+          4777,
+          3569,
+          6265,
+          3018,
+          383,
+          1092,
+          58323,
+          28564,
+          15265,
+          4517,
+          5122,
+          26,
+          4370,
+          11,
+          781,
+          14061,
+          1172,
+          264,
+          4281,
+          4257,
+          4687,
+          421,
+          37568,
+          3809,
+          3749,
+          11,
+          7786,
+          16484
+        ],
+        "min_rows": 1
+      },
+      "speculative": {
+        "rounds": 31,
+        "drafted": 0,
+        "accepted": 0,
+        "acceptance_rate": 0.0,
+        "tokens_per_round": 1.032258064516129
+      },
+      "wall_seconds": 8.135761500000001,
+      "ids_sha256": "104d81259cb3b677866e91663b94521c043e0844ee1c5b58bd26963f54f36c9b"
+    },
+    {
+      "name": "prose",
+      "mode": "drafted",
+      "rep": 0,
+      "first_mismatch": null,
+      "request": {
+        "model": "flashnext",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Explain how a public library decides which books to buy. Include a concrete example and a paragraph on the tradeoffs."
+          }
+        ],
+        "temperature": 0,
+        "enable_thinking": false,
+        "seed": 1234,
+        "max_tokens": 32,
+        "return_token_ids": true,
+        "ignore_eos": true,
+        "draft": true,
+        "stream": false
+      },
+      "usage": {
+        "prompt_tokens": 36,
+        "completion_tokens": 32,
+        "total_tokens": 68,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "tensorfold": {
+        "enable_thinking": false,
+        "reasoning_effort": "none",
+        "engine": "flashnext-zig",
+        "tokens_per_second": 2.080201189500537,
+        "seconds": 14.902404708,
+        "prefill_seconds": 3.001972791,
+        "prefill_widths": [],
+        "prefill_raised": [],
+        "time_to_first_token": 3.002443,
+        "sampling": "greedy",
+        "drafts": true,
+        "token_sha": "0ad7a48350d7",
+        "token_sha256": "0ad7a48350d74e7353fadbcedde19fc2b824d4a75de3029738a91f6995911967",
+        "token_ids": [
+          12312,
+          19573,
+          635,
+          524,
+          4777,
+          3569,
+          6265,
+          3018,
+          383,
+          1092,
+          58323,
+          28564,
+          15265,
+          4517,
+          5122,
+          26,
+          4370,
+          11,
+          781,
+          14061,
+          1172,
+          264,
+          4281,
+          4257,
+          4687,
+          421,
+          37568,
+          3809,
+          3749,
+          11,
+          7786,
+          16484
+        ],
+        "min_rows": 8
+      },
+      "speculative": {
+        "rounds": 14,
+        "drafted": 98,
+        "accepted": 20,
+        "acceptance_rate": 0.20408163265306123,
+        "tokens_per_round": 2.2857142857142856
+      },
+      "wall_seconds": 17.906646458999997,
+      "ids_sha256": "104d81259cb3b677866e91663b94521c043e0844ee1c5b58bd26963f54f36c9b"
+    },
+    {
+      "name": "code",
+      "mode": "plain",
+      "request": {
+        "model": "flashnext",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Write a Python implementation of an LRU cache with constant-time get and put. Include types and explain how eviction works."
+          }
+        ],
+        "temperature": 0,
+        "enable_thinking": false,
+        "seed": 1234,
+        "max_tokens": 32,
+        "return_token_ids": true,
+        "ignore_eos": true,
+        "draft": false,
+        "stream": false
+      },
+      "usage": {
+        "prompt_tokens": 36,
+        "completion_tokens": 32,
+        "total_tokens": 68,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "tensorfold": {
+        "enable_thinking": false,
+        "reasoning_effort": "none",
+        "engine": "flashnext-zig",
+        "tokens_per_second": 7.748939121803355,
+        "seconds": 4.000547625,
+        "prefill_seconds": 3.153787375,
+        "prefill_widths": [],
+        "prefill_raised": [],
+        "time_to_first_token": 3.155663667,
+        "sampling": "greedy",
+        "drafts": false,
+        "token_sha": "37284c9c5bca",
+        "token_sha256": "37284c9c5bca418e927554533ee168d7e72fc34388331bfbd8e91bd0ca176754",
+        "token_ids": [
+          71093,
+          12305,
+          198,
+          1445,
+          14856,
+          1120,
+          51425,
+          198,
+          1445,
+          18904,
+          1120,
+          11906,
+          11,
+          5586,
+          1358,
+          1005,
+          43072,
+          5287,
+          1714,
+          25,
+          198,
+          262,
+          4071,
+          198,
+          262,
+          87401,
+          39642,
+          11851,
+          318,
+          19504,
+          52,
+          8
+        ],
+        "min_rows": 1
+      },
+      "speculative": {
+        "rounds": 31,
+        "drafted": 0,
+        "accepted": 0,
+        "acceptance_rate": 0.0,
+        "tokens_per_round": 1.032258064516129
+      },
+      "wall_seconds": 7.157606250000001,
+      "ids_sha256": "ffe9c583c91185f877d5de39a6e680d43b90c8bdf0a4a56bd0911ac9f6da82c2"
+    },
+    {
+      "name": "code",
+      "mode": "drafted",
+      "rep": 0,
+      "first_mismatch": null,
+      "request": {
+        "model": "flashnext",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Write a Python implementation of an LRU cache with constant-time get and put. Include types and explain how eviction works."
+          }
+        ],
+        "temperature": 0,
+        "enable_thinking": false,
+        "seed": 1234,
+        "max_tokens": 32,
+        "return_token_ids": true,
+        "ignore_eos": true,
+        "draft": true,
+        "stream": false
+      },
+      "usage": {
+        "prompt_tokens": 36,
+        "completion_tokens": 32,
+        "total_tokens": 68,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "tensorfold": {
+        "enable_thinking": false,
+        "reasoning_effort": "none",
+        "engine": "flashnext-zig",
+        "tokens_per_second": 4.825483659394637,
+        "seconds": 6.4242265,
+        "prefill_seconds": 2.892321375,
+        "prefill_widths": [],
+        "prefill_raised": [],
+        "time_to_first_token": 2.892816666,
+        "sampling": "greedy",
+        "drafts": true,
+        "token_sha": "37284c9c5bca",
+        "token_sha256": "37284c9c5bca418e927554533ee168d7e72fc34388331bfbd8e91bd0ca176754",
+        "token_ids": [
+          71093,
+          12305,
+          198,
+          1445,
+          14856,
+          1120,
+          51425,
+          198,
+          1445,
+          18904,
+          1120,
+          11906,
+          11,
+          5586,
+          1358,
+          1005,
+          43072,
+          5287,
+          1714,
+          25,
+          198,
+          262,
+          4071,
+          198,
+          262,
+          87401,
+          39642,
+          11851,
+          318,
+          19504,
+          52,
+          8
+        ],
+        "min_rows": 8
+      },
+      "speculative": {
+        "rounds": 8,
+        "drafted": 56,
+        "accepted": 24,
+        "acceptance_rate": 0.42857142857142855,
+        "tokens_per_round": 4.0
+      },
+      "wall_seconds": 9.318389125000003,
+      "ids_sha256": "ffe9c583c91185f877d5de39a6e680d43b90c8bdf0a4a56bd0911ac9f6da82c2"
+    },
+    {
+      "name": "ring-wrap",
+      "mode": "plain",
+      "request": {
+        "model": "flashnext",
+        "messages": [
+          {
+            "role": "user",
+            "content": "The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. Based on the text above, describe the purpose of the shelf in three sentences."
+          }
+        ],
+        "temperature": 0,
+        "enable_thinking": false,
+        "seed": 1234,
+        "max_tokens": 8,
+        "return_token_ids": true,
+        "ignore_eos": true,
+        "draft": false,
+        "stream": false
+      },
+      "usage": {
+        "prompt_tokens": 2828,
+        "completion_tokens": 8,
+        "total_tokens": 2836,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "tensorfold": {
+        "enable_thinking": false,
+        "reasoning_effort": "none",
+        "engine": "flashnext-zig",
+        "tokens_per_second": 4.983653914180722,
+        "seconds": 1.404591916,
+        "prefill_seconds": 12.770620042,
+        "prefill_widths": [],
+        "prefill_raised": [],
+        "time_to_first_token": 12.772768375,
+        "sampling": "greedy",
+        "drafts": false,
+        "token_sha": "34a55eaae41a",
+        "token_sha256": "34a55eaae41a6731d7c98eb9b8212029969cbe78405494900dc6654d9f3a362b",
+        "token_ids": [
+          760,
+          26748,
+          16545,
+          430,
+          264,
+          5638,
+          3602,
+          364
+        ],
+        "min_rows": 1
+      },
+      "speculative": {
+        "rounds": 7,
+        "drafted": 0,
+        "accepted": 0,
+        "acceptance_rate": 0.0,
+        "tokens_per_round": 1.1428571428571428
+      },
+      "wall_seconds": 14.184470791999999,
+      "ids_sha256": "a235519db5476abf35b95c3b54fb1972b71de59fc32d93fad678ba513a461c3f"
+    },
+    {
+      "name": "ring-wrap",
+      "mode": "drafted",
+      "rep": 0,
+      "first_mismatch": null,
+      "request": {
+        "model": "flashnext",
+        "messages": [
+          {
+            "role": "user",
+            "content": "The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. The library keeps a shelf of records, and each record is updated only after a request is accepted. Based on the text above, describe the purpose of the shelf in three sentences."
+          }
+        ],
+        "temperature": 0,
+        "enable_thinking": false,
+        "seed": 1234,
+        "max_tokens": 8,
+        "return_token_ids": true,
+        "ignore_eos": true,
+        "draft": true,
+        "stream": false
+      },
+      "usage": {
+        "prompt_tokens": 2828,
+        "completion_tokens": 8,
+        "total_tokens": 2836,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "tensorfold": {
+        "enable_thinking": false,
+        "reasoning_effort": "none",
+        "engine": "flashnext-zig",
+        "tokens_per_second": 1.811376570503919,
+        "seconds": 3.86446425,
+        "prefill_seconds": 13.083094166,
+        "prefill_widths": [],
+        "prefill_raised": [],
+        "time_to_first_token": 13.083741833,
+        "sampling": "greedy",
+        "drafts": true,
+        "token_sha": "34a55eaae41a",
+        "token_sha256": "34a55eaae41a6731d7c98eb9b8212029969cbe78405494900dc6654d9f3a362b",
+        "token_ids": [
+          760,
+          26748,
+          16545,
+          430,
+          264,
+          5638,
+          3602,
+          364
+        ],
+        "min_rows": 8
+      },
+      "speculative": {
+        "rounds": 3,
+        "drafted": 21,
+        "accepted": 6,
+        "acceptance_rate": 0.2857142857142857,
+        "tokens_per_round": 2.6666666666666665
+      },
+      "wall_seconds": 16.95003629099999,
+      "ids_sha256": "a235519db5476abf35b95c3b54fb1972b71de59fc32d93fad678ba513a461c3f"
+    }
+  ],
+  "after_load": {
+    "schema_version": 1,
+    "context_window": 8192,
+    "context_fitted": false,
+    "process": {
+      "source": "darwin_rusage_info_v4",
+      "physical_footprint_bytes": 18059540448,
+      "lifetime_peak_physical_footprint_bytes": 18181847008
+    },
+    "device": {
+      "active_bytes": 18059540448,
+      "cache_bytes": 0,
+      "peak_bytes": 18059540448,
+      "peak_scope": "since_start_or_health_reset",
+      "load_limit_bytes": 24051816810
+    },
+    "prompt_cache_plan": {
+      "source": "physical_footprint",
+      "budget_bytes": 0,
+      "explicit_budget": true,
+      "over_cap": false,
+      "ram_bytes": 34359738368,
+      "ready_footprint_bytes": 18073892784,
+      "cap_bytes": 24051816810,
+      "room_bytes": 3830440378,
+      "margin_bytes": 2147483648
+    }
+  },
+  "load_wall_seconds": 15.742548290999999,
+  "after_requests": {
+    "schema_version": 1,
+    "context_window": 8192,
+    "context_fitted": false,
+    "process": {
+      "source": "darwin_rusage_info_v4",
+      "physical_footprint_bytes": 18307414056,
+      "lifetime_peak_physical_footprint_bytes": 18320308264
+    },
+    "device": {
+      "active_bytes": 18307414056,
+      "cache_bytes": 0,
+      "peak_bytes": 18307414056,
+      "peak_scope": "since_start_or_health_reset",
+      "load_limit_bytes": 24051816810
+    },
+    "prompt_cache_plan": {
+      "source": "physical_footprint",
+      "budget_bytes": 0,
+      "explicit_budget": true,
+      "over_cap": false,
+      "ram_bytes": 34359738368,
+      "ready_footprint_bytes": 18073892784,
+      "cap_bytes": 24051816810,
+      "room_bytes": 3830440378,
+      "margin_bytes": 2147483648
+    }
+  }
+}
