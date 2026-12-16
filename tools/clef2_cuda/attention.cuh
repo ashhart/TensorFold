@@ -1,5 +1,6 @@
 #pragma once
 #include "common.cuh"
+#include "flash.cuh"
 #include <cub/block/block_radix_sort.cuh>
 
 // Clef-2 pools one unpadded sequence in groups of four with a 512-group budget.
@@ -113,7 +114,9 @@ static __global__ void select_groups(const B* scores, uint8_t* selected, int gro
         if (indices[i] < complete) selected[r * groups + indices[i]] = t * 8 + i < 512;
 }
 
-inline uint8_t* selection(Ctx& c, const Weights& w, const B* x, const B* cs, int n) {
+// `one_gemm` (fast tier): every position's four query rows score against the same pooled keys, so the n small
+// batched products are one (4n x 128) by (128 x groups) GEMM; the sums keep FP32 but may add in another order.
+inline uint8_t* selection(Ctx& c, const Weights& w, const B* x, const B* cs, int n, bool one_gemm = false) {
     if (n < 2052) return nullptr;
     const int groups = (n + 3) / 4;
     uint8_t* selected = c.alloc<uint8_t>(n * groups);
@@ -127,9 +130,13 @@ inline uint8_t* selection(Ctx& c, const Weights& w, const B* x, const B* cs, int
     CUDA_TRY(cudaGetLastError());
     B* scores = c.alloc<B>(size_t(n) * 4 * groups);
     const float one = 1, zero = 0;
-    BLAS_TRY(cublasGemmStridedBatchedEx(c.blas, CUBLAS_OP_T, CUBLAS_OP_N, groups, 4, 128, &one,
-             k, CUDA_R_16BF, 128, 0, q, CUDA_R_16BF, 128, 512, &zero, scores, CUDA_R_16BF, groups, 4 * groups, n,
-             CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+    if (one_gemm)
+        BLAS_TRY(cublasGemmEx(c.blas, CUBLAS_OP_T, CUBLAS_OP_N, groups, 4 * n, 128, &one, k, CUDA_R_16BF, 128, q,
+                 CUDA_R_16BF, 128, &zero, scores, CUDA_R_16BF, groups, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+    else
+        BLAS_TRY(cublasGemmStridedBatchedEx(c.blas, CUBLAS_OP_T, CUBLAS_OP_N, groups, 4, 128, &one,
+                 k, CUDA_R_16BF, 128, 0, q, CUDA_R_16BF, 128, 512, &zero, scores, CUDA_R_16BF, groups, 4 * groups, n,
+                 CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
     select_groups<<<n, 256>>>(scores, selected, groups);
     CUDA_TRY(cudaGetLastError());
     c.rewind(mark);
@@ -268,12 +275,13 @@ inline void sdpa(Ctx& c, const B* q, const B* k, const B* v, const B* qg, const 
 }
 } // namespace full_attn
 
-inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n) {
+// `fused` (fast tier) runs the flash kernel instead of the exact chunked one.
+inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool fused = false) {
     if (n <= 0 || n > 8192) throw std::runtime_error("Clef-2 CUDA attention supports 1 to 8192 tokens");
     B* cs = c.alloc<B>(n*64);
     full_attn::rotary<<<(n+7)/8, 256>>>(cs, n);
     CUDA_TRY(cudaGetLastError());
-    const uint8_t* mask = full_attn::selection(c, w, x, cs, n);
+    const uint8_t* mask = full_attn::selection(c, w, x, cs, n, fused);
     B* qg = c.alloc<B>(n * 8192);
     B* q = c.alloc<B>(n * 4096);
     B* k = c.alloc<B>(n * 512);
@@ -289,7 +297,8 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n) {
     CUDA_TRY(cudaGetLastError());
     c.rewind(mark);
     B* y = c.alloc<B>(n * 4096);
-    full_attn::sdpa(c, q, k, v, qg, mask, y, n);
+    if (fused) full_attn::flash(c, q, k, v, qg, mask, y, n);
+    else full_attn::sdpa(c, q, k, v, qg, mask, y, n);
     c.linear(y, w("self_attn.o_proj.weight"), out, n, 2048, 4096);
 }
 } // namespace clef
