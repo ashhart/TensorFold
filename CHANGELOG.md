@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop engine state refresh so stale snapshot responses do not overwrite newer push events.
+
 - Fixed desktop model pull progress formatter so incomplete downloads never display 100%.
 
 - Fixed desktop usage window ETA formatter to avoid 60-minute/60-second rollover artifacts.
