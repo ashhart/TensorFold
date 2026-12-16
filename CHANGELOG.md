@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2: refuse moe_L*.tffp6 TFQ expert packs by name, not as a missing w13 (#9677).
+
 - lanes(copy_index): add verify-outcome backoff to skip-chain proposals (#9646).
 
 - tools/qwen27/record_oracle: guard /health HTTP parsing, token_ids, and atomic oracle writes (#9760).
