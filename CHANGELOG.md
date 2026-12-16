@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep unsaved interface preference edits when other settings change.
+
 - app: keep Hugging Face search cleared when a late search answers.
 
 - app: let a Google event cancellation be prepared again for guests.
