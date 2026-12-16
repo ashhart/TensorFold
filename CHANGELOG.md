@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Validated persisted desktop sidebar collapsed-project preferences before creating Set.
+
 
 
 
