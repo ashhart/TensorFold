@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/release/standalone: default zero ZIP Unix mode instead of chmod 000 (#9093)
+
 - tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
 
 - tools/bench_profile_qualify: fail closed on JSON null receipt files (#9147)
