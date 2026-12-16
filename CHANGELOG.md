@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: count only writes that ran as changed files in the run receipt (#8956)
+
 - fix(vulkan_tf): handle null rope_parameters and reject invalid rope objects (#8949)
 
 - fix(mlx_tf): guard Qwen vision patch_k and merged_dim overflows (#8948)
