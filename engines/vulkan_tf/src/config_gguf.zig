@@ -103,8 +103,10 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
     const final_logit_softcap: f32 = ggufF32(gf, arch_str, "final_logit_softcapping") orelse (if (is_gemma2) @as(f32, 30.0) else @as(f32, 0.0));
     const sliding_window: usize = ggufUsize(gf, arch_str, "attention.sliding_window") orelse (if (is_gemma2) 4096 else if (is_gemma3) 1024 else 0);
     const rope_local_theta: f64 = ggufF64(gf, arch_str, "rope.local_freq_base") orelse 10_000.0;
+    // Gemma 2 and Gemma 3 27B scale queries by hidden / heads (144 and 168), which their GGUFs do not record.
+    const gemma_27b = num_heads == 32 and ((is_gemma2 and hidden_size == 4608) or (is_gemma3 and hidden_size == 5376));
     const query_pre_attn_scalar: f32 = ggufF32(gf, arch_str, "attention.query_pre_attn_scalar") orelse
-        (if (is_gemma2 and hidden_size == 4608 and num_heads == 32) @as(f32, 144.0) else @as(f32, 0.0));
+        (if (gemma_27b) @as(f32, @floatFromInt(hidden_size / num_heads)) else @as(f32, 0.0));
 
     const has_qk_norm = gf.getTensor("blk.0.attn_q_norm.weight") != null;
     const has_qkv_bias = gf.getTensor("blk.0.attn_q.bias") != null;
@@ -311,5 +313,32 @@ test "GGUF config: values config.json refuses are refused here too" {
         const cfg = try parse(a, &gf);
         try std.testing.expectEqual(@as(usize, dims), cfg.rope_dims);
         try std.testing.expectEqual(@as(usize, 4096), cfg.max_position);
+    }
+}
+
+test "GGUF config: both 27B Gemma shapes scale queries by hidden / heads, other Gemma sizes by head width" {
+    const a = std.testing.allocator;
+    const cases = [_]struct { arch: []const u8, hidden: u64, heads: u64, key_len: u64, scalar: ?f32, want: f32 }{
+        .{ .arch = "gemma3", .hidden = 5376, .heads = 32, .key_len = 128, .scalar = null, .want = 168.0 },
+        .{ .arch = "gemma2", .hidden = 4608, .heads = 32, .key_len = 128, .scalar = null, .want = 144.0 },
+        .{ .arch = "gemma3", .hidden = 3840, .heads = 16, .key_len = 256, .scalar = null, .want = 0.0 },
+        .{ .arch = "gemma2", .hidden = 5376, .heads = 32, .key_len = 128, .scalar = null, .want = 0.0 },
+        .{ .arch = "gemma3", .hidden = 4608, .heads = 32, .key_len = 128, .scalar = null, .want = 0.0 },
+        .{ .arch = "gemma3", .hidden = 5376, .heads = 32, .key_len = 128, .scalar = 256.0, .want = 256.0 },
+    };
+    var kbuf: [128]u8 = undefined;
+    for (cases) |c| {
+        var gf: gguf.GgufFile = .{ .a = a, .file = .{} };
+        defer gf.close();
+        try putMeta(&gf, "general.architecture", .{ .string_val = try a.dupe(u8, c.arch) });
+        const ints = [_]struct { []const u8, u64 }{
+            .{ "block_count", 2 },                .{ "embedding_length", c.hidden },  .{ "feed_forward_length", 512 },
+            .{ "attention.head_count", c.heads }, .{ "attention.head_count_kv", 16 }, .{ "attention.key_length", c.key_len },
+            .{ "vocab_size", 1000 },
+        };
+        for (ints) |kv| try putMeta(&gf, ggufKey(&kbuf, c.arch, kv[0]), .{ .u64_val = kv[1] });
+        if (c.scalar) |v| try putMeta(&gf, ggufKey(&kbuf, c.arch, "attention.query_pre_attn_scalar"), .{ .f32_val = v });
+        const cfg = try parse(a, &gf);
+        try std.testing.expectEqual(c.want, cfg.query_pre_attn_scalar);
     }
 }
