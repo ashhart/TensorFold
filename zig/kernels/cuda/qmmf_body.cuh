@@ -3,12 +3,16 @@
     using T = PromptK32Tile;
     static_assert(BK == 32 && MODE == BF16 && !CLUSTER && !FUSE && BN == 128, "unsplit BF16 K32");
 #else
+#ifdef TF_QMMF_ERNIE_BULK
+    using T = CopyTile;
+#else
     using T = Tile<MODE, BM, BN, WM, WN, STAGES>;
+#endif
 #endif
 #ifdef TF_QMMF_STRIDED
     static_assert(BN == 64 || BN == 32 || (MODE == BF16 && BN == 16), "a block reads 64/32/16-col tiles");
 #else
-    static_assert(BN == 64 || BN == 32 || ((MODE == BF16 || MODE == FP4 || MODE == MXFP8) && BN == 128) || (MODE == BF16 && BN == 16), "packed column tiles");
+    static_assert(BN == 64 || BN == 32 || ((MODE == BF16 || MODE == FP4 || MODE == MXFP8 || MODE == FP8G) && BN == 128) || (MODE == BF16 && BN == 16), "packed column tiles");
 #endif
     extern __shared__ __align__(128) unsigned char buf[];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -31,7 +35,11 @@
 #endif
 
 #ifndef TF_QMMF_STRIDED
+#ifdef TF_QMMF_ERNIE_BULK
+    [[maybe_unused]] uint64_t* ready = reinterpret_cast<uint64_t*>(buf + T::READY);
+#else
     [[maybe_unused]] uint64_t* ready = reinterpret_cast<uint64_t*>(buf + STAGES * T::STAGE); // K32 has no barriers
+#endif
 #if __CUDA_ARCH__ >= 1200
     if constexpr (T::BARRIERS > 0) {
         if (tid == 0) {
@@ -69,12 +77,19 @@
                 // the stage's last ldmatrix reads (generic proxy, ordered by the CTA barrier) before the bulk writes
                 asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
                 asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
-                             :: "r"(bar), "r"(T::W) : "memory");
+                             :: "r"(bar), "r"(T::W + T::S) : "memory");
 #pragma unroll
                 for (int t = 0; t < BN / 64; ++t) {
                     const void* src = w + (static_cast<size_t>(n0 / 64 + t) * KG + g) * TILE_BYTES;
                     asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
                                  :: "r"(smem(pw + t * TILE_BYTES)), "l"(src), "r"(TILE_BYTES), "r"(bar) : "memory");
+#ifdef TF_QMMF_ERNIE_BULK
+                    // The same arrival covers both packed 64-column slabs and their fp32 scales.
+                    constexpr int bytes = 64 * sizeof(float);
+                    const void* ss = bs + (static_cast<size_t>(n0 / 64 + t) * KG + g) * bytes;
+                    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+                                 :: "r"(smem(pw + T::W + t * bytes)), "l"(ss), "r"(bytes), "r"(bar) : "memory");
+#endif
                 }
             }
         } else
@@ -160,7 +175,18 @@
                     for (int j = 0; j < T::NT; ++j)
 #pragma unroll
                         for (int e = 0; e < 4; ++e) {
-                            tot[i][j][e] = it == slice_groups ? acc[i][j][e] : tot[i][j][e] + acc[i][j][e];
+                            if constexpr (MODE == FP8G && BN == 128) {
+                                // Six fragments of slice totals follow the ring, one word per thread per plane.
+                                if (i * T::NT + j < 6) {
+                                    volatile float* plane = reinterpret_cast<float*>(buf + STAGES * T::STAGE);
+                                    const int at = ((i * T::NT + j) * 4 + e) * T::THREADS + tid;
+                                    plane[at] = it == slice_groups ? acc[i][j][e] : plane[at] + acc[i][j][e];
+                                } else {
+                                    tot[i][j][e] = it == slice_groups ? acc[i][j][e] : tot[i][j][e] + acc[i][j][e];
+                                }
+                            } else {
+                                tot[i][j][e] = it == slice_groups ? acc[i][j][e] : tot[i][j][e] + acc[i][j][e];
+                            }
                             acc[i][j][e] = 0.0f;
                         }
             }
@@ -187,7 +213,7 @@
         for (int j = 0; j < T::NT; ++j) {
             const int jj = wn * T::NT + j;
             const int col = wn * (BN / WN) + j * 8 + (lane & 3) * 2;
-            if constexpr (MODE == FP4 || MODE == FP8G) {
+            if constexpr (MODE == FP4 || (MODE == FP8G && !(BN == 128 && FUSE))) {
                 const uint2 v = *reinterpret_cast<const uint2*>(ps + col * 4);
                 sq[j][0] = v.x;
                 sq[j][1] = v.y;
@@ -258,8 +284,16 @@
                     for (int j = 0; j < T::NT; ++j) {
                         float s0, s1;
                         if constexpr (MODE == FP8G) {
-                            s0 = __uint_as_float(sq[j][0]);
-                            s1 = __uint_as_float(sq[j][1]);
+                            if constexpr (BN == 128 && FUSE) {
+                                // Read the two fp32 scales here so they need not live across the four K16 products.
+                                const int col = wn * (BN / WN) + j * 8 + (lane & 3) * 2;
+                                const volatile float* scales = reinterpret_cast<const volatile float*>(ps);
+                                s0 = scales[col];
+                                s1 = scales[col + 1];
+                            } else {
+                                s0 = __uint_as_float(sq[j][0]);
+                                s1 = __uint_as_float(sq[j][1]);
+                            }
                         } else if constexpr (MODE == FP4) {
                             s0 = e4m3f(static_cast<uint8_t>(sq[j][0] >> (8 * blk)));
                             s1 = e4m3f(static_cast<uint8_t>(sq[j][1] >> (8 * blk)));
@@ -285,7 +319,16 @@
 #pragma unroll
                 for (int j = 0; j < T::NT; ++j)
 #pragma unroll
-                    for (int e = 0; e < 4; ++e) acc[i][j][e] = tot[i][j][e] + acc[i][j][e];
+                    for (int e = 0; e < 4; ++e) {
+                        if constexpr (MODE == FP8G && BN == 128) {
+                            volatile float* plane = reinterpret_cast<float*>(buf + STAGES * T::STAGE);
+                            const int at = ((i * T::NT + j) * 4 + e) * T::THREADS + tid;
+                            const float sum = i * T::NT + j < 6 ? plane[at] : tot[i][j][e];
+                            acc[i][j][e] = sum + acc[i][j][e];
+                        } else {
+                            acc[i][j][e] = tot[i][j][e] + acc[i][j][e];
+                        }
+                    }
         }
     }
     if constexpr (CLUSTER) {

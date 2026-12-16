@@ -1,8 +1,28 @@
 //! ERNIE 5.5 CUDA launch records: MultiMax, DSA keys/lists, mHC, HCA and the router.
 const registry = @import("registry.zig");
 
+fn bulk(comptime wide: bool, comptime fused: bool) registry.CudaRecord {
+    const off: @import("limits.zig").Usage = .{ .regs = 0, .static = 0 };
+    return .{
+        .launch = .{
+            .name = "ernie5_5 FP8G bulk " ++ (if (wide) "fp32" else "bf16") ++ (if (fused) " fused" else " plain"),
+            .symbol = @import("std").fmt.comptimePrint("_ZN7tf_qmmf10ernie_bulkILb{d}ELb{d}EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", .{ @intFromBool(wide), @intFromBool(fused) }),
+            .image = "qmmf",
+            .threads = 256,
+            .dynamic = if (fused) 99968 else 75392,
+            .opt_in = true,
+            .min_sm = 121,
+        },
+        .usage = .{ off, off, off, off, .{ .regs = if (fused) 250 else 174, .static = 0, .bound = 256 } },
+        .later_pending = true,
+    };
+}
+
 /// nvcc 13.0's usage (nvcc -cubin per SM at the image's flags), the compiler of the release fatbins.
 pub const cuda = [_]registry.CudaRecord{
+    bulk(false, false),
+    bulk(false, true),
+    bulk(true, true),
     .{ .launch = .{ .name = "ernie5_5 hca tf_ernie55_out_gate", .symbol = "tf_ernie55_out_gate", .image = "ernie5_5_hca", .threads = 256 }, .usage = .{ .{ .regs = 31, .static = 0, .bound = 256 }, .{ .regs = 31, .static = 0, .bound = 256 }, .{ .regs = 31, .static = 0, .bound = 256 }, .{ .regs = 31, .static = 0, .bound = 256 }, .{ .regs = 31, .static = 0, .bound = 256 } } },
     .{ .launch = .{ .name = "ernie5_5 hca tf_ernie55_inv_rope", .symbol = "tf_ernie55_inv_rope", .image = "ernie5_5_hca", .threads = 256 }, .usage = .{ .{ .regs = 32, .static = 0, .bound = 256 }, .{ .regs = 34, .static = 0, .bound = 256 }, .{ .regs = 34, .static = 0, .bound = 256 }, .{ .regs = 34, .static = 0, .bound = 256 }, .{ .regs = 34, .static = 0, .bound = 256 } } },
     .{ .launch = .{ .name = "ernie5_5 hca tf_ernie55_inv_rope_heads", .symbol = "tf_ernie55_inv_rope_heads", .image = "ernie5_5_hca", .threads = 256 }, .usage = .{ .{ .regs = 30, .static = 0, .bound = 256 }, .{ .regs = 31, .static = 0, .bound = 256 }, .{ .regs = 31, .static = 0, .bound = 256 }, .{ .regs = 38, .static = 0, .bound = 256 }, .{ .regs = 38, .static = 0, .bound = 256 } } },

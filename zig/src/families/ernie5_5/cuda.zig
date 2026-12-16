@@ -8,6 +8,7 @@ pub const state = @import("state.zig");
 pub const hca_rows = @import("hca_rows.zig");
 pub const hca_local = @import("hca_local.zig");
 pub const weights = @import("weights.zig");
+pub const qmmf_bulk = @import("qmmf_bulk.zig");
 pub const qmmf_bf16 = @import("qmmf_bf16.zig");
 pub const forward = @import("forward.zig");
 pub const model = @import("model.zig");
@@ -40,6 +41,7 @@ test {
     _ = @import("tp.zig");
     _ = @import("follower.zig");
     _ = @import("halves.zig");
+    _ = qmmf_bulk;
     _ = qmmf_bf16;
     _ = @import("forward.zig");
     _ = @import("draft_halves.zig");
