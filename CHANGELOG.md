@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5 CUDA: validate dense FITQ projection and embedding layouts in the dry-run host contract (Refs #7489).
+
 - fix(mlx_tf): refuse vision patch-embed weights whose shape disagrees with the config.
 
 - fix(mlx_tf): tie split-MLA affine codes and scales to the config's rows.
