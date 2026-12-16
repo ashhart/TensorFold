@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2: CUDA FP8 KV pages and image tower scratch and launch plan (#9625).
+
 - tools/draft_parity_native: harden JSON bounds, atomic saves, and server lifecycle (#9680).
 
 - tools/comfyui_runtime: validate build timeouts, log bounds, and source paths (#9679).
