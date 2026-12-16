@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse empty and malformed references in verify and golden (#8909)
+
 - web: refuse a copy name or maker id that ends in a newline (#8908)
 
 - web: refuse a Hive genome whose parts are not objects (#8905)
