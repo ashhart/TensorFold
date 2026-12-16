@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: enable zero-contention idle warm_turns with O(1) deferred yield unwind (#9919)
+
 - hip: probe mapped host memory visibility before admitting kv=host (#9918; refs #7974)
 
 - dsv41(metal): add opt-in Metal 4 NAX CSA2 prompt attention kernel (#9902)
