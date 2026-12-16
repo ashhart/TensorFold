@@ -415,7 +415,7 @@ test "Qwen3.5 prompt tiles predicate padded rows against the actual forward tota
     // Qwen3.5 row kernels return when their block's row reaches P[2] (the forward's total).
     try std.testing.expect(std.mem.indexOf(u8, common, "return P != nullptr && m >= P[2];") != null);
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.x)) return;") != null);
-    try std.testing.expect(try @import("q35_gdn_definitions.zig").has(io, a, "if (past_rows(P, w)) return;")); // gdn_pre
+    try std.testing.expect(try @import("q35_gdn_definitions.zig").has(io, a, "if (past_rows(P, w)) return;"));
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.z)) return;") != null);
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.x / heads)) return;") != null);
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.y)) return;") != null);
