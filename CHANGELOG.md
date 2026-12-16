@@ -30,38 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
 
-- fix(vulkan_tf): refuse Ergo TFQ MoE shards that disagree with config.
-
-
-
-
-
-
-
-
-
-- tools/release/standalone: default zero ZIP Unix mode instead of chmod 000 (#9093)
-
-- tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
-
-- fix(mlx_tf): refuse request bodies cut short of Content-Length.
-
-- App: connectors: learn WhatsApp names only from a user JID with a pushName.
-
-- fix(mlx_tf): refuse Ergo norms and router tensors that overrun buffers.
-
-- App: webhooks: keep an approval valid when a delivery is recorded during its DNS check.
-
-- App: missions: abort the running pass when a mission is marked failed.
-
-- App: imessage: apply the chat allowlist to imessage:read.
-
-- App: handoff: give a non-active target provider its own default account.
-
-- App: clusters: re-check the deployment is ready before using its endpoint.
-
-- release: refuse a smoke-tested archive that lacks a legal file (#9160)
-
 - tools: validate quality_receipt prompt packs and bound needle fitting.
 
 
