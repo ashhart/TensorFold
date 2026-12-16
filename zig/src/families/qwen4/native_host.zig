@@ -112,6 +112,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         }
         pub fn open(a: std.mem.Allocator, io: std.Io, o: Api.Open, p: *cfg.Problem) !Api.Opened {
             if (@import("ssd_sparse_state.zig").liveRefusalStatic()) |why| return p.reject(why);
+            const rest_int8 = try @import("sys").environment.read(bool, "TF_QWEN4_GDN_STATE_INT8", false);
+            if (rest_int8 and !A.Snap.tier_supported) return p.reject("TF_QWEN4_GDN_STATE_INT8=1: this backend cannot read kept states back; unset it or set 0");
             if (!recover()) return error.Qwen4RetainedOwner;
             const h = try a.create(Self);
             h.* = .{ .a = a, .io = io };
@@ -201,6 +203,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.d = try platform.drawer(a, e.c.vocab, try @import("native_admission.zig").verifyRows(e.o), e.o.streams);
             h.drawer_ready = true;
             h.adapter = try A.init(a, e, &h.d);
+            h.adapter.snap_tier = if (rest_int8) .int8 else .exact;
             h.adapter_ready = true;
             h.hooks = .{ .adapter = &h.adapter };
             var vision_offer: ?Api.Vision = null;

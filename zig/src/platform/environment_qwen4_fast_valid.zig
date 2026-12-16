@@ -7,6 +7,8 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_QWEN4_PREFILL_INVARIANT", .raw = "1", .n = 1 },
         .{ .name = "TF_QWEN4_SSD_SPARSE_STATE", .raw = "0", .n = 0 },
         .{ .name = "TF_QWEN4_SSD_SPARSE_STATE", .raw = "1", .n = 1 },
+        .{ .name = "TF_QWEN4_GDN_STATE_INT8", .raw = "0", .n = 0 },
+        .{ .name = "TF_QWEN4_GDN_STATE_INT8", .raw = "1", .n = 1 },
         .{ .name = "TF_QWEN4_FAST_PROJ", .raw = "0", .n = 0 },
         .{ .name = "TF_QWEN4_FAST_PROJ", .raw = "1", .n = 1 },
         .{ .name = "TF_QWEN4_FUSED_ARGMAX", .raw = "0", .n = 0 },

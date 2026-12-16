@@ -170,6 +170,8 @@ test {
     _ = @import("metal_coupled_contract_test.zig");
     _ = @import("arena_test.zig");
     _ = @import("snapshot_test.zig");
+    _ = @import("gdn_state_int8_test.zig");
+    _ = @import("snapshot_tier_test.zig");
     _ = @import("source_test.zig");
     _ = @import("rounding_bound.zig");
     _ = attention_plan;

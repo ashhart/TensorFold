@@ -82,6 +82,12 @@ pub const Layout = struct {
         }
         return bytes;
     }
+    /// Bytes of every GDN recurrent range in one frame; an INT8 resting snapshot keeps them on the host instead.
+    pub fn recurrentBytes(l: Layout) usize {
+        var bytes: usize = 0;
+        for (l.layers[0..l.count]) |layer| bytes += layer.recurrent.bytes;
+        return bytes;
+    }
     pub fn deviceBytes(l: Layout, window: usize) !usize {
         if (window == 0 or window > 128) return error.Qwen4Window;
         // One mutable frame and base/row snapshots. KV storage is shared only inside this stream.
