@@ -65,7 +65,9 @@ export async function catchUpFromSpine(deps: SpineProjectorDeps): Promise<SpineC
   let cursor = from
   let truncated = false
   const events: SpineEvent[] = []
-  for (let page = 0; page < maxPages; page++) {
+  // A baseline pages to the head: a partial cursor would replay the rest of the history as news next time.
+  for (let page = 0; baseline || page < maxPages; page++) {
+    const before = cursor
     let result: ReadSinceResult
     try {
       result = await deps.readSince({ since: cursor, limit: pageLimit })
@@ -77,11 +79,11 @@ export async function catchUpFromSpine(deps: SpineProjectorDeps): Promise<SpineC
     if (result.snapshotRequired) truncated = true
     for (const event of result.events) {
       if (event.sequence > cursor) cursor = event.sequence
-      events.push(event)
+      if (!baseline) events.push(event)
     }
     if (!result.hasMore) break
     // Defensive: a page that advances nothing must not spin.
-    if (result.events.length === 0) break
+    if (result.events.length === 0 || cursor === before) break
   }
 
   if (cursor !== from) {
