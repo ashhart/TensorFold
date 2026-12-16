@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleaned up optional ISA outputs on `vulkan_tf` pipeline creation error paths.
+
 - Validated vision head divisibility during `mlx_tf` model initialization.
 
 - Fixed stale prefix-cache slot invalidation in `vulkan_tf`.
