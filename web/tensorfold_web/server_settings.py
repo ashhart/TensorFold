@@ -18,6 +18,16 @@ from .server_http import (
 OWNER_SETTINGS = ("myelin", "myelin_hive", "myelin_hive_publishers", "myelin_synth_external", "myelin_synth_endpoint")
 
 
+HIVE_ENGINE_SETTINGS = ("engine_url", "remote", "api_key")
+
+
+def _hive_engine_change_blocked(patch: dict[str, Any], s, is_owner: bool) -> bool:
+    if is_owner:
+        return False
+    hive_on = patch["myelin_hive"] if "myelin_hive" in patch else s.myelin_hive
+    return bool(hive_on) and any(k in patch for k in HIVE_ENGINE_SETTINGS)
+
+
 def _engine_flags(native, binary: str) -> dict[str, dict]:
     try:
         return native.serve_flags(binary)
@@ -36,8 +46,8 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
     def put_settings(body: dict[str, Any], request: Request):
         try:
             patch = settings_mod.validate(body)
-            if any(k in patch for k in OWNER_SETTINGS) and not owner_request(
-                    request.client.host if request.client else None, request.headers):
+            is_owner = owner_request(request.client.host if request.client else None, request.headers)
+            if (any(k in patch for k in OWNER_SETTINGS) or _hive_engine_change_blocked(patch, s, is_owner)) and not is_owner:
                 raise HTTPException(403, "Myelin's and its Hive's settings change from this machine only, not through a"
                                          " share link or a proxy")
             if patch.get("extra_args"):
