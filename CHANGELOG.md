@@ -56,31 +56,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - remote control: keep Google-local chats out of the doctor count (#8778)
 
-- fix(mlx_tf): require vision biases to hold the length the encoder reads (#8772)
-
-
-
-
-
-- app: a terminal hyperlink split after its ESC is still stripped (#8766)
-
-- ssh: keep a disconnect made while a host is still connecting (#8765)
-
 - **CUDA keyed_graph (#8071):** Synchronize the active CUDA stream before cuGraphExecDestroy in clear, refresh, and failed first-launch teardown, failing closed when synchronization fails. Thanks to @jayleaton.
 
 - **Inkling 2 Metal EXL3 partial-init leak fix:** Unwinds initialized pipeline prefixes cleanly when `Pipelines.loadSource` fails mid-load, with 24-slot host failure tests.
 
 - **Opt-in aarch64 Linux SME2 CPU projection contract (`TF_CPU_AARCH64_SME2`, refs #7459):** Adds strict capability-admission scaffolding and conflict checks for Ling F32 CPU projections while keeping default execution and portable arithmetic bit-identical.
-
-- fix(mlx_tf): check Nemotron-H embed and small tensors before loading (#8771)
-
-- fix(mlx_tf): check routed expert sources against their slots (#8770)
-
-- settings: commit remote test results onto the newest draft (#8769)
-
-- settings: show Matrix verification only under its account (#8768)
-
-- incidents: delete incidents on the host, not only in the list (#8767)
 
 - app: search finds a boundary match that overlaps a rejected infix (#8760)
 
