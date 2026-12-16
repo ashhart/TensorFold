@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/boxq/ek_campaign: guard decode overlap, typed coverage
+
 - tools/cuda_trace_http: guard empty credentials, timeout
 
 - tools/conformance_lifecycle: guard HTTPS stream cuts, census
