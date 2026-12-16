@@ -408,7 +408,8 @@ pub fn sigmoidTopkRouterRef(
     var probs: [kergo.MAX_ROUTER_EXPERTS]f32 = undefined;
     var sel: [kergo.MAX_ROUTER_EXPERTS]f32 = undefined;
     for (0..n_exp) |e| {
-        const p: f32 = 1.0 / (1.0 + @exp(-logits[e]));
+        const em = @exp(-logits[e]); // inf below about -88.72, where exp(x) / (1 + exp(x)) keeps the representable tail
+        const p: f32 = if (std.math.isInf(em)) @exp(logits[e]) / (1.0 + @exp(logits[e])) else 1.0 / (1.0 + em);
         probs[e] = p;
         sel[e] = p + router_bias[e];
     }
@@ -481,4 +482,18 @@ pub fn expertRmsNormCombineRef(
 // ============================================================================
 test {
     _ = @import("ergo_math_test.zig");
+}
+
+test "router reference keeps representable negative-tail probability" {
+    var ids: [1]u32 = undefined;
+    var weights: [1]f32 = undefined;
+    for ([_]f32{ -88.5, -89, -90, -95 }) |logit| {
+        sigmoidTopkRouterRef(&.{logit}, &.{0}, 1.0, &ids, &weights);
+        const p = @exp(@as(f64, logit)) / (1.0 + @exp(@as(f64, logit)));
+        try std.testing.expectEqual(@as(u32, 0), ids[0]);
+        try std.testing.expect(std.math.isFinite(weights[0]) and weights[0] > 0);
+        try std.testing.expectApproxEqRel(p / (p + 1e-20), @as(f64, weights[0]), 0.01);
+    }
+    sigmoidTopkRouterRef(&.{0}, &.{0}, 1.0, &ids, &weights);
+    try std.testing.expectEqual(@as(f32, 1), weights[0]);
 }
