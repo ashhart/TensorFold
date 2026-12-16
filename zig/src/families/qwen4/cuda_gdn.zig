@@ -59,6 +59,31 @@ pub fn saveConvMode(backend: anytype, p: Params, dest: anytype, projection: anyt
         if (at < 3) try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, prior.buffer, prior.offset + at * width, width) else try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, projection.buffer, projection.offset + (at - 3) * input_stride, width);
     };
 }
+/// Multi-row conv tail save via fn_copy_cols; rows <= 2 keep saveConv.
+pub fn saveConvCols(comptime C: type, copy_cols: ?C.Function, backend: anytype, p: Params, dest: anytype, projection: anytype, prior: anytype) !void {
+    const f = copy_cols orelse return saveConv(backend, p, dest, projection, prior);
+    if (p.rows <= 2) return saveConv(backend, p, dest, projection, prior);
+    const z = try sizes(p);
+    const width = z.conv_state / 3;
+    const input_stride = z.projection / p.rows;
+    const stride = if (p.row_stride == 0) z.conv_state else p.row_stride;
+    if (dest.len < try extent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
+    for (0..3) |tap| {
+        const prior_rows = 2 - tap;
+        for (0..prior_rows) |r| {
+            const at = r + tap + 1;
+            try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, prior.buffer, prior.offset + at * width, width);
+        }
+        const count = p.rows - prior_rows;
+        var a: C.Args = .{};
+        a.add(try projection.buffer.at(projection.offset));
+        a.add(@as(c_longlong, @intCast(input_stride / 2)));
+        a.add(try dest.buffer.at(dest.offset + prior_rows * stride + tap * width));
+        a.add(@as(c_longlong, @intCast(stride / 2)));
+        a.add(@as(c_int, @intCast(width / 2)));
+        try C.launch.launch(f, .{ .grid = .{ .x = @as(u32, @intCast((width / 2 + 255) / 256)), .y = @as(u32, @intCast(count)) }, .block = .{ .x = @as(u32, 256) } }, backend.stream, &a);
+    }
+}
 fn overlaps(a: wo.Range, b: wo.Range) bool {
     if (a.len == 0 or b.len == 0) return false;
     return if (a.address <= b.address) b.address - a.address < a.len else a.address - b.address < b.len;
