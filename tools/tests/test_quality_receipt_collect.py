@@ -161,6 +161,41 @@ class Collect(unittest.TestCase):
             qr_collect.collect(server, pack(), SHA, "optin", PROVENANCE, PATHS, 8)
         self.assertEqual(seen, [])
 
+    def test_need_and_malformed_server_replies_raise_quality_error(self):
+        for obj, keys in (([], ("choices", 0)), ([1], (-1,)), ([1], (False,))):
+            with self.subTest(obj=obj, keys=keys), self.assertRaises(QualityError):
+                qr_collect.need(obj, *keys)
+        server = qr_collect.Server("http://127.0.0.1:1")
+        with mock.patch.object(qr_collect.http.client, "HTTPConnection") as conn_cls:
+            conn = conn_cls.return_value
+            conn.getresponse.side_effect = qr_collect.http.client.IncompleteRead(b"")
+            with self.subTest(case="http_exception"), self.assertRaises(QualityError):
+                server.call("/v1/models")
+            reply = mock.Mock(status=200)
+            reply.read.return_value = b"{bad-json"
+            conn.getresponse.side_effect = None
+            conn.getresponse.return_value = reply
+            with self.subTest(case="bad_json"), self.assertRaises(QualityError):
+                server.call("/v1/models")
+        bad_gen = [
+            {"tensorfold": {"token_ids": None}, "choices": [{"text": "a", "logprobs": {"tokens": ["a"], "token_logprobs": [-0.1], "top_logprobs": [{"a": -0.1}]}}]},
+            {"tensorfold": {"token_ids": [1]}, "choices": [{"text": "a", "logprobs": {"tokens": ["a"], "token_logprobs": [True], "top_logprobs": [{"a": -0.1}]}}]},
+            {"tensorfold": {"token_ids": [1]}, "choices": [{"text": "a", "logprobs": {"tokens": ["a"], "token_logprobs": [float("nan")], "top_logprobs": [{"a": -0.1}]}}]},
+        ]
+        for payload in bad_gen:
+            with self.subTest(payload=payload), mock.patch.object(server, "call", return_value=payload):
+                with self.assertRaises(QualityError):
+                    server.generate([1], 1, 1)
+        bad_score = [
+            {"choices": [{"prompt_logprobs": None}]},
+            {"choices": [{"prompt_logprobs": [{"1": {"logprob": True, "rank": 1}}]}]},
+            {"choices": [{"prompt_logprobs": [{"bad": {"logprob": -0.1, "rank": 1}, "1": {"logprob": -0.1, "rank": 2}}]}]},
+        ]
+        for payload in bad_score:
+            with self.subTest(score=payload), mock.patch.object(server, "call", return_value=payload):
+                with self.assertRaises(QualityError):
+                    server.score([1], 0, 1)
+
 
 
 class _InterruptOnClose:
