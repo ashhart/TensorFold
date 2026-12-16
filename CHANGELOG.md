@@ -46,8 +46,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: let the self-hosted Hive registry accept publishes and votes (#8904)
 
-- web: accept only ASCII letters as a currency code (#8903)
-
 - app: keep Mattermost verification tied to source credentials (#8918)
 
 - app: preserve successful library purges across failed refreshes (#8917)
