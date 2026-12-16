@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- google-workspace: ignore inherited keys when naming OAuth errors (#9168)
+
 - loop-blockers: do not treat 'Unexpected token' as a missing secret (#9167)
 
 - document-connector: cut search excerpts from the normalized text (#9166)
