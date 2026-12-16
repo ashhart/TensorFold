@@ -32,7 +32,15 @@ pub const Geometry = struct {
         return std.math.add(usize, try std.math.mul(usize, g.top, g.ratio), g.ratio);
     }
 };
-pub const Call = struct { rows: usize, start: usize, capacity: usize, eps: f32, gate: bool = true };
+pub const Call = struct {
+    rows: usize,
+    start: usize,
+    capacity: usize,
+    eps: f32,
+    gate: bool = true,
+    phase_scratch: bool = false,
+    retain_scratch: bool = false,
+};
 const shared: u32 = (16 + 32) * (256 + 8) * 2 + 16 * (32 + 8) * 2;
 pub const Sizes = struct { bytes: [23]usize, score_stride: usize, chunks: usize, sparse: bool };
 fn mul(values: []const usize) !usize {
@@ -110,9 +118,16 @@ pub fn Kernels(comptime cuda: type) type {
         pub fn encode(k: *const Self, s: cuda.Stream, g: Geometry, p: Call, views: [23]View) !void {
             if (s.d != k.attention.d) return error.Qwen4AttentionContext;
             const z = try sizes(g, p);
+            const scratch = @import("cuda_scratch.zig");
+            const planned = try scratch.layout(z, p);
             var pointers: [23]u64 = undefined;
             var ranges: [23]wo.Range = undefined;
             for (views, z.bytes, 0..) |v, need, i| {
+                if (p.phase_scratch and !scratch.active(i, z, p)) {
+                    pointers[i] = 0;
+                    ranges[i] = .{ .address = 0, .len = 0 };
+                    continue;
+                }
                 if (v.buffer.d != s.d) return error.Qwen4AttentionContext;
                 if (v.offset > v.buffer.len or v.len > v.buffer.len - v.offset or v.len < need) return error.Qwen4AttentionBuffer;
                 const ptr = try std.math.add(usize, @intCast(v.buffer.ptr), v.offset);
@@ -123,6 +138,12 @@ pub fn Kernels(comptime cuda: type) type {
                 pointers[i] = ptr;
             }
             for (7..23) |i| for (0..i) |j| {
+                if (p.phase_scratch) {
+                    if (!scratch.active(i, z, p) or !scratch.active(j, z, p)) continue;
+                    if (scratch.slot(i)) |a_slot| if (scratch.slot(j)) |b_slot| {
+                        if (!planned.requests[a_slot].intersects(planned.requests[b_slot])) continue;
+                    };
+                }
                 const x = ranges[i];
                 const y = ranges[j];
                 if (if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len) return error.Qwen4AttentionAlias;

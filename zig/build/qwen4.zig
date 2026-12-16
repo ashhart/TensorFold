@@ -38,6 +38,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
     const family = module(b, b.graph.host, .ReleaseSafe, core);
     const m = family;
+    b.step("test-qwen4-scratch-host", "CUDA scratch lifetimes, alias controls and TFQ reservation savings")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 scratch lifetime:"} })).step);
     const tfp6_schedule = module(b, b.graph.host, .ReleaseSafe, core);
     tfp6_schedule.root_source_file = b.path("zig/qwen4_tfp6_schedule_host.zig");
     const schedule_run = b.addRunArtifact(b.addTest(.{ .root_module = tfp6_schedule, .filters = &.{"Qwen4 TFP6 scheduling:"} }));

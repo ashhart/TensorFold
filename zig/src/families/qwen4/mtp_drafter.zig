@@ -102,11 +102,11 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             d.a.free(l.pend.follow);
             l.state.deinitDrained();
         }
-        /// One head pass of `rows` rows and a readout row, the engine's own rule for a layer's temporaries.
+        /// Keep the MTP preparation prefix and host expert path on their existing conservative reservation.
         fn scratchBytes(d: *Self, rows: usize, why: *cfg.Problem) !usize {
             const g = try admission.check(&d.e.c, G.kind, why);
             const shape: admission.ScratchShape = .{ .rows = rows, .call_rows = rows, .logit_rows = 1, .streams = 1, .capacity = d.e.o.capacity };
-            const bytes = try admission.scratchBytes(&d.e.c, g, G.kind, shape);
+            const bytes = try admission.conservativeScratchBytes(&d.e.c, g, G.kind, shape);
             if (!@hasDecl(B, "scratchAlignment")) return bytes;
             const pad = try std.math.mul(usize, (try d.e.backend.scratchAlignment()) - 16, 128 + 1); // as Vulkan's plan
             return std.math.add(usize, bytes, pad);

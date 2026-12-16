@@ -210,10 +210,17 @@ test "Qwen4 CUDA wide prefill: ModelOpt NVFP4 candidate gating and 32 GiB admiss
     qwen4MoeConfig(&c);
     const exp_bytes = try cuda_sf.deviceBytes(.nvfp4, &c, 2048, 1024);
     const weights = exp_bytes + (5500 << 20);
-    const plan_16 = try admission.Plan.make(&c, .cuda, weights, .{
+    const baseline = try admission.Plan.make(&c, .cuda, weights, .{
         .capacity = 36864,
         .window = admission.serving_window,
         .prefill_window = 0,
+        .streams = 4,
+        .budget = std.math.maxInt(u64),
+    }, &p);
+    const plan_128 = try admission.Plan.make(&c, .cuda, weights, .{
+        .capacity = 36864,
+        .window = admission.serving_window,
+        .prefill_window = 128,
         .streams = 4,
         .budget = std.math.maxInt(u64),
     }, &p);
@@ -224,7 +231,8 @@ test "Qwen4 CUDA wide prefill: ModelOpt NVFP4 candidate gating and 32 GiB admiss
         .streams = 4,
         .budget = std.math.maxInt(u64),
     }, &p);
-    try t.expect(plan_256.device > plan_16.device);
+    try t.expect(plan_128.device > baseline.device);
+    try t.expect(plan_256.device > plan_128.device);
 
     const Cases = struct {
         fn pick(cfg_ptr: *const cfg.Config, w: u64, budget: u64, prob: *cfg.Problem) !struct { pw: usize, rows: usize } {
@@ -244,14 +252,20 @@ test "Qwen4 CUDA wide prefill: ModelOpt NVFP4 candidate gating and 32 GiB admiss
             return error.Qwen4PathDoesNotFit;
         }
     };
-    // 1 GiB headroom above the 16-row baseline picks 512; 4 GiB picks 2048.
-    try t.expectEqual(@as(usize, 512), (try Cases.pick(&c, weights, plan_16.device + (1 << 30), &p)).pw);
-    try t.expectEqual(@as(usize, 2048), (try Cases.pick(&c, weights, plan_16.device + (@as(u64, 4) << 30), &p)).pw);
-    // A tight budget below 256 steps down to 128; exact 16-row budget falls back to 0 without dropping 4 streams.
+    // Phase-aware scratch admits 1024 rows with 1 GiB above the four-stream baseline; 4 GiB admits 2048.
+    const headroom = try Cases.pick(&c, weights, baseline.device + (1 << 30), &p);
+    try t.expectEqual(@as(usize, 1024), headroom.pw);
+    try t.expectEqual(@as(usize, 1024), headroom.rows);
+    try t.expectEqual(@as(usize, 2048), (try Cases.pick(&c, weights, baseline.device + (@as(u64, 4) << 30), &p)).pw);
+    // One byte below each larger threshold steps down without reducing the four serving streams.
     try t.expectEqual(@as(usize, 128), (try Cases.pick(&c, weights, plan_256.device - 1, &p)).pw);
-    const floor = try Cases.pick(&c, weights, plan_16.device, &p);
-    try t.expectEqual(@as(usize, 0), floor.pw);
+    try t.expectEqual(@as(usize, 128), (try Cases.pick(&c, weights, plan_128.device, &p)).pw);
+    try t.expectEqual(@as(usize, 64), (try Cases.pick(&c, weights, plan_128.device - 1, &p)).pw);
+    const floor = try Cases.pick(&c, weights, baseline.device, &p);
+    try t.expectEqual(@as(usize, 64), floor.pw);
     try t.expectEqual(@as(usize, 64), floor.rows);
+    // All smaller windows need the same 64-row verification batch, so one byte below its floor refuses.
+    try t.expectError(error.Qwen4PathDoesNotFit, Cases.pick(&c, weights, baseline.device - 1, &p));
 }
 
 test "Qwen4 CUDA wide prefill: GDN last_only uses stride 0 and matches final conv tail byte-for-byte" {
