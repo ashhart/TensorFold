@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: stream whole UTF-8 characters from
+
+- vulkan_tf: report failures inside a started stream as SSE,
+
 - vulkan_tf: name Inkling 2 tool results after the nearest
 
 - mlx_tf: JSON-escape the model name in /health and /v1/models
