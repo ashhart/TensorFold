@@ -88,6 +88,9 @@ pub const DFlashConfig = struct {
         if (cfg.window_size == 0) return error.InvalidConfig;
         // A block is the pending token and `block_size - 1` masks: a zero block underflows that count.
         if (cfg.block_size == 0) return error.InvalidConfig;
+        // Norms divide by sqrt(mean + eps) and RoPE takes fractional powers of theta: both must be finite and positive.
+        if (!(std.math.isFinite(cfg.rms_eps) and cfg.rms_eps > 0.0)) return error.InvalidConfig;
+        if (!(std.math.isFinite(cfg.rope_theta) and cfg.rope_theta > 0.0)) return error.InvalidConfig;
         return cfg;
     }
 };
@@ -198,4 +201,35 @@ test "drafter config refuses a zero ring window or block size before the drafter
     const usual = try DFlashConfig.load(a, dir);
     try std.testing.expectEqual((DFlashConfig{}).window_size, usual.window_size);
     try std.testing.expectEqual(@as(u32, 16), usual.block_size);
+}
+
+test "drafter config refuses normalization and rotary parameters that are not finite and positive" {
+    const t = std.testing;
+    const a = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const bad = [_][]const u8{
+        "{\"rms_norm_eps\":0}",
+        "{\"rms_norm_eps\":-1}",
+        "{\"rms_norm_eps\":1e100}",
+        "{\"rope_theta\":0}",
+        "{\"rope_theta\":-1}",
+        "{\"rope_parameters\":{\"rope_theta\":-1}}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try t.expectError(error.InvalidConfig, DFlashConfig.load(a, dir));
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{}" });
+    const defaults = try DFlashConfig.load(a, dir);
+    try t.expectEqual((DFlashConfig{}).rms_eps, defaults.rms_eps);
+    try t.expectEqual((DFlashConfig{}).rope_theta, defaults.rope_theta);
+    const good = "{\"rms_norm_eps\":0.0001,\"rope_parameters\":{\"rope_theta\":10000}}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = good });
+    const cfg = try DFlashConfig.load(a, dir);
+    try t.expectEqual(@as(f32, 0.0001), cfg.rms_eps);
+    try t.expectEqual(@as(f64, 10000.0), cfg.rope_theta);
 }
