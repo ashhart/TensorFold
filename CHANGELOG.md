@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- threads: re-check the project after the folder check on create (#9219)
+
 - skills: treat _ and a $ prefix as the same name in suggestions (#9201)
 
 - Rebuild a cached computer helper without owner execute permission (#9200)
