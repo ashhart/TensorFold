@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import platform
+import re
 import secrets
 import threading
 import unicodedata
@@ -137,7 +138,8 @@ def validate(patch: dict) -> dict:
                 raise ValueError("energy_price must be a price per kWh above 0 and at most 10, or null")
             out[key] = None if value is None else float(value)
         elif key == "currency":
-            if not isinstance(value, str) or len(value.strip()) != 3 or not value.strip().isalpha():
+            # ASCII letters only: isalpha() takes "ÄÖÜ" too, a code the page cannot format a price in
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z]{3}", value.strip()):
                 raise ValueError("currency must be a three-letter code, such as EUR or USD")
             out[key] = value.strip().upper()
         elif key == "theme":
