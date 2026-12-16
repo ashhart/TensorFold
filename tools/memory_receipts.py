@@ -46,6 +46,8 @@ def native_receipts(text, rank, pid=None):
             row = json.loads(line[len("TF_MEMORY "):])
             if type(row["schema"]) is not int or row["schema"] != 1 or type(row["rank"]) is not int or row["rank"] != rank or row["phase"] not in phases:
                 raise ValueError("schema, rank or phase")
+            if type(row["pid"]) is not int or row["pid"] <= 0:
+                raise ValueError("invalid process")
             if pid is not None and row["pid"] != pid:
                 raise ValueError("unexpected process")
             if row["phase"] == "reset" and not row["reset"]:
@@ -75,7 +77,9 @@ def native_receipts(text, rank, pid=None):
 def capture(command, rank, context_tokens, output, interval):
     if sys.platform != "linux":
         raise ValueError("capture currently requires Linux wait4/procfs; other platforms unsupported")
-    if not command or (not math.isfinite(interval) or interval <= 0) or context_tokens <= 0 or rank < 0:
+    if (not command or type(rank) is not int or rank < 0 or type(context_tokens) is not int
+            or context_tokens <= 0 or type(interval) not in (int, float)
+            or not math.isfinite(interval) or interval <= 0):
         raise ValueError("command, positive interval and context required")
     output.mkdir(parents=True, exist_ok=False)
     env = dict(os.environ, TF_CUDA_MEMORY_RECEIPTS="1", TF_TP_RANK=str(rank))
@@ -88,9 +92,9 @@ def capture(command, rank, context_tokens, output, interval):
                 samples.append(proc_sample(child.pid))
                 stop.wait(interval)
         thread = threading.Thread(target=sample)
-        thread.start()
         previous = {}
         forwarding = True
+        reaped = False
         def forward(signum, _frame):
             if not forwarding:
                 return
@@ -98,18 +102,28 @@ def capture(command, rank, context_tokens, output, interval):
                 os.kill(child.pid, signum)
             except ProcessLookupError:
                 pass
-        for signum in [signal.SIGTERM, signal.SIGINT]:
-            previous[signum] = signal.signal(signum, forward)
         try:
+            for signum in [signal.SIGTERM, signal.SIGINT]:
+                previous[signum] = signal.signal(signum, forward)
+            thread.start()
             os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
             stop.set()
             thread.join()
             forwarding = False
             _, status, usage = os.wait4(child.pid, 0)
+            reaped = True
             child.returncode = os.waitstatus_to_exitcode(status)
         finally:
+            forwarding = False
             stop.set()
-            thread.join()
+            if thread.is_alive():
+                thread.join()
+            if not reaped:
+                try:
+                    child.kill()
+                except ProcessLookupError:
+                    pass
+                child.wait()
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
     ended = time.monotonic_ns()
