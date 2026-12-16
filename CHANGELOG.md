@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- bot VMs: check that a bot may start before rebuilding its VM (#9173)
+
 - artifacts: redact into the record's current slot after the file read (#9171)
 
 - rooms: link RE: #<id> replies for every verb (#9169)
