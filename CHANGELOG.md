@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the room prompt (#8803)
+
 - mlx_tf: safetensors maps nothing on Windows, so its tests link there (#8865)
 
 - fix(vulkan_tf): read procfs and sysfs files to EOF in readFileAlloc (#8863)
