@@ -168,10 +168,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             if (lane.filled == s.prompt_len) return true;
             const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("native_admission.zig").prefillWindow(l.e.o)) else @import("native_admission.zig").prefillWindow(l.e.o);
             var end = @min(s.prompt_len, lane.filled + step_win);
-            // Prefix-cache hints must not split a Clef decision recurrence tile.
-            const clef = @import("metal_clef.zig");
-            const tiled = (comptime clef.tiled and @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) and s.readout != null and l.e.o.prefill_window == clef.tile_rows;
-            if (!tiled) for (s.chunks) |cut| if (cut > lane.filled) {
+            for (s.chunks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);
                 break;
             };
@@ -182,13 +179,17 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             if (s.readout) |spec| {
                 const j = l.joint orelse return error.ReadoutsUnsupported;
                 if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt(), lane.slot.?.state.vision, &lane.borrowed_rows);
+                // The complete record drives its own recurrence tiles independently of prefix-cache cuts.
+                const clef = @import("metal_clef.zig");
+                if (comptime clef.tiled and @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) {
+                    if (l.e.o.prefill_window == clef.tile_rows and lane.borrowed_rows == null) {
+                        try @import("metal_clef_record.zig").forward(l.e, &lane.slot.?.state, s, j, lane.decision.?);
+                        lane.filled = s.prompt_len;
+                        s.fill_at.store(@intCast(lane.filled), .release);
+                        return true;
+                    }
+                }
             }
-            if (comptime @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) if (tiled and lane.borrowed_rows == null) {
-                try @import("metal_clef_record.zig").forward(l.e, &lane.slot.?.state, s, l.joint.?, lane.decision.?);
-                lane.filled = s.prompt_len;
-                s.fill_at.store(@intCast(lane.filled), .release);
-                return true;
-            };
             const count = end - lane.filled;
             var decision_rows: ?E.Tensor = null;
             if (lane.borrowed_rows) |rows| {
