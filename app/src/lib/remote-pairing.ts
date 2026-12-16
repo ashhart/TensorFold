@@ -142,7 +142,8 @@ function takePairCredentialFromUrl(): string | null {
     const credential = fromSearch || (fromHash ? decodeURIComponent(fromHash) : null)
     if (!credential) return null
     url.searchParams.delete('pair')
-    url.hash = url.hash.replace(/(?:^|[#&])pair=[^&]*/g, '').replace(/^#&/, '#').replace(/^#$/, '')
+    // Rebuild the fragment from its other parameters, so "#pair=…&pin=…" leaves "#pin=…" rather than "#&pin=…".
+    url.hash = url.hash.replace(/^#/, '').split('&').filter((part) => part && !part.startsWith('pair=')).join('&')
     window.history.replaceState(null, '', url.toString())
     return credential
   } catch {
