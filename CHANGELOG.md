@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed MLX engine speculative draft backoff clamp and saturating subtraction.
+
 - Fixed Vulkan engine pack cache writer to serialize structs without unaligned casts.
 
 - Fixed Vulkan engine SPIR-V validator to require two-word OpLabel instructions.
