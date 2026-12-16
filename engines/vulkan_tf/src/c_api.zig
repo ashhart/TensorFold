@@ -349,14 +349,17 @@ pub export fn vktf_encode_image(
 }
 pub export fn vktf_generate(
     eng: ?*VkTfEngine,
-    prompt_ptr: [*]const u8,
+    prompt_ptr: ?[*]const u8,
     prompt_len: usize,
     opts_ptr: ?*const VkTfGenOptions,
     cb: VkTfTokenCb,
     user_data: ?*anyopaque,
     out_stats: ?*VkTfStats,
 ) callconv(.c) i32 {
-    return @import("c_api_generate.zig").vktf_generate(eng, prompt_ptr, prompt_len, opts_ptr, cb, user_data, out_stats);
+    if (eng == null) return -1;
+    // The header declares a plain char pointer: NULL with a length refuses as vktf_generate_with_images does.
+    if (prompt_len > 0 and prompt_ptr == null) return -5;
+    return @import("c_api_generate.zig").vktf_generate(eng, prompt_ptr orelse "".ptr, prompt_len, opts_ptr, cb, user_data, out_stats);
 }
 pub export fn vktf_generate_with_images(
     eng: ?*VkTfEngine,
@@ -456,6 +459,13 @@ test "c abi struct layout and null safety" {
     vktf_set_draft_depth(null, 5);
     var dummy_out: [1]f32 = .{0.0};
     try std.testing.expectEqual(@as(i32, -1), vktf_encode_image(null, "img.png", &dummy_out, 1, null, null));
+}
+test "c api: vktf_generate refuses a NULL prompt with a length before touching the engine" {
+    var fake: VkTfEngine = undefined;
+    const Generate = *const fn (?*VkTfEngine, ?[*]const u8, usize, ?*const VkTfGenOptions, VkTfTokenCb, ?*anyopaque, ?*VkTfStats) callconv(.c) i32;
+    const generate: Generate = @ptrCast(&vktf_generate);
+    try std.testing.expectEqual(@as(i32, -5), generate(&fake, null, 4, null, null, null, null));
+    try std.testing.expectEqual(@as(i32, -1), generate(null, null, 4, null, null, null, null));
 }
 test "dspark mtp.safetensors path resolution and gguf detection" {
     const a = std.testing.allocator;
