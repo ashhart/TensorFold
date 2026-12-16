@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: NVFP4 W4A16 gate/up prefill contract for Qwen3.8-27B (slice 1) (Refs #7431) (#8946)
+
 - feat(core): add bounded indexed suffix copy drafting (Fixes #8045) (#8798)
 
 - mlx_tf: validate dense TFQ per-rowblock metas before sizing their tables (#9077)
