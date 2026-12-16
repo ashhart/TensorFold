@@ -215,3 +215,82 @@ pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: 
     e.setBuffer(slots.buf, slots.off, 8);
     e.dispatchGroups(mtl.Size.of((c.keys + chunk - 1) / chunk, c.rows, 1), mtl.Size.of(dec_threads, 1, 1));
 }
+
+fn e8m0Model(c: u8) f32 {
+    if (c == 255) return @bitCast(@as(u32, 0x7FC00000));
+    if (c == 0) return @bitCast(@as(u32, 0x00400000));
+    return @bitCast(@as(u32, c) << 23);
+}
+
+fn scalarGroupModel(q_codes: [32]u8, k_codes: [32]u8, qsb: u8) f32 {
+    const lut = [16]f32{ 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0 };
+    const qs = e8m0Model(qsb);
+    var acc: f32 = 0.0;
+    for (q_codes, k_codes) |qc, kc| {
+        const qv: f32 = lut[qc & 0xF] * qs;
+        acc += qv * lut[kc & 0xF];
+    }
+    return acc;
+}
+
+fn mmaGroupModel(q_codes: [32]u8, k_codes: [32]u8, qsb: u8, guard_extreme: bool) f32 {
+    if (guard_extreme and (qsb < 3 or qsb > 243)) return scalarGroupModel(q_codes, k_codes, qsb);
+    const lut = [16]f32{ 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0 };
+    var acc: f32 = 0.0;
+    for (q_codes, k_codes) |qc, kc| acc += lut[qc & 0xF] * lut[kc & 0xF];
+    return acc * e8m0Model(qsb);
+}
+
+fn half32(a: u8, b: u8) [32]u8 {
+    var out: [32]u8 = @splat(a);
+    @memset(out[16..32], b);
+    return out;
+}
+
+fn alt32(a: u8, b: u8) [32]u8 {
+    var out: [32]u8 = undefined;
+    for (&out, 0..) |*v, i| v.* = if ((i & 1) == 0) a else b;
+    return out;
+}
+
+test "dsv41 ix MMA scale guard matches scalar decode across all 256 e8m0 bytes" {
+    const t = std.testing;
+    // Overflow-then-cancel case: q=+4, qsb=249 (2^122), k=16x(+4) then 16x(-4).
+    const cx_q: [32]u8 = @splat(6);
+    const cx_k = half32(6, 14);
+    const sc_cx = scalarGroupModel(cx_q, cx_k, 249);
+    const old_mma = mmaGroupModel(cx_q, cx_k, 249, false);
+    const new_mma = mmaGroupModel(cx_q, cx_k, 249, true);
+    try t.expectEqual(@as(u32, 0x7f800000), @as(u32, @bitCast(sc_cx)));
+    try t.expectEqual(@as(u32, 0x00000000), @as(u32, @bitCast(old_mma)));
+    try t.expectEqual(@as(u32, @bitCast(sc_cx)), @as(u32, @bitCast(new_mma)));
+
+    // Exhaustive 0..255 e8m0 sweep over adversarial cancellation, overflow, subnormal, -0, and zero patterns.
+    const patterns = [_]struct { q: [32]u8, k: [32]u8 }{
+        .{ .q = cx_q, .k = cx_k },
+        .{ .q = @splat(7), .k = half32(7, 15) },
+        .{ .q = @splat(7), .k = @splat(7) },
+        .{ .q = @splat(7), .k = @splat(0) },
+        .{ .q = @splat(8), .k = @splat(0) },
+        .{ .q = @splat(1), .k = @splat(1) },
+        .{ .q = alt32(1, 9), .k = @splat(1) },
+    };
+    for (0..256) |qsb_usize| {
+        const qsb: u8 = @intCast(qsb_usize);
+        for (patterns) |pat| {
+            const sc = scalarGroupModel(pat.q, pat.k, qsb);
+            const mm = mmaGroupModel(pat.q, pat.k, qsb, true);
+            if (std.math.isNan(sc)) {
+                try t.expect(std.math.isNan(mm));
+            } else {
+                try t.expectEqual(@as(u32, @bitCast(sc)), @as(u32, @bitCast(mm)));
+            }
+        }
+    }
+    try t.expectEqual(@as(u32, 1), topkParts(16383, 1 << 20));
+    try t.expectEqual(@as(u32, 4), topkParts(16384, 8192));
+    try t.expectEqual(@as(u32, 64), topkParts(max_keys, max_keys / 2));
+    try t.expectEqual(@as(u32, 1024), decChunkOf(1, max_keys));
+    try t.expectError(error.BadIxRows, check(.{ .rows = 0, .keys = 16 }));
+    try t.expectError(error.BadIxKeys, check(.{ .rows = 1, .keys = 0 }));
+}

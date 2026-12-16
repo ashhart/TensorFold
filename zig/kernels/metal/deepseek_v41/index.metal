@@ -51,11 +51,21 @@ static inline float tf_ix_relu(const float x) {
 constant constexpr half tf_ix_lut[16] = {0.0h, 0.5h, 1.0h, 1.5h, 2.0h, 3.0h, 4.0h, 6.0h,
                                          -0.0h, -0.5h, -1.0h, -1.5h, -2.0h, -3.0h, -4.0h, -6.0h};
 
+// Exact scalar group dot when an extreme query e8m0 scale (<3 or >243) can underflow, overflow, or be NaN.
+static inline float tf_ix_ext_group(const device uchar* qp, const device uchar* kp, const float qsg) {
+  float acc = 0.0f;
+  _Pragma("clang loop unroll(disable)") for (uint i = 0u; i < 32u; ++i) {
+    const float qv = tf_ix_flut[(qp[i >> 1] >> (4u * (i & 1u))) & 0xFu] * qsg;
+    acc += qv * tf_ix_flut[(kp[i >> 1] >> (4u * (i & 1u))) & 0xFu];
+  }
+  return acc;
+}
+
 // Scores KT blocks of 8 keys over 8 query rows on straight-line fp16 MMA with fp32 sums.
 template <uint KT>
 static inline void tf_ix_tile(
-    const device uchar* qrow, const device uchar* QS, const device bfloat* W, const device uchar* IK,
-    constant TfDsv41IxArgs& a, uint row, uint fm, uint fn, uint key0, thread float (*sacc)[2]) {
+    const device uchar* Q, const device uchar* qrow, const device uchar* QS, const device bfloat* W,
+    const device uchar* IK, constant TfDsv41IxArgs& a, uint row, uint fm, uint fn, uint key0, thread float (*sacc)[2]) {
   simdgroup_matrix<half, 8, 8> bq[KT][16];
   float sk[KT][2][4];
   UNR for (uint kf = 0; kf < KT; ++kf) {
@@ -84,7 +94,12 @@ static inline void tf_ix_tile(
       aq[ks].thread_elements()[1] = tf_ix_lut[b >> 4];
     }
     float qs[4];
-    UNR for (uint g = 0; g < 4u; ++g) qs[g] = tf_ix_e8m0(QS[size_t(row) * QSROW + h * 4u + g]);
+    uint ext = 0u;
+    UNR for (uint g = 0; g < 4u; ++g) {
+      const uint qsb = QS[size_t(row) * QSROW + h * 4u + g];
+      qs[g] = tf_ix_e8m0(qsb);
+      if (qsb < 3u || qsb > 243u) ext |= 1u << g;
+    }
     // the row's weights times the softmax scale once, in fp32 (model.py:556), before any head meets a score
     const float wv = float(W[size_t(row) * a.w_stride + h]) * a.w_scale;
     simdgroup_matrix<float, 8, 8> acc[KT][4];
@@ -95,19 +110,44 @@ static inline void tf_ix_tile(
         UNR for (uint g = 0; g < 4u; ++g) {
           simdgroup_multiply_accumulate(acc[kf][g], aq[4u * g + kk], bq[kf][4u * g + kk], acc[kf][g]);
         }
-    UNR for (uint kf = 0; kf < KT; ++kf)
-      UNR for (uint e = 0; e < 2u; ++e) {
-        float p[4];
-        UNR for (uint g = 0; g < 4u; ++g) {
-          p[g] = acc[kf][g].thread_elements()[e];
+    if (!simd_any(ext != 0u)) {
+      UNR for (uint kf = 0; kf < KT; ++kf)
+        UNR for (uint e = 0; e < 2u; ++e) {
+          float p[4];
+          UNR for (uint g = 0; g < 4u; ++g) {
+            p[g] = acc[kf][g].thread_elements()[e];
 #if TF_CTL == 3 // gate 4's control: the group sums accumulated in half
-          p[g] = float(half(p[g]));
+            p[g] = float(half(p[g]));
 #endif
+          }
+          const float prod = (((p[0] * qs[0]) * sk[kf][e][0]) + ((p[1] * qs[1]) * sk[kf][e][1])) +
+                             (((p[2] * qs[2]) * sk[kf][e][2]) + ((p[3] * qs[3]) * sk[kf][e][3]));
+          sacc[kf][e] += tf_ix_relu(prod) * wv;
         }
-        const float prod = (((p[0] * qs[0]) * sk[kf][e][0]) + ((p[1] * qs[1]) * sk[kf][e][1])) +
-                           (((p[2] * qs[2]) * sk[kf][e][2]) + ((p[3] * qs[3]) * sk[kf][e][3]));
-        sacc[kf][e] += tf_ix_relu(prod) * wv;
-      }
+    } else {
+      const device uchar* qh = Q + size_t(row) * QROW + h * (ID / 2u);
+      UNR for (uint kf = 0; kf < KT; ++kf)
+        UNR for (uint e = 0; e < 2u; ++e) {
+          const uint ka = min(key0 + 8u * kf + fn, a.keys - 1u);
+          const uint k_idx = e == 0u ? ka : min(ka + 1u, a.keys - 1u);
+          const device uchar* ik = IK + size_t(k_idx) * a.ik_stride;
+          float p[4];
+          UNR for (uint g = 0; g < 4u; ++g) {
+            if ((ext & (1u << g)) != 0u) {
+              p[g] = tf_ix_ext_group(qh + 16u * g, ik + 16u * g, qs[g]);
+            } else {
+              float pg = acc[kf][g].thread_elements()[e];
+#if TF_CTL == 3
+              pg = float(half(pg));
+#endif
+              p[g] = pg * qs[g];
+            }
+          }
+          const float prod = ((p[0] * sk[kf][e][0]) + (p[1] * sk[kf][e][1])) +
+                             ((p[2] * sk[kf][e][2]) + (p[3] * sk[kf][e][3]));
+          sacc[kf][e] += tf_ix_relu(prod) * wv;
+        }
+    }
   }
 }
 
@@ -135,7 +175,7 @@ static inline void tf_ix_scores_run(
     float sacc[IXKT][2];
     UNR for (uint kf = 0; kf < IXKT; ++kf) sacc[kf][0] = sacc[kf][1] = 0.0f;
     if (!MASKED) {
-      if (key0 < vmax) tf_ix_tile<IXKT>(qrow, QS, W, IK, a, row, fm, fn, key0, sacc);
+      if (key0 < vmax) tf_ix_tile<IXKT>(Q, qrow, QS, W, IK, a, row, fm, fn, key0, sacc);
     } else if (key0 < vmax) {
       bool kf_live[IXKT];
       bool any_live = false;
@@ -157,10 +197,10 @@ static inline void tf_ix_scores_run(
         all_live = all_live && live_blk;
       }
       if (all_live) {
-        tf_ix_tile<IXKT>(qrow, QS, W, IK, a, row, fm, fn, key0, sacc);
+        tf_ix_tile<IXKT>(Q, qrow, QS, W, IK, a, row, fm, fn, key0, sacc);
       } else if (any_live) {
         UNR for (uint kf = 0; kf < IXKT; ++kf)
-          if (kf_live[kf]) tf_ix_tile<1u>(qrow, QS, W, IK, a, row, fm, fn, key0 + 8u * kf, &sacc[kf]);
+          if (kf_live[kf]) tf_ix_tile<1u>(Q, qrow, QS, W, IK, a, row, fm, fn, key0 + 8u * kf, &sacc[kf]);
       }
     }
     if (!row_ok) continue;
