@@ -14,14 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - codex-cli: treat a CLI killed by a signal as a failed run
 
-- tools/ci_local: resolve a relative --zig path before running
-
-- discord: keep emoji whole in message snippets and event
-
-- codex-cli: treat a CLI killed by a signal as a failed run
-
-- voice: do not double /v1 in a local TTS base URL
-
 - tools/quality_receipt: refuse a --paths entry named twice up
 
 - tools/drama3_codec_bytes: refuse a refusals REV git cannot
