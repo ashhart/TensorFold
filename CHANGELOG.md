@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA keyed_graph (#8071):** Synchronize the active CUDA stream before cuGraphExecDestroy in clear, refresh, and failed first-launch teardown, failing closed when synchronization fails. Thanks to @jayleaton.
+
 - **Flash Next CUDA MXFP8 lm_head contract (refs #7383):** Add dormant MXFP8 lm_head encoding contract and host regression tests.
 
 - **Indexed verbatim-suffix copy-drafter helper (refs #8045):** Adds O(1) hash-indexed verbatim-suffix copy matching and skip-chain eligibility reproducing `drafts.copyDrafts` byte-for-byte.
