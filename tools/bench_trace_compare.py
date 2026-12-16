@@ -1,13 +1,41 @@
 #!/usr/bin/env python3
 """Compare matched trace receipts; refuse workload drift and report token equality separately from performance."""
 import argparse
+import errno
 import math
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from bench_trace_slo import IDENTITY_FIELDS, identity, schedule, summarize, thresholds, workload_key
-from bulk_json import digest, dumps, loads
+from bulk_json import MAX_DEPTH, digest, dumps, loads
+
+_MAX_JSON_DEPTH = min(MAX_DEPTH, 128)
+
+
+def _scan_json_depth(raw_text: str, max_level: int = _MAX_JSON_DEPTH) -> None:
+    level = 0
+    quoted = False
+    esc = False
+    for ch in raw_text:
+        if quoted:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                quoted = False
+            continue
+        if ch == '"':
+            quoted = True
+        elif ch in "{[":
+            level += 1
+            if level > max_level:
+                raise ValueError("JSON nesting limit")
+        elif ch in "}]" and level > 0:
+            level -= 1
 
 
 def _finite_nonneg(value):
@@ -20,13 +48,86 @@ def _finite_nonneg(value):
 
 
 def _same_typed(left, right):
-    if type(left) is bool or type(right) is bool:
-        return type(left) is type(right) and left == right
-    if isinstance(left, dict) and isinstance(right, dict):
-        return left.keys() == right.keys() and all(_same_typed(left[k], right[k]) for k in left)
-    if isinstance(left, list) and isinstance(right, list):
-        return len(left) == len(right) and all(_same_typed(a, b) for a, b in zip(left, right))
-    return left == right
+    stack = [(left, right)]
+    visited = set()
+    while stack:
+        a, b = stack.pop()
+        if type(a) is bool or type(b) is bool:
+            if type(a) is not type(b) or a != b:
+                return False
+            continue
+        if isinstance(a, dict) and isinstance(b, dict):
+            pair_id = (id(a), id(b))
+            if pair_id in visited:
+                continue
+            visited.add(pair_id)
+            if a.keys() != b.keys():
+                return False
+            for k in a:
+                stack.append((a[k], b[k]))
+            continue
+        if isinstance(a, list) and isinstance(b, list):
+            pair_id = (id(a), id(b))
+            if pair_id in visited:
+                continue
+            visited.add(pair_id)
+            if len(a) != len(b):
+                return False
+            for x, y in zip(a, b):
+                stack.append((x, y))
+            continue
+        if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
+            return False
+        if a != b:
+            return False
+    return True
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    try:
+        return left.resolve(strict=False) == right.resolve(strict=False)
+    except OSError:
+        return False
+
+
+def _preflight_output(target: Path, sources) -> None:
+    if target.exists() or target.is_symlink():
+        raise FileExistsError("output path already exists")
+    if not target.parent.is_dir():
+        raise FileNotFoundError("output directory does not exist")
+    for src in sources:
+        if src is not None and _same_path(target, src):
+            raise ValueError("output path must not alias an input receipt")
+
+
+def _write_exclusive_atomic(target: Path, payload: bytes) -> None:
+    if target.exists() or target.is_symlink():
+        raise FileExistsError("output path already exists")
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp_path, target)
+        except FileExistsError:
+            raise
+        except (OSError, NotImplementedError) as exc:
+            raise OSError(
+                getattr(exc, "errno", errno.EOPNOTSUPP),
+                "atomic exclusive publication requires hardlink support",
+            ) from exc
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def read(path):
@@ -34,7 +135,9 @@ def read(path):
         raw = f.read(256 * 1024 * 1024 + 1)
     if len(raw) > 256 * 1024 * 1024:
         raise ValueError("receipt size limit")
-    value = loads(raw)
+    text = raw.decode("utf-8", errors="strict")
+    _scan_json_depth(text)
+    value = loads(text)
     verify(value)
     return value
 
@@ -61,6 +164,9 @@ def verify(value):
         if not isinstance(row, dict) or type(row.get("index")) is not int or row["index"] != index \
                 or not _finite_nonneg(arrival) or arrival != offsets[index] or type(row.get("complete")) is not bool:
             raise ValueError("invalid request row or arrival binding")
+        tok = row.get("tokens")
+        if tok is not None and (type(tok) is not int or not _finite_nonneg(tok)):
+            raise ValueError("invalid token count observation")
         for metric in ("ttft_ms", "tpot_ms", "e2e_ms", "dispatch_lag_ms"):
             v = row.get(metric)
             if v is not None and not _finite_nonneg(v):
@@ -74,6 +180,8 @@ def verify(value):
 
 
 def compare(before, after, require_tokens=False):
+    if type(require_tokens) is not bool:
+        raise ValueError("require_tokens must be a boolean")
     verify(before)
     verify(after)
     if before["workload_sha256"] != after["workload_sha256"]:
@@ -95,7 +203,13 @@ def compare(before, after, require_tokens=False):
     metrics = {}
     for name in ("request_goodput_per_s", "token_goodput_per_s", "completed_tokens_per_s", "slo_fraction"):
         a, b = before["summary"][name], after["summary"][name]
-        ratio = b / a if a else None
+        if a:
+            try:
+                ratio = b / a
+            except (OverflowError, ZeroDivisionError):
+                raise ValueError("non-finite metric ratio") from None
+        else:
+            ratio = None
         if ratio is not None and not math.isfinite(ratio):
             raise ValueError("non-finite metric ratio")
         metrics[name] = {"baseline": a, "candidate": b, "ratio": ratio}
@@ -114,14 +228,15 @@ def main(argv=None):
     p.add_argument("--output", type=Path)
     args = p.parse_args(argv)
     try:
+        if args.output:
+            _preflight_output(args.output, (args.baseline, args.candidate))
         before, after = read(args.baseline), read(args.candidate)
         result = compare(before, after, args.require_token_equality)
         result["baseline_receipt_sha256"] = digest(before)
         result["candidate_receipt_sha256"] = digest(after)
         raw = dumps(result) + b"\n"
         if args.output:
-            with args.output.open("xb") as f:
-                f.write(raw)
+            _write_exclusive_atomic(args.output, raw)
         else:
             sys.stdout.buffer.write(raw)
         return 0
