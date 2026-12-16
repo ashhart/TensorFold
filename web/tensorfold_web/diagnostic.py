@@ -54,8 +54,8 @@ def backend_check(m: dict) -> Check:
         ceiling = m.get("gpu_ceiling_bytes")
         extra = f"; the GPU may use {ceiling / GB:.0f} GB of {m['ram_bytes'] / GB:.0f}" if ceiling else ""
         return Check("backend", "Graphics backend", "pass", f"{m.get('chip')}, Metal through MLX{extra}")
-    if m.get("backend") == "cuda":
-        return Check("backend", "Graphics backend", "pass", m.get("backend_note") or "CUDA")
+    if m.get("backend") in ("cuda", "hip"):
+        return Check("backend", "Graphics backend", "pass", m.get("backend_note") or m["backend"].upper())
     if sys.platform.startswith("linux") and _amd_gpu():
         return Check("backend", "Graphics backend", "warn", "an AMD GPU; TensorFold's ROCm support is not released "
                      "yet (upstream issue #426)", "watch the TensorFold releases; meanwhile point TensorFold Web at an "
