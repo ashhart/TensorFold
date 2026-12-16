@@ -245,6 +245,11 @@ pub const Tokenizer = struct {
         self.added_index = .{};
         self.added_index = try added.AddedIndex.build(self.a, self.specials.items);
     }
+    /// The id of a model.vocab piece, else of an added-token literal; piece_to_id stays the BPE vocabulary alone.
+    pub fn tokenId(self: *const Tokenizer, piece: []const u8) ?u32 {
+        return self.piece_to_id.get(piece) orelse self.added_index.by_content.get(piece);
+    }
+
     pub fn deinit(self: *Tokenizer) void {
         var it = self.piece_to_id.keyIterator();
         while (it.next()) |k| self.a.free(k.*);
@@ -435,4 +440,39 @@ test "duplicate BPE merges keep earliest rank and decodeByteLevel preserves trun
     const valid = try tok.decodeByteLevel("\xC4\xA0ab");
     defer a.free(valid);
     try std.testing.expectEqualStrings(" ab", valid);
+}
+
+fn loadAddedOnlyTokens(a: std.mem.Allocator, raw: []const u8) !void {
+    var tok = try Tokenizer.loadFromSlice(a, raw);
+    defer tok.deinit();
+    try std.testing.expectEqual(@as(u32, 5), tok.piece_to_id.count());
+    try std.testing.expectEqual(@as(?u32, null), tok.piece_to_id.get("\xC4\xA0ab"));
+    try std.testing.expectEqual(@as(?u32, 6), tok.tokenId(tok.turnEndToken()));
+    try std.testing.expectEqual(@as(?u32, 5), tok.tokenId("\xC4\xA0ab"));
+    try std.testing.expectEqual(@as(?u32, 3), tok.tokenId("ab"));
+    try std.testing.expectEqual(@as(?u32, null), tok.tokenId("abc"));
+    const cases = [_]struct { text: []const u8, want: []const u32 }{
+        .{ .text = " ab", .want = &.{ 0, 3 } },
+        .{ .text = " abc", .want = &.{ 0, 3, 4 } },
+        .{ .text = "\xC4\xA0ab", .want = &.{5} },
+        .{ .text = "ab<|im_end|> ab", .want = &.{ 3, 6, 0, 3 } },
+    };
+    for (cases) |c| {
+        const ids = try tok.encode(a, c.text);
+        defer a.free(ids);
+        try std.testing.expectEqualSlices(u32, c.want, ids);
+        const text = try tok.decode(a, ids);
+        defer a.free(text);
+        try std.testing.expectEqualStrings(c.text, text);
+    }
+}
+
+test "added tokens outside model.vocab resolve by tokenId and never enter the BPE vocabulary" {
+    // The added "Ġab" is the ByteLevel spelling of " ab", so as a vocab entry it would replace the ids of " ab".
+    const raw = "{\"model\":{\"type\":\"BPE\",\"vocab\":{\"\xC4\xA0\":0,\"a\":1,\"b\":2,\"ab\":3,\"c\":4}," ++
+        "\"merges\":[\"a b\",\"\xC4\xA0 ab\"]},\"pre_tokenizer\":{\"type\":\"ByteLevel\"}," ++
+        "\"added_tokens\":[{\"id\":5,\"content\":\"\xC4\xA0ab\",\"special\":true}," ++
+        "{\"id\":6,\"content\":\"<|im_end|>\",\"special\":true}]}";
+    try loadAddedOnlyTokens(std.testing.allocator, raw);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, loadAddedOnlyTokens, .{raw});
 }
