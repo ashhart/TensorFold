@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server/compact: saturate the prompt plus reply sum in over().
+
 - server: opt-in reasoning_effort auto lands thinking with a cue, then the close (Fixes #7696) (#8827)
 
 - core: NVFP4 W4A16 gate/up prefill contract for Qwen3.8-27B (slice 1) (Refs #7431) (#8946)
