@@ -80,6 +80,7 @@ class Run:
         self.result = self.dir / "result.json"
         cmd = [*command(exe, base, model, full=full), "--json-file", str(self.result), "--output-dir", str(self.dir)]
         env = dict(os.environ)
+        env.pop("TOOL_EVAL_API_KEY", None)
         if key:
             env["TOOL_EVAL_API_KEY"] = key
         self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
