@@ -139,7 +139,7 @@ class Client:
                             raise TransportError("malformed SSE JSON") from exc
                         if not isinstance(parsed, dict):
                             raise TransportError("SSE payload must be a JSON object")
-                        kept += len(content)
+                        kept += len(content.encode("utf-8"))
                         count += 1
                         if kept > SSE_STREAM_LIMIT or count > SSE_EVENT_LIMIT:
                             raise TransportError("SSE stream exceeds 4 MiB or 4096 events")
@@ -151,7 +151,7 @@ class Client:
                         kind = line[6:].strip()
                     elif line.startswith("data:"):
                         lines.append(line[5:].lstrip(" "))
-                        if sum(map(len, lines)) > SSE_LINE_LIMIT:
+                        if len("\n".join(lines).encode("utf-8")) > SSE_LINE_LIMIT:
                             raise TransportError("oversized SSE event")
                 if lines and "\n".join(lines) == "[DONE]":
                     received_done = True
