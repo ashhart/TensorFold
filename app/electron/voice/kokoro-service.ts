@@ -133,7 +133,8 @@ export class KokoroService {
           if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(`Download returned HTTP ${response.status}.`) }
           const declared = Number(response.headers.get('content-length'))
           if (declared && declared !== asset.bytes) { await response.body.cancel(); throw new Error('The Kokoro download size did not match its manifest.') }
-          const handle = await open(partial, 'wx', 0o600)
+          // Like the refusals above, a partial file that cannot be created releases the response body.
+          const handle = await open(partial, 'wx', 0o600).catch(async (error: unknown) => { await response.body?.cancel().catch(() => {}); throw error })
           const reader = response.body.getReader()
           const hash = createHash('sha256')
           let bytes = 0
