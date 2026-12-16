@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: harden storage metadata JSON depth and size guards (#9887)
+
 - web: harden history store JSON depth and corrupt-file recovery (#9886)
 
 - web: harden benchmark store startup and legacy recovery (#9885)
