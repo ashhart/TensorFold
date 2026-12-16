@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
+
 - fix(vulkan_tf): refuse sliding windows wider than u32 on sliding layers (#8737)
 
 
