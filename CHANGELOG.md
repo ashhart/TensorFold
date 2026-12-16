@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/exl3_quant: refuse half-bit widths for the mcg codebook in convert_qwen35_27b (#9621).
+
 - tools/ernie5_5: report --layers 0 as zero layers (#9620).
 
 - observer hooks: keep emoji whole when a payload string is cut
