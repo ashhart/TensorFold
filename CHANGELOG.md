@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tickets: file generated tickets only into a still active project (#9178)
+
 
 
 
