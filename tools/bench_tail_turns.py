@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 import statistics
 import sys
@@ -38,9 +39,25 @@ def sha(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
+def _finite_nonneg(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _sanitize_json(value):
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, list):
+        return [_sanitize_json(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _sanitize_json(v) for k, v in value.items()}
+    return value
+
+
 def same_turn(a, b):
     """Token, output and (when either side made one) tool-call hashes all equal."""
-    if token_equal(a, b) is not True or a["output_sha256"] != b.get("output_sha256"):
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    if token_equal(a, b) is not True or not sha(a.get("output_sha256")) or a["output_sha256"] != b.get("output_sha256"):
         return False
     if a.get("tool_sha256") is None and b.get("tool_sha256") is None:
         return True
@@ -50,14 +67,17 @@ def same_turn(a, b):
 def qualify(rows, reference=None):
     """Every turn completed with an observed output, each later turn reused a prefix, and token, output and
     tool-call hashes equal the reference report's turn by turn."""
-    if not rows or any(r.get("error") or not r.get("complete") or not r.get("tokens") or not sha(r.get("output_sha256"))
-                       for r in rows):
+    if not isinstance(rows, list) or not rows:
         return False
-    if any(r["cache_state"] != "reused" for r in rows[1:]):
+    for r in rows:
+        if (not isinstance(r, dict) or r.get("error") or r.get("complete") is not True
+                or type(r.get("tokens")) is not int or r["tokens"] <= 0 or not sha(r.get("output_sha256"))):
+            return False
+    if any(r.get("cache_state") != "reused" for r in rows[1:]):
         return False
     if reference is None:
         return True
-    return len(reference) == len(rows) and all(same_turn(a, b) for a, b in zip(rows, reference))
+    return isinstance(reference, list) and len(reference) == len(rows) and all(same_turn(a, b) for a, b in zip(rows, reference))
 
 
 def main(argv=None):
@@ -78,31 +98,36 @@ def main(argv=None):
     if min(args.messages, args.user_words, args.tail_words, args.turns, args.tokens) < 1:
         p.error("messages, user-words, tail-words, turns and tokens must be positive")
     messages, state = conversation(args.messages, args.user_words, args.seed)
-    sent, rows = [], []
-    for turn in range(args.turns + 1):
+    sent = []
+    for _ in range(args.turns + 1):
         text, state = words(args.tail_words, state)
-        messages = messages + [{"role": "user", "content": text}]
         sent.append(text)
+    fixture_sha = hashlib.sha256(json.dumps([args.messages, args.user_words, args.seed, sent]).encode()).hexdigest()
+    reference = None
+    if args.compare_file:
+        try:
+            with open(args.compare_file, encoding="utf-8") as f:
+                other = json.load(f)
+        except (OSError, ValueError):
+            p.error("cannot read comparison report")
+        if not isinstance(other, dict) or other.get("fixture_sha256") != fixture_sha or not isinstance(other.get("rows"), list):
+            p.error("the compared report used another fixture or malformed rows")
+        reference = other["rows"]
+    rows = []
+    for turn, text in enumerate(sent):
+        messages = messages + [{"role": "user", "content": text}]
         item = {"name": f"turn{turn}", "kind": "chat", "messages": messages, "thinking_switch": True}
         run = bench.stream(args.base.rstrip("/"), args.model, item, args.tokens, 0, args.seed, api_key=api_key)
         rows.append(receipt(run, "first" if turn == 0 else "tail"))
         messages = messages + [{"role": "assistant", "content": "ok"}]
-    fixture_sha = hashlib.sha256(json.dumps([args.messages, args.user_words, args.seed, sent]).encode()).hexdigest()
-    reference = None
-    if args.compare_file:
-        with open(args.compare_file, encoding="utf-8") as f:
-            other = json.load(f)
-        if other.get("fixture_sha256") != fixture_sha:
-            p.error("the compared report used another fixture")
-        reference = other["rows"]
-    tails = [r["ttft_s"] for r in rows[1:] if r.get("ttft_s") is not None]
+    tails = [r["ttft_s"] for r in rows[1:] if _finite_nonneg(r.get("ttft_s"))]
     report = {"schema_version": 1, "fixture_sha256": fixture_sha, "messages": args.messages,
               "user_words": args.user_words, "tail_words": args.tail_words, "requested_reply_tokens": args.tokens,
               "temperature": 0, "seed": args.seed, "rows": rows,
               "tail_ttft_median_s": statistics.median(tails) if tails else None,
               "equal_reference": None if reference is None else qualify(rows, reference),
               "qualified": qualify(rows, reference)}
-    encoded = json.dumps(redact(report, api_key), indent=2) + "\n"
+    encoded = json.dumps(_sanitize_json(redact(report, api_key)), indent=2, allow_nan=False) + "\n"
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(encoded)
