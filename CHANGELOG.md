@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
+
 - Added explicit empty prompt validation in MLX engine wave prefill.
 
 - Preserved OutOfMemory error mapping in Vulkan engine C API image encoding.
