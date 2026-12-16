@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(tools): validate receipt PID types and reap child processes on capture errors (#9223)
+
 - fix(tools): catch HTTP exceptions and validate models and SSE event kinds in living_weights_v2 transport (#9222)
 
 - fix(tools): reject non-finite timeouts and harden reply parsing in eval_hx_entu (#9221)
