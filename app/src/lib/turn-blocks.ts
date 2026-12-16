@@ -6,7 +6,7 @@ import { basename } from './format'
 import { authoredText } from './preferences/language-packs'
 import { currentUiLanguage } from './preferences/current-locale'
 import { normalizeLanguage } from '../../shared/languages'
-import type { TimelineItem } from './types'
+import type { DiffLine, TimelineItem } from './types'
 
 export interface FileEdit {
   path: string
@@ -72,6 +72,8 @@ function normalizePath(path: string): string {
   return path.trim().replace(/^\.\//, '')
 }
 
+const isFileMarker = (line: DiffLine) => line.type === 'hunk' && line.text.startsWith('*** ')
+
 /** Files a turn's tools changed, with line counts from their recorded diffs. */
 export function turnFileEdits(items: TimelineItem[]): FileEdit[] {
   const byPath = new Map<string, FileEdit>()
@@ -84,14 +86,24 @@ export function turnFileEdits(items: TimelineItem[]): FileEdit[] {
   }
   for (const item of items) {
     if (item.kind !== 'tool' || (item.state !== 'ok' && item.state !== 'error')) continue
-    if (item.diff?.length && item.path) {
-      const entry = touch(item.path)
-      if (entry) {
-        entry.counted = true
-        for (const line of item.diff) {
-          if (line.type === 'add') entry.additions++
-          else if (line.type === 'del') entry.deletions++
-        }
+    // A multi-file patch records the path "workspace"; its combined diff names each file in a "*** file" hunk.
+    const marked = item.diff?.some(isFileMarker) ?? false
+    if (item.diff?.length && (item.path || marked)) {
+      let entry = marked ? null : touch(item.path ?? '')
+      if (entry) entry.counted = true
+      for (const line of item.diff) {
+        if (marked && isFileMarker(line)) {
+          const name = normalizePath(line.text.slice(4))
+          const known = [item.path, ...(item.changedPaths ?? [])].filter((p): p is string => !!p).map(normalizePath)
+          const sources = known.filter(path => name.startsWith(`${path} -> `)).sort((a, b) => b.length - a.length)
+          const source = sources.find(path => known.includes(name.slice(path.length + 4))) ?? sources[0]
+          const arrow = name.lastIndexOf(' -> ')
+          const target = known.includes(name) ? name
+            : source ? name.slice(source.length + 4) : arrow >= 0 ? name.slice(arrow + 4) : name
+          entry = touch(target)
+          if (entry) entry.counted = true
+        } else if (entry && line.type === 'add') entry.additions++
+        else if (entry && line.type === 'del') entry.deletions++
       }
     }
     for (const changed of item.changedPaths ?? []) touch(String(changed ?? ''))
