@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/replay_request: handle null tool_calls and CRLF SSE streams (#9017)
+
 - tools/bulk_store: treat null error field in HTTP 200 body as success (#9014)
 
 - tools/bench_prose_loss: stabilize underflowing KL terms and align book split (#9013)
