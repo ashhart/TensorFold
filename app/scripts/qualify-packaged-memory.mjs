@@ -12,7 +12,7 @@ import { buildPackagedSmokeEnvironment, createIsolatedSmokeProfile, isPathInside
 
 export const MEMORY_QUALIFICATION_PROFILES_GIB = [8, 16, 24, 32, 64]
 const GIB = 1024 ** 3
-const root = fileURLToPath(new URL('..', import.meta.url))
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const run = promisify(execFile)
 const require = createRequire(import.meta.url)
 
