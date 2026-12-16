@@ -177,7 +177,7 @@ def measure(rep: Reply) -> dict:
         "cached_tokens": (rep.usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
         "reasoning_tokens": (rep.usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
         "tps": rt["tokens_per_second"] if from_engine else tps_client,
-        "ttft": rt.get("time_to_first_token", ttft_client),
+        "ttft": rt["time_to_first_token"] if rt.get("time_to_first_token") is not None else ttft_client,
         # The page times the first answer token separately from reasoning because the engine does not report it.
         "ttft_answer": (rep.answer_at - rep.sent_at) if rep.answer_at and rep.reasoning else None,
         "prefill_s": rt.get("prefill_seconds"),
