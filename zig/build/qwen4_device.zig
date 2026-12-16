@@ -28,6 +28,10 @@ pub fn metal(b: *std.Build) void {
     run.step.dependOn(sources);
     run.has_side_effects = true;
     b.step("test-qwen4-metal", "Run nonzero Qwen4 native Metal logits, picks and state exactness on a GPU").dependOn(&run.step);
+    const nvfp4 = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_nvfp4_test.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "metal", .module = device }} });
+    const nvfp4_run = b.addRunArtifact(b.addTest(.{ .root_module = nvfp4 }));
+    nvfp4_run.has_side_effects = true;
+    b.step("test-qwen4-metal-nvfp4", "Indexed NVFP4 expert kernels against the weight-only projection, bit for bit, on a GPU").dependOn(&nvfp4_run.step);
 }
 
 /// The device gate's core carries exl3_projection so `Gpu(M)` loads EXL3 packs as the served Metal build does.

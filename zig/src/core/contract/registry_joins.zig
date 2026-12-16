@@ -162,6 +162,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("prompt_index_records.zig").metal ++
     @import("hc_activation_records.zig").metal ++
     @import("qwen4_records.zig").metal ++
+    @import("qwen4_nvfp4_records.zig").metal ++
     @import("qwen4_dflash2_records.zig").metal ++
     @import("qwen4_blocks_records.zig").metal ++
     @import("qwen4_metal4_records.zig").metal ++
