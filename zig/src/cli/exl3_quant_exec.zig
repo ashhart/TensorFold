@@ -24,7 +24,7 @@ pub fn makeEngineOpts(comptime eq: type, o: cli.Options, halves: u16, seed_xor: 
     };
 }
 
-/// Quantizes one linear projection and writes its EXL3 tensors to `writer`.
+/// Quantizes one linear projection using FP32 Hessian GPU FWHT when available and writes EXL3 tensors to `writer`.
 pub fn emitOneLinear(
     comptime eq: type,
     a: Allocator,
@@ -43,11 +43,173 @@ pub fn emitOneLinear(
     q_count: *usize,
     snr_sum: *f64,
 ) !void {
-    const h_opt: ?[]f64 = if (hess_dir) |hd| try cli.loadHessianOptional(a, io, hd, prefix, k_orig) else null;
+    const h_opt: ?[]f32 = if (hess_dir) |hd| try cli.loadHessianF32Optional(a, io, hd, prefix, k_orig) else null;
     defer if (h_opt) |h| a.free(h);
-    var layer = try quantizer.quantizeLayer(a, w_kn, k_orig, n_orig, h_opt, makeEngineOpts(eq, o, halves, @as(u64, q_count.*)));
+    var layer = try quantizer.quantizeLayerWithDeqF32(a, w_kn, k_orig, n_orig, h_opt, makeEngineOpts(eq, o, halves, @as(u64, q_count.*)), null);
     defer layer.deinit(a);
     try writeAndLog(out, writer, prefix, &layer, bias_f16, k_orig, n_orig, halves, q_count, snr_sum);
+}
+
+fn hessiansApproxEqualF32(h0: []const f32, h1: []const f32) bool {
+    if (h0.len != h1.len) return false;
+    for (h0, h1) |v0, v1| {
+        const diff = @abs(v0 - v1);
+        const scale = @max(@abs(v0), @abs(v1));
+        if (diff > 1e-5 * scale + 1e-6) return false;
+    }
+    return true;
+}
+
+fn sharedCandidateTails(kind: cli.SiblingKind) []const []const u8 {
+    return switch (kind) {
+        .qkv => &.{ "qkv_proj", "qkv" },
+        .gate_up => &.{ "gate_up_proj", "gate_up" },
+        .w13 => &.{ "w13", "w1_w3" },
+    };
+}
+
+/// Quantizes >= 2 shared-input sibling dense projections reusing one PreparedHessian.
+/// Returns true if a shared Hessian was found and all siblings were quantized; false to fall back per-layer.
+pub fn quantizeSiblingGroup(
+    comptime eq: type,
+    a: Allocator,
+    io: std.Io,
+    out: *std.Io.Writer,
+    quantizer: *eq.Quantizer,
+    writer: *eq.safetensors_writer.ShardWriter,
+    ck: *core.Checkpoint,
+    key: cli.SiblingKey,
+    names: []const []const u8,
+    k_orig: usize,
+    exp_halves: u16,
+    hess_dir: []const u8,
+    o: cli.Options,
+    q_count: *usize,
+    snr_sum: *f64,
+) !bool {
+    const count = names.len;
+    if (count < 2) return false;
+
+    const h_owned = try a.alloc(?[]f32, count);
+    @memset(h_owned, null);
+    defer {
+        for (h_owned) |ho| if (ho) |h| a.free(h);
+        a.free(h_owned);
+    }
+    var shared_extra: ?[]f32 = null;
+    defer if (shared_extra) |h| a.free(h);
+
+    var all_present = true;
+    for (names, 0..) |name, i| {
+        const prefix = name[0 .. name.len - ".weight".len];
+        h_owned[i] = try cli.loadHessianF32Optional(a, io, hess_dir, prefix, k_orig);
+        if (h_owned[i] == null) all_present = false;
+    }
+
+    var h_shared: ?[]const f32 = null;
+    if (all_present) {
+        const h0 = h_owned[0].?;
+        var all_eq = true;
+        for (1..count) |i| {
+            if (!hessiansApproxEqualF32(h0, h_owned[i].?)) {
+                all_eq = false;
+                break;
+            }
+        }
+        if (all_eq) h_shared = h0;
+    } else {
+        for (sharedCandidateTails(key.kind)) |tail| {
+            const cand = if (key.parent.len > 0)
+                try std.fmt.allocPrint(a, "{s}.{s}", .{ key.parent, tail })
+            else
+                try a.dupe(u8, tail);
+            defer a.free(cand);
+            if (try cli.loadHessianF32Optional(a, io, hess_dir, cand, k_orig)) |sh| {
+                var ok = true;
+                for (h_owned) |ho| {
+                    if (ho) |hi| {
+                        if (!hessiansApproxEqualF32(sh, hi)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if (ok) {
+                    shared_extra = sh;
+                    h_shared = sh;
+                    break;
+                }
+                a.free(sh);
+            }
+        }
+    }
+    const h_use = h_shared orelse return false;
+
+    const w_owned = try a.alloc(?[]f32, count);
+    @memset(w_owned, null);
+    defer {
+        for (w_owned) |wo| if (wo) |w| a.free(w);
+        a.free(w_owned);
+    }
+    const w_views = try a.alloc([]const f32, count);
+    defer a.free(w_views);
+    const bias_owned = try a.alloc(?[]f16, count);
+    @memset(bias_owned, null);
+    defer {
+        for (bias_owned) |bo| if (bo) |b| a.free(b);
+        a.free(bias_owned);
+    }
+    const n_origs = try a.alloc(usize, count);
+    defer a.free(n_origs);
+    const halves_list = try a.alloc(u16, count);
+    defer a.free(halves_list);
+
+    var same_shape_and_bits = true;
+    for (names, 0..) |name, i| {
+        const prefix = name[0 .. name.len - ".weight".len];
+        const t = try ck.get(name);
+        n_origs[i] = t.shape[0];
+        halves_list[i] = if (std.mem.indexOf(u8, prefix, ".experts.") != null) exp_halves else o.halves;
+        if (i > 0 and (n_origs[i] != n_origs[0] or halves_list[i] != halves_list[0])) same_shape_and_bits = false;
+        const w_kn = try cli.loadSliceTransposedF32(a, t.dtype, t.bytes, 0, t.shape[0], k_orig);
+        w_owned[i] = w_kn;
+        w_views[i] = w_kn;
+        const bname = try std.fmt.allocPrint(a, "{s}.bias", .{prefix});
+        defer a.free(bname);
+        if (ck.has(bname)) bias_owned[i] = try cli.loadBiasF16(a, try ck.get(bname));
+    }
+
+    const base_opts = makeEngineOpts(eq, o, halves_list[0], @as(u64, q_count.*));
+    var prep = try eq.metal_prepared.prepareHessian(quantizer, a, null, h_use, k_orig, w_views[0], n_origs[0], base_opts);
+    defer prep.deinit(a);
+
+    if (same_shape_and_bits) {
+        const layers = try eq.metal_batch.quantizeBatchWithPrepared(quantizer, a, &prep, w_views, n_origs[0], base_opts, null);
+        defer {
+            for (layers) |*l| l.deinit(a);
+            a.free(layers);
+        }
+        for (layers, 0..) |*layer, i| {
+            const prefix = names[i][0 .. names[i].len - ".weight".len];
+            try writeAndLog(out, writer, prefix, layer, bias_owned[i], k_orig, n_origs[i], halves_list[i], q_count, snr_sum);
+        }
+    } else {
+        for (names, 0..) |name, i| {
+            const prefix = name[0 .. name.len - ".weight".len];
+            var layer = try eq.metal_prepared.quantizeWithPrepared(
+                quantizer,
+                a,
+                &prep,
+                w_views[i],
+                n_origs[i],
+                makeEngineOpts(eq, o, halves_list[i], @as(u64, q_count.*)),
+                null,
+            );
+            defer layer.deinit(a);
+            try writeAndLog(out, writer, prefix, &layer, bias_owned[i], k_orig, n_origs[i], halves_list[i], q_count, snr_sum);
+        }
+    }
+    return true;
 }
 
 fn writeAndLog(
@@ -91,13 +253,13 @@ pub fn quantizeStackedExperts(
     if (info.split_gate_up) {
         const k_orig = t.shape[2];
         const inter = t.shape[1] / 2;
-        const shared_h: ?[]f64 = if (hess_dir) |hd| blk: {
+        const shared_h: ?[]f32 = if (hess_dir) |hd| blk: {
             const p0 = try std.fmt.allocPrint(a, "{s}.gate_up_proj", .{info.base});
             defer a.free(p0);
-            if (try cli.loadHessianOptional(a, io, hd, p0, k_orig)) |h| break :blk h;
+            if (try cli.loadHessianF32Optional(a, io, hd, p0, k_orig)) |h| break :blk h;
             const p1 = try std.fmt.allocPrint(a, "{s}.0.gate_proj", .{info.base});
             defer a.free(p1);
-            break :blk try cli.loadHessianOptional(a, io, hd, p1, k_orig);
+            break :blk try cli.loadHessianF32Optional(a, io, hd, p1, k_orig);
         } else null;
         defer if (shared_h) |h| a.free(h);
 
@@ -105,7 +267,7 @@ pub fn quantizeStackedExperts(
             const ref_w = try cli.loadSliceTransposedF32(a, t.dtype, t.bytes, 0, inter, k_orig);
             defer a.free(ref_w);
             const base_opts = makeEngineOpts(eq, o, exp_halves, @as(u64, q_count.*));
-            var prep = try eq.metal_prepared.prepareHessian(quantizer, a, shared_h, null, k_orig, ref_w, inter, base_opts);
+            var prep = try eq.metal_prepared.prepareHessian(quantizer, a, null, shared_h, k_orig, ref_w, inter, base_opts);
             defer prep.deinit(a);
 
             const total_projs = num_experts * 2;
@@ -172,10 +334,7 @@ pub fn quantizeStackedExperts(
                 if (hess_dir) |hd| {
                     const pfx = if (info.proj.len > 0) try std.fmt.allocPrint(a, "{s}.{d}.{s}", .{ info.base, e, info.proj }) else try std.fmt.allocPrint(a, "{s}.{d}", .{ info.base, e });
                     defer a.free(pfx);
-                    if (try cli.loadHessianOptional(a, io, hd, pfx, k_orig)) |h64| {
-                        defer a.free(h64);
-                        const h32 = try a.alloc(f32, h64.len);
-                        for (h32, h64) |*d, v| d.* = @floatCast(v);
+                    if (try cli.loadHessianF32Optional(a, io, hd, pfx, k_orig)) |h32| {
                         h_owned[j] = h32;
                     } else all_h = false;
                 }
