@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): refuse sliding windows wider than u32 on sliding layers (#8737)
+
 
 
 - fix(mlx_tf): refuse an Ergo-dspark mask token outside the target vocabulary (#8733)
