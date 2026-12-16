@@ -114,8 +114,10 @@ class HiveDaemon:
                 if sr.status_code != 200:
                     return {"ok": True, "skipped": "engine_unavailable"}
                 live = sr.json()
+                if not isinstance(live, dict):
+                    return {"ok": True, "skipped": "engine_unavailable"}
                 idle = self._is_engine_idle(client, root)
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError):     # a status that is not JSON is no engine's answer
             return {"ok": True, "skipped": "engine_unavailable"}
 
         live_chip = normalize_chip(str(live.get("chip") or ""))
