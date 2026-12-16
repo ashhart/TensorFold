@@ -1,29 +1,4 @@
-#include <metal_stdlib>
-#include "../nax.h"
-using namespace metal;
-
-// TFQ3 (2D-AffineCoset/half4) shared structs, FWHT-128 helpers, routing, and branch-hoisted shared expert.
-#define FN_PW_UNROLL _Pragma("clang loop unroll(full)")
-
-inline short2 pw_frag_home(ushort l) {
-  return short2(short((l & 8) + ((l & 1) << 2)), short(((l & 16) >> 2) | ((l >> 1) & 3)));
-}
-
-struct FnPwExpertMeta {
-  uint  b_bits;
-  uint  heat_rank;
-  ulong gate_word_off;
-  ulong up_word_off;
-  ulong down_word_off;
-  uint  gate_sc_off;
-  uint  up_sc_off;
-  uint  down_sc_off;
-  float gate_snr_db;
-  float up_snr_db;
-  float down_snr_db;
-  uint  reserved[2];
-};
-
+// FlashNext TFQ3 structs, SwiGLU, routing, FWHT/shared-expert kernels, and dot macros.
 struct FnPwDims {
   uint  rows;
   uint  slots;
@@ -37,41 +12,12 @@ struct FnPwDims {
   uint  pad[3];
 };
 
-struct FnPwV3Tables {
-  uint  magic;
-  uint  version;
-  float a3, b3, a4, b4, a5, b5;
-  uint  pad0[8];
-  uint  lut3[256];
-  uint  lut4[1024];
-  uint  lut5[1024];
-  half4 c64_3[64];
-  half4 c64_4[64];
-  half4 c64_5[64];
-};
-
-inline float pw_sgn(uint seed, uint i) {
-  uint h = (seed ^ i) * 2654435761u;
-  return ((h >> 31) & 1u) ? -1.0f : 1.0f;
-}
-
 inline float fn_bsilu(float x) {
   return float(bfloat(x / (1.0f + metal::exp(-x))));
 }
 
 inline bfloat fn_pw_swiglu(float g, float u) {
   return bfloat(fn_bsilu(float(bfloat(g))) * float(bfloat(u)));
-}
-
-inline void pw_fwht128_simd4(thread float4& v, ushort lane) {
-  FN_PW_UNROLL
-  for (ushort d = 1; d <= 16; d <<= 1) {
-    float4 o = simd_shuffle_xor(v, d);
-    v = ((lane & d) == 0u) ? (v + o) : (o - v);
-  }
-  float a0 = v.x + v.y, b0 = v.x - v.y;
-  float a1 = v.z + v.w, b1 = v.z - v.w;
-  v = float4(a0 + a1, b0 + b1, a0 - a1, b0 - b1) * 0.08838834764831845f;
 }
 
 inline void fn_route_row(
@@ -473,44 +419,6 @@ inline float pw_fin(float v) { return isfinite(v) ? v : 0.0f; }
 inline float2 pw_fin(float2 v) { return float2(pw_fin(v.x), pw_fin(v.y)); }
 inline float4 pw_fin(float4 v) { return float4(pw_fin(v.x), pw_fin(v.y), pw_fin(v.z), pw_fin(v.w)); }
 
-inline void pw_v3_q8_4b(thread uint& st, uint wc, constant FnPwV3Tables* T, thread half4& q0, thread half4& q1) {
-  uint h0 = st * 0x9E3779B1u; uint st1 = (st << 8) | (wc >> 24);
-  uint h1 = st1 * 0x9E3779B1u; uint st2 = (st1 << 8) | ((wc >> 16) & 255u);
-  uint h2 = st2 * 0x9E3779B1u; uint st3 = (st2 << 8) | ((wc >>  8) & 255u);
-  uint h3 = st3 * 0x9E3779B1u; st = (st3 << 8) | (wc & 255u);
-  half4 c0 = T->c64_4[(h0 >> 16) & 63u], c2 = T->c64_4[(h2 >> 16) & 63u];
-  q0 = fma(half4(as_type<half2>(T->lut4[(((wc >> 22) & 1020u) ^ (h0 >> 22)) & 1023u]),
-                 as_type<half2>(T->lut4[(((wc >> 14) & 1020u) ^ (h1 >> 22)) & 1023u])), c0.xyxy, c0.zwzw);
-  q1 = fma(half4(as_type<half2>(T->lut4[(((wc >>  6) & 1020u) ^ (h2 >> 22)) & 1023u]),
-                 as_type<half2>(T->lut4[(((wc <<  2) & 1020u) ^ (h3 >> 22)) & 1023u])), c2.xyxy, c2.zwzw);
-}
-
-inline void pw_v3_q8_3b(thread uint& st, uint m24, constant FnPwV3Tables* T, thread half4& q0, thread half4& q1) {
-  uint s0 = (m24 >> 18) & 63u, s1 = (m24 >> 12) & 63u, s2 = (m24 >> 6) & 63u, s3 = m24 & 63u;
-  uint h0 = st * 0x9E3779B1u; uint st1 = (st << 6) | s0;
-  uint h1 = st1 * 0x9E3779B1u; uint st2 = (st1 << 6) | s1;
-  uint h2 = st2 * 0x9E3779B1u; uint st3 = (st2 << 6) | s2;
-  uint h3 = st3 * 0x9E3779B1u; st = (st3 << 6) | s3;
-  half4 c0 = T->c64_3[(h0 >> 16) & 63u], c2 = T->c64_3[(h2 >> 16) & 63u];
-  q0 = fma(half4(as_type<half2>(T->lut3[((s0 << 2) ^ (h0 >> 24)) & 255u]),
-                 as_type<half2>(T->lut3[((s1 << 2) ^ (h1 >> 24)) & 255u])), c0.xyxy, c0.zwzw);
-  q1 = fma(half4(as_type<half2>(T->lut3[((s2 << 2) ^ (h2 >> 24)) & 255u]),
-                 as_type<half2>(T->lut3[((s3 << 2) ^ (h3 >> 24)) & 255u])), c2.xyxy, c2.zwzw);
-}
-
-inline void pw_v3_q8_5b(thread uint& st, uint hi8, uint lo32, constant FnPwV3Tables* T, thread half4& q0, thread half4& q1) {
-  uint s0 = (hi8 << 2) | (lo32 >> 30);
-  uint s1 = (lo32 >> 20) & 1023u, s2 = (lo32 >> 10) & 1023u, s3 = lo32 & 1023u;
-  uint h0 = st * 0x9E3779B1u; uint st1 = (st << 10) | s0;
-  uint h1 = st1 * 0x9E3779B1u; uint st2 = (st1 << 10) | s1;
-  uint h2 = st2 * 0x9E3779B1u; uint st3 = (st2 << 10) | s2;
-  uint h3 = st3 * 0x9E3779B1u; st = (st3 << 10) | s3;
-  half4 c0 = T->c64_5[(h0 >> 16) & 63u], c2 = T->c64_5[(h2 >> 16) & 63u];
-  q0 = fma(half4(as_type<half2>(T->lut5[(s0 ^ (h0 >> 22)) & 1023u]),
-                 as_type<half2>(T->lut5[(s1 ^ (h1 >> 22)) & 1023u])), c0.xyxy, c0.zwzw);
-  q1 = fma(half4(as_type<half2>(T->lut5[(s2 ^ (h2 >> 22)) & 1023u]),
-                 as_type<half2>(T->lut5[(s3 ^ (h3 >> 22)) & 1023u])), c2.xyxy, c2.zwzw);
-}
 
 #define PW_MDOT1(q0, q1, X, off, a0, a1) { \
   float4 xv = float4(*(const device half4*)((X) + (off))); \

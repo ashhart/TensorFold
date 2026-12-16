@@ -155,3 +155,46 @@ test "FlashNext and GLM TFQ3 share routed moe_mv helpers without keeping duplica
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, glm_tfq3.moe_mv, "inline void pw_mv_nosplit4_4b("));
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/flashnext_tfq3/moe_mv.metal", .{}));
 }
+
+test "FlashNext and GLM TFQ3 share common decoders and prefill tile helpers" {
+    const flashnext_tfq3 = @import("flashnext_tfq3/sources.zig");
+    const glm_tfq3 = @import("glm_tfq3/sources.zig");
+    try std.testing.expect(std.mem.startsWith(u8, flashnext_tfq3.prefill, "#define TF_PW_V3_TABLES FnPwV3Tables\n"));
+    try std.testing.expect(std.mem.startsWith(u8, glm_tfq3.prefill, "#define TF_PW_V3_TABLES PwV3Tables\n"));
+    for ([_][]const u8{
+        "inline short2 pw_frag_home(",
+        "inline float pw_sgn(",
+        "inline void pw_fwht128_simd4(",
+        "inline void pw_v3_q8_4b(",
+        "inline void pw_v3_q8_3b(",
+        "inline void pw_v3_q8_5b(",
+        "#undef TF_PW_EXPERT_META\n#undef TF_PW_V3_TABLES\n",
+    }) |sym| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, flashnext_tfq3.common, sym));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, glm_tfq3.common, sym));
+    }
+    try std.testing.expect(std.mem.indexOf(u8, flashnext_tfq3.common, "isfinite(v)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, flashnext_tfq3.common, "dot(float4(q0), xv)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, glm_tfq3.common, "pw_fdot(") != null);
+    try std.testing.expect(std.mem.indexOf(u8, glm_tfq3.common, "pw_sr0(") != null);
+    for ([_][]const u8{
+        "inline void pw_tile_4b(",
+        "inline void pw_tile_3b(",
+        "inline void pw_tile_5b(",
+        "inline void pw_stage_b(",
+        "#define PW_NAX_BC_4B(",
+        "#define PW_NAX_BC_5B(",
+        "#define PW_NAX_BC_3B(",
+        "#define PW_NAX_STORE_TILE(",
+        "#define PW_TILE_SCAN_BODY(",
+    }) |sym| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, flashnext_tfq3.prefill, sym));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, glm_tfq3.prefill, sym));
+    }
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, flashnext_tfq3.prefill, "#define PW_NAX_STEP32("));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, glm_tfq3.prefill, "#define PW_NAX_STEP32("));
+    for ([_][]const u8{ "FN_PW_UNROLL", "FN_NAX_STEP32", "FN_NAX_SCALE_ACC" }) |old| {
+        try std.testing.expect(std.mem.indexOf(u8, flashnext_tfq3.prefill, old) == null);
+        try std.testing.expect(std.mem.indexOf(u8, flashnext_tfq3.common, old) == null);
+    }
+}
