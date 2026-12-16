@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: give Latin callers a time when they ask for one (#9038)
+
 - core: readout_only WSP taps with cosine and projection reads and a bounded sink (Refs #7698) (#8805)
 
 - mlx_tf: enforce u32 affine codes and checked tensor spans in weights_pack (#8841)
