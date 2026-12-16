@@ -275,6 +275,16 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const ptime_run = b.addRunArtifact(b.addTest(.{ .root_module = ptime }));
     ptime_run.has_side_effects = true;
     b.step("test-dsv41-metal-prompt-time", "DeepSeek-V4.1 Metal: ms a stage of one release layer's prompt chunks (TF_DSV41_REAL)").dependOn(&ptime_run.step);
+    const prompt_tensorops_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/prompt_tensorops_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = p.host }, .{ .name = "exl3_proj", .module = p.pkg.import_table.get("exl3_proj").? } },
+    });
+    const prompt_tensorops_run = b.addRunArtifact(b.addTest(.{ .root_module = prompt_tensorops_mod }));
+    prompt_tensorops_run.has_side_effects = true;
+    b.step("test-dsv41-metal-prompt-tensorops", "DeepSeek-V4.1 Metal: h5 TensorOps projection and paired EXL3 prompt parity").dependOn(&prompt_tensorops_run.step);
     // tensorfold-dsv41 over Metal: the native server with this family's lane engine (the CUDA pair's macOS twin)
     const exe = @import("dsv41_draft.zig").serverOn(b, b.graph.host, .ReleaseSafe, engine(b, metal, sources, .ReleaseFast));
     b.step("dsv41-metal-serve", "Install tensorfold-dsv41 over Metal (DeepSeek-V4.1 release checkpoints on this Mac)").dependOn(&b.addInstallArtifact(exe, .{}).step);
