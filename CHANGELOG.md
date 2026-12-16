@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: keep every report entry when redaction renames a key (#8950)
+
 - app: preserve escaped line endings in highlighted strings (#9071)
 
 - app: keep settings changed while a Telegram poll runs (#9070)
