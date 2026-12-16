@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- assistant: keep focus inside the outbound review dialog.
+
 - settings: show Set up after a Google account is disconnected.
 
 - command-centre: drop completed urgent tickets from attention.
