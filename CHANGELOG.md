@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: escape every < in the JSON embedded in Bench reports (#9205)
+
 
 
 - cluster-node: remove the engine token when a native start fails early (#9216)
