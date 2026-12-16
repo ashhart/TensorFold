@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed BMP RGB565 bitfield mask handling in the Vulkan engine image loader.
+
 - Fixed half-way tie rounding consistency in Vulkan engine image resizing.
 
 - Preserved quiet NaN encodings in MLX engine FP32-to-BF16 weight conversion.
