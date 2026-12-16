@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: keep every report entry when redaction renames a key (#8950)
+
 - app: ignore the old host's tombstone when moving a project off it (#9042)
 
 - tools/bench_trace_slo: reject boolean/non-numeric elapsed and non-finite ttft_ms (#9039)
