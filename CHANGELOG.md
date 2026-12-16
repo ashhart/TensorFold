@@ -24,10 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: give every checkpoint fork of a thread its own branch name (#8941)
 
-- app: a plain /approve answers the newest approval in its thread (#8940)
-
-- app: llama.cpp and Gemini context overflows compact instead of failing (#8939)
-
 - app: clear benchmark loading when an action supersedes a refresh (#8929)
 
 - threads: a start that fails after its turn is added is not left running (#8928)
