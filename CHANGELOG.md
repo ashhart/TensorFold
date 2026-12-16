@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added Day-0 contract and parser foundation for FLUX.3 Klein and Qwen Image 2.1 text-to-image models.
+
 - Fixed shared-row reciprocal overflow in Flash Next CUDA FP8 KV quantization (Refs #7688).
 
 - Fixed aarch64-linux host test compilation in grouped CUDA host oracle and speech encode C-varargs tests.
