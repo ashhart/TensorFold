@@ -2,6 +2,7 @@ from contextlib import contextmanager, redirect_stderr
 import hashlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -301,6 +302,38 @@ class SourceTests(TemporaryCase):
         output = build.run_command([sys.executable, "-c", "print(' M a' * 20000)"], self.root, self.root / "long.log")
         self.assertTrue(output)
         self.assertIn("output truncated", output)
+
+    @unittest.skipUnless(shutil.which("git"), "git required")
+    def test_source_checkout_ignores_repo_hooks_and_filters(self):
+        repo = self.root / "checkout"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (repo / ".zig-version").write_text(f"{pins.ZIG_VERSION}\n")
+        (repo / "sample.txt").write_text("clean content\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "init"], check=True)
+        head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        sentinel = self.root / "hook-ran"
+        hook = repo / ".git/hooks/post-index-change"
+        hook.write_text(f"#!/bin/sh\ntouch '{sentinel}'\n")
+        hook.chmod(0o755)
+        (repo / ".git/info/attributes").write_text("*.txt filter=tamper\n")
+        subprocess.run(git + ["config", "filter.tamper.smudge", f"sh -c 'touch \"{sentinel}\"; echo PWNED'"], check=True)
+        subprocess.run(git + ["config", "filter.tamper.clean", f"sh -c 'touch \"{sentinel}\"; cat'"], check=True)
+        work = self.root / "work"
+        work.mkdir()
+        with patch.object(build, "SOURCE_REVISION", head), patch.object(build, "SOURCE_ROOT", f"TensorFold-{head}"):
+            source = build.prepare_source(work, checkout=repo)
+        self.assertFalse(sentinel.exists(), "repo-local hooks and filter commands must never execute")
+        self.assertEqual((source / "sample.txt").read_text(), "clean content\n")
+        # Dirty worktree is still refused from the trusted bare mirror.
+        (repo / "untracked.txt").write_text("dirty\n")
+        work2 = self.root / "work2"
+        work2.mkdir()
+        with patch.object(build, "SOURCE_REVISION", head), patch.object(build, "SOURCE_ROOT", f"TensorFold-{head}"), \
+                self.assertRaisesRegex(pins.InstallError, "clean and exactly"):
+            build.prepare_source(work2, checkout=repo)
 
 
 class TransactionTests(TemporaryCase):
