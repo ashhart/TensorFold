@@ -10,10 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Normalized split CRLF delimiters across chunk boundaries in remote SSE parsing.
 
-- Preserved newest timestamps when deduplicating desktop prompt input history.
-
-- Normalized split CRLF delimiters across chunk boundaries in remote SSE parsing.
-
 - Validated original MoE projection dimensions across TFQ shards in the Vulkan engine.
 
 - Included shard content digests in Vulkan engine drafter cache fingerprints.
