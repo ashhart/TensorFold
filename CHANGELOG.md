@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): convert timestamps below the first tick without trapping (#9088)
+
 
 
 - fix(vulkan_tf): read 32-bit BMP bitfield pixels as opaque without an alpha mask (#9084)
