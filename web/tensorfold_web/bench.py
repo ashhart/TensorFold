@@ -324,7 +324,8 @@ class Bench(BenchModes):
                                      "samples": sampler.samples}
                     written = [r["m"]["tokens"] for r in results if not r.get("error")]
                     # Per-token energy needs every reply counted; partial counts cannot absorb the whole run's energy.
-                    run["hardware"] = sampler.report(sum(written) if written and None not in written else None)
+                    run["hardware"] = sampler.report(sum(written) if written and None not in written
+                                                     and not any(r.get("error") for r in results) else None)
                     if run["hardware"] and run["mode"] not in PER_TOKEN_MODES:
                         # Do not charge prefill work, repeats and probes to its few output tokens.
                         run["hardware"].update(j_per_token=None, j_per_token_above_idle=None,
