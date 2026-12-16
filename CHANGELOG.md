@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a plan step without text is dropped, not shown as [object Object] (#8762)
+
 - app: the first thread journal append after a crash keeps its own line (#8761)
 
 - app: wait for IME composition in the custom terminal command (#8754)
