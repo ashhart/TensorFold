@@ -270,7 +270,7 @@ pub fn Experts(comptime C: type) type {
                 .kernels = kernels,
                 .plan_buf = plan_buf,
                 .plan = plan,
-                .route_fn = try g.activation.?.module.function("q4_route"),
+                .route_fn = try g.activation.?.module.function("q4_route_ranked"),
                 .mix_fn = try g.activation.?.module.function("q4_mix"),
                 .layers = layers,
                 .max_rows = rows,
