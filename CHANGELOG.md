@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: ignore IME-settling keys in the model picker search (#8871)
+
 - app: show a Google Chat verification only under its space (#8870)
 
 - app: ignore IME-settling keys in the command palette query (#8869)
