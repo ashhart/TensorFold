@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: attach a plain Dockerfile or Makefile as text (#8786)
+
 - app: a match in a partly scanned message no longer fails as changed (#8756)
 
 - app: a dropped plan step is not counted as open or unfinished work (#8755)
