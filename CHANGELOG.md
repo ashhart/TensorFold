@@ -14,14 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: JSON-escape the model name in /health and /v1/models
 
-- vulkan_tf: stream whole UTF-8 characters from
-
-- vulkan_tf: name Inkling 2 tool results after the nearest
-
-- mlx_tf: JSON-escape the model name in /health and /v1/models
-
-- vulkan_tf: report failures inside a started stream as SSE,
-
 - deepseek_v41: opt-in HeadK4, a calibrated 4-bit DSpark Markov head (host contract) (Refs #7504) (#9100)
 
 - tool-disclosure: let tool_search match queries in any script
