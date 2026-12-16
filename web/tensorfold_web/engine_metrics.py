@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 from dataclasses import asdict, dataclass
 
@@ -106,6 +107,8 @@ def parse_metrics(text: str) -> dict[str, float]:
             continue
         with contextlib.suppress(ValueError):
             number = float(value)
+            if not math.isfinite(number):
+                continue
             out[name] = max(out.get(name, 0.0), number) if labels else number
     return out
 
