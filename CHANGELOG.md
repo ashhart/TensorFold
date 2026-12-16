@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(rooms): do not add a second agent with an existing name (#9669).
+
 - fix(memory): do not manage memory for Orchestrator projects here (#9668).
 
 - fix(clusters): offer deployment Reconcile only when it needs review (#9667).
