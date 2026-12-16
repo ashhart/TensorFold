@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed Qwen4 Metal PLE gate BF16 signed-root rounding (Fixes #7371). Thanks to @Haki0x.
+
 Metal GLM vision now shares attention head packing across layers. Thanks to @Haki0x.
 
 FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. Thanks to @ThinkOffApp.
