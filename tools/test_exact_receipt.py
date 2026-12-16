@@ -335,6 +335,57 @@ class ReceiptTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 rc.public_id(value, "checkpoint")
 
+    def test_fetch_handles_malformed_shapes_bad_counters_and_http_exceptions(self):
+        import http.client
+
+        spec = {
+            "request": "near-tie/greedy/budget/s1/draft/first/peer0",
+            "body": rc.request_body(PROMPT, 1, "greedy", "budget", 1234, True),
+        }
+
+        def valid_reply():
+            return {
+                "choices": [{"finish_reason": "length", "message": {"content": "ok"}}],
+                "tensorfold": {"token_ids": [7], "drafts": True},
+                "speculative": {"drafted": 2, "accepted": 1},
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1,
+                          "prompt_tokens_details": {"cached_tokens": 0}},
+            }
+
+        def run_raw(payload_bytes):
+            with patch.object(rc.urllib.request, "urlopen", return_value=io.BytesIO(payload_bytes)):
+                return rc.fetch("http://127.0.0.1:1", spec, None, 5)
+
+        self.assertTrue(run_raw(json.dumps(valid_reply()).encode())["ok"])
+        bad_payloads = [
+            b"[]",
+            b"null",
+            b'{"choices": [], "tensorfold": NaN}',
+            json.dumps({**valid_reply(), "tensorfold": "bad"}).encode(),
+            json.dumps({**valid_reply(), "usage": "bad"}).encode(),
+            json.dumps({**valid_reply(), "choices": "bad"}).encode(),
+            json.dumps({**valid_reply(), "choices": [None]}).encode(),
+            json.dumps({**valid_reply(), "choices": [{"finish_reason": "length", "message": "bad"}]}).encode(),
+            json.dumps({**valid_reply(), "choices": [{"finish_reason": "length", "message": {"content": 123}}]}).encode(),
+            json.dumps({**valid_reply(), "speculative": "bad"}).encode(),
+            json.dumps({**valid_reply(), "speculative": {"drafted": True, "accepted": 0}}).encode(),
+            json.dumps({**valid_reply(), "speculative": {"drafted": "2", "accepted": 0}}).encode(),
+            json.dumps({**valid_reply(), "speculative": {"drafted": -1, "accepted": 0}}).encode(),
+            json.dumps({**valid_reply(), "usage": {"prompt_tokens": 5, "completion_tokens": True,
+                                                   "prompt_tokens_details": {"cached_tokens": 0}}}).encode(),
+            b"[" * 1500 + b"]" * 1500,
+        ]
+        for raw in bad_payloads:
+            with self.subTest(raw=raw[:40]):
+                got = run_raw(raw)
+                self.assertFalse(got["ok"])
+                self.assertEqual(got["request"], spec["request"])
+
+        with patch.object(rc.urllib.request, "urlopen", side_effect=http.client.IncompleteRead(b"part")):
+            got = rc.fetch("http://127.0.0.1:1", spec, None, 5)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "request transport failure")
+
 
 if __name__ == "__main__":
     unittest.main()
