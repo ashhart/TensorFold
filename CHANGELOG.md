@@ -20,10 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: attach a plain Dockerfile or Makefile as text (#8786)
 
-- fix(mlx_tf): validate rope_scaling numerics and clamp EOS slice bounds (#8792)
-
-- app: a refused update check no longer stays on "Checking" (#8791)
-
 - **Inkling 2 EXL3 prefill chunk-mark binary search:** Replaces quadratic chunk/reuse-mark scans in `prefill_steps` with exact binary search while preserving identical chunk boundaries.
 
 - **Indexed verbatim-suffix copy-drafter helper (refs #8045):** Adds O(1) hash-indexed verbatim-suffix copy matching and skip-chain eligibility reproducing `drafts.copyDrafts` byte-for-byte.
