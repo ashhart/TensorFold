@@ -57,6 +57,7 @@ export function appendRestoredToolMessage(thread: Thread, approval: JobPendingAp
     role: 'tool',
     tool_call_id: protocolCallId,
     name: approval.tool,
-    content: restoredToolContent(approval.tool, output.slice(0, 16_000)),
+    // A cut inside a surrogate pair leaves a lone half that strict JSON readers on the provider side refuse
+    content: restoredToolContent(approval.tool, output.slice(0, 16_000).replace(/[\uD800-\uDBFF]$/, '')),
   })
 }
