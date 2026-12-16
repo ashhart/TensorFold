@@ -24,10 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - rooms: link RE: #<id> replies for every verb (#9169)
 
-- inkling2: CUDA FP8 KV row addresses and image tile framing contract (Refs #7448) (#8920)
-
-- **Qwen4 Metal MTP prompt-cache resume (Fixes #7212):** Preserves MTP head rows across prompt-cache snapshots so MTP drafting stays active after cache resumes, with clean preflight/catch-up failure separation.
-
 - fsr_profile: enforce strict JSON, window, resident_tps, and SSD guards (#9182)
 
 - vulkan_tf/config: refuse full-attention heads wider than the kernels hold (#9181)
