@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: the first thread journal append after a crash keeps its own line (#8761)
+
 - vulkan_tf: make ReadStreamFile.close idempotent on recycled fds (#8741)
 
 - mlx_tf: validate block size in rowScale before scale ceiling check (#8739)
