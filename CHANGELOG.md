@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - server/compact: saturate the prompt plus reply sum in over().
 
-- platform: match chip bandwidth rows only as whole words.
-
-- server/compact: saturate the prompt plus reply sum in over().
-
-
-
 - tools/cuda_prefill_ledger: refuse --reps below 1 (#9619).
 
 - tools/bulk_openai: refuse bad HTTP bounds before creating the output (#9618).
