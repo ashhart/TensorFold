@@ -99,6 +99,8 @@ def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> t
         return False, f"unsupported schema: {pckg.get('schema') if isinstance(pckg, dict) else None}"
     if not _GENOME_ID.match(str(pckg.get("genome_id") or "")):
         return False, "invalid genome_id"
+    if any(not isinstance(pckg.get(k) or {}, dict) for k in ("hardware", "target", "payload", "proof")):
+        return False, "hardware, target, payload and proof must be objects"      # read with .get() below
     src = str((pckg.get("payload") or {}).get("source") or "")
     if not src or len(src.encode("utf-8")) > MAX_SOURCE_BYTES:
         return False, "missing or oversized kernel source"
