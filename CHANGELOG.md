@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_prose_loss: stabilize underflowing KL terms and align book split (#9013)
+
 
 
 - web: answer a Myelin Hive body it cannot read with a refusal (#9009)
