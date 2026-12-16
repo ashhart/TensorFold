@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop SSH config parser to strip unquoted inline comments cleanly.
+
 - Excluded explicitly denied edit tool calls from desktop thread change recaps.
 
 - Preserved representable negative-tail router probabilities in the Vulkan Ergo reference.
