@@ -18,19 +18,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: bound tool evaluation progress and result JSON nesting
 
-- cli(setup): polish coding-agent setup recovery, backup rollback, and durable state sync
-
-- server: add GPU sleep/wake lifecycle state machine and NVMe spill guard
-
-- server: add zero-config multi-model auto-router and LRU eviction policy
-
 - Exclude unusable replay rates from speed comparisons
 
 - Reject invalid engine log probabilities
 
 
-
-- cli: add USB4/Thunderbolt/RDMA cluster link recovery planner
 
 - Keep corrupt comparison metadata from blocking cleanup
 
