@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Bounded `vulkan_tf` Inkling host dispatch recorder count to array capacity.
 
-- Cleaned up optional ISA outputs on `vulkan_tf` pipeline creation error paths.
-
-- Validated vision head divisibility during `mlx_tf` model initialization.
-
 - Validated looped serial capture completeness and hash counts in `tools/looped_serial/serial_compare.py` (exit 2 on invalid captures).
 
 - Rejected zero-sized DFlash2 drafter buffer allocations cleanly in `vulkan_tf`.
