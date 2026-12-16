@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): check routed expert sources against their slots (#8770)
+
 
 
 - app: a terminal hyperlink split after its ESC is still stripped (#8766)
