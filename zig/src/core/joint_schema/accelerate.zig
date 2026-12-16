@@ -155,6 +155,7 @@ fn alignTerm(magnitude: u32, shift: i32, negative: bool) i32 {
 fn mma(comptime width: usize, acc: f32, a: *const [width]f64, b: *const [width]f64) f32 {
     const bits: u32 = @bitCast(acc);
     const ea: i32 = @as(i32, @intCast((bits >> 23) & 255)) - 127;
+    var special = ea == 128;
     var max_exp: i32 = @max(-126, ea);
     var powers: [width]i32 = undefined;
     var magnitudes: [width]u32 = undefined;
@@ -164,11 +165,17 @@ fn mma(comptime width: usize, acc: f32, a: *const [width]f64, b: *const [width]f
         const y: u32 = @bitCast(narrow(bx));
         const ex: i32 = @intCast((x >> 23) & 255);
         const ey: i32 = @intCast((y >> 23) & 255);
-        if (ex == 255 or ey == 255) return std.math.nan(f32);
+        special = special or ex == 255 or ey == 255;
         powers[j] = if (ex == 0 or ey == 0) -512 else ex + ey - 254;
         max_exp = @max(max_exp, powers[j]);
         magnitudes[j] = (128 | ((x >> 16) & 127)) * (128 | ((y >> 16) & 127));
         negative[j] = (x ^ y) >> 31 != 0;
+    }
+    if (special) {
+        @setFloatMode(.strict);
+        var value = acc;
+        for (a, b) |ax, bx| value += narrow(ax) * narrow(bx);
+        return value;
     }
     // A full tile of same-sign products plus the carry can exceed maxInt(i32).
     var sum: i64 = if (ea == -127) 0 else alignTerm(((bits & 0x7fffff) | 0x800000) << 2, max_exp - ea, bits >> 31 != 0);
@@ -384,6 +391,19 @@ test "Clef-2 score alignment selects eight or sixteen product tiles and singleto
     }
     try std.testing.expectEqual(@as(f32, 0), queryKey(&q, &key, 1, 1690));
     try std.testing.expectEqual(@as(f32, 1), queryKey(&q, &key, 1, 1691));
+}
+
+test "Clef-2 attention carries nonfinite products through 8 and 16 element tiles" {
+    const q: [64]f64 = @splat(1);
+    for ([_]usize{ 2048, 2049 }) |keys| {
+        var key: [64]f64 = @splat(0);
+        key[0] = std.math.nan(f64);
+        try std.testing.expect(std.math.isNan(queryKey(&q, &key, 3, keys)));
+        key[0] = -std.math.inf(f64);
+        try std.testing.expectEqual(-std.math.inf(f32), queryKey(&q, &key, 3, keys));
+        key[32] = std.math.inf(f64);
+        try std.testing.expect(std.math.isNan(queryKey(&q, &key, 3, keys)));
+    }
 }
 
 test "Clef-2 sixteen aligned BF16 products and carry preserve both signs" {
