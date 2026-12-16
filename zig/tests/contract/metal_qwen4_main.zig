@@ -28,6 +28,7 @@ const qwen4_nax_mr = @import("metal_qwen4_nax_mr.zig");
 pub const Suites = struct {
     exlr8: *@import("metal_qwen4_exlr8.zig").Suite,
     moe: *@import("metal_qwen4_moe.zig").Suite,
+    nvfp4: *@import("metal_qwen4_nvfp4.zig").Suite,
     blocks: *@import("metal_qwen4_blocks.zig").Suite,
     hc: *qwen4_hc.Suite,
     qsa_select: *qwen4_qsa_select.Suite,
@@ -55,6 +56,8 @@ pub const Suites = struct {
         errdefer exlr8.destroy();
         const moe = try @import("metal_qwen4_moe.zig").Suite.create(a, device, queue, kernels, only);
         errdefer moe.destroy();
+        const nvfp4 = try @import("metal_qwen4_nvfp4.zig").Suite.create(a, device, queue, kernels, only);
+        errdefer nvfp4.destroy();
         const blocks = try @import("metal_qwen4_blocks.zig").Suite.create(a, device, queue, kernels, only);
         errdefer blocks.destroy();
         const hc = try qwen4_hc.Suite.create(a, device, queue, kernels, only);
@@ -97,7 +100,7 @@ pub const Suites = struct {
         errdefer nax_q8_dense.destroy();
         const nax_mr = try qwen4_nax_mr.Suite.create(a, device, queue, kernels, only);
         errdefer nax_mr.destroy();
-        return .{ .exlr8 = exlr8, .moe = moe, .blocks = blocks, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .qsa_stage = qsa_stage, .ple = ple, .gdn = gdn, .argmax = argmax, .nax_bf16 = nax_bf16, .nax_ops = nax_ops, .nax_qsa_sparse = nax_qsa_sparse, .nax_exl3 = nax_exl3, .nax_exl3_fused = nax_exl3_fused, .q8 = q8, .dflash2_nax = dflash2_nax, .batch = batch, .batch_exl3 = batch_exl3, .nax_q8_dense = nax_q8_dense, .nax_mr = nax_mr };
+        return .{ .exlr8 = exlr8, .moe = moe, .nvfp4 = nvfp4, .blocks = blocks, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .qsa_stage = qsa_stage, .ple = ple, .gdn = gdn, .argmax = argmax, .nax_bf16 = nax_bf16, .nax_ops = nax_ops, .nax_qsa_sparse = nax_qsa_sparse, .nax_exl3 = nax_exl3, .nax_exl3_fused = nax_exl3_fused, .q8 = q8, .dflash2_nax = dflash2_nax, .batch = batch, .batch_exl3 = batch_exl3, .nax_q8_dense = nax_q8_dense, .nax_mr = nax_mr };
     }
 
     pub fn destroy(s: *Suites) void {
@@ -114,6 +117,7 @@ pub const Suites = struct {
         s.nax_bf16.destroy();
         s.argmax.destroy();
         s.exlr8.destroy();
+        s.nvfp4.destroy();
         s.moe.destroy();
         s.blocks.destroy();
         s.gdn.destroy();
