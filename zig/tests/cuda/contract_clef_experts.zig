@@ -34,7 +34,7 @@ fn readInt(bytes: []const u8, i: usize) u32 {
 }
 
 pub const Case = struct {
-    pub const Which = enum { normalize, activate, combine_bf16, combine_f32, gated, route, positions, gather, unpack, reduce_bf16, reduce_f32 };
+    pub const Which = enum { normalize, activate, combine_bf16, combine_f32, gated, route, positions, gather, unpack, reduce_bf16, reduce_f32, reduce_part };
     rig: common.Rig,
     arena: std.heap.ArenaAllocator,
     which: Which,
@@ -58,6 +58,11 @@ pub const Case = struct {
     out: u64 = 0,
     extra: u64 = 0,
     counts: u64 = 0,
+    experts: []i32 = &.{},
+    inv: []f32 = &.{},
+    weight: []u16 = &.{},
+    inv_ptr: u64 = 0,
+    weight_ptr: u64 = 0,
 
     pub fn init(gpu: gpu_check.Gpu, s: cuda.Stream, module: cuda.Module, which: Which, control: bool) !Case {
         const symbol = switch (which) {
@@ -85,7 +90,7 @@ pub const Case = struct {
             .gather => shapes(16384, 1),
             // The unpacker addresses whole 32-row strips, including in the five-to-eight-row nonfinite gate.
             .unpack => &.{ .{ .rows = 32, .n = 32 * 2048, .k = 1 }, .{ .rows = 64, .n = 32 * 512, .k = 1 } },
-            .reduce_bf16, .reduce_f32 => shapes(2048, 8),
+            .reduce_bf16, .reduce_f32, .reduce_part => shapes(2048, 8),
         };
         return .{
             .name = name,
@@ -99,6 +104,7 @@ pub const Case = struct {
             .nan = switch (self.which) {
                 .route => .{ .stated = "any nonfinite logit leaves that row unwritten and contributes no counts" },
                 .positions => .{ .stated = "integer permutation only, including repeated IDs and empty experts" },
+                .reduce_part => .{ .stated = "a non-finite routed value or weight reaches its row only through the experts in the share's range, and a shared or gate value only through the share's own rows" },
                 else => .propagate,
             },
             .in_place = self.which == .activate,
@@ -217,7 +223,7 @@ pub const Case = struct {
                 self.src = try self.input(self.ids);
                 self.aux = try self.input(&offsets);
             },
-            .gather, .reduce_bf16, .reduce_f32 => {
+            .gather, .reduce_bf16, .reduce_f32, .reduce_part => {
                 self.ids = try a.alloc(u32, n * 8);
                 for (self.ids, 0..) |*p, i| p.* = @intCast((i % 8) * n + i / 8);
                 self.pos = try self.input(self.ids);
@@ -241,6 +247,11 @@ pub const Case = struct {
                     self.aux = try self.input(self.y);
                     self.shared = try self.input(shared);
                     self.gate = try self.input(gate);
+                    if (self.which == .reduce_part) {
+                        self.experts = try a.alloc(i32, n * 8);
+                        for (self.experts, 0..) |*e, i| e.* = if (i % 13 == 5) -1 else @intCast((i * 37 + 11 + self.salt) % 256);
+                        self.extra = try self.input(self.experts);
+                    }
                     self.shared_h = shared;
                     self.gate_h = gate;
                 }
@@ -270,6 +281,10 @@ pub const Case = struct {
             .gather => try common.launch(r, self.f, blocks * 8, 1, 256, .{ self.src, self.pos, self.out }),
             .unpack => try common.launch(r, self.f, self.count() / 1024 - @as(usize, @intFromBool(self.control)), 1, 256, .{ self.src, self.out, @as(i32, @intCast(self.width)) }),
             .reduce_bf16, .reduce_f32 => try common.launch(r, self.f, blocks * 8, 1, 256, .{ self.src, self.aux, self.pos, self.shared, self.gate, self.out }),
+            .reduce_part => {
+                const own = self.ownRows();
+                try common.launch(r, self.f, blocks * 8, 1, 256, .{ self.src, self.aux, self.pos, self.extra, @as(i32, part_lo), @as(i32, part_hi), self.shared + own.first * 4096, self.gate + own.first * 2, @as(i32, @intCast(own.first)), @as(i32, @intCast(own.count)), self.out });
+            },
         }
     }
 
@@ -299,7 +314,36 @@ pub const Case = struct {
         return if (first) bf(v) else v;
     }
 
+    /// reduce_part (a token-split rank's share): experts [64, 192), rejected pairs, own rows' shared expert.
+    const part_lo = 64;
+    const part_hi = 192;
+
+    /// reduce_part's own rows: from a quarter of the way down, half of them (at least one).
+    fn ownRows(self: *const Case) struct { first: usize, count: usize } {
+        return .{ .first = self.rows / 4, .count = @max(1, self.rows / 2) };
+    }
+
+    fn reducePart(self: *Case, i: usize, acc: c.Accum, order: g.Order) f64 {
+        var terms: [9]f64 = undefined;
+        var len: usize = 0;
+        const r = i / 2048;
+        for (0..8) |j| {
+            const pair = r * 8 + j;
+            const e = self.experts[pair];
+            if (e < part_lo or e >= part_hi) continue;
+            terms[len] = bf(@as(f64, c.fromBf16(self.x[self.ids[pair] * 2048 + i % 2048])) * c.fromBf16(self.y[pair]));
+            len += 1;
+        }
+        const own = self.ownRows();
+        if (r >= own.first and r < own.first + own.count) {
+            terms[len] = bf(sigmoid(c.fromBf16(self.gate_h[r])) * c.fromBf16(self.shared_h[i]));
+            len += 1;
+        }
+        return if (len == 0) 0 else bf(sum(acc, order, terms[0..len]));
+    }
+
     fn reduce(self: *Case, i: usize, acc: c.Accum, order: g.Order) f64 {
+        if (self.which == .reduce_part) return self.reducePart(i, acc, order);
         var terms: [8]f64 = undefined;
         const r = i / 2048;
         for (&terms, 0..) |*t, j| {
@@ -320,7 +364,7 @@ pub const Case = struct {
             .combine_bf16, .combine_f32 => for (out, 0..) |*v, i| {
                 v.* = self.mix(i, acc, order);
             },
-            .reduce_bf16, .reduce_f32 => for (out, 0..) |*v, i| {
+            .reduce_bf16, .reduce_f32, .reduce_part => for (out, 0..) |*v, i| {
                 v.* = self.reduce(i, acc, order);
             },
             .route => {
@@ -396,7 +440,7 @@ pub const Case = struct {
                     break :blk self.h[i] * inv * (1 + @as(f64, c.fromBf16(self.x[i % 8192])));
                 },
                 .combine_bf16, .combine_f32 => self.mix(i, .none, .sequential),
-                .reduce_bf16, .reduce_f32 => self.reduce(i, .none, .sequential),
+                .reduce_bf16, .reduce_f32, .reduce_part => self.reduce(i, .none, .sequential),
                 .gated => blk: {
                     const j = i / 512 * 1024 + i % 512;
                     break :blk bf(silu(c.fromBf16(self.x[j])) * c.fromBf16(self.x[j + 512]));

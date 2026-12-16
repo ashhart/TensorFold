@@ -38,11 +38,13 @@ fn sigmoid(x: f64) f64 {
 }
 
 pub const Case = struct {
-    pub const Which = enum { fused_chunks };
+    /// `split`: the heads in four shares of eight, as the token split runs them, writing the whole launch's bytes.
+    pub const Which = enum { fused_chunks, split };
 
     rig: h.Rig,
     arena: std.heap.ArenaAllocator,
     control: bool,
+    split: bool,
     f: cuda.Function,
     n: usize = 0,
     fill: g.Fill = .random,
@@ -56,15 +58,17 @@ pub const Case = struct {
     z: []f32 = &.{},
     src: [8]u64 = @splat(0),
     out: u64 = 0,
+    /// `split`: the whole launch's output, to compare bytes with.
+    whole: u64 = 0,
     allow: []f64 = &.{},
     worst: f64 = 0,
 
     const name = "clef_cuda delta.fused_chunks";
 
-    pub fn init(gpu: check_gpu.Gpu, stream: cuda.Stream, module: cuda.Module, _: Which, control: bool) !Case {
+    pub fn init(gpu: check_gpu.Gpu, stream: cuda.Stream, module: cuda.Module, which: Which, control: bool) !Case {
         const f = try module.function(contract.registry.clefSymbol("delta.fused_chunks"));
         try f.allowDynamicShared(smem);
-        return .{ .rig = .{ .gpu = gpu, .s = stream }, .arena = .init(gpu.gpa), .control = control, .f = f };
+        return .{ .rig = .{ .gpu = gpu, .s = stream }, .arena = .init(gpu.gpa), .control = control, .split = which == .split, .f = f };
     }
 
     pub fn deinit(self: *Case) void {
@@ -81,7 +85,9 @@ pub const Case = struct {
             .input_group = name,
             .control = if (self.control) .shapes else null,
             .spec = .{
-                .name = if (self.control) "control " ++ name ++ " one launch a chunk" else name,
+                .name = if (self.split)
+                    (if (self.control) "control " ++ name ++ " in rank shares, one launch a chunk" else name ++ " in rank shares")
+                else if (self.control) "control " ++ name ++ " one launch a chunk" else name,
                 .accum = .f32,
                 .depth = depth,
                 .out = .bf16,
@@ -181,7 +187,21 @@ pub const Case = struct {
         for ([_][]const f32{ self.packed_, self.conv, self.beta, self.decay, self.bias, self.rate, self.weight, self.z }, 0..) |x, i|
             self.src[i] = try self.upload(x);
         self.out = try self.rig.output(self.padded() * heads * dim * 2);
+        self.whole = if (self.split) try self.rig.scratch(self.padded() * heads * dim * 2) else 0;
         return true;
+    }
+
+    /// Value heads h0 .. h0 + n_heads - 1 of z at `out`, every chunk in one launch (or, for the control, one a chunk).
+    fn launchHeads(self: *Case, out: u64, h0: usize, n_heads: usize) !void {
+        const x = self.src;
+        var start: usize = 0;
+        while (start < self.n) {
+            const len = if (self.control) @min(chunk, self.n - start) else self.n;
+            var args: cuda.Args = .{};
+            inline for (.{ x[0] + start * width * 2, x[1], x[2] + start * heads * 2, x[3] + start * heads * 2, x[4], x[5], x[6], out + start * heads * dim * 2, @as(i32, @intCast(len)), @as(i32, @intCast(h0)) }) |v| args.add(v);
+            try cuda.launch.launch(self.f, .{ .grid = .{ .x = @intCast(n_heads) }, .block = .{ .x = 256 }, .shared = smem }, self.rig.s, &args);
+            start += len;
+        }
     }
 
     pub fn run(self: *Case) !void {
@@ -189,14 +209,12 @@ pub const Case = struct {
         const r = &self.rig;
         // z is gated in place: restore it from its guarded input first.
         try h.copy(r, self.out, x[7], self.n * heads * dim * 2);
-        var start: usize = 0;
-        while (start < self.n) {
-            const len = if (self.control) @min(chunk, self.n - start) else self.n;
-            var args: cuda.Args = .{};
-            inline for (.{ x[0] + start * width * 2, x[1], x[2] + start * heads * 2, x[3] + start * heads * 2, x[4], x[5], x[6], self.out + start * heads * dim * 2, @as(i32, @intCast(len)) }) |v| args.add(v);
-            try cuda.launch.launch(self.f, .{ .grid = .{ .x = heads }, .block = .{ .x = 256 }, .shared = smem }, r.s, &args);
-            start += len;
-        }
+        if (self.split) {
+            var share: usize = 4;
+            while (share > 0) : (share -= 1) try self.launchHeads(self.out, (share - 1) * 8, 8);
+            try h.copy(r, self.whole, x[7], self.n * heads * dim * 2);
+            try self.launchHeads(self.whole, 0, heads);
+        } else try self.launchHeads(self.out, 0, heads);
         try r.s.synchronize();
     }
 
@@ -310,6 +328,12 @@ pub const Case = struct {
     const Miss = struct { at: usize = std.math.maxInt(usize), got: f64 = 0, want: f64 = 0 };
 
     pub fn check(self: *Case, at: g.Gate) !?[]const u8 {
+        if (self.split) {
+            const whole = try self.rig.gpu.gpa.dupe(u8, try self.rig.bytes(self.whole, self.count() * 2));
+            defer self.rig.gpu.gpa.free(whole);
+            const parts = try self.rig.bytes(self.out, self.count() * 2);
+            if (!std.mem.eql(u8, whole, parts)) return "the rank shares' bytes differ from the whole launch's";
+        }
         const bytes = try self.rig.outputBytes();
         for (bytes[self.count() * 2 ..]) |b| if (b != 0xff) return "a row past n was written";
         const a = self.rig.gpu.gpa;
