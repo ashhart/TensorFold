@@ -39,6 +39,7 @@ fn affineLayout(w: st.Tensor, s: st.Tensor, b: st.Tensor, rows: usize, k: usize)
     if (w.bytes.len % row_words_bytes != 0) return error.ShapeMismatch;
     const words = w.bytes.len / row_words_bytes;
     const row_bits = std.math.mul(usize, words, 32) catch return error.ShapeMismatch;
+    if (row_bits % k != 0) return error.ShapeMismatch;
     const bits = row_bits / k;
     if (bits == 0 or bits >= 32) return error.ShapeMismatch;
     const count = std.math.mul(usize, rows, groups) catch return error.ShapeMismatch;
@@ -164,4 +165,35 @@ pub fn loadMlaLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Che
 
     out.o_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "self_attn.o_proj", c.hidden_size, o_k);
     return out;
+}
+
+test "weights_mla: MLA refuses fractional packed bit widths" {
+    const w_buf: [2 * 16 * 4]u8 = @splat(0);
+    const s_buf: [4]u8 = @splat(0);
+    const b_buf: [4]u8 = @splat(0);
+    const s: st.Tensor = .{ .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2, .bytes = &s_buf };
+    const b: st.Tensor = .{ .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2, .bytes = &b_buf };
+
+    for ([_]usize{ 3, 5, 7, 9, 11, 13, 15 }) |words_per_row| {
+        const w: st.Tensor = .{
+            .dtype = .u32,
+            .shape = .{ 2, words_per_row, 0, 0, 0, 0 },
+            .rank = 2,
+            .bytes = w_buf[0 .. 2 * words_per_row * 4],
+        };
+        try std.testing.expectError(error.ShapeMismatch, affineLayout(w, s, b, 2, 64));
+    }
+
+    for ([_]usize{ 1, 2, 3, 4, 5, 6, 8 }) |bits| {
+        const words_per_row = 2 * bits;
+        const w: st.Tensor = .{
+            .dtype = .u32,
+            .shape = .{ 2, words_per_row, 0, 0, 0, 0 },
+            .rank = 2,
+            .bytes = w_buf[0 .. 2 * words_per_row * 4],
+        };
+        const layout = try affineLayout(w, s, b, 2, 64);
+        try std.testing.expectEqual(bits, layout.bits);
+        try std.testing.expectEqual(@as(usize, 64), layout.gs);
+    }
 }
