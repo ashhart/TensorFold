@@ -59,8 +59,8 @@ for mode in ("default", "fast"):
     for test in device[mode]["cold"].values():
         check(("Ultra", "cold", "1", test["size"]), [signature(test["row"])])
 current = {
-    "base": "8be65fdac93e839e708a3a51f50aa8adfe41ca14",
-    "head": "b6aea67e09ca3a0bf5fe8df93f1b149c3445fab7",
+    "base": "4831bcbeadfcef2d6799090510b30dab998d4aad",
+    "head": "6c1032fb9f5f164c7f14eb121341279416c74523",
 }
 assert load("default-receipt.json")["exactness_sha256"] == load("perf-receipt.json")["exactness_sha256"]
 for name in ("original-default.json", "original-fast.json", "default-receipt.json", "perf-receipt.json"):
