@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: count each discovered cluster node once toward the Avahi cap (#8982)
+
 - summary-citations: do not count a longer source id as citing a prefix id (#8981)
 
 - slack: parse export markup before decoding HTML entities (#8980)
