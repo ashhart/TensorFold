@@ -25,6 +25,7 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_QWEN4_TFP6_PREFILL_ROWS", .raw = "32", .n = 32 },
         .{ .name = "TF_QWEN4_TFP6_PREFILL_ROWS", .raw = "64", .n = 64 },
         .{ .name = "TF_QWEN4_TFP6_PREFILL_ROWS", .raw = "128", .n = 128 },
+        .{ .name = "TF_QWEN4_TFP6_PREFILL_ROWS", .raw = "256", .n = 256 },
         .{ .name = "TF_X_DECODE_FEEDBACK", .raw = "0", .n = 0 },
         .{ .name = "TF_X_DECODE_FEEDBACK", .raw = "1", .n = 1 },
         .{ .name = "TF_Q4_ROWPAR_QKN", .raw = "0", .n = 0 },
