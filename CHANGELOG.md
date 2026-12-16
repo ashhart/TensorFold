@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_qwen4_tfq_ultra: guard fixture JSON depth, URLs, typed checks, and atomic writes (#9757).
+
 - web: find executable files and skip unsupported symlink fixtures (#9752).
 
 - web: reject non-finite sensor values and overflowing GPU totals (#9751).
