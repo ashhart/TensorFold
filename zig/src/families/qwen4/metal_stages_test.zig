@@ -7,6 +7,7 @@ const Fake = struct {
     const State = struct {
         a: std.mem.Allocator,
         live: usize = 0,
+        releases: usize = 0,
         retains: isize = 0,
         status: [2048]u8 = @splat(0),
         /// A released buffer's bytes stay readable, as a command buffer keeps its blit's source alive.
@@ -18,6 +19,9 @@ const Fake = struct {
     pub const Buffer = struct {
         st: *State,
         bytes: []u8,
+        pub fn deviceId(_: Buffer) usize {
+            return 1;
+        }
         pub fn contents(b: Buffer) [*]u8 {
             return b.bytes.ptr;
         }
@@ -25,17 +29,58 @@ const Fake = struct {
             return b.bytes.len;
         }
         pub fn deinit(b: Buffer) void {
+            b.st.releases += 1;
             b.st.live -= 1;
             if (!b.st.keep_released) b.st.a.free(b.bytes);
         }
     };
     pub const Device = struct {
         st: *State,
+        id: usize = 1,
         pub fn buffer(d: Device, n: usize, _: u32) !Buffer {
             const bytes = try d.st.a.alloc(u8, n);
             @memset(bytes, 0xee); // not zeroed, so take() must clear what it hands out
             d.st.live += 1;
             return .{ .st = d.st, .bytes = bytes };
+        }
+    };
+    pub const objc = struct {
+        pub const Id = usize;
+        pub fn msg(comptime T: type, id: Id, _: anytype, _: anytype) T {
+            return id;
+        }
+        pub const Pool = struct {
+            pub fn push() Pool {
+                unreachable;
+            }
+            pub fn pop(_: Pool) void {}
+        };
+    };
+    pub const Queue = struct {
+        id: usize = 1,
+        pub fn commandBuffer(_: Queue) Queue {
+            unreachable;
+        }
+        pub fn blit(_: Queue) Queue {
+            unreachable;
+        }
+        pub fn copy(_: Queue, _: Buffer, _: usize, _: Buffer, _: usize, _: usize) void {
+            unreachable;
+        }
+        pub fn end(_: Queue) void {}
+        pub fn commit(_: Queue) void {}
+    };
+    pub const CommandSession = struct {
+        queue: Queue = .{},
+        reader: CommandBuffer,
+        fail_copy: bool = false,
+        copies: usize = 0,
+        pub fn copy(s: *CommandSession, _: Buffer, _: usize, _: Buffer, _: usize, _: usize) !void {
+            s.copies += 1;
+            if (s.fail_copy) return error.CopyFailed;
+        }
+        pub fn lastBuffer(s: *CommandSession) ?CommandBuffer {
+            return s.reader;
         }
     };
     pub const CommandBuffer = struct {
@@ -54,6 +99,66 @@ const Fake = struct {
     };
 };
 const S = stages.Stages(Fake);
+
+test "Qwen4 Metal stages: failed uploads release once and a later patch failure preserves the blit" {
+    const G = struct {
+        pub const Storage = @import("metal_storage.zig").Backend(Fake);
+    };
+    const Weights = struct {
+        input: struct { buffer: ?Fake.Buffer = null } = .{},
+        pub fn lookupEmbedBatch(_: @This(), _: void, tokens: []const u32, _: usize, _: usize, rows: []u16, _: void) !void {
+            if (tokens[0] != 0) return error.LookupFailed;
+            @memset(rows, 0x1234);
+        }
+    };
+    const Patch = struct { src: Fake.Buffer, src_row: usize, dst_row: usize, count: usize };
+    const fill = @import("gpu_embed.zig").fill;
+    var st: Fake.State = .{ .a = t.allocator };
+    var session: Fake.CommandSession = .{ .reader = .{ .st = &st, .id = 1 } };
+    var storage: G.Storage = .{ .device = .{ .st = &st }, .queue = .{}, .commands = &session };
+    {
+        const dst = .{ .buffer = try storage.allocate(8), .offset = @as(usize, 0) };
+        defer storage.release(dst.buffer);
+        defer storage.deinit();
+        const patch = [_]Patch{.{ .src = dst.buffer, .src_row = 0, .dst_row = 1, .count = 1 }};
+        var o = .{
+            .model = .{ .weights = Weights{}, .embedding = {}, .c = .{ .vocab = 2 } },
+            .scratch = .{ .backend = &storage },
+            .problem = {},
+            .embed_patches = @as([]const Patch, patch[0..0]),
+        };
+        try t.expectError(error.LookupFailed, fill(G, &o, &.{1}, 2, 2, dst));
+        try t.expectEqual(0, session.copies);
+        try t.expectEqual(1, st.releases);
+        session.fail_copy = true;
+        try t.expectError(error.CopyFailed, fill(G, &o, &.{0}, 2, 2, dst));
+        try t.expectEqual(2, st.releases);
+        try t.expectError(error.CopyFailed, storage.write(dst.buffer, 0, "abc"));
+        try t.expectEqual(3, st.releases);
+        try t.expectEqual(1, st.live);
+        try t.expectEqual(0, storage.stages.held());
+        try t.expectEqual(0, st.retains);
+
+        session.fail_copy = false;
+        try fill(G, &o, &.{0}, 2, 2, dst);
+        try t.expectEqual(1, storage.stages.waiting_n);
+        try t.expectEqual(3, st.releases);
+        // The embedding blit succeeded before the out-of-range patch was rejected.
+        o.embed_patches = &patch;
+        try t.expectError(error.Qwen4StateRange, fill(G, &o, &.{0}, 2, 2, dst));
+        try t.expectEqual(4, session.copies);
+        try t.expectEqual(3, st.releases);
+        try t.expectEqual(2, storage.stages.waiting_n);
+        try t.expectEqual(2, st.retains);
+        for (storage.stages.waiting[0..2]) |w| {
+            for (std.mem.bytesAsSlice(u16, w.buffer.bytes[0..8])) |v| try t.expectEqual(0x1234, v);
+        }
+        st.status[1] = 2;
+    }
+    try t.expectEqual(6, st.releases);
+    try t.expectEqual(0, st.retains);
+    try t.expectEqual(0, st.live);
+}
 
 test "Qwen4 Metal stages: a stage is handed out again only after its reader completed or failed" {
     var st: Fake.State = .{ .a = t.allocator };
