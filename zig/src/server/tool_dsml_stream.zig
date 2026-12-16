@@ -157,7 +157,9 @@ fn value(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Err
     // the invoke or the block closing before the parameter does: tool_dsml rejects it
     if (has(text, from, from, before, d.sp.invoke_close) or has(text, from, from, before, d.sp.close)) return .rejected;
     const e = end orelse {
-        try sendValue(s, text, text.len - closerTail(text[@min(d.from, text.len)..], d.sp), out);
+        const raw_end = text.len - closerTail(text[@min(d.from, text.len)..], d.sp);
+        const safe_end = if (d.typed or raw_end <= d.value_sent) raw_end else d.value_sent + @import("tool_stream_utf8.zig").completePrefix(text[d.value_sent..raw_end]);
+        try sendValue(s, text, safe_end, out);
         d.at = text.len;
         return .wait;
     };
@@ -229,4 +231,8 @@ fn closerTail(written: []const u8, sp: *const tool_dsml.Spelling) usize {
     var tail: usize = 0;
     for ([_][]const u8{ sp.param_close, sp.invoke_close, sp.close }) |tag| tail = @max(tail, reply_text.partialTag(written, tag));
     return tail;
+}
+
+test {
+    _ = @import("tool_stream_utf8_test.zig");
 }
