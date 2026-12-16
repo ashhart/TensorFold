@@ -69,3 +69,27 @@ test "vision geometry: Qwen-only constraints leave Gemma marker and image geomet
     try t.expectEqual(@as(usize, 14), c.patch_size);
     try t.expectEqual(@as(u32, 262144), c.image_token_id);
 }
+
+test "vision patch shape: rejects empty, mismatched, unaligned, over-budget and overflowing grids" {
+    const qwen = config.VisionConfig{ .kind = .qwen35_vl, .hidden_size = 1152, .patch_size = 16, .spatial_merge_size = 2, .max_pixels = 1_048_576 };
+    const patch_k: usize = 3 * 16 * 16;
+    try t.expectEqual(@as(usize, 4), try qwen.validatePatchShape(4 * patch_k, 2, 2));
+    try t.expectEqual(@as(usize, 4096), try qwen.validatePatchShape(4096 * patch_k, 64, 64));
+    try t.expectError(error.InvalidPatchShape, qwen.validatePatchShape(0, 0, 0));
+    try t.expectError(error.InvalidPatchShape, qwen.validatePatchShape(0, 2, 2));
+    try t.expectError(error.InvalidPatchShape, qwen.validatePatchShape(4 * patch_k - 1, 2, 2));
+    try t.expectError(error.InvalidPatchShape, qwen.validatePatchShape(4 * patch_k + 1, 2, 2));
+    try t.expectError(error.InvalidPatchShape, qwen.validatePatchShape(9 * patch_k, 3, 3));
+    try t.expectError(error.InvalidPatchShape, qwen.validatePatchShape(4356 * patch_k, 66, 66));
+    try t.expectError(error.InvalidPatchShape, qwen.validatePatchShape(patch_k, 100_000, 100_000));
+
+    var unbounded = qwen;
+    unbounded.max_pixels = 0;
+    try t.expectError(error.InvalidPatchShape, unbounded.validatePatchShape(4_000_000 * patch_k, 2000, 2000));
+
+    const siglip = config.VisionConfig{ .kind = .gemma3_siglip, .hidden_size = 1152, .patch_size = 14, .image_size = 896, .mm_tokens_per_image = 256 };
+    const spk: usize = 3 * 14 * 14;
+    try t.expectEqual(@as(usize, 64 * 64), try siglip.validatePatchShape(64 * 64 * spk, 64, 64));
+    try t.expectError(error.InvalidPatchShape, siglip.validatePatchShape(32 * 32 * spk, 32, 32));
+    try t.expectError(error.InvalidPatchShape, siglip.validatePatchShape(64 * 64 * spk - 1, 64, 64));
+}
