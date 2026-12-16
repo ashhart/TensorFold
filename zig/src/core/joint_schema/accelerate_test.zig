@@ -1,5 +1,4 @@
-//! Standalone macOS check linking Accelerate. The ordinary reference tests remain framework-free.
-//! zig test -framework Accelerate -lc --dep core -Mroot=zig/src/core/joint_schema/accelerate_test.zig --dep sys --dep bf16_round -Mcore=zig/src/core/root.zig -Mbf16_round=zig/src/core/bf16_round.zig -Msys=zig/src/platform/sys.zig
+//! Standalone macOS test with Accelerate. The reference tests remain framework-free.
 const std = @import("std");
 const schema = @import("core").joint_schema;
 const tiny = schema.tiny;

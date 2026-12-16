@@ -1,6 +1,4 @@
-//! Clef-2 host readout for Metal's shared BF16 rows. Keep the reference graph
-//! and BF16 boundaries. The server provides Metal projections, while the
-//! standalone host path uses Accelerate in the same bounded workspace.
+//! Metal and Accelerate share the bounded workspace and BF16 boundaries of the Clef-2 readout.
 const std = @import("std");
 const bf16 = @import("bf16_round");
 const ref = @import("reference.zig");
@@ -186,9 +184,7 @@ fn mma(comptime width: usize, acc: f32, a: *const [width]f64, b: *const [width]f
     return @bitCast((sign << 31) | (@as(u32, @intCast(exponent)) << 23) | (frac & 0x7fffff));
 }
 
-// GB10 cuBLAS 130101, 32 MiB workspace, 16 strided heads of width 64.
-// Only odd score leading dimensions can select algorithm 24 tile 15 (eight products per MMA).
-// Ranges come from the first heuristic for each small query batch and 1..8192 keys.
+// GB10 cuBLAS 130101, 32 MiB, 16 heads of width 64. Odd score strides can select algorithm 24, tile 15.
 fn shortTile(queries: usize, keys: usize) bool {
     if (keys % 2 == 0) return false;
     return switch (queries) {
@@ -256,8 +252,7 @@ fn shortTile(queries: usize, keys: usize) bool {
     };
 }
 
-// A single row or column can dispatch to GEMV. Its lanes read either adjacent values or
-// every fourth value, depending on the length and alignment of the score vector.
+// GEMV lanes read adjacent values or every fourth value depending on vector length and alignment.
 fn singletonDot(q: []const f64, key: []const f64, len: usize) ?f32 {
     @setFloatMode(.strict);
     if (len % 8 == 0) {
@@ -417,8 +412,7 @@ test "Clef-2 attention retains guard bits and rounds each partition before cance
     try std.testing.expectEqual(@as(f32, 0x1p-9), contextValue(&p, &v, 1, 17));
 }
 
-/// The result survives the call. Widen one BF16 weight matrix and reuse it for all
-/// input blocks, then pop the three FP32 work arrays in reverse allocation order.
+/// Reuse the widened weight across blocks. Release the three FP32 arrays in reverse order and keep the result.
 fn project(a: Allocator, x: []const f64, n: usize, w: Tensor, bias: ?Tensor, first: usize, out: usize) Allocator.Error![]f64 {
     const k = w.dim(1);
     const y = try a.alloc(f64, n * out);
