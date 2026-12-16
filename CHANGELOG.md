@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- summary-citations: do not count a longer source id as citing a prefix id (#8981)
+
 - slack: parse export markup before decoding HTML entities (#8980)
 
 - rooms: count changes/fixed/modified finals as implement change evidence (#8979)
