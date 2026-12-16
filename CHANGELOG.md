@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(clusters): offer deployment Reconcile only when it needs review (#9667).
+
 - tools/cuda_trace_http: bound JSON nesting depth before parsing (#9666).
 
 Tools: fail closed on incomplete filtered restart checks in exact_restarts. Thanks to @garvrao80.
