@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): guard WeightArena slab, external view, and cache byte overflows (#8796)
+
 
 
 - fix(mlx_tf): validate rope_scaling numerics and clamp EOS slice bounds (#8792)
