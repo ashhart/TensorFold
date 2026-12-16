@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/draft_vocab: refuse a --size larger than the vocabulary
+
 - web: recognize a detected HIP backend in diagnostics
 
 - web: retain client latency when the engine reports null
