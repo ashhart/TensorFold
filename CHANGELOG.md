@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: judge email connector freshness by its last sync.
+
 - App: stop flagging CLI-login providers as needing an API key.
 
 - App: drop a capability's setup check when it is toggled.
