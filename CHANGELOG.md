@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a remote room start keeps its Orchestrator origin (#8789)
+
+- app: stop Markdown delimiters from joining local preview URLs (#8788)
+
 - app: a Codex window just under its limit is not shown as exhausted (#8787)
 
 - app: attach a plain Dockerfile or Makefile as text (#8786)
