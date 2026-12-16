@@ -240,6 +240,33 @@ class Overhead(unittest.TestCase):
             cost = bench_stream.overhead(500, delta)
             self.assertTrue(math.isfinite(cost) and cost > 0)
 
+    def test_overhead_rejects_invalid_chunks_and_delta(self):
+        for bad_chunks in (0, -1, True, False, 1.5, "10"):
+            with self.subTest(chunks=bad_chunks), self.assertRaises(ValueError):
+                bench_stream.overhead(bad_chunks)
+        for bad_delta in ("bad", [1], 42):
+            with self.subTest(delta=bad_delta), self.assertRaises(ValueError):
+                bench_stream.overhead(10, bad_delta)
+
+    def test_collector_rejects_malformed_chunk_shapes_and_nonfinite_json(self):
+        bad_lines = (
+            [b"data: null\n"],
+            [b"data: [1, 2]\n"],
+            [b"data: 42\n"],
+            [b'data: {"choices": "bad"}\n'],
+            [b'data: {"choices": 123}\n'],
+            [b'data: {"choices": [null]}\n'],
+            [b'data: {"choices": [{"delta": "bad"}]}\n'],
+            [b'data: {"usage": [1]}\n'],
+            [b'data: {"tensorfold": "bad"}\n'],
+            [b'data: {"speculative": 42}\n'],
+            [b'data: {"choices": [{"index": 0, "finish_reason": 123}]}\n'],
+            [b'data: {"choices": [], "score": NaN}\n'],
+        )
+        for lines in bad_lines:
+            with self.subTest(lines=lines), self.assertRaises(ValueError):
+                bench_stream.Collector(0.0).read(lines)
+
 
 if __name__ == "__main__":
     unittest.main()
