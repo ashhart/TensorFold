@@ -533,4 +533,5 @@ test {
     _ = @import("responses_strict_compat_test.zig");
     _ = @import("responses_strict_test.zig");
     _ = @import("clamp_max_tokens_test.zig");
+    _ = @import("sleep_wake_wiring_test.zig");
 }

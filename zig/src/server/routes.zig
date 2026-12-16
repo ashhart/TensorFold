@@ -301,7 +301,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         if (srv.config.confidential) return videos.refuseConfidential(conn, a);
         if (srv.info.video == null) return videos.refuseNotSupported(conn, a);
     }
-    var entered = request_gate.enter(srv, a, conn.key_digest, group, kind);
+    var entered = request_gate.enterConn(srv, conn, a, conn.key_digest, group, kind);
     defer entered.held.release();
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
     defer conn.lease = null;
