@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: read the OpenAI o-series from the model id, not the provider id.
+
 - App: hide embeddinggemma and numbered embed models from chat models.
 
 - App: refuse binary attachments whose MIME type starts like a text type.
