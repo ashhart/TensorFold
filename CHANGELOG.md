@@ -18,20 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: keep a failed backup access check visible after a mode switch.
 
-- web: identify refuses a /v1/models whose data is not a list.
-
-
-
-- app: clear a cluster read error once a later poll succeeds.
-
-- app: keep a failed backup access check visible after a mode switch.
-
-- app: clear a processing poll error once a later poll succeeds.
-
-- app: clear a failed delete error when its confirmation is cancelled.
-
-- app: do not report a cancelled helper job as a model failure.
-
 - Reject checkpoint shards with unindexed tensor data.
 
 - plugin-runtime: advertise a nested tool schema's description and params.
