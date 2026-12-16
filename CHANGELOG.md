@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: cancel a Kokoro download whose partial file cannot be created (#9033)
+
 - app: a refused document commit no longer strands the scan's queue (#9032)
 
 - app: drop waiting threads that turn private from the dock badge (#9031)
