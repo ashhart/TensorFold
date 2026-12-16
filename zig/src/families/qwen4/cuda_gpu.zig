@@ -174,6 +174,7 @@ pub fn Gpu(comptime C: type) type {
             if (!try @import("cuda_fast_projection.zig").qualified(g.c, ctx)) return;
             const ready = try projection.prepareBf16Decode();
             std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=2..8 {s}", .{if (projection.verifyFastReady()) "enabled" else "scalar (fast image unavailable)"});
+            std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=9..16 {s}", .{if (projection.verifyM16Ready()) "enabled" else "scalar (fast image unavailable)"});
             std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 M=1 {s}", .{if (ready) "enabled" else "scalar (fast image unavailable)"});
         }
         pub fn setVerifyProjection(g: *@This(), enabled: bool) void {
