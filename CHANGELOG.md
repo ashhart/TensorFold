@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- loop: read the critic verdict when prose around it has braces (#9111)
+
 - app: recheck update downloads with interoperable test imports (#9102)
 
 - app: preserve literal arrows in patch file paths (#9101)
