@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - web: refuse checks for a living copy that does not exist
 
 - web: answer 502 when a fleet peer's living answer is not an
