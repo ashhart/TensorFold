@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Reject inherited property names as personal routine kinds.
+
 - tools: harden image_cache_turns SSE parsing, flags, and cache checks.
 
 
