@@ -10,6 +10,15 @@ def uint(value):
     return type(value) is int and 0 <= value <= 0xffffffff
 
 
+def finite(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def read_stream(lines, clock=time.perf_counter):
     got = dict(batches=[], anchors=[], usage={}, tensorfold={}, speculative={}, top_logprobs=[], text="",
                error=None, done=False, request_id=None, model=None, stream_version=None)
@@ -107,6 +116,8 @@ def drafted_probe(r):
 
 
 def _row_errors(r):
+    if not isinstance(r, dict):
+        return ["malformed stream evidence"]
     errors = []
     if r.get("error") or not r.get("done"):
         errors.append("request did not complete")
@@ -128,17 +139,19 @@ def _row_errors(r):
     if (r.get("final_ids_match") is not True or r.get("final_token_ids") != ids
             or not all(uint(t) for t in r.get("final_token_ids", []))):
         errors.append("final ids disagree")
-    usage = (r.get("usage") or {}).get("completion_tokens")
+    usage_obj = r.get("usage")
+    usage = usage_obj.get("completion_tokens") if isinstance(usage_obj, dict) else None
     if not uint(usage) or usage != len(ids):
         errors.append("completion usage disagrees")
-    if (r.get("runtime") or {}).get("token_sha256") != ek_prompts.digest(ids):
+    runtime_obj = r.get("runtime")
+    if (runtime_obj.get("token_sha256") if isinstance(runtime_obj, dict) else None) != ek_prompts.digest(ids):
         errors.append("output hash disagrees")
     off, last_time, boundaries = 0, r.get("sent"), {0}
-    if not isinstance(last_time, (int, float)) or not math.isfinite(last_time):
+    if not finite(last_time):
         errors.append("missing sent time")
         last_time = -math.inf
     for b in batches:
-        if (len(b) != 3 or not isinstance(b[0], (int, float)) or not math.isfinite(b[0]) or b[0] < last_time
+        if (len(b) != 3 or not finite(b[0]) or b[0] < last_time
                 or not uint(b[1]) or b[1] != off or not uint(b[2]) or b[2] == 0):
             errors.append("invalid batch offsets/times")
             break
@@ -158,7 +171,7 @@ def _row_errors(r):
     if not anchors or previous != len(ids):
         errors.append("missing final anchor")
     finished = r.get("finished")
-    if not isinstance(finished, (int, float)) or not math.isfinite(finished) or finished < last_time:
+    if not finite(finished) or finished < last_time:
         errors.append("missing finish time")
     return errors
 
@@ -166,5 +179,5 @@ def _row_errors(r):
 def row_errors(r):
     try:
         return _row_errors(r)
-    except (TypeError, ValueError, KeyError, IndexError):
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError, OverflowError):
         return ["malformed stream evidence"]
