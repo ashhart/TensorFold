@@ -47,7 +47,7 @@ pub const Gpu = struct {
         g.fns.unload();
     }
 
-    const vtable_base: pipe.Device.VTable = .{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = streamOf, .pad = pad };
+    const vtable_base: pipe.Device.VTable = .{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = streamOf, .pad = pad, .upload = upload };
     const vtable_gumbel: pipe.Device.VTable = .{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = streamOf, .pad = pad, .gumbel = gumbel, .upload = upload };
 
     pub fn device(g: *Gpu) pipe.Device {
@@ -75,13 +75,13 @@ pub const Gpu = struct {
 
     fn gumbel(p: *anyopaque, lg: u64, n: usize, C: usize, id0: u32, bcast_dev: u64, t: f64, out: u64) anyerror!void {
         const g = self_(p);
-        const work = try scratch(p, 7, dk.sampling.Functions.splitScratch(n, C));
+        const work = try scratch(p, 7, dk.sampling.Functions.gumbelScratch(n, C));
         try g.fns.gumbelMax(g.stream, lg, C, n, C, id0, bcast_dev, t, work, out);
     }
 
-    fn upload(p: *anyopaque, src: []const u8, dst: u64) anyerror!void {
+    pub fn upload(p: *anyopaque, src: []const u8, dst: u64) anyerror!void {
         const g = self_(p);
-        try g.d.check(g.d.api.cuMemcpyHtoDAsync_v2(dst, src.ptr, src.len, g.stream.handle), "cuMemcpyHtoDAsync");
+        try cuda.copy_source.enqueue(g.d, dst, src, g.stream);
     }
 
     fn scratch(p: *anyopaque, slot: u32, bytes: usize) anyerror!u64 {
