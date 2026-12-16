@@ -3398,6 +3398,14 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 
 - **Standalone engine hardening:** vulkan_tf: refuse GGUF tensor counts the file cannot hold.
 
+- Qwen4 CUDA supports Clef-2 BF16 text and JSON decisions on a single DGX Spark with the native joint head (#7944).
+
+- Clef-2 CUDA prefill reads stacked BF16 expert weights directly, avoiding repeated unpacking on each decision (#7947).
+
+- Clef-2 BF16 on a single DGX Spark accepts inline images and videos at `/v1/systemone` when started with `--vision`.
+
+- Metal serves single-lane Clef-2 BF16 decisions at `/v1/systemone`, including images and video with `--vision`.
+
 ## 1.4.4
 
 - **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.
