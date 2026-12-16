@@ -9,6 +9,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         const Self = @This();
         pub const Stream = L.Stream;
         pub const Snap = @import("snapshot.zig").Snapshot(B);
+        pub const Snap8 = @import("snapshot.zig").Tiered(B, .int8);
         pub const VisionHook = struct {
             ctx: *anyopaque,
             encode: *const fn (ctx: *anyopaque, s: *L.Stream, slot_idx: usize) anyerror!E.State.Vision,
@@ -26,6 +27,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         vision: ?VisionHook = null,
         pens: L.penalty_rows.Entries = .{},
         coupled_pens: coupled.StagedPenalties = .{},
+        /// The prompt cache's owners: exact unless TF_QWEN4_GDN_STATE_INT8=1 rests GDN states as INT8 (Snap8).
+        snap_tier: @import("snapshot.zig").Tier = .exact,
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
             const lanes = try a.alloc(Lane, e.o.streams);
             @memset(lanes, .{});
@@ -101,8 +104,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 }
                 lane.* = .{ .stream = s, .slot = slot };
                 if (s.images.len == 0) if (s.reuse.saved) |ptr| {
-                    const snap: *Snap = @ptrCast(@alignCast(ptr));
-                    l.restore(lane, snap) catch |err| {
+                    l.restoreSaved(lane, ptr) catch |err| {
                         if (!l.e.healthy()) return err;
                         s.reuse_failed = true;
                         s.reuse_error = err;
@@ -120,7 +122,14 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             };
             return error.Qwen4NoStreamSlot;
         }
-        pub fn restore(l: *Self, lane: *Lane, snap: *Snap) !void {
+        /// A prompt-cache owner restored at this adapter's tier, the only tier its owners were saved at.
+        pub fn restoreSaved(l: *Self, lane: *Lane, saved: *anyopaque) !void {
+            return switch (l.snap_tier) {
+                .exact => l.restore(lane, @as(*Snap, @ptrCast(@alignCast(saved)))),
+                .int8 => l.restore(lane, @as(*Snap8, @ptrCast(@alignCast(saved)))),
+            };
+        }
+        pub fn restore(l: *Self, lane: *Lane, snap: anytype) !void {
             const slot = lane.slot.?;
             const s = lane.stream.?;
             try snap.admitRestore(&slot.state, l.key);

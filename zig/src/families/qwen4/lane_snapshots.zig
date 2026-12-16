@@ -4,18 +4,28 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
     return struct {
         const H = @This();
         const Snap = A.Snap;
+        /// TF_QWEN4_GDN_STATE_INT8=1 (adapter snap_tier): kept GDN recurrent states rest on the host as INT8.
+        const Snap8 = A.Snap8;
         adapter: *A,
         retained: ?*Snap = null,
-        fn retain(h: *H, s: *Snap) void {
-            s.retained_next = h.retained;
-            h.retained = s;
+        retained8: ?*Snap8 = null,
+        fn list(h: *H, comptime T: type) *?*T {
+            return if (T == Snap8) &h.retained8 else &h.retained;
+        }
+        fn retain(h: *H, s: anytype) void {
+            const head = h.list(@typeInfo(@TypeOf(s)).pointer.child);
+            s.retained_next = head.*;
+            head.* = s;
             h.adapter.e.fail();
         }
         pub fn reclaimDrained(h: *H) void {
-            while (h.retained) |s| {
-                h.retained = s.retained_next;
-                s.deinitDrained();
-                h.adapter.a.destroy(s);
+            inline for (.{ Snap, Snap8 }) |T| {
+                const head = h.list(T);
+                while (head.*) |s| {
+                    head.* = s.retained_next;
+                    s.deinitDrained();
+                    h.adapter.a.destroy(s);
+                }
             }
         }
         pub fn snapshots(h: *H) PC.Snapshots {
@@ -29,9 +39,19 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
             if (at == 0 or at > l.e.o.capacity) return std.math.maxInt(u64);
             var state = l.e.slots[0].state;
             state.pos = at;
-            return Snap.charge(&state) catch std.math.maxInt(u64);
+            const quote = switch (l.snap_tier) {
+                .exact => Snap.charge(&state),
+                .int8 => Snap8.charge(&state),
+            };
+            return quote catch std.math.maxInt(u64);
         }
         fn save(p: *anyopaque, owner: ?*anyopaque, at: u32) !*anyopaque {
+            return switch (self(p).adapter.snap_tier) {
+                .exact => saveAs(Snap, p, owner, at),
+                .int8 => saveAs(Snap8, p, owner, at),
+            };
+        }
+        fn saveAs(comptime T: type, p: *anyopaque, owner: ?*anyopaque, at: u32) !*anyopaque {
             const l = self(p).adapter;
             const stream: *A.Stream = @ptrCast(@alignCast(owner orelse return error.Qwen4SnapshotOwner));
             const lane = try l.find(stream);
@@ -39,37 +59,50 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
             if (!l.e.healthy()) return error.Qwen4EngineFailed;
             if (slot.state.phase == .verified) try l.e.keep(slot, slot.state.rows);
             if (slot.state.pos != at) return error.Qwen4SnapshotPhase;
-            const snap = try l.a.create(Snap);
-            snap.* = Snap.open(l.a, &slot.state, l.key, bytes(p, at)) catch |err| {
+            const snap = try l.a.create(T);
+            snap.* = T.open(l.a, &slot.state, l.key, bytes(p, at)) catch |err| {
                 l.a.destroy(snap);
                 return err;
             };
-            errdefer self(p).retain(snap);
-            try l.e.gpu.begin();
-            errdefer l.e.gpu.discard();
-            if (slot.has_logits) try snap.captureWithLogits(&slot.state, l.key, l.last(lane)) else try snap.capture(&slot.state, l.key);
-            try l.e.gpu.submit();
-            // The cache publishes only completed states; failures leave the destination with this owner.
-            try l.e.backend.drain();
+            {
+                errdefer self(p).retain(snap);
+                try l.e.gpu.begin();
+                errdefer l.e.gpu.discard();
+                if (slot.has_logits) try snap.captureWithLogits(&slot.state, l.key, l.last(lane)) else try snap.capture(&slot.state, l.key);
+                try l.e.gpu.submit();
+                // The cache publishes only completed states; failures leave the destination with this owner.
+                try l.e.backend.drain();
+            }
+            // A drained state that cannot rest (a NaN, say) is dropped like any other and serving goes on.
+            snap.settle(&slot.state, l.key) catch |err| {
+                dropAs(T, p, snap);
+                return err;
+            };
             return snap;
         }
         fn restore(p: *anyopaque, owner: ?*anyopaque, saved: *anyopaque) !void {
             const l = self(p).adapter;
             const stream: *A.Stream = @ptrCast(@alignCast(owner orelse return error.Qwen4SnapshotOwner));
-            try l.restore(try l.find(stream), @ptrCast(@alignCast(saved)));
+            try l.restoreSaved(try l.find(stream), saved);
         }
-        fn charged(_: *anyopaque, saved: *anyopaque) u64 {
-            const snap: *Snap = @ptrCast(@alignCast(saved));
-            return snap.charged;
+        fn charged(p: *anyopaque, saved: *anyopaque) u64 {
+            return switch (self(p).adapter.snap_tier) {
+                .exact => @as(*Snap, @ptrCast(@alignCast(saved))).charged,
+                .int8 => @as(*Snap8, @ptrCast(@alignCast(saved))).charged,
+            };
         }
         fn drop(p: *anyopaque, saved: *anyopaque) void {
-            const l = self(p).adapter;
-            const snap: *Snap = @ptrCast(@alignCast(saved));
+            switch (self(p).adapter.snap_tier) {
+                .exact => dropAs(Snap, p, @ptrCast(@alignCast(saved))),
+                .int8 => dropAs(Snap8, p, @ptrCast(@alignCast(saved))),
+            }
+        }
+        fn dropAs(comptime T: type, p: *anyopaque, snap: *T) void {
             snap.close() catch {
                 self(p).retain(snap);
                 return;
             };
-            l.a.destroy(snap);
+            self(p).adapter.a.destroy(snap);
         }
     };
 }
