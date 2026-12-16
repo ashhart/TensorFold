@@ -124,6 +124,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/gguf_host.zig").steps(b, test_step);
     @import("zig/build/fitq.zig").steps(b, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
+    @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
     @import("zig/build/glm_ocr.zig").hostTests(b, test_step);
     @import("zig/build/dots_mocr.zig").hostTests(b, test_step);
     server_build.webHostTests(b, test_step);

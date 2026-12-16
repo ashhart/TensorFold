@@ -89,6 +89,8 @@ pub const sparse_index = @import("sparse_index.zig");
 pub const sparse_topology = @import("sparse_topology.zig");
 pub const nvfp4_store = @import("nvfp4_store.zig");
 pub const nvfp4_round = @import("nvfp4_round.zig");
+/// The NVFP4 W4A16 gate/up prefill contract: exact decode, packed tiles and K16 step sums on the host.
+pub const w4a16_gate_up = @import("w4a16_gate_up.zig");
 pub const index_rows = @import("index_rows.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
@@ -137,6 +139,7 @@ test {
     _ = sparse_topology;
     _ = nvfp4_store;
     _ = nvfp4_round;
+    _ = w4a16_gate_up;
     _ = index_rows;
     _ = torch_pth;
     _ = wav;
