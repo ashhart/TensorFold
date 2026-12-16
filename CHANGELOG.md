@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: reject non-finite sensor values and overflowing GPU totals (#9751).
+
 - fix: tolerate unsupported optional suite summaries during migration (#9748).
 
 - fix: require integral tensor dimensions and dispatch identifiers (#9747).
