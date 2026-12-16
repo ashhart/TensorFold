@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools/bench_fill: guard empty pieces, thread errors, and CLI numeric bounds.
 
+
+
 - App: web-fetch-vetting: drop sentence punctuation after a typed link.
 
 - App: bounded-response: end a byte-capped prefix on a whole character.
