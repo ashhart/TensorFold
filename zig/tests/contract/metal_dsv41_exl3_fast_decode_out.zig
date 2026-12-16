@@ -481,6 +481,15 @@ const Moe = struct {
     fn fastPath(f: *Moe, e: mtl.ComputeEncoder, rows: u32, in: rig_.Ref, picks: rig_.Ref, wts: rig_.Ref, out: rig_.Ref) !void {
         try lane.moeFastDecode(&f.p, e, f.w1, f.w3, f.w2, f.t, lr(in), lr(picks), lr(wts), lr(f.sact), lr(f.sactq), lr(f.sout), lr(out), lr(f.scratch), rows, @intCast(f.hidden), @intCast(f.ew), f.topk, 30.0);
     }
+
+    fn overlappedPath(f: *Moe, e: mtl.ComputeEncoder, rows: u32, in: rig_.Ref, picks: rig_.Ref, wts: rig_.Ref, out: rig_.Ref) !void {
+        const sv = try lane.fastDecodeSharedViews(f.w1, f.w2, lr(f.scratch), rows, @intCast(f.hidden), @intCast(f.ew), f.topk);
+        try lane.fastDecodeSums(&f.p, e, f.w1, lr(in), sv.sg, rows);
+        e.barrier();
+        try lane.fastDecodeSums(&f.p, e, f.w3, lr(in), sv.su, rows);
+        e.barrier();
+        try lane.moeFastDecodeRest(&f.p, e, f.w1, f.w3, f.w2, f.t, lr(in), lr(picks), lr(wts), lr(f.sact), lr(f.sactq), lr(f.sout), lr(out), lr(f.scratch), rows, @intCast(f.hidden), @intCast(f.ew), f.topk, 30.0);
+    }
 };
 
 test "dsv41 exl3 suite: moeFastDecode matches the sequential shared plus routed path and is row-invariant" {
@@ -524,4 +533,31 @@ test "dsv41 exl3 suite: moeFastDecode matches the sequential shared plus routed 
         try std.testing.expectEqualSlices(u8, f.rig.bytes(one, f.hidden * 2), batch[r * f.hidden * 2 ..][0 .. f.hidden * 2]);
     }
     std.debug.print("MOE_FAST_DECODE_PARITY_AND_INVARIANT rows=1..8 bytes=identical\n", .{});
+}
+
+test "dsv41 exl3 suite: overlapped fast decode matches sequential at rows 1 through 8" {
+    const a = std.testing.allocator;
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    const f = try Moe.init(a, device, queue, 8);
+    defer f.deinit();
+    for (1..9) |rows| {
+        const r: u32 = @intCast(rows);
+        {
+            const pass = f.rig.begin();
+            try f.sequential(pass.e, r);
+            try f.rig.finish(pass);
+        }
+        const want = try a.dupe(u8, f.rig.bytes(f.mout, rows * f.hidden * 2));
+        defer a.free(want);
+        {
+            const pass = f.rig.begin();
+            try f.overlappedPath(pass.e, r, f.x, f.picks, f.wts, f.mout);
+            try f.rig.finish(pass);
+        }
+        try std.testing.expectEqualSlices(u8, want, f.rig.bytes(f.mout, rows * f.hidden * 2));
+    }
+    std.debug.print("OVERLAPPED_FAST_DECODE_PARITY rows=1..8 bytes=identical\n", .{});
 }
