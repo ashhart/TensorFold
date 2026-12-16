@@ -82,7 +82,9 @@ fn parse(args: []const [:0]const u8) !Args {
     }
     const sw = try findSwitch(name orelse return error.MissingSwitch);
     const chosen_backend = backend orelse return error.MissingBackend;
-    if (reference and (chosen_backend != .metal or !std.mem.eql(u8, sw.name, "INKLING2_DRAW_MODE"))) return error.ReferenceRequiresMetalDrawMode;
+    const metal_reference = chosen_backend == .metal and std.mem.eql(u8, sw.name, "INKLING2_DRAW_MODE");
+    const tfq6_reference = chosen_backend == .cuda and std.mem.eql(u8, sw.name, "INKLING2_EXPERT_PRECISION") and value != null and std.mem.eql(u8, value.?, "tfq6");
+    if (reference and !metal_reference and !tfq6_reference) return error.ReferenceRequiresMatchedPath;
     var supported = false;
     for (sw.backends) |item| supported = supported or item == chosen_backend;
     if (!supported) return error.BackendNotListedForSwitch;
@@ -145,7 +147,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     const outcome = switch (comptime configured_backend) {
         .metal => device.inkling2_forced_path.run(init.gpa, init.io, args.backend, args.name, args.value, args.checkpoint, args.prompt, args.max_tokens, args.reference),
-        .cuda, .hip => device.run(init.gpa, init.io, args.backend, args.name, args.value, args.checkpoint, args.prompt, args.max_tokens),
+        .cuda, .hip => device.run(init.gpa, init.io, args.backend, args.name, args.value, args.checkpoint, args.prompt, args.max_tokens, args.reference),
         else => error.BackendHasNoInklingExecution,
     } catch |err| {
         std.debug.print("inkling2-forced-path-device {s}={s}: {t}\n", .{ args.name, args.value orelse "unset", err });

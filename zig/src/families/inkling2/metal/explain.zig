@@ -8,7 +8,7 @@ const dense_plan = @import("dense_plan.zig");
 
 pub const Precision = layer_plan.Precision;
 pub const Projection = enum { dense_mma, dense_tiled, dense };
-pub const Expert = enum { tfq5, tfq3, mma, grouped, scalar };
+pub const Expert = enum { tfq5, tfq3, mma, grouped, scalar, tfq6 };
 pub const Gate = enum { mma, split, scalar };
 
 fn denseRows(rows: u32) u32 {
@@ -81,6 +81,7 @@ pub fn reportProject(rows: u32, n: u32, k: u32, ldy: u32, mma_loaded: bool, tile
 /// Stored TFQ formats stay direct; NVFP4/MXFP8 rows use the existing 16/2-row gates.
 pub fn expert(format: Precision, rows: usize, mma_loaded: bool, on: bool, writer: ?*std.Io.Writer) Expert {
     const choice: Expert = switch (format) {
+        .tfq6 => .tfq6,
         .tfq5 => .tfq5,
         .tfq3 => .tfq3,
         .nvfp4, .mxfp8 => if (mma_loaded and rows >= 16) .mma else if (rows >= 2) .grouped else .scalar,
@@ -92,6 +93,7 @@ pub fn expert(format: Precision, rows: usize, mma_loaded: bool, on: bool, writer
         .flags = @as(u32, @intFromBool(mma_loaded)) | (@as(u32, @backingInt(choice)) << 1),
     } };
     const chosen = switch (choice) {
+        .tfq6 => "tfq6.Moe.dispatch",
         .tfq5 => "dispatchTfq5Moe",
         .tfq3 => "tfq3_pipes.dispatch",
         .mma => "experts.group + experts.mma",
@@ -99,6 +101,7 @@ pub fn expert(format: Precision, rows: usize, mma_loaded: bool, on: bool, writer
         .scalar => "experts.gu + direct down",
     };
     const alternatives = switch (choice) {
+        .tfq6 => "NVFP4/MXFP8 alternatives: TFQ6 stored format; TFQ3/TFQ5: different stored formats",
         .tfq5 => "NVFP4/MXFP8 alternatives: TFQ5 stored format; TFQ3: different stored format",
         .tfq3 => "NVFP4/MXFP8 alternatives: TFQ3 stored format; TFQ5: different stored format",
         .mma => "grouped/direct: MMA is loaded and rows >= 16 take the wide batched path",

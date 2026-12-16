@@ -10,6 +10,7 @@ pub const Suites = struct {
     glue: @import("metal_inkling2_glue_suite.zig").Suite,
     affine4: @import("metal_inkling2_affine4.zig").Suite,
     logits: @import("metal_inkling2_logits.zig").Suite,
+    tfq6: @import("metal_inkling2_tfq6.zig").Suite,
     experts: @import("metal_inkling2_experts.zig").Suite,
     mma: @import("metal_inkling2_mma.zig").Suite,
     dense_mma: @import("metal_inkling2_dense_mma.zig").Suite,
@@ -42,6 +43,7 @@ pub const Suites = struct {
             .glue = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .affine4 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .logits = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .tfq6 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .experts = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .mma = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dense_mma = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
@@ -72,6 +74,7 @@ pub const Suites = struct {
         try s.glue.collect(only);
         try s.affine4.collect(only);
         try s.logits.collect(only);
+        try s.tfq6.collect(only);
         try s.experts.collect(only);
         try s.mma.collect(only);
         try s.dense_mma.collect(only);
@@ -103,6 +106,7 @@ pub const Suites = struct {
         s.glue.deinit();
         s.affine4.deinit();
         s.logits.deinit();
+        s.tfq6.deinit();
         s.experts.deinit();
         s.mma.deinit();
         s.dense_mma.deinit();

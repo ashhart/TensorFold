@@ -100,6 +100,14 @@ def validate(root: Path, spec: dict, registered: dict[str, str], valid: dict[str
         if environmental and switch["default"] is not None and not accepted_literal(registered[name], switch["default"]):
             raise ValueError(f"{family}: {name} default {switch['default']!r} is outside the registry domain")
         for case in switch["alternatives"]:
+            for backend, override in case.get("backend_overrides", {}).items():
+                if backend not in switch["backends"] or set(override) - {"expect", "reason", "baseline"}:
+                    raise ValueError(f"{family}: {name} has an invalid backend override")
+                if override.get("expect", case.get("expect", "equal")) not in ("equal", "different"):
+                    raise ValueError(f"{family}: {name} has an invalid backend expectation")
+                baseline = override.get("baseline", {})
+                if baseline and (baseline.get("value") != case.get("value") or baseline.get("reference") is not True):
+                    raise ValueError(f"{family}: {name} needs a matched reference value")
             if environmental and "value" not in case:
                 raise ValueError(f"{family}: {name} alternative lacks a raw value")
             if environmental and case["value"] is not None and not accepted_literal(registered[name], case["value"]):

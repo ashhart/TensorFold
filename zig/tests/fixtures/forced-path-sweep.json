@@ -464,6 +464,21 @@
           "value": "tfq5",
           "expect": "different",
           "reason": "Checkpoint quantization representations are approximations, not interchangeable arithmetic toggles"
+        },
+        {
+          "value": "tfq6",
+          "expect": "different",
+          "reason": "Checkpoint quantization representations are approximations, not interchangeable arithmetic toggles",
+          "backend_overrides": {
+            "cuda": {
+              "expect": "equal",
+              "reason": "The same TFQ6 checkpoint and A8 softcap arithmetic against the former-loop reference",
+              "baseline": {
+                "value": "tfq6",
+                "reference": true
+              }
+            }
+          }
         }
       ],
       "family": "inkling2"

@@ -159,6 +159,7 @@ def selected_switches(table: Path, family: str, backend: str, direct: bool = Fal
     for switch in document["switches"]:
         if switch["family"] != family or backend not in switch["backends"]:
             continue
+        switch = {**switch, "alternatives": [{**case, **case.get("backend_overrides", {}).get(backend, {})} for case in switch["alternatives"]]}
         if not switch["alternatives"]:
             raise ValueError(f"{switch['name']} has no alternative for {backend}")
         family_selector = switch.get("kind") == "family"

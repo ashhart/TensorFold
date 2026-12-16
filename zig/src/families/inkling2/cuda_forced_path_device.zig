@@ -10,7 +10,7 @@ const dsp = @import("dspark_ops.zig");
 const hattn = @import("hip_attention.zig");
 const configured_backend = std.meta.stringToEnum(generated.Backend, @import("forced_path_backend").name) orelse unreachable;
 
-pub const Outcome = struct { ids: []u32, dispatch: []u8 };
+pub const Outcome = @import("cuda_tfq6_forced_path.zig").Outcome;
 const width = 128;
 const vocab = 1024;
 
@@ -362,7 +362,7 @@ fn cudaDraw(gpa: std.mem.Allocator, s: cuda.Stream, value: []const u8, prompt: [
     return .{ .ids = ids, .dispatch = try gpa.dupe(u8, if (gpu) "sample.tf_draw: greedy BF16" else "lanes.sampling_row.draw: greedy BF16") };
 }
 
-fn runCuda(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize) !Outcome {
+fn runCuda(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize, reference: bool) !Outcome {
     var d = try cuda.Driver.open();
     defer d.close();
     var ctx = try cuda.Context.init(&d, 0);
@@ -387,6 +387,7 @@ fn runCuda(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const 
         if (std.mem.eql(u8, value, "nvfp4") or std.mem.eql(u8, value, "mxfp8")) return cudaModelopt(gpa, &ctx, s, &k, value, prompt, max_new);
         if (std.mem.eql(u8, value, "exl3")) return cudaExl3(gpa, s, &k, prompt, max_new);
         if (std.mem.eql(u8, value, "tfq5")) return cudaTfq5(gpa, s, &k, prompt, max_new);
+        if (std.mem.eql(u8, value, "tfq6")) return @import("cuda_tfq6_forced_path.zig").run(gpa, io, &ctx, s, &k, checkpoint, prompt, max_new, reference);
         if (std.mem.eql(u8, value, "tfq3")) return cudaTfq3(gpa, io, s, &k, checkpoint, prompt, max_new);
         return error.UnsupportedCudaExpertPrecision;
     }
@@ -480,11 +481,11 @@ fn runHip(gpa: std.mem.Allocator, name: []const u8, value: []const u8, prompt: [
     return .{ .ids = ids, .dispatch = try gpa.dupe(u8, evidence) };
 }
 
-pub fn run(gpa: std.mem.Allocator, io: std.Io, selected_backend: generated.Backend, name: []const u8, value: ?[]const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize) !Outcome {
+pub fn run(gpa: std.mem.Allocator, io: std.Io, selected_backend: generated.Backend, name: []const u8, value: ?[]const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize, reference: bool) !Outcome {
     const raw = value orelse return error.NullFamilyValue;
     if (selected_backend != configured_backend) return error.WrongBackendDeviceBinary;
     return switch (configured_backend) {
-        .cuda => runCuda(gpa, io, name, raw, checkpoint, prompt, max_new),
+        .cuda => runCuda(gpa, io, name, raw, checkpoint, prompt, max_new, reference),
         .hip => runHip(gpa, name, raw, prompt, max_new),
         else => error.BackendHasNoInklingCudaHipExecution,
     };
