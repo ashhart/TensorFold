@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: reject relay ports outside the usable TCP range (#9731).
+
 - web: refuse HTTP work cancelled before it starts (#9730).
 
 - tools/draft_vocab_responses: guard JSON depth, float overflow, bucket types, and encoding (#9721).
