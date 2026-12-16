@@ -266,6 +266,15 @@ extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
 }
 // 1 when the library keeps its own copies of the routed experts, so the engine may free the BF16 originals.
 extern "C" uint32_t clef_copies_experts(Model* m) noexcept{return m && (m->fast&1)?1:0;}
+// Two or four ranks split every record from here on: all bind the whole checkpoint and run the same ids in order.
+constexpr uint32_t split_fast=8;  // fast-tier bits a split allows: kernels that know their rank's share
+extern "C" int clef_split(Model* m,int rank,int world,Gather gather,void* ctx) noexcept{
+    return protect([&]{
+        if(!m||m->busy||(world!=2&&world!=4)||rank<0||rank>=world||!gather)throw std::runtime_error("Invalid Clef-2 rank split");
+        if(m->fast&~split_fast)throw std::runtime_error("This Clef-2 fast tier setting runs on one rank");
+        m->c.split.open(rank,world,gather,ctx);  // `gather`: all ranks' rows whole on every rank, on the library stream
+    });
+}
 // Reject mismatched shapes before launching any fixed-width kernels.
 static void check_shape(const std::string& name,const int64_t* shape,int rank,int dtype,int loc){
     const auto dot=name.find('.',7);
