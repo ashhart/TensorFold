@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- artifacts: redact into the record's current slot after the file read (#9171)
+
 - rooms: link RE: #<id> replies for every verb (#9169)
 
 - inkling2: CUDA FP8 KV row addresses and image tile framing contract (Refs #7448) (#8920)
