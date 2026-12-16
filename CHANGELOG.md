@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- orchestration-journal: start a new line after a torn last line.
+
 - host-digest: list dead-lettered jobs under Needs attention.
 
 - tools: guard bench_timing against overflow and malformed run shapes.
