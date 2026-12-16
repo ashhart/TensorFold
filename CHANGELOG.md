@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep paired-session spine and terminal-restore failures quiet (#9081)
+
 - app: offer the conversation-too-large recovery for llama.cpp and Gemini (#9080)
 
 - vulkan_tf: check GGUF attention bias lengths before loading (#9079)
