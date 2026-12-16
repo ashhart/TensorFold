@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): preserve quiet BF16 NaNs in vision f32ToBf16.
+
 - fix(mlx_tf): defer target tap schedule update until Ergo drafter init succeeds.
 
 - fix(mlx_tf): reserve list capacity before duplicating TFQ5 filenames.
