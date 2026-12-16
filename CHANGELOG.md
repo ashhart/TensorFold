@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext(cuda): stage the TF_FLASHNEXT_HEAD_MXFP8 lm_head loader (Refs #7383) (#8900)
+
 - inkling2: CUDA FP8 KV row addresses and image tile framing contract (Refs #7448) (#8920)
 
 - **Qwen4 Metal MTP prompt-cache resume (Fixes #7212):** Preserves MTP head rows across prompt-cache snapshots so MTP drafting stays active after cache resumes, with clean preflight/catch-up failure separation.
