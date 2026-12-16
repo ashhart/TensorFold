@@ -277,7 +277,7 @@ export function ThreadView({ threadId, simpleLayout = false }: { threadId: strin
               return <div key={row.item.id} id={`ti-${row.item.id}`} className={searchTarget.itemId === row.item.id ? 'rounded-lg outline outline-2 outline-accent outline-offset-4' : undefined}>{renderPinnable(row.item, row.turn)}{row.item.id === row.turn.answerId && <div className="mt-3"><TurnOutcome turn={row.turn} onShowActivity={() => showRecordedActivity(row.turn.key)} /></div>}</div>
             }))}
 
-            <RunRecoveryCard recovery={thread.runRecovery} onEditRequest={() => scrollRef.current?.parentElement?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message composer"]')?.focus()} onChooseModel={() => useStore.getState().setView({ name: 'models' })} onReviewEffects={() => { const last = [...turnRows].reverse().find(row => row.type === 'work'); if (last) showRecordedActivity(last.turn.key); setReviewOpen(true) }} />
+            <RunRecoveryCard recovery={thread.runRecovery} onEditRequest={() => scrollRef.current?.parentElement?.querySelector<HTMLTextAreaElement>('textarea[data-vontra-composer="true"]')?.focus()} onChooseModel={() => useStore.getState().setView({ name: 'models' })} onReviewEffects={() => { const last = [...turnRows].reverse().find(row => row.type === 'work'); if (last) showRecordedActivity(last.turn.key); setReviewOpen(true) }} />
             <RunPlanCard thread={thread} busy={!!busy} />
 
             <div ref={endRef} className="h-px" />
