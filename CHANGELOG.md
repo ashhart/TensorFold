@@ -42,20 +42,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop engine state refresh so stale snapshot responses do not overwrite newer push events.
 
-- Fixed desktop SSH workspace key normalization to handle trailing slashes consistently.
-
-- Fixed desktop memory source validation to accept safe filenames containing double dots.
-
-- Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
-
-- Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
-
-
-
-
-
-- Fixed desktop cluster-node systemd unit generation to quote WorkingDirectory paths safely.
-
 - Fixed desktop OMP RPC client to immediately close when given an already-aborted signal and prevent late stdout from rearming its silence timer.
 
 - Fixed desktop workspace Git status parser to decode C-quoted paths.
