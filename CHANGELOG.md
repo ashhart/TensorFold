@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: shorten Windows drive and UNC paths by their own segments (#9153)
+
 - app: let a check that writes only build outputs verify the run (#9152)
 
 - app: keep a provider's saved models when discovery lists none (#9151)
