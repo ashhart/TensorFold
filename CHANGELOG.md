@@ -10,10 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- tools: enforce integer dimensions and bounded layout reads in
-
-
-
 - tools: validate SSE chunk shapes, non-finite JSON, and
 
 - tools: guard TTFT sum overflow, strict scalar types, and deep
