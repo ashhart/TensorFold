@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prevented splitting multi-byte UTF-8 characters across SSE streaming chunks in `mlx_tf`.
+
 - Fixed shared-memory variance sum race in `vulkan_tf` vision LayerNorm.
 
 - Clamped out-of-domain rotary factors within `head_dim` in `mlx_tf` config parsing.
