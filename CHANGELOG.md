@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep a clean fragment after scrubbing a pairing credential (#8958)
+
 - app: hide tagged embedding models from chat model lists (#8957)
 
 - fix(mlx_tf): skip a pack cache whose layer kinds differ from the config (#8959)
