@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: fleet test fails a check when a peer answers JSON that is not an object (#9210)
+
 
 
 - whatsapp: ingest text from disappearing-message chats (#9206)
