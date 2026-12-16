@@ -284,7 +284,7 @@ pub const ModelConfig = struct {
     }
 
     pub fn isEos(self: ModelConfig, tok: u32) bool {
-        for (self.eos_ids[0..self.eos_count]) |e| {
+        for (self.eos_ids[0..@min(self.eos_count, self.eos_ids.len)]) |e| {
             if (e == tok) return true;
         }
         return false;
@@ -300,6 +300,24 @@ pub const ModelConfig = struct {
 
     pub const parseJson = @import("config_json.zig").Methods.parseJson;
 };
+
+fn optPositiveF64(v: std.json.Value) ?f64 {
+    const x: f64 = switch (v) {
+        .float => |f| f,
+        .integer => |i| @floatFromInt(i),
+        else => return null,
+    };
+    return if (std.math.isFinite(x) and x > 0.0) x else null;
+}
+
+fn optNonNegF64(v: std.json.Value) ?f64 {
+    const x: f64 = switch (v) {
+        .float => |f| f,
+        .integer => |i| @floatFromInt(i),
+        else => return null,
+    };
+    return if (std.math.isFinite(x) and x >= 0.0) x else null;
+}
 
 pub fn parseRopeScaling(
     ro: std.json.ObjectMap,
@@ -325,29 +343,29 @@ pub fn parseRopeScaling(
             }
         }
     }
-    if (ro.get("factor")) |v| if (v != .null) {
-        factor.* = asF64(v);
+    if (ro.get("factor")) |v| if (optPositiveF64(v)) |x| {
+        factor.* = x;
     };
-    if (ro.get("low_freq_factor")) |v| if (v != .null) {
-        low_f.* = asF64(v);
+    if (ro.get("low_freq_factor")) |v| if (optPositiveF64(v)) |x| {
+        low_f.* = x;
     };
-    if (ro.get("high_freq_factor")) |v| if (v != .null) {
-        high_f.* = asF64(v);
+    if (ro.get("high_freq_factor")) |v| if (optPositiveF64(v)) |x| {
+        high_f.* = x;
     };
-    if (ro.get("original_max_position_embeddings")) |v| if (v != .null) {
-        orig_max.* = asF64(v);
+    if (ro.get("original_max_position_embeddings")) |v| if (optPositiveF64(v)) |x| {
+        orig_max.* = x;
     };
-    if (ro.get("beta_fast")) |v| if (v != .null) {
-        beta_fast.* = asF64(v);
+    if (ro.get("beta_fast")) |v| if (optPositiveF64(v)) |x| {
+        beta_fast.* = x;
     };
-    if (ro.get("beta_slow")) |v| if (v != .null) {
-        beta_slow.* = asF64(v);
+    if (ro.get("beta_slow")) |v| if (optPositiveF64(v)) |x| {
+        beta_slow.* = x;
     };
-    if (ro.get("mscale")) |v| if (v != .null) {
-        mscale.* = asF64(v);
+    if (ro.get("mscale")) |v| if (optNonNegF64(v)) |x| {
+        mscale.* = x;
     };
-    if (ro.get("mscale_all_dim")) |v| if (v != .null) {
-        mscale_all_dim.* = asF64(v);
+    if (ro.get("mscale_all_dim")) |v| if (optNonNegF64(v)) |x| {
+        mscale_all_dim.* = x;
     };
 }
 
@@ -375,4 +393,81 @@ pub fn asF64(v: std.json.Value) f64 {
         .integer => |i| @floatFromInt(i),
         else => 0,
     };
+}
+
+test "parseRopeScaling preserves positive defaults on malformed or non-positive values" {
+    const a = std.testing.allocator;
+    const raw =
+        \\{"rope_type":"yarn","factor":"bad","low_freq_factor":false,"high_freq_factor":0,
+        \\"original_max_position_embeddings":-1,"beta_fast":0,"beta_slow":"x","mscale":-2.0,"mscale_all_dim":"nope"}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, raw, .{});
+    defer parsed.deinit();
+
+    var rt: RopeType = .default;
+    var factor: f64 = 1.0;
+    var low_f: f64 = 1.0;
+    var high_f: f64 = 4.0;
+    var orig_max: f64 = 8192.0;
+    var beta_fast: f64 = 32.0;
+    var beta_slow: f64 = 1.0;
+    var mscale: f64 = 0.0;
+    var mscale_all: f64 = 0.0;
+    parseRopeScaling(parsed.value.object, &rt, &factor, &low_f, &high_f, &orig_max, &beta_fast, &beta_slow, &mscale, &mscale_all);
+
+    try std.testing.expectEqual(RopeType.yarn, rt);
+    try std.testing.expectEqual(@as(f64, 1.0), factor);
+    try std.testing.expectEqual(@as(f64, 1.0), low_f);
+    try std.testing.expectEqual(@as(f64, 4.0), high_f);
+    try std.testing.expectEqual(@as(f64, 8192.0), orig_max);
+    try std.testing.expectEqual(@as(f64, 32.0), beta_fast);
+    try std.testing.expectEqual(@as(f64, 1.0), beta_slow);
+    try std.testing.expectEqual(@as(f64, 0.0), mscale);
+    try std.testing.expectEqual(@as(f64, 0.0), mscale_all);
+
+    // Valid positive scaling numbers and non-negative mscales still apply identically.
+    const ok_raw =
+        \\{"rope_type":"llama3","factor":8.0,"low_freq_factor":1.5,"high_freq_factor":6.0,
+        \\"original_max_position_embeddings":4096,"beta_fast":16,"beta_slow":2,"mscale":0.7,"mscale_all_dim":0}
+    ;
+    const ok_parsed = try std.json.parseFromSlice(std.json.Value, a, ok_raw, .{});
+    defer ok_parsed.deinit();
+    parseRopeScaling(ok_parsed.value.object, &rt, &factor, &low_f, &high_f, &orig_max, &beta_fast, &beta_slow, &mscale, &mscale_all);
+
+    try std.testing.expectEqual(RopeType.llama3, rt);
+    try std.testing.expectEqual(@as(f64, 8.0), factor);
+    try std.testing.expectEqual(@as(f64, 1.5), low_f);
+    try std.testing.expectEqual(@as(f64, 6.0), high_f);
+    try std.testing.expectEqual(@as(f64, 4096.0), orig_max);
+    try std.testing.expectEqual(@as(f64, 16.0), beta_fast);
+    try std.testing.expectEqual(@as(f64, 2.0), beta_slow);
+    try std.testing.expectEqual(@as(f64, 0.7), mscale);
+    try std.testing.expectEqual(@as(f64, 0.0), mscale_all);
+
+    // Non-finite floats also preserve defaults without poisoning downstream RoPE math.
+    var nf_obj: std.json.ObjectMap = .empty;
+    defer nf_obj.deinit(a);
+    try nf_obj.put(a, "factor", .{ .float = std.math.inf(f64) });
+    try nf_obj.put(a, "mscale", .{ .float = std.math.nan(f64) });
+    parseRopeScaling(nf_obj, &rt, &factor, &low_f, &high_f, &orig_max, &beta_fast, &beta_slow, &mscale, &mscale_all);
+    try std.testing.expectEqual(@as(f64, 8.0), factor);
+    try std.testing.expectEqual(@as(f64, 0.7), mscale);
+
+    // Oversized eos_count clamps cleanly instead of indexing past eos_ids.
+    var cfg = ModelConfig{
+        .hidden_size = 64,
+        .intermediate_size = 128,
+        .num_layers = 1,
+        .vocab_size = 100,
+        .num_heads = 2,
+        .num_kv_heads = 2,
+        .head_dim = 32,
+        .rms_eps = 1e-5,
+        .rope_dims = 32,
+        .rope_theta = 10000.0,
+        .eos_count = max_eos + 4,
+    };
+    cfg.eos_ids[0] = 7;
+    try std.testing.expect(cfg.isEos(7));
+    try std.testing.expect(!cfg.isEos(99));
 }
