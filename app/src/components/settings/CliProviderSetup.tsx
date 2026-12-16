@@ -105,16 +105,20 @@ function SingleSetup({ transport, cliPath, cliProfile, onPatch, addCliProvider, 
   const [busy, setBusy] = useState(false)
   const [added, setAdded] = useState<string | null>(null)
   const bin = cliPath.trim() || meta.bin
+  const detection = useRef(0)
 
   const recheck = useCallback(async () => {
+    // Each keystroke in the path starts a check; only the newest may report, whatever order replies arrive in.
+    const run = ++detection.current
     setDetect({ state: 'checking' })
     try {
       const r = await api.checkCliTransport({ transport, cliPath: cliPath.trim() || undefined })
+      if (run !== detection.current) return
       if (!r.binaryPresent) setDetect({ state: 'missing', message: r.message })
       else if (r.loggedIn) setDetect({ state: 'ready', detail: r.detail })
       else setDetect({ state: 'needs-login', message: r.message })
     } catch (e: any) {
-      setDetect({ state: 'error', message: String(e?.message ?? e) })
+      if (run === detection.current) setDetect({ state: 'error', message: String(e?.message ?? e) })
     }
   }, [transport, cliPath])
 
