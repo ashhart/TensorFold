@@ -12,9 +12,11 @@ if command -v sha256sum >/dev/null 2>&1; then checker='sha256sum'; else checker=
 tar -xzf "$archive" -C "$scratch/unpacked"
 root="$scratch/unpacked/$(basename "$archive" .tar.gz)"
 (cd "$root"; $checker -c SHA256SUMS)
-[ -f "$root/LICENSE" ] && [ -f "$root/NOTICE" ]
-[ -f "$root/LICENSES/MIT.txt" ] && [ -f "$root/THIRD_PARTY_NOTICES.md" ]
-[ -f "$root/LICENSES/Apache-2.0.txt" ] && [ -f "$root/LICENSES/MiaAI-Lab-MIT.txt" ]
+# One test per file: set -e ignores a failure before the last command of an && list.
+for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md \
+        LICENSES/MIT.txt LICENSES/Apache-2.0.txt LICENSES/MiaAI-Lab-MIT.txt; do
+    [ -f "$root/$file" ] || { echo "missing legal file: $file" >&2; exit 1; }
+done
 if [ "$(uname -s)" = Darwin ]; then
     nm -m "$root/bin/tensorfold-native" > "$scratch/memcpy-symbols.txt"
     grep -q 'external _memcpy (from libSystem)' "$scratch/memcpy-symbols.txt" || {
