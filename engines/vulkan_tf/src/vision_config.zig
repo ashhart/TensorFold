@@ -47,6 +47,8 @@ pub const VisionConfig = struct {
         return switch (self.kind) {
             .qwen35_vl => blk: {
                 if (self.temporal_patch_size == 0 or self.spatial_merge_size == 0) break :blk false;
+                // The 2D RoPE tables fill head_dim / 4 height and width pairs: any remainder is left unwritten.
+                if (self.headDim() % 4 != 0) break :blk false;
                 const factor = std.math.mul(usize, self.patch_size, self.spatial_merge_size) catch break :blk false;
                 if (std.math.cast(u32, factor) == null) break :blk false;
                 const side = exactSquareRoot(self.num_position_embeddings) orelse break :blk false;
@@ -344,5 +346,20 @@ test "vision config refuses invalid head partitioning, zero dims, patch overflow
         try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
         const cfg = (try VisionConfig.load(a, dir)).?;
         try std.testing.expectEqual(@as(usize, 8), cfg.headDim());
+    }
+}
+
+test "Qwen vision config refuses a head_dim the 2D RoPE tables cannot fill" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    // head_dim 98, 6 and 7: [h | w] quarters leave cos/sin[half_d - 1] unwritten in every row.
+    for ([_][]const u8{ "1176,\"num_heads\":12", "18,\"num_heads\":3", "21,\"num_heads\":3", "1280,\"num_heads\":16" }, [_]bool{ false, false, false, true }) |geom, ok| {
+        const body = try std.fmt.allocPrint(a, "{{\"model_type\":\"qwen3_vl\",\"vision_config\":{{\"model_type\":\"qwen3_vl\",\"hidden_size\":{s}}}}}", .{geom});
+        defer a.free(body);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expectEqual(ok, (try VisionConfig.load(a, dir)) != null);
     }
 }
