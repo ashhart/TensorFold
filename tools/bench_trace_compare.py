@@ -10,8 +10,27 @@ from bench_trace_slo import IDENTITY_FIELDS, identity, schedule, summarize, thre
 from bulk_json import digest, dumps, loads
 
 
+def _finite_nonneg(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _same_typed(left, right):
+    if type(left) is bool or type(right) is bool:
+        return type(left) is type(right) and left == right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same_typed(left[k], right[k]) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_same_typed(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def read(path):
-    with path.open("rb") as f:
+    with Path(path).open("rb") as f:
         raw = f.read(256 * 1024 * 1024 + 1)
     if len(raw) > 256 * 1024 * 1024:
         raise ValueError("receipt size limit")
@@ -38,18 +57,19 @@ def verify(value):
     if value["workload_sha256"] != workload_key(value["input_sha256"], offsets, config):
         raise ValueError("workload fingerprint mismatch")
     for index, row in enumerate(rows):
+        arrival = row.get("arrival_s") if isinstance(row, dict) else None
         if not isinstance(row, dict) or type(row.get("index")) is not int or row["index"] != index \
-                or row.get("arrival_s") != offsets[index] or type(row.get("complete")) is not bool:
+                or not _finite_nonneg(arrival) or arrival != offsets[index] or type(row.get("complete")) is not bool:
             raise ValueError("invalid request row or arrival binding")
         for metric in ("ttft_ms", "tpot_ms", "e2e_ms", "dispatch_lag_ms"):
             v = row.get(metric)
-            if v is not None and (type(v) not in (int, float) or not math.isfinite(v) or v < 0):
+            if v is not None and not _finite_nonneg(v):
                 raise ValueError("invalid latency observation")
     summary = value["summary"]
     if type(summary.get("interrupted")) is not bool:
         raise ValueError("invalid interruption state")
     actual = summarize(rows, summary.get("elapsed_s"), limits, summary["interrupted"])
-    if summary != actual:
+    if not _same_typed(summary, actual):
         raise ValueError("summary does not match retained observations")
 
 
@@ -75,7 +95,10 @@ def compare(before, after, require_tokens=False):
     metrics = {}
     for name in ("request_goodput_per_s", "token_goodput_per_s", "completed_tokens_per_s", "slo_fraction"):
         a, b = before["summary"][name], after["summary"][name]
-        metrics[name] = {"baseline": a, "candidate": b, "ratio": b / a if a else None}
+        ratio = b / a if a else None
+        if ratio is not None and not math.isfinite(ratio):
+            raise ValueError("non-finite metric ratio")
+        metrics[name] = {"baseline": a, "candidate": b, "ratio": ratio}
     return {"schema": "tensorfold.trace_comparison.v1", "workload_sha256": before["workload_sha256"],
             "identity_evidence": "matched_user_declarations_not_hardware_or_quality_attestation",
             "token_equality": equality, "all_tokens_equal": exact, "metrics": metrics,
@@ -102,7 +125,7 @@ def main(argv=None):
         else:
             sys.stdout.buffer.write(raw)
         return 0
-    except (OSError, ValueError, UnicodeError, RecursionError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, OverflowError, UnicodeError, RecursionError, TypeError, KeyError) as exc:
         print(f"comparison refused: {type(exc).__name__}; receipts must be complete, consistent and matched", file=sys.stderr)
         return 2
 
