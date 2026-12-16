@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added opt-in Qwen4 CUDA PLE host residency bound with safe load rollback (Refs #6570).
+
 - Add opt-in strict draft-vs-target metadata validation at load time (`TF_STRICT_DRAFTER_METADATA_CHECK`).
 
 - server: enforce loopback-vs-network startup auth policy and --require-api-key
