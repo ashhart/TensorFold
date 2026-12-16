@@ -279,9 +279,9 @@ inline void sdpa(Ctx& c, const B* q, const B* k, const B* v, const B* qg, const 
 }
 } // namespace full_attn
 
-// `fused` (fast tier) runs the flash kernel, not the exact chunked one; out gets rows [out_row, out_row + out_rows).
+// `fused` (fast tier) runs the flash kernel, not the exact chunked one; `tokens` runs the fast tier's token split.
 inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool fused = false, int out_row = 0,
-                      int out_rows = -1) {
+                      int out_rows = -1, const Tokens* tokens = nullptr) {
     if (n <= 0 || n > 8192) throw std::runtime_error("Clef-2 CUDA attention supports 1 to 8192 tokens");
     B* cs = c.alloc<B>(n*64);
     full_attn::rotary<<<(n+7)/8, 256>>>(cs, n);
@@ -291,7 +291,18 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool 
     B* q = c.alloc<B>(n * 4096);
     B* k = c.alloc<B>(n * 512);
     B* v = c.alloc<B>(n * 512);
-    c.linear(x, w("self_attn.q_proj.weight"), qg, n, 8192, 2048);
+    // A query share (clef_query_share): rank r's KV group r % 2 and query rows, maybe none; tiles run as on one rank.
+    int g = 0, lo = 0, hi = n;
+    if (tokens) {
+        g = c.split.rank % 2;
+        clef_query_share(n, c.split.rank, c.split.world, &lo, &hi);
+        // Only its flash share's queries: group g's query and gate columns, q_proj rows g * 4096..; others stay unset.
+        if (hi > lo)
+            c.linear(x + size_t(lo) * 2048, w("self_attn.q_proj.weight") + size_t(g) * 4096 * 2048,
+                     qg + size_t(lo) * 8192 + g * 4096, hi - lo, 4096, 2048, 0, 0, 8192);
+    } else {
+        c.linear(x, w("self_attn.q_proj.weight"), qg, n, 8192, 2048);
+    }
     size_t mark = c.mark();
     B* k0 = c.alloc<B>(n * 512);
     B* v0 = c.alloc<B>(n * 512);
@@ -303,6 +314,19 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, bool 
     CUDA_TRY(cudaGetLastError());
     c.rewind(mark);
     B* y = c.alloc<B>(n * 4096);
+    if (tokens) {
+        if (hi > lo) full_attn::flash(c, q, k, v, qg, mask, y, n, g, lo, hi);
+        // The output projection split by K: its heads' columns of y; the ranks reduce-scatter the BF16 partial sums.
+        auto* partial = c.alloc<B>(size_t(tokens->padded) * 2048);
+        // Rows outside the share add zeros; the padding past n is never read.
+        if (lo) CUDA_TRY(cudaMemsetAsync(partial, 0, size_t(lo) * 4096));
+        if (hi < n) CUDA_TRY(cudaMemsetAsync(partial + size_t(hi) * 2048, 0, size_t(n - hi) * 4096));
+        if (hi > lo)
+            c.linear(y + size_t(lo) * 4096 + g * 2048, w("self_attn.o_proj.weight") + g * 2048,
+                     partial + size_t(lo) * 2048, hi - lo, 2048, 2048, 4096, 4096, 2048);
+        c.split.reduce_scatter(partial, out + size_t(tokens->row) * 2048, size_t(tokens->shard) * 2048);
+        return;
+    }
     if (c.split.on() && fused) {
         // Fast tier: rank r attends with KV group r % 2 over its query share (maybe empty); tiles run as on one rank.
         Block blocks[Split::max_world] = {};
