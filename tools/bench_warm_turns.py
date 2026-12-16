@@ -2,9 +2,23 @@
 import argparse
 import hashlib
 import json
+import math
+import re
 import sys
 import time
 import urllib.request
+
+
+def _sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _opt_dict(value, field):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"invalid {field} payload")
+    return value
 
 
 def request_json(base, path, body=None):
@@ -51,20 +65,41 @@ def stream_chat(base, model, messages, max_tokens, seed):
                 done = True
                 break
             event = json.loads(data)
-            usage = event.get("usage") or usage
-            runtime = event.get("tensorfold") or runtime
-            for choice in event.get("choices", []):
-                delta = choice.get("delta") or {}
-                content = delta.get("content") or ""
-                thought = delta.get("reasoning_content") or ""
-                if content or thought:
-                    first_output = first_output or time.perf_counter()
-                contents.append(content)
-                reasoning.append(thought)
-                finish_reason = choice.get("finish_reason") or finish_reason
+            if not isinstance(event, dict):
+                raise ValueError("stream event must be a JSON object")
+            if event.get("error") is not None:
+                raise ValueError("stream returned server error")
+            if event.get("usage") is not None:
+                usage = _opt_dict(event["usage"], "usage")
+            if event.get("tensorfold") is not None:
+                runtime = _opt_dict(event["tensorfold"], "tensorfold")
+            choices = event.get("choices")
+            if choices is not None:
+                if not isinstance(choices, list):
+                    raise ValueError("stream choices must be a list")
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise ValueError("stream choice must be a JSON object")
+                    delta = _opt_dict(choice.get("delta"), "delta")
+                    raw_content = delta.get("content")
+                    raw_thought = delta.get("reasoning_content")
+                    if raw_content is not None and not isinstance(raw_content, str):
+                        raise ValueError("stream delta content must be a string")
+                    if raw_thought is not None and not isinstance(raw_thought, str):
+                        raise ValueError("stream delta reasoning_content must be a string")
+                    content = raw_content or ""
+                    thought = raw_thought or ""
+                    if content or thought:
+                        first_output = first_output or time.perf_counter()
+                    contents.append(content)
+                    reasoning.append(thought)
+                    reason = choice.get("finish_reason")
+                    if reason is not None and not isinstance(reason, str):
+                        raise ValueError("stream finish_reason must be a string")
+                    finish_reason = reason or finish_reason
     ended = time.perf_counter()
     content, thought = "".join(contents), "".join(reasoning)
-    details = usage.get("prompt_tokens_details") or {}
+    details = _opt_dict(usage.get("prompt_tokens_details"), "prompt_tokens_details")
     return {"prompt_tokens": usage.get("prompt_tokens"), "cached_tokens": details.get("cached_tokens"),
             "completion_tokens": usage.get("completion_tokens"), "client_ttft_seconds":
             round(first_output - sent, 6) if first_output else None,
@@ -137,9 +172,10 @@ def run(args):
     after_continuation = load(base)
     warm_yields_before = int_at(after_first, "background_yields") or 0
     warm_yields_after = int_at(after_continuation, "background_yields") or 0
+    first_cold = type(first.get("cached_tokens")) is int and first["cached_tokens"] == 0
     candidate_cached = continuation.get("cached_tokens")
     if args.phase == "cold":
-        cache_ok = first.get("cached_tokens") == 0
+        cache_ok = first_cold
     else:
         cache_ok = type(candidate_cached) is int and candidate_cached >= min(4096, common)
     yield_ok = args.phase != "yield" or (warm_running_at_continuation and warm_yields_after > warm_yields_before)
@@ -148,19 +184,25 @@ def run(args):
     if args.compare_file:
         with open(args.compare_file, encoding="utf-8") as source:
             reference = json.load(source)
-        ref_first = reference.get("first_turn", {})
-        ref_cont = reference.get("continuation", {})
-        compare = {"first_token_ids_equal": bool(first.get("token_sha256") and
-                                                   first["token_sha256"] == ref_first.get("token_sha256")),
-                   "continuation_token_ids_equal": bool(continuation.get("token_sha256") and
-                                                         continuation["token_sha256"] == ref_cont.get("token_sha256")),
-                   "first_output_equal": first.get("output_sha256") == ref_first.get("output_sha256"),
-                   "continuation_output_equal": continuation.get("output_sha256") == ref_cont.get("output_sha256")}
+        if not isinstance(reference, dict):
+            raise ValueError("comparison receipt must be a JSON object")
+        ref_first = _opt_dict(reference.get("first_turn"), "first_turn")
+        ref_cont = _opt_dict(reference.get("continuation"), "continuation")
+        compare = {
+            "first_token_ids_equal": _sha256(first.get("token_sha256")) and first["token_sha256"] == ref_first.get("token_sha256"),
+            "continuation_token_ids_equal": _sha256(continuation.get("token_sha256")) and continuation["token_sha256"] == ref_cont.get("token_sha256"),
+            "first_output_equal": _sha256(first.get("output_sha256")) and first["output_sha256"] == ref_first.get("output_sha256"),
+            "continuation_output_equal": _sha256(continuation.get("output_sha256")) and continuation["output_sha256"] == ref_cont.get("output_sha256"),
+        }
+    models_doc = request_json(base, "/v1/models")
+    models_data = models_doc.get("data") if isinstance(models_doc, dict) else None
+    model_info = models_data[0] if isinstance(models_data, list) and models_data and isinstance(models_data[0], dict) else {}
+    caps = model_info.get("capabilities")
     report = {"schema_version": 1, "phase": args.phase, "case_id": args.case_id, "model": args.model,
               "prompt_fixture_sha256": hashlib.sha256(fixture.encode("utf-8")).hexdigest(),
               "repeat_lines": args.repeat_lines, "temperature": 0, "seed": args.seed,
-              "context_window": request_json(base, "/v1/models")["data"][0].get("context_length"),
-              "capabilities": request_json(base, "/v1/models")["data"][0].get("capabilities", {}),
+              "context_window": model_info.get("context_length"),
+              "capabilities": caps if isinstance(caps, dict) else {},
               "first_prompt_tokens_tokenizer": len(initial_ids), "shared_prefix_tokens_tokenizer": common,
               "continuation_prompt_tokens_tokenizer": len(continuation_ids), "wait_seconds": waited,
               "first_turn_to_continuation_seconds": round(continuation_sent_at - first_finished_at, 6),
@@ -174,14 +216,14 @@ def run(args):
               "assertions": {"first_prompt_tokenizer_count_matches_usage": first.get("prompt_tokens") == len(initial_ids),
                              "continuation_tokenizer_count_matches_usage": continuation.get("prompt_tokens") == len(continuation_ids),
                              "warm_prefix_crosses_4096_grid": args.phase == "cold" or crossed_grid,
-                             "first_turn_starts_cold": first.get("cached_tokens") == 0,
+                             "first_turn_starts_cold": first_cold,
                              "warm_pass_started": args.phase == "cold" or warm_started,
                              "continuation_cache_requirement": cache_ok, "yield_observed_when_requested": yield_ok,
                              "first_turn_complete": first.get("complete") is True,
                              "continuation_complete": continuation.get("complete") is True,
                              "comparison_exact_when_requested": compare is None or all(compare.values())}}
     report["qualified"] = all(report["assertions"].values())
-    encoded = json.dumps(report, indent=2) + "\n"
+    encoded = json.dumps(report, indent=2, allow_nan=False) + "\n"
     if args.output:
         with open(args.output, "w", encoding="utf-8") as out:
             out.write(encoded)
@@ -204,8 +246,10 @@ def main(argv=None):
     p.add_argument("--compare-file")
     p.add_argument("--output")
     args = p.parse_args(argv)
-    if args.repeat_lines < 1 or args.max_tokens < 1 or args.warm_delay_ms < 0 or args.warm_timeout < 0:
-        p.error("repeat-lines and max-tokens must be positive; delays cannot be negative")
+    if (args.repeat_lines < 1 or args.max_tokens < 1
+            or not math.isfinite(args.warm_delay_ms) or args.warm_delay_ms < 0
+            or not math.isfinite(args.warm_timeout) or args.warm_timeout < 0):
+        p.error("repeat-lines and max-tokens must be positive; delays must be finite and non-negative")
     try:
         return run(args)
     except Exception as exc:  # Keep failures concise and avoid copying server error bodies into receipts.
