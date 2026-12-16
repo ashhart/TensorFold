@@ -58,7 +58,8 @@ class BenchModes:
         for size in sizes:
             if self._cancel.is_set():
                 raise InterruptedError
-            if results and spent + bench.GROWTH * results[-1]["m"]["wall_s"] > bench.SWEEP_LIMIT_S:
+            last = results[-1]["m"] if results else None      # every try of the last size, as `spent` counts them
+            if last and spent + bench.GROWTH * (last.get("tries_wall_s") or last["wall_s"]) > bench.SWEEP_LIMIT_S:
                 run["notes"].append(f"stopped before {size:,} tokens: the sweep would pass {int(bench.SWEEP_LIMIT_S)} s")
                 break
             run["progress"]["current"] = f"{size:,} tokens"
