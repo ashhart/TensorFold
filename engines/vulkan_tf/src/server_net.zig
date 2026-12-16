@@ -162,7 +162,8 @@ fn parseIpv4(host: []const u8) ?u32 {
     var out: u32 = 0;
     var count: usize = 0;
     while (parts.next()) |p| {
-        if (count >= 4) return null;
+        if (count >= 4 or p.len == 0 or p.len > 3) return null;
+        for (p) |ch| if (!std.ascii.isDigit(ch)) return null;
         const v = std.fmt.parseInt(u8, p, 10) catch return null;
         out = (out << 8) | @as(u32, v);
         count += 1;
@@ -176,4 +177,11 @@ test "server net: a listen host that is not IPv4 or localhost refuses instead of
     }
     try std.testing.expectEqual(@as(?u32, 0x7F000001), parseIpv4("localhost"));
     try std.testing.expectEqual(@as(?u32, 0x7F000001), parseIpv4("127.0.0.1"));
+}
+
+test "server net: IPv4 octets are one to three decimal digits, not parseInt's signs or separators" {
+    for ([_][]const u8{ "+127.0.0.1", "127.0.0.1_0", "127.0.0.+1", "127.0.0.0001", "127.0.0.256", "127..0.1", " 127.0.0.1" }) |host| {
+        try std.testing.expectEqual(@as(?u32, null), parseIpv4(host));
+        try std.testing.expectError(error.InvalidHost, net.openListen(host, 0));
+    }
 }
