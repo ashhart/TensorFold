@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/ci_scope: count a moved file under its old path too
+
+- mattermost: do not double /api/v4 in a pasted API URL
+
 - tools/ci_local: resolve a relative --zig path before running
 
 - voice: do not double /v1 in a local TTS base URL
