@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: enforce loopback-vs-network startup auth policy and --require-api-key
+
 - dsv41(metal): parallelize long-context topk512 and indexer decode (#9905; carries #8402). Thanks to @EugeneClaw.
 
 - metal4: add opt-in bounded event spin-wait (TF_METAL4_SPIN_US) (#9897)
