@@ -4,6 +4,22 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: enable zero-contention idle warm_turns with O(1) deferred yield unwind (#9919)
+
+- hip: probe mapped host memory visibility before admitting kv=host (#9918; refs #7974)
+
+- dsv41(metal): add opt-in Metal 4 NAX CSA2 prompt attention kernel (#9902)
+
+- qwen4(cuda): unlock wide prefill window ladder for ModelOpt NVFP4 MoE (#9916; refs #8040)
+
+- deepseek_v41: agree on rank 0 packed split-KV selection and unwind init scratch (#9914; carries #9434, refs #8506). Thanks to @abliter8-ai.
+
+- core,qwen4: enforce idle-only warm admission and yield before acquire (#9912)
+
+- **Opt-in Vulkan fast-norm subgroup reduction (`TF_VULKAN_NORM_SUBGROUP`, Fixes #7305, carries #7307):** Adds default-off explicit subgroup-coordinate norm reduction while keeping default shaders byte-identical. Thanks to `@joshuaswarren`.
+
+- Added opt-in Qwen4 CUDA PLE host residency bound with safe load rollback (Refs #6570).
+
 - Add opt-in strict draft-vs-target metadata validation at load time (`TF_STRICT_DRAFTER_METADATA_CHECK`).
 
 - server: enforce loopback-vs-network startup auth policy and --require-api-key
