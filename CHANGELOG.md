@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mobile: redact Android QA log output by line and keep its tail (#9115)
+
 - cli: shorten the home folder only where a path segment ends (#9114)
 
 - skills: keep headings inside code fences in their section (#9113)
