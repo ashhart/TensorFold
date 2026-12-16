@@ -14,14 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - server/compact: saturate the prompt plus reply sum in over().
 
-- Flash Next CUDA: drain the stream before freeing held window-graph executables on eviction, topology refresh, and failed first launch.
-
-- platform: match chip bandwidth rows only as whole words.
-
-- server/compact: saturate the prompt plus reply sum in over().
-
-- flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
-
 - tools/cuda_prefill_ledger: refuse --reps below 1 (#9619).
 
 - tools/bulk_openai: refuse bad HTTP bounds before creating the output (#9618).
