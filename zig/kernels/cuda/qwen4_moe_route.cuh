@@ -110,10 +110,10 @@ __device__ __forceinline__ void mix_row(const ExpertValue *experts, const __nv_b
 }
 
 
-// Keep the production ABI; only negative-control entry points receive a repeat counter.
+// The legacy q4_route launcher uses one thread. A ranked image must reject that lookup.
 #define Q4_ROUTE_ARGS const __nv_bfloat16 *logits, int *picks, __nv_bfloat16 *weights
 #define Q4_MIX_ARGS(T) const T *experts, const __nv_bfloat16 *weights, const __nv_bfloat16 *shared, const __nv_bfloat16 *gate, __nv_bfloat16 *out, unsigned d
-extern "C" __global__ void __launch_bounds__(q4_expert_count) q4_route(Q4_ROUTE_ARGS) {
+extern "C" __global__ void __launch_bounds__(q4_expert_count) q4_route_ranked(Q4_ROUTE_ARGS) {
     route_row<0>(logits, picks, weights, 0);
 }
 extern "C" __global__ void __launch_bounds__(128) q4_mix(Q4_MIX_ARGS(__nv_bfloat16)) {
@@ -123,7 +123,7 @@ extern "C" __global__ void __launch_bounds__(128) q4_mix_exl3(Q4_MIX_ARGS(float)
     mix_row<0>(experts, weights, shared, gate, out, d, 0);
 }
 #define Q4_CONTROL(label, fault) \
-extern "C" __global__ void __launch_bounds__(q4_expert_count) q4_route_##label(Q4_ROUTE_ARGS, unsigned repeat) { \
+extern "C" __global__ void __launch_bounds__(q4_expert_count) q4_route_ranked_##label(Q4_ROUTE_ARGS, unsigned repeat) { \
     route_row<fault>(logits, picks, weights, repeat); \
 } \
 extern "C" __global__ void __launch_bounds__(128) q4_mix_##label(Q4_MIX_ARGS(__nv_bfloat16), unsigned repeat) { \
