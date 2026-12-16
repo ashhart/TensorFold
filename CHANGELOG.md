@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next CUDA: drain the stream before freeing held window-graph executables on eviction, topology refresh, and failed first launch.
+
+- flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
+
 - platform: match chip bandwidth rows only as whole words.
 
 - server/compact: saturate the prompt plus reply sum in over().
