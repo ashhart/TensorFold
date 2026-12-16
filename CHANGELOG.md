@@ -60,8 +60,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: leave IME Escape to the model settings profile name (#8873)
 
-- app: keep model drawers open while Escape cancels IME input (#8872)
-
 - app: ignore IME-settling keys in the model picker search (#8871)
 
 - app: show a Google Chat verification only under its space (#8870)
