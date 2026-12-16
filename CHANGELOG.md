@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: cap partial KV prefix match and prefer exact ties (#8742)
+
 - vulkan_tf: make ReadStreamFile.close idempotent on recycled fds (#8741)
 
 - mlx_tf: validate block size in rowScale before scale ceiling check (#8739)
