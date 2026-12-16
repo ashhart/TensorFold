@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Reject checkpoint shards with unindexed tensor data.
+
 - plugin-runtime: advertise a nested tool schema's description and params.
 
 
