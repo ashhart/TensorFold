@@ -99,8 +99,9 @@ Coverage includes:
 - Flash Next on Metal: `FLASHNEXT_NO_LONE` and `FLASHNEXT_NO_RESIDENCY`, presence probes that keep the lone lane
   and the residency hold off.
 - Qwen4 `TF_QWEN4_FAST_PROJ` reports both `0` and `1` for CUDA `qwen4_moe` and `qwen4_moe_text`.
-  With no override, only eligible GB10 block-FP8 Qwen4-35B-A3B runs can select the fast one-row BF16 path.
-  The loader reports whether the two kernels are available. Other Qwen4 CUDA and Metal scopes report only `1`.
+  With no override, eligible GB10 block-FP8 Qwen4-35B-A3B runs select fast aligned BF16 projections
+  with K ≥ 512 for one row and for target verification windows totaling 2–8 rows.
+  The loader reports availability separately for one row and verification. Other Qwen4 CUDA and Metal scopes report only `1`.
 - Qwen4 on Metal and CUDA: `TF_QWEN4_FUSED_ARGMAX` and `TF_QWEN4_LAZY_MAPS`, exact-1
   identical switches scoped to `qwen4`/`qwen4_text` on both backends and `qwen4_moe`/`qwen4_moe_text` on Metal only.
 - Qwen3.5 on CUDA (`qwen3_5` and `qwen3_5_moe`): `TF_MTP_TREES` and `TF_NO_TREES`, where exactly `1` turns tree

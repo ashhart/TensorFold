@@ -51,6 +51,7 @@ pub fn Gpu(comptime C: type) type {
         last_state_only: bool = false,
         gdn_save: ?C.Function = null,
         gdn: ?Gdn = null,
+        verify_projection: bool = false,
         attention: ?Attention = null,
         lexical: ?Ple = null,
         /// TF_PLE_READAHEAD: advise PLE row pages before reading them (0 turns it off; default on).
@@ -172,7 +173,11 @@ pub fn Gpu(comptime C: type) type {
             const ctx = g.backend.context orelse return;
             if (!try @import("cuda_fast_projection.zig").qualified(g.c, ctx)) return;
             const ready = try projection.prepareBf16Decode();
+            std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=2..8 {s}", .{if (projection.verifyFastReady()) "enabled" else "scalar (fast image unavailable)"});
             std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 M=1 {s}", .{if (ready) "enabled" else "scalar (fast image unavailable)"});
+        }
+        pub fn setVerifyProjection(g: *@This(), enabled: bool) void {
+            g.verify_projection = enabled;
         }
         pub fn usesTfp6(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
@@ -312,14 +317,21 @@ pub fn Gpu(comptime C: type) type {
                 return exl3.project(g.backend.stream, w, x, y);
             }
             if (x.rows > projection_rows) return error.Qwen4ProjectionShape;
+            const input = try view(Projection.View, &x);
+            const weight = raw(Projection.View, &w.weight);
+            const scales = raw(Projection.View, &w.scales);
+            const biases = raw(Projection.View, &w.biases);
+            const out = try view(Projection.View, &y);
+            const proj = &g.projection.?;
             if (g.wide_x) |*scratch| {
                 if (g.split_sums) |*sums| {
-                    if (try g.projection.?.encodeSplit(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y), raw(Projection.View, scratch), raw(Projection.View, sums))) return;
+                    if (try proj.encodeSplit(g.backend.stream, p, input, weight, scales, biases, out, raw(Projection.View, scratch), raw(Projection.View, sums))) return;
                 }
                 const copy = try g.regroupedFor(&w, p);
-                if (try g.projection.?.encodeWide(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y), raw(Projection.View, scratch), if (copy) |v| raw(Projection.View, v) else null)) return;
+                if (try proj.encodeWide(g.backend.stream, p, input, weight, scales, biases, out, raw(Projection.View, scratch), if (copy) |v| raw(Projection.View, v) else null)) return;
             }
-            try g.projection.?.encode(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y));
+            if (g.verify_projection) return proj.encodeVerify(g.backend.stream, p, input, weight, scales, biases, out);
+            return proj.encode(g.backend.stream, p, input, weight, scales, biases, out);
         }
         /// Copy all projected columns in one launch or fall back to row copies.
         pub fn packColumns(g: *Self, y: Tensor, out: Tensor, col: usize) !bool {

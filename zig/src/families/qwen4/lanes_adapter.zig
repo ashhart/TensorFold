@@ -406,6 +406,10 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             // A lone fully accepted window needs no keep callback; settle it before reusing its saved row frames.
             for (segments[0..windows.len]) |seg| if (seg.state.phase == .verified) try l.e.keep((try l.e.slotOf(seg.state)), seg.state.rows);
             var problem: cfg.Problem = .{};
+            // Target verify only (fused greedy too); a multirow prefill or drafter pass can share these dimensions.
+            const scoped = E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "setVerifyProjection");
+            if (scoped) l.e.gpu.setVerifyProjection(count >= 2 and count <= 8);
+            defer if (scoped) l.e.gpu.setVerifyProjection(false);
             var used_fused = false;
             if (comptime @hasField(D, "output")) {
                 var all_greedy = @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, segments[0..windows.len]) and l.pens.len() == 0;

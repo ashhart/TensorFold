@@ -338,7 +338,7 @@ test "weight-only fast plan: Qwen4 shapes select vector tiles and shared opt-ins
 // Exercise the real load and dispatch decisions without requiring a driver.
 const Mock = struct {
     const Self = @This();
-    pub const Driver = struct { missing: ?[]const u8 = null, broken: bool = false, threads: c_int = 128 };
+    pub const Driver = struct { missing: ?[]const u8 = null, broken: bool = false, threads: c_int = 128, small: ?[]const u8 = null };
     pub const Stream = struct { d: *const Driver, selected: *?[]const u8 };
     pub const DeviceBuffer = struct { d: *const Driver, ptr: usize, len: usize };
     pub const Function = struct {
@@ -362,6 +362,9 @@ const Mock = struct {
             if (m.d.broken) return error.DriverFailure;
             var f = m.function(name) catch return null;
             f.threads = m.d.threads;
+            if (m.d.small) |bad| if (std.mem.eql(u8, name, bad)) {
+                f.threads = 64;
+            };
             return f;
         }
     };
@@ -381,13 +384,17 @@ const Mock = struct {
         return Api.Kernels.loadWithOptions(d, "", false, .{ .fast = fast });
     }
     fn check(k: *const Api.Kernels, p: wo.Params, shift: usize, want: []const u8) !void {
+        return checkPhase(k, p, shift, want, false);
+    }
+    fn checkPhase(k: *const Api.Kernels, p: wo.Params, shift: usize, want: []const u8, comptime verify: bool) !void {
         const d = k.module.d;
         var selected: ?[]const u8 = null;
         const x: DeviceBuffer = .{ .d = d, .ptr = 0x10000, .len = 65536 };
         const w: DeviceBuffer = .{ .d = d, .ptr = 0x20000 + shift, .len = 16777216 };
         const y: DeviceBuffer = .{ .d = d, .ptr = 0x3000000, .len = 65536 };
         const empty: Api.View = .{ .buffer = &x, .len = 0 };
-        try k.encode(.{ .d = d, .selected = &selected }, p, .{ .buffer = &x, .len = x.len }, .{ .buffer = &w, .len = w.len }, empty, empty, .{ .buffer = &y, .len = y.len });
+        const encode = if (verify) Api.Kernels.encodeVerify else Api.Kernels.encode;
+        try encode(k, .{ .d = d, .selected = &selected }, p, .{ .buffer = &x, .len = x.len }, .{ .buffer = &w, .len = w.len }, empty, empty, .{ .buffer = &y, .len = y.len });
         try t.expectEqualStrings(want, selected.?);
     }
 };
@@ -471,4 +478,66 @@ test "weight-only fast CUDA auto is limited to GB10 block FP8 35B geometry" {
     }
     c.quant.mode = .exl3;
     try t.expect(!try policy.qualified(&c, Device{}));
+}
+
+test "weight-only fast CUDA GB10 auto selects aligned K512 plans only for 2-8 verifier rows" {
+    const api = Mock.Api;
+    const d: Mock.Driver = .{};
+    var auto = try Mock.open(&d, null);
+    const off = try Mock.open(&d, "0");
+    const strict = try Mock.open(&d, "1");
+    var p: wo.Params = .{ .rows = 2, .n = 2048, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 };
+    try Mock.checkPhase(&auto, p, 0, api.names[0], true);
+    try t.expect(try auto.prepareBf16Decode());
+    try t.expect(auto.verifyFastReady() and !auto.fast_enabled);
+    for ([_]c_int{ 1, 512, 640, 2048 }) |n| {
+        p.n = n;
+        for ([_]c_int{ 512, 2048 }) |k| {
+            p.k = k;
+            for (2..9) |m| {
+                p.rows = @intCast(m);
+                const index: usize = if (m == 2) 2 else if (m <= 4) 3 else 4;
+                try Mock.checkPhase(&auto, p, 0, api.fast_bases[index], true);
+                try Mock.checkPhase(&auto, p, 2, api.names[0], true);
+                try Mock.checkPhase(&off, p, 0, api.names[0], true);
+                try Mock.checkPhase(&strict, p, 0, api.fast_bases[index], true);
+                try Mock.check(&auto, p, 0, api.names[0]);
+            }
+        }
+    }
+    p.rows = 1;
+    try Mock.checkPhase(&auto, p, 0, api.fast_bases[0], true);
+    p.rows = 9;
+    try Mock.checkPhase(&auto, p, 0, api.names[0], true);
+    try Mock.checkPhase(&strict, p, 0, api.fast_bases[5], true);
+    p.rows = 3;
+    p.k = 256;
+    try Mock.checkPhase(&auto, p, 0, api.names[0], true);
+    try Mock.checkPhase(&strict, p, 0, api.fast_bases[8], true);
+    p.k = 513;
+    try Mock.checkPhase(&auto, p, 0, api.names[0], true);
+    p.k = 512;
+    p.format = .fp8;
+    try Mock.checkPhase(&auto, p, 0, api.names[0], true);
+}
+
+test "weight-only fast CUDA missing or undersized verifier group preserves only M1" {
+    const api = Mock.Api;
+    for (api.fast_bases[2..5]) |symbol| {
+        for ([_]Mock.Driver{ .{ .missing = symbol }, .{ .small = symbol } }) |d| {
+            var auto = try Mock.open(&d, null);
+            try t.expect(try auto.prepareBf16Decode());
+            try t.expect(!auto.verifyFastReady());
+            try t.expectEqual(2, auto.fast_count);
+            var p: wo.Params = .{ .rows = 1, .n = 2048, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 };
+            try Mock.check(&auto, p, 0, api.fast_bases[0]);
+            p.n = 512;
+            try Mock.check(&auto, p, 0, api.fast_bases[1]);
+            for (2..9) |m| {
+                p.rows = @intCast(m);
+                try Mock.checkPhase(&auto, p, 0, api.names[0], true);
+            }
+            if (d.missing != null) try t.expectError(error.NoSymbol, Mock.open(&d, "1"));
+        }
+    }
 }

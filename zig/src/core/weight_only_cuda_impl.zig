@@ -142,18 +142,28 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 }
                 return out;
             }
-            /// Resolve just the two aligned BF16 decode kernels. Publish neither on a partial image.
-            pub fn prepareBf16Decode(k: *Kernels) !bool {
-                if (k.auto_bf16 != .pending) return false;
-                k.auto_bf16 = .off;
-                const kinds = [_]wo.FastKind{ .bf16_k512_m1_n2, .bf16_k512_m1 };
-                for (kinds, 0..) |kind, i| {
+            // These are the first five FastKinds. Publish complete groups only.
+            const decode_kinds = [_]wo.FastKind{ .bf16_k512_m1_n2, .bf16_k512_m1 };
+            const verify_kinds = [_]wo.FastKind{ .bf16_k512_m2, .bf16_k512_m4, .bf16_k512_m8 };
+            fn resolveGroup(k: *Kernels, comptime kinds: []const wo.FastKind) !bool {
+                for (kinds, k.fast_count..) |kind, i| {
                     std.debug.assert(@backingInt(kind) == i);
                     const f = try k.module.optionalFunction(fast_bases[i]) orelse return false;
                     if (try f.attribute(.max_threads_per_block) < 128) return false;
                     k.fast_fns[i] = f;
                 }
-                k.fast_count = kinds.len;
+                k.fast_count += kinds.len;
+                return true;
+            }
+            pub fn verifyFastReady(k: *const Kernels) bool {
+                return k.auto_bf16 == .ready and k.fast_count == decode_kinds.len + verify_kinds.len;
+            }
+            /// Missing verifier symbols leave the original M=1 path usable.
+            pub fn prepareBf16Decode(k: *Kernels) !bool {
+                if (k.auto_bf16 != .pending) return false;
+                k.auto_bf16 = .off;
+                if (!try k.resolveGroup(&decode_kinds)) return false;
+                _ = try k.resolveGroup(&verify_kinds);
                 k.auto_bf16 = .ready;
                 return true;
             }
@@ -336,6 +346,12 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                     .block = .{ .x = @intCast(plan.threads) },
                 }, stream, &args);
                 return true;
+            }
+            /// Only target verification uses the K512 plans; same-shape prefills and drafter calls use encode.
+            pub fn encodeVerify(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
+                if (k.verifyFastReady() and p.format == .bf16 and p.rows >= 2 and p.rows <= 8 and p.k >= 512)
+                    return k.launchProjection(stream, p, x, w, s, b, out, .production, 0, .decode);
+                return k.encode(stream, p, x, w, s, b, out);
             }
             /// Contract images alone expose controls; production cannot select a planted variant.
             pub fn testEncode(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View, control: Control, repetition: c_int) !void {
