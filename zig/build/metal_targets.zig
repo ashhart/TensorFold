@@ -41,6 +41,7 @@ pub fn metallib(b: *std.Build, name: []const u8, sources: []const []const u8, fl
     for (sources) |src| {
         const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         cc.addArgs(flags);
+        for (metal_lists.kernel_deps) |dep| cc.addFileInput(b.path(dep));
         cc.addArg("-c");
         cc.addFileArg(b.path(src));
         cc.addArg("-o");
