@@ -248,6 +248,8 @@ pub const ServerEngine = struct {
                     sendError(client_fd, 503, "stream_memory_budget_exceeded", "stream memory/KV admission failed");
                 } else if (err == error.StreamKvBudgetExceeded) {
                     sendError(client_fd, 400, "stream_kv_budget_exceeded", "stream delta exceeds suffix KV capacity");
+                } else if (err == error.InvalidImage or err == error.ImageDecodeFailed or err == error.InvalidDataUri) {
+                    sendError(client_fd, 400, "invalid_request_error", "invalid image input");
                 } else sendError(client_fd, 500, "internal_error", "internal server error");
             };
             _ = close(client_fd);
