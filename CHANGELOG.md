@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/cuda_trace_http: guard empty credentials, timeout
+
 - tools/conformance_lifecycle: guard HTTPS stream cuts, census
 
 - fix(web): preserve empty unrelated question selections
