@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: leave reservation notes out of room ticket evidence counts (#8976)
+
 - app: keep "all" out of grouped final-gate block targets (#8975)
 
 - app: stop showing failed unverifiable live jobs as active (#8974)
