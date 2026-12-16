@@ -37,6 +37,8 @@ pub const Set = struct {
     mx8_gemm: Cases(@import("contract_clef_mx8_gemm.zig").Case) = .{},
     flash: Cases(@import("contract_clef_flash.zig").Case) = .{},
     fused_delta: Cases(@import("contract_clef_delta_fused.zig").Case) = .{},
+    mix_down: Cases(@import("contract_clef_mix_down.zig").Case) = .{},
+    mix_up: Cases(@import("contract_clef_mix_up.zig").Case) = .{},
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const image = try @import("contract_limits.zig").image("clef_cuda");
@@ -60,10 +62,14 @@ pub const Set = struct {
         try set.mx8_gemm.append(gpu, s, module, a, list);
         try set.flash.append(gpu, s, module, a, list);
         try set.fused_delta.append(gpu, s, module, a, list);
+        try set.mix_down.append(gpu, s, module, a, list);
+        try set.mix_up.append(gpu, s, module, a, list);
         return set;
     }
 
     fn freeCases(set: *Set) void {
+        set.mix_up.deinit();
+        set.mix_down.deinit();
         set.fused_delta.deinit();
         set.flash.deinit();
         set.mx8_gemm.deinit();
