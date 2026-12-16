@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/replay_request: handle null tool_calls and CRLF SSE streams (#9017)
+
 
 
 
