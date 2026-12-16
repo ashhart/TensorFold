@@ -48,7 +48,8 @@ const TEXT_NAME = /^(?:dockerfile|containerfile|(?:gnu)?makefile)$/i
 
 export function isTextLike(file: File): boolean {
   if (file.type.startsWith('text/')) return true
-  if (/^application\/(json|xml|x-yaml|yaml|javascript|x-sh|toml|x-toml)/i.test(file.type)) return true
+  // The subtype must end after the name, or x-sh would also take binaries such as x-sharedlib (.so).
+  if (/^application\/(json|xml|x-yaml|yaml|javascript|x-sh|x-shellscript|toml|x-toml)\b/i.test(file.type)) return true
   return TEXT_EXT.test(file.name) || TEXT_NAME.test(file.name)
 }
 
