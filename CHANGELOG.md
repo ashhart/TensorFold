@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- checkpoints: revert a turn whose file snapshot was undone (#8853)
+
 - fix(vulkan_tf): accept only decimal digits in IPv4 listen hosts (#8862)
 
 
