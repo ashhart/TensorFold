@@ -28,6 +28,11 @@ export function createTerminalSanitizer(): (chunk: string) => string {
         out = out.slice(0, lastOpen)
       }
     }
+    // A chunk may end on the bare ESC of an opener whose ']' arrives next; xterm would join them across writes.
+    if (!carry && out.endsWith('\x1b')) {
+      carry = '\x1b'
+      out = out.slice(0, -1)
+    }
     return out
   }
 }
