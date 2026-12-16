@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: guard large-int logits, integer margins, null error, URL ports, and HTTP errors in draft_divergence.
+
 - tools: guard gap/rate overflows and malformed run shapes in bench_metrics.
 
 - tools: prevent vacuous reuse qualification and type coercion in bench_cache.
