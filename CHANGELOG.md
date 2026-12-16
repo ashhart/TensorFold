@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: validate full vision geometry and Gemma3 grid divisibility (#8844)
+
 
 
 - fix(mlx_tf): refuse vision patches that do not fill their grid (#8860)
