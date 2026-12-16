@@ -16,6 +16,11 @@ pub const CachedEmbed = struct {
 };
 
 pub fn runPleBatch(cached: CachedPle, ids_all: []const usize, rows: usize, heads: usize, width: usize, out: []u16) !void {
+    return gatherPle(cached, ids_all, rows, heads, width, out, true);
+}
+
+/// A prefetch worker already runs alongside the input gather. It must not spawn a second pool.
+pub fn gatherPle(cached: CachedPle, ids_all: []const usize, rows: usize, heads: usize, width: usize, out: []u16, comptime parallel: bool) !void {
     if (cached.cols != width) return error.Qwen4MoeTableShardShape;
     for (ids_all) |id| if (id / cached.rows_per_shard >= cached.shards.len) return error.Qwen4LookupShape;
     const ple_dim = heads * width;
@@ -62,7 +67,7 @@ pub fn runPleBatch(cached: CachedPle, ids_all: []const usize, rows: usize, heads
             }
         }
     };
-    if (rows >= 256) {
+    if (parallel and rows >= 256) {
         var threads: [23]std.Thread = undefined;
         var spawned: usize = 0;
         const n_workers: usize = @min(@as(usize, 24), @max(@as(usize, 8), std.Thread.getCpuCount() catch 8));
