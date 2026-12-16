@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: keep a retried SSH session when a failed attempt closes.
+
 - app: keep a forked task's home-folder boundary.
 
 - google-workspace: drop cleared CC and BCC when a draft is saved again.
