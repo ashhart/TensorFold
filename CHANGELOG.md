@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: refuse a fleet address whose port is not a port (#8889)
+
 - main: read Slack and Discord routine grants as the connectors do (#8882)
 
 - main: apply the selected account only to the active provider (#8881)
