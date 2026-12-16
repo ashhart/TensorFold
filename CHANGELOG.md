@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: read Codex rate-limit reset times as seconds.
+
 - app: email as an automation's subject does not set email delivery.
 
 - tools: guard bench_thinking discovery, configure, and comparison.
