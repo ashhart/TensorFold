@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: rank only searchable threads in the session index (#9034)
+
 - app: cancel a Kokoro download whose partial file cannot be created (#9033)
 
 - app: a refused document commit no longer strands the scan's queue (#9032)
