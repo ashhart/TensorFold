@@ -22,10 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
 
-- Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
-
-- **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
-
 - Fixed Vulkan argreduce_combine to stride across >256 partials while preserving exact tie-breaking.
 
 - **DeepSeek-V4.1 Metal Apple10 register-lean decode:** Add opt-in register-lean EXL3 Metal kernels with exact TwoSum reduction order.
