@@ -18,10 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: harden runtime_release archive extraction and package verification.
 
-- tools: harden qwen27 pair_accept reply, health, and cold-cache checks.
-
-- tools/comfyui_runtime: clean up partial downloads and guard network errors.
-
 - electron: keep a stalled mission waiting while approvals are pending.
 
 - vulkan_tf: end a Gemma 2 turn at <end_of_turn>, not <start_of_turn>.
