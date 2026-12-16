@@ -52,24 +52,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Flash Next `qwen4_moe` opt-in FP8 KV cache contract (refs #8042):** Adds pre-open admission and host contract validation for opt-in `e4m3` attention KV caches without altering default serving.
 
-- app: keep "all" out of grouped final-gate block targets (#8975)
-
-
-
-
-
-
-
-
-
-
-
-
-
-- tools: keep the end of long sandbox output for the model (#8951)
-
-- tools: keep every report entry when redaction renames a key (#8950)
-
 - shared: a bot name with dots can be exported as a recipe (#9073)
 
 - app: validate JSONC trailing commas after complete values (#9072)
@@ -79,32 +61,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - app: keep settings changed while a Telegram poll runs (#9070)
 
 - app: label the chat summary quick action as Summarize (#9069)
-
-- app: stop showing failed unverifiable live jobs as active (#8974)
-
-- app: keep engine variables edited while a save is in flight (#8973)
-
-- app: keep the edited-files review closed after its diff loads (#8972)
-
-- app: carry download estimates into the next unit instead of 60 (#8971)
-
-- app: follow a durable job's current thread in the work activity list (#8970)
-
-- app: mark refused and failed room delegations as failed (#8969)
-
-- app: show the OpenCode mark for OpenCode server providers (#8968)
-
-- app: take a file badge's extension from the file name (#8967)
-
-- app: leave an open thread or room when archiving its project (#8966)
-
-- tools: fail an untimed XPU context run instead of crashing (#8955)
-
-- tools: keep the unrecovered-deletion reason in living-weights receipts (#8954)
-
-- tools: refuse password-only and empty credentials in living-weights URLs (#8953)
-
-- tools: compare the exact receipt's main plain cell with its partners (#8952)
 
 - app: restore a thread's title when the host refuses the rename (#9044)
 
