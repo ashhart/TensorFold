@@ -22,21 +22,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
 
-- app: typeset a formula that follows a currency amount (#8933)
-
-- app: close the export panel on Escape (#8931)
-
-- app: keep typed spaces in provider tool binary paths (#8930)
-
-
-
 - app: a 4k or 8k in a known model's name caps its context window (#8942)
 
 - app: a plain /approve answers the newest approval in its thread (#8940)
 
 - app: llama.cpp and Gemini context overflows compact instead of failing (#8939)
-
-- app: keep unplaced flow nodes off explicitly placed rows (#8932)
 
 - app: give every checkpoint fork of a thread its own branch name (#8941)
 
