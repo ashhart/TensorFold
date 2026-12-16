@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: reject malformed served context windows without breaking discovery (#9755).
+
 - web: recover usage history from malformed state values (#9754).
 
 - web: bound saved settings nesting before JSON decoding (#9753).
