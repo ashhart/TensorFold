@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: DREM draft-row masking contract, opt-in and off by default (Refs #7504) (#9004)
+
 - commands: require the operator role to dismiss a suggestion (#9218)
 
 - provider: require the operator role to discover oMLX (#9217)
