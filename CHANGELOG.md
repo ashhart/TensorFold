@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - fix(thread): explain message edits the host always refuses
 
 - tools: evidence_index keeps stdout JSON-only without --output
