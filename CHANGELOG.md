@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: fall back when skill front matter has an empty name.
+
 - electron: show contact names for 1:1 iMessage chats.
 
 - electron: decode Gemini CLI output as one UTF-8 stream.
