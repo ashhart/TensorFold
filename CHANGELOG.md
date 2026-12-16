@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- agent: do not read a BEL that ends an OSC sequence as a terminal bell (#9104)
+
 - app: label a run of patches as patches, not as its first file (#9082)
 
 
