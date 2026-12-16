@@ -46,8 +46,9 @@ def validate_preset(body: object) -> dict:
     for field, (kind, low, high) in PRESET_FIELDS.items():
         v = body.get(field)
         if v is not None:
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or (kind is int and v != int(v)) \
-                    or not low <= v <= high:
+            # the range first: int() of an infinite or NaN number raises before any message
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not low <= v <= high \
+                    or (kind is int and v != int(v)):
                 raise ValueError(f"{field} must be {'a whole number' if kind is int else 'a number'} from {low} "
                                  f"to {high}, or null for the model's own")
             v = kind(v)
