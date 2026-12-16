@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- remote control: keep Google-local chats out of the doctor count (#8778)
+
 - app: a padded model name cannot skip the profile revision check (#8759)
 
 
