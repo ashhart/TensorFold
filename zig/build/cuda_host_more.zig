@@ -139,6 +139,12 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-cli-dispatch-host", "CLI subcommand dispatch for doctor, update, cluster wizard, and run").dependOn(&dispatch_run.step);
     cli_step.dependOn(&dispatch_run.step);
     step.dependOn(&dispatch_run.step);
+    const ux_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
+    ux_cli.root_source_file = b.path("zig/src/cli/cli_wiring_ux_test.zig");
+    const ux_run = b.addRunArtifact(b.addTest(.{ .root_module = ux_cli }));
+    b.step("test-cli-wiring-ux-host", "Interactive picker, refusal hints, fit recommend, and auto serve defaults CLI wiring").dependOn(&ux_run.step);
+    cli_step.dependOn(&ux_run.step);
+    step.dependOn(&ux_run.step);
     const loop_cli = b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"--loop-cd-"} }));
     b.step("test-flashnext-loop-cli-host", "LoopCD flag parsing and request forwarding without devices").dependOn(&loop_cli.step);
     cli_step.dependOn(&loop_cli.step);
