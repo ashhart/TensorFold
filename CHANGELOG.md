@@ -26,22 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - web: refuse a fleet address whose port is not a port (#8889)
 
-- app: keep model drawers open while Escape cancels IME input (#8872)
-
-
-
-- fix(vulkan_tf): refuse tap layers the target cannot capture (#8868)
-
-- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
-
-
-
-- app: ignore IME-settling keys in the model picker search (#8871)
-
-- app: show a Google Chat verification only under its space (#8870)
-
-- app: ignore IME-settling keys in the command palette query (#8869)
-
 - fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
 
 - mlx_tf: safetensors maps nothing on Windows, so its tests link there (#8865)
