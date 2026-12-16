@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- session-import: skip Codex subagent rollouts (#9164)
+
 - app: keep "email", "message" and "text" in an automation's instruction (#9149)
 
 - tools/bench_profile_qualify: fail closed on JSON null receipt files (#9147)
