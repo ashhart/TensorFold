@@ -72,7 +72,7 @@ is off by default, and unset it leaves the default path and its tokens as they a
 equal the default path's, so replies and tokens can change. [Environment validation](environment.md) has each row.
 
 - `TF_DSV41_SINK_REJECTION` (`1`) lets the standalone DeepSeek V4.1 CUDA server replace a greedy candidate
-  when it detects an attention sink. This can change the rest of the reply.
+  when it detects an attention sink in a short request. This can change the rest of the reply.
 - `TF_ANE_COLUMNS` (a non-zero count): Qwen3.8-27B and Flash Next on Metal run that many prompt columns on the Neural
   Engine in fp16. On Flash Next these are whole 64-column groups of the prompt shared expert's gate and up columns.
   The load line reports `exact_output_qualified=false`.

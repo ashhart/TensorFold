@@ -18,9 +18,12 @@ pub fn check(t: *Target, s: Segment, picks: []u32) !void {
         @import("sampling_pipe.zig").sampled(s.sampling)) return error.SinkUnsupported;
     var flags: [max_rows]bool = undefined;
     try inspect(t.f, flags[0..n]);
-    const i = policy.parent(s.tokens, picks, flags[0..n]) orelse return;
+    const bounds = s.sink orelse return error.SinkUnsupported;
+    const stop = policy.Stops{ .model = t.f.cfg.eos, .extra = bounds.eos };
+    const count: usize = @intCast(@min(n - 1, bounds.limit -| s.draws[0]));
+    const i = policy.parent(s.tokens[0 .. count + 1], picks, flags[0..n], stop) orelse return;
     var probe = Probe{ .t = t, .s = s };
-    try policy.replace(&probe, i, s.tokens[i + 1], &picks[i]);
+    try policy.replace(&probe, i, s.tokens[i + 1], &picks[i], stop);
 }
 
 const Probe = struct {

@@ -368,7 +368,7 @@ pub const GpuTarget = struct {
     fn window(p: *anyopaque, segments: []const iface.Segment, choices: [][]u32) anyerror!void {
         const t = self_(p);
         try t.drawWindow(segments, choices);
-        if (segments.len == 1 and segments[0].sink_rejection) try @import("sink_gpu.zig").check(t, segments[0], choices[0]);
+        if (segments.len == 1 and segments[0].sink != null) try @import("sink_gpu.zig").check(t, segments[0], choices[0]);
     }
     fn drawWindow(t: *GpuTarget, segments: []const iface.Segment, choices: [][]u32) !void {
         if (t.rows) |b| return b.targetWindow(segments, choices, t.sampler, t.grammar);

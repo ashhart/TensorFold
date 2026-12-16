@@ -362,7 +362,7 @@ pub const Lanes = struct {
             if (x.policy.depth.set.hybrid.enabled) st.hybrid.recordWindow(tokens.len, parents, st.mtp_n);
         }
         const guarded = x.opts.sink_rejection and segs.len == 1 and @import("sink_rejection.zig").eligible(windows[0], segs[0]);
-        if (guarded) segs[0].sink_rejection = true;
+        if (guarded) segs[0].sink = @import("sink_rejection.zig").bounds(windows[0].stream);
         if (x.spec != null and !guarded) x.armSpec(windows, segs);
         try x.target.window(segs, choices);
         for (windows) |w| {
