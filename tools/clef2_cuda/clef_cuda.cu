@@ -99,6 +99,8 @@ struct Model {
     bool busy=false;
     // Fast tier (clef_configure): bit 0 MXFP8 experts (own copies), 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
     uint32_t fast=0;
+    // The rank share the fast experts are prepared for (clef_share): rank `share` of `shares` keeps only its experts.
+    int share=0, shares=1;
     std::vector<mx8::Experts> mx8=std::vector<mx8::Experts>(40);
     int* error=nullptr;
     ~Model(){
@@ -264,14 +266,23 @@ extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
         }
     });
 }
+// Before binding, with the fast experts: the rank split to come (clef_split), so this rank quantizes only its experts.
+extern "C" int clef_share(Model* m,int rank,int world) noexcept{
+    return protect([&]{
+        if(!m || !m->table.empty() || (world!=1&&world!=2&&world!=4) || rank<0 || rank>=world)throw std::runtime_error("Invalid Clef-2 rank share");
+        m->share=rank;  // its experts: [rank * 256 / world, (rank + 1) * 256 / world)
+        m->shares=world;
+    });
+}
 // 1 when the library keeps its own copies of the routed experts, so the engine may free the BF16 originals.
 extern "C" uint32_t clef_copies_experts(Model* m) noexcept{return m && (m->fast&1)?1:0;}
 // Two or four ranks split every record from here on: all bind the whole checkpoint and run the same ids in order.
-constexpr uint32_t split_fast=8;  // fast-tier bits a split allows: kernels that know their rank's share
+constexpr uint32_t split_fast=1|2|4|8|16;  // fast-tier bits a split allows: kernels that know their rank's share
 extern "C" int clef_split(Model* m,int rank,int world,Gather gather,void* ctx) noexcept{
     return protect([&]{
         if(!m||m->busy||(world!=2&&world!=4)||rank<0||rank>=world||!gather)throw std::runtime_error("Invalid Clef-2 rank split");
         if(m->fast&~split_fast)throw std::runtime_error("This Clef-2 fast tier setting runs on one rank");
+        if((m->fast&1)&&(m->share!=rank||m->shares!=world))throw std::runtime_error("Clef-2 fast experts were prepared for another rank");
         m->c.split.open(rank,world,gather,ctx);  // `gather`: all ranks' rows whole on every rank, on the library stream
     });
 }
@@ -349,8 +360,10 @@ extern "C" int clef_bind(Model* m,const char* key,int64_t length,void* ptr,
             if(layer<0 || layer>=40)throw std::runtime_error("Invalid expert layer");
             auto& e=m->mx8[layer];
             e.w4=m->fast&16;
-            if(up)mx8_prepare(static_cast<const B*>(ptr),loc==2,1024,2048,true,e.up,e.w4);
-            else mx8_prepare(static_cast<const B*>(ptr),loc==2,2048,512,false,e.down,e.w4);
+            e.first=m->share*256/m->shares;
+            e.count=256/m->shares;
+            if(up)mx8_prepare(static_cast<const B*>(ptr),loc==2,1024,2048,true,e.up,e.w4,e.first,e.count);
+            else mx8_prepare(static_cast<const B*>(ptr),loc==2,2048,512,false,e.down,e.w4,e.first,e.count);
             ptr=nullptr;
         }
         if(!m->table.emplace(name,Entry{ptr,loc==2,dtype,loc,count}).second)
