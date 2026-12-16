@@ -525,11 +525,13 @@ def create_app(*, settings: settings_mod.Settings | None = None, engine: Engine 
             time.sleep(2)
         raise RuntimeError("the copy did not serve in time")
 
-    def copy_name(name: str) -> str:
+    def copy_name(name: str, *, must_exist: bool = False) -> str:
         try:
-            living.folder(name)
+            exists = living.has_copy(name)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        if must_exist and not exists:
+            raise HTTPException(404, f"no living copy named {name}")
         return name
 
     server_security.install(_engine_key_given, allowed_hosts, app, logs_cookie, token, view_cookie, LOOPBACK_NAMES)
