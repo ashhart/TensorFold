@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- attachments: do not cut an emoji in half in attachment names.
+
 - tools: harden runtime_release archive extraction and package verification.
 
 - tools: harden qwen27 pair_accept reply, health, and cold-cache checks.
