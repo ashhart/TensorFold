@@ -160,6 +160,8 @@ pub const ErgoDsparkConfig = struct {
         if (tc.arch != .ergo) return error.TargetNotErgo;
         if (self.hidden_size != tc.hidden_size) return error.HiddenSizeMismatch;
         if (self.vocab_size != tc.vocab_size) return error.VocabSizeMismatch;
+        // Every draft row embeds the mask token through the target's table, whose lookup kernels do not clamp it.
+        if (self.mask_token_id >= tc.vocab_size) return error.MaskTokenOutOfRange;
         for (self.target_layer_ids[0..self.num_target_taps]) |lid| {
             if (lid >= tc.num_layers) return error.TargetLayerOutOfRange;
         }
@@ -395,4 +397,37 @@ test "ErgoDsparkConfig keeps 4294967295 and every in-range value as given" {
     const c = try ErgoDsparkConfig.parseJson(a, taps);
     try std.testing.expectEqual(@as(u32, 2), c.num_target_taps);
     try std.testing.expectEqualSlices(u32, &.{ 0, std.math.maxInt(u32) }, c.target_layer_ids[0..2]);
+}
+
+test "ErgoDsparkConfig mask token must be a row of the target embedding" {
+    const a = std.testing.allocator;
+    const tc = cfg_mod.ModelConfig{
+        .arch = .ergo,
+        .hidden_size = 8192,
+        .intermediate_size = 16384,
+        .num_layers = 62,
+        .vocab_size = 262144,
+        .num_heads = 64,
+        .num_kv_heads = 8,
+        .head_dim = 128,
+        .rms_eps = 1e-6,
+        .rope_dims = 128,
+        .rope_theta = 1_000_000.0,
+    };
+    for ([_][]const u8{ "262144", "262145", "4294967295" }) |id| {
+        const json = try dsparkJson(a, "mask_token_id", id, true);
+        defer a.free(json);
+        const c = try ErgoDsparkConfig.parseJson(a, json);
+        try std.testing.expectError(error.MaskTokenOutOfRange, c.validateForTarget(tc));
+    }
+    for ([_][]const u8{ "0", "262143" }) |id| {
+        const json = try dsparkJson(a, "mask_token_id", id, true);
+        defer a.free(json);
+        try (try ErgoDsparkConfig.parseJson(a, json)).validateForTarget(tc);
+    }
+    const plain = try dsparkJson(a, "block_size", "8", false);
+    defer a.free(plain);
+    const c = try ErgoDsparkConfig.parseJson(a, plain);
+    try std.testing.expectEqual(@as(u32, 4), c.mask_token_id);
+    try c.validateForTarget(tc);
 }
