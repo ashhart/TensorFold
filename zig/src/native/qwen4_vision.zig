@@ -53,15 +53,17 @@ pub const Vision = struct {
         if (largest == 0) return p.reject("--vision: image token budget too small");
         var layout = Layout{ .c = c, .largest = largest, .capacity = o.image_tokens };
         // Ordinary Qwen4 image checkpoints keep their existing capabilities and allocation.
-        if (o.max_videos == 0 or o.video_tokens == 0 or o.max_frames < 2) return layout;
         const joint = try std.fs.path.join(a, &.{ dir, "joint_head_config.json" });
         std.Io.Dir.cwd().access(io, joint, .{}) catch |err| return if (err == error.FileNotFound) layout else err;
+        if (c.temporal != 2 or c.patch != 16 or c.merge != 2 or c.vision_start != 248053 or
+            c.vision_end != 248054 or c.image_token != 248056 or c.video_token != 248057)
+            return p.reject("Clef-2: unsupported vision geometry or markers");
+        if (o.image_tokens > 4096 or o.max_images == 0 or o.max_images > 64)
+            return p.reject("Clef-2: unsupported image limits");
+        if (o.max_videos == 0 or o.video_tokens == 0 or o.max_frames < 2) return layout;
         const video = readFile(a, io, dir, "video_preprocessor_config.json") orelse return layout;
         layout.c.videoProcessor(a, video) catch return p.reject("Clef-2: unsupported video processor");
         if (layout.c.video_max_pixels == null) return layout;
-        if (c.temporal != 2 or c.patch != 16 or c.merge != 2 or c.vision_start != 248053 or
-            c.vision_end != 248054 or c.image_token != 248056 or c.video_token != 248057)
-            return p.reject("Clef-2: unsupported video geometry or markers");
         if (o.video_tokens > 262144 or o.max_videos > 16 or o.max_frames > vl.video.max_frames)
             return p.reject("Clef-2: unsupported video limits");
         layout.capacity = try std.math.add(u32, o.image_tokens, o.video_tokens);
@@ -173,6 +175,7 @@ pub const Vision = struct {
 
     fn prepareImage(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) anyerror!Api.PreparedImage {
         const v: *Vision = @ptrCast(@alignCast(ctx));
+        if (v.clef != null and (max_tokens == 0 or max_tokens > v.limits.image_tokens)) return error.BadImageLimits;
         const p = try vl.geometry.prepare(v.io, a, bytes, v.c, max_tokens);
         return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
     }
@@ -215,7 +218,8 @@ pub const Vision = struct {
     }
 
     fn checkMedia(v: *const Vision, ids: []const u32, images: []const Api.Image) !void {
-        const video = v.video_markers orelse return;
+        if (v.video_markers == null and v.clef == null) return;
+        const video = v.video_markers orelse [3]u32{ v.c.vision_start, v.c.video_token.?, v.c.vision_end };
         var cursor: usize = 0;
         var pictures: usize = 0;
         var groups: usize = 0;
@@ -228,6 +232,7 @@ pub const Vision = struct {
             for (ids[cursor..img.at]) |id| if (id == v.c.image_token or id == video[1]) return error.BadImagePlaceholders;
             const mark = ids[img.at];
             if (mark == video[1]) {
+                if (v.video_markers == null) return error.BadImagePlaceholders;
                 groups += 1;
                 video_rows += img.tokens;
             } else if (mark == v.c.image_token) {
@@ -238,7 +243,7 @@ pub const Vision = struct {
             cursor = end;
         }
         for (ids[cursor..]) |id| if (id == v.c.image_token or id == video[1]) return error.BadImagePlaceholders;
-        if (pictures > v.limits.max_images or groups > v.limits.max_videos * ((v.limits.max_frames + 1) / 2)) return error.BadImageCount;
+        if (pictures > v.limits.max_images or (groups != 0 and groups > v.limits.max_videos * ((v.limits.max_frames + 1) / 2))) return error.BadImageCount;
         if (image_rows > v.limits.image_tokens or video_rows > v.limits.video_tokens) return error.ImageTooLarge;
     }
 
@@ -308,6 +313,43 @@ pub const Vision = struct {
         };
     }
 };
+
+test "Clef-2 image-only admission checks markers and budgets without changing ordinary Qwen4" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const config = try std.mem.replaceOwned(u8, a, vl.config.sample_config, "5120", "2048");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = config });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "preprocessor_config.json", .data = vl.config.sample_preprocessor });
+    var p: F.Problem = .{};
+    const large: Api.VisionOpen = .{ .max_videos = 0, .image_tokens = 4097 };
+    const ordinary = try Vision.loadConfig(a, t.io, path, 2048, large, &p);
+    try t.expectEqual(large.image_tokens, ordinary.capacity);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "joint_head_config.json", .data = "{}" });
+    try t.expectError(error.UnsupportedQwen4, Vision.loadConfig(a, t.io, path, 2048, large, &p));
+    try t.expectError(error.UnsupportedQwen4, Vision.loadConfig(a, t.io, path, 2048, .{ .max_images = 65 }, &p));
+    const opts: Api.VisionOpen = .{ .max_videos = 0, .max_images = 64 };
+    const clef = try Vision.loadConfig(a, t.io, path, 2048, opts, &p);
+    try t.expect(clef.video_markers == null);
+    const bad = try std.mem.replaceOwned(u8, a, config, "248056", "248055");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = bad });
+    try t.expectError(error.UnsupportedQwen4, Vision.loadConfig(a, t.io, path, 2048, opts, &p));
+    try t.expectError(error.UnsupportedQwen4, Vision.loadConfig(a, t.io, path, 2048, .{}, &p));
+    var v: Vision = undefined;
+    v.c = clef.c;
+    v.clef = .{};
+    v.limits = opts;
+    v.video_markers = null;
+    const image = [_]Api.Image{.{ .at = 1, .gh = 2, .gw = 2, .tokens = 1, .pixels = &.{} }};
+    try v.checkMedia(&.{ 248053, 248056, 248054 }, &image);
+    try t.expectError(error.BadImagePlaceholders, v.checkMedia(&.{ 248053, 248057, 248054 }, &image));
+    try t.expectError(error.BadImagePlaceholders, v.checkMedia(&.{ 248053, 248056, 248054, 248057 }, &image));
+    try t.expectError(error.BadImageLimits, Vision.prepareImage(&v, a, "", 4097));
+}
 
 test "Clef-2 Metal advertises timestamped frame pairs only with the video processor" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
