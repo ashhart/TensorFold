@@ -26,32 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - ssh: keep a disconnect made while a host is still connecting (#8765)
 
-- fix(vulkan_tf): check MLA q_a/kv_a norm and bias widths before loading (#8774)
-
-
-
-
-
-
-
-- app: a terminal hyperlink split after its ESC is still stripped (#8766)
-
-- ssh: keep a disconnect made while a host is still connecting (#8765)
-
-- fix(vulkan_tf): check attention and short-conv bias lengths before loading (#8773)
-
-- fix(mlx_tf): require vision biases to hold the length the encoder reads (#8772)
-
-- fix(mlx_tf): check Nemotron-H embed and small tensors before loading (#8771)
-
-- fix(mlx_tf): check routed expert sources against their slots (#8770)
-
-- settings: commit remote test results onto the newest draft (#8769)
-
-- settings: show Matrix verification only under its account (#8768)
-
-- incidents: delete incidents on the host, not only in the list (#8767)
-
 - fix(vulkan_tf): bound device heap scan and handle short OOM response buffers (#8794)
 
 - fix(mlx_tf): validate rope_scaling numerics and clamp EOS slice bounds (#8792)
