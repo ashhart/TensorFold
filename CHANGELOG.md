@@ -30,12 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: keep every report entry when redaction renames a key (#8950)
 
-- app: ignore the old host's tombstone when moving a project off it (#9042)
-
-- tools/bench_trace_slo: reject boolean/non-numeric elapsed and non-finite ttft_ms (#9039)
-
-- app: give Latin callers a time when they ask for one (#9038)
-
 - app: show the OpenCode mark for OpenCode server providers (#8968)
 
 - app: take a file badge's extension from the file name (#8967)
@@ -49,8 +43,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - tools: refuse password-only and empty credentials in living-weights URLs (#8953)
 
 - tools: compare the exact receipt's main plain cell with its partners (#8952)
-
-- app: translate built-in model details that start with the engine format (#9040)
 
 - app: explain a failed API key copy as a missing connection (#9066)
 
