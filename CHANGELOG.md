@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: read only the selected account's cooldown in the route pill (#9701).
+
 - main: do not post a room seat's streamed tokens to webhooks (#9700).
 
 - main: let a raised local model threshold apply above 24k (#9699).
