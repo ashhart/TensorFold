@@ -9,6 +9,10 @@ fn gib(n: u64) f64 {
 }
 
 pub fn run(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, dir: []const u8, tag: []const u8, o: anytype) !u8 {
+    if (@import("metal_batched_dflash2_refusal.zig").processRefusal()) |why| {
+        try out.print("{s}\n", .{why});
+        return 1;
+    }
     const qwen4 = std.mem.eql(u8, tag, "qwen4") or std.mem.eql(u8, tag, "qwen4_text") or
         F.metal_tfq6.matches(a, io, dir, tag) or F.moe_quant.matches(a, io, dir, tag);
     if (!qwen4) {

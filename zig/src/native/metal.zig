@@ -100,6 +100,7 @@ fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (@import("metal_batched_dflash2_refusal.zig").refuse(problem)) return null;
     if (fsr_options.refuse(o, problem)) return null;
     if (o.remote_prefill.on() and !std.mem.eql(u8, o.model_type, "qwen3_5")) {
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
@@ -593,7 +594,6 @@ test "--loops is refused by non-Qwen4 Metal families before any load" {
 test "--hc-cascade and --hc-cascade-mode are refused by non-Qwen4 Metal families before any load" {
     try @import("loops_open_test.zig").checkHcCascade(refusal, open);
 }
-
 test "HC-Cascade Metal refusal: early and post-qwen4 families" {
     try @import("loops_open_test.zig").checkHcCascadeRefusals(earlyHcCascadeRefusal, refusal);
 }

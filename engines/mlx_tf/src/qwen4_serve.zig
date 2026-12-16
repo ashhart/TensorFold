@@ -95,29 +95,59 @@ pub fn Context(comptime Ultra: type) type {
 }
 
 pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0]const u8) !u8 {
-    const Ultra = @import("root").qwen4_ultra;
-    var bad: []const u8 = "";
-    const o = Options.parse([:0]const u8, flags, &bad) catch |err| {
-        std.debug.print("mlx_tf serve (Qwen4): {s} at {s}; flags: --host --port --name --max-context --qwen4-tokenizer --budget-gib --no-thinking\n", .{ @errorName(err), bad });
-        return 2;
-    };
-    const tok_dir = try Ultra.Text.tokenizerPath(a, io, dir, o.tokenizer);
-    defer a.free(tok_dir);
-    var decoder = try Tokenizer.load(a, tok_dir);
-    defer decoder.deinit();
-    var text = try Ultra.Text.open(a, io, dir, tok_dir);
-    defer text.deinit();
-    var p: Ultra.Problem = .{};
-    const session = Ultra.Session.open(a, io, dir, .{ .context = o.context, .budget = o.budget }, &p) catch |err| {
-        if (p.len != 0) std.log.err("Qwen4 Metal refused {s}", .{p.name()});
-        return err;
-    };
-    defer session.close();
-    var ctx: Context(Ultra) = .{ .session = session, .text = &text, .chat_end = decoder.turnEndId() };
-    var srv = try server.ServerEngine.initQwen4(a, ctx.backend(o.context), &decoder, o.name, o.thinking);
+    return serve(@import("root").qwen4_ultra, a, io, dir, flags);
+}
+
+/// `run` over a standalone backend: `Opened.open` refuses the batched verify switch before any other work.
+pub fn serve(comptime Ultra: type, a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0]const u8) !u8 {
+    var s = (try Opened(Ultra).open(a, io, dir, flags)) orelse return 2;
+    defer s.close();
+    var ctx: Context(Ultra) = .{ .session = s.session, .text = &s.text, .chat_end = s.decoder.turnEndId() };
+    var srv = try server.ServerEngine.initQwen4(a, ctx.backend(s.o.context), &s.decoder, s.o.name, s.o.thinking);
     defer srv.deinit();
-    try srv.serveHost(o.host, o.port);
+    try srv.serveHost(s.o.host, s.o.port);
     return 0;
+}
+
+/// The flags, tokenizer, text and backend session `serve` runs on.
+pub fn Opened(comptime Ultra: type) type {
+    return struct {
+        o: Options,
+        decoder: Tokenizer,
+        text: Ultra.Text,
+        session: *Ultra.Session,
+
+        /// Null after a printed refusal or flag error; the batched verify refusal precedes any tokenizer work.
+        pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0]const u8) !?@This() {
+            if (Ultra.refusal()) |why| {
+                std.debug.print("mlx_tf serve (Qwen4): {s}\n", .{why});
+                return null;
+            }
+            var bad: []const u8 = "";
+            const o = Options.parse([:0]const u8, flags, &bad) catch |err| {
+                std.debug.print("mlx_tf serve (Qwen4): {s} at {s}; flags: --host --port --name --max-context --qwen4-tokenizer --budget-gib --no-thinking\n", .{ @errorName(err), bad });
+                return null;
+            };
+            const tok_dir = try Ultra.Text.tokenizerPath(a, io, dir, o.tokenizer);
+            defer a.free(tok_dir);
+            var decoder = try Tokenizer.load(a, tok_dir);
+            errdefer decoder.deinit();
+            var text = try Ultra.Text.open(a, io, dir, tok_dir);
+            errdefer text.deinit();
+            var p: Ultra.Problem = .{};
+            const session = Ultra.Session.open(a, io, dir, .{ .context = o.context, .budget = o.budget }, &p) catch |err| {
+                if (p.len != 0) std.log.err("Qwen4 Metal refused {s}", .{p.name()});
+                return err;
+            };
+            return .{ .o = o, .decoder = decoder, .text = text, .session = session };
+        }
+
+        pub fn close(s: *@This()) void {
+            s.session.close();
+            s.text.deinit();
+            s.decoder.deinit();
+        }
+    };
 }
 
 const t = std.testing;
@@ -145,4 +175,90 @@ test "mlx_tf Qwen4 serve flags: drafts, streams and missing values are refused b
         try t.expectEqualStrings(args[0], bad);
     }
     try t.expectError(error.Qwen4MaxContext, Options.parse([]const u8, &.{ "--max-context", "1" }, &bad));
+}
+
+/// The standalone backend's surface with no device: it counts tokenizer and session work and stops there.
+const Probe = struct {
+    var tokenizer_reads: usize = 0;
+    var opens: usize = 0;
+    var switch_text: ?[]const u8 = null;
+    /// The switch through the batched verify parser, as `processRefusal` reads it, from text the test sets.
+    pub fn refusal() ?[]const u8 {
+        return @import("batched_dflash2").env.refusalForRaw(switch_text);
+    }
+    pub const Problem = struct {
+        len: usize = 0,
+        pub fn name(_: *const Problem) []const u8 {
+            return "";
+        }
+    };
+    pub const Text = struct {
+        pub fn tokenizerPath(_: std.mem.Allocator, _: std.Io, _: []const u8, _: ?[]const u8) ![]u8 {
+            tokenizer_reads += 1;
+            return error.ProbeStop;
+        }
+        pub fn open(_: std.mem.Allocator, _: std.Io, _: []const u8, _: []const u8) !Text {
+            return error.ProbeStop;
+        }
+        pub fn deinit(_: *Text) void {}
+        pub fn completion(_: *const Text, _: std.mem.Allocator, _: []const u8) ![]u32 {
+            return error.ProbeStop;
+        }
+        pub fn chatPrompt(_: *const Text, _: std.mem.Allocator, _: anytype, _: bool) ![]u32 {
+            return error.ProbeStop;
+        }
+    };
+    pub const Session = struct {
+        pub fn open(_: std.mem.Allocator, _: std.Io, _: []const u8, _: anytype, _: *Problem) !*Session {
+            opens += 1;
+            return error.ProbeStop;
+        }
+        pub fn close(_: *Session) void {}
+        pub fn healthy(_: *const Session) bool {
+            return false;
+        }
+        pub fn name(_: *const Session) []const u8 {
+            return "probe";
+        }
+        pub fn generate(_: *Session, _: []const u32, _: usize, _: *Problem, _: anytype) !struct { generated: u32, decode_ms: f64 } {
+            return error.ProbeStop;
+        }
+    };
+    pub fn generate(_: std.mem.Allocator, _: std.Io, _: []const u8, _: []const u32, _: anytype, _: usize, _: *Problem, _: anytype) !void {
+        opens += 1;
+        return error.ProbeStop;
+    }
+};
+
+test "the batched verify switch refuses mlx_tf Qwen4 serve and generate before tokenizer or session work" {
+    const generate = @import("qwen4_generate.zig").runWith;
+    defer Probe.switch_text = null;
+    for ([_]?[]const u8{ "1", "", "on", null, "0" }) |raw| {
+        Probe.switch_text = raw;
+        const refused = raw != null and !std.mem.eql(u8, raw.?, "0");
+        Probe.tokenizer_reads = 0;
+        Probe.opens = 0;
+        if (refused) {
+            try t.expect(try Opened(Probe).open(t.allocator, t.io, "/missing-qwen4", &.{}) == null);
+            try t.expectEqual(@as(u8, 2), try generate(Probe, t.allocator, t.io, "/missing-qwen4", &.{}));
+        } else {
+            try t.expectError(error.ProbeStop, Opened(Probe).open(t.allocator, t.io, "/missing-qwen4", &.{}));
+            try t.expectError(error.ProbeStop, generate(Probe, t.allocator, t.io, "/missing-qwen4", &.{}));
+        }
+        try t.expectEqual(@as(usize, if (refused) 0 else 2), Probe.tokenizer_reads);
+        try t.expectEqual(@as(usize, 0), Probe.opens);
+    }
+}
+
+test "the batched verify switch is read from the process environment, with values every platform can hold" {
+    const env = @import("sys").env;
+    const switch_env = @import("batched_dflash2").env;
+    defer _ = env.unsetenv(switch_env.env_name);
+    // Windows' _putenv_s deletes a variable set to "", so a blank value is covered through `Probe` above
+    for ([_]?[:0]const u8{ "1", "on", null, "0" }) |raw| {
+        if (raw) |v| _ = env.setenv(switch_env.env_name, v, 1) else _ = env.unsetenv(switch_env.env_name);
+        const want = switch_env.refusalForRaw(raw);
+        try t.expectEqual(want == null, switch_env.processRefusal() == null);
+        if (want) |why| try t.expectEqualStrings(why, switch_env.processRefusal().?);
+    }
 }

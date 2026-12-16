@@ -219,6 +219,10 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("{s}\n", .{why});
         return 2;
     }
+    if (try settings.read(bool, "TF_METAL_BATCHED_DFLASH2_VERIFY", false)) {
+        std.debug.print("TF_METAL_BATCHED_DFLASH2_VERIFY=1: verified dormant opt-in Metal batched DFlash2 verify planner is not wired into live serving yet; unset TF_METAL_BATCHED_DFLASH2_VERIFY or set it to 0\n", .{});
+        return 2;
+    }
     const device = try deviceOrdinal(opts.device, init.environ_map.get("TF_CUDA_DEVICE"));
     var driver = try cuda.Driver.open();
     defer driver.close();

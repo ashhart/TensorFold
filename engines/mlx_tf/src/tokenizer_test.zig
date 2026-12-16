@@ -4,6 +4,7 @@ const std = @import("std");
 const Tokenizer = owner.Tokenizer;
 
 test "tokenizer.json malformed shapes refuse instead of panicking" {
+    if (comptime !owner.st.maps_files) return error.SkipZigTest;
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});

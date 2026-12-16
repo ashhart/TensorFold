@@ -281,6 +281,9 @@ pub fn main(init: std.process.Init) !void {
     if (cluster.validate.wants(@ptrCast(argv[1..]))) std.process.exit(try cluster.validate.main(init, argv[1..]));
     if (checkpoint_cli.wants(@ptrCast(argv[1..]))) std.process.exit(try checkpoint_cli.main(init, argv[1..]));
     const o = try parseArgs(arena, argv);
+    if (mtl.batched_dflash2.env.refusalForRaw(@import("sys").environment.rawText("TF_METAL_BATCHED_DFLASH2_VERIFY"))) |why| {
+        fail("{s}", .{why});
+    }
     cli_chunks = o.chunks;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();

@@ -174,6 +174,7 @@ const Host = struct {
 
 /// The engine for `o.dir`, or null with `problem` set when the checkpoint or the flags are not Vulkan's.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (@import("metal_batched_dflash2_refusal.zig").refuse(problem)) return null;
     if (!std.mem.eql(u8, o.model_type, "qwen3_5")) {
         problem.* = try std.fmt.allocPrint(a, "the native Vulkan engine has no backend for {s} checkpoints yet; serve with --engine python", .{o.model_type});
         return null;
