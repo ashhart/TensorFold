@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: pass over an unreadable Myelin row instead of failing Hive status (#9632).
+
 - vulkan_tf: decode base64 data URIs with or without padding (#9631).
 
 - flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
