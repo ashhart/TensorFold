@@ -31,7 +31,8 @@ function defaultColorName(tag: string): string {
 // Resolve the palette entry for a tag: the user's chosen colour (settings.tagColors[tag]) wins,
 // else the preset default, else neutral. Pure.
 export function tagColorDef(tag: string, colors?: Record<string, string> | null): TagColorDef {
-  const chosen = colors?.[(tag || '').trim().toLowerCase()]
+  // The editors save colours under normalizeTag; saved tags are only trimmed, so 'Client  A' must find 'client a'.
+  const chosen = colors?.[normalizeTag(tag)]
   const name = chosen && TAG_COLORS.some((c) => c.name === chosen) ? chosen : defaultColorName(tag)
   return TAG_COLORS.find((c) => c.name === name) ?? TAG_COLORS[TAG_COLORS.length - 1]
 }
