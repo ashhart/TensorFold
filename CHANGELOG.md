@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/bench_cache_pool: guard reply shapes, integer token
+
 - tools/bench_cache_agents: guard History deltas, stream
 
 - tools/bench_burst: guard typed comparisons, usage counters,
