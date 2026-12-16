@@ -100,20 +100,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: connector events match project and mission folders on Windows (#8846)
 
-- fix(vulkan_tf): read procfs and sysfs files to EOF in readFileAlloc (#8863)
-
-- fix(vulkan_tf): accept only decimal digits in IPv4 listen hosts (#8862)
-
-- fix(vulkan_tf): refuse non-float tensors in the BF16 and F32 converters (#8861)
-
-- fix(mlx_tf): refuse vision patches that do not fill their grid (#8860)
-
-- fix(mlx_tf): refuse small-buffer tensors that overrun their budget (#8859)
-
-- document library: read self-closing workbook cells and rows (#8858)
-
-
-
 - cluster-node: a cancelled stop that stopped the process completes (#8854)
 
 - checkpoints: revert a turn whose file snapshot was undone (#8853)
