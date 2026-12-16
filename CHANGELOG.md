@@ -18,12 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
-- fix(vulkan_tf): refuse a stream wave with no shared prefix and an empty delta (#8915)
-
-- app: pair replacement diff blocks by line position (#8913)
-
-
-
 - web: let the self-hosted Hive registry accept publishes and votes (#8904)
 
 - web: accept only ASCII letters as a currency code (#8903)
