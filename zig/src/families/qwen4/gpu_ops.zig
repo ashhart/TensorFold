@@ -480,11 +480,9 @@ pub fn Ops(comptime G: type) type {
                 if (ahead) rows.adviseIds(o.host, o.model.weights, w.table, ids_all, width, o.problem, .{}) catch {};
                 const count = try std.math.mul(usize, tokens.len, c.ple_dim);
                 const stage = try o.scratch.backend.beginStage(count * 2);
-                var stage_owned = true;
-                errdefer if (stage_owned) o.scratch.backend.release(stage);
+                errdefer o.scratch.backend.release(stage);
                 const dst: [*]u16 = @ptrCast(@alignCast(stage.contents()));
                 try o.model.weights.lookupPleBatch(w.table, ids_all, tokens.len, heads, width, dst[0..count], o.problem);
-                stage_owned = false;
                 try o.scratch.backend.commitStage(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, stage, count * 2);
                 return;
             }
