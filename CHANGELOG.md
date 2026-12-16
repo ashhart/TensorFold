@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed Qwen4 Metal 4 exactness drift under `TF_METAL4=1` with regression coverage.
+
 - platform: match chip bandwidth rows only as whole words.
 
 - server/compact: saturate the prompt plus reply sum in over().
