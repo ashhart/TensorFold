@@ -116,6 +116,7 @@ test {
     _ = @import("drafted_grammar_fuzz_test.zig");
     _ = @import("tool_choice_early_test.zig");
     _ = @import("tool_think_test.zig");
+    _ = @import("effort_auto_test.zig");
     _ = @import("structure_field_test.zig");
     _ = @import("grammar.zig");
     _ = @import("grammar_compile_test.zig");
