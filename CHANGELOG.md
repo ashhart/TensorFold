@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop automation completion parser to match exact verdict markers.
+
 - Fixed desktop thread agent tree to preserve nested subagent failure state.
 
 - Preserved concurrent desktop settings edits when async connector sync commits complete.
