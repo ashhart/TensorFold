@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: leave the workspace label out of the thread recap's changed files (#9083)
+
 - mobile: remove the native pinning check's scratch folder (#9117)
 
 - mobile: redact Android QA log output by line and keep its tail (#9115)
