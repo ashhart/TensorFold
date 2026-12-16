@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in Metal idle residency hold controller and startup guards (`TF_METAL_IDLE_RESIDENCY_HOLD`).
+
 - settings: keep the Telegram token removal message.
 
 - settings: keep an appearance change when saving a settings draft.
@@ -300,7 +302,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - App: keep Orchestrator records when restoring an archived item.
 
-- Add opt-in Metal idle residency hold controller and startup guards (`TF_METAL_IDLE_RESIDENCY_HOLD`).
 - App: clear the checking indicator in KokoroVoiceCard when the initial availability check fails.
 
 - vulkan: refuse LFM2 conv caches past 8 taps and MLA heads past 1024.
