@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Parse quoted GPU process names as CSV.
+
 - tools: harden runtime_release archive extraction and package verification.
 
 - tools: harden qwen27 pair_accept reply, health, and cold-cache checks.
