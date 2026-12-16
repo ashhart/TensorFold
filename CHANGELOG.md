@@ -506,8 +506,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Indexed verbatim-suffix copy-drafter helper (refs #8045):** Adds O(1) hash-indexed verbatim-suffix copy matching and skip-chain eligibility reproducing `drafts.copyDrafts` byte-for-byte.
 
-- **Flash Next `qwen4_moe` opt-in FP8 KV cache contract (refs #8042):** Adds pre-open admission and host contract validation for opt-in `e4m3` attention KV caches without altering default serving.
-
 - store: keep a CLI default that only another provider dropped (#8782)
 
 - document-library: skip dot-files in folder scans (#8781)
