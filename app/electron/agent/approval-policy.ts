@@ -223,7 +223,8 @@ function applyPatchTargets(args: Record<string, unknown>): string[] {
     paths.add(topPath)
   }
   const patch = typeof args.patch === 'string' ? args.patch : ''
-  for (const m of patch.matchAll(/\*\*\*\s+(?:Update|Add|Delete) File:\s*(.+)/gi)) {
+  // `*** Move to:` names the file the patch really writes (tool-patch.ts), so it belongs in the key too.
+  for (const m of patch.matchAll(/\*\*\*\s+(?:(?:Update|Add|Delete) File|Move to):\s*(.+)/gi)) {
     const p = m[1].trim()
     if (p) paths.add(p)
   }
