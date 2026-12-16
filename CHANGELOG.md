@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in Vulkan fast-norm subgroup reduction (`TF_VULKAN_NORM_SUBGROUP`, Fixes #7305, carries #7307):** Adds default-off explicit subgroup-coordinate norm reduction while keeping default shaders byte-identical. Thanks to `@joshuaswarren`.
+
 - metal4: add opt-in bounded event spin-wait (TF_METAL4_SPIN_US) (#9897)
 
 - sessions: keep failed-restore cleanup by logical identity and rollback/protect slot pool growth reservations (#9830, fixes #9826). Thanks to @Agent-Mirak.
