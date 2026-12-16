@@ -2,16 +2,16 @@
 
 ## Decode on the updated branch
 
-Compared `6c1032fb` with `4831bcbe` on one GB10 using TFQ Ultra at `4671d4bc`, one lane and 1,048,576 tokens of context capacity. Each ABBA run used the same projection setting on both builds. The launcher pinned the loopback port to 8888.
+Compared `e437a280` with `a13f5a73` on one GB10 using TFQ Ultra at `4671d4bc`, one lane and 1,048,576 tokens of context capacity. Each ABBA run used the same projection setting on both builds. The launcher pinned the loopback port to 8888.
 
 | Mode | Main tok/s | Candidate tok/s | Change | Baseline variation | Speed check |
 |---|---:|---:|---:|---:|---|
-| [Default](default-receipt.json) | 22.620 | 23.101 | +2.12% | 0.22% | Pass |
-| [TF_QWEN4_FAST_PROJ=1](perf-receipt.json) | 36.208 | 38.650 | +6.74% | 1.16% | Pass |
+| [Default](default-receipt.json) | 22.882 | 23.236 | +1.55% | 1.98% | Below speed threshold |
+| [TF_QWEN4_FAST_PROJ=1](perf-receipt.json) | 37.007 | 39.416 | +6.51% | 0.08% | Pass |
 
 Both runs matched all four supported prompt pairs and the plain versus drafted check. The different-seed control diverged. Both builds skipped the unsupported logprob case.
 
-The speed claim applies to fast projections. Default results have varied across runs. These measurements ran after compilation finished. The [previous comparison](https://github.com/aakaash9/TensorFold/tree/22e157a593191e6911c6a7b7f792ce708b097e82/docs/receipts/qwen4-cuda-hcn) used an earlier main.
+The speed claim applies to fast projections. Default results have varied across runs. These measurements ran after compilation finished. The [previous comparison](https://github.com/aakaash9/TensorFold/tree/df9e18451cfc08ae00c538892e7af2839ee47b8f/docs/receipts/qwen4-cuda-hcn) used an earlier main.
 
 ## Earlier qualification
 
