@@ -87,6 +87,7 @@ class Usage:
             rows = db.execute("select hour, model, prompt, completion, cached, requests, peak_decode, peak_prefill "
                               "from usage where hour >= ? order by hour", (start,)).fetchall()
             last = self._get(db, "last_served")
+            first = db.execute("select min(hour) from usage").fetchone()[0]     # kept since, whatever the window
         by_day: dict[str, dict] = {}
         by_hour: dict[int, dict] = {}
         models: dict[str, dict] = {}
@@ -110,4 +111,4 @@ class Usage:
                 hm["completion"] += completion
         return {"days": list(by_day.values()), "hours": list(by_hour.values()),
                 "models": sorted(models.values(), key=lambda m: -m["completion"]), "last_served": last,
-                "since": rows[0][0] if rows else None}
+                "since": first}
