@@ -1,5 +1,4 @@
-// Clef-2's chunked Gated DeltaNet. One command sequence processes one tile.
-// Work is head-major except the packed projections and returned activations.
+// One Gated DeltaNet tile per command sequence. Only input projections and output use row-major order.
 #include <metal_stdlib>
 #pragma clang fp contract(off)
 using namespace metal;
@@ -28,8 +27,7 @@ inline float squares(float4 v) {
     for (uint i = 0; i < 4; ++i) s = fma(v[i], v[i], s);
     return sum32(s);
 }
-// Positive log1p for the softplus in Clef's decay. Match the CUDA
-// range reduction at powers of two (round the initial addition down).
+// Round the initial log1p addition down to match CUDA softplus near powers of two.
 inline float plus_log(float x) {
     float u = 1.0f + x;
     float err = x >= 1.0f ? (u-x)-1.0f : (u-1.0f)-x;
@@ -47,8 +45,7 @@ inline float plus_log(float x) {
     return fma(float(shift >> 23),as_type<float>(0x3f317218u),fma(r*p,r,r));
 }
 
-// args.x = actual rows in this tile. args.y = total rows in the request.
-// The long-record scan carries the first half into the start of the second.
+// args holds tile and request row counts. Long scans carry the first half into the second.
 kernel void clef_gdn_decay(device Tile &t [[buffer(0)]], constant uint2 &args [[buffer(1)]],
                           device const bfloat *p [[buffer(2)]], device const float *dt [[buffer(3)]],
                           device const float *rate [[buffer(4)]], uint h [[threadgroup_position_in_grid]],
@@ -137,8 +134,7 @@ kernel void clef_gdn_pairs(device Tile &t [[buffer(0)]], constant uint2 &args [[
     t.local[r * rows + col] = bfloat(bf(local) * scale);
 }
 
-// Forward substitution on both FP32 right-hand sides of the same unit-lower matrix.
-// Each thread owns a column. K and Q can now be replaced by their BF16 decayed values.
+// Solve both FP32 right-hand sides by column before replacing K and Q with BF16 decayed rows.
 kernel void clef_gdn_solve(device Tile &t [[buffer(0)]], constant uint2 &args [[buffer(1)]],
                           uint h [[threadgroup_position_in_grid]], uint d [[thread_index_in_threadgroup]]) {
     const uint base = h * rows;

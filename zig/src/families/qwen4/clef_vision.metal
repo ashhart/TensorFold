@@ -1,9 +1,7 @@
-// Clef-2's BF16 Qwen-VL tower. Projections already include their bias before
-// rounding. Keep the same BF16 boundaries and reduction order as qwen_vision.cu.
+// Match qwen_vision.cu reduction order and round to BF16 after adding the projection bias.
 #include <metal_stdlib>
 using namespace metal;
-// The CUDA tower compiles with --fmad=false. Only the approximations of
-// libdevice functions below use fused operations explicitly.
+// CUDA uses --fmad=false. Only explicit libdevice approximations use fused operations.
 #pragma clang fp contract(off)
 
 kernel void clef_vision_embed(device const bfloat *patch [[buffer(0)]],
@@ -19,8 +17,7 @@ kernel void clef_vision_embed(device const bfloat *patch [[buffer(0)]],
     x[idx] = bfloat(float(patch[idx]) + float(bfloat(pos)));
 }
 
-// Each of eight 32-lane SIMD groups reduces its own strided partials first.
-// The final eight additions are serial in increasing group order.
+// Reduce strided partials in eight SIMD groups, then add them serially in group order.
 inline float clef_vision_sum(float v, uint tid, threadgroup float *partial) {
     for (ushort offset = 16; offset; offset >>= 1) v += simd_shuffle_xor(v, offset);
     if ((tid & 31) == 0) partial[tid >> 5] = v;
@@ -52,8 +49,7 @@ kernel void clef_vision_norm(device const bfloat *x [[buffer(0)]],
         y[start + i] = bfloat((float(x[start + i]) - mean) * r * float(w[i]) + float(b[i]));
 }
 
-// Input [rows,3,16,72], outputs [16,rows,72]. The 2x2 merge visits
-// all four patches in a block before advancing to the next column.
+// Map [rows,3,16,72] to [16,rows,72], visiting each 2x2 block before the next column.
 kernel void clef_vision_qkv(device const bfloat *x [[buffer(0)]],
                             device bfloat *q [[buffer(1)]],
                             device bfloat *k [[buffer(2)]],
@@ -77,8 +73,7 @@ kernel void clef_vision_qkv(device const bfloat *x [[buffer(0)]],
     v[o] = x[i + 2304];
 }
 
-// Full, non-causal attention on one frame pair. A thread owns one query and
-// walks the keys in order, updating the online softmax for every single key.
+// Full attention over a frame pair. Each thread updates one query's online softmax in key order.
 [[max_total_threads_per_threadgroup(64)]]
 kernel void clef_vision_attention(device const bfloat *q [[buffer(0)]],
                                   device const bfloat *k [[buffer(1)]],
@@ -131,9 +126,7 @@ kernel void clef_vision_attention(device const bfloat *q [[buffer(0)]],
     }
 }
 
-// GB10 FP32 GELU approximations. For the merger, evaluate erf as an odd
-// polynomial near zero and via log2(erfc(abs(x))) in the tail. At large
-// negative inputs even a one-ULP change in erf can shift several BF16 steps.
+// GB10 merger GELU uses odd erf near zero and log2(erfc(abs(x))) in the tail to preserve BF16 rounding.
 inline float clef_vision_erf(float x) {
     const float a = fabs(x);
     if (a > 5.0f) return copysign(1.0f, x);

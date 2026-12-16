@@ -1,6 +1,4 @@
-//! GB10 cuBLAS 130101 reduction schedules for Clef's BF16 projections.
-//! Extract shape ranges with CUBLASLT_LOG_LEVEL=5 for common.cuh linear, m=1..8192, aligned inputs, 32 MiB workspace.
-//! Coalesce adjacent identical reduction plans by algo, tile, option, numSplitsK and reductionScheme.
+//! GB10 cuBLAS 130101 plans for aligned BF16 rows 1..8192 with 32 MiB, grouped by reduction order.
 
 const Plan = [2]u32;
 const serial: Plan = .{ 0, 0 };

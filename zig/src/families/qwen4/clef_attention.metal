@@ -103,8 +103,7 @@ void clef_qsa_scores(device const bfloat *q [[buffer(0)]], device const bfloat *
     scores[r*a.score_stride+block] = sum * 0.08838834764831844f;
 }
 
-// Use absolute 128-key tiles, retaining the running max and denominator in FP32.
-// Round only the unnormalized exponentials fed to the value product.
+// Use absolute 128-key tiles, FP32 max and denominator, and BF16 exponentials for the value product.
 [[kernel, max_total_threads_per_threadgroup(256)]]
 void clef_qsa_sdpa(device const bfloat *q [[buffer(0)]], device const bfloat *keys [[buffer(1)]],
                    device const bfloat *values [[buffer(2)]], device const int *ids [[buffer(3)]],
@@ -122,8 +121,7 @@ void clef_qsa_sdpa(device const bfloat *q [[buffer(0)]], device const bfloat *ke
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     uint base = (r*16+h)*256;
-    // Both dot products in the CUDA attention tile use m16n8k8. Keep
-    // successive groups of eight in order, including across tile boundaries.
+    // Both CUDA dot products use m16n8k8. Preserve eight-product order across tiles.
     threadgroup ushort query[256], prob[128];
     query[d] = as_type<ushort>(q[base+d]);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -180,8 +178,7 @@ void clef_qsa_sdpa(device const bfloat *q [[buffer(0)]], device const bfloat *ke
             }
             tile = mma<8>(tile, x, y);
         }
-        // A causal prefix can finish before the final tile of the record.
-        // Later masked tiles contribute zero, with the reciprocal applied only at the end.
+        // Masked tiles after the causal prefix add zero. Apply the reciprocal only once at the end.
         if (start+128 < a.record_rows) running = fma(running, rescale, tile);
         else {
             float scale = 1.0f / total;

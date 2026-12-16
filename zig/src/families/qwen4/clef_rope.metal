@@ -1,8 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Match the CUDA sinf/cosf range reduction and polynomials for Clef-2's
-// bounded rotary angles. A one-ULP change can cross the BF16 midpoint.
+// Match CUDA sinf and cosf reduction for bounded rotary angles. One ULP can cross a BF16 midpoint.
 inline float2 rotary_pair(float angle) {
     float q = rint(angle * as_type<float>(0x3f22f983u));
     float x = fma(q, as_type<float>(0xbfc90fdau), angle);

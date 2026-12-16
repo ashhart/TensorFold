@@ -1,5 +1,4 @@
-//! Single-record, 8192-token BF16 Clef-2 decisions. Reuse Qwen4's checked cache,
-//! index selector and per-layer views, with 128-key tiles in absolute key order.
+//! Single-record Clef-2 attention uses Qwen4's cache and selector with absolute 128-key tiles.
 const std = @import("std");
 const Geometry = @import("cuda_attention.zig").Geometry;
 const Plan = @import("attention_plan.zig").Plan;
@@ -21,12 +20,9 @@ pub fn Kernels(comptime M: type) type {
 
         pub fn load(device: M.Device, g: Geometry) !Self {
             try check(g);
-            var opts = M.CompileOptions.mlx();
-            opts.math_functions = .precise;
             if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
-            const source = @embedFile("clef_mma.metal") ++ "\n" ++ @embedFile("clef_rsqrt.metal") ++ "\n" ++
-                @import("core").joint_schema.exp.metal ++ "\n" ++ @embedFile("clef_rope.metal") ++ @embedFile("clef_attention.metal");
-            const lib = try M.Library.fromSource(device, source, opts);
+            const src = @import("metal_clef_sources.zig");
+            const lib = try M.Library.fromSource(device, src.attention, src.options(M));
             defer lib.deinit();
             var out = Self{};
             errdefer out.deinit();
@@ -56,8 +52,7 @@ pub fn Kernels(comptime M: type) type {
         }
 
         pub fn encode(self: *const Self, e: M.ComputeEncoder, select: M.Pipeline, plan: *const Plan, stride: usize, ids: usize, v: anytype, gated: anytype, mrope: anytype) !void {
-            // The Clef serving window is 64 or smaller. All position and selection
-            // metadata passed by value must fit within a 4 KiB Metal binding.
+            // At most 64 rows of position and selection metadata must fit each 4 KiB Metal binding.
             const n = plan.rows;
             if (n > 256 or plan.live > 8192) return error.Clef2AttentionShape;
             if (mrope) |mr| {

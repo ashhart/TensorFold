@@ -1,6 +1,4 @@
-//! Clef-2 precision boundaries for the single-lane BF16 Metal backbone.
-//! The tile workspace is charged once at decision admission. Carry rows
-//! live across layers and the lexical tail lives in the regular lane state.
+//! Single-lane BF16 Clef-2 uses one tile workspace per decision and keeps its lexical tail in lane state.
 const std = @import("std");
 const Config = @import("config.zig").Config;
 const Kind = @import("arena.zig").Kind;
@@ -35,12 +33,9 @@ pub fn Kernels(comptime M: type) type {
         retained: ?M.Buffer = null,
 
         pub fn load(device: M.Device) !Self {
-            var opts = M.CompileOptions.mlx();
-            opts.math_functions = .precise;
             if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
-            const source = @import("core").joint_schema.exp.metal ++ "\n" ++ @embedFile("clef_rsqrt.metal") ++ "\n" ++
-                @embedFile("clef_mma.metal") ++ @embedFile("clef_projection.metal") ++ @embedFile("clef.metal");
-            const lib = try M.Library.fromSource(device, source, opts);
+            const src = @import("metal_clef_sources.zig");
+            const lib = try M.Library.fromSource(device, src.text, src.options(M));
             defer lib.deinit();
             var k = Self{};
             errdefer k.deinit();

@@ -1,6 +1,4 @@
-//! Clef-2 routes all rows before executing a layer's experts. Each expert's
-//! token count determines its reduction order. Keep the larger temporary
-//! projections and the recurrent solve confined to the existing 64-row tile.
+//! Route the full record for per-expert reductions. Bound projections and recurrent solves to 64 rows.
 const std = @import("std");
 const cfg = @import("config.zig");
 const tile = @import("metal_clef.zig").tile_rows;
@@ -45,8 +43,7 @@ pub fn forward(e: anytype, state: anytype, stream: anytype, joint: anytype, req:
     var cancelled = false;
     errdefer {
         e.gpu.discard();
-        // A readout always starts with an empty stream. Do not expose a
-        // partially computed layer as a state the lane owner can keep.
+        // A readout starts empty. Never expose an incomplete layer as reusable stream state.
         if (cancelled) {
             state.reset() catch e.fail();
         } else {

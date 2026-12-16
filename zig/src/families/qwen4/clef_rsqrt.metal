@@ -2,8 +2,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Quadratic fits to synthetic FP32 inputs on [1,4), 64 intervals per octave.
-// For x in [-1,1), the coefficients represent A/4 + B*x + (C/2)*x² in output ULPs.
+// 64 intervals per octave on [1,4). For x in [-1,1), A/4 + B*x + (C/2)*x² gives output ULPs.
 constant int3 clef_rsqrt_fit[128] = {
     int3(66848245,-64777,754), int3(66335991,-63299,725),
     int3(65835335,-61877,698), int3(65345847,-60507,672),

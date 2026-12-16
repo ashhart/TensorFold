@@ -1,5 +1,4 @@
-// Clef-2 decision-only precision boundaries. All tensor dimensions are
-// checked when attaching the head. The ordinary Qwen4 graph retains BF16.
+// Clef-2 decision precision boundaries for checked head dimensions. Ordinary Qwen4 keeps BF16.
 #include <metal_stdlib>
 using namespace metal;
 #pragma clang fp contract(off)
@@ -51,8 +50,7 @@ kernel void clef_combine(device const bfloat *high [[buffer(0)]], device const f
     out[i] = bfloat(s * 0.25f);
 }
 
-// The attention branch stays BF16, while the expert branch has a float
-// sum of two independently rounded terms after the first layer.
+// Attention stays BF16. After layer one the expert sum combines two rounded terms in FP32.
 kernel void clef_inject(device float *res [[buffer(0)]], device const ushort *branch [[buffer(1)]],
                         device const bfloat *inj [[buffer(2)]], constant uint2 &mode [[buffer(3)]],
                         uint i [[thread_position_in_grid]]) {
@@ -64,8 +62,7 @@ kernel void clef_inject(device float *res [[buffer(0)]], device const ushort *br
     res[i] = mode.x ? bf(s) : s;
 }
 
-// A full softmax precedes top-eight renormalization. Preserve the CUDA tie
-// permutation because the following expert reduction has four partial sums.
+// Preserve CUDA tie order through top-eight renormalization for the four-way expert reduction.
 struct Route { uint width, top, rows, logits, picks, weights; };
 kernel void clef_route(device const bfloat *logits [[buffer(0)]], device int *picks [[buffer(1)]],
                        device bfloat *weights [[buffer(2)]], constant Route &a [[buffer(3)]],
@@ -109,8 +106,7 @@ kernel void clef_route(device const bfloat *logits [[buffer(0)]], device int *pi
         if (lane == k) { selected = best / total; expert = id; }
         if (lane == (uint(id) & 31)) p[id >> 5] = -1;
     }
-    // Gather above-cutoff experts by ID, then the cutoff ties by ID. The
-    // padded 32-lane bitonic sort deliberately swaps equal values.
+    // Collect higher scores then ties by ID. The padded bitonic sort swaps equal values.
     float cutoff = simd_shuffle(selected, 7);
     int key = expert + (selected == cutoff ? 256 : 0);
     uint rank = 0;
@@ -149,8 +145,7 @@ kernel void clef_experts(device const bfloat *expert [[buffer(0)]], device const
     out[i] = bf(acc[0] + acc[1] + acc[2] + acc[3]) + bf(bf(sig(float(gate[row]))) * float(shared[i]));
 }
 
-// PLE is the boundary at which the carry first widens. Only the input
-// to the convolution and the stored nine-row tail are rounded to BF16.
+// PLE widens the carry. Round only the convolution input and its nine-row tail to BF16.
 kernel void clef_ple_gate(device const bfloat *kv [[buffer(0)]], device const float *res [[buffer(1)]],
                           device const float *key_scale [[buffer(2)]], device const float *query_scale [[buffer(3)]],
                           device const float *conv_scale [[buffer(4)]], device float *delta [[buffer(5)]],

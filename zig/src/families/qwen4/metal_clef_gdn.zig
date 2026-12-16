@@ -13,12 +13,9 @@ pub fn Kernels(comptime M: type) type {
         scratch: M.Buffer,
 
         pub fn load(device: M.Device) !Self {
-            var opts = M.CompileOptions.mlx();
-            opts.math_functions = .precise;
             if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
-            const source = @embedFile("clef_mma.metal") ++ "\n" ++ @import("core").joint_schema.exp.metal ++ "\n" ++
-                @embedFile("clef_rsqrt.metal") ++ "\n" ++ @embedFile("clef_gdn.metal");
-            const lib = try M.Library.fromSource(device, source, opts);
+            const src = @import("metal_clef_sources.zig");
+            const lib = try M.Library.fromSource(device, src.gdn, src.options(M));
             defer lib.deinit();
             var self: Self = .{ .scratch = try device.buffer(scratch_bytes, M.ResourceOptions.private) };
             errdefer self.deinit();

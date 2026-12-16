@@ -1,6 +1,4 @@
-//! Single-lane Clef-2 readout. The Metal backbone produces final rows in
-//! prefill order. The joint head reads them after synchronization, using
-//! the same shared BF16 output embedding as the backbone.
+//! Synchronize the single Metal lane before the joint head reads its BF16 rows and shared output embedding.
 const std = @import("std");
 const Api = @import("engine_api");
 const schema = @import("tensorfold").joint_schema;
@@ -98,9 +96,7 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
         fn project(ctx: *anyopaque, a: Allocator, input: []const f64, rows: usize, w: schema.tensors.Tensor, bias: ?schema.tensors.Tensor, first: usize, cols: usize) anyerror![]f64 {
             const j = from(ctx);
             const e = j.engine;
-            // CUDA consumes the memory projection in native readout pieces.
-            // A one-row tail uses GEMV and has a different rounding order.
-            // K/V and the remaining head products span the full matrix.
+            // Split memory projections like CUDA for one-row GEMV tails. K/V and other products use the full matrix.
             const memory = w.bytes.ptr == j.head.weights.memory.bytes.ptr;
             const piece = @import("qwen4").family.native_admission.serving_window;
             const width_in = w.dim(1);
