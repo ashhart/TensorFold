@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a terminal hyperlink split after its ESC is still stripped (#8766)
+
 - ssh: keep a disconnect made while a host is still connecting (#8765)
 
 - fix(vulkan_tf): check attention and short-conv bias lengths before loading (#8773)
