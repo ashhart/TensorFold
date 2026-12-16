@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- thread-panel: list files changed by apply_patch as outputs.
+
 - composer: start one mission per /mission send.
 
 - tool-paths: let a workspace at the filesystem root resolve its paths.
