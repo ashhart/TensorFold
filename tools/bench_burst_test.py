@@ -77,6 +77,28 @@ class BurstTest(unittest.TestCase):
         exchange.side_effect = [dict(ram_tokens=0, disk_tokens=12, disk_bytes=333), dict(loaded_tokens=12)]
         self.assertEqual(12, client.preload("unused", 7, 40)["tokens"])
 
+    def test_parse_accepts_compact_sse_and_null_optional_fields(self):
+        events = [
+            dict(object="tensorfold.token.chunk", version=1, offset=0, token_ids=[7, 8], error=None),
+            dict(choices=[dict(delta=None, finish_reason=None), dict(delta=dict(content="42"), finish_reason="stop")], error=None),
+            dict(choices=None, error=None, usage=dict(prompt_tokens=9, completion_tokens=2, total_tokens=11,
+                                                      prompt_tokens_details=dict(cached_tokens=0))),
+        ]
+        lines = [b"data:" + json.dumps(e).encode() + b"\r\n" for e in events] + [b"data:[DONE]\r\n"]
+        reply = parse(lines)
+        self.assertEqual(reply["ids"], [7, 8])
+        self.assertEqual(reply["text"], "42")
+        self.assertEqual(reply["finish"], "stop")
+
+    def test_parse_refuses_non_dict_and_bool_chunk_metadata(self):
+        for bad in (
+            [b"data: [1, 2]\n", b"data: [DONE]\n"],
+            [b'data: {"object":"tensorfold.token.chunk","version":true,"offset":0,"token_ids":[7]}\n', b"data: [DONE]\n"],
+            [b'data: {"object":"tensorfold.token.chunk","version":1,"offset":false,"token_ids":[7]}\n', b"data: [DONE]\n"],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad)
+
 
 if __name__ == "__main__":
     unittest.main()
