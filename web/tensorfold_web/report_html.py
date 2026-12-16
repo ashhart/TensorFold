@@ -288,7 +288,11 @@ def html_report(run: dict) -> str:
            if th else p.get("thinking")),
           ("Output format", p.get("output_format"))]
     if sv:
-        kv.append(("Suites", f"version {sv.get('version')}, digest {sv.get('digest')}" + "".join(
+        # a quality, tool-call or fixed-text KL run records what it asked in place of a suites version
+        what = (f"quality items v{sv['quality']}" if "quality" in sv else
+                f"tool-eval-bench {sv['tool_eval_bench']}" if "tool_eval_bench" in sv else
+                f"a fixed text of {sv['kl_text']} characters" if "kl_text" in sv else f"version {sv.get('version')}")
+        kv.append(("Suites", f"{what}, digest {sv.get('digest')}" + "".join(
             f"; {names.get(k, k)} (custom), digest {d}" for k, d in (sv.get("custom") or {}).items())))
     kv += [("Machine", f"{report._machine(run)}, {m.get('os') or ''} {m.get('os_version') or ''}".strip(", ")),
            ("Engine", run.get("engine") or "not identified"), ("TensorFold Web", run.get("studio")),
