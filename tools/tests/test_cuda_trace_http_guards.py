@@ -1,5 +1,6 @@
 """Focused endpoint, timeout and JSON guard tests for tools/cuda_trace_http.py."""
 import io
+import json
 import math
 import sys
 import time
@@ -87,11 +88,43 @@ class CudaTraceHttpGuardTests(unittest.TestCase):
         class DeepConn(FakeConn):
             def __init__(self, *_args, **_kw):
                 super().__init__()
-                self.reply = FakeReply(b"[" * 12000 + b"]" * 12000)
+                self.reply = FakeReply(b"[" * self.depth + b"]" * self.depth)
 
-        with mock.patch("http.client.HTTPConnection", DeepConn):
-            with self.assertRaises(ValueError):
-                http_mod.request("http://127.0.0.1:8080", "/health", timeout=5)
+        for depth in (300, 12000):
+            DeepConn.depth = depth
+            with mock.patch("http.client.HTTPConnection", DeepConn), self.subTest(depth=depth):
+                with self.assertRaisesRegex(ValueError, "deeply nested JSON"):
+                    http_mod.request("http://127.0.0.1:8080", "/health", timeout=5)
+
+    def test_loads_rejects_nesting_beyond_the_depth_bound(self):
+        limit = http_mod._MAX_JSON_DEPTH
+        for depth in (limit + 1, 300, 12000):
+            for raw in ("[" * depth + "]" * depth, '{"a":' * depth + "0" + "}" * depth):
+                for payload in (raw, raw.encode()):
+                    with self.subTest(depth=depth, kind=type(payload).__name__, head=raw[:2]):
+                        with self.assertRaisesRegex(ValueError, "deeply nested JSON"):
+                            http_mod._loads(payload)
+
+    def test_loads_accepts_nesting_up_to_the_bound(self):
+        nested = []
+        for _ in range(http_mod._MAX_JSON_DEPTH - 1):
+            nested = [nested]
+        self.assertEqual(http_mod._loads(json.dumps(nested)), nested)
+        mixed = '{"a": [{"b": [1, {"c": [2, 3]}]}], "d": {"e": {}}, "f": []}'
+        expected = {"a": [{"b": [1, {"c": [2, 3]}]}], "d": {"e": {}}, "f": []}
+        self.assertEqual(http_mod._loads(mixed.encode()), expected)
+        self.assertEqual(http_mod._loads(mixed.encode("utf-16")), http_mod._loads(mixed))
+
+    def test_loads_skips_brackets_inside_strings_and_escapes(self):
+        raw = '{"s": "' + "[" * 500 + '"}'
+        self.assertEqual(http_mod._loads(raw), {"s": "[" * 500})
+        value = {"q": '\\"' + "{[" * 300, "b": "\\", "n": [[["]]]}}"]]], "u": "\u00e9" + "[" * 200}
+        self.assertEqual(http_mod._loads(json.dumps(value).encode()), value)
+        self.assertEqual(http_mod._loads(json.dumps(value, ensure_ascii=False).encode()), value)
+        limit = http_mod._MAX_JSON_DEPTH
+        tail = '["\\\\", ' + "[" * limit + "]" * limit + "]"
+        with self.assertRaisesRegex(ValueError, "deeply nested JSON"):
+            http_mod._loads(tail)
 
 
 if __name__ == "__main__":
