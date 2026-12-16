@@ -73,6 +73,7 @@ pub fn Backend(comptime metal: type) type {
             if (self.commands == null) return error.Qwen4CommandSessionMissing;
             if (bytes.len == 0) return;
             const staging = try self.beginStage(bytes.len);
+            errdefer self.release(staging);
             @memcpy(staging.contents()[0..bytes.len], bytes);
             return self.commitStage(to, offset, staging, bytes.len);
         }
@@ -81,8 +82,8 @@ pub fn Backend(comptime metal: type) type {
             try self.check();
             return self.stages.take(self.device, n);
         }
+        /// On success the backend owns the stage. On error the caller still owns it.
         pub fn commitStage(self: *Self, to: Buffer, offset: usize, staging: Buffer, n: usize) !void {
-            errdefer self.release(staging);
             try self.span(to, offset, n);
             const commands = self.commands orelse return error.Qwen4CommandSessionMissing;
             if (n == 0) return self.stages.put(staging, null);

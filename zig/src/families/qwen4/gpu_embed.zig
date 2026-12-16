@@ -30,28 +30,12 @@ fn fillRows(comptime G: type, o: anytype, tokens: []const u32, hidden: usize, st
                 const mark = o.scratch.used;
                 if (o.scratch.take(tokens.len, hidden, .bf16)) |tmp| {
                     defer o.scratch.rewind(mark) catch {};
-                    const count1 = try std.math.mul(usize, tokens.len, hidden);
-                    const stage = try o.scratch.backend.beginStage(count1 * 2);
-                    var stage_owned = true;
-                    errdefer if (stage_owned) o.scratch.backend.release(stage);
-                    const dst: [*]u16 = @ptrCast(@alignCast(stage.contents()));
-                    try o.model.weights.lookupEmbedBatch(o.model.embedding, tokens, hidden, 1, dst[0..count1], o.problem);
-                    stage_owned = false;
-                    try o.scratch.backend.commitStage(tmp.buffer, tmp.offset, stage, count1 * 2);
+                    try stageRows(o, tokens, hidden, 1, tmp);
                     done = try o.gpu.embedBroadcast(tmp, h, hidden, streams);
                 } else |_| {}
             }
         }
-        if (!done) {
-            const count = try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden));
-            const stage = try o.scratch.backend.beginStage(count * 2);
-            var stage_owned = true;
-            errdefer if (stage_owned) o.scratch.backend.release(stage);
-            const dst: [*]u16 = @ptrCast(@alignCast(stage.contents()));
-            try o.model.weights.lookupEmbedBatch(o.model.embedding, tokens, hidden, streams, dst[0..count], o.problem);
-            stage_owned = false;
-            try o.scratch.backend.commitStage(h.buffer, h.offset, stage, count * 2);
-        }
+        if (!done) try stageRows(o, tokens, hidden, streams, h);
     } else {
         // Every stream's copy of every row goes up in one staged write.
         const rows = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden)));
@@ -59,4 +43,13 @@ fn fillRows(comptime G: type, o: anytype, tokens: []const u32, hidden: usize, st
         try o.model.weights.lookupEmbedBatch(o.model.embedding, tokens, hidden, streams, rows, o.problem);
         try o.scratch.backend.write(h.buffer, h.offset, std.mem.sliceAsBytes(rows));
     }
+}
+
+fn stageRows(o: anytype, tokens: []const u32, hidden: usize, streams: usize, dst: anytype) !void {
+    const count = try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden));
+    const staging = try o.scratch.backend.beginStage(count * 2);
+    errdefer o.scratch.backend.release(staging);
+    const rows: [*]u16 = @ptrCast(@alignCast(staging.contents()));
+    try o.model.weights.lookupEmbedBatch(o.model.embedding, tokens, hidden, streams, rows[0..count], o.problem);
+    try o.scratch.backend.commitStage(dst.buffer, dst.offset, staging, count * 2);
 }
