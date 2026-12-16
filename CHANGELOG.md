@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed vulkan_tf GPU memory type loops, flush/invalidate alignment, and transfer span bounds against overflow.
+
+- Fixed mlx_tf TFQ metadata validation and writer to reject inverted offsets, zero dimensions, and invalid rates before writing.
+
 
 
 - Fixed desktop automation completion parser to match exact verdict markers.
