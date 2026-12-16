@@ -170,12 +170,14 @@ def measure(rep: Reply) -> dict:
     # Without engine token counts, stream events remain events and cannot establish a token rate.
     tps_client = tokens / decode_client if tokens and decode_client and decode_client > 0 else None
     from_engine = rt.get("tokens_per_second") is not None
+    prompt_details = rep.usage.get("prompt_tokens_details")
+    completion_details = rep.usage.get("completion_tokens_details")
     return {
         "tokens": tokens,
         "tokens_counted_by": "engine" if tokens is not None else None,
         "prompt_tokens": rep.usage.get("prompt_tokens"),
-        "cached_tokens": (rep.usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
-        "reasoning_tokens": (rep.usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+        "cached_tokens": prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None,
+        "reasoning_tokens": completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else None,
         "tps": rt["tokens_per_second"] if from_engine else tps_client,
         "ttft": rt["time_to_first_token"] if rt.get("time_to_first_token") is not None else ttft_client,
         # The page times the first answer token separately from reasoning because the engine does not report it.
