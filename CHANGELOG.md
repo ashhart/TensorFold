@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the room prompt (#8803)
+
 - app: a refused update check no longer stays on "Checking" (#8791)
 
 - **Indexed verbatim-suffix copy-drafter helper (refs #8045):** Adds O(1) hash-indexed verbatim-suffix copy matching and skip-chain eligibility reproducing `drafts.copyDrafts` byte-for-byte.
