@@ -27,6 +27,8 @@ export function PendingApprovalsBar({
   const [reviewId, setReviewId] = useState<string | null>(null)
   const [error, setError] = useState('')
   if (queue.length === 0) return null
+  // An approval can leave the queue while its dialog is open; its error then shows in the bar instead.
+  const reviewed = reviewId ? events.find((event) => event.id === reviewId) : undefined
 
   const resolve = async (id: string, decision: 'approve' | 'deny', reviewDigest?: string) => {
     if (busy) return
@@ -46,8 +48,8 @@ export function PendingApprovalsBar({
 
   return (
     <div className="mx-8 mt-4 overflow-hidden rounded-xl border border-warn/30 bg-warn/[0.06] shadow-card fade-in">
-      {reviewId && events.find((event) => event.id === reviewId) && <OutboundApprovalDialog event={events.find((event) => event.id === reviewId)!} busy={busy === reviewId} error={error} onConfirm={(digest) => void resolve(reviewId, 'approve', digest)} onClose={() => setReviewId(null)} />}
-      {error && !reviewId && <p role="alert" className="px-4 py-3 text-[13px] text-danger">{<OriginalDiagnostic>{error}</OriginalDiagnostic>}</p>}
+      {reviewed && <OutboundApprovalDialog event={reviewed} busy={busy === reviewed.id} error={error} onConfirm={(digest) => void resolve(reviewed.id, 'approve', digest)} onClose={() => setReviewId(null)} />}
+      {error && !reviewed && <p role="alert" className="px-4 py-3 text-[13px] text-danger">{<OriginalDiagnostic>{error}</OriginalDiagnostic>}</p>}
       <div className="flex items-center gap-2 border-b border-warn/20 px-4 py-2">
         <Icon name="shield" size={14} className="text-warn" />
         <span className="text-[13px] font-medium text-ink">{tx("Needs your approval")}</span>
