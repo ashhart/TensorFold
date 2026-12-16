@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a refused document commit no longer strands the scan's queue (#9032)
+
 - app: drop waiting threads that turn private from the dock badge (#9031)
 
 - mlx_tf: validate batch attention and MLP geometry before allocation (#9027)
