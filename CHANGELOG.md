@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: a refused update check no longer stays on "Checking" (#8791)
+
 - fix(vulkan_tf): keep TFQ row-block metadata outputs atomic on error (#8795)
 
 - fix(vulkan_tf): bound device heap scan and handle short OOM response buffers (#8794)
