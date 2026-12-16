@@ -10,8 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: reject opaque-origin script URLs in the default Trusted Types policy (#8748)
 
-- fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
-
 - Fixed desktop cluster applying preview transitions and state handling.
 
 - Fixed desktop cluster plan peer proof validation to enforce strict verification.
