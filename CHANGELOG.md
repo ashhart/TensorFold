@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: harden bench_timing error, token overflow, and piece payload guards
+
 DeepSeek-V4.1: await deferred mHC coefficients before ced_stash in encoderEnd (fixes #9459). Thanks to @wojo.
 
 - packaging: add release manifest renderer and verified CUDA container
