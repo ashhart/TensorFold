@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: verify the audit suffix before accepting a lagging anchor (#9098)
+
 - app: label a run of patches as patches, not as its first file (#9082)
 
 
