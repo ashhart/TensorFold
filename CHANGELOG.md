@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop conversation search keyboard navigation to ignore IME composition events.
+
 - Fixed desktop project skills trust controls to serialize mutations across awaited recovery reads.
 
 - Fixed desktop model folders settings to ignore out-of-order library reads and recover initial state on cancelled pickers.
