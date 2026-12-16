@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
+
 - fix(tools): retain failures across shared-prefix SSE error frames.
 
 - fix(app): validate deep ticket dependency graphs without recursion.
