@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: wait for IME composition in the custom terminal command (#8754)
+
 - app: keep Orchestrator list edits made during a host test (#8753)
 
 - app: let an IME composition keep Escape inside a dialog (#8752)
