@@ -71,7 +71,7 @@ const Work = struct {
         defer host.free();
         var t: Transport = .{ .work = w, .stream = stream, .send = send, .received = received, .echoed = echoed, .host = host };
         var point: ?core.Receipt = null;
-        if (w.link == null) point = try core.verify(std.heap.page_allocator, w.rank, w.world, w.route, w.limit, &t);
+        if (w.link == null and !(try policy.ringOnly())) point = try core.verify(std.heap.page_allocator, w.rank, w.world, w.route, w.limit, &t);
         t.collective = true;
         const gathered = try core.verify(std.heap.page_allocator, w.rank, w.world, w.route, w.limit, &t);
         if (point) |r| if (!std.mem.eql(u8, &r.digest, &gathered.digest)) {

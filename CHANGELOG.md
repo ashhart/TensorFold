@@ -2484,6 +2484,8 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 
 - **Standalone engine hardening:** vulkan_tf: refuse GGUF tensor counts the file cannot hold.
 
+- CUDA tensor-parallel sessions can start on a switchless ring of one-GPU nodes: `TF_CUDA_PEER_RING=1` admits the NCCL communicator on its seeded collective echoes, which travel the ring the serving collectives use, without the point-to-point echoes a ring cannot carry (#9775).
+
 ## 1.4.4
 
 - **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.

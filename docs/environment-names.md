@@ -313,6 +313,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CUDA_HOST_WFE` | release, tool, test | other |
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
 | `TF_CUDA_PEER_FORCE_HOST` | release, tool, test | other, logs |
+| `TF_CUDA_PEER_RING` | release, tool, test | other, logs |
 | `TF_CUDA_PEER_TIMEOUT_MS` | release, tool, test | other, logs |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
