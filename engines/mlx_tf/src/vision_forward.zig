@@ -91,11 +91,8 @@ pub const Methods = struct {
             try self.computeQwenPosEmbed(pb.slice(u16, n_patches * vh), grid_h, grid_w);
 
             const half_d = hd / 2;
-            const cb = try self.ctx.allocBuffer(n_patches * half_d * 4);
-            const sb = try self.ctx.allocBuffer(n_patches * half_d * 4);
-            cos_buf = cb;
-            sin_buf = sb;
-            try self.computeQwenRopeTables(cb.slice(f32, n_patches * half_d), sb.slice(f32, n_patches * half_d), grid_h, grid_w);
+            try allocRopePair(self.ctx, n_patches * half_d * 4, &cos_buf, &sin_buf);
+            try self.computeQwenRopeTables(cos_buf.?.slice(f32, n_patches * half_d), sin_buf.?.slice(f32, n_patches * half_d), grid_h, grid_w);
 
             const merged_dim = vh * c.spatial_merge_size * c.spatial_merge_size;
             merge_buf = try self.ctx.allocBuffer(out_tokens * merged_dim * 2);
@@ -276,3 +273,50 @@ pub const Methods = struct {
         enc.dispatchGroups(.{ .width = (n + 3) / 4, .height = (rows + 3) / 4, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
     }
 };
+
+fn allocRopePair(ctx: anytype, bytes: usize, cos_buf: *?Buffer, sin_buf: *?Buffer) !void {
+    cos_buf.* = try ctx.allocBuffer(bytes);
+    sin_buf.* = try ctx.allocBuffer(bytes);
+}
+
+test "vision RoPE pair cleanup sees every successful acquisition" {
+    const t = std.testing;
+    const Fake = struct {
+        bytes: [2][16]u8 = @splat(@splat(0)),
+        active: [2]bool = @splat(false),
+        attempt: usize = 0,
+        freed: usize = 0,
+        fail_at: usize,
+        pub fn allocBuffer(ctx: *@This(), len: usize) !Buffer {
+            ctx.attempt += 1;
+            if (ctx.attempt == ctx.fail_at) return error.BufferAllocFailed;
+            const i = ctx.attempt - 1;
+            ctx.active[i] = true;
+            return .{ .id = @ptrCast(&ctx.bytes[i]), .gpu_addr = i, .ptr = &ctx.bytes[i], .len = len };
+        }
+        pub fn freeBuffer(ctx: *@This(), b: Buffer) void {
+            std.debug.assert(ctx.active[b.gpu_addr]);
+            ctx.active[b.gpu_addr] = false;
+            ctx.freed += 1;
+        }
+    };
+    for ([_]usize{ 1, 2, 3 }) |fail_at| {
+        var ctx: Fake = .{ .fail_at = fail_at };
+        {
+            var cos_buf: ?Buffer = null;
+            var sin_buf: ?Buffer = null;
+            defer {
+                if (cos_buf) |b| ctx.freeBuffer(b);
+                if (sin_buf) |b| ctx.freeBuffer(b);
+            }
+            const result = allocRopePair(&ctx, 16, &cos_buf, &sin_buf);
+            if (fail_at <= 2) try t.expectError(error.BufferAllocFailed, result) else try result;
+            if (fail_at > 2) {
+                try t.expectEqual(@as(usize, 16), cos_buf.?.len);
+                try t.expectEqual(@as(usize, 16), sin_buf.?.len);
+            }
+        }
+        try t.expect(!ctx.active[0] and !ctx.active[1]);
+        try t.expectEqual(@min(fail_at - 1, 2), ctx.freed);
+    }
+}
