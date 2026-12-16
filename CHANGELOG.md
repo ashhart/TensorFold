@@ -14,14 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix: reject out-of-range settings before float conversion (#9716).
 
-- fix: bound conversation metadata depth before serialization (#9719).
-
-- fix: preserve string types in OMP YAML recipes (#9717).
-
-- fix: reject out-of-range settings before float conversion (#9716).
-
-- fix: preserve IPv6 scope when detecting local engines (#9718).
-
 - fix: remove only matching outer quotes from service variables (#9725).
 
 - tools/release/check_archive: guard empty archives, duplicate paths, size budgets, and truncation (#9723).
