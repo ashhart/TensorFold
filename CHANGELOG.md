@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- host-digest: list dead-lettered jobs under Needs attention.
+
 - tools: guard bench_timing against overflow and malformed run shapes.
 
 - fix(vulkan_tf): skip dotfile packs when listing TFQ shards.
