@@ -293,6 +293,9 @@ export async function* streamPiCli(params: PiCliParams): AsyncGenerator<PiCliChu
   }
   params.signal?.addEventListener('abort', abort, { once: true })
 
+  // Decode the pipes as UTF-8 streams, so a character split across two chunks is not read as U+FFFD.
+  proc.stdout.setEncoding('utf8')
+  proc.stderr.setEncoding('utf8')
   let stderr = ''
   proc.stderr.on('data', (d) => {
     stderr = (stderr + String(d)).slice(-4000)
