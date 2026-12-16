@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: fail a recipe check, not the whole test, on an answer of
+
 
 
 - web: answer 502 when a fleet peer's living answer is not an
