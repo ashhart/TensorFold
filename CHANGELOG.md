@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cli: wire run, setup, doctor, estimate, and cluster join wizard into live subcommand dispatch (#9935)
+
 - deepseek_v41: enable zero-contention idle warm_turns with O(1) deferred yield unwind (#9919)
 
 - hip: probe mapped host memory visibility before admitting kv=host (#9918; refs #7974)
