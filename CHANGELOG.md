@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
+
 - Fixed desktop cluster plan peer proof validation to enforce strict verification.
 
 
