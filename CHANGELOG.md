@@ -26,6 +26,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): refuse roofline flags the warmup and decode timing cannot hold (#8911)
 
+- web: refuse a Hive genome whose parts are not objects (#8905)
+
+
+
+- app: pair replacement diff blocks by line position (#8913)
 
 
 
