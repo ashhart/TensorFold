@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/lfm3/serve_check: handle compact SSE DONE and null stream fields.
+
 - tools/compare_cache_pool: enforce strict types and non-finite receipt checks.
 
 - tools/bench_xpu_context: guard non-finite metrics, bool counts, and short runs.
