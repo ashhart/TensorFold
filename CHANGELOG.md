@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed 16-bit RGB PNG tRNS transparency matching in the Vulkan engine.
+
 - Fixed BMP RGB565 bitfield mask handling in the Vulkan engine image loader.
 
 - Fixed half-way tie rounding consistency in Vulkan engine image resizing.
