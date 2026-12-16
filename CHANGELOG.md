@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: harden benchmark store startup and legacy recovery (#9885)
+
 - web: harden access code and token input validation (#9883)
 
 - cli: add leaf live telemetry HUD module for tensorfold top
