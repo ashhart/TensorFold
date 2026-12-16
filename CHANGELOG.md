@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- provider-credential-privacy: hold back a split lower-case escape.
+
 - vulkan_tf: cache the EOS that ends a run as its next token, not token 0.
 
 - vulkan_tf: decode percent escapes and localhost in file:// image URIs.
