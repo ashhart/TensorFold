@@ -174,7 +174,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     qsa_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 QSA native contract", "Qwen4 QSA scores", "Qwen4 QSA selection" } })).step);
     const rowpar = b.step("test-qwen4-rowpar-qkn-host", "TF_Q4_ROWPAR_QKN staged prep from its MSL against the prep, its blits and one-row decode");
     rowpar.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 rowpar QK-norm:"} })).step);
-    const nax_q8 = b.step("test-qwen4-nax-q8-host", "Opt-in NAX u8 HC pair and fused o_proj: lossless packing, MSL bindings and load cleanup");
+    const nax_q8 = b.step("test-qwen4-nax-q8-host", "Opt-in NAX u8 HC pair, dense, and MR TFQ MoE: packing, bindings, limits and contracts");
     nax_q8.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 NAX q8:"} })).step);
     parent.dependOn(nax_q8);
     const backward = b.step("test-qwen4-qsa-backward-host", "Fixed-selection QSA adjoints against independent binary64 finite differences");
@@ -218,6 +218,13 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     nax_r1_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = nax_r1 })).step);
     parent.dependOn(nax_r1_step);
     const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
+    const contract_shim = b.addWriteFiles().add("qwen4_contract_shim.zig", "const c = @import(\"owner\").contract;\npub const gates = c.gates;\npub const spec = c.spec;\npub const rows = c.rows;\n");
+    const contract_mod = b.createModule(.{ .root_source_file = contract_shim, .target = b.graph.host, .optimize = .Debug, .imports = &.{.{ .name = "owner", .module = core }} });
+    const nax_contract_mod = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_qwen4_nax_compile.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = actual_metal }, .{ .name = "contract", .module = contract_mod }, .{ .name = "qwen4", .module = m } } });
+    const nax_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = nax_contract_mod }));
+    const nax_contract_step = b.step("compile-qwen4-nax-contract-host", "Compile and host-test Qwen4 Metal 4 NAX dense and MR TFQ MoE contract suites");
+    nax_contract_step.dependOn(&nax_contract_run.step);
+    nax_q8.dependOn(nax_contract_step);
     const trace_source = std.mem.replaceOwned(u8, b.allocator, @embedFile("../residency_recording_metal.zig"), "@import(\"src/metal/metal.zig\")", "@import(\"metal\")") catch @panic("out of memory");
     const trace = b.createModule(.{ .root_source_file = b.addWriteFiles().add("tfp6_recording.zig", trace_source), .target = b.graph.host, .imports = &.{.{ .name = "metal", .module = actual_metal }} });
     tfp6_schedule.addImport("recording", trace);
