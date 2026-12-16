@@ -22,29 +22,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - app: a refused update check no longer stays on "Checking" (#8791)
 
-- app: report only the newest CLI detection result (#8801)
-
-
-
-
-
-- fix(mlx_tf): validate rope_scaling numerics and clamp EOS slice bounds (#8792)
-
-- app: a refused update check no longer stays on "Checking" (#8791)
-
 - fix(mlx_tf): refuse GDN head geometry the 128-wide kernels cannot index (#8804)
 
 - app: wait for IME composition in the room prompt (#8803)
-
-- app: wait for IME composition in the automation builder (#8800)
-
-- fix(vulkan_tf): guard WeightArena slab, external view, and cache byte overflows (#8796)
-
-- fix(vulkan_tf): keep TFQ row-block metadata outputs atomic on error (#8795)
-
-- fix(vulkan_tf): bound device heap scan and handle short OOM response buffers (#8794)
-
-- fix(vulkan_tf): preserve NaN payloads in image BF16 conversion (#8793)
 
 - **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
 
