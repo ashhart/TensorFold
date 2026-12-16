@@ -216,14 +216,15 @@ export function stampWebhookApproval(endpoint: WebhookEndpoint, now: number): We
   return { ...endpoint, approvedAt: now, updatedAt: now }
 }
 
-export type WebhookApprovalSnapshot = Pick<WebhookEndpoint, 'id' | 'direction' | 'url' | 'approvalRequired' | 'updatedAt'>
+// updatedAt is left out: recorded outbound deliveries bump it while the destination stays the same.
+export type WebhookApprovalSnapshot = Pick<WebhookEndpoint, 'id' | 'direction' | 'url' | 'approvalRequired'>
 
 export function captureWebhookApproval(endpoint: WebhookEndpoint): WebhookApprovalSnapshot {
-  return { id: endpoint.id, direction: endpoint.direction, url: endpoint.url, approvalRequired: endpoint.approvalRequired, updatedAt: endpoint.updatedAt }
+  return { id: endpoint.id, direction: endpoint.direction, url: endpoint.url, approvalRequired: endpoint.approvalRequired }
 }
 
 export function assertWebhookApprovalCurrent(endpoint: WebhookEndpoint, expected: WebhookApprovalSnapshot): void {
-  if (endpoint.id !== expected.id || endpoint.direction !== expected.direction || endpoint.url !== expected.url || endpoint.approvalRequired !== expected.approvalRequired || endpoint.updatedAt !== expected.updatedAt) {
+  if (endpoint.id !== expected.id || endpoint.direction !== expected.direction || endpoint.url !== expected.url || endpoint.approvalRequired !== expected.approvalRequired) {
     throw new Error('Webhook destination changed while approval was being checked. Review and approve it again.')
   }
 }
