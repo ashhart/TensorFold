@@ -22,16 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Include experiment tests in the generated test command.
 
-- cursor-agent-cli: fail a run whose CLI was killed by a signal.
-
-
-
-
-
-- Normalize whitespace before checking negated recall answers.
-
-- Include experiment tests in the generated test command.
-
 - fix(vulkan_tf): refuse Qwen vision head dims the 2D RoPE tables leave partly unset.
 
 - fix(vulkan_tf): refuse GGUF norms whose length is not hidden_size.
@@ -41,16 +31,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - fix(mlx_tf): refuse a Nemotron-H final norm the BF16 norm kernel would misread.
 
 - fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
-
-- fix(tools): retain failures across shared-prefix SSE error frames.
-
-- fix(app): validate deep ticket dependency graphs without recursion.
-
-- fix(app): retain Hub failure categories through serialized error wrappers.
-
-- fix(app): preserve automatic context limits on partial settings saves.
-
-- Reject conflicting positive and near-miss lesson probes.
 
 - web: say so when a quality run graded nothing.
 
