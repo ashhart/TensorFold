@@ -17,6 +17,11 @@ export interface EngineView {
 let view: EngineView = { snapshot: null, error: null }
 const subscribers = new Set<() => void>()
 let started = false
+// Refresh ordering: each pushed snapshot field counts its accepted events; only the latest refresh may publish.
+const PUSHED_FIELDS = ['status', 'performance', 'installed', 'pulls'] as const
+type PushedField = (typeof PUSHED_FIELDS)[number]
+const pushRevisions: Record<PushedField, number> = { status: 0, performance: 0, installed: 0, pulls: 0 }
+let latestRefresh = 0
 
 function publish(next: Partial<EngineView>): void {
   view = { ...view, ...next }
@@ -34,23 +39,47 @@ function mirrorInstalled(installed: EngineInstalledModel[]): void {
 function apply(event: EngineEvent): void {
   const snapshot = view.snapshot
   if (!snapshot) return
-  if (event.kind === 'status') publish({ snapshot: { ...snapshot, status: event.status } })
-  else if (event.kind === 'performance') publish({ snapshot: { ...snapshot, performance: event.performance } })
-  else if (event.kind === 'installed') {
+  if (event.kind === 'status') {
+    pushRevisions.status++
+    publish({ snapshot: { ...snapshot, status: event.status } })
+  } else if (event.kind === 'performance') {
+    pushRevisions.performance++
+    publish({ snapshot: { ...snapshot, performance: event.performance } })
+  } else if (event.kind === 'installed') {
+    pushRevisions.installed++
     publish({ snapshot: { ...snapshot, installed: event.installed } })
     mirrorInstalled(event.installed)
   } else if (event.kind === 'pull') {
+    pushRevisions.pulls++
     const pulls = snapshot.pulls.filter((p) => p.repo !== event.pull.repo)
     publish({ snapshot: { ...snapshot, pulls: [event.pull, ...pulls] } })
   }
 }
 
+// A field pushed while a refresh was in flight is newer than that refresh's result, so the mirror keeps it.
+function keepNewerPushes(result: EngineSnapshot, current: EngineSnapshot, pushed: (field: PushedField) => boolean): EngineSnapshot {
+  return {
+    ...result,
+    ...(pushed('status') ? { status: current.status } : {}),
+    ...(pushed('performance') ? { performance: current.performance } : {}),
+    ...(pushed('installed') ? { installed: current.installed } : {}),
+    ...(pushed('pulls') ? { pulls: current.pulls } : {}),
+  }
+}
+
 export async function refreshEngine(hard = false): Promise<void> {
+  const request = ++latestRefresh
+  const seen = { ...pushRevisions }
+  const pushed = (field: PushedField) => pushRevisions[field] !== seen[field]
+  // Once hydrated, a refresh superseded by a newer one never publishes its older result or error.
+  const superseded = () => view.snapshot !== null && request !== latestRefresh
   try {
-    const snapshot = hard ? await api.engineRefresh() : await api.engineSnapshot()
-    publish({ snapshot, error: null })
-    mirrorInstalled(snapshot.installed)
+    const result = hard ? await api.engineRefresh() : await api.engineSnapshot()
+    if (superseded()) return
+    publish({ snapshot: view.snapshot ? keepNewerPushes(result, view.snapshot, pushed) : result, error: null })
+    if (!pushed('installed')) mirrorInstalled(result.installed)
   } catch (e) {
+    if (superseded() || (view.snapshot && PUSHED_FIELDS.some(pushed))) return
     publish({ error: String((e as Error)?.message ?? e) })
   }
 }
