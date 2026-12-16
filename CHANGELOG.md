@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: JSON-escape the model name in /health and /v1/models
+
 - tool-disclosure: let tool_search match queries in any script
 
 - tools/ci_scope: count a moved file under its old path too
