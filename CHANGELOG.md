@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: validate dense TFQ per-rowblock metas before sizing their tables (#9077)
+
 - app: keep paired-session spine and terminal-restore failures quiet (#9081)
 
 - app: offer the conversation-too-large recovery for llama.cpp and Gemini (#9080)
