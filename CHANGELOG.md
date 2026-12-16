@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: a rate-limited pairing says to wait, not to check the code.
+
 - App: read the OpenAI o-series from the model id, not the provider id.
 
 - App: hide embeddinggemma and numbered embed models from chat models.
