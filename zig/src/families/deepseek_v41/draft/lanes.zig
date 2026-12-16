@@ -81,6 +81,7 @@ pub const Lanes = struct {
     by_slot: []?*St,
     retired: [16]bool = @splat(false),
     release_requested: [16]bool = @splat(false),
+    warm_stats: @import("warm_turns.zig").Accounting = .{},
     pub const init = @import("lane_owner.zig").init;
     pub const deinit = @import("lane_owner.zig").deinit;
     pub fn drop(x: *Lanes, st: *St) void {
@@ -167,6 +168,7 @@ pub const Lanes = struct {
     fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
         if (x.streams.get(s) != null) return error.StreamLive;
+        if (@import("warm_turns.zig").isWarmPass(s)) return @import("warm_turns.zig").prefill(x, s, &x.warm_stats);
         @import("lane_retire.zig").recover(x);
         const slot = x.free.pop() orelse return error.NoSlot;
         const st = x.gpa.create(St) catch |e| {
