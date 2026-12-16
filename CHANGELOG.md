@@ -12,10 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools/eval_hx_entu: guard HTTP URLs, JSON depth, error redaction, and atomic output writes (#9759).
 
-- tools/clef_serving: guard URLs, JSON depth, worker errors, judge bounds, and report writes (#9758).
-
-- tools/bench_qwen4_tfq_ultra: guard fixture JSON depth, URLs, typed checks, and atomic writes (#9757).
-
 - web: encode upstream relay failures as valid JSON (#9756).
 
 - web: reject malformed served context windows without breaking discovery (#9755).
