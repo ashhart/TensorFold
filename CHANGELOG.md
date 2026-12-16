@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
+
 - Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
 
 
