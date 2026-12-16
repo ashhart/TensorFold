@@ -177,6 +177,8 @@ pub const Kv = struct {
     lens: ?cuda.DeviceBuffer = null,
     /// TF_DSV41_KV_SPLIT_DEDUP's map and scratch (kv/split.zig Dedup)
     dedup: ?cuda.DeviceBuffer = null,
+    /// Every rank's selections for packed exchanges (kv/split.zig Agree)
+    agree: ?cuda.DeviceBuffer = null,
     /// TF_DSV41_KV_SPLIT_HISTORY: a union that fits the cap sends the slot's owned rows (kv/split.zig HistArgs)
     hist: bool = false,
     stats: Stats = .{},
@@ -211,6 +213,7 @@ pub const Kv = struct {
             // the compact mode's transport agreement happens here, once, outside any graph
             k.x = try kv.split.Exchange.init(comm, k.ops.kernels(), try kv.split.compactMode());
             if ((try kv.split.dedupOn())) try k.initDedup(d, cfg.index_topk);
+            if (k.x.compact != .off) try k.initAgree(d, cfg.index_topk);
             if ((try kv.split.historyOn())) {
                 if (runner.kernels.ops.kv_hist == null) {
                     std.log.err("[tensorfold] TF_DSV41_KV_SPLIT_HISTORY=1: the kvsplit fatbin has no history kernels (rebuild it)", .{});
@@ -220,6 +223,15 @@ pub const Kv = struct {
             }
         }
         return k;
+    }
+
+    /// Every rank's selection of a row window (64 rows, the row graphs' cap; a larger window exchanges dense).
+    fn initAgree(k: *Kv, d: *const cuda.Driver, topk: u32) !void {
+        const entries = 64 * @as(u64, topk);
+        const buf = try cuda.DeviceBuffer.alloc(d, @intCast(4 * entries * k.world));
+        k.agree = buf;
+        k.x.agree = .{ .buf = buf.ptr, .entries = entries };
+        if (k.rank == 0) std.log.info("[tensorfold] split KV agree: rank 0's selection packed ({d} KiB)", .{buf.len >> 10});
     }
 
     /// The dedup scratch: a key map over every slot's rows (ratio 1), INT_MAX; entries for 64 rows (wider: no dedup).
@@ -262,6 +274,7 @@ pub const Kv = struct {
         if (k.phys) |*b| b.free();
         if (k.lens) |*b| b.free();
         if (k.dedup) |*b| b.free();
+        if (k.agree) |*b| b.free();
         if (k.pin_sel) |*b| b.free();
         if (k.pin_up) |*b| b.free();
         k.dev.deinit();
