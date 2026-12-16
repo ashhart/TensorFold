@@ -39,16 +39,23 @@ pub fn decodePnm(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
 
     const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidPnm;
     const npix: usize = rgb_len / 3;
-    const rgb = try a.alloc(u8, rgb_len);
-    errdefer a.free(rgb);
-
-    if (kind == '5' or kind == '6') {
+    const binary = (kind == '5' or kind == '6');
+    const two_byte = (maxval > 255);
+    if (binary) {
         if (pos >= bytes.len) return error.InvalidPnm;
         pos += 1;
-        const two_byte = (maxval > 255);
         const chans: usize = if (kind == '5') 1 else 3;
         const need = std.math.mul(usize, npix, chans * (if (two_byte) @as(usize, 2) else 1)) catch return error.InvalidPnm;
         if (need > bytes.len - pos) return error.InvalidPnm;
+    } else {
+        // An ASCII sample needs a separator and a digit, so a shorter payload refuses before the allocation.
+        const samples = npix * @as(usize, if (kind == '2') 1 else 3);
+        if (samples > (bytes.len - pos) / 2) return error.InvalidPnm;
+    }
+    const rgb = try a.alloc(u8, rgb_len);
+    errdefer a.free(rgb);
+
+    if (binary) {
         const data = bytes[pos..];
         if (kind == '6' and !two_byte and maxval == 255) {
             @memcpy(rgb, data[0..rgb_len]);
@@ -254,10 +261,11 @@ pub fn decodeTga(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     const rgb_len = owner.rgbBytes(w, h) orelse return error.InvalidTga;
     const npix: usize = rgb_len / 3;
     const is_rle = (img_type >= 9);
-    if (!is_rle) {
-        const raw_need = std.math.mul(usize, npix, pix_bytes) catch return error.InvalidTga;
-        if (raw_need > bytes.len - data_start) return error.InvalidTga;
-    }
+    const raw_need = if (is_rle)
+        (npix + 127) / 128 * (1 + pix_bytes)
+    else
+        std.math.mul(usize, npix, pix_bytes) catch return error.InvalidTga;
+    if (raw_need > bytes.len - data_start) return error.InvalidTga;
     const raw_rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(raw_rgb);
 
@@ -403,4 +411,31 @@ test "image_formats: BMP RGB565 masks determine channel widths" {
     const plain = try decodeBmp(std.testing.allocator, &bmp);
     defer plain.deinit(std.testing.allocator);
     try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, plain.pixels);
+}
+
+test "PNM and RLE TGA payloads too short for their header refuse before allocating the image" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    const fa = failing.allocator();
+    const short_pnm = [_][]const u8{
+        "P6 8192 8192 255\n", "P5 8192 8192 65535\nx", "P2 8192 8192 255\n1 2 3", "P3 2 1 255\n1 2 3 4 5 ",
+    };
+    for (short_pnm) |pnm| try std.testing.expectError(error.InvalidPnm, decodePnm(fa, pnm));
+    var rle = [_]u8{ 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x20, 0, 0x20, 24, 0x20, 0xFF, 1, 2, 3 };
+    try std.testing.expectError(error.InvalidTga, decodeTga(fa, &rle));
+    try std.testing.expectEqual(@as(usize, 0), failing.alloc_index);
+
+    const a = std.testing.allocator;
+    const gray = try decodePnm(a, "P2 2 1 255\n0 255");
+    defer gray.deinit(a);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255, 255, 255 }, gray.pixels);
+    const rgb = try decodePnm(a, "P3 1 1 255\n1 2 3");
+    defer rgb.deinit(a);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, rgb.pixels);
+    std.mem.writeInt(u16, rle[12..14], 2, .little);
+    std.mem.writeInt(u16, rle[14..16], 1, .little);
+    rle[18] = 0x81;
+    const run = try decodeTga(a, &rle);
+    defer run.deinit(a);
+    try std.testing.expectEqualSlices(u8, &.{ 3, 2, 1, 3, 2, 1 }, run.pixels);
+    try std.testing.expectError(error.InvalidTga, decodeTga(a, rle[0..21]));
 }
