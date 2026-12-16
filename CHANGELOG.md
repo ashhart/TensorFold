@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM Metal explicit F32 activations (carries #7946):** Adds explicit F32 activation plumbing cleanly on current main while keeping default execution byte-identical.
+
 - Validated persisted desktop sidebar collapsed-project preferences before creating Set.
 
 
