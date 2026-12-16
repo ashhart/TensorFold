@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): require vision biases to hold the length the encoder reads (#8772)
+
 - fix(mlx_tf): check Nemotron-H embed and small tensors before loading (#8771)
 
 - fix(mlx_tf): check routed expert sources against their slots (#8770)
