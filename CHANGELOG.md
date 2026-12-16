@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- rooms: link RE: #<id> replies for every verb (#9169)
+
 - projects: refuse a disabled provider account as a project route (#9175)
 
 
