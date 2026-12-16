@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- artifacts: do not end a capped text prefix in a split character (#9197)
+
 - app: clear the strength error when the live value is re-entered (#9196)
 
 - artifacts: size inline content in UTF-8 bytes (#9195)
