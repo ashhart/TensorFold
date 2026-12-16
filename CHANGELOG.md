@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
+
 
 
 - tools/bench_profile_guards: fail closed when compare_rows has empty stable list (#9091)
