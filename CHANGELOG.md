@@ -32,16 +32,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - attachments: do not cut an emoji in half in attachment names.
 
-- server/media_job_routes: answer /v1/images/jobs/cancel instead of crashing.
-
-
-
-
-
-- tools: harden qwen27 pair_accept reply, health, and cold-cache checks.
-
-- tools/comfyui_runtime: clean up partial downloads and guard network errors.
-
 - electron: decode Gemini CLI output as one UTF-8 stream.
 
 - electron: show calendar event times in outbound approval previews.
@@ -51,16 +41,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - rooms: keep room memory cuts within their caps and off emoji halves.
 
 - engine: name a proxy set without a scheme correctly in pull errors.
-
-- Validate token digests before qualifying receipt equality.
-
-- Require valid token evidence before claiming Recall parity.
-
-- Require first-turn token evidence for resumed exactness receipts.
-
-- Parse quoted GPU process names as CSV.
-
-- tools: harden runtime_release archive extraction and package verification.
 
 - electron: keep a stalled mission waiting while approvals are pending.
 
