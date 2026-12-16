@@ -51,7 +51,7 @@ def required_zig_version(root):
 def find_zig(requested=None):
     """Locate zig executable without inspecting personal home directories unless explicitly passed."""
     if requested:
-        return requested if Path(requested).is_file() else shutil.which(requested)
+        return str(Path(requested).resolve()) if Path(requested).is_file() else shutil.which(requested)
     return shutil.which("zig")
 
 
