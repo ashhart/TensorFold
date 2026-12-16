@@ -64,6 +64,8 @@ pub fn steps(b: *std.Build) void {
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_unit })).step);
     const k4_lanes = @import("dsv41_cuda.zig").module(b, b.graph.host, "draft_host_test.zig", false);
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_lanes, .filters = &.{"HeadK4 lanes:"} })).step);
+    const warm_turns_mod = @import("dsv41_cuda.zig").module(b, b.graph.host, "warm_turns_test.zig", false);
+    b.step("test-dsv41-warm-turns-host", "DeepSeek-V4.1 idle-only warm_turns gating, zero post-yield GPU work, savePrompt reuse and accounting").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = warm_turns_mod })).step);
 }
 
 fn server(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
