@@ -223,6 +223,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 configureDflash(&h.dflash.?.drafter, facts, shared_two);
                 if (comptime @hasField(D, "coupled_verify")) h.dflash.?.drafter.coupled_verify = h.d.coupled_verify;
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
+                h.wrap.aggregate_prefill = h.adapter.aggregate_prefill;
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
                 if (shared_two) {
@@ -245,6 +246,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 };
                 h.mtp.?.lone_only = mtpLoneOnly(o.mtp_drafts, E.Gpu.kind);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
+                h.wrap.aggregate_prefill = h.adapter.aggregate_prefill;
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
                 backend = h.wrap.backend();

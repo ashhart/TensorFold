@@ -46,6 +46,8 @@ pub const Drafted = struct {
     /// The target reads held drafts from the drafter itself (Window.held), so windows without fillers pass as they are.
     held_on_target: bool = false,
     first_rows: bool = false,
+    aggregate_prefill: bool = false,
+    aggregate_table: be.Backend.VTable = undefined,
 
     /// The wrapper, with the target told the drafter's taps before any forward.
     pub fn init(gpa: Allocator, target: be.Backend, drafter: dr.Drafter) !Drafted {
@@ -68,7 +70,14 @@ pub const Drafted = struct {
     const legacy_vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .held = held, .probabilities = probabilities, .tree = tree, .release = release };
     pub fn backend(x: *Drafted) be.Backend {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
-        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null) };
+        var vt = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null);
+        if (x.aggregate_prefill and x.target.vtable.prefill_many != null and !x.drafter.facts().one_stream) {
+            x.aggregate_table = vt.*;
+            x.aggregate_table.prefill_many = prefillMany;
+            x.aggregate_table.many_rows = x.target.vtable.many_rows;
+            vt = &x.aggregate_table;
+        }
+        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vt };
     }
 
     /// One target shape's vtable; first_masked only where the target has one (null stays null: no false grammar offer).
@@ -207,6 +216,25 @@ pub const Drafted = struct {
         const from: usize = passFrom(s);
         if (ids.len < from + 2 or !drafting(s) or x.restored(s)) return;
         try x.absorbPrompt(s, from, ids.len - 1);
+    }
+
+    fn prefillMany(ptr: *anyopaque, streams: []const *Stream) anyerror!bool {
+        const x = self(ptr);
+        if (x.drafter.facts().one_stream) return false;
+        for (streams) |s| if (x.lanes.contains(s) or x.others.contains(s)) return false;
+        if (!try x.target.vtable.prefill_many.?(x.target.ptr, streams)) return false;
+        errdefer for (streams) |s| {
+            x.dropStream(s);
+            s.cached = 0;
+            s.fill_at.store(0, .release);
+        };
+        for (streams) |s| if (s.drafts) {
+            try x.lanes.ensureUnusedCapacity(x.gpa, 1);
+            try x.drafter.open(s);
+            x.lanes.putAssumeCapacity(s, .{});
+            if (drafting(s) and !x.restored(s)) try x.absorbPrompt(s, passFrom(s), s.prompt_len);
+        };
+        return true;
     }
 
     /// Prompt rows [from, to) but the last, cut to those the drafter's reach reads: before the first token is out.
