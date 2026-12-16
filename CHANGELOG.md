@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(web): preserve empty unrelated question selections
+
 - deepseek_v41: opt-in HeadK4, a calibrated 4-bit DSpark Markov head (host contract) (Refs #7504) (#9100)
 
 - tool-disclosure: let tool_search match queries in any script
