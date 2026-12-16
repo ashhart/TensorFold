@@ -18,20 +18,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fixed desktop pinned-message jump to expand and scroll unmounted transcript pages.
 
-- Fixed MLX engine residual add-and-norm selection for biased short convolution layers.
-
-
-
-- Fixed desktop file explorer to clear stale folder rows when switching folders fails.
-
-- Fixed desktop pinned-message jump to expand and scroll unmounted transcript pages.
-
-- Fixed MLX engine speculative draft backoff clamp and saturating subtraction.
-
-- Fixed Vulkan engine pack cache writer to serialize structs without unaligned casts.
-
-- Fixed Vulkan engine SPIR-V validator to require two-word OpLabel instructions.
-
 - Fixed desktop replay panel to discard stale async bundle imports across close/reopen.
 
 - Fixed desktop phone status race where completed replies overwrote final idle snapshots.
