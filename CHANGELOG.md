@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: report a failed Slack export read in Settings.
+
 - web: match approved facts whose verb ends in -es or -ies.
 
 - app: turn Telegram remote access off without saving draft edits.
