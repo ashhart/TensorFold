@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cli: add tensorfold doctor diagnostic engine
+
 - cli: add model reference resolver and high-level tensorfold run command
 
 - cli: add actionable smart refusal hints
