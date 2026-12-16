@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 Metal shared NAX funnel planner:** Add shared NAX window planner and checked host oracle with overflow-safe sizing.
+
 - Fixed 16-bit RGB PNG tRNS transparency matching in the Vulkan engine.
 
 - Fixed BMP RGB565 bitfield mask handling in the Vulkan engine image loader.
