@@ -51,8 +51,8 @@ const entries = [_]Entry{
     .{ .name = "residual.cast", .symbol = "_ZN4clef8residual4castEPKfP13__nv_bfloat16", .threads = 256, .regs = 10 },
     .{ .name = "residual.inject_bf16", .symbol = "_ZN4clef8residual6injectI13__nv_bfloat16EEvPfPKT_PKS2_b", .threads = 256, .regs = 14 },
     .{ .name = "residual.inject_f32", .symbol = "_ZN4clef8residual6injectIfEEvPfPKT_PK13__nv_bfloat16b", .threads = 256, .regs = 16 },
-    .{ .name = "expert.inject_normalize_bf16", .symbol = "_ZN4clef13expert_detail16inject_normalizeI13__nv_bfloat16EEvPfPKT_PKS2_bS8_S3_PS2_i", .threads = 256, .regs = 80 },
-    .{ .name = "expert.inject_normalize_f32", .symbol = "_ZN4clef13expert_detail16inject_normalizeIfEEvPfPKT_PK13__nv_bfloat16bS8_S2_PS6_i", .threads = 256, .regs = 80 },
+    .{ .name = "expert.inject_normalize_bf16", .symbol = "_ZN4clef13expert_detail16inject_normalizeI13__nv_bfloat16EEvPfPKT_PKS2_bS8_S3_PS2_iS8_S9_", .threads = 256, .regs = 96, .static = 1024 },
+    .{ .name = "expert.inject_normalize_f32", .symbol = "_ZN4clef13expert_detail16inject_normalizeIfEEvPfPKT_PK13__nv_bfloat16bS8_S2_PS6_iS8_S9_", .threads = 256, .regs = 96, .static = 1024 },
     .{ .name = "mx8.quantize", .symbol = "_ZN4clef3mx88quantizeEPK13__nv_bfloat16PhS4_iibb", .threads = 256, .regs = 20 },
     .{ .name = "mx8.plan", .symbol = "_ZN4clef3mx84planILi256EEEvPKiPiP4int4S4_iS4_", .threads = 256, .regs = 34, .static = 3072 },
     .{ .name = "mx8.positions", .symbol = "_ZN4clef3mx89positionsEPKiS2_PiS3_S3_i", .threads = 256, .regs = 18 },
@@ -63,6 +63,11 @@ const entries = [_]Entry{
     .{ .name = "mx8.quantize4", .symbol = "_ZN4clef3mx89quantize4EPK13__nv_bfloat16PhS4_iib", .threads = 256, .regs = 27 },
     .{ .name = "mx8.gemm_w4", .symbol = "_ZN4clef3mx84gemmILb0ELi256ELb1EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 192 },
     .{ .name = "mx8.gemm_gated_w4", .symbol = "_ZN4clef3mx84gemmILb1ELi256ELb1EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 192 },
+    .{ .name = "mix_fast.down_bf16_32", .symbol = "_ZN4clef8mix_fast8mix_downI13__nv_bfloat16Li32EEEvPfPKT_PKS2_bS8_S8_S8_S3_PS2_S9_i", .threads = 256, .regs = 157, .static = 1024 },
+    .{ .name = "mix_fast.down_bf16_64", .symbol = "_ZN4clef8mix_fast8mix_downI13__nv_bfloat16Li64EEEvPfPKT_PKS2_bS8_S8_S8_S3_PS2_S9_i", .threads = 512, .regs = 128, .static = 1024 },
+    .{ .name = "mix_fast.down_f32_32", .symbol = "_ZN4clef8mix_fast8mix_downIfLi32EEEvPfPKT_PK13__nv_bfloat16bS8_S8_S8_S2_PS6_S9_i", .threads = 256, .regs = 159, .static = 1024 },
+    .{ .name = "mix_fast.down_f32_64", .symbol = "_ZN4clef8mix_fast8mix_downIfLi64EEEvPfPKT_PK13__nv_bfloat16bS8_S8_S8_S2_PS6_S9_i", .threads = 512, .regs = 128, .static = 1024 },
+    .{ .name = "mix_fast.up_combine", .symbol = "_ZN4clef8mix_fast14mix_up_combineI13__nv_bfloat16EEvPKS2_S4_PKfS6_S4_PT_ib", .threads = 512, .regs = 128 },
 };
 
 /// Resolve contract probes against the same mangled CUDA symbols as the limits audit.
@@ -89,6 +94,11 @@ const Wide = struct { name: []const u8, dynamic: u32, bound: u32 };
 const wide = [_]Wide{
     .{ .name = "full_attn.flash", .dynamic = 98580, .bound = 256 },
     .{ .name = "delta.fused_chunks", .dynamic = 99584, .bound = 256 },
+    .{ .name = "mix_fast.down_bf16_32", .dynamic = 71680, .bound = 256 },
+    .{ .name = "mix_fast.down_bf16_64", .dynamic = 75776, .bound = 512 },
+    .{ .name = "mix_fast.down_f32_32", .dynamic = 71680, .bound = 256 },
+    .{ .name = "mix_fast.down_f32_64", .dynamic = 75776, .bound = 512 },
+    .{ .name = "mix_fast.up_combine", .dynamic = 81920, .bound = 512 },
 };
 
 fn launchDynamic(name: []const u8) u32 {
