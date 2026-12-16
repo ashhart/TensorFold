@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rejected invalid normalization epsilon values in Vulkan engine vision config loading.
+
 - Fixed Vulkan engine pack cache writer to serialize structs without unaligned casts.
 
 - Fixed desktop file explorer to clear stale folder rows when switching folders fails.
