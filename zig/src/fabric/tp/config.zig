@@ -163,7 +163,7 @@ pub const Config = struct {
             log.warn("TF_TP_ROCE_BLOCKS={d}: expected a power of two", .{c.roce_blocks});
             return error.BadSetting;
         }
-        c.roce_cpu = try parsePin(get, "TF_TP_ROCE_CPU");
+        c.roce_cpu = try parsePin(get("TF_TP_ROCE_CPU"), "TF_TP_ROCE_CPU");
         if (get("TF_TP_ROCE_WIRE")) |w| c.roce_wire = std.meta.stringToEnum(@TypeOf(c.roce_wire), w) orelse {
             log.warn("TF_TP_ROCE_WIRE={s}: expected verbs or shm", .{w});
             return error.BadSetting;
@@ -182,7 +182,7 @@ pub const Config = struct {
                 return error.BadSetting;
             }
         }
-        c.plan_pin = try parsePin(get, "TF_TP_PLAN_PIN");
+        c.plan_pin = try parsePin(get("TF_TP_PLAN_PIN"), "TF_TP_PLAN_PIN");
         c.graph_cache_env = get("TF_GRAPH_CACHE");
         const secret_path = @import("sys").environment.path("TF_RANK_SECRET_FILE", get("TF_RANK_SECRET_FILE")) catch {
             log.warn("{s}: expected a key-file path without control characters", .{auth.env_name});
@@ -282,12 +282,20 @@ fn envGet(name: []const u8) ?[]const u8 {
     return if (v.len == 0) null else v;
 }
 
-fn parsePin(get: *const fn ([]const u8) ?[]const u8, name: []const u8) Error!?PlanPin {
-    const raw = get(name) orelse return null;
-    const v = std.mem.trim(u8, raw, " ");
+fn parsePin(raw: ?[]const u8, name: []const u8) Error!?PlanPin {
+    const s = raw orelse return null;
+    const v = std.mem.trim(u8, s, " ");
     if (std.mem.eql(u8, v, "auto")) return .auto;
     if (std.mem.eql(u8, v, "-1") or std.mem.eql(u8, v, "off")) return null;
-    return .{ .cpu = try int(u32, get, name, 0, 0, 4095) };
+    const cpu = std.fmt.parseInt(u32, v, 10) catch {
+        log.warn("{s}={s}: expected an integer", .{ name, s });
+        return error.BadSetting;
+    };
+    if (cpu > 4095) {
+        log.warn("{s}={d}: expected 0..4095", .{ name, cpu });
+        return error.BadSetting;
+    }
+    return .{ .cpu = cpu };
 }
 
 fn int(comptime T: type, get: *const fn ([]const u8) ?[]const u8, name: []const u8, default: T, lo: T, hi: T) Error!T {
