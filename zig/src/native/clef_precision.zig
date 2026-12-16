@@ -11,6 +11,10 @@ const Abi = *const fn () callconv(.c) u32;
 const Configure = *const fn (Handle, u32) callconv(.c) c_int;
 const Copies = *const fn (Handle) callconv(.c) u32;
 const Split = *const fn (Handle, c_int, c_int, *const anyopaque, ?*anyopaque) callconv(.c) c_int;
+const Share = *const fn (Handle, c_int, c_int) callconv(.c) c_int;
+
+/// The rank split a library is bound for (`--tp`, `--rank`): the fast tier's experts keep only this rank's share.
+pub const Ranks = struct { rank: u32 = 0, world: u32 = 1 };
 
 /// The opt-in fast tier's switches as the library's bits; all off keeps the exact path.
 pub fn fastBits() !u32 {
@@ -78,7 +82,7 @@ pub const Precision = struct {
         return std.fmt.parseInt(usize, digits, 10);
     }
 
-    pub fn init(path: []const u8, e: anytype) !Precision {
+    pub fn init(path: []const u8, e: anytype, ranks: Ranks) !Precision {
         if (!linux) return error.ClefBf16RequiresSparkBuild;
         if (!std.fs.path.isAbsolute(path)) return error.ExpectedAbsoluteClefPrecisionPath;
         const prefix = "model.language_model.";
@@ -101,6 +105,10 @@ pub const Precision = struct {
             const configure = lib.lookup(Configure, "clef_configure") orelse return error.IncompatibleClefPrecision;
             if (configure(ctx, fast) != 0) return error.PrecisionBindFailed;
             std.log.info("Clef-2 fast tier {x}: approximate, outside the exact receipts", .{fast});
+            if (ranks.world > 1) {
+                const share = lib.lookup(Share, "clef_share") orelse return error.IncompatibleClefPrecision;
+                if (share(ctx, @intCast(ranks.rank), @intCast(ranks.world)) != 0) return error.PrecisionBindFailed;
+            }
         }
         // A library that keeps its own copies of the routed experts lets the engine free its BF16 originals.
         const copies = if (lib.lookup(Copies, "clef_copies_experts")) |f| f(ctx) == 1 else false;
@@ -214,7 +222,7 @@ pub const Precision = struct {
 };
 
 test "Clef-2 excludes the Spark library loader on other operating systems" {
-    if (!linux) try std.testing.expectError(error.ClefBf16RequiresSparkBuild, Precision.init("libclef_cuda.so", {}));
+    if (!linux) try std.testing.expectError(error.ClefBf16RequiresSparkBuild, Precision.init("libclef_cuda.so", {}, .{}));
 }
 
 test "Clef-2 image rows match each framed pad run, their device buffer and their positions" {

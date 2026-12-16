@@ -151,7 +151,7 @@ const P = struct {
             defer a.free(bin);
             const path = try std.fs.path.join(a, &.{ bin, "libclef_cuda.so" });
             defer a.free(path);
-            precision = try Precision.init(path, e);
+            precision = try Precision.init(path, e, .{ .rank = o.rank, .world = o.tp });
             // each rank has bound its whole checkpoint before the ranks meet
             if (o.tp > 1) {
                 const mine = try @import("clef_ranks.zig").identity(a, io, dir, path);
