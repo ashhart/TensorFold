@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cluster-node: a cancelled stop that stopped the process completes (#8854)
+
 
 
 - mlx_tf: enforce u32 affine codes and checked tensor spans in weights_pack (#8841)
