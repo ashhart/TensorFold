@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(vulkan_tf): convert timestamps below the first tick without trapping (#9088)
+
 - fix(vulkan_tf): bound the memory heap and type scans by their arrays (#9087)
 
 - fix(vulkan_tf): scale Gemma 3 27B GGUF queries by hidden / heads (#9086)
