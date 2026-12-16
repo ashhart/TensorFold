@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: imessage: apply the chat allowlist to imessage:read.
+
 
 
 - tools/release/standalone: default zero ZIP Unix mode instead of chmod 000 (#9093)
