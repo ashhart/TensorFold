@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse tf-rewind --gen 0 before sizing the token buffer (#8912)
+
+- app: keep model drawers open while Escape cancels IME input (#8872)
+
 - fix(vulkan_tf): refuse a DFlash mask token id past the target vocabulary (#8885)
 
 
