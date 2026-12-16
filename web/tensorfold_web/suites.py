@@ -35,7 +35,7 @@ def validate(doc: object) -> dict:
         user = p.get("user")
         if not isinstance(user, str) or not user.strip() or len(user) > MAX_TEXT:
             raise ValueError(f"prompt {i} needs a message of 1 to {MAX_TEXT:,} characters")
-        system = p.get("system") or None
+        system = p.get("system")
         if system is not None and (not isinstance(system, str) or len(system) > MAX_TEXT):
             raise ValueError(f"prompt {i}: the system message must be text of at most {MAX_TEXT:,} characters")
         system = (system.strip() or None) if system else None    # a blank one is not sent, so it is none
