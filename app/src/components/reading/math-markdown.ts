@@ -16,8 +16,8 @@ export function remarkBoundedMath() {
         let start = 0, match: RegExpExecArray | null
         while (expressions < 80 && (match = pattern.exec(text))) {
           const expression = match[1] ?? match[2]
-          // Currency prose is left readable; single-symbol formulas still work.
-          if (!match[1] && /^\d/.test(expression) && /\s/.test(expression)) continue
+          // Currency prose is left readable; rescan from its next dollar, which may open a formula.
+          if (!match[1] && /^\d/.test(expression) && /\s/.test(expression)) { pattern.lastIndex = match.index + 1; continue }
           if (match.index > start) children.push({ type: 'text', value: text.slice(start, match.index) })
           children.push({ type: 'tfMath', value: expression, data: { hName: 'span', hProperties: { 'data-tf-math': expression, 'data-tf-display': match[1] !== undefined ? 'true' : 'false' } } })
           start = match.index + match[0].length; expressions++
