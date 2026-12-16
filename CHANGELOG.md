@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in aarch64 Linux SME2 CPU projection contract (`TF_CPU_AARCH64_SME2`, refs #7459):** Adds strict capability-admission scaffolding and conflict checks for Ling F32 CPU projections while keeping default execution and portable arithmetic bit-identical.
+
 - **Parallel TFQ layer quantization planner:** Add a bounded-memory layer queue with checked reservation math and 128-padded output sizing.
 
 - **Adaptive reasoning effort (refs #7696):** Add opt-in `reasoning_effort=auto` and two-stage thinking budget controller in core lanes.
