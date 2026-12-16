@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+
+
 - Fixed Vulkan engine BF16 vision conversion to preserve NaN values without rounding to infinity.
 
 - Fixed Vulkan engine dense TFQ store publication ordering on OOM.
