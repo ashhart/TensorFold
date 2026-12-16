@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed desktop workspace Git status parser to decode C-quoted paths.
+
 - Fixed desktop automation provider selection to resolve the default account consistently.
 
 - Fixed desktop automation completion parser to match exact verdict markers.
