@@ -102,12 +102,18 @@ pub fn resizeBilinear(a: std.mem.Allocator, src: RgbImage, dst_w: u32, dst_h: u3
     return .{ .width = dst_w, .height = dst_h, .pixels = out };
 }
 
+fn roundHalfEven(x: f64) f64 {
+    const lower = @floor(x);
+    const tail = x - lower;
+    return lower + @as(f64, if (tail > 0.5 or (tail == 0.5 and @mod(lower, 2) != 0)) 1 else 0);
+}
+
 // Qwen3.5-VL aspect-ratio-preserving smart resize to multiples of factor (patch_size * merge_size).
 pub fn smartResizeQwen(orig_h: u32, orig_w: u32, factor: u32, min_pixels: u64, max_pixels: u64) [2]u32 {
     if (factor == 0 or orig_h == 0 or orig_w == 0) return .{ 0, 0 };
     const f_f: f64 = @floatFromInt(factor);
-    var h_bar: f64 = @round(@as(f64, @floatFromInt(orig_h)) / f_f) * f_f;
-    var w_bar: f64 = @round(@as(f64, @floatFromInt(orig_w)) / f_f) * f_f;
+    var h_bar: f64 = roundHalfEven(@as(f64, @floatFromInt(orig_h)) / f_f) * f_f;
+    var w_bar: f64 = roundHalfEven(@as(f64, @floatFromInt(orig_w)) / f_f) * f_f;
     if (h_bar < f_f) h_bar = f_f;
     if (w_bar < f_f) w_bar = f_f;
 
@@ -217,4 +223,11 @@ pub fn packSiglipPatchesF32(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32
         }
     }
     return out;
+}
+
+test "image_resize: Qwen resize uses ties to even" {
+    try std.testing.expectEqual([2]u32{ 384, 384 }, smartResizeQwen(400, 400, 32, 65536, 16777216));
+    try std.testing.expectEqual([2]u32{ 704, 1280 }, smartResizeQwen(720, 1280, 32, 65536, 16777216));
+    try std.testing.expectEqual([2]u32{ 64, 1600 }, smartResizeQwen(80, 1600, 32, 65536, 16777216));
+    try std.testing.expectEqual([2]u32{ 128, 608 }, smartResizeQwen(112, 600, 32, 65536, 16777216));
 }
