@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace-backup: accept a bot chat's captured reasoning effort (#9060)
+
 - web: answer a Myelin synthesizer body it cannot read with a 400 (#9056)
 
 - web: answer extra flags an engine cannot describe with a 502 (#9055)
