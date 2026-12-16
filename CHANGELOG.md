@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: tolerate unusable health numbers
+
 - tools/lfm3/synthetic_image: guard JSON depth, uint32 encoding, pin validation, and atomic writes
 
 - tools/bench_cache_fanout: guard reply shapes, overflow-safe medians, token counts, and CLI inputs
