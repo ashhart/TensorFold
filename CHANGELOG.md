@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/looped_serial: harden serial_compare JSON depth, duplicate-key, and uint32 guards (#9739).
+
 - tools/boxq: harden ek_stream JSON depth, speculative, and row guards (#9738).
 
 Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
