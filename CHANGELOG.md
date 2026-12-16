@@ -22,21 +22,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - checkpoints: revert a turn whose file snapshot was undone (#8853)
 
-- fix(vulkan_tf): accept only decimal digits in IPv4 listen hosts (#8862)
-
-
-
-- fix(mlx_tf): refuse small-buffer tensors that overrun their budget (#8859)
-
 - tickets: judge a test run by its output, not its command text (#8857)
 
 - threads: a failover that cannot start leaves the run failed (#8856)
 
 - rooms: parking a room never revives its finished job (#8855)
-
-- fix(vulkan_tf): refuse non-float tensors in the BF16 and F32 converters (#8861)
-
-- fix(mlx_tf): refuse vision patches that do not fill their grid (#8860)
 
 - main: keep a deployment running when its stop never reached a machine (#8820)
 
