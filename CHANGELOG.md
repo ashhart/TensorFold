@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace-backup: accept a bot chat's captured reasoning effort (#9060)
+
 - tools: refuse password-only and empty credentials in living-weights URLs (#8953)
 
 - tools: keep the end of long sandbox output for the model (#8951)
