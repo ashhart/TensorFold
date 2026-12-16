@@ -117,7 +117,7 @@ pub fn moeScratchForLayers(c: owner.ModelConfig, max_rows: u32, layers: []const 
 }
 
 /// Computes GDN verify/prefill workspace offsets identically to `gdn`, refusing any `usize` overflow.
-pub fn gdnChecked(c: owner.ModelConfig, rows: u32) LayoutError!owner.GdnVerifyLayout {
+pub fn gdnChecked(c: owner.ModelConfig, rows: u32) (LayoutError || error{UnsupportedGdnGeometry})!owner.GdnVerifyLayout {
     const r: usize = @as(usize, rows);
     const key_dim = try mulChecked(c.gdn_k_heads, c.gdn_k_dim);
     const val_dim = try mulChecked(c.gdn_v_heads, c.gdn_v_dim);
@@ -138,6 +138,10 @@ pub fn gdnChecked(c: owner.ModelConfig, rows: u32) LayoutError!owner.GdnVerifyLa
     off = try addChecked(off, try align256Checked(try mul3Checked(r, qkv_dim, 2)));
     const corr = off;
     off = try addChecked(off, try align256Checked(try mul3Checked(r, val_dim, 4)));
+    // gdn_ops.metal hard-codes 128-wide K and V heads and reads value head h's key head as h / (nv / nk).
+    if (c.gdn_k_heads != 0 or c.gdn_v_heads != 0) {
+        if (c.gdn_k_dim != 128 or c.gdn_v_dim != 128 or c.gdn_k_heads == 0 or c.gdn_v_heads % c.gdn_k_heads != 0) return error.UnsupportedGdnGeometry;
+    }
     return .{
         .q_off = q,
         .k_off = k,
@@ -229,4 +233,19 @@ test "prefill layout: checked MoE and GDN layouts match baseline and refuse over
     bad_gdn_off.gdn_v_heads = 1;
     bad_gdn_off.gdn_v_dim = max_u / 8;
     try std.testing.expectError(error.LayoutOverflow, gdnChecked(bad_gdn_off, 4));
+}
+
+test "prefill layout: GDN geometry the 128-wide kernels cannot index refuses" {
+    const base = testConfig();
+    try std.testing.expectEqual(gdn(base, 128), try gdnChecked(base, 128));
+    var dense = base;
+    dense.gdn_k_heads = 0;
+    dense.gdn_v_heads = 0;
+    dense.gdn_k_dim = 64;
+    _ = try gdnChecked(dense, 128);
+    inline for (.{ .{ "gdn_k_dim", 64 }, .{ "gdn_v_dim", 256 }, .{ "gdn_k_heads", 0 }, .{ "gdn_k_heads", 3 }, .{ "gdn_k_heads", 64 } }) |bad| {
+        var cfg = base;
+        @field(cfg, bad[0]) = bad[1];
+        try std.testing.expectError(error.UnsupportedGdnGeometry, gdnChecked(cfg, 128));
+    }
 }
