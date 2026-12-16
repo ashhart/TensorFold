@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: IMAP email conversations get their source's channel prompt (#8897)
+
 - app: in-channel approval falls back to the app when the prompt send throws (#8896)
 
 - app: list only completed edits in the thread recap (#8895)
