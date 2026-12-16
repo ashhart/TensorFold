@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan: refuse DFlash drafter geometry its kernels index past.
+
 - assistant: keep focus inside the outbound review dialog.
 
 - composer: say No matches when a project search finds nothing.
