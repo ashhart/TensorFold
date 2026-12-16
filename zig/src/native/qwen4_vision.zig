@@ -7,6 +7,8 @@ const L = tf.lanes;
 const F = @import("qwen4").family;
 const vl = tf.qwen_vl;
 const Tower = tf.qwen_vl_tower.Tower;
+const Ref = tf.qwen_vl_tower.weights.Ref;
+const ClefVision = F.metal_gpu.ClefVision(M, Tower, Ref);
 
 const G = F.metal_gpu.Gpu(M);
 const E = F.engine.Engine(G);
@@ -27,6 +29,7 @@ pub const Vision = struct {
     queue: M.Queue,
     c: vl.Config,
     tower: *Tower,
+    clef: ?ClefVision = null,
     slots: []SlotBuf,
     capacity: u32,
     limits: Api.VisionOpen,
@@ -87,6 +90,7 @@ pub const Vision = struct {
         slot_count: usize,
         o: Api.VisionOpen,
         p: *F.Problem,
+        clef: bool,
     ) !*Vision {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
@@ -115,6 +119,7 @@ pub const Vision = struct {
             .queue = queue,
             .c = c,
             .tower = tower,
+            .clef = if (clef) try ClefVision.load(device, tower) else null,
             .slots = slots,
             .capacity = parsed.capacity,
             .limits = o,
@@ -133,6 +138,7 @@ pub const Vision = struct {
             sb.rows.deinit();
         }
         v.gpa.free(v.slots);
+        if (v.clef) |*k| k.deinit();
         v.tower.deinit();
         v.gpa.destroy(v);
     }
@@ -263,18 +269,13 @@ pub const Vision = struct {
             const mw = img.gw / merge;
             if (img.tokens == 0 or img.tokens != mh * mw) return error.ImageGrid;
             if (@as(usize, img.at) + img.tokens > s.prompt_len or img.at < end) return error.ImageOutOfPrompt;
-            if (@as(usize, img.at) + img.tokens > from) {
-                if (row + img.tokens > v.capacity) return error.ImageTooLarge;
-                try v.tower.image(
-                    v.queue,
-                    img.pixels,
-                    img.gh,
-                    img.gw,
-                    .{ .buf = sb.rows, .off = @as(usize, row) * width * 2 },
-                );
-                try sb.spans.append(v.gpa, .{ .at = img.at, .n = img.tokens, .row = row });
-                row += img.tokens;
-            }
+            if (row + img.tokens > v.capacity) return error.ImageTooLarge;
+            const out: Ref = .{ .buf = sb.rows, .off = @as(usize, row) * width * 2 };
+            if (v.clef) |*k| {
+                try k.image(v.tower, v.queue, img.pixels, img.gh, img.gw, out);
+            } else try v.tower.image(v.queue, img.pixels, img.gh, img.gw, out);
+            try sb.spans.append(v.gpa, .{ .at = img.at, .n = img.tokens, .row = row });
+            row += img.tokens;
             end = @as(usize, img.at) + img.tokens;
         }
         if (end == 0 or end > std.math.maxInt(i32)) return error.ImageOutOfPrompt;
