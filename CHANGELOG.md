@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: clear the checking indicator in KokoroVoiceCard when the initial availability check fails.
+
 - tools/quality_suite: guard malformed replies, HTTP disconnects, and timeout.
 
 - tools/lfm3/serve_check: handle compact SSE DONE and null stream fields.
