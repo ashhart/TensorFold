@@ -69,6 +69,7 @@ pub fn hostSteps(b: *std.Build) void {
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-profile-empty.zig", "pub const bytes = \"\";\n") });
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
+    @import("exl3_moe_host.zig").add(b, metal, sources, p.pkg);
     const prompt_calls = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "EXL3 exact prompt caller:", "EXL3 scratch caps" } }));
     prompt_calls.has_side_effects = true;
     b.step("test-dsv41-exl3-prompt-host", "Production exact-expert prompt Calls and separate dense/head scratch caps").dependOn(&prompt_calls.step);
