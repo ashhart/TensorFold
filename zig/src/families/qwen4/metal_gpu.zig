@@ -2,6 +2,7 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 const core = @import("core");
+pub const clef_sources = @import("metal_clef_sources.zig");
 pub const ClefVision = @import("metal_clef_vision.zig").Kernels;
 pub fn Gpu(comptime M: type) type {
     const B = @import("metal_storage.zig").Backend(M);
@@ -437,12 +438,41 @@ pub fn Gpu(comptime M: type) type {
                 try g.hc.?.encode(try g.encoder(), .act, .{ .rows = n, .width = gate.width }, &.{ try view(Hc.View, try gate.subRows(from, n)), try view(Hc.View, try up.subRows(from, n)), try view(Hc.View, try y.subRows(from, n)) });
             }
         }
-        const share_ops = @import("metal_gpu_share.zig");
-        pub const loadShare = share_ops.loadShare;
-        pub const projectTail = share_ops.projectTail;
-        pub const shareStart = share_ops.shareStart;
-        pub const shareMerge = share_ops.shareMerge;
-        pub const shareDrain = share_ops.shareDrain;
+        const Ane = @import("metal_gpu_ane.zig").Handoff(Self, Tensor);
+        pub const loadShare = Ane.loadShare;
+        pub const shareStart = Ane.shareStart;
+        pub const shareMerge = Ane.shareMerge;
+        pub const shareDrain = Ane.shareDrain;
+        /// A projection's stored rows [skip, n): the GPU computes what the share does not own.
+        pub fn projectTail(g: *Self, w: Model.Matrix, skip: usize, x: Tensor, y: Tensor) !void {
+            const n: usize = @intCast(w.params.n);
+            const k: usize = @intCast(w.params.k);
+            if (skip == 0 or skip >= n or x.width != k or x.kind != .bf16 or y.rows != x.rows or y.width != n - skip) return error.Qwen4ProjectionShape;
+            var p = w.params;
+            p.rows = @intCast(x.rows);
+            p.n = @intCast(n - skip);
+            const elem: usize = if (w.params.scale_kind == .f32) 4 else 2;
+            const w_row: usize = switch (w.params.format) {
+                .bf16, .f16 => k * 2,
+                .mlx4, .nvfp4 => k / 2,
+                .mlx8, .fp8 => k,
+            };
+            const s_row: usize = switch (w.params.format) {
+                .mlx4, .mlx8 => (k / @as(usize, @intCast(w.params.group))) * elem,
+                // nvfp4 weight_scale is one fp8 byte per 16 stored elements.
+                .nvfp4 => k / 16,
+                else => 0,
+            };
+            // Only the MLX quants carry biases; every other format's buffer is the dummy.
+            const b_row: usize = switch (w.params.format) {
+                .mlx4, .mlx8 => s_row,
+                else => 0,
+            };
+            try g.projection.?.encode(try g.encoder(), g.projection_body, p, try view(Projection.View, x), tail(Projection.View, w.weight, skip * w_row), tail(Projection.View, w.scales, skip * s_row), tail(Projection.View, w.biases, skip * b_row), try view(Projection.View, y));
+        }
+        fn tail(comptime V: type, b: M.Buffer, off: usize) V {
+            return .{ .buffer = b, .offset = off, .len = b.length() - off };
+        }
         fn stateView(comptime V: type, v: anytype) V {
             return .{ .buffer = v.buffer, .offset = v.offset, .len = v.len };
         }
