@@ -24,21 +24,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
 
-- fix(app): validate deep ticket dependency graphs without recursion.
-
-
-
-- Normalize whitespace before checking negated recall answers.
-
-- Include experiment tests in the generated test command.
-
 - fix(vulkan_tf): keep cached greedy continuations exact after EOS and sampled runs.
-
-- fix(app): retain Hub failure categories through serialized error wrappers.
-
-- fix(app): preserve automatic context limits on partial settings saves.
-
-- Reject conflicting positive and near-miss lesson probes.
 
 - web: say so when a quality run graded nothing.
 
