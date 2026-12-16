@@ -35,12 +35,10 @@ pub const packLinearInto = weights_pack.packLinearInto;
 pub const packQkConcat = weights_pack.packQkConcat;
 pub const TensorSpec = weights_pack.TensorSpec;
 pub const AffineSpec = weights_pack.AffineSpec;
-
 pub const ModelConfig = cfg_mod.ModelConfig;
 const LayerKind = cfg_mod.LayerKind;
 pub const Buffer = mtl.Buffer;
 pub const BufferRef = mtl.BufferRef;
-
 pub extern "c" fn dispatch_apply_f(
     iterations: usize,
     queue: ?*anyopaque,
@@ -48,28 +46,22 @@ pub extern "c" fn dispatch_apply_f(
     work: *const fn (?*anyopaque, usize) callconv(.c) void,
 ) void;
 pub extern "c" fn dispatch_get_global_queue(identifier: isize, flags: usize) ?*anyopaque;
-
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
-
 pub fn preferBf16() bool {
     // Raw BF16 weights always load as BF16: the engine adds no rounding of its own on load.
     return true;
 }
-
 pub const qk_nt: usize = 32;
 pub const qk_gs: usize = 64;
 pub const qk_codes_per_block: usize = qk_nt * qk_gs / 2; // 1024 bytes
 pub const qk_block_bytes: usize = qk_codes_per_block + qk_nt * 4; // 1152 bytes (codes + interleaved scale/bias)
-
 pub const SbDType = enum(u32) {
     bf16 = 0,
     f16 = 1,
     f32 = 2,
-
     pub fn elemBytes(self: SbDType) usize {
         return if (self == .f32) 4 else 2;
     }
-
     pub fn fromSt(dt: st.DType) SbDType {
         return switch (dt) {
             .bf16 => .bf16,
@@ -79,20 +71,16 @@ pub const SbDType = enum(u32) {
         };
     }
 };
-
 pub const QkMatrix = struct {
     ref: BufferRef,
     n: u32,
     k: u32,
-
     pub fn groups(self: QkMatrix) u32 {
         return self.k / @as(u32, qk_gs);
     }
-
     pub fn tiles(self: QkMatrix) u32 {
         return self.n / @as(u32, qk_nt);
     }
-
     pub fn byteSize(n: usize, k: usize) usize {
         std.debug.assert(n % qk_nt == 0);
         std.debug.assert(k % qk_gs == 0);
@@ -102,7 +90,6 @@ pub const QkMatrix = struct {
         return (tiles_n * g + 1) * qk_block_bytes;
     }
 };
-
 pub const AffineMatrix = struct {
     codes: BufferRef, // U32 [n, k * bits / 32]
     scales: BufferRef, // BF16/F16/F32 [n, k / gs]
@@ -113,13 +100,11 @@ pub const AffineMatrix = struct {
     gs: u16, // 32, 64, 128
     sb_dtype: SbDType = .bf16,
 };
-
 pub const Bf16Matrix = struct {
     ref: BufferRef, // BF16 [n, k]
     n: u32,
     k: u32,
 };
-
 pub const Tfq3Matrix = struct {
     words: BufferRef, // U32 packed TFQ3 stream
     scales: BufferRef, // F16 [n/128, k/128]
@@ -129,9 +114,7 @@ pub const Tfq3Matrix = struct {
     bits: u8, // 3, 4, 5
     sr_split: u32 = 0, // >0 when pair-fused [R0, C] + [R1, C]
 };
-
 pub const Tfq5Matrix = tfq5_mod.Matrix;
-
 pub const SubLinear = union(enum) {
     affine: AffineMatrix,
     bf16: Bf16Matrix,
@@ -413,6 +396,7 @@ inline fn bf16ToF32(bits: u16) f32 {
 
 pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
+    if ((u & 0x7fffffff) > 0x7f800000) return @truncate((u >> 16) | 0x0040);
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
 }
@@ -594,4 +578,19 @@ test "qk4 MoE dims gate accepts divisible and refuses odd dims" {
     try std.testing.expect(!qk4MoeDimsOk(4096, 100));
     try std.testing.expect(!qk4MoeDimsOk(32, 64));
     try std.testing.expect(!qk4MoeDimsOk(0, 0));
+}
+
+test "weights: BF16 conversion preserves NaN class and sign" {
+    for ([_]u32{ 0x7f800001, 0x7fffffff, 0xff800001, 0xffffffff }) |bits| {
+        const got = f32ToBf16(@as(f32, @bitCast(bits)));
+        try std.testing.expectEqual(@as(u16, 0x7f80), got & 0x7f80);
+        try std.testing.expect((got & 0x007f) != 0);
+        try std.testing.expectEqual(@as(u16, @intCast(bits >> 31)), got >> 15);
+    }
+    const controls = [_]struct { bits: u32, want: u16 }{
+        .{ .bits = 0x00000000, .want = 0x0000 }, .{ .bits = 0x80000000, .want = 0x8000 },
+        .{ .bits = 0x7f800000, .want = 0x7f80 }, .{ .bits = 0xff800000, .want = 0xff80 },
+        .{ .bits = 0x3f808000, .want = 0x3f80 }, .{ .bits = 0x3f818000, .want = 0x3f82 },
+    };
+    for (controls) |c| try std.testing.expectEqual(c.want, f32ToBf16(@as(f32, @bitCast(c.bits))));
 }
