@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41(metal): add opt-in Metal 4 NAX CSA2 prompt attention kernel (#9902)
 
-- hip: probe mapped host memory visibility before admitting kv=host (#9918; refs #7974)
-
-- dsv41(metal): add opt-in Metal 4 NAX CSA2 prompt attention kernel (#9902)
-
-
-
 - qwen4(cuda): unlock wide prefill window ladder for ModelOpt NVFP4 MoE (#9916; refs #8040)
 
 - deepseek_v41: agree on rank 0 packed split-KV selection and unwind init scratch (#9914; carries #9434, refs #8506). Thanks to @abliter8-ai.
