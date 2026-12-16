@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- workspace-backup: keep a restored image's stored data URL type (#9061)
+
 - workspace-backup: accept a bot chat's captured reasoning effort (#9060)
 
 - tools/bench_trace_slo: reject boolean/non-numeric elapsed and non-finite ttft_ms (#9039)
