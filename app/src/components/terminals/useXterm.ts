@@ -59,21 +59,20 @@ export function useXterm(sessionKey: string) {
     // output that arrives while the backlog is in flight; at worst a tiny overlap repeats a line.
     let restored = false
     let disposed = false
-    const sanitizeLive = createTerminalSanitizer()
-    const sanitizeBacklog = createTerminalSanitizer()
+    // One sanitizer reads the backlog, then queued and live chunks, in render order, so a split escape survives.
+    const sanitize = createTerminalSanitizer()
     const queued: string[] = []
     const offData = api.onTerminalData(({ sessionId: sid, chunk, orchestratorHostId = null }) => {
       if (sid !== sessionId) return
       if (orchestratorHostId ? orchestratorHostId !== remoteHostId : !localSession) return
-      const safe = sanitizeLive(chunk)
-      if (restored) term.write(safe)
-      else queued.push(safe)
+      if (restored) term.write(sanitize(chunk))
+      else queued.push(chunk)
     })
-    const flushQueue = () => { for (const c of queued) term.write(c); queued.length = 0; restored = true }
+    const flushQueue = () => { for (const c of queued) term.write(sanitize(c)); queued.length = 0; restored = true }
     const backlogPromise = localSession ? api.terminalBacklog(sessionId, projectId) : Promise.resolve('')
     void backlogPromise.then((backlog) => {
       if (disposed) return
-      if (backlog) term.write(sanitizeBacklog(backlog))
+      if (backlog) term.write(sanitize(backlog))
       flushQueue()
     }).catch(() => { if (!disposed) flushQueue() })
     const offInput = term.onData((data) => {
