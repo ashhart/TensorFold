@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: imessage: apply the chat allowlist to imessage:read.
+
+- App: handoff: give a non-active target provider its own default account.
+
 - App: clusters: re-check the deployment is ready before using its endpoint.
 
 - release: refuse a smoke-tested archive that lacks a legal file (#9160)
