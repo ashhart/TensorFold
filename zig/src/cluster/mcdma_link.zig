@@ -195,20 +195,229 @@ pub fn planDigest(c: config.Config, m: config.Model, names: []const []const u8, 
     return h.final();
 }
 
-/// This node's endpoint, connected to every peer, and the cluster's link over it.
+const lr = fabric.link_recovery;
+
+fn specSubnetHash(s: Spec) u64 {
+    var h = std.hash.Wyhash.init(0x6d_63_64_6d);
+    h.update(std.mem.asBytes(&s.config.ranks));
+    for (s.names) |name| {
+        h.update(name);
+        h.update(&.{0});
+    }
+    return h.final();
+}
+
+fn identityForLink(s: Spec, subnet: u64, l: mcdma.Link) lr.EndpointIdentity {
+    const peer_name = if (l.peer < s.names.len) s.names[l.peer] else "";
+    const transport_kind: lr.TransportKind = if (l.kind) |k| switch (k) {
+        .tb5 => .thunderbolt_rdma,
+        .cx5, .nccl, .local => .roce_rdma,
+    } else .roce_rdma;
+    return .{
+        .iface = std.mem.sliceTo(l.device, 0),
+        .transport = transport_kind,
+        .peer_id = std.hash.Wyhash.hash(0x70_65_65_72, peer_name),
+        .subnet_hash = subnet,
+        .local_mtu = if (l.mtu > 0) @intCast(l.mtu) else 0,
+        .peer_mtu = if (l.mtu > 0) @intCast(l.mtu) else 0,
+    };
+}
+
+/// Derives verified link-recovery EndpointIdentity records from a production MCDMA cluster Spec.
+pub fn identitiesFromSpec(a: Allocator, s: Spec) Allocator.Error![]lr.EndpointIdentity {
+    const out = try a.alloc(lr.EndpointIdentity, s.links.len);
+    const subnet = specSubnetHash(s);
+    for (s.links, 0..) |l, i| out[i] = identityForLink(s, subnet, l);
+    return out;
+}
+
+/// Validates every peer link in `s` against strict ASCII interface and transport MTU requirements.
+pub fn validateSpecIdentities(s: Spec) ?lr.IdentityRejection {
+    const subnet = specSubnetHash(s);
+    for (s.links) |l| {
+        const id = identityForLink(s, subnet, l);
+        if (lr.validateEndpointIdentity(id, id)) |why| return why;
+    }
+    return null;
+}
+
+fn defaultClockMs() u64 {
+    return fabric.words.nowNs() / std.time.ns_per_ms;
+}
+
+/// Live fabric.Rdma wrapper enforcing per-peer link-recovery quarantine and flap recording on every op.
+pub const GuardedRdma = struct {
+    inner: fabric.Rdma,
+    peers: []const u32,
+    guards: []lr.Controller,
+    clock_ms: *const fn () u64 = defaultClockMs,
+
+    const vtable: fabric.Rdma.VTable = .{
+        .rank = rankFn,
+        .size = sizeFn,
+        .window = windowFn,
+        .write = writeFn,
+        .signal = signalFn,
+        .fetch_add = fetchAddFn,
+        .read = readFn,
+        .flush = flushFn,
+        .link = linkFn,
+        .deadline = deadlineFn,
+    };
+
+    /// Exposes this guarded adapter as a standard fabric.Rdma endpoint.
+    pub fn rdma(g: *GuardedRdma) fabric.Rdma {
+        return .{ .ptr = g, .vtable = &vtable };
+    }
+
+    /// Finds the recovery controller pinned to `peer_rank`, if any.
+    pub fn guardFor(g: *GuardedRdma, peer_rank: u32) ?*lr.Controller {
+        for (g.peers, 0..) |p, i| {
+            if (p == peer_rank) return &g.guards[i];
+        }
+        return null;
+    }
+
+    /// Records a transport flap against `peer_rank`; returns false once quarantine trips.
+    pub fn recordFlapFor(g: *GuardedRdma, peer_rank: u32, now_ms: u64) bool {
+        const ctrl = g.guardFor(peer_rank) orelse return false;
+        return ctrl.recordFlap(now_ms);
+    }
+
+    fn self(ptr: *anyopaque) *GuardedRdma {
+        return @ptrCast(@alignCast(ptr));
+    }
+    fn rankFn(ptr: *anyopaque) u32 {
+        return self(ptr).inner.rank();
+    }
+    fn sizeFn(ptr: *anyopaque) u32 {
+        return self(ptr).inner.size();
+    }
+    fn windowFn(ptr: *anyopaque) []align(fabric.rdma.page) u8 {
+        return self(ptr).inner.window();
+    }
+    fn linkFn(ptr: *anyopaque, peer: u32) fabric.rdma.LinkKind {
+        return self(ptr).inner.link(peer);
+    }
+    fn deadlineFn(ptr: *anyopaque, ns: u64) void {
+        const inner = self(ptr).inner;
+        if (inner.vtable.deadline) |d| d(inner.ptr, ns);
+    }
+    fn isFlap(err: fabric.rdma.Error) bool {
+        return err == error.PeerDown or err == error.Timeout;
+    }
+    fn checkPeer(g: *GuardedRdma, peer: u32) fabric.rdma.Error!void {
+        if (g.guardFor(peer)) |ctrl| {
+            if (ctrl.state == .quarantined) return error.PeerDown;
+        }
+    }
+    fn writeFn(ptr: *anyopaque, peer: u32, offset: usize, bytes: []const u8) fabric.rdma.Error!void {
+        const g = self(ptr);
+        try g.checkPeer(peer);
+        g.inner.write(peer, offset, bytes) catch |err| {
+            if (isFlap(err)) _ = g.recordFlapFor(peer, g.clock_ms());
+            return err;
+        };
+    }
+    fn signalFn(ptr: *anyopaque, peer: u32, offset: usize, value: u64) fabric.rdma.Error!void {
+        const g = self(ptr);
+        try g.checkPeer(peer);
+        g.inner.signal(peer, offset, value) catch |err| {
+            if (isFlap(err)) _ = g.recordFlapFor(peer, g.clock_ms());
+            return err;
+        };
+    }
+    fn fetchAddFn(ptr: *anyopaque, peer: u32, offset: usize, add: u64) fabric.rdma.Error!u64 {
+        const g = self(ptr);
+        try g.checkPeer(peer);
+        return g.inner.fetchAdd(peer, offset, add) catch |err| {
+            if (isFlap(err)) _ = g.recordFlapFor(peer, g.clock_ms());
+            return err;
+        };
+    }
+    fn readFn(ptr: *anyopaque, peer: u32, offset: usize, out: []u8) fabric.rdma.Error!void {
+        const g = self(ptr);
+        try g.checkPeer(peer);
+        g.inner.read(peer, offset, out) catch |err| {
+            if (isFlap(err)) _ = g.recordFlapFor(peer, g.clock_ms());
+            return err;
+        };
+    }
+    fn flushFn(ptr: *anyopaque) fabric.rdma.Error!void {
+        const g = self(ptr);
+        for (g.guards) |ctrl| if (ctrl.state == .quarantined) return error.PeerDown;
+        g.inner.flush() catch |err| {
+            if (isFlap(err)) {
+                const now = g.clock_ms();
+                for (g.guards) |*ctrl| _ = ctrl.recordFlap(now);
+            }
+            return err;
+        };
+    }
+};
+
+/// This node's endpoint, connected to every peer, and the cluster's guarded link over it.
 pub const Open = struct {
     gpa: Allocator,
     ep: *mcdma.Endpoint,
+    peers: []u32,
+    guards: []lr.Controller,
+    guarded: GuardedRdma,
     link: fabric_link.Link,
 
     /// Opens every port and connects them all (up to connect_timeout_ns); nothing stays open on failure.
     pub fn init(gpa: Allocator, s: Spec) !*Open {
+        if (validateSpecIdentities(s) != null) return error.InvalidLinkIdentity;
         const o = try gpa.create(Open);
         errdefer gpa.destroy(o);
+        const ids = try identitiesFromSpec(gpa, s);
+        defer gpa.free(ids);
+        const peers = try gpa.alloc(u32, s.links.len);
+        errdefer gpa.free(peers);
+        const guards = try gpa.alloc(lr.Controller, ids.len);
+        errdefer gpa.free(guards);
+        for (s.links, ids, 0..) |l, id, i| {
+            peers[i] = l.peer;
+            guards[i] = lr.Controller.init(id, .{});
+        }
         const ep = try mcdma.Endpoint.create(gpa, s.library, s.config);
         errdefer ep.deinit();
-        o.* = .{ .gpa = gpa, .ep = ep, .link = try fabric_link.Link.init(gpa, ep.rdma(), s.layout) };
+        o.* = .{
+            .gpa = gpa,
+            .ep = ep,
+            .peers = peers,
+            .guards = guards,
+            .guarded = .{ .inner = ep.rdma(), .peers = peers, .guards = guards },
+            .link = undefined,
+        };
+        o.link = try fabric_link.Link.init(gpa, o.guarded.rdma(), s.layout);
         return o;
+    }
+
+    /// Records a peer link flap against `peer_rank`'s guard; returns false once quarantine trips.
+    pub fn recordPeerFlapByRank(o: *Open, peer_rank: u32, now_ms: u64) bool {
+        return o.guarded.recordFlapFor(peer_rank, now_ms);
+    }
+
+    /// Reopens the MCDMA endpoint only after every peer link identity matches its pinned guard.
+    pub fn reconnect(o: *Open, s: Spec) !void {
+        if (s.links.len != o.guards.len) return error.InvalidLinkIdentity;
+        const ids = try identitiesFromSpec(o.gpa, s);
+        defer o.gpa.free(ids);
+        for (ids, 0..) |observed, i| {
+            if (o.guards[i].state == .quarantined) return error.LinkQuarantined;
+            if (o.guards[i].admitReconnect(observed) != null) return error.InvalidLinkIdentity;
+        }
+        const next_ep = try mcdma.Endpoint.create(o.gpa, s.library, s.config);
+        errdefer next_ep.deinit();
+        var next_guarded = o.guarded;
+        next_guarded.inner = next_ep.rdma();
+        o.ep.rdma().flush() catch {};
+        o.link.deinit();
+        o.ep.deinit();
+        o.ep = next_ep;
+        o.guarded = next_guarded;
+        o.link = try fabric_link.Link.init(o.gpa, o.guarded.rdma(), s.layout);
     }
 
     /// Posts land before the ports close; the peers then hear MCDMA's goodbye.
@@ -216,6 +425,8 @@ pub const Open = struct {
         o.ep.rdma().flush() catch {};
         o.link.deinit();
         o.ep.deinit();
+        o.gpa.free(o.guards);
+        o.gpa.free(o.peers);
         o.gpa.destroy(o);
     }
 };
