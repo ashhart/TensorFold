@@ -19,6 +19,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             ptr: *anyopaque,
             info: L.readout.Info,
             /// A full-record producer may lend its final hidden rows until close.
+            lends_rows: bool = false,
             open: *const fn (*anyopaque, *const L.readout.Spec, []const u32, *?*const E.Tensor) anyerror!*anyopaque,
             consume: *const fn (*anyopaque, *anyopaque, E.Tensor, usize, usize) anyerror!void,
             finish: *const fn (*anyopaque, *anyopaque, []u16) anyerror!void,
@@ -127,7 +128,12 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             if (s.logprobs != null or s.prompt_logprobs != null) return error.Qwen4LogprobsUnsupported;
             for (s.prompt()) |token| if (token >= l.e.c.vocab) return error.TokenOutOfRange;
             for (l.lanes) |*lane| if (lane.stream == null) {
-                const slot = try l.e.lease();
+                // A decision on lent rows runs no forward pass on its slot, so the lease need not zero its state.
+                const lent = s.readout != null and l.joint != null and l.joint.?.lends_rows;
+                if (comptime @hasField(B, "skip_zero")) l.e.backend.skip_zero = lent;
+                const leased = l.e.lease();
+                if (comptime @hasField(B, "skip_zero")) l.e.backend.skip_zero = false;
+                const slot = try leased;
                 const slot_idx = (@intFromPtr(slot) - @intFromPtr(l.e.slots.ptr)) / @sizeOf(E.Slot);
                 if (s.images.len > 0) {
                     const vh = l.vision.?;
