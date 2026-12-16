@@ -337,6 +337,8 @@ async function startTicketWork(input: TicketWorkerInput): Promise<Thread> {
     await auditModelRoute(t, initialRoute.audit)
   }
   let activeRoute = { provider, providerAccountId, model }
+  // A run that throws before or around the agent loop leaves no error item in the timeline, but it still failed.
+  let thrownError = false
   const runTicketWithRoute = async (route: { provider: Provider; providerAccountId: string | null; model: string }) => {
     if (bot) assertTicketBotReady(bot, store.settings)
     const timelineStart = t.timeline.length
@@ -432,19 +434,25 @@ async function startTicketWork(input: TicketWorkerInput): Promise<Thread> {
         try {
           await runTicketWithRoute(activeRoute)
         } catch (retryErr) {
+          thrownError = true
           emitToRenderer({ runId: '', threadId: t.id, type: 'error', message: String((retryErr as any)?.message ?? retryErr) })
         }
         return
       }
+      thrownError = true
       emitToRenderer({ runId: '', threadId: t.id, type: 'error', message: String((err as any)?.message ?? err) })
+    })
+    .catch((setupErr) => {
+      thrownError = true
+      emitToRenderer({ runId: '', threadId: t.id, type: 'error', message: String((setupErr as any)?.message ?? setupErr) })
     })
     .finally(() => {
       markUndrainedCues(t, controller.signal.aborted ? 'canceled' : 'run ended')
       aborters.delete(t.id)
       runLease.release()
       const runTimeline = [...runItems.values()]
-      const failed = runTimeline.some((i) => i.kind === 'error')
       const interrupted = controller.signal.aborted
+      const failed = (thrownError && !interrupted) || runTimeline.some((i) => i.kind === 'error')
       t.status = failed ? 'error' : 'idle'; t.updatedAt = Date.now()
       // When the run was aborted/paused (no completion), park the ticket without
       // claiming it as reviewed/completed: keep its in_progress status and clear
