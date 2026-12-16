@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+CLI adds a pure-Zig self-update planner with SemVer comparison, install-method detection, and strict HTTPS/SHA-256 verification.
+
 DeepSeek-V4.1: add opt-in 2-bit latent KV cache quantization (default off).
 
 Qwen4 Metal: allow 256-row opt-in TFQ prefill via TF_QWEN4_TFP6_PREFILL_ROWS (refs #6671).
