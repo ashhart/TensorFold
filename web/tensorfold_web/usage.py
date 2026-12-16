@@ -28,7 +28,11 @@ class Usage:
 
     def _get(self, db: sqlite3.Connection, k: str) -> dict | None:
         row = db.execute("select v from state where k = ?", (k,)).fetchone()
-        return json.loads(row[0]) if row else None
+        try:
+            value = json.loads(row[0]) if row else None
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
 
     def _set(self, db: sqlite3.Connection, k: str, v: dict) -> None:
         db.execute("insert or replace into state (k, v) values (?, ?)", (k, json.dumps(v)))
