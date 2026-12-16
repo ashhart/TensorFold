@@ -33,7 +33,7 @@ try {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'test-agent' } })
 } catch { /* node exposes a getter-only navigator; the module only slices userAgent */ }
 
-const { preparePairedSession, pairedToken, clearPairedToken, redeemPairingCredential } = await import('./remote-pairing')
+const { preparePairedSession, pairedToken, pairedLabel, clearPairedToken, redeemPairingCredential } = await import('./remote-pairing')
 
 type FetchStep = { path: RegExp; status: number; body?: unknown }
 function fakeFetch(steps: FetchStep[]): typeof fetch {
@@ -146,6 +146,49 @@ function fakeFetch(steps: FetchStep[]): typeof fetch {
   assert.match(expired.error ?? '', /expired/)
   clearPairedToken()
   ok('redeem errors: consumed/expired credentials explain themselves')
+}
+
+{
+  // Storage that refuses writes (quota, private mode) must not turn a successful redemption into a lost session.
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!
+  const unavailable = () => { throw new Error('Fixture storage unavailable') }
+  const redeem = (token: string, label: string) => redeemPairingCredential('pair-fixture', fakeFetch([
+    { path: /\/v1\/auth\/pair$/, status: 200, body: { token, label } },
+  ]))
+  try {
+    for (const readable of [true, false]) {
+      clearPairedToken()
+      storage.clear()
+      const older = new Map([['vontra.paired.token', 'older-device']])
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: { getItem: readable ? (k: string) => older.get(k) ?? null : unavailable, setItem: unavailable, removeItem: unavailable },
+      })
+      assert.equal((await redeem('new-device', 'Fixture browser')).ok, true)
+      assert.equal(pairedToken(), 'new-device', `readable=${readable}: the redeemed token serves this page session`)
+      assert.equal(pairedLabel(), 'Fixture browser')
+      clearPairedToken()
+      assert.equal(pairedToken(), null, `readable=${readable}: a failed removal cannot revive an older stored token`)
+      assert.equal(pairedLabel(), null)
+    }
+    assert.equal((await redeem('session-device', 'Session browser')).ok, true)
+    assert.equal(pairedToken(), 'session-device')
+    Object.defineProperty(globalThis, 'localStorage', descriptor)
+    storage.clear()
+    assert.equal((await redeem('stored-device', 'Stored browser')).ok, true)
+    assert.equal(pairedToken(), 'stored-device', 'a later stored redemption replaces the session fallback')
+    assert.equal(pairedLabel(), 'Stored browser')
+    assert.equal(storage.get('vontra.paired.token'), 'stored-device')
+    clearPairedToken()
+    assert.equal(pairedToken(), null)
+    assert.equal(pairedLabel(), null)
+    assert.equal(storage.size, 0)
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', descriptor)
+    clearPairedToken()
+    storage.clear()
+  }
+  ok('unavailable storage: a redeemed token lasts the page session and clears without reviving an older one')
 }
 
 console.log(`  ${passed} passed`)
