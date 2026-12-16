@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: drop a cloud API key typed before choosing a local runtime (#9130)
+
+- web: return 502 when engine flag discovery times out (#9129)
+
 - app: accept spaces around sequence diagram arrows (#9128)
 
 - web: return 400 for an invalid relay path (#9127)
