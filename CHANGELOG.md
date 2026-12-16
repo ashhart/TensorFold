@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Normalize whitespace before checking negated recall answers.
+
 - Include experiment tests in the generated test command.
 
 - fix(mlx_tf): refuse a Nemotron-H final norm the BF16 norm kernel would misread.
