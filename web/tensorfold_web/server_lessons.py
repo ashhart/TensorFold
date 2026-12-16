@@ -43,9 +43,15 @@ def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng,
                 was_served = eng.owned and living.name_of(eng.model) == name
                 if was_served:
                     eng.stop()
-                before = living.lessons(name)
-                out = living_versions.restore(name, vid)
-                living_checks.undone(name, before, living.lessons(name))
+                try:
+                    before = living.lessons(name)
+                    out = living_versions.restore(name, vid)
+                    living_checks.undone(name, before, living.lessons(name))
+                except Exception:
+                    if was_served:                 # a failed restore still gives the copy back to serving
+                        launch(living.PREFIX + name, None)
+                        wait_running()
+                    raise
                 if was_served:                             # it goes back to serving, as the version left it
                     launch(living.PREFIX + name, None)
                     wait_running()
