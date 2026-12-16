@@ -145,13 +145,13 @@ fn prove(o: Options, next: net.Fd, prev: net.Fd, deadline: u64) Error!void {
     try net.recvExact(next, &their_n, deadline);
     try net.recvExact(prev, &their_p, deadline);
     const out_n = secret.proof(&o.key, .connector, o.rank, o.world, &o.fingerprint, &their_n, &mine_n);
-    const out_p = secret.proof(&o.key, .acceptor, o.rank, o.world, &o.fingerprint, &their_p, &mine_p);
     try net.sendAll(next, &out_n, deadline);
-    try net.sendAll(prev, &out_p, deadline);
     var got: secret.Proof = undefined;
     try net.recvExact(prev, &got, deadline);
     const before = (o.rank + o.world - 1) % o.world;
     if (!secret.same(&got, &secret.proof(&o.key, .connector, before, o.world, &o.fingerprint, &mine_p, &their_p))) return error.BadSecret;
+    const out_p = secret.proof(&o.key, .acceptor, o.rank, o.world, &o.fingerprint, &their_p, &mine_p);
+    try net.sendAll(prev, &out_p, deadline);
     try net.recvExact(next, &got, deadline);
     if (!secret.same(&got, &secret.proof(&o.key, .acceptor, (o.rank + 1) % o.world, o.world, &o.fingerprint, &mine_n, &their_n))) return error.BadSecret;
 }
