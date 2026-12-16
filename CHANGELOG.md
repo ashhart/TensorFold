@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- attachments: do not cut an emoji in half in attachment names.
+
 - tools/comfyui_runtime: clean up partial downloads and guard network errors.
 
 - electron: keep a stalled mission waiting while approvals are pending.
