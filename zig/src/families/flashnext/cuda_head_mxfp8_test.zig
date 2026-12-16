@@ -101,7 +101,8 @@ test "Flash Next MXFP8 head: re-coded codes decode through the projection's read
         // round to nearest E4M3: half a step of the value's binade, or of the subnormal step below 2^-6
         const x: f64 = bf16Value(w, i);
         const unit = @abs(x) / std.math.ldexp(@as(f64, 1), e);
-        const step = if (unit >= 0x1p-6) std.math.ldexp(@as(f64, 1), std.math.frexp(unit).exponent - 4) else 0x1p-9;
+        const binade = std.math.ldexp(@as(f64, 1), std.math.frexp(unit).exponent - 4);
+        const step = if (unit >= 0x1p-6) binade else 0x1p-9;
         try t.expect(@abs(want - x) <= std.math.ldexp(step / 2, e));
     }
     for (0..rows * cols / head.group) |g| {
@@ -122,9 +123,11 @@ test "Flash Next MXFP8 head: a head already on the MXFP8 grid re-codes to the sa
         for (0..head.group) |j| {
             // each group's first value is 448 at its scale, so the scale rule picks that scale back
             const r = g.next();
-            const code: u8 = if (j == 0) 0x7e else @as(u8, @intCast(r % 0x7f)) | @as(u8, @truncate(r >> 56)) & 0x80;
+            const sign = @as(u8, @truncate(r >> 56)) & 0x80;
+            const code: u8 = if (j == 0) 0x7e else @as(u8, @intCast(r % 0x7f)) | sign;
             const v: f32 = @floatCast(std.math.ldexp(core.quant.fp8.e4m3(code), e));
-            std.mem.writeInt(u16, w[(grp * head.group + j) * 2 ..][0..2], @truncate(@as(u32, @bitCast(v)) >> 16), .little);
+            const at = (grp * head.group + j) * 2;
+            std.mem.writeInt(u16, w[at..][0..2], @truncate(@as(u32, @bitCast(v)) >> 16), .little);
         }
     }
     const c = try recode.encode(a, &w, rows, cols);
@@ -157,7 +160,7 @@ fn before(src: []const u8, entry: []const u8, call: []const u8, first: []const u
     return c < f and std.mem.count(u8, src, call) == 1;
 }
 
-test "Flash Next MXFP8 head: every backend's start refuses 1 by name before checkpoint or device work, and 0 passes" {
+test "Flash Next MXFP8 head: every start refuses 1 by name before checkpoint or device work, and 0 passes" {
     try t.expectEqualStrings(head.unwired, head.refusal(true).?);
     try t.expect(head.refusal(false) == null);
     try t.expect(std.mem.startsWith(u8, head.refusal(error.InvalidEnvironment).?, head.name ++ ": "));
@@ -167,9 +170,18 @@ test "Flash Next MXFP8 head: every backend's start refuses 1 by name before chec
     // CUDA and Metal open through env_validate.startup first; HIP and XPU ask in their flag refusals
     const startup = "try @import(\"head_mxfp8.zig\").startup();";
     try t.expect(before(@embedFile("env_validate.zig"), "pub fn startup() !void {", startup, "\n}\n"));
-    const hip = "if (@import(\"../head_mxfp8.zig\").refusal(@import(\"../head_mxfp8.zig\").enabled())) |why| return why;";
-    try t.expect(before(@embedFile("hip/native.zig"), "pub fn refusal(o: anytype) ?[]const u8 {", hip, "mtp_weights.zig"));
-    try t.expect(std.mem.indexOf(u8, @embedFile("xpu_engine.zig"), "pub const head_mxfp8 = @import(\"head_mxfp8.zig\");") != null);
-    try t.expect(std.mem.indexOf(u8, @embedFile("cuda_lanes_load.zig"), "try @import(\"env_validate.zig\").startup();") != null);
-    try t.expect(before(@embedFile("engine_load.zig"), "pub fn loadConfigured(", "try @import(\"env_validate.zig\").startup();", "load_admission.checkAdmitted("));
+    const hip_head = "@import(\"../head_mxfp8.zig\")";
+    const hip = "if (" ++ hip_head ++ ".refusal(" ++ hip_head ++ ".enabled())) |why| return why;";
+    const hip_entry = "pub fn refusal(o: anytype) ?[]const u8 {";
+    try t.expect(before(@embedFile("hip/native.zig"), hip_entry, hip, "mtp_weights.zig"));
+    const xpu = "pub const head_mxfp8 = @import(\"head_mxfp8.zig\");";
+    try t.expect(std.mem.indexOf(u8, @embedFile("xpu_engine.zig"), xpu) != null);
+    const env = "try @import(\"env_validate.zig\").startup();";
+    try t.expect(std.mem.indexOf(u8, @embedFile("cuda_lanes_load.zig"), env) != null);
+    const metal = @embedFile("engine_load.zig");
+    try t.expect(before(metal, "pub fn loadConfigured(", env, "load_admission.checkAdmitted("));
+}
+
+test {
+    _ = @import("cuda_head_mxfp8_load_test.zig");
 }

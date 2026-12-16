@@ -192,6 +192,10 @@ pub const listTffpwFiles = @import("tfq3_write.zig").listTffpwFiles;
 pub const hasTfq3Files = @import("tfq3_write.zig").hasTfq3Files;
 pub const writeTfpnV4Shard = @import("tfq3_write.zig").writeTfpnV4Shard;
 
+test {
+    _ = @import("tfq3_write.zig");
+}
+
 pub const ParsedShard = struct {
     hdr: TfpnHeader,
     metas: []align(1) const TfpnTensorMeta,

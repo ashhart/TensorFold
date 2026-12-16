@@ -106,6 +106,9 @@ const CODE_SURFACES = new Set<AgenticSurface>(['code', 'ticket', 'room', 'automa
 const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'patch_file'])
 const TEST_COMMAND_RE =
   /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|typecheck|lint|build|verify|check)\b|\b(?:vitest|jest|mocha|ava|pytest|ruff|eslint|tsc|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test)\b/i
+// The generated outputs the host receipt accepts from a check; source writes and rewriting checks still count.
+const CHECK_OUTPUT_PATH_RE = /^(?:dist\/.+\.(?:[cm]?js|css|wasm)(?:\.map)?|coverage\/(?:lcov\.info|coverage-(?:final|summary)\.json)|test-results\/.+\/trace\.zip|playwright-report\/index\.html|[^/]+\.tsbuildinfo)$/
+const REWRITING_CHECK_RE = /\b(?:lint|eslint|ruff|prettier|biome)\b|--(?:fix|write)\b/
 
 export function buildAgenticRunContract(input: BuildAgenticRunContractInput): AgenticRunContract {
   const { thread, git = null, status = null, settings = null } = input
@@ -326,7 +329,10 @@ function collectTimelineEvidence(items: TimelineItem[]): TimelineEvidence {
     }
     if (settled && item.changedPaths?.length) {
       changedFiles.push(...item.changedPaths)
-      lastChangeOrder = Math.max(lastChangeOrder, order)
+      const command = item.command ?? String(item.args?.command ?? '')
+      const checkOutputsOnly = item.state === 'ok' && isTestCommand(command) && !REWRITING_CHECK_RE.test(command)
+        && item.changedPaths.every(isCheckOutputPath)
+      if (!checkOutputsOnly) lastChangeOrder = Math.max(lastChangeOrder, order)
     }
 
     if (item.tool === 'run_command' || item.command) {
@@ -434,6 +440,12 @@ function filePathFromItem(item: TimelineItem): string | null {
 
 function isTestCommand(command: string): boolean {
   return TEST_COMMAND_RE.test(command)
+}
+
+function isCheckOutputPath(changed: string): boolean {
+  const normalized = changed.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (normalized.split('/').includes('..')) return false
+  return CHECK_OUTPUT_PATH_RE.test(normalized.replace(/^(?:packages|apps)\/[^/]+\//, ''))
 }
 
 function isArtifactTool(item: TimelineItem): boolean {

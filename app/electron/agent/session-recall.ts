@@ -190,8 +190,9 @@ function compact(value: string): string {
   return String(value ?? '').replace(/\s+/g, ' ').trim()
 }
 
+// A missing, null or zero limit means "use the default"; tool callers turn a null argument into 0.
 function clampLimit(value: unknown, fallback: number, min: number, max: number): number {
   const parsed = Math.floor(Number(value))
-  if (!Number.isFinite(parsed)) return fallback
+  if (!Number.isFinite(parsed) || parsed < min) return fallback
   return Math.max(min, Math.min(max, parsed))
 }

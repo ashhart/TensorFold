@@ -98,7 +98,7 @@ const GpuSlot = struct {
     }
 };
 
-fn ensureDevBuf(ctx: *gpu.Context, buf: *Buffer, need_bytes: usize) !void {
+fn ensureDevBuf(ctx: anytype, buf: *Buffer, need_bytes: usize) !void {
     if (need_bytes == 0) return;
     if (isLiveBuf(buf.*) and buf.len >= need_bytes) return;
     if (isLiveBuf(buf.*)) {
@@ -171,7 +171,7 @@ pub const PrefixCache = struct {
     // Save KV, GDN, and optional Mamba-2 state with optional greedy next token.
     pub fn saveFull(
         self: *PrefixCache,
-        ctx: *gpu.Context,
+        ctx: anytype,
         tokens: []const u32,
         state: StateBuffers,
         kv_len: u32,
@@ -270,7 +270,7 @@ pub const PrefixCache = struct {
     // Restore longest prefix across KV, GDN, and optional Mamba-2 state with timing and next_tok.
     pub fn restoreLongestFull(
         self: *PrefixCache,
-        ctx: *gpu.Context,
+        ctx: anytype,
         tokens: []const u32,
         state: StateBuffers,
         allow_exact: bool,
@@ -371,7 +371,16 @@ pub const HybridPrefixCache = struct {
         };
     }
 
-    pub fn commitGenerated(self: *HybridPrefixCache, gen_tokens: []const u32, last_next_tok: u32) !void {
+    pub fn commitGenerated(self: *HybridPrefixCache, gen_tokens: []const u32, last_next_tok: ?u32) !void {
+        return commitGeneratedOn(self, gen_tokens, last_next_tok);
+    }
+
+    pub fn prefillCached(self: *HybridPrefixCache, prompt: []const u32, need_logits_buf: bool) !PrefillResult {
+        return prefillCachedOn(self, prompt, need_logits_buf);
+    }
+
+    /// The bodies of commitGenerated and prefillCached, generic so a host test can drive them with a fake model.
+    pub fn commitGeneratedOn(self: anytype, gen_tokens: []const u32, last_next_tok: ?u32) !void {
         if (gen_tokens.len == 0) return;
         try self.live_tokens.appendSlice(self.a, gen_tokens);
         if (self.m.pos == self.live_tokens.items.len) {
@@ -379,7 +388,7 @@ pub const HybridPrefixCache = struct {
         }
     }
 
-    pub fn prefillCached(self: *HybridPrefixCache, prompt: []const u32, need_logits_buf: bool) !PrefillResult {
+    pub fn prefillCachedOn(self: anytype, prompt: []const u32, need_logits_buf: bool) !PrefillResult {
         if (prompt.len == 0) return error.EmptyPrompt;
         const m = self.m;
 
@@ -442,3 +451,14 @@ pub const HybridPrefixCache = struct {
         };
     }
 };
+
+/// Greedy next token after the fed ones (first unfed, else the EOS that stopped); null when sampled or unknown.
+pub fn nextAfterFed(eos_ids: []const u32, gen: []const u32, fed: usize, greedy: bool) ?u32 {
+    if (!greedy) return null;
+    if (fed < gen.len) return gen[fed];
+    return if (eos_ids.len > 0) eos_ids[0] else null;
+}
+
+test {
+    _ = @import("prefix_cache_test.zig");
+}

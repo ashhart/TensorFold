@@ -55,7 +55,12 @@ export function registerMattermostIpc(deps: ConnectorIpcDeps): void {
     requireSecurityRole('owner', 'verify a Mattermost token')
     const source = store.settings.mattermost.sources.find((s) => s.id === id)
     if (!source?.token || !source.baseUrl) throw new Error('Mattermost source not found or missing server URL/token.')
-    return verifyMattermostConnection(source.baseUrl, source.token, source.allowPrivateNetwork)
+    const result = await verifyMattermostConnection(source.baseUrl, source.token, source.allowPrivateNetwork)
+    const current = store.settings.mattermost.sources.find((candidate) => candidate.id === id)
+    if (!current || current.token !== source.token || current.baseUrl !== source.baseUrl || current.allowPrivateNetwork !== source.allowPrivateNetwork) {
+      throw new Error('Mattermost credentials changed during verification; verify the current connection again.')
+    }
+    return result
   })
   handle('mattermost:listChannels', async (_e, { id }: { id: string }) => {
     requireSecurityRole('operator', 'list Mattermost channels')

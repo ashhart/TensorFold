@@ -238,3 +238,34 @@ test "formatErrorBody escapes quotes, backslashes, and control bytes into valid 
         fb,
     );
 }
+
+test "server_http: a failure after a stream's SSE header is an SSE error event and [DONE], not a second HTTP response" {
+    const a = std.testing.allocator;
+    var body_buf: [512]u8 = undefined;
+    const kv_body = http.formatErrorBody(&body_buf, "stream_kv_budget_exceeded", "stream delta exceeds suffix KV capacity");
+    var plain = SendSpy{ .a = a };
+    defer plain.deinit();
+    http.sendRequestFailureWith(&plain, SendSpy.send, a, false, error.StreamKvBudgetExceeded);
+    const want_plain = try expectedWire(a, 400, kv_body);
+    defer a.free(want_plain);
+    try std.testing.expectEqualStrings(want_plain, plain.wire.items);
+    const cases = [_]struct { err: anyerror, body: []const u8 }{
+        .{ .err = error.StreamKvBudgetExceeded, .body = "{\"error\":{\"message\":\"stream delta exceeds suffix KV capacity\",\"type\":\"stream_kv_budget_exceeded\"}}" },
+        .{ .err = error.OutOfMemory, .body = "{\"error\":{\"message\":\"stream memory/KV admission failed\",\"type\":\"stream_memory_budget_exceeded\"}}" },
+        .{ .err = error.EmptyPrompt, .body = "{\"error\":{\"message\":\"internal server error\",\"type\":\"internal_error\"}}" },
+    };
+    for (cases) |c| {
+        var spy = SendSpy{ .a = a };
+        defer spy.deinit();
+        http.sendRequestFailureWith(&spy, SendSpy.send, a, true, c.err);
+        const want = try std.fmt.allocPrint(a, "data: {s}\n\ndata: [DONE]\n\n", .{c.body});
+        defer a.free(want);
+        try std.testing.expectEqualStrings(want, spy.wire.items);
+        try std.testing.expectEqual(@as(usize, 1), spy.calls);
+    }
+    var slots = SendSpy{ .a = a };
+    defer slots.deinit();
+    http.sendFailureWith(&slots, SendSpy.send, a, true, 503, "engine_unavailable", "all context slots are bound to other sessions");
+    try std.testing.expect(std.mem.startsWith(u8, slots.wire.items, "data: {\"error\":{\"message\":\"all context slots"));
+    try std.testing.expect(std.mem.indexOf(u8, slots.wire.items, "HTTP/1.1") == null);
+}

@@ -110,7 +110,8 @@ export function outboundActionPreview(toolName: string, args: Record<string, unk
     case 'calendar_create':
     case 'calendar_update': {
       const title = excerptOf(arg('title') ?? arg('summary'))
-      const when = [arg('start'), arg('end')].filter(Boolean).map(String).join(' → ')
+      // The calendar tool schemas send startAt/endAt; start/end stay accepted for older callers.
+      const when = [arg('startAt') ?? arg('start'), arg('endAt') ?? arg('end')].filter(Boolean).map(String).join(' → ')
       // Attendees are the TARGET of this action — the approver must see who gets invited
       // (same rule as the email recipient above). Bounded, not redacted.
       const invited = Array.isArray(arg('attendees')) ? (arg('attendees') as unknown[]).map(String) : []

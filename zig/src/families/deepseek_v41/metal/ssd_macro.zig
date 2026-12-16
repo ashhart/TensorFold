@@ -135,7 +135,9 @@ pub fn plan(c: *const Config, in: Input) Error!Plan {
         .reads_chunk_major = reads_cm,
         .reads_layer_major = stream,
     };
-    if (!in.enabled or chunks < 2 or stream >= reads_cm) return p;
+    if (!in.enabled) return p;
+    if (p.total_bytes > in.ceiling_bytes) return error.MemoryCeilingExceeded;
+    if (chunks < 2 or stream >= reads_cm) return p;
     if (total_lm > in.ceiling_bytes) return error.MemoryCeilingExceeded;
     p.mode = .layer_major;
     p.carry_bytes = carry_lm;

@@ -251,6 +251,52 @@ class BenchSuiteTests(unittest.TestCase):
         self.assertEqual(bs.compare_reports(baseline, candidate), [])
         self.assertTrue(any("missing cell" in error for error in bs.compare_reports(candidate, baseline)))
 
+    def test_stream_accepts_null_error_and_rejects_malformed_or_bool_fields(self):
+        ok_stream = (
+            b'data: {"error": null, "choices": [{"delta": {"content": "ok", "token_id": 5}}]}\n\n'
+            b'data: {"choices": null, "usage": {"completion_tokens": 1}}\n\n'
+            b"data:[DONE]\n\n"
+        )
+        with patch.object(bs.urllib.request, "urlopen", return_value=io.BytesIO(ok_stream)):
+            result = bs.post_chat_stream("http://unused", "fixture", [], 4)
+        self.assertEqual(result["text"], "ok")
+        self.assertEqual(result["token_ids"], [5])
+        self.assertEqual(result["completion_tokens"], 1)
+
+        bad_streams = {
+            "invalid json": b"data: {bad\n\ndata: [DONE]\n\n",
+            "non-dict event": b"data: []\n\ndata: [DONE]\n\n",
+            "bool token_id": b'data: {"choices": [{"delta": {"content": "x", "token_id": true}}]}\n\ndata: [DONE]\n\n',
+            "bool completion_tokens": (
+                b'data: {"choices": [{"delta": {"content": "x"}}], "usage": {"completion_tokens": true}}\n\n'
+                b"data: [DONE]\n\n"
+            ),
+            "non-list choices": b'data: {"choices": "bad"}\n\ndata: [DONE]\n\n',
+            "null choice item": b'data: {"choices": [null]}\n\ndata: [DONE]\n\n',
+            "non-dict delta": b'data: {"choices": [{"delta": "bad"}]}\n\ndata: [DONE]\n\n',
+            "non-str content": b'data: {"choices": [{"delta": {"content": 123}}]}\n\ndata: [DONE]\n\n',
+        }
+        for name, wire in bad_streams.items():
+            with self.subTest(case=name), patch.object(bs.urllib.request, "urlopen", return_value=io.BytesIO(wire)):
+                with self.assertRaises(bs.StreamError):
+                    bs.post_chat_stream("http://unused", "fixture", [], 4)
+
+        with patch.object(bs.urllib.request, "urlopen", side_effect=OSError("connection reset")):
+            with self.assertRaises(bs.StreamError):
+                bs.post_chat_stream("http://unused", "fixture", [], 4)
+
+    def test_load_pack_rejects_non_dict_root_and_category_hashes(self):
+        with tempfile.TemporaryDirectory() as td:
+            for name, payload in (
+                ("list root", []),
+                ("null category_sha256", {"schema": bs.SCHEMA_PACK, "categories": {}, "category_sha256": None}),
+            ):
+                with self.subTest(case=name):
+                    p = Path(td) / "bad.json"
+                    p.write_text(json.dumps(payload), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        bs.load_pack(p)
+
 
 if __name__ == "__main__":
     unittest.main()

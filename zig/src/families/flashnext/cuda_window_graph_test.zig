@@ -50,6 +50,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 d.api.cuGraphUpload = upload;
                 d.api.cuGraphLaunch = launch;
                 d.api.cuGraphExecDestroy = execDestroy;
+                d.api.cuStreamSynchronize = sync;
+                d.api.cuCtxSynchronize = ctxSync;
             }
 
             fn emit(payload: [2]u64) void {
@@ -98,6 +100,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             fn execDestroy(_: abi.GraphExec) callconv(.c) abi.Result {
                 destroyed += 1;
+                return 0;
+            }
+            fn sync(_: abi.Stream) callconv(.c) abi.Result {
+                return 0;
+            }
+            fn ctxSync() callconv(.c) abi.Result {
                 return 0;
             }
         };

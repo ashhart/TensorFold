@@ -1,7 +1,9 @@
 """The quality receipt's own prompt texts (domains, tool-call probes, needles), pinned once through ``/tokenize``."""
 import hashlib
 import json
+import math
 import random
+import re
 from qr_receipt import QualityError, digest
 
 PACK_SCHEMA = "tensorfold.quality-receipt.pack/1"
@@ -95,12 +97,23 @@ def haystack(length, units, depth):
 
 def fit(render, length, target, depth, low=0.9):
     """Grow then bisect the filler until the rendered prompt has between ``low*target`` and ``target`` tokens."""
-    lo, hi, best = 0, 1, None
+    if type(target) is not int or target <= 0:
+        raise QualityError("needle target token count must be a positive integer")
+    if type(depth) not in (int, float) or not math.isfinite(depth) or not 0.0 <= depth <= 1.0:
+        raise QualityError("needle depth must be finite and within [0, 1]")
+    if type(low) not in (int, float) or not math.isfinite(low) or not 0.0 < low <= 1.0:
+        raise QualityError("needle lower fill ratio must be finite and within (0, 1]")
+    lo, hi, best, prev_len = 0, 1, None, -1
     while True:
         text, answer = haystack(length, hi, depth)
         ids = render(text)
+        if not isinstance(ids, list):
+            raise QualityError("tokenizer returned a non-list token sequence")
         if len(ids) > target:
             break
+        if len(ids) <= prev_len:
+            raise QualityError(f"needle prompt stalled at {len(ids)} tokens before reaching {target}")
+        prev_len = len(ids)
         best, lo, hi = (ids, answer), hi, hi * 2
         if len(ids) >= low * target:
             return best
@@ -108,6 +121,8 @@ def fit(render, length, target, depth, low=0.9):
         mid = (lo + hi) // 2
         text, answer = haystack(length, mid, depth)
         ids = render(text)
+        if not isinstance(ids, list):
+            raise QualityError("tokenizer returned a non-list token sequence")
         if len(ids) > target:
             hi = mid
         else:
@@ -127,6 +142,9 @@ def texts_sha256():
 
 def pin(tokenize, tokens=64, needle_tokens=24, lengths=(4096, 16384, 32768), depth=0.4):
     """The pinned pack: ``tokenize(messages, tools)`` renders a chat prompt to ids; ``tokens`` per reply."""
+    if type(tokens) is not int or tokens <= 0 or type(needle_tokens) is not int or needle_tokens <= 0:
+        raise QualityError("tokens and needle_tokens must be positive integers")
+
     def item(name, kind, ids, n, **extra):
         return dict(name=name, kind=kind, ids=ids, sha256=digest(ids), tokens=n, **extra)
 
@@ -137,19 +155,41 @@ def pin(tokenize, tokens=64, needle_tokens=24, lengths=(4096, 16384, 32768), dep
     items += [item(p["name"], "tool", tokenize(user(p["ask"]), p["tools"]), tokens, expect=p["expect"],
                    rivals=p["rivals"]) for p in PROBES]
     for length in lengths:
+        if type(length) is not int or length - needle_tokens - 64 <= 0:
+            raise QualityError(f"needle length {length!r} is too small for needle_tokens={needle_tokens}")
         ids, answer = fit(lambda text: tokenize(user(text), None), length, length - needle_tokens - 64, depth)
         items.append(item(f"needle-{length}", "needle", ids, needle_tokens, length=length, answer=answer))
     return {"schema": PACK_SCHEMA, "texts_sha256": texts_sha256(), "items": items}
+
+
+def _reject_constant(value):
+    raise QualityError(f"prompt pack contains non-finite JSON constant: {value}")
 
 
 def load(path):
     """A pinned pack and its file's sha256, each prompt's digest checked."""
     with open(path, "rb") as f:
         raw = f.read()
-    doc = json.loads(raw)
-    if doc.get("schema") != PACK_SCHEMA or not isinstance(doc.get("items"), list):
+    try:
+        doc = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise QualityError(f"prompt pack is not valid UTF-8 JSON: {exc}") from None
+    if not isinstance(doc, dict) or doc.get("schema") != PACK_SCHEMA or not isinstance(doc.get("items"), list):
         raise QualityError("not a quality-receipt prompt pack")
+    seen = set()
     for item in doc["items"]:
-        if digest(item["ids"]) != item["sha256"]:
-            raise QualityError(f"pack item {item['name']} does not match its digest")
+        if not isinstance(item, dict):
+            raise QualityError("pack item must be a JSON object")
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip() or name in seen:
+            raise QualityError(f"pack item has invalid or duplicate name: {name!r}")
+        seen.add(name)
+        ids = item.get("ids")
+        if not isinstance(ids, list) or not ids or not all(type(i) is int and i >= 0 for i in ids):
+            raise QualityError(f"pack item {name} must carry a non-empty list of non-negative integer ids")
+        sha = item.get("sha256")
+        if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{64}", sha) is None:
+            raise QualityError(f"pack item {name} has invalid sha256")
+        if digest(ids) != sha:
+            raise QualityError(f"pack item {name} does not match its digest")
     return doc, hashlib.sha256(raw).hexdigest()

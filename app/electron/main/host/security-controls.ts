@@ -26,6 +26,7 @@ export function localMemoryCounts(): Record<string, number> {
     incidents: store.incidents.length,
     contacts: Object.keys(store.contacts.records).length,
     cliSessions: store.cliSessions.length,
+    suggestions: store.suggestions.length,
   }
 }
 

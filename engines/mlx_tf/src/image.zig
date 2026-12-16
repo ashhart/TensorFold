@@ -83,36 +83,67 @@ pub fn isInlineSource(source: []const u8) bool {
     return std.mem.startsWith(u8, source, "data:");
 }
 
+/// Base64 as browsers decode data URIs: padding is optional, so a whole quartet drops its trailing '='s first.
+fn decodeBase64(a: std.mem.Allocator, payload: []const u8) ![]u8 {
+    var digits = payload;
+    if (digits.len % 4 == 0) {
+        if (std.mem.endsWith(u8, digits, "=")) digits.len -= 1;
+        if (std.mem.endsWith(u8, digits, "=")) digits.len -= 1;
+    }
+    const decoder = std.base64.standard_no_pad.Decoder;
+    const out = try a.alloc(u8, try decoder.calcSizeForSlice(digits));
+    errdefer a.free(out);
+    try decoder.decode(out, digits);
+    return out;
+}
+
 /// Load raw image file bytes from a local path, `file://` URI, or `data:image/...;base64,...` URI.
 pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
     if (isInlineSource(source)) {
         const comma = std.mem.indexOfScalar(u8, source, ',') orelse return error.InvalidDataUri;
         const b64 = source[comma + 1 ..];
         // Fast path: decode directly when payload has no ASCII whitespace (avoids full temp copy).
-        if (std.mem.indexOfAny(u8, b64, "\n\r \t") == null) {
-            const dec_len = try std.base64.standard.Decoder.calcSizeForSlice(b64);
-            const out = try a.alloc(u8, dec_len);
-            errdefer a.free(out);
-            try std.base64.standard.Decoder.decode(out, b64);
-            return out;
-        }
+        if (std.mem.indexOfAny(u8, b64, "\n\r \t") == null) return decodeBase64(a, b64);
         var clean: std.ArrayList(u8) = .empty;
         defer clean.deinit(a);
         try clean.ensureTotalCapacity(a, b64.len);
         for (b64) |ch| {
             if (ch != '\n' and ch != '\r' and ch != ' ' and ch != '\t') clean.appendAssumeCapacity(ch);
         }
-        const dec_len = try std.base64.standard.Decoder.calcSizeForSlice(clean.items);
-        const out = try a.alloc(u8, dec_len);
-        errdefer a.free(out);
-        try std.base64.standard.Decoder.decode(out, clean.items);
-        return out;
+        return decodeBase64(a, clean.items);
     }
-    const path = if (std.mem.startsWith(u8, source, "file://")) source["file://".len..] else source;
+    const is_uri = std.mem.startsWith(u8, source, "file://");
+    const path = if (is_uri) try fileUriPath(a, source["file://".len..]) else source;
+    defer if (is_uri) a.free(path);
     if (path.len == 0) return error.InvalidImage;
     const mapped = try st.mapFile(a, path);
     defer st.unmapFile(mapped);
     return try a.dupe(u8, mapped);
+}
+
+/// The local path a file URI names (RFC 8089): drop a localhost authority, then decode %XX escapes.
+fn fileUriPath(a: std.mem.Allocator, uri_rest: []const u8) ![]u8 {
+    const rest = if (std.ascii.startsWithIgnoreCase(uri_rest, "localhost/")) uri_rest["localhost".len..] else uri_rest;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.ensureTotalCapacity(a, rest.len);
+    var i: usize = 0;
+    while (i < rest.len) {
+        if (rest[i] == '%' and i + 2 < rest.len) {
+            const hi = std.fmt.charToDigit(rest[i + 1], 16) catch null;
+            const lo = std.fmt.charToDigit(rest[i + 2], 16) catch null;
+            if (hi != null and lo != null) {
+                const byte = hi.? * 16 + lo.?;
+                if (byte == 0) return error.InvalidFileUri;
+                out.appendAssumeCapacity(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.appendAssumeCapacity(rest[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(a);
 }
 
 pub const RgbaLayout = struct {
@@ -418,6 +449,31 @@ test "loadImageSource data URI avoids temp copy when clean and matches whitespac
     try std.testing.expectError(error.InvalidDataUri, loadImageSource(std.testing.allocator, "data:image/png;base64"));
 }
 
+test "image: base64 data URIs decode with or without their padding, as browsers decode them" {
+    const a = std.testing.allocator;
+    const Case = struct { b64: []const u8, want: []const u8 };
+    for ([_]Case{
+        .{ .b64 = "SGVsbG8=", .want = "Hello" },
+        .{ .b64 = "SGVsbG8", .want = "Hello" },
+        .{ .b64 = "SGVsbA==", .want = "Hell" },
+        .{ .b64 = "SGVsbA", .want = "Hell" },
+        .{ .b64 = "SGVs\r\nbA", .want = "Hell" },
+        .{ .b64 = "AQID/+8", .want = "\x01\x02\x03\xff\xef" },
+        .{ .b64 = "", .want = "" },
+    }) |c| {
+        const uri = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{c.b64});
+        defer a.free(uri);
+        const got = try loadImageSource(a, uri);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(c.want, got);
+    }
+    for ([_][]const u8{ "SGVsb", "SGVsbG8==", "SGVsbA=", "SGV=bG8=", "S===", "====", "AQID_-8" }) |bad| {
+        const uri = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{bad});
+        defer a.free(uri);
+        try std.testing.expect(std.meta.isError(loadImageSource(a, uri)));
+    }
+}
+
 test "security: only data: URIs are inline; every other source is a path the loader would open" {
     try std.testing.expect(isInlineSource("data:image/png;base64,SGVsbG8="));
     const paths = [_][]const u8{ "a.png", "/etc/hosts", "file:///etc/hosts", "\\\\host\\share\\x.png", "DATA:image/png;base64,SGVsbG8=", "" };
@@ -503,4 +559,35 @@ test "smartResizeQwen keeps extreme aspect ratios within max_pixels" {
     try std.testing.expectEqual([2]u32{ 32768, 32 }, smartResizeQwen(1 << 26, 1, 32, 65536, max));
     try std.testing.expectEqual([2]u32{ 64, 14464 }, smartResizeQwen(200, 40000, 32, 65536, max));
     try std.testing.expectEqual([2]u32{ 28, 28 }, smartResizeQwen(64, 64, 28, 0, 0));
+}
+
+test "file URIs decode percent escapes and a localhost authority before opening" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "my image#1.png", .data = "spaced" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "100%.png", .data = "percent" });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    const Case = struct { fmt: []const u8, want: []const u8 };
+    const cases = [_]Case{
+        .{ .fmt = "file://{s}/my%20image%231.png", .want = "spaced" },
+        .{ .fmt = "file://localhost{s}/my%20image%231.png", .want = "spaced" },
+        .{ .fmt = "file://LOCALHOST{s}/my%20image%231.png", .want = "spaced" },
+        .{ .fmt = "file://{s}/my image#1.png", .want = "spaced" },
+        .{ .fmt = "{s}/my image#1.png", .want = "spaced" },
+        .{ .fmt = "file://{s}/100%25.png", .want = "percent" },
+        .{ .fmt = "file://{s}/100%.png", .want = "percent" },
+    };
+    inline for (cases) |c| {
+        const uri = try std.fmt.allocPrint(a, c.fmt, .{dir});
+        defer a.free(uri);
+        const got = try loadImageSource(a, uri);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(c.want, got);
+    }
+    const nul = try std.fmt.allocPrint(a, "file://{s}/my%00image.png", .{dir});
+    defer a.free(nul);
+    try std.testing.expectError(error.InvalidFileUri, loadImageSource(a, nul));
+    try std.testing.expectError(error.InvalidImage, loadImageSource(a, "file://"));
 }

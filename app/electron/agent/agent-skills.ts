@@ -83,8 +83,9 @@ export function parseAgentSkillDocument(text: string, folderName = 'skill'): Par
   const description = firstMarkdownParagraph(body)
 
   return {
-    name: compactPlainText(fields.name ?? title ?? humanizeFolderName(folderName), 120) || 'Untitled Skill',
-    description: compactPlainText(fields.description ?? description ?? '', 600),
+    // An empty front-matter value (`name:` with nothing after it) falls back like a missing one.
+    name: compactPlainText(fields.name || title || humanizeFolderName(folderName), 120) || 'Untitled Skill',
+    description: compactPlainText(fields.description || description || '', 600),
   }
 }
 

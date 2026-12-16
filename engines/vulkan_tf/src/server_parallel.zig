@@ -1,6 +1,7 @@
 //! Parallel-stream request handling for the Vulkan server.
 const ServerEngine = @import("server.zig").ServerEngine;
 const Tokenizer = @import("tokenizer.zig").Tokenizer;
+const WaveEmit = @import("server_parallel_emit.zig").WaveEmit(Tokenizer, net.Socket, net.sendAll);
 const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
 const batch_mod = @import("batch.zig");
 const getJsonBool = @import("server_request.zig").getJsonBool;
@@ -197,60 +198,8 @@ pub const Methods = struct {
             };
         }
 
-        const WaveEmit = struct {
-            a: std.mem.Allocator,
-            sock: net.Socket,
-            tok: *Tokenizer,
-            stream: bool,
-            texts: []std.ArrayList(u8),
-            counts: []usize,
-            dead: bool = false,
-
-            fn deinit(w: *@This(), n: usize) void {
-                for (0..n) |i| w.texts[i].deinit(w.a);
-                w.a.free(w.texts);
-                w.a.free(w.counts);
-            }
-
-            fn onWaveTok(raw: ?*anyopaque, sid: usize, tok_id: u32) bool {
-                const w: *@This() = @ptrCast(@alignCast(raw.?));
-                if (w.dead) return false;
-                const piece = w.tok.decodeToken(tok_id);
-                w.counts[sid] += 1;
-                if (!w.stream) {
-                    w.texts[sid].appendSlice(w.a, piece) catch return false;
-                    return true;
-                }
-                var buf: std.ArrayList(u8) = .empty;
-                defer buf.deinit(w.a);
-                var hdr: [96]u8 = undefined;
-                const hs = std.fmt.bufPrint(&hdr, "data: {{\"stream\":{d},\"token_id\":{d},\"text\":\"", .{ sid, tok_id }) catch return false;
-                buf.appendSlice(w.a, hs) catch return false;
-                appendJsonEscaped(w.a, &buf, piece) catch return false;
-                buf.appendSlice(w.a, "\"}\n\n") catch return false;
-                if (!net.sendAll(w.sock, buf.items)) {
-                    w.dead = true;
-                    return false;
-                }
-                return true;
-            }
-        };
-
-        var emit = make_emit: {
-            const texts = try self.a.alloc(std.ArrayList(u8), n_streams);
-            @memset(texts, .empty);
-            errdefer self.a.free(texts);
-            const counts = try batch_mod.host.zeroed(usize, self.a, n_streams);
-            break :make_emit WaveEmit{
-                .a = self.a,
-                .sock = sock,
-                .tok = self.tok,
-                .stream = stream,
-                .texts = texts,
-                .counts = counts,
-            };
-        };
-        defer emit.deinit(n_streams);
+        var emit = try WaveEmit.init(self.a, sock, self.tok, stream, n_streams);
+        defer emit.deinit();
 
         const runner = try self.ensureWaveRunner(n_streams);
         if (stream) {
@@ -314,6 +263,7 @@ pub const Methods = struct {
         }
 
         if (stream) {
+            emit.finish();
             const done = try std.fmt.allocPrint(self.a, "data: {{\"done\":true,\"usage\":{{\"prefix_tokens\":{d},\"cached_tokens\":{d},\"total_generated\":{d},\"tok_per_sec\":{d:.1}}}}}\n\ndata: [DONE]\n\n", .{
                 wstats.prefix_tokens, wstats.cached_tokens, wstats.total_generated, wstats.decodeTokPerSec(),
             });

@@ -69,7 +69,9 @@ def _sh(value: str) -> str:
 def _yaml(value: str) -> str:
     """A YAML scalar: plain when it reads the same, quoted otherwise."""
 
-    return value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@ ()+-]*", value) and ": " not in value \
+    plain = re.fullmatch(r"[A-Za-z][A-Za-z0-9._/:@ ()+-]*", value)
+    reserved = value.lower() in {"true", "false", "null", "yes", "no", "on", "off", "y", "n"}
+    return value if plain and not reserved and ": " not in value \
         and not value.endswith(" ") else json.dumps(value)
 
 
@@ -315,6 +317,8 @@ def _stream_text(r: httpx.Response) -> tuple[str, list[str]]:
             msg = json.loads(data)
         except ValueError:
             continue
+        if not isinstance(msg, dict):                   # a keep-alive number or list is no event of the reply
+            continue
         for ch in msg.get("choices") or []:
             d = ch.get("delta") or {}
             text += (d.get("content") or "") + (d.get("reasoning_content") or d.get("reasoning") or "")
@@ -421,6 +425,8 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
         return _out(check, False, f"nothing answers: {exc}"[:200], t0)
     except ValueError as exc:
         return _out(check, False, f"not the expected JSON: {exc}"[:200], t0)
+    except (AttributeError, KeyError, IndexError, TypeError) as exc:     # a list or text where an object belongs
+        return _out(check, False, f"not the expected JSON: {type(exc).__name__}: {exc}"[:200], t0)
     return _out(check, False, "unknown check", t0)
 
 
@@ -444,8 +450,19 @@ def _window(client: httpx.Client, base: str, c: Ctx, models: dict) -> int | None
     window = row.get("context_length") or row.get("max_model_len")
     if not window:
         t = client.post(base + "/tokenize", json={"model": c.model, "prompt": ""}, headers=_headers(c.key))
-        window = t.json().get("max_model_len") if t.status_code == 200 else None
-    return int(window) if window else None
+        body = t.json() if t.status_code == 200 else {}
+        if not isinstance(body, dict):
+            raise ValueError("tokenize response must be an object")
+        window = body.get("max_model_len")
+    if window is None:
+        return None
+    try:
+        value = int(window)
+        if isinstance(window, bool) or value <= 0 or isinstance(window, float) and window != value:
+            raise ValueError("invalid window")
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("served window must be a positive integer") from exc
+    return value
 
 
 def served_window(c: Ctx) -> int | None:

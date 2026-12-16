@@ -305,7 +305,8 @@ export async function executeWorkspaceTool(name: string, args: Record<string, an
         // unparseable, write NONE of them and report — so a multi-file patch can't half-apply
         // a broken edit. New files added by the patch (no prior content) are not blocked.
         for (const ch of changes) {
-          if (ch.kind === 'delete' || ch.kind === 'move' || !ch.before) continue
+          // A move with hunks rewrites the file too; only a plain rename keeps the old text unchecked.
+          if (ch.kind === 'delete' || (ch.kind === 'move' && ch.after === ch.before) || !ch.before) continue
           if (!isGatedCodePath(ch.finalPath) || !ch.after) continue
           const syn = await checkEditedSyntax(ch.finalPath, ch.after)
           if (!syn.ok) return { ok: false, output: syntaxGateMessage(ch.finalPath, syn.error || 'parse error'), title: ch.finalPath, path: ch.finalPath }

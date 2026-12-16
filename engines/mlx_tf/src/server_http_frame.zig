@@ -16,6 +16,7 @@ pub const RequestHeadError = error{
 pub const ReadRequestError = RequestHeadError || error{
     OutOfMemory,
     RequestTooLarge,
+    IncompleteBody,
 };
 
 pub const ByteSpan = struct {
@@ -206,11 +207,14 @@ pub fn readRequestWith(
         if (header_end) |he| {
             if (hasCompleteBody(req_buf.items.len, he, req_head.?.content_length)) break;
         }
-        if (req_buf.items.len > max_bytes) return error.RequestTooLarge;
+        // Only an unterminated head is capped here: a parsed head has already bounded the body by Content-Length.
+        if (header_end == null and req_buf.items.len > max_bytes) return error.RequestTooLarge;
     }
 
     const he = header_end orelse return null;
     const head = req_head orelse return null;
+    // A peer that closes before sending Content-Length bytes sent an incomplete message, never a shorter request.
+    if (!hasCompleteBody(req_buf.items.len, he, head.content_length)) return error.IncompleteBody;
     return .{ .head = head, .header_end = he };
 }
 
@@ -463,6 +467,20 @@ const FragmentReader = struct {
     }
 };
 
+test "readRequestWith frames a request within the body limit the same way however its reads are split" {
+    const a = std.testing.allocator;
+    const body: [60]u8 = @splat('x');
+    const wire = "POST /v1/completions HTTP/1.1\r\nContent-Length: 60\r\n\r\n" ++ body;
+    for ([_]usize{ 128, 16, 1 }) |step| {
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(a);
+        var reader = FragmentReader{ .data = wire, .first_chunk_len = step, .next_chunk_len = step };
+        const got = readRequestWith(a, &reader, &buf, 64) catch |err| return std.testing.expectEqual(@as(?ReadRequestError, null), err);
+        const framed = got orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqualStrings(&body, framed.body(buf.items));
+    }
+}
+
 test "readRequestWith keeps method and path valid across req_buf reallocation during fragmented body reads" {
     const a = std.testing.allocator;
     const body_len: usize = 65536;
@@ -521,4 +539,25 @@ test "readRequestWith keeps method and path valid across req_buf reallocation du
         .next_chunk_len = 64,
     };
     try std.testing.expectError(error.RequestTooLarge, readRequestWith(a, &big_reader, &err_buf, 64));
+}
+
+test "readRequestWith refuses a body cut short of its Content-Length instead of serving the prefix" {
+    const a = std.testing.allocator;
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(a);
+    var short = FragmentReader{
+        .data = "POST /v1/completions HTTP/1.1\r\nContent-Length: 64\r\n\r\n{\"prompt\":\"hi\"}",
+        .first_chunk_len = 16,
+        .next_chunk_len = 16,
+    };
+    try std.testing.expectError(error.IncompleteBody, readRequestWith(a, &short, &buf, max_request_bytes));
+
+    buf.clearRetainingCapacity();
+    var whole = FragmentReader{
+        .data = "POST /v1/completions HTTP/1.1\r\nContent-Length: 15\r\n\r\n{\"prompt\":\"hi\"}",
+        .first_chunk_len = 16,
+        .next_chunk_len = 16,
+    };
+    const framed = (try readRequestWith(a, &whole, &buf, max_request_bytes)) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("{\"prompt\":\"hi\"}", framed.body(buf.items));
 }

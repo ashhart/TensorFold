@@ -33,6 +33,14 @@ async function ensureRoomFolders(project: Project, room: Room): Promise<{ root: 
   return { root, scratchpad, code }
 }
 
+// A folder that only sits inside another repository (for example a Git-tracked home) is not a room worktree.
+async function isRepositoryRoot(workspace: string): Promise<boolean> {
+  const existing = await inspectGitRepository(workspace, 'room workspace').catch(() => null)
+  if (!existing?.exists || !existing.topLevel) return false
+  const [own, top] = await Promise.all([fs.realpath(workspace), fs.realpath(existing.topLevel)]).catch(() => [null, null])
+  return !!own && own === top
+}
+
 export async function ensureRoomWorktree(project: Project, room: Room): Promise<string> {
   if (!project.cwd) throw new Error('Choose a project folder before starting a room. Rooms use Git worktrees to isolate agents.')
   const repo = await inspectGitRepository(project.cwd, 'project workspace')
@@ -47,14 +55,9 @@ export async function ensureRoomWorktree(project: Project, room: Room): Promise<
   room.scratchpadCwd = folders.scratchpad
   room.workspaceCwd = folders.code
   const workspace = folders.code
-  if (room.workspaceCwd) {
-    const existing = await inspectGitRepository(workspace, 'room workspace').catch(() => null)
-    if (existing?.exists && path.resolve(existing.cwd) === path.resolve(workspace)) return existing.cwd
-  }
+  if (await isRepositoryRoot(workspace)) return path.resolve(workspace)
   const stat = await fs.stat(workspace).catch(() => null)
   if (stat) {
-    const existing = await inspectGitRepository(workspace, 'room workspace').catch(() => null)
-    if (existing?.exists) return workspace
     const entries = stat.isDirectory() ? await fs.readdir(workspace).catch(() => []) : []
     if (entries.length) throw new Error(`Room worktree path is already occupied: ${workspace}`)
   }

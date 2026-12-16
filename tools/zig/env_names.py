@@ -274,11 +274,21 @@ def collect(root: Path, graph: str | None = None) -> tuple[dict[str, set[str]], 
 
 def main(argv: list[str], root: Path = ROOT, graph: str | None = None) -> int:
     doc = root / DOC
+    parts = sorted((root / "docs/environment-names").glob("*.md"))
+    owned = {p: listed(p.read_text(encoding="utf-8")) for p in parts}
+    rows = listed(doc.read_text(encoding="utf-8"))
     names, shaped, issues = collect(root, graph)
+    for p, entries in owned.items():
+        issues += [f"{p.relative_to(root)}: {n} is listed in more than one document" for n in entries if n in rows]
+        rows.update(entries)
     # a scan with errors has missed reads, so writing it would drop rows that are still read
     if argv == ["--write"] and not any(not f.startswith("warning: ") for f in issues):
-        doc.write_text(written(doc.read_text(encoding="utf-8"), names), encoding="utf-8")
-    found = issues + problems(names, listed(doc.read_text(encoding="utf-8")), shaped)
+        extra = {n for entries in owned.values() for n in entries}
+        for p in [doc, *parts]:
+            selected = {n: where for n, where in names.items() if (n not in extra if p == doc else n in owned[p])}
+            p.write_text(written(p.read_text(encoding="utf-8"), selected), encoding="utf-8")
+        rows = {n: row for p in [doc, *parts] for n, row in listed(p.read_text(encoding="utf-8")).items()}
+    found = issues + problems(names, rows, shaped)
     for f in found:
         print(f)
     # an entry nothing matches only warns, so a branch and main a change apart both pass until the branch is rebased

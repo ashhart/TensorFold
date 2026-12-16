@@ -43,6 +43,11 @@ pub const DFlashConfig = struct {
         return self.target_layer_ids[0..self.num_target_layers];
     }
 
+    /// Embedding rows, taps and LM head inputs all take the target's width, so the drafter must share it.
+    pub fn checkTarget(self: DFlashConfig, target_hidden: usize) error{DrafterTargetMismatch}!void {
+        if (self.hidden_size != target_hidden) return error.DrafterTargetMismatch;
+    }
+
     pub fn load(a: std.mem.Allocator, drafter_dir: []const u8) !DFlashConfig {
         var cfg = DFlashConfig{};
         const path = try std.fs.path.join(a, &.{ drafter_dir, "config.json" });
@@ -232,4 +237,15 @@ test "drafter config refuses normalization and rotary parameters that are not fi
     const cfg = try DFlashConfig.load(a, dir);
     try t.expectEqual(@as(f32, 0.0001), cfg.rms_eps);
     try t.expectEqual(@as(f64, 10000.0), cfg.rope_theta);
+}
+
+test "drafter config refuses a target whose hidden width is not the drafter's" {
+    const cfg = DFlashConfig{};
+    try std.testing.expectError(error.DrafterTargetMismatch, cfg.checkTarget(4096));
+    try std.testing.expectError(error.DrafterTargetMismatch, cfg.checkTarget(6144));
+    try std.testing.expectError(error.DrafterTargetMismatch, cfg.checkTarget(@as(usize, cfg.hidden_size) << 32));
+    try cfg.checkTarget(5120);
+    const small = DFlashConfig{ .hidden_size = 2048 };
+    try small.checkTarget(2048);
+    try std.testing.expectError(error.DrafterTargetMismatch, small.checkTarget(5120));
 }

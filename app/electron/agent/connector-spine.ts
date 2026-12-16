@@ -514,6 +514,8 @@ function classify(connectorId: ConnectorId, action: string): ConnectorEvent['cla
 }
 
 function trust(action: string, direction: ConnectorEvent['direction']): ConnectorTrustLevel {
+  // A delivery record (message_sent) logs a message already sent; like iMessage/WhatsApp, it needs no approval.
+  if (/_sent$/i.test(action)) return 'notify'
   if (direction === 'outbound' || /send|delete|create|update/i.test(action)) return 'approve'
   if (/summary|summarise|classify|index/i.test(action)) return 'auto_logged'
   if (/received|message|document/i.test(action)) return 'suggest'

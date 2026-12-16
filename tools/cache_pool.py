@@ -8,12 +8,17 @@ from pathlib import Path
 
 
 def dimensions(unit, units, floor):
+    if any(type(v) is not int for v in (unit, units, floor)):
+        raise ValueError("Expected integer pool dimensions")
     if not (1 <= unit <= 4096 and 1 <= floor <= units <= 64):
         raise ValueError("Expected 1..4096 MiB per unit and 1 <= minimum units <= units <= 64")
     return unit, units, floor
 
 
 def initialize(root, total, minimum, unit):
+    root = Path(root)
+    if any(type(v) is not int for v in (total, minimum, unit)):
+        raise ValueError("Use whole integer MiB values for total, minimum and unit")
     if unit <= 0 or total % unit or minimum % unit:
         raise ValueError("Use whole multiples of the unit for total and minimum MiB")
     size, count, floor = dimensions(unit, total // unit, minimum // unit)
@@ -36,11 +41,25 @@ def regular(path):
         os.close(fd)
 
 
+def _read_bounded(fd, limit):
+    chunks = []
+    total = 0
+    while total < limit:
+        part = os.read(fd, limit - total)
+        if not part:
+            break
+        chunks.append(part)
+        total += len(part)
+    return b"".join(chunks)
+
+
 def status(root):
-    if root.is_symlink():
+    root = Path(root)
+    info = os.lstat(root)
+    if not stat.S_ISDIR(info.st_mode):
         raise ValueError("Pool must be a directory")
     with regular(root / "layout") as fd:
-        raw = os.read(fd, 96)
+        raw = _read_bounded(fd, 96)
         words = raw.split()
         if len(raw) >= 96 or len(words) != 4 or words[0] != b"TFPOOL1" or not all(w.isdigit() for w in words[1:]):
             raise ValueError("Invalid pool layout")
@@ -73,7 +92,7 @@ def main():
     try:
         if args.command == "init":
             initialize(path, args.total_mib, args.minimum_mib, args.unit_mib)
-        print(json.dumps(dict(directory=str(path), **status(path))))
+        print(json.dumps(dict(directory=str(path), **status(path)), allow_nan=False))
     except (OSError, ValueError) as exc:
         cli.error(str(exc))
 

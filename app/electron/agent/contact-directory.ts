@@ -73,6 +73,8 @@ export function normalizePhone(raw: string | null | undefined): string {
   if (!s) return ''
   const hasPlus = s.startsWith('+')
   let digits = s.replace(/[^\d]/g, '')
+  // "+44 (0)20 ..." shows the national trunk 0 in brackets; it is never dialled after the country code.
+  if (hasPlus || digits.startsWith('00')) digits = s.replace(/\(\s*0\s*\)/g, '').replace(/[^\d]/g, '')
   if (!digits) return ''
   if (hasPlus) return `+${digits}`
   if (digits.startsWith('00')) {
@@ -110,6 +112,8 @@ export function normalizeHandle(platform: ContactPlatform, raw: string | null | 
     // full international number (country code first), so treat it as E.164 by forcing a
     // leading '+' before normalizing; a plain handle is normalized as-is.
     if (s.includes('@')) {
+      // An iMessage handle can be an Apple ID email; only a JID's numeric user part is a phone number.
+      if (/[a-z]/i.test(s.split('@')[0])) return s.replace(/^mailto:/i, '').trim().toLowerCase()
       const userPart = s.split('@')[0].replace(/[^\d]/g, '')
       return userPart ? normalizePhone(`+${userPart}`) : ''
     }

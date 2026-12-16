@@ -37,6 +37,8 @@ def install(app, eng, s, token) -> None:
         if where == "away":
             try:
                 u = urlsplit(relay)
+                if u.port is not None and not 1 <= u.port <= 65535:
+                    raise ValueError("invalid relay port")
             except ValueError as exc:                     # a bracketed name that is no IPv6 address
                 raise HTTPException(400, RELAY_FORM) from exc
             # a name or address and a port, nothing else: the recipes paste it into a shell

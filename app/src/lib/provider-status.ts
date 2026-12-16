@@ -20,6 +20,12 @@ export function providerStatusKey(providerId: string, accountId: string | null |
   return `${providerId}:${accountId ?? 'default'}`
 }
 
+// Codex reports resetsAt in Unix seconds; a value already in milliseconds (above 1e11) is kept as it is.
+export function codexResetsAtMs(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return Math.abs(value) < 1e11 ? value * 1000 : value
+}
+
 export function codexWindowToUsageWindow(
   window: CodexRateLimitWindow | null | undefined,
   id: string,
@@ -27,7 +33,7 @@ export function codexWindowToUsageWindow(
   kind: UsageWindow['kind'],
 ): UsageWindow | null {
   if (!window || typeof window.usedPercent !== 'number' || !Number.isFinite(window.usedPercent)) return null
-  const resetsAt = typeof window.resetsAt === 'number' && Number.isFinite(window.resetsAt) ? window.resetsAt : null
+  const resetsAt = codexResetsAtMs(window.resetsAt)
   const durationMs = typeof window.windowDurationMins === 'number' && window.windowDurationMins > 0 ? window.windowDurationMins * 60_000 : null
   const startedAt = resetsAt != null && durationMs != null ? resetsAt - durationMs : null
   return {
@@ -71,7 +77,9 @@ export function providerStatusView(
 ): ProviderStatusView | null {
   if (!snapshot || !snapshot.raw) return null
   if (now - snapshot.updatedAt > staleAfterMs) return null
-  const views = usageWindowViews(codexRateLimitsToWindows(snapshot.raw), now)
+  // A window that reset after the snapshot was taken no longer has the usage the snapshot reported.
+  const current = codexRateLimitsToWindows(snapshot.raw).filter((w) => w.resetsAt == null || w.resetsAt <= snapshot.updatedAt || w.resetsAt > now)
+  const views = usageWindowViews(current, now)
   if (!views.length) return null
   return {
     providerId: snapshot.providerId,

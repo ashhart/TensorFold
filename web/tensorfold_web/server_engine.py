@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import queue
+import subprocess
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 from fastapi.responses import (
     JSONResponse,
     StreamingResponse,
@@ -111,7 +112,7 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
             return {"binary": None, "version": None, "flags": {}}
         try:
             return {"binary": binary, "version": native.version_of(binary), "flags": native.serve_flags(binary)}
-        except (RuntimeError, ValueError, OSError) as exc:
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:  # Includes timeouts.
             raise HTTPException(502, f"the engine did not describe its flags: {exc}") from exc
 
     @app.post("/api/engine/stop")
@@ -120,8 +121,8 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
         return eng.info()
 
     @app.get("/api/engine/logs")
-    def engine_logs(lines: int = 200):
-        return {"lines": list(eng.log)[-lines:]}
+    def engine_logs(lines: int = Query(200, ge=0)):
+        return {"lines": list(eng.log)[-lines:] if lines else []}  # [-0:] would be the whole log
 
     @app.post("/api/engine/logs/session")
     def engine_logs_session(request: Request):

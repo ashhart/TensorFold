@@ -19,7 +19,11 @@ export function SentUserMessage({ thread, item, busy, onQuote }: { thread: Threa
   const [text, setText] = useState(item.text ?? '')
   const [pending, setPending] = useState<'prepare' | 'save' | null>(null)
   const [error, setError] = useState('')
-  const unsupported = thread.orchestratorHostId ? tx("Edit this conversation on its owning host.")
+  const transport = useStore((state) => state.settings?.providers?.find((provider) => provider.id === (thread.providerId ?? state.settings?.activeProviderId))?.transport)
+  const ownHistory = (thread.engine && thread.engine !== 'native') || (transport && transport !== 'chat-completions') || thread.codexResumeCursor || thread.claudeResumeCursor
+    || thread.openCodeResumeCursor || thread.piResumeCursor || thread.cursorResumeCursor || thread.ompResumeCursor
+  const unsupported = thread.orchestratorHostId || thread.workspace?.kind === 'ssh' ? tx("Edit this conversation on its owning host.")
+    : ownHistory ? tx("This provider owns a separate session history. Start a new chat with an API model to edit messages safely.")
       : item.memorySource === 'external' ? tx("Messages received from an integration retain their original source.")
         : ''
   const copy = async () => {

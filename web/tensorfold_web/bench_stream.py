@@ -12,6 +12,29 @@ import httpx
 
 from . import bench, httpread
 
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the supported depth")
+        elif char in "]}":
+            depth -= 1
+
 
 @dataclass
 class Reply:
@@ -60,6 +83,7 @@ def _stream(client: httpx.Client, url: str, headers: dict, body: dict, cancel: t
                 # Error bodies are limited to 4 KB and 10 seconds; cancellation must also release the run's gate.
                 text = httpread.error_text(r, cancel=cancel)
                 try:
+                    _check_json_depth(text)
                     msg = json.loads(text).get("error", {}).get("message") or text
                 except (ValueError, AttributeError):
                     msg = text
@@ -87,6 +111,7 @@ def _stream(client: httpx.Client, url: str, headers: dict, body: dict, cancel: t
                     if not data:
                         continue
                     try:
+                        _check_json_depth(data)
                         msg = json.loads(data)
                     except ValueError:
                         continue
@@ -170,14 +195,16 @@ def measure(rep: Reply) -> dict:
     # Without engine token counts, stream events remain events and cannot establish a token rate.
     tps_client = tokens / decode_client if tokens and decode_client and decode_client > 0 else None
     from_engine = rt.get("tokens_per_second") is not None
+    prompt_details = rep.usage.get("prompt_tokens_details")
+    completion_details = rep.usage.get("completion_tokens_details")
     return {
         "tokens": tokens,
         "tokens_counted_by": "engine" if tokens is not None else None,
         "prompt_tokens": rep.usage.get("prompt_tokens"),
-        "cached_tokens": (rep.usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
-        "reasoning_tokens": (rep.usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+        "cached_tokens": prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None,
+        "reasoning_tokens": completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else None,
         "tps": rt["tokens_per_second"] if from_engine else tps_client,
-        "ttft": rt.get("time_to_first_token", ttft_client),
+        "ttft": rt["time_to_first_token"] if rt.get("time_to_first_token") is not None else ttft_client,
         # The page times the first answer token separately from reasoning because the engine does not report it.
         "ttft_answer": (rep.answer_at - rep.sent_at) if rep.answer_at and rep.reasoning else None,
         "prefill_s": rt.get("prefill_seconds"),

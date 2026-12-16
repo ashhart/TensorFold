@@ -233,6 +233,40 @@ class Detection(unittest.TestCase):
         self.assertTrue(text.startswith("h" * 20) and text.endswith("t" * 10))
         self.assertIn("70 characters cut", text)
 
+    def test_cut_handles_small_and_nonpositive_limits(self):
+        self.assertEqual(eval_sandbox.cut("abcdef", 2), "ab\n[... 4 characters cut ...]")
+        self.assertEqual(eval_sandbox.cut("abcdef", 1), "a\n[... 5 characters cut ...]")
+        self.assertEqual(eval_sandbox.cut("abcdef", 0), "[... 6 characters cut ...]")
+        self.assertEqual(eval_sandbox.cut("abcdef", -3), "[... 6 characters cut ...]")
+        self.assertEqual(eval_sandbox.cut("", 0), "")
+
+    @unittest.skipUnless(UNIX, "process groups require Unix")
+    def test_interrupted_run_stops_the_process_group(self):
+        box = sandbox(timeout_s=10)
+        observed = []
+
+        def interrupt(proc, _start):
+            observed.append(proc)
+            self.assertIsNone(proc.poll())
+            raise KeyboardInterrupt
+
+        try:
+            with patch.object(box, "watch", side_effect=interrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    box.run("import time\ntime.sleep(60)\n")
+            self.assertEqual(len(observed), 1)
+            proc = observed[0]
+            self.assertEqual(proc.returncode, -eval_sandbox.signal.SIGKILL)
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(proc.pid, 0)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(proc.pid, os.WNOHANG)
+        finally:
+            for proc in observed:
+                with eval_sandbox.contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, eval_sandbox.signal.SIGKILL)
+                proc.wait(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,8 +35,14 @@ def hold(wait: float = 15.0, path: Path | None = None):
     if path is None:
         settings_mod.secure_config_dir()
     path = path or lock_path()
+    if path.is_symlink():
+        raise ValueError("the instance lock file must not be a symlink")
     path.parent.mkdir(parents=True, exist_ok=True)
-    f = open(path, "a+")  # noqa: SIM115 - kept open for the life of the process: the lock is the open file
+
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+
+    f = open(path, "a+", opener=opener)  # noqa: SIM115 - the open file holds the process lock
     deadline = time.monotonic() + wait
     while not _try_lock(f):
         if time.monotonic() >= deadline:

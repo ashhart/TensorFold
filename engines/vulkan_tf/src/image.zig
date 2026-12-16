@@ -49,18 +49,18 @@ pub inline fn compositeAlphaWhite(c: u8, alpha: u8) u8 {
     return @intCast(num / 255);
 }
 
+// Padding is optional, as in browsers' data URIs: a whole quartet drops its trailing '='s before decoding.
 fn decodeBase64Payload(a: std.mem.Allocator, payload: []const u8, url_safe: bool) ![]u8 {
-    if (url_safe) {
-        const dec_len = std.base64.url_safe.Decoder.calcSizeForSlice(payload) catch return error.InvalidDataUri;
-        const out = try a.alloc(u8, dec_len);
-        errdefer a.free(out);
-        std.base64.url_safe.Decoder.decode(out, payload) catch return error.InvalidDataUri;
-        return out;
+    var digits = payload;
+    if (digits.len % 4 == 0) {
+        if (std.mem.endsWith(u8, digits, "=")) digits.len -= 1;
+        if (std.mem.endsWith(u8, digits, "=")) digits.len -= 1;
     }
-    const dec_len = std.base64.standard.Decoder.calcSizeForSlice(payload) catch return error.InvalidDataUri;
+    const decoder = if (url_safe) std.base64.url_safe_no_pad.Decoder else std.base64.standard_no_pad.Decoder;
+    const dec_len = decoder.calcSizeForSlice(digits) catch return error.InvalidDataUri;
     const out = try a.alloc(u8, dec_len);
     errdefer a.free(out);
-    std.base64.standard.Decoder.decode(out, payload) catch return error.InvalidDataUri;
+    decoder.decode(out, digits) catch return error.InvalidDataUri;
     return out;
 }
 
@@ -95,8 +95,35 @@ pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
         }
         return decodeBase64Payload(a, clean.items, url_safe);
     }
-    const path = if (std.mem.startsWith(u8, source, "file://")) source["file://".len..] else source;
+    if (!std.mem.startsWith(u8, source, "file://")) return try os.readFileAlloc(a, source);
+    const path = try fileUriPath(a, source["file://".len..]);
+    defer a.free(path);
     return try os.readFileAlloc(a, path);
+}
+
+// The local path a file URI names (RFC 8089): drop a localhost authority, then decode %XX escapes.
+fn fileUriPath(a: std.mem.Allocator, uri_rest: []const u8) ![]u8 {
+    const rest = if (std.ascii.startsWithIgnoreCase(uri_rest, "localhost/")) uri_rest["localhost".len..] else uri_rest;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.ensureTotalCapacity(a, rest.len);
+    var i: usize = 0;
+    while (i < rest.len) {
+        if (rest[i] == '%' and i + 2 < rest.len) {
+            const hi = std.fmt.charToDigit(rest[i + 1], 16) catch null;
+            const lo = std.fmt.charToDigit(rest[i + 2], 16) catch null;
+            if (hi != null and lo != null) {
+                const byte = hi.? * 16 + lo.?;
+                if (byte == 0) return error.InvalidFileUri;
+                out.appendAssumeCapacity(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.appendAssumeCapacity(rest[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(a);
 }
 
 pub const png_sig = [8]u8{ 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
@@ -231,5 +258,60 @@ test "image: f32ToBf16 retains NaNs without wrapping to infinities or zeros" {
     };
     for (cases) |c| {
         try std.testing.expectEqual(c.out_bits, f32ToBf16(@bitCast(c.in_bits)));
+    }
+}
+
+test "image: file URIs decode percent escapes and a localhost authority before opening" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "my image#1.png", .data = "spaced" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "100%.png", .data = "percent" });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    const Case = struct { fmt: []const u8, want: []const u8 };
+    const cases = [_]Case{
+        .{ .fmt = "file://{s}/my%20image%231.png", .want = "spaced" },
+        .{ .fmt = "file://localhost{s}/my%20image%231.png", .want = "spaced" },
+        .{ .fmt = "file://LOCALHOST{s}/my%20image%231.png", .want = "spaced" },
+        .{ .fmt = "file://{s}/my image#1.png", .want = "spaced" },
+        .{ .fmt = "{s}/my image#1.png", .want = "spaced" },
+        .{ .fmt = "file://{s}/100%25.png", .want = "percent" },
+        .{ .fmt = "file://{s}/100%.png", .want = "percent" },
+    };
+    inline for (cases) |c| {
+        const uri = try std.fmt.allocPrint(a, c.fmt, .{dir});
+        defer a.free(uri);
+        const got = try loadImageSource(a, uri);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(c.want, got);
+    }
+    const nul = try std.fmt.allocPrint(a, "file://{s}/my%00image.png", .{dir});
+    defer a.free(nul);
+    try std.testing.expectError(error.InvalidFileUri, loadImageSource(a, nul));
+}
+
+test "image: base64 data URIs decode with or without padding, in either alphabet" {
+    const a = std.testing.allocator;
+    const Case = struct { uri: []const u8, want: []const u8 };
+    const cases = [_]Case{
+        .{ .uri = "data:image/png;base64,SGVsbG8=", .want = "Hello" },
+        .{ .uri = "data:image/png;base64,SGVsbG8", .want = "Hello" },
+        .{ .uri = "data:image/png;base64,SGVsbA==", .want = "Hell" },
+        .{ .uri = "data:image/png;base64,SGVsbA", .want = "Hell" },
+        .{ .uri = "data:image/png;base64,SGVs\n bA", .want = "Hell" },
+        .{ .uri = "data:image/png;base64,AQID_-8", .want = "\x01\x02\x03\xff\xef" },
+        .{ .uri = "data:image/png;base64,AQID_-8=", .want = "\x01\x02\x03\xff\xef" },
+        .{ .uri = "data:image/png;base64,", .want = "" },
+    };
+    for (cases) |c| {
+        const got = try loadImageSource(a, c.uri);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(c.want, got);
+    }
+    for ([_][]const u8{ "SGVsb", "SGVsbG8==", "SGVsbA=", "SGV=bG8=", "S===", "====" }) |bad| {
+        const uri = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{bad});
+        defer a.free(uri);
+        try std.testing.expectError(error.InvalidDataUri, loadImageSource(a, uri));
     }
 }

@@ -107,6 +107,11 @@ const CLAUDE_DUAL_CONTEXT: ProviderContextWindowOption[] = [
   { value: '1m', label: '1M', tokens: 1_000_000 },
 ]
 
+// Provider ids are random ("p_k7o3ab"), so the o-series is read from the model id only, as a whole segment.
+function isOpenAiOSeries(model?: string | null): boolean {
+  return /(?:^|[/:\s])o[134](?:$|[-_.:])/i.test((model ?? '').trim())
+}
+
 export function providerFamily(provider: Provider | null | undefined, model?: string | null): ProviderFamily {
   const providerText = `${provider?.id ?? ''} ${provider?.name ?? ''} ${provider?.transport ?? ''} ${provider?.source ?? ''} ${provider?.baseUrl ?? ''}`.toLowerCase()
   const combined = `${providerText} ${model ?? ''}`.toLowerCase()
@@ -119,7 +124,7 @@ export function providerFamily(provider: Provider | null | undefined, model?: st
   if (/gemini|google/.test(providerText)) return 'gemini'
   if (/grok|xai|x\.ai/.test(providerText)) return 'grok'
   if (provider?.kind === 'local') return 'local'
-  if (/\bcodex\b|gpt-5|openai\/gpt|gpt-4|o[134]/.test(combined)) return 'openai'
+  if (/\bcodex\b|gpt-5|openai\/gpt|gpt-4/.test(combined) || isOpenAiOSeries(model)) return 'openai'
   if (/claude|anthropic|opus|sonnet|haiku/.test(combined)) return 'claude'
   if (/gemini|google/.test(combined)) return 'gemini'
   if (/grok|xai|x\.ai/.test(combined)) return 'grok'
@@ -329,7 +334,7 @@ export function modelContextWindowTokens(provider: Provider | null | undefined, 
   if (/claude|opus|sonnet|haiku|anthropic/.test(text)) return 200_000
   if (/gemini/.test(text)) return 1_000_000
   if (/grok/.test(text)) return 256_000
-  if (/gpt-4o|gpt-4\.1|gpt-4-turbo|o1|o3|o4/.test(text)) return 128_000
+  if (/gpt-4o|gpt-4\.1|gpt-4-turbo/.test(text) || isOpenAiOSeries(model)) return 128_000
   const named = text.match(/(?:^|[-_.\s:])(\d{1,4})k(?:[-_.\s:]|$)/)
   if (named) {
     const size = Number(named[1])

@@ -11,6 +11,8 @@ import { publicConnectorSettings } from '../connector-event-spine'
 import type { ConnectorIpcDeps } from '../connector-ipc'
 import type { GoogleChatSource } from '../../../agent/types'
 
+const apiBaseOf = (source: GoogleChatSource) => (source.baseUrl ?? '').trim().replace(/\/+$/, '')
+
 export function registerGoogleChatIpc(deps: ConnectorIpcDeps): void {
   const handle = deps.handle ?? defaultHandle
   const { spine, syncQueue } = deps
@@ -32,9 +34,12 @@ export function registerGoogleChatIpc(deps: ConnectorIpcDeps): void {
         sources: store.settings.googlechat.sources.map((s) => {
           if (s.id !== id) return s
           const safePatch = { ...patch }
+          const keepsToken = safePatch.accessToken === undefined || isSecretMask(safePatch.accessToken)
           if (safePatch.webhookUrl && isSecretMask(safePatch.webhookUrl)) safePatch.webhookUrl = s.webhookUrl
           if (safePatch.accessToken && isSecretMask(safePatch.accessToken)) safePatch.accessToken = s.accessToken
           const next = { ...s, ...safePatch, id: s.id, updatedAt: Date.now() }
+          // As for provider keys in settings:save, a kept access token is never re-pointed at another API host.
+          if (keepsToken && next.accessToken && apiBaseOf(next) !== apiBaseOf(s)) next.accessToken = ''
           return stampSecretRotations(next, s, { webhookUrl: [next.webhookUrl, s.webhookUrl], accessToken: [next.accessToken, s.accessToken] })
         }),
       },

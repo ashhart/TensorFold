@@ -71,6 +71,7 @@ export function itemFromAttention(item: ConnectorAttentionItem): AssistantItem {
     priority,
     age: timeAgo(item.createdAt),
     action: item.action,
+    count: item.count,
   }
 }
 

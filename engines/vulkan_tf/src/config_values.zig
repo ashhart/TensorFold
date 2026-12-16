@@ -102,8 +102,16 @@ pub fn optFiniteF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) err
     return asFiniteF32(v);
 }
 
+/// Widest head the full-attention kernels hold: rope_kv_write stages 512 floats, GQA attention 4 x 512 partials.
+pub const max_attn_head_dim: usize = 512;
+
 pub fn validateParsedConfig(cfg: *const ModelConfig, partial_rotary: f64) error{InvalidConfig}!void {
     if (cfg.head_dim == 0) return error.InvalidConfig;
+    if (!cfg.use_mla) {
+        for (0..@min(cfg.num_layers, config.max_layers)) |li| {
+            if (cfg.layer_kinds[li] == .full and cfg.layerHeadDim(li) > max_attn_head_dim) return error.InvalidConfig;
+        }
+    }
     if (cfg.num_kv_heads == 0 or cfg.num_kv_heads > cfg.num_heads or cfg.num_heads % cfg.num_kv_heads != 0) {
         return error.InvalidConfig;
     }
@@ -268,6 +276,29 @@ test "sliding windows past u32 refuse when a layer slides and load unchanged oth
     try validateParsedConfig(&cfg, 1);
     cfg.layer_is_sliding[1] = true;
     try std.testing.expectError(error.InvalidConfig, validateParsedConfig(&cfg, 1));
+}
+
+test "full-attention head widths past the kernels' 512-float stage refuse at load" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const llama = "{\"model_type\":\"llama\",\"num_hidden_layers\":2,\"hidden_size\":4096,\"vocab_size\":1000,";
+    try std.testing.expectError(error.InvalidConfig, ModelConfig.parseJsonBytes(a, llama ++ "\"num_attention_heads\":4}"));
+    try std.testing.expectError(error.InvalidConfig, ModelConfig.parseJsonBytes(a, llama ++ "\"num_attention_heads\":8,\"head_dim\":513}"));
+    const edge = try ModelConfig.parseJsonBytes(a, llama ++ "\"num_attention_heads\":8}");
+    try std.testing.expectEqual(@as(usize, 512), edge.head_dim);
+
+    var cfg = mlaValidationFixture();
+    cfg.use_mla = false;
+    cfg.head_dim = 128;
+    cfg.layer_kinds[0] = .full;
+    cfg.layer_head_dim[1] = 1024;
+    cfg.layer_kinds[1] = .linear;
+    try validateParsedConfig(&cfg, 1);
+    cfg.layer_kinds[1] = .full;
+    try std.testing.expectError(error.InvalidConfig, validateParsedConfig(&cfg, 1));
+    cfg.use_mla = true;
+    try validateParsedConfig(&cfg, 1);
 }
 
 test "llama3 and yarn RoPE scaling refuse non-positive, inverted, or degenerate divisors" {

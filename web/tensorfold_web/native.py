@@ -11,11 +11,12 @@ from pathlib import Path
 from .settings import Settings
 
 TIMEOUT = 15.0
+_MAX_JSON_DEPTH = 128
 # where the official installer, Homebrew and release archives put the binary, for a TensorFold Web whose PATH lacks them
 CANDIDATES = ("~/.tensorfold/bin/tensorfold", "/opt/homebrew/bin/tensorfold", "/usr/local/bin/tensorfold", "~/.local/bin/tensorfold-native",
               "/opt/tensorfold/bin/tensorfold-native")
 # Parse serving lines across native releases, including phrase-valued drafts and unlimited context.
-_SERVING = re.compile(r"serving (?P<name>\S+) at (?P<url>\S+) \(.*?drafts: (?P<drafts>[^;]*); "
+_SERVING = re.compile(r"serving (?P<name>.+?) at (?P<url>\S+) \(.*?drafts: (?P<drafts>[^;]*); "
                       r"context: (?P<context>\d+|unlimited); loaded in (?P<loaded>[\d.]+)s\)")
 # Parse the CUDA sizing line's model, streams, per-stream bytes, window and reserve.
 _CUDA_SIZING = re.compile(r"model (?P<model>[\d.]+) GiB; (?P<streams>\d+) streams at once, (?P<each>[\d.]+) GiB each at a "
@@ -280,23 +281,52 @@ def _refusals_path() -> Path:
     return config_dir() / "native-refusals.json"
 
 
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the limit")
+        elif char in "]}":
+            depth -= 1
+
+
+def _read_refusals(path: Path) -> dict:
+    try:
+        text = path.read_text()
+        _check_json_depth(text)
+        doc = json.loads(text)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    return {version: {model: why for model, why in models.items() if isinstance(why, str)}
+            for version, models in doc.items() if isinstance(models, dict)}
+
+
 def refused(binary: str, model: str) -> str | None:
 
-    try:
-        doc = json.loads(_refusals_path().read_text())
-    except (OSError, ValueError):
-        return None
-    return (doc.get(version_of(binary) or "") or {}).get(model)
+    doc = _read_refusals(_refusals_path())
+    return doc.get(version_of(binary) or "", {}).get(model)
 
 
 def remember_refusal(binary: str, model: str, why: str) -> None:
     from .settings import write_private
 
     path = _refusals_path()
-    try:
-        doc = json.loads(path.read_text())
-    except (OSError, ValueError):
-        doc = {}
+    doc = _read_refusals(path)
     doc.setdefault(version_of(binary) or "", {})[model] = why
     write_private(path, json.dumps(doc, indent=1))
 

@@ -199,7 +199,13 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
         .o = cv(attn.Ref, x.at(s.o, o, 2 * QH)),
     };
     const call: attn.Call = .{ .rows = no, .heads = c.heads, .out = .bf16 };
-    if (x.p.attn.sgmm_pipes) |*sp| {
+    if (x.p.attn.nax_pipes) |*np| {
+        if (attn.nax.eligible(call.heads)) {
+            try attn.nax.encodePrompt(np, e, attn.naxBind(b), attn.naxCall(call));
+        } else {
+            try attn.encodePrompt(&x.p.attn, e, b, call);
+        }
+    } else if (x.p.attn.sgmm_pipes) |*sp| {
         try attn.sgmm.encodeSingle(sp, e, attn.sgmmBind(b), attn.sgmmCall(call));
     } else {
         try attn.encodePrompt(&x.p.attn, e, b, call);

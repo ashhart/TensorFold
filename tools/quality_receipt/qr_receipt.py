@@ -77,36 +77,64 @@ def check_arm(doc, arm, pack_sha):
     return doc
 
 
+def _finite_num(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _int_list(value, n, name, label):
+    if not isinstance(value, list) or len(value) != n or any(type(x) is not int for x in value):
+        raise QualityError(f"{name}: {label} must be {n} integer token ids")
+    return value
+
+
+def _str_list(value, n, name, label):
+    if not isinstance(value, list) or len(value) != n or any(not isinstance(x, str) for x in value):
+        raise QualityError(f"{name}: {label} must be {n} strings")
+    return value
+
+
 def check_row(row, path, where, forced=None):
     """A row's listed and listed-plus-filled maps, once its keys, logprobs, mass and own/forced/best tokens check."""
     top = row.get("top") if isinstance(row, dict) else None
-    entries = (top or []) + ((row.get("fill") or []) if top else [])
+    fill = row.get("fill") if isinstance(row, dict) else None
     kind = int if path == "prompt" else str
+    if not isinstance(top, list) or (fill is not None and not isinstance(fill, list)):
+        raise QualityError(f"{where}: no listed alternatives keyed by {kind.__name__}")
+    entries = top + (fill or [])
     if not top or not all(isinstance(e, (list, tuple)) and len(e) >= 2 and type(e[0]) is kind for e in entries):
         raise QualityError(f"{where}: no listed alternatives keyed by {kind.__name__}")
     if len({e[0] for e in entries}) != len(entries):
         raise QualityError(f"{where}: an alternative is listed twice")
-    if not all(type(e[1]) in (int, float) and math.isfinite(e[1]) and e[1] <= 0 for e in entries):
+    if not all(_finite_num(e[1]) and e[1] <= 0 for e in entries):
         raise QualityError(f"{where}: logprobs must be finite and at most 0")
     if math.fsum(math.exp(e[1]) for e in entries) > 1 + qr_math.TOL:
         raise QualityError(f"{where}: probabilities sum past 1")
     listed = {e[0]: e[1] for e in top}
-    own = listed.get(row.get("id") if path == "prompt" else row.get("text"))
-    best = listed.get(row.get("best")) if path == "prompt" else own if row.get("best") == row.get("id") else None
-    if own is None or own != row.get("lp") or best != max(listed.values()) or forced not in (None, row.get("id")):
+    if type(row.get("id")) is not int or type(row.get("best")) is not int or not _finite_num(row.get("lp")):
+        raise QualityError(f"{where}: its own, forced or best token does not match its alternatives")
+    if path == "decode" and not isinstance(row.get("text"), str):
+        raise QualityError(f"{where}: its own, forced or best token does not match its alternatives")
+    own = listed.get(row["id"] if path == "prompt" else row["text"])
+    best = listed.get(row["best"]) if path == "prompt" else own if row["best"] == row["id"] else None
+    if own is None or own != row["lp"] or best != max(listed.values()) or forced not in (None, row["id"]):
         raise QualityError(f"{where}: its own, forced or best token does not match its alternatives")
     return listed, {e[0]: e[1] for e in entries}
 
 
 def field(item, key, name):
-    if key not in item:
+    if not isinstance(item, dict) or key not in item:
         raise QualityError(f"{name}: no {key}")
     return item[key]
 
 
 def rows_of(path, r, o, name, n):
     pair = [field(arm, path + "_rows", name) for arm in (r, o)]
-    if any(len(rows) != n for rows in pair):
+    if any(not isinstance(rows, list) or len(rows) != n for rows in pair):
         raise QualityError(f"{name}: {path} rows do not cover the {n} forced tokens")
     return zip(*pair)
 
@@ -199,38 +227,55 @@ def compare(ref, opt, pack, pack_sha, limits):
     """The receipt for two arm files of one pinned pack; ``limits`` maps names in LIMITS and PARAMS to values."""
     check_arm(ref, "reference", pack_sha)
     check_arm(opt, "optin", pack_sha)
-    if ref.get("top_k") != opt.get("top_k"):
+    if (type(ref.get("top_k")) is not int or type(opt.get("top_k")) is not int
+            or ref["top_k"] < 1 or ref["top_k"] != opt["top_k"]):
         raise QualityError("the arms listed different top-k counts")
     paths = ref.get("paths")
-    if not paths or paths != opt.get("paths") or not set(paths) <= set(PATHS):
+    if (not isinstance(paths, list) or not paths or len(paths) != len(set(paths))
+            or paths != opt.get("paths") or not set(paths) <= set(PATHS)):
         raise QualityError("the arms must declare the same paths")
     if ref.get("filled_against") != listing(opt) or opt.get("filled_against") != listing(ref):
         raise QualityError("each arm must be filled against the other arm's listed tokens (collect, then fill)")
+    if not isinstance(limits, dict):
+        raise QualityError("thresholds must be an object")
     limits = {k: v for k, v in limits.items() if v is not None}
     if set(limits) - set(LIMITS) - set(PARAMS):
         raise QualityError(f"unknown thresholds: {sorted(set(limits) - set(LIMITS) - set(PARAMS))}")
     checks = {k: v for k, v in limits.items() if k in LIMITS}
+    for name, value in checks.items():
+        if not _finite_num(value) or value < 0 or (name == "min_top1" and value > 1):
+            raise QualityError(f"invalid threshold for {name}")
     cover, bound = limits.get("min_coverage", 1.0), limits.get("tool_max_margin")
-    if not 0 <= cover <= 1 or not math.isfinite(bound if bound is not None else 0):
+    if (not _finite_num(cover) or not 0 <= cover <= 1
+            or (bound is not None and not _finite_num(bound))):
         raise QualityError("min_coverage is a share from 0 to 1; tool_max_margin a finite margin in nats")
     collected = {p: {} for p in paths}
     items, tools, recall = [], [], []
     for item in pack["items"]:
         name, n = item["name"], item["tokens"]
-        r, o = (field(arm["items"], name, name) for arm in (ref, opt))
+        r, o = (field(arm.get("items"), name, name) for arm in (ref, opt))
         forced = field(r, "free_ids", name)
-        if len(forced) != n or len(field(o, "free_ids", name)) != n or len(field(r, "free_texts", name)) != n:
+        o_free = field(o, "free_ids", name)
+        r_texts = field(r, "free_texts", name)
+        if not (isinstance(forced, list) and isinstance(o_free, list) and isinstance(r_texts, list)
+                and len(forced) == n and len(o_free) == n and len(r_texts) == n):
             raise QualityError(f"{name}: a reply is not the pack's {n} tokens")
+        _int_list(forced, n, name, "reference free_ids")
+        _int_list(o_free, n, name, "optin free_ids")
+        _str_list(r_texts, n, name, "reference free_texts")
         if r.get("forced_sha256") != digest(forced) or o.get("forced_sha256") != digest(forced):
             raise QualityError(f"{name}: the opt-in arm followed another reference continuation")
-        row = {"name": name, "kind": item["kind"], "first_divergence": qr_math.first_diff(forced, o["free_ids"]),
+        row = {"name": name, "kind": item["kind"], "first_divergence": qr_math.first_diff(forced, o_free),
                "restarts": o.get("restarts")}
         items.append(row)
         if item["kind"] == "needle":
             want = squash(item["answer"])
+            r_text, o_text = field(r, "free_text", name), field(o, "free_text", name)
+            if not isinstance(r_text, str) or not isinstance(o_text, str):
+                raise QualityError(f"{name}: free_text must be a string")
             recall.append({"name": name, "length": item["length"], "answer": item["answer"],
-                           "reference": want in squash(field(r, "free_text", name)),
-                           "optin": want in squash(field(o, "free_text", name))})
+                           "reference": want in squash(r_text),
+                           "optin": want in squash(o_text)})
             continue
         for path in paths:
             if item["kind"] == "tool":

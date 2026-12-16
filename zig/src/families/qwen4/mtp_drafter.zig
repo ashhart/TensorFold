@@ -18,7 +18,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
     return struct {
         const Self = @This();
         /// The head's cache of one indexed layer, its last row's output (the next draft's input), rows it skipped.
-        const Lane = struct { state: State, last: B.Buffer, absorbed: bool = false, held: [max_depth]u32 = undefined, count: u32 = 0, shift: u64 = 0, pend: Pending = .{} };
+        const Lane = struct { state: State, last: B.Buffer, absorbed: bool = false, held: [max_depth]u32 = undefined, count: u32 = 0, shift: u64 = 0, pend: Pending = .{}, keep: Keep = .{} };
+        /// From the slot's acquire: its stream, whether open keeps the lane, and prompt rows a save absorbed early.
+        const Keep = struct { owner: ?*L.Stream = null, prepared: ?*L.Stream = null, caught: u64 = 0 };
         /// Prompt rows from `at` not yet passed through the head, with the tokens that follow them.
         const Pending = struct { at: u64 = 0, rows: usize = 0, follow: []u32 = &.{} };
         pub const max_depth = 15;
@@ -47,7 +49,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         problem: cfg.Problem = .{},
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
         pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget: u64, why: *cfg.Problem) !*Self {
-            if (@import("mtp_config.zig").refusal(&e.c)) |reason| return why.reject(reason);
+            try @import("mtp_config.zig").check(&e.c, why);
             if (depth == 0 or depth > max_depth) return why.reject("MTP draft depth");
             try @import("weights.zig").admitMtp(a, &e.c, e.reader.header, why);
             const d = try a.create(Self);
@@ -82,6 +84,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             for (lanes) |*l| {
                 var state = try State.open(a, e.backend, &d.c, e.o.capacity, rows, state_budget);
                 errdefer state.deinitDrained();
+                const lane_bytes = try std.math.add(u64, try B.allocationBytes(state.bytes), try B.allocationBytes(e.c.wide() * 2));
+                if (lane_bytes > state_budget) return error.Qwen4StateBudget; // every lane's state and last row, summed
+                state_budget -= lane_bytes;
                 const follow = try a.alloc(u32, if (rows > e.o.window) rows else 0);
                 errdefer a.free(follow);
                 l.* = .{ .state = state, .last = try e.backend.allocate(e.c.wide() * 2), .pend = .{ .follow = follow } };
@@ -89,7 +94,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             }
             d.lanes = lanes;
             e.absorb_rows = rows;
-            adapter.mtp_attached = true;
+            adapter.mtp = .{ .ptr = d, .bytes = resume_.bytes, .capture = resume_.capture, .acquired = resume_.acquired };
             return d;
         }
         fn dropLane(d: *Self, l: *Lane) void {
@@ -111,7 +116,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         }
         /// The owner drains the engine's device work before this frees the head's buffers.
         pub fn deinitDrained(d: *Self) void {
-            d.adapter.mtp_attached = false;
+            d.adapter.mtp = null;
             if (d.scratch) |x| d.e.backend.release(x.buffer);
             for (d.lanes) |*l| d.dropLane(l);
             d.a.free(d.lanes);
@@ -141,19 +146,36 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         fn open(p: *anyopaque, s: *L.Stream) !void {
             const d = self(p);
             const x = try d.laneOf(s);
+            // The slot's acquire reset the lane for this stream, or restored the head rows its prompt state kept.
+            if (x.lane.keep.prepared == s) {
+                x.lane.keep.prepared = null;
+                return;
+            }
             try x.lane.state.reset();
             x.lane.absorbed = false;
             x.lane.count = 0;
             x.lane.shift = 0;
             x.lane.pend.rows = 0;
+            x.lane.keep = .{ .owner = s };
         }
-        fn release(_: *anyopaque, _: *L.Stream) void {}
+        fn release(p: *anyopaque, s: *L.Stream) void {
+            const x = self(p).laneOf(s) catch return;
+            x.lane.keep = .{};
+        }
+        const resume_ = @import("mtp_resume.zig").Hooks(Self, A, L, E);
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
             const d = self(p);
-            for (items) |item| {
-                if (!item.stream.drafts) continue;
-                if (item.rows != null) return error.Qwen4TreeUnsupported;
-                const x = try d.laneOf(item.stream);
+            for (items) |given| {
+                if (!given.stream.drafts) continue;
+                if (given.rows != null) return error.Qwen4TreeUnsupported;
+                const x = try d.laneOf(given.stream);
+                // Prompt rows a save already absorbed (to keep the head's rows at its mark) are not passed again.
+                const skip: usize = if (given.prompt) @min(given.features.rows, x.lane.keep.caught -| given.start) else 0;
+                if (skip > 0 and skip == given.features.rows) continue;
+                var item = given;
+                item.start += skip;
+                item.features.rows -= @intCast(skip);
+                if (skip > 0) item.follow = item.follow[@min(skip, item.follow.len)..];
                 const n: usize = item.features.rows;
                 if (n == 0 or item.follow.len < n) return error.Qwen4FeatureRows;
                 // A resumed stream opens an empty head cache past row 0: anchor shift to its first absorbed row.
@@ -192,7 +214,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             }
         }
         /// A pass ending before row prompt_len - 1 is never read: the first draft absorbs that row in a later pass.
-        fn finishes(d: *const Self, end: u64, prompt_len: u64) bool {
+        pub fn finishes(d: *const Self, end: u64, prompt_len: u64) bool {
             return d.prompt_readout or end >= prompt_len;
         }
         /// The lane's pending prompt rows in one head pass (the ring holds them and at most one step after).
@@ -269,7 +291,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             return host.argmax(row);
         }
         /// The head's layer over `tokens` at cache rows [start, start + n); `finish`: its last row goes to `lane.last`.
-        fn pass(d: *Self, lane: *Lane, src: Source, tokens: []const u32, start: usize, finish: bool) !void {
+        pub fn pass(d: *Self, lane: *Lane, src: Source, tokens: []const u32, start: usize, finish: bool) !void {
             const c = &d.c;
             const n = tokens.len;
             if (start > lane.state.pos) return error.Qwen4DraftRowGap;

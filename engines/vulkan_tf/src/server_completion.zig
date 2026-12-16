@@ -14,11 +14,13 @@ const getJsonUsize = @import("server_request.zig").getJsonUsize;
 const image_mod = @import("image.zig");
 const model_mod = @import("model.zig");
 const net = @import("server_net.zig").net;
+const nextAfterFed = @import("prefix_cache.zig").nextAfterFed;
 const qwen4 = @import("server_qwen4.zig");
 const os = @import("os.zig");
 const runInkling2GenerateEx = @import("server_inkling.zig").runInkling2GenerateEx;
 const samp_mod = @import("sampler.zig");
 const sendError = @import("server_http.zig").sendError;
+const sendFailure = @import("server_http.zig").sendFailure;
 const sendJson = @import("server_http.zig").sendJson;
 const std = @import("std");
 const vision_mod = @import("vision.zig");
@@ -343,7 +345,7 @@ pub const Methods = struct {
                     );
                     if (m.pos > prompt_ids.len and gen_toks.items.len > 0) {
                         const fed = @min(gen_toks.items.len, @as(usize, m.pos) - prompt_ids.len);
-                        const last_next = if (fed < gen_toks.items.len) gen_toks.items[fed] else 0;
+                        const last_next = nextAfterFed(m.c.eos_ids[0..m.c.eos_count], gen_toks.items, fed, is_greedy);
                         pc.commitGenerated(gen_toks.items[0..fed], last_next) catch {};
                     }
                 } else {
@@ -361,7 +363,7 @@ pub const Methods = struct {
                     };
                     prev_tokens = self.activateSlot(prompt_ids, session_id) catch |err| switch (err) {
                         error.SlotsExhausted => {
-                            sendError(sock, 503, "engine_unavailable", "all context slots are bound to other sessions");
+                            sendFailure(sock, stream, 503, "engine_unavailable", "all context slots are bound to other sessions");
                             return;
                         },
                         else => return err,

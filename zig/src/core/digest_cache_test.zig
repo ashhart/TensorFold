@@ -115,11 +115,22 @@ test "digest cache detects same-size rewrites even when mtime is restored" {
     const f = try tmp.dir.openFile(t.io, "file", .{ .mode = .read_write });
     defer f.close(t.io);
     try f.writePositionalAll(t.io, "other", 0);
-    try f.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = .fromNanoseconds(@intCast(old.key.mtime)) } });
+    try restoreMtime(f, old.key);
     const now = try get(c, file, &calls);
     try t.expectEqual(old.key.mtime, now.key.mtime);
+    try t.expect(now.key.size == old.key.size and now.key.ctime != old.key.ctime);
     try t.expect(!now.hit and calls == 2);
     try t.expect(!std.mem.eql(u8, &old.value.sha256, &now.value.sha256));
+}
+
+/// Restores `old`'s mtime until ctime leaves its tick: without multigrain stamps ctime moves in 4 ms jiffies.
+fn restoreMtime(f: Io.File, old: cache.Key) !void {
+    for (0..2000) |_| {
+        try f.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = .fromNanoseconds(@intCast(old.mtime)) } });
+        if ((try cache.Key.of(f, t.io)).ctime != old.ctime) return;
+        try Io.sleep(t.io, .fromMilliseconds(1), .awake);
+    }
+    return error.CtimeNeverAdvanced;
 }
 
 test "digest cache refuses changed device inode or key fields with a valid checksum" {

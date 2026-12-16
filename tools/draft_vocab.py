@@ -34,6 +34,8 @@ def text_main() -> None:
     p.add_argument("--exclude", help="ids never kept (tokens the privacy gate flags)")
     args = p.parse_args()
     tok = Tokenizer.from_file(args.tokenizer)
+    if args.size > tok.get_vocab_size():
+        p.error(f"--size {args.size} is more than the tokenizer's {tok.get_vocab_size()} ids")
     counts: collections.Counter = collections.Counter()
     files = sorted({f for pat in args.patterns for f in glob.glob(pat, recursive=True)})
     total = used = 0

@@ -21,7 +21,7 @@ import { assertEngineModelSamplingSupported, isGreedyOnlyEngineModel } from '../
 export interface SupervisorDeps {
   binary: () => EngineBinary | null
   env: () => NodeJS.ProcessEnv
-  info: (repo: string) => Promise<ModelInfo>
+  info: (repo: string, settings?: EngineModelGenerationSettings | null) => Promise<ModelInfo>
   resolveModelArgument?: (repo: string) => Promise<string>
   drafterFor: (repo: string) => string | null
   // Bytes of a cached drafter checkpoint, or null when it is not in the cache.
@@ -455,17 +455,18 @@ export class EngineSupervisor {
 
     const binary = this.deps.binary()
     if (!binary) this.fail('The TensorFold engine is not bundled with this build.')
+    const settings = this.restoreSettings?.model === model ? this.restoreSettings.settings : this.deps.modelSettings?.(model)
     let info: ModelInfo
     try {
-      info = await this.deps.info(model)
+      info = await this.deps.info(model, settings)
     } catch (error) {
       this.fail((error as Error).message)
     }
-    const settings = this.restoreSettings?.model === model ? this.restoreSettings.settings : this.deps.modelSettings?.(model)
     this.activeSettings = settings ? structuredClone(settings) : null
     this.greedyOnly = isGreedyOnlyEngineModel(info)
     if (settings) assertEngineModelSamplingSupported(info, settings)
     const profileArgs = modelLaunchOptions(settings, info.contextTokens)
+    if (info.serveParallel !== undefined) profileArgs.push('--parallel', String(info.serveParallel))
     const drafter = settings?.speculativeDecoding === 'off' ? null : this.deps.drafterFor(model)
     let floor = info.memoryFloorBytes
     if (drafter) {

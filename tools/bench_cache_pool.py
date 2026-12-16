@@ -1,23 +1,35 @@
 import argparse
-from contextlib import ExitStack, contextmanager
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 import bench_burst_client as client
-from bench_burst import fingerprint
 import cache_pool
+from bench_burst import fingerprint
 
 POOL = "TENSORFOLD_GEMMA_CACHE_POOL"
 LEDGER = ("Here is the complete ledger.\n" + "".join(f"item {i} has {i*7} units.\n" for i in range(124))
           + "What is the item number for 42 units? Explain briefly.")
 
 
+def _whole(value, message):
+    if type(value) is not int or value < 0:
+        raise ValueError(message)
+    return value
+
+
+def _positive_int(value, message):
+    if type(value) is not int or value < 1:
+        raise ValueError(message)
+    return value
+
+
 def record(**fields):
-    print(json.dumps(fields), flush=True)
+    print(json.dumps(fields, allow_nan=False), flush=True)
 
 
 @contextmanager
@@ -31,7 +43,14 @@ def server(args, root, pool, name, variant):
         env[POOL] = str(pool)
     first = getattr(args, "first_mib", 96)
     total = getattr(args, "fixed_total_mib", 192)
-    budget = 128 if pool else (first if name == "a" else total - first)
+    if pool:
+        budget = 128
+    else:
+        first = _positive_int(first, "Invalid fixed budget")
+        total = _positive_int(total, "Invalid fixed total budget")
+        if first >= total:
+            raise ValueError("Invalid fixed budget split")
+        budget = first if name == "a" else total - first
     command = [str(args.exe.resolve()), "serve", str(args.model.resolve()), "--unix-socket", str(sock),
                "--name", "test4b", "--backend", "mlx", "--variant", variant, "--parallel", "2",
                "--context", "4096", "--no-thinking", "--no-drafts", "--temperature", "0",
@@ -68,33 +87,58 @@ def ready(server_state, name):
 
 
 def request(state, name, phase, prompt=LEDGER):
-    msg = dict(role="user", content=prompt)
-    body = json.dumps(dict(model="test4b", messages=[msg], max_tokens=24, temperature=0,
-                           stream=False, return_token_ids=True)).encode()
+    msg = {"role": "user", "content": prompt}
+    body = json.dumps({"model": "test4b", "messages": [msg], "max_tokens": 24, "temperature": 0,
+                       "stream": False, "return_token_ids": True}, allow_nan=False).encode()
     start = time.monotonic()
     res = client.exchange(state[1], "/v1/chat/completions", body)
     elapsed = time.monotonic() - start
-    choice = res["choices"][0]
-    ids = res["tensorfold"]["token_ids"]
-    usage = res["usage"]
-    cached = usage["prompt_tokens_details"]["cached_tokens"]
-    if not ids or len(ids) != usage["completion_tokens"] or not 0 <= cached <= usage["prompt_tokens"]:
+    if type(res) is not dict:
+        raise ValueError("Incomplete reply")
+    choices = res.get("choices")
+    if not isinstance(choices, list) or not choices or type(choices[0]) is not dict:
+        raise ValueError("Incomplete reply")
+    choice = choices[0]
+    finish = choice.get("finish_reason")
+    message = choice.get("message")
+    if not isinstance(finish, str) or not finish or type(message) is not dict:
+        raise ValueError("Incomplete reply")
+    tf = res.get("tensorfold")
+    ids = tf.get("token_ids") if type(tf) is dict else None
+    if not isinstance(ids, list) or not ids or any(type(t) is not int or not 0 <= t < 2**32 for t in ids):
+        raise ValueError("Incomplete reply")
+    usage = res.get("usage")
+    details = usage.get("prompt_tokens_details") if type(usage) is dict else None
+    if type(usage) is not dict or type(details) is not dict:
+        raise ValueError("Incomplete reply")
+    prompt_tokens = _whole(usage.get("prompt_tokens"), "Incomplete reply")
+    completion_tokens = _whole(usage.get("completion_tokens"), "Incomplete reply")
+    cached = _whole(details.get("cached_tokens"), "Incomplete reply")
+    if len(ids) != completion_tokens or cached > prompt_tokens:
         raise ValueError("Incomplete reply")
     record(event="reply", server=name, phase=phase, seconds=elapsed, ids=ids, usage=usage,
-           finish=choice["finish_reason"], request_sha=client.digest(body),
-           token_sha256=client.digest(json.dumps(ids).encode()),
-           text_sha256=client.digest(json.dumps(choice["message"], sort_keys=True).encode()))
+           finish=finish, request_sha=client.digest(body),
+           token_sha256=client.digest(json.dumps(ids, allow_nan=False).encode()),
+           text_sha256=client.digest(json.dumps(message, sort_keys=True, allow_nan=False).encode()))
 
 
 def sample(pool, phase, expected=None):
     if pool:
         stat = cache_pool.status(pool)
+        if not isinstance(stat, dict) or "observed_reserved_mib" not in stat:
+            raise ValueError("Invalid pool status")
+        observed = _whole(stat["observed_reserved_mib"], "Invalid pool status")
         record(event="sample", phase=phase, **stat)
-        if expected is not None and stat["observed_reserved_mib"] != expected:
-            raise ValueError(f"Expected {expected} MiB reserved during {phase}")
+        if expected is not None:
+            _whole(expected, "Invalid expected reserved MiB")
+            if observed != expected:
+                raise ValueError(f"Expected {expected} MiB reserved during {phase}")
 
 
 def exercise(args, root):
+    if not isinstance(args.variants, (list, tuple)) or len(args.variants) != 2:
+        raise ValueError("Exactly two variants are required")
+    _positive_int(args.rounds, "Use at least one full round")
     pool = root / "pool" if args.shared else None
     if pool:
         cache_pool.initialize(pool, 192, 64, 16)

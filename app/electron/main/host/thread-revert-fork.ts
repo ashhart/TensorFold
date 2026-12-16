@@ -106,6 +106,8 @@ export function createThreadForkFactory(deps: ThreadRevertForkDeps): (sourceThre
       // fork drops the SSH workspace binding — the worktree is local by construction.
       cwd: overrides?.cwd ?? source.cwd,
       workspace: overrides?.cwd ? null : source.workspace ?? null,
+      // A task paired from a phone stays confined to the home folder and out of input history, like its edits.
+      ...(source.workspaceBoundary ? { workspaceBoundary: source.workspaceBoundary } : {}),
       parentId: source.id,
       forkedAt: now,
       orchestratorHostId: source.orchestratorHostId,

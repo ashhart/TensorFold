@@ -158,7 +158,8 @@ pub const PrefixIndex = struct {
             const slen: usize = s.kv_len;
             if (slen <= max_usable) {
                 const sub = tokens[0..slen];
-                if (fnv1aTokens(sub) == s.hash.fnv and wyhashTokens(sub) == s.hash.wy and std.mem.eql(u32, sub, s.tokens.items[0..slen])) {
+                const servable = slen < tokens.len or s.has_next_tok; // else no suffix is left to prefill
+                if (servable and fnv1aTokens(sub) == s.hash.fnv and wyhashTokens(sub) == s.hash.wy and std.mem.eql(u32, sub, s.tokens.items[0..slen])) {
                     if (best == null or s.kv_len > best.?.matched_len or (s.kv_len == best.?.matched_len and !best.?.exact_slot)) {
                         best = .{ .slot_idx = i, .matched_len = s.kv_len, .exact_slot = true };
                     }
@@ -288,4 +289,24 @@ test "prefix index: partial KV match leaves a suffix token and never shadows exa
     try std.testing.expectEqual(@as(usize, 1), tie.slot_idx);
     try std.testing.expectEqual(@as(u32, 3), tie.matched_len);
     try std.testing.expect(tie.exact_slot);
+}
+
+test "prefix index: a whole-prompt slot without a next token yields to a shorter snapshot or a partial match" {
+    var idx = try PrefixIndex.init(std.testing.allocator, 2);
+    defer idx.deinit();
+    const short = [_]u32{ 1, 2 };
+    const full = [_]u32{ 1, 2, 3, 4 };
+    const longer = full ++ [_]u32{9};
+    try idx.commitMeta(0, &short, hashTokenPrefix(&short), true, 3);
+    try idx.commitMeta(1, &full, hashTokenPrefix(&full), true, null);
+    try std.testing.expectEqual(IndexMatch{ .slot_idx = 0, .matched_len = 2, .exact_slot = true }, idx.findLongest(&full, true, true).?);
+    try std.testing.expectEqual(IndexMatch{ .slot_idx = 1, .matched_len = 4, .exact_slot = true }, idx.findLongest(&longer, true, true).?);
+    try idx.commitMeta(1, &full, hashTokenPrefix(&full), false, null);
+    try std.testing.expectEqual(IndexMatch{ .slot_idx = 1, .matched_len = 3, .exact_slot = false }, idx.findLongest(&full, true, true).?);
+    try idx.commitMeta(1, &full, hashTokenPrefix(&full), true, 0);
+    try std.testing.expectEqual(IndexMatch{ .slot_idx = 1, .matched_len = 4, .exact_slot = true }, idx.findLongest(&full, true, true).?);
+    try std.testing.expectEqual(@as(u32, 0), idx.slots[1].next_tok);
+    idx.invalidate(0);
+    try idx.commitMeta(1, &full, hashTokenPrefix(&full), true, null);
+    try std.testing.expectEqual(@as(?IndexMatch, null), idx.findLongest(&full, true, true));
 }

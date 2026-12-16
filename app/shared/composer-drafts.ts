@@ -67,7 +67,7 @@ function string(value: unknown, limit: number, description: string, allowEmpty =
 export function validateComposerDraftScope(value: unknown): ComposerDraftScope {
   const raw = object(value, 'draft scope')
   fields(raw, ['surface', 'conversationId', 'hostId', 'incognito'], 'draft scope')
-  if (!['chat', 'assistant', 'home'].includes(String(raw.surface)) || typeof raw.incognito !== 'boolean') throw new Error('Invalid draft scope.')
+  if (typeof raw.surface !== 'string' || !['chat', 'assistant', 'home'].includes(raw.surface) || typeof raw.incognito !== 'boolean') throw new Error('Invalid draft scope.')
   const conversationId = raw.conversationId === null ? null : string(raw.conversationId, 16_384, 'conversation identity', false)
   const hostId = raw.hostId === null ? null : string(raw.hostId, 320, 'host identity', false)
   if (raw.surface === 'home' && conversationId !== null) throw new Error('Home drafts cannot belong to a conversation.')
@@ -89,7 +89,7 @@ export function validateDraftAttachmentReferences(value: unknown): DraftAttachme
     const id = string(raw.id, 160, 'attachment identity', false)
     if (seen.has(id)) throw new Error('Duplicate draft attachment identity.')
     seen.add(id)
-    if (!['image', 'document'].includes(String(raw.kind)) || raw.status !== 'needs-reselection') throw new Error('Invalid draft attachment status.')
+    if (typeof raw.kind !== 'string' || !['image', 'document'].includes(raw.kind) || raw.status !== 'needs-reselection') throw new Error('Invalid draft attachment status.')
     if (raw.bytes !== undefined && (!Number.isSafeInteger(raw.bytes) || Number(raw.bytes) < 0)) throw new Error('Invalid draft attachment size.')
     return {
       id, name: string(raw.name, 512, 'attachment filename', false), kind: raw.kind as DraftAttachmentReference['kind'],

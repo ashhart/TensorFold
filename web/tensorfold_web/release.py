@@ -18,7 +18,10 @@ def numbers(version: str | None) -> tuple[int, ...] | None:
     found = re.match(r"\s*v?(\d+(?:\.\d+)*)", version or "")
     if not found:
         return None
-    parts = [int(x) for x in found.group(1).split(".")]
+    components = found.group(1).split(".")
+    if any(len(x) > 64 for x in components):
+        return None
+    parts = [int(x) for x in components]
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
     return tuple(parts)
@@ -98,7 +101,8 @@ class Notice:
         with self.lock:
             latest, checked = self.latest, self.checked_at
         have, want = numbers(running), numbers(latest["tag"]) if latest else None
-        if not latest or have is None or want is None or want <= have:
+        prerelease = bool(re.match(r"\s*v?\d+(?:\.\d+)*-", running or ""))
+        if not latest or have is None or want is None or want < have or (want == have and not prerelease):
             return None
         shown = running.strip() if running else ""
         return {"running": shown if shown.startswith("v") else f"v{shown}", "latest": latest["tag"],

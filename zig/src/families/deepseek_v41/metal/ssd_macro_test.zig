@@ -232,3 +232,51 @@ test "dsv41 ssd macro oracle: a run's state survives every allocation failure" {
     };
     try t.checkAllAllocationFailures(t.allocator, S.go, .{ &c, @as([]const u32, &ids), @as([]const u32, &ends) });
 }
+
+test "dsv41 ssd macro: enabled plans never exceed ceiling_bytes on single-chunk or imbalanced prefetch" {
+    const c = host.config.tiny();
+    const row = try macro.rowCarry(&c);
+
+    // Case 1: imbalanced encoder layers where 2*widest prefetch window exceeds sum(layer_bytes) and ceiling.
+    const skewed = [_]u64{ 50_000, 50_000, 50_000, 850_000 };
+    const multi = [_]u32{ 8, 16, 21 };
+    const cm_carry = row * 8;
+    var in: macro.Input = .{
+        .enabled = true,
+        .ends = &multi,
+        .chunk = 8,
+        .layer_bytes = &skewed,
+        .resident_bytes = 0,
+        .ceiling_bytes = cm_carry + 1_000_000,
+        .prefetch = true,
+    };
+    try t.expectError(error.MemoryCeilingExceeded, macro.plan(&c, in));
+    // Raising ceiling to cover the 2*widest prefetch window admits cleanly with total_bytes <= ceiling_bytes.
+    in.ceiling_bytes = cm_carry + 1_700_000;
+    const ok_skew = try macro.plan(&c, in);
+    try t.expect(ok_skew.total_bytes <= in.ceiling_bytes);
+
+    // Case 2: single-chunk enabled prompt whose chunk-major footprint exceeds ceiling_bytes must refuse.
+    const one = [_]u32{8};
+    const balanced = [_]u64{ 100_000, 200_000, 300_000, 400_000 };
+    var single: macro.Input = .{
+        .enabled = true,
+        .ends = &one,
+        .chunk = 8,
+        .layer_bytes = &balanced,
+        .resident_bytes = 1000,
+        .ceiling_bytes = 1000 + cm_carry + 800_000 - 1,
+        .prefetch = true,
+    };
+    try t.expectError(error.MemoryCeilingExceeded, macro.plan(&c, single));
+    single.ceiling_bytes += 1;
+    const ok_single = try macro.plan(&c, single);
+    try t.expectEqual(macro.Mode.chunk_major, ok_single.mode);
+    try t.expect(ok_single.total_bytes <= single.ceiling_bytes);
+
+    // Control: disabled opt-in still returns chunk-major regardless of ceiling_bytes.
+    single.enabled = false;
+    single.ceiling_bytes = 1;
+    const off = try macro.plan(&c, single);
+    try t.expectEqual(macro.Mode.chunk_major, off.mode);
+}

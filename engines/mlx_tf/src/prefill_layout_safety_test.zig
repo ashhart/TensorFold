@@ -123,6 +123,56 @@ test "prefill layout: sharedMoeExtent and moeScratchForLayers infer undeclared s
     try std.testing.expectEqual(@as(usize, 32) * cfg.hidden_size * 2, sb.shared_out);
 }
 
+test "prefill layout: long-context 64K-96K FlashAttention scratch stays O(1) and KV layout rejects overflow" {
+    var cfg = baseSwigluCfg();
+    cfg.hidden_size = 4096;
+    cfg.num_layers = 32;
+    for (0..32) |i| cfg.layer_kinds[i] = if (i % 4 == 3) .full else .linear;
+    cfg.num_heads = 32;
+    cfg.num_kv_heads = 8;
+    cfg.head_dim = 128;
+    try std.testing.expectEqual(@as(usize, 8), cfg.numFullLayers());
+
+    const s4k = try layout.kvScratchChecked(cfg, 4096, 256, 128, 32);
+    const s64k = try layout.kvScratchChecked(cfg, 65536, 256, 128, 32);
+    const s96k = try layout.kvScratchChecked(cfg, 98304, 256, 128, 32);
+
+    // Tiled FlashAttention scratch buffers must remain strictly O(max_rows + max_splits), independent of context.
+    try std.testing.expectEqual(s4k.attn_q_bytes, s64k.attn_q_bytes);
+    try std.testing.expectEqual(s4k.attn_q_bytes, s96k.attn_q_bytes);
+    try std.testing.expectEqual(s4k.partial_acc_bytes, s96k.partial_acc_bytes);
+    try std.testing.expectEqual(s4k.partial_ml_bytes, s96k.partial_ml_bytes);
+    try std.testing.expectEqual(s4k.kv_tmp_bytes, s96k.kv_tmp_bytes);
+
+    // KV cache scales strictly linearly with context length and matches exact 256B-aligned stride.
+    const expected_stride_96k = try layout.align256Checked(@as(usize, 98304) * cfg.maxKvWidth() * 2);
+    try std.testing.expectEqual(expected_stride_96k, s96k.kv_layer_stride);
+    try std.testing.expectEqual(cfg.numFullLayers() * expected_stride_96k, s96k.kv_cache_bytes);
+    try std.testing.expectEqual(s64k.kv_layer_stride * 3 / 2, s96k.kv_layer_stride);
+
+    // Zero context or rows, and usize-overflowing KV dimensions, must fail cleanly with LayoutOverflow.
+    try std.testing.expectError(error.LayoutOverflow, layout.kvScratchChecked(cfg, 0, 256, 128, 32));
+    try std.testing.expectError(error.LayoutOverflow, layout.kvScratchChecked(cfg, 65536, 0, 128, 32));
+    var huge = cfg;
+    huge.num_kv_heads = std.math.maxInt(usize) / 256;
+    try std.testing.expectError(error.LayoutOverflow, layout.kvScratchChecked(huge, 65536, 256, 128, 32));
+}
+
+test "prefill layout: checkForwardContext guards long-context KV writes against overshoot and u32 wrap" {
+    try layout.checkForwardContext(0, 98304, 98304);
+    try layout.checkForwardContext(65535, 1, 65536);
+    try std.testing.expectError(error.ContextLengthExceeded, layout.checkForwardContext(65536, 1, 65536));
+    try std.testing.expectError(error.ContextLengthExceeded, layout.checkForwardContext(90000, 8305, 98304));
+    try std.testing.expectError(error.ContextLengthExceeded, layout.checkForwardContext(0, 0, 65536));
+    try std.testing.expectError(error.ContextLengthExceeded, layout.checkForwardContext(std.math.maxInt(u32), 1, 98304));
+
+    // Verify model_init and model_forward wire the checked KV layout and context admission guard.
+    const init_src = @embedFile("model_init.zig");
+    const fwd_src = @embedFile("model_forward.zig");
+    try std.testing.expect(std.mem.indexOf(u8, init_src, "kvScratchChecked(") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fwd_src, "checkForwardContext(") != null);
+}
+
 test {
     _ = layout;
 }

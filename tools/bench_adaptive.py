@@ -2,16 +2,42 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
+import math
 import secrets
 import sys
 import time
+from pathlib import Path
 
 import adaptive_protocol as protocol
+import bench_concurrent as client
 from bench_agent_trace import Texts
 from bench_auth import read_api_key
-import bench_concurrent as client
 from bench_timing import workload
+
+
+def _finite_number(value, message):
+    if type(value) not in (int, float):
+        raise ValueError(message)
+    try:
+        numeric = float(value)
+    except OverflowError as exc:
+        raise ValueError(message) from exc
+    if not math.isfinite(numeric):
+        raise ValueError(message)
+    return numeric
+
+
+def _load_receipt(path):
+    def reject(_):
+        raise ValueError("non-finite JSON constant")
+
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject)
+    except RecursionError as exc:
+        raise ValueError("deeply nested JSON receipt") from exc
+    if type(doc) is not dict:
+        raise ValueError("receipt must be a JSON object")
+    return doc
 
 
 def fixtures(texts):
@@ -22,7 +48,10 @@ def fixtures(texts):
     for name, item in items.items():
         body = {"messages": [{"role": "user", "content": item["prompt"]}],
                 "chat_template_kwargs": {"enable_thinking": False}, "add_generation_prompt": True}
-        ids = texts.post("/tokenize", body).get("tokens")
+        response = texts.post("/tokenize", body)
+        if type(response) is not dict:
+            raise ValueError("invalid tokenizer response")
+        ids = response.get("tokens")
         if not isinstance(ids, list) or not ids or not all(protocol.natural(t) and t < 2**32 for t in ids):
             raise ValueError("invalid rendered tokens")
         metadata[name] = {"ids_sha256": protocol.digest(ids), "rendered": len(ids), "body_sha256": protocol.digest(body)}
@@ -30,16 +59,38 @@ def fixtures(texts):
 
 
 def receipt(run, meta, mode, rep, origin):
-    name = run["prompt"]
+    protocol.require(isinstance(run, dict) and isinstance(meta, dict), "invalid receipt input")
+    name = run.get("prompt")
+    protocol.require(isinstance(name, str), "invalid prompt name")
+    origin = _finite_number(origin, "invalid origin timestamp")
     temperature, seed = protocol.settings(name, rep)
     fields = ("tokens", "cached_tokens", "prompt_tokens", "complete", "token_sha256", "output_sha256",
               "ttft_s", "decode_tps")
-    reasons = run.get("finish_reasons") or []
-    evidence = (run.get("speculative") or {}).get("adaptive")
+    raw_reasons = run.get("finish_reasons")
+    if raw_reasons is None:
+        reasons = []
+    else:
+        protocol.require(isinstance(raw_reasons, list) and all(isinstance(r, str) for r in raw_reasons),
+                         "invalid finish_reasons")
+        reasons = raw_reasons
+    spec = run.get("speculative")
+    if spec is None:
+        spec = {}
+    else:
+        protocol.require(isinstance(spec, dict), "invalid speculative counters")
+    evidence = spec.get("adaptive")
     if evidence is not None:
         protocol.require(isinstance(evidence, dict), "invalid adaptive counters")
         evidence = {k: evidence.get(k) for k in (*protocol.SWITCHES, *protocol.COUNTS)}
-    times = {k: run[k] - origin if run.get(k) is not None else None for k in protocol.TIMES}
+    times = {}
+    for k in protocol.TIMES:
+        raw_time = run.get(k)
+        if raw_time is None:
+            times[k] = None
+        else:
+            delta = _finite_number(raw_time, f"invalid timestamp {k}") - origin
+            protocol.require(math.isfinite(delta), f"non-finite timestamp delta {k}")
+            times[k] = delta
     return {"name": name, "mode": mode, "rep": rep, "temperature": temperature, "seed": seed, **meta,
             "times_s": times, "adaptive": evidence,
             "error": bool(run.get("error")), "finish": reasons[0] if len(reasons) == 1 else None,
@@ -117,7 +168,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         if args.operation == "compare":
-            result = protocol.compare([json.loads(f.read_text(encoding="utf-8")) for f in args.receipts])
+            result = protocol.compare([_load_receipt(f) for f in args.receipts])
         else:
             if not all(s.strip() for s in (args.device, args.launch, args.model)):
                 p.error("model, device and common launch settings are required")
@@ -135,7 +186,7 @@ def main(argv=None):
             result = capture(args, read_api_key(p, args.api_key_env))
         print(json.dumps(result, indent=2, allow_nan=False))
         return 0
-    except (ValueError, KeyError, TypeError, OSError, OverflowError) as exc:
+    except (ValueError, KeyError, TypeError, OSError, OverflowError, RecursionError) as exc:
         print("Adaptive benchmark failed", str(exc) if type(exc) is ValueError else type(exc).__name__, file=sys.stderr)
         return 1
 

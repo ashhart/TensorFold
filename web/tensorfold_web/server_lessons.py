@@ -43,9 +43,15 @@ def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng,
                 was_served = eng.owned and living.name_of(eng.model) == name
                 if was_served:
                     eng.stop()
-                before = living.lessons(name)
-                out = living_versions.restore(name, vid)
-                living_checks.undone(name, before, living.lessons(name))
+                try:
+                    before = living.lessons(name)
+                    out = living_versions.restore(name, vid)
+                    living_checks.undone(name, before, living.lessons(name))
+                except Exception:
+                    if was_served:                 # a failed restore still gives the copy back to serving
+                        launch(living.PREFIX + name, None)
+                        wait_running()
+                    raise
                 if was_served:                             # it goes back to serving, as the version left it
                     launch(living.PREFIX + name, None)
                     wait_running()
@@ -92,6 +98,8 @@ def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng,
     @app.put("/api/living/copies/{name}/checks")
     def living_checks_set(name: str, body: dict[str, Any]):
         copy_name(name)
+        if not living.folder(name).is_dir():           # kept for no copy, they would greet one made later
+            raise HTTPException(404, f"no living copy named {name}")
         qs = body.get("questions")
         if not isinstance(qs, list):
             raise HTTPException(400, "questions must be a list of {q, kind}")

@@ -139,6 +139,13 @@ pub fn loadErgo(
     else
         try loadEmbed(arena, ew, es_opt, eb_opt, c.vocab_size, c.hidden_size);
 
+    // TFQ5 MoE kernels run at the shard's dims over scratch sized from config.json: refuse a mismatch.
+    if (pctx.tfq5_store) |ts| for (0..c.num_layers) |li| {
+        const ml = ts.getMoeLayer(@intCast(li)) orelse continue;
+        if (c.layer_is_moe[li] and (ml.num_experts != c.n_routed_experts or ml.orig_hidden != c.hidden_size or
+            ml.orig_inter != c.moe_intermediate_size)) return error.ShapeMismatch;
+    };
+
     // 2. LM Head (output.weight, BF16 or TFQ5).
     const lm_head = if (pctx.findTfq5("output", c.vocab_size, c.hidden_size)) |th|
         th
@@ -260,4 +267,37 @@ test "an FP32 Ergo embedding whose shape is not [vocab, hidden] is refused befor
     }
     const ok: st.Tensor = .{ .bytes = raw[0 .. 8 * 4 * 4], .dtype = .f32, .shape = .{ 8, 4, 0, 0, 0, 0 }, .rank = 2 };
     try std.testing.expectEqual(ok.bytes.ptr, (try f32EmbedBytes(ok, 8, 4)).ptr);
+}
+
+test "an Ergo TFQ5 MoE shard whose experts or dims differ from config.json is refused before its layers load" {
+    const a = std.testing.allocator;
+    const tfq5 = @import("tfq5.zig");
+    var c: ModelConfig = undefined;
+    c.num_layers = 2;
+    c.layer_is_moe = @splat(false);
+    c.layer_is_moe[1] = true;
+    c.vocab_size = 8;
+    c.hidden_size = 256;
+    c.n_routed_experts = 4;
+    c.moe_intermediate_size = 128;
+    // A zero-copy FP32 embedding lets the load reach the MoE check without a device.
+    const raw = try a.alloc(f32, 8 * 256);
+    defer a.free(raw);
+    var ck: st.Checkpoint = .{ .a = a };
+    defer ck.tensors.deinit(a);
+    try ck.tensors.put(a, "tok_embeddings.weight", .{ .bytes = std.mem.sliceAsBytes(raw), .dtype = .f32, .shape = .{ 8, 256, 0, 0, 0, 0 }, .rank = 2 });
+    var arena = WeightArena{ .a = a, .ctx = undefined, .slab_cap = 0 };
+    defer arena.ext_shards.deinit(a);
+    try arena.ext_shards.append(a, .{ .base = @intFromPtr(raw.ptr), .len = raw.len * 4, .buf = .{ .gpu_addr = 0x1000 } });
+    // experts, orig_hidden, orig_inter: the MoE kernels read and write rows of orig_hidden floats.
+    const cases = [_][3]u32{ .{ 4, 256, 128 }, .{ 4, 384, 128 }, .{ 4, 200, 128 }, .{ 3, 256, 128 }, .{ 4, 256, 96 } };
+    for (cases, 0..) |dims, i| {
+        var store = tfq5.Store{ .a = a, .ctx = undefined, .tables = undefined };
+        defer store.moe_layers.deinit(a);
+        try store.moe_layers.put(a, 1, .{ .a = a, .ctx = undefined, .weights_buf = .{}, .scales_buf = .{}, .metas_buf = .{}, .metas = &.{}, .layer_idx = 1, .num_experts = dims[0], .hidden_size = (dims[1] + 127) / 128 * 128, .moe_inter = (dims[2] + 127) / 128 * 128, .orig_hidden = dims[1], .orig_inter = dims[2], .has_gate = false });
+        var pctx = PackContext{ .a = a, .ctx = undefined, .writer = undefined, .tfq5_store = &store };
+        // The matching shard passes and the load stops at the absent LM head instead.
+        const want: anyerror = if (i == 0) error.MissingTensor else error.ShapeMismatch;
+        try std.testing.expectError(want, loadErgo(&arena, &pctx, &ck, c, &.{}, &.{}));
+    }
 }

@@ -142,7 +142,7 @@ pub fn listTffpwFiles(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
 
         while (true) {
             const name = std.mem.sliceTo(&fd_data.cFileName, 0);
-            if (std.mem.endsWith(u8, name, ".tffpw")) {
+            if (name.len > 0 and name[0] != '.' and std.mem.endsWith(u8, name, ".tffpw")) {
                 try out.ensureUnusedCapacity(a, 1);
                 out.appendAssumeCapacity(try a.dupe(u8, name));
             }
@@ -156,7 +156,7 @@ pub fn listTffpwFiles(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
 
         while (std.c.readdir(dp)) |ent| {
             const name = std.mem.sliceTo(&ent.name, 0);
-            if (std.mem.endsWith(u8, name, ".tffpw")) {
+            if (name.len > 0 and name[0] != '.' and std.mem.endsWith(u8, name, ".tffpw")) {
                 try out.ensureUnusedCapacity(a, 1);
                 out.appendAssumeCapacity(try a.dupe(u8, name));
             }
@@ -232,4 +232,31 @@ pub fn writeTfpnV4Shard(
     try sw.writeZeros(file_len - (off_weights + wt_bytes));
 
     return file_len;
+}
+
+test "listTffpwFiles skips dotfile packs such as macOS AppleDouble ._ files" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "model_tfq3-00001.tffpw", "._model_tfq3-00001.tffpw", ".partial.tffpw" }) |name| {
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "x" });
+    }
+    const a = std.testing.allocator;
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    const names = try listTffpwFiles(a, dir);
+    defer {
+        for (names) |n| a.free(n);
+        a.free(names);
+    }
+    try std.testing.expectEqual(@as(usize, 1), names.len);
+    try std.testing.expectEqualStrings("model_tfq3-00001.tffpw", names[0]);
+
+    // A directory holding only an AppleDouble twin is not a TFQ3 model, rather than a load-aborting bad magic.
+    try tmp.dir.deleteFile(std.testing.io, "model_tfq3-00001.tffpw");
+    try tmp.dir.deleteFile(std.testing.io, ".partial.tffpw");
+    var apple_double: [4096]u8 = @splat(0);
+    std.mem.writeInt(u32, apple_double[0..4], 0x00051607, .big);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "._model_tfq3-00001.tffpw", .data = &apple_double });
+    try std.testing.expect(!hasTfq3Files(a, dir));
+    try std.testing.expect((try tfq3.Store.open(a, undefined, dir, false)) == null);
 }

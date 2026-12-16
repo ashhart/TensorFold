@@ -333,6 +333,12 @@ pub fn Placed(comptime B: type) type {
             if (start > w.bytes.len or width > w.bytes.len - start) return null;
             return w.bytes[start..][0..width];
         }
+        /// The mapped tensor holding the range `rowBytes` gives for row `id`: where a release of its pages stays.
+        pub fn rowRegion(self: *Self, name: []const u8, id: usize, len: usize, problem: *cfg.Problem) !?[]const u8 {
+            if ((try self.rowBytes(name, id, len, problem)) == null) return null;
+            if (self.packedTable(name)) return (try self.packedRow(name, id, len, &.{})).part.bytes;
+            return (try self.tensor(name, "weight")).bytes;
+        }
         /// Batched parallel PLE table lookup for prefill (8 threads when rows >= 256, single CachedPle fetch).
         pub fn lookupPleBatch(self: *Self, name: []const u8, ids_all: []const usize, rows: usize, heads: usize, width: usize, out: []u16, problem: *cfg.Problem) !void {
             if (rows == 0) return;

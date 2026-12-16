@@ -94,6 +94,8 @@ export function createRoomTools(ctx: WorkspaceRuntimeIpcDeps, runtimeScope: Room
       if (resolved.error) return resolved.error
       const tk = resolved.ticket
       if (!tk) return `No ticket matches "${args?.title ?? args?.id ?? ''}".`
+      // A claim only reserves work; it must not move a finished ticket back to in progress and reopen the gate
+      if (tk.status === 'completed') return `"${tk.title}" is already completed. Pick an open ticket.`
       if (tk.assignee && tk.assignee !== seat) return `Already claimed by ${tk.assignee}. Pick another ticket.`
       tk.assignee = seat; tk.status = 'in_progress'; tk.updatedAt = Date.now(); persistTickets(); emitTicket(tk)
       const required = normalizeStringList(tk.requiredEvidence, [])

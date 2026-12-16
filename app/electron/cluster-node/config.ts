@@ -49,7 +49,11 @@ export async function createOrReadTokens(dataDir: string, files?: { management: 
   const obtain = async (file: string) => {
     if (!path.isAbsolute(file)) throw new Error('Credential files must use explicit absolute paths.')
     const handle = await fs.open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600).catch((error: NodeJS.ErrnoException) => { if (error.code === 'EEXIST') return null; throw error })
-    if (handle) { try { await handle.writeFile(randomBytes(32).toString('hex') + '\n'); await handle.sync() } finally { await handle.close() } }
+    if (handle) {
+      try { await handle.writeFile(randomBytes(32).toString('hex') + '\n'); await handle.sync() }
+      catch (error) { await handle.close(); await fs.unlink(file).catch(() => {}); throw error }
+      await handle.close()
+    }
     return readToken(file)
   }
   const management = await obtain(names.management), inference = await obtain(names.inference)
