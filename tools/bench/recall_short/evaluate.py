@@ -187,8 +187,13 @@ def compare(paths):
             raise ValueError("incomplete block")
         blocks[key] = rows
         for x in rows:
+            tokens = x.get("token_ids")
+            if (not isinstance(tokens, list) or not tokens or type(x.get("tokens")) is not int
+                    or x["tokens"] != len(tokens)
+                    or any(type(token) is not int or not 0 <= token < 2 ** 32 for token in tokens)):
+                raise ValueError(f"invalid token evidence for {x['id']} in {key}")
             key_id = x["id"]
-            value = (x["token_ids"], x["finish"])
+            value = (tokens, x["finish"])
             if ids.setdefault(key_id, value) != value:
                 raise ValueError(f"token or finish mismatch for {key_id} in {key}")
     block_ids = sorted({b for b, _ in blocks})
