@@ -10,12 +10,6 @@ Qwen4 Metal: allow 256-row opt-in TFQ prefill via TF_QWEN4_TFP6_PREFILL_ROWS (re
 
 - inkling2: refuse moe_L*.tffp6 TFQ expert packs by name, not as a missing w13 (#9677).
 
-- fabric: validate pulled frame byte counts and pin active KV exports (#9710).
-
-- inkling2: refuse moe_L*.tffp6 TFQ expert packs by name, not as a missing w13 (#9677).
-
-
-
 - lanes(copy_index): add verify-outcome backoff to skip-chain proposals (#9646).
 
 - tools/qwen27/record_oracle: guard /health HTTP parsing, token_ids, and atomic oracle writes (#9760).
