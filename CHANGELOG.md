@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- electron: keep a skill's description when its review leaves
+
 - electron: gate a room's FINAL on the message its transcript
 
 - fix(web): propagate cancellation through KL comparisons
