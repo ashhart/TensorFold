@@ -19,7 +19,12 @@ def integer(value):
 
 
 def seconds(value):
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
 
 
 def validate(report):
@@ -117,7 +122,8 @@ def compare(left, right):
             issues.append("prompt_usage_unverified_or_different")
         if not completion_equal and "completion_counts_differ" not in issues:
             issues.append("completion_counts_differ")
-    exact = False if False in equal else True if equal and all(x is True for x in equal) else None
+    complete_pairs = len(a) == len(b) == expected_a == expected_b
+    exact = False if False in equal else True if complete_pairs and equal and all(x is True for x in equal) else None
     traces = {}
     for trace in sorted({settings_a["trace"], settings_b["trace"]}):
         sa = summarize([r for r in a if r["trace"] == trace])
