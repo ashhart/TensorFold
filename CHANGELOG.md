@@ -10,8 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: guard bench_warm_turns streaming, comparison hashes, and delays.
 
-- tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
-
 - tools: validate bench_tail_turns compare files upfront and harden qualify.
 
 - App: handle unclosed bracket expressions safely in the highlight matcher.
