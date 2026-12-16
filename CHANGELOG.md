@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal PLE explicit BF16 rounding (fixes #7371):** Replaces implicit `bfloat(...)` casts in Qwen4 Metal PLE shaders with an explicit nearest-even `q4_bf16` helper to prevent A20 Pro GPU divergence while preserving exact M-series rounding.
+
 - Add opt-in CUDA expert-parallel shared-expert overlap scheduling (`TF_CUDA_EP_SHARED_OVERLAP`) with deterministic merge order, alias guards, and fail-closed stream drain.
 
 - Fixed server listener and speech-stream aborts on reset/pre-closed client connections.
