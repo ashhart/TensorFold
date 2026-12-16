@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: opt-in reasoning_effort auto lands thinking with a cue, then the close (#8827; fixes #7696)
+
 - server,core,qwen3_5: barrier-verified EOS warm prefix reuse and cold-cut-safe warm tuning (#9921)
 
 - deepseek_v41: enable zero-contention idle warm_turns with O(1) deferred yield unwind (#9919)
