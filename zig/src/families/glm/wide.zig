@@ -143,7 +143,7 @@ fn lib(m: *Made, device: mtl.Device, src: []const u8, names: []const [:0]const u
 
 pub fn load(gpa: std.mem.Allocator, device: mtl.Device) !Pipes {
     var made: Made = .{};
-    const nax_wide = try route.setting((@import("sys").environment.Process{}).get(route.name)); // refused before any compile
+    const nax_wide = try route.setting((@import("sys").environment.Process{}).get(route.name)); // check first
     var p = try build(gpa, device, comptime kernels.generatedSource("kda_rows"), &made);
     p.nax_wide = nax_wide;
     return p;
