@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web: sync desktop theme receipt, satisfy ruff TRY004, and restore web pytest CI (#10047)
+
 - fabric: enforce rank peer account proof and stage-ring connector authentication (#10043)
 
 - draft(deepseek_v41): add opt-in adaptive speculative draft autoskip controller (#10041)
