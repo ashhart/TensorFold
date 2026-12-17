@@ -20,6 +20,9 @@ const kv = core.kv_pool;
 
 pub const Kernels = @import("kernels.zig").Kernels;
 
+/// A prompt chunk's rows, the store's grid for a call's HCA rings.
+pub const prompt_rows: u32 = 2048;
+
 /// A layer's attention state for one stream, by position.
 const LayerState = union(plan.Attention) {
     hca: struct { store: u64, st: u64 },
@@ -261,7 +264,7 @@ pub const Model = struct {
             .own = try m.buf(pairs * 4),
             .wm = try m.buf(2 * pairs * 4),
             .lat = try m.buf(rows * @as(usize, mo.latent) * 2),
-            .up = try m.buf(pairs * @as(usize, mo.inter) * 2),
+            .up = try m.buf(pairs * @as(usize, mo.inter) * (if (forward.routed_act_fp32) 4 else 2)),
             .y = try m.buf(pairs * @as(usize, mo.latent) * 4),
             .halves = try m.buf(2 * rows * @as(usize, mo.latent) * 4),
             .rsum = try m.buf(rows * @as(usize, mo.latent) * 2),
