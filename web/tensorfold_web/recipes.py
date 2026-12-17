@@ -328,6 +328,25 @@ def _stream_text(r: httpx.Response) -> tuple[str, list[str]]:
     return text, kinds
 
 
+def _weather_call(check: str, name: object, arguments: object, t0: float) -> dict:
+    """OpenAI sends a JSON string, while Anthropic sends the input object directly."""
+
+    if name != WEATHER_TOOL["name"]:
+        return _out(check, False, f"expected get_weather, got {name}"[:160], t0)
+    payload = arguments
+    if check == "tool_call":
+        if not isinstance(arguments, str):
+            return _out(check, False, "get_weather arguments must be a JSON string", t0)
+        try:
+            payload = json.loads(arguments)
+        except (ValueError, RecursionError):
+            return _out(check, False, "could not parse get_weather arguments as JSON", t0)
+    if not isinstance(payload, dict) or not isinstance(payload.get("city"), str):
+        return _out(check, False, "get_weather requires an object with a city string", t0)
+    detail = arguments if isinstance(arguments, str) else json.dumps(arguments)
+    return _out(check, True, f"get_weather({detail})"[:160], t0)
+
+
 def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = None) -> dict:
     """One check, as the tool would make it; passed or failed, with the reason in words."""
 
@@ -372,8 +391,7 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
             if not calls:
                 return _out(check, False, "the reply named no tool: " + (msg.get("content") or "")[:120], t0)
             fn = calls[0].get("function") or {}
-            return _out(check, fn.get("name") == "get_weather",
-                        f"{fn.get('name')}({fn.get('arguments')})"[:160], t0)
+            return _weather_call(check, fn.get("name"), fn.get("arguments"), t0)
         if check == "anthropic":
             body = {"model": c.model, "max_tokens": 256, "stream": True,
                     "messages": [{"role": "user", "content": "Reply with the word ready."}]}
@@ -394,8 +412,7 @@ def run_check(check: str, c: Ctx, client: httpx.Client, extra: dict | None = Non
             uses = [b for b in r.json().get("content", []) if b.get("type") == "tool_use"]
             if not uses:
                 return _out(check, False, "no tool_use block in the reply", t0)
-            return _out(check, uses[0].get("name") == "get_weather",
-                        f"{uses[0].get('name')}({json.dumps(uses[0].get('input'))})"[:160], t0)
+            return _weather_call(check, uses[0].get("name"), uses[0].get("input"), t0)
         if check == "responses":
             body = {"model": c.model, "input": "Reply with the word ready.", "max_output_tokens": 256,
                     # as Codex asks (0.162): stateless, with the reasoning carried back encrypted
