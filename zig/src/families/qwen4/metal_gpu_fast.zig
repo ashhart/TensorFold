@@ -71,6 +71,9 @@ pub fn projectExl3(g: anytype, w: anytype, x: anytype, y: anytype) !void {
 fn enabled(g: anytype) bool {
     const M = @TypeOf(g.*).Metal;
     const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits");
+    if (comptime @hasDecl(@TypeOf(g.*), "has_clef") and @TypeOf(g.*).has_clef) {
+        if (g.clef != null) return g.bf16 != null;
+    }
     return if (has_m4) g.backend.metal4_kernels and g.backend.device.tensorUnits() else false;
 }
 
