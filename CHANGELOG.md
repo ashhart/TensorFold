@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41/metal: add direct safetensors Engram fallback when engram-manifest.json is absent (#10091)
+
 - Added an opt-in DeepSeek-V4.1 batch-invariance policy and per-stream solo-versus-cohort invariance runner (Refs #8506).
 
 - Fixed wall-clock preemption test flakes in autotune host tests by asserting deterministic post-arrival yield bounds.
