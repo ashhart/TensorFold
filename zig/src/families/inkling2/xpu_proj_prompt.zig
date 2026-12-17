@@ -8,6 +8,8 @@ pub const Run = @import("xpu_proj.zig").Run;
 /// Input rows a work-group covers, and the 16-row weight tiles it covers.
 pub const group_rows = 64;
 pub const group_tiles = 16;
+/// Most rows a launch takes: the kernel's row offset is row x width in 32 bits, whole for any width under 2^18.
+pub const max_rows = 16384;
 
 fn cdiv(a: u32, b: u32) u32 {
     return (a + b - 1) / b;
@@ -38,7 +40,7 @@ pub fn Prompt(comptime Dev: type) type {
 
         /// One weight for any `rows`: one launch if every input run is even (a sub-group runs two tiles), else per run.
         pub fn project(k: *const Self, s: Dev.Stream, w: Weight, x: [3]Ptr, out: Ptr, cols: u32, rows: u32, runs: []const Run) !void {
-            if (rows == 0) return error.Inkling2Rows;
+            if (rows == 0 or rows > max_rows) return error.Inkling2Rows;
             if (cols % 256 != 0 or w.n_tiles == 0 or runs.len == 0) return error.Inkling2ProjShape;
             var total: u32 = 0;
             var even = true;

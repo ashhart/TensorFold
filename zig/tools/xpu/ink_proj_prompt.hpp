@@ -176,7 +176,6 @@ private:
             add(1, t.uq(1), t.uq(1), getArgument("O"));
             add(1, nv, ld, -jl);
             add(16, AV.uq(), LB.ud(0)(2), t.uq(1));
-            shl(1, t.d(4), ld, 1);
             for (int i = 0; i < 8; i++)
                 for (int r = 0; r < 8; r++) {
                     add(1, rw, row0, 8 * i + r);
@@ -186,8 +185,9 @@ private:
                     cmp(16 | lt | f1[0], null.d(), L.uw(), nvr);
                     if (ctl == 2) shr(16, Q.ud(), GRF(acc(i).getBase() + r).ud(), 16);
                     else mov(16, Q.bf(0)(2), GRF(acc(i).getBase() + r).f());
-                    mul(1, t.ud(0), rw, t.uw(8));
-                    add(16, AW.uq(), AV.uq(), t.ud(0));
+                    mul(1, t.ud(0), ld, t.uw(14)); // row (a word: rows < 2^16) x ld, whole in 32 bits
+                    shl(1, t.uq(1), t.ud(0), 1);   // the row's byte offset in 64 bits: 2 ld bytes a row
+                    add(16, AW.uq(), AV.uq(), t.uq(1));
                     store.ugm(16 | f1[0], D16U32, A64, AW, Q);
                 }
             mark(lSkip);
