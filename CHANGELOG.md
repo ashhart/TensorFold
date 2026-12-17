@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- exl3(metal): stage3a v2 TensorOps prefill tiling and h5 2.5 bpw MoE support (#9933; carries #9920). Thanks to @EugeneClaw.
+
 - deepseek_v41(cuda): add opt-in MXFP4 dense/grouped and lm_head kernels (#9985)
 
 - deepseek_v41(cuda): add world=1 zero-copy wo_b/MoE, ATTN_SPLIT=4 ticket sizing, and 3840-row replay prefill (#9984)
