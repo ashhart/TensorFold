@@ -105,3 +105,28 @@ test "q4wide dense keeps the sm_121 compile separate from missing targets and la
     }
     try std.testing.expectEqual(1, count);
 }
+
+test "Qwen4 BF16 prompt launches apply only on GB10 and fit the measured image" {
+    const t = std.testing;
+    for ([_][]const u8{ "tf_q4wide_bf16_64", "tf_q4wide_bf16_32", "tf_q4wide_bf16_tiny" }, [_]u32{ 256, 128, 128 }, [_]u32{ 248, 179, 36 }, [_]u32{ 49152, 24576, 0 }) |symbol, threads, regs, shared| {
+        var found: usize = 0;
+        for (registry.all_cuda) |record| {
+            if (!std.mem.eql(u8, record.launch.symbol, symbol)) continue;
+            found += 1;
+            try t.expectEqualStrings("q4wide_dense", record.launch.image);
+            try t.expectEqual(threads, record.launch.threads);
+            try t.expectEqual(0, record.launch.dynamic);
+            try t.expectEqual(121, record.launch.max_sm);
+            const measured = registry.usageFor(record, .{ .major = 13, .minor = 0 });
+            for (limits.sms, measured) |sm, u| {
+                try t.expectEqual(sm.sm == 121, registry.targetDecision(record, sm, u) == .applicable);
+                if (sm.sm == 121) {
+                    try t.expectEqualDeep(limits.Usage{ .regs = regs, .static = shared, .bound = threads }, u);
+                } else try t.expectEqual(0, u.regs);
+            }
+            try t.expectEqual(0, try registry.checkCuda(t.allocator, &.{record}, true));
+            try t.expectEqualDeep(registry.none, registry.usageFor(record, .{ .major = 13, .minor = 2 }));
+        }
+        try t.expectEqual(1, found);
+    }
+}

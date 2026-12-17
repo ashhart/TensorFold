@@ -1417,6 +1417,30 @@ the block's reserved 1,024 B, which [the cubin reader](../zig/src/core/contract/
 `STL` and one `LDL` at the same stack offset even though `cuobjdump` reports `LOCAL:0`.
 Other SMs, independent later compiler records and device gates remain pending.
 
+## Qwen4 BF16 prompt projections on sm_121
+
+The contract runner loads all three specializations from `q4wide_dense` only on sm_121.
+Each has its own Gates 1–4 case and lane-order control. Gate 3 compares every output bit with
+`tf_qwen4_projection` over the same BF16 inputs and weights, slicing the scalar calls at 128 rows.
+The control swaps two inputs in a cancellation row and requires the result to change from zero to one.
+
+| Symbol | Rows per block | Columns per block | Threads | Registers per thread | Static shared bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tf_q4wide_bf16_64` | 128 | 64 | 256 | 248 | 49,152 |
+| `tf_q4wide_bf16_32` | 64 | 32 | 128 | 179 | 24,576 |
+| `tf_q4wide_bf16_tiny` | 4 | 1 or 4 | 128 | 36 | 0 |
+
+All use group 64, K divisible by 64 and zero dynamic shared memory. The two unmasked kernels need
+complete tiles and 16-byte aligned inputs and weights. The narrow kernel requires exactly 32 columns.
+The wide cases include multiple column tiles and multiple 512-row stripes. The tiny path tests both
+column counts and partial final blocks. Single rows go through the separate head projection.
+All cases check contiguous and padded output strides. For the shortened probes in Gates 1, 2 and 4,
+the runner allocates and launches a full unmasked tile. The nonfinite and FP32 checks inspect the
+requested rows and the repeat check compares the entire result.
+
+[Gate 5 measurements and reproduction](receipts/cuda-gate5-sm121/README.md#bf16-prompt-projections)
+cover nvcc 13.0.88 only. All three specializations have zero stack and spill bytes.
+
 ## Qwen4 draft tap gather
 
 Qwen4's draft-only `tf_q4d2_gather_taps` copies raw BF16 words from tap planes into position-major draft rows.
