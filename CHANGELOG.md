@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic zero-copy multi-turn branch ledger for stripped-think and edit-resume turns.
+
 - Core: add deterministic MoE expert hot-set prefetch and residency planner.
 
 - Core: add zero-overhead opt-in read-only weight-space readout probe interface and SHA-256 telemetry digest (Refs #7698).
