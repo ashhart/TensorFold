@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(ue8m0_codec): add lossless hybrid 1-bit/2-bit UE8M0 expert scale packing codec (#9995)
+
 - server,core,cuda: add opt-in peer-GPU live post-think shadow prefill for zero-slowdown Turn-2 TTFT (#9994)
 
 - core(engram_io): add draft-time fork prefetch scheduler and NVMe APST keepalive governor (#9989)
