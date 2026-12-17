@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- families: enforce strict JSON types and integer bounds in model config loaders (#10049)
+
 - server: enforce Cortheon tool-URL allowlist and shared shard-index hardening (#10035)
 
 - draft(deepseek_v41): add opt-in adaptive speculative draft autoskip controller (#10041)
