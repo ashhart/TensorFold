@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- loop: keep phase summaries off a surrogate pair (#9690).
+
 - tools/leaderboard_verify: list each signed receipt once (#9622).
 
 - tools/exl3_quant: refuse half-bit widths for the mcg codebook in convert_qwen35_27b (#9621).
