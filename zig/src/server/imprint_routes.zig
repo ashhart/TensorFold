@@ -32,6 +32,12 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, op: api.ImprintOp) void {
     }
     var cx: errors.Cx = .{ .a = a };
     const body = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(http_body.limit)) catch return refuse(conn, a, &cx);
+    if (op == .forget_one) {
+        if (@import("imprint_prefix.zig").request(srv, conn, &cx, body) catch return refuse(conn, a, &cx)) |r| {
+            const ask = make(srv, op, r) catch return conn.sendError(a, 500, "out of memory", null) catch {};
+            return answer(srv, conn, a, ask);
+        }
+    }
     var input = openai.chatInput(srv, &cx, body) catch return refuse(conn, a, &cx);
     input.cache_salt = @import("cache_salt.zig").ofRequest(srv, input.cache_salt, conn.key_digest); // match turn
     const p = chat.prepare(srv, &cx, input, Never{}) catch return refuse(conn, a, &cx);
@@ -47,10 +53,10 @@ pub fn forget(srv: *Server, conn: *Conn, a: Allocator) void {
     answer(srv, conn, a, ask);
 }
 
-/// The question in the server's own memory: if the wait runs out, the engine may still write into it (it then leaks).
+/// Server-owned question; selective forgetting shares ownership with the engine across a timeout.
 fn make(srv: *Server, op: api.ImprintOp, r: api.Request) !*Ask {
     const ask = try srv.gpa.create(Ask);
-    ask.* = .{ .op = op };
+    ask.* = .{ .op = op, .salt = r.cacheSalt(), .owner = if (op == .forget_one) srv.gpa else null };
     errdefer free(srv, ask);
     ask.prompt = try srv.gpa.dupe(u32, askKey(r));
     ask.starts = try srv.gpa.dupe(u32, r.chunks);
@@ -64,6 +70,7 @@ pub fn askKey(r: api.Request) []const u32 {
 }
 
 fn free(srv: *Server, ask: *Ask) void {
+    if (ask.owner != null) return ask.releaseOwned();
     srv.gpa.free(ask.prompt);
     srv.gpa.free(ask.starts);
     srv.gpa.free(ask.spans);
@@ -71,15 +78,22 @@ fn free(srv: *Server, ask: *Ask) void {
 }
 
 fn answer(srv: *Server, conn: *Conn, a: Allocator, ask: *Ask) void {
+    const managed = ask.op == .forget_one;
+    ask.retainOwned();
     if (!srv.engine.imprintAsk(ask)) {
+        ask.releaseOwned();
         free(srv, ask);
         return conn.sendError(a, 501, "this engine keeps no prompt states it can report on", null) catch {};
     }
+    defer if (managed) free(srv, ask);
     if (!ask.wait(srv.io, wait_ms)) {
+        if (managed) _ = ask.withdraw();
         log.line("imprint: the engine did not answer in {d} s", .{wait_ms / 1000});
         return conn.sendError(a, 503, "the engine did not answer in time", null) catch {};
     }
-    defer free(srv, ask);
+    defer if (!managed) free(srv, ask);
+    if (ask.op == .forget_one and ask.failed != null)
+        return conn.sendError(a, if (ask.failed.? == error.PageDiskUnsupported) 501 else 500, "could not forget the saved conversation", null) catch {};
     const out = reply(a, ask) catch return conn.sendError(a, 500, "out of memory", null) catch {};
     routes.sendValue(conn, a, 200, out);
 }
@@ -91,11 +105,18 @@ fn reply(a: Allocator, ask: *const Ask) !Value {
     try o.put(a, "object", .{ .string = switch (ask.op) {
         .where => "imprint.resume",
         .load => "imprint.load",
-        .forget => "imprint.forget",
+        .forget, .forget_one => "imprint.forget",
         .flush => "prompt_cache.flush",
         .scope_open, .scope_drop, .export_state, .import_state => "imprint.handover",
     } });
     try o.put(a, "disk", .{ .bool = ask.disk });
+    if (ask.op == .forget_one) {
+        try o.put(a, "states", try json.intValue(a, ask.dropped));
+        try o.put(a, "ram_bytes", try json.intValue(a, ask.ram_freed));
+        try o.put(a, "disk_states", try json.intValue(a, ask.disk_dropped));
+        try o.put(a, "freed_bytes", try json.intValue(a, ask.freed));
+        return .{ .object = o };
+    }
     if (ask.op == .forget) {
         try o.put(a, "freed_bytes", try json.intValue(a, ask.freed));
         return .{ .object = o };
@@ -123,4 +144,15 @@ fn off(conn: *Conn, a: Allocator) void {
 fn refuse(conn: *Conn, a: Allocator, cx: *const errors.Cx) void {
     const body = openai.errorBody(a, cx, "messages") catch return;
     routes.sendValue(conn, a, cx.status(), openai.wrapError(a, body) catch return);
+}
+
+fn ownedAskAllocation(gpa: Allocator) !void {
+    var srv: Server = undefined;
+    srv.gpa = gpa;
+    const ask = try make(&srv, .forget_one, .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 0, .chunks = &.{1}, .decode_spans = &.{.{ 1, 2 }} });
+    free(&srv, ask);
+}
+
+test "imprint forget: every owned ask allocation failure releases its partial token copies" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, ownedAskAllocation, .{});
 }
