@@ -25,6 +25,7 @@ pub const fit = @import("fit.zig");
 pub const fit_source = @import("fit_source.zig");
 pub const model_ref = @import("model_ref.zig");
 pub const run_cmd = @import("run_cmd.zig");
+pub const dsv41_handoff = @import("dsv41_handoff.zig");
 
 const usage =
     \\usage: tensorfold models [--all] [--json]
@@ -201,4 +202,6 @@ test {
     _ = @import("model_ref_test.zig");
     _ = @import("run_check_test.zig");
     _ = @import("run_cmd_test.zig");
+    _ = @import("dsv41_handoff.zig");
+    _ = @import("refusal_hints.zig");
 }
