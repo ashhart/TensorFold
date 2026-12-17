@@ -9,9 +9,19 @@ pub const shared_rows = 256;
 pub const shared_from = 128;
 /// The GEMMs' K: private steps of 128 (8 steps of 16), shared pairs of 64-k chunks.
 pub const k_multiple = 128;
+/// The least K: the generator's prologue and tail take four 64-k chunks, MXFP8's prologue the next 128-k scale block.
+pub const min_k = 256;
 /// The columns a work-group covers: private 256, shared 128.
 const private_cols = 256;
 const shared_cols = 128;
+
+/// The geometries the prompt GEMMs take: the decode checks, K steps and least K, whole work-group columns.
+pub fn admit(g: X.Geometry) error{Inkling2Geometry}!void {
+    try g.check();
+    if (g.hidden % k_multiple != 0 or g.inter % k_multiple != 0) return error.Inkling2Geometry;
+    if (g.hidden < min_k or g.inter < min_k) return error.Inkling2Geometry;
+    if ((2 * g.inter) % private_cols != 0 or g.hidden % private_cols != 0) return error.Inkling2Geometry;
+}
 
 /// A window sorted by expert: slot to row (idx), pick to slot (inv), and each family's row tiles {expert, slot, rows}.
 pub const Plan = struct {
@@ -95,9 +105,7 @@ pub fn Prompt(comptime Dev: type) type {
             k: [image_count]Dev.Kernel,
 
             pub fn load(ctx: *const Dev.Context, images: [image_count][]const u8, geometry: X.Geometry) !Kernels {
-                try geometry.check();
-                if (geometry.hidden % k_multiple != 0 or geometry.inter % k_multiple != 0) return error.Inkling2Geometry;
-                if ((2 * geometry.inter) % private_cols != 0 or geometry.hidden % private_cols != 0) return error.Inkling2Geometry;
+                try admit(geometry);
                 var r: Kernels = undefined;
                 r.geometry = geometry;
                 var made: usize = 0;
@@ -182,4 +190,11 @@ test "an expert past the shared threshold, and MXFP8's experts, take 256-row til
     try plan(a, &pl, &picks, 2, 1, false);
     try std.testing.expectEqual(@as(u32, 0), pl.np);
     try std.testing.expectEqual(@as(u32, 3), pl.ns);
+}
+
+test "the prompt GEMMs admit Mini's and the tiny Mini's experts, and refuse a K under four 64-k chunks" {
+    try admit(.{ .hidden = 2304, .inter = 1152, .experts = 128, .topk = 8 });
+    try admit(.{ .hidden = 256, .inter = 256, .experts = 16, .topk = 8 });
+    try std.testing.expectError(error.Inkling2Geometry, admit(.{ .hidden = 256, .inter = 128, .experts = 16, .topk = 8 }));
+    try std.testing.expectError(error.Inkling2Geometry, admit(.{ .hidden = 128, .inter = 256, .experts = 16, .topk = 8 }));
 }
