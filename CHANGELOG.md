@@ -28,10 +28,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - handoff: keep run-plan prompts off a surrogate pair (#9692).
 
-- loop: keep verification tails off a surrogate pair (#9691).
-
-- loop: keep phase summaries off a surrogate pair (#9690).
-
 - imessage: report a failed sync instead of resolving it (#9655).
 
 - tools/shared_prefix_load: refuse --concurrency below 1 and negative --first (#9623).
