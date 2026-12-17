@@ -80,6 +80,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/workspace_draft_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cow_prefix_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/warm_pool_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/hetero_tp_plan_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/lane_halt_host.zig").steps(b);
     @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
