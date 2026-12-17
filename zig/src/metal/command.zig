@@ -275,6 +275,8 @@ pub const BlitEncoder = struct {
 };
 
 pub const ComputeEncoder = struct {
+    pub const Capture = RangeTape;
+    tape: ?*RangeTape = null,
     id: Id,
     m4: ?*metal4.Slot = null,
 
@@ -289,17 +291,23 @@ pub const ComputeEncoder = struct {
     }
 
     pub fn setPipeline(self: ComputeEncoder, pipeline: Pipeline) void {
+        if (self.tape) |t| {
+            t.pipeline = pipeline;
+            return;
+        }
         objc.msg(void, self.id, "setComputePipelineState:", .{pipeline.id});
         if (self.slot()) |s| s.pipeline(pipeline.id);
     }
 
     pub fn setBuffer(self: ComputeEncoder, buffer: Buffer, offset: usize, index: usize) void {
+        if (self.tape) |t| return t.bind(buffer, offset, index);
         if (self.slot()) |s| return s.bind(buffer.id, offset, index);
         objc.msg(void, self.id, "setBuffer:offset:atIndex:", .{ buffer.id, offset, index });
     }
 
     /// Small constants copied into the command stream (at most 4 KB); on Metal 4 into the slot's constants pages.
     pub fn setBytes(self: ComputeEncoder, bytes: []const u8, index: usize) void {
+        if (self.tape) |t| return t.put(bytes, index);
         if (self.slot()) |s| return s.bytes(bytes, index);
         objc.msg(void, self.id, "setBytes:length:atIndex:", .{ bytes.ptr, bytes.len, index });
     }
@@ -309,23 +317,27 @@ pub const ComputeEncoder = struct {
     }
 
     pub fn setThreadgroupMemory(self: ComputeEncoder, len: usize, index: usize) void {
+        std.debug.assert(self.tape == null);
         objc.msg(void, self.id, "setThreadgroupMemoryLength:atIndex:", .{ len, index });
     }
 
     /// Whole threadgroups: `groups` of `threads` each.
     pub fn dispatchGroups(self: ComputeEncoder, groups: Size, threads: Size) void {
+        if (self.tape) |t| return t.dispatch(true, groups, threads);
         objc.msg(void, self.id, "dispatchThreadgroups:threadsPerThreadgroup:", .{ groups, threads });
         if (self.slot()) |s| s.dispatched(self.id);
     }
 
     /// Whole threadgroups of `threads` each, their counts (3 u32) read from `args` at `offset` when the dispatch runs.
     pub fn dispatchIndirect(self: ComputeEncoder, args: Buffer, offset: usize, threads: Size) void {
+        std.debug.assert(self.tape == null);
         if (self.slot()) |s| return s.dispatchIndirect(self.id, args.id, offset, threads);
         objc.msg(void, self.id, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", .{ args.id, offset, threads });
     }
 
     /// A grid of `grid` threads in groups of `threads` (edge groups may be partial), as MLX dispatches.
     pub fn dispatchThreads(self: ComputeEncoder, grid: Size, threads: Size) void {
+        if (self.tape) |t| return t.dispatch(false, grid, threads);
         objc.msg(void, self.id, "dispatchThreads:threadsPerThreadgroup:", .{ grid, threads });
         if (self.slot()) |s| s.dispatched(self.id);
     }
@@ -344,6 +356,7 @@ pub const ComputeEncoder = struct {
 
     /// Later dispatches see every buffer write before this point (concurrent encoders).
     pub fn barrier(self: ComputeEncoder) void {
+        if (self.tape != null) return;
         if (self.slot()) |s| return s.barrier(self.id);
         objc.msg(void, self.id, "memoryBarrierWithScope:", .{types.BarrierScope.buffers});
     }
@@ -373,6 +386,7 @@ pub const ComputeEncoder = struct {
     }
 
     pub fn end(self: ComputeEncoder) void {
+        std.debug.assert(self.tape == null);
         if (self.slot()) |s| s.ending(self.id);
         objc.msg(void, self.id, "endEncoding", .{});
     }
@@ -414,3 +428,86 @@ test "metal 4 command buffer: the constants budget is 32 pages of 256 KiB" {
     try std.testing.expectEqual(@as(usize, 32), metal4.max_pages);
     try std.testing.expectEqual(@as(usize, 8192) << 10, metal4.max_pages * metal4.page_bytes);
 }
+
+// Request-local recorder for the serial Q8 path; reuse an ICB only with identical draws, ring slots and copy policy.
+const RangeTape = struct {
+    const Binding = struct { buf: Buffer, off: usize };
+    const capacity = 8192;
+    icb: IndirectCommandBuffer,
+    constants: Buffer,
+    bytes: usize = 0,
+    lengths: [3]u32 = @splat(0),
+    tail: u32 = 0,
+    commands: usize = 0,
+    pipeline: ?Pipeline = null,
+    bindings: [31]Binding = undefined,
+    mask: u32 = 0,
+    keys: [capacity]?Id = @splat(null),
+    unique: [capacity]Id = undefined,
+    used: usize = 0,
+    ready: bool = false,
+
+    pub fn reset(t: *RangeTape) void {
+        if (t.commands > 0) t.icb.reset();
+        t.commands = 0;
+        t.bytes = 0;
+        t.used = 0;
+        t.ready = false;
+        @memset(&t.keys, null);
+        t.lengths = @splat(0);
+        t.tail = 0;
+    }
+    pub fn start(t: *RangeTape) void {
+        t.mask = 0;
+        t.pipeline = null;
+    }
+    fn bind(t: *RangeTape, b: Buffer, off: usize, index: usize) void {
+        std.debug.assert(index < t.bindings.len);
+        t.bindings[index] = .{ .buf = b, .off = off };
+        t.mask |= @as(u32, 1) << @intCast(index);
+        var at: usize = ((@intFromPtr(b.id) >> 4) *% 0x9e3779b97f4a7c15) >> (64 - 13);
+        while (t.keys[at]) |id| {
+            if (id == b.id) return;
+            at = (at + 1) & (capacity - 1);
+        }
+        std.debug.assert(t.used + 1 < capacity);
+        t.keys[at] = b.id;
+        t.unique[t.used] = b.id;
+        t.used += 1;
+    }
+    fn put(t: *RangeTape, data: []const u8, index: usize) void {
+        const at = t.bytes;
+        t.bytes = std.mem.alignForward(usize, at + data.len, 16);
+        std.debug.assert(t.bytes <= 1024 * 1024);
+        @memcpy(t.constants.contents()[at..][0..data.len], data);
+        t.bind(t.constants, at, index);
+    }
+    fn dispatch(t: *RangeTape, groups: bool, grid: types.Size, threads: types.Size) void {
+        const c = t.icb.command(t.commands);
+        c.setPipeline(t.pipeline.?);
+        var bits = t.mask;
+        while (bits != 0) {
+            const j = @ctz(bits);
+            const b = t.bindings[j];
+            c.setBuffer(b.buf, b.off, j);
+            bits &= bits - 1;
+        }
+        c.setBarrier();
+        if (groups) c.dispatchGroups(grid, threads) else c.dispatchThreads(grid, threads);
+        t.commands += 1;
+    }
+    pub fn finish(t: *RangeTape, branch: usize) void {
+        t.lengths[branch] = @intCast(t.commands - @as(usize, t.lengths[0]) - @as(usize, t.lengths[1]));
+        std.debug.assert(t.lengths[branch] > 0);
+        t.ready = branch == 2;
+    }
+    pub fn play(t: *RangeTape, enc: ComputeEncoder, selection: Buffer) void {
+        std.debug.assert(enc.tape == null and t.ready);
+        enc.useResources(t.unique[0..t.used], 3);
+        t.replay(enc, selection);
+    }
+    pub fn replay(t: *RangeTape, enc: ComputeEncoder, selection: Buffer) void {
+        std.debug.assert(enc.tape == null and t.ready);
+        objc.msg(void, enc.id, "executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:", .{ t.icb.id, selection.id, @as(usize, 0) });
+    }
+};

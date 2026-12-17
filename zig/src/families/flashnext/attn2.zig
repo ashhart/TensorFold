@@ -124,15 +124,37 @@ pub fn call(r: *Run, role: []const u8, v: *Variant, ins: []const Buf, outs: []co
     if (r.skip & Run.class(role) != 0) return;
     var key: [96]u8 = undefined;
     const s = r.roles.get(try std.fmt.bufPrint(&key, "{s}|{d}", .{ role, r.rows })) orelse return error.NoSite;
-    try r.bindV(v, ins, outs);
     var grid = s.grid;
     grid.width /= heads;
+    if (r.q8_window) |window| {
+        const q = &window.pocket;
+        if (q.mode != 0) {
+            const rows = r.rows;
+            if (rows < 1 or rows > 256 or grid.width != 8 * 256 or grid.height != rows or grid.depth != 16 or s.tg.width != 256 or s.tg.height != 1 or s.tg.depth != 1) return error.BadPocketGrid;
+            if (q.mode == 2) {
+                try r.bindV(v, ins, &q.reference);
+                r.enc.dispatchThreads(grid, s.tg);
+            }
+            try r.bindV(v, ins, outs);
+            r.enc.setPipeline(q.pipe.?);
+            r.enc.dispatchThreads(grid, s.tg);
+            if (q.mode == 2) {
+                r.enc.setPipeline(q.compare.?);
+                for ([_]Buf{ q.reference[0], q.reference[1], outs[0], outs[1], .{ .b = q.stats } }, 0..) |b, j| r.enc.setBuffer(b.b, b.off, j);
+                r.enc.dispatchGroups(mtl.Size.of(rows * 16 * 16, 1, 1), mtl.Size.of(32, 1, 1));
+            }
+            q.rows += rows;
+            if (std.mem.startsWith(u8, role, "mtp:")) q.mtp += 1 else q.main += 1;
+            return;
+        }
+    }
+    try r.bindV(v, ins, outs);
     r.enc.dispatchThreads(grid, s.tg);
     if (!r.serial) r.enc.barrier();
 }
 
 /// Both kernels on random queries and caches at 4 rows, rows 1 and 3 sparse: the same PO and PM bytes.
-fn same(r: *Run, recorded: mtl.Pipeline, two: mtl.Pipeline) !bool {
+pub fn same(r: *Run, recorded: mtl.Pipeline, two: mtl.Pipeline) !bool {
     const rows = 4;
     const cap = 512;
     const h = r.shape.heads;

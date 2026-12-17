@@ -70,9 +70,64 @@ pub fn callAs(r: *Run, role: []const u8, as_rows: usize, ins: []const Buf, outs:
     };
     var name: [96]u8 = undefined;
     const s = r.roles.get(try std.fmt.bufPrint(&name, "{s}|{d}", .{ role, as_rows })) orelse return error.NoSite;
-    try r.bindV(try patched(r, s.v, consts), ins, outs);
-    r.enc.dispatchThreads(s.grid, s.tg);
+    const original = try patched(r, s.v, consts);
+    if (bands(r, role, as_rows, consts, s)) {
+        const gate = s.grid.height == 64;
+        try r.bindV(try bandFour(r, original, gate), ins, outs);
+        r.enc.dispatchThreads(mtl.Size.of(64, 4 * s.grid.depth, s.grid.height / 4), s.tg);
+    } else {
+        try r.bindV(original, ins, outs);
+        r.enc.dispatchThreads(s.grid, s.tg);
+    }
     if (!r.serial) r.enc.barrier();
+}
+
+/// Reorder Q8 visits so a band of channels runs across all rows; each visit keeps the original dot and reduction.
+fn bandFour(r: *Run, original: *Variant, gate: bool) !*Variant {
+    var tmp: [512]u8 = undefined;
+    const key = try std.fmt.bufPrint(&tmp, "{s}|{s}", .{ if (r.q8_unpack) "q8-fast" else "q8-band4", original.name });
+    if (r.variants.get(key)) |hit| return hit;
+    const y = "threadgroup_position_in_grid.y";
+    const z = "threadgroup_position_in_grid.z";
+    if (std.mem.count(u8, original.text, z) != 1 or
+        std.mem.count(u8, original.text, y) != @as(usize, if (gate) 2 else 1)) return error.BadQ8Grid;
+    const a = r.arena;
+    const first = try std.mem.replaceOwned(u8, a, original.text, y, "(threadgroup_position_in_grid.z * 4 + threadgroup_position_in_grid.y % 4)");
+    // Avoid re-substituting the z inserted in the new channel coordinate.
+    const xyz = if (gate) "const int p = int(threadgroup_position_in_grid.z)" else "const int pair = int(threadgroup_position_in_grid.z)";
+    if (std.mem.count(u8, first, xyz) != 1) return error.BadQ8Visit;
+    const replacement = if (gate) "const int p = int(threadgroup_position_in_grid.y / 4)" else "const int pair = int(threadgroup_position_in_grid.y / 4)";
+    const grid = try std.mem.replaceOwned(u8, a, first, xyz, replacement);
+    const text = if (r.q8_unpack) blk: {
+        const signature = "inline void lane_codes(const device uint8_t* row, int v0, thread float* q) {";
+        const specialized = "inline void lane_codes(const device uint8_t* row, int v0, thread float* q) {\n  // Q8 byte b is exact in FP32. At 2^23 the distance between adjacent floats is one.\n  if (BITS == 8 && VPT == 8) {\n    const uint2 u = *(const device uint2*)(row + v0);\n    for (int i = 0; i < 8; i++) {\n      const uint b = (u[i/4] >> (8*(i%4))) & 255u;\n      q[i] = as_type<float>(0x4b000000u | b) - 8388608.0f;\n    }\n    return;\n  }";
+        if (std.mem.count(u8, grid, signature) != 1) return error.BadQ8Unpack;
+        break :blk try std.mem.replaceOwned(u8, a, grid, signature, specialized);
+    } else grid;
+    const lib = try r.ownResource(try mtl.Library.fromSource(r.device, text, mtl.CompileOptions.mlx()));
+    const next = try a.create(Variant);
+    next.* = original.*;
+    next.pipe = try r.ownResource(try mtl.Pipeline.init(r.device, lib, try std.fmt.allocPrintSentinel(a, "{s}", .{original.name}, 0), false));
+    next.text = text;
+    try r.variants.put(a, try a.dupe(u8, key), next);
+    if (r.q8_unpack) {
+        std.log.info("Q8_FAST compiled {s}", .{original.name});
+    } else {
+        std.log.info("Q8_BAND4 compiled {s}", .{original.name});
+    }
+    return next;
+}
+
+fn bands(r: *Run, role: []const u8, rows: usize, cs: []const Const, s: replay.Site) bool {
+    if (!r.q8_band4 or rows < 2 or r.fsr != null or r.tp != null or r.shape.hidden != 2048 or
+        r.shape.topk != 8 or r.shape.expert_width != 512 or r.shape.experts != 256 or cs.len != 4) return false;
+    const gu = std.mem.eql(u8, role, "qa_expert_gateup@moe.gate");
+    if (!gu and !std.mem.eql(u8, role, "qa_expert_down_y@moe.down")) return false;
+    if (cs[0].value != 8 or cs[1].value != 64 or cs[2].value != 8 or cs[3].value != 64) return false;
+    const h: usize = if (gu) 64 else 256;
+    const p = if (gu) 9 * rows else (9 * rows + 1) / 2;
+    return s.grid.width == 64 and s.grid.height == h and s.grid.depth == p and
+        s.tg.width == 64 and s.tg.height == 1 and s.tg.depth == 1;
 }
 
 /// The one-row variant of `role` at `consts`, as callRows takes an override; null for the recorded width.

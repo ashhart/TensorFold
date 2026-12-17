@@ -121,6 +121,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `FZ_M3_LANES` | release, tool, test | other |
 | `FZ_PAIR_MIN` | release, tool, test | other |
 | `FZ_PRICE_BATCHED` | release, tool, test | other |
+| `FZ_Q8_MTP_INDEX` | release, tool, test | loads |
 | `FZ_ROUND_LOG` | release, tool, test | logs |
 | `FZ_ROUND_TIMES` | release, tool, test | logs |
 | `FZ_SETTLE_SYNC` | release, tool, test | other |

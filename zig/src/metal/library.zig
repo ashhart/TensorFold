@@ -181,7 +181,7 @@ pub const Pipeline = struct {
         const desc = objc.msg(Id, objc.msg(Id, objc.class("MTLComputePipelineDescriptor"), "alloc", .{}), "init", .{});
         defer objc.release(desc);
         objc.msg(void, desc, "setComputeFunction:", .{func});
-        objc.msg(void, desc, "setSupportIndirectCommandBuffers:", .{indirect});
+        objc.msg(void, desc, "setSupportIndirectCommandBuffers:", .{true});
         // the kernel's name on the pipeline, for the Metal 4 timeline only (TF_METAL4_TIMELINE): nothing else reads it
         if (metal4.enabled and timelineOn()) {
             const label = objc.string(name);

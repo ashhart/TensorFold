@@ -42,6 +42,31 @@ pub fn hc(
     inj: Buf,
 ) !void {
     if (r.skip & Run.class(down) != 0 or r.hcskip & 6 != 0) return;
+    if (sh.hc_act and r.q8_hc.eligible(r, down, weightsOf(h), rows)) {
+        if (r.q8_hc.audit) {
+            try rows_hc.encodeFor(
+                r.shape.hidden,
+                r.enc,
+                sh.a,
+                sh.device,
+                &sh.hc,
+                weightsOf(h),
+                hn,
+                ssp,
+                eps,
+                rows_buf,
+                rows,
+                r.q8_hc.ref[0],
+                r.q8_hc.ref[2],
+                r.q8_hc.ref[1],
+                !r.serial,
+                sh.hc_tiles and r.limit == null, // a gated window's rows: the per-row kernels leave the unverified ones alone
+                sh.hc_act,
+            );
+        }
+        try r.q8_hc.encode(r, weightsOf(h), hn, ssp, eps, rows_buf, rows, part, mixed, inj);
+        return;
+    }
     try rows_hc.encodeFor(
         r.shape.hidden,
         r.enc,
@@ -202,7 +227,7 @@ fn raw(r: *Run, stem: []const u8, n: usize, k: usize) !rows_w.Product {
     };
 }
 
-fn single(r: *Run, sh: *rows_w.Shared, p: rows_w.Product) !*const rows_w.Dense {
+pub fn single(r: *Run, sh: *rows_w.Shared, p: rows_w.Product) !*const rows_w.Dense {
     const one = try r.arena.alloc(rows_w.Member, 1);
     one[0] = .{ .p = p, .col = 0 };
     return dense(r, sh, one, p.k);

@@ -404,7 +404,8 @@ pub const Model = struct {
             if (r.skip & TP_CLASS == 0) try tp.argmax(&r.enc, t.logits, HEAD_TILES * 32, half * 32 * tp.rank, half * 32, t.picks, t.rows, rows);
             return;
         }
-        try m.lane(t.mixed, d, m.head, "lane_qmm_bytes_grouped@head", t.logits);
+        const filtered = if (r.q8_window) |win| try win.screen().encode(m, t.mixed, t.logits, rows) else false;
+        if (!filtered) try m.lane(t.mixed, d, m.head, "lane_qmm_bytes_grouped@head", t.logits);
         r.argmax(.{ .b = t.logits.b }, .{ .b = t.vocab.b }, .{ .b = t.picks.b }, null, rows);
     }
 

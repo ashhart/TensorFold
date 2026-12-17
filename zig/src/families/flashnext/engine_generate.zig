@@ -33,37 +33,7 @@ const gpuMode = Engine.gpuMode;
 const statesCopy = Engine.statesCopy;
 const chunkCall = Engine.chunkCall;
 const isEos = Engine.isEos;
-
-const DecodePlan = struct {
-    adaptive: bool,
-    arm: usize,
-    depth: ?usize,
-    started: u64 = 0,
-
-    fn adapts(requested: ?usize, handoff: bool, pooled: bool, tree: bool, gate: bool, max_tokens: usize) bool {
-        return requested == null and !handoff and pooled and !tree and !gate and max_tokens >= 32;
-    }
-
-    fn select(e: *Engine, requested: ?usize, max_tokens: usize, handoff: ?*Handoff) DecodePlan {
-        const pooled = e.r.fsr != null and e.r.fsr.?.pool != null;
-        const adaptive = adapts(requested, handoff != null, pooled, e.tree != null, e.gate != null, max_tokens);
-        const arm = if (adaptive) e.ssd_depth.pick() else 0;
-        return .{
-            .adaptive = adaptive,
-            .arm = arm,
-            .depth = if (adaptive) @import("drafts_cost.zig").SsdDepth.depth(arm) else requested,
-            .started = if (adaptive) platform.machAbsoluteTime() else 0,
-        };
-    }
-
-    fn promptKeys(p: DecodePlan, retain: bool, from: usize, marks: usize, paired: bool) bool {
-        return p.depth != 0 or retain or from != 0 or marks != 0 or paired;
-    }
-
-    fn observe(p: DecodePlan, e: *Engine, emitted: usize) void {
-        if (p.adaptive) e.ssd_depth.observe(p.arm, platform.machAbsoluteTime() - p.started, emitted);
-    }
-};
+const DecodePlan = @import("decode_plan.zig").DecodePlan;
 
 pub fn generate(e: *Engine, prompt: []const u32, max_tokens: usize, eos: []const u32, depth: ?usize, out: Out) !Result {
     return e.generateFrom(prompt, 0, &.{}, max_tokens, eos, depth, .{}, out);
@@ -192,7 +162,7 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     return decodeWithPlan(e, prompt, pick, .{ .b = m.last.b, .off = m.last.off + (last_n - 1) * r.shape.wide() * 2 }, max_tokens, eos, plan, &watch, out, null);
 }
 
-pub const Handoff = struct { yielded: bool = false, cache: usize = 0 };
+pub const Handoff = @import("decode_plan.zig").Handoff;
 
 pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_tokens: usize, eos: []const u32, requested_depth: ?usize, watch: *think.Watch, out: Out, handoff: ?*Handoff) !Result {
     return decodeWithPlan(e, prompt, pick, streams, max_tokens, eos, DecodePlan.select(e, requested_depth, max_tokens, handoff), watch, out, handoff);
@@ -203,7 +173,17 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     const m = e.m;
     defer e.hostMode();
     var res: Result = .{ .reason = .length };
-    const depth = plan.depth;
+    const Window = @import("q8_window.zig").Window;
+    const long = prompt.len + max_tokens + 8 > 4 * TOP;
+    // Indirect command lists skip the sparse block indexer; keep explicit drafts, serial requests and forced closes.
+    const within_bound = if (out.sampling) |p| p.top_k > 0 and p.top_k <= 20 and p.temperature >= 0.25 and p.temperature <= 4.0 else true;
+    const window = if (m.has_mtp and !long and within_bound and handoff == null and plan.depth == null and
+        !watch.armed and e.gate == null and e.tree == null) try Window.start(m) else null;
+    defer if (window != null) Window.stop(r);
+    const switching = window != null;
+    const stride = fz.RING_WORDS;
+    const depth: ?usize = if (switching) 2 else plan.depth;
+    if (switching and platform.c.getenv("FZ_BUSY") != null) std.log.info("Q8 verified window enabled", .{});
     var emitted: usize = 1;
     const ar = r.ar.b.slice(i32, fz.AR_WORDS);
     if (m.state == 1) { // the state into the rounds' state buffers
@@ -229,7 +209,6 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     defer if (round_log) logRounds(&kept_by);
     var copy_rate: f64 = 0.6; // drafts landed over offered: copied rounds, the head's rounds
     var head_rate: f64 = 0.6;
-    const long = prompt.len + max_tokens + 8 > 4 * TOP;
     // tree rounds (FZ_TREE) for drafted greedy replies without a thinking budget, below the indexer's selection
     const drafted = m.has_mtp and (if (depth) |d| d > 0 else true);
     const tr: ?*tree_mod.Tree = if (e.tree) |t| (if (drafted and out.sampling == null and !watch.armed and r.tp == null and !long) t else null) else null;
@@ -243,7 +222,7 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     const depth0 = fixed orelse if (by_cost) |*c| c.pick() else rule.pick();
     var next_depth: usize = depth0; // the rule's drafts for the next round to encode (rank 0's in speed-up mode)
     var gw: usize = gfix orelse gate_mod.WMAX_FIRST; // a gated reply's window, rows (up to the gate's width)
-    const w = e.wids.b.slice(u32, 16);
+    const w = e.wids.b.slice(u32, MAXR);
     w[0] = pick;
     if (depth0 > 0) { // the head: the last prompt row with the first token, then its chain
         m.mtp.pos = prompt.len - 1;
@@ -303,94 +282,152 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     var done: usize = 0;
     var w_sum: usize = 0;
     res.min_rows = @intCast(W0);
-    const rg = e.ring.slice(u32, fz.RING_WORDS * RING);
+    const rg = e.ring.slice(u32, stride * RING);
     var failed: ?anyerror = null;
     var kv_len: usize = m.pos; // the cache's rows after the rounds landed so far
     while (true) {
-        const wr = widths[round % 4];
-        const cb = r.queue.commandBuffer();
-        if (round > 0) cb.waitForEvent(r.event, base + round);
-        r.begin(cb, .serial);
-        errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
-        m.t.rows = if (gt) |g| g.rows() else e.rows_w[wr];
-        m.t.mdims = e.mdims_w[wr];
-        if (round > 0) {
-            const wp = widths[(round - 1) % 4];
-            if (tr != null) { // the kept path's last row: the verdict leaves path[keep - 1] + 1 past the arena's own words
-                const ar0 = r.ar;
-                r.ar = .{ .b = ar0.b, .off = ar0.off + tree_mod.AR_LAST * 4 };
-                e.statesCopy(true);
-                r.ar = ar0;
-            } else e.statesCopy(r.gdn_kept == null); // kept states replay the kept rows themselves
-            const wide = r.shape.wide();
-            r.copyKept(e.cins[(round - 1) % 2], e.cins[round % 2], PLE_TAIL * wide / 2, wide / 2, 0, 0, 1, 0);
-            if (wr > 1 and m.has_mtp) {
-                const kd: ?sample.HeadDraw = if (out.sampling) |p| (if (sample.keyed()) .{ .s = p, .pos = e.draw_at } else null) else null;
-                if (kd != null) {
-                    sample.positions(r.enc, r.positions_pipe, r.ar, e.draw_at, MAXR);
-                    if (!r.serial) r.enc.barrier();
+        const variable = switching and round > 0;
+        const prior_w = w_sum;
+        // Keep discarded commands out of the reply-wide autorelease pool.
+        const pool_round = if (variable) mtl.objc.Pool.push() else null;
+        defer if (pool_round) |pr| pr.pop();
+        var pending: mtl.CommandBuffer = undefined;
+
+        const tape = if (variable) try window.?.orbit.page(r, round, e.copy and copy_rate + 0.05 >= head_rate) else null;
+        const shared = if (variable) r.queue.commandBuffer() else null;
+        if (shared) |active_cb| {
+            active_cb.waitForEvent(r.event, base + round);
+            r.begin(active_cb, .serial);
+        }
+        // Encode widths once per slot, then let the previous GPU verdict choose the range; the host assumes four rows.
+        const count: usize = if (tape) |tab| (if (tab.ready) @as(usize, 0) else 3) else 1;
+        for (0..count) |branch| {
+            const wr: usize = if (variable) 2 + branch else widths[round % 4];
+            w_sum = prior_w;
+
+            const cb = shared orelse r.queue.commandBuffer();
+            if (tape) |tab| {
+                tab.start();
+                r.enc.tape = tab;
+            } else {
+                if (round > 0) cb.waitForEvent(r.event, base + round);
+                r.begin(cb, .serial);
+            }
+            errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
+            m.t.rows = if (gt) |g| g.rows() else e.rows_w[wr];
+            m.t.mdims = e.mdims_w[wr];
+            if (round > 0) {
+                const wp = widths[(round - 1) % 4];
+                if (tr != null) { // the kept path's last row: the verdict leaves path[keep - 1] + 1 past the arena's own words
+                    const ar0 = r.ar;
+                    r.ar = .{ .b = ar0.b, .off = ar0.off + tree_mod.AR_LAST * 4 };
+                    e.statesCopy(true);
+                    r.ar = ar0;
+                } else e.statesCopy(r.gdn_kept == null); // kept states replay the kept rows themselves
+                const wide = r.shape.wide();
+                r.copyKept(e.cins[(round - 1) % 2], e.cins[round % 2], PLE_TAIL * wide / 2, wide / 2, 0, 0, 1, 0);
+                if (wr > 1 and m.has_mtp) {
+                    const kd: ?sample.HeadDraw = if (out.sampling) |p| (if (sample.keyed()) .{ .s = p, .pos = e.draw_at } else null) else null;
+                    if (kd != null) {
+                        sample.positions(r.enc, r.positions_pipe, r.ar, e.draw_at, MAXR);
+                        if (!r.serial) r.enc.barrier();
+                    }
+                    r.head_draw = kd;
+                    defer r.head_draw = null;
+                    if (!switching) try m.mtpEncode(MAXR - 1 + wp, wp, m.t.picks, m.last, .{ .b = e.wids.b, .off = 4 });
+                    if (gt) |g| g.encode(r, m.mtp.logits, 0, wr);
+                    if (tr) |t| if (t.sib > 0) t.siblingsEncode(r, m.mtp.logits, m.mtp.n_ids, m.mtp.ids, e.wids, 1);
+                    const lenient = copy_rate + 0.05 >= head_rate;
+                    // gated: copies looked for after chain step 1 close the head's later steps they replace
+                    const early = tr == null and e.copy and gt != null and wr > 2;
+                    const first_j: usize = if (switching) 2 else 1;
+                    for (first_j..@max(first_j, if (tr) |t| t.a else wr - 1)) |j| {
+                        r.head_md1 = if (gt) |g| g.md1(j) else null; // a gated chain step runs only when the gate opened it
+                        defer r.head_md1 = null;
+                        if (kd) |d| r.head_draw = .{ .s = d.s, .pos = .{ .b = d.pos.b, .off = d.pos.off + 4 * j } };
+                        try m.mtpEncode(j, 1, .{ .b = e.wids.b, .off = 4 * j }, m.mtp.h[1], .{ .b = e.wids.b, .off = 4 * (j + 1) });
+                        if (gt) |g| g.encode(r, m.mtp.logits, @intCast(j), wr);
+                        if (tr) |t| if (t.sib > 0) t.siblingsEncode(r, m.mtp.logits, m.mtp.n_ids, m.mtp.ids, e.wids, j + 1);
+                        if (early and j == 1) lookupEncode(e, wr, gt, lenient, 2);
+                    }
+                    if (tr) |t| {
+                        if (t.sib == 0) t.feedEncode(r, e.wids);
+                    } else if (e.copy) lookupEncode(e, wr, gt, lenient, 0); // copied drafts replace the head's, closed steps' too
                 }
+            }
+            if (watch.armed) think.force(r, e.wids, e.hist, wr); // the close's tokens as the window's drafts
+            m.ple.cin = e.cins[round % 2];
+            m.rec_slot = round % 2;
+            if (tr) |t| t.pleIds(r, wr, e.wids, m.t.ple_meta, m.t.ple_ids) else m.pleIdsGpu(wr, e.wids);
+            w_sum += wr;
+            const ub = (@as(usize, @intCast(T)) + w_sum) / 4 + 2;
+            if (r.gsel) |*g| g.nb_ub = ub;
+            if (m.has_mtp) {
+                if (m.mtp.gsel) |*g| g.nb_ub = ub;
+            }
+            r.limit = if (gt) |g| g.rows() else null;
+            try m.windowEncode(wr, e.wids);
+            r.limit = null;
+            if (out.sampling) |p| { // the window's picks redrawn from its logits, in place of the head's argmax
+                sample.positions(r.enc, r.positions_pipe, r.ar, e.draw_at, wr);
+                if (!r.serial) r.enc.barrier();
+                sample.draw(r.enc, &r.draws, m.t.logits, e.draw_at, m.t.picks, wr, VOCAB, p);
+                if (!r.serial) r.enc.barrier();
+            }
+            // the widest windows while copies land whole (a gated reply's too); otherwise the gate's or the head's rule
+            const copying = e.copy and copy_rate + 0.05 >= head_rate and copy_rate > 0.9;
+            const copy_d = if (by_cost) |*c| c.copyDrafts(copy_rate) else MAXR - 1;
+            const wn: usize = if (switching) 4 else (if (tr != null) fixed.? else if (gt != null) (if (copying) copy_d else gw - 1) else if (fixed) |d| d else if (copying) copy_d else next_depth) + 1;
+            widths[(round + 1) % 4] = wn;
+            if (watch.armed) think.span(r, m.t.picks, wr); // and in place of the target's picks
+            if (tr) |t| {
+                t.acceptEncode(r, .{ e.wids, m.t.picks, r.ar, .{ .b = e.ring }, m.t.ple_meta }, e.hist, .{ @intCast(wr), @intCast(wn), @intCast(e.m.cap), @intCast(t.a) });
+                t.compact(r, &m.layers, e.m.cap, m.last, m.t.picks, e.cins[round % 2]);
+            } else {
+                const cfg = [4]u32{ @intCast(wr), @intCast(wn), @intCast(e.m.cap), 0 };
+                r.enc.setPipeline(r.accept_pipe);
+                for ([_]Buf{ e.wids, m.t.picks, r.ar, .{ .b = e.ring }, m.t.ple_meta }, 0..) |b, j| r.enc.setBuffer(b.b, b.off, j);
+                r.enc.setBytes(std.mem.asBytes(&cfg), 5);
+                r.enc.setBuffer(e.hist, 0, 6);
+                const verified = if (gt) |g| g.rows() else e.rows_w[MAXR]; // the rows the verdict reads
+                r.enc.setBuffer(verified.b, verified.off, 7);
+                r.enc.dispatchThreads(mtl.Size.of(1, 1, 1), mtl.Size.of(1, 1, 1));
+            }
+
+            if (switching) {
+                const kd: ?sample.HeadDraw = if (out.sampling) |p| (if (sample.keyed()) .{ .s = p, .pos = e.draw_at } else null) else null;
+                if (kd != null) sample.positions(r.enc, r.positions_pipe, r.ar, e.draw_at, MAXR);
                 r.head_draw = kd;
                 defer r.head_draw = null;
-                try m.mtpEncode(MAXR - 1 + wp, wp, m.t.picks, m.last, .{ .b = e.wids.b, .off = 4 });
-                if (gt) |g| g.encode(r, m.mtp.logits, 0, wr);
-                if (tr) |t| if (t.sib > 0) t.siblingsEncode(r, m.mtp.logits, m.mtp.n_ids, m.mtp.ids, e.wids, 1);
-                const lenient = copy_rate + 0.05 >= head_rate;
-                // gated: copies looked for after chain step 1 close the head's later steps they replace
-                const early = tr == null and e.copy and gt != null and wr > 2;
-                for (1..if (tr) |t| t.a else wr - 1) |j| {
-                    r.head_md1 = if (gt) |g| g.md1(j) else null; // a gated chain step runs only when the gate opened it
-                    defer r.head_md1 = null;
-                    if (kd) |d| r.head_draw = .{ .s = d.s, .pos = .{ .b = d.pos.b, .off = d.pos.off + 4 * j } };
-                    try m.mtpEncode(j, 1, .{ .b = e.wids.b, .off = 4 * j }, m.mtp.h[1], .{ .b = e.wids.b, .off = 4 * (j + 1) });
-                    if (gt) |g| g.encode(r, m.mtp.logits, @intCast(j), wr);
-                    if (tr) |t| if (t.sib > 0) t.siblingsEncode(r, m.mtp.logits, m.mtp.n_ids, m.mtp.ids, e.wids, j + 1);
-                    if (early and j == 1) lookupEncode(e, wr, gt, lenient, 2);
+                try m.mtpEncode(MAXR - 1 + wr, wr, m.t.picks, m.last, .{ .b = e.wids.b, .off = 4 });
+                window.?.orbit.measure(r, m.mtp.logits, e.wids, round, 0);
+                const optional_second = tape != null;
+                if (!optional_second or branch == 2) {
+                    const defer_base = if (optional_second) tape.?.commands else 0;
+                    if (kd) |d| r.head_draw = .{ .s = d.s, .pos = .{ .b = d.pos.b, .off = d.pos.off + 4 } };
+                    try m.mtpEncode(1, 1, .{ .b = e.wids.b, .off = 4 }, m.mtp.h[1], .{ .b = e.wids.b, .off = 8 });
+                    window.?.orbit.measure(r, m.mtp.logits, e.wids, round, 1);
+                    if (optional_second) tape.?.tail = @intCast(tape.?.commands - defer_base);
                 }
-                if (tr) |t| {
-                    if (t.sib == 0) t.feedEncode(r, e.wids);
-                } else if (e.copy) lookupEncode(e, wr, gt, lenient, 0); // copied drafts replace the head's, closed steps' too
             }
+            if (tape) |tab| {
+                r.enc.tape = null;
+                tab.finish(branch);
+                if (tab.ready and tab.tail > 0) {
+                    std.debug.assert(tab.lengths[2] > tab.tail);
+                    tab.lengths[2] -= tab.tail;
+                }
+            } else pending = try r.finishEncoding(cb);
         }
-        if (watch.armed) think.force(r, e.wids, e.hist, wr); // the close's tokens as the window's drafts
-        m.ple.cin = e.cins[round % 2];
-        m.rec_slot = round % 2;
-        if (tr) |t| t.pleIds(r, wr, e.wids, m.t.ple_meta, m.t.ple_ids) else m.pleIdsGpu(wr, e.wids);
-        w_sum += wr;
-        const ub = (@as(usize, @intCast(T)) + w_sum) / 4 + 2;
-        if (r.gsel) |*g| g.nb_ub = ub;
-        if (m.has_mtp) {
-            if (m.mtp.gsel) |*g| g.nb_ub = ub;
+        if (tape) |tab| {
+            window.?.orbit.play(r, tab, round, 112);
+            pending = try r.finishEncoding(shared.?);
         }
-        r.limit = if (gt) |g| g.rows() else null;
-        try m.windowEncode(wr, e.wids);
-        r.limit = null;
-        if (out.sampling) |p| { // the window's picks redrawn from its logits, in place of the head's argmax
-            sample.positions(r.enc, r.positions_pipe, r.ar, e.draw_at, wr);
-            if (!r.serial) r.enc.barrier();
-            sample.draw(r.enc, &r.draws, m.t.logits, e.draw_at, m.t.picks, wr, VOCAB, p);
-            if (!r.serial) r.enc.barrier();
-        }
-        // the widest windows while copies land whole (a gated reply's too); otherwise the gate's or the head's rule
-        const copying = e.copy and copy_rate + 0.05 >= head_rate and copy_rate > 0.9;
-        const copy_d = if (by_cost) |*c| c.copyDrafts(copy_rate) else MAXR - 1;
-        const wn = (if (tr != null) fixed.? else if (gt != null) (if (copying) copy_d else gw - 1) else if (fixed) |d| d else if (copying) copy_d else next_depth) + 1;
-        widths[(round + 1) % 4] = wn;
-        if (watch.armed) think.span(r, m.t.picks, wr); // and in place of the target's picks
-        if (tr) |t| {
-            t.acceptEncode(r, .{ e.wids, m.t.picks, r.ar, .{ .b = e.ring }, m.t.ple_meta }, e.hist, .{ @intCast(wr), @intCast(wn), @intCast(e.m.cap), @intCast(t.a) });
-            t.compact(r, &m.layers, e.m.cap, m.last, m.t.picks, e.cins[round % 2]);
-        } else {
-            const cfg = [4]u32{ @intCast(wr), @intCast(wn), @intCast(e.m.cap), 0 };
-            r.enc.setPipeline(r.accept_pipe);
-            for ([_]Buf{ e.wids, m.t.picks, r.ar, .{ .b = e.ring }, m.t.ple_meta }, 0..) |b, j| r.enc.setBuffer(b.b, b.off, j);
-            r.enc.setBytes(std.mem.asBytes(&cfg), 5);
-            r.enc.setBuffer(e.hist, 0, 6);
-            const verified = if (gt) |g| g.rows() else e.rows_w[MAXR]; // the rows the verdict reads
-            r.enc.setBuffer(verified.b, verified.off, 7);
-            r.enc.dispatchThreads(mtl.Size.of(1, 1, 1), mtl.Size.of(1, 1, 1));
-        }
-        const final = try r.finishEncoding(cb);
+        const applied: usize = if (variable) 4 else widths[round % 4];
+        const final = if (variable) pending.retain() else pending;
+        widths[round % 4] = applied;
+        w_sum = prior_w + applied;
+
         final.signalEvent(r.event, base + round + 1);
         if (r.tp != null and r.tp.?.sync.event != null) {
             try r.tp.?.sync.submit(final);
@@ -399,9 +436,11 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
         cbs[round % 4] = final;
         round += 1;
         if (round < 2) continue;
+        const done_was_variable = done > 0;
         const prev = cbs[done % 4].?;
         if (r.tp == null or r.tp.?.sync.event == null) prev.wait();
         cbs[done % 4] = null;
+        defer if (switching and done_was_variable) prev.release();
         if (prev.failure()) |msg| {
             std.log.err("command buffer failed: {s}", .{msg});
             failed = error.GpuFailed;
@@ -411,9 +450,10 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
             failed = error.TpLinkFailed;
             break;
         };
-        const slot = (done % RING) * fz.RING_WORDS;
+        const slot = (done % RING) * stride;
         const keep = rg[slot];
-        const wd: usize = if (gt != null) rg[slot + 19] else widths[done % 4]; // a gated round's width is the GPU's
+        const wd: usize = if (switching or gt != null) rg[slot + 19] else widths[done % 4]; // a gated round's width is the GPU's
+
         if (by_cost) |*c| if (last_end > 0) c.time(wd - 1, (prev.gpuEnd() - last_end) * 1e3);
         if (busy_log) { // dev: GPU time inside rounds against gaps between them
             if (first_start == 0) first_start = prev.gpuStart();
@@ -475,8 +515,9 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
             break;
         }
     }
-    for (&cbs) |*c| if (c.*) |cb| {
+    for (&cbs, 0..) |*c, ci| if (c.*) |cb| {
         if (r.tp == null or r.tp.?.sync.event == null) cb.wait();
+        if (switching and (ci != 0 or round > 4)) cb.release();
         c.* = null;
     };
     r.event_value = base + round + 1;
@@ -530,29 +571,4 @@ pub fn agreeRound(e: *Engine, quit: bool, depth: usize) !struct { quit: bool, de
     const tp = e.r.tp orelse return .{ .quit = quit, .depth = depth };
     const a = try tp.agree(quit, @intCast(depth));
     return .{ .quit = a.quit, .depth = a.depth };
-}
-
-test "FSR native prompt MTP keys are retained for reusable and drafted requests" {
-    const plain: DecodePlan = .{ .adaptive = true, .arm = 0, .depth = 0 };
-    try std.testing.expect(!plain.promptKeys(false, 0, 0, false));
-    try std.testing.expect(plain.promptKeys(true, 0, 0, false));
-    try std.testing.expect(plain.promptKeys(false, 128, 0, false));
-    try std.testing.expect(plain.promptKeys(false, 0, 1, false));
-    try std.testing.expect(plain.promptKeys(false, 0, 0, true));
-    const head: DecodePlan = .{ .adaptive = true, .arm = 1, .depth = 1 };
-    const automatic: DecodePlan = .{ .adaptive = true, .arm = 2, .depth = null };
-    try std.testing.expect(head.promptKeys(false, 0, 0, false));
-    try std.testing.expect(automatic.promptKeys(false, 0, 0, false));
-}
-
-test "FSR native SSD depth adapts only for unconstrained pooled replies of 32 tokens or more" {
-    const adapts = DecodePlan.adapts;
-    try std.testing.expect(adapts(null, false, true, false, false, 32));
-    try std.testing.expect(!adapts(null, false, true, false, false, 31));
-    try std.testing.expect(!adapts(0, false, true, false, false, 32));
-    try std.testing.expect(!adapts(2, false, true, false, false, 4096));
-    try std.testing.expect(!adapts(null, true, true, false, false, 32));
-    try std.testing.expect(!adapts(null, false, false, false, false, 32));
-    try std.testing.expect(!adapts(null, false, true, true, false, 32));
-    try std.testing.expect(!adapts(null, false, true, false, true, 32));
 }

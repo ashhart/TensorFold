@@ -40,6 +40,10 @@ pub const Run = struct {
     warm_probe: ?WarmProbe = null, // the host's idle keepalive command buffer, run before staggered segments commit
     loaded: usize = 0,
     rows: usize = 1,
+    q8_hc: @import("q8_hc.zig").Mix = .{},
+    q8_route: @import("q8_route.zig").Route = .{},
+    q8_band4: bool = false,
+    q8_unpack: bool = false,
     fused_xsum: bool = false,
     serial: bool = false,
     enc: mtl.ComputeEncoder = undefined,
@@ -67,6 +71,8 @@ pub const Run = struct {
     take_pipe: mtl.Pipeline = undefined,
     gpu_round: bool = false,
     ar: Buf = undefined,
+    q8_window: ?*@import("q8_window.zig").Window = null,
+    q8_storage: ?*@import("q8_window.zig").Window = null,
     probe: ?Buf = null,
     lg_probe: ?Buf = null, // FZ_DBENCH: every layer's router logits, MAXR * 513 floats a layer
     xnew: bool = false,
@@ -418,6 +424,7 @@ pub const Run = struct {
     }
     /// The router's logits for up to `rows` rows (the count itself read from `rows_buf`): fz_router, the recorded...
     pub fn router(r: *Run, role: []const u8, x: Buf, w: Buf, rows_buf: Buf, out: Buf, rows: usize) !void {
+        if (r.q8_route.mode != 0 and !r.xnew and r.skip & class(role) == 0) return r.q8_route.encode(r, role, x, w, rows_buf, out, rows);
         if (!r.xnew) return r.call(role, &.{ x, w, rows_buf }, &.{out});
         if (r.skip & class(role) != 0) return;
         r.enc.setPipeline(r.router_pipe);

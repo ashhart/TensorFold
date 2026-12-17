@@ -166,6 +166,7 @@ pub fn mtpLayer(m: *Model, sl: *Slot, rows: usize, ids: Buf, streams: Buf, out: 
         tp.mapIds(r.enc, h.ids, out);
         return;
     }
+    if (r.q8_window) |win| return win.orbit.select(m, x, md1, out);
     try m.mtpLane(h.draft, "mtp:lane_qmm_bytes_grouped@mtp.draft", x, md1, 1, mw.hidden, h.logits);
     if (r.head_draw) |d| { // a sampled reply's draft under its keyed rule, as the target draws that position
         @import("sample.zig").drawIdAt(r.enc, &r.draws, h.logits, h.ids, h.ids_n, d, out);

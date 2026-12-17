@@ -546,8 +546,9 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     r.gx_shared = try @import("gx_shared.zig").on("metal", r.device.generation());
     if (r.sb_index) std.log.info("flash next: {d} expert tensors' scales and biases indexed, at most {d} pairs each", .{ r.sbix.count(), r.sb_pairs });
     if (platform.c.getenv("FZ_SKIP")) |v| r.skip = try std.fmt.parseInt(u32, std.mem.span(v), 10); // dev: knock-outs by Run.class bit
+    const mtp_index = try platform.environment.path("FZ_Q8_MTP_INDEX", platform.getenv("FZ_Q8_MTP_INDEX"));
     // GPU-gated lanes at this probability product: 0.4 without tensor units (FZ_GATE=tau sets it, FZ_GATE=off none)
-    const gate_tau: ?[]const u8 = if (platform.c.getenv("FZ_GATE")) |v| std.mem.span(v) else if (!r.device.tensorUnits()) "0.4" else null;
+    const gate_tau: ?[]const u8 = if (platform.c.getenv("FZ_GATE")) |v| std.mem.span(v) else if (!r.device.tensorUnits() and mtp_index == null) "0.4" else null;
     if (r.tp == null and m.has_mtp) if (gate_tau) |v| if (!std.mem.eql(u8, v, "off")) {
         const tau = try std.fmt.parseFloat(f32, v);
         const width = if (platform.c.getenv("FZ_GATE_ROWS")) |w| try std.fmt.parseInt(usize, std.mem.span(w), 10) else @import("gate.zig").WMAX; // dev

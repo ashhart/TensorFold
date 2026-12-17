@@ -76,6 +76,17 @@ constexpr int lane_values(int bits) { return bits == 6 || bits == 8 ? 8 : 16; }
 // the VPT codes from value v0 of a row (v0 a multiple of VPT, so they start on a 2-byte boundary)
 template <int BITS, int VPT>
 inline void lane_codes(const device uint8_t* row, int v0, thread float* q) {
+#ifdef Q8_FAST
+  // Q8 byte b is exact in FP32. At 2^23 the distance between adjacent floats is one.
+  if (BITS == 8 && VPT == 8) {
+    const uint2 u = *(const device uint2*)(row + v0);
+    for (int i = 0; i < 8; i++) {
+      const uint b = (u[i/4] >> (8*(i%4))) & 255u;
+      q[i] = as_type<float>(0x4b000000u | b) - 8388608.0f;
+    }
+    return;
+  }
+#endif
   constexpr int NH = VPT * BITS / 16;
   const device ushort* h = (const device ushort*)(row + v0 * BITS / 8);
   ushort u[NH + 1];
@@ -212,11 +223,17 @@ inline void lane_codes(const device uint8_t* row, int v0, thread float* q) {
       PRAGMA_UNROLL
       for (int h = 0; h < VPT / 8; h++) {
         simdgroup_matrix<float, 8, 8> am, bm;
+#if defined(Q8_FAST) && FZ_BITS == 8
+        const uint pair = uint(((const device ushort*)wrow)[(v0 + fn) / 2]);
+        am.thread_elements()[0] = as_type<float>(0x4b000000u | (pair & 255u)) - 8388608.0f;
+        am.thread_elements()[1] = as_type<float>(0x4b000000u | (pair >> 8)) - 8388608.0f;
+#else
         const int bit = (v0 + 8 * h + fn) * BITS, word = bit >> 5, shift = bit & 31;
         const uint hi = shift + 2 * BITS > 32 ? wrow[word + 1] : 0u;
         const ulong pair = ((ulong(hi) << 32) | ulong(wrow[word])) >> shift;
         am.thread_elements()[0] = float(uint(pair) & MASK);
         am.thread_elements()[1] = float(uint(pair >> BITS) & MASK);
+#endif
         bm.thread_elements()[0] = float(xa[v0 + 8 * h + fm]);
         bm.thread_elements()[1] = float(xc[v0 + 8 * h + fm]);
         simdgroup_multiply_accumulate(P, am, bm, P);
