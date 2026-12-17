@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic MoE expert hot-set prefetch and residency planner.
+
 - Server: harden suffix-gate lead release with idempotent leases and pace prompt-only wait cancellation retries.
 
 - Core: add zero-loss deterministic KV-pool physical page compactor and defragmenter with active-lease safety.
