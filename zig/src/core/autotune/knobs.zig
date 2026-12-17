@@ -51,6 +51,56 @@ pub const DraftDepth = struct {
     }
 };
 
+pub const PrefillChunkKnob = PrefillChunk;
+pub const PromptDomain = TrafficDomain;
+
+pub const SpecHorizonKnob = struct {
+    value: u8,
+
+    pub fn init(value: u32) error{HorizonRange}!SpecHorizonKnob {
+        if (value > 16) return error.HorizonRange;
+        return .{ .value = @intCast(value) };
+    }
+};
+
+pub const KernelVariantKnob = union(enum(u3)) {
+    default,
+    cuda_moe_cta_tile: u8,
+    metal_nax_threshold: u8,
+    cuda_graph_depth: u8,
+    metal_cmdbuf_batch: u8,
+
+    pub fn value(self: KernelVariantKnob) u8 {
+        return switch (self) {
+            .default => 0,
+            inline else => |v| v,
+        };
+    }
+
+    pub fn valid(self: KernelVariantKnob) bool {
+        const v = self.value();
+        return switch (self) {
+            .default => true,
+            .cuda_moe_cta_tile => v > 0 and v <= 16 and std.math.isPowerOfTwo(v),
+            .metal_nax_threshold => v > 0 and v <= 31,
+            .cuda_graph_depth, .metal_cmdbuf_batch => v > 0 and v <= 16,
+        };
+    }
+
+    pub fn runsOn(self: KernelVariantKnob, backend: Backend) bool {
+        return switch (self) {
+            .default => true,
+            .cuda_moe_cta_tile, .cuda_graph_depth => backend == .cuda,
+            .metal_nax_threshold, .metal_cmdbuf_batch => backend == .metal,
+        };
+    }
+};
+
+pub const BackendKnobs = struct {
+    horizon: SpecHorizonKnob,
+    kernel: KernelVariantKnob = .default,
+};
+
 pub const max_concurrency: u16 = 64;
 
 /// One point in the search space; `canonical` is the default every candidate is proven against.
@@ -60,6 +110,7 @@ pub const CandidateConfig = struct {
     draft_depth: DraftDepth,
     dispatch: DispatchTag,
     concurrency: u16,
+    backend_knobs: ?BackendKnobs = null,
 
     pub const canonical: CandidateConfig = .{
         .prefill_chunk = .c2048,
@@ -79,10 +130,18 @@ pub const CandidateConfig = struct {
         if (self.draft_depth.value < DraftDepth.min or self.draft_depth.value > DraftDepth.max)
             return error.DraftDepthRange;
         if (self.concurrency == 0 or self.concurrency > max_concurrency) return error.ConcurrencyRange;
+        if (self.backend_knobs) |b| {
+            if (b.horizon.value > 16 or !b.kernel.valid() or self.dispatch != .default or
+                self.draft_depth.value != canonical.draft_depth.value) return error.BadCandidateId;
+        }
     }
 
     pub fn id(self: CandidateConfig) Error!CandidateId {
         try self.validate();
+        if (self.backend_knobs) |b| return .{ .raw = (@as(u32, CandidateId.backend_tag) << 24) |
+            @as(u32, @backingInt(self.prefill_chunk)) | (@as(u32, @backingInt(self.domain)) << 2) |
+            (@as(u32, b.horizon.value) << 4) | (@as(u32, @backingInt(std.meta.activeTag(b.kernel))) << 9) |
+            (@as(u32, b.kernel.value()) << 12) | (@as(u32, self.concurrency - 1) << 17) };
         var raw: u32 = @as(u32, CandidateId.tag) << 24;
         raw |= @as(u32, @backingInt(self.prefill_chunk));
         raw |= @as(u32, @backingInt(self.domain)) << 2;
@@ -102,12 +161,14 @@ pub const CandidateId = struct {
     raw: u32,
 
     pub const tag: u8 = 0xa1;
+    pub const backend_tag: u8 = 0xa2;
     pub const text_len: usize = 8;
     const unused_mask: u32 = 0x00fc_0000;
 
     /// The config an id names, refusing a wrong tag, set unused bits or any out-of-range field.
     pub fn decode(self: CandidateId) Error!CandidateConfig {
         const raw = self.raw;
+        if (raw >> 24 == backend_tag) return self.decodeBackend();
         if (raw >> 24 != tag or raw & unused_mask != 0) return error.BadCandidateId;
         const dispatch = std.enums.fromInt(DispatchTag, (raw >> 8) & 0x7) orelse return error.BadCandidateId;
         const concurrency: u16 = @intCast(((raw >> 11) & 0x7f) + 1);
@@ -119,6 +180,27 @@ pub const CandidateId = struct {
             .dispatch = dispatch,
             .concurrency = concurrency,
         };
+    }
+
+    fn decodeBackend(self: CandidateId) Error!CandidateConfig {
+        const raw = self.raw;
+        if (raw & 0x0080_0000 != 0) return error.BadCandidateId;
+        const v: u8 = @intCast((raw >> 12) & 31);
+        const kernel: KernelVariantKnob = switch ((raw >> 9) & 7) {
+            0 => if (v == 0) .default else return error.BadCandidateId,
+            1 => .{ .cuda_moe_cta_tile = v },
+            2 => .{ .metal_nax_threshold = v },
+            3 => .{ .cuda_graph_depth = v },
+            4 => .{ .metal_cmdbuf_batch = v },
+            else => return error.BadCandidateId,
+        };
+        var cfg = CandidateConfig.canonical;
+        cfg.prefill_chunk = @fromBackingInt(@intCast(raw & 3));
+        cfg.domain = @fromBackingInt(@intCast((raw >> 2) & 3));
+        cfg.concurrency = @intCast(((raw >> 17) & 63) + 1);
+        cfg.backend_knobs = .{ .horizon = .{ .value = @intCast((raw >> 4) & 31) }, .kernel = kernel };
+        try cfg.validate();
+        return cfg;
     }
 
     pub fn text(self: CandidateId) [text_len]u8 {
@@ -146,5 +228,22 @@ pub const CandidateId = struct {
 
     pub fn eql(a: CandidateId, b: CandidateId) bool {
         return a.raw == b.raw;
+    }
+
+    pub fn assignmentId(self: CandidateId) Error!CandidateId {
+        var cfg = try self.decode();
+        if (cfg.backend_knobs) |b| {
+            if (b.kernel == .default and b.horizon.value >= DraftDepth.min) {
+                cfg.draft_depth.value = b.horizon.value;
+                cfg.backend_knobs = null;
+            }
+        }
+        return cfg.id();
+    }
+
+    pub fn sameAssignment(a: CandidateId, b: CandidateId) bool {
+        const lhs = a.assignmentId() catch return false;
+        const rhs = b.assignmentId() catch return false;
+        return lhs.eql(rhs);
     }
 };
