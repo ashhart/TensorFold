@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA: gate q4 cluster split-K on `sm_90+` GPUs so Ampere (`sm_80`) paths do not dispatch unsupported cluster kernels. Thanks @Analyst4m456!
+
 - Core: add deterministic MoE expert hot-set prefetch and residency planner.
 
 - Server: harden suffix-gate lead release with idempotent leases and pace prompt-only wait cancellation retries.
