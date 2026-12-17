@@ -3,6 +3,7 @@ pub const stall_timeout = @import("stall_timeout.zig");
 pub const bos_sink_guard = @import("bos_sink_guard/root.zig");
 pub const graph_tp = @import("graph_tp/root.zig");
 pub const moe_hetero = @import("moe_hetero/root.zig");
+pub const weight_readout = @import("weight_readout/root.zig");
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
@@ -222,6 +223,7 @@ test {
     _ = exl3_format;
     _ = exlr8;
     _ = eaq_container;
+    _ = weight_readout;
     _ = @import("eaq_container_test.zig");
     _ = exl3_load;
     _ = @import("exl3_rect_test.zig");
