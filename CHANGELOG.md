@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41/metal: add direct safetensors Engram fallback when engram-manifest.json is absent (#10091)
+
 - Added an opt-in cross-backend auto reasoning budget controller and two-stage soft thinking landing contract under core/adaptive_effort (Refs #7696).
 
 - Added a deterministic SoloSpec forge planner and strict fail-closed bit-exact logit/token receipt verifier under core/solospec_forge.
