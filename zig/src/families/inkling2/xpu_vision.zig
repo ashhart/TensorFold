@@ -21,6 +21,11 @@ pub const k_block = 16;
 /// The widest head the score and value loops take, and the scratch bytes a score chunk may hold.
 pub const max_head_dim = 128;
 pub const score_bytes: usize = 256 << 20;
+/// The one image layout the host's patches and tables are built for (image.zig, vision_tables.zig): 20-pixel
+/// patches, merged 2 x 2, on a 32 x 32 position table.
+pub const image_patch = 20;
+pub const image_merge = 2;
+pub const image_grid = 32;
 
 /// What the tower's launches take from the config's vision_config; the kernels hold none of these.
 pub const Geometry = struct {
@@ -35,6 +40,8 @@ pub const Geometry = struct {
     eps: f32,
 
     pub fn fromConfig(v: config.Vision, patch_width: u32) error{Inkling2Geometry}!Geometry {
+        if (v.patch != image_patch or v.merge != image_merge or v.grid != image_grid) return error.Inkling2Geometry;
+        if (patch_width != 3 * image_patch * image_patch) return error.Inkling2Geometry;
         const g: Geometry = .{ .hidden = v.hidden, .layers = v.layers, .heads = v.heads, .merge = v.merge, .patch_width = patch_width, .ff = v.hidden * v.mlp_ratio, .proj_hidden = v.proj_hidden, .text_hidden = v.text_hidden, .eps = v.eps };
         try g.check();
         return g;
@@ -45,7 +52,7 @@ pub const Geometry = struct {
         if (g.heads == 0 or g.hidden % g.heads != 0 or g.layers == 0 or g.merge == 0) return error.Inkling2Geometry;
         const d = g.headDim();
         if (d % 4 != 0 or d > max_head_dim) return error.Inkling2Geometry;
-        for ([_]u32{ g.hidden, g.ff, g.patch_width, g.merge * g.merge * g.hidden, g.proj_hidden }) |k| if (k % k_block != 0) return error.Inkling2Geometry;
+        for ([_]u32{ g.hidden, g.ff, g.patch_width, g.merge * g.merge * g.hidden, g.proj_hidden }) |k| if (k == 0 or k % k_block != 0) return error.Inkling2Geometry;
         if (g.text_hidden == 0 or g.hidden % 2 != 0) return error.Inkling2Geometry;
     }
 
@@ -58,10 +65,13 @@ pub const Geometry = struct {
         return @floatCast(1.0 / @sqrt(@as(f64, @floatFromInt(g.headDim()))));
     }
 
-    /// Queries a score chunk takes so its bf16 scores (heads x chunk x rows) fit `score_bytes`, a multiple of 64.
-    pub fn queryChunk(g: Geometry, rows: u32) u32 {
+    /// Queries a score chunk takes so its bf16 scores (heads x chunk x rows) fit `score_bytes`, a multiple of 64;
+    /// refuses no rows, and a sequence whose 64 queries already pass the scratch.
+    pub fn queryChunk(g: Geometry, rows: u32) error{Inkling2Geometry}!u32 {
+        if (rows == 0) return error.Inkling2Geometry;
         const per_query = @as(usize, g.heads) * rows * 2;
-        const n = @max(64, score_bytes / per_query / 64 * 64);
+        const n = score_bytes / per_query / 64 * 64;
+        if (n == 0) return error.Inkling2Geometry;
         return @intCast(@min(rows, n));
     }
 };
@@ -190,7 +200,7 @@ pub fn Vision(comptime Dev: type) type {
     };
 }
 
-test "geometry: Mini's and Mini-tiny's vision configs are accepted, an odd head or a short K is refused" {
+test "geometry: Mini's and Mini-tiny's vision configs are accepted; an odd head, a short K or another image layout is refused" {
     const mini: config.Vision = .{ .hidden = 1024, .layers = 23, .heads = 16, .patch = 20, .merge = 2, .grid = 32, .mlp_ratio = 4, .proj_hidden = 4096, .text_hidden = 2304, .eps = 1e-5 };
     const tiny: config.Vision = .{ .hidden = 128, .layers = 2, .heads = 2, .patch = 20, .merge = 2, .grid = 32, .mlp_ratio = 4, .proj_hidden = 256, .text_hidden = 256, .eps = 1e-5 };
     const gm = try Geometry.fromConfig(mini, 1200);
@@ -206,13 +216,28 @@ test "geometry: Mini's and Mini-tiny's vision configs are accepted, an odd head 
     var wide = mini;
     wide.heads = 4; // a head of 256
     try std.testing.expectError(error.Inkling2Geometry, Geometry.fromConfig(wide, 1200));
+    // the host's patches and tables take 20-pixel patches merged 2 x 2 on a 32 x 32 table, and no zero width
+    for ([_][3]u32{ .{ 14, 2, 32 }, .{ 20, 1, 32 }, .{ 20, 2, 16 } }) |pmg| {
+        var other = mini;
+        other.patch = pmg[0];
+        other.merge = pmg[1];
+        other.grid = pmg[2];
+        try std.testing.expectError(error.Inkling2Geometry, Geometry.fromConfig(other, 3 * pmg[0] * pmg[0]));
+    }
+    var flat = mini;
+    flat.proj_hidden = 0;
+    try std.testing.expectError(error.Inkling2Geometry, Geometry.fromConfig(flat, 1200));
 }
 
-test "query chunks keep the scores within the scratch and are whole 64s" {
+test "query chunks keep the scores within the scratch and are whole 64s; no rows or too many are refused" {
     const mini: config.Vision = .{ .hidden = 1024, .layers = 23, .heads = 16, .patch = 20, .merge = 2, .grid = 32, .mlp_ratio = 4, .proj_hidden = 4096, .text_hidden = 2304, .eps = 1e-5 };
     const g = try Geometry.fromConfig(mini, 1200);
-    try std.testing.expectEqual(@as(u32, 100), g.queryChunk(100));
+    try std.testing.expectEqual(@as(u32, 100), try g.queryChunk(100));
     const rows: u32 = 16385;
-    const q = g.queryChunk(rows);
+    const q = try g.queryChunk(rows);
     try std.testing.expect(q % 64 == 0 and @as(usize, g.heads) * q * rows * 2 <= score_bytes);
+    // the last length whose 64 queries fit, and the next: 16 heads x 131,072 rows x 64 queries is the whole 256 MiB
+    try std.testing.expectEqual(@as(u32, 64), try g.queryChunk(131072));
+    try std.testing.expectError(error.Inkling2Geometry, g.queryChunk(131073));
+    try std.testing.expectError(error.Inkling2Geometry, g.queryChunk(0));
 }
