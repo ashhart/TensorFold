@@ -121,6 +121,53 @@ class BenchWarmTurnsTests(unittest.TestCase):
             self.assertFalse(report["comparison"]["continuation_output_equal"])
             self.assertFalse(report["assertions"]["comparison_exact_when_requested"])
 
+    def run_phase(self, phase, running, *, timeout=1):
+        prefix = list(range(4096))
+        tokens = [prefix[:-1], prefix + [2], prefix + [3], prefix + [4]]
+        first = {"prompt_tokens": 4095, "cached_tokens": 0, "complete": True, "_content": "READY"}
+        continuation = {"prompt_tokens": 4097, "cached_tokens": 4096, "complete": True}
+        started = 1 if phase == "cold" else 2
+        state = {"requests_started": started, "running": running}
+        after = {"requests_started": started + 1, "running": 0, "background_yields": int(phase == "yield")}
+        loads = [{"requests_started": 0}, {"requests_started": 1, "background_yields": 0}]
+        if phase == "ready" and timeout:
+            loads.append(state)
+        loads.extend([state, after])
+
+        stdout = io.StringIO()
+        with mock.patch.object(bwt, "time") as clock, \
+             mock.patch.object(bwt, "load", side_effect=loads), \
+             mock.patch.object(bwt, "tokenize", side_effect=tokens), \
+             mock.patch.object(bwt, "stream_chat", side_effect=[first, continuation]), \
+             mock.patch.object(bwt, "request_json", return_value={"data": []}), \
+             contextlib.redirect_stdout(stdout):
+            clock.perf_counter.return_value = 0
+
+            def reach_deadline(_seconds):
+                clock.perf_counter.return_value = timeout
+
+            clock.sleep.side_effect = reach_deadline
+            code = bwt.main(["http://127.0.0.1:8080", "demo", "--phase", phase, "--warm-timeout", str(timeout)])
+        return code, json.loads(stdout.getvalue())
+
+    def test_ready_timeout_rejects_a_cache_hit_without_observed_readiness(self):
+        for running, timeout in ((1, 1), (None, 1), (False, 1), (0, 0)):
+            with self.subTest(running=running, timeout=timeout):
+                code, report = self.run_phase("ready", running, timeout=timeout)
+                self.assertEqual(code, 1)
+                self.assertFalse(report["qualified"])
+                self.assertFalse(report["warm_ready_observed"])
+                failed = [key for key, passed in report["assertions"].items() if not passed]
+                self.assertEqual(failed, ["ready_observed_when_requested"])
+
+    def test_only_ready_phase_requires_observed_readiness(self):
+        for phase, running in (("ready", 0), ("cold", 0), ("yield", 1)):
+            with self.subTest(phase=phase):
+                code, report = self.run_phase(phase, running)
+                self.assertEqual(code, 0)
+                self.assertTrue(report["qualified"])
+                self.assertEqual(report["warm_ready_observed"], phase == "ready")
+
     def test_main_rejects_nonfinite_delays(self):
         for flag, value in (("--warm-delay-ms", "nan"), ("--warm-delay-ms", "inf"), ("--warm-timeout", "nan")):
             with self.subTest(flag=flag, value=value), contextlib.redirect_stderr(io.StringIO()):
