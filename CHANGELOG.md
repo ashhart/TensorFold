@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: tighten agent sandbox network isolation and credential-read approval gates (#10024)
+
 - app: scope computer-use actions to per-app user grants (#10023)
 
 - engines: enforce cross-origin Host/CORS refusal, socket timeouts, and parser bounds (#10022)
