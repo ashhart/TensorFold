@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add checksummed KV transfer lease and epoch-fenced mesh contract (#10073)
+
 - core: add exact multi-stream speculative decoding roofline and batch-verify contract (#10071)
 
 - cli(pull): harden APFS case-folding snapshot paths and EXLR8 unit run bounds (#10046)
