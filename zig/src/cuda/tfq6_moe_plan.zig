@@ -8,12 +8,16 @@ pub const smem_slots_u32: usize = 4;
 pub const smem_gu_dedup_bytes: usize = (smem_gu_dedup_u32 + smem_slots_u32) * 4;
 pub const smem_down_dedup_bytes: usize = (smem_down_dedup_u32 + smem_slots_u32) * 4;
 pub const smem_gu_dedup_yg_u32_off: usize = 2048;
+pub const smem_pre64_stage_bytes: usize = 2 * 64 * 144 + 2 * 1024 * 4 + 2 * 64 * 4;
+pub const smem_pre64_y_bytes: usize = 64 * 128 * 4;
+pub const smem_down_a8_64_bytes: usize = @max(smem_pre64_stage_bytes, smem_pre64_y_bytes) + 64 * 4;
 
 pub const MoeDispatchKind = enum { a8_32_pre, a8_32, smem_dedup, smem_solo, batch_a8, batch_a16, solo };
 
 pub const MoeDispatchPlan = struct {
     kind: MoeDispatchKind,
     tile_bm: u32,
+    down_tile_bm: u32,
     act_i8_bytes: usize,
     act_sc_bytes: usize,
     gx_i8_bytes: usize,
@@ -47,9 +51,11 @@ pub fn planMoeDispatch(l: moe.MoeLayer, take: usize, top_k: u32, act_bytes: usiz
         .batch_a16 => moe.pickTileBm(take, top_k, l.experts),
         .smem_solo, .solo => 1,
     };
+    const down_tile_bm: u32 = if ((kind == .a8_32_pre or kind == .a8_32) and take >= 3072) 64 else tile_bm;
     return .{
         .kind = kind,
         .tile_bm = tile_bm,
+        .down_tile_bm = down_tile_bm,
         .act_i8_bytes = act_i8_b,
         .act_sc_bytes = act_sc_b,
         .gx_i8_bytes = gx_i8_b,
