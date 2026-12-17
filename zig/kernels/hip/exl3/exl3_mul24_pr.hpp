@@ -1,5 +1,5 @@
 #pragma once
-// Pre-rotated per-128-K-block INT8 & FP16 mul24 dense decode (M=17..64, 4 KiB LDS) plus optional fused gdn.a+b dot inside rot_q128_group.
+// Pre-rotated 128-K-block INT8 & FP16 mul24 dense decode (M=17..64) plus optional gdn.a+b dot in rot_q128_group.
 
 struct Exl3M24RotQ128Args {
     const void* x;          // [M, K] (1=f16, 2=bf16)

@@ -1,6 +1,6 @@
 #pragma once
 
-// Helpers for fused small-M EXL3 mm16_rot + GDN conv + a/b + plan1(_f16) state update matching recurrence/gdn_conv_plan1.hpp and gdn_state_f16.hpp.
+// Helpers for fused small-M EXL3 mm16_rot + GDN conv + a/b + plan1(_f16) state update (matching recurrence headers).
 
 #include "decode/plan.hpp"
 #include "exl3/exl3_m24_common.hpp"

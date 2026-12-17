@@ -1,6 +1,6 @@
 #pragma once
 
-// Fused per-expert EXL3-INT8 MoE Gate+Up (SK=4) + Down + Last-Slot Combine in one persistent <=12-slot x 256T work-stealing launch (M=1..16, K=2048, N=512).
+// Fused EXL3-INT8 MoE Gate+Up (SK=4) + Down + combine in one persistent work-stealing launch (M=1..16, K=2048, N=512).
 
 struct Exl3M24MoeDecGuDnArgs {
     const void* x;

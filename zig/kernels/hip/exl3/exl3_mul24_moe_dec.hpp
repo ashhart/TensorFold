@@ -120,7 +120,7 @@ __device__ __forceinline__ void m24_moe_dec_gu_kloop_exec(
 #endif
 }
 
-// 128-col deduplicated MoE gate+up+SiLU+suh_d+FWHT+quant decode (MODE=8/12/0; schedules shared expert u=uc-1 first in Wave 0).
+// 128-col deduplicated MoE gate+up+SiLU+suh_d+FWHT+quant decode (MODE=8/12/0; shared expert u=uc-1 runs first).
 template <int MODE>
 __device__ __forceinline__ void m24_moe_dec_gu_i8_body(const Exl3M24MoeDecGuArgs& a) {
 #if TF_DEVICE_WMMA_GFX12

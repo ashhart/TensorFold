@@ -1,6 +1,6 @@
 #pragma once
 
-// High-throughput gfx12 BK=64 XOR-swizzled FP16-weight WMMA GEMM kernels (128x128x64 wide & 64x64x64 narrow/pair) with 16-deep K reduction order.
+// gfx12 BK=64 XOR-swizzled FP16-weight WMMA GEMM kernels (128x128x64 wide, 64x64x64 narrow/pair), 16-deep K order.
 
 #include "exl3/exl3_hc_w12.hpp"
 

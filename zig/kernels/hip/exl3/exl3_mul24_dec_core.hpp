@@ -1,4 +1,4 @@
-// Barrier-free software-pipelined gfx1201 small-M mul24 decode K-loops (raw [K/16,N/16,TW] and N-block-major [N/128,K/16,8,TW], <=64 VGPRs).
+// Barrier-free pipelined gfx1201 small-M mul24 decode K-loops (raw [K/16,N/16,TW] and packed [N/128,K/16,8,TW]).
 
 #pragma once
 
@@ -19,7 +19,7 @@ __device__ __forceinline__ void m24_prefetch_w0(const uint32_t* wp0, int lane,
     }
 }
 
-// Continuous i8a8 WMMA K-loop over `n_kb` pre-staged 128-K blocks in `xs_all` (KWK=2 or 1, 0 barriers; optional PREFETCHED first-step weights).
+// Continuous i8a8 WMMA K-loop over n_kb staged 128-K blocks in xs_all (KWK=1/2, optional PREFETCHED first weights).
 template <int K2, int KWK, bool PREFETCHED = false>
 __device__ __forceinline__ void m24_dec_kloop_i8(
     const uint32_t* t_nb, long long stride_k, int kb_start, int wn,

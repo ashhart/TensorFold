@@ -2,7 +2,7 @@
 
 #pragma once
 
-// Fused 128M x 256N x 32K Gate+Up INT8 WMMA for mul24 K2==8 (512T = 8 Gate + 8 Up waves, 48 KiB LDS, bx = nb_pair*2 + m_half).
+// Fused 128x256x32 Gate+Up INT8 WMMA for mul24 K2==8 (512T: 8 Gate + 8 Up waves, bx = nb_pair*2 + m_half).
 __device__ __forceinline__ void m24_moe_gu_fused_i8_k8_body(const Exl3W4A8MoeGateUpArgs& a) {
 #if TF_DEVICE_WMMA_GFX12
     const int bx = static_cast<int>(blockIdx.x);

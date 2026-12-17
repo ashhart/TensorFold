@@ -378,7 +378,7 @@ __device__ __forceinline__ void hc_up_epi16_1pass(uint16_t epi16[64][kHcW12HLd],
     }
 }
 
-// 2-WG/CU 64x128x64 sgl-buf XOR-swizzled hc_up_mix_rot: post-K-loop global_load_tr_b128 h load, tie-guarded v_rcp_f32 sigmoid, and DPP/permlanex16 FWHT.
+// 64x128x64 XOR-swizzled hc_up_mix_rot: post-loop global_load_tr_b128 h, tie-guarded v_rcp_f32 sigmoid, DPP FWHT.
 template <bool F16W, bool Fp8Out = false, typename ArgsT = Exl3HcUpMixRotArgs>
 __device__ __forceinline__ void hc_up_mix_rot_w12_body(const ArgsT& a) {
 #if TF_DEVICE_WMMA_GFX12

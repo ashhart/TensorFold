@@ -12,7 +12,7 @@ template <> struct HcFragOp<true> { using T = f16x8; };
 constexpr int kHcFragRing = 8;
 constexpr int kHcFragScale = 8192;
 
-// Short-prompt hc_down_gates: one wave per 16x16 output (or inject column) streaming A/W via an 8-deep register ring with norm scale in LDS.
+// Short-prompt hc_down_gates: one wave per 16x16 output streaming A/W via an 8-deep register ring with norm in LDS.
 template <bool F16W, int KIND, bool NORM>
 __device__ __forceinline__ void hc_down_gates_frag_body(const Exl3HcDownArgs& a, float* s_sc) {
 #if TF_DEVICE_WMMA_GFX12

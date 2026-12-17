@@ -1,10 +1,10 @@
-// Grouped MoE prefill for EXL3-INT8 (mul24): 256x256x64 wide core (512T, 64 KiB LDS) for K2 in {8, 12}, plus BF16 silu+rot_in and token-outer rot_in.
+// Grouped MoE prefill for EXL3-INT8 (mul24): 256x256x64 wide core (K2 in {8, 12}), silu+rot_in, token-outer rot_in.
 
 #pragma once
 
 #if TF_DEVICE_WMMA_GFX12
 
-// 256M x 256N x 64K double-buffered signed x signed INT8 WMMA core for mul24 K2 in {8, 12} (raw or N-block-major layout, 512T).
+// 256x256x64 double-buffered signed INT8 WMMA core for mul24 K2 in {8, 12} (raw or N-block-major layout, 512T).
 template <int K2, bool SkipTail = true, typename KMem>
 __device__ __forceinline__ void m24_moe_256x256_bk64(
     KMem& km, const int8_t* xq, const uint32_t* t_nb0, const uint32_t* t_nb1, long long stride_k,
@@ -325,7 +325,7 @@ __device__ __forceinline__ void m24_moe_silu_rot_in_bf16_body(const Exl3W4A8MoeS
 #endif
 }
 
-// MoE Down with split int32/int64 atomic accumulation (512T K2==8, 256T K2==12) and 4-wave (128T) token-outer MoE rot_in.
+// MoE Down split int32/int64 atomic accumulate (512T K2==8, 256T K2==12) and 4-wave token-outer MoE rot_in.
 __device__ __forceinline__ void m24_moe_rot_in_tok_body(const Exl3W4A8MoeRotInTokArgs& a) {
     __shared__ float s_max[2][2][4];
     const int tok = a.m0 + static_cast<int>(blockIdx.x);

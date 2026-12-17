@@ -1,6 +1,6 @@
 #pragma once
 
-// Prefill gfx12 2-WG/CU HC up+mix+rot (F16 W, BF16 act, 4 streams): pair-tree (t0+t1)+(t2+t3) with XOR phase s_i^(by&3), upfront tr_b128 h loads, 188 VGPRs, 26624 B LDS.
+// Prefill gfx12 HC up+mix+rot (F16 W, BF16 act, 4 streams): pair-tree with XOR phase s_i^(by&3), upfront tr_b128 h.
 
 #include "exl3/exl3_hc_w12.hpp"
 
