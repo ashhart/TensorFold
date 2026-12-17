@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- engines(tests): give mlx and vulkan sdk lookup pytest modules unique basenames (#10038)
+
 - server,cli: wire multi-model auto-router, GPU sleep/wake LRU eviction, and cluster link recovery (#10013)
 
 - metal(glm): share GLM vision attention head packing (carries #9627) (#9962). Thanks to @Haki0x.
