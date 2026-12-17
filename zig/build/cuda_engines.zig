@@ -125,9 +125,11 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     mod.addImport("qwen4", qwen4);
     // MOSS-Image's picture host: the family module (denoiser, encoder, decoder, noise, schedule, PNG) and tokenizer
     const tok_mod = core.import_table.get("tokenizer").?;
+    const diff_mod = @import("diffusion_cuda.zig").module(b, target, optimize, cuda);
+    mod.addImport("diffusion_cuda", diff_mod);
     mod.addImport("moss_image", b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } }));
-    mod.addImport("ideogram46", b.createModule(.{ .root_source_file = b.path("zig/src/families/ideogram46/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tok_mod } } }));
-    mod.addImport("qwen_image", b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen_image/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tok_mod } } }));
+    mod.addImport("ideogram46", b.createModule(.{ .root_source_file = b.path("zig/src/families/ideogram46/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tok_mod }, .{ .name = "diffusion_cuda", .module = diff_mod } } }));
+    mod.addImport("qwen_image", b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen_image/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tok_mod }, .{ .name = "diffusion_cuda", .module = diff_mod } } }));
     mod.addImport("tokenizer", core.import_table.get("tokenizer").?);
     mod.addImport("fabric", fabric);
     return .{ .api = api, .engines = mod, .canon = canon, .verbs = verbs, .fabric = fabric };

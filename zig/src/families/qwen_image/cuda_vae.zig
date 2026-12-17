@@ -1,6 +1,7 @@
 //! Native CUDA Wan2.2 64ch RGBA VAE Decoder for Qwen-Image-2.1 (NHWC BF16 + striped conv3x3).
 const std = @import("std");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 const core = @import("core");
 
 pub const latents_mean = [64]f32{
@@ -39,8 +40,8 @@ const Kernels = struct {
     rgba_to_rgb: cuda.Function,
 
     fn load(d: *const cuda.Driver) !Kernels {
-        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        var mod = try cuda.Module.load(d, cuda.kernels.qwen_image_vae);
+        if (!diff.images.available) return error.BuiltWithoutKernels;
+        var mod = try cuda.Module.load(d, diff.images.qwen_image_vae);
         errdefer mod.unload();
         return .{
             .mod = mod,
@@ -315,20 +316,10 @@ pub const Vae = struct {
     }
 
     pub fn deinit(v: *Vae) void {
-        v.rgb_dev.free();
-        v.attn_probs.free();
-        v.attn_scores.free();
-        v.attn_vt.free();
-        v.attn_k.free();
-        v.attn_q.free();
-        v.attn_qkv.free();
-        v.buf_up.free();
-        v.buf_norm.free();
-        v.buf_res.free();
-        v.buf_c.free();
-        v.buf_b.free();
-        v.buf_a.free();
-        v.col_buf.free();
+        for ([_]*cuda.DeviceBuffer{
+            &v.rgb_dev, &v.attn_probs, &v.attn_scores, &v.attn_vt, &v.attn_k, &v.attn_q, &v.attn_qkv,
+            &v.buf_up,  &v.buf_norm,   &v.buf_res,     &v.buf_c,   &v.buf_b,  &v.buf_a,  &v.col_buf,
+        }) |b| diff.scratch.freeAndReset(b);
         for (v.buffers.items) |*b| b.free();
         v.buffers.deinit(v.gpa);
         v.ck.close();
@@ -339,40 +330,30 @@ pub const Vae = struct {
     }
 
     fn ensureScratch(v: *Vae, lh: usize, lw: usize) !void {
-        const lat_pix = lh * lw;
-        const work_bytes = 256 * lat_pix * 288 * 2;
+        const lat_pix = try diff.scratch.checkedMul(lh, lw);
+        const work_bytes = try diff.scratch.checkedMul(lat_pix, 256 * 288 * 2);
+        const rgb_bytes = try diff.scratch.checkedMul(lat_pix, 256 * 3);
+        const pix2 = try diff.scratch.checkedMul(lat_pix, lat_pix);
+        var tx: diff.scratch.Tx(cuda.DeviceBuffer, 13) = .{};
+        errdefer tx.rollback(diff.scratch.freeAndReset);
         if (work_bytes > v.max_work_bytes) {
-            v.buf_a.free();
-            v.buf_b.free();
-            v.buf_c.free();
-            v.buf_res.free();
-            v.buf_norm.free();
-            v.buf_up.free();
-            v.rgb_dev.free();
-            v.buf_a = try cuda.DeviceBuffer.alloc(v.d, work_bytes);
-            v.buf_b = try cuda.DeviceBuffer.alloc(v.d, work_bytes);
-            v.buf_c = try cuda.DeviceBuffer.alloc(v.d, work_bytes);
-            v.buf_res = try cuda.DeviceBuffer.alloc(v.d, work_bytes);
-            v.buf_norm = try cuda.DeviceBuffer.alloc(v.d, work_bytes);
-            v.buf_up = try cuda.DeviceBuffer.alloc(v.d, work_bytes);
-            v.rgb_dev = try cuda.DeviceBuffer.alloc(v.d, 256 * lat_pix * 3);
-            v.max_work_bytes = work_bytes;
+            for ([_]*cuda.DeviceBuffer{ &v.buf_a, &v.buf_b, &v.buf_c, &v.buf_res, &v.buf_norm, &v.buf_up }) |b| {
+                try diff.scratch.stageGrow(13, &tx, v.d, b, work_bytes);
+            }
+            try diff.scratch.stageGrow(13, &tx, v.d, &v.rgb_dev, rgb_bytes);
         }
         if (lat_pix > v.max_lat_pix) {
-            v.attn_qkv.free();
-            v.attn_q.free();
-            v.attn_k.free();
-            v.attn_vt.free();
-            v.attn_scores.free();
-            v.attn_probs.free();
-            v.attn_qkv = try cuda.DeviceBuffer.alloc(v.d, lat_pix * 3456 * 2);
-            v.attn_q = try cuda.DeviceBuffer.alloc(v.d, lat_pix * 1152 * 2);
-            v.attn_k = try cuda.DeviceBuffer.alloc(v.d, lat_pix * 1152 * 2);
-            v.attn_vt = try cuda.DeviceBuffer.alloc(v.d, lat_pix * 1152 * 2);
-            v.attn_scores = try cuda.DeviceBuffer.alloc(v.d, lat_pix * lat_pix * 4);
-            v.attn_probs = try cuda.DeviceBuffer.alloc(v.d, lat_pix * lat_pix * 2);
-            v.max_lat_pix = lat_pix;
+            try diff.scratch.stageGrow(13, &tx, v.d, &v.attn_qkv, try diff.scratch.checkedMul(lat_pix, 3456 * 2));
+            try diff.scratch.stageGrow(13, &tx, v.d, &v.attn_q, try diff.scratch.checkedMul(lat_pix, 1152 * 2));
+            try diff.scratch.stageGrow(13, &tx, v.d, &v.attn_k, try diff.scratch.checkedMul(lat_pix, 1152 * 2));
+            try diff.scratch.stageGrow(13, &tx, v.d, &v.attn_vt, try diff.scratch.checkedMul(lat_pix, 1152 * 2));
+            try diff.scratch.stageGrow(13, &tx, v.d, &v.attn_scores, try diff.scratch.checkedMul(pix2, 4));
+            try diff.scratch.stageGrow(13, &tx, v.d, &v.attn_probs, try diff.scratch.checkedMul(pix2, 2));
         }
+        if (tx.count > 0) try v.stream.synchronize();
+        tx.commit(diff.scratch.freeAndReset);
+        if (work_bytes > v.max_work_bytes) v.max_work_bytes = work_bytes;
+        if (lat_pix > v.max_lat_pix) v.max_lat_pix = lat_pix;
     }
 
     fn rmsNorm(v: *Vae, x: u64, gamma: u64, y: u64, n_pix: usize, c: usize, do_silu: bool) !void {
