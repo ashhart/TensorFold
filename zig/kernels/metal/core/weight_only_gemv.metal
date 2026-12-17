@@ -181,7 +181,7 @@
     }
 }
 
-// Bit-exact tiled multi-row BF16 GEMM for deep-K / narrow-N (e.g. hc_down [256, 8192]), rows>=2, group=64, K%64==0.
+// Bit-exact tiled multi-row BF16 GEMM for deep-K/narrow-N (hc_down [256, 8192]), rows>=2, group=64, K%64==0.
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void tf_wo_bf16_gemm_deepk_4r(
     device const ushort* x [[buffer(0)]], device const ushort* w [[buffer(1)]],
     device const uchar* s [[buffer(2)]], device const uchar* b [[buffer(3)]],
@@ -317,7 +317,7 @@
     }
 }
 
-// Bit-exact fast 8-bit affine (mlx8, group 64, BF16 scale/bias) GEMV for narrow-N / deep-K (e.g. hc_down [256, 8192]).
+// Bit-exact fast 8-bit affine (mlx8, group 64, BF16 scale/bias) GEMV for narrow-N/deep-K (hc_down [256, 8192]).
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void tf_wo_mlx8_gemv_deepk(
     device const ushort* x [[buffer(0)]], device const uchar* w [[buffer(1)]],
     device const uchar* s [[buffer(2)]], device const uchar* b [[buffer(3)]],
