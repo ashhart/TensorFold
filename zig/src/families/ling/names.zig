@@ -142,7 +142,7 @@ fn emit(c: *const Config, sink: anytype, prefix: []const u8, p: Part, t: Tensor)
 /// The tensors a linear stores beside `.weight`: FP8's block scales, ModelOpt NVFP4's group, global and input scales.
 pub fn side(f: config.Quant) []const []const u8 {
     return switch (f) {
-        .bf16 => &.{},
+        .bf16, .exl3 => &.{},
         .fp8_block128 => &.{"weight_scale_inv"},
         .nvfp4 => &.{ "weight_scale", "weight_scale_2", "input_scale" },
     };

@@ -29,8 +29,13 @@ pub const Config = struct {
     /// Qwen3-VL's DeepStack taps: the blocks, rising, after which a merger of its own reads the residual.
     deepstack: [max_deepstack]u32 = @splat(0),
     deepstack_len: u32 = 0,
+    external_proj: bool = false, // Ling-3.2-flash: disable_merger_proj=true with root linear_proj.{0,2}
 
     pub const max_deepstack = 4;
+
+    pub fn mergerMid(c: Config) u32 {
+        return if (c.external_proj) c.out_hidden else c.merged();
+    }
 
     /// The DeepStack taps, in block order.
     pub fn taps(c: *const Config) []const u32 {
@@ -84,6 +89,14 @@ pub const Config = struct {
         var c: Config = .{ .depth = 0, .hidden = 0, .heads = 0, .intermediate = 0, .out_hidden = 0, .patch = 0, .temporal = 0, .merge = 0, .positions = 0, .image_token = 0, .vision_start = 0, .vision_end = 0, .min_pixels = 56 * 56, .max_pixels = 28 * 28 * 1280, .rescale = 1.0 / 255.0, .mean = .{ 0.48145466, 0.4578275, 0.40821073 }, .std = .{ 0.26862954, 0.26130258, 0.27577711 } };
         inline for (.{ .{ "depth", "depth" }, .{ "hidden_size", "hidden" }, .{ "num_heads", "heads" }, .{ "intermediate_size", "intermediate" }, .{ "out_hidden_size", "out_hidden" }, .{ "patch_size", "patch" }, .{ "temporal_patch_size", "temporal" }, .{ "spatial_merge_size", "merge" }, .{ "num_position_embeddings", "positions" } }) |kv| {
             @field(c, kv[1]) = try positive(vc.object.get(kv[0]));
+        }
+        if (vc.object.get("disable_merger_proj")) |v| {
+            if (v == .bool and v.bool) {
+                c.external_proj = true;
+                if (doc.object.get("text_config")) |tc| {
+                    if (tc == .object) c.out_hidden = try positive(tc.object.get("hidden_size"));
+                }
+            }
         }
         inline for (.{ .{ "image_token_id", "image_token" }, .{ "vision_start_token_id", "vision_start" }, .{ "vision_end_token_id", "vision_end" } }) |kv| {
             @field(c, kv[1]) = try positive(doc.object.get(kv[0]));

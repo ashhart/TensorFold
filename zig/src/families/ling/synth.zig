@@ -42,7 +42,7 @@ pub fn configJsonOf(gpa: std.mem.Allocator, base: Base, format: config.Quant, la
         inline for (tiny_ints) |kv| try o.put(a, kv[0], .{ .integer = kv[1] });
         const group: u32 = @intCast(o.get("layer_group_size").?.integer);
         switch (format) {
-            .bf16 => {},
+            .bf16, .exl3 => {},
             .fp8_block128 => try o.put(a, "quantization_config", try quant(a, fp8_block, layers, group, false)),
             .nvfp4 => try o.put(a, "quantization_config", try quant(a, modelopt_block, layers, group, false)),
         }
@@ -64,7 +64,7 @@ pub fn configJsonOf(gpa: std.mem.Allocator, base: Base, format: config.Quant, la
         try o.put(a, key, .{ .array = list });
     }
     switch (format) {
-        .bf16 => _ = o.orderedRemove("quantization_config"),
+        .bf16, .exl3 => _ = o.orderedRemove("quantization_config"),
         .fp8_block128 => try o.put(a, "quantization_config", try quant(a, fp8_block, layers, shape.group, true)),
         .nvfp4 => try o.put(a, "quantization_config", try quant(a, modelopt_block, layers, shape.group, true)),
     }
