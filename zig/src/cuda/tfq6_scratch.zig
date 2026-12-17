@@ -53,4 +53,20 @@ pub const Methods = struct {
         }
         try k.reserveMoeBatch(moe_rt.default_batch_slots);
     }
+
+    /// Room for X ahead: gate's and up's codes [pairs][width], then their scales; none past the staged loop's width.
+    pub fn reserveMoeXq(k: *Kernels, max_pairs: usize, width: usize) !void {
+        if (width == 0 or width % 128 != 0) return error.InvalidTfq6Geometry;
+        if (width > moe_rt.xq_max_width) return; // the former loop takes such widths and ignores X ahead
+        if (max_pairs <= k.moe_xq_pairs and width <= k.moe_xq_width) return;
+        const pairs = @max(max_pairs, k.moe_xq_pairs);
+        const w = @max(width, k.moe_xq_width);
+        const codes = try std.math.mul(usize, pairs, w);
+        const scales = try std.math.mul(usize, pairs, w / 128 * 4);
+        const buf = try DeviceBuffer.alloc(k.d, try std.math.mul(usize, 2, try std.math.add(usize, codes, scales)));
+        if (k.moe_xq) |*old| old.free();
+        k.moe_xq = buf;
+        k.moe_xq_pairs = pairs;
+        k.moe_xq_width = w;
+    }
 };
