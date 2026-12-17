@@ -40,6 +40,7 @@ pub const LogprobRow = lanes.LogprobRow;
 
 pub const CallGate = @import("engine_request_controls.zig").CallGate;
 pub const Structure = @import("engine_request_controls.zig").Structure;
+pub const DraftHint = @import("engine_request_controls.zig").DraftHint;
 pub const grammar = lanes.grammar;
 pub const pocket_usage = lanes.pocket_usage;
 pub const Request = @import("engine_request.zig").Request;
