@@ -12,6 +12,20 @@ const Configure = *const fn (Handle, u32) callconv(.c) c_int;
 const Copies = *const fn (Handle) callconv(.c) u32;
 const Split = *const fn (Handle, c_int, c_int, *const anyopaque, ?*anyopaque) callconv(.c) c_int;
 const Share = *const fn (Handle, c_int, c_int) callconv(.c) c_int;
+const Env = *const fn (Handle, *Environment) callconv(.c) c_int;
+
+/// What decides a rank's arithmetic besides the code and weights (`clef_environment`): library versions and the GPU.
+pub const Environment = extern struct {
+    runtime: c_int = 0,
+    driver: c_int = 0, // the driver's CUDA API level (13000 for any 580), on purpose: the kernels are SASS, never JIT
+    cublas: c_int = 0,
+    cublaslt: c_int = 0,
+    major: c_int = 0,
+    minor: c_int = 0,
+    sms: c_int = 0,
+    l2: c_int = 0,
+    device: [64]u8 = @splat(0),
+};
 
 /// The rank split a library is bound for (`--tp`, `--rank`): the fast tier's experts keep only this rank's share.
 pub const Ranks = struct { rank: u32 = 0, world: u32 = 1 };
@@ -38,6 +52,8 @@ pub const Precision = struct {
     drop: Drop,
     clear: Drop,
     rows: u64 = 0,
+    /// The fast tier's bits this library was configured with (0: exact); every rank of a split must hold the same.
+    fast: u32 = 0,
 
     // Admission and attachment share the engine's selected expert layout, even if files change during load.
     pub fn admission(cap: usize, tfp6: bool, sm: ?u32, is_linux: bool) !u64 {
@@ -161,7 +177,7 @@ pub const Precision = struct {
         }
 
         if (finish(ctx) != 0) return error.PrecisionBindFailed;
-        return .{ .ctx = ctx, .lib = lib, .forward = forward, .drop = drop, .clear = clear };
+        return .{ .ctx = ctx, .lib = lib, .forward = forward, .drop = drop, .clear = clear, .fast = fast };
     }
 
     pub fn deinit(self: *Precision) void {
@@ -173,6 +189,13 @@ pub const Precision = struct {
     pub fn split(self: *Precision, rank: u32, world: u32, gather: *const anyopaque, ctx: *anyopaque) !void {
         const f = self.lib.lookup(Split, "clef_split") orelse return error.IncompatibleClefPrecision;
         if (f(self.ctx, @intCast(rank), @intCast(world), gather, ctx) != 0) return error.PrecisionSplitFailed;
+    }
+    /// The library's CUDA runtime, driver, cuBLAS and cublasLt versions and its GPU, for the ranks' handshake.
+    pub fn environment(self: *Precision) !Environment {
+        const f = self.lib.lookup(Env, "clef_environment") orelse return error.IncompatibleClefPrecision;
+        var e: Environment = .{};
+        if (f(self.ctx, &e) != 0) return error.PrecisionEnvironmentFailed;
+        return e;
     }
     pub fn release(self: *Precision) void {
         self.clear(self.ctx);
