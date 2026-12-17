@@ -123,6 +123,7 @@ const linux_fast = [_][]const u8{
     "test-qwen4-metal-sf-plan-host",
     "test-tokenizer-host",
     "test-workspace-draft-host",
+    "test-moe-expert-prefetch-host",
 };
 
 const linux_hip = [_][]const u8{
@@ -409,6 +410,7 @@ const macos_fast = [_][]const u8{
     "test-model-helpers-host",
     "test-qwen4-metal-sf-plan-host",
     "test-tokenizer-host",
+    "test-moe-expert-prefetch-host",
 };
 
 const macos_lanes = [_][]const u8{
