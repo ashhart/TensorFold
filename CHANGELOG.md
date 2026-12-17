@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(glm): share GLM vision attention head packing (carries #9627) (#9962). Thanks to @Haki0x.
+
 - metal(tfq): share common decoders and prefill tile helpers between GLM and FlashNext (#9930). Thanks to @lxman.
 
 - fix(tools): harden startup_receipt checkpoint, timeout, stream drain, and HTTP checks (#9642).
