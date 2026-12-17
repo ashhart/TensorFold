@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: retain and reuse an earlier affordable message-start state when recent candidates exceed budget. Thanks @Haki0x!
+
 - core: add SiOQ v0.9 indexed L0 container reader (#8404). Thanks to @Haki0x.
 
 - **Host CI build list fix:** drop three undeclared step names from `zig/build/host_ci.zig` so `zig build test-host` passes cleanly on `main`.
