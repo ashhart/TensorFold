@@ -106,6 +106,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN_PROMPT_SPLITK_VERIFY` | release, tool, test | other |
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |
 | `TF_QWEN_STARTS_MERGE` | release, tool, test | other |
+| `TF_QWEN_VISION_TC_ATTN` | release, tool, test | other |
 | `TF_RANK_SECRET_FILE` | release, tool, test | loads |
 | `TF_RECALL_MIN_MATCH` | release, tool, test | other |
 | `TF_RECALL_SHORT_MAX` | release, tool, test | other |

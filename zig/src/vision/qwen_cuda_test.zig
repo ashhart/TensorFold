@@ -142,6 +142,7 @@ const M = struct {
         t.scratch = 0x100000;
         t.blocks = std.mem.zeroes(@TypeOf(t.blocks));
         inline for (@typeInfo(@TypeOf(t.f)).@"struct".field_names) |name| @field(t.f, name) = .{ .d = d, .handle = null };
+        t.attention = .{ .function = .{ .d = d, .handle = null }, .threads = 64 };
     }
     fn encode(p: *anyopaque, px: []const f32, grids: []const v.Grid, out: u64) anyerror!void {
         const t: *v.Tower = @ptrCast(@alignCast(p));
