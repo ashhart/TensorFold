@@ -50,15 +50,19 @@ MANAGED = {"--host": "TensorFold Web sets it (Settings, Share on the network)", 
            "--config": "a config file could set the flags TensorFold Web keeps to itself; add its flags here one by one"}
 # Living Weights: learning is turned on by TensorFold Web for a copy that learns, bound to loopback; never by hand
 LEARNING = ("--slide",)
+# Myelin: Day-0 loading and kernel-cache switches stay behind owner-only Settings, never extra_args
+MYELIN = ("--myelin-",)
 
 
 def managed(flag: str) -> str | None:
-    """Why TensorFold Web keeps ``flag`` to itself, or None: Settings' own flags, and every learning flag (--slide…)."""
+    """Why TensorFold Web keeps ``flag`` to itself, or None: Settings' own flags, learning (--slide*) and Myelin."""
 
     if flag in MANAGED:
         return MANAGED[flag]
     if flag.startswith(LEARNING):
         return "Teach turns learning on for a copy, kept on this machine; not an extra flag"
+    if flag.startswith(MYELIN):
+        return MANAGED["--myelin"]
     return None
 SECRET = {"--api-key": "the engine key goes in Settings and reaches the engine through its environment",
           "--api-key-file": "the engine key goes in Settings and reaches the engine through its environment"}
