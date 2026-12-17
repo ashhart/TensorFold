@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(hip): tile exact Flash Next scores and stripe selection on gfx1151 (#8057, thanks @AbrahamCete)
+
 - GLM CUDA: price sampled MTP prefixes by observed agreement at each depth without extra copies. Thanks @Bizuayeu!
 
 - GLM CUDA: gate q4 cluster split-K on `sm_90+` GPUs so Ampere (`sm_80`) paths do not dispatch unsupported cluster kernels. Thanks @Analyst4m456!
