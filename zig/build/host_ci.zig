@@ -96,6 +96,7 @@ const linux_fast = [_][]const u8{
     "test-verify-seal-host",
     "test-proxy-lm-head-host",
     "test-stream-tool-host",
+    "test-cold-start-host",
     "compile-checkpoint-identity",
     "compile-cluster-header-host",
     "compile-digest-cache",
