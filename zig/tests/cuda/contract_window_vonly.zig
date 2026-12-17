@@ -281,7 +281,7 @@ pub const VoRow = struct {
         const q = try a.alloc(u16, shape.rows * e.h * d);
         var i: usize = 0;
         while (i < q.len) : (i += d) wc.row(rng, q[i..][0..d], 1.0);
-        if (fill == .nonfinite and shape.rows > 1) q[e.h * d + 7] = 0x7f80; // row 1: +inf, the merge's float64 replay
+        if (fill == .nonfinite and shape.rows > 1) q[e.h * d + 7] = 0x7f80; // row 1: +inf, merge f64 replay
         const rpos = try a.alloc(i32, shape.rows);
         const rslot = try a.alloc(i32, shape.rows);
         for (rpos, rslot, 0..) |*p, *sl, r| { // the first key alone, the cache's end, scattered
@@ -392,7 +392,7 @@ pub const VoRow = struct {
     }
 };
 
-/// Edge values in raw k rows, a row each in turn: +0s, -0s, a -0, subnormals, a subnormal V, NaN, +-inf, min normal.
+/// Edge values in raw k rows, one row each: +0s, -0s, a -0, subnormals, subnormal V, NaN, +-inf, min normal.
 fn plantEdges(raw: []u16) void {
     var r: usize = 0;
     while ((r + 1) * d <= raw.len) : (r += 1) {

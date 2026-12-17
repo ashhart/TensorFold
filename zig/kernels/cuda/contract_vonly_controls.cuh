@@ -1,4 +1,4 @@
-// TF_GEMMA4_V_ONLY's planted control: tf_vonly_keys without the bf16 rounding of w * V (the bit check must go red).
+// TF_GEMMA4_V_ONLY planted control: tf_vonly_keys without bf16 rounding of w * V (bit check goes red).
 
 #include "window_vonly.cuh"
 

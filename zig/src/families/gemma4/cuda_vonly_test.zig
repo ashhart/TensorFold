@@ -1,4 +1,4 @@
-//! TF_GEMMA4_V_ONLY's refusals fire in open before any kernel, weight, stream or copy: driver and allocator counted.
+//! TF_GEMMA4_V_ONLY refusals fire in open before any kernel, weight, stream or copy (driver/alloc counted).
 const std = @import("std");
 const cuda = @import("cuda");
 const native = @import("cuda_native.zig");
@@ -7,7 +7,7 @@ const t = std.testing;
 const abi = cuda.abi;
 const env = @import("sys").env;
 
-/// Counts allocations over one fixed page-aligned buffer, reset each run: a grown buffer takes one path every time.
+/// Counts allocations over one fixed page-aligned buffer, reset each run: grown buffer takes one path.
 const Counted = struct {
     child: std.mem.Allocator,
     n: usize = 0,
