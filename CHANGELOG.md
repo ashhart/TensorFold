@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): save GDN convolution frames in one launch per layer (#7818, thanks @aakaash9)
+
 - dsv41(metal): enable native DSpark speculative decode on EXL3 packs (#10081, thanks @EugeneClaw)
 
 - ernie5_5(cuda): allocate rank-local attention and dense scratch for split half-weight runs (#7967, thanks @Bizuayeu)
