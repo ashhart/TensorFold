@@ -69,6 +69,12 @@ pub const Precision = struct {
         if (tfp6 != loaded_tfp6 or tfp6 == loaded_bf16) return error.UnexpectedClefExpertLayout;
     }
 
+    /// The library's ABI must be 3 (the split's Gather callback takes an exchange op since the token split).
+    pub fn admitAbi(abi: ?Abi) !void {
+        const f = abi orelse return error.IncompatibleClefPrecision;
+        if (f() != 3) return error.IncompatibleClefPrecision;
+    }
+
     // Keep the scratch and auxiliary bounds in sync with the CUDA module.
     const max_aux_bytes: u64 = 256 << 20;
     pub fn bytes(cap: usize) !u64 {
@@ -109,8 +115,7 @@ pub const Precision = struct {
         const experts = e.gpu.safetensors_moe orelse return error.NoBf16Experts;
         var lib = try std.DynLib.open(path);
         errdefer lib.close();
-        const abi = lib.lookup(Abi, "clef_precision_abi") orelse return error.IncompatibleClefPrecision;
-        if (abi() != 2) return error.IncompatibleClefPrecision;
+        try admitAbi(lib.lookup(Abi, "clef_precision_abi"));
         const create = lib.lookup(Create, "clef_create") orelse return error.IncompatibleClefPrecision;
         const bind = lib.lookup(Bind, "clef_bind") orelse return error.IncompatibleClefPrecision;
         const forward = lib.lookup(Forward, "clef_forward") orelse return error.IncompatibleClefPrecision;
@@ -323,4 +328,22 @@ test "Clef BF16 never falls back to chunked decisions on an unqualified build or
     try expect.expectError(error.UnexpectedClefExpertLayout, Precision.validateRoute(true, false, true));
     try expect.expectError(error.UnexpectedClefExpertLayout, Precision.validateRoute(false, false, false));
     try expect.expectError(error.UnexpectedClefExpertLayout, Precision.validateRoute(true, true, true));
+}
+
+test "Clef-2 refuses a library of another ABI: 2 (before the Gather op), a newer one, or none" {
+    const fake = struct {
+        fn two() callconv(.c) u32 {
+            return 2;
+        }
+        fn three() callconv(.c) u32 {
+            return 3;
+        }
+        fn four() callconv(.c) u32 {
+            return 4;
+        }
+    };
+    try std.testing.expectError(error.IncompatibleClefPrecision, Precision.admitAbi(&fake.two));
+    try std.testing.expectError(error.IncompatibleClefPrecision, Precision.admitAbi(&fake.four));
+    try std.testing.expectError(error.IncompatibleClefPrecision, Precision.admitAbi(null));
+    try Precision.admitAbi(&fake.three);
 }
