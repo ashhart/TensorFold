@@ -113,6 +113,8 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try add(a, &list, "mtp-gpu-chain", @import("metal_mtp_chain.zig").source);
     try add(a, &list, "qsa-splitk-adapt", @import("metal_qsa_splitk.zig").source);
     try addOptions(a, &list, .{ .name = "safetensors-moe", .text = @import("metal_safetensors_moe_kernels.zig").source, .precise = true });
+    try add(a, &list, "moe-exl3-router-fused", @import("metal_fused_router.zig").source);
+    try add(a, &list, "lm-head-argmax-p2", @import("metal_lm_head_argmax.zig").source);
     return list.toOwnedSlice(a);
 }
 

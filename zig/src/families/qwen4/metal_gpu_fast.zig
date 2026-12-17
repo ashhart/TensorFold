@@ -183,6 +183,24 @@ pub fn routedFused(
     dp.rows = @intCast(x.rows);
     if (!Bf16.canHandle(rp, x.offset) or !Bf16.canHandle(srp, x.offset) or !Bf16.canHandle(gp, x.offset) or !Bf16.canHandle(up, x.offset) or !Bf16.canHandle(dp, shared_act.offset) or gp.n != up.n or gp.k != up.k) return false;
     const enc = try g.encoder();
+    if (fast.q8 == null and ex.canFusedRouter(g, x.rows, x.offset, 0, 0)) {
+        ex.encodeFusedRouterTopk(enc, g, x, router_w, shared_router_w, picks, weights, shared_gate, false);
+        fast.encodeGuSwiglu(enc, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
+        if (x.rows == 1 and ex.canFusedR1(g, layer, 1)) {
+            ex.encodeRotGuIn(enc, g, layer, x, picks, false);
+            fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
+            ex.encodeGuSwigluR1(enc, g, layer, picks, true);
+            ex.encodeDownCombR1(enc, g, layer, shared_gate, shared, picks, weights, y, true);
+            return true;
+        }
+        ex.encodePreMatmul(enc, g, layer, x, picks, false);
+        fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
+        ex.encodeGu(enc, g, layer, x, picks, true);
+        ex.encodeSwigluRot(enc, g, layer, x.rows, picks, true);
+        ex.encodeDown(enc, g, layer, x.rows, picks, true);
+        ex.encodeCombine(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y);
+        return true;
+    }
     if (x.rows == 1 and g.c.experts <= 256) {
         fast.encode(enc, rp, x.buffer, x.offset, router_w.weight, logits.buffer, logits.offset, logits.width, 0, false);
         fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, true);
