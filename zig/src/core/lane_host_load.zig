@@ -64,8 +64,49 @@ pub fn attach(ctx: *anyopaque, producer: ?ledger.Producer) void {
     h.unlock(); // its publish sends the first values
 }
 
+fn anyFillActive(h: *const LaneHost) bool {
+    if (h.filling.items.len > 0) return true;
+    for (h.admitted.items) |job| if (job.fill_on.load(.acquire)) return true;
+    return false;
+}
+
 /// Sends the host's groups when they changed since the last send; the caller holds the host mutex.
 pub fn publish(h: *LaneHost) void {
+    if (h.handoff.shadow_peer) |pw| {
+        const avail = !h.closing.load(.acquire) and !h.stale.load(.acquire);
+        const active: u32 = @intCast(h.admitted.items.len);
+        var fg_queued: u32 = 0;
+        for (h.queued.items) |job| if (!job.request.background) {
+            fg_queued += 1;
+        };
+        const extra_work = h.cancels.items.len != 0 or h.scores.asks.items.len != 0 or
+            h.mem_ops.asks.items.len != 0 or h.lesson_open or h.lessons.items.len != 0 or
+            h.handoff.peer_restore_waiting != 0;
+        pw.syncFromHost(avail, active, fg_queued + @intFromBool(extra_work));
+        if (!avail or active > 0 or fg_queued > 0 or extra_work) {
+            h.handoff.peer_engine_park_cond.broadcast(h.io);
+        }
+    }
+    if ((h.handoff.shadow_peer != null or h.handoff.peer_shadow_active or h.handoff.peer_restore_waiting > 0 or h.handoff.peer_drop_waiting > 0) and
+        h.st.engine_running.load(.acquire) and std.Thread.getCurrentId() == h.st.engine_id)
+    {
+        while (true) {
+            h.handoff.peer_engine_idle = false;
+            while (h.handoff.peer_shadow_active or h.handoff.peer_restore_waiting > 0) {
+                h.handoff.peer_engine_park_cond.waitUncancelable(h.io, &h.mutex);
+            }
+            if (h.handoff.peer_drop_waiting > 0 and !anyFillActive(h)) {
+                h.handoff.peer_drop_granted = true;
+                h.handoff.peer_engine_park_cond.broadcast(h.io);
+                while ((h.handoff.peer_drop_waiting > 0 and h.handoff.peer_restore_waiting == 0) or h.handoff.peer_shadow_active) {
+                    h.handoff.peer_engine_park_cond.waitUncancelable(h.io, &h.mutex);
+                }
+                h.handoff.peer_drop_granted = false;
+                continue;
+            }
+            break;
+        }
+    }
     const s = &h.load;
     s.mutex.lockUncancelable(h.io);
     defer s.mutex.unlock(h.io);
