@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server,core: support selective single-prefix prompt cache forget (#10095, fixes #3197)
+
 - core: add canonical stored-form KV and sparse-indexer read invariant (#10061)
 
 - core(metal_vm): add macOS NSProcessInfo latency-critical guard and page-aligned tail VM eviction (#10011)
