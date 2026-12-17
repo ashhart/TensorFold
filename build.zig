@@ -71,6 +71,7 @@ pub fn build(b: *std.Build) void {
     }
     const selected_optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)");
     @import("zig/build/decode_graph_host.zig").steps(b, selected_optimize orelse .Debug);
+    @import("zig/build/prefill_sched_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/qwen35_cache_host.zig").tests(b);
     @import("zig/build/residency_host.zig").steps(b);
     @import("zig/build/tokenizer_host.zig").steps(b);
