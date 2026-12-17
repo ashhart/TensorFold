@@ -22,8 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - loop: keep phase summaries off a surrogate pair (#9690).
 
-- fix(tools): harden replay_request journal skipping, output parsing, and origin validation (#9641).
-
 - deepseek_v41(metal): load 1214 EXL3 dense f16/bf16 siblings, markov aliases, and ENGRAM_DIR token map (#9932; carries #9911). Thanks to @EugeneClaw.
 
 - helper: keep search passages off a surrogate pair (#9689).
