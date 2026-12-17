@@ -244,6 +244,7 @@ test {
     _ = state_walk;
     _ = vision_embed_cache;
     _ = kv_brain;
+    _ = session_affinity;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");
@@ -269,3 +270,4 @@ pub const dflash_checkpoint = @import("dflash_checkpoint.zig");
 pub const fsr_trace = @import("fsr/trace.zig");
 
 pub const cow_prefix = @import("cow_prefix/root.zig");
+pub const session_affinity = @import("session_affinity/root.zig");
