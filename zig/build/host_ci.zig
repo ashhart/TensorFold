@@ -80,6 +80,7 @@ const linux_deepseek = [_][]const u8{
     "test-dsv41-metal-mv-host",
     "test-dsv41-ssd-macro-host",
     "test-dsv41-shared-nax-funnel-host",
+    "test-dsv41-engram-safetensors-host",
     "test-dsv41-wait-reasons-host",
     "test-sessions-writes-host",
 };
@@ -350,6 +351,7 @@ const macos_deepseek = [_][]const u8{
     "test-dsv41-metal-mv-host",
     "test-dsv41-ssd-macro-host",
     "test-dsv41-shared-nax-funnel-host",
+    "test-dsv41-engram-safetensors-host",
     "test-dsv41-wait-reasons-host",
     "test-sessions-writes-host",
 };
