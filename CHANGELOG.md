@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41/metal: add direct safetensors Engram fallback when engram-manifest.json is absent (#10091)
+
 - core(kv_brain): add cross-restart content-addressed NVMe KV brain with exact edit-prefix preservation (#9996)
 
 - core: add SHA-256 cross-backend exactness seal and live speed HUD contract (#10078)
