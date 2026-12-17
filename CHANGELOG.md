@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(tools): guard bulk_store bounds, append validation, and resume integrity (#9638).
+
 - helper: keep search passages off a surrogate pair (#9689).
 
 - clusters: report a Linux discovery that could not browse (#9654).
