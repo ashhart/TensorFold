@@ -475,6 +475,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/profile.zig").wire(b, test_step);
     @import("zig/build/gpu_preflight_host.zig").steps(b, test_step, optimize);
     @import("zig/build/model_helpers_host.zig").steps(b);
+    @import("zig/build/inflight_prefix_host.zig").steps(b, test_step);
     @import("zig/build/host_ci.zig").steps(b);
     @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read
