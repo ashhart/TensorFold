@@ -70,7 +70,8 @@ const Host = struct {
 
     fn snapBytes(ptr: *anyopaque, at: u32) u64 {
         const h: *Host = @ptrCast(@alignCast(ptr));
-        return family.snapshot.bound(&h.graph.?.c, at, family.backend.window);
+        const extra: u64 = if (h.metal) |m| (if (m.draft_snap) |ds| ds.bound(ds.ptr, at) else 0) else 0;
+        return family.snapshot.bound(&h.graph.?.c, at, family.backend.window) + extra;
     }
 
     fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) !api.prompt_cache.Saved {

@@ -26,7 +26,15 @@ pub const Slot = struct {
     held_count: u32 = 0,
     vision: round.SlotVision = .{},
     taps: ?mtl.Buffer = null,
+    taps_start: u64 = 0,
     taps_end: u64 = 0,
+};
+
+pub const DraftSnap = struct {
+    ptr: *anyopaque,
+    bound: *const fn (ptr: *anyopaque, at: u32) u64,
+    save: *const fn (ptr: *anyopaque, slot: u32, at: u32) anyerror!?@import("native_snapshot.zig").DraftKvSnap,
+    restore: *const fn (ptr: *anyopaque, slot: u32, stream: *lanes.Stream, snap: @import("native_snapshot.zig").DraftKvSnap) anyerror!void,
 };
 
 const bf16_window_costs = [_]lanes.config.Cost{
@@ -86,7 +94,10 @@ pub const Metal = struct {
     tap_pipe: ?mtl.Pipeline = null,
     tap_scratch: ?mtl.Buffer = null,
     tap_ring_rows: u32 = 0,
+    tap_reach: u32 = 0,
+    tap_snap_rows: u32 = 0,
     tap_resident: ?mtl.ResidencySet = null,
+    draft_snap: ?DraftSnap = null,
     keepalive_queue: mtl.Queue,
     keepalive_buf: mtl.Buffer,
     resident: mtl.ResidencySet,
@@ -284,13 +295,18 @@ pub const Metal = struct {
     }
 
     pub fn enableTaps(m: *Metal, taps: []const u32, pipe: mtl.Pipeline) !void {
+        return m.enableTapsWithReach(taps, pipe, 0, 0);
+    }
+
+    pub fn enableTapsWithReach(m: *Metal, taps: []const u32, pipe: mtl.Pipeline, reach: u32, snap_rows: u32) !void {
         if (taps.len == 0 or taps.len > m.tap_layers.len) return error.LingFeatureTaps;
         for (taps, 0..) |layer, i| {
             if (layer >= m.graph.c.layers) return error.LingFeatureTaps;
             for (taps[0..i]) |prev| if (prev == layer) return error.LingFeatureTaps;
         }
         const row_bytes: usize = taps.len * m.graph.c.hidden * 2;
-        const ring_rows: u32 = @max(m.batch_rows, 2048);
+        const min_ring: u32 = @max(@max(reach, snap_rows) + 128, 2048);
+        const ring_rows: u32 = @max(m.batch_rows, min_ring);
         const buf_opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
         const scratch_buf = try m.device.buffer(@as(usize, m.batch_rows) * row_bytes, buf_opts);
         errdefer scratch_buf.deinit();
@@ -301,6 +317,7 @@ pub const Metal = struct {
         };
         for (m.slots) |*sl| {
             sl.taps = try m.device.buffer(@as(usize, ring_rows) * row_bytes, buf_opts);
+            sl.taps_start = 0;
             sl.taps_end = 0;
             made += 1;
         }
@@ -313,6 +330,8 @@ pub const Metal = struct {
         m.queue.addResidencySet(res);
         m.tap_scratch = scratch_buf;
         m.tap_ring_rows = ring_rows;
+        m.tap_reach = reach;
+        m.tap_snap_rows = snap_rows;
         m.tap_pipe = pipe;
         m.tap_resident = res;
         m.addKeepaliveSet(res);
@@ -322,38 +341,62 @@ pub const Metal = struct {
 
     pub fn tapRow(m: *const Metal, slot: u32, pos: u64) !usize {
         const sl = &m.slots[slot];
-        if (m.tap_count == 0 or pos >= sl.taps_end or sl.taps_end - pos > m.tap_ring_rows) return error.LingFeatureRows;
+        if (m.tap_count == 0 or pos < sl.taps_start or pos >= sl.taps_end or sl.taps_end - pos > m.tap_ring_rows) return error.LingFeatureRows;
         return @intCast(pos % m.tap_ring_rows);
     }
 
-    fn copyCapturedTaps(m: *Metal, segments: []const round.Segment, total_rows: usize, skip_copy: bool) void {
+    /// Copies captured tap rows after cb.wait(), trimming rows before tap_from_row and dead ring-overflow
+    /// prefixes, and updates fail-closed [taps_start, taps_end). Runs on host rather than a Metal 3 blit
+    /// encoder because tap_scratch/sl.taps are untracked buffers and Metal 3 does not order compute -> blit.
+    fn copyCapturedTaps(m: *Metal, segments: []const round.Segment, total_rows: usize, tap_from_row: usize) void {
         const src_buf = m.tap_scratch orelse return;
         if (m.tap_count == 0) return;
-        if (skip_copy) {
-            for (segments) |seg| {
-                const sl = &m.slots[seg.slot];
-                const base: usize = m.state.streams[seg.slot].pos;
-                sl.taps_end = @as(u64, base) + seg.rows;
-            }
-            return;
-        }
-        const row_bytes: usize = m.tap_count * m.graph.c.hidden * 2;
+        const skipped = tap_from_row >= total_rows;
         const ring: usize = m.tap_ring_rows;
-        const src = src_buf.slice(u8, total_rows * row_bytes);
+        const ring_u64: u64 = m.tap_ring_rows;
+        const row_bytes: usize = m.tap_count * m.graph.c.hidden * 2;
+        const src = if (skipped) &[_]u8{} else src_buf.slice(u8, total_rows * row_bytes);
         var off: usize = 0;
         for (segments) |seg| {
-            const sl = &m.slots[seg.slot];
-            const dst_buf = sl.taps orelse continue;
-            const dst = dst_buf.slice(u8, ring * row_bytes);
-            const base: usize = m.state.streams[seg.slot].pos;
             const n: usize = seg.rows;
-            const first_n = @min(n, ring - (base % ring));
-            @memcpy(dst[(base % ring) * row_bytes ..][0 .. first_n * row_bytes], src[off * row_bytes ..][0 .. first_n * row_bytes]);
-            if (n > first_n) {
-                @memcpy(dst[0 .. (n - first_n) * row_bytes], src[(off + first_n) * row_bytes ..][0 .. (n - first_n) * row_bytes]);
+            defer off += n;
+            const sl = &m.slots[seg.slot];
+            const base0: u64 = m.state.streams[seg.slot].pos;
+            const end: u64 = base0 + n;
+            if (skipped) {
+                sl.taps_start = end;
+                sl.taps_end = end;
+                continue;
             }
-            sl.taps_end = @as(u64, base) + n;
-            off += n;
+            const trim: usize = if (segments.len == 1) @min(tap_from_row, n) else 0;
+            const keep_n: usize = n - trim;
+            if (keep_n == 0) {
+                sl.taps_start = end;
+                sl.taps_end = end;
+                continue;
+            }
+            const drop: usize = if (keep_n > ring) keep_n - ring else 0;
+            const copy_n: usize = keep_n - drop;
+            const dst_buf = sl.taps orelse {
+                sl.taps_start = end;
+                sl.taps_end = end;
+                continue;
+            };
+            const dst = dst_buf.slice(u8, ring * row_bytes);
+            const base: usize = @as(usize, @intCast(base0)) + trim + drop;
+            const src_row: usize = off + trim + drop;
+            const first_n = @min(copy_n, ring - (base % ring));
+            @memcpy(dst[(base % ring) * row_bytes ..][0 .. first_n * row_bytes], src[src_row * row_bytes ..][0 .. first_n * row_bytes]);
+            if (copy_n > first_n) {
+                @memcpy(dst[0 .. (copy_n - first_n) * row_bytes], src[(src_row + first_n) * row_bytes ..][0 .. (copy_n - first_n) * row_bytes]);
+            }
+            const valid_from: u64 = @max(base0 + trim, end -| ring_u64);
+            if (valid_from > sl.taps_end or sl.taps_end == sl.taps_start or valid_from < sl.taps_start) {
+                sl.taps_start = valid_from;
+            } else if (end -| sl.taps_start > ring_u64) {
+                sl.taps_start = end - ring_u64;
+            }
+            sl.taps_end = end;
         }
     }
 
@@ -489,7 +532,7 @@ pub const Metal = struct {
         for (m.slots, 0..) |*slot, i| if (slot.stream == null) {
             m.state.reset(@intCast(i));
             const saved_taps = slot.taps;
-            slot.* = .{ .stream = s, .taps = saved_taps, .taps_end = 0 };
+            slot.* = .{ .stream = s, .taps = saved_taps, .taps_start = 0, .taps_end = 0 };
             errdefer {
                 if (m.vision_hook) |vh| vh.release(vh.ctx, i);
                 slot.* = .{ .taps = saved_taps };
@@ -521,7 +564,7 @@ pub const Metal = struct {
     }
 
     pub fn runMode(m: *Metal, segments: []const round.Segment, ids: []const u32, mode: round.LogitsMode) !void {
-        return m.runModeSampled(segments, ids, mode, &.{}, false);
+        return m.runModeSampled(segments, ids, mode, &.{}, 0);
     }
 
     pub fn runModeSampled(
@@ -530,7 +573,7 @@ pub const Metal = struct {
         ids: []const u32,
         mode: round.LogitsMode,
         sample_spans: []const round.SampleSpan,
-        skip_taps: bool,
+        tap_from_row: usize,
     ) !void {
         if (!m.healthy.load(.acquire)) return error.LingEngineFailed;
         for (ids) |id| if (id >= m.graph.c.vocab) return error.LingTokenOutOfRange;
@@ -556,7 +599,7 @@ pub const Metal = struct {
             }
             break :blk 8;
         };
-        const tap_cap: ?round.TapCapture = if (!skip_taps)
+        const tap_cap: ?round.TapCapture = if (tap_from_row < ids.len)
             if (m.tap_scratch) |dst|
                 if (m.tap_pipe) |pipe|
                     if (m.tap_count > 0) .{ .layers = m.tap_layers[0..m.tap_count], .dst = dst, .pipe = pipe } else null
@@ -593,7 +636,7 @@ pub const Metal = struct {
                 }
                 gpu_ms += (cb.gpuEnd() - cb.gpuStart()) * 1000.0;
             }
-            m.copyCapturedTaps(segments, ids.len, skip_taps);
+            m.copyCapturedTaps(segments, ids.len, tap_from_row);
             if (std.c.getenv("TF_LING_LOG_STEPS") != null) {
                 const pos0 = m.state.streams[segments[0].slot].pos;
                 std.log.info("ling-gpu: pos={d} rows={d} cbs={d} mla_nax={} kda_fast={} gpu_ms={d:.1} ({d:.1} tok/s)", .{
@@ -610,7 +653,7 @@ pub const Metal = struct {
             m.healthy.store(false, .release);
             return error.LingGpuFailed;
         }
-        m.copyCapturedTaps(segments, ids.len, skip_taps);
+        m.copyCapturedTaps(segments, ids.len, tap_from_row);
         if (std.c.getenv("TF_LING_LOG_STEPS") != null and ids.len >= 16) {
             const gpu_ms = (cb.gpuEnd() - cb.gpuStart()) * 1000.0;
             const pos0 = m.state.streams[segments[0].slot].pos;
@@ -662,8 +705,12 @@ pub const Metal = struct {
             (if (need_logits) .last_and_hidden else .hidden_only)
         else
             (if (need_logits) .last else .none);
-        const skip_taps = (end + 1024 <= s.prompt_len);
-        try m.runModeSampled(&.{.{ .slot = slot, .rows = rows_n, .commit = true }}, s.prompt()[pos..end], mode, &.{}, skip_taps);
+        const is_mark = std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null;
+        const reach_from: usize = if (m.tap_reach > 0) @as(usize, s.prompt_len) -| m.tap_reach else 0;
+        const mark_from: usize = if (is_mark and m.tap_snap_rows > 0) @as(usize, end) -| m.tap_snap_rows else std.math.maxInt(usize);
+        const want_from: usize = @min(reach_from, mark_from);
+        const tap_from_row: usize = if (m.tap_count == 0 or end <= want_from) rows_n else if (pos < want_from) want_from - pos else 0;
+        try m.runModeSampled(&.{.{ .slot = slot, .rows = rows_n, .commit = true }}, s.prompt()[pos..end], mode, &.{}, tap_from_row);
         lanes.prefill_widths.completed(m.a, s, rows_n);
         if (need_logits) m.storeLast(slot, 0);
         if (m.hasMtp()) {
@@ -746,7 +793,7 @@ pub const Metal = struct {
         const is_greedy = if (s.sampling) |sample| sample.temperature <= 0 else true;
         if (!is_greedy and m.k.sample_full != null) {
             m.writeSampleRow(0, s.sampling.?, pos);
-            try m.runModeSampled(&.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token}, .all, &.{.{ .first = 0, .count = 1 }}, false);
+            try m.runModeSampled(&.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token}, .all, &.{.{ .first = 0, .count = 1 }}, 0);
             m.state.advance(slot, 1, true, 1);
             return m.answer(m.scratch.tokens.slice(u32, 1)[0]);
         }
@@ -800,7 +847,7 @@ pub const Metal = struct {
                 }
             }
         }
-        try m.runModeSampled(segments[0..windows.len], ids[0..total], .all, spans[0..n_spans], false);
+        try m.runModeSampled(segments[0..windows.len], ids[0..total], .all, spans[0..n_spans], 0);
         if (m.hasMtp()) {
             const H = m.graph.c.hidden;
             const xin_all = m.scratch.xin.slice(u16, total * H);
