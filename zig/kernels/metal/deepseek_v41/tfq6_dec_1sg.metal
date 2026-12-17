@@ -163,7 +163,8 @@
         const device half* sp = su_sv + d.d_su_off + r0;
         act *= float4(float(sp[lane]), float(sp[lane + 32u]), float(sp[lane + 64u]), float(sp[lane + 96u]));
     }
-    tfq6_fwht128_simd4(act, lane, TFQ6_FWHT_SCALE_Q4);
+    if ((d.flags & 8u) != 0u) tfq6_prep_a8_simd4(act, lane);
+    else tfq6_fwht128_simd4(act, lane, TFQ6_FWHT_SCALE_Q4);
     device half* dst = act_rot + ulong(pos) * ulong(a.N) + r0;
     dst[lane]       = half(clamp(act.x, -65504.0f, 65504.0f));
     dst[lane + 32u] = half(clamp(act.y, -65504.0f, 65504.0f));
