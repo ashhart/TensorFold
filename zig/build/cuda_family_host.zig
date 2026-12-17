@@ -326,6 +326,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const trace_root = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda_draft_trace_test.zig"), .target = host, .optimize = .debug, .imports = &.{.{ .name = "lanes", .module = mods.lanes }} });
     const trace_run = b.addRunArtifact(b.addTest(.{ .root_module = trace_root }));
     b.step("test-qwen35-dflash-trace-host", "Exact opt-in draft proposal and accepted-path JSONL without devices").dependOn(&trace_run.step);
+    @import("solospec_runtime_host.zig").cudaTests(b, cuda, mods, step);
     step.dependOn(&trace_run.step);
     const copies = b.createModule(.{ .root_source_file = b.path("zig/qwen35_copies_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "lanes", .module = mods.lanes }, .{ .name = "qwen35", .module = mods.qwen35 } } });
     const copies_run = b.addRunArtifact(b.addTest(.{ .root_module = copies, .filters = &.{"Suffix copies:"} }));

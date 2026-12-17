@@ -43,7 +43,7 @@ const Commit = struct {
         var ended = false;
         errdefer if (!ended) e.end();
         const src = r.taps.source();
-        try g.commit.taps(e, ref, .{ .buf = src.buffer }, .{ .buf = g.taps }, .{ .rows = rows, .width = src.width, .capacity = r.taps.capacity, .planes = src.planes });
+        if (r.taps.count > 0) try g.commit.taps(e, ref, .{ .buf = src.buffer }, .{ .buf = g.taps }, .{ .rows = rows, .width = src.width, .capacity = r.taps.capacity, .planes = src.planes });
         try g.commit.head(e, ref, .{ .buf = logits.buffer, .off = logits.offset }, .{ .rows = rows, .width = vocab, .stride = vocab });
         e.end();
         ended = true;
@@ -99,7 +99,7 @@ pub fn encodeTail(ptr: *anyopaque, e: mtl.ComputeEncoder) !void {
     const ref = tf.tree_commit_gpu.Ref{ .buf = g.matcher.buffers[4] };
     try r.taps.complete();
     const src = r.taps.source();
-    try g.commit.taps(e, ref, .{ .buf = src.buffer }, .{ .buf = g.taps }, .{ .rows = shape.rows, .width = src.width, .capacity = r.taps.capacity, .planes = src.planes });
+    if (r.taps.count > 0) try g.commit.taps(e, ref, .{ .buf = src.buffer }, .{ .buf = g.taps }, .{ .rows = shape.rows, .width = src.width, .capacity = r.taps.capacity, .planes = src.planes });
     const metric = mtl.pass_metrics.phase(.keep);
     defer metric.end();
     std.debug.assert(b.prepared_keep == null);

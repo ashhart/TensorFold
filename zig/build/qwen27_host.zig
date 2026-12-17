@@ -15,6 +15,7 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Buil
     const quant_run = b.addRunArtifact(quant_test);
     test_step.dependOn(&quant_run.step);
     b.step("test-qwen27-quant-host", "Prepared head cache identity and prompt row capacity without a GPU").dependOn(&quant_run.step);
+    @import("solospec_runtime_host.zig").metalTests(b, test_step);
     const vocab = b.createModule(.{ .root_source_file = b.path("zig/qwen27_draft_vocab_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{ .{ .name = "metal", .module = recording }, .{ .name = "kernel_sources", .module = quant_sources } } });
     vocab.addImport("core", vocab);
     b.step("test-dflash-pruned-vocab-host", "Actual draft-only row copies, mapping, allocation unwinds and unchanged target verification").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = vocab })).step);

@@ -284,11 +284,13 @@ test "recorded backend preserves first-before-draft, penalties, chunk invariance
         inner.penalties = enabled;
         inner.chunk_invariant = enabled;
         inner.keep_full_lone = enabled;
+        inner.draft_after_keep = enabled;
         var recorded = try rec.Recorded.init(inner, &recorder);
         try std.testing.expectEqual(enabled, recorded.backend().first_before_draft);
         try std.testing.expectEqual(enabled, recorded.backend().penalties);
         try std.testing.expectEqual(enabled, recorded.backend().chunk_invariant);
         try std.testing.expectEqual(enabled, recorded.backend().keep_full_lone);
+        try std.testing.expectEqual(enabled, recorded.backend().draft_after_keep);
     }
 }
 

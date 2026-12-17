@@ -92,7 +92,7 @@ pub const Drafted = struct {
             .reports_fill = steps,
             .release = release,
         };
-        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = &x.table };
+        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy, .keep_full_lone = x.target.keep_full_lone or x.drafter.borrow_target, .draft_after_keep = x.target.draft_after_keep or x.drafter.borrow_target, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = &x.table };
     }
 
     fn cancelPrefill(ptr: *anyopaque, s: *Stream) anyerror!void {

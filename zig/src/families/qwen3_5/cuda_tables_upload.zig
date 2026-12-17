@@ -31,7 +31,7 @@ pub fn plan(out: *[9]Span, bucket: usize, total: usize, segments: usize, record:
 }
 
 pub fn upload(e: anytype, st: []const u8, total: usize, segments: usize, record: bool, draws: usize, images: bool) !void {
-    if (e.lever7.active_tables and record) {
+    if (e.lever7.active_tables and record and !images) {
         if (e.active_staged == null) e.active_staged = try cuda.copy_source.Buffer.alloc(e.d, Round.src_at);
         const staging = &e.active_staged.?;
         try staging.wait();

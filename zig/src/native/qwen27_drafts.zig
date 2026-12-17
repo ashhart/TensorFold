@@ -104,7 +104,9 @@ pub fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void
         const g = &b.draft.?.generation;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        if (b.count > 1) try absorbEarly(b, slot, r.rows orelse return error.NoKeptRows) else try b.settleRound();
+        if (g.draft.* != .solospec) {
+            if (b.count > 1) try absorbEarly(b, slot, r.rows orelse return error.NoKeptRows) else try b.settleRound();
+        }
         if (requests.len == 1) mtl.pass_metrics.begin(b.pass_profile, "lanes", b.window, mtl.clock.seconds);
         b.dropTreeOf(slot);
         const stands = b.runner.offsets[slot] + b.early[slot];
@@ -120,8 +122,9 @@ pub fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void
         };
         // a lone sampled stream's tree ranks its candidates as the target's keyed race will draw them
         const drawn = drawFor(lone, r.stream, r.position, stands);
-        if (g.draft.* == .dspine) { // a shared round reads each node's chance from its scores: no noise in them
-            asks[n] = .{ .context = if (slot == 0) null else b.contexts[slot].?, .pending = pending, .nodes = nodes, .sampling = drawn, .position = r.position };
+        if (g.draft.* == .dspine or g.draft.* == .solospec) {
+            if (g.draft.* == .solospec) try g.draft.solospec.bindContext(if (slot == 0) null else b.contexts[slot].?, slot);
+            asks[n] = buildAsk(if (slot == 0) null else b.contexts[slot].?, pending, nodes, drawn, r.position);
         }
         batch[n] = .{ .context = if (slot == 0) null else b.contexts[slot].?, .pending = pending, .nodes = nodes, .costs = if (lone) costs[0..b.window] else &.{}, .overhead_ms = if (lone) @max(0, r.stream.tree_over orelse r.stream.round_over orelse 0) else 0, .defer_price = lone };
         if (drawn) |x| {
@@ -154,6 +157,11 @@ fn proposeAll(b: *Metal, batch: []const Proposal, asks: []const q.dspine.runtime
     const m = switch (b.draft.?.model) {
         .dflash2 => |m| m,
         .dspine => |m| { // DSpine: every stream's block in one pass over its own context
+            try m.proposeMany(asks, trees[0..asks.len]);
+            for (owners, trees[0..asks.len]) |slot, t| b.trees[slot] = t;
+            return;
+        },
+        .solospec => |m| {
             try m.proposeMany(asks, trees[0..asks.len]);
             for (owners, trees[0..asks.len]) |slot, t| b.trees[slot] = t;
             return;
@@ -223,4 +231,9 @@ pub fn treeFn(ptr: *anyopaque, s: *lanes.Stream, gpa: std.mem.Allocator) anyerro
 /// Streams that draft their own trees in shared rounds, while no more are live (TF_Q27_DRAFT_SLOTS; 1: slot 0 alone).
 pub fn draftSlots() !u32 {
     return std.math.clamp(try @import("sys").environment.read(u32, "TF_Q27_DRAFT_SLOTS", 8), 1, q.attention_plan.max_streams);
+}
+
+/// Build an initialized Ask entry shared by DSpine and SoloSpec draft batches.
+pub fn buildAsk(context: ?*q.dflash.runtime_model.Context, pending: u32, nodes: u32, sampling: @TypeOf(@as(q.dspine.runtime.Ask, undefined).sampling), position: u64) q.dspine.runtime.Ask {
+    return .{ .context = context, .pending = pending, .nodes = nodes, .sampling = sampling, .position = position };
 }

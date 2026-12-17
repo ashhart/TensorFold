@@ -191,6 +191,9 @@ pub fn launch(e: anytype, shape: Shape) !void {
         explain.reportLaunch(.direct_prompt, shape.total, shape.nseg, shape.slots, flags);
         return e.body(shape);
     }
+    if (comptime @hasField(@TypeOf(e.*), "solospec")) {
+        if (e.solospec) |sd| if (sd.active_draft_rows > 0) return e.body(shape);
+    }
     const gop = try e.graphs.getOrPut(e.gpa, shape.key());
     if (!gop.found_existing) {
         errdefer _ = e.graphs.remove(shape.key());
