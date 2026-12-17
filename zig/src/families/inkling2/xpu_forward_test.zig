@@ -92,7 +92,7 @@ const Dev = struct {
             key = k;
             return want_record;
         }
-        pub fn finish(_: Stream) bool {
+        pub fn finish(_: Stream) !bool {
             finished += 1;
             return true;
         }

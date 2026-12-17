@@ -29,7 +29,8 @@ const Fns = struct {
     destroy_exec: *const fn (ze.H) callconv(.c) u32,
 };
 
-const Entry = struct { key: Key, seen: u32 = 0, graph: ze.H = null, exec: ze.H = null, used: u64 = 0 };
+/// `dead`: the driver refused this shape's graph once; it is queued launch by launch from then on.
+const Entry = struct { key: Key, seen: u32 = 0, graph: ze.H = null, exec: ze.H = null, used: u64 = 0, dead: bool = false };
 
 /// Shapes kept; the least recently played is dropped for a new one.
 const max_entries = 48;
@@ -105,6 +106,7 @@ pub fn record(s: xpu.Stream, key: Key) bool {
         count += 1;
         break :blk count - 1;
     };
+    if (entries[i].dead) return false;
     entries[i].seen += 1;
     if (entries[i].seen < 2) return false;
     if (f.begin(s.list, null) != 0) return false;
@@ -112,21 +114,30 @@ pub fn record(s: xpu.Stream, key: Key) bool {
     return true;
 }
 
-/// Ends the capture, makes the graph runnable and queues it once; false (nothing queued) when the driver refuses.
-pub fn finish(s: xpu.Stream) bool {
+/// Ends the capture and queues the graph once; false: refused, queue the launches; an error: the list is unknown.
+pub fn finish(s: xpu.Stream) !bool {
     const f = fns.?;
     const i = open.?;
     open = null;
     var e = &entries[i];
     if (f.end(s.list, null, &e.graph) != 0) {
         e.graph = null;
-        return false;
+        e.dead = true;
+        return error.GraphCaptureDidNotEnd;
     }
     if (f.instantiate(e.graph, null, &e.exec) != 0) {
         destroy(f, e);
+        e.dead = true;
         return false;
     }
-    return play(s, e.key) catch false;
+    tick += 1;
+    e.used = tick;
+    s.ctx.d.check(f.append(s.list, e.exec, null, null, 0, null), "zeCommandListAppendGraphExt") catch |err| {
+        destroy(f, e);
+        e.dead = true;
+        return err;
+    };
+    return true;
 }
 
 /// Leaves a capture that failed midway: what was recorded is thrown away.
@@ -139,11 +150,12 @@ pub fn drop(s: xpu.Stream) void {
     entries[i].seen = 0;
 }
 
-/// Destroys every graph, before the card's context goes.
+/// Destroys every graph before the card's context goes, and forgets the driver: a later open looks it up again.
 pub fn release() void {
-    const f = fns orelse return;
-    for (entries[0..count]) |*e| destroy(f, e);
+    if (fns) |f| for (entries[0..count]) |*e| destroy(f, e);
     count = 0;
     bound = null;
     open = null;
+    fns = null;
+    tried = false;
 }
