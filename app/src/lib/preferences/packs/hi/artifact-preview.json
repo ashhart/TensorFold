@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "कैनवास पूर्वावलोकन",
+  "Copy HTML": "HTML कॉपी करें",
+  "Copy failed.": "कॉपी नहीं हो सका।",
+  "HTML Preview": "HTML पूर्वावलोकन",
+  "HTML copied to clipboard.": "HTML क्लिपबोर्ड पर कॉपी हो गया।",
+  "HTML saved.": "HTML सहेजा गया।",
+  "Isolated sandbox (scripts only, no app or network access)": "अलग सैंडबॉक्स (केवल स्क्रिप्ट, ऐप या नेटवर्क तक कोई पहुँच नहीं)",
+  "Live preview": "लाइव पूर्वावलोकन",
+  "Preview HTML/SVG artifact": "HTML/SVG आर्टिफैक्ट का पूर्वावलोकन करें",
+  "Reload": "पुनः लोड करें",
+  "SVG Preview": "SVG पूर्वावलोकन",
+  "Sandboxed preview": "सैंडबॉक्स पूर्वावलोकन",
+  "Save HTML…": "HTML सहेजें…",
+  "Save failed.": "सहेजा नहीं जा सका।"
+}

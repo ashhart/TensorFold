@@ -192,6 +192,7 @@ export function ThreadView({ threadId, simpleLayout = false }: { threadId: strin
         text={item.text || ''}
         onQuote={!thread.orchestratorHostId ? selection => { void requestMessageQuote({ threadId: thread.id, itemId: item.id, ...(selection ? { selection } : {}) }) } : undefined}
         meta={item.meta}
+        stats={item.stats}
         active={st === 'streaming' && item.id === lastAssistantId}
         footer={item.stats && item.id === turn.answerId && !turn.running ? <TurnStatsLine stats={item.stats} /> : undefined}
       />
