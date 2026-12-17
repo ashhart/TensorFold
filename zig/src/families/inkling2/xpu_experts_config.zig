@@ -11,8 +11,7 @@ pub fn geometry(t: config.Text) error{Inkling2Geometry}!X.Geometry {
     return g;
 }
 
-/// The prompt GEMM images compiled for a geometry (xpu_contract.zig exp_geometries): Mini's (2304, 1152) and the
-/// tiny checkpoint's (256, 256); any other (hidden, expert width) has none, its buffers would not match the image.
+/// The prompt GEMM images built (xpu_contract.zig exp_geometries): Mini's (2304, 1152), the checkpoint's (256, 256).
 pub fn promptImage(g: X.Geometry) ?[]const u8 {
     if (g.hidden == 2304 and g.inter == 1152) return "mini";
     if (g.hidden == 256 and g.inter == 256) return "ckpt";
