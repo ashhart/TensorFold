@@ -140,6 +140,7 @@ pub const audio = @import("audio.zig");
 pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
 pub const kv_brain_store = @import("kv_brain_store/root.zig");
+pub const adaptive_effort = @import("adaptive_effort/root.zig");
 pub const loop_order = @import("loop_order.zig");
 pub const nanbeige43 = @import("nanbeige43.zig");
 pub const draft_metadata = @import("draft_metadata.zig");
