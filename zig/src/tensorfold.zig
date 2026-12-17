@@ -1,5 +1,6 @@
 //! The native engine: model loading, families and the lane core, over our Metal runtime.
 const std = @import("std");
+pub const boot_progress = @import("core/boot_progress/root.zig");
 pub const graph_tp = @import("core/graph_tp/root.zig");
 pub const gumbel_verify = @import("core/gumbel_verify/root.zig");
 
