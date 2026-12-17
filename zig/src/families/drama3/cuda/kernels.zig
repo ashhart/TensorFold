@@ -18,6 +18,7 @@ const names = .{
     "d3_tower_mix",      "d3_sample_main",      "d3_sample_code",      "d3_argmax_main",    "d3_finish_frame",
     "d3_copy_i32",       "d3_act_quant",        "d3_bf16_f32",         "d3_next_input",     "d3_attn_partial",
     "d3_attn_merge",     "d3_sample_main_fast", "d3_sample_code_fast", "d3_router_compact", "d3_cfg_mix",
+    "d3_gemv_fp8",       "d3_dequant_fp8_bf16",
 };
 
 pub const F = enum(u8) {
@@ -51,6 +52,8 @@ pub const F = enum(u8) {
     sample_code_fast,
     router_compact,
     cfg_mix,
+    gemv_fp8,
+    dequant_fp8_bf16,
 };
 
 /// drama3_fp8.cu's instances: [decode, prompt][gate-up with the SwiGLU epilogue, down to fp32].
@@ -87,6 +90,7 @@ pub const Kernels = struct {
         inline for (names, 0..) |name, j| k.fns[j] = try k.mod.function(name);
         try k.fns[@backingInt(F.sample_main)].allowDynamicShared(8192 * 8);
         try k.fns[@backingInt(F.gemv)].allowDynamicShared(6144 * 2);
+        try k.fns[@backingInt(F.gemv_fp8)].allowDynamicShared(6144 * 2);
         k.experts_mod = try cuda.Module.load(d, cuda.kernels.experts);
         errdefer k.experts_mod.unload();
         k.plan = try cuda.grouped.Router.resolve(k.experts_mod);
@@ -146,6 +150,36 @@ pub const Kernels = struct {
     pub fn linear(k: *const Kernels, s: cuda.Stream, w: u64, x: u64, xs: usize, kdim: usize, n: usize, y: u64, ys: usize, t: usize) !void {
         if (t == 1 and xs >= kdim) return k.gemv(s, w, x, kdim, n, y, 0);
         try k.blas.gemm(s, .t, .n, n, t, kdim, 1.0, w, kdim, 0, x, xs, 0, 0.0, y, ys, 0, 1, .bf16, .bf16);
+    }
+
+    pub fn gemvFp8(k: *const Kernels, s: cuda.Stream, w: u64, scale: u64, x: u64, kdim: usize, n: usize, y: u64, yf: u64) !void {
+        var a: cuda.Args = .{};
+        a.add(w);
+        a.add(scale);
+        a.add(x);
+        a.add(i(kdim));
+        a.add(i(n));
+        a.add(y);
+        a.add(yf);
+        try cuda.launch.launch(k.f(.gemv_fp8), .{ .grid = .{ .x = @intCast((n + 7) / 8) }, .block = .{ .x = 256 }, .shared = @intCast(kdim * 2), .pdl = k.pdl }, s, &a);
+    }
+
+    pub fn dequantFp8Bf16(k: *const Kernels, s: cuda.Stream, w: u64, scale: u64, out: u64, kdim: usize, n: usize) !void {
+        var a: cuda.Args = .{};
+        a.add(w);
+        a.add(scale);
+        a.add(out);
+        a.add(i(kdim));
+        a.add(i(n));
+        const total = n * (kdim / 16);
+        try k.go(.dequant_fp8_bf16, s, (total + 255) / 256, 1, 256, 0, &a);
+    }
+
+    pub fn linearMaybeFp8(k: *const Kernels, s: cuda.Stream, w: u64, scale: u64, dequant_scratch: u64, x: u64, xs: usize, kdim: usize, n: usize, y: u64, ys: usize, t: usize) !void {
+        if (scale == 0) return k.linear(s, w, x, xs, kdim, n, y, ys, t);
+        if (t == 1 and xs >= kdim) return k.gemvFp8(s, w, scale, x, kdim, n, y, 0);
+        try k.dequantFp8Bf16(s, w, scale, dequant_scratch, kdim, n);
+        try k.blas.gemm(s, .t, .n, n, t, kdim, 1.0, dequant_scratch, kdim, 0, x, xs, 0, 0.0, y, ys, 0, 1, .bf16, .bf16);
     }
 
     /// Column-major C = alpha op(A) op(B), batched, fp32 compute (the prompt attention's score and value GEMMs).

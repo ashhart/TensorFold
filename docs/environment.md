@@ -819,3 +819,7 @@ Only an idle eligible host sheds a snapshot with complete matching backing and n
 reservation or confidential/keep-other guard. It drops that snapshot before returning its credits. Exit releases locks.
 The budget covers accounted prompt snapshots only, excluding weights, live KV, scratch, staging, disk and total RSS.
 Vision, drafter and assistant restrictions of the text restart adapter remain. This adds no permission to admit media.
+
+## Drama 3 CUDA dense FP8 opt-in
+
+- `TF_DRAMA_DENSE_FP8`: Opt-in per-128-group E4M3 FP8 quantization for Drama 3 CUDA dense projections (`0`/`off`/`false` default preserves bit-exact BF16 linears; `tower` quantizes audio-tower projections; `all`/`1` quantizes both dense backbone and audio-tower projections).

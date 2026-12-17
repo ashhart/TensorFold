@@ -92,7 +92,8 @@ const Binding = struct {
     }
 
     pub fn linear(b: Binding, ln: Lane, w: u64, in: u64, k_dim: usize, in_str: usize, n: usize, out: u64, out_str: usize, t: usize) !void {
-        try b.e.k.linear(ln.s, w, in, k_dim, in_str, n, out, out_str, t);
+        const scale = b.e.w.scaleOf(w);
+        try b.e.k.linearMaybeFp8(ln.s, w, scale, b.e.dequant_scratch, in, k_dim, in_str, n, out, out_str, t);
     }
 
     pub fn headLinear(b: Binding, ln: Lane, w: u64, in: u64, k_dim: usize, n: usize, out: u64) !void {

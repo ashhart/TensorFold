@@ -15,6 +15,11 @@ pub const Gdn = weight_names.Gdn;
 pub const Attn = weight_names.Attn;
 pub const TowerLayer = weight_names.TowerLayer;
 
+pub const dense_fp8 = @import("dense_fp8.zig");
+pub const DenseFp8Mode = dense_fp8.DenseFp8Mode;
+pub const encodeE4m3 = dense_fp8.encodeE4m3;
+pub const denseFp8FromEnv = dense_fp8.denseFp8FromEnv;
+
 pub const Layer = struct {
     full: bool,
     in_norm: u64,
@@ -41,11 +46,19 @@ pub const Weights = struct {
     heads: [cfg.codebooks - 1]u64, // [4096, 2048]
     nvfp4_layers: usize, // layers whose routed experts are NVFP4 (the engine loads their kernels)
     compact_layers: usize, // layers whose router masks to held experts (a pruned checkpoint)
+    dense_fp8: DenseFp8Mode,
+    dense_fp8_projs: usize,
+    scale_map: std.AutoHashMapUnmanaged(u64, u64),
     bytes: usize,
+
+    pub fn scaleOf(w: *const Weights, ptr: u64) u64 {
+        return w.scale_map.get(ptr) orelse 0;
+    }
 
     pub fn deinit(w: *Weights) void {
         for (w.bufs.items) |*b| b.free();
         w.bufs.deinit(w.gpa);
+        w.scale_map.deinit(w.gpa);
     }
 };
 
@@ -55,6 +68,36 @@ const Loader = struct {
     sh: *const Shards,
     w: *Weights,
     stager: *staging.Stager,
+    threads: usize = 16,
+    quantize_fp8: bool = false,
+    scratch: dense_fp8.Scratch = .{},
+
+    fn deinitScratch(l: *Loader) void {
+        l.scratch.deinit(l.gpa);
+    }
+
+    fn ensureQuantScratch(l: *Loader, elems: usize) !void {
+        try l.scratch.ensureQuant(l.gpa, elems);
+    }
+
+    fn ensureBfScratch(l: *Loader, bytes: usize) !void {
+        try l.scratch.ensureBf(l.gpa, bytes);
+    }
+
+    fn uploadQuantized(l: *Loader, bf16_bytes: []const u8, n: usize, k: usize) !u64 {
+        const elems = n * k;
+        try l.ensureQuantScratch(elems);
+        const q = l.scratch.q[0..elems];
+        const s = l.scratch.s[0 .. elems / 128];
+        try dense_fp8.quantizeBf16RowsFp8(bf16_bytes, n, k, q, s, l.threads);
+        const qb = try l.alloc(q.len);
+        try qb.upload(0, q);
+        const sb = try l.alloc(s.len * @sizeOf(f32));
+        try sb.upload(0, std.mem.sliceAsBytes(s));
+        try l.w.scale_map.put(l.gpa, qb.ptr, sb.ptr);
+        l.w.dense_fp8_projs += 1;
+        return qb.ptr;
+    }
 
     fn alloc(l: *Loader, bytes: usize) !cuda.DeviceBuffer {
         var b = try cuda.DeviceBuffer.alloc(l.d, bytes);
@@ -71,18 +114,38 @@ const Loader = struct {
         }
     }
 
-    /// One bf16 tensor on the device as it is.
+    /// One bf16 tensor on the device (or group-128 FP8 when enabled for 2D linears).
     pub fn one(l: *Loader, name: []const u8, shape: []const usize) !u64 {
         const t = try l.sh.get(name);
         try expect(t, .bf16, shape, name);
+        if (l.quantize_fp8 and shape.len == 2 and shape[1] % 128 == 0 and !std.mem.endsWith(u8, name, "embedding.weight")) {
+            const ptr = try l.uploadQuantized(t.bytes, shape[0], shape[1]);
+            l.sh.release(name);
+            return ptr;
+        }
         const b = try l.alloc(t.bytes.len);
         try l.stager.put(b.ptr, t.bytes);
         l.sh.release(name);
         return b.ptr;
     }
 
-    /// bf16 [rows_i, K] tensors stacked by rows into one [rows_total, K] matrix (pad rows zero).
+    /// bf16 [rows_i, K] tensors stacked by rows into one [rows_total, K] matrix (or group-128 FP8 when enabled).
     pub fn stack(l: *Loader, parts: []const []const u8, rows: []const usize, k: usize, total_rows: usize) !u64 {
+        if (l.quantize_fp8 and k % 128 == 0 and !std.mem.endsWith(u8, parts[0], "shared_expert.gate_proj.weight")) {
+            const total_bytes = total_rows * k * 2;
+            try l.ensureBfScratch(total_bytes);
+            const buf = l.scratch.bf[0..total_bytes];
+            @memset(buf, 0);
+            var at: usize = 0;
+            for (parts, rows) |name, r| {
+                const t = try l.sh.get(name);
+                try expect(t, .bf16, &.{ r, k }, name);
+                @memcpy(buf[at * k * 2 ..][0 .. r * k * 2], t.bytes);
+                l.sh.release(name);
+                at += r;
+            }
+            return l.uploadQuantized(buf, total_rows, k);
+        }
         const b = try l.alloc(total_rows * k * 2);
         try l.stager.zero(b.ptr, b.len);
         var at: usize = 0;
@@ -309,11 +372,16 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
     w.gpa = gpa;
     w.bufs = .empty;
     w.bytes = 0;
+    const dense_mode = try denseFp8FromEnv();
     w.nvfp4_layers = 0;
     w.compact_layers = 0;
+    w.dense_fp8 = dense_mode;
+    w.dense_fp8_projs = 0;
+    w.scale_map = .empty;
     errdefer w.deinit();
     errdefer stream.synchronize() catch {};
-    var l: Loader = .{ .gpa = gpa, .d = d, .sh = &sh, .w = w, .stager = &stager };
+    var l: Loader = .{ .gpa = gpa, .d = d, .sh = &sh, .w = w, .stager = &stager, .threads = opt.threads };
+    defer l.deinitScratch();
     const H = cfg.hidden;
 
     const t0 = try weight_names.top(&l);
@@ -362,7 +430,9 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
     for (0..cfg.layers) |li| {
         const L = &w.layers[li];
         L.full = c.full_attention[li];
+        l.quantize_fp8 = (dense_mode == .all);
         weight_names.setDense(L, try weight_names.dense(&l, li, L.full));
+        l.quantize_fp8 = false;
         L.slots = 0;
         if (try nvfp4Layer(&sh, li, &held)) {
             try l.nvfp4Experts(li, &held, opt.threads);
@@ -393,11 +463,13 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
     }
 
     // the tower: 4 shared layers, then 9 residual ones; 9 codebook heads
+    l.quantize_fp8 = (dense_mode != .off);
     for (0..cfg.tower_layers) |ti| w.tower[ti] = try weight_names.tower(&l, ti);
+    l.quantize_fp8 = false;
     for (0..cfg.codebooks - 1) |hi| w.heads[hi] = try weight_names.head(&l, hi);
     try stager.finish();
     if (opt.log) {
-        std.log.info("drama3: weights on the device: {d:.2} GB", .{@as(f64, @floatFromInt(w.bytes)) / 1e9});
+        std.log.info("drama3: weights on the device: {d:.2} GB (dense_fp8={s}, projs={d})", .{ @as(f64, @floatFromInt(w.bytes)) / 1e9, @tagName(dense_mode), w.dense_fp8_projs });
         std.log.info("drama3: routed experts held {d} of {d}; routed experts NVFP4 in {d} of {d} layers; compact routers in {d} of {d} layers", .{ held.total(), cfg.layers * cfg.experts, w.nvfp4_layers, cfg.layers, w.compact_layers, cfg.layers });
     }
     return w;
@@ -468,4 +540,8 @@ test "drama experts: block-FP8 experts pack through the shared reader, f32 scale
     try std.testing.expectEqualStrings(pre ++ "down_proj.weight: f8_e4m3 { 2048, 512 }, expected f8_e4m3 { 512, 2048 }", why.text());
     try std.testing.expectError(error.BadExpertScale, scalesInto(&sh, pre ++ "down_proj", n, k, down_scale[0..sb], &why));
     try std.testing.expectEqualStrings(pre ++ "down_proj.weight_scale_inv: f32 { 16, 4 }, expected f32 { 4, 16 }", why.text());
+}
+
+test {
+    _ = dense_fp8;
 }
