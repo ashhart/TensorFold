@@ -327,7 +327,7 @@ inline void tf_exl3_to_moe_kloop(const device TfExl3Expert& d, constant TfExl3To
                                  uint bn, uint n_half, uint k_half, uint x_base, uint lane,
                                  tensor<device half, dextents<int32_t, 2>, tensor_inline> tA,
                                  tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB,
-                                 Op& op, CT& cT) {
+                                 thread Op& op, thread CT& cT) {
   const uint tile_n = bn * 8u + n_half * 4u + (lane >> 3);
   const device uchar* tb = d.trellis + ulong(k_half * 4u) * d.tile_k_stride + ulong(tile_n) * d.tile_n_stride;
   int k_off = int(k_half * 64u);
