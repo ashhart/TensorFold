@@ -2,6 +2,8 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_PROMPT_MESSAGE_STARTS_HEAD", .scope = .common, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 0; earliest eligible starts within the family's message-start cap)" },
+    .{ .name = "TF_FLASHNEXT_MESSAGE_STARTS", .scope = .flashnext, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 4; Flash Next CUDA message-start cap, 0 disables)" },
     .{ .name = "TF_CUDA_PEER_FORCE_HOST", .scope = .cuda, .kind = .flag, .blank_default = false, .trim = "", .forms = "0 or 1 (default 0; 1 disables NCCL P2P and CUDA IPC inboxes; integrity verification remains mandatory)" },
     .{ .name = "TF_CUDA_PEER_TIMEOUT_MS", .scope = .cuda, .kind = .u64, .blank_default = false, .trim = "", .min = 1000, .max = 300000, .forms = "whole milliseconds from 1000 to 300000 (default 120000; peer integrity admission deadline)" },
     .{ .name = "TF_CUDA_PEER_RING", .scope = .cuda, .kind = .flag, .blank_default = false, .trim = "", .forms = "0 or 1 (default 0; 1 admits a switchless ring of one-GPU nodes, where NCCL point-to-point reaches no rank past a neighbour, on the collective echoes alone; integrity verification remains mandatory)" },
@@ -149,3 +151,22 @@ pub const rules = [_]Rule{
     .{ .name = "TF_X_DECODE_FEEDBACK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a CUDA family decodes through the token feedback ring)" },
     .{ .name = "TF_METAL4_SPIN_US", .scope = .metal, .kind = .u32, .min = 1, .max = 50_000, .zero_ok = true, .blank_default = false, .forms = "0 (default, off) or a Metal 4 event spin-wait ceiling in microseconds from 1 to 50000" },
 } ++ @import("environment_metal_idle_hold_rules.zig").rules;
+
+pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
+    return Cases(Case).all;
+}
+
+fn Cases(comptime Case: type) type {
+    return struct {
+        const all = [_]Case{
+            .{ .name = "TF_PROMPT_MESSAGE_STARTS_HEAD", .raw = "0", .n = 0 },
+            .{ .name = "TF_PROMPT_MESSAGE_STARTS_HEAD", .raw = "255", .n = 255 },
+            .{ .name = "TF_FLASHNEXT_MESSAGE_STARTS", .raw = "0", .n = 0 },
+            .{ .name = "TF_FLASHNEXT_MESSAGE_STARTS", .raw = "255", .n = 255 },
+        };
+    };
+}
+
+test {
+    _ = @import("environment_message_starts_test.zig");
+}
