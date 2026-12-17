@@ -11,6 +11,10 @@ pub fn Int8Prefill(comptime M: type) type {
     return struct {
         hc: ?HcI8 = null,
         exl3: ?Exl3I8 = null,
+        pub fn wantsMoe(s: *const @This()) bool {
+            if (comptime Exl3I8 == void) return false;
+            return if (s.exl3) |*k| k.moe_enabled else false;
+        }
         pub fn deinit(s: *@This()) void {
             if (comptime HcI8 != void) if (s.hc) |*k| k.deinit();
             if (comptime Exl3I8 != void) if (s.exl3) |*k| k.deinit();
@@ -18,12 +22,40 @@ pub fn Int8Prefill(comptime M: type) type {
     };
 }
 
+pub const Int8Flags = struct {
+    hc: bool = false,
+    hc_cache: bool = true,
+    dense: bool = false,
+    moe: bool = false,
+    pub fn any(f: Int8Flags) bool {
+        return f.hc or f.dense or f.moe;
+    }
+};
+
+pub fn readInt8Flags(env: anytype) !Int8Flags {
+    return .{
+        .hc = try env.read(bool, "TF_QWEN4_HC_INT8", false),
+        .hc_cache = try env.read(bool, "TF_QWEN4_HC_CACHE", true),
+        .dense = try env.read(bool, "TF_QWEN4_INT8_DENSE", false),
+        .moe = try env.read(bool, "TF_QWEN4_INT8_MOE", false),
+    };
+}
+
+/// Feature-specific gate for opt-in NAX INT8 prefill: requires tensor units and Metal 4, not metal4_kernels.
+fn int8Capable(g: anytype) bool {
+    const M = @TypeOf(g.*).Metal;
+    if (comptime !@hasDecl(M, "Device") or !@hasDecl(M.Device, "tensorUnits")) return false;
+    if (!g.backend.device.tensorUnits()) return false;
+    if (comptime @hasDecl(M.Device, "hasMetal4")) return g.backend.device.hasMetal4();
+    return true;
+}
+
 pub fn enableInt8Prefill(g: anytype, a: std.mem.Allocator, hc: bool, hc_cache: bool, dense: bool, moe: bool) void {
     const M = @TypeOf(g.*).Metal;
     if (comptime !@hasDecl(M, "Pipeline")) return;
-    const m4 = enabled(g);
-    if (hc and g.int8_prefill.hc == null) g.int8_prefill.hc = HcI8Mod.Kernels(M).load(a, g.backend.device, m4, hc_cache);
-    if ((dense or moe) and g.int8_prefill.exl3 == null) g.int8_prefill.exl3 = Exl3I8Mod.Kernels(M).load(a, g.backend.device, m4, dense, moe);
+    const ready = int8Capable(g);
+    if (hc and g.int8_prefill.hc == null) g.int8_prefill.hc = HcI8Mod.Kernels(M).load(a, g.backend.device, ready, hc_cache);
+    if ((dense or moe) and g.int8_prefill.exl3 == null) g.int8_prefill.exl3 = Exl3I8Mod.Kernels(M).load(a, g.backend.device, ready, dense, moe);
 }
 
 pub fn projectExl3(g: anytype, w: anytype, x: anytype, y: anytype) !void {
@@ -85,7 +117,6 @@ pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !b
 }
 
 pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytype, mixed: anytype, inject_out: anytype, eps: f32) !bool {
-    if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
     if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| {
         const down_ok = hc.down.exl3_halves == 0 and (hc.down.params.format == .bf16 or hc.down.params.format == .f16);
@@ -115,6 +146,7 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
             )) return true;
         }
     };
+    if (!enabled(g)) return false;
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     if (!hc.norm.prepared or h.rows == 0 or h.rows > G.projection_rows) return false;
@@ -153,11 +185,11 @@ pub fn embedBroadcast(g: anytype, src: anytype, dst: anytype, hidden: usize, str
 }
 
 pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anytype, next_norm: anytype, eps: f32) !bool {
-    if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
     if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| {
         if (next_norm.prepared and hc_i8.encodeWritebackPre(try g.encoder(), h.rows, g.c.hidden, g.c.streams, @intFromBool(g.rounding == .hf), eps, h.buffer, h.offset, branch.buffer, branch.offset, injection.buffer, injection.offset)) return true;
     };
+    if (!enabled(g)) return false;
     const fast = if (g.bf16) |*f| f else return false;
     const pn = g.pre_normed orelse return false;
     if (!next_norm.prepared or h.rows == 0 or h.rows > g.pre_normed_rows) return false;
@@ -182,7 +214,6 @@ pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anyty
 }
 
 pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixed: anytype, inject_out: anytype) !bool {
-    if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
     if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| if (hc_i8.pre_h != null) {
         const down_ok = hc.down.exl3_halves == 0 and (hc.down.params.format == .bf16 or hc.down.params.format == .f16);
@@ -214,6 +245,7 @@ pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixe
         hc_i8.pre_h = null;
         return false;
     };
+    if (!enabled(g)) return false;
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     const pn = g.pre_normed orelse return false;

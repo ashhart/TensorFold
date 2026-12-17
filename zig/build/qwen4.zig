@@ -290,6 +290,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     for (bodies.import_table.keys(), bodies.import_table.values()) |name, dependency| startup_root.addImport(name, dependency);
     const startup = b.step("test-qwen4-dflash2-metal-startup-host", "Metal draft platform declaration and option guards without a GPU");
     startup.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = startup_root, .filters = &.{"Qwen4 DFlash2 Metal startup"} })).step);
+    const int8_prefill = b.step("test-qwen4-int8-prefill-host", "Opt-in NAX INT8 prefill default-off, startup wiring, and production gate");
+    int8_prefill.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 INT8 prefill"} })).step);
+    int8_prefill.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = startup_root, .filters = &.{"Qwen4 Metal INT8 prefill startup"} })).step);
     const body_step = b.step("test-qwen4-projection-bodies", "Emit real Metal/CUDA launch bodies without shaders or execution");
     const object = b.addObject(.{ .name = "qwen4-projection-bodies", .root_module = bodies });
     _ = object.getEmittedBin();
