@@ -1,15 +1,12 @@
 #pragma once
 #include "common.cuh"
 
-// Fused flash-style prefill attention for the Clef-2 fast tier.
-// One block = one query tile of P positions x 8 heads of one KV group (BM = 8*P rows), so
-// all rows of the tile share the same K/V rows. Online softmax (exp2, scale*log2e folded),
-// probabilities rounded to BF16 for the P.V product, FP32 denominator, sigmoid output gate.
+// Fast-tier flash prefill: a block is a tile of P positions x 8 heads of one KV group (BM = 8 * P rows, one K/V).
 namespace clef {
 namespace full_attn {
 namespace flash_impl {
 
-constexpr float kScaleLog2 = 0.0625f * 1.4426950408889634f;
+constexpr float kScaleLog2 = 0.0625f * 1.4426950408889634f;  // online exp2 softmax: scale * log2e folded
 constexpr int kMaxGroupWords = 64;  // 8192 keys / 4 per group / 32 bits
 
 __device__ __forceinline__ unsigned smem_addr(const void* p) {
@@ -39,14 +36,12 @@ __device__ __forceinline__ unsigned pack_bf16(float lo, float hi) {
     __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
     return *reinterpret_cast<unsigned*>(&v);
 }
-// Rows are 512 bytes (256 BF16) = 32 chunks of 16 bytes; XOR-swizzle the chunk by row%8 so
-// ldmatrix's eight rows land in eight different bank groups.
+// A 512-byte row (256 BF16) is 32 16-byte chunks, XOR-swizzled by row % 8 so ldmatrix's 8 rows hit 8 bank groups.
 __device__ __forceinline__ unsigned swz(int row, int chunk) {
     return row * 512 + ((chunk ^ (row & 7)) << 4);
 }
 
-// Template: NW warps (16 query rows each, BM = 16*NW rows = 2*NW positions), BN keys per step.
-// RD: accumulate the denominator from the BF16-rounded probabilities instead of the FP32 ones.
+// NW warps of 16 query rows (2 * NW positions), BN keys a step; BF16 P.V, FP32 denominator (RD: of the BF16 P), gate.
 template<int NW, int BN, bool RD>
 static __global__ void __launch_bounds__(NW * 32, 1)
 flash_kernel(const B* __restrict__ q, const B* __restrict__ k, const B* __restrict__ v,
@@ -76,8 +71,7 @@ flash_kernel(const B* __restrict__ q, const B* __restrict__ k, const B* __restri
         }
     }
     if (qsa) {
-        // One bit per 4-key group: some position of the tile sees some key of the group.
-        // Each warp ballots one (position, 32-group word) item at a time; words are OR-ed in smem.
+        // A bit per 4-key group some tile position sees; warps ballot (position, 32-group word) items, OR-ed in smem.
         const int ngw = ((kmax + 3) / 4 + 31) / 32;
         for (int i = tid; i < ngw; i += T) bits[i] = 0;
         __syncthreads();
@@ -122,9 +116,7 @@ flash_kernel(const B* __restrict__ q, const B* __restrict__ k, const B* __restri
     const int kr = ((lane >> 4) << 3) + (lane & 7), kc = (lane >> 3) & 1;
     const int vr = (((lane >> 3) & 1) << 3) + (lane & 7), vc = lane >> 4;
 
-    // Per-tile selection bits in smem (sel): bit (pp*G + gg) = position pos0+pp sees group tt*G+gg
-    // by the QSA rule (causality is applied per key). Written after the second barrier of a step
-    // for the next tile, read in the next step's softmax (between its two barriers).
+    // sel bit pp*G+gg: pos0+pp sees group tt*G+gg by QSA (causality per key); set past a step's 2nd barrier, read next.
     unsigned* sel = bits + kMaxGroupWords;
     static_assert(P * G / 32 <= NW, "one selection word per warp");
     // Split in two so the global byte load overlaps the P.V product: sel_load before, sel_store after.

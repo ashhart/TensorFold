@@ -5,15 +5,12 @@
 #include <cub/block/block_scan.cuh>
 #include <type_traits>
 
-// Fast tier: routed experts in MXFP8 on SM121's block-scaled tensor cores. Weights and activations are E4M3 with
-// one power-of-two (UE8M0) scale per 32 consecutive inputs of a row; the products accumulate in FP32.
-// Routing, row placement and the tile list stay on the device, so a layer never waits for the host.
+// Fast tier: routed experts in MXFP8 (E4M3, a UE8M0 scale per 32 inputs, FP32 sums); routing stays on the device.
 namespace clef {
 namespace mx8 {
 constexpr int BN = 128, BK = 64, ROUTED_BM = 256;
 
-// Each expert's weights are stored tile by tile so that one pipeline stage streams one contiguous 8 KiB block:
-// values [N/128][K/64][128][64] E4M3, scales [N/128][K/128][128][4] UE8M0 (a 32-bit word covers 128 inputs).
+// Weights by tile, a stage one 8 KiB run: E4M3 [N/128][K/64][128][64], UE8M0 [N/128][K/128][128][4] (word: 128 inputs).
 struct Matrix {
     uint8_t* values = nullptr;
     uint8_t* scales = nullptr;
@@ -24,9 +21,7 @@ __host__ __device__ inline size_t tile_value(int row, int k, int K) {
 __host__ __device__ inline size_t tile_scale(int row, int k, int K) {
     return ((size_t(row / 128) * (K / 128) + k / 128) * 128 + row % 128) * 4 + (k % 128) / 32;
 }
-// MXFP4 weights (E2M1, same scales) pack two values a byte: [N/128][K/64][128][32], each 16-byte run of a row
-// holding 32 inputs as four words, word t = inputs 4t..4t+3 then 16+4t..16+4t+3, one 4-bit code a nibble, so
-// that lane t of a quad reads exactly its two fragment registers' values with one 32-bit load.
+// MXFP4: E2M1 nibbles [N/128][K/64][128][32]; a 16-byte run's word t = inputs 4t.. and 16+4t.., one load a quad lane.
 __host__ __device__ inline size_t tile_value4(int row, int k, int K, int& shift) {
     const int kk = k % 32, word = kk % 16 / 4, nib = kk % 4 + (kk >= 16 ? 4 : 0);
     shift = 4 * (nib % 2);
@@ -46,8 +41,7 @@ __device__ __forceinline__ int scale_exponent(float amax) {
     return min(254, max(1, e + 127));
 }
 
-// One warp per (row, 32-wide block). `interleave` takes source rows j and j + rows/2 to rows 2j and 2j + 1;
-// `tiled` writes the weight tile layout, otherwise rows stay row-major with K/32 scales each.
+// A warp per (row, 32-block); `interleave`: rows j, j + rows/2 to 2j, 2j + 1; `tiled`: weight tiles, else row-major.
 __global__ void quantize(const B* src, uint8_t* values, uint8_t* scales, int rows, int k, bool interleave, bool tiled) {
     const long item = (long(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
     const int lane = threadIdx.x % 32, blocks = k / 32;
@@ -69,14 +63,13 @@ __global__ void quantize(const B* src, uint8_t* values, uint8_t* scales, int row
     if (lane == 0) scales[tiled ? tile_scale(row, col, k) : size_t(row) * blocks + blk] = uint8_t(e);
 }
 
-// As quantize, to E2M1 for the weight tiles: of the two power-of-two scales around amax / 6, the one with the
-// smaller squared error over the block (the larger one never clips; the smaller one may, to the E2M1 maximum 6).
 // E2M1 code to value: 0, 0.5, 1, 1.5, 2, 3, 4, 6 and their negatives.
 __device__ __forceinline__ float e2m1_value(unsigned code) {
     const unsigned e = (code >> 1) & 3, m = code & 1;
     const float mag = e ? ldexpf(1.0f + 0.5f * float(m), int(e) - 1) : 0.5f * float(m);
     return code & 8 ? -mag : mag;
 }
+// As quantize, to E2M1: of the 2^k scales around amax / 6, the one with less squared error (the smaller may clip to 6).
 __global__ void quantize4(const B* src, uint8_t* values, uint8_t* scales, int rows, int k, bool interleave) {
     const long item = (long(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
     const int lane = threadIdx.x % 32, blocks = k / 32;
@@ -135,8 +128,7 @@ __global__ void plan(const int* counts, int* offsets, int4* tiles, int* ntiles, 
     }
 }
 
-// Each (row, slot) pair takes the next free row of its expert and records its source token. The order within an
-// expert varies from run to run, but no row's arithmetic depends on where it sits, so results do not.
+// A (row, slot) pair takes its expert's next free row and notes its token; order varies, no row's arithmetic does.
 __global__ void positions(const int* ids, const int* offsets, int* fill, int* position, int* token, int pairs) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= pairs) return;
@@ -162,8 +154,7 @@ __device__ __forceinline__ void ldsm4(const void* p, uint32_t& r0, uint32_t& r1,
     asm("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
         : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(a) : "memory");
 }
-// Row r's scale comes from lane 4r (row r + 8 from lane 4r + 1), column c's from lane 4c; BYTE picks the byte of
-// each lane's 32-bit scale word.
+// Row r's scale is lane 4r's (row r + 8: lane 4r + 1), column c's lane 4c's; BYTE picks a byte of the 32-bit word.
 template<int BYTE, bool W4 = false>
 __device__ __forceinline__ void mma(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1, uint32_t sa, uint32_t sb) {
     if constexpr (W4)
@@ -180,8 +171,7 @@ __device__ __forceinline__ void mma(float (&d)[4], const uint32_t (&a)[4], uint3
 
 __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 
-// Tile shapes: BM rows (one warp per 64 x 64 output block, two across), BN = 128 columns, BK = 64 inputs a stage.
-// A stage holds the A rows, the B rows, and each row's 32-bit scale word (which covers 128 inputs).
+// BM rows (a warp per 64 x 64 block, two across) x BN = 128 columns, BK = 64 inputs a stage of A, B and scale words.
 template<int BM, bool W4 = false> struct Shape {
     static constexpr int WM = BM / 64, WN = BN / 64, THREADS = WM * WN * 32, STAGES = BM == 256 ? 3 : 4;
     // Scale words live in a two-slot ring beside the stages: one slot per 128 inputs, filled by its first stage.
@@ -189,8 +179,7 @@ template<int BM, bool W4 = false> struct Shape {
     static constexpr int STAGE = BM * ROWB + BN * ROWW, SCALES = (BM + BN) * 4, SMEM = STAGES * STAGE + 2 * SCALES;
 };
 
-// One BM x 128 output tile of one expert. With `gated`, weight rows alternate gate and up, and the tile's
-// 64 SwiGLU outputs a row are written back as MXFP8 for the down projection; otherwise rows are stored in BF16.
+// One BM x 128 tile of an expert; `gated`: gate/up rows alternate, 64 SwiGLU outputs a row go out as MXFP8, else BF16.
 template<bool gated, int BM, bool W4 = false>
 __global__ void __launch_bounds__(Shape<BM, W4>::THREADS) gemm(const uint8_t* __restrict__ A, const uint8_t* __restrict__ AS,
         const int* __restrict__ token, const Matrix W, const int4* __restrict__ tiles, const int* __restrict__ ntiles,
@@ -412,8 +401,7 @@ inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* 
     auto* ntiles = c.alloc<int>(1);
     auto* tiles = c.alloc<int4>(max_tiles);
     CUDA_TRY(cudaMemsetAsync(counts, 0, 512 * sizeof(int)));
-    // A row the router rejects keeps id -1 and position 0, so nothing reads or writes out of bounds before the
-    // forward pass reports the error.
+    // A row the router rejects keeps id -1 and position 0: nothing goes out of bounds before the error is reported.
     CUDA_TRY(cudaMemsetAsync(ids, 0xff, pairs * sizeof(int)));
     CUDA_TRY(cudaMemsetAsync(position, 0, pairs * sizeof(int)));
     c.linear(x, w("mlp.gate.weight"), logits, n, 256, 2048);
