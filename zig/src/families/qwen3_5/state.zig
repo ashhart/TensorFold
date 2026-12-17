@@ -105,7 +105,7 @@ pub const Cache = struct {
         self.memory.deinit();
     }
 
-    /// The pass's last row of each delta layer into this stream's state, copied on the GPU after the pass's kernels.
+    /// The pass's last row of each delta layer into this stream's state, copied on the GPU after the kernels.
     pub fn publish(self: *const Cache, scratch: *const Scratch, bl: mtl.BlitEncoder, base: usize, rows: usize, record: bool) void {
         for (&self.blocks, scratch.snapshots) |*b, snapshot| {
             if (b.* == .delta) {

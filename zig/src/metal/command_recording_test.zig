@@ -21,6 +21,7 @@ const Entry = struct {
 var trace: [32]Entry = undefined;
 var count: usize = 0;
 var expect_metal4 = false;
+var last_wait_stages: usize = 0;
 
 fn record(entry: Entry) void {
     trace[count] = entry;
@@ -66,7 +67,8 @@ fn update4(_: Id, _: objc.Sel, fence: Id, stages: usize) callconv(.c) void {
     record(.{ .action = .update, .value = @intFromPtr(fence) });
 }
 fn wait4(_: Id, _: objc.Sel, fence: Id, stages: usize) callconv(.c) void {
-    std.debug.assert(expect_metal4 and stages == metal4.stage_dispatch);
+    std.debug.assert(expect_metal4 and (stages == metal4.stage_dispatch or stages == metal4.stage_blit));
+    last_wait_stages = stages;
     record(.{ .action = .wait, .value = @intFromPtr(fence) });
 }
 
@@ -107,7 +109,7 @@ fn encode(encoder: anytype, id: Id, serial: bool) void {
     if (!serial) encoder.barrier();
 }
 
-pub fn check(comptime Encoder: type) !void {
+pub fn check(comptime Compute: type, comptime Blit: type) !void {
     const id = objc.msg(Id, try fakeClass(), "new", .{});
     defer objc.release(id);
     var state: metal4.State = .{ .device = id, .queue = id, .event = id, .set = id, .table = undefined };
@@ -119,13 +121,15 @@ pub fn check(comptime Encoder: type) !void {
         slot.serial = serial;
         count = 0;
         expect_metal4 = false;
-        encode(Encoder{ .id = id }, id, serial);
+        encode(Compute{ .id = id }, id, serial);
         var expected: [32]Entry = undefined;
         const n = count;
         @memcpy(expected[0..n], trace[0..n]);
         count = 0;
+        last_wait_stages = 0;
         expect_metal4 = true;
-        encode(Encoder{ .id = id, .m4 = &slot }, id, serial);
+        encode(Compute{ .id = id, .m4 = &slot }, id, serial);
+        try std.testing.expectEqual(metal4.stage_dispatch, last_wait_stages);
         var comparable: usize = 0;
         for (trace[0..count]) |entry| {
             if (serial and entry.action == .barrier) continue;
@@ -135,4 +139,16 @@ pub fn check(comptime Encoder: type) !void {
         try std.testing.expectEqual(@as(usize, if (serial) 2 else 0), count - comparable);
         try std.testing.expectEqualSlices(Entry, expected[0..n], trace[0..comparable]);
     }
+    count = 0;
+    expect_metal4 = false;
+    (Blit{ .id = id }).waitForFence(id);
+    try std.testing.expectEqual(@as(usize, 1), count);
+    try std.testing.expectEqual(Entry{ .action = .wait, .value = @intFromPtr(id) }, trace[0]);
+    count = 0;
+    last_wait_stages = 0;
+    expect_metal4 = true;
+    (Blit{ .id = id, .m4 = &slot }).waitForFence(id);
+    try std.testing.expectEqual(@as(usize, 1), count);
+    try std.testing.expectEqual(Entry{ .action = .wait, .value = @intFromPtr(id) }, trace[0]);
+    try std.testing.expectEqual(metal4.stage_blit, last_wait_stages);
 }
