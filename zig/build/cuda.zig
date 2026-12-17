@@ -587,14 +587,5 @@ pub const release_sms = "80,86,110,120,121";
 
 /// Validate the complete named input set, including images unused by today's server, and each file's release profiles.
 pub fn checkDistFatbins(b: *std.Build, dir: []const u8, privacy_tool: *std.Build.Step.Compile) *std.Build.Step {
-    const tool = b.addExecutable(.{ .name = "check-fatbins", .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/check_fatbins.zig"), .target = b.graph.host }) });
-    const check = b.addRunArtifact(tool);
-    check.addArgs(&.{ "--profiles", release_sms });
-    for (kernels) |k| if (catalog.requiredProfiles(b.allocator, k, release_sms) catch @panic("OOM")) |want| {
-        check.addArg(want);
-        check.addFileArg(b.graph.cwdRelativePath(b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{k.name}) })));
-    };
-    const privacy = @import("cuda_release_paths.zig").directory(b, privacy_tool, b.graph.cwdRelativePath(dir));
-    privacy.dependOn(&check.step);
-    return privacy;
+    return @import("cuda_fatbin.zig").checkDistFatbins(b, dir, privacy_tool, release_sms);
 }

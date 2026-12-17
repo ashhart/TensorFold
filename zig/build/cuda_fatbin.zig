@@ -64,3 +64,17 @@ pub fn fatbinGuarded(b: *std.Build, nvcc: []const u8, version: std.Build.LazyPat
     } else run.addFileArg(b.path(b.fmt("zig/kernels/cuda/{s}.cu", .{k.src orelse k.name})));
     return out;
 }
+
+/// Validate the named dist fatbin set, including unused images, and each file's release profiles.
+pub fn checkDistFatbins(b: *std.Build, dir: []const u8, privacy_tool: *std.Build.Step.Compile, release_sms: []const u8) *std.Build.Step {
+    const tool = b.addExecutable(.{ .name = "check-fatbins", .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/check_fatbins.zig"), .target = b.graph.host }) });
+    const check = b.addRunArtifact(tool);
+    check.addArgs(&.{ "--profiles", release_sms });
+    for (catalog.kernels) |k| if (catalog.requiredProfiles(b.allocator, k, release_sms) catch @panic("OOM")) |want| {
+        check.addArg(want);
+        check.addFileArg(b.graph.cwdRelativePath(b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{k.name}) })));
+    };
+    const privacy = @import("cuda_release_paths.zig").directory(b, privacy_tool, b.graph.cwdRelativePath(dir));
+    privacy.dependOn(&check.step);
+    return privacy;
+}
