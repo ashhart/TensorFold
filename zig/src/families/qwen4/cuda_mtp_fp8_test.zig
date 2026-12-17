@@ -230,6 +230,7 @@ fn checkpoint(dir: std.Io.Dir, count: usize) !Reader {
 }
 
 test "Qwen4 MTP split FP8 packs gate/up tiles and down blocks with expert-major F32 scales" {
+    if (comptime !@import("core").safetensors.File.Lazy.supported) return error.SkipZigTest;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     var r = try checkpoint(tmp.dir, moe.experts);
@@ -276,6 +277,7 @@ test "Qwen4 MTP split FP8 packs gate/up tiles and down blocks with expert-major 
 }
 
 test "Qwen4 MTP split FP8 rejects malformed and nonfinite scale bytes and frees partial uploads" {
+    if (comptime !@import("core").safetensors.File.Lazy.supported) return error.SkipZigTest;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     var r = try checkpoint(tmp.dir, 2);

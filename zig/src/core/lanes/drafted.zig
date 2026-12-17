@@ -74,31 +74,7 @@ pub const Drafted = struct {
         const tv = x.target.vtable;
         const steps = tv.prefill_step != null and tv.reports_fill and tv.features != null;
         const many = tv.prefill_many != null and !x.drafter.facts().one_stream;
-        x.table = .{
-            .prefill = prefill,
-            .prefill_step = if (steps) prefillStep else null,
-            .cancel_prefill = if (tv.cancel_prefill != null) cancelPrefill else null,
-            .prefill_many = if (many) prefillMany else null,
-            .many_rows = if (many) tv.many_rows else 0,
-            .many_streams = if (many) tv.many_streams else 0,
-            .first = first,
-            .first_masked = if (tv.first_masked != null) firstMasked else null,
-            .first_row = if (x.first_rows) firstRow else null,
-            .queue = queue,
-            .read = read,
-            .verify = verify,
-            .keep = keep,
-            .draft = draft,
-            .proposal_draft = if (planned) draft else null,
-            .clear_proposals = if (planned) clearProposals else null,
-            .held = held,
-            .probabilities = probabilities,
-            .tree = tree,
-            .prepare_features = if (tv.prepare_features != null) prepareFeatures else null,
-            .features = if (tv.features != null) features else null,
-            .reports_fill = steps,
-            .release = release,
-        };
+        x.table = .{ .prefill = prefill, .prefill_step = if (steps) prefillStep else null, .cancel_prefill = if (tv.cancel_prefill != null) cancelPrefill else null, .prefill_many = if (many) prefillMany else null, .many_rows = if (many) tv.many_rows else 0, .many_streams = if (many) tv.many_streams else 0, .first = first, .first_masked = if (tv.first_masked != null) firstMasked else null, .first_row = if (x.first_rows) firstRow else null, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .proposal_draft = if (planned) draft else null, .clear_proposals = if (planned) clearProposals else null, .held = held, .probabilities = probabilities, .tree = tree, .prepare_features = if (tv.prepare_features != null) prepareFeatures else null, .features = if (tv.features != null) features else null, .reports_fill = steps, .release = release };
         return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy or x.defer_prompt_rows != 0, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = &x.table };
     }
 
