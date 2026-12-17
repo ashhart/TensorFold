@@ -252,6 +252,7 @@ test {
     _ = metal_hc32_prefill;
     _ = metal_int8_prefill;
     _ = @import("metal_int8_prefill_default_test.zig");
+    _ = @import("metal_int8_prefill_gate_test.zig");
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");
