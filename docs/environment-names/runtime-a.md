@@ -328,8 +328,11 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_MTP_PLAIN_GUARD` | release, tool, test | other |
 | `TF_MTP_TREES` | release, tool, test | other |
 | `TF_NCCL_LIB` | release, tool, test | loads |
+| `TF_NEMOTRON_HEAD_FP8` | release, tool, test | other |
 | `TF_NEMOTRON_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_NEMOTRON_RANK` | release, tool, test | other |
+| `TF_NEMOTRON_SALM_DRAFT_COVERAGE` | release, tool, test | other |
+| `TF_NEMOTRON_SALM_MTP_4BIT` | release, tool, test | other |
 | `TF_NEMOTRON_TRACE` | tool, test | logs-content |
 | `TF_NEMOTRON_WIDE_ROUNDS` | release, tool, test | other |
 | `TF_NEMOTRON_WORLD` | release, tool, test | other |
