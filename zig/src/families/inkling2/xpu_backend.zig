@@ -97,6 +97,12 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return if (b.lane[i]) |*l| l else error.UnknownStream;
         }
 
+        /// Rows an entry writes, admitted before any state moves: real (unpadded) tokens ending within the context.
+        fn admit(b: *const Self, p0: usize, tokens: []const u32) !void {
+            if (p0 > b.p.context or tokens.len > b.p.context - p0) return error.PastContext;
+            for (tokens) |t| if (t >= b.p.unpadded) return error.TokenOutsideVocabulary;
+        }
+
         fn run(b: *Self, chains: []const fwd.Chain, head: fwd.Head) !void {
             try F.run(b.p.k, b.p.stream, b.p.loaded.*, b.p.state, b.p.x, b.p.ex, chains, head);
         }
@@ -160,6 +166,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const prompt = s.prompt();
             if (prompt.len == 0) return error.EmptyPrompt;
             if (prompt.len > b.p.context or s.max_new > b.p.context - prompt.len) return error.PastContext;
+            try b.admit(0, prompt);
             if (b.slotOf(s) == null) {
                 const slot = (try b.p.pool.acquire()) orelse return error.NoFreeSlot;
                 b.lane[slot] = .{};
@@ -175,12 +182,13 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return l;
         }
 
-        fn chunk(b: *Self, s: *lanes.Stream, l: *Lane) !bool {
+        fn chunk(b: *Self, s: *lanes.Stream, l: *Lane, max_rows: u32) !bool {
             const prompt = s.prompt();
             const at = l.fill.?;
             if (s.isCancelled()) return error.Cancelled;
             const rows = b.promptRows();
             var end: usize = @min(prompt.len, (at / rows + 1) * rows);
+            if (max_rows != 0) end = @min(end, @as(usize, at) + max_rows);
             for (s.reuse.marks) |mark| {
                 if (mark > at and mark < end) end = mark;
             }
@@ -215,15 +223,15 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const b = self(ptr);
             const l = try b.opening(s);
             errdefer release(ptr, s);
-            while (!try b.chunk(s, l)) {}
+            while (!try b.chunk(s, l, 0)) {}
         }
 
-        fn prefillStep(ptr: *anyopaque, s: *lanes.Stream, _: u32) anyerror!bool {
+        fn prefillStep(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) anyerror!bool {
             const b = self(ptr);
             const going = if (b.slotOf(s)) |i| b.lane[i].?.fill != null else false;
             const l = if (going) try b.laneOf(s) else try b.opening(s);
             errdefer release(ptr, s);
-            return b.chunk(s, l);
+            return b.chunk(s, l, max_rows);
         }
 
         fn first(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
@@ -247,6 +255,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 .handle => |h| try read(ptr, h),
             };
             if (position != l.len + 1) return error.PositionMismatch;
+            try b.admit(l.len, &.{token});
             const slot = b.slotOf(s).?;
             try b.run(&.{.{ .slot = slot, .p0 = l.len, .tokens = &.{token} }}, .{ .heads = 1 });
             l.len += 1;
@@ -269,6 +278,8 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 const l = try b.laneOf(w.stream);
                 const n = w.rows();
                 if (n == 0 or n > window_rows) return error.WindowTooWide;
+                try b.admit(l.len, &.{w.pending}); // l.len and the pool move only after the forward
+                try b.admit(l.len + 1, w.tokens);
                 l.base = l.len;
                 l.rows.clearRetainingCapacity();
                 try l.rows.append(b.gpa, w.pending);
@@ -351,6 +362,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
 
         fn scoreIds(b: *Self, ids: []const u32, wanted: []const u32, logits: []f64, mass: bool) !f64 {
             if (ids.len == 0 or ids.len > b.p.context) return error.PromptOutsideContext;
+            try b.admit(0, ids);
             if (wanted.len == 0 or wanted.len != logits.len) return error.UnexpectedTensor;
             for (wanted) |t| if (t >= b.p.unpadded) return error.LabelOutsideVocabulary;
             const slot = (try b.p.pool.acquire()) orelse return error.NoFreeSlot;
@@ -427,7 +439,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const s: *const lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
             const l = try b.laneOf(s);
             if ((l.fill orelse l.len) != at) return error.NotAtMark;
-            if (b.p.streams != 0 and b.keptStates() + b.p.streams >= b.p.pool.nslots) return error.Inkling2StateNoSlot;
+            if (b.p.streams != 0 and b.keptStates() + b.p.streams + 1 >= b.p.pool.nslots) return error.Inkling2StateNoSlot;
             const saved = try b.gpa.create(Saved);
             errdefer b.gpa.destroy(saved);
             saved.* = .{ .snap = try b.p.pool.save(b.slotOf(s).?, at) };
