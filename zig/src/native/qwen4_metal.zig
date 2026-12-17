@@ -40,8 +40,11 @@ const P = struct {
             } else |_| {}
             break :blk try device.queue();
         } else try device.queue();
+        const want_m4_kernels = try @import("sys").environment.read(bool, "TF_QWEN4_METAL4_KERNELS", false);
+        const m4_kernels = want_m4_kernels and queue.isMetal4() and device.tensorUnits();
+        if (m4_kernels) std.log.info("qwen4 metal: Metal 4 kernels enabled (TF_QWEN4_METAL4_KERNELS=1)", .{});
         p.commands = M.CommandSession.init(a, queue);
-        p.storage = .{ .device = device, .queue = queue, .commands = &p.commands };
+        p.storage = .{ .device = device, .queue = queue, .commands = &p.commands, .metal4_kernels = m4_kernels };
         return p;
     }
     /// TFQ-expert packs start at the CUDA window without --context; the trained window costs a 26 GB stream state.
