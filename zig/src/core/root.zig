@@ -292,3 +292,4 @@ pub const fsr_trace = @import("fsr/trace.zig");
 
 pub const cow_prefix = @import("cow_prefix/root.zig");
 pub const solospec = @import("solospec/root.zig");
+pub const swarm_router = @import("swarm_router/root.zig");
