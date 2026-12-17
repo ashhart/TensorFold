@@ -121,12 +121,22 @@ pub const Audio = struct {
     /// One clip's bf16 rows (`rows.hidden` each) from host memory, standing at prompt positions [at, at + n).
     pub fn set(a: *Audio, s: cuda.Stream, at: u32, bf16: []const u8) !void {
         const w = a.rows.hidden * 2;
-        if (bf16.len == 0 or bf16.len % w != 0) return error.AudioRows;
-        const n: u32 = @intCast(bf16.len / w);
-        if (n > a.rows.limit) return error.AudioRows;
+        if (w == 0 or bf16.len == 0 or bf16.len % w != 0) return error.AudioRows;
+        const count = bf16.len / w;
+        if (count > a.rows.limit) return error.AudioRows;
+        const n: u32 = @intCast(count);
+        _ = std.math.add(u32, at, n) catch return error.AudioSpans;
+        const next = try a.gpa.dupe(radio.Span, &.{.{ .at = at, .n = n, .row = 0, .image = 0 }});
+        errdefer a.gpa.free(next);
         try a.rows.d.check(a.rows.d.api.cuMemcpyHtoDAsync_v2(a.rows.buf.ptr, bf16.ptr, bf16.len, s.handle), "cuMemcpyHtoDAsync");
         a.end();
-        a.spans = try a.gpa.dupe(radio.Span, &.{.{ .at = at, .n = n, .row = 0, .image = 0 }});
+        a.spans = next;
+    }
+
+    /// Whether prompt position `pos` falls inside one of this pass's audio spans.
+    pub fn covers(a: *const Audio, pos: usize) bool {
+        for (a.spans) |sp| if (pos >= sp.at and pos - sp.at < sp.n) return true;
+        return false;
     }
 
     /// Prompt rows [lo, hi) embedded at `emb` take the audio rows they cross.
@@ -150,6 +160,11 @@ test "audio plan: clips in prompt order, rows back to back, a restored prefix's 
     try std.testing.expectEqual(radio.Span{ .at = 80, .n = 44, .row = 0, .image = 1 }, later[0]);
     const overlapping = [_]Clip{ .{ .samples = &one, .at = 43, .tokens = 24 }, .{ .samples = &two, .at = 50, .tokens = 44 } };
     try std.testing.expectError(error.AudioSpans, plan(a, &overlapping, 0));
+    var aud: Audio = .{ .gpa = a, .rows = undefined, .spans = all };
+    try std.testing.expect(!aud.covers(42));
+    try std.testing.expect(aud.covers(43));
+    try std.testing.expect(aud.covers(66));
+    try std.testing.expect(!aud.covers(67));
 }
 
 test "audio limit: an hour of audio's rows" {
@@ -165,4 +180,19 @@ test "audio begin: a pass refused after planning leaves no spans for the next on
     const clips = [_]Clip{.{ .samples = &one, .at = 43, .tokens = 24 }};
     try std.testing.expectError(error.AudioRows, a.begin(undefined, &clips, 0));
     try std.testing.expectEqual(@as(usize, 0), a.spans.len);
+}
+
+test "audio covers and set: near-u32 boundary spans are overflow-safe" {
+    var enc: nemo_audio.Encoder = undefined;
+    var spans = [_]radio.Span{.{ .at = std.math.maxInt(u32) - 2, .n = 4, .row = 0, .image = 0 }};
+    var a: Audio = .{ .gpa = std.testing.allocator, .rows = .{ .d = undefined, .buf = undefined, .hidden = 4, .limit = 8 }, .encoder = &enc, .spans = &spans };
+    try std.testing.expect(!a.covers(0));
+    try std.testing.expect(!a.covers(std.math.maxInt(u32) - 3));
+    try std.testing.expect(a.covers(std.math.maxInt(u32) - 2));
+    try std.testing.expect(a.covers(std.math.maxInt(u32)));
+    try std.testing.expect(a.covers(@as(usize, std.math.maxInt(u32)) + 1));
+    try std.testing.expect(!a.covers(@as(usize, std.math.maxInt(u32)) + 2));
+    a.spans = &.{};
+    const two_rows: [16]u8 = @splat(0);
+    try std.testing.expectError(error.AudioSpans, a.set(undefined, std.math.maxInt(u32) - 1, &two_rows));
 }
