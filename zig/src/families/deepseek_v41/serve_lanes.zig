@@ -166,7 +166,7 @@ pub const Served = struct {
         const trees = if (dspark_on) backend.trees orelse try tree.Settings.fromEnv() else tree.Settings{};
         s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = backend.shape, .slots = backend.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = try calib_env.depthSettingsFor(&calib_env.env, backend.shape.block), .spec = if (dspark_on) try spec.Settings.fromEnvOr2(backend.spec_default, backend.spec_nucleus_default) else .{}, .plain_streams_default = 3, .steps = backend.steps, .step_rows = backend.prefill_step });
         s.arena = std.heap.ArenaAllocator.init(gpa);
-        s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), 16, 15);
+        s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), backend.forward_rows, @min(15, backend.forward_rows - 1));
         s.x.policy.depth.forward_rows = backend.forward_rows;
         // drafts sized from cost tables, not the wall clock, so HTTP == CLI replay (TF_DSV41_DRAFT_TIMED=1: measured)
         s.cfg.timed = try @import("sys").environment.read(bool, "TF_DSV41_DRAFT_TIMED", false);
