@@ -33,7 +33,7 @@ test "dsv41 metal: a long decode's top-512, one slot and two, equals tf_topk512 
             x.segs = &segs;
             try r.s.writeSpans(&r.c, &spans);
         } else try r.s.writeRows(&r.c, p0, rows);
-        // the per-slot path packs a slot's score rows at its key count apart; the slot table at the scratch's width
+        // per-slot path packs a slot's score rows at its key count apart; slot table uses scratch width
         const width = if (slots == 1) x.keys(ratio) else r.s.keys;
         const s = r.streams();
         const pr = r.pres();

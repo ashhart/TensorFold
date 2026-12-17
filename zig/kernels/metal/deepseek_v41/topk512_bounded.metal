@@ -127,7 +127,7 @@ inline bool tf_sel_in(uint key, uint thr) {
 #endif
 }
 
-// The candidates' indices in index order, chunk by chunk; returns their count (past TF_CAP: the row ranks every key).
+// Candidate indices in index order, chunk by chunk; returns count (past TF_CAP: row ranks every key).
 inline uint tf_sel_gather(device const uint* s, device const uint* b, uint n, uint thr, threadgroup uint* ci,
                           threadgroup uint* part, uint tid, uint lane, uint simd) {
   const uint chunks = (n + TF_CH - 1u) / TF_CH;
