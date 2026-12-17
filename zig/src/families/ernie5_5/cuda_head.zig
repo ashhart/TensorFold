@@ -1,4 +1,4 @@
-//! ERNIE 5.5's head kernels (ernie5_5/head.cu): MultiMax in place, DSpark's pick and its halves, the target's draw.
+//! ERNIE 5.5 head kernels (ernie5_5/head.cu): MultiMax in place, DSpark pick and halves, target draw.
 const std = @import("std");
 const cuda = @import("cuda");
 pub const multimax = @import("multimax.zig");
