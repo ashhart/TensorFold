@@ -4,12 +4,22 @@ const core = @import("core");
 const fast_ops = @import("metal_gpu_fast.zig");
 const exl3_nax = @import("metal_exl3_nax.zig");
 
-const Mock = struct {
+pub const Mock = struct {
+    pub const CommandSession = struct {};
+    pub const objc = struct {
+        pub const Pool = struct {
+            pub fn push() @This() {
+                return .{};
+            }
+            pub fn pop(_: @This()) void {}
+        };
+    };
     pub const ResourceUsage = struct {
         pub const read: u32 = 1;
     };
     pub const ResourceOptions = struct {
         pub const private: u32 = 0;
+        pub const shared: u32 = 1;
     };
     pub const CompileOptions = struct {
         pub fn mlx() @This() {
@@ -28,16 +38,27 @@ const Mock = struct {
         libs_loaded: usize = 0,
         live_pipes: usize = 0,
         live_bufs: usize = 0,
+        pipe_count: usize = 0,
+        pipe_names: [64][]const u8 = undefined,
         log: std.ArrayList(u8) = .empty,
         pub fn note(st: *State, a: std.mem.Allocator, tag: []const u8, id: u64) void {
             st.log.print(a, "{s}:{x};", .{ tag, id }) catch unreachable;
+        }
+        pub fn hasPipe(st: *const State, prefix: []const u8) bool {
+            for (st.pipe_names[0..st.pipe_count]) |n| if (std.mem.startsWith(u8, n, prefix)) return true;
+            return false;
         }
     };
     pub const Device = struct {
         a: std.mem.Allocator,
         st: *State,
-        pub fn tensorUnits(_: @This()) bool {
-            return true;
+        has_tensor_units: bool = true,
+        has_metal4: bool = true,
+        pub fn tensorUnits(d: @This()) bool {
+            return d.has_tensor_units;
+        }
+        pub fn hasMetal4(d: @This()) bool {
+            return d.has_metal4;
         }
         pub fn buffer(d: @This(), _: usize, _: u32) !Buffer {
             d.st.live_bufs += 1;
@@ -45,8 +66,9 @@ const Mock = struct {
         }
     };
     pub const Queue = struct {
-        pub fn isMetal4(_: @This()) bool {
-            return true;
+        m4: bool = true,
+        pub fn isMetal4(q: @This()) bool {
+            return q.m4;
         }
     };
     pub const Buffer = struct {
@@ -55,11 +77,24 @@ const Mock = struct {
         pub fn gpuAddress(b: @This()) u64 {
             return b.addr;
         }
+        pub fn contents(_: @This()) []u8 {
+            return &.{};
+        }
+        pub fn slice(_: @This(), comptime T: type, len: usize) []T {
+            return @as([*]T, @ptrFromInt(@alignOf(T)))[0..len];
+        }
+        pub fn length(_: @This()) usize {
+            return 0;
+        }
         pub fn deinit(b: @This()) void {
             b.st.live_bufs -= 1;
         }
     };
     pub const Library = struct {
+        pub fn fromSource(d: Device, _: []const u8, _: CompileOptions) !@This() {
+            d.st.libs_loaded += 1;
+            return .{};
+        }
         pub fn fromSourceNoLog(d: Device, _: []const u8, _: CompileOptions) !@This() {
             d.st.libs_loaded += 1;
             return .{};
@@ -69,9 +104,14 @@ const Mock = struct {
     pub const Pipeline = struct {
         st: *State,
         id: u64 = 0,
-        pub fn initOptional(d: Device, _: Library, _: []const u8, _: bool) !@This() {
+        name: []const u8 = "",
+        pub fn init(d: Device, _: Library, name: []const u8, _: bool) !@This() {
             d.st.live_pipes += 1;
-            return .{ .st = d.st, .id = 0x9000 + d.st.live_pipes };
+            return .{ .st = d.st, .id = 0x9000 + d.st.live_pipes, .name = name };
+        }
+        pub fn initOptional(d: Device, _: Library, name: []const u8, _: bool) !@This() {
+            d.st.live_pipes += 1;
+            return .{ .st = d.st, .id = 0x9000 + d.st.live_pipes, .name = name };
         }
         pub fn simdWidth(_: @This()) usize {
             return 32;
@@ -91,6 +131,10 @@ const Mock = struct {
         }
         pub fn setPipeline(e: @This(), p: Pipeline) void {
             e.st.note(e.a, "pipe", p.id);
+            if (p.name.len > 0 and e.st.pipe_count < e.st.pipe_names.len) {
+                e.st.pipe_names[e.st.pipe_count] = p.name;
+                e.st.pipe_count += 1;
+            }
         }
         pub fn setBuffer(e: @This(), b: Buffer, off: usize, idx: usize) void {
             e.st.note(e.a, "buf", (b.addr << 16) ^ (@as(u64, off) << 4) ^ idx);
@@ -128,6 +172,7 @@ const FakeBf16 = struct {
     pub fn hcWritebackNorm(s: *const @This(), _: Mock.ComputeEncoder, rows: usize, hidden: usize, streams: usize, rm: u32, _: f32, h: Mock.Buffer, h_off: usize, br: Mock.Buffer, br_off: usize, inj: Mock.Buffer, inj_off: usize, nw: Mock.Buffer, pn: Mock.Buffer) void {
         s.st.note(s.a, "bf16_wb_norm", rows ^ hidden ^ streams ^ rm ^ h.addr ^ h_off ^ br.addr ^ br_off ^ inj.addr ^ inj_off ^ nw.addr ^ pn.addr);
     }
+    pub fn embedBroadcast(_: *const @This(), _: Mock.ComputeEncoder, _: Mock.Buffer, _: usize, _: Mock.Buffer, _: usize, _: usize, _: usize, _: usize) void {}
 };
 
 const FakeExl3 = struct {
@@ -138,7 +183,7 @@ const FakeExl3 = struct {
     }
 };
 
-const FakeGpu = struct {
+pub const FakeGpu = struct {
     pub const Metal = Mock;
     pub const projection_rows: usize = 8192;
     const Backend = struct { device: Mock.Device, queue: Mock.Queue, metal4_kernels: bool = true };
@@ -157,9 +202,9 @@ const FakeGpu = struct {
     }
 };
 
-const Tensor = struct { buffer: Mock.Buffer, offset: usize = 0, rows: usize, width: usize };
-const Norm = struct { prepared: bool = true, buffer: Mock.Buffer };
-const Mat = struct {
+pub const Tensor = struct { buffer: Mock.Buffer, offset: usize = 0, rows: usize, width: usize };
+pub const Norm = struct { prepared: bool = true, buffer: Mock.Buffer };
+pub const Mat = struct {
     weight: Mock.Buffer,
     scales: Mock.Buffer,
     biases: Mock.Buffer,
@@ -167,7 +212,7 @@ const Mat = struct {
     exl3_halves: u16 = 0,
     exl3_codebook: enum { inst3, mcg, mul1 } = .mul1,
 };
-const Hc = struct { norm: Norm, down: Mat, up: Mat, inject: ?Mat };
+pub const Hc = struct { norm: Norm, down: Mat, up: Mat, inject: ?Mat };
 
 fn runAll(g: *FakeGpu, st: *Mock.State) !void {
     const b = struct {
