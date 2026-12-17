@@ -206,7 +206,8 @@ pub fn Experts(comptime M: type) type {
             const r1_cnt = try g.backend.upload(zeros);
             errdefer g.backend.release(r1_cnt);
 
-            const metal4 = if (has_m4) g.backend.metal4_kernels else false;
+            const int8_moe = if (comptime @hasField(@TypeOf(g.*), "int8_prefill")) g.int8_prefill.wantsMoe() else false;
+            const metal4 = if (has_m4) g.backend.metal4_kernels or int8_moe else false;
             var nax = NaxPipes.load(device, nax_source, metal4);
             errdefer if (nax) |*n| n.deinit();
             var out: Self = .{
