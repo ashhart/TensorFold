@@ -49,6 +49,7 @@ pub const direct_gather = @import("direct_gather.zig");
 pub const Checkpoint = checkpoint.Checkpoint;
 pub const checkpoint_host = checkpoint; // the name the engine module (tensorfold.zig) also gives it
 pub const draft_depth = @import("draft_depth.zig");
+pub const spec_horizon = @import("spec_horizon/root.zig");
 pub const prompt_tail = @import("prompt_tail.zig");
 pub const CopyIndex = @import("copy_index.zig").CopyIndex;
 pub const recurrent_workspace = @import("recurrent_workspace.zig");
