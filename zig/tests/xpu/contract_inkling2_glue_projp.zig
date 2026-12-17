@@ -19,7 +19,7 @@ const model_tiny = [_]c.Shape{ shp(33, 1620, .global), shp(60, 1604, .sliding), 
 const bytes_mini = [_]c.Shape{
     shp(33, 8664, .global),  shp(60, 8664, .global),   shp(64, 8664, .global), shp(65, 8664, .global),
     shp(300, 8664, .global), shp(129, 8600, .sliding), shp(100, 2304, .wo),    shp(60, 8208, .head),
-    shp(300, 8208, .head),
+    shp(300, 8208, .head),   shp(33, 201024, .head),   shp(65, 201024, .head),
 };
 const bytes_tiny = [_]c.Shape{ shp(60, 1620, .global), shp(65, 1604, .sliding), shp(100, 256, .wo) };
 
