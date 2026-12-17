@@ -376,6 +376,7 @@ pub fn build(b: *std.Build) void {
     poolChecks(b, b.graph.host, test_step);
     core_checks.naxHost(b);
     core_checks.tuneHostTests(b, b.graph.host, test_step);
+    @import("zig/build/autotune_host.zig").steps(b, optimize, test_step);
     core_checks.realtimeVoiceHostTests(b, b.graph.host, test_step);
     core_checks.verifyHostTests(b, b.graph.host, test_step);
     core_checks.fusedEpilogueHost(b, test_step);
