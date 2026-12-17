@@ -158,7 +158,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_LING_SME2", .scope = .cpu, .kind = .flag, .forms = "0 or 1 (1: Ling CPU dense-row dots use four-way accumulators on aarch64 SME2 hosts; reduction order differs; needs FEAT_SME2)" },
     .{ .name = "TF_LING_RANK", .scope = .cuda, .kind = .u32, .max = 1, .forms = "0 or 1 (this rank of TF_LING_WORLD)" },
     .{ .name = "TF_LING_WORLD", .scope = .cuda, .kind = .u32, .min = 1, .max = 2, .forms = "1 or 2 (Ling's ranks)" },
-} ++ @import("environment_metal_idle_hold_rules.zig").rules;
+} ++ @import("environment_metal_idle_hold_rules.zig").rules ++ @import("environment_diffusion_rules.zig").rules;
 
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
     return Cases(Case).all;

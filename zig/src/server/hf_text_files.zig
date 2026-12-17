@@ -75,10 +75,20 @@ pub fn openTokenizer(io: std.Io, a: Allocator, gpa: Allocator, dir: []const u8, 
             path.* = sub;
             return tok;
         } else |f| {
-            // with no tokenizer/ either, the root's own refusal is the answer
-            if (e == error.UnsupportedModel and f == error.FileNotFound) return e;
-            path.* = sub;
-            return f;
+            if (f != error.FileNotFound and f != error.UnsupportedModel) {
+                path.* = sub;
+                return f;
+            }
+            const te_sub = try std.fs.path.join(a, &.{ dir, "text_encoder" });
+            if (tokenizer.loadTokenizer(io, gpa, te_sub)) |tok| {
+                path.* = te_sub;
+                return tok;
+            } else |_| {
+                // with no tokenizer/ or text_encoder/ either, the root's own refusal is the answer
+                if (e == error.UnsupportedModel and f == error.FileNotFound) return e;
+                path.* = sub;
+                return f;
+            }
         }
     };
 }
