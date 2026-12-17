@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- subagents: keep mailbox text and summaries off a surrogate pair (#9693).
+
 - handoff: keep run-plan prompts off a surrogate pair (#9692).
 
 - loop: keep verification tails off a surrogate pair (#9691).
