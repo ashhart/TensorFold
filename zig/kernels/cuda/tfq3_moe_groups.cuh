@@ -1,5 +1,5 @@
 #pragma once
-// TFQ3 routed experts grouped by expert: an item's weights decode once for up to R rows, summed in the per-pair order.
+// TFQ3 routed experts grouped by expert: decode weights once for up to R rows in per-pair sum order.
 #include "tfq3_common.cuh"
 
 // A router item: its expert, its first member and its rows. A member is a routed pair, row * pick_stride + slot.
@@ -13,7 +13,7 @@ __device__ __forceinline__ uint32_t tfq3_pair_row(uint32_t member, uint32_t pick
     return row * top_k + (member - row * pick_stride);
 }
 
-// tf_tfq3_moe_gu_swiglu's epilogue for 128 outputs: inv-FWHT-128 -> SwiGLU -> fwd-FWHT-128 -> activations at `dst`.
+// tf_tfq3_moe_gu_swiglu's 128-output epilogue: inv-FWHT-128 -> SwiGLU -> fwd-FWHT-128 -> `dst`.
 __device__ __forceinline__ void tfq3_group_swiglu(
     float4 gv, float4 uv, uint32_t r0, uint32_t lane, float lim, uint32_t act_mode, __half* dst
 ) {
@@ -113,7 +113,7 @@ struct Tfq3Words {
     }
 };
 
-// NM matrices over the rows in tfq3_mv_range1's sum order: `rows` holds this k slice and the next, `sums` [NM][R][256].
+// NM matrices in tfq3_mv_range1's sum order: `rows` holds this and next k slice, `sums` [NM][R][256].
 template <uint32_t BITS, uint32_t R, uint32_t NM, typename RowOf>
 __device__ __forceinline__ void tfq3_group_sums(
     const uint32_t* const (&w_base)[NM], const __half* const (&sc_base)[NM], uint32_t n_bc,
