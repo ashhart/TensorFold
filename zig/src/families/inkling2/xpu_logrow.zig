@@ -1,43 +1,57 @@
-//! Inkling 2 on the Intel GPU: logprob rows and decision scores from the card's bf16 logits rows (XPU-LOGROW).
+//! Inkling 2 on the Intel GPU: logprob rows and decision scores from the card's capped f32 logits rows (XPU-LOGROW).
 const std = @import("std");
 const lanes = @import("lanes");
 
 pub const Row = lanes.logprob.Row;
 pub const max_top = lanes.logprob.max_top;
 
-/// The row of `raw` (the bf16 words of the tokens a row can draw) for the committed token `pick`, `count` best ids.
-pub fn row(raw: []const u16, pick: u32, count: u8) Row {
-    return lanes.logprob.bf16Row(raw, pick, count);
+/// The row of `l` (the capped logits of the tokens a row can draw) for `pick`: an f64 normalizer, `count` best ids.
+pub fn row(l: []const f32, pick: u32, count: u8) Row {
+    var most: f64 = -std.math.inf(f64);
+    for (l) |x| most = @max(most, x);
+    var sum: f64 = 0;
+    for (l) |x| sum += @exp(@as(f64, x) - most);
+    const lse: f32 = @floatCast(most + @log(sum));
+    var r: Row = .{ .token = pick, .logprob = l[pick] - lse, .count = max_top };
+    var filled: usize = 0;
+    for (l, 0..) |x, id| {
+        if (filled == max_top and x <= r.logprobs[max_top - 1] + lse) continue;
+        var at = @min(filled, max_top - 1);
+        while (at > 0 and x > r.logprobs[at - 1] + lse) : (at -= 1) {
+            r.ids[at] = r.ids[at - 1];
+            r.logprobs[at] = r.logprobs[at - 1];
+        }
+        r.ids[at] = @intCast(id);
+        r.logprobs[at] = x - lse;
+        filled = @min(filled + 1, max_top);
+    }
+    r.count = @min(count, max_top);
+    return r;
 }
 
-fn wide(w: u16) f64 {
-    return @as(f32, @bitCast(@as(u32, w) << 16));
-}
-
-/// The labels' logits of the row, widened, and its f64 logsumexp when `mass` (else 0); a non-finite logit is refused.
-pub fn labels(raw: []const u16, wanted: []const u32, logits: []f64, mass: bool) !f64 {
+/// The labels' logits of the row and its f64 logsumexp when `mass` (else 0); a non-finite logit is refused.
+pub fn labels(l: []const f32, wanted: []const u32, logits: []f64, mass: bool) !f64 {
     if (wanted.len == 0 or wanted.len != logits.len) return error.UnexpectedTensor;
     for (wanted, logits) |t, *v| {
-        if (t >= raw.len) return error.LabelOutsideVocabulary;
-        v.* = wide(raw[t]);
+        if (t >= l.len) return error.LabelOutsideVocabulary;
+        v.* = l[t];
         if (!std.math.isFinite(v.*)) return error.NonFiniteScore;
     }
     if (!mass) return 0;
     var top: f64 = -std.math.inf(f64);
-    for (raw) |w| {
-        const v = wide(w);
-        if (!std.math.isFinite(v)) return error.NonFiniteScore;
-        top = @max(top, v);
+    for (l) |x| {
+        if (!std.math.isFinite(x)) return error.NonFiniteScore;
+        top = @max(top, x);
     }
     var sum: f64 = 0;
-    for (raw) |w| sum += @exp(wide(w) - top);
+    for (l) |x| sum += @exp(@as(f64, x) - top);
     return top + @log(sum);
 }
 
 test "xpu logrow: a row is the f64 normalizer rounded once, the pick and the best ids with ties to the lower id" {
-    var raw: [300]u16 = undefined;
+    var raw: [300]f32 = undefined;
     var prng = std.Random.DefaultPrng.init(7);
-    for (&raw) |*w| w.* = @truncate(@as(u32, @bitCast(@as(f32, @floatCast(prng.random().floatNorm(f64) * 3)))) >> 16);
+    for (&raw) |*w| w.* = @floatCast(prng.random().floatNorm(f64) * 3);
     raw[5] = raw[200]; // a tie between two ids
     raw[9] = raw[200];
     const got = row(&raw, 123, 20);
@@ -45,30 +59,30 @@ test "xpu logrow: a row is the f64 normalizer rounded once, the pick and the bes
     var ids: [300]u32 = undefined;
     for (&ids, 0..) |*x, i| x.* = @intCast(i);
     std.mem.sort(u32, &ids, &raw, struct {
-        fn less(r: *const [300]u16, a: u32, b: u32) bool {
-            const x = wide(r[a]);
-            const y = wide(r[b]);
+        fn less(r: *const [300]f32, a: u32, b: u32) bool {
+            const x = r[a];
+            const y = r[b];
             return x > y or (x == y and a < b);
         }
     }.less);
     var top: f64 = -std.math.inf(f64);
-    for (raw) |w| top = @max(top, wide(w));
+    for (raw) |w| top = @max(top, w);
     var sum: f64 = 0;
-    for (raw) |w| sum += @exp(wide(w) - top);
+    for (raw) |w| sum += @exp(@as(f64, w) - top);
     const lse: f32 = @floatCast(top + @log(sum));
     try std.testing.expectEqual(@as(u8, 20), got.count);
     for (0..20) |i| {
         try std.testing.expectEqual(ids[i], got.ids[i]);
-        try std.testing.expectEqual(@as(u32, @bitCast(@as(f32, @floatCast(wide(raw[ids[i]]))) - lse)), @as(u32, @bitCast(got.logprobs[i])));
+        try std.testing.expectEqual(@as(u32, @bitCast(raw[ids[i]] - lse)), @as(u32, @bitCast(got.logprobs[i])));
     }
-    try std.testing.expectEqual(@as(u32, @bitCast(@as(f32, @floatCast(wide(raw[123]))) - lse)), @as(u32, @bitCast(got.logprob)));
+    try std.testing.expectEqual(@as(u32, @bitCast(raw[123] - lse)), @as(u32, @bitCast(got.logprob)));
     const few = row(&raw, 123, 3);
     try std.testing.expectEqual(@as(u8, 3), few.count);
     try std.testing.expectEqual(got.logprob, few.logprob);
 }
 
-test "xpu logrow: labels read the widened logits, the mass is a logsumexp, and non-finite values and bad labels are refused" {
-    const raw = [_]u16{ 0x3f80, 0x4000, 0x3f80 }; // 1, 2, 1
+test "xpu logrow: labels read the row's logits, the mass is a logsumexp, and non-finite values and bad labels are refused" {
+    const raw = [_]f32{ 1, 2, 1 };
     var out: [2]f64 = undefined;
     const lse = try labels(&raw, &.{ 1, 2 }, &out, true);
     try std.testing.expectEqualSlices(f64, &.{ 2, 1 }, &out);
@@ -76,8 +90,8 @@ test "xpu logrow: labels read the widened logits, the mass is a logsumexp, and n
     try std.testing.expectEqual(@as(f64, 0), try labels(&raw, &.{0}, out[0..1], false));
     try std.testing.expectError(error.LabelOutsideVocabulary, labels(&raw, &.{3}, out[0..1], false));
     try std.testing.expectError(error.UnexpectedTensor, labels(&raw, &.{ 0, 1 }, out[0..1], false));
-    try std.testing.expectError(error.NonFiniteScore, labels(&.{ 0x3f80, 0x7f80 }, &.{0}, out[0..1], true));
-    try std.testing.expectError(error.NonFiniteScore, labels(&.{ 0x3f80, 0x7f80 }, &.{1}, out[0..1], false));
+    try std.testing.expectError(error.NonFiniteScore, labels(&.{ 1, std.math.inf(f32) }, &.{0}, out[0..1], true));
+    try std.testing.expectError(error.NonFiniteScore, labels(&.{ 1, std.math.inf(f32) }, &.{1}, out[0..1], false));
 }
 
 /// What a refused decision is called to its client.
