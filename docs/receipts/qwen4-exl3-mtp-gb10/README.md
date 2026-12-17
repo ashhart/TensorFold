@@ -2,33 +2,35 @@
 
 ## Current GB10 checks
 
-The [decode receipt](perf-receipt.json) compares `a13f5a73b120d8d2b28f126ee57dcddc5b031112` with `84707126694cfc947470325599345ace5a4d5771` on one GB10 using EXL3 5.05 bpw (revision `b1c8344a`), stock projections, automatic drafts and one stream. Both builds used Zig 0.17.0 and CUDA 13.0.88. Context capacity was 1,048,576 with prompt caching disabled.
+The [decode receipt](perf-receipt.json) compares `0abae97dbf7ef0e958ec9d5d0bed41a36557f219` with `379f3f6fc274c9e83e2b0b23d1dc7b7300430d0b` on one GB10 using EXL3 5.05 bpw (revision `b1c8344a`), stock projections, automatic drafts and one stream. Both builds used Zig 0.17.0 and CUDA 13.0.88. Context capacity was 1,048,576 with prompt caching disabled.
 
 | Revision | First run | Second run | Mean tok/s |
 |---|---:|---:|---:|
-| Base | 24.671 | 25.565 | 25.118 |
-| Head | 37.125 | 38.862 | 37.993 |
+| Base | 25.662 | 25.600 | 25.631 |
+| Head | 38.874 | 37.935 | 38.404 |
 
-The mirrored ABBA run measured **+51.26%** with 3.62% variation between base runs. Token and output hashes matched for the three greedy prompts and the seeded prompt. Changing the seed changed the reply. Serial and drafted tokens matched. Both arms declined logprobs.
+The mirrored ABBA run measured **+49.84%** with 0.24% variation between base runs. Token and output hashes matched for the three greedy prompts and the seeded prompt. Changing the seed changed the reply. Serial and drafted tokens matched. Both arms declined logprobs.
 
-Multirow projections use the shared CUDA column kernel after validating the span. Older images retain the pitched-copy fallback. An earlier run on `35324338` used the pitched copy on the current image and measured 9.975 → 10.184 s at 2K and 40.445 → 41.468 s at 8K.
+Main reported copied drafts only. The branch reported MTP and copies. Before the host loader accepted the FP16 hidden norm, the split head fell back to copies with `Qwen4VectorStorage`. The mixed BF16/FP16 fixture reproduces this failure.
+
+Multirow projections use the shared CUDA column kernel after validating the span. Older images retain the pitched-copy fallback. Both paths keep main’s phase-based scratch allocation. Tracing retains intermediate buffers through the end of the pass.
 
 A [cold prompt check](cold.json) used the first N IDs of repeated `[8029, 13053, 20956, 9197, 198]`, seed 1234, temperature zero and 16 output tokens. Both arms reported zero cached tokens and matching token and text hashes. Each timing below is one observation.
 
 | Input tokens | Base TTFT (s) | Head TTFT (s) |
 |---:|---:|---:|
-| 2,048 | 9.957 | 10.217 |
-| 8,192 | 40.341 | 41.576 |
+| 2,048 | 9.520 | 9.782 |
+| 8,192 | 38.719 | 39.814 |
 
-Cold time to first token increased by 2.6% at 2K and 3.1% at 8K. The shared column kernel did not recover the prompt regression. The decode result does not establish prompt parity.
+Cold time to first token increased by 2.8% at both lengths.
 
 Run `python3 tools/perf_receipt.py verify docs/receipts/qwen4-exl3-mtp-gb10/perf-receipt.json` to check the receipt. To reproduce the decode run, build the two revisions above with `zig build -Dgpu=spark -Dnvcc="$(command -v nvcc)"`. Use the public checkpoint in the receipt and the native binaries as `BASE_BIN` and `HEAD_BIN`.
 
 ```sh
 unset TF_QWEN4_FAST_PROJ
 export TF_QWEN4_CUDA_EXL3=1 HF_HUB_OFFLINE=1
-base=a13f5a73b120d8d2b28f126ee57dcddc5b031112
-head=84707126694cfc947470325599345ace5a4d5771
+base=0abae97dbf7ef0e958ec9d5d0bed41a36557f219
+head=379f3f6fc274c9e83e2b0b23d1dc7b7300430d0b
 PYTHONPATH=tools python3 -c '
 import socket, sys, perf_receipt
 with socket.socket() as probe:
@@ -48,7 +50,7 @@ sys.exit(perf_receipt.main())' run \
 python3 tools/perf_receipt.py verify measured.json --expect-base "$base" --expect-head "$head"
 ```
 
-The [previous comparison](https://github.com/aakaash9/TensorFold/tree/83e025c340f59e57abdacc0a088e267b1fdb52b8/docs/receipts/qwen4-exl3-mtp-gb10) used the same checkpoint and an earlier main.
+The [previous comparison](https://github.com/aakaash9/TensorFold/tree/2def31166b2a4193bda0fdfa6d3ad400cf3d6f96/docs/receipts/qwen4-exl3-mtp-gb10) used the same checkpoint and an earlier main.
 
 ## Earlier qualification
 
