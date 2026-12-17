@@ -78,6 +78,12 @@ pub const Identity = extern struct {
 
 const Environment = @import("clef_precision.zig").Environment;
 
+/// The first rank whose identity differs from `mine` and the first field it differs in; null when all agree.
+pub fn disagreement(all: []const Identity, mine: *const Identity) ?struct { rank: usize, field: Identity.Field } {
+    for (all, 0..) |*x, r| if (mine.differs(x)) |f| return .{ .rank = r, .field = f };
+    return null;
+}
+
 /// Blocks of each weight file's tensor bytes the digest reads, spread from its first byte to its last (as HIP's group).
 const samples = 64;
 const block = 4096;
@@ -252,12 +258,13 @@ const LinuxRanks = struct {
         try c.check();
         var all: [4]Identity = undefined;
         try dev.download(sz, std.mem.sliceAsBytes(all[0..s.world]));
-        for (all[0..s.world], 0..) |x, r| if (mine.differs(&x)) |f| {
+        if (disagreement(all[0..s.world], &mine)) |odd| {
             var theirs: [80]u8 = undefined;
             var ours: [80]u8 = undefined;
-            std.log.err("Clef-2: rank {d}'s {t} differs from rank {d}'s ({s} vs {s}); every rank refuses", .{ r, f, s.rank, x.show(f, &theirs), mine.show(f, &ours) });
+            const f = odd.field;
+            std.log.err("Clef-2: rank {d}'s {t} differs from rank {d}'s ({s} vs {s}); every rank refuses", .{ odd.rank, f, s.rank, all[odd.rank].show(f, &theirs), mine.show(f, &ours) });
             return error.Clef2RankIdentityMismatch;
-        };
+        }
     }
 
     /// A rank-local failure inside the split: every rank goes down (fail-fast's exit), so none waits in an exchange.
@@ -387,4 +394,58 @@ test "Clef-2 weight digest follows the sampled bytes of each weight file and of 
     try std.testing.expectEqualSlices(u8, &digests[0], &digests[1]);
     try std.testing.expect(!std.mem.eql(u8, &digests[0], &digests[2]));
     try std.testing.expect(!std.mem.eql(u8, &digests[2], &digests[3]));
+}
+
+test "Clef-2 ranks refuse to meet on every rank when one rank's fast tier, --tp, weights, versions or GPU differ" {
+    const zero: [32]u8 = @splat(0);
+    var gpu: Environment = .{ .runtime = 13000, .driver = 13000, .cublas = 130000, .cublaslt = 130000, .major = 12, .minor = 1, .sms = 48, .l2 = 24 << 20 };
+    @memcpy(gpu.device[0..10], "NVIDIA GB1");
+    const one: Identity = .{ .config = zero, .index = zero, .head = zero, .program = zero, .library = zero, .weights = zero, .env = gpu, .fast = 0x0f, .world = 4 };
+    var ranks: [4]Identity = @splat(one);
+    for (&ranks) |*mine| try std.testing.expect(disagreement(&ranks, mine) == null);
+    const refused = struct {
+        // Rank 2 differs: it names rank 0, every other rank names rank 2, and all name the same field.
+        fn on(all: *const [4]Identity, field: Identity.Field) !void {
+            for (all, 0..) |*mine, r| {
+                const d = disagreement(all, mine) orelse return error.TestExpectedRefusal;
+                try std.testing.expectEqual(field, d.field);
+                try std.testing.expectEqual(@as(usize, if (r == 2) 0 else 2), d.rank);
+            }
+        }
+    }.on;
+    ranks[2].fast |= 64;
+    try refused(&ranks, .fast);
+    ranks[2] = one;
+    ranks[2].fast = 0;
+    try refused(&ranks, .fast);
+    ranks[2] = one;
+    ranks[2].world = 2;
+    try refused(&ranks, .world);
+    ranks[2] = one;
+    ranks[2].weights[5] = 1;
+    try refused(&ranks, .weights);
+    ranks[2] = one;
+    ranks[2].env.runtime += 10;
+    try refused(&ranks, .runtime);
+    ranks[2] = one;
+    ranks[2].env.driver += 10;
+    try refused(&ranks, .driver);
+    ranks[2] = one;
+    ranks[2].env.cublas += 1;
+    try refused(&ranks, .cublas);
+    ranks[2] = one;
+    ranks[2].env.cublaslt += 1;
+    try refused(&ranks, .cublaslt);
+    ranks[2] = one;
+    ranks[2].env.minor = 0;
+    try refused(&ranks, .compute);
+    ranks[2] = one;
+    ranks[2].env.sms = 20;
+    try refused(&ranks, .sms);
+    ranks[2] = one;
+    ranks[2].env.l2 = 16 << 20;
+    try refused(&ranks, .l2);
+    ranks[2] = one;
+    ranks[2].env.device[9] = '0';
+    try refused(&ranks, .device);
 }
