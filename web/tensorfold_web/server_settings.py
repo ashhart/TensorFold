@@ -24,7 +24,7 @@ HIVE_ENGINE_SETTINGS = ("engine_url", "remote", "api_key")
 def _hive_engine_change_blocked(patch: dict[str, Any], s, is_owner: bool) -> bool:
     if is_owner:
         return False
-    hive_on = patch["myelin_hive"] if "myelin_hive" in patch else s.myelin_hive
+    hive_on = patch.get("myelin_hive", s.myelin_hive)
     return bool(hive_on) and any(k in patch for k in HIVE_ENGINE_SETTINGS)
 
 
