@@ -63,6 +63,7 @@ pub const recorder = @import("recorder.zig");
 pub const logprob = @import("logprob.zig");
 pub const grammar = @import("grammar.zig");
 pub const draft_hint = @import("draft_hint.zig");
+pub const shortlist = @import("shortlist.zig");
 pub const grammar_time = @import("grammar_time.zig");
 pub const grammar_fake = @import("grammar_fake.zig"); // a stand-in libtfgrammar for tests
 pub const drafted_fixture = @import("drafted_test.zig"); // its fake drafter and prompts, for a family's wrapper tests
@@ -126,6 +127,7 @@ test {
     _ = @import("drafted_mask_hook_test.zig");
     _ = @import("windows_grammar_test.zig");
     _ = @import("draft_hint_test.zig");
+    _ = @import("shortlist_test.zig");
     _ = @import("windows_chances_test.zig");
     _ = @import("priced_windows_test.zig");
     _ = @import("grammar_time_test.zig");
