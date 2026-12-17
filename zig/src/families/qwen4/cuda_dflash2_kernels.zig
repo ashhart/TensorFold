@@ -42,6 +42,8 @@ pub fn Kernels(comptime C: type) type {
         rope_table: hk.rope_table.DeviceTable(B) = .{},
         last_pos: [128]i32 = undefined,
         last_pos_len: usize = 0,
+        last_dim: u32 = 0,
+        last_theta: f64 = 0,
         pub fn load(a: std.mem.Allocator, b: *B, images: Images) !*Self {
             try b.enter();
             const k = try a.create(Self);
@@ -107,14 +109,21 @@ pub fn Kernels(comptime C: type) type {
             if (heads == 0 or dim == 0 or x.rows == 0 or x.width != @as(usize, heads) * dim or positions.len != x.rows or x.rows > 128 or dim % 2 != 0 or dim > 512 or x.kind != .bf16 or y.kind != .bf16 or y.rows != x.rows or y.width != x.width) return error.DraftOperatorShape;
             var pos: [128]i32 = undefined;
             for (pos[0..positions.len], positions) |*p, q| p.* = std.math.cast(i32, q) orelse return error.DraftOperatorShape;
-            if (positions.len != k.last_pos_len or !std.mem.eql(i32, pos[0..positions.len], k.last_pos[0..k.last_pos_len])) {
-                try k.b.write(k.small, at_pos, std.mem.sliceAsBytes(pos[0..positions.len]));
+            const same_pos = positions.len == k.last_pos_len and std.mem.eql(i32, pos[0..positions.len], k.last_pos[0..k.last_pos_len]);
+            const table = if (same_pos and k.last_dim == dim and k.last_theta == theta and k.rope_table.buffer != null)
+                k.rope_table.buffer.?
+            else blk: {
+                k.last_pos_len = 0;
+                if (!same_pos) try k.b.write(k.small, at_pos, std.mem.sliceAsBytes(pos[0..positions.len]));
+                const words = try hk.rope_table.build(k.a, positions, dim, theta);
+                defer k.a.free(words);
+                const buf = try k.rope_table.write(k.b, words);
                 @memcpy(k.last_pos[0..positions.len], pos[0..positions.len]);
                 k.last_pos_len = positions.len;
-            }
-            const words = try hk.rope_table.build(k.a, positions, dim, theta);
-            defer k.a.free(words);
-            const table = try k.rope_table.write(k.b, words);
+                k.last_dim = dim;
+                k.last_theta = theta;
+                break :blk buf;
+            };
             var args: C.Args = .{};
             for ([_]u64{ addr(x), k.small.ptr + at_pos, table.ptr }) |p| args.add(p);
             args.add(Rope{ .rows = @intCast(x.rows), .heads = heads, .dim = dim });

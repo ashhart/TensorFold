@@ -23,7 +23,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const tp4 = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"flashnext tp4:"} }));
     b.step("test-flashnext-tp4-host", "Flash Next CUDA TP=4 rank validation, sharding, 4-rank collectives, and >262k BF16 KV planning").dependOn(&tp4.step);
     all.dependOn(&tp4.step);
-    const penalties = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "flashnext cuda penalties:", "shared verify dispatch:", "penalty rows:", "penalties:" } }));
+    const penalties = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "flashnext cuda penalties:", "shared verify dispatch:", "shared verify frame:", "penalty rows:", "penalties:" } }));
     b.step("test-flashnext-cuda-penalties-host", "Presence and frequency penalties on Flash Next CUDA lanes: staging, shared rows, drafts and rollback, the switch, without a GPU").dependOn(&penalties.step);
     all.dependOn(&penalties.step);
     const loop_snap = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "loop snapshot:", "paged snapshots:", "a state's bytes", "a state at a rank's half", "a state of the whole layer", "the image's parts" } }));

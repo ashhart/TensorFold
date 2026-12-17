@@ -4,6 +4,72 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(core): add WSP readout shader, source-registry wiring, and host contract (Refs #7698) (#9982)
+
+- metal(tfq): share common decoders and prefill tile helpers between GLM and FlashNext (#9930). Thanks to @lxman.
+
+- deepseek_v41(cuda): add opt-in MXFP4 dense/grouped and lm_head kernels (#9985)
+
+- deepseek_v41(cuda): add world=1 zero-copy wo_b/MoE, ATTN_SPLIT=4 ticket sizing, and 3840-row replay prefill (#9984)
+
+
+
+- qwen4(cuda): fix FP8 MTP/DFlash2 acceptance and preserve NVFP4 batch arithmetic (Refs #7472) (#9948)
+
+- deepseek_v41(metal): add opt-in Metal 4 NAX TFQ MoE kernel library and dispatch (#9940)
+
+- fix(tools): harden replay_request journal skipping, output parsing, and origin validation (#9641).
+
+- deepseek_v41: wait for warm pass dequeue before foreground submit in warm_turns_test (#9964)
+
+- fix(tools): harden startup_receipt checkpoint, timeout, stream drain, and HTTP checks (#9642).
+
+- fix(tools): guard ek_cells request validation, barrier aborts, timings, and failed resumes (#9639).
+
+- fix(tools): guard bulk_store bounds, append validation, and resume integrity (#9638).
+
+- subagents: keep mailbox text and summaries off a surrogate pair (#9693).
+
+- loop: keep verification tails off a surrogate pair (#9691).
+
+- loop: keep phase summaries off a surrogate pair (#9690).
+
+- deepseek_v41(metal): load 1214 EXL3 dense f16/bf16 siblings, markov aliases, and ENGRAM_DIR token map (#9932; carries #9911). Thanks to @EugeneClaw.
+
+- helper: keep search passages off a surrogate pair (#9689).
+
+- clusters: report a Linux discovery that could not browse (#9654).
+
+- audit: write the next record on its own line after a torn tail (#9653).
+
+- flashnext(cuda): batch TP=2 MTP rollbacks and coalesce multi-row sharded lm_head gather (Refs #7090) (#9941)
+
+- handoff: keep run-plan prompts off a surrogate pair (#9692).
+
+- imessage: report a failed sync instead of resolving it (#9655).
+
+- tools/shared_prefix_load: refuse --concurrency below 1 and negative --first (#9623).
+
+- tools/leaderboard_verify: list each signed receipt once (#9622).
+
+- tools/exl3_quant: refuse half-bit widths for the mcg codebook in convert_qwen35_27b (#9621).
+
+- tools/ernie5_5: report --layers 0 as zero layers (#9620).
+
+- tools: harden fp64 reference oracle verification and bounds (Refs #6905) (#9966)
+
+- glm_dsa,cli: refuse split TFQ checkpoints on Metal and report TFQ in info (Refs #5795) (#9954)
+
+- deepseek_v41: add GPU split Gumbel-Max proposal path with host-authoritative exact sampling (#9937; carries #9805). Thanks to @micachi.
+
+- tools(perf_receipt): redirect child server output to temp log with bounded tail and startup cleanup to prevent pipe deadlocks (Refs #7489) (#9956)
+
+- deepseek_v41(cuda): add lossless TFQ MoE SMEM/dedup 4-CTA/SM and prefill A8 MMA kernels (#9942)
+
+- tools: add standalone readout for Jacobian-lens recorded taps with <=128 JSON nesting depth guard (carries #9727) (#9951). Thanks to @Haki0x.
+
+- server,core,qwen3_5: barrier-verified EOS warm prefix reuse and cold-cut-safe warm tuning (#9921)
+
 - deepseek_v41: enable zero-contention idle warm_turns with O(1) deferred yield unwind (#9919)
 
 - hip: probe mapped host memory visibility before admitting kv=host (#9918; refs #7974)

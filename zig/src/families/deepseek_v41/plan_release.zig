@@ -63,6 +63,9 @@ pub fn head(b: *Builder) !plan.GroupPlan {
 fn experts(b: *Builder, block: []const u8, index: u32, proj: names.ExpertProj, share: Share) !plan.ExpertsPlan {
     const count = b.c.expertsOf(index).count;
     const kn = proj.kn(b.c);
+    if (b.c.tfq6_moe and b.c.isBackbone(index)) {
+        return .{ .proj = proj, .form = .{ .tfq6 = .{ .count = count, .n = kn[1], .k = kn[0] } } };
+    }
     // expert degree 1: every rank holds every expert (an expert group would give each rank its own ids here)
     const ids = (try Cuts.at(b.c, mesh.tensorGroup(b.o.rank, b.o.world), mesh.tensorGroup(0, 1), count)).ids;
     for (0..count) |e| {

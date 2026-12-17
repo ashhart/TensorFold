@@ -118,6 +118,9 @@ pub const Scratch = struct {
     meta: Ref = undefined,
     /// an EXL3 pack's launch scratch, 16 rows at a time, last so a launch past it fails its bounds check
     x3: Ref = undefined,
+    /// optional native TFQ routed scratch buffer, allocated only when .tffp6 shards are loaded
+    tfq6_buf: ?mtl.Buffer = null,
+    tfq6: pipelines.tfq6.ScratchRefs = undefined,
 
     /// Buffers for chunks of up to `rows` rows; `limit` positions bound the index scores, scored `ix_rows` at a time.
     pub fn init(device: mtl.Device, c: *const Config, rows: u32, ix_rows: u32, limit: u32) !Scratch {
@@ -133,7 +136,20 @@ pub const Scratch = struct {
         return s;
     }
 
+    pub fn initTfq6(s: *Scratch, device: mtl.Device, c: *const Config) !void {
+        if (s.tfq6_buf != null) return;
+        const cap: usize = @min(@as(usize, s.rows), 512);
+        var size: usize = 0;
+        _ = pipelines.tfq6.layoutScratch(s.buf, &size, cap, c.topk, c.hidden, c.expert_width);
+        const buf = try device.buffer(@max(size, 256), mtl.ResourceOptions.shared);
+        @memset(buf.contents()[0..@max(size, 256)], 0);
+        var off: usize = 0;
+        s.tfq6 = pipelines.tfq6.layoutScratch(buf, &off, cap, c.topk, c.hidden, c.expert_width);
+        s.tfq6_buf = buf;
+    }
+
     pub fn deinit(s: *Scratch) void {
+        if (s.tfq6_buf) |b| b.deinit();
         s.buf.deinit();
     }
 

@@ -262,6 +262,7 @@ test {
     _ = @import("stream_scan_bench.zig");
     _ = @import("stream_memory_wire_test.zig");
     _ = @import("warm_reasoning_test.zig");
+    _ = @import("warm_prefix_test.zig");
     _ = @import("warm_hidden_tools_test.zig");
     _ = @import("warm_structured_test.zig");
     _ = @import("warm_tool_turn_test.zig");

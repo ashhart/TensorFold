@@ -55,6 +55,27 @@ pub fn body(e: *E, L: u32, n: i64, x: Arg, comptime bias: []const u8, out: Arg) 
             .{ .f = route_eps },
         });
     }
+    if (e.o.tfq6_moe and e.cfg.isBackbone(L)) {
+        var shared: Arg = try e.empty(.bf16);
+        if (e.cfg.shared_experts > 0) {
+            const sh = try e.fmt("L{d}.moe.shared.0", .{L});
+            const g = try e.buf("L.rel.sg", .{}, .bf16, &.{ n, I });
+            const u = try e.buf("L.rel.su", .{}, .bf16, &.{ n, I });
+            try rd.fused(e, "moe", &.{
+                .{ .w = try e.fmt("{s}.w1", .{sh}), .x = x, .y = g, .k = @intCast(D), .n = @intCast(I) },
+                .{ .w = try e.fmt("{s}.w3", .{sh}), .x = x, .y = u, .k = @intCast(D), .n = @intCast(I) },
+            });
+            const sq = try e.buf("L.rel.sq", .{}, .u8, &.{ n, I });
+            const ss = try e.buf("L.rel.sqs", .{}, .u8, &.{ n, @divExact(I, 32) });
+            try e.ext(rd.ext ++ ".swiglu", &.{ g, u, sq, ss });
+            shared = try e.buf("L.rel.sy", .{}, .bf16, &.{ n, D });
+            const w2 = try e.fmt("{s}.w2", .{sh});
+            try rd.project(e, w2, try rd.formOf(e, w2), .{ .fp8 = .{ .codes = sq, .scales = ss } }, n, I, D, shared, 0);
+        }
+        const ey = try e.buf("L.rel.ypart", .{}, .bf16, &.{ P, D });
+        try e.ext(rd.ext ++ ".tfq6_moe", &.{ x, pick, wts, ey, shared, out, .{ .i = L } });
+        return;
+    }
     // the FFN input's round trip, read by the routed and the shared experts
     const xq = try rd.actq(e, "moe", 0, x, n, D);
     // grouping: pairs (row, k) bucketed by the rank's slot, ascending (slot, row, k)
@@ -90,13 +111,16 @@ pub fn body(e: *E, L: u32, n: i64, x: Arg, comptime bias: []const u8, out: Arg) 
         const sh = try e.fmt("L{d}.moe.shared.0", .{L});
         const g = try e.buf("L.rel.sg", .{}, .bf16, &.{ n, I });
         const u = try e.buf("L.rel.su", .{}, .bf16, &.{ n, I });
-        try rd.project(e, try e.fmt("{s}.w1", .{sh}), .fp8, .{ .fp8 = xq }, n, D, I, g, 0);
-        try rd.project(e, try e.fmt("{s}.w3", .{sh}), .fp8, .{ .fp8 = xq }, n, D, I, u, 0);
+        const w1 = try e.fmt("{s}.w1", .{sh});
+        const w3 = try e.fmt("{s}.w3", .{sh});
+        try rd.project(e, w1, try rd.formOf(e, w1), .{ .fp8 = xq }, n, D, I, g, 0);
+        try rd.project(e, w3, try rd.formOf(e, w3), .{ .fp8 = xq }, n, D, I, u, 0);
         const sq = try e.buf("L.rel.sq", .{}, .u8, &.{ n, I });
         const ss = try e.buf("L.rel.sqs", .{}, .u8, &.{ n, @divExact(I, 32) });
         try e.ext(rd.ext ++ ".swiglu", &.{ g, u, sq, ss });
         shared = try e.buf("L.rel.sy", .{}, .bf16, &.{ n, D });
-        try rd.project(e, try e.fmt("{s}.w2", .{sh}), .fp8, .{ .fp8 = .{ .codes = sq, .scales = ss } }, n, I, D, shared, 0);
+        const w2 = try e.fmt("{s}.w2", .{sh});
+        try rd.project(e, w2, try rd.formOf(e, w2), .{ .fp8 = .{ .codes = sq, .scales = ss } }, n, I, D, shared, 0);
     }
     // per row: its top-k partials in rank order into one FP32 sum, then the shared partial; out bf16 or fp32
     try e.ext(rd.ext ++ ".combine", &.{ part, pair_of, shared, out, .{ .i = 0 } });

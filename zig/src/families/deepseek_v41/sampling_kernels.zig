@@ -17,10 +17,13 @@ pub const Functions = struct {
     pack_fn: cuda.Function,
     /// the split statistics (every SM; null in a fatbin built before them: `stats` then runs one CTA a row)
     split: ?Split = null,
+    /// split Gumbel-Max for full-vocab temperature sampling (top_p >= 1, top_k == 0, min_p <= 0)
+    gumbel: ?Gumbel = null,
     /// why `split` is null: the symbol that did not resolve, and the driver's error
     split_missing: ?struct { symbol: [:0]const u8, err: anyerror } = null,
 
     pub const Split = struct { max: cuda.Function, sum: cuda.Function, fin: cuda.Function };
+    pub const Gumbel = struct { chunk: cuda.Function, fin: cuda.Function };
 
     /// Columns a CTA of the split statistics covers (64,640 a rank: 32 chunks a row).
     pub const chunk: usize = 2048;
@@ -40,6 +43,11 @@ pub const Functions = struct {
             return f;
         };
         f.split = .{ .max = fs[0], .sum = fs[1], .fin = fs[2] };
+        if (m.function("dsv41_sampling_gumbel_chunk_v2")) |gc| {
+            if (m.function("dsv41_sampling_gumbel_fin_v2")) |gf| {
+                f.gumbel = .{ .chunk = gc, .fin = gf };
+            } else |_| {}
+        } else |_| {}
         return f;
     }
 
@@ -48,7 +56,42 @@ pub const Functions = struct {
     /// Bytes of device scratch `statsSplit` needs for `rows` rows of C columns.
     pub fn splitScratch(rows: usize, C: usize) usize {
         const chunks = std.math.divCeil(usize, C, chunk) catch unreachable;
-        return std.mem.alignForward(usize, 4 * rows * chunks, 8) + 8 * rows * chunks;
+        return std.mem.alignForward(usize, 8 * rows * chunks, 8) + std.mem.alignForward(usize, 4 * rows * chunks, 8);
+    }
+
+    pub fn gumbelScratch(rows: usize, C: usize) usize {
+        return 16 * rows * (std.math.divCeil(usize, C, chunk) catch unreachable);
+    }
+
+    /// Proposals at out [rows, 2]: score and original-logit order key; every choice requires host verification.
+    pub fn gumbelMax(f: *const Functions, s: cuda.Stream, lg: u64, ld: usize, rows: usize, C: usize, id0: u32, bcast_dev: u64, t: f64, work: u64, out: u64) !void {
+        const gm = f.gumbel orelse return error.NoGumbel;
+        if (rows < 1 or rows > 65535 or C < 1 or C > 129280 or ld < C or ld > 129280 or id0 > 129280 - C or
+            !(t > 0) or !std.math.isFinite(t)) return error.Shape;
+        const chunks = std.math.divCeil(usize, C, chunk) catch unreachable;
+        const pscore = work;
+        const pid = work + 8 * rows * chunks;
+        const grid: cuda.launch.Dim3 = .{ .x = @intCast(chunks), .y = @intCast(rows), .z = 1 };
+        const block: cuda.launch.Dim3 = .{ .x = 256, .y = 1, .z = 1 };
+        {
+            var args: cuda.Args = .{};
+            args.add(lg);
+            args.add(@as(i64, @intCast(ld)));
+            args.add(@as(c_int, @intCast(C)));
+            args.add(@as(c_int, @intCast(chunk)));
+            args.add(@as(c_int, @intCast(id0)));
+            args.add(bcast_dev);
+            args.add(t);
+            args.add(pscore);
+            args.add(pid);
+            try cuda.launch.launch(gm.chunk, .{ .grid = grid, .block = block }, s, &args);
+        }
+        var args: cuda.Args = .{};
+        args.add(pscore);
+        args.add(pid);
+        args.add(@as(c_int, @intCast(chunks)));
+        args.add(out);
+        try cuda.launch.launch(gm.fin, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &args);
     }
 
     /// `stats` over every SM (sum in chunk order); `work` holds `splitScratch(rows, C)` bytes; error.NoSplit without.
