@@ -80,7 +80,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_typ
             return null;
         }
     }
-    if (args.record != null and !@hasDecl(native, "records")) {
+    if ((args.record != null or args.record_lens != null) and !@hasDecl(native, "records")) {
         problem.* = "--record writes rows from the CUDA engine only so far: serve without --record";
         return null;
     }

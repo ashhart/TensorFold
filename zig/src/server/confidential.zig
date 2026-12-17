@@ -35,7 +35,7 @@ const credential_names = [_][]const u8{"BRAVE_SEARCH_API_KEY"};
 /// The first flag that keeps request content on disk, sends it to another process or fetches its URLs; null: none.
 pub fn kept(args: cli.Args) ?[]const u8 {
     const checks = [_]struct { []const u8, bool }{
-        .{ "--record", args.record != null },
+        .{ "--record", args.record != null or args.record_lens != null },
         .{ "--prompt-cache-gib", (args.prompt_cache_gib orelse 0) > 0 },
         .{ "--checkpoint-slots", (args.checkpoint_slots orelse 0) > 0 },
         .{ "--prompt-cache-disk or --learn-conversations", args.learn_conversations },

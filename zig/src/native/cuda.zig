@@ -342,13 +342,11 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     }
     const share = try prompt_pages.wanted(F, loaded); // TF_KV_SHARE: the cache is pool pages, kept by the family's store
     if (!@import("cuda_glm_page_disk.zig").accepts(F, share, o, problem) or !prompt_pages.learnAccepts(share, o.learn_conversations, problem)) return null;
-    const taps = record.taps(loaded); // --record is refused before the host is made, so a refusal holds nothing
-    if (o.record) |dir| if (try record.refusal(a, io, o.model_type, dir, taps)) |why| {
-        problem.* = why;
-        return null;
-    };
+    var rec = (try record.resolve(a, gpa, io, o, loaded, problem)) orelse return null;
+    defer if (!opened) rec.deinit(gpa);
     var served = try drafted.wrap(F, a, gpa, io, loaded, o, problem) orelse return null;
     defer if (!opened) served.close(gpa);
+    if (!try record.arm(a, loaded, &served, rec, problem)) return null;
     const model = cuda.usage(false).device - held0;
     const after = try family_memory.poolCached(a, io, &g.ctx, weights, problem) orelse return null;
     family_memory.noteParked(after, "the CUDA memory budget");
@@ -432,7 +430,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         gpa.free(h.dir);
     };
     if (o.record) |dir| {
-        const r = try record.open(gpa, io, dir, taps, served.backend);
+        const r = try record.open(gpa, io, dir, &rec, loaded, served.backend);
         h.recording = r;
         h.inner = r.recorded.backend();
         h.lone = null; // every token through the lane rounds, where the recorder sees it
@@ -554,6 +552,7 @@ test {
     _ = @import("cuda_glm_disk.zig");
     _ = @import("cuda_disk_identity_test.zig");
     _ = cuda_witness;
+    _ = record;
     _ = @import("cuda_pool_after_warmup.zig");
 }
 test "Learner ownership: actual native close drains Nemotron before any source, trainer or parent free" {
