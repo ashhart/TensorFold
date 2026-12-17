@@ -40,6 +40,7 @@ pub const exl3_ngram_gate = @import("exl3_ngram_gate.zig");
 pub const exl3_ngram_fixture = @import("exl3_ngram_fixture.zig");
 pub const exl3_checkpoint = @import("exl3_checkpoint.zig");
 pub const safetensors_moe = @import("safetensors_moe.zig");
+pub const metal_safetensors_moe_plan = @import("metal_safetensors_moe_plan.zig");
 pub const cuda_safetensors_experts = @import("cuda_safetensors_experts.zig");
 pub const cuda_gpu = @import("cuda_gpu.zig");
 pub const exlr8_release = @import("exlr8_release.zig");
