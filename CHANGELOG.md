@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add hybrid CPU/GPU MoE cold-expert planner and exact-order FP32 merge (#10106)
+
 - core: add 0-ULP certified proxy lm_head screener with outward-rounded Cauchy-Schwarz bounds (#10102)
 
 - core: add PCIe TP preflight doctor, occupied VRAM cap planner, and bounded autotune scratch arena (#10101)
