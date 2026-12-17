@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm_dsa,cli: refuse split TFQ checkpoints on Metal and report TFQ in info (Refs #5795) (#9954)
+
 - tools: add standalone readout for Jacobian-lens recorded taps with <=128 JSON nesting depth guard (carries #9727) (#9951). Thanks to @Haki0x.
 
 - server,core,qwen3_5: barrier-verified EOS warm prefix reuse and cold-cut-safe warm tuning (#9921)
