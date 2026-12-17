@@ -11,6 +11,37 @@ const mtl = @import("metal");
 const draws = @import("draw.zig");
 const prof = @import("profile.zig");
 const policy = @import("gpu_tokens_policy.zig");
+const pgmd = @import("../pgmd.zig");
+
+/// Compute the PGMD lock for row `r` of a verify window (handling both chain and tree parents).
+fn pgmdWindowLock(stream: *const lanes.Stream, tokens: []const u32, parents: ?[]const i32, r: usize, vocab: usize) pgmd.Lock {
+    var extra_buf: [st.window_rows]u32 = undefined;
+    var extra_len: usize = 0;
+    if (parents) |ps| {
+        var rev: [st.window_rows]u32 = undefined;
+        var rev_len: usize = 0;
+        var cur: usize = r;
+        while (cur > 0 and rev_len < rev.len) {
+            rev[rev_len] = tokens[cur - 1];
+            rev_len += 1;
+            const p = ps[cur];
+            if (p <= 0) break;
+            cur = @intCast(p);
+        }
+        for (0..rev_len) |j| extra_buf[j] = rev[rev_len - 1 - j];
+        extra_len = rev_len;
+    } else {
+        extra_len = @min(r, tokens.len);
+        @memcpy(extra_buf[0..extra_len], tokens[0..extra_len]);
+    }
+    const extra = extra_buf[0..extra_len];
+    var sim_think = stream.think_open;
+    for (extra) |tok| {
+        if (@as(i64, tok) == stream.think_end) sim_think = false;
+    }
+    const prov = pgmd.classifySplit(stream.context.items, extra, stream.prompt_len, stream.decode_spans, pgmd.inkling2_roles, pgmd.default_min_k, vocab);
+    return pgmd.lockFor(prov, sim_think);
+}
 
 fn started(self: anytype) f64 {
     return if (self.profile != null) prof.now() else 0;
@@ -36,7 +67,8 @@ pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64)
     const cache = try self.cacheOf(stream);
     if (position != cache.len + 1 or cache.pending != null) return error.InvalidInklingPosition;
     if (cache.len + 1 > cache.capacity) return error.Inkling2ContextFull;
-    if (!policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream)) {
+    const pgmd_active = pgmd.enabled() and stream.sampling != null and stream.sampling.?.temperature > 0.0;
+    if (pgmd_active or !policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream)) {
         try self.ring.drain();
         const token = switch (what) {
             .handle => |h| blk: {
@@ -59,7 +91,15 @@ pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64)
         cache.len += 1;
         noteRead(self);
         const draw_start = started(self);
-        const next = if (greedy) self.scratch.picks.slice(u32, 1)[0] else try self.draw(self.logits(cache), stream.sampling, position, &.{});
+        var next = if (greedy) self.scratch.picks.slice(u32, 1)[0] else try self.draw(self.logits(cache), stream.sampling, position, &.{});
+        if (pgmd_active and !greedy) {
+            const prov = pgmd.classify(stream.context.items, stream.prompt_len, stream.decode_spans, pgmd.inkling2_roles, pgmd.default_min_k, self.vocab());
+            const lock = pgmd.lockFor(prov, stream.think_open);
+            if (lock != .none) {
+                const inv_t: f32 = @floatCast(1.0 / stream.sampling.?.temperature);
+                if (draws.pgmdMajorityOverride(self.logits(cache), inv_t, lock)) |x1| next = x1;
+            }
+        }
         const handle = self.ring.put(next);
         host(self, .sampling, draw_start);
         finish(self, decode_start);
@@ -159,6 +199,16 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
             @memcpy(o.sampled, picks[base..][0..seg.rows]);
             host(self, .read, pick_start);
             const sample_start = started(self);
+            if (pgmd.enabled()) if (w.stream.sampling) |smp| if (smp.temperature > 0.0) {
+                const inv_t: f32 = @floatCast(1.0 / smp.temperature);
+                for (0..seg.rows) |r| {
+                    const lock = pgmdWindowLock(w.stream, w.tokens, w.parents, r, self.vocab());
+                    if (lock != .none) {
+                        const l = all[(base + r) * self.vocab() ..][0..self.vocab()];
+                        if (draws.pgmdMajorityOverride(l, inv_t, lock)) |x1| o.sampled[r] = x1;
+                    }
+                }
+            };
             if (o.rows.len == seg.rows) for (0..seg.rows) |r| {
                 o.rows[r] = draws.logprobRow(all[(base + r) * self.vocab() ..][0..self.vocab()], o.sampled[r], w.stream.logprobs orelse 0);
             };
@@ -167,6 +217,13 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
             const sample_start = started(self);
             const l = all[(base + r) * self.vocab() ..][0..self.vocab()];
             o.sampled[r] = try self.draw(l, w.stream.sampling, w.positions[r], draws.maskRow(w.masks, words, r));
+            if (pgmd.enabled() and w.masks.len == 0) if (w.stream.sampling) |smp| if (smp.temperature > 0.0) {
+                const lock = pgmdWindowLock(w.stream, w.tokens, w.parents, r, self.vocab());
+                if (lock != .none) {
+                    const inv_t: f32 = @floatCast(1.0 / smp.temperature);
+                    if (draws.pgmdMajorityOverride(l, inv_t, lock)) |x1| o.sampled[r] = x1;
+                }
+            };
             if (o.rows.len == seg.rows) o.rows[r] = draws.logprobRow(l, o.sampled[r], w.stream.logprobs orelse 0);
             host(self, .sampling, sample_start);
         }
