@@ -4,14 +4,31 @@ const Allocator = std.mem.Allocator;
 
 /// URLs a request may read, in their compared form; at most `cap` of them.
 pub const Seen = struct {
-    set: std.StringHashMapUnmanaged(void) = .empty,
+    /// Each URL, and whether one of this request's own tools showed it.
+    set: std.StringHashMapUnmanaged(bool) = .empty,
+    /// The URLs this request's tools showed, in order. The next turn takes these back as data, never from text.
+    shown: std.ArrayList([]const u8) = .empty,
 
     const cap = 4096;
 
     pub fn add(s: *Seen, a: Allocator, url: []const u8) Allocator.Error!void {
         if (s.set.count() >= cap) return;
         const key = (try normal(a, url)) orelse return;
-        try s.set.put(a, key, {});
+        const slot = try s.set.getOrPut(a, key);
+        if (!slot.found_existing) slot.value_ptr.* = false;
+    }
+
+    /// Adds a URL a server tool showed: a search result, a page it read, or a link on that page.
+    pub fn show(s: *Seen, a: Allocator, url: []const u8) Allocator.Error!void {
+        const key = (try normal(a, url)) orelse return;
+        if (s.set.getPtr(key)) |by_tool| {
+            if (by_tool.*) return;
+            by_tool.* = true;
+        } else {
+            if (s.set.count() >= cap) return;
+            try s.set.put(a, key, true);
+        }
+        try s.shown.append(a, key);
     }
 
     /// Adds every http(s) URL written in `text`.

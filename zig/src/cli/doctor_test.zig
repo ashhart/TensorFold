@@ -293,7 +293,7 @@ const GrammarStub = struct {
 
     fn open(path: []const u8) probes.LibOpenStatus {
         tried_count += 1;
-        if (std.mem.indexOfScalar(u8, path, '/') != null and path[0] != '/') saw_relative = true;
+        if (std.mem.indexOfAny(u8, path, "/\\") != null and path[0] != '/' and !std.fs.path.isAbsolute(path)) saw_relative = true;
         if (bad_abi_suffix.len > 0 and std.mem.endsWith(u8, path, bad_abi_suffix)) return .missing_symbols;
         if (ok_suffix.len > 0 and std.mem.endsWith(u8, path, ok_suffix)) return .ok;
         return .open_failed;
@@ -308,47 +308,60 @@ test "doctor: grammar discovery falls back on open failure, halts on ABI mismatc
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io, "root/bin");
     try tmp.dir.createDirPath(io, "root/lib");
-    try tmp.dir.writeFile(io, .{ .sub_path = "root/lib/libtfgrammar.so", .data = "" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "root/bin/libtfgrammar.so", .data = "non-empty-stub" });
-
     const bin_dir = try tmp.dir.realPathFileAlloc(io, "root/bin", a);
     defer a.free(bin_dir);
 
-    GrammarStub.reset("/bin/libtfgrammar.so", "");
-    var p_fallback = try probes.probeGrammarWith(a, io, .linux, bin_dir, null, null, GrammarStub.open);
-    defer p_fallback.deinit();
-    try t.expectEqual(checks.GrammarState.usable, p_fallback.info.state);
-    try t.expect(std.mem.endsWith(u8, p_fallback.info.found_path.?, "/bin/libtfgrammar.so"));
+    for ([_]checks.OsKind{ .linux, .windows }) |os| {
+        const lib = checks.grammarLibName(os);
+        const lib_path = try std.fs.path.join(a, &.{ "root/lib", lib });
+        defer a.free(lib_path);
+        const bin_path = try std.fs.path.join(a, &.{ "root/bin", lib });
+        defer a.free(bin_path);
+        try tmp.dir.writeFile(io, .{ .sub_path = lib_path, .data = "" });
+        try tmp.dir.writeFile(io, .{ .sub_path = bin_path, .data = "non-empty-stub" });
+        const expected_bin = try std.fs.path.join(a, &.{ bin_dir, lib });
+        defer a.free(expected_bin);
 
-    GrammarStub.reset("libtfgrammar.so", "/bin/libtfgrammar.so");
-    var p_abi = try probes.probeGrammarWith(a, io, .linux, bin_dir, null, null, GrammarStub.open);
-    defer p_abi.deinit();
-    try t.expectEqual(checks.GrammarState.found_unusable, p_abi.info.state);
-    try t.expectEqual(@as(usize, 1), GrammarStub.tried_count);
-    try t.expect(std.mem.indexOf(u8, p_abi.info.load_error.?, "tfg_*") != null);
+        GrammarStub.reset(expected_bin, "");
+        var p_fallback = try probes.probeGrammarWith(a, io, os, bin_dir, null, null, GrammarStub.open);
+        defer p_fallback.deinit();
+        try t.expectEqual(checks.GrammarState.usable, p_fallback.info.state);
+        try t.expectEqualStrings(expected_bin, p_fallback.info.found_path.?);
 
-    GrammarStub.reset("", "");
-    var p_all_bad = try probes.probeGrammarWith(a, io, .linux, bin_dir, null, null, GrammarStub.open);
-    defer p_all_bad.deinit();
-    try t.expectEqual(checks.GrammarState.found_unusable, p_all_bad.info.state);
-    try t.expect(std.mem.indexOf(u8, p_all_bad.info.load_error.?, "empty") != null);
+        GrammarStub.reset(lib, expected_bin);
+        var p_abi = try probes.probeGrammarWith(a, io, os, bin_dir, null, null, GrammarStub.open);
+        defer p_abi.deinit();
+        try t.expectEqual(checks.GrammarState.found_unusable, p_abi.info.state);
+        try t.expectEqual(@as(usize, 1), GrammarStub.tried_count);
+        try t.expect(std.mem.indexOf(u8, p_abi.info.load_error.?, "tfg_*") != null);
 
-    GrammarStub.reset("/opt/good/libtfgrammar.dylib", "");
+        GrammarStub.reset("", "");
+        var p_all_bad = try probes.probeGrammarWith(a, io, os, bin_dir, null, null, GrammarStub.open);
+        defer p_all_bad.deinit();
+        try t.expectEqual(checks.GrammarState.found_unusable, p_all_bad.info.state);
+        try t.expect(std.mem.indexOf(u8, p_all_bad.info.load_error.?, "empty") != null);
+
+        var p_real = try probes.probeGrammarInDir(a, io, os, bin_dir, null);
+        defer p_real.deinit();
+        try t.expect(p_real.info.state == .found_unusable or p_real.info.state == .usable);
+    }
+
+    const mac_good = try std.fs.path.join(a, &.{ "/opt/good", "libtfgrammar.dylib" });
+    defer a.free(mac_good);
+    GrammarStub.reset(mac_good, "");
     var p_mac = try probes.probeGrammarWith(a, io, .macos, null, ".:rel/dir:/opt/good", "", GrammarStub.open);
     defer p_mac.deinit();
     try t.expect(!GrammarStub.saw_relative);
     try t.expectEqual(checks.GrammarState.usable, p_mac.info.state);
-    try t.expectEqualStrings("/opt/good/libtfgrammar.dylib", p_mac.info.found_path.?);
+    try t.expectEqualStrings(mac_good, p_mac.info.found_path.?);
 
-    GrammarStub.reset("/usr/lib/libtfgrammar.dylib", "");
+    const mac_default = try std.fs.path.join(a, &.{ "/usr/lib", "libtfgrammar.dylib" });
+    defer a.free(mac_default);
+    GrammarStub.reset(mac_default, "");
     var p_mac_empty_fb = try probes.probeGrammarWith(a, io, .macos, null, ".:rel", "", GrammarStub.open);
     defer p_mac_empty_fb.deinit();
     try t.expectEqual(checks.GrammarState.missing, p_mac_empty_fb.info.state);
     try t.expectEqual(@as(usize, 0), GrammarStub.tried_count);
-
-    var p_real = try probes.probeGrammarInDir(a, io, .linux, bin_dir, null);
-    defer p_real.deinit();
-    try t.expect(p_real.info.state == .found_unusable or p_real.info.state == .usable);
 }
 
 test "doctor: storage rejects APFS-as-SSD assumption, parses diskutil, and reclaims probe allocations" {

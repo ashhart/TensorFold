@@ -55,6 +55,8 @@ enum Command: Equatable {
 struct ParsedLine {
     let id: Int?
     let command: Result<Command, HelperError>
+    // The process id of the app a pointer or key command was approved for.
+    var app: pid_t? = nil
 }
 
 let maxLineBytes = 1 << 20
@@ -166,11 +168,26 @@ func parseRequest(_ line: String) -> ParsedLine {
     }
     guard let cmd = object["cmd"] as? String else { return ParsedLine(id: id, command: .failure(badRequest("Request needs a cmd string."))) }
     do {
-        return ParsedLine(id: id, command: .success(try parseCommand(cmd, Params(object: object))))
+        let params = Params(object: object)
+        let command = try parseCommand(cmd, params)
+        return ParsedLine(id: id, command: .success(command), app: try approvedApp(command, params))
     } catch let error as HelperError {
         return ParsedLine(id: id, command: .failure(error))
     } catch {
         return ParsedLine(id: id, command: .failure(HelperError("internal", String(describing: error))))
+    }
+}
+
+// Pointer and key commands name the app they were approved for, and are refused without it.
+func approvedApp(_ command: Command, _ p: Params) throws -> pid_t? {
+    switch command {
+    case .click, .move, .drag, .scroll, .type, .key:
+        guard let pid = try p.integer("pid"), pid > 0, pid <= Int(Int32.max) else {
+            throw badRequest("This command needs pid, the process id of the app it was approved for.")
+        }
+        return pid_t(pid)
+    default:
+        return nil
     }
 }
 

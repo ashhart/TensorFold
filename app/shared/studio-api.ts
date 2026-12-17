@@ -6,6 +6,7 @@ import type { ModelQualificationApi } from './model-fit'
 import type { RunRecoveryApi } from './run-recovery-api'
 import type { WorkspaceBackupApi } from './workspace-backup'
 import type { ReadableExportApi } from './readable-export'
+import type { ArtifactPreviewApi } from './artifact-preview'
 import type { ConversationSearchApi } from './conversation-search'
 import type { DocumentLibraryApi } from './document-library'
 import type { RequestLogViewApi } from './request-log-view'
@@ -38,7 +39,7 @@ import type { ThreadMessageEditInput, ThreadMessageEditPreparation } from './thr
 import type { ModelReadinessRequest } from './model-readiness'
 import type { AttachmentTextCapability, AttachmentTextRequest, AttachmentTextResult } from '../electron/agent/types'
 
-export interface TensorFoldStudioApi extends ClusterWorkspaceApi, InputHistoryApi, MessageQuoteApi, GoogleWorkspaceApi, ModelBenchmarkApi, ConversationSearchApi, DocumentLibraryApi, RequestLogViewApi, ReadableExportApi, WorkspaceBackupApi, RunRecoveryApi, ModelQualificationApi, ModelHelperApi {
+export interface TensorFoldStudioApi extends ClusterWorkspaceApi, InputHistoryApi, MessageQuoteApi, GoogleWorkspaceApi, ModelBenchmarkApi, ConversationSearchApi, DocumentLibraryApi, RequestLogViewApi, ReadableExportApi, ArtifactPreviewApi, WorkspaceBackupApi, RunRecoveryApi, ModelQualificationApi, ModelHelperApi {
   verifyTelegram(): Promise<TelegramVerificationResult>
   configureTelegramRemote(input: TelegramRemoteConfigInput): Promise<TelegramRemotePublicStatus>
   listTelegramRemoteTargets(): Promise<TelegramRemotePublicStatus>

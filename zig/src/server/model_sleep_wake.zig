@@ -321,7 +321,7 @@ pub const SleepWakeMachine = struct {
         self.wake_origin = null;
         self.rollback_pending = false;
         self.active_cancel_token = null;
-        self.wake_waiters.clearRetainingCapacity();
+        self.wake_waiters.clearAndFree(self.allocator);
     }
 };
 

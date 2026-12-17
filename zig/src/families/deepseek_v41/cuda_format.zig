@@ -51,7 +51,7 @@ pub fn boot(k: *dk.Kernels, ctx: *const cuda.Context, io: std.Io, c: *const Conf
 /// The first EXL3-only knob a release run refuses (null: none is on); TBO's two segments would share the scratch.
 pub fn exl3Knob(o: block.Options, l2pf: bool, ex_stacks: bool, forms_inplace: bool) ?[]const u8 {
     if (o.r1) return "TF_DSV41_R1 (or its eight separate knobs)";
-    if (o.expert_topp != null) return "TF_DSV41_EXPERT_TOPP";
+    if (o.expert_topp != null and !o.tfq6_moe) return "TF_DSV41_EXPERT_TOPP";
     if (o.pfd != null) return "TF_DSV41_PF_DENSE";
     if (o.gm_v2 != .off) return "TF_DSV41_GM_V2";
     if (o.gm_gu2) return "TF_DSV41_GM_GU2";

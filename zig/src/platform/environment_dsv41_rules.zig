@@ -29,6 +29,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_PREFILL_PIECES", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_GREEDY_GPU", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_DRAFT_TIMED", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_DSV41_DRAFT_AUTOSKIP", .scope = .dsv41, .kind = .word, .blank_default = false, .words = &.{ "0", "false", "off", "1", "true", "on", "auto", "2", "always", "plain" }, .word_values = &.{ 0, 0, 0, 1, 1, 1, 1, 2, 2, 2 }, .forms = "0, false, off, 1, true, on, auto, 2, always or plain (opt-in draft auto-skip; default off)" },
     .{ .name = "TF_DSV41_LANE_ALLOC", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_SYNC_EACH", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_ENGRAM_POLL", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },

@@ -6,7 +6,7 @@ import { Icon } from '../../lib/icons'
 import { FileGlyph } from '../../lib/fileicon'
 import { basename } from '../../lib/format'
 import { editTotals, type TurnSummary } from '../../lib/turn-blocks'
-import { effectiveThreadCwd, effectiveThreadWorkspace } from '../../lib/thread-workspace'
+import { effectiveThreadCwd, effectiveThreadWorkspace, threadUsesLocalWorkspaceTools } from '../../lib/thread-workspace'
 import type { GitDiffFile, Thread } from '../../lib/types'
 import { ReviewChangesModal } from '../thread-panel/ReviewChangesModal'
 
@@ -33,12 +33,14 @@ export function EditedFilesCard({ thread, turn, canUndo, onChanged }: { thread: 
   const [note, setNote] = useState<{ tone: 'error' | 'warn'; text: string } | null>(null)
   const totals = editTotals(turn.edits)
   const guestFiles = thread.bot?.executionTarget === 'vm'
+  const remoteHostFiles = !threadUsesLocalWorkspaceTools(thread, project)
+  const unavailableLocally = guestFiles || remoteHostFiles
   if (!totals.files) return null
   const cwd = effectiveThreadCwd(thread, project)
   const workspace = effectiveThreadWorkspace(thread, project)
 
   const openReview = async (path?: string) => {
-    if (guestFiles) return
+    if (unavailableLocally) return
     const pane = workPaneOpener()
     if (pane) { pane('changes', path ? { path } : undefined); return }
     const request: object = {}
@@ -55,7 +57,7 @@ export function EditedFilesCard({ thread, turn, canUndo, onChanged }: { thread: 
 
   // The turn checkpoint restores files and conversation together; the host asks to confirm.
   const undo = async () => {
-    if (undoing || !canUndo) return
+    if (undoing || !canUndo || unavailableLocally) return
     setUndoing(true); setNote(null)
     try {
       const result = await api.checkpointRevertTurn({ threadId: thread.id, turn: turn.index })
@@ -80,17 +82,21 @@ export function EditedFilesCard({ thread, turn, canUndo, onChanged }: { thread: 
           </span>
         )}
         <div className="flex-1" />
-        {canUndo && !guestFiles && (
+        {canUndo && !unavailableLocally && (
           <button type="button" onClick={() => void undo()} disabled={undoing} title={tx("Restore the files and the conversation to before this turn")} className="flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] font-medium text-ink-3 transition-colors hover:bg-ink-5 hover:text-ink disabled:opacity-50">
             <Icon name="back" size={14} />{undoing ? tx("Undoing") : tx("Undo")}
           </button>
         )}
-        {guestFiles ? <span className="text-[12px] text-ink-3">{tx("Saved in bot VM")}</span> : <button type="button" onClick={() => void openReview()} className="flex h-7 items-center rounded-md border border-line px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-ink-5 hover:text-ink">
-          {tx("Review")}</button>}
+        {guestFiles
+          ? <span className="text-[12px] text-ink-3">{tx("Saved in bot VM")}</span>
+          : remoteHostFiles
+            ? <span className="text-[12px] text-ink-3">{tx("Saved on remote host")}</span>
+            : <button type="button" onClick={() => void openReview()} className="flex h-7 items-center rounded-md border border-line px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-ink-5 hover:text-ink">
+              {tx("Review")}</button>}
       </div>
       <div className="border-t border-line py-1">
         {turn.edits.map((edit) => (
-          <button key={edit.path} type="button" disabled={guestFiles} onClick={() => void openReview(edit.path)} title={guestFiles ? tx("{value0} inside the isolated bot VM", { value0: edit.path }) : tx("Review {value0}", { value0: edit.path })} className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors enabled:hover:bg-ink-5">
+          <button key={edit.path} type="button" disabled={unavailableLocally} onClick={() => void openReview(edit.path)} title={guestFiles ? tx("{value0} inside the isolated bot VM", { value0: edit.path }) : remoteHostFiles ? tx("{value0} on remote host", { value0: edit.path }) : tx("Review {value0}", { value0: edit.path })} className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors enabled:hover:bg-ink-5">
             <FileGlyph path={edit.path} size={16} />
             <span className="min-w-0 flex-1 truncate text-[13px] leading-[18px]">
               <span className="text-ink-2">{basename(edit.path)}</span>

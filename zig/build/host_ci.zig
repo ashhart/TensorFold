@@ -2,6 +2,10 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    const spec = b.createModule(.{ .root_source_file = b.path("zig/src/server/spec_grammar_tree_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    b.step("test-spec-grammar-tree-host", "Exact tree and ranked-chain grammar checkpoints without devices")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = spec })).step);
     switch (b.graph.host.result.os.tag) {
         .linux => {
             wire(b, "test-host-ci-linux-fast", "Nightly host checks without a GPU or shader compiler", &linux_fast);
@@ -81,6 +85,8 @@ const linux_deepseek = [_][]const u8{
 };
 
 const linux_fast = [_][]const u8{
+    "test-spec-grammar-tree-host",
+    "test-kv-transfer-host",
     "compile-checkpoint-identity",
     "compile-cluster-header-host",
     "compile-digest-cache",
@@ -138,6 +144,7 @@ const linux_hip = [_][]const u8{
 };
 
 const linux_host = [_][]const u8{
+    "test-autotune-governor-host",
     "test-bolt-load-host",
     "test-cache-fit-host",
     "test-checkpoint-io-fast",
@@ -348,6 +355,7 @@ const macos_deepseek = [_][]const u8{
 };
 
 const macos_fast = [_][]const u8{
+    "test-spec-grammar-tree-host",
     "test-flashnext-load-admission",
     "test-flashnext-ssd-budget-host",
     "test-flashnext-ssd-review-host",

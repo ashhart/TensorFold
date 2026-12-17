@@ -9,6 +9,8 @@ import { Icon, type IconName } from '../lib/icons'
 import { FileGlyph } from '../lib/fileicon'
 import { mdComponents } from '../lib/highlight'
 import { remarkBoundedMath } from './reading/math-markdown'
+import { RenderErrorBoundary } from './RenderErrorBoundary'
+import { formatApprovalSubjectForDisplay } from './ApprovalCard'
 import { useStore } from '../lib/store'
 import { reasoningDisplayState } from '../lib/activity-grouping'
 import { api } from '../lib/ipc'
@@ -16,7 +18,9 @@ import { speakText, speechSupported, stopSpeaking } from '../lib/voice'
 import { pairWordDiffs, type WordSpan } from '../lib/diff-words'
 import { VisualizationCard, splitVisualizationMarkdown } from './visualization'
 import { isEstimatedThroughputMeta, shortToolMeta } from '../lib/turn-blocks'
-import type { Attachment, DiffLine, TimelineItem, ToolArtifactSummary, ToolState } from '../lib/types'
+import { telemetryFromStats } from '../lib/artifact-preview'
+import { ArtifactTelemetryContext } from './reading/artifact-telemetry'
+import type { AssistantTurnStats, Attachment, DiffLine, TimelineItem, ToolArtifactSummary, ToolState } from '../lib/types'
 import { AttachmentChips } from './AttachmentChips'
 import { runRecovery } from '../lib/run-recovery'
 
@@ -110,11 +114,12 @@ export function CueBubble({ text, state }: { text: string; state?: ToolState }) 
   )
 }
 
-export const AssistantMessage = memo(function AssistantMessage({ text, active, meta, footer, onQuote }: { text: string; active?: boolean; meta?: string; footer?: React.ReactNode; onQuote?(selection?: string): void }) {
+export const AssistantMessage = memo(function AssistantMessage({ text, active, meta, stats, footer, onQuote }: { text: string; active?: boolean; meta?: string; stats?: AssistantTurnStats; footer?: React.ReactNode; onQuote?(selection?: string): void }) {
   const tx = useAuthoredText()
   const contentRef = useRef<HTMLDivElement>(null)
   const voice = useStore((s) => s.settings?.voice)
   const [speaking, setSpeaking] = useState(false)
+  const telemetry = useMemo(() => telemetryFromStats(stats), [stats])
   const segments = splitVisualizationMarkdown(text || '')
   const simple = segments.length === 1 && segments[0].type === 'markdown'
   const canSpeak = !!voice?.enabled && !!voice.ttsEnabled && speechSupported() && text.trim().length > 0
@@ -130,11 +135,11 @@ export const AssistantMessage = memo(function AssistantMessage({ text, active, m
   const stop = () => { stopSpeaking(); setSpeaking(false) }
   return (
     <div className={clsx('group relative fade-in max-w-none', simple ? 'prose-tf' : 'space-y-4')}>
-      <div ref={contentRef}>{segments.map((segment, i) => (
+      <div ref={contentRef}><ArtifactTelemetryContext.Provider value={telemetry}><RenderErrorBoundary resetKey={text} fallbackText={text}>{segments.map((segment, i) => (
         segment.type === 'markdown'
           ? <div key={i} className={simple ? undefined : 'prose-tf'}><ReactMarkdown remarkPlugins={[remarkGfm, remarkCitationAutolinks, remarkBoundedMath]} components={mdComponents}>{segment.text}</ReactMarkdown></div>
           : <VisualizationCard key={i} spec={segment.spec} />
-      ))}</div>
+      ))}</RenderErrorBoundary></ArtifactTelemetryContext.Provider></div>
       {!active && meta && !isEstimatedThroughputMeta(meta) && <div className="mt-1.5 text-[13px] leading-4 text-ink-4">{meta}</div>}
       {!active && footer && text.trim().length === 0 && <div className="mt-2">{footer}</div>}
       {!active && text.trim().length > 0 && (
@@ -298,7 +303,7 @@ export function ToolCard({ item, foldDiff, forceExpanded = false }: { item: Time
           ? <FileGlyph path={item.path} size={14} />
           : <Icon name={icon} size={14} className="shrink-0 text-ink-3" />}
         <span className={clsx('shrink-0 text-[13px]', item.state === 'error' ? 'text-danger' : 'text-ink-2')}>{item.title}</span>
-        <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink-3">{item.command || item.path}</code>
+        <code dir={item.command ? 'ltr' : 'auto'} className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink-3">{formatApprovalSubjectForDisplay(item.command || item.path || '')}</code>
         {shortToolMeta(item.meta) && <span className="shrink-0 font-mono text-[12px] text-ink-4">{shortToolMeta(item.meta)}</span>}
         <span className="flex w-4 shrink-0 items-center justify-center"><StateGlyph state={item.state} /></span>
         {hasBody && <Icon name={effectiveOpen ? 'chevronDown' : 'chevronRight'} size={13} className="shrink-0 text-ink-4 opacity-0 transition-opacity group-hover:opacity-100" />}

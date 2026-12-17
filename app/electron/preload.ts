@@ -3,6 +3,7 @@ import { inputHistoryPreload } from './preload/input-history'
 import { modelQualificationPreload } from './preload/model-qualification'
 import { workspaceBackupPreload } from './preload/workspace-backup'
 import { readableExportPreload } from './preload/readable-export'
+import { artifactPreviewPreload } from './preload/artifact-preview'
 import { conversationSearchPreload } from './preload/conversation-search'
 import { documentLibraryPreload } from './preload/document-library'
 import { requestLogViewPreload } from './preload/request-log-view'
@@ -48,6 +49,7 @@ const api = {
   ...modelQualificationPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...workspaceBackupPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...readableExportPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
+  ...artifactPreviewPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...conversationSearchPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...documentLibraryPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...requestLogViewPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),

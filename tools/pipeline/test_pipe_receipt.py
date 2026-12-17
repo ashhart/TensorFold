@@ -2,6 +2,8 @@
 import base64
 import contextlib
 import io
+import os
+import stat
 import sys
 import tempfile
 import types
@@ -94,10 +96,11 @@ class Report(unittest.TestCase):
 
 class Commands(unittest.TestCase):
     def runner(self, **kw):
-        a = types.SimpleNamespace(out="/tmp/x", prompt=512, addr="link-a.example", peer_addr="link-b.example",
-                                  port=29600, loopback=False, peer_secret="/tmp/tf-pipe-secret", layout="0:32,32:64",
-                                  model="/m/Qwen3.8-27B-MLX-4bit", kv="bf16", peer_root="/r/TensorFold", **kw)
-        return pr.Runner(a)
+        opts = dict(out="/tmp/x", prompt=512, addr="link-a.example", peer_addr="link-b.example",
+                    port=29600, loopback=False, peer_secret="/tmp/tf-pipe-secret", layout="0:32,32:64",
+                    model="/m/Qwen3.8-27B-MLX-4bit", kv="bf16", peer_root="/r/TensorFold")
+        opts.update(kw)
+        return pr.Runner(types.SimpleNamespace(**opts))
 
     def test_ring_env_names_both_link_addresses(self):
         r = self.runner()
@@ -179,6 +182,71 @@ class Commands(unittest.TestCase):
         args = types.SimpleNamespace(check_streams=2, check_tokens=4, draft=0)
         res = pr.checks(StubRunner(), args)
         self.assertFalse(res["pass"])
+
+
+    def test_share_secret_creates_mode_600_without_chmod_and_reuses_safe_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.runner(out=d, loopback=True)
+            old_umask = os.umask(0o022)
+            try:
+                with patch.object(Path, "chmod", side_effect=AssertionError("chmod must not be relied on")):
+                    r.share_secret()
+            finally:
+                os.umask(old_umask)
+            st = os.lstat(r.secret)
+            self.assertTrue(stat.S_ISREG(st.st_mode))
+            self.assertEqual(0, st.st_mode & 0o077)
+            first = r.secret.read_bytes()
+            self.assertEqual(96, len(first))
+            # Safe existing 0600 file is reused on rerun.
+            r.share_secret()
+            self.assertEqual(first, r.secret.read_bytes())
+
+    def test_share_secret_refuses_group_readable_symlink_or_foreign_owner(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.runner(out=d, loopback=True)
+            r.secret.write_bytes(b"k" * 96)
+            os.chmod(r.secret, 0o640)
+            with self.assertRaises(SystemExit):
+                r.share_secret()
+
+            r.secret.unlink()
+            target = Path(d) / "target"
+            target.write_bytes(b"k" * 96)
+            os.chmod(target, 0o600)
+            os.symlink(target, r.secret)
+            with self.assertRaises(SystemExit):
+                r.share_secret()
+
+            r.secret.unlink()
+            r.secret.write_bytes(b"k" * 96)
+            os.chmod(r.secret, 0o600)
+            real_st = os.lstat(r.secret)
+            fake_st = types.SimpleNamespace(st_mode=real_st.st_mode, st_uid=os.getuid() + 1)
+            with patch.object(pr.os, "lstat", return_value=fake_st):
+                with self.assertRaises(SystemExit):
+                    r.share_secret()
+
+    def test_peer_secret_command_uses_exclusive_noclobber_over_stdin(self):
+        cmd = pr.peer_secret_command("/tmp/tf-pipe-secret")
+        self.assertIn("umask 077", cmd)
+        self.assertIn('rm -f -- "$1"', cmd)
+        self.assertIn("set -C", cmd)
+        self.assertIn('cat > "$1"', cmd)
+        with tempfile.TemporaryDirectory() as d:
+            r = self.runner(out=d, loopback=False, peer_ssh="peer.example")
+            seen = {}
+
+            def fake_run(argv, stdin=None, capture_output=False):
+                seen["argv"] = argv
+                seen["stdin"] = stdin.read()
+                return types.SimpleNamespace(returncode=0, stderr=b"")
+
+            with patch.object(pr.subprocess, "run", side_effect=fake_run):
+                r.share_secret()
+            self.assertEqual(cmd, seen["argv"][-1])
+            self.assertEqual(r.secret.read_bytes(), seen["stdin"])
+            self.assertNotIn(seen["stdin"].decode(), " ".join(seen["argv"]))
 
 
 if __name__ == "__main__":

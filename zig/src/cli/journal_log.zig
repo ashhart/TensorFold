@@ -1,6 +1,7 @@
 //! `tensorfold log`: reads the journal's or request log's kept files oldest first; never writes, locks or truncates.
 const std = @import("std");
 const show = @import("journal_show.zig");
+const term = @import("term_text.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const Writer = std.Io.Writer;
@@ -275,9 +276,9 @@ fn list(l: *Log, out: *Writer, o: Options) !void {
 /// The list line: start time (UTC), reply id, route, model, status and outcome, tokens, first token and decode rate.
 pub fn line(out: *Writer, e: Entry) !void {
     try stamp(out, if (e.start != null) e.startedAt() else if (e.finish) |f| int(f, "at") else null);
-    try out.print("  {s}  {s}  {s}  ", .{ e.id, routeOf(e), modelOf(e) });
+    try out.print("  {f}  {f}  {f}  ", .{ term.field(e.id), term.field(routeOf(e)), term.field(modelOf(e)) });
     if (e.finish) |f| {
-        try out.print("{d} {s}", .{ int(f, "status") orelse 0, str(f, "outcome") orelse "finished" });
+        try out.print("{d} {f}", .{ int(f, "status") orelse 0, term.field(str(f, "outcome") orelse "finished") });
     } else try out.writeAll(if (e.quarantined) "quarantined (in flight at a crash)" else "in flight");
     if (e.quarantined and e.finish != null) try out.writeAll(" (quarantined)");
     const prompt = if (e.finish) |f| int(f, "prompt_tokens") else null;
@@ -406,7 +407,7 @@ pub fn int(v: Value, key: []const u8) ?i64 {
     const f = v.object.get(key) orelse return null;
     return switch (f) {
         .integer => |n| n,
-        .float => |x| @intFromFloat(x),
+        .float => |x| std.math.lossyCast(i64, x),
         else => null,
     };
 }

@@ -45,7 +45,7 @@ pub fn writeSpirvTmpFile(path: [*:0]const u8, words: []const u32) !void {
 }
 
 /// Writes `words` to a fresh temp file and runs `tool` on it with `args`; the file this call created is always removed.
-fn runOnTmpFile(a: std.mem.Allocator, tool: []const u8, tag: []const u8, words: []const u32, args: []const u8, tail: []const u8) !c_int {
+pub fn runOnTmpFile(a: std.mem.Allocator, tool: []const u8, tag: []const u8, words: []const u32, args: []const u8, tail: []const u8) !c_int {
     const path = try tmpPath(a, tag);
     defer a.free(path);
     const tool_word = try shellWord(a, tool);
@@ -72,6 +72,14 @@ pub fn spirvValSupportsCoopMatKhr(a: std.mem.Allocator, tool: []const u8) !bool 
 pub fn validateWithKhronosSpirvVal(a: std.mem.Allocator, tool: []const u8, name: []const u8, words: []const u32) !void {
     const envs = [_][]const u8{ "--target-env vulkan1.2 --scalar-block-layout", "--target-env vulkan1.3 --scalar-block-layout" };
     for (envs) |env| if (try runOnTmpFile(a, tool, name, words, env, "") != 0) return error.SpirvValFailed;
+}
+
+/// Validates `words` using a prefixed temp-file tag so callers keep distinct file prefixes.
+pub fn validateWithKhronosSpirvValPrefixed(a: std.mem.Allocator, tool: []const u8, prefix: []const u8, name: []const u8, words: []const u32) !void {
+    if (prefix.len == 0 or name.len == 0) return error.TempFileNameInvalid;
+    const tag = try std.fmt.allocPrint(a, "{s}_{s}", .{ prefix, name });
+    defer a.free(tag);
+    try validateWithKhronosSpirvVal(a, tool, tag, words);
 }
 
 const t = std.testing;
@@ -170,6 +178,65 @@ test "SPIR-V temp file: a link planted at the old fixed path or the next fresh p
     try t.expectError(error.TempFileOpenFailed, validateWithKhronosSpirvVal(t.allocator, "true", next_tag, &words_fixture));
     try expectKept(victim);
     try expectLinksTo(next, victim);
+}
+
+test "SPIR-V temp file: dspark, m4 and prefill validators keep planted legacy links intact and quote tool paths" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const dspark = @import("kernels_dspark.zig");
+    const m4 = @import("kernels_inkling2_m4.zig");
+    const prefill_15 = @import("kernels_inkling2_prefill_15.zig");
+    var own: Owned = undefined;
+    try own.init();
+    defer own.deinit();
+    var victim_buf: [64]u8 = undefined;
+    const victim = try own.path(&victim_buf, "victim");
+    try std.Io.Dir.cwd().writeFile(t.io, .{ .sub_path = victim, .data = "keep" });
+    defer _ = spirv_val_c_io.remove(victim);
+    var tag_buf: [48]u8 = undefined;
+    const case_tag = try own.tag(&tag_buf, "legacy_case");
+
+    var p_ds_buf: [96]u8 = undefined;
+    const p_ds = try std.fmt.bufPrintSentinel(&p_ds_buf, "/tmp/vktf_dspark_{s}.spv", .{case_tag}, 0);
+    try plantLink(victim, p_ds);
+    defer _ = spirv_val_c_io.remove(p_ds);
+    try dspark.validateWithKhronosSpirvVal(t.allocator, "true", case_tag, &words_fixture);
+    try expectKept(victim);
+    try expectLinksTo(p_ds, victim);
+
+    var p_m4_buf: [96]u8 = undefined;
+    const p_m4 = try std.fmt.bufPrintSentinel(&p_m4_buf, "/tmp/vktf_ink2_m4_{s}.spv", .{case_tag}, 0);
+    try plantLink(victim, p_m4);
+    defer _ = spirv_val_c_io.remove(p_m4);
+    try m4.validateWithKhronosSpirvVal(t.allocator, "true", case_tag, &words_fixture);
+    try expectKept(victim);
+    try expectLinksTo(p_m4, victim);
+
+    var p_pf_buf: [96]u8 = undefined;
+    const p_pf = try std.fmt.bufPrintSentinel(&p_pf_buf, "/tmp/vktf_ink2_prefill_{s}.spv", .{case_tag}, 0);
+    try plantLink(victim, p_pf);
+    defer _ = spirv_val_c_io.remove(p_pf);
+    try prefill_15.validateWithKhronosSpirvVal(t.allocator, "true", case_tag, &words_fixture);
+    try expectKept(victim);
+    try expectLinksTo(p_pf, victim);
+
+    const probe_planted = posix.symlink(victim, "/tmp/vktf_ink2_prefill_probe_cm.spv") == 0;
+    defer if (probe_planted) {
+        _ = spirv_val_c_io.remove("/tmp/vktf_ink2_prefill_probe_cm.spv");
+    };
+    try t.expect(try prefill_15.spirvValSupportsCoopMatKhr(t.allocator, "true"));
+    try expectKept(victim);
+    if (probe_planted) try expectLinksTo("/tmp/vktf_ink2_prefill_probe_cm.spv", victim);
+
+    var marker_buf: [64]u8 = undefined;
+    const marker = try own.path(&marker_buf, "inj");
+    defer _ = spirv_val_c_io.remove(marker);
+    var tool_buf: [128]u8 = undefined;
+    const bad_tool = try std.fmt.bufPrint(&tool_buf, "touch {s};true", .{marker});
+    try t.expectError(error.SpirvValFailed, dspark.validateWithKhronosSpirvVal(t.allocator, bad_tool, case_tag, &words_fixture));
+    try t.expectError(error.SpirvValFailed, m4.validateWithKhronosSpirvVal(t.allocator, bad_tool, case_tag, &words_fixture));
+    try t.expectError(error.SpirvValFailed, prefill_15.validateWithKhronosSpirvVal(t.allocator, bad_tool, case_tag, &words_fixture));
+    try t.expect(!(try prefill_15.spirvValSupportsCoopMatKhr(t.allocator, bad_tool)));
+    try t.expect(!exists(marker));
 }
 
 test "SPIR-V temp file: the tool path reaches the shell as one word, so its text never runs as commands" {

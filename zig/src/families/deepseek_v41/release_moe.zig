@@ -51,7 +51,10 @@ pub fn body(e: *E, L: u32, n: i64, x: Arg, comptime bias: []const u8, out: Arg) 
             .{ .f = E.dec(e.cfg.routed_scale) },           .{ .i = rc[0] },                       .{ .i = rc[1] },
             .{ .i = rc[2] },                               .{ .b = true },                        .{ .b = false },
             try e.empty(.i32),                             try e.empty(.i32),                     try e.t(.empty, .i32, &.{ 0, 1 }),
-            .{ .i = 0 },                                   .{ .b = false },                       .{ .list = &.{} },
+            .{ .i = 0 },                                   .{ .b = false },
+            .{ .list = if (e.o.tfq6_moe and e.cfg.isBackbone(L) and e.o.expert_topp != null) try e.a.dupe(Arg, &.{
+                .{ .f = 0.0 }, .{ .f = e.o.expert_topp.? }, .{ .f = E.dec(e.cfg.routed_scale) }, .{ .i = 3 }, .{ .i = 0 }, .{ .i = count }, .{ .i = 0 },
+            }) else &.{} },
             .{ .f = route_eps },
         });
     }

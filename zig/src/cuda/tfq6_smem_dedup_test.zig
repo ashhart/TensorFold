@@ -3,6 +3,7 @@ const std = @import("std");
 const tfq6 = @import("tfq3_format.zig").tfq6;
 const moe = @import("tfq6_moe.zig");
 const launch = @import("tfq6_moe_launch.zig");
+const moe_plan = @import("tfq6_moe_plan.zig");
 
 const LaneDesc = struct { widx_lo: u32, widx_hi: u32, off: u32, tw: u32 };
 
@@ -319,4 +320,40 @@ test "CUDA TFQ v6: uploadMoeBytesFullFast runs full shard validation before any 
     h_ov.total_weight_words = std.math.maxInt(u64);
     @memcpy(bad_ov[0..64], std.mem.asBytes(&h_ov));
     try std.testing.expectError(error.Tfq6Overflow, moe.uploadMoeBytesFullFast(a, undefined, &pin_buf, "test.tfp6", bad_ov, 1, 128, 128));
+}
+
+test "CUDA TFQ v6: MoE down_a8_64 prefill tile fits 48 KiB SMEM and activates at 3072+ rows" {
+    try std.testing.expectEqual(@as(usize, 27136), moe_plan.smem_pre64_stage_bytes);
+    try std.testing.expectEqual(@as(usize, 32768), moe_plan.smem_pre64_y_bytes);
+    try std.testing.expectEqual(@as(usize, 33024), moe_plan.smem_down_a8_64_bytes);
+    try std.testing.expect(moe_plan.smem_down_a8_64_bytes <= 49152);
+
+    const layer: moe.MoeLayer = .{
+        .words = 0x1000,
+        .scales = 0x2000,
+        .su_sv = 0x3000,
+        .metas = 0x4000,
+        .dims = 5120,
+        .inter = 2048,
+        .experts = 256,
+        .has_gate = true,
+        .prefers_a8 = true,
+    };
+    const big_ws: usize = 512 * 1024 * 1024;
+    const p2048 = moe_plan.planMoeDispatch(layer, 2048, 8, big_ws, true, true);
+    try std.testing.expectEqual(moe_plan.MoeDispatchKind.a8_32_pre, p2048.kind);
+    try std.testing.expectEqual(@as(u32, 32), p2048.tile_bm);
+    try std.testing.expectEqual(@as(u32, 32), p2048.down_tile_bm);
+
+    const p3072 = moe_plan.planMoeDispatch(layer, 3072, 8, big_ws, true, true);
+    try std.testing.expectEqual(moe_plan.MoeDispatchKind.a8_32_pre, p3072.kind);
+    try std.testing.expectEqual(@as(u32, 32), p3072.tile_bm);
+    try std.testing.expectEqual(@as(u32, 64), p3072.down_tile_bm);
+
+    const p3840 = moe_plan.planMoeDispatch(layer, 3840, 8, big_ws, true, true);
+    try std.testing.expectEqual(@as(u32, 64), p3840.down_tile_bm);
+
+    const mt32 = try moe.maxTiles(3840, 8, 256, 32);
+    const mt64 = try moe.maxTiles(3840, 8, 256, 64);
+    try std.testing.expect(mt64 < mt32);
 }

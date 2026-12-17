@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { resolveDeveloperReadRoot } from './mac-developer-directory'
+import { isStandalonePackageInstallCommand } from './command-policy'
 
 export type SandboxProfileId =
   | 'read-only'
@@ -121,8 +122,10 @@ export function sandboxProfileAllowsNetwork(profile: SandboxProfileId, override?
 }
 
 // The global network toggle only applies to commands already classified as network-bearing.
-export function taskSandboxNetworkOverride(profile: SandboxProfileId, enabled: boolean | undefined): boolean | undefined {
-  if (profile === 'package-install') return true
+export function taskSandboxNetworkOverride(profile: SandboxProfileId, enabled: boolean | undefined, command?: string): boolean | undefined {
+  if (profile === 'package-install') {
+    return command === undefined || isStandalonePackageInstallCommand(command) ? true : false
+  }
   if (profile === 'network-fetch') return enabled === true
   return undefined
 }

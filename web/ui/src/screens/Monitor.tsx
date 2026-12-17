@@ -4,6 +4,7 @@ import { copyText } from '../shareCard'
 import type { Ctx } from '../ctx'
 import { clock, secs } from '../units'
 import MonitorUsage from './MonitorUsage'
+import TierResidencyHud from './TierResidencyHud'
 
 const WINDOWS = [{ s: 1800, label: '30 min' }, { s: 3600, label: '1 h' }, { s: 8 * 3600, label: '8 h' }]
 
@@ -220,6 +221,8 @@ export default function Monitor({ engine, settings, refreshEngine, toast, stale,
       </details>
 
       {engine?.machine_memory && <MemoryBar m={engine.machine_memory} />}
+
+      <TierResidencyHud residency={engine?.tier_residency ?? null} />
 
       <MonitorUsage engine={engine} />
 

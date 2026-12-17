@@ -26,6 +26,27 @@ pub const publicIp4 = address_policy.publicIp4;
 pub const publicIp6 = address_policy.publicIp6;
 const publicAddress = address_policy.publicIp;
 
+/// How long loaded root certificates, and the clock reading certificates are judged by, stay in use.
+pub const trust_ms = 60 * 60 * 1000;
+
+/// Whether a clock reading taken at `at` still serves at `now`: under an hour old, and not from a clock set back.
+fn fresh(at: Io.Timestamp, now: Io.Timestamp) bool {
+    const age = now.toMilliseconds() - at.toMilliseconds();
+    return age >= 0 and age < trust_ms;
+}
+
+test "the clock certificates are judged by is read again after an hour, or when the clock was set back" {
+    const at: Io.Timestamp = .fromNanoseconds(1_700_000_000 * std.time.ns_per_s);
+    const later = struct {
+        fn by(from: Io.Timestamp, ms: i64) Io.Timestamp {
+            return .fromNanoseconds(from.toNanoseconds() + @as(i96, ms) * std.time.ns_per_ms);
+        }
+    }.by;
+    try std.testing.expect(fresh(at, at) and fresh(at, later(at, trust_ms - 1)));
+    try std.testing.expect(!fresh(at, later(at, trust_ms)) and !fresh(at, later(at, 400 * 24 * trust_ms)));
+    try std.testing.expect(!fresh(at, later(at, -1)));
+}
+
 pub const Client = struct {
     http: std.http.Client,
     user_agent: []const u8,
@@ -97,22 +118,24 @@ pub const Client = struct {
         };
     }
 
-    /// Loads the system's root certificates once, before the first TLS connection needs them.
+    /// Loads the system's root certificates and reads the clock before the first TLS connection, then hourly.
     fn trust(c: *Client) Error!void {
         const io = c.http.io;
+        const now = Io.Clock.real.now(io);
         c.http.ca_bundle_lock.lockShared(io) catch return error.Network;
-        const ready = c.http.now != null;
+        const loaded = c.http.now;
         c.http.ca_bundle_lock.unlockShared(io);
-        if (ready) return;
+        if (loaded) |at| if (fresh(at, now)) return;
         var bundle: std.crypto.Certificate.Bundle = .empty;
         defer bundle.deinit(c.http.allocator);
-        const now = Io.Clock.real.now(io);
-        bundle.rescan(c.http.allocator, io, now) catch return error.Network;
+        const scanned = if (bundle.rescan(c.http.allocator, io, now)) true else |_| false;
+        // a later scan that fails keeps the roots already loaded, and still moves the clock
+        if (!scanned and loaded == null) return error.Network;
         c.http.ca_bundle_lock.lock(io) catch return error.Network;
         defer c.http.ca_bundle_lock.unlock(io);
-        if (c.http.now != null) return;
+        if (c.http.now) |at| if (fresh(at, now)) return;
         c.http.now = now;
-        std.mem.swap(std.crypto.Certificate.Bundle, &c.http.ca_bundle, &bundle);
+        if (scanned) std.mem.swap(std.crypto.Certificate.Bundle, &c.http.ca_bundle, &bundle);
     }
 
     fn hop(c: *Client, a: Allocator, url: []const u8, headers: []const std.http.Header, limits: Limits) Error!Step {

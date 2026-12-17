@@ -79,5 +79,6 @@ test {
     _ = csa2_nax;
     _ = weights_tfq6;
     _ = moe_tfq6;
+    _ = @import("metal/tfq6_arithmetic_test.zig");
     _ = @import("metal/prompt_chunk.zig");
 }
