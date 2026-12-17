@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - cli: wire run, setup, doctor, estimate, and cluster join wizard into live subcommand dispatch (#9935)
 
+
+
 - MLX engine: validate speculative verification-tree node bounds, root invariants, and acyclicity before staging tree steps.
 
 - Hardened mlx_tf drafter context, backlog, and proposal bounds checks against underflow and narrowing overflow.
