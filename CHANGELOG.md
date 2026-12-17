@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server,lanes: wire non-binding tool-grammar draft hints with bounded fallback (#10100, refs #3237)
+
 - qwen4(metal): add Metal 4 NAX uint8 dense, SwiGLU, HC up-mix, and TFQ MoE shaders and contracts (#9947)
 
 - qwen4(cuda): save GDN convolution frames in one launch per layer (#7818, thanks @aakaash9)
