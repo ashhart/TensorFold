@@ -3,6 +3,7 @@ const std = @import("std");
 const api = @import("engine_api");
 
 pub const Args = struct {
+    early_health: bool = false,
     remote_prefill: api.LaneHost.Remote.Flags = .{}, // --prefill-from and --mcdma-link
     admission: @import("request_admission.zig").Limits = .{},
     connections: @import("connection_cli.zig").Args = .{},
@@ -39,7 +40,8 @@ pub const Args = struct {
     voice: @import("voice_cli.zig").Flags = .{},
     speech: @import("speech_cli.zig").Flags = .{},
     redraw: @import("speech_redraw.zig").Policy = .{},
-    speed_up: ?[]const u8 = null, // speed-up mode: this Mac's settings for the two-Mac link (Flash Next and the GLMs)
+    // speed-up mode: this Mac's settings for the two-Mac link (Flash Next and the GLMs)
+    speed_up: ?[]const u8 = null,
     // Kept prompt states' budget: 0 disables them; null uses RAM left after loading.
     prompt_cache_gib: ?f64 = null,
     ssd_experts_gib: ?f64 = null,
@@ -52,7 +54,8 @@ pub const Args = struct {
     learn_dir: ?[]const u8 = null,
     learn_min_free_gib: f64 = 4,
     learn_gib: f64 = 32, // disk for learned states under this build's identity directory
-    learn_reclaim_others: bool = false, // sibling identities under the root count against --learn-gib and go, oldest first
+    // sibling identities under the root count against --learn-gib and go, oldest first
+    learn_reclaim_others: bool = false,
     learn_conversations: bool = false, // every kept state on disk, not only shared cuts (implies --learn)
     handover: bool = false, // --handover: the four routes; needs --prompt-cache-disk
     learn_daily_gib: f64 = 32, // what learned states may write a day, every model together
@@ -105,18 +108,22 @@ pub const Args = struct {
     slide_drift_gate: bool = false,
     slide_graph: ?[]const u8 = null, // the Sliding Weights fact graph's file (null: memory only)
     parallel: []const u8 = "auto",
-    parallel_named: bool = false, // --parallel was on the command line: TENSORFOLD_PARALLEL then stays out of the way
+    // --parallel was on the command line: TENSORFOLD_PARALLEL then stays out of the way
+    parallel_named: bool = false,
     backend: []const u8 = "auto",
     device: ?u32 = null,
     segments: ?u32 = null,
     loops: ?u32 = null, // passes over a looped model's recurrent block (null: the checkpoint's own)
-    loop_adapter: ?[]const u8 = null, // a Looped overlay's ckpt .safetensors: Flash Next's with --loop-passes, Qwen3.8-27B's with --loops
+    // a Looped overlay's ckpt .safetensors: Flash Next's with --loop-passes, Qwen3.8-27B's with --loops
+    loop_adapter: ?[]const u8 = null,
     loop_passes: ?u32 = null, // its passes over the core layers (null: 2 with an adapter)
-    loop_cd_ref_first: ?bool = null, // its LoopCD reference: true first (m_0), false prev (m_{T-2}); null: the sidecar's loop_cd_ref
+    // its LoopCD reference: true first (m_0), false prev (m_{T-2}); null: the sidecar's loop_cd_ref
+    loop_cd_ref_first: ?bool = null,
     loop_cd_omega: ?f32 = null, // its LoopCD-Hidden weight (null: the sidecar's loop_cd_omega, 0 without one)
     hc_cascade: ?[]const u8 = null, // standalone HC-Cascade v4.0 adapter file/dir, or "off"/"none"
     hc_cascade_phase_gated: ?bool = null, // true: phase-gated inside <think> (default), false: uniform cascade
-    precision: ?api.Precision = null, // an NVFP4 checkpoint's math on CUDA: NVIDIA's own (checkpoint) or full precision
+    // an NVFP4 checkpoint's math on CUDA: NVIDIA's own (checkpoint) or full precision
+    precision: ?api.Precision = null,
     embedding_residency: ?api.EmbeddingResidency = null,
     mtp_drafts: ?u32 = null,
     mtp_confidence: ?f64 = null,
@@ -141,9 +148,12 @@ pub const Args = struct {
     vision_max_videos: u32 = 2,
     vision_image_tokens: u32 = 4096,
     vision_image_tokens_set: bool = false, // --vision-image-tokens given: a family's own default no longer applies
-    vision_image_share: api.ImageShare = .request, // --vision-image-share: the request's own count, or the fixed share
-    vision_video_tokens: u32 = 16384, // the visual tokens a request's videos share (the processor's max_image_tokens)
-    vision_video_tokens_set: bool = false, // --vision-video-tokens given: a missing video library no longer lowers it
+    // --vision-image-share: the request's own count, or the fixed share
+    vision_image_share: api.ImageShare = .request,
+    // the visual tokens a request's videos share (the processor's max_image_tokens)
+    vision_video_tokens: u32 = 16384,
+    // --vision-video-tokens given: a missing video library no longer lowers it
+    vision_video_tokens_set: bool = false,
     vision_image_cache_mib: u32 = 0, // MiB of prepared images kept across requests; 0: off
     vision_limits: @import("vision_limits_cli.zig").Limits = .{},
     video_store_mib: u64 = 512, // retained finished clips' bytes
@@ -154,9 +164,10 @@ pub const Args = struct {
     myelin: bool = false, // --myelin: live self-evolving Metal 4 kernel synthesis and hot-swap runtime
     myelin_cache_dir: ?[]const u8 = null, // --myelin-cache-dir: persisted evolved schedule directory
     myelin_no_cache: bool = false, // --myelin-no-cache: start cold without reading or writing disk cache
-    myelin_day0: bool = false, // --myelin-day0: Day-0 for a model type no Metal engine claims (off: main's refusal)
+    // --myelin-day0: Day-0 for a model type no Metal engine claims (off: main's refusal)
+    myelin_day0: bool = false,
 
-    /// Whether `--allow-switch` was given at all: its presence publishes `POST /v1/switch`, its values where it may go.
+    /// `--allow-switch` presence publishes `POST /v1/switch`; its values name the allowed destinations.
     pub fn switching(a: Args) bool {
         return a.allow_switch.len > 0;
     }

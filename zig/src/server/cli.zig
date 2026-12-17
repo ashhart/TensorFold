@@ -25,6 +25,7 @@ const cuda_build = builtin.os.tag == .linux;
 
 /// Python serve flags plus this binary's native-only flags; supported flags are marked native.
 pub const flags = [_]Flag{
+    .{ .name = "--early-health", .kind = .store_true, .native = true },
     .{ .name = "--host", .native = true },
     .{ .name = "--allowed-host", .kind = .append, .native = true },
     .{ .name = "--allowed-origin", .kind = .append, .native = true },
@@ -157,11 +158,15 @@ pub const flags = [_]Flag{
     // the CUDA CLI's own: the GPU ordinal, and whole prompt chunks a call runs as staggered segments
     .{ .name = "--device", .native = cuda_build },
     .{ .name = "--segments", .native = cuda_build },
-    .{ .name = "--loops", .native = cuda_build or builtin.os.tag == .macos }, // a looped model's recurrent passes (1 to 4)
-    .{ .name = "--loop-adapter", .path = true, .native = cuda_build }, // a Looped overlay (ckpt .safetensors): Flash Next's, or Qwen3.8-27B's with --loops
+    // a looped model's recurrent passes (1 to 4)
+    .{ .name = "--loops", .native = cuda_build or builtin.os.tag == .macos },
+    // a Looped overlay (ckpt .safetensors): Flash Next's, or Qwen3.8-27B's with --loops
+    .{ .name = "--loop-adapter", .path = true, .native = cuda_build },
     .{ .name = "--loop-passes", .native = cuda_build }, // its passes over the core (default 2; 1: the stock model)
-    .{ .name = "--loop-cd-ref", .native = cuda_build }, // its LoopCD reference: prev (m_{T-2}, default) or first (m_0)
-    .{ .name = "--loop-cd-omega", .native = cuda_build }, // its LoopCD-Hidden weight after the last pass (default: the sidecar's)
+    // its LoopCD reference: prev (m_{T-2}, default) or first (m_0)
+    .{ .name = "--loop-cd-ref", .native = cuda_build },
+    // its LoopCD-Hidden weight after the last pass (default: the sidecar's)
+    .{ .name = "--loop-cd-omega", .native = cuda_build },
     // the native server's own: shared prompt states (a harness) kept on disk for later sessions and servers
     .{ .name = "--learn", .kind = .store_true, .native = true },
     .{ .name = "--learn-dir", .path = true, .native = true },
@@ -179,7 +184,8 @@ pub const flags = [_]Flag{
     .{ .name = "--recall-read-only", .kind = .store_true, .native = true },
     // the native server's own: Cortheon's reasoning program and server-run web research for every chat request
     .{ .name = "--cortheon", .kind = .store_true, .native = true },
-    .{ .name = "--execution-witness", .kind = .store_true, .native = true }, // GET /v1/execution/witness (witness.zig)
+    // GET /v1/execution/witness (witness.zig)
+    .{ .name = "--execution-witness", .kind = .store_true, .native = true },
     // keeps and exposes no request content (confidential.zig)
     .{ .name = "--confidential", .kind = .store_true, .native = true },
     // per-request memory-only prompt keeps, bounded by seconds and wiped on every drop (#6460)
@@ -328,7 +334,6 @@ pub fn gib(u: *Usage, a: Allocator, name: []const u8, v: []const u8) error{ Usag
 }
 
 pub const Repeated = struct { alias: std.ArrayList([]const u8) = .empty, priorities: std.ArrayList([]const u8) = .empty, keys: std.ArrayList([]const u8) = .empty, hosts: std.ArrayList([]const u8) = .empty, origins: std.ArrayList([]const u8) = .empty, cors: std.ArrayList([]const u8) = .empty, switches: std.ArrayList([]const u8) = .empty };
-
 fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usage, repeated: *Repeated) error{ Usage, OutOfMemory }!void {
     const v = value orelse "";
     const is = struct {
@@ -415,7 +420,7 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         if (is(name, "--workspace")) out.workspace = v else out.workspace_state = v;
         return;
     }
-    if (is(name, "--silence-onset-s")) out.silence.onset_seconds = try float(u, a, name, v) else if (is(name, "--silence-onset-voiced-s")) out.silence.onset_voiced_seconds = try float(u, a, name, v) else if (is(name, "--host")) out.host = v else if (is(name, "--port")) {
+    if (is(name, "--early-health")) out.early_health = true else if (is(name, "--silence-onset-s")) out.silence.onset_seconds = try float(u, a, name, v) else if (is(name, "--silence-onset-voiced-s")) out.silence.onset_voiced_seconds = try float(u, a, name, v) else if (is(name, "--host")) out.host = v else if (is(name, "--port")) {
         const p = try int(u, a, name, v);
         if (p < 0 or p > 65535) return fail(u, a, "argument --port: invalid port: '{s}'", .{v});
         out.port = @intCast(p);
@@ -451,7 +456,8 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         if (target.len == 0) return fail(u, a, "argument --allow-switch: expected a model name or checkpoint folder, not a blank value", .{});
         try repeated.switches.append(a, target);
     } else if (is(name, "--compact-at")) {
-        out.compact_auto = std.mem.eql(u8, v, "auto"); // each occurrence replaces both fields, so the last one wins
+        // each occurrence replaces both fields, so the last one wins
+        out.compact_auto = std.mem.eql(u8, v, "auto");
         out.compact_fraction = null;
         if (!out.compact_auto) {
             const f = try float(u, a, name, v);
@@ -492,10 +498,8 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.redraw.controls = @import("drama_allow.zig").parse(v) catch return fail(u, a, "argument --silence-redraw-controls: expected comma-separated UTF-8 names without square brackets, or an empty list: '{s}'", .{v});
     } else if (is(name, "--register-redraw-st")) out.redraw.register.st = try float(u, a, name, v) else if (is(name, "--register-redraw-high")) out.redraw.register.high = try float(u, a, name, v) else if (is(name, "--register-high-hz")) out.redraw.register.high_hz = try float(u, a, name, v) else if (is(name, "--glp")) out.glp = glp_startup.withPath(out.glp, v) else if (is(name, "--glp-alpha")) out.glp = glp_startup.withAlpha(out.glp, glp_startup.strength(v) orelse return fail(u, a, "argument --glp-alpha: expected a finite strength above 0: '{s}'", .{v}));
 }
-
 pub const parallel = @import("cli_parallel.zig").parallel;
 pub const parallelFixed = @import("cli_parallel.zig").parallelFixed;
-
 /// What a server asks of its engine, from its flags.
 pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args) !api.Open {
     const reclaim = try @import("sys").environment.read(bool, "TENSORFOLD_LEARN_RECLAIM_OTHERS", false);
@@ -540,7 +544,8 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .device = args.device,
         .segments = args.segments,
         .loops = args.loops,
-        .loop_adapter = args.loop_adapter orelse try @import("sys").environment.path("TF_LOOP_ADAPTER", @import("sys").environment.rawText("TF_LOOP_ADAPTER")), // nothing in a model folder names it
+        // nothing in a model folder names it
+        .loop_adapter = args.loop_adapter orelse try @import("sys").environment.path("TF_LOOP_ADAPTER", @import("sys").environment.rawText("TF_LOOP_ADAPTER")),
         .loop_passes = args.loop_passes,
         .loop_cd_omega = args.loop_cd_omega,
         .loop_cd_ref_first = args.loop_cd_ref_first,
@@ -566,8 +571,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
 }
 /// --vision-video-tokens' floor: the fewest visual tokens a request's videos may share.
 pub const video_floor: u32 = 64;
-
-/// The video tokens a serve takes: the flag when given or a video library loads, else the floor (no rows for videos).
+/// Video tokens for a serve: the flag when given or a video library loads; otherwise the floor (no video rows).
 pub fn videoTokens(args: Args, library: bool) u32 {
     return if (args.vision_video_tokens_set or library) args.vision_video_tokens else video_floor;
 }
@@ -590,7 +594,6 @@ pub const Test = if (builtin.is_test) struct {
     pub const ranks = cli.ranks;
     pub const spillWith = cli.spillWith;
 } else struct {};
-
 fn stallTimeoutNs(v: []const u8) !u64 {
     const seconds = std.fmt.parseInt(u64, v, 10) catch return error.BadStallTimeout;
     return std.math.mul(u64, seconds, std.time.ns_per_s) catch error.BadStallTimeout;

@@ -194,6 +194,7 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, recall.path)) return recall.get(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/benchmark/manifest")) return status.manifestRoute(srv, conn, a) catch {};
     if (std.mem.eql(u8, route, witness.path)) return witness.route(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/boot/progress") or std.mem.eql(u8, route, "/v1/status")) if (@import("core").boot_progress.active.load(.acquire)) |state| return @import("early_health.zig").respond(state, conn, a, @import("early_health.zig").now(srv.io));
     if (route.len == 0 or std.mem.eql(u8, route, "/health")) return status.health(srv, conn, a) catch {};
     if (videos.looksLike(conn.path)) {
         if (videos.path(conn.path)) |node| return videos.get(srv, conn, a, node);
@@ -227,7 +228,8 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         discardBody(conn, a);
         return videos.cancel(srv, conn, a, vid);
     }
-    if (std.mem.eql(u8, route, flush.path)) { // an admin action outside admission: it waits for requests, holding no slot
+    // an admin action outside admission: it waits for requests, holding no slot
+    if (std.mem.eql(u8, route, flush.path)) {
         return flush.post(srv, conn, a);
     }
     if (media_jobs.cancelPath(route)) |id| {
@@ -257,7 +259,8 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         const model_switch_install = @import("model_switch_install.zig");
         const lease = model_switch_install.enter(srv);
         defer lease.release(srv);
-        if (lease.why) |why| return leaseRefusal(conn, a, why, false); // POST: the dispatcher skipped the body here
+        // POST: the dispatcher skipped the body here
+        if (lease.why) |why| return leaseRefusal(conn, a, why, false);
         return tokens.post(srv, conn, a, route);
     };
     const is_edit = std.mem.eql(u8, route, speech_edit.route) or std.mem.eql(u8, route, speech_edit.align_route);

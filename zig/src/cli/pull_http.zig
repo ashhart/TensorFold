@@ -1,6 +1,7 @@
 //! Pull's sockets: a bounded connect, reads that give up after the stall timeout, and proxied names as tunnels.
 const std = @import("std");
 const builtin = @import("builtin");
+const cancellation = @import("pull_cancel.zig");
 const route = @import("pull_route.zig");
 const Io = std.Io;
 const net = Io.net;
@@ -68,7 +69,7 @@ pub fn timed(io: Io, address: *const net.IpAddress, via: ?route.Proxy, deadline:
 
 pub const Resolver = *const fn (?*anyopaque, net.HostName, *Io.Queue(net.HostName.LookupResult), net.HostName.LookupOptions) net.HostName.LookupError!void;
 pub const TimedLookupError = net.HostName.LookupError || Io.Timeout.Error || Io.ConcurrentError;
-/// Capacity of intermediate DNS lookup queues: large enough for multi-address CDNs (16+ IPv4/IPv6 + canonical name).
+/// DNS lookup queue capacity for multi-address CDNs (16+ IPv4/IPv6 addresses and a canonical name).
 pub const lookup_queue_capacity: usize = 128;
 
 pub fn nativeLookup(userdata: ?*anyopaque, name: net.HostName, results: *Io.Queue(net.HostName.LookupResult), options: net.HostName.LookupOptions) net.HostName.LookupError!void {
@@ -143,8 +144,9 @@ pub fn lookupWith(resolve: Resolver, userdata: ?*anyopaque, io: Io, name: net.Ho
 
 /// A socket read waits for bytes at most the stall timeout, then fails as timed out instead of waiting on.
 fn operate(userdata: ?*anyopaque, op: Io.Operation) Io.Cancelable!Io.Operation.Result {
+    try cancellation.check(inner(userdata));
     const available = if (op == .net_read) blk: {
-        if (builtin.os.tag != .windows) break :blk ready(op.net_read.socket_handle, route.settings.stall_s);
+        if (builtin.os.tag != .windows) break :blk try ready(inner(userdata), op.net_read.socket_handle, route.settings.stall_s);
         break :blk @import("pull_windows.zig").ready(inner(userdata), op.net_read.socket_handle, route.settings.stall_s) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => |e| return .{ .net_read = e },
@@ -159,26 +161,30 @@ fn operate(userdata: ?*anyopaque, op: Io.Operation) Io.Cancelable!Io.Operation.R
     return threaded_vtable.operate(userdata, op);
 }
 
-fn ready(fd: posix.socket_t, seconds: u32) bool {
-    const ms: c_int = @intCast(@min(@as(u64, seconds) * 1000, std.math.maxInt(c_int)));
+fn ready(io: Io, fd: posix.socket_t, seconds: u32) Io.Cancelable!bool {
+    const start = Io.Clock.awake.now(io);
     var fds = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
     while (true) {
-        const rc = std.c.poll(&fds, 1, ms);
+        try cancellation.check(io);
+        const elapsed = start.durationTo(Io.Clock.awake.now(io)).toMilliseconds();
+        const left = @as(i64, seconds) * 1000 - elapsed;
+        if (left <= 0) return false;
+        const rc = std.c.poll(&fds, 1, @intCast(@min(left, 50)));
         if (rc < 0 and posix.errno(rc) == .INTR) continue;
-        return rc != 0; // an error or a ready socket: the read itself reports it
+        if (rc != 0) return true;
     }
 }
 
 /// Connects without connecting the same socket again after an interrupt; error.Timeout after `limit_ms`.
 pub fn connectWith(comptime Ops: type, io: Io, address: *const net.IpAddress, limit_ms: u64) Error!net.Socket {
-    try io.checkCancel();
+    try cancellation.check(io);
     const start = Io.Clock.awake.now(io);
     const fd = try Ops.open(io, address);
     errdefer Ops.close(fd);
     switch (Ops.begin(fd, address)) {
         .SUCCESS => {},
         .INTR, .INPROGRESS, .ALREADY => while (true) {
-            try io.checkCancel();
+            try cancellation.check(io);
             if (!try Ops.wait(io, fd)) {
                 if (start.durationTo(Io.Clock.awake.now(io)).toNanoseconds() >= @as(i96, limit_ms) * std.time.ns_per_ms) return error.Timeout;
                 continue;
@@ -188,7 +194,7 @@ pub fn connectWith(comptime Ops: type, io: Io, address: *const net.IpAddress, li
         },
         else => |err| try check(err),
     }
-    try io.checkCancel();
+    try cancellation.check(io);
     try Ops.blocking(io, fd);
     return Ops.local(io, fd);
 }
@@ -225,7 +231,7 @@ const Posix = struct {
             const rc = c.socket(Io.Threaded.posixAddressFamily(address), c.SOCK.STREAM, c.IPPROTO.TCP);
             const err = posix.errno(rc);
             if (err == .INTR) {
-                try io.checkCancel();
+                try cancellation.check(io);
                 continue;
             }
             try check(err);
@@ -265,7 +271,7 @@ const Posix = struct {
             const rc = c.getsockopt(fd, c.SOL.SOCKET, c.SO.ERROR, @ptrCast(&err), &len);
             const result = posix.errno(rc);
             if (result == .INTR) {
-                try io.checkCancel();
+                try cancellation.check(io);
                 continue;
             }
             try check(result);
@@ -285,7 +291,7 @@ const Posix = struct {
             const rc = c.getsockname(fd, &storage.any, &len);
             const err = posix.errno(rc);
             if (err == .INTR) {
-                try io.checkCancel();
+                try cancellation.check(io);
                 continue;
             }
             try check(err);
@@ -298,7 +304,7 @@ const Posix = struct {
             const rc = c.fcntl(fd, cmd, arg);
             const err = posix.errno(rc);
             if (err == .INTR) {
-                try io.checkCancel();
+                try cancellation.check(io);
                 continue;
             }
             try check(err);

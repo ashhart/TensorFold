@@ -1,4 +1,4 @@
-//! One file from the hub into the blob store: range resume, size and sha256 checks, retries, and its snapshot link.
+//! One hub file into the blob store: range resume, size and sha256 checks, retries and its snapshot link.
 const std = @import("std");
 const platform = @import("sys");
 const hub = @import("hub.zig");
@@ -36,13 +36,15 @@ pub fn downloadRetrying(a: Allocator, io: std.Io, client: *std.http.Client, auth
     var attempt: u32 = 1;
     var resumes: u32 = 0;
     while (true) : (attempt += 1) {
+        try @import("pull_cancel.zig").check(io);
         const stalls = route.stalls();
         if (download(a, io, client, auth, out, url, blobs_dir, e)) |name| return name else |err| {
             if (err == error.HubCredentialBody) {
                 std.Io.Dir.cwd().deleteFile(io, try partialPath(a, blobs_dir, e)) catch {};
                 return err;
             }
-            if (route.stalls() != stalls) { // no bytes within the stall timeout: resume from the .incomplete bytes now
+            // no bytes within the stall timeout: resume from the .incomplete bytes now
+            if (route.stalls() != stalls) {
                 resumes += 1;
                 if (resumes > max_resumes) return error.Stalled;
                 attempt -= 1;
@@ -83,7 +85,8 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     const uri = std.Uri.parse(url) catch return error.BadUrl;
     var req: std.http.Client.Request = undefined;
     var redirect_buf: [8 << 10]u8 = undefined;
-    var response = try auth.send(client, &req, .GET, uri, .{ .extra_headers = extra, .headers = .{ .accept_encoding = .{ .override = "identity" } } }, &redirect_buf); // the file's own bytes: sizes, digests and ranges count them
+    // the file's own bytes: sizes, digests and ranges count them
+    var response = try auth.send(client, &req, .GET, uri, .{ .extra_headers = extra, .headers = .{ .accept_encoding = .{ .override = "identity" } } }, &redirect_buf);
     defer req.deinit();
     const status = response.head.status;
     if (status != .ok and status != .partial_content) return error.HubStatus;
@@ -103,7 +106,7 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     var git_head: [32]u8 = undefined;
     if (check_git) git.update(try std.fmt.bufPrint(&git_head, "blob {d}\x00", .{e.size}));
     if (resume_from > 0) {
-        // The prefix on disk feeds the same digest in chunks: the check spans the whole file, nothing allocated whole.
+        // Hash the on-disk prefix in chunks with the same digest, without allocating the whole file.
         var prefix_buf: [64 << 10]u8 = undefined;
         var at: u64 = 0;
         while (at < resume_from) {

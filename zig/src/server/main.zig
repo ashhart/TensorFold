@@ -1,4 +1,4 @@
-//! ``tensorfold-native``: ``capabilities --json`` for the Python switch, and ``serve MODEL [flags]`` with no Python.
+//! ``tensorfold-native``: ``capabilities --json`` for the switch and ``serve MODEL [flags]`` without Python.
 const std = @import("std");
 const json = @import("json");
 const cli = @import("cli.zig");
@@ -26,7 +26,7 @@ const launch_cli = @import("launch_cli.zig");
 const device_cli = @import("device_cli.zig");
 const mcp = @import("mcp.zig");
 
-const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
+const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--early-health] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
     " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--require-api-key] [--metrics-open] [--dashboard] [--log-json]" ++
     " [--max-inflight N] [--max-inflight-per-key N] [--requests-per-second N] [--request-burst N] [--auto-fit]" ++
     " [--max-connections N] [--max-connections-per-address N] [--trusted-proxy ADDRESS]" ++
@@ -67,7 +67,6 @@ pub const tf_metal4 = engines.metal4;
 
 pub fn main(init: std.process.Init) !u8 {
     const entry = std.Io.Clock.awake.now(init.io).toNanoseconds();
-    const gpa = init.gpa;
     const io = init.io;
     const a = init.arena.allocator();
     const argv = try init.minimal.args.toSlice(a);
@@ -196,8 +195,21 @@ pub fn main(init: std.process.Init) !u8 {
             }
         }
     }
+    if (@import("early_health.zig").enabled(args))
+        return @import("startup_stop.zig").run(io, serveModel, .{ init, args, started, discovery });
+    return serveModel(init, args, started, discovery);
+}
+
+fn serveModel(init: std.process.Init, initial_args: cli.Args, started: i96, discovery: @import("core").startup_receipt.Span) !u8 {
+    const gpa = init.gpa;
+    const io = init.io;
+    const a = init.arena.allocator();
+    var args = initial_args;
     // taken once, before the load: serving keeps the parent recorded now, so an exit during the load stops it
     const inherited = if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) orelse return 2 else null;
+    const early = try @import("early_health.zig").begin(gpa, io, args, init.environ_map, inherited);
+    defer @import("early_health.zig").finish(gpa, early);
+    if (early != null) try @import("startup_stop.zig").check();
     api.prompt_cache.status.named.store(args.dashboard, .monotonic); // before any store keeps a state
     if (witness.refusal(args, witness.keysNamed(a, args, init.environ_map.get("TENSORFOLD_API_KEY") orelse ""))) |why| {
         std.debug.print("tensorfold: {s}\n", .{why});
@@ -208,8 +220,10 @@ pub fn main(init: std.process.Init) !u8 {
     };
     if (args.vision and !args.vision_video_tokens_set) videoDefault(a, io, &args);
     var problem: []const u8 = "";
-    const dir = try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse return fail(problem);
-    if (try drafter.servedAsModel(a, io, args.model, dir)) |line| return fail(line); // before its text: it has none
+    const dir = try @import("boot_tracking.zig").resolve(a, io, init.environ_map, args.model, &problem, args.early_health) orelse return fail(problem);
+    if (early != null) try @import("startup_stop.zig").check();
+    // before its text: it has none
+    if (try drafter.servedAsModel(a, io, args.model, dir)) |line| return fail(line);
     if (!try drafter.validateFitqModel(a, io, dir, &problem)) return fail(problem);
     const backend = if (std.mem.eql(u8, args.backend, "auto")) @import("benchmark_server.zig").buildBackend() else args.backend;
     const model_type = modelType(a, io, dir, &problem) catch |e| {
@@ -226,9 +240,9 @@ pub fn main(init: std.process.Init) !u8 {
     if (draft.automatic) log.line("drafter {s}, found in the local cache (--drafter none serves without it)", .{draft.name.?});
     if (args.silence.refusal(model_type) orelse args.redraw.refusal(model_type)) |why| return fail(why);
     if (try @import("auto_fit_cli.zig").gate(a, io, dir, &args)) |why| return fail(why); // only under --auto-fit
-    // a current device profile's certain facts refuse a model this machine cannot run at all; otherwise nothing changes
+    // A device profile refuses models this machine certainly cannot run; otherwise it changes nothing.
     if (device_cli.serveRefusal(a, io, init.environ_map, model_type)) |why| return fail(why);
-    // the model folder held while this process reads it, so a rollback refuses it: exclusive with --slide, else shared
+    // Hold the model folder against rollback while reading: exclusive with --slide, otherwise shared.
     var unheld: []const u8 = "";
     const held = api.originals.serving(a, dir, args.slide, &unheld) catch |e| switch (e) {
         error.OutOfMemory => |x| return x,
@@ -238,7 +252,8 @@ pub fn main(init: std.process.Init) !u8 {
     if (held == null) log.line("{s}", .{unheld});
     // a stage ring's follower too; a bad TF_STAGE_RANK reads 0 here and rank 0's open refuses it by name
     const stage_follower = (@import("sys").environment.read(u32, "TF_STAGE_RANK", 0) catch 0) > 0;
-    if (args.rank > 0 or stage_follower) { // a rank above 0 serves no HTTP and loads no text: it runs rank 0's steps
+    // a rank above 0 serves no HTTP and loads no text: it runs rank 0's steps
+    if (args.rank > 0 or stage_follower) {
         if (!try engines.follow(a, gpa, io, dir, model_type, args, &problem)) return fail(problem);
         return 0;
     }
@@ -251,13 +266,15 @@ pub fn main(init: std.process.Init) !u8 {
     var text_arena: std.heap.ArenaAllocator = .init(gpa); // the text's problem, written on its own thread
     defer text_arena.deinit();
     var text_problem: []const u8 = "";
-    // --execution-witness: the running binary and the text files' stamps before the load, hashed once serving is ready
+    // --execution-witness: hash the running binary and pre-load text stamps once serving is ready.
     const witness_binary = if (args.execution_witness) witness.openBinary(a, io) else null;
     defer if (witness_binary) |b| b.close(io);
     const witness_text = if (args.execution_witness) witness.stampText(gpa, io, dir, args.chat_template) else null;
     defer if (witness_text) |w| w.deinit();
-    // --allow-switch: the backend's own ledger before the model loads: the per-domain baseline a close must return to
+    // --allow-switch: a close must return each ownership domain to the backend ledger recorded before loading.
     const owned_baseline: ?api.Owned = if (args.switching()) if (engines.owned) |read| read() else null else null;
+    if (early != null) try @import("startup_stop.zig").check();
+    @import("boot_tracking.zig").loading(a, io, dir);
     const up = startup.both(io, loadText, .{ gpa, io, dir, args.chat_template, text_arena.allocator(), &text_problem }, openEngine, .{ a, gpa, io, dir, model_type, &args, draft.automatic, &problem }) catch |e| {
         if (text_problem.len > 0) return fail(text_problem);
         if (problem.len > 0) return fail(problem); // an engine that failed after saying why
@@ -265,17 +282,20 @@ pub fn main(init: std.process.Init) !u8 {
         return e;
     } orelse return fail(problem);
     defer up.text.deinit();
-    _ = receipt.span(.server_setup);
+
+    var record: ?*@import("engine_api").recall_store.Store = null;
+    defer if (record) |r| r.close(); // after the engine below has stopped reading it
+    var closer: Closer = .{ .opened = up.engine };
+    defer closer.deinit();
+    if (early != null) try @import("startup_stop.zig").check();
+    if (early) |e| _ = e.state.transition(.warming_up);
+    _ = @import("core").startup_receipt.span(.server_setup);
     log.line("chat template: {s}", .{up.text.renderer()});
     const workspace_model: ?[32]u8 = if (args.workspace != null) blk: {
         const checkpoint = try @import("core").checkpoint_identity.fullIdentity(gpa, io, dir);
         const tokenizer = try up.text.identity(a);
         break :blk try @import("workspace.zig").modelIdentity(a, io, dir, checkpoint, tokenizer);
     } else null;
-    var record: ?*@import("engine_api").recall_store.Store = null;
-    defer if (record) |r| r.close(); // after the engine below has stopped reading it
-    var closer: Closer = .{ .opened = up.engine };
-    defer closer.deinit();
     const served = hub.servedName(args.name, args.model, dir);
     problem = "";
     record = recall_open.open(gpa, io, a, args, up.text, served, &problem) catch |e| {
@@ -304,7 +324,8 @@ pub fn main(init: std.process.Init) !u8 {
         .tool_id_key = if (tool_ids) |*key| key else null,
         .witness_binary = witness_binary,
         .witness_text = witness_text,
-        .listener = inherited,
+        .listener = if (early) |e| e.listener else inherited,
+        .early = early,
         .family_ok = engines.servesFamily,
         .owned_baseline = owned_baseline,
         .plan_make = engines.plan,
@@ -314,7 +335,7 @@ pub fn main(init: std.process.Init) !u8 {
     });
 }
 
-/// --vision without --vision-video-tokens: with no video library, the floor, so no stream sets rows aside for videos.
+/// --vision without --vision-video-tokens: use the floor when no video library loads, reserving no video rows.
 fn videoDefault(a: std.mem.Allocator, io: std.Io, args: *cli.Args) void {
     const sys = @import("sys");
     const exe = std.process.executableDirPathAlloc(io, a) catch null;
@@ -327,7 +348,16 @@ fn videoDefault(a: std.mem.Allocator, io: std.Io, args: *cli.Args) void {
 
 /// engines.open; a drafter serve paired by itself that does not open leaves the target serving alone.
 fn openEngine(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, model_type: []const u8, args: *cli.Args, automatic: bool, problem: *[]const u8) !?api.Opened {
-    return drafter.openOrPlain(engines.open, .{ a, gpa, io, dir, model_type }, args, automatic, problem);
+    const tracking = @import("core").boot_progress;
+    const opened = drafter.openOrPlain(engines.open, .{ a, gpa, io, dir, model_type }, args, automatic, problem) catch |err| {
+        if (tracking.active.load(.acquire) != null) try @import("startup_stop.zig").check();
+        return err;
+    };
+    if (tracking.active.load(.acquire) != null and serve.stopping()) {
+        if (opened) |engine| engine.close(engine.ctx);
+        return error.Canceled;
+    }
+    return opened;
 }
 
 /// The reopen path the idle unload takes: the same open calls `main` made at startup.
@@ -346,7 +376,7 @@ const Reopen = struct {
     }
 };
 
-/// TF_SLIDE_FORGET_FAIL in a -Dslide-test-hooks build: the fact whose check a delete fails, so its put-back is seen.
+/// TF_SLIDE_FORGET_FAIL in -Dslide-test-hooks builds: the failed delete check whose put-back is observed.
 fn forgetFail(env: *const std.process.Environ.Map) !u32 {
     return @intCast((try @import("sys").environment.parse("TF_SLIDE_FORGET_FAIL", env.get("TF_SLIDE_FORGET_FAIL"))) orelse 0);
 }
@@ -368,7 +398,8 @@ fn fail(message: []const u8) u8 {
 
 fn modelType(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) ![]const u8 {
     const bytes = (try @import("checkpoint_config").read(a, io, dir, problem)) orelse
-        return if (@import("zonos_request").release.present(io, dir)) "zonos3" else "unknown"; // a release without config.json
+        // a release without config.json
+        return if (@import("zonos_request").release.present(io, dir)) "zonos3" else "unknown";
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return "unknown";
     if (doc != .object) return "unknown";
     const t = doc.object.get("model_type") orelse return "unknown";

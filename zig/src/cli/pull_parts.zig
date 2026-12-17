@@ -1,6 +1,7 @@
-//! Large files as fixed pieces on one shared queue; a finished piece leaves a marker, so a restart fetches the rest.
+//! Large files share a piece queue; each finished piece leaves a marker so a restart fetches the rest.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const cancellation = @import("pull_cancel.zig");
 const Auth = @import("pull_auth.zig").Auth;
 const Status = @import("pull_progress.zig").Status;
 
@@ -38,8 +39,9 @@ const Shared = struct {
     stop: std.atomic.Value(bool) = .init(false),
 };
 
-/// `files` as `bytes`-sized pieces over up to 16 connections; error.RangeUnsupported when a range gets the whole file.
+/// `files` as `bytes`-sized pieces over up to 16 connections; error.RangeUnsupported for a whole-file range reply.
 pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Auth, progress: ?*Status) !void {
+    try cancellation.check(io);
     const w = std.Io.Dir.cwd();
     const handles = try a.alloc(std.Io.File, files.len);
     var opened: usize = 0;
@@ -74,6 +76,7 @@ pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Au
     var shown = start;
     if (progress) |p| if (n > 0) p.update(0, left, 0);
     while (s.running.load(.acquire) > 0) {
+        if (cancellation.requested()) s.stop.store(true, .release);
         std.Io.sleep(io, .fromMilliseconds(200), .awake) catch {};
         const now = std.Io.Clock.awake.now(io).toNanoseconds();
         if (progress == null or now - shown < 10 * std.time.ns_per_s) continue;
@@ -81,6 +84,7 @@ pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Au
         progress.?.update(s.bytes.load(.monotonic), left, now - start);
     }
     for (threads[0..n]) |t| t.join();
+    try cancellation.check(io);
     for (failures[0..n]) |failure| if (failure) |e| {
         if (e == error.HubCredentialBody) {
             for (handles[0..opened]) |h| h.close(io);
@@ -128,6 +132,7 @@ fn get(s: *Shared, client: *std.http.Client, p: Piece) !void {
     var done: u64 = 0;
     var last: anyerror = error.ReadFailed;
     for (0..attempts) |_| {
+        try cancellation.check(s.io);
         range(s, client, p, &done) catch |e| {
             if (e == error.RangeUnsupported or e == error.HubDenied or e == error.HubCredentialBody) return e;
             last = e;
@@ -153,6 +158,7 @@ fn range(s: *Shared, client: *std.http.Client, p: Piece, done: *u64) !void {
     var r = response.reader(&reader_buf);
     var chunk: [256 << 10]u8 = undefined;
     while (p.first + done.* < p.end) {
+        try cancellation.check(s.io);
         const want: usize = @intCast(@min(chunk.len, p.end - p.first - done.*));
         const n = r.readSliceShort(chunk[0..want]) catch return error.ReadFailed;
         if (n == 0) return error.ShortRange;

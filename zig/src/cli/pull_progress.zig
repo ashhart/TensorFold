@@ -5,8 +5,11 @@ pub const Status = struct {
     writer: *std.Io.Writer,
     tty: bool = false,
     shown: bool = false,
+    cancelled: ?*const fn () bool = null,
+    observe: ?*const fn (done: u64, total: u64) void = null,
 
     pub fn update(self: *Status, done: u64, total: u64, elapsed_ns: i96) void {
+        if (self.observe) |observe| observe(done, total);
         const valid_done = @min(done, total);
         const filled: usize = @intCast(if (total == 0) 20 else (@as(u128, valid_done) * 20) / @as(u128, total));
         var bar: [20]u8 = @splat('-');

@@ -19,11 +19,7 @@ const Value = json.Value;
 const Cx = errors.Cx;
 const Allocator = std.mem.Allocator;
 
-pub fn route(path: []const u8) bool {
-    const p = auth.routePath(path);
-    for ([_][]const u8{ "/v1/messages", "/messages", "/v1/messages/count_tokens", "/messages/count_tokens" }) |r| if (std.mem.eql(u8, p, r)) return true;
-    return false;
-}
+pub const route = @import("anthropic_route.zig").route;
 
 /// Anthropic's error object for an HTTP status.
 fn errorValue(a: Allocator, message: []const u8, status: u16) Allocator.Error!Value {
@@ -261,7 +257,8 @@ const Reply = struct {
             r.finished = true;
             return;
         };
-        if (p.has("error") and std.mem.eql(u8, r.finish, "refusal")) return; // --loop-guard-stop: the refusal says it
+        // --loop-guard-stop: the refusal says it
+        if (p.has("error") and std.mem.eql(u8, r.finish, "refusal")) return;
         if (p.has("error")) {
             try r.close();
             const problem = p.get("error").?;
@@ -371,7 +368,8 @@ const Reply = struct {
             const raw = function.get("arguments").?;
             const args = if (raw == .string) switch (try json.parseText(a, raw.string)) {
                 .ok => |v| v,
-                .err => |m| blk: { // max_tokens cut the last call: its input closed as far as written, as the stream's
+                // max_tokens cut the last call: its input closed as far as written, as the stream's
+                .err => |m| blk: {
                     if (cut and i + 1 == calls.array.len) if (try @import("tool_args_close.zig").close(a, raw.string)) |v| break :blk v;
                     r.problem = m;
                     return error.InvalidResponse;

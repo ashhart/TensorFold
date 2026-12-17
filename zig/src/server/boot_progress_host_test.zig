@@ -1,0 +1,168 @@
+const std = @import("std");
+const boot = @import("core").boot_progress;
+const early = @import("early_health.zig");
+const listener = @import("listener.zig").Listener;
+const auth = @import("auth.zig");
+const health = @import("health_test.zig");
+const Server = @import("server.zig").Server;
+const posix = @import("sys").posix;
+const t = std.testing;
+
+fn exchange(a: std.mem.Allocator, endpoint: [:0]const u8, method: []const u8, path: []const u8, extra: []const u8) ![]const u8 {
+    const c = @import("sys").c;
+    const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
+    if (fd < 0) return error.SocketFailed;
+    defer _ = c.close(fd);
+    var address: c.sockaddr.un = .{ .path = @splat(0) };
+    if (endpoint.len >= address.path.len) return error.PathTooLong;
+    @memcpy(address.path[0..endpoint.len], endpoint);
+    if (c.connect(fd, @ptrCast(&address), @sizeOf(c.sockaddr.un)) != 0) return error.ConnectFailed;
+    const request = try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{s}\r\n", .{ method, path, extra });
+    var sent: usize = 0;
+    while (sent < request.len) {
+        const n = posix.system.write(fd, request[sent..].ptr, request.len - sent);
+        if (posix.errno(n) != .SUCCESS or n <= 0) return error.WriteFailed;
+        sent += @intCast(n);
+    }
+    var out: std.ArrayList(u8) = .empty;
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        var fds = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
+        if (try posix.poll(&fds, 3000) == 0) return error.ResponseTimeout;
+        const n = try posix.read(fd, &buf);
+        if (n == 0) return out.items;
+        try out.appendSlice(a, buf[0..n]);
+    }
+}
+
+fn object(a: std.mem.Allocator, reply: []const u8) !std.json.ObjectMap {
+    const at = std.mem.indexOf(u8, reply, "\r\n\r\n") orelse return error.NoBody;
+    return (try std.json.parseFromSliceLeaky(std.json.Value, a, reply[at + 4 ..], .{})).object;
+}
+
+fn code(reply: []const u8, expected: u16) !void {
+    var buf: [32]u8 = undefined;
+    try t.expect(std.mem.startsWith(u8, reply, try std.fmt.bufPrint(&buf, "HTTP/1.1 {d} ", .{expected})));
+}
+
+test "boot progress socket: real early socket rejects inference then serves the unchanged ready health" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const endpoint = try a.dupeSentinel(u8, try std.fs.path.join(a, &.{ dir, "boot.sock" }), 0);
+    const lis = try listener.openUnix(endpoint);
+    defer lis.close();
+    var problem: []const u8 = "";
+    var e: early.Early = .{
+        .state = .{ .started_ms = early.now(t.io) },
+        .listener = lis,
+        .keys = try auth.Store.init(t.allocator, &.{}, "", null, false, &problem),
+        .browser = .{},
+        .gpa = t.allocator,
+        .io = t.io,
+    };
+    try e.start();
+    defer {
+        e.handed = true;
+        e.deinit();
+    }
+    const loading = try exchange(a, endpoint, "GET", "/health", "");
+    try code(loading, 503);
+    try t.expect(std.mem.indexOf(u8, loading, "Retry-After: 1\r\n") != null);
+    try t.expectEqualStrings("starting", (try object(a, loading)).get("phase").?.string);
+    for ([_][]const u8{ "/health?allow_loading=1", "/health?x=1&allow_loading=1", "/v1/boot/progress", "/v1/status" }) |path|
+        try code(try exchange(a, endpoint, "GET", path, ""), 200);
+    for ([_][]const u8{ "/health?allow_loading=10", "/health?x=allow_loading=1" }) |path|
+        try code(try exchange(a, endpoint, "GET", path, ""), 503);
+    for ([_][]const u8{ "/v1/chat/completions", "/v1/completions", "/v1/messages" }) |path| {
+        const reply = try exchange(a, endpoint, "POST", path, "Content-Length: 999999\r\nExpect: 100-continue\r\n");
+        try code(reply, 503);
+        const refusal = try object(a, reply);
+        if (@import("anthropic.zig").route(path)) {
+            try t.expectEqualStrings("error", refusal.get("type").?.string);
+            try t.expectEqualStrings("overloaded_error", refusal.get("error").?.object.get("type").?.string);
+        } else try t.expectEqualStrings("model_loading", refusal.get("error").?.object.get("code").?.string);
+        try t.expect(std.mem.indexOf(u8, reply, "100 Continue") == null);
+    }
+    var engine: health.Idle = .{};
+    var text: health.Bytes = .{};
+    const srv = try Server.init(t.allocator, t.io, engine.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"} }, null);
+    defer srv.deinit();
+    _ = e.state.transition(.warming_up);
+    e.handoff();
+    var stop: std.atomic.Value(bool) = .init(false);
+    const accept = try std.Thread.spawn(.{}, Server.serve, .{ srv, lis, &stop });
+    _ = e.state.transition(.ready);
+    defer health.quiesce(srv, &stop, accept);
+    const ready = try exchange(a, endpoint, "GET", "/health", "");
+    try code(ready, 200);
+    const body = try object(a, ready);
+    try t.expectEqualStrings("ok", body.get("status").?.string);
+    try t.expectEqualStrings("m", body.get("model").?.string);
+    try t.expect(body.get("phase") == null);
+    const progress = try object(a, try exchange(a, endpoint, "GET", "/v1/boot/progress", ""));
+    try t.expectEqual(@as(i64, 100), progress.get("percent").?.integer);
+    try t.expectEqual(@as(u32, 0), engine.submits.load(.monotonic));
+}
+
+test "boot progress socket: authentication browser admission failure and cleanup use existing boundaries" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    try t.expect(try early.begin(t.allocator, t.io, .{}, &env, null) == null);
+    try t.expect(try early.begin(t.allocator, t.io, .{ .early_health = true, .rank = 1 }, &env, null) == null);
+    try t.expect(try early.begin(t.allocator, t.io, .{ .early_health = true, .check_request = "request.json" }, &env, null) == null);
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const endpoint = try a.dupeSentinel(u8, try std.fs.path.join(a, &.{ dir, "boot.sock" }), 0);
+    const args: @import("cli.zig").Args = .{ .model = "m", .early_health = true, .unix_socket = endpoint, .api_key = &.{"example-key"} };
+    const e = (try early.begin(t.allocator, t.io, args, &env, null)).?;
+    defer early.finish(t.allocator, e);
+    try code(try exchange(a, endpoint, "POST", "/v1/completions", ""), 401);
+    try code(try exchange(a, endpoint, "POST", "/v1/completions", "Authorization: Bearer example-key\r\n"), 503);
+    try code(try exchange(a, endpoint, "GET", "/v1/boot/progress", ""), 401);
+    try code(try exchange(a, endpoint, "GET", "/health", "Origin: https://untrusted.example\r\n"), 403);
+    try t.expect(e.state.fail(.download_failed));
+    const failed = try exchange(a, endpoint, "GET", "/health?allow_loading=1", "");
+    try code(failed, 503);
+    try t.expectEqualStrings("download_failed", (try object(a, failed)).get("error_code").?.string);
+}
+
+test "boot progress integration: successful safetensors maps report once and corrupt files never complete" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = "\x02\x00\x00\x00\x00\x00\x00\x00{}";
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = bytes });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model-bad.safetensors", .data = "broken" });
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const path = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
+    var state: boot.State = .{ .started_ms = 0 };
+    boot.active.store(&state, .release);
+    defer boot.active.store(null, .release);
+    @import("boot_tracking.zig").loading(a, t.io, dir);
+    var mapped = try @import("core").safetensors.File.open(t.allocator, t.io, path);
+    defer mapped.close(t.io);
+    var again = try @import("core").safetensors.File.open(t.allocator, t.io, path);
+    defer again.close(t.io);
+    try t.expectEqual(@as(u64, 1), state.snapshot(0).shards_loaded);
+    try t.expectEqual(@as(u64, bytes.len), state.snapshot(0).bytes_loaded);
+    const bad = try std.fs.path.join(a, &.{ dir, "model-bad.safetensors" });
+    try t.expectError(error.BadSafetensors, @import("core").safetensors.File.open(t.allocator, t.io, bad));
+    try t.expectEqual(@as(u64, 1), state.snapshot(0).shards_loaded);
+}
+
+test {
+    _ = boot;
+    _ = @import("boot_progress_protocol_test.zig");
+    _ = @import("boot_shutdown_test.zig");
+    _ = @import("boot_handoff_test.zig");
+    _ = @import("boot_shutdown_socket_test.zig");
+}
