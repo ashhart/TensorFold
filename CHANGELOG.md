@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41/metal: support TFQ A8 Hadamard activations and 0.5/1.0 bpw low rates (#10080)
+
 - core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
 
 - core: add SHA-256 cross-backend exactness seal and live speed HUD contract (#10078)
