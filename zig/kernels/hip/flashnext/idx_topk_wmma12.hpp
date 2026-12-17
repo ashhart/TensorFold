@@ -16,7 +16,7 @@ __device__ __forceinline__ uint16_t fn_idx_fp16_order(float v) {
     return h == 0u ? 1u : h;
 }
 
-// Grid: (ceil(rows / (32 * kNQ)), segs, 1), Block: 256 threads (16 KiB sK LDS, 0 spills, 10 w/SIMD).
+// Grid: (ceil(rows / (32 * kNQ)), segs, 1), Block: 256 threads (16 KiB sK LDS).
 template <int kKind, int kNQ>
 __device__ void fn_idx_keys_wmma12_body(const void* __restrict__ q, const void* __restrict__ pooled,
                                          const int* __restrict__ complete, uint16_t* __restrict__ scores,

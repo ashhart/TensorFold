@@ -1,6 +1,6 @@
 #pragma once
 
-// Zero-LDS, zero-barrier gfx12 WMMA paired-row (BQ=2) sparse QSA prefill kernel (D=256, GQA up to 8 per tile). Each wave32 owns a phase-aligned pair of rows x 8 Q-heads (= 16 Q vectors, 100% full 16x16x16 WMMA), merges their ascending 4-token block lists inline in SALU (no build_union8, no union arena buffers, no overflow fallback), uses branchless 2-ahead K/V prefetch and hardware global_load_tr_b128 V transpose (0 B LDS, 0 spills, 6 w/SIMD).
+// Zero-LDS gfx12 WMMA paired-row (BQ=2) sparse QSA prefill (D=256, GQA<=8): inline block-list merge + V transpose.
 
 #include "rope_qsa.hpp"
 
@@ -17,7 +17,7 @@ __device__ __forceinline__ typename QsaWmmaTraits<kKind>::frag_t qsa_load_tr16(c
                               __builtin_amdgcn_global_load_tr_b128_v8i16(gp));
 }
 
-// Paired-row sparse QSA prefill (D=256, ratio=4 ascending block lists + optional 0..3 open-tail tokens). With q_norm == nullptr, q16 holds rotated [rows, heads, 256] Q; otherwise q16 holds raw interleaved [rows, heads, 2, 256] (q, gate) rows and the Q RMS-norm + RoPE at qpos[row] runs in registers, bit-exact with tf_fn_qk_rope_q16. Grid: (ceil((rows + (row_phase & 1)) / 8), kv_heads, ceil(gqa / 8)), Block: 128 threads (4 waves = 8 rows/WG).
+// Paired-row sparse QSA (D=256, ratio=4 + tail); q_norm != nullptr fuses Q RMS-norm+RoPE. Block: 128T (8 rows/WG).
 template <int kKind, int kPre>
 __device__ void qsa_sparse_pair_wmma12_d256(const uint16_t* __restrict__ q16, const void* __restrict__ k,
                                             const void* __restrict__ v, const int* __restrict__ ids,

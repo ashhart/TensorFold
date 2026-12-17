@@ -230,7 +230,7 @@ __device__ __forceinline__ f32x8 wy_invert16x16_reg(f32x8 lv, int l16, int half)
     return tv;
 }
 
-// 128-point Walsh-Hadamard transform (8 values/lane x 16 lanes) + 1/sqrt(128) -> fp16, matching exl3.hip tf_exl3_rot_in.
+// 128-point WHT (8 values/lane x 16 lanes) + 1/sqrt(128) -> fp16, matching exl3.hip tf_exl3_rot_in.
 __device__ __forceinline__ u32x4 wy_fwht128_8(f32x8 v, int l16) {
     const float a0 = v[0] + v[1], b0 = v[0] - v[1], c0 = v[2] + v[3], d0 = v[2] - v[3];
     const float a1 = v[4] + v[5], b1 = v[4] - v[5], c1 = v[6] + v[7], d1 = v[6] - v[7];

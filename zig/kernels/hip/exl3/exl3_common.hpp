@@ -116,7 +116,7 @@ __device__ __forceinline__ void store4_out(void* ptr, int kind, long long idx, c
     }
 }
 
-// Unscaled 128-point Walsh-Hadamard transform, 4 values per lane (4 * lane + 0..3), exact butterfly order. On gfx11/gfx12 uses 1-cycle VALU DPP/permlane instructions (0 ds_bpermute / 0 s_wait_dscnt, bit-exact).
+// Unscaled 128-point WHT (4 values/lane, exact butterfly order); gfx11/gfx12 use DPP/permlane.
 __device__ __forceinline__ void fwht128(float (&v)[4], int lane) {
     const float a = v[0] + v[1], b = v[0] - v[1], c = v[2] + v[3], d = v[2] - v[3];
     v[0] = a + c;
@@ -495,7 +495,7 @@ __device__ __forceinline__ void mma_step_gfx12(const _Float16* xs, int k_off, co
     mma_chunk_gfx12<LDA, 0, MT>(xs, k_off, b0, b1, acc, lane, a0);
 }
 
-// MoE gfx12 WMMA step: 4-tile branchless base + uniform scalar tail for m_tiles == 5 and 6..8 (0-spill, 1 loop).
+// MoE gfx12 WMMA step: 4-tile branchless base + uniform scalar tail for m_tiles == 5 and 6..8.
 template <int K2, int LDA>
 __device__ __forceinline__ void mma_moe_gfx12(const _Float16* xs, int k_off, const uint32_t* wt,
                                               const CompactWin<K2>& win, f32x8 (*acc)[2], int lane, int m_tiles) {
@@ -519,7 +519,7 @@ __device__ __forceinline__ void mma_moe_gfx12(const _Float16* xs, int k_off, con
 }
 #endif
 
-// 16x32x16 FP16->FP32 paired tile multiply (loads A once for b0 and b1): gfx12 WMMA, or 0-spill fdot2 off gfx12.
+// 16x32x16 FP16->FP32 paired tile multiply (loads A once for b0 and b1): gfx12 WMMA, or fdot2 off gfx12.
 template <int LDA>
 __device__ __forceinline__ void mma_pair_16x16x16(const _Float16* a_lds, int a_row0, int k_off, f16x8 b0, f16x8 b1,
                                                   f32x8& acc0, f32x8& acc1, int lane) {

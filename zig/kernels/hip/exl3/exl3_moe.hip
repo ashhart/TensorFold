@@ -1,4 +1,4 @@
-// EXL3 grouped MoE on HIP (gfx12 TM=8 FP16 WMMA, 0-spill fdot2 fallback): route, rot_in, gate/up, down, combine.
+// EXL3 grouped MoE on HIP (gfx12 TM=8 FP16 WMMA, fdot2 fallback): route, rot_in, gate/up, down, combine.
 
 #include "exl3/exl3_common.hpp"
 
@@ -11,7 +11,7 @@ constexpr int kMoeTile = 128;  // max rows per routed item (eliminates Poisson(6
 constexpr int kPassBM = 128;   // gfx12: 1 pass of 128 rows (TM=8, TN=2 -> 8:1 WMMA-to-decode ratio!)
 constexpr int kPassMT = 8;
 #else
-constexpr int kPassBM = 64;    // non-gfx12: 2 passes of 64 rows (TM=4, TN=2 -> guaranteed 0-spill)
+constexpr int kPassBM = 64;    // non-gfx12: 2 passes of 64 rows (TM=4, TN=2)
 constexpr int kPassMT = 4;
 #endif
 constexpr int kMoeBK = 16;

@@ -1,6 +1,6 @@
 #pragma once
 
-// gfx12 WMMA tiled indexer prefill with fused 2-pass LDS histogram top-K selection (no full score writeout). BQ=16 query rows (64 Q-vectors) share BK=64 coalesced 256-byte pooled K-blocks in 16 KiB sK (64 FLOP/byte), total LDS <= 32 KiB (2 WGs/CU = 16 waves/CU). Single 8-bit sub-bin refinement narrows any crowded coarse bin by 256x; exact multi-way ties break strictly by lower block id and emit ascending block ids expanded by ratio + tail.
+// gfx12 WMMA tiled indexer prefill (BQ=16, BK=64, 2-pass LDS histogram top-K, lower-id ties, ascending ids + tail).
 
 #include "common/arch.hpp"
 #include "ops/common.hpp"
@@ -177,7 +177,7 @@ __device__ void fn_idx_select_cand_wave(uint32_t* ck, int* cid, int len, int nee
     __builtin_amdgcn_wave_barrier();
 }
 
-// Grid: (ceil(rows / 16), 1, 1), Block: 256 threads (8 waves). Exact <= 32 KiB LDS (16 KiB sK + 15.36 KiB hist/cand + 0.5 KiB meta = 32,256 B -> 2 WGs/CU = 16 waves/CU!).
+// Grid: (ceil(rows / 16), 1, 1), Block: 256 threads (8 waves); 16 KiB sK + hist/cand + meta <= 32 KiB LDS.
 template <int kKind>
 __device__ void fn_idx_prefill_wmma12_body(const void* __restrict__ q, const void* __restrict__ pooled,
                                            const int* __restrict__ complete, const int* __restrict__ ends,
@@ -187,7 +187,7 @@ __device__ void fn_idx_prefill_wmma12_body(const void* __restrict__ q, const voi
     using frag_t = typename T::frag_t;
     constexpr int kBQ = 16, kHeads = 4, kDims = 128, kBK = 64, kBins = 240, kCandCap = 120;
 
-    // 16,384 + 15,360 + 520 = 32,264 B <= 32,768 B -> 2 WGs/CU = 16 waves/CU on gfx1201!
+    // 16,384 + 15,360 + 520 = 32,264 B <= 32,768 B shared memory budget.
     __shared__ __attribute__((aligned(16))) tf_fn_u32x4 sK[kBK * 16];  // 16,384 B
     __shared__ __attribute__((aligned(16))) union {
         uint32_t hist[kBQ][kBins];  // 15,360 B
@@ -424,7 +424,7 @@ __device__ void fn_idx_prefill_wmma12_body(const void* __restrict__ q, const voi
         }
     }
 
-    // PASS 2: Collect definite winners (> cutoff) into keys[r] and cutoff candidates into LDS. Exact-tie rows (s_mode == 3, including exact 0.0f cutoffs) are resolved inline in the same single pass!
+    // PASS 2: Collect winners (> cutoff) into keys[r] and candidates into LDS; s_mode == 3 resolves ties inline.
     const uint32_t my_cb = s_cbin[my_ri];
     const uint32_t my_sub = s_sub[my_ri];
     const uint32_t my_pre = s_prefix[my_ri];

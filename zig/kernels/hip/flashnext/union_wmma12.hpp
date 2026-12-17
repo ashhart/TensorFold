@@ -1,6 +1,6 @@
 #pragma once
 
-// Block-union multi-row sparse FlashAttention (BQ=8 x GQA=8 = 64 Q-vectors sharing BK=32 in LDS) + MinHash clustering: 1. tf_fn_cluster_rows: 1-WG MinHash (2-hash argmin of selected block IDs) + bitonic sort in 16 KiB LDS producing row_perm[0..rows-1] so rows with high Jaccard block overlap share BQ=8 tiles (exact, <=24 tail tokens guaranteed). 2. tf_fn_build_union8: merges 8 sparse rows' selected 4-token blocks in a 20 KiB LDS hash table (kHT=4096, packed 8-bit masks -> 2 WGs/CU) into (union_blks, uint8_t union_mask, union_len) + open-tail (tail_toks[<=32]). 3. tf_fn_sparse_union8_wmma12_{bf16,f16}: 4 waves (128 threads), 2 rows x 8 Q-heads = 16 Q-vectors/wave (100% WMMA, 64 FLOP/byte), BK=32 (8 blocks), zero loadcnt FIFO stall (V prefetched after Q*K^T over softmax+rescale), optional fused attn_gate epilogue (qg != nullptr -> 16-bit gated out), 0 spills.
+// Block-union sparse FlashAttention (BQ=8, GQA=8, BK=32, 128T): cluster_rows, build_union8, sparse_union8_wmma12.
 
 #include "sparse_wmma12.hpp"
 
@@ -85,7 +85,7 @@ __device__ void qsa_build_union8_body(const int* __restrict__ ids, long long id_
                                       uint8_t* __restrict__ tail_mask, int* __restrict__ tail_len,
                                       int* __restrict__ fallback_sparse, int rows, int top, int max_union,
                                       int row_phase) {
-    constexpr int kHT = 4096;  // 16 KiB keys + 4 KiB masks + 8 KiB sort buf = 28 KiB LDS -> 2 WGs/CU, deterministic!
+    constexpr int kHT = 4096;  // 16 KiB keys + 4 KiB masks + 8 KiB sort buf = 28 KiB LDS
     __shared__ uint32_t ht_blk[kHT];
     __shared__ uint32_t ht_msk[kHT / 4];
     __shared__ uint32_t s_arr[2048];
@@ -146,7 +146,7 @@ __device__ void qsa_build_union8_body(const int* __restrict__ ids, long long id_
         return;
     }
 
-    // Compact into s_arr[0..s_cnt-1] keyed by (wave_bucket << 28) | (blk << 8) | m, then bitonic sort in LDS for 100% deterministic reduction order independent of thread scheduling and chunk boundaries.
+    // Compact s_arr[0..s_cnt-1] keyed by (wave_bucket << 28) | (blk << 8) | m; bitonic sort for deterministic order.
     static constexpr uint8_t kWmBkt[16] = {15, 11, 12, 5, 13, 6, 7, 1, 14, 8, 9, 2, 10, 3, 4, 0};
     auto mask_bucket = [](uint8_t m) __attribute__((always_inline)) -> uint32_t {
         const uint32_t wm = ((m & 0x03u) ? 1u : 0u) | ((m & 0x0cu) ? 2u : 0u) |
@@ -260,7 +260,7 @@ __device__ void qsa_build_union8_body(const int* __restrict__ ids, long long id_
     }
 }
 
-// Block-union 8-row sparse FlashAttention (BQ=8 x 8 Q-heads = 64 Q-vectors, 4 waves = 128T, BK=32 = 8 blocks). 16 KiB shared LDS (3 WGs/CU), peeled tail step, cached ublks across K/V, scalar uint64 mask load, hoisted act0/act1, optional fused attn_gate (qg != nullptr) + EXL3 rot_in (suh != nullptr), optional row_perm, row_phase, 0 spills. Grid: (ceil((rows + row_phase) / 8), kv_heads, ceil(gqa / 8)), Block: 128 threads.
+// Block-union 8-row sparse FlashAttention (BQ=8, GQA=8, BK=32, 16 KiB LDS, optional qg/suh/row_perm). Block: 128T.
 template <int kKind, bool kShareLDS>
 __device__ void qsa_union8_wmma12_d256(const uint16_t* __restrict__ q16, const void* __restrict__ k,
                                        const void* __restrict__ v, const int* __restrict__ row_perm,

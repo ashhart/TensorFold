@@ -1,6 +1,6 @@
 #pragma once
 
-// gfx12 WMMA FlashAttention for Flash Next QSA prefill (D=256, GQA up to 8 per tile), with optional fused attn_gate: 1. Dense causal rows (sparse[r] == 0): BQ=16 x 8 Q-heads share 32-key sK/sV tiles in 32 KiB LDS (1.5 WGs/CU), zero spills, zero loadcnt FIFO stall (V prefetched after Q*K^T over softmax+rescale; K[step+1] over P*V). 2. Sparse gathered rows (per-row fallback, sparse[r] != 0): 1 row x 8 Q-heads per WG, 4 waves split K with zero sK LDS, Q permanent in 64 VGPRs, 12.5 KiB LDS (2.5 WGs/CU = 10 waves/CU), in-WG LDS merge.
+// gfx12 WMMA FlashAttention for QSA prefill (D=256, GQA<=8): dense causal (BQ=16) and sparse per-row fallback.
 
 #include "rope_qsa.hpp"
 
@@ -8,7 +8,7 @@ namespace {
 
 #if TF_DEVICE_WMMA_GFX12
 
-// Dense causal prefill over flat KV cache [kv_heads, cap, 256], pre-packed 16-bit Q [rows, heads, 256]. When qg != nullptr, writes gated 16-bit output (or pre-rotated EXL3 FP16 when suh != nullptr); else FP32. Grid: (ceil(rows / 16), kv_heads, ceil(gqa / 8)), Block: 256 threads.
+// Dense causal prefill over [kv_heads, cap, 256] and q16; optional qg/suh epilogue. Block: 256T.
 template <int kKind, bool kDualP>
 __device__ void qsa_dense_wmma12_d256(const uint16_t* __restrict__ q, const void* __restrict__ k,
                                       const void* __restrict__ v, const int* __restrict__ count,
@@ -186,7 +186,7 @@ __device__ void qsa_dense_wmma12_d256(const uint16_t* __restrict__ q, const void
     }
 }
 
-// Sparse gathered prefill over flat KV cache [kv_heads, cap, 256], row-major Q/O [rows, heads, 256]. Accepts FP32 Q (q_is_16 == 0) or pre-packed 16-bit Q (q_is_16 != 0); optional fused gate (qg) + EXL3 rot_in (suh). Grid: (rows, kv_heads, ceil(gqa / 8)), Block: 128 threads (4 waves split K, merged in LDS).
+// Sparse gathered prefill over [kv_heads, cap, 256]; FP32 or 16-bit Q, optional qg/suh. Block: 128T.
 template <int kKind, bool kDualP>
 __device__ void qsa_sparse_wmma12_d256(const void* __restrict__ q, const void* __restrict__ k,
                                        const void* __restrict__ v, const int* __restrict__ ids, long long id_stride,

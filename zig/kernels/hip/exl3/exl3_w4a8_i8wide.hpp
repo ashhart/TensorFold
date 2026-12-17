@@ -74,7 +74,7 @@ __device__ __forceinline__ void prepack_nb_group_body(const Exl3W4A8PrepackGroup
 #endif
 }
 
-// 256M x 256N x 64K double-buffered W4A8 core (512T = 4x4 waves of 64x64, 64 KiB LDS, N-block-major B, K % 64 == 0). Emits the per-output fp32 values of the ptw1 cores: `EmitFn(long long g_row, int col_base, o4, lane)`.
+// 256x256x64 double-buffered W4A8 core (512T, 64 KiB LDS, N-block-major B, K % 64 == 0); emits fp32 via EmitFn.
 template <typename EmitFn>
 __device__ __forceinline__ void w4a8_i8wide_tile_256x256_bk64(const int8_t* xq, const float* x_scale,
                                                               const float* x_sum, const uint32_t* B, const __half* svh,
@@ -245,7 +245,7 @@ __device__ __forceinline__ void w4a8_i8core_256x256_bk64(const Exl3W4A8DenseMat&
                                   });
 }
 
-// 256M x 128N x 32K double-buffered W4A8 core (256T = 4x2 waves of 64x64, 24 KiB LDS -> 2 WGs/CU, N-block-major B).
+// 256x128x32 double-buffered W4A8 core (256T = 4x2 waves of 64x64, 24 KiB LDS, N-block-major B).
 __device__ __forceinline__ void w4a8_i8core_256x128_bk32(const Exl3W4A8DenseMat& mat, int row0, int cnt, int nb,
                                                          int K) {
 #if TF_DEVICE_WMMA_GFX12

@@ -132,7 +132,7 @@ __device__ __forceinline__ void w4a8_moe_epi_emit(const i32x8 (&dot)[kW8MoeMT], 
 }
 
 #if TF_DEVICE_WMMA_GFX12
-// Shared wrapped-mirror BK=32 ping-pong K-loop for K2 in {8, 10} (<=189 VGPRs, 2 WGs/CU, 0 spills).
+// Shared wrapped-mirror BK=32 ping-pong K-loop for K2 in {8, 10}.
 template <class Op, int K2, bool USE_NT, typename KMem>
 __device__ __forceinline__ void w4a8_moe_mirror_kloop(KMem& km, const int8_t* xq, const uint32_t* t_blk,
                                                       long long stride_k, int first, int cnt, int K,
@@ -203,7 +203,7 @@ __device__ __forceinline__ void w4a8_moe_mirror_kloop(KMem& km, const int8_t* xq
 }
 #endif
 
-// Wrapped-mirror 256x128 MoE core for K2 in {8, 10}: <=189 VGPRs (2 WGs/CU on k8/k10), 0 spills, 0-conflict XOR epi.
+// Wrapped-mirror 256x128 MoE core for K2 in {8, 10} with XOR epilogue.
 template <class Op, int K2, bool USE_NT, bool IS_DOWN, int Y_KIND_CT>
 __device__ __forceinline__ void w4a8_moe_mirror_core(const int8_t* xq, const float* x_scale, const float* x_sum,
                                                      const uint32_t* t_blk, long long stride_k, const __half* svh_row,

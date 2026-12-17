@@ -78,7 +78,7 @@ __device__ __forceinline__ void prepack_f16_nb_group_body(const Exl3F16PrepackGr
 #endif
 }
 
-// 256M x 256N x 32K double-buffered exact FP16 WMMA core (512T = 4x4 waves of 64x64, 64 KiB LDS, N-block-major B). Emits the same per-output fp32 values as `dense_tile_f16_core`: `EmitFn(long long g_row, int col_base, o4, lane)`.
+// 256x256x32 double-buffered FP16 WMMA core (512T, 64 KiB LDS, N-block-major B); emits fp32 via EmitFn.
 template <typename EmitFn>
 __device__ __forceinline__ void f16_wide_tile_256x256_bk32(const __half* xh, const uint32_t* B, const __half* svh,
                                                            int row0, int cnt, int nb0, int nb1, bool has_nb1, int K,

@@ -1,6 +1,6 @@
 #pragma once
 
-// High-throughput W4A8 INT8 WMMA 256x128 prefill core (gfx1201): wrapped-mirror LDS decode, unroll-2 K, double-buffered epilogue, MT=16, kGroupM=8, fused HC write.
+// W4A8 INT8 WMMA 256x128 prefill core (gfx1201): wrapped-mirror LDS decode, unroll-2 K, MT=16, kGroupM=8.
 
 #include "exl3/exl3_w4a8_common.hpp"
 
@@ -41,7 +41,7 @@ constexpr int ptw1_tile_pad() {
     return 0;
 }
 
-// Fast decode of a 16x16 trellis tile from wrapped-mirror LDS into gfx12 i32x2 uint8 B-fragment. For K2 in {8, 12, 16}, each wave's TW words are followed by mirrored words 0..pad-1 so tw[hi0 + k] never wraps.
+// Decode 16x16 trellis tile from wrapped-mirror LDS to gfx12 i32x2 u8 B-fragment (mirrored tail avoids wrap).
 template <int K2>
 __device__ __forceinline__ i32x2 decode_tile_b_u8_fast(const uint32_t* tw, const CompactWin<K2>& w) {
     constexpr int TW = CompactWin<K2>::TW;

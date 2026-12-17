@@ -41,7 +41,7 @@ __device__ __forceinline__ void dense_w4a8_tile(const Exl3W4A8DenseMat& mat, int
         });
 }
 
-// Shared 8-wave 256x128 MoE W4A8 core (2 WGs/CU, TM=16, TN=1, SK2, double-buffered 0-conflict XOR epilogue).
+// Shared 8-wave 256x128 MoE W4A8 core (TM=16, TN=1, SK2, double-buffered XOR epilogue).
 template <class Op, int K2, bool USE_NT, bool IS_DOWN, int Y_KIND_CT>
 __device__ __forceinline__ void w4a8_moe_256x128_core(const int8_t* xq, const float* x_scale, const float* x_sum,
                                                       const uint32_t* t_blk, long long stride_k, const __half* svh_row,
@@ -144,7 +144,7 @@ __device__ __forceinline__ void w4a8_moe_256x128_core(const int8_t* xq, const fl
 #endif
 }
 
-// Grouped MoE Down W4A8 (256x128, 8 waves, 2 WGs/CU on k8/k10/k16, wrapped-mirror for k8/k10, 0-conflict XOR epi).
+// Grouped MoE Down W4A8 (256x128, 8 waves, wrapped-mirror for k8/k10, XOR epilogue).
 template <class Op, int K2>
 __device__ __forceinline__ void moe_down_w4a8_body(const Exl3W4A8MoeDownArgs& a) {
     const int nb = blockIdx.x, item = a.item_start + static_cast<int>(blockIdx.y);
@@ -163,7 +163,7 @@ __device__ __forceinline__ void moe_down_w4a8_body(const Exl3W4A8MoeDownArgs& a)
     }
 }
 
-// Split Grouped MoE Gate+Up W4A8 (256x128, 8 waves, 2 WGs/CU on k8/k16, wrapped-mirror for k8, 0-conflict XOR epi).
+// Split Grouped MoE Gate+Up W4A8 (256x128, 8 waves, wrapped-mirror for k8, XOR epilogue).
 template <class Op, int K2>
 __device__ __forceinline__ void moe_gateup_split_w4a8_body(const Exl3W4A8MoeGateUpSplitArgs& a) {
     const int nb_tot = a.N >> 7, bx = static_cast<int>(blockIdx.x);
@@ -190,7 +190,7 @@ __device__ __forceinline__ void moe_gateup_split_w4a8_body(const Exl3W4A8MoeGate
     }
 }
 
-// Grouped MoE Gate+Up W4A8 (256x128x2, 16 waves = 512 thr, TM=16, TN=1, BK=32, 40 KiB LDS, <=192 VGPRs).
+// Grouped MoE Gate+Up W4A8 (256x128x2, 16 waves = 512T, TM=16, TN=1, BK=32, 40 KiB LDS).
 template <class Op, int K2>
 __device__ __forceinline__ void moe_gateup_w4a8_body(const Exl3W4A8MoeGateUpArgs& a) {
 #if TF_DEVICE_WMMA_GFX12
@@ -488,7 +488,7 @@ TF_EXL3_W4A8_KERNELS(12, TF_EXL3_W8_LB512_6, TF_EXL3_W8_LB256, TF_EXL3_W8_LB256,
 TF_EXL3_W4A8_KERNELS(16, TF_EXL3_W8_LB512_6, TF_EXL3_W8_LB256_8, TF_EXL3_W8_LB256_8, TF_EXL3_W8_LB256_8)
 #undef TF_EXL3_W4A8_KERNELS
 
-// Deterministic int32 fixed-point atomic MoE Down (k8/k10, 2 WGs/CU) + slim L3-pinned HC combine.
+// Deterministic int32 fixed-point atomic MoE Down (k8/k10) + slim HC combine.
 extern "C" __global__ void TF_EXL3_W8_LB256_8
 tf_exl3_w4a8_moe_down_acc_k8(const Exl3W4A8MoeDownAccArgs a) {
 #if TF_DEVICE_WMMA_GFX12

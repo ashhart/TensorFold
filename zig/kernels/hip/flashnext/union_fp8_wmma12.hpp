@@ -1,6 +1,6 @@
 #pragma once
 
-// Opt-in FP8 E4M3FN WMMA 128T block-union 8-row sparse FlashAttention (BQ=8 x GQA=8 = 64 Q-vectors, 4 waves = 128T = 4 row-pairs, BK=32 = 8 blocks, gfx1201): 1. tf_fn_quant_q_fp8_{bf16,f16}: 1 wave per (row, head) D=256 quantizes pre-packed q16 -> (q_fp8, q_scale). 2. tf_fn_quant_kv_fp8_{bf16,f16}: 1 wave per (kv_head, tok) quantizes K & V once per layer -> compact FP8 + scale (eliminates ~250x redundant inner-loop KV quantization and halves global KV memory traffic). 3. tf_fn_sparse_union8_wmma12_fp8_{bf16,f16}: 2x WMMA throughput (382 TFLOPs), zero inner-loop KV quantization, zero final merge (only 2 barriers/step, 4-wave barriers), 6 WGs/WGP (24 waves/WGP), half the O_acc rescales, 64-bit coalesced FP8 KV loads, padded sK (32x33) + sV (16x65) in 17.0 KiB LDS (0-conflict ds_load_b64), running o_scale (0 dO temps, 0 extra FMAs/step), fused attn_gate + EXL3 suh rot_in epilogue, 0 spills.
+// Opt-in FP8 E4M3FN WMMA block-union 8-row sparse FlashAttention (BQ=8, GQA=8, BK=32, 128T, gfx1201) + quantizers.
 
 #include "sparse_wmma12.hpp"
 
@@ -78,7 +78,7 @@ __device__ void qsa_quant_q_fp8_body(const uint16_t* __restrict__ q16, uint8_t* 
     if (lane == 0) q_scale[vec] = sc;
 }
 
-// Grid: (ceil(n_kv / 8), kv_heads, 2), Block: 256 threads (8 waves). Quantizes K (z=0) & V (z=1) once per layer from [kv_heads, src_cap, 256] 16-bit cache into compact [kv_heads, n_kv, 256] FP8 + [kv_heads, n_kv] scales.
+// Grid: (ceil(n_kv / 8), kv_heads, 2), 256T; quantizes K (z=0) & V (z=1) to [kv_heads, n_kv, 256] FP8 + scales.
 template <int kKind>
 __device__ void qsa_quant_kv_fp8_body(const void* __restrict__ k, const void* __restrict__ v,
                                       uint8_t* __restrict__ k_fp8, float* __restrict__ k_scale,
@@ -137,7 +137,7 @@ __device__ void qsa_union8_fp8_wmma12_d256(const uint8_t* __restrict__ q_fp8, co
     const int my_q = q_live ? (row_perm ? row_perm[slot_q] : slot_q) : 0;
     const int head = kv_head * gqa + (h_in_g < gqa ? h_in_g : 0);
 
-    // Padded sK (8448 B) + sV (8320 B) + scales (256 B) = 17,024 B (6 WGs/WGP = 102 KiB <= 128 KiB WGP LDS).
+    // Padded sK (8448 B) + sV (8320 B) + scales (256 B) = 17,024 B LDS.
     __shared__ __attribute__((aligned(16))) tf_qsa_u32x2 sK[32 * kSKStride];
     __shared__ __attribute__((aligned(16))) tf_qsa_u32x2 sV[16 * kSVStride];
     __shared__ float sK_scale[32];

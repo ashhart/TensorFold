@@ -73,7 +73,7 @@ struct Exl3W4A8MoeCombineI32Args {
     int slice_idx;
 };
 
-// Deterministic fixed-point int32 atomic-accumulating MoE Down into L3-pinned slab acc[nb_loc][M][128] (2 WGs/CU).
+// Deterministic fixed-point int32 atomic-accumulating MoE Down into slab acc[nb_loc][M][128].
 template <class Op, int K2>
 __device__ __forceinline__ void w4a8_moe_down_acc_body(const Exl3W4A8MoeDownAccArgs& a) {
 #if TF_DEVICE_WMMA_GFX12
@@ -190,7 +190,7 @@ __device__ __forceinline__ void w4a8_moe_down_acc_body(const Exl3W4A8MoeDownAccA
 #endif
 }
 
-// Slim HC combine consuming L3-hot int32 acc[nb_loc][M][128] + sparse int64 overflow log; intermediate slices zero in place, final slice skips zeroing, and NT h/shared loads+stores preserve L3 xd_q across slices.
+// Slim HC combine over int32 acc[nb_loc][M][128] + sparse i64 overflow log; intermediate slices zero in place.
 __device__ __forceinline__ void w4a8_moe_combine_hc_i32_body(const Exl3W4A8MoeCombineI32Args& a) {
     const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int nb_loc = static_cast<int>(blockIdx.x) * 4 + wave;

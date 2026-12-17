@@ -4,7 +4,7 @@
 
 using namespace tf::rocm;
 
-// Stage 1: WY prep per (chunk, key_head) on gfx12 WMMA (32 KiB LDS = 8 waves/SIMD, in-place k -> K^T, dual T-invert).
+// Stage 1: WY prep per (chunk, key_head) on gfx12 WMMA (32 KiB LDS, in-place k -> K^T, dual T-invert).
 extern "C" __global__ void __launch_bounds__(256)
 tf_gdn_wy_prep(const uint16_t* __restrict__ q_sub, uint16_t* __restrict__ k_kt_sub,
                const uint16_t* __restrict__ vb_sub, const float* __restrict__ g2_sub,
@@ -544,7 +544,7 @@ __device__ __forceinline__ void wy_rec_body(WyRecArgs a) {
 }  // namespace rocm
 }  // namespace tf
 
-// Stage 2: Chunked FP32 recurrence + fused gated RMSNorm epilogue (BV=128, 512T, 64 KiB LDS, 8 waves/SIMD).
+// Stage 2: Chunked FP32 recurrence + fused gated RMSNorm epilogue (BV=128, 512T, 64 KiB LDS).
 extern "C" __global__ void __launch_bounds__(512)
 tf_gdn_wy_rec(tf::rocm::WyRecArgs a) {
     tf::rocm::wy_rec_body<false, false>(a);

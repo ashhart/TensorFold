@@ -1,6 +1,6 @@
 #pragma once
 
-// gfx12 WMMA indexer top-K selection over fp16 u16 order keys: 16 KiB LDS (8 w/SIMD), 8x-vectorized u32x4 loads, 256-bin 4-way bank-replicated histogram, exact WMMA tie-break on cut16, optional compact block-id output.
+// gfx12 WMMA indexer top-K over fp16 u16 order keys: 16 KiB LDS, 256-bin histogram, exact WMMA cut16 ties.
 
 #include "idx_topk_wmma12.hpp"
 
@@ -74,7 +74,7 @@ __device__ void fn_idx_select_exact_stream(const uint16_t* row, const void* q, c
         return;
     }
 
-    // 4-level 256-bin radix search over exact 32-bit WMMA keys of blocks with row[b] == cut16 (uses hist[0..255]). Reuse hist[256..287] for 16-block WMMA staging (16 bids + 16 keys = 32 u32s).
+    // 4-level 256-bin radix search on exact 32-bit WMMA keys where row[b] == cut16; hist[256..287] stages 16 blocks.
     int* st_b = reinterpret_cast<int*>(hist + 256);
     uint32_t* st_k = hist + 272;
     uint32_t prefix = 0u;
@@ -198,7 +198,7 @@ __device__ void fn_idx_select_exact_stream(const uint16_t* row, const void* q, c
     if (pen_n > 0) flush_emit();
 }
 
-// Grid: (ceil(rows / 4), 1, 1), Block: 128 threads (4 waves x 4 KiB = 16 KiB LDS -> 8 w/SIMD, 0 spills).
+// Grid: (ceil(rows / 4), 1, 1), Block: 128 threads (4 waves x 4 KiB = 16 KiB LDS).
 template <int kKind>
 __device__ void fn_idx_keys_select_body(const uint16_t* __restrict__ scores, const void* __restrict__ q,
                                         const void* __restrict__ pooled, long long stride,

@@ -1,6 +1,6 @@
 #pragma once
 
-// Zero-LDS 128-bit-vectorized fused RMS-norm + RoPE (rotary=64, width in {128, 256}) writing 16-bit q16 / iq16 / kv.k. Lanes 0..3 hold cols 0..31 and lanes 4..7 hold cols 32..63; __shfl_xor(v, 4, 32) pairs RoPE halves with 0 LDS, 0 barriers, and 1x powf/cosf/sinf per wave (4 heads for D=256, 4 heads = 2 pairs for D=128). Exact rounding parity with tf_qk_rope (rounded to kind after RMS norm and after rotation).
+// Zero-LDS fused RMS-norm + RoPE (rotary=64, width in {128, 256}) writing 16-bit q16/iq16/kv.k; matches tf_qk_rope.
 
 #include "common/arch.hpp"
 #include "ops/common.hpp"
@@ -159,7 +159,7 @@ __device__ __forceinline__ void qsa_fwht128_wave(float (&v)[4], int lane) {
     }
 }
 
-// Write one (row, head) D=256 output: FP32 when qg == nullptr; else gated 16-bit (kKind), or pre-rotated EXL3 FP16 `xh = fp16((round1(O * inv_l * sigmoid(g)) * suh) H / sqrt(128))` when suh != nullptr (zero extra VGPRs / LDS).
+// Write (row, head) D=256 output: FP32 if qg == nullptr, gated 16-bit, or pre-rotated EXL3 FP16 if suh != nullptr.
 template <int kKind>
 __device__ __forceinline__ void qsa_store_row(tf_qsa_f32x8 (&O_acc)[16], float inv_l, const void* __restrict__ qg,
                                               const void* __restrict__ suh, void* __restrict__ out, int my_q, int head,
@@ -252,7 +252,7 @@ __device__ __forceinline__ void qsa_store_row(tf_qsa_f32x8 (&O_acc)[16], float i
     }
 }
 
-// Grid: (ceil(rows * ceil(heads / (width == 256 ? 8 : 4)) / 8), 1, 1), Block: 256 threads (8 waves). When cache_cap == 0 writes contiguous [rows, heads, width]; else [heads, cache_cap, width] at pos[r].
+// Grid: (ceil(rows * ceil(heads / per_wave) / 8), 1, 1), 256T; cache_cap == 0 is contiguous, else at pos[r].
 template <int kKind>
 __device__ void fn_qk_rope_q16_body(const void* __restrict__ src, long long s_row, int s_head,
                                     const float* __restrict__ weight, float eps, int rows, int heads, int width,
@@ -359,7 +359,7 @@ __device__ void fn_qk_rope_q16_body(const void* __restrict__ src, long long s_ro
     }
 }
 
-// Fused RMS-norm + RoPE (rotary=64) of one raw D=256 Q vector straight into WMMA B fragments, bit-exact with the width-256 path above: the same per-8-column sums, the same xor-16/8/4/2/1 butterfly order, the same roundings. Lane (l_id, l_hi) owns columns 8 * (2ks + l_hi) .. +8; lanes with equal l_id & 8 share one row, so `p` (its position) must be equal across them.
+// Fused RMS-norm + RoPE (rotary=64, D=256) into WMMA B fragments, bit-exact with width-256 path above.
 template <int kKind>
 __device__ __forceinline__ void qsa_rope_q_frags(const uint16_t* __restrict__ qraw, const float* __restrict__ weight,
                                                  float eps, float theta, int p, int l_id, int l_hi,

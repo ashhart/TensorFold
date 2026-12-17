@@ -10,7 +10,7 @@ namespace exl3 {
 typedef int i32x2 __attribute__((ext_vector_type(2)));
 typedef int i32x8 __attribute__((ext_vector_type(8)));
 
-// Exact EXL3 mul1 codebook constants: w_fp16 = kMul1Scale * (1024 + bytesum) + kMul1Bias. Quantizing bytesum in [0..1020] to uint8 q = (bytesum + 2) >> 2 in [0..255] gives w ~= kW8Scale * q + kW8Bias.
+// EXL3 mul1 codebook constants: w_fp16 = kMul1Scale*(1024+bytesum)+kMul1Bias; q = (bytesum+2)>>2 maps to u8.
 constexpr float kMul1Scale = 0.00676727294921875f;  // fp16 0x1eee
 constexpr float kMul1Bias = -10.3828125f;           // fp16 0xc931
 constexpr float kW8Scale = 4.0f * kMul1Scale;       // 0.027069091796875f
@@ -358,7 +358,7 @@ __device__ __forceinline__ void w4a8_step32_tn1_sk(const int8_t* xs, int ks, con
 }
 #endif
 
-constexpr int kW8BM = 256;      // Dense BM=256 (TM=16, TN=1, BK=32): 16 WMMAs/decode, 191 VGPRs!
+constexpr int kW8BM = 256;      // Dense BM=256 (TM=16, TN=1, BK=32): 16 WMMAs/decode
 constexpr int kW8MT = 16;
 constexpr int kW8MoeBM = 256;   // MoE BM=256 (16 waves, TM=16, TN=1, BK=32): halves decode VALU & weight loads!
 constexpr int kW8MoeMT = 16;

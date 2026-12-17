@@ -1,6 +1,6 @@
 #pragma once
 
-// Shared cooperative 256T gfx12 FP8 WMMA EXL3 dense tile (BM=256, BN=128, BK=32) with per-128-K block scales. Epilogue interface matches `dense_tile_f16_core`: `EmitFn(long long g_row, int col_base, const float (&o4)[4], int lane)` where each N-block `nb` is 128 contiguous columns (1 GDN head) for coordinated conv-in-qkv epilogue fusion.
+// Shared 256T gfx12 FP8 WMMA EXL3 dense tile (256x128x32, per-128-K scales); emits fp32 via EmitFn.
 
 #include "exl3/exl3_dense_body.hpp"
 
@@ -8,7 +8,7 @@ namespace tf {
 namespace exl3 {
 
 #if TF_DEVICE_WMMA_GFX12
-// Cooperative 256T (WA=4, WW=2, TA=4, TW=4): BM=256, BN=128, BK=32, 0-conflict ds_load_b128, L2-cached weights. `xa_blk` has layout [K / 128, M] (row-contiguous per 128-K block for L1-cached vectorized rescaling every 4 K-steps).
+// Cooperative 256T (WA=4, WW=2, TA=4, TW=4, BM=256, BN=128, BK=32); xa_blk is [K / 128, M] for per-4-step rescaling.
 template <int K2, typename EmitFn>
 __device__ __forceinline__ void dense_tile_fp8_core(const uint8_t* xh_fp8, const float* xa_blk, const uint32_t* T,
                                                     long long stride_k, long long stride_nb, const __half* svh,
@@ -26,7 +26,7 @@ __device__ __forceinline__ void dense_tile_fp8_core(const uint8_t* xh_fp8, const
             u32x2 sa[2][2][kDenBM][2];  // [buf][khalf][row][xc]: 16 KiB, 0-conflict ds_load_b128 on [row][0..1]
             u32x4 sw[2][8][32];         // [buf][ntile][lane]: 8 KiB, decoded FP8 B frags (b0 in xy, b1 in zw)
             uint32_t ws[8][2 * TW];     // [wave][ks*TW + w]: 1..4 KiB wave-private raw trellis staging
-            float s_rat[kDenBM];        // 1 KiB cooperative per-row ratio staging (<= 29.7 KiB total -> 2 WGs/CU)
+            float s_rat[kDenBM];        // 1 KiB cooperative per-row ratio staging
         } k;
         float epi[kEpiRows][kDenLDE];   // 16.9 KiB (8 passes of 32 rows)
     };
