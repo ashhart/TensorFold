@@ -157,6 +157,13 @@ pub fn hostSteps(b: *std.Build) void {
     b.step("test-dsv41-ssd-macro-host", "DeepSeek-V4.1 Metal: layer-major SSD prompt plan, refusals and order oracle").dependOn(&macro.step);
     const funnel = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 shared nax funnel"} }));
     b.step("test-dsv41-shared-nax-funnel-host", "DeepSeek-V4.1 Metal: opt-in decode funnel plan and its bit oracle").dependOn(&funnel.step);
+    const engram_st_dbg = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 engram safetensors"} }));
+    const p_safe = package(b, metal, sources, .ReleaseSafe);
+    publishedFixtures(b, p_safe.pkg);
+    const engram_st_safe = b.addRunArtifact(b.addTest(.{ .root_module = p_safe.pkg, .filters = &.{"dsv41 engram safetensors"} }));
+    const engram_st = b.step("test-dsv41-engram-safetensors-host", "DeepSeek-V4.1 Metal: direct safetensors Engram reader and fallback policy (Debug and ReleaseSafe)");
+    engram_st.dependOn(&engram_st_dbg.step);
+    engram_st.dependOn(&engram_st_safe.step);
     const csa2_nax_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 csa2 nax"} }));
     b.step("test-dsv41-csa2-nax-host", "DeepSeek-V4.1 Metal: opt-in Metal 4 NAX CSA2 prompt defaults and geometry").dependOn(&csa2_nax_run.step);
     const tfq_compile_src = b.addWriteFiles().add("dsv41_tfq_compile.zig",

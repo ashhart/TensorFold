@@ -17,6 +17,7 @@ const pool = @import("pool.zig");
 const pool_bufs = @import("pool_bufs.zig");
 const kv = @import("kv.zig");
 const admission = @import("load_admission.zig");
+const eng_st = @import("engram_safetensors.zig");
 
 const Config = host.config.Config;
 const eh = host.engram_host;
@@ -83,6 +84,7 @@ pub const Boot = struct {
     lbuf: [eh.max_layers]u32 = undefined,
     eng: eh.Host = undefined,
     rows: ?*er.Rows = null,
+    st_rows: ?*eng_st.SafetensorsRows = null,
     kit: ?vision.Kit = null,
     vw: ?vw.Weights = null,
 
@@ -95,6 +97,7 @@ pub const Boot = struct {
         b.ds = null;
         b.map_bytes = &.{};
         b.rows = null;
+        b.st_rows = null;
         b.kit = null;
         b.vw = null;
         b.c = try Config.readBound(a, io, dir, o.bound, o.small);
@@ -147,7 +150,7 @@ pub const Boot = struct {
         b.s = try scratch.Scratch.init(b.device, c, limit);
         errdefer b.s.deinit();
         if (has_tfq6) try b.s.initTfq6(b.device, c);
-        const lookup = if (tail) null else try b.engram(io, dir, o);
+        const lookup = if (tail) null else try b.engram(io, dir, &pack, o);
         errdefer b.closeEngram();
         const front: ?*host.front_rpc.Client = if (o.stage_link) |link_path| blk: {
             std.log.info("dsv41 metal: connecting disaggregated MCDMA RoCE front stage via {s}", .{link_path});
@@ -242,45 +245,56 @@ pub const Boot = struct {
         }
     }
 
-    /// The Engram hashes (the canonical token map) and the packed row shards; null without Engram layers.
-    fn engram(b: *Boot, io: std.Io, dir: []const u8, o: Options) !?forward.Lookup {
+    /// Engram hashes and packed or direct safetensors row shards; null without Engram layers.
+    fn engram(b: *Boot, io: std.Io, dir: []const u8, pack: *const host.pack.Pack, o: Options) !?forward.Lookup {
         const c = &b.c;
         if (c.engram_layers.len == 0) return null;
-        const rows_dir = try b.rowsDir(dir, o);
-        defer b.a.free(rows_dir);
+        const plan = try selectEngramSource(b.a, io, dir, pack, c.engram_layers.items(), o.engram_dir, c.engram_table_dir.items());
+        defer plan.deinit(b.a);
+        const rows_dir: ?[]const u8 = switch (plan) {
+            .packed_rows => |d| d,
+            .safetensors => null,
+        };
         const assets = try environment.path("TF_DSV41_ASSETS", environment.Process.get(.{}, "TF_DSV41_ASSETS"));
         b.map_bytes = try tokenMapBytes(b.a, io, dir, rows_dir, assets);
         errdefer b.a.free(b.map_bytes);
         b.eng = try eh.Host.load(b.map_bytes, c.engram_heads, c.engram_pad, c.engram_vocab, &b.lbuf);
-        // a boot that serves Engram layers proves the tables match the release: the manifest, headers, sampled rows
-        const full = try environment.read(u32, "TF_DSV41_ENGRAM_VERIFY", 0) == 1;
-        const em = host.engram_manifest;
-        const ck = em.check(b.a, io, dir, rows_dir, full) catch |e| {
-            switch (e) {
-                error.EngramManifestMissing => std.log.err("dsv41 metal: no {s} beside the Engram tables {s}: run tf-dsv41-engram-pack pack", .{ em.filename, rows_dir }),
-                error.EngramManifestBad => std.log.err("dsv41 metal: the Engram manifest {s}/{s} is missing or unreadable", .{ rows_dir, em.filename }),
-                error.EngramSourceMismatch => std.log.err("dsv41 metal: the release no longer matches the Engram tables in {s}: the shards moved or changed", .{rows_dir}),
-                error.EngramShardCorrupt => std.log.err("dsv41 metal: an Engram table in {s} is corrupt or does not match its manifest", .{rows_dir}),
-                error.EngramSampleMismatch => std.log.err("dsv41 metal: an Engram table in {s} differs from the release shards on a sampled row", .{rows_dir}),
-                else => std.log.err("dsv41 metal: the Engram tables in {s} cannot be verified ({s})", .{ rows_dir, @errorName(e) }),
-            }
-            return e;
-        };
-        std.log.info("dsv41 metal: Engram tables checked against the release ({d} sampled rows{s})", .{ ck.samples, if (full) " and every byte" else "" });
-        const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", 4194304);
-        b.rows = try er.Rows.open(b.a, rows_dir, 0, 1, b.eng.layer_ids, cap);
-        std.log.info("dsv41 metal: Engram rows from {s} ({d} records a layer cached)", .{ rows_dir, cap });
-        return .{ .a = b.a, .host = &b.eng, .source = b.rows.?.source(), .stats = &b.rows.?.stats };
-    }
-
-    /// The row shards' folder: the option, TF_DSV41_ENGRAM_DIR, else engram_table_dir (relative to the checkpoint).
-    fn rowsDir(b: *Boot, dir: []const u8, o: Options) ![]u8 {
-        return resolveRowsDir(b.a, dir, o.engram_dir, b.c.engram_table_dir.items());
+        switch (plan) {
+            .safetensors => {
+                const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", 4194304);
+                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap });
+                std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached)", .{b.st_rows.?.cacheSlots()});
+                return .{ .a = b.a, .host = &b.eng, .source = b.st_rows.?.source(), .stats = &b.st_rows.?.stats };
+            },
+            .packed_rows => |rd| {
+                // Verify packed Engram tables against the release manifest, headers, and sampled rows.
+                const full = try environment.read(u32, "TF_DSV41_ENGRAM_VERIFY", 0) == 1;
+                const em = host.engram_manifest;
+                const ck = em.check(b.a, io, dir, rd, full) catch |e| {
+                    switch (e) {
+                        error.EngramManifestMissing => std.log.err("dsv41 metal: no {s} beside the Engram tables {s}: run tf-dsv41-engram-pack pack", .{ em.filename, rd }),
+                        error.EngramManifestBad => std.log.err("dsv41 metal: the Engram manifest {s}/{s} is missing or unreadable", .{ rd, em.filename }),
+                        error.EngramSourceMismatch => std.log.err("dsv41 metal: the release no longer matches the Engram tables in {s}: the shards moved or changed", .{rd}),
+                        error.EngramShardCorrupt => std.log.err("dsv41 metal: an Engram table in {s} is corrupt or does not match its manifest", .{rd}),
+                        error.EngramSampleMismatch => std.log.err("dsv41 metal: an Engram table in {s} differs from the release shards on a sampled row", .{rd}),
+                        else => std.log.err("dsv41 metal: the Engram tables in {s} cannot be verified ({s})", .{ rd, @errorName(e) }),
+                    }
+                    return e;
+                };
+                std.log.info("dsv41 metal: Engram tables checked against the release ({d} sampled rows{s})", .{ ck.samples, if (full) " and every byte" else "" });
+                const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", 4194304);
+                b.rows = try er.Rows.open(b.a, rd, 0, 1, b.eng.layer_ids, cap);
+                std.log.info("dsv41 metal: Engram rows from {s} ({d} records a layer cached)", .{ rd, cap });
+                return .{ .a = b.a, .host = &b.eng, .source = b.rows.?.source(), .stats = &b.rows.?.stats };
+            },
+        }
     }
 
     fn closeEngram(b: *Boot) void {
         if (b.rows) |r| r.close();
         b.rows = null;
+        if (b.st_rows) |r| r.close();
+        b.st_rows = null;
         if (b.map_bytes.len > 0) b.a.free(b.map_bytes);
         b.map_bytes = &.{};
     }
@@ -301,6 +315,54 @@ pub const Boot = struct {
     }
 };
 
+/// Selected Engram backing source: packed row shards with manifest, or direct checkpoint safetensors fallback.
+pub const EngramPlan = union(enum) {
+    packed_rows: []u8,
+    safetensors: void,
+
+    pub fn deinit(self: EngramPlan, a: Allocator) void {
+        switch (self) {
+            .packed_rows => |d| a.free(d),
+            .safetensors => {},
+        }
+    }
+};
+
+fn manifestPresent(a: Allocator, io: std.Io, rows_dir: []const u8) !bool {
+    const mpath = try std.fs.path.join(a, &.{ rows_dir, host.engram_manifest.filename });
+    defer a.free(mpath);
+    // Inspect the entry itself so a missing symlink target cannot enable safetensors fallback.
+    _ = std.Io.Dir.cwd().statFile(io, mpath, .{ .follow_symlinks = false }) catch |e| switch (e) {
+        error.FileNotFound => return false,
+        else => return true,
+    };
+    return true;
+}
+
+/// Resolves packed Engram dir vs safetensors fallback; explicit overrides or present manifests never fall back.
+pub fn selectEngramSource(a: Allocator, io: std.Io, dir: []const u8, pack: *const host.pack.Pack, layer_ids: []const u32, option: ?[]const u8, table_dir: []const u8) !EngramPlan {
+    if (option) |d| return .{ .packed_rows = try a.dupe(u8, d) };
+    if (try environment.path("TF_DSV41_ENGRAM_DIR", environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"))) |v| {
+        return .{ .packed_rows = try a.dupe(u8, v) };
+    }
+    const cfg_dir: ?[]u8 = if (table_dir.len == 0)
+        null
+    else if (std.fs.path.isAbsolute(table_dir))
+        try a.dupe(u8, table_dir)
+    else
+        try std.fs.path.join(a, &.{ dir, table_dir });
+    errdefer if (cfg_dir) |d| a.free(d);
+    if (cfg_dir) |d| if (try manifestPresent(a, io, d)) return .{ .packed_rows = d };
+    if (eng_st.hasIndexedEngram(pack, layer_ids)) {
+        if (cfg_dir) |d| a.free(d);
+        return .safetensors;
+    }
+    if (cfg_dir) |d| return .{ .packed_rows = d };
+    return error.EngramRowsUnset;
+}
+
+pub const resolveEngramPlan = selectEngramSource;
+
 /// The row shards' folder: the option, TF_DSV41_ENGRAM_DIR, else the config's path relative to the checkpoint.
 fn resolveRowsDir(a: Allocator, dir: []const u8, option: ?[]const u8, table_dir: []const u8) ![]u8 {
     if (option) |d| return a.dupe(u8, d);
@@ -311,18 +373,18 @@ fn resolveRowsDir(a: Allocator, dir: []const u8, option: ?[]const u8, table_dir:
 }
 
 /// The Engram token map: under TF_DSV41_ASSETS, beside the checkpoint, else in the Engram rows folder.
-fn tokenMapBytes(a: Allocator, io: std.Io, dir: []const u8, rows_dir: []const u8, assets: ?[]const u8) ![]align(4) u8 {
+pub fn tokenMapBytes(a: Allocator, io: std.Io, dir: []const u8, rows_dir: ?[]const u8, assets: ?[]const u8) ![]align(4) u8 {
     const first = if (assets) |d| try std.fs.path.join(a, &.{ d, token_map }) else try std.fs.path.join(a, &.{ dir, token_map });
     defer a.free(first);
     return std.Io.Dir.cwd().readFileAllocOptions(io, first, a, .limited(1 << 26), .@"4", null) catch |e| {
-        if (assets != null or e != error.FileNotFound) {
+        if (assets != null or e != error.FileNotFound or rows_dir == null) {
             std.log.err("dsv41 metal: the Engram token map {s} ({t}): put it beside the checkpoint or under TF_DSV41_ASSETS or TF_DSV41_ENGRAM_DIR", .{ first, e });
             return error.EngramTokenMap;
         }
-        const second = try std.fs.path.join(a, &.{ rows_dir, token_map });
+        const second = try std.fs.path.join(a, &.{ rows_dir.?, token_map });
         defer a.free(second);
         return std.Io.Dir.cwd().readFileAllocOptions(io, second, a, .limited(1 << 26), .@"4", null) catch |e2| {
-            std.log.err("dsv41 metal: the Engram token map is in neither {s} nor {s} ({t}, {t}): put it beside the checkpoint or under TF_DSV41_ASSETS or TF_DSV41_ENGRAM_DIR", .{ first, rows_dir, e, e2 });
+            std.log.err("dsv41 metal: the Engram token map is in neither {s} nor {s} ({t}, {t}): put it beside the checkpoint or under TF_DSV41_ASSETS or TF_DSV41_ENGRAM_DIR", .{ first, rows_dir.?, e, e2 });
             return error.EngramTokenMap;
         };
     };
