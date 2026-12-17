@@ -25,16 +25,16 @@ test "cuda pipeline dispatch: MOSS-Image's index opens its host, and no index st
     defer moss.cleanup();
     const dir = try index(&moss, io, a, "{\"_class_name\":\"MOSSImagePipeline\"}");
     const got = pipeline.detect(a, io, dir);
-    try std.testing.expect(got.moss_image and got.refusal == null);
+    try std.testing.expect(got.image_host == .moss_image and got.refusal == null);
     var problem: []const u8 = "";
-    try std.testing.expectEqual(@as(?bool, true), try pipeline.admit(a, io, .{ .dir = dir, .model_type = "unknown" }, targets, noCapability, &problem));
+    try std.testing.expectEqual(@as(?pipeline.ImageHost, .moss_image), try pipeline.admit(a, io, .{ .dir = dir, .model_type = "unknown" }, targets, noCapability, &problem));
 
     var none = std.testing.tmpDir(.{});
     defer none.cleanup();
     const token = try none.dir.realPathFileAlloc(io, ".", a);
     const empty = pipeline.detect(a, io, token);
-    try std.testing.expect(!empty.moss_image and empty.refusal == null);
-    try std.testing.expectEqual(@as(?bool, false), try pipeline.admit(a, io, .{ .dir = token, .model_type = "qwen3_5" }, targets, noCapability, &problem));
+    try std.testing.expect(empty.image_host == .none and empty.refusal == null);
+    try std.testing.expectEqual(@as(?pipeline.ImageHost, .none), try pipeline.admit(a, io, .{ .dir = token, .model_type = "qwen3_5" }, targets, noCapability, &problem));
 }
 
 test "cuda pipeline dispatch: a registered video class and an unknown class refuse by name, never as a text model" {
@@ -51,7 +51,7 @@ test "cuda pipeline dispatch: a registered video class and an unknown class refu
         defer tmp.cleanup();
         const dir = try index(&tmp, io, a, case[0]);
         var problem: []const u8 = "";
-        try std.testing.expectEqual(@as(?bool, null), try pipeline.admit(a, io, .{ .dir = dir, .model_type = open.model_type }, targets, noCapability, &problem));
+        try std.testing.expectEqual(@as(?pipeline.ImageHost, null), try pipeline.admit(a, io, .{ .dir = dir, .model_type = open.model_type }, targets, noCapability, &problem));
         try std.testing.expect(std.mem.indexOf(u8, problem, case[1]) != null);
         if (std.mem.eql(u8, case[1], "WanPipeline")) try std.testing.expect(std.mem.indexOf(u8, problem, "never opens as a text model") != null);
     }
@@ -67,6 +67,6 @@ test "cuda pipeline dispatch: Volta product refusal precedes image pipeline disp
     const dir = try index(&tmp, io, a, "{\"_class_name\":\"MOSSImagePipeline\"}");
     var problem: []const u8 = "";
     const volta: refusals.Targets = .{ .built_sm = 70, .sms = &.{70}, .with_kernels = true };
-    try std.testing.expectEqual(@as(?bool, null), try pipeline.admit(a, io, .{ .dir = dir, .model_type = "unknown" }, volta, noCapability, &problem));
+    try std.testing.expectEqual(@as(?pipeline.ImageHost, null), try pipeline.admit(a, io, .{ .dir = dir, .model_type = "unknown" }, volta, noCapability, &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem, "sm_70 product: MOSS-Image is not qualified") != null);
 }
