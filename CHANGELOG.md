@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server,core,cuda: add opt-in peer-GPU live post-think shadow prefill for zero-slowdown Turn-2 TTFT (#9994)
+
 - metal(glm): share GLM vision attention head packing (carries #9627) (#9962). Thanks to @Haki0x.
 
 - exl3(metal): stage3a v2 TensorOps prefill tiling and h5 2.5 bpw MoE support (#9933; carries #9920). Thanks to @EugeneClaw.
