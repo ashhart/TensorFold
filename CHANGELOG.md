@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda(tfq): decode 2-8 rows with one read of the weights (#8989, thanks @ajensenwaud)
+
 - core: add canonical stored-form KV and sparse-indexer read invariant (#10061)
 
 
