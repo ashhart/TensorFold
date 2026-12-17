@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: add opt-in DSpark-16 proposal backend for GB10 (#7870, thanks @aakaash9)
+
 - Server: harden suffix-gate lead release with idempotent leases and pace prompt-only wait cancellation retries.
 
 - server,core: support selective single-prefix prompt cache forget (#10095, fixes #3197)
