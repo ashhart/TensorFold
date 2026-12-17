@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- contract: skip host sum of sparse pool blocks with no active rows (#8988, thanks @ajensenwaud)
+
 - TP (RoCE): support `TF_TP_ROCE_CPU=auto` for hybrid P-core proxy CPU selection without colliding with PlanLink. Thanks @npushkarev!
 
 - cuda: admit switchless ring of one-GPU nodes via TF_CUDA_PEER_RING (#9775, thanks @cswenor)
