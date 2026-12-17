@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41(metal): add opt-in Metal 4 NAX TFQ MoE kernel library and dispatch (#9940)
+
+- fix(tools): harden replay_request journal skipping, output parsing, and origin validation (#9641).
+
 - deepseek_v41: wait for warm pass dequeue before foreground submit in warm_turns_test (#9964)
 
 - fix(tools): harden startup_receipt checkpoint, timeout, stream drain, and HTTP checks (#9642).
