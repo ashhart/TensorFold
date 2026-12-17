@@ -1,6 +1,7 @@
 //! Backend-neutral engine parts: checkpoint files, the CUDA draft-depth rule, the copy index, the tokenizer.
 pub const stall_timeout = @import("stall_timeout.zig");
 pub const draft_tree_budget = @import("draft_tree_budget/root.zig");
+pub const slot_compactor = @import("slot_compactor/root.zig");
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
