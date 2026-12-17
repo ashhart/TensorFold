@@ -1,4 +1,4 @@
-//! TF_WO_* load policy under the recording Metal device, using only APIs the contributor head also has (fail-before).
+//! TF_WO_* load policy under the recording Metal device, using only APIs the contributor head has (fail-before).
 const std = @import("std");
 const metal = @import("metal");
 const wo = @import("core").weight_only;
