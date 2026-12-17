@@ -1,5 +1,6 @@
 //! Constants and CUDA kernel handles for AutoencoderKLFlux2 2D VAE.
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 
 pub const latent_shift = [128]f32{
     0.01984364,  0.10149707,  0.29689495,  0.27188619,  -0.21445648, -0.15979549, 0.05021099,  -0.15083604,
@@ -57,8 +58,8 @@ pub const Kernels = struct {
     u8_to_nhwc: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
-        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        var mod = try cuda.Module.load(d, cuda.kernels.ideogram46_vae);
+        if (!diff.images.available) return error.BuiltWithoutKernels;
+        var mod = try cuda.Module.load(d, diff.images.ideogram46_vae);
         errdefer mod.unload();
         return .{
             .mod = mod,

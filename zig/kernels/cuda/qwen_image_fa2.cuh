@@ -9,6 +9,8 @@ using qmm_frag::ldmatrix4t;
 using qmm_frag::mma;
 using qmm_frag::mma0;
 using tf_common::cp_wait;
+using tf_common::warp_max;
+using tf_common::warp_sum;
 
 constexpr int D = 128;
 constexpr int C = D / 8;    // 16 uint4s per row
