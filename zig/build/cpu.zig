@@ -41,6 +41,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const tests = b.step("test-cpu", "The CPU engine's tests: the rows against float64, window and chunk exactness, admission, refusals");
     for ([_]*std.Build.Module{ host.family, host.engines }) |mod| tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     test_step.dependOn(tests);
+    const grid = b.addRunArtifact(b.addTest(.{ .root_module = host.engines, .filters = &.{"Qwen4 chunk grid opener:"} }));
+    b.step("test-chunk-grid-cpu-opener-host", "The CPU opener refuses TF_QWEN4_METAL_CHUNK_INVARIANT_PREFILL=1 by name").dependOn(&grid.step);
     const forward = b.addExecutable(.{ .name = "tf-qwen35-cpu-forward", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/qwen35_cpu_forward.zig"),
         .target = target,

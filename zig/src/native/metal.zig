@@ -99,6 +99,7 @@ fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
+    if (@import("chunk_grid_gate.zig").metalRefuse(o.model_type, problem)) return null;
     if (fsr_options.refuse(o, problem)) return null;
     if (o.remote_prefill.on() and !std.mem.eql(u8, o.model_type, "qwen3_5")) {
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
@@ -125,13 +126,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     }
     if (std.mem.eql(u8, o.model_type, "kimi_k3") or std.mem.eql(u8, o.model_type, "kimi_k31"))
         return @import("kimi_metal.zig").open(a, gpa, io, o, problem);
-    const qwen4 = @import("qwen4").family;
-    if (std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
-        std.mem.eql(u8, o.model_type, "qwen4_moe") or std.mem.eql(u8, o.model_type, "qwen4_moe_text") or
-        qwen4.exl3_checkpoint.matches(gpa, io, o.dir, o.model_type) or
-        qwen4.metal_tfq6.matches(gpa, io, o.dir, o.model_type) or qwen4.moe_quant.matches(gpa, io, o.dir, o.model_type) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or
-        (std.mem.eql(u8, o.model_type, "qwen4_exp") and @import("qwen4_metal.zig").ownsQwen4Moe(a, io, o.dir)))
-        return @import("qwen4_metal.zig").open(a, gpa, io, o, problem);
+    if (@import("qwen4_metal.zig").owns(a, gpa, io, o)) return @import("qwen4_metal.zig").open(a, gpa, io, o, problem);
     if (o.hcCascadeRefusal()) |why| {
         problem.* = why;
         return null;
@@ -372,6 +367,7 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
 
 /// Flash Next uses the dump named by TF_FLASHNEXT_DUMP, or the checked-in kernels when that variable is unset.
 pub fn openFlashNext(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (@import("chunk_grid_gate.zig").refuse(problem)) return null;
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
         return null;

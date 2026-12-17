@@ -112,6 +112,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         }
         pub fn open(a: std.mem.Allocator, io: std.Io, o: Api.Open, p: *cfg.Problem) !Api.Opened {
             if (@import("ssd_sparse_state.zig").liveRefusalStatic()) |why| return p.reject(why);
+            if (comptime E.Gpu.kind != .metal) if (try @import("chunk_grid.zig").enabled()) return p.reject(@import("chunk_grid.zig").env_name ++ "=1 is wired only for Qwen4 on Metal");
             if (!recover()) return error.Qwen4RetainedOwner;
             const h = try a.create(Self);
             h.* = .{ .a = a, .io = io };
@@ -209,6 +210,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.drawer_ready = true;
             h.adapter = try A.init(a, e, &h.d);
             h.adapter_ready = true;
+            if (try @import("chunk_grid.zig").enabled()) h.adapter.grid = @import("chunk_grid.zig").tileFor(@import("native_admission.zig").prefillWindow(e.o));
             h.hooks = .{ .adapter = &h.adapter };
             var vision_offer: ?Api.Vision = null;
             if (o.vision) |vo| {

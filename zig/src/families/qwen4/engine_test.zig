@@ -188,11 +188,15 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
         }
     };
 }
-pub const Loader = struct {
-    pub fn load(_: Loader, _: std.mem.Allocator, b: *B, _: *const cfg.Config, _: *cfg.Problem) !G {
-        return .{ .b = b };
-    }
-};
+pub const Loader = LoaderOf(G);
+/// A loader of a recording GPU of either tag over the shared recording storage.
+pub fn LoaderOf(comptime Gpu: type) type {
+    return struct {
+        pub fn load(_: @This(), _: std.mem.Allocator, b: *B, _: *const cfg.Config, _: *cfg.Problem) !Gpu {
+            return .{ .b = b };
+        }
+    };
+}
 test "Qwen4 engine owner: whole-path budget before allocation, shared rows, exact slot keeps and failed drain retention" {
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();

@@ -8,7 +8,7 @@ extern fn tf_q4_gdn_fast_cpu0(in: [*]const [*]const u8, out: [*]u8, cso: [*]u8, 
 extern fn tf_q4_gdn_fast_cpu1(in: [*]const [*]const u8, out: [*]u8, cso: [*]u8, so: [*]u8, args: *const anyopaque) void;
 
 /// gdn_fast.metal's Qwen4GdnFastArgs.
-const Args = extern struct {
+pub const Args = extern struct {
     nk: u32,
     nv: u32,
     rows: u32,
@@ -20,12 +20,12 @@ const Args = extern struct {
     state_stride: u64,
 };
 
-const nk = 1;
-const nv = 2;
+pub const nk = 1;
+pub const nv = 2;
 const dk = 128;
-const dv = 128;
+pub const dv = 128;
 const channels = (2 * nk + nv) * dk;
-const width = channels + nv * dv + 2 * nv;
+pub const width = channels + nv * dv + 2 * nv;
 const state_len = nv * dv * dk;
 const taps = 3 * channels;
 
@@ -34,7 +34,7 @@ fn bf16(x: f32) u16 {
     return @intCast((u + 0x7fff + ((u >> 16) & 1)) >> 16);
 }
 
-const Inputs = struct {
+pub const Inputs = struct {
     rows: usize,
     p: []u16,
     cs: []u16,
@@ -43,7 +43,7 @@ const Inputs = struct {
     alog: [nv]f32,
     dt: [nv]f32,
 
-    fn make(a: std.mem.Allocator, count: usize, seed: u64) !Inputs {
+    pub fn make(a: std.mem.Allocator, count: usize, seed: u64) !Inputs {
         var random = std.Random.DefaultPrng.init(seed);
         const r = random.random();
         const in: Inputs = .{
@@ -62,7 +62,7 @@ const Inputs = struct {
         return in;
     }
 
-    fn deinit(in: Inputs, a: std.mem.Allocator) void {
+    pub fn deinit(in: Inputs, a: std.mem.Allocator) void {
         a.free(in.p);
         a.free(in.cs);
         a.free(in.s);
@@ -71,12 +71,12 @@ const Inputs = struct {
 };
 
 /// What a prompt pass leaves: every row's output, then the last chunk's state and conv taps.
-const Result = struct {
+pub const Result = struct {
     out: []u16,
     so: []align(16) f32,
     cso: []u16,
 
-    fn deinit(r: Result, a: std.mem.Allocator) void {
+    pub fn deinit(r: Result, a: std.mem.Allocator) void {
         a.free(r.out);
         a.free(r.so);
         a.free(r.cso);
@@ -84,10 +84,10 @@ const Result = struct {
 };
 
 /// How one chunk's state reaches the next: as the kernels store it, or rounded to bf16 (a planted fault).
-const Carry = enum { exact, bf16_state };
+pub const Carry = enum { exact, bf16_state };
 
 /// Runs the prompt in chunks of `cut` rows, each on the kernel metal_gdn.zig picks for its row count.
-fn run(a: std.mem.Allocator, in: Inputs, cut: []const usize, base: Args, carry: Carry) !Result {
+pub fn run(a: std.mem.Allocator, in: Inputs, cut: []const usize, base: Args, carry: Carry) !Result {
     const out = try a.alloc(u16, in.rows * nv * dv);
     @memset(out, 0);
     const so = try a.alignedAlloc(f32, .@"16", state_len);
@@ -124,7 +124,7 @@ fn run(a: std.mem.Allocator, in: Inputs, cut: []const usize, base: Args, carry: 
     return .{ .out = out, .so = so, .cso = cso };
 }
 
-fn same(x: Result, y: Result) bool {
+pub fn same(x: Result, y: Result) bool {
     return std.mem.eql(u16, x.out, y.out) and std.mem.eql(u16, x.cso, y.cso) and
         std.mem.eql(u8, std.mem.sliceAsBytes(x.so), std.mem.sliceAsBytes(y.so));
 }

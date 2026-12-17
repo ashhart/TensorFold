@@ -6,47 +6,51 @@ const Api = @import("core").api;
 const L = @import("core").lanes;
 const support = @import("engine_test.zig");
 const fixture = @import("lanes_adapter_test.zig");
-const P = struct {
-    const Self = @This();
-    pub const Engine = @import("engine.zig").Engine(support.G);
-    pub const Drawer = fixture.D;
-    a: std.mem.Allocator,
-    storage: support.B = .{},
-    var opens: usize = 0;
-    var freed: usize = 0;
-    var live: ?*Self = null;
-    var pinned_room: u64 = std.math.maxInt(u64);
-    pub fn pinnedRoom(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
-        return pinned_room;
-    }
-    pub fn open(mem: std.mem.Allocator, _: std.Io, _: Api.Open) !*Self {
-        opens += 1;
-        const p = try mem.create(Self);
-        p.* = .{ .a = mem };
-        live = p;
-        return p;
-    }
-    pub fn room(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
-        return 256 << 20;
-    }
-    pub fn loader(_: *Self) support.Loader {
-        return .{};
-    }
-    pub fn drawer(_: *Self, _: std.mem.Allocator, _: usize, rows: usize, _: usize) !Drawer {
-        return .{ .rows = rows };
-    }
-    pub fn healthy(_: *const Self) bool {
-        return true;
-    }
-    pub fn close(p: *Self) !void {
-        try p.storage.drain();
-        try t.expectEqual(@as(usize, 0), p.storage.held);
-        const mem = p.a;
-        mem.destroy(p);
-        freed += 1;
-        live = null;
-    }
-};
+pub const P = Platform(support.G);
+/// The recording platform over a recording GPU of either tag; each instance keeps its own counters.
+pub fn Platform(comptime G: type) type {
+    return struct {
+        const Self = @This();
+        pub const Engine = @import("engine.zig").Engine(G);
+        pub const Drawer = fixture.D;
+        a: std.mem.Allocator,
+        storage: support.B = .{},
+        var opens: usize = 0;
+        var freed: usize = 0;
+        var live: ?*Self = null;
+        var pinned_room: u64 = std.math.maxInt(u64);
+        pub fn pinnedRoom(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
+            return pinned_room;
+        }
+        pub fn open(mem: std.mem.Allocator, _: std.Io, _: Api.Open) !*Self {
+            opens += 1;
+            const p = try mem.create(Self);
+            p.* = .{ .a = mem };
+            live = p;
+            return p;
+        }
+        pub fn room(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
+            return 256 << 20;
+        }
+        pub fn loader(_: *Self) support.LoaderOf(G) {
+            return .{};
+        }
+        pub fn drawer(_: *Self, _: std.mem.Allocator, _: usize, rows: usize, _: usize) !Drawer {
+            return .{ .rows = rows };
+        }
+        pub fn healthy(_: *const Self) bool {
+            return true;
+        }
+        pub fn close(p: *Self) !void {
+            try p.storage.drain();
+            try t.expectEqual(@as(usize, 0), p.storage.held);
+            const mem = p.a;
+            mem.destroy(p);
+            freed += 1;
+            live = null;
+        }
+    };
+}
 test "Qwen4 native host: advertised capabilities, real shared host startup and failed-completion parent recovery" {
     var f = try fixture.Fixture.open();
     defer f.close();

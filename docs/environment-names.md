@@ -691,10 +691,10 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GEMMA4_ARGMAX_GRAPH` | release, tool, test | other |
 | `TF_GEMMA4_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GEMMA4_COPIES` | release, tool, test | other |
-| `TF_GEMMA4_FORK_PREFILL` | release, tool | other |
+| `TF_GEMMA4_FORK_PREFILL` | release, tool, test | other |
 | `TF_GEMMA4_FUSE_ROWS` | release, tool, test | other |
-| `TF_GEMMA4_GRAMMAR_HISTORY` | release, tool | other |
-| `TF_GEMMA4_SHARED_GRAMMAR` | release, tool | other |
+| `TF_GEMMA4_GRAMMAR_HISTORY` | release, tool, test | other |
+| `TF_GEMMA4_SHARED_GRAMMAR` | release, tool, test | other |
 | `TF_GLM_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GLM_CLEAR_THINKING` | release, tool, test | other |
 | `TF_GLM_CONTEXT_CEILING` | release, tool, test | other |
@@ -968,6 +968,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_PLE_HOST_MIB` | release, tool, test | other |
 | `TF_Q4_ROWPAR_QKN` | release, tool, test | other |
 | `TF_QWEN4_METAL_GPU_SAMPLE_VERIFY` | release, tool, test | other |
+| `TF_QWEN4_METAL_CHUNK_INVARIANT_PREFILL` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |

@@ -160,6 +160,7 @@
     "TF_QWEN35_GPU_ACCEPT",
     "TF_QWEN35_HEAD_PAIR",
     "TF_QWEN35_METAL_KV_PAGES",
+    "TF_QWEN4_METAL_CHUNK_INVARIANT_PREFILL",
     "TF_QWEN_BYTEHINGE_EMBED",
     "TF_QWEN_DECODE_W2",
     "TF_QWEN_DIR",
@@ -3293,6 +3294,12 @@
       "family": "inkling2"
     },
     {
+      "name": "TF_QWEN4_METAL_CHUNK_INVARIANT_PREFILL",
+      "kind": "environment",
+      "reason": "Qwen4 Metal prompt cadence only; every other opener, this family's included, refuses 1 by name before checkpoint or device work, so no path here reads it",
+      "family": "inkling2"
+    },
+    {
       "name": "TENSORFOLD_CUDA_KERNELS",
       "kind": "environment",
       "reason": "External captured-kernel asset source; native family kernel dispatch is covered separately and equivalent captured packs require a lead-supplied fixture.",
@@ -3572,6 +3579,12 @@
       "name": "TF_QWEN27_WORKING_SET_BYTES",
       "kind": "lenient",
       "reason": "Raw host-test working-set resource bound.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN4_METAL_CHUNK_INVARIANT_PREFILL",
+      "kind": "environment",
+      "reason": "Qwen4 Metal prompt cadence only; every other opener, this family's included, refuses 1 by name before checkpoint or device work, so no path here reads it",
       "family": "qwen35"
     },
     {

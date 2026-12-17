@@ -2275,6 +2275,11 @@
       "name": "TF_METAL_IDLE_RESIDENCY_HOLD",
       "kind": "environment",
       "reason": "Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse a nonzero hold window by name until live Metal serving is wired; residency never changes weight bytes or tokens."
+    },
+    {
+      "name": "TF_QWEN4_METAL_CHUNK_INVARIANT_PREFILL",
+      "kind": "environment",
+      "reason": "Qwen4 Metal prompt cadence only; every other opener, this family's included, refuses 1 by name before checkpoint or device work, so no path here reads it"
     }
   ]
 }

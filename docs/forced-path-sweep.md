@@ -205,6 +205,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | inkling2 | `TF_INK_STAGE_MS` | Splits pass stages into separate command buffers for stagems logging. |
 | inkling2 | `TF_INK_STAGE_MS_PREFILL` | Extends TF_INK_STAGE_MS timing to prefill chunks past 16 rows. |
 | inkling2 | `TF_INK_TAIL_HASH` | Logs prefill tail hidden hash for diagnostics. |
+| inkling2 | `TF_QWEN4_METAL_CHUNK_INVARIANT_PREFILL` | Qwen4 Metal prompt cadence only; every other opener, this family's included, refuses 1 by name before checkpoint or device work, so no path here reads it |
 | qwen35 | `TENSORFOLD_CUDA_KERNELS` | External captured-kernel asset source; native family kernel dispatch is covered separately and equivalent captured packs require a lead-supplied fixture. |
 | qwen35 | `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` | CUDA memory budget cap, not a kernel arithmetic or dispatch selector. |
 | qwen35 | `TENSORFOLD_HIP_MEMORY_LIMIT_GB` | Generic HIP device-memory admission limit; resource setting only. |
@@ -252,6 +253,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_QWEN27_MTP_PROMPT` | Raw host-test prompt fixture input, not a backend path selector. |
 | qwen35 | `TF_QWEN27_TIED_HEAD` | Checkpoint interpretation/admission selects where tied weights are read, not a same-model kernel path. |
 | qwen35 | `TF_QWEN27_WORKING_SET_BYTES` | Raw host-test working-set resource bound. |
+| qwen35 | `TF_QWEN4_METAL_CHUNK_INVARIANT_PREFILL` | Qwen4 Metal prompt cadence only; every other opener, this family's included, refuses 1 by name before checkpoint or device work, so no path here reads it |
 | qwen35 | `TF_QWEN_DIR` | Raw checkpoint fixture directory for Qwen host tests. |
 | qwen35 | `TF_QWEN_GRAPH_STATS` | Per-width CUDA graph counters only; graph replay itself is TF_DFLASH_GRAPH. |
 | qwen35 | `TF_QWEN_POOL_LOG` | Pool census diagnostics only. |

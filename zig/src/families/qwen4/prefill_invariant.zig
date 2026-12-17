@@ -11,9 +11,15 @@ const attention_fields = [_][]const u8{ "flash_nax", "sparse_nax", "idx_scores_n
 /// DeltaNet pipelines a dispatch takes by the chunk's row count (metal_gdn.zig).
 const gdn_fields = [_][]const u8{"chunk_nax"};
 
-/// Pins a loaded Metal GPU's kernels when TF_QWEN4_PREFILL_INVARIANT=1 (exactly 0 or 1; unset is 0).
+/// Pins a loaded Metal GPU's kernels when either prefill invariance switch is 1 (unset and 0 keep defaults).
 pub fn apply(gpu: anytype) !void {
-    if (try @import("sys").environment.read(bool, env_name, false)) pin(gpu);
+    if (try requested()) pin(gpu);
+}
+
+/// Either switch that needs the per-row prompt kernels: this one, or the chunk grid built over them.
+pub fn requested() !bool {
+    const grid = try @import("chunk_grid.zig").enabled();
+    return grid or try @import("sys").environment.read(bool, env_name, false);
 }
 
 /// Releases the row-count-selected pipelines of a GPU's loaded attention and DeltaNet kernels (either may be absent).
@@ -49,7 +55,7 @@ pub fn windowCap(t: Tier) usize {
 
 /// Under the switch, the first of the wide-prefill `candidates` within this chip's tier; 0 (no limit) without it.
 pub fn windowStart(a: std.mem.Allocator, io: std.Io, candidates: []const usize) !usize {
-    if (!try @import("sys").environment.read(bool, env_name, false)) return 0;
+    if (!try requested()) return 0;
     const m = @import("sys").machine.detect(a, io);
     return startWithin(candidates, windowCap(tierOf(m.chip())));
 }
