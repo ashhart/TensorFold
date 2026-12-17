@@ -407,7 +407,9 @@ zig-out/native/bin/tensorfold-native serve ~/clef2-bf16/clef-2 --name Cloudflare
 ```
 
 Before the first record the ranks check that their `config.json`, shard index, `joint_head_config.json`, server and
-library hashes agree.
+library hashes agree, and so do their weights (each shard's and the joint head's size, safetensors header and 64
+sampled 4 KiB blocks), their CUDA runtime, driver, cuBLAS and cublasLt versions and GPU (name, compute capability,
+SMs, L2), their fast-tier switches (`TF_CLEF_FAST_*`) and `--tp`. Every rank refuses a mismatch and names the field.
 
 ### Checks
 

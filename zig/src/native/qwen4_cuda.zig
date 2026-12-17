@@ -140,7 +140,7 @@ const P = struct {
             precision = try Precision.init(path, e, .{ .rank = o.rank, .world = o.tp });
             // each rank has bound its whole checkpoint before the ranks meet
             if (o.tp > 1) {
-                const mine = try @import("clef_ranks.zig").identity(a, io, dir, path);
+                const mine = try @import("clef_ranks.zig").identity(a, io, dir, schema.load.weights_file, path, try precision.?.environment(), precision.?.fast, o.tp);
                 ranks = try Ranks.open(a, &p.driver, .{ .rank = o.rank, .world = o.tp, .master = o.master, .master_port = o.master_port, .device = p.device }, mine);
             }
         }
