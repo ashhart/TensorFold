@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal): add Metal 4 NAX uint8 dense, SwiGLU, HC up-mix, and TFQ MoE shaders and contracts (#9947)
+
 - Qwen4 Metal: add exact safetensors routed-MoE dispatch tile planner and FP64 verification oracle (Refs #7695).
 
 - Fixed Qwen4 sampled DFlash2 chain selector Gumbel noise_weight (0.7 -> 1.0) to match target unit keyed Gumbel noise (Refs #7472).
