@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: bind /health early with live model load progress telemetry (#10058)
+
 - Web UI: require owner access atomically under lock for API-key rotation and share-key minting while Myelin Hive is enabled (carries #10117). Thanks @Coinupbtc!
 
 - **Standalone engine hardening:** `mlx_tf`: use checked overflow-safe byte-length and alignment arithmetic in Ergo weight loading.
