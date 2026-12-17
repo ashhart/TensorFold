@@ -55,7 +55,7 @@ pub const Tower = struct {
         return t.up((try ck.expect(name, .bf16, dims)).bytes);
     }
 
-    /// Loads the tower's tensors from `ck` (opened with `Options.vision`), at most `max_tokens` rows a picture.
+    /// Loads the tower's tensors from `ck` (opened with `Options.vision`); prepare's max_tokens bounds a picture.
     pub fn load(gpa: std.mem.Allocator, ctx: *const xpu.Context, stream: xpu.Stream, ck: *core.Checkpoint, v: config.Vision) !*Tower {
         const g = try xv.Geometry.fromConfig(v, 3 * v.patch * v.patch);
         const t = try gpa.create(Tower);
@@ -113,10 +113,10 @@ pub const Tower = struct {
         const k = &t.k;
         const h: u32 = g.hidden;
         const hd = g.headDim();
-        const tokens: u32 = gh * gw;
+        const tokens: u32 = std.math.mul(u32, gh, gw) catch return error.Inkling2ImageRows;
         const mm = g.merge * g.merge;
-        const pn: u32 = tokens * mm;
-        const sn = pn + 1;
+        const pn: u32 = std.math.mul(u32, tokens, mm) catch return error.Inkling2ImageRows;
+        const sn = std.math.add(u32, pn, 1) catch return error.Inkling2ImageRows;
         if (pixels.len != @as(usize, pn) * g.patch_width) return error.Inkling2ImageRows;
         var scratch: std.ArrayList(Buf) = .empty;
         defer {
@@ -157,7 +157,7 @@ pub const Tower = struct {
         const v = try tmp.alloc(&scratch, t, @as(usize, g.heads) * sn * hd * 2);
         const att = try tmp.alloc(&scratch, t, @as(usize, sn) * h * 2);
         const mid = try tmp.alloc(&scratch, t, @as(usize, sn) * g.ff * 2);
-        const qc = g.queryChunk(sn);
+        const qc = try g.queryChunk(sn);
         const scores = try tmp.alloc(&scratch, t, @as(usize, g.heads) * qc * sn * 2);
         const p1 = try tmp.alloc(&scratch, t, @as(usize, tokens) * g.proj_hidden * 2);
         const d_taps = try tmp.up(&scratch, t, std.mem.sliceAsBytes(taps));
