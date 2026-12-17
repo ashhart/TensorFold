@@ -6,7 +6,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_CLEF_FAST_ATTENTION", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Clef-2's full-attention layers as one fused flash kernel on Spark: faster, rounds differently from the exact receipts)" },
     .{ .name = "TF_CLEF_FAST_DELTA", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Clef-2's gated delta-net recurrence as one kernel a layer on Spark: faster, rounds differently from the exact receipts)" },
     .{ .name = "TF_CLEF_FAST_MIX", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Clef-2's hyper-connection mixes as two fused passes over the streams on Spark, with the projections on tensor cores: faster, rounds differently from the exact receipts)" },
-    .{ .name = "TF_CLEF_FAST_EXACT_SPLIT", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; with the fast experts and --tp 2|4, 1 keeps each rank's decision byte-identical to one rank's by gathering the routed rows instead of splitting the per-token work by tokens: slower)" },
+    .{ .name = "TF_CLEF_FAST_TOKEN_SPLIT", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0: with the fast experts, --tp 2|4 splits each decision byte-identical to one rank's by gathering the routed rows; 1 splits the per-token work by tokens instead: faster, approximate, expert partial sums add per rank and reduce in BF16)" },
 };
 
 pub fn cases(comptime Case: type) []const Case {
@@ -20,7 +20,7 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_CLEF_FAST_DELTA", .raw = "1", .n = 1 },
         .{ .name = "TF_CLEF_FAST_MIX", .raw = "0", .n = 0 },
         .{ .name = "TF_CLEF_FAST_MIX", .raw = "1", .n = 1 },
-        .{ .name = "TF_CLEF_FAST_EXACT_SPLIT", .raw = "0", .n = 0 },
-        .{ .name = "TF_CLEF_FAST_EXACT_SPLIT", .raw = "1", .n = 1 },
+        .{ .name = "TF_CLEF_FAST_TOKEN_SPLIT", .raw = "0", .n = 0 },
+        .{ .name = "TF_CLEF_FAST_TOKEN_SPLIT", .raw = "1", .n = 1 },
     };
 }

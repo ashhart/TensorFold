@@ -477,8 +477,8 @@ the session's fail-fast exit, so the split needs `TF_TP_FAILFAST` on (its defaul
 
 ## The fast tier split by tokens
 
-With the fast experts and `--tp 2|4`, the split now shards the per-token work by tokens (vLLM's EP + HC-SP layout);
-`TF_CLEF_FAST_EXACT_SPLIT=1` keeps the byte-identical split above.
+With the fast experts and `--tp 2|4`, the split stays the byte-identical one above by default. `TF_CLEF_FAST_TOKEN_SPLIT=1`
+(opt-in) shards the per-token work by tokens instead (vLLM's EP + HC-SP layout):
 
 - From layer 1 on, rank r owns rows [r·s, r·s + s), s = ceil(n/N), of every per-token buffer. Hyper-connection
   mixes, output projections, the shared expert and the injects run on the rank's own rows.
@@ -499,8 +499,8 @@ rows of the whole matrix. It is deterministic: the ordered reply hashes repeat r
 ### Checks
 
 - Every fast switch off: `clef_replay.py` matches all three ordered reply hashes at two and four ranks.
-- `TF_CLEF_FAST_EXACT_SPLIT=1`: two and four ranks give the one-rank fast tier's hashes.
-- Token split, `TF_CLEF_FAST_{EXPERTS,ATTENTION,DELTA,MIX}=1`, on the 246 questions:
+- Without `TF_CLEF_FAST_TOKEN_SPLIT` (the default): two and four ranks give the one-rank fast tier's hashes.
+- Token split, `TF_CLEF_FAST_{EXPERTS,ATTENTION,DELTA,MIX,TOKEN_SPLIT}=1`, on the 246 questions:
 
 | | Picked the same option (of 246) | Drift mean / p95 / max | Flips (near-ties) | Base cases right / same |
 |---|---:|---|---|---:|
