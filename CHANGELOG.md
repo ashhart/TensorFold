@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add zero-loss deterministic KV-pool physical page compactor and defragmenter with active-lease safety.
+
 - CLI: wire interactive first-run model picker, actionable refusal hints, and hardware fit recommendations.
 
 - core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
