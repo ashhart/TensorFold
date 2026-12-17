@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: wait for warm pass dequeue before foreground submit in warm_turns_test (#9964)
+
 - fix(tools): harden startup_receipt checkpoint, timeout, stream drain, and HTTP checks (#9642).
 
 - fix(tools): guard ek_cells request validation, barrier aborts, timings, and failed resumes (#9639).
