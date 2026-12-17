@@ -1,4 +1,4 @@
-//! DeepSeek-V4.1's indexer top-512 of long rows by chunk bounds on Metal: tf_topk512's bytes at every served shape.
+//! DeepSeek-V4.1 indexer top-512 of long rows by chunk bounds on Metal: tf_topk512 bytes at every served shape.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
@@ -87,7 +87,7 @@ pub const Bounded = struct {
         return .{ .spec = s, .ctx = p, .vt = &plain_vt, .control = if (p.ctl == 1) .nonfinite else .shapes };
     }
 
-    /// TopK's rows, with every fifth row from row 2 masked as a candidate source masks: 7 blocks of 8 in 8 at -inf.
+    /// TopK's rows, with every fifth row from row 2 masked as a candidate source: 7 blocks of 8 in 8 at -inf.
     pub fn prepare(p: *Bounded, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
         if (!try p.t.prepare(shape, fill, seed)) return false;
         const k = shape.k;
