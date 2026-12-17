@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): rank all 256 expert logits in parallel before ordered softmax (#7814, thanks @aakaash9)
+
 - core(inflight_prefix): add non-identical in-flight prefix prefill coalescing and audit bypass (#10093)
 
 - core(bos_sink_guard): add opt-in digest-keyed BOS-sink MoE router guard (#10092)
