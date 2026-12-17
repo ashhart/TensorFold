@@ -46,8 +46,7 @@ pub fn main(init: std.process.Init) !void {
     const rg: bar.Rig(F, S, @TypeOf(o.loaded)) = .{ .gpa = gpa, .stream = o.stream, .ctx = &o.ctx, .loaded = o.loaded, .k = &o.kern, .x = &o.x, .ex = ex, .pool = &o.pool, .state = &o.view.state, .rows = o.rows, .hidden = t.hidden, .slots = o.slots };
     if (is_chunks) {
         const g = try r.glue.Geometry.fromText(t);
-        for (sizes[0..n_sizes]) |s| if (s > o.rows) std.debug.print("CHUNKS {d} rows asked, the open fitted {d}\n", .{ s, o.rows });
-        return chunks.run(rg, g.vocab, ids, sizes[0..n_sizes]);
+        return chunks.run(rg, g.vocab, ids, sizes[0..n_sizes], o.rows);
     }
     if (is_time) return bar.timing(rg, F, io, ids);
     if (is_taps) return bar.taps(rg, io, ref, prompt, ids);
