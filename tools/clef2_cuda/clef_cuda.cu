@@ -77,8 +77,7 @@ struct Model {
         }
         CUDA_TRY(cudaMemcpy(x,staging.data(),n*4096,cudaMemcpyHostToDevice));
         residual::embed<<<n*32,256>>>(x,h);
-        // Without tracing, each block's residual inject is folded into the next mix (bit-identical), and mixes write
-        // their BF16 rows directly instead of FP32 rows and a cast.
+        // Untraced, each block's inject folds into the next mix (bit-identical); mixes write BF16 rows, no FP32 + cast.
         const bool fold=!trace && n>=4;
         const void* pending=nullptr;
         bool pending_bf16=false, pending_first=false;
