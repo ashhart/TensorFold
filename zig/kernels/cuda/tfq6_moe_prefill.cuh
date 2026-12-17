@@ -365,3 +365,170 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_gu_a8_32_pre(
         if (lane == 0u) act_sc[static_cast<uint64_t>(sl) * (inter >> 7) + br] = sc;
     }
 }
+
+// TILE_BM=64 prefill down kernel (0 spills, halves TFQ weight reads and decodes on 4K-chunk experts).
+struct Tfq6Pre64Smem {
+    alignas(16) uint8_t  a8[2][64 * 144];
+    alignas(16) uint32_t w[2][1024];
+    alignas(16) float    xsc[2][64];
+};
+
+__device__ __forceinline__ void tfq6m_proj_a8_64_pre(
+    const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc,
+    const uint32_t* __restrict__ x_i8, const float* __restrict__ x_sc,
+    const uint32_t* __restrict__ s_slots, uint32_t nb,
+    uint32_t nbc, uint32_t rate_x2, Tfq6Pre64Smem& sm,
+    uint32_t tid, uint32_t warp, uint32_t lane,
+    float (&acc)[4][8]
+) {
+    Tfq6LaneDesc d = tfq6_make_lane_desc(rate_x2, lane);
+    uint32_t g = lane >> 2, t = lane & 3u, tw = d.tw();
+    uint32_t widx_lo = d.p0 & 0xFFu, widx_hi = (d.p0 >> 8) & 0xFFu, off = (d.p0 >> 16) & 0xFFu;
+    uint32_t m0 = tfq6_m0_ph(t), m1 = tfq6_m1_ph(t);
+    bool is_f0 = (rate_x2 <= 4u);
+    uint32_t step = (rate_x2 == 1u) ? 4u : ((rate_x2 == 2u) ? 2u : 1u);
+    uint32_t bc_words = tw << 6;
+    uint32_t dims_u32 = nbc << 5;
+    uint32_t a_row = tid >> 3, a_vec = tid & 7u;
+    uint32_t sl_a0 = (a_row < nb) ? s_slots[a_row] : 0u;
+    uint32_t sl_a1 = (a_row + 32u < nb) ? s_slots[a_row + 32u] : 0u;
+    uint32_t sl_sc = (tid < nb) ? s_slots[tid] : 0u;
+
+    auto issue_a = [&](uint32_t bc, uint32_t st_a) {
+        uint4* dst0 = reinterpret_cast<uint4*>(sm.a8[st_a] + a_row * 144u) + a_vec;
+        if (a_row < nb) {
+            const uint4* src0 = reinterpret_cast<const uint4*>(x_i8 + static_cast<uint64_t>(sl_a0) * dims_u32 + bc * 32u) + a_vec;
+            tf_common::cp16_ca(dst0, src0);
+        } else { *dst0 = make_uint4(0u, 0u, 0u, 0u); }
+        if (nb > 32u) {
+            uint4* dst1 = reinterpret_cast<uint4*>(sm.a8[st_a] + (a_row + 32u) * 144u) + a_vec;
+            if (a_row + 32u < nb) {
+                const uint4* src1 = reinterpret_cast<const uint4*>(x_i8 + static_cast<uint64_t>(sl_a1) * dims_u32 + bc * 32u) + a_vec;
+                tf_common::cp16_ca(dst1, src1);
+            } else { *dst1 = make_uint4(0u, 0u, 0u, 0u); }
+        }
+        if (tid < 64u) sm.xsc[st_a][tid] = (tid < nb) ? __ldg(x_sc + static_cast<uint64_t>(sl_sc) * nbc + bc) : 0.0f;
+    };
+    auto issue_w = [&](uint32_t ch, uint32_t st_w) {
+        if (!is_f0) return;
+        uint32_t bc0 = ch * step, clen = min(step, nbc - bc0), n4 = clen * (tw << 4);
+        if (tid < n4) {
+            const uint4* src = reinterpret_cast<const uint4*>(row_w + static_cast<uint64_t>(bc0) * bc_words) + tid;
+            tf_common::cp16_ca(reinterpret_cast<uint4*>(sm.w[st_w]) + tid, src);
+        }
+    };
+
+    issue_a(0u, 0u); issue_w(0u, 0u); tf_common::cp_commit(); tf_common::cp_wait<0>(); __syncthreads();
+    uint32_t nchunks = (nbc + step - 1u) / step;
+    for (uint32_t bc = 0u; bc < nbc; ++bc) {
+        uint32_t st_a = bc & 1u, nxt_a = st_a ^ 1u;
+        uint32_t ch = (step == 4u) ? (bc >> 2) : ((step == 2u) ? (bc >> 1) : bc);
+        uint32_t bi = bc - ch * step, st_w = ch & 1u;
+        if (bc + 1u < nbc) {
+            issue_a(bc + 1u, nxt_a);
+            if (bi + 1u == step && ch + 1u < nchunks) issue_w(ch + 1u, st_w ^ 1u);
+            tf_common::cp_commit();
+        }
+        float fsc = __half2float(*reinterpret_cast<const __half*>(&row_sc[bc])) * d.unit;
+        int32_t d0[4]={0,0,0,0}, d1[4]={0,0,0,0}, d2[4]={0,0,0,0}, d3[4]={0,0,0,0};
+        int32_t e0[4]={0,0,0,0}, e1[4]={0,0,0,0}, e2[4]={0,0,0,0}, e3[4]={0,0,0,0};
+        const uint32_t* sw_bc = sm.w[st_w] + bi * bc_words;
+        const uint32_t* blk = row_w + static_cast<uint64_t>(bc) * bc_words;
+        #pragma unroll 1
+        for (uint32_t tk = 0u; tk < 4u; ++tk) {
+            uint32_t bl[2], bh[2];
+            if (is_f0) {
+                tfq6_decode_f0_smem(sw_bc + (8u * (2u * tk) + warp) * tw, tw, widx_lo, widx_hi, off, m0, m1, bl[0], bh[0]);
+                tfq6_decode_f0_smem(sw_bc + (8u * (2u * tk + 1u) + warp) * tw, tw, widx_lo, widx_hi, off, m0, m1, bl[1], bh[1]);
+            } else if (rate_x2 <= 8u) {
+                tfq6_decode_steps_i8_dyn<false>(blk + (8u * (2u * tk) + warp) * tw, d, lane, bl[0], bh[0]);
+                tfq6_decode_steps_i8_dyn<false>(blk + (8u * (2u * tk + 1u) + warp) * tw, d, lane, bl[1], bh[1]);
+            } else {
+                tfq6_decode_steps_i8_dyn<true>(blk + (8u * (2u * tk) + warp) * tw, d, lane, bl[0], bh[0]);
+                tfq6_decode_steps_i8_dyn<true>(blk + (8u * (2u * tk + 1u) + warp) * tw, d, lane, bl[1], bh[1]);
+            }
+            const uint8_t* ap = sm.a8[st_a] + g * 144u + tk * 32u + t * 4u;
+            uint32_t a[4] = { *reinterpret_cast<const uint32_t*>(ap), *reinterpret_cast<const uint32_t*>(ap + 8u * 144u),
+                              *reinterpret_cast<const uint32_t*>(ap + 16u), *reinterpret_cast<const uint32_t*>(ap + 8u * 144u + 16u) };
+            tfq6_mma_s8(d0, a, bl); tfq6_mma_s8(e0, a, bh);
+            if (nb > 16u) {
+                const uint8_t* ap1 = ap + 16u * 144u;
+                uint32_t a1[4] = { *reinterpret_cast<const uint32_t*>(ap1), *reinterpret_cast<const uint32_t*>(ap1 + 8u * 144u),
+                                   *reinterpret_cast<const uint32_t*>(ap1 + 16u), *reinterpret_cast<const uint32_t*>(ap1 + 8u * 144u + 16u) };
+                tfq6_mma_s8(d1, a1, bl); tfq6_mma_s8(e1, a1, bh);
+            }
+            if (nb > 32u) {
+                const uint8_t* ap2 = ap + 32u * 144u;
+                uint32_t a2[4] = { *reinterpret_cast<const uint32_t*>(ap2), *reinterpret_cast<const uint32_t*>(ap2 + 8u * 144u),
+                                   *reinterpret_cast<const uint32_t*>(ap2 + 16u), *reinterpret_cast<const uint32_t*>(ap2 + 8u * 144u + 16u) };
+                tfq6_mma_s8(d2, a2, bl); tfq6_mma_s8(e2, a2, bh);
+            }
+            if (nb > 48u) {
+                const uint8_t* ap3 = ap + 48u * 144u;
+                uint32_t a3[4] = { *reinterpret_cast<const uint32_t*>(ap3), *reinterpret_cast<const uint32_t*>(ap3 + 8u * 144u),
+                                   *reinterpret_cast<const uint32_t*>(ap3 + 16u), *reinterpret_cast<const uint32_t*>(ap3 + 8u * 144u + 16u) };
+                tfq6_mma_s8(d3, a3, bl); tfq6_mma_s8(e3, a3, bh);
+            }
+        }
+        auto accum = [&](float (&ac)[8], const int32_t (&dl)[4], const int32_t (&dh)[4], uint32_t rbase) {
+            float s0 = fsc * sm.xsc[st_a][rbase + g], s1 = fsc * sm.xsc[st_a][rbase + g + 8u];
+            ac[0]=fmaf((float)dl[0],s0,ac[0]); ac[1]=fmaf((float)dl[1],s0,ac[1]);
+            ac[2]=fmaf((float)dl[2],s1,ac[2]); ac[3]=fmaf((float)dl[3],s1,ac[3]);
+            ac[4]=fmaf((float)dh[0],s0,ac[4]); ac[5]=fmaf((float)dh[1],s0,ac[5]);
+            ac[6]=fmaf((float)dh[2],s1,ac[6]); ac[7]=fmaf((float)dh[3],s1,ac[7]);
+        };
+        accum(acc[0], d0, e0, 0u);
+        if (nb > 16u) accum(acc[1], d1, e1, 16u);
+        if (nb > 32u) accum(acc[2], d2, e2, 32u);
+        if (nb > 48u) accum(acc[3], d3, e3, 48u);
+        if (bc + 1u < nbc) { tf_common::cp_wait<0>(); __syncthreads(); }
+    }
+}
+
+extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_down_a8_64(
+    const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
+    const uint16_t* __restrict__ su_sv, const Tfq6ExpertMeta* __restrict__ metas,
+    const uint32_t* __restrict__ act_i8, const float* __restrict__ act_sc,
+    const Tfq6MoeTile* __restrict__ tiles, const uint32_t* __restrict__ bucket_slots,
+    void* __restrict__ ey, uint32_t dims, uint32_t inter, uint32_t experts,
+    uint32_t top_k, uint32_t out_slot_stride, uint32_t out_f32
+) {
+    Tfq6MoeTile tl = tiles[blockIdx.y];
+    if (tl.nb == 0u) return;
+    uint32_t br = blockIdx.x, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31u;
+    if (tl.expert >= experts) {
+        uint32_t col = br * 128u + lane * 4u;
+        for (uint32_t rl = warp; rl < tl.nb; rl += 8u) {
+            uint32_t sl = bucket_slots[tl.off + rl], row = sl / top_k, s = sl - row * top_k;
+            tfq6_store4_y(ey, (static_cast<uint64_t>(row) * out_slot_stride + s) * dims, col, dims, make_float4(0,0,0,0), out_f32);
+        }
+        return;
+    }
+    __shared__ alignas(16) union {
+        Tfq6Pre64Smem p;
+        float y[64][128];
+    } sm;
+    __shared__ uint32_t s_slots[64];
+    if (tid < tl.nb) s_slots[tid] = bucket_slots[tl.off + tid];
+    __syncthreads();
+    Tfq6ExpertMeta em = metas[tl.expert];
+    uint32_t nbc = inter >> 7;
+    const uint32_t* d_rw = words + em.down_word_off + static_cast<uint64_t>(br) * nbc * (256ull * em.down_rate_x2);
+    const uint16_t* d_sc = scales + em.down_sc_off + static_cast<uint64_t>(br) * nbc;
+    float acc[4][8] = {};
+    tfq6m_proj_a8_64_pre(d_rw, d_sc, act_i8, act_sc, s_slots, tl.nb, nbc, em.down_rate_x2, sm.p, tid, warp, lane, acc);
+    __syncthreads();
+    tfq6m_put_a8(acc[0], sm.y, min(16u, tl.nb), warp, lane);
+    if (tl.nb > 16u) tfq6m_put_a8(acc[1], sm.y + 16, min(16u, tl.nb - 16u), warp, lane);
+    if (tl.nb > 32u) tfq6m_put_a8(acc[2], sm.y + 32, min(16u, tl.nb - 32u), warp, lane);
+    if (tl.nb > 48u) tfq6m_put_a8(acc[3], sm.y + 48, tl.nb - 48u, warp, lane);
+    __syncthreads();
+    uint32_t col = br * 128u + lane * 4u;
+    for (uint32_t rl = warp; rl < tl.nb; rl += 8u) {
+        float4 vy = *reinterpret_cast<const float4*>(sm.y[rl] + lane * 4u);
+        tfq6_fwht128_simd4(vy, lane);
+        vy = tfq6_mul_su(vy, su_sv, em.down_sv_off, col, (em.flags & 32u) != 0u);
+        uint32_t sl = s_slots[rl], row = sl / top_k, s = sl - row * top_k;
+        tfq6_store4_y(ey, (static_cast<uint64_t>(row) * out_slot_stride + s) * dims, col, dims, vy, out_f32);
+    }
+}

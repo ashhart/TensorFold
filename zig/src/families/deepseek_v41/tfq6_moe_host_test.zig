@@ -144,3 +144,48 @@ test "DeepSeek TFQ MoE: readShardBatch joins threads, closes files, and keeps bu
     try testing.expectEqual(@as(usize, "alpha-00".len), slots[0].buf.len);
     try testing.expect(slots[0].file == null);
 }
+
+test "TF_DSV41_EXPERT_TOPP is admitted for TFQ MoE release runs and emits router prune list on backbone only" {
+    // Non-TFQ release checkpoints still refuse TF_DSV41_EXPERT_TOPP; TFQ MoE admits it.
+    try testing.expect(cuda_format.exl3Knob(.{ .format = .release_fp8, .expert_topp = 0.9, .tfq6_moe = false }, false, false, false) != null);
+    try testing.expect(cuda_format.exl3Knob(.{ .format = .release_fp8, .expert_topp = 0.9, .tfq6_moe = true }, false, false, false) == null);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c: Config = .{ .format = .release_fp8, .tfq6_moe = true };
+    var w: block.Widths = .{};
+    for ([_]u32{ 0, 40 }) |L| {
+        for ([_][]const u8{ "attn.wq_a", "attn.wkv", "attn.wq_b", "attn.wo_b", "moe.shared.0.w1", "moe.shared.0.w2", "moe.shared.0.w3" }) |nm| {
+            try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.{s}", .{ L, nm }), .fp8);
+        }
+        for (0..8) |i| try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.attn.wo_a.{d}", .{ L, i }), .fp8);
+    }
+
+    // Default (expert_topp = null) keeps empty router prune list.
+    const cs_def = try block.emit(a, &c, &w, .{ .format = .release_fp8, .tfq6_moe = true, .world = 1 }, &.{0}, 1, 0, false);
+    var saw_route = false;
+    for (cs_def) |call| if (std.mem.eql(u8, call.name, "tf_dsv41_router_gemv_v2.route")) {
+        try testing.expectEqual(@as(usize, 0), call.args[20].arg.list.len);
+        saw_route = true;
+    };
+    try testing.expect(saw_route);
+
+    // Opt-in expert_topp emits 7-item prune list on backbone layer 0 and empty list on non-backbone layer 40.
+    const cs_bb = try block.emit(a, &c, &w, .{ .format = .release_fp8, .tfq6_moe = true, .world = 1, .expert_topp = 0.85 }, &.{0}, 1, 0, false);
+    saw_route = false;
+    for (cs_bb) |call| if (std.mem.eql(u8, call.name, "tf_dsv41_router_gemv_v2.route")) {
+        try testing.expectEqual(@as(usize, 7), call.args[20].arg.list.len);
+        try testing.expectApproxEqAbs(@as(f64, 0.85), call.args[20].arg.list[1].f, 1e-6);
+        saw_route = true;
+    };
+    try testing.expect(saw_route);
+
+    const cs_nb = try block.emit(a, &c, &w, .{ .format = .release_fp8, .tfq6_moe = true, .world = 1, .expert_topp = 0.85 }, &.{40}, 1, 0, false);
+    saw_route = false;
+    for (cs_nb) |call| if (std.mem.eql(u8, call.name, "tf_dsv41_router_gemv_v2.route")) {
+        try testing.expectEqual(@as(usize, 0), call.args[20].arg.list.len);
+        saw_route = true;
+    };
+    try testing.expect(saw_route);
+}
