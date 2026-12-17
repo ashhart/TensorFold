@@ -145,15 +145,10 @@ fn containsPath(haystack: []const u8, needle: []const u8) bool {
     if (needle.len == 0 or haystack.len < needle.len) return false;
     var i: usize = 0;
     while (i + needle.len <= haystack.len) : (i += 1) {
-        var ok = true;
         for (needle, 0..) |nc, j| {
             const hc = if (haystack[i + j] == '\\') '/' else haystack[i + j];
-            if (std.ascii.toLower(hc) != std.ascii.toLower(nc)) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok) return true;
+            if (std.ascii.toLower(hc) != std.ascii.toLower(nc)) break;
+        } else return true;
     }
     return false;
 }
@@ -168,10 +163,22 @@ fn matchEither(probe: InstallProbe, patterns: []const []const u8) bool {
     return if (probe.resolved_path) |rp| anyPathMatch(rp, patterns) else false;
 }
 
+fn hasInteriorDir(path: []const u8, seg: []const u8) bool {
+    var start: usize = 0;
+    for (path, 0..) |ch, end| {
+        if (ch != '/' and ch != '\\') continue;
+        if (start > 0 and std.ascii.eqlIgnoreCase(path[start..end], seg)) return true;
+        start = end + 1;
+    }
+    return false;
+}
+
 /// Classify how TensorFold was installed so Homebrew and source builds are never overwritten.
 pub fn detectInstallMethod(probe: InstallProbe) InstallMethod {
     if (matchEither(probe, &.{ "/opt/homebrew/", "/cellar/tensorfold/", "/.linuxbrew/", "/homebrew/cellar/" })) return .homebrew;
-    if (matchEither(probe, &.{ "/zig-out/", "/.zig-cache/" })) return .source_build;
+    for ([_][]const u8{ probe.exe_path, probe.resolved_path orelse "" }) |path| {
+        if (hasInteriorDir(path, "zig-out") or hasInteriorDir(path, ".zig-cache")) return .source_build;
+    }
     if (probe.has_archive_markers) return .standalone_archive;
     if (matchEither(probe, &.{ "/.local/bin/", "/usr/local/bin/", "/tensorfold/bin/" })) return .standalone_archive;
     if (containsPath(probe.exe_path, "/tensorfold-") and containsPath(probe.exe_path, "/bin/")) return .standalone_archive;

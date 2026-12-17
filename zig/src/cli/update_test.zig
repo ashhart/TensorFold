@@ -107,6 +107,31 @@ test "detectInstallMethod distinguishes Homebrew, standalone archives, source bu
     }));
 }
 
+test "detectInstallMethod preserves interior build directories across path separators and case" {
+    for ([_][]const u8{
+        "/path/.zig-cache/bin/tensorfold-native",
+        "/path/zig-out/bin/tensorfold-native",
+        "C:\\path\\.zig-cache\\bin\\tensorfold-native.exe",
+        "C:\\path\\zig-out\\bin\\tensorfold-native.exe",
+        "/path/.ZiG-CaChE/bin/tensorfold-native",
+        "C:\\path\\ZiG-OuT/bin\\tensorfold-native.exe",
+    }) |path| {
+        try t.expectEqual(update.InstallMethod.source_build, update.detectInstallMethod(.{ .exe_path = path }));
+        try t.expectEqual(update.InstallMethod.source_build, update.detectInstallMethod(.{
+            .exe_path = "/usr/local/bin/tensorfold",
+            .resolved_path = path,
+            .has_archive_markers = true,
+        }));
+    }
+    for ([_][]const u8{ ".zig-cache/bin/tensorfold", "zig-out/bin/tensorfold", "/path/.zig-cache", "/path/zig-out", "/path/.zig-cache-extra/bin", "/path/prefix-zig-out/bin" }) |path| {
+        try t.expectEqual(update.InstallMethod.unknown, update.detectInstallMethod(.{ .exe_path = path }));
+    }
+    try t.expectEqual(update.InstallMethod.homebrew, update.detectInstallMethod(.{
+        .exe_path = "/path/.zig-cache/bin/tensorfold",
+        .resolved_path = "/opt/homebrew/bin/tensorfold",
+    }));
+}
+
 test "selectAsset strictly matches produced release matrix and refuses unproduced targets" {
     const ver = try update.SemVer.parse("1.4.5");
     const supported = [_]struct { target: update.Target, asset: []const u8, bin: []const u8, lib: ?[]const u8 }{
