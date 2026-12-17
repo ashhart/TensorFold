@@ -30,7 +30,7 @@ fn perChunk(window: u32, max_rows: u32, committed_end: u64, begin: u64, end: u64
 
 fn expectSame(comptime window: u32, comptime max_rows: u32, committed_end: u64, begin: u64, end: u64) !void {
     const want = perChunk(window, max_rows, committed_end, begin, end);
-    const got = backlog.Plan(window, max_rows).make(committed_end, begin, end);
+    const got = try backlog.Plan(window, max_rows).make(committed_end, begin, end);
     try t.expectEqualSlices(backlog.Chunk, want.chunks[0..want.len], got.chunks());
     try t.expectEqual(want.ctx_begin, got.ctx_begin);
     try t.expectEqual(want.ctx_end, got.ctx_end);
@@ -44,9 +44,13 @@ test "drafter backlog: every small-ring state plans the per-chunk loop's chunks 
     var most: usize = 0;
     for (0..3 * window + 1) |committed| {
         for (0..committed + 2) |end| {
+            if (end > committed) {
+                try t.expectError(error.InvalidContextRange, backlog.Plan(window, 8).make(committed, 0, end));
+                continue;
+            }
             for ([_]u64{ 0, end -| (window - 1), end -| 5, end }) |begin| {
                 try expectSame(window, 8, committed, begin, end);
-                most = @max(most, backlog.Plan(window, 8).make(committed, begin, end).len);
+                most = @max(most, (try backlog.Plan(window, 8).make(committed, begin, end)).len);
                 cases += 1;
             }
         }
@@ -66,14 +70,14 @@ test "drafter backlog: production window and batch at ring, clamp and fusion bou
                 const committed = base + ahead;
                 const end = base;
                 try expectSame(window, 64, committed, end -| lag, end);
-                most = @max(most, backlog.Plan(window, 64).make(committed, end -| lag, end).len);
+                most = @max(most, (try backlog.Plan(window, 64).make(committed, end -| lag, end)).len);
             }
         }
     }
     try t.expectEqual(@as(usize, 33), backlog.Plan(window, 64).capacity);
     try t.expect(most <= backlog.Plan(window, 64).capacity);
-    try t.expectEqual(@as(usize, 0), backlog.Plan(window, 64).make(100, 90, 90).len);
-    const wrapped = backlog.Plan(window, 64).make(2047 + 2, 2040, 2047);
+    try t.expectEqual(@as(usize, 0), (try backlog.Plan(window, 64).make(100, 90, 90)).len);
+    const wrapped = try backlog.Plan(window, 64).make(2047 + 2, 2040, 2047);
     try t.expectEqualSlices(backlog.Chunk, &.{.{ .slot = 2047, .first_pos = 2047, .rows = 1 }}, wrapped.chunks());
     try t.expectEqual(@as(u64, 2048), wrapped.ctx_end);
 }
@@ -119,7 +123,7 @@ const Fake = struct {
 };
 
 test "drafter backlog: all chunks share one command buffer, in order, then one wait" {
-    const plan = backlog.Plan(2048, 64).make(2047 + 200, 2000, 2040);
+    const plan = try backlog.Plan(2048, 64).make(2047 + 200, 2000, 2040);
     try t.expectEqual(@as(usize, 4), plan.len);
     var f: Fake = .{};
     try backlog.appendAll(&f, &f, plan.chunks());

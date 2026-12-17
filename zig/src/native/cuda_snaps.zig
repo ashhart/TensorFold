@@ -42,6 +42,7 @@ pub fn warmQuietAt(comptime F: type, tp: u32) u64 {
 pub fn storeRules(comptime F: type, tp: u32, prompt_rows: u32) api.prompt_cache.Rules {
     var rules = passRules(F, prompt_rows);
     if (tp != 1 and !@hasDecl(F, "request_starts_warm_quiet")) rules.warm = .off;
+    if (tp != 1) rules.any_endpoint = false;
     if (warmQuietAt(F, tp) != warmQuiet(F)) { // one rank's own warm pass, on the family's grid
         rules.warm = .waits;
         if (@hasDecl(F, "warm_usable")) rules.warm_usable = F.warm_usable;

@@ -324,3 +324,52 @@ test "with `r1` a float ix_wq_b reads the q rows its own `_rms` launch normed" {
     }
     try t.expectEqualStrings(normed orelse return error.TestUnexpectedResult, plain_x orelse return error.TestUnexpectedResult);
 }
+
+test "release_fp8 sizes s.attn.ticket to 1024 words, enables ATTN_SPLIT, and skips world=1 exchanges safely" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c: Config = .{ .format = .release_fp8 };
+    var w: block.Widths = .{};
+    for ([_]u32{ 0, 40 }) |L| {
+        for ([_][]const u8{ "attn.wq_a", "attn.wkv", "attn.wq_b", "attn.wo_b", "moe.shared.0.w1", "moe.shared.0.w2", "moe.shared.0.w3" }) |p| {
+            try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.{s}", .{ L, p }), .fp8);
+        }
+        for (0..8) |i| try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.attn.wo_a.{d}", .{ L, i }), .fp8);
+    }
+    var exl3_e: block.Emitter = .{ .a = a, .cfg = &.{}, .w = &w, .o = .{}, .n = 1, .start = 0 };
+    try t.expectEqual(@as(i64, 256), exl3_e.ticketLen());
+
+    // World=1 backbone: ticketLen=1024, zero exchanges, direct writes into w.recv.attn and w.recv.moe.
+    const cs_w1 = try block.emit(a, &c, &w, .{ .format = .release_fp8, .world = 1 }, &.{0}, 1, 0, false);
+    var saw_ticket1024 = false;
+    var saw_split = false;
+    var saw_recv_attn = false;
+    var saw_recv_moe = false;
+    for (cs_w1) |call| {
+        try t.expect(!calls.isExchange(call));
+        try t.expect(!std.mem.eql(u8, call.name, "_rope_inplace"));
+        if (std.mem.eql(u8, call.name, "tf_dsv41_attn_cuda_v1.attn")) {
+            try t.expectEqual(@as(i64, 1024), call.args[18].arg.t.shape[0]);
+            saw_ticket1024 = true;
+            try t.expectEqual(@as(usize, 25), call.args.len);
+            try t.expectEqual(@as(i64, 4), call.args[23].arg.i);
+            try t.expectEqual(@as(i64, 1), call.args[24].arg.i);
+            saw_split = true;
+        }
+        if (std.mem.eql(u8, call.name, "tf_dsv41_rel_v1.fp8") and std.mem.eql(u8, call.args[4].arg.t.role.buf, "w.recv.attn")) saw_recv_attn = true;
+        if (std.mem.eql(u8, call.name, "tf_dsv41_rel_v1.combine") and std.mem.eql(u8, call.args[3].arg.t.role.buf, "w.recv.moe")) saw_recv_moe = true;
+    }
+    try t.expect(saw_ticket1024 and saw_split and saw_recv_attn and saw_recv_moe);
+
+    // Non-backbone layer 40 keeps f32 L.moe + glue.exchange_f32 on world=1 and world=4 (no dtype mismatch).
+    for ([_]u32{ 1, 4 }) |world| {
+        const cs_nb = try block.emit(a, &c, &w, .{ .format = .release_fp8, .world = world }, &.{40}, 1, 0, false);
+        var saw_ex_f32 = false;
+        for (cs_nb) |call| if (call.glue and std.mem.eql(u8, call.name, "glue.exchange_f32")) {
+            try t.expectEqual(calls.Dt.f32, call.args[0].arg.t.dt);
+            saw_ex_f32 = true;
+        };
+        try t.expect(saw_ex_f32);
+    }
+}

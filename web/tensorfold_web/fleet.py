@@ -229,7 +229,7 @@ def _object(r: httpx.Response) -> dict:
 
     got = r.json()
     if not isinstance(got, dict):
-        raise ValueError("the answer is not a JSON object")
+        raise ValueError("the answer is not a JSON object")  # noqa: TRY004 - callers catch ValueError
     return got
 
 

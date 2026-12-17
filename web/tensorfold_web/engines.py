@@ -7,6 +7,7 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 import httpx
+from httpx import URL, InvalidURL
 
 from . import native
 from .settings import Settings, engine_root
@@ -146,13 +147,13 @@ def identify(url: str, *, key: str | None = None, client: httpx.Client | None = 
         parts = urlsplit(url)
         if parts.port == 0:
             raise ValueError("invalid engine port")
-        parsed = httpx.URL(url)
+        parsed = URL(url)
         if parsed.scheme not in ("http", "https") or not parsed.host or parsed.userinfo:
             raise ValueError("engine address needs an HTTP host without credentials")
         if key is not None and (not isinstance(key, str) or not key.isascii() or
                                 any(ord(c) < 32 or ord(c) == 127 for c in key)):
             raise ValueError("invalid API key header")
-    except (ValueError, httpx.InvalidURL) as exc:
+    except (ValueError, InvalidURL) as exc:
         return Endpoint(url if isinstance(url, str) else "", error=str(exc)[:200])
     base = engine_root(url)
     headers = {"Authorization": f"Bearer {key}"} if key else {}

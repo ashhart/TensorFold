@@ -73,6 +73,7 @@ pub fn Model(comptime B: type) type {
             fc_hidden: Matrix,
             embedding_norm: []const f32, // host multipliers: the drafter norms the looked-up embedding row on the host
             hidden_norm: Norm,
+            hidden_norm_host: []const f32, // host fallback multipliers for full-width pre_fc_norm_hidden
             layer: Layer,
             experts: []const Expert,
             readout: Hc,
@@ -93,16 +94,8 @@ pub fn Model(comptime B: type) type {
                 .up = try l.matrix(try l.name(stem ++ ".mlp.experts.gate_up_proj.{d}", .{i}), "up", c.intermediate, c.hidden),
                 .down = try l.matrix(try l.name(stem ++ ".mlp.experts.down_proj.{d}", .{i}), "", c.hidden, c.intermediate),
             };
-            const t = try w.reader.get("mtp.pre_fc_norm_embedding.weight");
-            const norm = try l.a.alloc(f32, c.hidden);
-            for (norm, 0..) |*v, i| {
-                const x: f32 = switch (t.dtype) {
-                    .bf16 => @bitCast(@as(u32, std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little)) << 16),
-                    .f32 => @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little)),
-                    else => return error.Qwen4VectorStorage,
-                };
-                v.* = if (c.norm_weights == .hf_gamma) 1 + x else x;
-            }
+            const norm = try hostNorm(l.a, w, "mtp.pre_fc_norm_embedding.weight", c.hidden);
+            const hidden_norm_host = try hostNorm(l.a, w, "mtp.pre_fc_norm_hidden.weight", c.wide());
             const layer: Layer = .{
                 .attention = try l.hc(stem ++ ".attn_hyper_connection", true),
                 .mlp = try l.hc(stem ++ ".mlp_hyper_connection", true),
@@ -122,6 +115,7 @@ pub fn Model(comptime B: type) type {
                 .fc_hidden = try l.matrix("mtp", "fc_hidden", c.hidden, c.hidden),
                 .embedding_norm = norm,
                 .hidden_norm = try l.norm("mtp", "pre_fc_norm_hidden.weight", true),
+                .hidden_norm_host = hidden_norm_host,
                 .layer = layer,
                 .experts = experts,
                 .readout = try l.hc("mtp.hyper_connection_mixer", false),
@@ -129,6 +123,19 @@ pub fn Model(comptime B: type) type {
             var result = out;
             result.storage = arena;
             return result;
+        }
+        fn hostNorm(a: std.mem.Allocator, w: *Weights, name: []const u8, count: usize) ![]f32 {
+            const t = try w.reader.get(name);
+            const norm = try a.alloc(f32, count);
+            for (norm, 0..) |*v, i| {
+                const x: f32 = switch (t.dtype) {
+                    .bf16 => @bitCast(@as(u32, std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little)) << 16),
+                    .f32 => @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little)),
+                    else => return error.Qwen4VectorStorage,
+                };
+                v.* = if (w.c.norm_weights == .hf_gamma) 1 + x else x;
+            }
+            return norm;
         }
         const Loader = struct {
             a: std.mem.Allocator,

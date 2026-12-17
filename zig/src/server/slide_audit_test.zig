@@ -66,3 +66,12 @@ test "pocket audit report: unknown subjects and no facts stay explicitly unmeasu
     try std.testing.expectEqual(@as(usize, 0), empty.field("facts").?.items().?.len);
     try std.testing.expectError(error.BadAudit, reporting.value(a, p, &.{}, &.{}, std.math.nan(f64)));
 }
+
+test "slide graph: a graph file at its last fact id hands out none instead of wrapping" {
+    var g = Graph.init(std.testing.allocator, std.testing.io, null);
+    defer g.deinit();
+    g.ensureNextAtLeast(std.math.maxInt(u32) - 1);
+    try std.testing.expectEqual(std.math.maxInt(u32) - 1, g.add("My dog is called Ginger.", "chat", 1));
+    for (0..2) |_| try std.testing.expectEqual(@as(u32, 0), g.add("My sister is called Ana.", "chat", 2));
+    try std.testing.expectEqual(@as(usize, 1), g.facts.items.len);
+}

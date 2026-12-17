@@ -456,9 +456,17 @@ export function blockedCommandReason(command: string): string | null {
   return null
 }
 
+export function commandCredentialApprovalReason(command: string): string | null {
+  const classified = classifyCommandTokens(String(command || '').trim())
+  if (!classified) return null
+  for (const { re, reason } of APPROVAL_COMMAND_PATTERNS) {
+    if (re.test(classified)) return reason
+  }
+  return null
+}
+
 export function commandApprovalReason(command: string): string | null {
   const normalized = String(command || '').trim()
-  const classified = classifyCommandTokens(normalized)
   const networkReason = commandNetworkReason(normalized)
   if (networkReason) {
     if (networkReason === 'network fetch command') return 'network fetch commands require explicit approval'
@@ -467,12 +475,7 @@ export function commandApprovalReason(command: string): string | null {
     if (networkReason === 'shell network redirection') return 'shell network redirection requires explicit approval'
     if (networkReason === 'inline interpreter network access') return 'inline interpreter network access requires explicit approval'
   }
-  for (const candidate of [classified]) {
-    for (const { re, reason } of APPROVAL_COMMAND_PATTERNS) {
-      if (re.test(candidate)) return reason
-    }
-  }
-  return null
+  return commandCredentialApprovalReason(normalized)
 }
 
 /** Network-bearing shell syntax used by capability-scoped workers (including SSH backends). */
@@ -480,6 +483,18 @@ function unrecognizedUnsandboxedCommand(command: string): boolean {
   const invocations: CommandInvocation[] = []
   normalizedCommandTokens(command, invocations)
   return invocations.length === 0 || invocations.some(({ name }) => !LOCAL_ONLY_EXECUTABLES.has(name))
+}
+
+export function isStandalonePackageInstallCommand(command: string): boolean {
+  const normalized = String(command || '').trim()
+  if (!normalized) return false
+  if (shellPolicyTokens(normalized).some((token) => token.kind !== 'word')) return false
+  const invocations: CommandInvocation[] = []
+  normalizedCommandTokens(normalized, invocations)
+  if (invocations.length !== 1 || invocations[0].start !== 0) return false
+  const text = invocations[0].text ?? invocations[0].name
+  return /^(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|dlx|exec|create)\b/i.test(text)
+    || /^(?:pip|pip3|python3?\s+-m\s+pip)\s+install\b/i.test(text)
 }
 
 export function commandNetworkReason(command: string, failClosedUnsandboxed = false): string | null {

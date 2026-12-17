@@ -459,7 +459,7 @@ pub fn makeDirs(a: std.mem.Allocator, path: []const u8) (std.mem.Allocator.Error
             if (comptime is_windows) {
                 _ = win.CreateDirectoryA(z, null);
             } else {
-                _ = posix.mkdir(z, 0o755);
+                _ = posix.mkdir(z, 0o700);
             }
             buf[i] = saved;
         }
@@ -470,30 +470,67 @@ pub fn makeDirs(a: std.mem.Allocator, path: []const u8) (std.mem.Allocator.Error
         const attrs = win.GetFileAttributesA(full_z);
         if (attrs == std.math.maxInt(win.DWORD) or attrs & 0x10 == 0) return error.DirUnavailable;
     } else {
-        _ = posix.mkdir(full_z, 0o755);
+        _ = posix.mkdir(full_z, 0o700);
         const dir = posix.opendir(full_z) orelse return error.DirUnavailable;
         _ = posix.closedir(dir);
     }
 }
 
-pub fn getCacheDir(a: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
+pub fn fdModeAndUid(fd: std.c.fd_t) ?struct { mode: u32, uid: u32 } {
+    if (comptime builtin.os.tag == .linux) {
+        var sx: std.os.linux.Statx = undefined;
+        if (std.c.statx(fd, "", 0x1000, .{ .TYPE = true, .MODE = true, .UID = true }, &sx) != 0) return null;
+        return .{ .mode = sx.mode, .uid = sx.uid };
+    }
+    var st: std.c.Stat = undefined;
+    if (std.c.fstat(fd, &st) != 0) return null;
+    return .{ .mode = @intCast(st.mode), .uid = @intCast(st.uid) };
+}
+
+/// Whether `path` is a directory owned by the current effective UID (always true on Windows).
+pub fn isOwnedDir(a: std.mem.Allocator, path: []const u8) bool {
+    if (comptime is_windows) return true;
+    const z = a.dupeSentinel(u8, path, 0) catch return false;
+    defer a.free(z);
+    const fd = std.c.open(z.ptr, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true });
+    if (fd < 0) return false;
+    defer _ = std.c.close(fd);
+    const info = fdModeAndUid(fd) orelse return false;
+    return (info.mode & 0o170000) == 0o040000 and info.uid == std.c.geteuid();
+}
+
+/// Whether `path` is a non-symlink regular file owned by the current effective UID (always true on Windows).
+pub fn isOwnedFile(a: std.mem.Allocator, path: []const u8) bool {
+    if (comptime is_windows) return true;
+    const z = a.dupeSentinel(u8, path, 0) catch return false;
+    defer a.free(z);
+    const fd = std.c.open(z.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true });
+    if (fd < 0) return false;
+    defer _ = std.c.close(fd);
+    const info = fdModeAndUid(fd) orelse return false;
+    return (info.mode & 0o170000) == 0o100000 and info.uid == std.c.geteuid();
+}
+
+pub fn getCacheDir(a: std.mem.Allocator) (std.mem.Allocator.Error || error{ NoHomeDir, DirUnavailable })![]u8 {
     const dir = if (comptime is_windows) blk: {
         if (getEnv("LOCALAPPDATA")) |base| {
-            break :blk try std.fmt.allocPrint(a, "{s}\\vulkan_tf", .{base});
+            if (base.len > 0) break :blk try std.fmt.allocPrint(a, "{s}\\vulkan_tf", .{base});
         }
         if (getEnv("TEMP")) |base| {
-            break :blk try std.fmt.allocPrint(a, "{s}\\vulkan_tf", .{base});
+            if (base.len > 0) break :blk try std.fmt.allocPrint(a, "{s}\\vulkan_tf", .{base});
         }
-        break :blk try a.dupe(u8, ".\\vulkan_tf_cache");
+        return error.NoHomeDir;
     } else blk: {
         if (getEnv("XDG_CACHE_HOME")) |base| {
-            break :blk try std.fmt.allocPrint(a, "{s}/vulkan_tf", .{base});
+            if (base.len > 0) break :blk try std.fmt.allocPrint(a, "{s}/vulkan_tf", .{base});
         }
         if (getEnv("HOME")) |base| {
-            break :blk try std.fmt.allocPrint(a, "{s}/.cache/vulkan_tf", .{base});
+            if (base.len > 0) break :blk try std.fmt.allocPrint(a, "{s}/.cache/vulkan_tf", .{base});
         }
-        break :blk try a.dupe(u8, "/tmp/vulkan_tf");
+        return error.NoHomeDir;
     };
-    ensureDir(a, dir);
+    errdefer a.free(dir);
+    try makeDirs(a, dir);
+    if (!isOwnedDir(a, dir)) return error.DirUnavailable;
     return dir;
 }

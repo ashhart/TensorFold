@@ -12,7 +12,7 @@ const Emitter = block.Emitter;
 pub const ext = "tf_dsv41_rel_v1";
 
 /// How a release projection's weight is stored: FP8 codes with 32x32 block scales, or BF16.
-pub const Form = enum { fp8, bf16 };
+pub const Form = enum { fp8, bf16, mxfp4 };
 
 /// An input's FP8 operands: E4M3 codes [m, k] and UE8M0 scales [m, k / 32].
 pub const Operands = struct { codes: Arg, scales: Arg };
@@ -64,6 +64,12 @@ pub fn project(e: *Emitter, w: []const u8, form: Form, src: Src, m: i64, k: i64,
             y,                                            .{ .i = col },
             p,
         }),
+        .mxfp4 => try e.ext(ext ++ ".mxfp4", &.{
+            src.fp8.codes,                                              src.fp8.scales,
+            try e.weight("{s}.w", .{w}, .u8, &.{ n, @divExact(k, 2) }), try e.weight("{s}.s", .{w}, .u8, &.{ n, @divExact(k, 32) }),
+            y,                                                          .{ .i = col },
+            p,
+        }),
         .bf16 => try e.ext(ext ++ ".bf16", &.{ src.bf16, try e.weight("{s}.w", .{w}, .bf16, &.{ n, k }), y, .{ .i = col }, p }),
     }
 }
@@ -75,12 +81,72 @@ pub fn formOf(e: *const Emitter, w: []const u8) !Form {
 
 /// The release body of Emitter.fused: one round trip a distinct FP8 input, then one launch a projection.
 pub fn fused(e: *Emitter, tag: []const u8, ps: []const Emitter.Proj) !void {
+    const allow_fp8_grp = (try @import("sys").environment.read(u8, "TF_DSV41_DENSE_MXFP4", 0)) != 0;
+    return fusedWith(e, tag, ps, allow_fp8_grp);
+}
+
+/// Same as `fused`, with explicit opt-in control for unsplit FP8 grouped decode (default off).
+pub fn fusedWith(e: *Emitter, tag: []const u8, ps: []const Emitter.Proj, allow_fp8_grp: bool) !void {
     const m = e.n;
+    // Grouped decode (m <= 16, 2..8 same-(k,n) projections): MXFP4 always; FP8 only when opted in.
+    if (m <= 16 and ps.len >= 2 and ps.len <= 8) blk: {
+        const k0 = ps[0].k;
+        const n0 = ps[0].n;
+        const g = ps.len;
+        const f0 = try formOf(e, ps[0].w);
+        const grp_ok = f0 == .mxfp4 or (f0 == .fp8 and allow_fp8_grp);
+        if (!grp_ok or ((n0 + 63) / 64) * g < 48) break :blk;
+        var all_same_form = true;
+        var all_same_in = true;
+        var all_contig_in = true;
+        const y0 = ps[0].y.t;
+        for (ps, 0..) |p, i| {
+            if ((try formOf(e, p.w)) != f0 or p.k != k0 or p.n != n0 or p.y.t.dt != y0.dt or p.y.t.stride[0] != y0.stride[0]) {
+                all_same_form = false;
+                break;
+            }
+            if (!sameInput(ps[0].x, p.x)) all_same_in = false;
+            const xt = p.x.t;
+            const x0 = ps[0].x.t;
+            const same_role = switch (x0.role) {
+                .buf => |bn| xt.role == .buf and std.mem.eql(u8, bn, xt.role.buf),
+                else => false,
+            };
+            if (!same_role or xt.dt != .bf16 or x0.offset != 0 or xt.stride[0] != @as(i64, @intCast(g * k0)) or xt.offset != @as(i64, @intCast(i * k0 * 2))) {
+                all_contig_in = false;
+            }
+        }
+        if (!all_same_form or (!all_same_in and !all_contig_in)) break :blk;
+        const xq = if (all_contig_in) blk_q: {
+            const full_k: i64 = @intCast(g * k0);
+            const full_x = try e.view(ps[0].x.t.role, .bf16, &.{ m, full_k }, &.{ full_k, 1 }, 0);
+            break :blk_q try actq(e, tag, 0, full_x, m, full_k);
+        } else try actq(e, tag, 0, ps[0].x, m, @intCast(k0));
+        var call_args: [4 + 8 * 4]Arg = undefined;
+        call_args[0] = xq.codes;
+        call_args[1] = xq.scales;
+        call_args[2] = .{ .i = @intCast(g) };
+        call_args[3] = .{ .i = if (all_same_in) 1 else 0 };
+        for (ps, 0..) |p, i| {
+            if (f0 == .mxfp4) {
+                call_args[4 + i * 4 + 0] = try e.weight("{s}.w", .{p.w}, .u8, &.{ @intCast(n0), @divExact(@as(i64, @intCast(k0)), 2) });
+                call_args[4 + i * 4 + 1] = try e.weight("{s}.s", .{p.w}, .u8, &.{ @intCast(n0), @divExact(@as(i64, @intCast(k0)), 32) });
+            } else {
+                call_args[4 + i * 4 + 0] = try e.weight("{s}.w", .{p.w}, .u8, &.{ @intCast(n0), @intCast(k0) });
+                call_args[4 + i * 4 + 1] = try e.weight("{s}.s", .{p.w}, .u8, &.{ @divExact(@as(i64, @intCast(n0)), 32), @divExact(@as(i64, @intCast(k0)), 32) });
+            }
+            call_args[4 + i * 4 + 2] = p.y;
+            call_args[4 + i * 4 + 3] = .{ .i = @intCast(p.col) };
+        }
+        try e.ext(if (f0 == .mxfp4) ext ++ ".mxfp4_grp" else ext ++ ".fp8_grp", call_args[0 .. 4 + g * 4]);
+        return;
+    }
     const ops = try e.a.alloc(?Operands, ps.len);
     @memset(ops, null);
     var inputs: usize = 0;
     for (ps, 0..) |p, i| {
-        if (try formOf(e, p.w) != .fp8) continue;
+        const pf = try formOf(e, p.w);
+        if (pf != .fp8 and pf != .mxfp4) continue;
         // an input already round-tripped for an earlier projection of the group is reused
         for (ps[0..i], ops[0..i]) |q, o| if (o != null and sameInput(q.x, p.x)) {
             ops[i] = o;

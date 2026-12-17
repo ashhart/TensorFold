@@ -1,4 +1,4 @@
-// DeepSeek V4.1 prompt matvecs on simdgroup MMA: bit-equal to mv.metal (32 K%32 chains, then 5-step tree).
+// DeepSeek V4.1 prompt matvecs on simdgroup MMA: bit-equal to scalar mv (32 K%32 chains, then 5-step tree).
 #include <metal_stdlib>
 using namespace metal;
 #pragma clang fp contract(off)

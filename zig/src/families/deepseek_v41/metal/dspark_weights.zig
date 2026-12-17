@@ -73,6 +73,15 @@ fn readHalf(a: std.mem.Allocator, io: std.Io, pack: *const Pack, name: []const u
     return out;
 }
 
+/// The Markov head table `{bl}.markov_head.{name}.weight`, else its `{alias}` sibling, as bf16 bits.
+fn readMarkov(a: std.mem.Allocator, io: std.Io, pack: *const Pack, bl: []const u8, name: []const u8, alias: []const u8, dims: []const usize) ![]u16 {
+    var buf: [128]u8 = undefined;
+    const primary = try std.fmt.bufPrint(&buf, "{s}.markov_head.{s}.weight", .{ bl, name });
+    if (pack.has(primary)) return readHalf(a, io, pack, primary, dims);
+    const fallback = try std.fmt.bufPrint(&buf, "{s}.markov_head.{s}.weight", .{ bl, alias });
+    return readHalf(a, io, pack, fallback, dims);
+}
+
 /// The confidence head's projection as fp32 (bf16, fp16 or fp32 in the release), null when absent.
 fn readConf(a: std.mem.Allocator, io: std.Io, pack: *const Pack, name: []const u8, n: usize) !?[]f32 {
     const info = pack.get(name) orelse return null;
@@ -126,14 +135,60 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     w.norm = nn.ref(arena);
     var nb: [96]u8 = undefined;
     const dims = [2]usize{ c.vocab, c.dspark_markov_rank };
-    w.markov_embed = try readHalf(a, io, pack, try std.fmt.bufPrint(&nb, "{s}.markov_head.embed.weight", .{bl}), &dims);
+    w.markov_embed = try readMarkov(a, io, pack, bl, "embed", "markov_w1", &dims);
     errdefer a.free(w.markov_embed);
-    w.markov_head = try readHalf(a, io, pack, try std.fmt.bufPrint(&nb, "{s}.markov_head.head.weight", .{bl}), &dims);
+    w.markov_head = try readMarkov(a, io, pack, bl, "head", "markov_w2", &dims);
     errdefer a.free(w.markov_head);
     w.conf = try readConf(a, io, pack, try std.fmt.bufPrint(&nb, "{s}.{s}", .{ bl, host.names.dspark_confidence }), c.hidden + c.dspark_markov_rank);
     errdefer if (w.conf) |v| a.free(v);
     w.head = try dspark_head.load(a, io, device, pack, c);
     return w;
+}
+
+fn markovPack(a: std.mem.Allocator, tmp: *std.testing.TmpDir, names: [2][]const u8, dtype: []const u8, bits: [4]u16) !Pack {
+    const specs = [_]host.pack.Spec{
+        .{ .name = names[0], .dtype = dtype, .shape = &.{ 2, 2 } },
+        .{ .name = names[1], .dtype = dtype, .shape = &.{ 2, 2 } },
+    };
+    const img = try host.pack.image(a, &specs);
+    const data = 8 + @as(usize, @intCast(std.mem.readInt(u64, img[0..8], .little)));
+    for (0..2) |t| for (bits, 0..) |b, i| std.mem.writeInt(u16, img[data + t * 8 + 2 * i ..][0..2], b, .little);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "model.safetensors", .data = img });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    return Pack.open(a, std.testing.io, dir);
+}
+
+test "markov heads: embed/head names and markov_w1/w2 aliases, with f16 rounded to bf16" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dims = [2]usize{ 2, 2 };
+    const raw = [4]u16{ 0x3f80, 0xbf80, 0x4040, 0xc000 };
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var p = try markovPack(a, &tmp, .{ "mtp.0.markov_head.embed.weight", "mtp.0.markov_head.head.weight" }, "BF16", raw);
+        defer p.deinit();
+        const e = try readMarkov(a, std.testing.io, &p, "mtp.0", "embed", "markov_w1", &dims);
+        const h = try readMarkov(a, std.testing.io, &p, "mtp.0", "head", "markov_w2", &dims);
+        try std.testing.expectEqualSlices(u16, &raw, e);
+        try std.testing.expectEqualSlices(u16, &raw, h);
+    }
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const half = [4]u16{ 0x3c00, 0xbc00, 0x3e00, 0x3800 };
+        var p = try markovPack(a, &tmp, .{ "mtp.0.markov_head.markov_w1.weight", "mtp.0.markov_head.markov_w2.weight" }, "F16", half);
+        defer p.deinit();
+        const e = try readMarkov(a, std.testing.io, &p, "mtp.0", "embed", "markov_w1", &dims);
+        const h = try readMarkov(a, std.testing.io, &p, "mtp.0", "head", "markov_w2", &dims);
+        for (half, 0..) |bits, i| {
+            const want = weights.bf16Round(@floatCast(@as(f16, @bitCast(bits))));
+            try std.testing.expectEqual(want, e[i]);
+            try std.testing.expectEqual(want, h[i]);
+        }
+    }
 }
 
 test {

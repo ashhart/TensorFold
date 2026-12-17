@@ -77,7 +77,7 @@ pub const Px = struct {
     }
 
     /// A bf16-weight prompt matvec: MMA tiles at >= 16 rows and K >= 32 (bit-equal to glue.mv), else glue.mv.
-    fn mv(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: Ref, out: Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
+    pub fn mv(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: Ref, out: Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
         if (rows == 0) return;
         if (rows >= 16 and k >= 32) {
             return mv_mma.encode(&x.p.mv_mma, e, cv(mv_mma.Ref, in), cv(mv_mma.Ref, w), cv(mv_mma.Ref, out), .{ .k = k, .n = n, .rows = rows, .out = if (f32_out) .f32 else .bf16 });
@@ -216,7 +216,7 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
 
 /// The release's bf16 linear `f` (comp_wkv, comp_wgate, ix_wk) of `rows` rows, or an EXL3 pack's trellis group of it.
 fn half(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: *const weights.Layer, comptime f: []const u8, out: Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
-    if (w.x3) |*m| return x.x3Proj(e, @field(m.m, f) orelse return error.MissingProjection, in, out, rows, f32_out);
+    if (w.x3) |*m| if (@field(m.m, f)) |gx| return x.x3Proj(e, gx, in, out, rows, f32_out);
     return x.mv(e, in, @field(w, f) orelse return error.MissingProjection, out, rows, k, n, f32_out);
 }
 
@@ -330,10 +330,15 @@ fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !vo
     try cut(x, .route);
     ex.use(e, w.backing());
     if (w.x3) |*m| return moeExl3(x, e, m, o);
-    const table: ex.Ref = .{ .buf = w.table };
-    if (x.expert_loop) try expertsLoop(x, e, o, table) else try expertsMma(x, e, o, table);
+    if (w.tfq6) |*m| {
+        try cl.actqRows(x.p, e, hn2, x.at(s.hq2, o, 2 * H), R, H);
+        try expertsTfq6(x, e, o, m);
+    } else {
+        const table: ex.Ref = .{ .buf = w.table };
+        if (x.expert_loop) try expertsLoop(x, e, o, table) else try expertsMma(x, e, o, table);
+        try cl.actqRows(x.p, e, hn2, x.at(s.hq2, o, 2 * H), R, H);
+    }
     try cut(x, .experts);
-    try cl.actqRows(x.p, e, hn2, x.at(s.hq2, o, 2 * H), R, H);
     try x.proj(e, x.at(s.hq2, o, 2 * H), w.shared[0], x.at(s.sg, o, 2 * W), R);
     try x.proj(e, x.at(s.hq2, o, 2 * H), w.shared[2], x.at(s.su, o, 2 * W), R);
     cl.swiglu(x.p, e, x.at(s.sg, o, 2 * W), x.at(s.su, o, 2 * W), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R * W, c.swiglu_limit);
@@ -358,7 +363,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
             try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
             try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
             // one call: encodeMoE chunks rows by itself, so a short tail never re-enters the exact path
-            if (try pipelines.exl3.expertsTensorOps(p, e, x.at(s.hq2, o, 2 * H), m.experts, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), s.act, s.eout, R, H, W, K, c.swiglu_limit, true)) {
+            if (try pipelines.exl3.expertsTensorOps(p, e, x.at(s.hq2, o, 2 * H), m.experts, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), s.act, s.eout, s.moe_scratch, R, H, W, K, c.swiglu_limit, true)) {
                 try cut(x, .shared);
                 return;
             }
@@ -434,6 +439,39 @@ test "EXL3 exact prompt caller: fast-disabled and rejected-layout segments use e
         try std.testing.expectEqual(offset + rows, r.next);
         try std.testing.expectEqual(@as(usize, (rows + 15) / 16), r.calls);
     };
+}
+
+/// Routed experts of rows [o, b) on Metal 4 NAX grouped TFQ kernels (R > 64) or decode kernels.
+fn expertsTfq6(x: *const Px, e: mtl.ComputeEncoder, o: u32, m: *const @import("weights_tfq6.zig").Layer) !void {
+    const tp = if (x.p.tfq6) |*q| q else return error.TfqPipelinesMissing;
+    const c = x.c;
+    const s = x.s;
+    const H = c.hidden;
+    const W = c.expert_width;
+    const K = c.topk;
+    const R = x.b - o;
+    if (pipelines.tfq6.canUsePrefillNax(m, R, tp)) {
+        const call: ex.Call = .{ .rows = R, .k = H, .n = W, .experts = c.experts, .topk = K };
+        const route: ex.Route = .{ .ids = cv(ex.Ref, x.at(s.picks, o, 4 * K)), .weights = cv(ex.Ref, x.at(s.wts, o, 4 * K)), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
+        ex.plan(&x.p.experts, e, route, call);
+        pipelines.tfq6.encodePrefillTiles(tp, e, route, s.xtiles);
+        try cut(x, .xe_plan);
+        pipelines.tfq6.encodePrefillGuNax(tp, e, m, x.at(s.hq2, o, 2 * H), route, s.xtiles, s.act, call, c.swiglu_limit);
+        try cut(x, .xe_up);
+        pipelines.tfq6.encodePrefillDownNax(tp, e, m, s.xtiles, s.act, s.eout, call, c.swiglu_limit);
+        try cut(x, .xe_down);
+        ex.combine(&x.p.experts, e, cv(ex.Ref, s.eout), route, cv(ex.Ref, s.ones), cv(ex.Ref, x.at(s.yr, o, 4 * H)), true, call);
+        return;
+    }
+    const step: u32 = 512;
+    var t = o;
+    while (t < x.b) : (t += step) {
+        const call: ex.Call = .{ .rows = @min(step, x.b - t), .k = H, .n = W, .experts = c.experts };
+        const route: ex.Route = .{ .ids = cv(ex.Ref, x.at(s.picks, t, 4 * K)), .weights = cv(ex.Ref, x.at(s.wts, t, 4 * K)), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
+        ex.plan(&x.p.experts, e, route, call);
+        pipelines.tfq6.encodeRouted(tp, e, m, x.at(s.hq2, t, 2 * H), route, s.tfq6, s.eout, call, c.swiglu_limit);
+        ex.combine(&x.p.experts, e, cv(ex.Ref, s.eout), route, cv(ex.Ref, s.ones), cv(ex.Ref, x.at(s.yr, t, 4 * H)), true, call);
+    }
 }
 
 /// Routed experts of rows [o, b) on the decode row kernels, ps.expert_rows a launch.

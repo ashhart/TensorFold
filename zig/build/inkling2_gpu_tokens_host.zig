@@ -1,6 +1,7 @@
 //! Production Metal backend protocol checks through a recording device, without an Apple SDK.
 const std = @import("std");
 pub fn tests(b: *std.Build, all: *std.Build.Step) void {
+    @import("server_metal_safety_host.zig").steps(b);
     const root = @import("inkling2_host.zig").module(b, b.graph.host, .debug, "zig/inkling2_gpu_tokens_host.zig");
     const metal = b.createModule(.{ .root_source_file = b.path("zig/inkling2_recording_metal.zig"), .target = b.graph.host });
     metal.addImport("lanes", root.import_table.get("lanes").?);

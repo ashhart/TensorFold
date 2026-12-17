@@ -38,7 +38,8 @@ const Ignored = struct {
     fn read(gpa: std.mem.Allocator, config: []const u8) !Ignored {
         const doc = try std.json.parseFromSlice(std.json.Value, gpa, config, .{});
         errdefer doc.deinit();
-        const q = if (doc.value.object.get("quantization_config")) |v| v.object else return error.UnsupportedQwenQuantization;
+        const qv = if (doc.value == .object) doc.value.object.get("quantization_config") else null;
+        const q = if (qv != null and qv.? == .object) qv.?.object else return error.UnsupportedQwenQuantization;
         const list = q.get("ignore") orelse q.get("exclude_modules") orelse return .{ .doc = doc, .names = &.{} };
         if (list != .array) return error.UnsupportedQwenQuantization;
         return .{ .doc = doc, .names = list.array.items };
@@ -182,7 +183,7 @@ fn moeIgnored(ig: Ignored, g: Geometry) !void {
 fn compressedTensors(gpa: std.mem.Allocator, config: []const u8) !bool {
     const doc = try std.json.parseFromSlice(std.json.Value, gpa, config, .{});
     defer doc.deinit();
-    const q = (doc.value.object.get("quantization_config") orelse return false);
+    const q = if (doc.value == .object) (doc.value.object.get("quantization_config") orelse return false) else return false;
     if (q != .object) return false;
     const m = q.object.get("quant_method") orelse return false;
     return m == .string and std.mem.eql(u8, m.string, "compressed-tensors");

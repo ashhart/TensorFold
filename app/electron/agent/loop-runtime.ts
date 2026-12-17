@@ -65,7 +65,9 @@ export function createLoopRuntime(contract: RunContract, deps: LoopRuntimeDeps):
       const out: string[] = []
       for (const cmd of c.verificationCommands) {
         const r = await deps.runShell(deps.cwd, cmd)
-        out.push(`$ ${cmd}\n[exit ${r.code}]\n${(r.stdout + r.stderr).slice(-3000)}`)
+        // A tail cut inside a surrogate pair would start with its low half, which strict JSON readers refuse
+        const tail = (r.stdout + r.stderr).slice(-3000).replace(/^[\uDC00-\uDFFF]/, '')
+        out.push(`$ ${cmd}\n[exit ${r.code}]\n${tail}`)
       }
       return out.join('\n\n')
     },

@@ -34,7 +34,8 @@ export function phaseResultFromTimeline(phase: LoopPhaseId, items: TimelineLike[
   const attemptedToolItems = items.filter((i) => i.kind === 'tool')
   const toolItems = attemptedToolItems.filter((i) => i.state === 'ok')
   const lastAssistant = [...items].reverse().find((i) => i.kind === 'assistant' && (i.text ?? '').trim())
-  const summary = (lastAssistant?.text ?? '').trim().slice(0, 500) || `${phase} produced no summary`
+  // The summary reaches the critic's prompt, so a cut inside a surrogate pair must not leave its high half behind
+  const summary = (lastAssistant?.text ?? '').trim().slice(0, 500).replace(/[\uD800-\uDBFF]$/, '') || `${phase} produced no summary`
   const evidenceRefs = [...new Set(toolItems.map((i) => i.tool).filter((t): t is string => !!t))]
   return { phase, ok: toolItems.length > 0, toolEvents: toolItems.length, toolAttempts: attemptedToolItems.length, summary, evidenceRefs }
 }

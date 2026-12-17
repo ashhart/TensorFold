@@ -65,6 +65,8 @@ pub const exl3_lane = impl.exl3_lane;
 pub const experts_exl3 = impl.experts_exl3;
 pub const weights_exl3 = impl.weights_exl3;
 pub const moe_exl3 = impl.moe_exl3;
+pub const weights_tfq6 = impl.weights_tfq6;
+pub const moe_tfq6 = impl.moe_tfq6;
 pub const exl3_fixture = impl.exl3_fixture;
 pub const tail_input = impl.tail_input;
 pub const tail_target = impl.tail_target;
@@ -75,5 +77,8 @@ test {
     _ = csa2_attn;
     _ = csa2_sgmm;
     _ = csa2_nax;
+    _ = weights_tfq6;
+    _ = moe_tfq6;
+    _ = @import("metal/tfq6_arithmetic_test.zig");
     _ = @import("metal/prompt_chunk.zig");
 }

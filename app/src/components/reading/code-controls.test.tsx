@@ -6,7 +6,11 @@ import { find, harness, jsx, load, settle, text } from './reading-test-harness'
 let copied: string[] = [], result: any = { ok: true }
 const clipboard = { api: { writeClipboard: async (value: string) => { copied.push(value); if (result instanceof Error) throw result; return result } } }
 let highlightModule: any
-const { CodeBlock: StaticBlock } = load('src/components/reading/CodeBlock.tsx', { react: React, 'react/jsx-runtime': jsx, '../../lib/ipc': clipboard, '../../lib/highlight': { highlight: (code: string, language?: string) => highlightModule.highlight(code, language) } })
+const artifactPreviewStub = { detectPreviewableArtifact: () => null }
+const modalStub = { ArtifactPreviewModal: () => null }
+const telemetryStub = { useArtifactTelemetry: () => null }
+const iconStub = { Icon: () => null }
+const { CodeBlock: StaticBlock } = load('src/components/reading/CodeBlock.tsx', { react: React, 'react/jsx-runtime': jsx, '../../lib/ipc': clipboard, '../../lib/highlight': { highlight: (code: string, language?: string) => highlightModule.highlight(code, language) }, '../../lib/artifact-preview': artifactPreviewStub, '../../lib/icons': iconStub, './ArtifactPreviewModal': modalStub, './artifact-telemetry': telemetryStub })
 highlightModule = load('src/lib/highlight.tsx', { react: React, 'react/jsx-runtime': jsx, '../components/reading/CodeBlock': { CodeBlock: StaticBlock }, '../components/reading/DiagramBlock': { DiagramBlock: 'diagram-fixture' }, '../components/reading/SafeMath': { SafeMath: 'math-fixture' }, './markdown-link': { MarkdownLink: 'a' } })
 const tree = highlightModule.mdComponents.pre({ children: React.createElement('code', { className: 'language-typescript' }, 'const value = 1\n') })
 const markup = renderToStaticMarkup(tree)
@@ -19,7 +23,7 @@ assert.equal(highlightModule.mdComponents.pre({ children: React.createElement('c
 assert.equal(highlightModule.mdComponents.pre({ children: React.createElement('code', { className: 'language-math' }, 'x^2') }).type, 'math-fixture')
 
 const hooks = harness()
-const { CodeBlock } = load('src/components/reading/CodeBlock.tsx', { react: hooks.hooks, 'react/jsx-runtime': jsx, '../../lib/ipc': clipboard, '../../lib/highlight': { highlight: (code: string) => code } })
+const { CodeBlock } = load('src/components/reading/CodeBlock.tsx', { react: hooks.hooks, 'react/jsx-runtime': jsx, '../../lib/ipc': clipboard, '../../lib/highlight': { highlight: (code: string) => code }, '../../lib/artifact-preview': artifactPreviewStub, '../../lib/icons': iconStub, './ArtifactPreviewModal': modalStub, './artifact-telemetry': telemetryStub })
 let code = 'const value = 1\n'
 const render = () => hooks.render(() => CodeBlock({ code, language: 'typescript' }))
 const button = (label: string) => find(render(), (node) => node.type === 'button' && text(node) === label)

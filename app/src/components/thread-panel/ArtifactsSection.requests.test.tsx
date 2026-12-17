@@ -14,7 +14,9 @@ function mount() {
   }
   const { ArtifactsSection } = load('src/components/thread-panel/ArtifactsSection.tsx', {
     react: hooks.hooks, 'react/jsx-runtime': jsx, clsx: (...names: unknown[]) => names.filter(Boolean).join(' '),
-    '../../lib/icons': { Icon: 'icon' }, '../../lib/ipc': { api }, './primitives': { PanelSection: 'panel-section' },
+    '../../lib/artifact-preview': { detectPreviewableArtifact: () => null, isPreviewableArtifactRecord: () => false, telemetryFromTimeline: () => null },
+    '../../lib/icons': { Icon: 'icon' }, '../../lib/ipc': { api }, '../reading/ArtifactPreviewModal': { ArtifactPreviewModal: 'preview-modal' },
+    './primitives': { PanelSection: 'panel-section' },
   })
   const render = () => { const tree = hooks.render(() => ArtifactsSection({ thread })); hooks.flush(); return tree }
   const select = (id: string) => find(render(), (node) => node.type === 'button' && text(node) === id).props.onClick()

@@ -146,7 +146,7 @@ test "stage ring: a rank without the key is refused by both its neighbours, in a
     }
 }
 
-test "stage ring: a stranger that connects and talks first is refused before any secret byte is sent" {
+test "stage ring: a stranger that connects and talks first is dropped with no secret byte sent" {
     var s: Setup = undefined;
     try s.init(2);
     const stranger = try net.connect("127.0.0.1", s.peers[1].port, net.nowNs() + std.time.ns_per_s);
@@ -155,7 +155,127 @@ test "stage ring: a stranger that connects and talks first is refused before any
     defer net.close(s.listeners[0]); // rank 0's backlog takes rank 1's connect, so rank 1 reaches its accept
     var o = s.opts[1];
     o.timeout_ns = 500 * std.time.ns_per_ms;
-    try t.expectError(error.BadMagic, ring.Ring.join(o, s.listeners[1]));
+    try t.expectError(error.Timeout, ring.Ring.join(o, s.listeners[1]));
+    var leaked: [1]u8 = undefined;
+    try t.expectError(error.Closed, net.recvExact(stranger, &leaked, net.nowNs() + std.time.ns_per_s));
+}
+
+test "stage ring: a stray closed, junk or silent connection before the neighbour does not stop the ring" {
+    const Kind = enum { close, junk, silent };
+    for ([_]Kind{ .close, .junk, .silent }) |kind| {
+        var s: Setup = undefined;
+        try s.init(2);
+        const deadline = net.nowNs() + 2 * std.time.ns_per_s;
+        const stranger = try net.connect("127.0.0.1", s.peers[1].port, deadline);
+        var close_stranger = true;
+        defer if (close_stranger) net.close(stranger);
+        switch (kind) {
+            .close => {
+                net.close(stranger);
+                close_stranger = false;
+            },
+            .junk => try net.sendAll(stranger, "GET / HTTP/1.1\r\nHost: stage-ring\r\n\r\nxxxxxxxx", deadline),
+            .silent => {},
+        }
+        var j: [most]Joined = @splat(.{});
+        try joinAll(&s, 2, &j);
+        for (j[0..2]) |*x| try t.expect(x.err == null);
+        defer closePair(&j);
+        var buf: [16]u8 = undefined;
+        try j[0].r.?.send(.rows, 1, 1, &.{"ok"});
+        const h = try j[1].r.?.recv(.rows, 1, &buf);
+        try t.expectEqualStrings("ok", buf[0..@intCast(h.bytes)]);
+    }
+}
+
+test "stage ring: a peer that sends a wrong proof reads zero proof bytes before the rank closes" {
+    var s: Setup = undefined;
+    try s.init(2);
+    const deadline = net.nowNs() + 2 * std.time.ns_per_s;
+    const NextHelper = struct {
+        listener: net.Fd,
+        deadline: u64,
+        fn run(self: @This()) void {
+            const fd = net.accept(self.listener, self.deadline) catch return;
+            defer net.close(fd);
+            const frame = @import("frame.zig");
+            var h: [frame.size + 40]u8 = undefined;
+            net.recvExact(fd, &h, self.deadline) catch return;
+            var their_n: [32]u8 = undefined;
+            net.recvExact(fd, &their_n, self.deadline) catch return;
+            const my_n: [32]u8 = @splat(0x22);
+            net.sendAll(fd, &my_n, self.deadline) catch return;
+            var buf: [64]u8 = undefined;
+            _ = net.recvExact(fd, &buf, self.deadline) catch {};
+        }
+    };
+    const next_th = try std.Thread.spawn(.{}, NextHelper.run, .{NextHelper{ .listener = s.listeners[0], .deadline = deadline }});
+    defer {
+        net.close(s.listeners[0]);
+        next_th.join();
+    }
+    var o = s.opts[1];
+    o.timeout_ns = 1500 * std.time.ns_per_ms;
+    var joined: Joined = .{};
+    const rank1 = try std.Thread.spawn(.{}, joinOne, .{ o, s.listeners[1], &joined });
+
+    const fake_prev = try net.connect("127.0.0.1", s.peers[1].port, deadline);
+    defer net.close(fake_prev);
+    const frame = @import("frame.zig");
+    var hello_body: [40]u8 = undefined;
+    std.mem.writeInt(u32, hello_body[0..4], 0, .little);
+    std.mem.writeInt(u32, hello_body[4..8], 2, .little);
+    hello_body[8..40].* = fp_a;
+    const head = frame.encode(.{ .kind = .hello, .round = 0, .rows = 0, .bytes = 40 });
+    try net.sendAll(fake_prev, &head, deadline);
+    try net.sendAll(fake_prev, &hello_body, deadline);
+    var their_nonce: [32]u8 = undefined;
+    try net.recvExact(fake_prev, &their_nonce, deadline);
+    const my_nonce: [32]u8 = @splat(0x11);
+    try net.sendAll(fake_prev, &my_nonce, deadline);
+    const bad_proof: [32]u8 = @splat(0xFF);
+    try net.sendAll(fake_prev, &bad_proof, deadline);
+    var leaked: [1]u8 = undefined;
+    try t.expectError(error.Closed, net.recvExact(fake_prev, &leaked, deadline));
+
+    rank1.join();
+    if (joined.r) |*r| r.close();
+    try t.expect(joined.err != null);
+}
+
+test "stage ring: outgoing handshake failure closes the accepted peer" {
+    var s: Setup = undefined;
+    try s.init(2);
+    defer net.close(s.listeners[0]);
+    const deadline = net.nowNs() + 3 * std.time.ns_per_s;
+    const prev = try net.connect("127.0.0.1", s.peers[1].port, deadline);
+    defer net.close(prev);
+    var joined: Joined = .{};
+    {
+        const rank1 = try std.Thread.spawn(.{}, joinOne, .{ s.opts[1], s.listeners[1], &joined });
+        defer rank1.join();
+        const next = try net.accept(s.listeners[0], deadline);
+        defer net.close(next);
+        const frame = @import("frame.zig");
+        var outgoing: [frame.size + 40 + 32]u8 = undefined;
+        try net.recvExact(next, &outgoing, deadline);
+        var hello: [40]u8 = undefined;
+        std.mem.writeInt(u32, hello[0..4], 0, .little);
+        std.mem.writeInt(u32, hello[4..8], 2, .little);
+        hello[8..40].* = fp_a;
+        const head = frame.encode(.{ .kind = .hello, .round = 0, .rows = 0, .bytes = hello.len });
+        try net.sendAll(prev, &head, deadline);
+        try net.sendAll(prev, &hello, deadline);
+        var challenge: [32]u8 = undefined;
+        try net.recvExact(prev, &challenge, deadline);
+        const nonce: [32]u8 = @splat(0x11);
+        try net.sendAll(prev, &nonce, deadline);
+        net.hangUp(next);
+    }
+    if (joined.r) |*r| r.close();
+    try t.expect(isErr(joined.err, error.Closed));
+    var byte: [1]u8 = undefined;
+    try t.expectError(error.Closed, net.recvExact(prev, &byte, deadline));
 }
 
 test "stage ring: a frame out of round or of another kind is refused, and the link is broken after it" {

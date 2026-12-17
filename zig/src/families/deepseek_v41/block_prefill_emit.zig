@@ -17,7 +17,7 @@ const Part = prefill.Part;
 
 /// The most rows a prefill program takes: one router CHUNK, 4,096 under TF_DSV41_PF_4K.
 fn rowsCap(o: block.Options) i64 {
-    return if (o.pf4k) 2 * router_chunk else router_chunk;
+    return if (o.pf4k or o.prefill_rows > router_chunk) 2 * router_chunk else router_chunk;
 }
 
 /// Several slots' prompt segments or CED decoder replays in one run; each segment's CSA2 steps on its own slot.

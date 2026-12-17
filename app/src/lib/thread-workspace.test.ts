@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { effectiveThreadCwd, effectiveThreadWorkspace } from './thread-workspace'
+import { effectiveThreadCwd, effectiveThreadWorkspace, threadOrchestratorHostId, threadUsesLocalWorkspaceTools } from './thread-workspace'
 
 const project = { id: 'project', cwd: '/local/lookalike', workspace: { kind: 'ssh' as const, hostId: 'pgx', path: '/srv/repo' } }
 const inherited = { id: 'thread', projectId: 'project', cwd: '/local/lookalike', workspace: null }
@@ -11,5 +11,13 @@ assert.deepEqual(effectiveThreadWorkspace(override as any, project), override.wo
 assert.equal(effectiveThreadCwd(override as any, project), '/worktree')
 
 assert.equal(effectiveThreadWorkspace({ ...inherited, projectId: 'other' } as any, project), null, 'a mismatched project cannot lend its workspace')
+
+assert.equal(threadUsesLocalWorkspaceTools({ projectId: 'project', orchestratorHostId: null }, project), true, 'SSH and local threads keep workspace tools enabled')
+assert.equal(threadUsesLocalWorkspaceTools({ projectId: 'project', orchestratorHostId: 'orch-1' }, project), false, 'threads owned by a remote orchestrator disable local workspace tools')
+assert.equal(threadOrchestratorHostId({ projectId: 'project', orchestratorHostId: 'orch-1' }, project), 'orch-1')
+
+const pinnedProject = { id: 'p-remote', executionTarget: 'orchestrator' as const, orchestratorId: 'orch-2' }
+assert.equal(threadUsesLocalWorkspaceTools({ projectId: 'p-remote', orchestratorHostId: undefined }, pinnedProject), false, 'threads in an orchestrator-pinned project disable local workspace tools')
+assert.equal(threadUsesLocalWorkspaceTools({ projectId: 'other', orchestratorHostId: undefined }, pinnedProject), true, 'unrelated local threads stay unaffected by another project pin')
 
 console.log('thread workspace UI helpers mirror host project fallback without local SSH lookalikes')

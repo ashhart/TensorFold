@@ -68,20 +68,22 @@ _WAVE_CB = ctypes.CFUNCTYPE(
 _LIB: Optional[ctypes.CDLL] = None
 
 
+def _candidate_lib_paths() -> list[str]:
+    candidates = [
+        os.environ.get("MLX_TF_LIB", ""),
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "zig-out", "lib", "libmlxtf.dylib")),
+    ]
+    return [path for path in candidates if path]
+
+
 def _load_dylib() -> ctypes.CDLL:
     global _LIB
     if _LIB is not None:
         return _LIB
 
-    candidates = [
-        os.environ.get("MLX_TF_LIB", ""),
-        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "zig-out", "lib", "libmlxtf.dylib")),
-        os.path.abspath("zig-out/lib/libmlxtf.dylib"),
-        os.path.abspath("tensorfold/zig-out/lib/libmlxtf.dylib"),
-    ]
     lib = None
-    for path in candidates:
-        if path and os.path.exists(path):
+    for path in _candidate_lib_paths():
+        if os.path.exists(path):
             lib = ctypes.CDLL(path)
             break
     if lib is None:

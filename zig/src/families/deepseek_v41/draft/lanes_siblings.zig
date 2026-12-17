@@ -96,3 +96,23 @@ test "nonChainParents detects branching vs linear chains" {
     try std.testing.expect(!nonChainParents(&.{ -1, 0, 1 }));
     try std.testing.expect(nonChainParents(&.{ -1, 0, 0 }));
 }
+
+pub fn heldTree(st: *const ln.St, gpa: Allocator) anyerror!?@import("lanes").stream.Held {
+    if (st.n == 0) return .{ .count = 0 };
+    const total = st.nodes();
+    const tokens = try gpa.alloc(u32, total);
+    errdefer gpa.free(tokens);
+    @memcpy(tokens[0..st.n], st.held[0..st.n]);
+    if (st.n_sib == 0) return .{ .count = total, .tokens = tokens };
+    const parents = try gpa.alloc(i32, total);
+    for (parents[0..st.n], 0..) |*q, i| q.* = @as(i32, @intCast(i)) - 1;
+    var at: usize = st.n;
+    for (st.sib_tokens[0..st.n_sib], st.sib_len[0..st.n_sib]) |toks, len| {
+        for (0..len) |i| {
+            tokens[at + i] = toks[i];
+            parents[at + i] = if (i == 0) -1 else @intCast(at + i - 1);
+        }
+        at += len;
+    }
+    return .{ .count = total, .tokens = tokens, .parents = parents };
+}

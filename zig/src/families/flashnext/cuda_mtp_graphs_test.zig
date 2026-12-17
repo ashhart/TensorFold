@@ -363,5 +363,79 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             x.keep.layers[0].hist = hist;
             return x;
         }
+
+        test "rank graphs: Piece.run restores pp.rows on eager fallback after a last-piece capture failure" {
+            const FakePass = struct {
+                s: *parts.Scratch,
+                rows: usize = 3,
+                pending: ?usize = null,
+                out_slices: usize = 1,
+                attn_rows: usize = 0,
+                pub fn lane(_: *@This(), _: u64, _: u64, _: anytype, _: u64, _: u64, _: usize, _: usize) !usize {
+                    return 1;
+                }
+                pub fn sumSlices(_: *@This(), _: u64, _: u64, _: bool, _: usize, _: usize) !void {}
+                pub fn writeback(_: *@This(), _: usize, _: usize) !void {}
+                pub fn readout(_: *@This(), _: anytype, _: usize, _: usize) !void {}
+                pub fn attnBlock(self: *@This(), _: anytype, _: usize) !void {
+                    self.attn_rows = self.rows;
+                }
+                pub fn attnBlockCache(_: *@This(), _: anytype, _: usize) !void {}
+                pub fn moeBlock(_: *@This(), _: anytype) !void {}
+                pub fn copy(_: *@This(), _: u64, _: u64, _: usize) !void {}
+            };
+            const FakeTri = struct {
+                pub fn embedDense(_: @This(), _: u64, _: u64, _: u64, _: usize, _: usize, _: usize) !void {}
+                pub fn embed(_: @This(), _: u64, _: u64, _: u64, _: u64, _: u64, _: usize, _: usize, _: usize) !void {}
+                pub fn rmsnorm(_: @This(), _: u64, _: u64, _: u64, _: u64, _: f32, _: usize, _: usize, _: usize, _: usize) !void {}
+                pub fn addStreams(_: @This(), _: u64, _: u64, _: u64, _: usize, _: usize, _: usize) !void {}
+                pub fn hcWriteback(_: @This(), _: u64, _: u64, _: u64, _: u64, _: []const u8, _: u64, _: u64, _: []const u8, _: u64, _: []const u8, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) !void {}
+            };
+            const FakeHead = struct {
+                norm_e: Buf = .{ .ptr = 1 },
+                norm_h: Buf = .{ .ptr = 2 },
+                fc_e: u8 = 0,
+                fc_h: u8 = 0,
+                layer: struct { attn_hc: u8 = 0, mlp_hc: u8 = 0 } = .{},
+                mixer: u8 = 0,
+                pub fn project(_: @This(), _: anytype, _: u64, _: u64, _: u64, _: usize) !void {}
+            };
+            const FakeEng = struct {
+                table: struct { dense: bool = true, w: Buf = .{ .ptr = 1 }, s: Buf = .{ .ptr = 0 }, b: Buf = .{ .ptr = 0 } } = .{},
+                stream: *const cuda.Stream,
+            };
+            var dr: cuda.Driver = undefined;
+            const st: cuda.Stream = .{ .d = &dr, .handle = null };
+            var eng: FakeEng = .{ .stream = &st };
+            var hh: FakeHead = .{};
+            var s = scratch();
+            s.ids = 1;
+            s.ple_keys = 2;
+            s.mixed = 3;
+            s.xsm = 4;
+            s.dummy = 5;
+            s.part = 6;
+            s.branch = 7;
+            s.norm = 8;
+            s.gq = 9;
+            s.ple_gated = 10;
+            s.h = 11;
+            s.pss = 12;
+            s.inj = 13;
+            var pp: FakePass = .{ .s = &s, .rows = 3 };
+            var mtp_d: @import("cuda_mtp.zig").NS(S).Draft = undefined;
+            mtp_d.media = null;
+            mtp_d.len = 10;
+            mtp_d.out = .{ .d = &dr, .ptr = 0x2000, .len = 0, .borrowed = true };
+            mtp_d.dlogits = .{ .d = &dr, .ptr = 0x3000, .len = 0, .borrowed = true };
+            const FakeOps = struct { e: *FakeEng, tri: FakeTri, h: *FakeHead };
+            const one: pieces.Piece(FakeOps, FakePass) = .{ .o = .{ .e = &eng, .tri = .{}, .h = &hh }, .p = &pp, .d = &mtp_d, .input = 0x4000, .m = 3, .last = true, .score = false };
+            try one.run();
+            try t.expectEqual(@as(usize, 3), pp.attn_rows);
+            try t.expectEqual(@as(usize, 1), pp.rows);
+            // Second call simulates Cache.fail running the same Piece eagerly after capture mutated pp.rows to 1.
+            try one.run();
+            try t.expectEqual(@as(usize, 3), pp.attn_rows);
+        }
     };
 }

@@ -176,6 +176,7 @@ test "bank load: counters are present, range checked, and never advanced past th
         .{ .key = "next_epoch", .value = "not-an-epoch" },
         .{ .key = "units", .value = "[{\"uid\":4294967295,\"pid\":7,\"tok\":5,\"nl\":0,\"nbl\":0,\"ns\":0,\"rk\":0,\"cv\":false,\"sm\":true,\"st\":false,\"dg\":false,\"nsemb\":0,\"ep\":1,\"sup\":0,\"rf\":1}]" },
         .{ .key = "units", .value = "[{\"uid\":1,\"pid\":7,\"tok\":5,\"nl\":0,\"nbl\":0,\"ns\":0,\"rk\":0,\"cv\":false,\"sm\":true,\"st\":false,\"dg\":false,\"nsemb\":0,\"ep\":18446744073709551615,\"sup\":0,\"rf\":1}]" },
+        .{ .key = "units", .value = "[{\"uid\":1,\"pid\":4294967295,\"tok\":5,\"nl\":0,\"nbl\":0,\"ns\":0,\"rk\":0,\"cv\":false,\"sm\":true,\"st\":false,\"dg\":false,\"nsemb\":0,\"ep\":1,\"sup\":0,\"rf\":1}]" },
     };
     for (replacements) |replacement| {
         var tmp = t.tmpDir(.{});

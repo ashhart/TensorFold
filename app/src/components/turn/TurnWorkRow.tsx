@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { remarkCitationAutolinks } from '../../lib/markdown-citations'
 import { Icon } from '../../lib/icons'
+import { RenderErrorBoundary } from '../RenderErrorBoundary'
 import { useStore } from '../../lib/store'
 import { mdComponents } from '../../lib/highlight'
 import { groupToolRuns } from '../../lib/activity-grouping'
@@ -75,7 +76,9 @@ function WorkItems({ items, running, status, searchItemId }: { items: TimelineIt
         if (item.kind === 'reasoning') return wrap(<Reasoning text={item.text || ''} active={running && status === 'thinking' && item.id === lastReasoningId} forceExpanded={!collapseReasoningDefault || item.id === searchItemId} />)
         if (item.kind === 'assistant') return (
           <div key={item.id} id={`ti-${item.id}`} className="prose-tf text-[13px] leading-5 text-ink-2">
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkCitationAutolinks]} components={mdComponents}>{item.text || ''}</ReactMarkdown>
+            <RenderErrorBoundary resetKey={item.text || ''} fallbackText={item.text || ''}>
+              <ReactMarkdown remarkPlugins={[remarkGfm, remarkCitationAutolinks]} components={mdComponents}>{item.text || ''}</ReactMarkdown>
+            </RenderErrorBoundary>
           </div>
         )
         if (item.kind === 'notice') return wrap(<WorkNote item={item} />)

@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import socket
+import stat
 import statistics
 import subprocess
 import sys
@@ -176,6 +177,16 @@ def table(rows, two="two boxes"):
     return "\n".join(out)
 
 
+def peer_secret_command(path):
+    """Shell-independent command to atomically create a mode-0600 secret file without clobbering or following links."""
+    return f"sh -c 'umask 077; rm -f -- \"$1\" && set -C && cat > \"$1\"' sh {shlex.quote(str(path))}"
+
+
+def _verify_secret_stat(st, path):
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
+        sys.exit(f"refusing unsafe existing secret file: {path}")
+
+
 class Runner:
     """Starts the tool as one engine or as the ring's two ranks, each run its own processes, page cache dropped."""
 
@@ -217,13 +228,20 @@ class Runner:
     def share_secret(self):
         """One random key file on both hosts (mode 600), sent over ssh's stdin, never on a command line."""
         self.out.mkdir(parents=True, exist_ok=True)
-        if not self.secret.exists():
-            self.secret.write_bytes(os.urandom(48).hex().encode())
-            self.secret.chmod(0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(self.secret, flags, 0o600)
+        except FileExistsError:
+            _verify_secret_stat(os.lstat(self.secret), self.secret)
+        else:
+            with os.fdopen(fd, "wb") as f:
+                f.write(os.urandom(48).hex().encode())
         if self.a.loopback:
             return
-        cmd = f"umask 077 && cat > {shlex.quote(self.a.peer_secret)}"
-        with open(self.secret, "rb") as f:
+        cmd = peer_secret_command(self.a.peer_secret)
+        rfd = os.open(self.secret, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(rfd, "rb") as f:
+            _verify_secret_stat(os.fstat(f.fileno()), self.secret)
             p = subprocess.run(["ssh", "-o", "BatchMode=yes", self.a.peer_ssh, cmd], stdin=f, capture_output=True)
         if p.returncode != 0:
             sys.exit(f"could not write the key on the peer: {p.stderr.decode().strip()}")

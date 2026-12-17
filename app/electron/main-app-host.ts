@@ -19,6 +19,7 @@ import { registerRequestLogView } from './main/host/request-log-ipc'
 import { createAttachmentTextService } from './main/host/attachment-text'
 import { computerHelperPath } from './main/host/computer-use-host'
 import { createAppWindowRuntime } from './main/host/app-window'
+import { createArtifactPreviewStore, registerArtifactPreviewIpc, registerArtifactPreviewProtocol } from './main/host/artifact-preview-protocol'
 import { openExternalSafely } from './main/host/external'
 import { installNativeTextEditing, ensureApplicationEditMenu } from './main/host/native-text-editing'
 import { createDesktopModeRuntime, type DesktopTarget } from './main/host/desktop-mode'
@@ -162,13 +163,16 @@ registerRequestLogView({ defaultPath: () => engineService()?.requestLogPath() })
 const attachmentTextService = createAttachmentTextService({ helperPath: computerHelperPath })
 handle('attachments:textCapability', () => { requireSecurityRole('operator', 'check local text extraction'); return attachmentTextService.getCapability() })
 handle('attachments:extractText', (_event, input) => { requireSecurityRole('operator', 'read text from a selected file'); return attachmentTextService.extract(input) })
+const artifactPreviewStore = createArtifactPreviewStore()
+registerArtifactPreviewIpc({ handle, requireSecurityRole, previewStore: artifactPreviewStore })
 const appWindowRuntime = createAppWindowRuntime({
   BrowserWindow,
   baseDir: __dirname,
   packaged: app.isPackaged,
   openExternalSafely,
   session,
-  onWindowClosed: () => sshManager.cancelPendingPrompts(),
+  installPreviewProtocol: (targetSession) => registerArtifactPreviewProtocol(targetSession, artifactPreviewStore),
+  onWindowClosed: () => { artifactPreviewStore.clear(); sshManager.cancelPendingPrompts() },
   onWindowCreated: (win) => { observeComposerDraftRenderer(win.webContents); desktopModeRuntime.attachWindow(win) },
   shouldShowWindow: () => desktopModeRuntime.shouldShowWindow(),
   installTextEditing: (win) => { ensureApplicationEditMenu(Menu, (options) => new MenuItem(options), store.settings?.uiPreferences?.locale); installNativeTextEditing(win, Menu, () => store.settings?.uiPreferences?.locale) },
