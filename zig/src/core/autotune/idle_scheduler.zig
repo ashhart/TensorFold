@@ -58,6 +58,7 @@ pub const Scheduler = struct {
     generation: u64 = 0,
     in_flight: bool = false,
     reference: ?gate.ExactnessReceipt = null,
+    reference_bucket: u16 = 0,
     reference_ns: u64 = 0,
     first: ?gate.ExactnessReceipt = null,
     warmups: u8 = 0,
@@ -101,11 +102,13 @@ pub const Scheduler = struct {
             .deadline = deadline,
             .last_now = now,
         };
-        const canonical = Config.canonical.withDomain(domain);
         for (registry) |cfg| {
+            var canonical = Config.canonical.withDomain(domain);
+            canonical.concurrency = cfg.concurrency;
             if (gov.skipReason(profile, backend, canonical, cfg) != null) continue;
             var duplicate = false;
-            for (self.registry[0..self.registry_len]) |old| duplicate = duplicate or old.eql(cfg);
+            for (self.registry[0..self.registry_len]) |old|
+                duplicate = duplicate or (try old.id()).sameAssignment(try cfg.id());
             if (!duplicate) {
                 self.registry[self.registry_len] = cfg;
                 self.registry_len += 1;
@@ -117,7 +120,14 @@ pub const Scheduler = struct {
             self.registry_len > store.max_entries - profile.blacklisted.items.len) return error.BadPolicy;
         try profile.blacklisted.ensureUnusedCapacity(a, self.registry_len);
         if (self.requested()) return error.Busy;
-        try profile.winners.ensureUnusedCapacity(a, 1);
+        var missing: [knobs.max_concurrency]bool = @splat(false);
+        for (self.registry[0..self.registry_len]) |cfg| {
+            if (profile.winnerForBucket(domain, cfg.concurrency) == null) missing[cfg.concurrency - 1] = true;
+        }
+        var slots: usize = 0;
+        for (missing) |needed| slots += @intFromBool(needed);
+        if (slots > store.max_entries - profile.winners.items.len) return error.BadPolicy;
+        try profile.winners.ensureUnusedCapacity(a, slots);
         return self;
     }
 
@@ -215,7 +225,13 @@ pub const Scheduler = struct {
             return self.state;
         }
         self.state = .idle;
-        const cfg = if (self.reference == null) Config.canonical.withDomain(self.domain) else self.registry[self.cursor];
+        var canonical = Config.canonical.withDomain(self.domain);
+        canonical.concurrency = self.registry[self.cursor].concurrency;
+        if (self.reference != null and self.reference_bucket != canonical.concurrency) {
+            self.discard();
+            self.reference = null;
+        }
+        const cfg = if (self.reference == null) canonical else self.registry[self.cursor];
         const work: gov.Work = if (self.warmups < self.policy.warmup_steps) .warmup else .measure;
         if (!self.in_flight) {
             if (self.counts.trials == self.budget.max_trials) return self.pause(.exhausted, now);
@@ -288,12 +304,13 @@ pub const Scheduler = struct {
         const ns = gov.median(self.latencies[0..self.measured]);
         if (self.reference == null) {
             self.reference = self.first;
+            self.reference_bucket = cfg.concurrency;
             self.reference_ns = ns;
             self.discard();
             return;
         }
         const gain = gov.gainBps(self.reference_ns, ns);
-        const old_gain = if (self.profile.winnerFor(self.domain)) |w| w.gain_bps else 0;
+        const old_gain = if (self.profile.winnerForBucket(cfg.domain, cfg.concurrency)) |w| w.gain_bps else 0;
         if (gain >= self.policy.min_gain_bps and gain > old_gain) {
             try self.profile.promote(self.allocator, .{
                 .id = try cfg.id(),
