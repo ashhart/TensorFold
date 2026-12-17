@@ -21,6 +21,38 @@ __device__ __forceinline__ float warp_max(float v) {
     return v;
 }
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+__device__ __forceinline__ int warp_reduce_max_sm70(unsigned mask, int v) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const int other = __shfl_xor_sync(mask, v, o);
+        if (other > v) v = other;
+    }
+    return v;
+}
+
+__device__ __forceinline__ unsigned warp_reduce_max_sm70(unsigned mask, unsigned v) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const unsigned other = __shfl_xor_sync(mask, v, o);
+        if (other > v) v = other;
+    }
+    return v;
+}
+
+__device__ __forceinline__ unsigned warp_reduce_min_sm70(unsigned mask, unsigned v) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const unsigned other = __shfl_xor_sync(mask, v, o);
+        if (other < v) v = other;
+    }
+    return v;
+}
+
+#define __reduce_max_sync(mask, v) tf_common::warp_reduce_max_sm70((mask), (v))
+#define __reduce_min_sync(mask, v) tf_common::warp_reduce_min_sm70((mask), (v))
+#endif
+
 // Tree order: each warp's butterfly, then one more butterfly over the `groups` warp sums (zeros past them).
 __device__ __forceinline__ float block_sum_tree(float v, float* scratch, int groups) {
     const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;

@@ -79,6 +79,7 @@ pub fn plan(a: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?a
         problem.* = why;
         return null;
     }
+    if (@import("cuda_open.zig").isFlashNextQwen4Moe(a, io, asked)) return planWith(@import("flashnext").qwen4_moe_native, a, io, asked, problem);
     const at = @import("cuda_alias.zig").which(asked.model_type) orelse
         return unsupported(a, asked, moss_image, problem);
     inline for (registry, 0..) |F, k| if (at == k) return planWith(F, a, io, asked, problem);
