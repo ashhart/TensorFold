@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9926, thanks @lxman)
+
 - qwen4(cuda): save GDN convolution frames in one launch per layer (#7818, thanks @aakaash9)
 
 - dsv41(metal): enable native DSpark speculative decode on EXL3 packs (#10081, thanks @EugeneClaw)
