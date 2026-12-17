@@ -40,6 +40,9 @@ pub fn knownDrafter(config: json.Value) ?[]const u8 {
 
 /// A DFlash2 drafter's folder (config.json has dflash_config) given as the model: the line serve refuses it with.
 pub fn servedAsModel(a: std.mem.Allocator, io: std.Io, model: []const u8, dir: []const u8) !?[]const u8 {
+    if (try @import("core").solospec.config.detect(a, io, dir)) {
+        return try std.fmt.allocPrint(a, "{s} is a SoloSpec adapter drafter, not a model: serve the base model with --drafter {s}", .{ model, model });
+    }
     const bytes = @import("checkpoint_config").optional(a, io, dir) orelse return null;
     const parsed = try json.parse(a, bytes);
     if (parsed != .ok or parsed.ok.get("dflash_config") == null) return null;
