@@ -142,6 +142,7 @@ const linux_fast = [_][]const u8{
     "test-tokenizer-host",
     "test-workspace-draft-host",
     "test-moe-expert-prefetch-host",
+    "test-turn-branch-ledger-host",
 };
 
 const linux_hip = [_][]const u8{
@@ -435,6 +436,7 @@ const macos_fast = [_][]const u8{
     "test-metal-vm-host",
     "test-tokenizer-host",
     "test-moe-expert-prefetch-host",
+    "test-turn-branch-ledger-host",
 };
 
 const macos_lanes = [_][]const u8{
