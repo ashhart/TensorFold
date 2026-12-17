@@ -321,12 +321,26 @@ const fulls = [_]Full{
 pub const Attention = struct {
     mod: module.Module,
     fns: [fulls.len]module.Function,
+    pattn_g1_fn: module.Function = undefined,
+    pattn_g4_fn: module.Function = undefined,
+    pattn_rect_g1_fn: module.Function = undefined,
+
+    const pattn_smem: u32 = 8 * 32 * 16 * 16;
 
     pub fn load(d: *const Driver) !Attention {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try module.Module.load(d, kernels.prefill_attention);
         errdefer mod.unload();
-        var a: Attention = .{ .mod = mod, .fns = undefined };
+        var a: Attention = .{
+            .mod = mod,
+            .fns = undefined,
+            .pattn_g1_fn = try mod.function("_ZN20tf_prefill_attention12pattn_kernelILi128ELi8ELi1ELi8EEEvPK13__nv_bfloat16S3_S3_PS1_iiiiifPKix"),
+            .pattn_g4_fn = try mod.function("_ZN20tf_prefill_attention12pattn_kernelILi128ELi8ELi4ELi8EEEvPK13__nv_bfloat16S3_S3_PS1_iiiiifPKix"),
+            .pattn_rect_g1_fn = try mod.function("_ZN20tf_prefill_attention17pattn_rect_kernelILi128ELi8ELi1ELi4EEEvPK13__nv_bfloat16S3_S3_PS1_iiiiifPKix"),
+        };
+        try a.pattn_g1_fn.allowDynamicShared(pattn_smem);
+        try a.pattn_g4_fn.allowDynamicShared(pattn_smem);
+        try a.pattn_rect_g1_fn.allowDynamicShared(pattn_smem / 2);
         inline for (fulls, &a.fns) |f, *fn_| {
             fn_.* = try mod.function(comptime f.sym());
             try fn_.allowDynamicShared(f.smem());
@@ -352,5 +366,36 @@ pub const Attention = struct {
         args.add(scale);
         const grid: launch_.Dim3 = .{ .x = @intCast(blocks(rows, f.rows())), .y = @intCast(heads) };
         try launch_.launch(a.fns[i], .{ .grid = grid, .block = .{ .x = 32 * f.warps }, .shared = f.smem() }, s, &args);
+    }
+
+    /// Causal D=128 FlashAttention over contiguous keys/values [p0 + w, hk, 128], G=1 (hpc=1) or G=4 (hpc=4).
+    pub fn pattnCausal(a: *const Attention, s: Stream, q: u64, kc: u64, vc: u64, out: u64, p0: usize, w: usize, heads: usize, kv_heads: usize, scale: f32) !void {
+        if (w == 0) return;
+        const g = heads / kv_heads;
+        if (heads % kv_heads != 0 or (g != 1 and g != 4)) return error.UnsupportedShape;
+        const f = if (g == 1) a.pattn_g1_fn else a.pattn_g4_fn;
+        const hpc: usize = if (g == 1) 1 else 4;
+        const row_tile: usize = 16 * (8 / hpc);
+        var args: Args = .{};
+        for ([_]u64{ q, kc, vc, out }) |ptr| args.add(ptr);
+        for ([_]usize{ p0, w, heads, kv_heads, g }) |n| args.add(@as(c_int, @intCast(n)));
+        args.add(scale);
+        args.add(@as(u64, 0));
+        args.add(@as(i64, 0));
+        const grid: launch_.Dim3 = .{ .x = @intCast(blocks(w, row_tile)), .y = @intCast(kv_heads * (g / hpc)) };
+        try launch_.launch(f, .{ .grid = grid, .block = .{ .x = 256 }, .shared = pattn_smem }, s, &args);
+    }
+
+    /// Non-causal rectangular D=128 FlashAttention: w queries attend over p0 + w contiguous keys/values (G=1).
+    pub fn pattnRect(a: *const Attention, s: Stream, q: u64, kc: u64, vc: u64, out: u64, p0: usize, w: usize, heads: usize, scale: f32) !void {
+        if (w == 0) return;
+        var args: Args = .{};
+        for ([_]u64{ q, kc, vc, out }) |ptr| args.add(ptr);
+        for ([_]usize{ p0, w, heads, heads, 1 }) |n| args.add(@as(c_int, @intCast(n)));
+        args.add(scale);
+        args.add(@as(u64, 0));
+        args.add(@as(i64, 0));
+        const grid: launch_.Dim3 = .{ .x = @intCast(blocks(w, 128)), .y = @intCast(heads) };
+        try launch_.launch(a.pattn_rect_g1_fn, .{ .grid = grid, .block = .{ .x = 256 }, .shared = pattn_smem / 2 }, s, &args);
     }
 };
