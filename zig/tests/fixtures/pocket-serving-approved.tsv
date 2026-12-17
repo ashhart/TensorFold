@@ -65,3 +65,4 @@ zig/kernels/cuda/mma4.cuh	17fc08c5b3bd47162d171af125283e72a841617c23727e2f8333dc
 zig/src/families/qwen27/decode_round.zig	9f305b43dd3c14c9b56c82de9263cc5a5f6305f34b6b8e80817d3912c2e50761	0	#7674 charges each pass gpu_seconds without a profile trace
 zig/src/native/qwen27_slots.zig	e2d9ccf17d9f3cb1895169c3c0bb8041d8fd8684649887392175d7a09af3cb93	0	#7674 threads last_gpu_seconds out of the slot read
 zig/src/families/qwen4/metal_gpu.zig	148db2092290de88319fe82f0d2f2ef6d703a9dca4107fd1f148dbb31c278fc5	0	Qwen4 Metal 4 kernel choice reads the storage flag no open sets instead of the queue, so TF_METAL4=1 keeps the pinned Metal 3 kernels; one line, no arithmetic change
+zig/src/platform/environment_valid_cases.zig	979dc2e7eafc0d1eb803db74e8116c8b1418f244f73ebf0333d6a3a11210d850	0	#4969: TF_GLM_ROUTED_NAX_WIDE valid cases appended via environment_glm_wide_valid.zig (default off, serving unchanged)
