@@ -24,7 +24,7 @@ pub fn planItems(pairs: usize, experts: usize) usize {
     return (pairs + narrow_rows - 1) / narrow_rows + experts + 1;
 }
 
-/// A grouped kernel's dynamic shared bytes: two fp32 slices [rows][128] and each of `matrices` sums [rows][256][2].
+/// Grouped kernel dynamic shared bytes: two fp32 slices [rows][128] and `matrices` sums [rows][256][2].
 pub fn sharedBytes(rows: usize, matrices: usize) u32 {
     return @intCast(rows * (2 * 128 * 4 + matrices * 256 * 8));
 }

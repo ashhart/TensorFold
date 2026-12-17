@@ -76,7 +76,7 @@ pub const cuda = blk: {
         .later_pending = true,
     };
     var i: usize = fixed.len;
-    // the grouped experts' dynamic shared bytes (cuda/tfq3_groups.zig sharedBytes); only the wide gate / up opts in
+    // grouped experts' dynamic shared bytes (tfq3_groups.sharedBytes); only wide gate/up opts in
     for (.{ .{ "gu_swiglu_grouped8", 40_960 }, .{ "gu_swiglu_grouped16", 81_920 }, .{ "down_grouped8", 24_576 }, .{ "down_grouped16", 49_152 } }) |entry| {
         const symbol = "tf_tfq3_moe_" ++ entry[0];
         out[i] = .{
