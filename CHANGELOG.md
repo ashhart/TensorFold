@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core,server: add memory pressure governor with dynamic chunk shrink and bounded HTTP 429 admission (#10082)
+
 - **Standalone engine hardening:** `mlx_tf`: use checked overflow-safe byte-length and alignment arithmetic in Ergo weight loading.
 
 - Web UI: validate `get_weather` tool arguments (`city` string) in OpenAI and Anthropic Connect checks. Thanks @garvrao80!
