@@ -126,6 +126,7 @@ pub fn build(b: *std.Build) void {
     const draft_ids = b.createModule(.{ .root_source_file = ids_files.add("draft_ids.zig", "pub const text = @embedFile(\"draft_ids.txt\");\n") });
     const test_step = b.step("test", "Unit tests (macOS includes available Metal device checks)");
     @import("zig/build/metal_vm_host.zig").steps(b, test_step, if (b.user_input_options.contains("optimize")) optimize else .Debug);
+    @import("zig/build/moe_hetero_host.zig").steps(b, test_step, selected_optimize orelse .Debug);
     @import("zig/build/ue8m0_codec_host.zig").steps(b, test_step, if (b.user_input_options.contains("optimize")) optimize else .Debug);
     @import("zig/build/host_tests.zig").sharedReads(b);
     const uocr_prompt = b.createModule(.{
