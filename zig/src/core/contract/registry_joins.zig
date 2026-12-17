@@ -120,6 +120,7 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("hc_activation_records.zig").cuda ++
     @import("qwen4_hcn_rows.zig").cuda ++
     @import("qwen4_records.zig").cuda ++
+    @import("q4wide_records.zig").cuda ++
     @import("qwen4_moe_records.zig").cuda ++ @import("qwen4_paged_attn_pending.zig").records ++
     @import("ricursive_cuda_records.zig").cuda ++
     @import("ricursive_prep_records.zig").cuda ++
