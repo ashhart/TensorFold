@@ -1,6 +1,8 @@
 // drama3 row kernels: the bf16 GEMV, zero-centred RMS norms, backbone frame embeddings and Gated DeltaNet pieces.
 #pragma once
 #include "drama3_common.cuh"
+#include "common/fp_pairs.cuh"
+#include "common/l2_policy.cuh"
 
 // y[n] = sum_k W[n, k] x[k]: W bf16 [N, K] (K % 256 == 0), a warp a row, x staged in K * 2 bytes of dynamic shared.
 extern "C" __global__ void __launch_bounds__(256) d3_gemv(const bf16* __restrict__ W, const bf16* __restrict__ x,
@@ -36,6 +38,85 @@ extern "C" __global__ void __launch_bounds__(256) d3_gemv(const bf16* __restrict
     if (y) y[n] = f2b(acc);
     if (yf) yf[n] = rb(acc);  // logits: rounded to bf16 as the bf16 heads return them
   }
+}
+
+// y[n] = sum_k (S[n, k/128] * e4m3(W[n, k])) * x[k]: W u8 [N, K] (K % 128 == 0), S fp32 [N, K/128], a warp a row.
+extern "C" __global__ void __launch_bounds__(256) d3_gemv_fp8(const uint8_t* __restrict__ W,
+                                                              const float* __restrict__ S,
+                                                              const bf16* __restrict__ x, int K, int N,
+                                                              bf16* __restrict__ y, float* __restrict__ yf) {
+  extern __shared__ uint4 xs[];
+  const int x_vecs = K >> 3;
+  const int w_vecs = K >> 4;
+  const int lane = threadIdx.x & 31;
+  const int n = blockIdx.x * 8 + (threadIdx.x >> 5);
+  const int row_idx = min(n, N - 1);
+  const uint4* row = reinterpret_cast<const uint4*>(W + (size_t)row_idx * K);
+  const float* s_row = S + (size_t)row_idx * (K >> 7);
+  uint4 w[4];
+  int c = lane;
+#pragma unroll
+  for (int u = 0; u < 4; ++u)
+    w[u] = (c + u * 32 < w_vecs) ? ld_stream(row + c + u * 32) : make_uint4(0, 0, 0, 0);
+  tf_common::pdl_wait();
+  for (int i = threadIdx.x; i < x_vecs; i += blockDim.x) xs[i] = reinterpret_cast<const uint4*>(x)[i];
+  __syncthreads();
+  float acc = 0.f;
+  while (true) {
+#pragma unroll
+    for (int u = 0; u < 4; ++u) {
+      const int wc = c + u * 32;
+      if (wc < w_vecs) {
+        const uint4 wv = w[u];
+        const float sc = __ldg(s_row + (wc >> 3));
+        const uint4 bf0 = make_uint4(tf_common::fp8pair(wv.x), tf_common::fp8pair(wv.x >> 16),
+                                     tf_common::fp8pair(wv.y), tf_common::fp8pair(wv.y >> 16));
+        const uint4 bf1 = make_uint4(tf_common::fp8pair(wv.z), tf_common::fp8pair(wv.z >> 16),
+                                     tf_common::fp8pair(wv.w), tf_common::fp8pair(wv.w >> 16));
+        const float d = dot8(bf0, xs[2 * wc]) + dot8(bf1, xs[2 * wc + 1]);
+        acc = fmaf(d, sc, acc);
+      }
+    }
+    c += 4 * 32;
+    if (c >= w_vecs) break;
+#pragma unroll
+    for (int u = 0; u < 4; ++u)
+      w[u] = (c + u * 32 < w_vecs) ? ld_stream(row + c + u * 32) : make_uint4(0, 0, 0, 0);
+  }
+  acc = warp_sum(acc);
+  if (lane == 0 && n < N) {
+    if (y) y[n] = f2b(acc);
+    if (yf) yf[n] = rb(acc);
+  }
+}
+
+__device__ __forceinline__ uint32_t scale_bf16x2(uint32_t pair, float sc) {
+  const __nv_bfloat162 s2 = __floats2bfloat162_rn(lo(pair) * sc, hi(pair) * sc);
+  return *reinterpret_cast<const uint32_t*>(&s2);
+}
+
+// Dequantize [N, K] group-128 FP8 weights into bf16 scratch [N, K] for prefill cuBLAS GEMM (t > 1).
+extern "C" __global__ void d3_dequant_fp8_bf16(const uint8_t* __restrict__ W, const float* __restrict__ S,
+                                               bf16* __restrict__ out, int K, int N) {
+  const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+  const int w_vecs = K >> 4;
+  const size_t total = (size_t)N * w_vecs;
+  if (idx >= total) return;
+  const size_t row = idx / (size_t)w_vecs;
+  const int wc = (int)(idx - row * (size_t)w_vecs);
+  const uint4 wv = reinterpret_cast<const uint4*>(W)[idx];
+  const float sc = __ldg(S + row * (size_t)(K >> 7) + (wc >> 3));
+  uint4* dst = reinterpret_cast<uint4*>(out);
+  dst[2 * idx] = make_uint4(
+      scale_bf16x2(tf_common::fp8pair(wv.x), sc),
+      scale_bf16x2(tf_common::fp8pair(wv.x >> 16), sc),
+      scale_bf16x2(tf_common::fp8pair(wv.y), sc),
+      scale_bf16x2(tf_common::fp8pair(wv.y >> 16), sc));
+  dst[2 * idx + 1] = make_uint4(
+      scale_bf16x2(tf_common::fp8pair(wv.z), sc),
+      scale_bf16x2(tf_common::fp8pair(wv.z >> 16), sc),
+      scale_bf16x2(tf_common::fp8pair(wv.w), sc),
+      scale_bf16x2(tf_common::fp8pair(wv.w >> 16), sc));
 }
 
 // y = bf16(x * rsqrt(mean(x^2) + eps) * g), g = 1 + w when zero_centred else w, fp32 inside; a block a row.

@@ -91,6 +91,7 @@ pub const Engine = struct {
     mix: u64, // [R, 2H]
     mixed: u64, // [R, H]
     act: u64, // [R, 6144]
+    dequant_scratch: u64,
     hlast: u64, // [H] the newest row's final-norm hidden
     cand_logits: u64, // f32 [4097]
     code_logits: u64, // f32 [4096]
@@ -315,6 +316,7 @@ pub const Engine = struct {
         e.mix = if (backbone_only) 0 else try e.alloc(R * 2 * H * 2);
         e.mixed = if (backbone_only) 0 else try e.alloc(R * H * 2);
         e.act = if (backbone_only) 0 else try e.alloc(R * cfg.tower_ffn * 2);
+        e.dequant_scratch = if (e.w.dense_fp8 != .off) try e.alloc(cfg.gdn_proj * H * 2) else 0;
         e.hlast = try e.alloc(H * 2);
         e.cand_logits = try e.alloc(e.w.n_cand * 4);
         e.code_logits = if (backbone_only) 0 else try e.alloc(cfg.codebook_size * 4);
