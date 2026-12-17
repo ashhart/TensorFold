@@ -40,6 +40,8 @@ pub const Widths = struct {
 pub const Options = struct {
     /// how the checkpoint stores its projections (config.json): the emitter's projection bodies follow it
     format: @import("config.zig").Format = .exl3,
+    /// true when backbone routed experts run on CUDA TFQ shards
+    tfq6_moe: bool = false,
     /// TF_DSV41_IMAGES=native: this prefill segment holds image positions, so Engram fuses with a keep vector
     image_keep: bool = false,
     /// TF_DSV41_BIAS_VL: the segment's image rows (MoE call apart, gate.bias_vl); 0: none; < 0: the buffer plan's

@@ -564,6 +564,16 @@ pub fn main(gpa: std.mem.Allocator, io: std.Io, sigs_path: []const u8, out_path:
     const cfg: Config = .{};
     // a prefill segment's x3gm instances (per-layer K2 sets): CUDA launches, no Triton variant depends on them
     for (0..cfg.layers) |L| try w.gm.put(a, @intCast(L), .{ (1 << 4) | (1 << 6) | (1 << 8), (1 << 4) | (1 << 10) });
+    // world=1: mirror wo_a.0..3 widths to wo_a.4..7 (all o_groups live on rank 0)
+    for (0..cfg.allLayers()) |L| {
+        for (4..cfg.o_groups) |g| {
+            const dst = try std.fmt.allocPrint(a, "L{d}.attn.wo_a.{d}", .{ L, g });
+            if (w.dense.get(dst) == null) {
+                const src = try std.fmt.allocPrint(a, "L{d}.attn.wo_a.{d}", .{ L, g - 4 });
+                if (w.dense.get(src)) |k2| try w.dense.put(a, dst, k2);
+            }
+        }
+    }
     // DSpark's ingest main_proj (a DSpark block's width; its EXL3 linear is CUDA, as slot_drafts_test.zig sets it)
     try w.dense.put(a, "dspark.main_proj", try w.k2("L40.attn.wkv"));
     const sv = try Served.fromEnv();

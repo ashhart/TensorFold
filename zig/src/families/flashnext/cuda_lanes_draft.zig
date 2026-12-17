@@ -55,14 +55,30 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return cap -| (fed +| 1);
         }
 
+        fn keepSlice(self: anytype, seqs: anytype, ds: []const *mtp.Draft, counts: []const usize) !void {
+            if (comptime @hasField(@TypeOf(self.*), "ranks")) {
+                if (self.ranks) |rk| {
+                    if (comptime @hasDecl(@TypeOf(rk.*), "keepMany")) {
+                        return rk.keepMany(@TypeOf(self.tri()), self.tri(), seqs, ds, counts);
+                    }
+                    return @import("cuda_rank_verify.zig").NS(S).keepMany(rk, @TypeOf(self.tri()), self.tri(), seqs, ds, counts);
+                }
+            }
+            for (seqs, ds, counts) |q, d, keep| try self.ops().rollback(q, d, keep);
+        }
+
         /// The per-stream fallback, shared by the serving callback and host operation fixtures.
         pub fn single(self: anytype, r: be.DraftRequest, rl: Rule) !void {
             if (r.lanes != null) return error.TreesNotBuilt;
             const l = try self.lane(r.stream);
             const d = if (l.draft) |*x| x else return error.NoDraftHead;
+            const SeqPtr = *@TypeOf(l.seq);
+            const sq = [_]SeqPtr{&l.seq};
             // the window's kept rows: rollback is idempotent, so a later keep finds it done
-            if (r.rows) |path| try self.ops().rollback(&l.seq, d, path.len) else {
-                if (d.open) try self.ops().rollback(&l.seq, d, d.rows);
+            if (r.rows) |path| {
+                if (d.open or path.len != d.rows or path.len == 0) try keepSlice(self, sq[0..], &.{d}, &.{path.len});
+            } else if (d.open) {
+                try keepSlice(self, sq[0..], &.{d}, &.{d.rows});
             }
             if (r.position != l.seq.fed + 1) return error.PositionMismatch;
             // the window's rows past the cache's room cannot run: fewer drafts there
@@ -81,6 +97,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !void {
             if (!batchable(requests.len) or done.len < requests.len) return; // each drafts alone
             const rl = rule(self, requests.len);
+            const LanePtr = @TypeOf(self.lane(requests[0].stream) catch unreachable);
+            const SeqPtr = *@FieldType(@typeInfo(LanePtr).pointer.child, "seq");
             var ds: [mtp_ops.max_lanes]*mtp.Draft = undefined;
             var nexts: [mtp_ops.max_lanes][]const u32 = undefined;
             var firsts: [mtp_ops.max_lanes][1]u32 = undefined;
@@ -91,7 +109,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var stops: [mtp_ops.max_lanes]f64 = undefined;
             var outs: [mtp_ops.max_lanes]*mtp.Chain = undefined;
             var which: [mtp_ops.max_lanes]usize = undefined;
+            var lanes_sel: [mtp_ops.max_lanes]LanePtr = undefined;
+            var rb_seqs: [mtp_ops.max_lanes]SeqPtr = undefined;
+            var rb_ds: [mtp_ops.max_lanes]*mtp.Draft = undefined;
+            var rb_counts: [mtp_ops.max_lanes]usize = undefined;
             var n: usize = 0;
+            var rb_n: usize = 0;
             for (requests, 0..) |r, ri| {
                 if (r.lanes != null) continue;
                 if (mtp.isSampled(r.stream.sampling) and !sampledHeads()) continue;
@@ -101,32 +124,45 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (r.rows) |path| {
                     for (path, 0..) |row, i| if (row != i) return error.TreesNotBuilt;
                     if (r.follow.len < path.len) return error.PositionMismatch;
+                    rb_seqs[rb_n] = &l.seq;
+                    rb_ds[rb_n] = d;
+                    rb_counts[rb_n] = path.len;
+                    rb_n += 1;
+                } else if (d.open) {
+                    rb_seqs[rb_n] = &l.seq;
+                    rb_ds[rb_n] = d;
+                    rb_counts[rb_n] = d.rows;
+                    rb_n += 1;
                 }
-                if (r.rows) |path| try self.ops().rollback(&l.seq, d, path.len) else {
-                    if (d.open) try self.ops().rollback(&l.seq, d, d.rows);
-                }
-                if (r.position != l.seq.fed + 1) return error.PositionMismatch;
-                const room = roomAfter(l.seq.cap, l.seq.fed);
-                counts[n] = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rl.greedy)), room);
-                if (r.rows) |path| {
-                    nexts[n] = r.follow[0..path.len];
-                    rows[n] = d.streams.ptr;
-                } else {
-                    firsts[n] = .{self.value(r.first orelse return error.NoFirstToken)};
-                    nexts[n] = &firsts[n];
-                    rows[n] = d.prompt_last;
-                }
+                lanes_sel[n] = l;
                 ds[n] = d;
-                positions[n] = r.position;
-                sms[n] = r.stream.sampling;
-                stops[n] = stopFor(self, rl, r.stream.sampling);
-                outs[n] = &l.chain;
                 which[n] = ri;
                 n += 1;
             }
             if (n < 2) {
-                // one stream: it drafts alone below (its rollback is idempotent)
+                // one stream: it drafts alone below (no state moved here)
                 return;
+            }
+            if (rb_n > 0) try keepSlice(self, rb_seqs[0..rb_n], rb_ds[0..rb_n], rb_counts[0..rb_n]);
+            for (0..n) |i| {
+                const r = requests[which[i]];
+                const l = lanes_sel[i];
+                const d = ds[i];
+                if (r.position != l.seq.fed + 1) return error.PositionMismatch;
+                const room = roomAfter(l.seq.cap, l.seq.fed);
+                counts[i] = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rl.greedy)), room);
+                if (r.rows) |path| {
+                    nexts[i] = r.follow[0..path.len];
+                    rows[i] = d.streams.ptr;
+                } else {
+                    firsts[i] = .{self.value(r.first orelse return error.NoFirstToken)};
+                    nexts[i] = &firsts[i];
+                    rows[i] = d.prompt_last;
+                }
+                positions[i] = r.position;
+                sms[i] = r.stream.sampling;
+                stops[i] = stopFor(self, rl, r.stream.sampling);
+                outs[i] = &l.chain;
             }
             try self.ops().draftMany(ds[0..n], nexts[0..n], rows[0..n], counts[0..n], positions[0..n], sms[0..n], stops[0..n], outs[0..n]);
             for (which[0..n]) |ri| done[ri] = true;

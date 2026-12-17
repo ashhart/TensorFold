@@ -65,7 +65,7 @@ pub const snap_lookahead: u32 = 0;
 pub const snap_grid: u32 = E.grid_rows;
 pub const raw_tail_switch = "TF_QWEN35_CUDA_TAIL";
 /// Nanoseconds a reply's background warm pass waits for the next request before its first chunk.
-pub const warm_quiet: u64 = 150 * std.time.ns_per_ms;
+pub const warm_quiet: u64 = 15 * std.time.ns_per_ms;
 /// Keep a warm pass's end only where a resume can use it.
 pub const warm_usable = true;
 /// --learn-conversations: the kept states' disk image, the probe their identity hashes, the facts they depend on.
