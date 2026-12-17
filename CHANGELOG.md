@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(csa2_prune): add Higham-certified 0-ULP sub-page pruning core for long-context sparse indexing (#9993)
+
 - deepseek_v41(cuda): add opt-in TFQ MoE cp.async, down_a8_64, and expert top-p dispatch (#10004)
 
 - metal(core): add WSP readout shader, source-registry wiring, and host contract (Refs #7698) (#9982)
