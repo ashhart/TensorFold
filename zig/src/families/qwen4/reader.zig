@@ -33,7 +33,15 @@ pub const Reader = struct {
     pub fn openMaps(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, lazy: bool, p: *cfg.Problem) !Reader {
         const release = @import("exlr8_release.zig");
         if (lazy and (release.is(io, dir) or c.quant.mode == .exl3)) return p.reject("TF_QWEN4_LAZY_MAPS=1: EXLR8 release folders and EXL3 checkpoints are mapped whole");
-        var ck = if (release.is(io, dir)) try release.open(a, io, dir, c, p) else if (lazy) try checkpoint.Checkpoint.openModelLazy(a, io, dir) else try checkpoint.Checkpoint.openModel(a, io, dir);
+        var ck = if (release.is(io, dir)) try release.open(a, io, dir, c, p) else blk: {
+            const result = if (lazy) checkpoint.Checkpoint.openModelLazy(a, io, dir) else checkpoint.Checkpoint.openModel(a, io, dir);
+            break :blk result catch |err| {
+                if (err == error.BadSafetensors and c.quant.mode == .fp8_block and c.mtp_layers > 0) {
+                    diagnoseShortMtp(a, io, dir, p) catch |cause| return if (cause == error.UnsupportedQwen4) cause else err;
+                }
+                return err;
+            };
+        };
         var transferred = false;
         errdefer if (!transferred) ck.close();
         var ngram_k: u8 = 8;
@@ -61,6 +69,14 @@ pub const Reader = struct {
         try out.constants(c, p);
         if (lazy) out.checkpoint.unmapLazy(0); // the constants were checked by value: an open reader has nothing mapped
         return out;
+    }
+    /// The drafter can attach long after open. Check the original descriptors before touching any MTP mapping.
+    pub fn checkMtpExtents(r: *const Reader, p: *cfg.Problem) !void {
+        for (r.checkpoint.files.items) |file| {
+            if (file.snapshot != null) continue;
+            const size = try file.file.length(r.checkpoint.io);
+            try checkMtpRanges(file.names, size -| file.data, p);
+        }
     }
     pub fn close(r: *Reader) void {
         @import("cuda_fitq_reader.zig").close(r);
@@ -144,6 +160,34 @@ pub const Reader = struct {
         };
     }
 };
+
+fn checkMtpRanges(names: st.Header, data_len: u64, p: *cfg.Problem) !void {
+    for (names.keys(), names.values()) |name, entry| {
+        if (entry.end > data_len and std.mem.startsWith(u8, name, "mtp.")) return p.reject(name);
+    }
+}
+
+/// Both checkpoint opens discard the offending name. Reparse only on failure, without mapping any payload.
+fn diagnoseShortMtp(a: std.mem.Allocator, io: std.Io, dir: []const u8, p: *cfg.Problem) !void {
+    const paths = try checkpoint.shardFiles(a, io, dir);
+    defer checkpoint.freeShardFiles(a, paths);
+    for (paths) |path| {
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        defer file.close(io);
+        const size = try file.length(io);
+        var prefix: [8]u8 = undefined;
+        if (try file.readPositionalAll(io, &prefix, 0) != prefix.len) return error.BadSafetensors;
+        const len = try st.headerSize(std.mem.readInt(u64, &prefix, .little), size);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        const text = try arena.allocator().alloc(u8, len);
+        if (try file.readPositionalAll(io, text, 8) != len) return error.BadSafetensors;
+        // Defer the EOF check to checkMtpRanges so the diagnostic can retain the failing tensor name.
+        const names = try st.parseHeaderPrefix(arena.allocator(), text, std.math.maxInt(usize), "mtp.");
+        try checkMtpRanges(names, size - 8 - len, p);
+    }
+}
+
 pub fn normPolicy(ns: weights.Namespace, c: *const cfg.Config, p: *cfg.Problem) !void {
     // The supplied HF model defines gamma. A converted MLX namespace does not establish its exporter's norm rule.
     if (ns == .mlx and !c.norm_explicit) return p.reject("norm_weight_mode");
