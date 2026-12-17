@@ -24,12 +24,12 @@ fn fail(name: []const u8, comptime fmt: []const u8, args: anytype) error{Logprob
     return error.LogprobsMismatch;
 }
 
-fn wide(w: u16) f64 {
-    return @as(f32, @bitCast(@as(u32, w) << 16));
+fn wide(w: f32) f64 {
+    return w;
 }
 
 /// The row written out again with a full sort (logit descending, id ascending) instead of the library's insertion.
-fn indep(gpa: std.mem.Allocator, raw: []const u16, pick: u32, k: u8) !Row {
+fn indep(gpa: std.mem.Allocator, raw: []const f32, pick: u32, k: u8) !Row {
     var top: f64 = -std.math.inf(f64);
     for (raw) |w| top = @max(top, wide(w));
     var sum: f64 = 0;
@@ -39,7 +39,7 @@ fn indep(gpa: std.mem.Allocator, raw: []const u16, pick: u32, k: u8) !Row {
     defer gpa.free(ids);
     for (ids, 0..) |*x, i| x.* = @intCast(i);
     std.mem.sort(u32, ids, raw, struct {
-        fn less(rw: []const u16, a: u32, b: u32) bool {
+        fn less(rw: []const f32, a: u32, b: u32) bool {
             const x = wide(rw[a]);
             const y = wide(rw[b]);
             return x > y or (x == y and a < b);
@@ -67,13 +67,13 @@ const Direct = struct {
     tops: []u32, // the forward's own argmax of each row
 };
 
-/// The forward driven directly over `prompt` then `tokens` (fed one a step), each row read back raw.
+/// The forward driven directly over `prompt` then `tokens` (fed one a step), each capped row read back.
 fn direct(rg: *const Rig, prompt: []const u32, tokens: []const u32, k: u8) !Direct {
     const o = rg.o;
     const gpa = rg.gpa;
     const slot = (try o.pool.acquire()) orelse return error.NoFreeSlot;
     defer o.pool.release(slot);
-    const raw = try gpa.alloc(u16, rg.unpadded);
+    const raw = try gpa.alloc(f32, rg.unpadded);
     defer gpa.free(raw);
     const rows = try gpa.alloc(Row, tokens.len);
     errdefer gpa.free(rows);
@@ -91,7 +91,7 @@ fn direct(rg: *const Rig, prompt: []const u32, tokens: []const u32, k: u8) !Dire
         var id: i32 = 0;
         try o.stream.synchronize();
         try o.stream.copy(&id, o.x.top_id, 4);
-        try o.stream.copy(raw.ptr, o.x.logits, 2 * raw.len);
+        try o.stream.copy(raw.ptr, o.x.capped, 4 * raw.len);
         try o.stream.synchronize();
         tops[i] = @intCast(id);
         rows[i] = try indep(gpa, raw, t, k);
@@ -209,7 +209,7 @@ fn decisions(rg: *const Rig, ids: []const u32, name: []const u8, between: ?*lane
     const bk = rg.b.backend();
     const lse = try bk.vtable.score.?(bk.ptr, ids, &labels, &got, true);
     // direct: the prompt in 64-row windows, then the last row
-    const raw = try gpa.alloc(u16, rg.unpadded);
+    const raw = try gpa.alloc(f32, rg.unpadded);
     defer gpa.free(raw);
     const slot = (try o.pool.acquire()) orelse return error.NoFreeSlot;
     defer o.pool.release(slot);
@@ -221,7 +221,7 @@ fn decisions(rg: *const Rig, ids: []const u32, name: []const u8, between: ?*lane
         at = end;
     }
     try o.stream.synchronize();
-    try o.stream.copy(raw.ptr, o.x.logits, 2 * raw.len);
+    try o.stream.copy(raw.ptr, o.x.capped, 4 * raw.len);
     try o.stream.synchronize();
     var top: f64 = -std.math.inf(f64);
     for (raw) |w| top = @max(top, wide(w));
@@ -382,7 +382,7 @@ fn constrainedDirect(rg: *const Rig, prompt: []const u32, n: usize, phase: u32, 
     const o = rg.o;
     const slot = (try o.pool.acquire()) orelse return error.NoFreeSlot;
     defer o.pool.release(slot);
-    const raw = try rg.gpa.alloc(u16, rg.unpadded);
+    const raw = try rg.gpa.alloc(f32, rg.unpadded);
     defer rg.gpa.free(raw);
     var at: usize = 0;
     while (at < prompt.len) {
@@ -394,7 +394,7 @@ fn constrainedDirect(rg: *const Rig, prompt: []const u32, n: usize, phase: u32, 
     for (0..n) |i| {
         if (i > 0) try open.F.run(&o.kern, o.stream, o.loaded, &o.view.state, &o.x, o.experts(), &.{.{ .slot = slot, .p0 = @intCast(prompt.len + i - 1), .tokens = out[i - 1 .. i] }}, .{ .heads = 1 });
         try o.stream.synchronize();
-        try o.stream.copy(raw.ptr, o.x.logits, 2 * raw.len);
+        try o.stream.copy(raw.ptr, o.x.capped, 4 * raw.len);
         try o.stream.synchronize();
         var best: usize = 0;
         var found = false;
