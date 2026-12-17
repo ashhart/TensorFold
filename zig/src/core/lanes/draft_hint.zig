@@ -10,6 +10,8 @@ pub const Params = struct {
     miss_limit: u32 = 3,
     /// Upper bound on draft tokens proposed per round.
     max_draft: usize = 16,
+    /// Consecutive proposal attempts without extra tokens before returning to normal scheduling.
+    idle_limit: u32 = 8,
 };
 
 /// A grammar walked strictly as a draft hint: never masks target draws, never fails a stream on divergence.
@@ -21,6 +23,8 @@ pub const Hint = struct {
     active: bool = true,
     bypassed: bool = false,
     diverged: bool = false,
+    completed: bool = false,
+    idle_rounds: u32 = 0,
     consecutive_misses: u32 = 0,
     proposed_rounds: u64 = 0,
     proposed_tokens: u64 = 0,
@@ -35,17 +39,35 @@ pub const Hint = struct {
         h.rules.vtable.free(h.rules.ptr);
     }
 
+    pub fn usable(h: *const Hint) bool {
+        return !h.bypassed and !h.diverged and !h.completed;
+    }
+
+    fn offered(h: *Hint, any: bool) void {
+        if (any) {
+            h.idle_rounds = 0;
+        } else if (h.usable()) {
+            h.idle_rounds += 1;
+            if (h.idle_rounds >= @max(1, h.params.idle_limit)) {
+                h.bypassed = true;
+                h.active = false;
+            }
+        }
+    }
+
     /// Advance the hint past one committed target token; divergence detaches quietly without altering the reply.
     pub fn follow(h: *Hint, token: u32) void {
-        if (h.bypassed or h.diverged) return;
+        if (!h.usable()) return;
         if (!h.active) {
             if (h.after) |trigger| if (token == trigger) {
                 h.active = true;
+                h.idle_rounds = 0;
             };
             return;
         }
         if (h.rules.vtable.terminated(h.rules.ptr)) {
             h.active = false;
+            h.completed = true;
             return;
         }
         const ok = h.rules.vtable.accept(h.rules.ptr, token) catch {
@@ -58,7 +80,10 @@ pub const Hint = struct {
             h.diverged = true;
             return;
         }
-        if (h.rules.vtable.terminated(h.rules.ptr)) h.active = false;
+        if (h.rules.vtable.terminated(h.rules.ptr)) {
+            h.active = false;
+            h.completed = true;
+        }
     }
 
     /// Walk speculative `chain` tokens and propose up to `room` forced continuation tokens, rolling back cleanly.
@@ -67,7 +92,7 @@ pub const Hint = struct {
             h.bypassed_rounds += 1;
             return &.{};
         }
-        if (h.diverged or room == 0 or h.params.max_draft == 0) return &.{};
+        if (!h.usable() or room == 0 or h.params.max_draft == 0) return &.{};
         if (!h.active and (h.after == null or chain.len == 0)) return &.{};
 
         var active = h.active;
@@ -116,12 +141,15 @@ pub const Hint = struct {
 /// Append non-binding hint drafts onto `p` when no binding grammar is active; never populates `p.masks`.
 pub fn attach(e: anytype, p: anytype) !void {
     const h = p.stream.draft_hint orelse return;
-    if (p.stream.grammar != null or !p.stream.drafts or p.kind == .forced or p.parents != null) return;
+    if (p.stream.grammar != null or !p.stream.drafts) return;
     if (h.bypassed) {
         h.bypassed_rounds += 1;
         return;
     }
-    if (h.diverged) return;
+    if (!h.usable()) return;
+    var offered = false;
+    defer h.offered(offered);
+    if (p.kind == .forced or p.parents != null) return;
     if (!h.active and (h.after == null or p.count() == 0)) return;
 
     const max_rows = @min(e.cfg.family_width, e.cfg.batch_rows);
@@ -148,4 +176,5 @@ pub fn attach(e: anytype, p: anytype) !void {
     p.lanes = null;
     p.hint_from = @intCast(1 + chain.len);
     if (p.kind == .none) p.kind = .grammar;
+    offered = true;
 }
