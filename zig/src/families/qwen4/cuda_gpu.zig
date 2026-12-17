@@ -556,12 +556,10 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             }
             buffers[0] = x.buffer;
             views[0] = try view(Attention.View, &x);
-            buffers[2] = w.qn.buffer;
-            buffers[3] = w.kn.buffer;
-            buffers[4] = w.iqn.buffer;
-            buffers[5] = w.ikn.buffer;
-            buffers[6] = g.rope.?;
-            for (2..7) |i| views[i] = raw(Attention.View, &buffers[i]);
+            for ([_]C.DeviceBuffer{ w.qn.buffer, w.kn.buffer, w.iqn.buffer, w.ikn.buffer, g.rope.? }, 2..) |buf, i| {
+                buffers[i] = buf;
+                views[i] = raw(Attention.View, &buffers[i]);
+            }
             const kv = [_]@import("state.zig").State(B).View{ try state.kv(l.key), try state.kv(l.value), try state.kv(l.index), try state.kv(l.pooled) };
             for (kv, [_]usize{ 8, 9, 11, 12 }) |span, i| {
                 buffers[i] = span.buffer;
@@ -576,9 +574,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
-                const ao = try attn_out.subRows(from, chunk);
-                const xs = try x.subRows(from, chunk);
-                const ys = try y.subRows(from, chunk);
+                const ao, const xs, const ys = .{ try attn_out.subRows(from, chunk), try x.subRows(from, chunk), try y.subRows(from, chunk) };
                 try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(chunk), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ try view(Pointwise.View, &ao), try view(Pointwise.View, &xs), raw(Pointwise.View, &w.qn.buffer), try view(Pointwise.View, &ys) });
             }
         }
@@ -594,12 +590,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             const buffers = [_]C.DeviceBuffer{ projections.buffer, h.buffer, w.key_norm.buffer, w.query_norm.buffer, w.conv_norm.buffer, gated.buffer, normed.buffer, sums.buffer, w.conv, tail.buffer, cin.buffer, kept.buffer };
             var views: [12]Ple.View = undefined;
             for (&views, &buffers) |*v, *b| v.* = raw(Ple.View, b);
-            views[0] = try view(Ple.View, &projections);
-            views[1] = try view(Ple.View, &h);
-            views[5] = try view(Ple.View, &gated);
-            views[6] = try view(Ple.View, &normed);
-            views[7] = try view(Ple.View, &sums);
-            views[10] = try view(Ple.View, &cin);
+            for ([_]struct { usize, *const Tensor }{ .{ 0, &projections }, .{ 1, &h }, .{ 5, &gated }, .{ 6, &normed }, .{ 7, &sums }, .{ 10, &cin } }) |it| views[it[0]] = try view(Ple.View, it[1]);
             views[9] = .{ .buffer = &buffers[9], .offset = tail.offset, .len = tail.len };
             views[11] = .{ .buffer = &buffers[11], .offset = kept.offset, .len = kept.len };
             try g.lexical.?.encodeLastOnly(g.backend, h.rows, views, if (last_only) 0 else state.layout.state_bytes, last_only);

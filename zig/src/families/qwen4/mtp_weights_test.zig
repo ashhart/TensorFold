@@ -257,11 +257,49 @@ const Reader = @import("reader.zig").Reader;
 const ProbeGpu = struct {
     pub const Storage = fake.B;
     pub const kind = @import("native_admission.zig").Backend.cuda;
+    pub const projection_rows = @import("core").weight_only.max_rows;
     pub const MtpLayer = struct {
         pub fn deinit(_: *@This()) void {}
     };
     pub fn loadMtpLayer(_: *@This(), _: std.mem.Allocator, _: *Reader, _: *cfg.Problem) !MtpLayer {
         return error.UnexpectedMtpUpload;
+    }
+    pub fn begin(_: *@This()) !void {
+        unreachable;
+    }
+    pub fn discard(_: *@This()) void {}
+    pub fn submit(_: *@This()) !void {
+        unreachable;
+    }
+    pub fn project(_: *@This(), _: anytype, _: anytype, _: anytype) !void {
+        unreachable;
+    }
+    pub fn hcNorm(_: *@This(), _: anytype, _: anytype, _: anytype, _: anytype, _: f32) !void {
+        unreachable;
+    }
+    pub fn hcActivation(_: *@This(), _: anytype, _: anytype, _: usize, _: anytype) !void {
+        unreachable;
+    }
+    pub fn hcMix(_: *@This(), _: anytype, _: anytype, _: anytype, _: anytype) !void {
+        unreachable;
+    }
+    pub fn writeback(_: *@This(), _: anytype, _: anytype, _: anytype, _: anytype) !void {
+        unreachable;
+    }
+    pub fn swiglu(_: *@This(), _: anytype, _: anytype, _: anytype) !void {
+        unreachable;
+    }
+    pub fn indexed(_: *@This(), _: anytype, _: anytype, _: anytype, _: usize, _: anytype, _: anytype) !void {
+        unreachable;
+    }
+    pub fn delta(_: *@This(), _: anytype, _: anytype, _: usize, _: anytype, _: anytype, _: anytype) !void {
+        unreachable;
+    }
+    pub fn ple(_: *@This(), _: anytype, _: anytype, _: anytype, _: usize, _: anytype, _: anytype, _: anytype, _: anytype, _: usize) !void {
+        unreachable;
+    }
+    pub fn mtpForward(_: *@This(), _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !void {
+        unreachable;
     }
 };
 
@@ -316,7 +354,7 @@ test "Qwen4 MTP weights: a shard one byte short names the last scale before eage
         try t.expectError(error.UnsupportedQwen4, M.load(a, &e, &adapter, 1, e.o.window, budget, &p));
         try t.expectEqualStrings(last, p.name());
         try t.expectEqual(0, b.allocs);
-        try t.expect(!adapter.mtp_attached);
+        try t.expect(adapter.mtp == null);
 
         // A fresh open sees the same short payload before the drafter has a reader.
         p = .{};

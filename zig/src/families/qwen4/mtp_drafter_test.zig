@@ -575,7 +575,6 @@ test "Qwen4 MTP drafter: after a request fails in a head pass, the next ones on 
     try t.expect(x.replies[0] == null);
     for (prompts[1..], x.replies[1..3]) |prompt, r| try expectPlain(&pack, prompt, r);
 }
-
 test "Qwen4 projection: rows past the kernel's 128 go in row slices; a shape no kernel takes is refused by name" {
     var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
     defer pack.close();
