@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic 3-state multi-model warm pool and sleep/wake VRAM residency planner.
+
 - Server: harden suffix-gate lead release with idempotent leases and pace prompt-only wait cancellation retries.
 
 - server,lanes: wire non-binding tool-grammar draft hints with bounded fallback (#10100, refs #3237)
