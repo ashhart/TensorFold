@@ -526,7 +526,9 @@ pub fn metalEngineModules(b: *std.Build, target: std.Build.ResolvedTarget, optim
     engine.addImport("inkling2_tree_plan", inkling2_tree_plan);
     engine.addImport("inkling2_small_ops_plan", inkling2_small_ops_plan);
     engine.addImport("engram_hash_core", b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/engram_hash.zig"), .target = target, .optimize = optimize }));
-    engine.addImport("config_number", b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/config_number.zig") }));
+    const dsv41_config = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/config.zig"), .target = target, .optimize = optimize });
+    engine.addImport("config_number", dsv41_config);
+    engine.addImport("dsv41", b.createModule(.{ .root_source_file = b.addWriteFiles().add("dsv41_contract.zig", "pub const config = @import(\"config\");\n"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "config", .module = dsv41_config }} }));
     engine.addImport("exl3_quant", @import("exl3_quant.zig").engineModule(b, target, optimize, metal, sources, engine));
     @import("lfm3_metal.zig").addImports(b, engine); // the shared LFM3 admission's two imported names
     return .{ .metal = metal, .lanes = lanes, .fabric = fabric, .sources = sources, .engine = engine, .living = living, .qwen27 = qwen27_build.engineModules(b, target, metal, sources, engine) };
