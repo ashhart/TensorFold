@@ -313,6 +313,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.DSparkAlreadyAttached => "ERNIE 5.5's bundled DSpark draft is attached once",
         error.DraftShape => "the bundled DSpark draft needs a block of at most 7 rows and the target's MoE",
         error.NonFiniteLogits => "the model's logits were not finite for this request",
+        error.NonFiniteConfidence => "the DSpark draft's confidence head met a non-finite value for this request",
         error.Ernie55World => "--tp: ERNIE 5.5 on CUDA serves at 1 or 2 tensor-parallel ranks (--tp 2: rank 0 serves, rank 1 follows)",
         error.BadRank => "--rank: ERNIE 5.5 at --tp 2 takes rank 0 or 1",
         error.BadCheckpointDigest => "TENSORFOLD_CHECKPOINT_SHA256 must be a 64-character hex SHA-256 digest",
