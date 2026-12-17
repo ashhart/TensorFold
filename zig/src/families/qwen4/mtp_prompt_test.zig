@@ -159,7 +159,7 @@ const Pack = struct {
     }
 };
 
-const Case = struct { streams: usize = 1, len: usize, absorb_rows: usize, depth: u32 = 4, cancel: bool = false };
+const Case = struct { streams: usize = 1, len: usize, absorb_rows: usize, depth: u32 = 4, cancel: bool = false, early: bool = false };
 /// What one run leaves: each stream's head cache and target feature ring after its prompt, drafts, replies, counts.
 const Run = struct {
     state: [4]u64 = @splat(0),
@@ -189,6 +189,20 @@ fn digest(parts: []const []const u8) u64 {
     return h.final();
 }
 
+const Handoff = struct {
+    head: *M,
+    stream: *L.Stream,
+    calls: usize = 0,
+    tokens: usize = 0,
+    passes: u64 = 0,
+    fn sent(ptr: *anyopaque) void {
+        const h: *@This() = @ptrCast(@alignCast(ptr));
+        h.calls += 1;
+        h.tokens = h.stream.emitted().len;
+        h.passes = h.head.prompt_passes;
+    }
+};
+
 fn run(pack: *const Pack, case: Case, reference: bool) !Run {
     var p: cfg.Problem = .{};
     var b: B = .{};
@@ -207,6 +221,7 @@ fn run(pack: *const Pack, case: Case, reference: bool) !Run {
     var record: Record = .{ .inner = head.drafter() };
     var wrap = try L.drafted.Drafted.init(a, adapter.backend(), record.drafter());
     defer wrap.deinit();
+    wrap.defer_prompt_tail = case.early;
     var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
     defer config.deinit(a);
     config.timed = false;
@@ -234,7 +249,15 @@ fn run(pack: *const Pack, case: Case, reference: bool) !Run {
     const skips = head.prompt_skips;
     for (ss[0..case.streams]) |*s| {
         var first = true;
-        while (!try core.fillStream(s, first)) first = false;
+        var h: Handoff = .{ .head = head, .stream = s };
+        const before = head.prompt_passes;
+        while (!try core.fillStreamCommitted(s, first, .{ .ptr = &h, .call = Handoff.sent }, 0)) first = false;
+        if (case.early) {
+            try t.expectEqual(1, h.calls);
+            try t.expectEqual(1, h.tokens);
+            if (case.len <= e.o.window + 1) try t.expectEqual(before, h.passes);
+            try t.expect(h.passes < head.prompt_passes);
+        }
     }
     out.prompt_reads = b.reads - reads;
     out.prompt_copies = b.copies - copies;
@@ -306,4 +329,15 @@ test "Qwen4 MTP prompt: a 40-row prompt pass copies its ring rows in at most two
     try t.expectEqual(@as(u64, 2), new.passes);
     try t.expectEqual(@as(u64, 1), new.skips);
     try t.expectEqual(old.prompt_copies - 39, new.prompt_copies);
+}
+
+test "Qwen4 MTP prompt: handing off token one before the head preserves passes, ring, state and proposals" {
+    var pack = try Pack.open();
+    defer pack.close();
+    for ([_]usize{ 1, 5, 8, 9, 24, 40 }) |len| for ([_]usize{ 8, 12, 64 }) |rows| {
+        var c: Case = .{ .len = len, .absorb_rows = rows, .streams = 2, .cancel = len > 16 };
+        const baseline = try run(&pack, c, false);
+        c.early = true;
+        try t.expectEqualDeep(baseline, try run(&pack, c, false));
+    };
 }
