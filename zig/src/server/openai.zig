@@ -35,6 +35,8 @@ pub const Out = struct {
     vt: *const VTable,
     pub const VTable = struct {
         /// 200 with text/event-stream: the stream's head, with the prepared prompt's token count (0: none).
+        incremental: bool = false,
+        stream_event: ?*const fn (*anyopaque, @import("core").stream_tool.StreamEvent, []const u8) error{Closed}!void = null,
         open: *const fn (ctx: *anyopaque, prompt_len: usize) error{Closed}!void,
         /// One ``data:`` payload; null is ``[DONE]``.
         event: *const fn (ctx: *anyopaque, payload: ?Value) error{Closed}!void,
@@ -270,7 +272,7 @@ pub const Run = struct {
     call_ids: ids.Calls, // the reply's tool-call ids, from this request (openai_calls.zig)
     warm: bool = true, // the next turn prefills from this reply (one of n choices: choice 0's alone)
 
-    fn chunk(r: *Run, delta: ?Value, finish: ?[]const u8) Allocator.Error!Value {
+    pub fn chunk(r: *Run, delta: ?Value, finish: ?[]const u8) Allocator.Error!Value {
         const a = r.a;
         const o = try json.newObject(a);
         try o.put(a, "id", .{ .string = r.id });
@@ -299,7 +301,7 @@ pub const Run = struct {
         return .{ .object = o };
     }
 
-    fn emit(r: *Run, payload: Value) error{Closed}!void {
+    pub fn emit(r: *Run, payload: Value) error{Closed}!void {
         return r.out.vt.event(r.out.ctx, payload);
     }
 
@@ -381,7 +383,7 @@ pub const Run = struct {
 
     /// The next turn's prompt prefilled in the background, from the reply as its client got it (warm.zig).
     fn warmNext(r: *Run, reply: *const chat.Reply, calls: ?[]Value) void {
-        if (!r.is_chat or !r.warm) return;
+        if (!r.is_chat or !r.warm or reply.incremental_tools) return;
         const message = json.newObject(r.a) catch return;
         message.put(r.a, "role", .{ .string = "assistant" }) catch return;
         message.put(r.a, "content", if (calls != null and reply.content.len == 0) .null else .{ .string = reply.content }) catch return;
@@ -422,54 +424,10 @@ pub const Run = struct {
         if (reply.loop_stop) |period| try o.put(a, "error", try @import("loop_stop.zig").errorBody(a, period));
     }
 
-    const StreamSink = struct {
-        run: *Run,
-        tools: bool,
-        prompt_len: usize,
-        opened: bool = false,
-        pending: std.ArrayList(Value) = .empty, // research progress waits for actual engine admission
-
-        fn begin(ctx: *anyopaque, _: usize) error{Closed}!void {
-            const s: *StreamSink = @ptrCast(@alignCast(ctx));
-            if (s.opened) return;
-            const r = s.run;
-            try r.out.vt.open(r.out.ctx, s.prompt_len);
-            s.opened = true;
-            if (!s.tools and r.is_chat) try r.emit(r.chunk(roleDelta(r.a) catch return error.Closed, null) catch return error.Closed);
-            for (s.pending.items) |delta| try call(ctx, delta);
-            s.pending.clearRetainingCapacity();
-        }
-
-        /// A prompt's progress (``return_progress``) as a chunk with no choices, which a client reading choices skips.
-        fn progress(ctx: *anyopaque, p: @import("engine_api").Progress) error{Closed}!void {
-            const s: *StreamSink = @ptrCast(@alignCast(ctx));
-            if (!s.opened) return; // nothing goes before the stream's head
-            if (s.run.out.vt.progress) |own| return own(s.run.out.ctx, p);
-            const c = s.run.chunk(null, null) catch return error.Closed;
-            @import("prompt_progress.zig").put(s.run.a, c.object, p) catch return error.Closed;
-            return s.run.emit(c);
-        }
-
-        fn call(ctx: *anyopaque, delta: Value) error{Closed}!void {
-            const s: *StreamSink = @ptrCast(@alignCast(ctx));
-            const r = s.run;
-            if (!s.opened) return s.pending.append(r.a, delta) catch error.Closed;
-            if (!s.tools) {
-                // completions stream text only, with its logprob rows when asked
-                if (!r.is_chat and delta != .string and (delta != .object or delta.object.get("content") == null)) return;
-                return r.emit(r.chunk(delta, null) catch return error.Closed);
-            }
-            @import("openai_calls.zig").streamed(r, delta) catch return error.Closed;
-            const filtered = r.policyDelta(delta) catch return error.Closed;
-            const d = filtered orelse return;
-            try r.prose();
-            r.prose_sent.appendSlice(r.a, if (d == .string) d.string else d.strField("content") orelse "") catch return error.Closed;
-            return r.emit(r.chunk(d, null) catch return error.Closed);
-        }
-    };
+    const StreamSink = @import("openai_sink.zig").StreamSink(Run);
 
     /// The one-call policy on a streamed delta: text filtered, tool_calls dropped; null when nothing is left.
-    fn policyDelta(r: *Run, delta: Value) Allocator.Error!?Value {
+    pub fn policyDelta(r: *Run, delta: Value) Allocator.Error!?Value {
         if (!r.plan.policy.single) return if (delta.truthy()) delta else null;
         if (delta == .string) {
             const t = try r.plan.policy.text(r.a, delta.string);
@@ -493,7 +451,7 @@ pub const Run = struct {
     }
 
     /// The assistant role before the first prose of a tool-using stream.
-    fn prose(r: *Run) error{Closed}!void {
+    pub fn prose(r: *Run) error{Closed}!void {
         if (r.streamed_prose) return;
         r.streamed_prose = true;
         const role = roleDelta(r.a) catch return error.Closed;
@@ -531,7 +489,7 @@ pub const Run = struct {
         defer if (!handed) r.srv.release(prepared.preparing, prepared.request);
         var sink_state: StreamSink = .{ .run = r, .tools = tools, .prompt_len = prepared.prompt_len };
         handed = true;
-        const sink: chat.Sink = .{ .ctx = &sink_state, .call = StreamSink.call, .begin = StreamSink.begin, .progress = StreamSink.progress, .tokens = if (r.plan.token_stream) token_stream.sinkTokens(StreamSink) else null };
+        const sink: chat.Sink = .{ .ctx = &sink_state, .stream_event = if (r.out.vt.incremental) StreamSink.streamEvent else null, .call = StreamSink.call, .begin = StreamSink.begin, .progress = StreamSink.progress, .tokens = if (r.plan.token_stream) token_stream.sinkTokens(StreamSink) else null };
         var live = gone;
         live.out = r.out;
         live.opened = &sink_state.opened;

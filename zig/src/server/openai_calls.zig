@@ -10,6 +10,10 @@ const Allocator = std.mem.Allocator;
 const Value = json.Value;
 
 pub fn attach(r: anytype, reply: *chat.Reply) Allocator.Error!?[]Value {
+    if (reply.incremental_tools) {
+        if (reply.incremental_complete > 0) reply.finish_reason = finished(reply.finish_reason);
+        return null;
+    }
     const tools = r.plan.input.tools;
     if (tools.len == 0) return null;
     if (reply.native_tool_format) {
