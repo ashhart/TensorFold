@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(autotune): add SHA-256 exactness-sealed self-tuning kernel engine core and idle governor (#10000)
+
 - metal(glm): share GLM vision attention head packing (carries #9627) (#9962). Thanks to @Haki0x.
 
 - exl3(metal): stage3a v2 TensorOps prefill tiling and h5 2.5 bpw MoE support (#9933; carries #9920). Thanks to @EugeneClaw.
