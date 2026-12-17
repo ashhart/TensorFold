@@ -47,6 +47,30 @@ const P = struct {
         live = null;
     }
 };
+test "Qwen4 DFlash2 startup: malformed prices and shared heads refuse before host allocation or queue creation" {
+    const H = @import("native_host.zig").Host(P, Api, L);
+    const o: Api.Open = .{ .dir = "missing-target", .model_type = "qwen4", .drafter = "missing-draft" };
+    const valid = "35,39,44,48,54,59,61,65,10.5";
+    var mem = t.FailingAllocator.init(a, .{ .fail_index = 0 });
+    const opens = P.opens;
+    const Case = struct { raw: []const u8, shared: bool = false };
+    for ([_]Case{
+        .{ .raw = "" },                   .{ .raw = " 0" },                  .{ .raw = "1,2,3,4,5,6,7,8" },
+        .{ .raw = valid ++ "," },         .{ .raw = "nan,2,3,4,5,6,7,8,9" }, .{ .raw = "1,2,3,4,5,6,7,8,0" },
+        .{ .raw = "1,2,3,4,5,6,7,8,-1" }, .{ .raw = valid, .shared = true },
+    }) |case| {
+        var p: @import("config.zig").Problem = .{};
+        try t.expectError(error.UnsupportedQwen4, H.openWithDflash(mem.allocator(), t.io, o, &p, case.shared, case.raw));
+        try t.expect(std.mem.startsWith(u8, p.name(), "TF_QWEN4_DFLASH_PRICES_MS"));
+        try t.expect(!mem.has_induced_failure);
+        try t.expectEqual(0, mem.allocations);
+        try t.expectEqual(opens, P.opens);
+    }
+    var p: @import("config.zig").Problem = .{};
+    try t.expectError(error.OutOfMemory, H.openWithDflash(mem.allocator(), t.io, o, &p, false, valid));
+    try t.expect(mem.has_induced_failure);
+}
+
 test "Qwen4 native host: advertised capabilities, real shared host startup and failed-completion parent recovery" {
     var f = try fixture.Fixture.open();
     defer f.close();
