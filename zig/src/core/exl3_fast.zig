@@ -4,7 +4,7 @@ const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const x3 = @import("exl3_projection.zig");
 
-pub const dispatch = @import("exl3_fast_dispatch.zig");
+pub const dispatch = @import("core").exl3_fast_dispatch;
 pub const encode = @import("exl3_fast_encode.zig");
 
 pub const View = x3.View;
