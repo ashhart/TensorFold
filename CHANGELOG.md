@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41(metal): load 1214 EXL3 dense f16/bf16 siblings, markov aliases, and ENGRAM_DIR token map (#9932; carries #9911). Thanks to @EugeneClaw.
+
 - tools(perf_receipt): redirect child server output to temp log with bounded tail and startup cleanup to prevent pipe deadlocks (Refs #7489) (#9956)
 
 - deepseek_v41(cuda): add lossless TFQ MoE SMEM/dedup 4-CTA/SM and prefill A8 MMA kernels (#9942)
