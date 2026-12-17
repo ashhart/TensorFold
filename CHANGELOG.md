@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add hybrid CPU/GPU MoE cold-expert planner and exact-order FP32 merge (#10106)
+
 - core: add SPF prefill scheduler, runtime concurrency cap, and committed-work preemption (#10097)
 
 - core: add concurrency-aware adaptive spec horizon controller and prefix checkpoint planner (#10096)
