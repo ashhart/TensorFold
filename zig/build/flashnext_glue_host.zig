@@ -50,10 +50,12 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     all.dependOn(&loop_cd_run.step);
     b.step("test-flashnext-loop-contract-host", "LoopCD kernel contract: fn_loop_cd emulated on the CPU through the gates references, and its planted faults").dependOn(&loop_cd_run.step);
     b.step("test-flashnext-glue-contract-host", "The flashnext prompt contract's served row range and its state alias").dependOn(&run.step);
-    const msg_starts = b.createModule(.{ .root_source_file = b.path("zig/src/native/flashnext_message_starts_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = family.import_table.get("engine_api").? }, .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cuda }, .{ .name = "flashnext", .module = family } } });
-    const msg_starts_run = b.addRunArtifact(b.addTest(.{ .root_module = msg_starts, .filters = &.{"flashnext message starts:"} }));
-    b.step("test-flashnext-message-starts-host", "Flash Next's proven message starts, cut plan, budget and cache-off parity").dependOn(&msg_starts_run.step);
-    all.dependOn(&msg_starts_run.step);
+    const message_starts = b.step("test-flashnext-message-starts-host", "Flash Next's message-start counts, adapters and cache-off parity in Debug and ReleaseSafe");
+    for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
+        const msg_starts = b.createModule(.{ .root_source_file = b.path("zig/src/native/flashnext_message_starts_test.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = family.import_table.get("engine_api").? }, .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cuda }, .{ .name = "flashnext", .module = family } } });
+        message_starts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = msg_starts, .filters = &.{"flashnext message starts:"} })).step);
+    }
+    all.dependOn(message_starts);
     const gdn_vsplit = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_gdn_vsplit_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     const gdn_vsplit_run = b.addRunArtifact(b.addTest(.{ .root_module = gdn_vsplit }));
     b.step("test-flashnext-gdn-vsplit-host", "Parallel-V bit-exact GDN prefill math and contract, without a GPU").dependOn(&gdn_vsplit_run.step);

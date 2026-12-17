@@ -15,22 +15,43 @@ fn eligible(r: pc.Rules, prompt_len: usize, history: u32, from: u32, at: u32, ma
     return true;
 }
 
-/// The latest `message_starts` starts under `history`, past `from`, each `min_gap` from the others and the marks.
+/// Apply the shared opt-in count once when a store opens; startup validation refuses malformed settings.
+pub fn configured(r: pc.Rules) pc.Rules {
+    var out = r;
+    out.head_message_starts = @import("sys").environment.read(u8, "TF_PROMPT_MESSAGE_STARTS_HEAD", r.head_message_starts) catch r.head_message_starts;
+    return out;
+}
+
+/// Earliest starts, then latest starts within the total cap, under `history` and apart from `from` and the marks.
 pub fn cuts(a: Allocator, r: pc.Rules, prompt_len: usize, history: u32, from: u32, messages: []const u32, marks: []const u32) ![]u32 {
     var out: std.ArrayList(u32) = .empty;
     defer out.deinit(a);
+    const head_cap = @min(r.head_message_starts, r.message_starts);
+    if (head_cap > 0) for (messages) |at| {
+        if (out.items.len >= head_cap) break;
+        if (!eligible(r, prompt_len, history, from, at, marks)) continue;
+        const near = for (marks) |m| {
+            if (m == at) break true;
+        } else for (out.items) |m| {
+            if (m == at or @max(m, at) - @min(m, at) < r.min_gap) break true;
+        } else false;
+        if (!near) try out.append(a, at);
+    };
+    const head_len = out.items.len;
     var i = messages.len;
     while (i > 0 and out.items.len < @as(usize, r.message_starts)) {
         i -= 1;
         const at = messages[i];
         if (at <= from or at - from < r.min_gap) break; // ascending starts: every earlier one is nearer still
         if (!eligible(r, prompt_len, history, from, at, marks)) continue;
-        const near = for (out.items) |m| {
-            if (m - at < r.min_gap) break true;
+        const near = for (marks) |m| {
+            if (head_cap > 0 and m == at) break true;
+        } else for (out.items) |m| {
+            if ((head_cap > 0 and m == at) or @max(m, at) - @min(m, at) < r.min_gap) break true;
         } else false;
         if (!near) try out.append(a, at);
     }
-    std.mem.reverse(u32, out.items);
+    std.mem.reverse(u32, out.items[head_len..]);
     return out.toOwnedSlice(a);
 }
 
