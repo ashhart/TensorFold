@@ -6,6 +6,7 @@ pub fn bytes(d: q.drafter.Any, drafting: bool) usize {
     const m = switch (d) {
         .dflash2 => |m| m,
         .dspine => |m| return m.contextBytes(drafting),
+        .solospec => |m| return m.contextBytes(drafting),
     };
     const c = m.graph.config;
     var caches: usize = 0;

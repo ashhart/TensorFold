@@ -149,7 +149,7 @@ pub const Metal = struct {
         errdefer b.freeContexts();
         if (draft) |d| {
             const g = d.model.ring();
-            b.gathered_taps = try device.buffer(batch_rows * g.stride, opts);
+            b.gathered_taps = try device.buffer(@max(2, batch_rows * g.stride), opts);
             for (b.contexts[1..runner.ready], 1..) |*x, slot| {
                 x.* = try newContext(gpa, d, slot < b.draft_slots, runner.kv_step);
                 x.*.?.settle = .{ .ctx = runner, .slot = @intCast(slot), .run = q.decode_round.Runner.settleOpaque };
@@ -208,7 +208,7 @@ pub const Metal = struct {
         return &S.t[@intFromBool(sn_features)][@intFromBool(first_rows)];
     }
     pub fn backend(b: *Metal) be.Backend {
-        return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = vtableFor(b.sn_features, b.runner.reduce == null) };
+        return .{ .ptr = b, .draft_after_keep = b.draft != null and b.draft.?.model == .solospec, .keep_full_lone = b.draft != null and b.draft.?.model == .solospec, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = vtableFor(b.sn_features, b.runner.reduce == null) };
     }
     /// What the round loop reads at setup: up to TF_Q27_DRAFT_SLOTS streams draft trees; every stream verifies copies.
     pub fn facts(b: *const Metal) lanes.Model {
@@ -239,6 +239,7 @@ pub const Metal = struct {
         return switch (d.model) {
             .dflash2 => |m| Context.initGrow(gpa, m, drafting, step),
             .dspine => |m| m.newContext(gpa, drafting),
+            .solospec => |m| m.newContext(gpa, drafting),
         };
     }
     /// Whether `slot`'s stream drafts its own trees.
@@ -248,7 +249,7 @@ pub const Metal = struct {
         const x = b.contexts[slot] orelse return false;
         var live: u32 = 0;
         for (b.owners[0..b.runner.slots]) |o| live += @intFromBool(o != null);
-        return slot < b.draft_slots and live <= b.draft_slots and x.caches.len > 0;
+        return slot < b.draft_slots and live <= b.draft_slots and (b.draft.?.model == .solospec or x.caches.len > 0);
     }
     /// Price only this device's active window widths; cache records carry that width.
     pub fn measure(b: *Metal, io: std.Io) !void {
@@ -356,6 +357,14 @@ pub const Metal = struct {
         if (b.pair_tree) if (b.link) |l| if (l.pair.rank == 0 and !b.timing) try l.commit(b.round.?.slots[0], paths[0]); // a follower's local keep rides no command
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
+        if (b.draft) |d| if (d.model == .solospec) {
+            if (d.model.solospec.fused != null) {
+                if (paths.len != 1) return error.InvalidSoloSpecRound;
+                try q.solospec.onepass.finish(d.model.solospec, &b.round.?, paths[0], b.sampled[paths[0][paths[0].len - 1]]);
+            } else try b.runner.keep(&b.round.?, paths);
+            try b.gatherTaps(paths);
+            return;
+        };
         if (b.count == 1 and b.windows[0] == 0) {
             @import("qwen27_drafts.zig").observe(b, paths[0]);
             if (b.draft) |d| return @import("qwen27_keep.zig").commit(b, d, paths[0]);
@@ -375,6 +384,13 @@ pub const Metal = struct {
     /// Completed tap bytes enter each slot's ring without a second GPU gather submission.
     fn gatherTaps(b: *Metal, paths: []const []const u32) !void {
         const r = b.runner;
+        if (b.draft.?.model == .solospec) {
+            for (b.windows[0..b.count]) |slot| {
+                b.ringOf(slot).?.end.* = r.offsets[slot];
+                if (b.ringOf(slot).?.end.* != r.offsets[slot]) return error.BadDraftPosition;
+            }
+            return;
+        }
         const round = &b.round.?;
         var n: usize = 0;
         const rows = b.kept.slice(u32, batch_rows);
@@ -414,6 +430,11 @@ pub const Metal = struct {
     /// The next drafter may overlap a submitted keep; every target-state user calls settle instead.
     pub fn settleRound(b: *Metal) !void {
         if (b.round == null) return;
+        if (b.draft) |d| if (d.model == .solospec and d.model.solospec.fused != null) {
+            q.solospec.onepass.abort(d.model.solospec, &b.round.?);
+            b.dropRound();
+            return;
+        };
         var rows: [batch_rows]u32 = undefined;
         for (&rows, 0..) |*p, i| p.* = @intCast(i);
         var paths: [max_streams][]const u32 = undefined;

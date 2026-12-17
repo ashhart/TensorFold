@@ -87,6 +87,7 @@ pub const LogprobRow = logprob.Row;
 pub const Trim = trim.Trim;
 
 test {
+    _ = @import("solospec_keep_test.zig");
     _ = @import("logprob.zig");
     _ = @import("suffix_inactive_test.zig");
     _ = @import("adaptive_flags_test.zig");

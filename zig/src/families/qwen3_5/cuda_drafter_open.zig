@@ -2,7 +2,9 @@
 const std = @import("std");
 const lanes = @import("lanes");
 const native = @import("cuda_native.zig");
+const core = @import("core");
 const Draft = @import("cuda_draft.zig").Draft;
+const SoloSpec = @import("cuda_solospec_drafter.zig").SoloSpecDrafter;
 const Mtp = @import("cuda_mtp.zig").Mtp;
 const mtp_weights = @import("cuda_mtp_weights.zig");
 const draft_config = @import("cuda_draft_config.zig");
@@ -24,10 +26,15 @@ pub fn finishDrafterOpen(p: *anyopaque) void {
     l.room = null;
 }
 
-const DrafterKind = enum { dflash, mtp };
+pub const DrafterKind = enum { dflash, mtp, solospec };
 
-fn selectDrafter(has_dflash: bool, has_mtp: bool, depth: ?u32) !DrafterKind {
-    if (has_dflash and has_mtp) return error.AmbiguousDrafterFormat;
+fn selectDrafterKind(has_dflash: bool, has_mtp: bool, has_solospec: bool, depth: ?u32) !DrafterKind {
+    const count: u32 = @as(u32, @intFromBool(has_dflash)) + @as(u32, @intFromBool(has_mtp)) + @as(u32, @intFromBool(has_solospec));
+    if (count > 1) return error.AmbiguousDrafterFormat;
+    if (has_solospec) {
+        if (depth) |value| if (value > 0) return error.MtpDepthWithDFlash2;
+        return .solospec;
+    }
     if (has_dflash) {
         if (depth) |value| if (value > 0) return error.MtpDepthWithDFlash2;
         return .dflash;
@@ -40,9 +47,16 @@ fn selectDrafter(has_dflash: bool, has_mtp: bool, depth: ?u32) !DrafterKind {
     return error.UnsupportedDrafterFormat;
 }
 
+fn selectDrafter(has_dflash: bool, has_mtp: bool, depth: ?u32) !DrafterKind {
+    return selectDrafterKind(has_dflash, has_mtp, false, depth);
+}
+
 /// Classify a real checkpoint directory using the same format markers as the serving path.
-fn selectDrafterDirectory(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, depth: ?u32) !DrafterKind {
-    return selectDrafter(draft_config.declared(gpa, io, dir), mtp_weights.hasHead(gpa, io, dir), depth);
+pub fn selectDrafterDirectory(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, depth: ?u32) !DrafterKind {
+    if (!try core.solospec.config.detect(gpa, io, dir)) {
+        return selectDrafter(draft_config.declared(gpa, io, dir), mtp_weights.hasHead(gpa, io, dir), depth);
+    }
+    return selectDrafterKind(try draft_config.declaredChecked(gpa, io, dir), try mtp_weights.hasHeadChecked(gpa, io, dir), true, depth);
 }
 
 /// Loop admits only its BF16 MTP head, at either accepted drafter-bits setting.
@@ -63,6 +77,7 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []con
     return switch (kind) {
         .dflash => openDFlash(gpa, io, p, dir, bits),
         .mtp => openMtp(gpa, io, p, dir, bits),
+        .solospec => openSoloSpec(gpa, io, p, dir),
     };
 }
 
@@ -131,6 +146,31 @@ fn reserveDrafter(p: *anyopaque, streams: u32) anyerror!void {
 
 fn closeDrafter(p: *anyopaque) void {
     const d: *Draft = @ptrCast(@alignCast(p));
+    d.deinit();
+}
+
+fn openSoloSpec(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8) !Opened {
+    const l: *Lanes = @ptrCast(@alignCast(p));
+    const d = try SoloSpec.init(gpa, io, l.e, dir);
+    errdefer d.deinit();
+    d.bindCacheLookup(l, soloSpecCacheLookup);
+    l.solospec = d;
+    cost_adapter.identify(l, dir, .solospec);
+    return .{ .drafter = d.drafter(), .ctx = d, .close = closeSoloSpec, .reserve = reserveSoloSpec };
+}
+
+fn soloSpecCacheLookup(p: *anyopaque, s: *lanes.Stream) ?*@import("cuda_engine.zig").Cache {
+    const l: *Lanes = @ptrCast(@alignCast(p));
+    return l.caches.get(s);
+}
+
+fn reserveSoloSpec(p: *anyopaque, streams: u32) anyerror!void {
+    const d: *SoloSpec = @ptrCast(@alignCast(p));
+    try d.reserve(streams);
+}
+
+fn closeSoloSpec(p: *anyopaque) void {
+    const d: *SoloSpec = @ptrCast(@alignCast(p));
     d.deinit();
 }
 
@@ -393,4 +433,12 @@ test "MTP drafter selection: whole windows and paged runs count the target tap e
     var l: Lanes = .{ .gpa = std.testing.allocator, .io = std.testing.io, .e = &e, .capacity = d.capacity, .target = undefined, .page_tokens = 256, .mtp = &d };
     const expected = @import("cuda_pages.zig").layout(&e, d.capacity, l.page_tokens, d.areaBytes(), 0);
     try std.testing.expectEqual(expected, native.pagedLayout(&l, reported - before).?);
+}
+
+test "SoloSpec drafter selection: detects PEFT LoRA adapter and refuses ambiguous formats" {
+    try std.testing.expectEqual(DrafterKind.solospec, try selectDrafterKind(false, false, true, null));
+    try std.testing.expectEqual(DrafterKind.solospec, try selectDrafterKind(false, false, true, 0));
+    try std.testing.expectError(error.MtpDepthWithDFlash2, selectDrafterKind(false, false, true, 2));
+    try std.testing.expectError(error.AmbiguousDrafterFormat, selectDrafterKind(true, false, true, null));
+    try std.testing.expectError(error.AmbiguousDrafterFormat, selectDrafterKind(false, true, true, null));
 }

@@ -28,6 +28,7 @@ pub const Taps = struct {
     /// Planes the buffer holds: the 27B's five until a drafter of more taps takes them (use).
     planes: usize = layers.len,
     rows: u32 = 0,
+    solospec_zero: bool = false,
 
     pub fn init(device: mtl.Device, capacity: u32, width: u32) !Taps {
         if (capacity == 0 or capacity > @import("gpu_frame.zig").max_rows or width == 0) return error.BadTapShape;
@@ -46,6 +47,15 @@ pub const Taps = struct {
         }
         for (ids, t.ids[0..ids.len]) |id, *to| to.* = id;
         t.count = ids.len;
+        t.solospec_zero = false;
+    }
+
+    /// Zero-tap SoloSpec mode: clears seen/rows without altering legacy `use` state handling.
+    pub fn disableForSolospec(t: *Taps) !void {
+        if (t.fuser != null and t.count != 0) return error.BadTapShape;
+        t.count = 0;
+        t.solospec_zero = true;
+        t.begin();
     }
 
     fn planesBuffer(device: mtl.Device, capacity: u32, width: u32, planes: usize) !mtl.Buffer {
@@ -122,12 +132,13 @@ pub const Taps = struct {
     }
 
     pub fn complete(t: Taps) !void {
+        if (t.solospec_zero and t.count == 0 and t.seen == 0) return;
         if (t.count == 0 or t.count > t.planes or t.seen != fullMask(t.count)) return error.IncompleteTaps;
     }
 
     pub fn accepted(t: Taps, glue: Glue, e: mtl.ComputeEncoder, path: []const u32, kept: Ref, out: Ref) !void {
         try t.complete();
-        if (path.len == 0) return;
+        if ((t.solospec_zero and t.count == 0) or path.len == 0) return;
         if (path.len > t.rows) return error.BadTapGather;
         for (path) |row| if (row >= t.rows) return error.BadTapGather;
         const s = t.source();

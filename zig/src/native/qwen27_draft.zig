@@ -13,6 +13,7 @@ pub const Draft = struct {
     previous_capture: bool,
     previous_taps: [q.taps.max_planes]usize,
     previous_count: usize,
+    previous_solospec_zero: bool,
 
     /// The drafter at `dir` (DFlash2 at `bits`, or DSpine, which reads the target's head again from `target_dir`).
     pub fn open(gpa: std.mem.Allocator, io: std.Io, target: *q.model.Model, runner: *q.decode_round.Runner, dir: []const u8, bits: u8, target_dir: []const u8) !*Draft {
@@ -25,6 +26,7 @@ pub const Draft = struct {
     }
     pub fn attach(gpa: std.mem.Allocator, runner: *q.decode_round.Runner, model: Any, owns_model: bool) !*Draft {
         if (!model.binds(runner.model)) return error.TargetBinding;
+        if (model == .solospec and runner.kv != null) return error.SoloSpecPagedAttentionUnsupported;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const d = try gpa.create(Draft);
@@ -32,14 +34,17 @@ pub const Draft = struct {
         const previous_capture = runner.capture_taps;
         const previous_taps = runner.taps.ids;
         const previous_count = runner.taps.count;
+        const previous_solospec_zero = runner.taps.solospec_zero;
         // Generation keeps a pointer to the drafter: it is d.model, at its final address
-        d.* = .{ .gpa = gpa, .runner = runner, .model = model, .owns_model = owns_model, .generation = undefined, .previous_capture = previous_capture, .previous_taps = previous_taps, .previous_count = previous_count };
+        d.* = .{ .gpa = gpa, .runner = runner, .model = model, .owns_model = owns_model, .generation = undefined, .previous_capture = previous_capture, .previous_taps = previous_taps, .previous_count = previous_count, .previous_solospec_zero = previous_solospec_zero };
         d.generation = q.dflash.generation.GenerationOf(Any).init(gpa, runner, &d.model) catch |err| {
             runner.capture_taps = previous_capture;
             runner.taps.ids = previous_taps;
             runner.taps.count = previous_count;
+            runner.taps.solospec_zero = previous_solospec_zero;
             return err;
         };
+        if (model == .solospec) model.solospec.bindRunner(runner);
         model.profile(runner.trace); // the target's TF_Q27_PROFILE trace times the drafter's passes too
         return d;
     }
@@ -80,6 +85,7 @@ pub const Draft = struct {
         d.runner.taps.setFuser(d.runner.model.device, null) catch unreachable; // dropping a fuser allocates nothing
         d.runner.taps.ids = d.previous_taps;
         d.runner.taps.count = d.previous_count;
+        d.runner.taps.solospec_zero = d.previous_solospec_zero;
         d.model.profile(null); // a borrowed drafter outlives the host and its trace
         if (d.owns_model) d.model.deinit();
         d.gpa.destroy(d);
@@ -94,6 +100,7 @@ pub fn draftKv(draft: ?Any, mtp: bool, head_kv: usize) ?api.DraftKv {
             break :blk .{ .bytes = @as(usize, c.layers) * (c.window + 16) * c.kvWidth() * 4, .dtype = .bf16 };
         },
         .dspine => |m| .{ .bytes = m.graph.shape.layers * (m.rows + m.graph.shape.block) * q.dspine.config.kvWidth(m.graph.shape) * 4, .dtype = .bf16 },
+        .solospec => .{ .bytes = 0, .dtype = .bf16 },
     };
     return if (mtp) .{ .bytes = head_kv, .dtype = .bf16 } else null;
 }

@@ -139,6 +139,14 @@ fn tokenHash(tokens: []const u32) [32]u8 {
     return h.finalResult();
 }
 
+fn hasSolospec(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"struct" => @hasField(T, "solospec"),
+        .pointer => |p| p.size == .one and @typeInfo(p.child) == .@"struct" and @hasField(p.child, "solospec"),
+        else => false,
+    };
+}
+
 pub fn keep(self: anytype, windows: []const be.Window, paths: []const []const u32) !void {
     const attribution_scope = if (comptime @import("profile").round_attribution.enabled) attribution.scope(.keep_rollback) else {};
     defer if (comptime @import("profile").round_attribution.enabled) attribution_scope.end();
@@ -148,6 +156,9 @@ pub fn keep(self: anytype, windows: []const be.Window, paths: []const []const u3
     for (windows, paths) |w, path| {
         const cache = try self.cacheOf(w.stream);
         const last = cache.last orelse continue; // already kept: nothing to roll back
+        if (comptime hasSolospec(@TypeOf(self.e))) {
+            if (self.e.solospec) |sd| try sd.authorizeKeep(cache, path);
+        }
         try cache.keep(self.e, path);
         if (comptime @hasField(@TypeOf(self.*), "record")) if (self.record.active()) try self.record.noteKeep(self.gpa, w.stream, last.start, path);
     }

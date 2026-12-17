@@ -7,7 +7,7 @@ const profile = @import("cuda_startup_profile.zig");
 const costs = @import("cuda_window_costs.zig");
 const platform = @import("sys");
 pub const file_identity = @import("cuda_cost_identity.zig");
-pub const Kind = enum { dflash, mtp };
+pub const Kind = enum { dflash, mtp, solospec };
 
 pub fn identify(l: anytype, dir: []const u8, kind: Kind) void {
     const started = profile.now(l.io);

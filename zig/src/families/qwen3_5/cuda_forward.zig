@@ -83,8 +83,8 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
     if (g.embeds) try e.embed(t_ids, e.h, total, t_params); // a later stage's h and r came over the ring
     // the producers of the out, o and down inputs write their group sums; a prompt GEMM past 16 rows needs none
     const sums = lever7.groupSums(e, prompt, total);
-    // an image chunk's rows take the tower's features, and rotate at their staged t, h, w positions
-    const mpos: u64 = if (e.features != 0) e.tables.ptr + mpos_at else 0;
+    // an image chunk or active SoloSpec mask rotates rows at their staged t, h, w positions
+    const mpos: u64 = if (e.features != 0 or (e.solospec != null and e.solospec.?.pending_mask != null)) e.tables.ptr + mpos_at else 0;
     if (e.features != 0) try e.run(e.fns.splice, .{ total, 1, 1 }, .{ 256, 1, 1 }, .{ e.h, e.features, e.tables.ptr + src_at, @as(c_int, @intCast(g.hidden)), t_params });
     var pending = g.first != 0;
     // a prompt chunk keeps its last row: past the last layer's keys and values, the kept row's tile runs alone
@@ -129,6 +129,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 } else try e.deltaScan(record, shape.slots, nseg, total, layer);
                 try e.runPdl(e.fns.gdn_post, .{ 1, g.v_heads, total }, .{ 32, 1, 1 }, .{ geo, e.y, e.z, m.norm, g.eps, e.mix, t_params, sums });
                 try e.projAgain(m.out, e.mix, e.r, total, prompt);
+                if (e.solospec) |sd| try sd.applyLayer(e, i, .linear_out, e.mix, g.valueWidth(), e.r, g.hidden, total);
                 if (e.lp) |*lp| try looped.add(e, lp.steps[si], .fourth, e.mix, g.valueWidth(), e.r, g.hidden, g.hidden, total, t_params);
             },
             .attention => |m| {
@@ -187,6 +188,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 try launchPdl(e, e.fns.attn_gate, sig.attn_gate, gate_grid, .{ 256, 1, 1 }, gate_args);
                 if (e.learning) |k| try k.gated(i, e.mix, total);
                 try e.projAgain(m.o, mix0, e.r + t0 * g.hidden * 2, rows, prompt);
+                if (e.solospec) |sd| try sd.applyLayer(e, i, .attn_o, mix0, aw, e.r + t0 * g.hidden * 2, g.hidden, rows);
                 if (e.lp) |*lp| try looped.add(e, lp.steps[si], .fourth, mix0, aw, e.r, g.hidden, g.hidden, total, t_params);
             },
         }

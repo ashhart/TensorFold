@@ -31,12 +31,17 @@ pub fn GenerationOf(comptime D: type) type {
         pub fn init(a: std.mem.Allocator, runner: *Runner, draft: *D) !Self {
             if (!draft.binds(runner.model)) return error.TargetBinding;
             try runner.taps.setFuser(runner.model.device, null); // a fused ring keeps its count: no fuser before use
-            runner.capture_taps = true;
-            try runner.taps.use(runner.model.device, draft.tapIds());
+            const tap_ids = draft.tapIds();
+            runner.capture_taps = tap_ids.len > 0;
+            if (tap_ids.len == 0 and runner.model.solospec != null) {
+                try runner.taps.disableForSolospec();
+            } else {
+                try runner.taps.use(runner.model.device, tap_ids);
+            }
             const options = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
             const kept = try runner.model.device.buffer(128 * 4, options);
             errdefer kept.deinit();
-            const taps = try runner.model.device.buffer(128 * @as(usize, draft.tapWidth()) * 2, options);
+            const taps = try runner.model.device.buffer(@max(2, 128 * @as(usize, draft.tapWidth()) * 2), options);
             errdefer taps.deinit();
             const matcher = try @import("dflash").round_gpu.Matcher.init(runner.model.device);
             errdefer matcher.deinit();
@@ -77,6 +82,10 @@ pub fn GenerationOf(comptime D: type) type {
         }
         fn absorbRows(g: *Self, path: []const u32) !void {
             std.debug.assert(g.keep == null);
+            if (g.draft.tapIds().len == 0) {
+                try g.draft.absorb(.{ .buf = g.taps }, @intCast(path.len));
+                return;
+            }
             @memcpy(g.kept.slice(u32, path.len), path);
             const cb = g.runner.model.queue.commandBuffer();
             const e = cb.compute(.serial);
@@ -179,7 +188,7 @@ pub fn GenerationOf(comptime D: type) type {
             const shape = try g.matcher.encode(e, .{ .buf = logits.buffer, .off = logits.offset }, ids, parents, width, budget, eos);
             const result = @import("core").tree_commit_gpu.Ref{ .buf = g.matcher.buffers[4] };
             const src = g.runner.taps.source();
-            try g.commit.taps(e, result, .{ .buf = src.buffer }, .{ .buf = g.taps }, .{ .rows = shape.rows, .width = src.width, .capacity = g.runner.taps.capacity, .planes = src.planes });
+            if (g.draft.tapIds().len > 0) try g.commit.taps(e, result, .{ .buf = src.buffer }, .{ .buf = g.taps }, .{ .rows = shape.rows, .width = src.width, .capacity = g.runner.taps.capacity, .planes = src.planes });
             try g.commit.head(e, result, .{ .buf = logits.buffer, .off = logits.offset }, .{ .rows = shape.rows, .width = width, .stride = width });
             return shape;
         }

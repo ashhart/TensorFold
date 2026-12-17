@@ -3,15 +3,17 @@ const std = @import("std");
 const core = @import("core");
 const df = @import("dflash/runtime_model.zig");
 const ds = @import("dspine/runtime.zig");
+const ss = @import("solospec/runtime.zig");
 const Target = @import("model.zig").Model;
 const Tree = @import("dflash").selector.Tree;
 const Ring = @import("tap_ring.zig").Ring;
 pub const Ref = core.draft_ops.Ref;
 
-pub const Kind = enum { dflash2, dspine };
+pub const Kind = enum { dflash2, dspine, solospec };
 
 /// Whether the drafter checkpoint at `dir` declares DSpine (else it is read as DFlash2).
 pub fn kindOf(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Kind {
+    if (try core.solospec.config.detect(a, io, dir)) return .solospec;
     const text = try readConfig(a, io, dir, 1 << 20);
     defer a.free(text);
     const doc = try std.json.parseFromSlice(std.json.Value, a, text, .{});
@@ -22,6 +24,7 @@ pub fn kindOf(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Kind {
 pub const Any = union(Kind) {
     dflash2: *df.Model,
     dspine: *ds.Model,
+    solospec: *ss.Model,
 
     /// The drafter at `dir` for `target` (whose files `target_dir` holds: DSpine reads its LM head again).
     pub fn load(a: std.mem.Allocator, io: std.Io, target: *Target, dir: []const u8, bits: u8, target_dir: ?[]const u8) !Any {
@@ -32,6 +35,7 @@ pub const Any = union(Kind) {
         return switch (try kindOf(a, io, dir)) {
             .dflash2 => .{ .dflash2 = try df.Model.loadSpan(a, io, target, dir, if (bits == 4) .prepared_q4_reference else .bf16_reference, history) },
             .dspine => .{ .dspine = try ds.Model.load(a, io, target, dir, if (bits == 4) .q4 else .bf16, target_dir) },
+            .solospec => .{ .solospec = try ss.Model.load(a, io, target, dir) },
         };
     }
     pub fn deinit(d: Any) void {
@@ -44,13 +48,14 @@ pub const Any = union(Kind) {
         return switch (d) {
             .dflash2 => "DFlash2",
             .dspine => "DSpine",
+            .solospec => "SoloSpec",
         };
     }
     /// DFlash2's model, for what only it does: parked contexts, batched trees and priced selection.
     pub fn dflash(d: Any) ?*df.Model {
         return switch (d) {
             .dflash2 => |m| m,
-            .dspine => null,
+            .dspine, .solospec => null,
         };
     }
     pub fn binds(d: *const Any, target: *const Target) bool {
@@ -97,6 +102,7 @@ pub const Any = union(Kind) {
         return switch (d.*) {
             .dflash2 => |m| m.proposeOptions(pending, options),
             .dspine => |m| m.propose(pending, options.nodes),
+            .solospec => |m| m.proposeOptions(pending, options),
         };
     }
     /// The committed taps as the ring a lane's state copies.
@@ -110,6 +116,7 @@ pub const Any = union(Kind) {
         switch (d) {
             .dflash2 => |m| try m.reset(),
             .dspine => |m| m.reset(),
+            .solospec => |m| m.reset(),
         }
     }
     /// After a GPU failure: an empty context that drafts again.
@@ -117,6 +124,7 @@ pub const Any = union(Kind) {
         switch (d) {
             .dflash2 => |m| try m.recover(),
             .dspine => |m| m.reset(),
+            .solospec => |m| m.reset(),
         }
     }
     /// A new session over the ring's kept taps: the context stands at `at`, its caches rebuilt from the ring.
@@ -131,6 +139,7 @@ pub const Any = union(Kind) {
         switch (d) {
             .dflash2 => {},
             .dspine => |m| try m.fit(positions),
+            .solospec => |m| try m.fit(positions),
         }
     }
     /// The target's TF_Q27_PROFILE trace times DFlash2's passes too.
@@ -143,6 +152,7 @@ pub const Any = union(Kind) {
 pub fn admit(a: std.mem.Allocator, io: std.Io, target_dir: []const u8, draft_dir: []const u8) !void {
     switch (try kindOf(a, io, draft_dir)) {
         .dflash2 => _ = try @import("dflash/admit.zig").admit(a, io, target_dir, draft_dir),
+        .solospec => try ss.Model.admit(a, io, target_dir, draft_dir),
         .dspine => {
             const target = try readConfig(a, io, target_dir, 16 << 20);
             defer a.free(target);
@@ -160,3 +170,7 @@ fn readConfig(a: std.mem.Allocator, io: std.Io, dir: []const u8, limit: usize) !
     return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(limit));
 }
 const ds_config = @import("dspine/config.zig");
+
+test {
+    _ = ss;
+}

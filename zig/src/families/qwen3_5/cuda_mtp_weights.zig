@@ -118,6 +118,22 @@ pub fn hasHead(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     return ck.has("mtp.fc.weight");
 }
 
+/// Use the serving head names while preserving allocation and non-absence I/O errors.
+pub fn hasHeadChecked(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
+    const path = try std.fs.path.join(gpa, &.{ dir, file });
+    defer gpa.free(path);
+    if (std.Io.Dir.cwd().statFile(io, path, .{})) |_| return true else |err| switch (err) {
+        error.FileNotFound, error.NotDir => {},
+        else => return err,
+    }
+    var ck = core.Checkpoint.openModelPrefix(gpa, io, dir, "mtp.") catch |err| switch (err) {
+        error.NoSafetensors => return false,
+        else => return err,
+    };
+    defer core.checkpoint.cache.close(&ck);
+    return ck.has("mtp.fc.weight");
+}
+
 pub const Weights = struct {
     arena: DeviceBuffer,
     arena_at: usize = 0,
