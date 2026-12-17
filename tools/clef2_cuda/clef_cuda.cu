@@ -238,7 +238,8 @@ template<class Fn> static int protect(Fn fn) noexcept{
     catch(...){std::fprintf(stderr,"Clef-2 CUDA failure\n");}
     return -1;
 }
-extern "C" uint32_t clef_precision_abi() noexcept{return 2;}
+// 3 since the split's Gather callback takes an exchange op (token split); a server and library of other ABIs refuse.
+extern "C" uint32_t clef_precision_abi() noexcept{return 3;}
 extern "C" Model* clef_create() noexcept{
     Model* p=nullptr;
     protect([&]{p=new Model;});
