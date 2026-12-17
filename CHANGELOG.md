@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
+
 - core: add split TTFT telemetry and 3-tier residency HUD formatter (#10107)
 
 - core: add hybrid CPU/GPU MoE cold-expert planner and exact-order FP32 merge (#10106)
