@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm(metal): add opt-in TF_GLM_ROUTED_NAX_WIDE dispatch for 5/6/8-bit routed experts (#4969, thanks @leolaporte)
+
 - Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
 
 - core: add split TTFT telemetry and 3-tier residency HUD formatter (#10107)
