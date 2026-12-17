@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hardened mlx_tf drafter context, backlog, and proposal bounds checks against underflow and narrowing overflow.
+
 - web: add live 3-tier residency HUD, plain-English fit cards, and heterogeneous multi-GPU monitor (#9992)
 
 - app: add sandboxed live HTML/Canvas/SVG artifact preview and live tok/s pill (#10108)
