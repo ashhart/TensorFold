@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fabric: enforce rank peer account proof and stage-ring connector authentication (#10043)
+
 - draft(deepseek_v41): add opt-in adaptive speculative draft autoskip controller (#10041)
 
 - flashnext(cuda): harden long-context multi-stream draft bounds and graph upload ownership (#9924; refs #8067)
