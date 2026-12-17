@@ -238,6 +238,7 @@ test {
     _ = kv_prompts;
     _ = state_walk;
     _ = vision_embed_cache;
+    _ = session_affinity;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");
@@ -261,3 +262,4 @@ pub const hc_pointwise_metal_adapter = @import("hc_pointwise_metal_impl.zig").Ad
 pub const hc_pointwise_contract = @import("contract/hc_pointwise.zig");
 pub const dflash_checkpoint = @import("dflash_checkpoint.zig");
 pub const fsr_trace = @import("fsr/trace.zig");
+pub const session_affinity = @import("session_affinity/root.zig");
