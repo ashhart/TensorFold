@@ -450,6 +450,10 @@ library hashes agree, and so do their weights (each shard's and the joint head's
 sampled 4 KiB blocks), their CUDA runtime, driver, cuBLAS and cublasLt versions and GPU (name, compute capability,
 SMs, L2), their fast-tier switches (`TF_CLEF_FAST_*`) and `--tp`. Every rank refuses a mismatch and names the field.
 
+A record whose ids are out of range, or whose router scores are not finite, is refused by every rank at the same
+exchange, and the ranks go on. Any other failure on one rank (a CUDA error, a failed exchange) ends every rank through
+the session's fail-fast exit, so the split needs `TF_TP_FAILFAST` on (its default) and refuses to start without it.
+
 ### Checks
 
 - `clef_replay.py` against rank 0 matched all three ordered reply hashes (`db8e63a8…`, `a48f1846…`, `73ddc024…`) at

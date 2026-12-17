@@ -389,7 +389,7 @@ inline void moe(Ctx& c,const Weights& w,const B* x,Out* out,int n) {
     }
     first[c.split.world]=total;
     const int hi=first[c.split.rank+1];
-    if(total!=n*8)throw std::runtime_error("Non-finite Clef-2 expert logits");
+    if(total!=n*8)throw Refused("Non-finite Clef-2 expert logits");
     CUDA_TRY(cudaMemcpy(offsets,starts,sizeof(starts),cudaMemcpyHostToDevice));
     auto* rows=c.alloc<B>(n*8*2048);
     ex::positions<<<256,32>>>(ids,offsets,position,n*8);
