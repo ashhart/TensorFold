@@ -2,6 +2,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const json_copy = @import("json_copy.zig");
+pub const Pair = @import("pattern_proposer.zig").Pair(Proposer);
 
 /// Optional text-level codec for shadow suffix copies (valid while the proposer lives).
 pub const TextCodec = struct {
@@ -20,7 +21,7 @@ pub const Proposer = struct {
 
     pub const VTable = struct {
         propose: *const fn (ptr: *anyopaque, context: []const u32, max_draft: i64) anyerror![]const u32,
-        /// Its copies yield in a shared round where fewer than half the streams ask for a majority (shared_copy.zig).
+        /// Copies yield in a shared round where fewer than half the streams ask for a majority (shared_copy.zig).
         require_majority: bool = false,
         /// A priced proposer's window in a shared round; null takes `propose`.
         propose_shared: ?*const fn (*anyopaque, []const u32, i64) anyerror![]const u32 = null,
@@ -99,7 +100,7 @@ pub const Params = struct {
     chain: bool = true,
 };
 
-/// Continuations backed by enough matching context; silent for `silence_rounds` asks (not rounds) after rejections.
+/// Continuations with enough matching context; silent for `silence_rounds` asks after rejection, not rounds.
 pub const SuffixLookup = struct {
     gpa: Allocator,
     params: Params,

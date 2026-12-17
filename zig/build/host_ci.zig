@@ -1,6 +1,14 @@
 //! Host checks no per-PR job runs, in nightly shards. Fast candidates await timing on the CI runner class.
 const std = @import("std");
 
+pub fn toolGuards(b: *std.Build, server: *std.Build.Module, all: *std.Build.Step) void {
+    for ([_][]const u8{ "tool-boilerplate", "tool-loop-guard" }) |name| {
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{b.fmt("{s}:", .{name})} }));
+        b.step(b.fmt("test-{s}-host", .{name}), "Tool schema drafts and completed-call response boundaries").dependOn(&run.step);
+        all.dependOn(&run.step);
+    }
+}
+
 pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     const spec = b.createModule(.{ .root_source_file = b.path("zig/src/server/spec_grammar_tree_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
@@ -87,6 +95,8 @@ const linux_deepseek = [_][]const u8{
 const linux_fast = [_][]const u8{
     "test-spec-grammar-tree-host",
     "test-kv-transfer-host",
+    "test-tool-boilerplate-host",
+    "test-tool-loop-guard-host",
     "compile-checkpoint-identity",
     "compile-cluster-header-host",
     "compile-digest-cache",
