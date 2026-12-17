@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next CUDA: add opt-in certified-lossless 4-bit shadow LM-head screening for batched greedy decoding (`>=17` rows) with exact BF16 rescore. Thanks @jayleaton!
+
 - Added a deterministic SoloSpec forge planner and strict fail-closed bit-exact logit/token receipt verifier under core/solospec_forge.
 
 - Added a byte-split-invariant streamed tool-call parser and bounded JSON-Schema argument guard.
