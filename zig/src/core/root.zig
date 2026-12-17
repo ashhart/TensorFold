@@ -55,6 +55,7 @@ pub const checkpoint_host = checkpoint; // the name the engine module (tensorfol
 pub const draft_depth = @import("draft_depth.zig");
 /// SoloSpec adapter forge: training plan and the exactness receipt that gates publication.
 pub const solospec_forge = @import("solospec_forge/root.zig");
+pub const spec_horizon = @import("spec_horizon/root.zig");
 pub const prompt_tail = @import("prompt_tail.zig");
 pub const CopyIndex = @import("copy_index.zig").CopyIndex;
 pub const recurrent_workspace = @import("recurrent_workspace.zig");
