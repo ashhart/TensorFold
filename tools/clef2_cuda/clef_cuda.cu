@@ -109,12 +109,25 @@ struct Model {
         for(auto& e:mx8)for(void* p:{e.up.values,e.up.scales,e.down.values,e.down.scales})if(p)cudaFree(p);
         if(error)cudaFree(error);
     }
+    // Every stream the library launches on (default and gather) ends its work before scratch is rewound or freed.
+    void drain() noexcept{
+        bool ok=cudaStreamSynchronize(nullptr)==cudaSuccess;
+        if(c.split.stream && cudaStreamSynchronize(c.split.stream)!=cudaSuccess)ok=false;
+        if(ok)return;
+        const auto status=cudaDeviceSynchronize();
+        if(status!=cudaSuccess){
+            std::fprintf(stderr,"Clef-2 CUDA drain failed: %s\n",cudaGetErrorString(status));
+            std::_Exit(1);
+        }
+    }
     void clear(){
+        drain();
         c.rewind(0);
         busy=false;
     }
     B* forward(const uint32_t* ids,int n,Trace trace,const Vision* vision){
-        if(!ids || n<=0 || n>8192 || busy)throw std::runtime_error("Invalid Clef-2 record");
+        if(busy)throw std::runtime_error("Clef-2 record while another runs");
+        if(!ids || n<=0 || n>8192)throw Refused("Invalid Clef-2 record");
         if(vision)vision->check(ids,n);
         c.reserve((64ull<<20)+size_t(n)*(192ull<<10));
         busy=true;
@@ -134,7 +147,7 @@ struct Model {
         const B* cs=vision ? vision->positions(c,staging.data(),n) : nullptr;
         const auto start=c.mark();
         for(int i=0;i<n;i++){
-            if(ids[i]>=248320)throw std::runtime_error("Token out of range");
+            if(ids[i]>=248320)throw Refused("Token out of range");
             if(vision && Vision::pad(ids[i]))continue;
             const auto* row=static_cast<const B*>(words.ptr)+size_t(ids[i])*2048;
             if(words.location==0)std::memcpy(staging.data()+i*2048,row,4096);
@@ -231,19 +244,22 @@ struct Model {
         }
         CUDA_TRY(cudaGetLastError());
         CUDA_TRY(cudaStreamSynchronize(nullptr));
+        if(c.split.on())CUDA_TRY(cudaStreamSynchronize(c.split.stream));
         if(error){
             int bad=0;
             CUDA_TRY(cudaMemcpy(&bad,error,sizeof(bad),cudaMemcpyDeviceToHost));
             if(bad){
                 CUDA_TRY(cudaMemset(error,0,sizeof(bad)));
-                throw std::runtime_error("Non-finite Clef-2 expert logits");
+                throw Refused("Non-finite Clef-2 expert logits");
             }
         }
         return result;
     }
 };
+// 0 done, 1 a record refused alike on every rank (Refused), -1 any other failure.
 template<class Fn> static int protect(Fn fn) noexcept{
     try{fn();return 0;}
+    catch(const Refused& ex){std::fprintf(stderr,"Clef-2 CUDA refused a record: %s\n",ex.what());return 1;}
     catch(const std::exception& ex){std::fprintf(stderr,"Clef-2 CUDA: %s\n",ex.what());}
     catch(...){std::fprintf(stderr,"Clef-2 CUDA failure\n");}
     return -1;
@@ -404,21 +420,21 @@ extern "C" int clef_bind(Model* m,const char* key,int64_t length,void* ptr,
             throw std::runtime_error("Duplicate parameter");
     });
 }
+// 0 with the rows in *out; 1 when every rank refuses the record alike (the ranks go on); -1 on any other failure.
 static int run(Model* m,const uint32_t* ids,int64_t n,void** out,Trace trace,const Vision* vision) noexcept{
     return protect([&]{
-        if(!m||!out||!ids||n<1||n>8192||m->busy)throw std::runtime_error("Invalid record");
+        if(!m||!out||m->busy)throw std::runtime_error("Invalid record");
+        if(!ids||n<1||n>8192)throw Refused("Invalid record");
         *out=nullptr;
         try{
             *out=m->forward(ids,int(n),trace,vision);
+        }catch(const Refused&){
+            // A refusal meets every rank at one exchange: every stream drains (the gather stream too) before reuse.
+            if(m->busy)m->drain();
+            throw;
         }catch(...){
-            // Drain the default stream on failure before Zig releases scratch or borrowed weights.
-            if(m->busy && cudaStreamSynchronize(nullptr)!=cudaSuccess){
-                const auto status=cudaDeviceSynchronize();
-                if(status!=cudaSuccess){
-                    std::fprintf(stderr,"Clef-2 CUDA drain failed: %s\n",cudaGetErrorString(status));
-                    std::_Exit(1);
-                }
-            }
+            // A split's failure may leave an exchange wedged: Zig ends every rank (fail-fast), never reusing scratch.
+            if(m->busy && !m->c.split.on())m->drain();
             throw;
         }
     });

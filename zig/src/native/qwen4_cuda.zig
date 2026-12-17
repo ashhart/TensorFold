@@ -89,9 +89,14 @@ const P = struct {
                 if (j.ranks) |r| {
                     if (r.rank != 0) return error.Clef2FollowerServesNoRecords;
                     if (v.rows != 0) return error.BusyClefPrecision;
-                    try r.send(ids);
+                    if (ids.len == 0 or ids.len > 8192) return error.ClefRecordRefused;
+                    r.send(ids) catch |err| return r.fail("sending a record's ids", err);
                 }
-                try v.run(ids);
+                v.run(ids) catch |err| {
+                    // A refusal meets every rank at one exchange and keeps them up; any other failure ends them all.
+                    if (j.ranks) |r| if (err != error.ClefRecordRefused) return r.fail("a decision", err);
+                    return err;
+                };
             }
             errdefer if (j.precision) |*v| v.release();
             const state = try JS.state.open(j.head, .{ .question_spans = spec.question_spans, .question_types = spec.question_types, .option_spans = spec.option_spans, .option_question = spec.option_question, .prompt = ids }, j.stream);
@@ -186,10 +191,11 @@ const P = struct {
         const j = Joint.from(joint);
         const r = j.ranks orelse return error.Clef2NotSplit;
         const v = if (j.precision) |*x| x else return error.Clef2NotSplit;
-        while (try r.next()) |ids| {
-            // rank 0 refuses the same record the same way, before any rank's first gather
+        while (r.next() catch |err| return r.fail("reading rank 0's next record", err)) |ids| {
+            // Only a refusal (every rank alike, at the same exchange) is skipped; any other failure ends every rank.
             v.run(ids) catch |err| {
-                std.log.warn("Clef-2 rank {d}: a record of {d} tokens failed: {t}", .{ r.rank, ids.len, err });
+                if (err != error.ClefRecordRefused) return r.fail("a decision", err);
+                std.log.warn("Clef-2 rank {d}: a record of {d} tokens refused, as on every rank", .{ r.rank, ids.len });
                 continue;
             };
             v.release();
