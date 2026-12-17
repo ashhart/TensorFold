@@ -32,6 +32,14 @@ const Harness = struct {
     accept: ?std.Thread = null,
 
     fn start(h: *Harness, specs: []const Spec, max_loaded: u32, keys: []const []const u8) !void {
+        return h.startStore(specs, max_loaded, keys, null);
+    }
+
+    fn startWithKeyFile(h: *Harness, specs: []const Spec, max_loaded: u32, key_file: []const u8) !void {
+        return h.startStore(specs, max_loaded, &.{}, key_file);
+    }
+
+    fn startStore(h: *Harness, specs: []const Spec, max_loaded: u32, keys: []const []const u8, key_file: ?[]const u8) !void {
         const a = h.arena.allocator();
         h.tmp = std.testing.tmpDir(.{});
         var entries: std.ArrayList(catalog.Entry) = .empty;
@@ -42,7 +50,7 @@ const Harness = struct {
         }
         h.pool = try tc.pool(a, &h.tmp, entries.items, .{ .max_loaded = max_loaded, .busy_wait_s = 5, .log_dir = "" });
         var problem: []const u8 = "";
-        if (keys.len > 0) h.store = try auth.Store.init(t.allocator, keys, "", null, false, &problem);
+        if (keys.len > 0 or key_file != null) h.store = try auth.Store.init(t.allocator, keys, "", key_file, false, &problem);
         h.front = try a.create(front.Front);
         h.front.* = .{ .gpa = t.allocator, .io = t.io, .pool = h.pool, .entries = h.pool.entries, .keys = if (h.store) |*s| s else null, .version = "0.0.0-test" };
         h.lis = try listener_mod.Listener.open(.{ .ip4 = .loopback(0) });
@@ -291,4 +299,41 @@ test "serve --router: /v1/models lists every model with loaded, a ready child's 
     try t.expectEqualStrings("{\"models\": [{\"name\": \"alpha\", \"model\": \"alpha\"}]}", bodyOf(try h.exchange(try get(a, "/api/ps", ""))));
     try t.expectEqualStrings("{\"status\": \"ok\", \"router\": true, \"models\": 2, \"max_loaded\": 1, \"loaded\": [{\"id\": \"alpha\", \"state\": \"ready\", \"requests_in_progress\": 0}], \"version\": \"0.0.0-test\"}", bodyOf(try h.exchange(try get(a, "/health", ""))));
     try t.expectEqualStrings("{\"version\": \"0.0.0-test\"}", bodyOf(try h.exchange(try get(a, "/api/version", ""))));
+}
+
+test "serve --router: execution_witness requires read or admin scope on completions routes and loads nothing when refused" {
+    var file = try @import("../auth_scope_test.zig").KeyFile.init("app[inference]: infer-secret\nboth[inference,read]: both-secret\nops[admin]: admin-secret\nfull-secret\n");
+    defer file.deinit();
+    var h: Harness = .{};
+    const a = h.arena.allocator();
+    const ok = try fake.jsonReply(a, "200 OK", "{\"ok\": true}");
+    const replies = &[_][]const fake.Write{ ok, ok, ok, ok, ok, ok };
+    try h.startWithKeyFile(&.{.{ .id = "alpha", .routes = &.{
+        try route(a, "/v1/chat/completions", replies),
+        try route(a, "/chat/completions", replies),
+        try route(a, "/v1/completions", replies),
+        try route(a, "/completions", replies),
+    } }}, 1, file.path);
+    defer h.deinit();
+    const infer = "Authorization: Bearer infer-secret\r\n";
+    const witness = "{\"model\": \"alpha\", \"execution_witness\": true}";
+    for ([_][]const u8{ "/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions", "/v1/completions?trace=1" }) |path| {
+        const reply = try h.exchange(try post(a, path, witness, infer));
+        try t.expectEqual(@as(u16, 403), status(reply));
+        try t.expect(has(bodyOf(reply), "\"code\": \"insufficient_scope\""));
+        try t.expect(has(bodyOf(reply), "\"param\": \"execution_witness\""));
+        try t.expectEqual(@as(usize, 0), (try h.pool.loaded(a)).len);
+        try t.expectEqual(@as(usize, 0), h.children.items[0].server.count());
+    }
+    const off = try h.exchange(try post(a, "/v1/completions", "{\"model\": \"alpha\", \"execution_witness\": false}", infer));
+    try t.expectEqual(@as(u16, 200), status(off));
+    for ([_][]const u8{ "both-secret", "admin-secret", "full-secret" }) |key| {
+        const authz = try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\n", .{key});
+        for ([_][]const u8{ "/v1/chat/completions", "/v1/completions" }) |path| {
+            const reply = try h.exchange(try post(a, path, witness, authz));
+            try t.expectEqual(@as(u16, 200), status(reply));
+            const alpha = h.children.items[0].server;
+            try t.expectEqualStrings(witness, alpha.request(alpha.count() - 1).body);
+        }
+    }
 }
