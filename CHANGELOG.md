@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cli: wire run, setup, doctor, estimate, and cluster join wizard into live subcommand dispatch (#9935)
+
 - core(autotune): add SHA-256 exactness-sealed self-tuning kernel engine core and idle governor (#10000)
 
 - qwen4(cuda): partition wide-prefill scratch by phase lifetime unlocking 2x wider prompt chunks (Refs #6568, #8040) (#9981)
