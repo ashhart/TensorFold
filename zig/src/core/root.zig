@@ -4,6 +4,7 @@ pub const bos_sink_guard = @import("bos_sink_guard/root.zig");
 pub const graph_tp = @import("graph_tp/root.zig");
 pub const draft_tree_budget = @import("draft_tree_budget/root.zig");
 pub const slot_compactor = @import("slot_compactor/root.zig");
+pub const moe_hetero = @import("moe_hetero/root.zig");
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
