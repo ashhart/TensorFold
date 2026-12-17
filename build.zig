@@ -70,6 +70,7 @@ pub fn build(b: *std.Build) void {
         return @import("zig/build/profile.zig").walk(b); // the one server's modules import the registry too
     }
     const selected_optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)");
+    @import("zig/build/verify_seal_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/qwen35_cache_host.zig").tests(b);
     @import("zig/build/residency_host.zig").steps(b);
     @import("zig/build/tokenizer_host.zig").steps(b);
