@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: add opt-in prepared-only serving without raw checkpoint directory (#9925; closes #8510)
+
 - deepseek_v41(cuda): add lossless TFQ MoE SMEM/dedup 4-CTA/SM and prefill A8 MMA kernels (#9942)
 
 - tools: add standalone readout for Jacobian-lens recorded taps with <=128 JSON nesting depth guard (carries #9727) (#9951). Thanks to @Haki0x.
