@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server,core: support selective single-prefix prompt cache forget (#10095, fixes #3197)
+
 - core(metal_vm): add macOS NSProcessInfo latency-critical guard and page-aligned tail VM eviction (#10011)
 
 - Web UI: require owner access atomically under lock for API-key rotation and share-key minting while Myelin Hive is enabled (carries #10117). Thanks @Coinupbtc!
