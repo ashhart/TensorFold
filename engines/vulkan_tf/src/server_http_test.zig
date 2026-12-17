@@ -6,6 +6,7 @@ const http_src = @embedFile("server_http.zig");
 
 test {
     _ = @import("server_receive_test.zig");
+    _ = @import("server_origin.zig");
 }
 
 test "request-line query colons preserve the declared body length" {
@@ -40,7 +41,7 @@ fn expectedWire(a: std.mem.Allocator, status: u16, body: []const u8) ![]u8 {
     };
     return std.fmt.allocPrint(
         a,
-        "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{s}",
+        "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}",
         .{ status, status_txt, body.len, body },
     );
 }
@@ -108,7 +109,7 @@ test "planted negative control detects uncoalesced two-write HTTP response" {
     const a = std.testing.allocator;
     const body = "{\"ok\":true}";
     var hdr_buf: [256]u8 = undefined;
-    const hdr = try std.fmt.bufPrint(&hdr_buf, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", .{body.len});
+    const hdr = try std.fmt.bufPrint(&hdr_buf, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{body.len});
 
     var legacy_spy = SendSpy{ .a = a };
     defer legacy_spy.deinit();

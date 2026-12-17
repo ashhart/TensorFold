@@ -69,10 +69,11 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/product.zig").build(b, gpu);
         return @import("zig/build/profile.zig").walk(b); // the one server's modules import the registry too
     }
+    const selected_optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)");
     @import("zig/build/qwen35_cache_host.zig").tests(b);
     @import("zig/build/residency_host.zig").steps(b);
     @import("zig/build/tokenizer_host.zig").steps(b);
-    @import("zig/build/cluster_host.zig").steps(b);
+    @import("zig/build/cluster_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/lane_halt_host.zig").steps(b);
     @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
@@ -103,7 +104,7 @@ pub fn build(b: *std.Build) void {
     build_options.addOption(bool, "slide_test_hooks", slide_test_hooks);
     // One shared module: every consumer imports the same instance, so no compilation sees two roots for one file.
     const build_options_module = build_options.createModule();
-    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)") orelse .fast;
+    const optimize = selected_optimize orelse .fast;
     // Nemotron's draft vocabulary (zig/src/families/nemotron/draft_ids.txt), for every backend
     const ids_files = b.addWriteFiles();
     _ = ids_files.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
@@ -342,7 +343,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/glm_pdl_scan.zig").add(b);
     @import("zig/build/graph_host.zig").add(b);
     @import("zig/build/living_tools_host.zig").steps(b);
-    cuda_build.hostTests(b, draft_ids, build_options, test_step, target.result.os.tag != .macos and metal_lib == null);
+    cuda_build.hostTests(b, draft_ids, build_options, test_step, target.result.os.tag != .macos and metal_lib == null, selected_optimize orelse .debug);
     @import("zig/build/flashnext_loop_host.zig").group(b);
     const loop_order = b.step("test-cuda-loop-order-host", "Legacy visit and cache-slot parity for the published CUDA loop configs");
     for ([_][]const u8{
@@ -376,6 +377,7 @@ pub fn build(b: *std.Build) void {
     poolChecks(b, b.graph.host, test_step);
     core_checks.naxHost(b);
     core_checks.tuneHostTests(b, b.graph.host, test_step);
+    @import("zig/build/autotune_host.zig").steps(b, optimize, test_step);
     core_checks.realtimeVoiceHostTests(b, b.graph.host, test_step);
     core_checks.verifyHostTests(b, b.graph.host, test_step);
     core_checks.fusedEpilogueHost(b, test_step);

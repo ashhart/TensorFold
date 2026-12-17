@@ -447,7 +447,8 @@ def test_a_signed_genome_that_names_no_chip_or_backend_is_refused_and_matches_no
         g["hardware"] = hw
         g = _resigned(g)                                                    # a pinned publisher signed it as it is
         ok, why = verify_pckg(g, trusted, FakeCrypto)
-        assert not ok and "chip_norm" in why and "backend" in why, (hw, why)
+        expected = ("chip_norm" in why and "backend" in why) or (isinstance(hw, str) and "must be objects" in why)
+        assert not ok and expected, (hw, why)
         assert target_matches_live(g, live) is None, hw                      # before: any Metal chip matched
         assert target_matches_live(g, {**live, "chip": "Apple M5 Max"}) is None, hw
     g = _genome()

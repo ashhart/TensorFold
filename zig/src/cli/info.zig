@@ -119,6 +119,8 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
             }
             try out.writeAll(")\n");
         }
+    } else if (@import("info_tfq.zig").hasSplitShards(io, dir)) {
+        try out.writeAll("format: TFQ\n");
     } else {
         try out.print("format: full precision\n", .{});
     }

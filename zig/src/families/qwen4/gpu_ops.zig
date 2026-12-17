@@ -275,6 +275,7 @@ pub fn Ops(comptime G: type) type {
             o.pre_normed = false;
             try o.gpu.writeback(h, branch, injection, h);
             try o.note(o.trace_layer, o.trace_scope, "residual", h);
+            if (comptime G.kind == .cuda) try o.scratch.rewind(o.layer_mark);
             return h;
         }
         pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
@@ -331,7 +332,6 @@ pub fn Ops(comptime G: type) type {
         pub fn pack(o: *Self, x: Tensor, matrices: []const Model.Matrix) !Tensor {
             return o.packColumns(x, matrices, matrices.len > 0 and matrices[0].exl3_halves != 0);
         }
-        /// A multirow EXL3 input or an MTP cache pass can pack each product with one pitched device copy.
         pub fn packColumns(o: *Self, x: Tensor, matrices: []const Model.Matrix, pitched: bool) !Tensor {
             var width: usize = 0;
             for (matrices) |m| width = try std.math.add(usize, width, @intCast(m.params.n));

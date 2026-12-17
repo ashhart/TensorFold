@@ -72,11 +72,11 @@ export interface ComputerActionResult {
 
 export interface ComputerPermissionRequest { accessibility?: boolean; screenRecording?: boolean }
 export interface ComputerObserveOptions { maxElements?: number; pid?: number }
-// Either x and y (global points) or element (an id from the latest observe); the helper refuses both or neither.
-export interface ComputerClickInput { x?: number; y?: number; element?: number; button?: 'left' | 'right'; count?: 1 | 2 }
+// Pointer/key input requires approved pid; choose exactly one of (x, y) or a latest-observation element.
+export interface ComputerClickInput { pid: number; x?: number; y?: number; element?: number; button?: 'left' | 'right'; count?: 1 | 2 }
 // dy > 0 scrolls toward later content and dx > 0 to the right, in lines; a point or element moves the pointer there first.
-export interface ComputerScrollInput { x?: number; y?: number; element?: number; dx?: number; dy?: number }
-export interface ComputerDragInput { from: ComputerPoint; to: ComputerPoint }
+export interface ComputerScrollInput { pid: number; x?: number; y?: number; element?: number; dx?: number; dy?: number }
+export interface ComputerDragInput { pid: number; from: ComputerPoint; to: ComputerPoint }
 // Exactly one of name or bundleId.
 export interface ComputerOpenAppInput { name?: string; bundleId?: string }
 
@@ -178,24 +178,24 @@ export class ComputerHelper {
     return this.request('click', { ...input })
   }
 
-  move(point: ComputerPoint): Promise<ComputerActionResult> {
-    return this.request('move', { x: point.x, y: point.y })
+  move(point: ComputerPoint & { pid: number }): Promise<ComputerActionResult> {
+    return this.request('move', { x: point.x, y: point.y, pid: point.pid })
   }
 
   drag(input: ComputerDragInput): Promise<ComputerActionResult> {
-    return this.request('drag', { from: { x: input.from.x, y: input.from.y }, to: { x: input.to.x, y: input.to.y } })
+    return this.request('drag', { from: { x: input.from.x, y: input.from.y }, to: { x: input.to.x, y: input.to.y }, pid: input.pid })
   }
 
   scroll(input: ComputerScrollInput): Promise<ComputerActionResult> {
     return this.request('scroll', { ...input })
   }
 
-  type(input: { text: string }): Promise<ComputerActionResult> {
-    return this.request('type', { text: input.text }, typeTimeoutMs(input.text, this.timeoutMs))
+  type(input: { text: string; pid: number }): Promise<ComputerActionResult> {
+    return this.request('type', { text: input.text, pid: input.pid }, typeTimeoutMs(input.text, this.timeoutMs))
   }
 
-  key(input: { keys: string }): Promise<ComputerActionResult> {
-    return this.request('key', { keys: input.keys })
+  key(input: { keys: string; pid: number }): Promise<ComputerActionResult> {
+    return this.request('key', { keys: input.keys, pid: input.pid })
   }
 
   openApp(input: ComputerOpenAppInput): Promise<ComputerActionResult> {

@@ -40,6 +40,8 @@ pub const Widths = struct {
 pub const Options = struct {
     /// how the checkpoint stores its projections (config.json): the emitter's projection bodies follow it
     format: @import("config.zig").Format = .exl3,
+    /// true when backbone routed experts run on CUDA TFQ shards
+    tfq6_moe: bool = false,
     /// TF_DSV41_IMAGES=native: this prefill segment holds image positions, so Engram fuses with a keep vector
     image_keep: bool = false,
     /// TF_DSV41_BIAS_VL: the segment's image rows (MoE call apart, gate.bias_vl); 0: none; < 0: the buffer plan's
@@ -524,15 +526,19 @@ pub const Emitter = struct {
             try e.attention(L);
             try e.prefetchF(L);
             const D: i64 = e.cfg.hidden;
-            try e.glue("exchange", &.{ try e.buf("L.part", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, e.n, D }) });
+            const rel_zero_copy = e.o.world == 1 and e.o.format == .release_fp8;
+            if (!rel_zero_copy)
+                try e.glue("exchange", &.{ try e.buf("L.part", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, e.n, D }) });
             try moe.mhc(e, L, "hc_ffn", .boundary);
             try moe.moe(e, L);
             if (i + 1 < layers.len) try e.prefetchX(layers[i + 1]);
-            // `r1` (MOE_BF16): down_combine stores the partial as bf16, the exchange takes it as is
-            if (e.o.r1)
-                try e.glue("exchange", &.{ try e.buf("L.moe", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, D }) })
-            else
-                try e.glue("exchange_f32", &.{ try e.buf("L.moe", .{}, .f32, &.{ e.n, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, D }) });
+            const rel_moe_bf16 = e.o.format == .release_fp8 and e.cfg.isBackbone(L);
+            if (!(rel_zero_copy and rel_moe_bf16)) {
+                if (e.o.r1 or rel_moe_bf16)
+                    try e.glue("exchange", &.{ try e.buf("L.moe", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, D }) })
+                else
+                    try e.glue("exchange_f32", &.{ try e.buf("L.moe", .{}, .f32, &.{ e.n, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, D }) });
+            }
             if (e.o.trace) {
                 const y = try e.buf("w.trace", .{}, .bf16, &.{ e.n, 4 * D });
                 try moe.postOnly(e, y);

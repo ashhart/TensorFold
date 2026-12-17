@@ -104,6 +104,9 @@ pub const metal_hc_cascade = @import("metal_hc_cascade.zig");
 pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
+    _ = @import("scratch_lifetime_test.zig");
+    _ = @import("cuda_scratch_test.zig");
+    _ = @import("cuda_scratch_graph_test.zig");
     _ = @import("frames_constructor_test.zig");
     _ = @import("metal_stages_test.zig");
     _ = @import("cuda_exl3_lane.zig");
@@ -162,6 +165,8 @@ test {
     _ = @import("drafted_lanes_test.zig");
     _ = @import("mtp_host.zig");
     _ = @import("mtp_drafter_test.zig");
+    _ = @import("cuda_acceptance_batch_test.zig");
+    _ = @import("cuda_acceptance_regression_test.zig");
     _ = @import("mtp_resume_test.zig");
     _ = @import("mtp_prompt_test.zig");
     _ = @import("numeric_engine_test.zig");
