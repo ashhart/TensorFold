@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed Qwen4 sampled DFlash2 chain selector Gumbel noise_weight (0.7 -> 1.0) to match target unit keyed Gumbel noise (Refs #7472).
+
 - deepseek_v41: add opt-in prepared-only serving without raw checkpoint directory (#9925; closes #8510)
 
 - core: add epoch-stamped workspace suffix drafter cache and verify-outcome backoff (#10077)
