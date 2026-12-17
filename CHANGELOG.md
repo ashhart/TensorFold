@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add full-step compiled decode graph replay contract (#10063)
+
 - core: add canonical stored-form KV and sparse-indexer read invariant (#10061)
 
 - server: opt-in reasoning_effort auto lands thinking with a cue, then the close (#8827; fixes #7696)
