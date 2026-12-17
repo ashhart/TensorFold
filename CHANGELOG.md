@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal): add Metal 4 NAX uint8 dense, SwiGLU, HC up-mix, and TFQ MoE shaders and contracts (#9947)
+
 - core(kv_brain): add cross-restart content-addressed NVMe KV brain with exact edit-prefix preservation (#9996)
 
 - test(server,metal): add regression tests for HTTP spill framing and Metal safety guards (#10052)
