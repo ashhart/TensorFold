@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: harden suffix-gate lead release with idempotent leases and pace prompt-only wait cancellation retries.
+
 - server,lanes: wire non-binding tool-grammar draft hints with bounded fallback (#10100, refs #3237)
 
 - core(graph_tp): add CUDA-graph-safe fixed-order TP AllReduce protocol and C1 pipeline planner (#10001)
