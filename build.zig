@@ -103,7 +103,9 @@ pub fn build(b: *std.Build) void {
     build_options.addOption(bool, "slide_test_hooks", slide_test_hooks);
     // One shared module: every consumer imports the same instance, so no compilation sees two roots for one file.
     const build_options_module = build_options.createModule();
-    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)") orelse .fast;
+    const requested_optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)");
+    const optimize = requested_optimize orelse .fast;
+    @import("zig/build/csa2_prune_host.zig").steps(b, requested_optimize orelse .debug);
     // Nemotron's draft vocabulary (zig/src/families/nemotron/draft_ids.txt), for every backend
     const ids_files = b.addWriteFiles();
     _ = ids_files.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
