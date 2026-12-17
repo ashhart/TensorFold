@@ -4,6 +4,7 @@ pub const stall_timeout = @import("stall_timeout.zig");
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
 pub const ue8m0_codec = @import("ue8m0_codec/root.zig");
+pub const roofline_banner = @import("roofline_banner/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
@@ -134,6 +135,7 @@ pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
 pub const cuda_vmm_sleep_cuda = @import("cuda_vmm_sleep_cuda.zig");
 
 test {
+    _ = roofline_banner;
     _ = ue8m0_codec;
     _ = rope_words;
     _ = nanbeige43;
