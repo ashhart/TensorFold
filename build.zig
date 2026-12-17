@@ -85,6 +85,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/dsv41_state.zig").steps(b);
     @import("zig/build/dsv41_handoff.zig").steps(b);
     @import("zig/build/dsv41_draft.zig").steps(b);
+    @import("zig/build/dsv41_invariance_host.zig").steps(b, selected_optimize orelse .Debug);
     @import("zig/build/dsv41_assets.zig").steps(b);
     const target = b.standardTargetOptions(.{});
     @import("zig/build/hexagon.zig").steps(b, target);

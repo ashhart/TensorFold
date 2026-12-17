@@ -338,7 +338,7 @@ pub fn attention(e: *Emitter, L: u32) !void {
         const last = &e.out.items[e.out.items.len - 1];
         const more = try e.a.alloc(calls.Named, last.args.len + 2);
         @memcpy(more[0..last.args.len], last.args);
-        more[last.args.len] = .{ .arg = .{ .i = attnSplit(n) } };
+        more[last.args.len] = .{ .arg = .{ .i = if (e.o.batch_invariant) @import("batch_invariance.zig").attnSplit(n, true) else attnSplit(n) } };
         more[last.args.len + 1] = .{ .arg = .{ .i = 1 } };
         last.args = more;
     } else if (e.o.r1_sig) try e.appendLast(&.{ .{ .i = 0 }, .{ .i = 0 } });

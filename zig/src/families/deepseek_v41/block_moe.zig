@@ -164,9 +164,9 @@ pub fn moe(e: *E, L: u32) !void {
     const ucount = try e.buf("{s}.count", .{sc}, .i32, &.{1});
     const members = try e.buf("{s}.members", .{sc}, .i32, &.{ P, n });
     // router_gemv.config / row_tile: the narrow kernel's (2, 0) to 16 rows, then the prefill config (block_wide.zig)
-    const rc = wide.routerCfg(n);
+    const rc = if (e.o.batch_invariant) @import("batch_invariance.zig").routerCfg(n, true) else wide.routerCfg(n);
     // the route groups in its tail only on the narrow kernel (<= 16 rows) and GE <= 512; else upstream's group follows
-    const grouped = fold and rc[2] == 0 and Et <= 512;
+    const grouped = @import("batch_invariance.zig").routerFoldGroup(fold, rc, Et, e.o.batch_invariant);
     const scale: f64 = E.dec(e.cfg.routed_scale);
     try e.ext("tf_dsv41_router_gemv_v2.route", &.{
         x,                                                       try e.weight("L{d}.moe.gate", .{L}, .bf16, &.{ ex.count, D }),

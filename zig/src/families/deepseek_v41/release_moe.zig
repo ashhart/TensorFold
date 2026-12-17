@@ -43,7 +43,7 @@ pub fn body(e: *E, L: u32, n: i64, x: Arg, comptime bias: []const u8, out: Arg) 
     var c0: i64 = 0;
     while (c0 < n) : (c0 += route_rows) {
         const m = @min(route_rows, n - c0);
-        const rc = wide.routerCfg(m);
+        const rc = if (e.o.batch_invariant) @import("batch_invariance.zig").routerCfg(m, true) else wide.routerCfg(m);
         try e.ext("tf_dsv41_router_gemv_v2.route", &.{
             try rowsOf(e, x, .bf16, c0, m, D),             gate,                                  b,
             try rowsOf(e, pick, .i32, c0, m, topk),        try rowsOf(e, wts, .f32, c0, m, topk), try rowsOf(e, logits, .f32, c0, m, count),
