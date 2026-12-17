@@ -431,7 +431,8 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_gu_swiglu_a8_ba
     const uint16_t* __restrict__ su_sv, const Tfq6ExpertMeta* __restrict__ metas,
     const void* __restrict__ x, const Tfq6MoeTile* __restrict__ tiles, const uint32_t* __restrict__ bucket_slots,
     void* __restrict__ act_out, uint32_t dims, uint32_t inter, uint32_t experts,
-    uint32_t top_k, uint32_t x_stride, uint32_t act_mode, float param0, float param1, uint32_t flags
+    uint32_t top_k, uint32_t x_stride, uint32_t act_mode, float param0, float param1, uint32_t flags,
+    const uint8_t* __restrict__ xq_g, const float* __restrict__ xs_g, const uint8_t* __restrict__ xq_u, const float* __restrict__ xs_u
 ) {
     Tfq6MoeTile tl = tiles[blockIdx.x];
     if (tl.nb == 0u || tl.expert >= experts) return;
@@ -516,11 +517,11 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_gu_swiglu_a8_ba
             sm.y[g+8u][c0]=au[2]; sm.y[g+8u][c0+1]=au[3]; sm.y[g+8u][c0+8]=au[6]; sm.y[g+8u][c0+9]=au[7];
         }
     } else if (nbc <= TFQ6_MOE_A8_STAGE_NBC && (flags & 8u) == 0u) {
-        // each projection staged (flags bit 3 keeps the former loop below, which the tests hold this to)
+        // each projection staged, its X from xq_* when given (flags bit 3 keeps the former loop below, the reference)
         float ag[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, au[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        tfq6m_proj_a8_staged<true>(g_rw, g_sc, su_sv, em.gate_su_off, g_su, x, x_stride, dims, in_f32, s_slots, top_k, nbc, em.gate_rate_x2, tl.nb, sh.st, ag, warp, lane);
+        tfq6m_proj_a8_staged<true>(g_rw, g_sc, su_sv, em.gate_su_off, g_su, x, x_stride, dims, in_f32, s_slots, top_k, nbc, em.gate_rate_x2, tl.nb, sh.st, ag, warp, lane, xq_g, xs_g);
         __syncthreads();
-        tfq6m_proj_a8_staged<true>(u_rw, u_sc, su_sv, em.up_su_off, u_su, x, x_stride, dims, in_f32, s_slots, top_k, nbc, em.up_rate_x2, tl.nb, sh.st, au, warp, lane);
+        tfq6m_proj_a8_staged<true>(u_rw, u_sc, su_sv, em.up_su_off, u_su, x, x_stride, dims, in_f32, s_slots, top_k, nbc, em.up_rate_x2, tl.nb, sh.st, au, warp, lane, xq_u, xs_u);
         __syncthreads();
         tfq6m_put_a8(ag, s_yg, tl.nb, warp, lane);
         tfq6m_put_a8(au, sm.y, tl.nb, warp, lane);
@@ -552,7 +553,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_down_a8_batched
     const uint16_t* __restrict__ su_sv, const Tfq6ExpertMeta* __restrict__ metas,
     const void* __restrict__ act_in, const Tfq6MoeTile* __restrict__ tiles, const uint32_t* __restrict__ bucket_slots,
     void* __restrict__ ey, uint32_t dims, uint32_t inter, uint32_t experts,
-    uint32_t top_k, uint32_t out_slot_stride, uint32_t flags
+    uint32_t top_k, uint32_t out_slot_stride, uint32_t flags, const uint8_t* __restrict__ xq_d, const float* __restrict__ xs_d
 ) {
     Tfq6MoeTile tl = tiles[blockIdx.x];
     if (tl.nb == 0u) return;
@@ -580,7 +581,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_down_a8_batched
     const uint16_t* d_sc = scales + em.down_sc_off + static_cast<uint64_t>(br) * nbc;
     if (nbc <= TFQ6_MOE_A8_STAGE_NBC && (flags & 8u) == 0u) {
         float ad[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        tfq6m_proj_a8_staged<false>(d_rw, d_sc, su_sv, em.down_su_off, d_su, act_in, inter, inter, act_f32, s_slots, top_k, nbc, em.down_rate_x2, tl.nb, sh.st, ad, warp, lane);
+        tfq6m_proj_a8_staged<false>(d_rw, d_sc, su_sv, em.down_su_off, d_su, act_in, inter, inter, act_f32, s_slots, top_k, nbc, em.down_rate_x2, tl.nb, sh.st, ad, warp, lane, xq_d, xs_d);
         __syncthreads();
         tfq6m_put_a8(ad, sm.y, tl.nb, warp, lane);
     } else {
