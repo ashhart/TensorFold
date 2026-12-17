@@ -7,14 +7,80 @@ const sys = @import("sys");
 
 pub const Options = struct { rank: u32, world: u32 = 2, master: []const u8 = "", master_port: u16 = 29551, device: u32 = 0 };
 
-/// What every rank must share before they meet: the checkpoint's shape files, the server and the CUDA library.
+/// What every rank must share before they meet: the checkpoint, the server, the CUDA library and the split's mode.
 pub const Identity = extern struct {
     config: [32]u8,
     index: [32]u8,
     head: [32]u8,
     program: [32]u8,
     library: [32]u8,
+    /// Each weight file's size, header and sampled tensor bytes (`weightsDigest`), so equal names hold equal weights.
+    weights: [32]u8,
+    /// Versions and GPU that pick each rank's GEMM kernels, so its rounding, routing and gather sizes.
+    env: Environment,
+    /// The settings that choose the exchanges and their byte counts: the fast tier's bits (`fastBits`) and --tp.
+    fast: u32,
+    world: u32,
+
+    const Field = enum { config, index, head, program, library, weights, runtime, driver, cublas, cublaslt, compute, sms, l2, device, fast, world };
+
+    /// The first field in which `other` differs from this rank's, or null when they agree.
+    fn differs(mine: *const Identity, other: *const Identity) ?Field {
+        const hashes = [_]struct { Field, *const [32]u8, *const [32]u8 }{
+            .{ .config, &mine.config, &other.config },    .{ .index, &mine.index, &other.index },
+            .{ .head, &mine.head, &other.head },          .{ .program, &mine.program, &other.program },
+            .{ .library, &mine.library, &other.library }, .{ .weights, &mine.weights, &other.weights },
+        };
+        for (hashes) |h| if (!std.mem.eql(u8, h[1], h[2])) return h[0];
+        const a = &mine.env;
+        const b = &other.env;
+        const ints = [_]struct { Field, c_int, c_int }{
+            .{ .runtime, a.runtime, b.runtime },                             .{ .driver, a.driver, b.driver },
+            .{ .cublas, a.cublas, b.cublas },                                .{ .cublaslt, a.cublaslt, b.cublaslt },
+            .{ .compute, a.major * 100 + a.minor, b.major * 100 + b.minor }, .{ .sms, a.sms, b.sms },
+            .{ .l2, a.l2, b.l2 },
+        };
+        for (ints) |x| if (x[1] != x[2]) return x[0];
+        if (!std.mem.eql(u8, &a.device, &b.device)) return .device;
+        if (mine.fast != other.fast) return .fast;
+        if (mine.world != other.world) return .world;
+        return null;
+    }
+
+    /// This rank's value of `f` for the refusal's log line: a hash's first bytes, a number, or the GPU's name.
+    fn show(id: *const Identity, f: Field, buf: []u8) []const u8 {
+        const e = &id.env;
+        const hash: ?*const [32]u8 = switch (f) {
+            .config => &id.config,
+            .index => &id.index,
+            .head => &id.head,
+            .program => &id.program,
+            .library => &id.library,
+            .weights => &id.weights,
+            else => null,
+        };
+        if (hash) |h| return std.fmt.bufPrint(buf, "{s}...", .{&std.fmt.bytesToHex(h[0..6].*, .lower)}) catch "?";
+        const n: i64 = switch (f) {
+            .runtime => e.runtime,
+            .driver => e.driver,
+            .cublas => e.cublas,
+            .cublaslt => e.cublaslt,
+            .compute => e.major * 10 + e.minor,
+            .sms => e.sms,
+            .l2 => e.l2,
+            .fast => return std.fmt.bufPrint(buf, "{x}", .{id.fast}) catch "?",
+            .world => id.world,
+            else => return std.mem.sliceTo(&e.device, 0),
+        };
+        return std.fmt.bufPrint(buf, "{d}", .{n}) catch "?";
+    }
 };
+
+const Environment = @import("clef_precision.zig").Environment;
+
+/// Blocks of each weight file's tensor bytes the digest reads, spread from its first byte to its last (as HIP's group).
+const samples = 64;
+const block = 4096;
 
 fn fileHash(a: std.mem.Allocator, io: std.Io, path: []const u8) ![32]u8 {
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 28));
@@ -30,8 +96,8 @@ fn inDir(a: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8) ![
     return fileHash(a, io, path);
 }
 
-/// This rank's identity: the shard index names every weight file, so equal indexes and configs mean one checkpoint.
-pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, library: []const u8) !Identity {
+/// This rank's identity: the checkpoint's files and sampled weights, this program and library, and the split's mode.
+pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, head_weights: []const u8, library: []const u8, env: Environment, fast: u32, world: u32) !Identity {
     const prog = try std.process.executablePathAlloc(io, a);
     defer a.free(prog);
     return .{
@@ -40,7 +106,68 @@ pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, library: []co
         .head = try inDir(a, io, dir, "joint_head_config.json"),
         .program = try fileHash(a, io, prog),
         .library = try fileHash(a, io, library),
+        .weights = try weightsDigest(a, io, dir, head_weights),
+        .env = env,
+        .fast = fast,
+        .world = world,
     };
+}
+
+/// Every weight file the index names, in name order, then the joint head's: about 256 KiB read a file, not ~60 GB.
+pub fn weightsDigest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, head_weights: []const u8) ![32]u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const index = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
+    const root = try std.json.parseFromSliceLeaky(std.json.Value, a, try std.Io.Dir.cwd().readFileAlloc(io, index, a, .limited(1 << 26)), .{});
+    const map = if (root == .object) root.object.get("weight_map") orelse return error.Clef2BadIndex else return error.Clef2BadIndex;
+    if (map != .object) return error.Clef2BadIndex;
+    var names: std.ArrayList([]const u8) = .empty;
+    for (map.object.values()) |v| if (v == .string) try names.append(a, v.string) else return error.Clef2BadIndex;
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn less(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.order(u8, x, y) == .lt;
+        }
+    }.less);
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    for (names.items, 0..) |name, i| {
+        if (i > 0 and std.mem.eql(u8, name, names.items[i - 1])) continue;
+        try fileDigest(a, io, try std.fs.path.join(a, &.{ dir, name }), &h);
+    }
+    try fileDigest(a, io, try std.fs.path.join(a, &.{ dir, head_weights }), &h);
+    return h.finalResult();
+}
+
+/// A safetensors file's size, its header, and `samples` blocks of its tensor bytes (all of them when they are fewer).
+fn fileDigest(a: std.mem.Allocator, io: std.Io, path: []const u8, h: *std.crypto.hash.sha2.Sha256) !void {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    const size = try file.length(io);
+    var head: [8]u8 = undefined;
+    if (try file.readPositionalAll(io, &head, 0) != 8) return error.Clef2BadWeights;
+    const n = std.mem.readInt(u64, &head, .little);
+    if (n > 1 << 30 or 8 + n > size) return error.Clef2BadWeights;
+    h.update(std.mem.asBytes(&size));
+    const header = try a.alloc(u8, @intCast(n));
+    if (try file.readPositionalAll(io, header, 8) != header.len) return error.Clef2BadWeights;
+    h.update(header);
+    const start = 8 + n;
+    const span = size - start;
+    var buf: [block]u8 = undefined;
+    if (span <= samples * block) {
+        var at = start;
+        while (at < size) {
+            const got = try file.readPositionalAll(io, buf[0..@intCast(@min(block, size - at))], at);
+            if (got == 0) return error.Clef2BadWeights;
+            h.update(buf[0..got]);
+            at += got;
+        }
+        return;
+    }
+    for (0..samples) |i| {
+        if (try file.readPositionalAll(io, &buf, start + @as(u64, i) * (span - block) / (samples - 1)) != block) return error.Clef2BadWeights;
+        h.update(&buf);
+    }
 }
 
 /// The library's gather: every rank's part r (`parts[r]`, `bytes[r]`; its own already in place) whole on every rank.
@@ -120,7 +247,12 @@ const LinuxRanks = struct {
         try c.check();
         var all: [4]Identity = undefined;
         try dev.download(sz, std.mem.sliceAsBytes(all[0..s.world]));
-        for (all[0..s.world]) |x| if (!std.mem.eql(u8, std.mem.asBytes(&mine), std.mem.asBytes(&x))) return error.Clef2RankIdentityMismatch;
+        for (all[0..s.world], 0..) |x, r| if (mine.differs(&x)) |f| {
+            var theirs: [80]u8 = undefined;
+            var ours: [80]u8 = undefined;
+            std.log.err("Clef-2: rank {d}'s {t} differs from rank {d}'s ({s} vs {s}); every rank refuses", .{ r, f, s.rank, x.show(f, &theirs), mine.show(f, &ours) });
+            return error.Clef2RankIdentityMismatch;
+        };
     }
 
     /// Rank 0: a record's ids, sent before its own forward starts (words: 1, then the ids).
@@ -177,6 +309,70 @@ const LinuxRanks = struct {
     }
 };
 
-test "Clef-2 rank identity is plain bytes both ranks compare" {
-    try std.testing.expectEqual(@as(usize, 160), @sizeOf(Identity));
+test "Clef-2 rank identity is plain bytes the ranks compare, naming the first field that differs" {
+    try std.testing.expectEqual(@as(usize, 296), @sizeOf(Identity));
+    const zero: [32]u8 = @splat(0);
+    var gpu: Environment = .{ .runtime = 13000, .driver = 13000, .cublas = 130000, .major = 12, .minor = 1, .sms = 48 };
+    @memcpy(gpu.device[0..8], "NVIDIA G");
+    const mine: Identity = .{ .config = zero, .index = zero, .head = zero, .program = zero, .library = zero, .weights = zero, .env = gpu, .fast = 79, .world = 4 };
+    try std.testing.expectEqual(@as(?Identity.Field, null), mine.differs(&mine));
+    var other = mine;
+    other.fast = 15 | 32;
+    try std.testing.expectEqual(@as(?Identity.Field, .fast), mine.differs(&other));
+    other = mine;
+    other.world = 2;
+    try std.testing.expectEqual(@as(?Identity.Field, .world), mine.differs(&other));
+    other = mine;
+    other.weights[31] = 1;
+    other.world = 2;
+    try std.testing.expectEqual(@as(?Identity.Field, .weights), mine.differs(&other));
+    other = mine;
+    other.env.driver += 10;
+    other.fast = 15;
+    try std.testing.expectEqual(@as(?Identity.Field, .driver), mine.differs(&other));
+    other = mine;
+    other.env.minor = 0;
+    try std.testing.expectEqual(@as(?Identity.Field, .compute), mine.differs(&other));
+    other = mine;
+    other.env.device[7] = 'X';
+    try std.testing.expectEqual(@as(?Identity.Field, .device), mine.differs(&other));
+    var buf: [80]u8 = undefined;
+    try std.testing.expectEqualStrings("4f", mine.show(.fast, &buf));
+    try std.testing.expectEqualStrings("121", mine.show(.compute, &buf));
+    try std.testing.expectEqualStrings("NVIDIA G", mine.show(.device, &buf));
+    try std.testing.expectEqualStrings("000000000000...", mine.show(.weights, &buf));
+}
+
+test "Clef-2 weight digest follows the sampled bytes of each weight file and of the joint head" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const index = "{\"weight_map\":{\"a\":\"m1.safetensors\",\"b\":\"m1.safetensors\",\"c\":\"m0.safetensors\"}}";
+    const big = try gpa.alloc(u8, 2 * samples * block);
+    defer gpa.free(big);
+    for (big, 0..) |*b, i| b.* = @truncate(i *% 7);
+    var digests: [4][32]u8 = undefined;
+    for (&digests, 0..) |*d, round| {
+        if (round == 2) big[big.len - 1] +%= 1;
+        if (round == 3) big[1000] +%= 1;
+        for ([_][]const u8{ "m0.safetensors", "m1.safetensors", "head.safetensors" }) |name| {
+            var file: std.ArrayList(u8) = .empty;
+            defer file.deinit(gpa);
+            const header = "{\"w\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[0,1]}}";
+            var len: [8]u8 = undefined;
+            std.mem.writeInt(u64, &len, header.len, .little);
+            try file.appendSlice(gpa, &len);
+            try file.appendSlice(gpa, header);
+            try file.appendSlice(gpa, if (std.mem.eql(u8, name, "head.safetensors")) big else "x");
+            try tmp.dir.writeFile(io, .{ .sub_path = name, .data = file.items });
+        }
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = index });
+        const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+        defer gpa.free(dir);
+        d.* = try weightsDigest(gpa, io, dir, "head.safetensors");
+    }
+    try std.testing.expectEqualSlices(u8, &digests[0], &digests[1]);
+    try std.testing.expect(!std.mem.eql(u8, &digests[0], &digests[2]));
+    try std.testing.expect(!std.mem.eql(u8, &digests[2], &digests[3]));
 }
