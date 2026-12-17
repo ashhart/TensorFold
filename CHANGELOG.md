@@ -22,10 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - imessage: report a failed sync instead of resolving it (#9655).
 
-- clusters: report a Linux discovery that could not browse (#9654).
-
-- audit: write the next record on its own line after a torn tail (#9653).
-
 - tools/shared_prefix_load: refuse --concurrency below 1 and negative --first (#9623).
 
 - tools/leaderboard_verify: list each signed receipt once (#9622).
