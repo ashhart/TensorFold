@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal: enable native DSpark speculative decode on EXL3 packs while keeping full exact target verification. Thanks @EugeneClaw!
+
 - Metal: share residency inventory helper across Flint, Llama, Step5, and MiniMax-M3 adapters. Thanks @Haki0x!
 
 - DeepSeek-V4.1 TP (RoCE): synchronize ranks before boot collectives and propagate sticky RoCE transport failures. Thanks @npushkarev!
