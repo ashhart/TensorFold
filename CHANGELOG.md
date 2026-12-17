@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Web UI: treat `--myelin-*` serve flags as managed in `extra_args` validation and launch sanitization. Thanks @Coinupbtc!
+
 - Bench: retain observed prompt/cached token counts and cache states across solo and concurrent comparison summaries. Thanks @garvrao80!
 
 - Qwen4 Metal: add exact safetensors routed-MoE dispatch tile planner and FP64 verification oracle (Refs #7695).
