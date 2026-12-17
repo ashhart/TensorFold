@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): fuse wide-prefill PLE history and preserve PLE on fused greedy forwards (Refs #6558, #8040) (#9979)
+
 - core(autotune): add SHA-256 exactness-sealed self-tuning kernel engine core and idle governor (#10000)
 
 - qwen4(cuda): partition wide-prefill scratch by phase lifetime unlocking 2x wider prompt chunks (Refs #6568, #8040) (#9981)
