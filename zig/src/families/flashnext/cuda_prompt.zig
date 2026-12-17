@@ -184,9 +184,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var pack_mod = try cuda.Module.load(driver, cuda.kernels.experts_pack);
                 defer pack_mod.unload();
                 const pack_fn = try pack_mod.function(weights.pack_symbol);
-                var rows_mod = try cuda.Module.load(driver, cuda.kernels.experts_rows);
-                defer rows_mod.unload();
-                const pack_idx_fn = try @import("cuda_scale_index.zig").resolve(rows_mod, allow_scale_index);
+                var rows_mod: ?cuda.Module = if (cuda.kernels.experts_rows.len > 0) try cuda.Module.load(driver, cuda.kernels.experts_rows) else null;
+                defer if (rows_mod) |*m| m.unload();
+                const pack_idx_fn = if (rows_mod) |m| try @import("cuda_scale_index.zig").resolve(m, allow_scale_index) else null;
                 e.pockets = .{};
                 errdefer e.pockets.deinit();
                 const rows = try gpa.alloc(f32, 3 * fb.max_pocket * dims);

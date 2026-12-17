@@ -44,8 +44,8 @@
     }
 #endif
 #endif
-    auto stage = [&](int s) { return buf + s * T::STAGE; };
-    auto load = [&](int s, int g, int what = 3) {  // what: 1 the input rows, 2 the weights and scales
+    [[maybe_unused]] auto stage = [&](int s) { return buf + s * T::STAGE; };
+    [[maybe_unused]] auto load = [&](int s, int g, int what = 3) {  // what: 1 the input rows, 2 the weights and scales
         unsigned char* p = stage(s);
         if (what & 1)
         for (int c = tid; c < BM * T::CHUNKS; c += T::THREADS) {
@@ -126,13 +126,18 @@
     };
 
     float acc[T::MT][T::NT][4];
-    float tot[FUSE ? T::MT : 1][FUSE ? T::NT : 1][4];
 #pragma unroll
     for (int i = 0; i < T::MT; ++i)
 #pragma unroll
         for (int j = 0; j < T::NT; ++j)
 #pragma unroll
             for (int e = 0; e < 4; ++e) acc[i][j][e] = 0.0f;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    if constexpr (BM == 16 && !CLUSTER && BN <= 64) {
+#include "qmmf_sm70.cuh"
+    } else {
+#endif
+    float tot[FUSE ? T::MT : 1][FUSE ? T::NT : 1][4];
 #ifdef TF_QMMF_WFIRST
     // weights stream in while the kernel before ends; its outputs (the input rows) only after the wait
 #pragma unroll
@@ -288,6 +293,9 @@
                     for (int e = 0; e < 4; ++e) acc[i][j][e] = tot[i][j][e] + acc[i][j][e];
         }
     }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    }
+#endif
     if constexpr (CLUSTER) {
 #if __CUDA_ARCH__ < 900
         __trap();

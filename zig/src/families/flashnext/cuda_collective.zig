@@ -28,6 +28,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             failed: bool = false,
             round_graph: ?*@import("cuda_round_graph.zig").NS(S).Cache = null,
             roce: ?*cuda.roce.Gather = null,
+            p2p: ?*cuda.p2p_collective.Group = null,
 
             /// `link` has completed the two-rank handshake; it stays owned by the caller.
             pub fn init(link: wire.Link, rank: usize, timeout_ms: u64) !Collective {
@@ -80,6 +81,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     c.round_graph = null;
                     graph.clear();
                 }
+                if (c.p2p) |p| p.abort();
                 if (c.comm) |comm| {
                     _ = c.api.ncclCommAbort(comm);
                     c.comm = null;
@@ -92,6 +94,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (c.roce) |g| {
                     c.roce = null;
                     g.deinit();
+                }
+                if (c.p2p) |p| {
+                    c.p2p = null;
+                    p.deinit();
                 }
                 c.lib.close();
             }
@@ -126,6 +132,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     c.abort();
                     return e;
                 };
+                if (c.p2p) |p| p.check() catch |e| {
+                    c.abort();
+                    return e;
+                };
             }
 
             /// Small gathers and FP32 sums up to `max_bytes` use direct RoCE writes when every rank reaches its peer.
@@ -134,6 +144,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (c.roce != null or try cuda.peer_fabric_policy.forceHost()) return;
                 c.roce = try cuda.roce.Gather.initOver(gpa, io, d, c, stream, cuda.roce.wanted(c.world), max_bytes);
                 if (c.roce) |r| try cuda.peer_fabric_roce.verify(d, &c.lib, c.comm, c.rank, c.world, r);
+            }
+
+            /// Small gathers and FP32 sums use Volta (sm_70) CUDA IPC P2P when RoCE is off and peers open cleanly.
+            pub fn openP2p(c: *Collective, gpa: std.mem.Allocator, d: *const cuda.Driver, sm: u32, stream: cuda.Stream, max_bytes: usize) !void {
+                if (c.failed or c.comm == null) return error.RankDisconnected;
+                if (sm != 70 or c.roce != null or c.p2p != null) return;
+                c.p2p = try cuda.p2p_collective.Group.initOver(gpa, d, sm, c, stream, max_bytes, c.timeout_ms);
             }
 
             /// Host-value all-gather over the nonblocking NCCL communicator (used by RoCE QP metadata exchange).
@@ -196,6 +213,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         return;
                     }
                 }
+                if (c.p2p) |p| {
+                    const elem: usize = if (dtype == .bf16) 2 else 4;
+                    const bytes = count * elem;
+                    if (p.fits(bytes) and local % 16 == 0 and out % 16 == 0) {
+                        errdefer c.abort();
+                        try p.gather(stream, local, out, bytes);
+                        return;
+                    }
+                }
                 errdefer c.abort();
                 try c.checkPeers();
                 try c.submitted(c.lib.api.ncclAllGather(local, out, count, dtype, c.comm, stream.handle));
@@ -217,6 +243,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (c.roce) |g| {
                     errdefer c.abort();
                     if (try g.sumF32(stream.handle, values, count * 4)) return;
+                }
+                if (c.p2p) |p| {
+                    const bytes = count * 4;
+                    if (p.fits(bytes) and values % 16 == 0) {
+                        errdefer c.abort();
+                        try p.sumF32(stream, values, bytes);
+                        return;
+                    }
                 }
                 errdefer c.abort();
                 try c.checkPeers();

@@ -21,12 +21,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// One rank's cut of a stitched in-projection: kept rows, local width.
         pub const Stitch = struct { ranges: [4]Ranges, n: usize, sk: u32 };
 
-        /// `h` divides every count of the full heads by one world, and `rank` is one of its ranks.
+        /// `h` divides full head counts evenly by world (with KV heads allowed to replicate per rank group).
         fn check(h: Heads, rank: usize) error{UnevenHeadSplit}!void {
             const f = Heads.full;
-            if (h.nk == 0 or f.nk % h.nk != 0) return error.UnevenHeadSplit;
+            if (h.nk == 0 or h.kv == 0 or f.nk % h.nk != 0 or f.kv % h.kv != 0) return error.UnevenHeadSplit;
             const w: usize = f.nk / h.nk;
-            if (f.nv != w * h.nv or f.q != w * h.q or f.kv != w * h.kv or rank >= w) return error.UnevenHeadSplit;
+            const kv_splits: usize = f.kv / h.kv;
+            if (f.nv != w * h.nv or f.q != w * h.q or w % kv_splits != 0 or rank >= w) return error.UnevenHeadSplit;
         }
 
         fn span(from: usize, width: usize) Cut {
@@ -61,16 +62,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return s;
         }
 
-        /// The attention in-projection: each query head's q and gate rows, k and v of the KV head, the indexer whole.
+        /// The attention in-projection: each query head's q and gate rows, k and v of its KV head, the indexer whole.
         pub fn attention(h: Heads, rank: usize) !Stitch {
             try check(h, rank);
+            const f = Heads.full;
+            const w: usize = f.nk / h.nk;
+            const kv_group: usize = w / (f.kv / h.kv);
+            const kv_rank: usize = rank / kv_group;
             const q = h.q * 2 * wt.head_dim;
             const kv = h.kv * wt.head_dim;
             const s: Stitch = .{
                 .ranges = .{
                     Ranges.of(&.{span(rank * q, q)}),
-                    Ranges.of(&.{span(rank * kv, kv)}),
-                    Ranges.of(&.{span(rank * kv, kv)}),
+                    Ranges.of(&.{span(kv_rank * kv, kv)}),
+                    Ranges.of(&.{span(kv_rank * kv, kv)}),
                     Ranges.of(&.{span(0, wt.index_heads * wt.index_dim + wt.index_dim)}),
                 },
                 .n = h.projN(),

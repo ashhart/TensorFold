@@ -304,6 +304,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         s.collective.roce = null;
                         s.collective.world = 2;
                         s.collective.extra_count = 0;
+                        s.collective.p2p = null;
                         s.collective.comm = @ptrFromInt(rk + 1);
                         s.collective.link = s.link;
                         s.collective.timeout_ms = 2000;

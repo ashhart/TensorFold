@@ -36,9 +36,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return environment.read(bool, "TF_FLASHNEXT_SPLIT_DENSE", true);
         }
 
-        /// At two ranks with the setting on, a checkpoint whose deciders are BF16 splits.
+        /// At two or four ranks with the setting on, a checkpoint whose deciders are BF16/FP8/FP4 splits.
         pub fn applies(store: anytype, world: usize) !bool {
-            if (world != 2 or !try enabled()) return false;
+            if ((world != 2 and world != 4) or !try enabled()) return false;
             for (deciders) |name| if (!store.has(name)) return false;
             for (deciders) |name| {
                 const dt = (try store.tensor(name)).dtype;
@@ -47,13 +47,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return true;
         }
 
-        /// The heads a rank computes of every model layer: half of each under the split, else the whole layer.
+        /// The heads a rank computes of every model layer: half/quarter under the split, else the whole layer.
         pub fn heads(store: anytype, world: usize) !Heads {
-            return if (try applies(store, world)) .half else .full;
+            return if (try applies(store, world)) try Heads.split(world) else .full;
         }
 
         pub fn appliesDir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize) !bool {
-            if (world != 2) return false;
+            if (world != 2 and world != 4) return false;
             var store = try wt.Store.open(gpa, io, dir);
             defer store.deinit();
             return applies(&store, world);
@@ -192,11 +192,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // the MTP head's layer loads at world 1, so its heads are the whole layer's
             try std.testing.expect((try heads(&bf16, 1)).eql(.full));
             try std.testing.expect((try heads(&bf16, 2)).eql(.half));
+            try std.testing.expect((try heads(&bf16, 4)).eql(.quarter));
             try std.testing.expect((try heads(&Fake{ .dtypes = .{ .f8_e4m3, .f8_e4m3 } }, 2)).eql(.half));
             try std.testing.expect((try heads(&Fake{ .dtypes = .{ .u8, .u8 } }, 2)).eql(.half));
+            try std.testing.expect((try heads(&Fake{ .dtypes = .{ .u8, .u8 } }, 4)).eql(.quarter));
             try std.testing.expect((try heads(&Fake{ .dtypes = .{ .u32, .u32 } }, 2)).eql(.full));
             _ = env.setenv("TF_FLASHNEXT_SPLIT_DENSE", "0", 1);
             try std.testing.expect((try heads(&bf16, 2)).eql(.full));
+            try std.testing.expect((try heads(&bf16, 4)).eql(.full));
             try std.testing.expect((try heads(&bf16, 1)).eql(.full));
         }
 
