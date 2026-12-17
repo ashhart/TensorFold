@@ -539,3 +539,55 @@ test "auto tools: a strict tool gets the optional-call grammar, other auto reque
         try std.testing.expectEqualStrings("sequence", (try value(g, required.structure.?.text)).get("format").?.strField("type").?);
     };
 }
+
+test "required tools: named tool_choice defaults to single call unless parallel_tool_calls is explicitly true" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const g = arena.allocator();
+    var stub: Stub = .{};
+    var compile: Compile = .{};
+    var compiler = compile.compiler();
+    var text: Text = .{ .form = .xml };
+    const srv = try Server.init(a, std.testing.io, stub.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"} }, null);
+    defer srv.deinit();
+    srv.info.structures = true;
+    srv.grammars = &compiler;
+
+    // 1. Named tool_choice without parallel_tool_calls -> single call (no star repetition)
+    {
+        var cx: errors.Cx = .{ .a = g };
+        const req_json = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":" ++ specs ++ ",\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"now\"}}}";
+        const plan = try openai.plan(srv, &cx, true, try value(g, req_json), null, false);
+        try std.testing.expect(plan.input.fields.get("tool_call_required").?.truthy());
+        try std.testing.expect(plan.input.fields.get("tool_call_single").?.truthy());
+        try std.testing.expect(plan.policy.single);
+        var req: api.Request = .{ .prompt = &.{1}, .max_tokens = 200 };
+        try srv.checkFeatures(&cx, plan.input.fields, true, false, &.{1}, plan.input.tools, &req);
+        const elems = (try value(g, req.structure.?.text)).get("format").?.get("elements").?.array;
+        try std.testing.expectEqual(@as(usize, 3), elems.len);
+    }
+
+    // 2. Named tool_choice with explicit parallel_tool_calls: true -> honors parallel override
+    {
+        var cx: errors.Cx = .{ .a = g };
+        const req_json = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":" ++ specs ++ ",\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"now\"}},\"parallel_tool_calls\":true}";
+        const plan = try openai.plan(srv, &cx, true, try value(g, req_json), null, false);
+        try std.testing.expect(plan.input.fields.get("tool_call_required").?.truthy());
+        try std.testing.expect(plan.input.fields.get("tool_call_single") == null);
+        try std.testing.expect(!plan.policy.single);
+        var req: api.Request = .{ .prompt = &.{1}, .max_tokens = 200 };
+        try srv.checkFeatures(&cx, plan.input.fields, true, false, &.{1}, plan.input.tools, &req);
+        const elems = (try value(g, req.structure.?.text)).get("format").?.get("elements").?.array;
+        try std.testing.expectEqual(@as(usize, 4), elems.len);
+    }
+
+    // 3. tool_choice: "required" without parallel_tool_calls -> still allows parallel calls
+    {
+        var cx: errors.Cx = .{ .a = g };
+        const req_json = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":" ++ specs ++ ",\"tool_choice\":\"required\"}";
+        const plan = try openai.plan(srv, &cx, true, try value(g, req_json), null, false);
+        try std.testing.expect(plan.input.fields.get("tool_call_required").?.truthy());
+        try std.testing.expect(plan.input.fields.get("tool_call_single") == null);
+        try std.testing.expect(!plan.policy.single);
+    }
+}
