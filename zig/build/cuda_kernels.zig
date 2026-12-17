@@ -174,6 +174,9 @@ pub const kernels = [_]Kernel{
     .{ .name = "qwen_image", .flags = glue }, // ours: Qwen-Image-2.1 DiT/TE glue, BF16 FA2 and pre-packed MXFP8 FA2
     .{ .name = "qwen_image_vae", .flags = glue }, // ours: Wan2.2 64ch VAE im2col, RMSNorm, SiLU and resampling
     .{ .name = "qwen_image_nvfp4", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 120 }, // ours: 1-pass NVFP4 activations, SwiGLU->NVFP4 and SWIZZLE_32_4_4 weight packer
+    .{ .name = "ideogram46", .flags = glue }, // ours: Ideogram 4.6 DiT/TE norms, MRoPE D=256 and BF16 FA2
+    .{ .name = "ideogram46_vae", .flags = glue }, // ours: Ideogram 4.6 Flux2 2D VAE GroupNorm32, im2col, softmax
+    .{ .name = "ideogram46_nvfp4", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 120 }, // ours: Ideogram 4.6 1-pass NVFP4 and D=256 MXFP8 FA2
     .{ .name = "nemo_audio", .flags = glue }, // ours: Nemotron Transcribe's audio encoder glue and head-64 attention
     .{ .name = "moss_image_decoder", .flags = glue }, // ours: MOSS-Image's fp32 decoder (unpack, convolutions, norms)
     .{ .name = "moss_image_encoder", .flags = glue }, // ours: MOSS-Image's prompt encoder (Qwen3.5 norms, rotary, delta rule)
