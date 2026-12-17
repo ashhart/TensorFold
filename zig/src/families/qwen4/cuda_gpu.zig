@@ -3,6 +3,11 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const core = @import("core");
 pub fn Gpu(comptime C: type) type {
+    return WithMtpProbe(C, void);
+}
+
+/// Only the contract runner inspects a routed row before scratch reuse.
+pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
     const B = @import("cuda_storage.zig").Backend(C);
     const Model = @import("model.zig").Model(B);
     const Scratch = @import("arena.zig").Arena(B);
@@ -24,6 +29,7 @@ pub fn Gpu(comptime C: type) type {
     return struct {
         const Self = @This();
         pub const Storage = B;
+        pub const MtpLayer = if (SafetensorsMoe != void) SafetensorsMoe.LayerBuffers else void;
         pub const kind: @import("native_admission.zig").Backend = .cuda;
         pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
         /// The ANE prompt share exists only on the Metal backend.
@@ -37,6 +43,7 @@ pub fn Gpu(comptime C: type) type {
         exl3: ?Exl3 = null,
         fitq: ?Fitq = null,
         safetensors_moe: ?SafetensorsMoe = null,
+        mtp_probe: if (Probe == void) void else ?*Probe = if (Probe == void) {} else null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -169,6 +176,16 @@ pub fn Gpu(comptime C: type) type {
         pub fn loadTfp6(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, budget: usize, p: *cfg.Problem) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             g.tfp6 = try Tfp6.load(a, io, dir, g, rows, budget, p);
+        }
+        pub fn loadMtpLayer(g: *Self, a: std.mem.Allocator, r: *@import("reader.zig").Reader, p: *cfg.Problem) !MtpLayer {
+            const moe = if (g.safetensors_moe) |*v| v else return error.Qwen4RoutedLayer;
+            try g.backend.enter();
+            return moe.loadMtpFp8(a, g.backend.driver, r, g.c, p);
+        }
+        pub fn mtpForward(g: *Self, head: *const MtpLayer, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            const moe = if (g.safetensors_moe) |*v| v else return error.Qwen4RoutedLayer;
+            try moe.forwardMtp(g, head, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Probe != void) if (g.mtp_probe) |probe| try probe.inspect(g.backend, x, logits, shared_gate, shared, picks, weights, y);
         }
         pub fn sharedExpertForward(g: *Self, layer: usize, x: Tensor, acts: Tensor, out: Tensor) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;

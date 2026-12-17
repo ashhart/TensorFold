@@ -101,6 +101,15 @@ pub fn mtpSplit(c: *const cfg.Config, map: st.Header) bool {
         map.contains(pre ++ "0.gate_proj.weight");
 }
 pub fn walkMtpLayout(c: *const cfg.Config, split: bool, sink: anytype, p: *cfg.Problem) !void {
+    return walkMtpMode(c, if (split) .split_exl3 else .fused, sink, p);
+}
+/// The packed FP8 layer owns the routed experts separately from the common MTP weights.
+pub fn walkMtpFp8(c: *const cfg.Config, sink: anytype, p: *cfg.Problem) !void {
+    if (c.quant.mode != .fp8_block or c.experts != @import("moe_geometry.zig").experts) return p.reject(mtp_experts);
+    return walkMtpMode(c, .skip_experts, sink, p);
+}
+const mtp_experts = "mtp.layers.0.mlp.experts";
+fn walkMtpMode(c: *const cfg.Config, layout: enum { fused, split_exl3, skip_experts }, sink: anytype, p: *cfg.Problem) !void {
     if (c.experts == 0) return p.reject("mtp");
     // Pinned V2b packs keep the MTP head's routers and hyper-connection mixers in BF16 beside Q8 projections.
     var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = .scaled_fp8, .tfp6 = c.tfq_v2b };
@@ -116,7 +125,8 @@ pub fn walkMtpLayout(c: *const cfg.Config, split: bool, sink: anytype, p: *cfg.P
     try w.proj(layer, "mlp.gate", c.experts, c.hidden);
     try w.proj(layer, "mlp.shared_expert_gate", 1, c.hidden);
     try w.shared(layer);
-    if (split) {
+    if (layout == .skip_experts) return;
+    if (layout == .split_exl3) {
         for (0..c.experts) |id| {
             var b: [96]u8 = undefined;
             try w.proj(layer, try std.fmt.bufPrint(&b, "mlp.experts.{d}.gate_proj", .{id}), c.intermediate, c.hidden);
@@ -135,6 +145,17 @@ pub fn admitMtp(a: std.mem.Allocator, c: *const cfg.Config, map: st.Header, p: *
     defer sink.used.deinit(a);
     defer sink.projections.deinit(a);
     try walkMtpLayout(c, mtpSplit(c, map), &sink, p);
+}
+pub fn admitMtpFp8(a: std.mem.Allocator, c: *const cfg.Config, map: st.Header, p: *cfg.Problem) !void {
+    var sink = HeaderSink{ .a = a, .map = map, .p = p };
+    defer sink.used.deinit(a);
+    defer sink.projections.deinit(a);
+    try walkMtpFp8(c, &sink, p);
+    try @import("safetensors_moe.zig").admitFp8Block128(c, mtp_experts, map, &sink, p);
+    // A fused stack or any extra expert tensor makes the split layout ambiguous.
+    for (map.keys()) |name| {
+        if (std.mem.startsWith(u8, name, mtp_experts ++ ".") and !sink.used.contains(name)) return p.reject(name);
+    }
 }
 fn Walker(comptime Sink: type) type {
     return struct {
@@ -290,7 +311,7 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
     }
     if (w.role != .matrix and w.role != .embedding) {
         const e = map.get(name) orelse return p.reject(name);
-        // The drafter runs each expert's slices in the stored BF16; other expert encodings are refused, not converted.
+        // Fused MTP stacks are sliced directly in their stored BF16.
         if (w.role == .expert_stack) return if (same(e, .bf16, w.shape.dims[0..w.shape.rank])) {} else p.reject(name);
         if (w.role == .table_scale) {
             if (!same(e, .bf16, &.{1}) and !same(e, .f32, &.{}) and !same(e, .f32, &.{1})) return p.reject(name);
