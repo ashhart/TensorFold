@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(engram_io): add draft-time fork prefetch scheduler and NVMe APST keepalive governor (#9989)
+
 - qwen4(cuda): compact QSA raw key history to bounded tail cutting 65K-1M session history by >99.9% (Refs #6567) (#9973)
 
 - qwen4(cuda): fix FP8 MTP/DFlash2 acceptance and preserve NVFP4 batch arithmetic (Refs #7472) (#9948)
