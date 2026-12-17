@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next CUDA: add opt-in certified-lossless 4-bit shadow LM-head screening for batched greedy decoding (`>=17` rows) with exact BF16 rescore. Thanks @jayleaton!
+
 - GLM CUDA: price sampled MTP prefixes by observed agreement at each depth without extra copies. Thanks @Bizuayeu!
 
 - GLM CUDA: gate q4 cluster split-K on `sm_90+` GPUs so Ampere (`sm_80`) paths do not dispatch unsupported cluster kernels. Thanks @Analyst4m456!
