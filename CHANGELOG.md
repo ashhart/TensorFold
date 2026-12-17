@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: add opt-in prepared-only serving without raw checkpoint directory (#9925; closes #8510)
+
 - cli(pull): harden APFS case-folding snapshot paths and EXLR8 unit run bounds (#10046)
 
 - server: add bit-exact tree and ranked speculative grammar verification (#10045)
