@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add SHA-256 cross-backend exactness seal and live speed HUD contract (#10078)
+
 - Added an opt-in DeepSeek-V4.1 batch-invariance policy and per-stream solo-versus-cohort invariance runner (Refs #8506).
 
 - Fixed wall-clock preemption test flakes in autotune host tests by asserting deterministic post-arrival yield bounds.
