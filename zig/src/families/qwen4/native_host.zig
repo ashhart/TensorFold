@@ -245,7 +245,25 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                             .{ .width = 1, .ms = 13.8 }, .{ .width = 2, .ms = 15.8 }, .{ .width = 3, .ms = 17.5 }, .{ .width = 4, .ms = 19.2 },
                             .{ .width = 5, .ms = 21.0 }, .{ .width = 6, .ms = 22.8 }, .{ .width = 7, .ms = 24.5 }, .{ .width = 8, .ms = 26.2 },
                         };
-                        facts.window_costs = &exl3_lone;
+                        const exl3_fast_1 = [_]L.config.Cost{
+                            .{ .width = 1, .ms = 9.5 },  .{ .width = 2, .ms = 11.5 }, .{ .width = 3, .ms = 12.7 }, .{ .width = 4, .ms = 13.8 },
+                            .{ .width = 5, .ms = 14.9 }, .{ .width = 6, .ms = 16.0 }, .{ .width = 7, .ms = 17.0 }, .{ .width = 8, .ms = 18.0 },
+                        };
+                        const exl3_fast_2 = [_]L.config.Cost{
+                            .{ .width = 1, .ms = 9.5 },  .{ .width = 2, .ms = 10.8 }, .{ .width = 3, .ms = 11.6 }, .{ .width = 4, .ms = 12.4 },
+                            .{ .width = 5, .ms = 13.2 }, .{ .width = 6, .ms = 14.0 }, .{ .width = 7, .ms = 14.8 }, .{ .width = 8, .ms = 15.6 },
+                        };
+                        const exl3_fast_3 = [_]L.config.Cost{
+                            .{ .width = 1, .ms = 9.5 },  .{ .width = 2, .ms = 10.5 }, .{ .width = 3, .ms = 11.1 }, .{ .width = 4, .ms = 11.7 },
+                            .{ .width = 5, .ms = 12.3 }, .{ .width = 6, .ms = 12.9 }, .{ .width = 7, .ms = 13.5 }, .{ .width = 8, .ms = 14.1 },
+                        };
+                        const fast_costs = @import("sys").environment.read(u32, "TF_QWEN4_FAST_COSTS", 0) catch 0;
+                        facts.window_costs = switch (fast_costs) {
+                            1 => &exl3_fast_1,
+                            2 => &exl3_fast_2,
+                            3 => &exl3_fast_3,
+                            else => &exl3_lone,
+                        };
                     }
                 }
                 backend = h.wrap.backend();

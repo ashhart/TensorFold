@@ -2,6 +2,7 @@
 const std = @import("std");
 const wo = @import("core").weight_only;
 const Q8 = @import("metal_q8.zig").Cache;
+const Q4 = @import("metal_q4.zig").Cache;
 
 pub const source: []const u8 = @embedFile("../../../kernels/metal/qwen4/bf16_proj.metal") ++
     @embedFile("../../../kernels/metal/qwen4/bf16_proj_fused.metal");
@@ -99,6 +100,7 @@ pub fn Kernels(comptime M: type) type {
         pipes: [names.len]M.Pipeline = undefined,
         nax: ?NaxPipes = null,
         q8: ?Q8(M) = null,
+        q4: ?Q4(M) = null,
         count: usize = 0,
 
         pub fn load(device: M.Device, metal4: bool) !Self {
@@ -129,7 +131,13 @@ pub fn Kernels(comptime M: type) type {
             if (k.q8 == null) k.q8 = Q8(M).load(a, device);
         }
 
+        pub fn enableQ4(k: *Self, a: std.mem.Allocator, device: M.Device, mode: u32, nax_mode: u32) bool {
+            if (k.q4 == null and mode > 0) k.q4 = Q4(M).load(a, device, mode, nax_mode);
+            return k.q4 != null;
+        }
+
         pub fn deinit(k: *Self) void {
+            if (k.q4) |*q| q.deinit();
             if (k.q8) |*q| q.deinit();
             if (k.nax) |*n| n.deinit();
             for (k.pipes[0..k.count]) |pipe| pipe.deinit();
@@ -198,6 +206,7 @@ pub fn Kernels(comptime M: type) type {
                 if (with_barrier) enc.barrier();
                 return;
             };
+            if (k.q4) |*q4| if (q4.tryEncodeAct(enc, p, x_buf, x_off, w_buf, y_buf, y_off, ldy, col_off, act_mode, streams, with_barrier)) return;
             if (k.q8) |*q8| if (q8.tryEncodeAct(enc, p, x_buf, x_off, w_buf, y_buf, y_off, ldy, col_off, act_mode, streams, with_barrier)) return;
             const use_ksplit = n <= 640 and kdim >= 1024;
             const row_idx: usize = if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3;
@@ -240,6 +249,7 @@ pub fn Kernels(comptime M: type) type {
                 if (with_barrier) enc.barrier();
                 return;
             };
+            if (k.q4) |*q4| if (q4.tryGuSwiglu(enc, p, x_buf, x_off, wg_buf, wu_buf, act_buf, act_off, with_barrier)) return;
             if (k.q8) |*q8| if (q8.tryGuSwiglu(enc, p, x_buf, x_off, wg_buf, wu_buf, act_buf, act_off, with_barrier)) return;
             const pipe_idx: usize = 20 + @as(usize, if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3);
             enc.setPipeline(k.pipes[pipe_idx]);
@@ -294,6 +304,7 @@ pub fn Kernels(comptime M: type) type {
                 enc.barrier();
                 return;
             };
+            if (k.q4) |*q4| if (q4.tryHcDownInject(enc, down_p, inj_p, x_buf, x_off, w_down, w_inj, y_down, y_down_off, ldy_down, y_inj, y_inj_off, ldy_inj, streams)) return;
             if (k.q8) |*q8| if (q8.tryHcDownInject(enc, down_p, inj_p, x_buf, x_off, w_down, w_inj, y_down, y_down_off, ldy_down, y_inj, y_inj_off, ldy_inj, streams)) return;
             if (n_down <= 640 and kdim >= 1024) {
                 const row_idx: usize = if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3;
@@ -337,6 +348,7 @@ pub fn Kernels(comptime M: type) type {
                 enc.barrier();
                 return;
             };
+            if (k.q4) |*q4| if (q4.tryHcUpMix(enc, rows, hidden, kdim, streams, low_buf, low_off, w_buf, normed_buf, normed_off, y_buf, y_off)) return;
             if (k.q8) |*q8| if (q8.tryHcUpMix(enc, rows, hidden, kdim, streams, low_buf, low_off, w_buf, normed_buf, normed_off, y_buf, y_off)) return;
             const pipe_idx: usize = if (rows == 1) 9 else if (rows <= 4) 10 else if (rows <= 8) 11 else 12;
             const tg_threads: usize = if (rows == 1) 128 else 64;

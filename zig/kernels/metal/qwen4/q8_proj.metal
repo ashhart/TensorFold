@@ -400,7 +400,7 @@ inline void q4_q8_hc_up_multi(
     const ulong wide = 4ul * a.hidden, kw = a.k >> 3, kg = a.k >> 6;
     const uint sg_idx = lane >> 3;
     const bool has_hi = (256u + 8u * lane) < a.k;
-    float4 wa[4], wb[4], wa_hi[4], wb_hi[4];
+    uint2 w_l[4], w_h[4];
     float sc_v[4], sc_hi[4];
     bool iz_v[4], iz_hi[4];
     #pragma unroll
@@ -409,19 +409,16 @@ inline void q4_q8_hc_up_multi(
         const uint2 wv = Wq[r0 * kw + lane];
         sc_v[s] = S[r0 * kg + sg_idx];
         iz_v[s] = isinf(sc_v[s]) && (wv.x == 0u) && (wv.y == 0u);
-        wa[s] = float4(as_type<char4>(wv.x));
-        wb[s] = float4(as_type<char4>(wv.y));
+        w_l[s] = wv;
         if (has_hi) {
             const uint2 wh = Wq[r0 * kw + 32ul + lane];
             sc_hi[s] = S[r0 * kg + 4ul + sg_idx];
             iz_hi[s] = isinf(sc_hi[s]) && (wh.x == 0u) && (wh.y == 0u);
-            wa_hi[s] = float4(as_type<char4>(wh.x));
-            wb_hi[s] = float4(as_type<char4>(wh.y));
+            w_h[s] = wh;
         } else {
             sc_hi[s] = 0.0f;
             iz_hi[s] = false;
-            wa_hi[s] = float4(0.0f);
-            wb_hi[s] = float4(0.0f);
+            w_h[s] = uint2(0u);
         }
     }
     for (uint base = 0u; base < a.rows; base += ROWS) {
@@ -434,8 +431,8 @@ inline void q4_q8_hc_up_multi(
             float4 u4;
             #pragma unroll
             for (uint s = 0u; s < 4u; ++s) {
-                float acc = q4_q8_dot8_fast(wa[s], wb[s], sc_v[s], iz_v[s], xv);
-                if (has_hi) acc += q4_q8_dot8_fast(wa_hi[s], wb_hi[s], sc_hi[s], iz_hi[s], xh);
+                float acc = q4_q8_dot8_fast(float4(as_type<char4>(w_l[s].x)), float4(as_type<char4>(w_l[s].y)), sc_v[s], iz_v[s], xv);
+                if (has_hi) acc += q4_q8_dot8_fast(float4(as_type<char4>(w_h[s].x)), float4(as_type<char4>(w_h[s].y)), sc_hi[s], iz_hi[s], xh);
                 u4[s] = simd_sum(acc);
             }
             if (lane == r) my_u = u4;

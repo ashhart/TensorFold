@@ -43,8 +43,13 @@ const P = struct {
         const want_m4_kernels = try @import("sys").environment.read(bool, "TF_QWEN4_METAL4_KERNELS", false);
         const m4_kernels = want_m4_kernels and queue.isMetal4() and device.tensorUnits();
         if (m4_kernels) std.log.info("qwen4 metal: Metal 4 kernels enabled (TF_QWEN4_METAL4_KERNELS=1)", .{});
+        const want_concurrent = try @import("sys").environment.read(bool, "TF_QWEN4_CONCURRENT", false);
+        const flush_every = try @import("sys").environment.read(u32, "TF_QWEN4_FLUSH_EVERY", 0);
         p.commands = M.CommandSession.init(a, queue);
-        p.storage = .{ .device = device, .queue = queue, .commands = &p.commands, .metal4_kernels = m4_kernels };
+        p.commands.concurrent = want_concurrent;
+        if (want_concurrent) std.log.info("qwen4 metal: concurrent compute encoders enabled (TF_QWEN4_CONCURRENT=1)", .{});
+        if (flush_every > 0) std.log.info("qwen4 metal: flush_every override={d} (TF_QWEN4_FLUSH_EVERY)", .{flush_every});
+        p.storage = .{ .device = device, .queue = queue, .commands = &p.commands, .metal4_kernels = m4_kernels, .flush_every = flush_every };
         return p;
     }
     /// TFQ-expert packs start at the CUDA window without --context; the trained window costs a 26 GB stream state.
@@ -64,10 +69,21 @@ const P = struct {
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
             const want_q8 = try @import("sys").environment.read(bool, "TF_QWEN4_Q8_BACKBONE", false);
+            const q4_mode = try @import("sys").environment.read(u32, "TF_QWEN4_Q4_BACKBONE", 0);
+            const q4_nax = try @import("sys").environment.read(u32, "TF_QWEN4_Q4_NAX", 0);
             var g = try G.load(a, b, c, problem, .hf);
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
-            if (want_q8) g.enableQ8(a);
+            if (want_q8 or q4_mode > 0) g.enableQ8(a);
+            if (q4_mode > 0) {
+                if (g.bf16) |*bf| {
+                    if (bf.enableQ4(a, g.backend.device, q4_mode, q4_nax)) {
+                        std.log.info("qwen4 metal: Q4 backbone enabled (TF_QWEN4_Q4_BACKBONE={d}, nax={d})", .{ q4_mode, q4_nax });
+                    } else {
+                        std.log.warn("qwen4 metal: Q4 backbone failed to load (mode={d}); falling back to Q8", .{q4_mode});
+                    }
+                }
+            }
             if (try @import("sys").environment.read(?u32, "TF_QWEN4_METAL_PROJECTION", null) != null) g.projection_body = .scalar;
             return g;
         }

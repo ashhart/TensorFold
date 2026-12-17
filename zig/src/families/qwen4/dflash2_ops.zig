@@ -297,10 +297,22 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             return @ptrCast(@alignCast(p));
         }
         const vtable: op.Ops.VTable = .{ .begin = begin, .release = release, .project = project, .norm = norm, .embed = embed, .conv = conv, .rope = rope, .attention = attention, .swiglu = swiglu, .mask_rows = maskRows, .head = head, .lattice = lattice, .lattices = lattices, .context_begin = contextBegin, .context_append = contextAppend, .context_commit = contextCommit, .context_stage = contextStage, .context_abort = contextAbort, .stream_append = streamAppend };
+        fn tlBegin(o: *Self, name: []const u8) void {
+            if (comptime @hasField(B, "queue") and @hasDecl(@FieldType(B, "queue"), "roundBegin")) {
+                o.e.backend.queue.roundBegin(name);
+            }
+        }
+        fn tlEnd(o: *Self) void {
+            if (comptime @hasField(B, "queue") and @hasDecl(@FieldType(B, "queue"), "roundEnd")) {
+                o.e.backend.queue.roundEnd();
+            }
+        }
         fn begin(p: *anyopaque) !u64 {
             const o = of(p);
             if (o.failed) return error.DFlash2DeviceFailed;
             if (!o.submitted) return error.DFlash2FrameOpen;
+            o.tlBegin("q4_dflash2");
+            errdefer o.tlEnd();
             try o.e.gpu.begin();
             o.submitted = false;
             errdefer {
@@ -444,6 +456,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             const raw = try o.a.alloc(u16, out.projected.len);
             defer o.a.free(raw);
             try o.e.backend.read(hidden.buffer, hidden.offset, std.mem.sliceAsBytes(raw));
+            o.tlEnd();
             for (out.projected, raw) |*f, r| f.* = @bitCast(@as(u32, r) << 16);
             var hash: std.hash.Wyhash = .init(o.digest);
             for ([_][]const u8{ std.mem.sliceAsBytes(out.candidates), std.mem.sliceAsBytes(out.unary), std.mem.sliceAsBytes(raw) }) |bytes| hash.update(bytes);

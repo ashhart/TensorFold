@@ -589,7 +589,19 @@ pub fn Ops(comptime G: type) type {
             try o.scratch.rewind(o.layer_mark);
             if (o.taps) |taps| if (taps.keep_mean) |km| try km(taps.ptr, o.finished, h);
             o.finished += 1;
-            if (comptime @hasDecl(G, "flush_every")) if (o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
+            if (comptime @hasDecl(G, "flush_every")) {
+                var fe: usize = G.flush_every;
+                if (comptime @hasField(G, "backend")) {
+                    const BT = switch (@typeInfo(@TypeOf(o.gpu.backend))) {
+                        .pointer => |ptr| ptr.child,
+                        else => @TypeOf(o.gpu.backend),
+                    };
+                    if (comptime @hasField(BT, "flush_every")) {
+                        if (o.gpu.backend.flush_every > 0) fe = o.gpu.backend.flush_every;
+                    }
+                }
+                if (o.profile == null and o.finished % fe == 0) try o.gpu.flush();
+            }
         }
     };
 }

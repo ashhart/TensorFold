@@ -33,6 +33,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         vision: ?VisionHook = null,
         pens: L.penalty_rows.Entries = .{},
         coupled_pens: coupled.StagedPenalties = .{},
+        tl_decode: bool = false,
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
             const lanes = try a.alloc(Lane, e.o.streams);
             @memset(lanes, .{});
@@ -182,6 +183,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const skip_taps = l.e.features and l.e.tap_count > 0 and l.tap_reach > 0 and s.images.len == 0 and end <= (s.prompt_len - 1) -| l.tap_reach;
             const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
             const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
+            var pf_name: [32]u8 = undefined;
+            l.tlBegin(std.fmt.bufPrint(&pf_name, "q4_pf_{d}", .{end - lane.filled}) catch "q4_pf");
+            defer l.tlEnd();
             if (@hasDecl(E, "forwardRowsPrefill")) {
                 try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, E.NoDraw{}, &problem);
             } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
@@ -237,6 +241,16 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             try l.e.gpu.submit();
             return handle;
         }
+        fn tlBegin(l: *Self, name: []const u8) void {
+            if (comptime @hasField(B, "queue") and @hasDecl(@FieldType(B, "queue"), "roundBegin")) {
+                l.e.backend.queue.roundBegin(name);
+            }
+        }
+        fn tlEnd(l: *Self) void {
+            if (comptime @hasField(B, "queue") and @hasDecl(@FieldType(B, "queue"), "roundEnd")) {
+                l.e.backend.queue.roundEnd();
+            }
+        }
         fn isGreedy(sampling: ?L.Sampling) bool {
             return if (sampling) |s| s.temperature == 0 else true;
         }
@@ -279,6 +293,12 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     try c.l.d.draw(x, c.l.outputOffset(c.lane), &.{c.position}, c.lane.stream.?.sampling, &.{});
                 }
             };
+            l.tlBegin("q4_dec_1");
+            l.tl_decode = true;
+            errdefer if (l.tl_decode) {
+                l.tl_decode = false;
+                l.tlEnd();
+            };
             try l.e.forwardMode(&.{.{ .state = &lane.slot.?.state, .tokens = &tokens }}, true, Draw{ .l = l, .lane = lane, .position = pos }, &problem);
             try l.e.keep(lane.slot.?, 1);
             return handle;
@@ -290,9 +310,17 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 if (lane.value) |v| return v;
                 var out: [1]u32 = undefined;
                 l.d.read(l.outputOffset(lane), &out) catch |err| {
+                    if (l.tl_decode) {
+                        l.tl_decode = false;
+                        l.tlEnd();
+                    }
                     l.e.fail();
                     return err;
                 };
+                if (l.tl_decode) {
+                    l.tl_decode = false;
+                    l.tlEnd();
+                }
                 lane.value = out[0];
                 return out[0];
             };
@@ -426,6 +454,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     used_fused = true;
                 }
             }
+            var vf_name: [32]u8 = undefined;
+            l.tlBegin(std.fmt.bufPrint(&vf_name, "q4_ver_{d}", .{count}) catch "q4_ver");
+            defer l.tlEnd();
             if (!used_fused) try l.e.forwardMode(segments[0..windows.len], true, Draw{ .l = l, .windows = windows }, &problem);
             var sampled: [128]u32 = undefined;
             l.d.read(0, sampled[0..count]) catch |err| {

@@ -170,6 +170,7 @@ pub fn Experts(comptime M: type) type {
         scratch: M.Buffer,
         r1_cnt: M.Buffer,
         max_rows: usize,
+        unfused_mask: u32 = 0,
         layers: std.ArrayList(Layer) = .empty,
 
         pub fn load(a: std.mem.Allocator, reader: *Reader, g: anytype, rows: usize, p: *cfg.Problem) !Self {
@@ -205,6 +206,8 @@ pub fn Experts(comptime M: type) type {
 
             const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
             const metal4 = if (has_m4) g.backend.metal4_kernels else false;
+            const unfused_mask: u32 = @import("sys").environment.read(u32, "TF_QWEN4_EXL3_UNFUSED", 0) catch 0;
+            if (unfused_mask != 0) std.log.info("qwen4 exl3: unfused_mask={d}", .{unfused_mask});
             var out: Self = .{
                 .a = a,
                 .route = route,
@@ -218,6 +221,7 @@ pub fn Experts(comptime M: type) type {
                 .scratch = scratch,
                 .r1_cnt = r1_cnt,
                 .max_rows = rows,
+                .unfused_mask = unfused_mask,
             };
             errdefer if (out.nax) |*n| n.deinit();
             errdefer out.dropLayers(g.backend);
@@ -525,7 +529,7 @@ pub fn Experts(comptime M: type) type {
         }
 
         pub fn canFusedR1(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
-            return rows == 1 and s.nax != null and s.nax.?.r1_fused != null and s.layers.items[layer].nax_cb != 0 and g.c.top_k > 0 and g.c.top_k <= 16 and g.c.hidden >= 128 and g.c.hidden % 128 == 0 and g.c.intermediate >= 128 and g.c.intermediate % 128 == 0;
+            return (s.unfused_mask & 1) == 0 and rows == 1 and s.nax != null and s.nax.?.r1_fused != null and s.layers.items[layer].nax_cb != 0 and g.c.top_k > 0 and g.c.top_k <= 16 and g.c.hidden >= 128 and g.c.hidden % 128 == 0 and g.c.intermediate >= 128 and g.c.intermediate % 128 == 0;
         }
         pub fn encodeGuSwigluR1(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, picks: anytype, with_barrier: bool) void {
             const l = s.layers.items[layer];
@@ -536,7 +540,7 @@ pub fn Experts(comptime M: type) type {
             r1_mod.encodeDownComb(M, s.nax.?.r1_fused.?.down_comb[@as(usize, l.nax_cb - 1)], enc, g.c, l, s.scratch, scratchOffsets(g.c.top_k, g.c.hidden, g.c.intermediate), s.r1_cnt, shared_gate, shared, picks, weights, y, with_shared);
         }
         pub fn canFusedM8(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
-            return rows >= 2 and rows <= 8 and s.nax != null and s.nax.?.m8_fused != null and s.layers.items[layer].nax_cb != 0 and g.c.top_k > 0 and g.c.top_k <= 16 and g.c.experts >= g.c.top_k and g.c.hidden >= 128 and g.c.hidden % 128 == 0 and g.c.intermediate >= 128 and g.c.intermediate % 128 == 0;
+            return (s.unfused_mask & 2) == 0 and rows >= 2 and rows <= 8 and s.nax != null and s.nax.?.m8_fused != null and s.layers.items[layer].nax_cb != 0 and g.c.top_k > 0 and g.c.top_k <= 16 and g.c.experts >= g.c.top_k and g.c.hidden >= 128 and g.c.hidden % 128 == 0 and g.c.intermediate >= 128 and g.c.intermediate % 128 == 0;
         }
         pub fn encodeGuSwigluM8(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, rows: usize, with_barrier: bool) void {
             const l = s.layers.items[layer];
