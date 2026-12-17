@@ -112,6 +112,8 @@ const M = @import("mtp_drafter.zig").Drafter(E, A, L);
 /// Passes every call to the head and hashes the drafts it hands the target, in order.
 const Record = struct {
     inner: L.drafter.Drafter,
+    spans: std.hash.Wyhash = .init(0),
+    prefix_calls: usize = 0,
     hash: std.hash.Wyhash = .init(0),
     drafts: usize = 0,
     fn of(p: *anyopaque) *Record {
@@ -127,7 +129,12 @@ const Record = struct {
         return of(p).inner.vtable.open(of(p).inner.ptr, s);
     }
     fn absorb(p: *anyopaque, items: []const L.drafter.Absorb) !void {
-        return of(p).inner.vtable.absorb(of(p).inner.ptr, items);
+        const r = of(p);
+        for (items) |item| if (item.prompt) {
+            r.prefix_calls += 1;
+            r.spans.update(std.mem.asBytes(&[2]u64{ item.start, item.features.rows }));
+        };
+        return r.inner.vtable.absorb(r.inner.ptr, items);
     }
     fn hold(p: *anyopaque, items: []const L.drafter.Hold) !void {
         return of(p).inner.vtable.hold(of(p).inner.ptr, items);
@@ -171,13 +178,14 @@ const Pack = struct {
     }
 };
 
-const Case = struct { streams: usize = 1, len: usize, absorb_rows: usize, depth: u32 = 4, cancel: bool = false, early: bool = false };
+const Case = struct { streams: usize = 1, len: usize, absorb_rows: usize, depth: u32 = 4, cancel: bool = false, early: bool = false, marks: []const u32 = &.{} };
 /// What one run leaves: each stream's head cache and target feature ring after its prompt, drafts, replies, counts.
 const Run = struct {
     state: [4]u64 = @splat(0),
     rows: [4]u64 = @splat(0),
     after: [4]u64 = @splat(0), // the head's cache and last row after the run
     drafts: u64 = 0,
+    spans: u64 = 0,
     replies: u64 = 0,
     drafted: usize = 0,
     prompt_reads: usize = 0,
@@ -203,6 +211,8 @@ fn digest(parts: []const []const u8) u64 {
 
 const Handoff = struct {
     head: *M,
+    record: *Record,
+    prefix_calls: usize = 0,
     stream: *L.Stream,
     calls: usize = 0,
     tokens: usize = 0,
@@ -210,6 +220,7 @@ const Handoff = struct {
     fn sent(ptr: *anyopaque) void {
         const h: *@This() = @ptrCast(@alignCast(ptr));
         h.calls += 1;
+        h.prefix_calls = h.record.prefix_calls;
         h.tokens = h.stream.emitted().len;
         h.passes = h.head.prompt_passes;
     }
@@ -233,7 +244,7 @@ fn run(pack: *const Pack, case: Case, reference: bool) !Run {
     var record: Record = .{ .inner = head.drafter() };
     var wrap = try L.drafted.Drafted.init(a, adapter.backend(), record.drafter());
     defer wrap.deinit();
-    wrap.defer_prompt_tail = case.early;
+    if (case.early) wrap.defer_prompt_rows = e.o.window;
     var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
     defer config.deinit(a);
     config.timed = false;
@@ -242,12 +253,12 @@ fn run(pack: *const Pack, case: Case, reference: bool) !Run {
     defer core.deinit();
     var bufs: [5][64]u32 = undefined;
     var ss: [4]L.Stream = undefined;
-    for (ss[0..case.streams], 0..) |*s, i| s.* = try L.Stream.init(a, .{ .id = "abcd"[i..][0..1], .prompt = promptOf(&bufs[i], case.len, i), .max_new = 12, .drafts = true });
+    for (ss[0..case.streams], 0..) |*s, i| s.* = try L.Stream.init(a, .{ .id = "abcd"[i..][0..1], .prompt = promptOf(&bufs[i], case.len, i), .max_new = 12, .drafts = true, .reuse = .{ .marks = case.marks } });
     defer for (ss[0..case.streams]) |*s| s.deinit(a);
     const stepped = wrap.backend();
     if (case.cancel) {
         // A stream stopped after two prompt steps leaves its slot to the next; nothing it absorbed may leak.
-        var gone = try L.Stream.init(a, .{ .id = "x", .prompt = promptOf(&bufs[4], case.len, 9), .max_new = 12, .drafts = true });
+        var gone = try L.Stream.init(a, .{ .id = "x", .prompt = promptOf(&bufs[4], case.len, 9), .max_new = 12, .drafts = true, .reuse = .{ .marks = case.marks } });
         defer gone.deinit(a);
         for (0..2) |_| try t.expect(!try stepped.vtable.prefill_step.?(stepped.ptr, &gone, 0));
         try stepped.vtable.cancel_prefill.?(stepped.ptr, &gone);
@@ -261,13 +272,17 @@ fn run(pack: *const Pack, case: Case, reference: bool) !Run {
     const skips = head.prompt_skips;
     for (ss[0..case.streams]) |*s| {
         var first = true;
-        var h: Handoff = .{ .head = head, .stream = s };
+        var h: Handoff = .{ .head = head, .record = &record, .stream = s };
+        const calls = record.prefix_calls;
         const before = head.prompt_passes;
         while (!try core.fillStreamCommitted(s, first, .{ .ptr = &h, .call = Handoff.sent }, 0)) first = false;
         if (case.early) {
             try t.expectEqual(1, h.calls);
             try t.expectEqual(1, h.tokens);
-            if (case.len <= e.o.window + 1) try t.expectEqual(before, h.passes);
+            if (case.len <= e.o.window + 1 and case.marks.len <= 1) {
+                try t.expectEqual(before, h.passes);
+                try t.expectEqual(calls, h.prefix_calls);
+            }
             try t.expect(h.passes < head.prompt_passes);
         }
     }
@@ -292,6 +307,7 @@ fn run(pack: *const Pack, case: Case, reference: bool) !Run {
     }
     out.replies = replies.final();
     out.drafts = record.hash.final();
+    out.spans = record.spans.final();
     return out;
 }
 
@@ -353,4 +369,20 @@ test "Qwen4 MTP prompt: handing off token one before the head preserves passes, 
         c.early = true;
         try t.expectEqualDeep(baseline, try run(&pack, c, false));
     };
+}
+
+test "Qwen4 MTP prompt: cache cuts keep their absorb boundaries after the first token" {
+    var pack = try Pack.open();
+    defer pack.close();
+    for ([_]Case{
+        .{ .len = 8, .absorb_rows = 8, .marks = &.{5} },
+        .{ .len = 8, .absorb_rows = 12, .marks = &.{6} },
+        .{ .len = 8, .absorb_rows = 8, .marks = &.{ 2, 5, 7 } },
+        .{ .len = 24, .absorb_rows = 12, .marks = &.{ 17, 21 }, .cancel = true },
+    }) |case| {
+        const baseline = try run(&pack, case, false);
+        var early = case;
+        early.early = true;
+        try t.expectEqualDeep(baseline, try run(&pack, early, false));
+    }
 }
