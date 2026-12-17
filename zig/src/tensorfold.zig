@@ -1,6 +1,7 @@
 //! The native engine: model loading, families and the lane core, over our Metal runtime.
 const std = @import("std");
 pub const graph_tp = @import("core/graph_tp/root.zig");
+pub const gumbel_verify = @import("core/gumbel_verify/root.zig");
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const bf16_round = @import("bf16_round");
