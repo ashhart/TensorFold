@@ -19,6 +19,7 @@ pub const Job = struct {
     recall: recalls.Slot = .{}, // its reads of Recall's record (lane_host_recall.zig)
     /// the family's proposer (LaneHost.proposers), in place of `proposer`
     custom: ?lanes.proposer.Proposer = null,
+    patterns: ?*lanes.proposer.Pair = null,
     delivered: usize = 0,
     started: bool = false,
     prefill_sent: bool = false, // a lone driver's prefilled event went out
@@ -174,7 +175,7 @@ pub const Job = struct {
         if (job.stream.reuse_failed or ok) store.resumedWithReason(e, job.cacheKey(), if (ok) null else job.stream.reuse_error orelse error.RestoreRejected) else store.release(e);
     }
 
-    /// Into the fill queue: its kept state goes back to the store until its first call, so none is pinned meanwhile.
+    /// Queue for filling: return its kept state to the store until its first call, leaving none pinned.
     pub fn lending(job: *Job) *Job {
         if (job.request.scope != 0) return job; // #2349: a scoped job keeps its borrow, so no lookup again finds a shorter state
         const e = job.entry orelse return job;
@@ -186,7 +187,7 @@ pub const Job = struct {
         return job;
     }
 
-    /// Its first call: the kept state borrowed again; evicted while it waited, the pass fills from the start (exact).
+    /// First call: borrow the kept state again; if evicted while waiting, fill from the start (exact).
     pub fn reborrow(job: *Job) void {
         const serial = job.lent orelse return;
         job.lent = null;

@@ -34,9 +34,11 @@ pub const Input = struct {
     explicit_off: bool = false,
     learns: bool = false, // automatic learning may take this turn (auth_scope.learnsFrom): set by the route
     trace: ?*@import("request_trace.zig").Trace = null, // the request's journal records; null when the journal is off
-    /// The server's own request (a compaction summary, a lesson's wordings): it never takes --instruct-sampling's set.
+    /// The server's request (a compaction summary, a lesson's wording) never takes --instruct-sampling's set.
     own: bool = false,
     messages: Value = .{ .array = &.{} },
+    /// Original request history for the loop guard, before template-only turns; null uses messages.
+    logical_messages: ?Value = null,
     tools: []const Value = &.{},
     prompt: ?Prompt = null,
     workspace: ?workspace.Request = null,
@@ -52,25 +54,25 @@ pub const Input = struct {
     scope: u64 = 0,
     /// The reply's id as its client gets it, so the server's lines for the request carry the same id.
     id: []const u8 = "",
-    /// POST /v1/requests/{id}/cancel's ask for the client's request (cancel_ids.zig); a server-made request has none.
+    /// POST /v1/requests/{id}/cancel's flag (cancel_ids.zig); a server-made request has none.
     cancel: ?*const std.atomic.Value(bool) = null,
     /// ``logprobs: true`` with this many ``top_logprobs``; null: not asked.
     logprobs: ?u8 = null,
     /// ``/v1/completions``' ``prompt_logprobs``: rows for the prompt with this many alternatives; null: not asked.
     prompt_logprobs: ?u8 = null,
-    /// The prompt cache's salt (cache_salt.zig): a hash, 0 for none; states kept under one salt serve only that salt.
+    /// Prompt cache salt (cache_salt.zig): hash, 0 for none; kept states serve only their own salt.
     cache_salt: u64 = 0,
     /// ``keep_seconds`` under --confidential-keep-seconds: seconds this request's kept states live; 0: no keep.
     keep_seconds: u32 = 0,
     /// ``echo: true`` on ``/v1/completions``: the reply's text and legacy logprobs start with the prompt's own.
     echo: bool = false,
-    /// ``echo`` with ``max_tokens: 0``: the engine draws one token the reply drops, so the reply is the prompt alone.
+    /// ``echo`` with ``max_tokens: 0``: draw one token and drop it, returning the prompt alone.
     prompt_only: bool = false,
-    /// ``kept_probs``: each logprob entry also gives the sampler's kept set and its probabilities (kept_probs.zig).
+    /// ``kept_probs`` adds the sampler's kept set and probabilities to each logprob entry (kept_probs.zig).
     kept_probs: bool = false,
     /// The reply's end tokens when they are not only the model's: a FIM reply also ends at its FIM end tokens.
     eos: ?[]const u32 = null,
-    /// The client's own name for the grammar field (text.format, output_config.format); null on chat and completions.
+    /// Client's grammar field name (text.format, output_config.format); null on chat and completions.
     format: ?[]const u8 = null,
     /// Route-specific encoded image byte override (OCR); null uses the server's configured vision limits.
     image_bytes: ?images.ByteLimits = null,
@@ -80,7 +82,7 @@ pub const Input = struct {
     fill_room: bool = false,
     /// ``"execution_witness": true``: the reply binds the witness, its prompt, resolved request and tokens.
     execution_witness: bool = false,
-    /// The reply continues the final assistant message (continue_final_message, or a Messages prefill): prefill.zig.
+    /// Continue the final assistant message (continue_final_message or a Messages prefill): prefill.zig.
     prefill: bool = false,
 
     /// The prompt rows the engine computes: ``prompt_logprobs``' alternatives, or echo's ``logprobs`` when more.
@@ -98,7 +100,7 @@ pub const Sink = struct {
     /// Called only after admission, with cancellation and mailbox draining already guarded.
     begin: ?*const fn (ctx: *anyopaque, prompt_len: usize) error{Closed}!void = null,
     tokens: ?*const fn (ctx: *anyopaque, offset: usize, ids: []const u32) error{Closed}!void = null,
-    /// A prompt's progress, for ``return_progress`` requests; null: the stream shows none, and the engine sends none.
+    /// Prompt progress for ``return_progress`` requests; null: the stream shows none and the engine sends none.
     progress: ?*const fn (ctx: *anyopaque, p: api.Progress) error{Closed}!void = null,
 };
 
@@ -138,7 +140,7 @@ pub const Reply = struct {
     decode_tps: f64 = 0,
     /// ``choices[0].prompt_logprobs`` (vLLM's form) for a request that asked; null otherwise.
     prompt_logprobs: ?Value = null,
-    /// The engine's prompt rows, one a prompt token after the first, for a request that asked (completion_echo.zig).
+    /// Engine rows after the first prompt token, for a request that asked (completion_echo.zig).
     prompt_rows: ?[]const api.LogprobRow = null,
     loop_stop: ?u32 = null, // the loop period when --loop-guard-stop ended the reply in its reasoning
     reasoning_recovered: bool = false, // ended at its end token in an unclosed think block: content repeats it
@@ -326,6 +328,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     const io = srv.io;
     const received = nowNs(io);
     const f = input.fields;
+    const prewarm = try @import("tool_boilerplate_draft.zig").enabled(cx, f);
+    try @import("tool_loop_guard.zig").validate(cx, f);
     const stops_opt = try fields_mod.stopOptions(cx, f);
     var limit: i64 = @max(1, if (input.max_tokens) |m| (if (m != 0) m else srv.config.default_max_tokens) else srv.config.default_max_tokens);
     const priority = f.get("priority");
@@ -381,6 +385,12 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     if (sampling) |*s| s.seed = @import("choices.zig").seedOf(s.seed, input.choice); // choice 0: the seed as is
     const draft_field = f.get("draft");
     const drafts = srv.config.use_drafts and !(draft_field != null and draft_field.? == .bool and !draft_field.?.bool);
+    const patterns = if (prewarm and drafts and input.tools.len > 0) blk: {
+        const module = @import("tool_boilerplate_draft.zig");
+        const draft = try a.create(module.Draft);
+        draft.* = try module.Draft.init(a, input.tools, copy_codec.of(&srv.text), .{ .enabled = true });
+        break :blk if (draft.count > 0) draft.proposer() else null;
+    } else null;
     // checked whether or not this request drafts, so a malformed list is refused the same way either way
     const draft_ids = try @import("replay_tokens.zig").parse(cx, f, @intCast(srv.text.vocabSize()));
     var request: api.Request = .{
@@ -391,6 +401,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         .eos = if (stops_opt.ignore_eos) &.{} else input.eos orelse srv.eos,
         .drafts = drafts,
         .draft_token_ids = if (drafts) draft_ids else &.{},
+        .draft_patterns = patterns,
         .background = background,
         .history_len = @intCast(rendered.history_len),
         .rewind_len = @intCast(rendered.rewind_len),

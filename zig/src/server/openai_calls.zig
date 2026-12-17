@@ -1,4 +1,4 @@
-//! Finished calls from native parsers or the shared markup parser, under the request's tool policy, with their ids.
+//! Finished calls from native or shared markup parsers, under the request's tool policy, with their ids.
 const std = @import("std");
 const json = @import("json");
 const chat = @import("chat.zig");
@@ -20,7 +20,8 @@ pub fn attach(r: anytype, reply: *chat.Reply) Allocator.Error!?[]Value {
         reply.tool_calls_streamed = false;
         const kept = if (r.plan.policy.single and calls.len > 1) calls[0..1] else calls;
         try complete(r, reply, kept, reply.native_cut_call);
-        return if (@import("chat_inkling2.zig").enabled(r.srv)) try numbered(r, kept) else kept;
+        const returned = if (@import("chat_inkling2.zig").enabled(r.srv)) try numbered(r, kept) else kept;
+        return @import("tool_loop_guard.zig").filter(r, reply, returned, reply.native_cut_call);
     }
     const parsed = try tool_parse.parse(r.a, reply.content, tools, r.plan.policy.maxCalls());
     if (parsed.rejected_envelopes > 0) {
@@ -40,14 +41,14 @@ pub fn attach(r: anytype, reply: *chat.Reply) Allocator.Error!?[]Value {
     if (cut != null) {
         const returned = try numbered(r, calls);
         try complete(r, reply, returned, cut_call);
-        return returned;
+        return @import("tool_loop_guard.zig").filter(r, reply, returned, cut_call);
     }
     reply.content = try r.plan.policy.parsedContent(r.a, parsed.content);
     reply.finish_reason = finished(reply.finish_reason);
     if (r.plan.policy.single) reply.tool_calls_streamed = false;
     const returned = try numbered(r, if (r.plan.policy.single and calls.len > 1) calls[0..1] else calls);
     try complete(r, reply, returned, null);
-    return returned;
+    return @import("tool_loop_guard.zig").filter(r, reply, returned, null);
 }
 
 /// Calls in a reply that ended on its own finish tool_calls; any other end (length, deadline, cancel, loop) stays.
@@ -71,6 +72,7 @@ fn numbered(r: anytype, calls: []Value) Allocator.Error![]Value {
 
 /// A streamed call's opening delta takes the id ``attach`` gives the call at its index, so both replies agree.
 pub fn streamed(r: anytype, delta: Value) Allocator.Error!void {
+    if (@hasField(@TypeOf(r.plan.input), "fields")) @import("tool_loop_guard.zig").holdDelta(r.plan.input.fields, delta);
     const list = delta.get("tool_calls") orelse return;
     if (list != .array) return;
     for (list.array) |one| {

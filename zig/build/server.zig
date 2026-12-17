@@ -98,7 +98,7 @@ pub fn addTo(
     }));
     m.addImport("uocr_chat", b.createModule(.{ .root_source_file = b.path("zig/src/families/uocr/chat.zig"), .target = target, .optimize = optimize }));
     m.addImport("ernie5_5_chat", b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/chat.zig"), .target = target, .optimize = optimize }));
-    // the engines' own ZONOS3 family when the build has one (a file belongs to one module), else its host half alone
+    // Use the engines' ZONOS3 family when built (one module per file), else its host half alone.
     if (if (m.import_table.get("native_engines")) |engines| engines.import_table.get("zonos3") else null) |zonos3| {
         const source = b.addWriteFiles().add("zonos_request.zig",
             \\const r = @import("zonos3").request;
@@ -150,7 +150,7 @@ pub fn addTo(
     return j;
 }
 
-/// Qwen4's release identity: the engines' qwen4 when the build has one (a file has one module), else the file alone.
+/// Qwen4's release identity: use the engines' qwen4 when built (one module per file), else the file alone.
 pub fn qwen4Release(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const alone = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/tfq_release.zig"), .target = target, .optimize = optimize });
     const engines = m.import_table.get("native_engines") orelse return alone;
@@ -178,6 +178,7 @@ pub fn testImports(b: *std.Build, m: *std.Build.Module, target: std.Build.Resolv
 
 /// Tool parsing and actual chat visibility checks share the aggregate's real modules.
 pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Build.Module, all: *std.Build.Step) void {
+    @import("host_ci.zig").toolGuards(b, server, all);
     const media = b.step("test-media-prefix-host", "Full media cache identities and literal template markers without devices");
     media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "media prefix:", "image_key.", "images_video_marker_test.", "audio." } })).step);
     media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server.import_table.get("engine_api").?, .filters = &.{ "media prefix:", "queued cache:" } })).step);
@@ -307,7 +308,7 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-quoted-markers-host", "Quoted added-token spellings through the chat route with TF_TOKENIZER_DIRS' tokenizers").dependOn(&quoted.step);
 }
 
-/// The server tree's module rooted at `root` over no native engines: the fake server's, or a test among its sources.
+/// The server module rooted at `root` without native engines: the fake server or a test among its sources.
 pub fn plain(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, lanes: *std.Build.Module) *std.Build.Module {
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     const tokenizer = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = optimize });
