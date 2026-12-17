@@ -7,10 +7,14 @@ const pc = @import("prompt_cache.zig");
 const LaneHost = host.LaneHost;
 const Job = LaneHost.Job;
 
-/// A job's drafter freed: the family's (LaneHost.proposers) or the built-in one.
+/// Free a job's proposer and optional hint after stream teardown, including a retry's abandoned stream.
 pub fn freeProposer(h: *LaneHost, job: *Job) void {
     if (job.patterns) |patterns| h.gpa.destroy(patterns);
     job.patterns = null;
+    if (job.started) {
+        @import("lane_hint.zig").close(h.gpa, job.stream.draft_hint);
+        job.stream.draft_hint = null;
+    }
     if (job.custom) |c| h.proposers.?.free(h.proposers.?.ctx, c) else job.proposer.deinit();
     job.custom = null;
 }
@@ -106,6 +110,12 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         recalls.release(job);
         return !h.drop(job, if (e == error.OutOfMemory) "out of memory" else "the reply's grammar could not start (xgrammar)");
     } else null;
+    const reply_hint = @import("lane_hint.zig").open(h.gpa, r) catch {
+        freeProposer(h, job);
+        recalls.release(job);
+        if (reply_grammar) |g| g.deinit(h.gpa);
+        return !h.drop(job, "out of memory");
+    };
     job.stream = lanes.Stream.init(h.gpa, .{
         .id = "request",
         .prompt = effective_prompt,
@@ -135,6 +145,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         .shared_prefixes = if (memory_active) &.{} else r.shared_prefixes,
         .reuse = reuse,
         .grammar = reply_grammar,
+        .draft_hint = reply_hint,
         .decode_spans = if (memory_active) &.{} else h.spans(r),
         .decide = r.decide,
         .untaught = r.untaught,
@@ -147,6 +158,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         freeProposer(h, job);
         recalls.release(job);
         if (reply_grammar) |g| g.deinit(h.gpa);
+        @import("lane_hint.zig").close(h.gpa, reply_hint);
         return !h.drop(job, "out of memory");
     };
     const wiring = @import("agent_loop/runtime_wiring.zig");
