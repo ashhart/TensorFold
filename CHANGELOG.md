@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cli: wire run, setup, doctor, estimate, and cluster join wizard into live subcommand dispatch (#9935)
+
 - deepseek_v41(metal): add opt-in Metal 4 NAX TFQ MoE kernel library and dispatch (#9940)
 
 - fix(tools): harden replay_request journal skipping, output parsing, and origin validation (#9641).
