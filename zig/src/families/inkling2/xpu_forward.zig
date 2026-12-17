@@ -151,7 +151,7 @@ pub fn Forward(comptime Dev: type) type {
                         Dev.replay.drop(s);
                         return e;
                     };
-                    if (Dev.replay.finish(s)) return;
+                    if (try Dev.replay.finish(s)) return;
                 }
             };
             return body(k, s, loaded, st, x, ex, chains, head, f);
