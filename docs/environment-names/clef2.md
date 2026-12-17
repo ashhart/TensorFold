@@ -10,6 +10,6 @@ for scopes and auditing.
 | --- | --- | --- |
 | `TF_CLEF_FAST_ATTENTION` | release, tool, test | other, logs |
 | `TF_CLEF_FAST_DELTA` | release, tool, test | other, logs |
-| `TF_CLEF_FAST_EXACT_SPLIT` | release, tool, test | other, logs |
 | `TF_CLEF_FAST_EXPERTS` | release, tool, test | other, logs |
 | `TF_CLEF_FAST_MIX` | release, tool, test | other, logs |
+| `TF_CLEF_FAST_TOKEN_SPLIT` | release, tool, test | other, logs |
