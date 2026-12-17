@@ -13,9 +13,9 @@ constant constexpr int HALF_BYTES = 4 * TF_BITS; // a thread's half of them (32 
 constant constexpr int NG = TF_GROUP > 64 ? 1 : 64 / TF_GROUP; // groups a step touches (g128: one, over two steps)
 constant constexpr int PAD = 64 + 8;              // the code tile's row pitch (bf16)
 #ifndef TF_SHIFT6
-#define TF_SHIFT6 0 // 1 (TF_AFFINE_6BIT_SHIFTED=1): 6-bit codes as bf16(128 + q) too; bias - 128 scale can round a small bias away
+#define TF_SHIFT6 0 // 1 (TF_AFFINE_6BIT_SHIFTED=1): 6-bit codes as bf16(128+q); bias - 128*s may lose tiny bias
 #endif
-constant constexpr float OFF = (TF_BITS == 4 || (TF_BITS == 6 && TF_SHIFT6)) ? 128.0f : 0.0f; // bf16(128 + q) is q's bits ORed with 0x4300; bias - 128 scale undoes it
+constant constexpr float OFF = (TF_BITS == 4 || (TF_BITS == 6 && TF_SHIFT6)) ? 128.0f : 0.0f; // q|0x4300, -128*s
 
 struct MmArgs {
   int rows, n, k, experts; // rows (sorted by expert for a gather), outputs a row, depth, experts (gather)
