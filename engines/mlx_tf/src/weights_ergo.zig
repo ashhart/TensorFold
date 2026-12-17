@@ -22,6 +22,49 @@ const getLayerOpt = weights.getLayerOpt;
 const getPrefixed = weights.getPrefixed;
 const getPrefixedOpt = weights.getPrefixedOpt;
 
+fn checkedAdd(a: usize, b: usize) error{IntegerOverflow}!usize {
+    return std.math.add(usize, a, b) catch return error.IntegerOverflow;
+}
+
+fn checkedMul(a: usize, b: usize) error{IntegerOverflow}!usize {
+    return std.math.mul(usize, a, b) catch return error.IntegerOverflow;
+}
+
+pub fn checkedAlign64(n: usize) error{IntegerOverflow}!usize {
+    return (try checkedAdd(n, 63)) & ~@as(usize, 63);
+}
+
+pub fn checkedByteLen(rows: usize, cols: usize, elem_bytes: usize) error{IntegerOverflow}!usize {
+    const elems = try checkedMul(rows, cols);
+    return checkedMul(elems, elem_bytes);
+}
+
+pub fn checkedBf16ByteLen(rows: usize, cols: usize) error{IntegerOverflow}!usize {
+    return checkedAlign64(try checkedByteLen(rows, cols, 2));
+}
+
+pub fn checkedAlignedAdvance(start: usize, byte_len: usize) error{IntegerOverflow}!usize {
+    return checkedAdd(start, try checkedAlign64(byte_len));
+}
+
+pub fn checkedErgoSmallBytes(h: usize, hd: usize, e: usize, is_moe: bool) error{IntegerOverflow}!usize {
+    const h_f32 = try checkedAlign64(try checkedMul(h, 4));
+    const hd_f32 = try checkedAlign64(try checkedMul(hd, 4));
+    var total = try checkedAdd(
+        try checkedMul(h_f32, 6),
+        try checkedMul(hd_f32, 2),
+    );
+    if (is_moe) {
+        const e_f32 = try checkedAlign64(try checkedMul(e, 4));
+        const eh_bf16 = try checkedBf16ByteLen(e, h);
+        total = try checkedAdd(total, e_f32);
+        total = try checkedAdd(total, h_f32);
+        total = try checkedAdd(total, eh_bf16);
+        total = try checkedAdd(total, eh_bf16);
+    }
+    return total;
+}
+
 pub fn loadErgoLinear(
     w: *ModelWeights,
     ctx: *mtl.Context,
@@ -50,10 +93,12 @@ pub fn loadErgoLinear(
     };
     // The buffer holds [expected_n, expected_k] and copyRawAsBf16 copies the whole tensor: the shapes must match.
     if (t.rank != 2 or t.shape[0] != expected_n or t.shape[1] != expected_k) return error.InvalidShape;
-    const byte_len = align64(expected_n * expected_k * 2);
+    const byte_len = try checkedBf16ByteLen(expected_n, expected_k);
+    const n_u32 = std.math.cast(u32, expected_n) orelse return error.IntegerOverflow;
+    const k_u32 = std.math.cast(u32, expected_k) orelse return error.IntegerOverflow;
     const buf = try allocTracked(w, ctx, byte_len);
     try copyRawAsBf16(buf.ptr, t);
-    return .{ .bf16 = .{ .ref = buf.view(0), .n = @intCast(expected_n), .k = @intCast(expected_k) } };
+    return .{ .bf16 = .{ .ref = buf.view(0), .n = n_u32, .k = k_u32 } };
 }
 
 pub fn loadErgoTransposedBf16(
@@ -62,11 +107,21 @@ pub fn loadErgoTransposedBf16(
     t: st.Tensor,
     in_rows: usize,
     in_cols: usize,
-) BufferRef {
+) !BufferRef {
     const start = off.*;
+    const elems = try checkedMul(in_rows, in_cols);
+    const raw_bytes = try checkedMul(elems, 2);
+    const next_off = try checkedAlignedAdvance(start, raw_bytes);
+    const elem_bytes: usize = switch (t.dtype) {
+        .bf16, .f16 => 2,
+        .f32 => 4,
+        else => return error.UnsupportedDType,
+    };
+    const need_src = try checkedMul(elems, elem_bytes);
+    if (start % @alignOf(u16) != 0 or t.bytes.len < need_src or buf.len < next_off) return error.InvalidShape;
     const dst: [*]u16 = @ptrCast(@alignCast(buf.ptr + start));
-    ergo_mod.transposeTensorToBf16(t, dst[0 .. in_rows * in_cols], in_rows, in_cols);
-    off.* = start + align64(in_rows * in_cols * 2);
+    ergo_mod.transposeTensorToBf16(t, dst[0..elems], in_rows, in_cols);
+    off.* = next_off;
     return buf.view(start);
 }
 
@@ -101,13 +156,16 @@ pub fn loadErgoTransposedLinear(
         .f32 => 4,
         else => return error.UnsupportedDType,
     };
-    if (t.rank != 2 or t.shape[0] != expected_k or t.shape[1] != expected_n or t.bytes.len < expected_k * expected_n * elem_bytes) {
-        return error.InvalidShape;
-    }
-    const buf = try allocTracked(w, ctx, align64(expected_n * expected_k * 2));
+    if (t.rank != 2 or t.shape[0] != expected_k or t.shape[1] != expected_n) return error.InvalidShape;
+    const need_src = try checkedByteLen(expected_k, expected_n, elem_bytes);
+    const byte_len = try checkedBf16ByteLen(expected_n, expected_k);
+    const n_u32 = std.math.cast(u32, expected_n) orelse return error.IntegerOverflow;
+    const k_u32 = std.math.cast(u32, expected_k) orelse return error.IntegerOverflow;
+    if (t.bytes.len < need_src) return error.InvalidShape;
+    const buf = try allocTracked(w, ctx, byte_len);
     var off: usize = 0;
-    const ref = loadErgoTransposedBf16(buf, &off, t, expected_k, expected_n);
-    return .{ .bf16 = .{ .ref = ref, .n = @intCast(expected_n), .k = @intCast(expected_k) } };
+    const ref = try loadErgoTransposedBf16(buf, &off, t, expected_k, expected_n);
+    return .{ .bf16 = .{ .ref = ref, .n = n_u32, .k = k_u32 } };
 }
 
 pub fn loadErgo(
@@ -127,7 +185,7 @@ pub fn loadErgo(
     {
         const ew = getPrefixedOpt(ckpt, prefix, "tok_embeddings.weight") orelse
             try getPrefixed(ckpt, prefix, "embed_tokens.weight");
-        const buf = try allocTracked(w, ctx, align64(ew.bytes.len));
+        const buf = try allocTracked(w, ctx, try checkedAlign64(ew.bytes.len));
         var off: usize = 0;
         const ref = copyInto(buf, &off, ew.bytes);
         w.embed = .{
@@ -143,7 +201,8 @@ pub fn loadErgo(
     // 2. Final RMSNorm (F32) & LM Head (`output.weight` BF16 or TFQ5)
     {
         const fn_t = getPrefixedOpt(ckpt, prefix, "norm.weight") orelse try ckpt.get("norm.weight");
-        const fnbuf = try allocTracked(w, ctx, align64(c.hidden_size * 4));
+        const fn_bytes = try checkedAlign64(try checkedMul(c.hidden_size, 4));
+        const fnbuf = try allocTracked(w, ctx, fn_bytes);
         var off: usize = 0;
         w.final_norm = try copyAsF32(fnbuf, &off, fn_t);
 
@@ -154,8 +213,9 @@ pub fn loadErgo(
     // 3. Per-layer weights (`L00` dense ReLU^2, `L01..L63` MoE + shared expert)
     const H = c.hidden_size;
     const hd = c.head_dim;
-    const qkv_out = c.num_heads * hd + 2 * c.num_kv_heads * hd;
-    const attn_o_in = c.num_heads * hd;
+    const attn_o_in = try checkedMul(c.num_heads, hd);
+    const kv_out = try checkedByteLen(c.num_kv_heads, hd, 2);
+    const qkv_out = try checkedAdd(attn_o_in, kv_out);
     const E = c.n_routed_experts;
     const S = c.moe_shared_intermediate_size;
     const D0 = c.first_dense_intermediate_size;
@@ -180,13 +240,7 @@ pub fn loadErgo(
         const el = &w.layers[li].ergo;
 
         // Layer norms & residual scales in F32 (exact rms_norm_eps = 1e-12)
-        var small_bytes: usize = align64(H * 4) * 6 + align64(hd * 4) * 2;
-        if (is_moe) {
-            small_bytes += align64(E * 4); // router_bias F32
-            small_bytes += align64(H * 4); // shared_expert_output_norm.scale F32
-            small_bytes += align64(E * H * 2); // gate_kernel_t BF16 [E, H]
-            small_bytes += align64(E * H * 2); // expert_output_norm.scale BF16 [E, H]
-        }
+        const small_bytes = try checkedErgoSmallBytes(H, hd, E, is_moe);
         const sbuf = try allocTracked(w, ctx, small_bytes);
         var soff: usize = 0;
 
@@ -227,7 +281,7 @@ pub fn loadErgo(
             const gk_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.gate_kernel") orelse
                 try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.gate_kernel.weight");
             if (gk_t.rank == 2 and gk_t.shape[0] == H and gk_t.shape[1] == E) {
-                el.gate_kernel_t = loadErgoTransposedBf16(sbuf, &soff, gk_t, H, E);
+                el.gate_kernel_t = try loadErgoTransposedBf16(sbuf, &soff, gk_t, H, E);
             } else {
                 el.gate_kernel_t = try copyTensorAsBf16Into(sbuf, &soff, gk_t);
             }
@@ -361,4 +415,152 @@ test "loadErgo refuses norm, scale and router tensors that overrun their small b
     // Matching sources pass every check and stop at the absent embedding.
     const c = try putTestErgo(&ck);
     try std.testing.expectError(error.MissingTensor, loadErgo(undefined, undefined, c, &ck, null));
+}
+
+test "ergo overflow: checked helpers match align64 bit-for-bit on valid dims" {
+    const align_cases = [_]usize{ 0, 1, 2, 63, 64, 65, 127, 128, 8192 * 4, 262144 * 8192 * 2, std.math.maxInt(usize) - 63 };
+    for (align_cases) |n| try std.testing.expectEqual(align64(n), try checkedAlign64(n));
+
+    const dim_cases = [_][2]usize{
+        .{ 0, 0 },
+        .{ 0, 8192 },
+        .{ 1, 1 },
+        .{ 3, 5 },
+        .{ 32, 32 },
+        .{ 256, 8192 },
+        .{ 8192, 8192 },
+        .{ 32768, 8192 },
+        .{ 262144, 8192 },
+    };
+    for (dim_cases) |dims| {
+        const n, const k = dims;
+        try std.testing.expectEqual(align64(n * k * 2), try checkedBf16ByteLen(n, k));
+        try std.testing.expectEqual(n * k * 4, try checkedByteLen(n, k, 4));
+    }
+
+    for ([_]usize{ 0, 64, 4096 }) |start| {
+        for ([_]usize{ 0, 2, 62, 64, 66, 256 }) |len| {
+            try std.testing.expectEqual(start + align64(len), try checkedAlignedAdvance(start, len));
+        }
+    }
+
+    const h: usize = 8192;
+    const hd: usize = 128;
+    const e: usize = 256;
+    const dense_want = align64(h * 4) * 6 + align64(hd * 4) * 2;
+    const moe_want = dense_want + align64(e * 4) + align64(h * 4) + align64(e * h * 2) * 2;
+    try std.testing.expectEqual(dense_want, try checkedErgoSmallBytes(h, hd, e, false));
+    try std.testing.expectEqual(moe_want, try checkedErgoSmallBytes(h, hd, e, true));
+}
+
+test "ergo overflow: checked helpers return IntegerOverflow at every stage" {
+    const max_u = std.math.maxInt(usize);
+    const half = max_u / 2 + 1;
+    const align_ov_n = (max_u - 62) / 2 + 1;
+
+    try std.testing.expectEqual(max_u - 63, try checkedAlign64(max_u - 63));
+    try std.testing.expectError(error.IntegerOverflow, checkedAlign64(max_u - 62));
+    try std.testing.expectError(error.IntegerOverflow, checkedAlign64(max_u));
+
+    try std.testing.expectEqual(max_u - 63, try checkedBf16ByteLen((max_u - 63) / 2, 1));
+    try std.testing.expectError(error.IntegerOverflow, checkedBf16ByteLen(max_u, 2));
+    try std.testing.expectError(error.IntegerOverflow, checkedBf16ByteLen(half, 1));
+    try std.testing.expectError(error.IntegerOverflow, checkedBf16ByteLen(align_ov_n, 1));
+    try std.testing.expectError(error.IntegerOverflow, checkedByteLen(max_u / 4 + 1, 1, 4));
+
+    try std.testing.expectEqual(max_u - 63, try checkedAlignedAdvance(max_u - 127, 64));
+    try std.testing.expectError(error.IntegerOverflow, checkedAlignedAdvance(0, max_u - 62));
+    try std.testing.expectError(error.IntegerOverflow, checkedAlignedAdvance(max_u - 63, 64));
+    try std.testing.expectError(error.IntegerOverflow, checkedAlignedAdvance(max_u, 1));
+
+    try std.testing.expectError(error.IntegerOverflow, checkedErgoSmallBytes(max_u / 4 + 1, 128, 256, false));
+    try std.testing.expectError(error.IntegerOverflow, checkedErgoSmallBytes(max_u / 24 + 1, 128, 256, false));
+    try std.testing.expectError(error.IntegerOverflow, checkedErgoSmallBytes(8, max_u / 4 + 1, 256, false));
+    try std.testing.expectError(error.IntegerOverflow, checkedErgoSmallBytes(8, 128, max_u / 4 + 1, true));
+    try std.testing.expectError(error.IntegerOverflow, checkedErgoSmallBytes(8, 128, max_u / 16 + 1, true));
+    try std.testing.expectError(error.IntegerOverflow, checkedErgoSmallBytes(1, 1, max_u / 4 - 16, true));
+}
+
+test "ergo overflow: loadErgoTransposedBf16 transposes valid data and refuses overflow" {
+    var mem: [128]u8 align(64) = @splat(0);
+    const buf: Buffer = .{ .id = undefined, .gpu_addr = 0x1000, .ptr = &mem, .len = mem.len };
+    const src_u16 = [_]u16{ 0x3F80, 0x4000, 0x4040, 0x4080, 0x40A0, 0x40C0 };
+    const t: st.Tensor = .{ .bytes = std.mem.sliceAsBytes(&src_u16), .dtype = .bf16, .shape = .{ 2, 3, 0, 0, 0, 0 }, .rank = 2 };
+
+    var off: usize = 0;
+    const ref = try loadErgoTransposedBf16(buf, &off, t, 2, 3);
+    try std.testing.expectEqual(@as(usize, 0), ref.offset);
+    try std.testing.expectEqual(@as(usize, 64), off);
+    const got = buf.slice(u16, 6);
+    try std.testing.expectEqualSlices(u16, &.{ 0x3F80, 0x4080, 0x4000, 0x40A0, 0x4040, 0x40C0 }, got);
+
+    const f32_src = [_]f32{ 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
+    const f32_ok: st.Tensor = .{ .bytes = std.mem.sliceAsBytes(&f32_src), .dtype = .f32, .shape = .{ 2, 3, 0, 0, 0, 0 }, .rank = 2 };
+    const ref2 = try loadErgoTransposedBf16(buf, &off, f32_ok, 2, 3);
+    try std.testing.expectEqual(@as(usize, 64), ref2.offset);
+    try std.testing.expectEqual(@as(usize, 128), off);
+    const got2: [*]const u16 = @ptrCast(@alignCast(mem[64..].ptr));
+    try std.testing.expectEqualSlices(u16, &.{ 0x3F80, 0x4080, 0x4000, 0x40A0, 0x4040, 0x40C0 }, got2[0..6]);
+
+    const max_u = std.math.maxInt(usize);
+    const half = max_u / 2 + 1;
+    const align_ov_n = (max_u - 62) / 2 + 1;
+    const ov_cases = [_][3]usize{
+        .{ 0, max_u, 2 },
+        .{ 0, half, 1 },
+        .{ 0, align_ov_n, 1 },
+        .{ max_u - 63, 2, 2 },
+    };
+    for (ov_cases) |c| {
+        var cur = c[0];
+        try std.testing.expectError(error.IntegerOverflow, loadErgoTransposedBf16(buf, &cur, t, c[1], c[2]));
+        try std.testing.expectEqual(c[0], cur);
+    }
+
+    var f32_off: usize = 0;
+    const f32_t: st.Tensor = .{ .bytes = t.bytes, .dtype = .f32, .shape = .{ max_u / 4 + 1, 1, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.IntegerOverflow, loadErgoTransposedBf16(buf, &f32_off, f32_t, max_u / 4 + 1, 1));
+    try std.testing.expectEqual(@as(usize, 0), f32_off);
+
+    var bad_off: usize = 0;
+    const bad_dt: st.Tensor = .{ .bytes = t.bytes, .dtype = .other, .shape = .{ 2, 3, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.UnsupportedDType, loadErgoTransposedBf16(buf, &bad_off, bad_dt, 2, 3));
+    try std.testing.expectEqual(@as(usize, 0), bad_off);
+
+    const short_t: st.Tensor = .{ .bytes = t.bytes[0..10], .dtype = .bf16, .shape = .{ 2, 3, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.InvalidShape, loadErgoTransposedBf16(buf, &bad_off, short_t, 2, 3));
+    try std.testing.expectEqual(@as(usize, 0), bad_off);
+
+    var short_off: usize = 128;
+    try std.testing.expectError(error.InvalidShape, loadErgoTransposedBf16(buf, &short_off, t, 2, 3));
+    try std.testing.expectEqual(@as(usize, 128), short_off);
+}
+
+test "loadErgoLinear and loadErgoTransposedLinear refuse overflowing dimensions before allocating" {
+    const a = std.testing.allocator;
+    var raw: [16]u8 = @splat(0);
+    var ck: st.Checkpoint = .{ .a = a };
+    defer ck.tensors.deinit(a);
+    const names = [_][]const u8{"output.weight"};
+    const max_u = std.math.maxInt(usize);
+    const half = max_u / 2 + 1;
+    const align_ov_n = (max_u - 62) / 2 + 1;
+    const over_u32 = @as(usize, std.math.maxInt(u32)) + 1;
+    const cases = [_][2]usize{
+        .{ max_u, 2 },
+        .{ half, 1 },
+        .{ align_ov_n, 1 },
+        .{ over_u32, 1 },
+    };
+    for (cases) |dims| {
+        const n, const k = dims;
+        try ck.tensors.put(a, names[0], .{ .bytes = &raw, .dtype = .bf16, .shape = .{ n, k, 0, 0, 0, 0 }, .rank = 2 });
+        defer _ = ck.tensors.remove(names[0]);
+        try std.testing.expectError(error.IntegerOverflow, loadErgoLinear(undefined, undefined, &ck, null, "output", &names, n, k));
+        try std.testing.expectError(error.IntegerOverflow, loadErgoTransposedLinear(undefined, undefined, &ck, null, "output", &names, k, n));
+    }
+    const f32_ov = max_u / 4 + 1;
+    try ck.tensors.put(a, names[0], .{ .bytes = &raw, .dtype = .f32, .shape = .{ f32_ov, 1, 0, 0, 0, 0 }, .rank = 2 });
+    defer _ = ck.tensors.remove(names[0]);
+    try std.testing.expectError(error.IntegerOverflow, loadErgoTransposedLinear(undefined, undefined, &ck, null, "output", &names, 1, f32_ov));
 }
