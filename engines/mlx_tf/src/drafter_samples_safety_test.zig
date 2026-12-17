@@ -17,7 +17,7 @@ test "drafter samples safety: maxChunks guards zero geometry and preserves exact
 
 test "drafter samples safety: Plan respects capacity at tightest wrap split and appendAll ends before wait" {
     // Tight wrap case: window=60, max_rows=20 (capacity=4), slot=38, behind=59 yields 4 chunks.
-    const tight = backlog.Plan(60, 20).make(97, 0, 38);
+    const tight = try backlog.Plan(60, 20).make(97, 0, 38);
     try std.testing.expectEqual(@as(usize, 4), tight.len);
     try std.testing.expectEqual(@as(usize, 4), backlog.Plan(60, 20).capacity);
     try std.testing.expectEqual(@as(u64, 97), tight.ctx_end);
@@ -26,7 +26,7 @@ test "drafter samples safety: Plan respects capacity at tightest wrap split and 
     const P = backlog.Plan(53, 17);
     for (0..180) |committed| {
         for (0..committed + 1) |end| {
-            const p = P.make(committed, 0, end);
+            const p = try P.make(committed, 0, end);
             try std.testing.expect(p.len <= P.capacity);
         }
     }
