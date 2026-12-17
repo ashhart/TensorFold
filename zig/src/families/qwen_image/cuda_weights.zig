@@ -96,11 +96,11 @@ pub const Weights = struct {
         try qk.runQuant(s, bf16_ptr, amax_u32, 0, q_buf.ptr, s_buf.ptr, t_buf.ptr, 0, 0, n, kin, n);
         try s.synchronize();
         // Free original BF16 buffer from w.buffers
-        for (w.buffers.items, 0..) |*buf, idx| {
+        for (w.buffers.items, 0..) |buf, idx| {
             if (buf.ptr == bf16_ptr) {
                 w.bytes -= buf.len;
-                buf.free();
-                _ = w.buffers.swapRemove(idx);
+                var old = w.buffers.swapRemove(idx);
+                old.free();
                 break;
             }
         }
@@ -213,7 +213,7 @@ pub fn load(
     d: *const cuda.Driver,
     s: cuda.Stream,
     k: *const ks.Kernels,
-    qk: *const fp4.QuantKernels,
+    qk: ?*const fp4.QuantKernels,
     gemms: *cuda.vit.Gemms,
     dir: []const u8,
     precision: fp4.Precision,
@@ -221,7 +221,6 @@ pub fn load(
     lora_scale: f32,
 ) !*Weights {
     const w = try gpa.create(Weights);
-    errdefer gpa.destroy(w);
     w.* = .{ .gpa = gpa, .ck = .{ .gpa = gpa, .io = io }, .precision = precision };
     errdefer w.deinit();
 
@@ -268,17 +267,18 @@ pub fn load(
     if (lora_path) |lp| try applyLora(gpa, io, d, s, k, gemms, w, lp, lora_scale);
 
     if (precision != .bf16) {
+        const qkp = qk orelse return error.MissingQuantKernels;
         var amax_tmp = try cuda.DeviceBuffer.alloc(d, 4);
         defer amax_tmp.free();
         for (0..cfg.layers) |i| {
-            w.blocks[i].qkv_fp4 = try w.quantizeOwnedBf16(d, s, qk, amax_tmp.ptr, w.blocks[i].qkv, 3 * H, H);
+            w.blocks[i].qkv_fp4 = try w.quantizeOwnedBf16(d, s, qkp, amax_tmp.ptr, w.blocks[i].qkv, 3 * H, H);
             w.blocks[i].qkv = 0;
-            w.blocks[i].to_out_fp4 = try w.quantizeOwnedBf16(d, s, qk, amax_tmp.ptr, w.blocks[i].to_out, H, H);
+            w.blocks[i].to_out_fp4 = try w.quantizeOwnedBf16(d, s, qkp, amax_tmp.ptr, w.blocks[i].to_out, H, H);
             w.blocks[i].to_out = 0;
-            w.blocks[i].gate_up_fp4 = try w.quantizeOwnedBf16(d, s, qk, amax_tmp.ptr, w.blocks[i].gate_up, 2 * F, H);
+            w.blocks[i].gate_up_fp4 = try w.quantizeOwnedBf16(d, s, qkp, amax_tmp.ptr, w.blocks[i].gate_up, 2 * F, H);
             w.blocks[i].gate_up = 0;
             if (precision == .nvfp4 or (precision == .nvfp4_hybrid and i >= 2 and i < cfg.layers - 4)) {
-                w.blocks[i].mlp_out_fp4 = try w.quantizeOwnedBf16(d, s, qk, amax_tmp.ptr, w.blocks[i].mlp_out, H, F);
+                w.blocks[i].mlp_out_fp4 = try w.quantizeOwnedBf16(d, s, qkp, amax_tmp.ptr, w.blocks[i].mlp_out, H, F);
                 w.blocks[i].mlp_out = 0;
             }
         }

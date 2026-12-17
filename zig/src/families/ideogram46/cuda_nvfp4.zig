@@ -1,6 +1,7 @@
 //! Blackwell sm_121a NVFP4 runtime quantization, D=256 pre-packed MXFP8 FA2, and cached cublasLt Fp4Linear runner.
 const std = @import("std");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 
 pub const Precision = enum { bf16, nvfp4_sel, nvfp4_hybrid, nvfp4 };
 
@@ -35,9 +36,10 @@ pub const QuantKernels = struct {
     fa2_mxfp8: cuda.Function,
     fa2_mxfp8_nvfp4: cuda.Function,
 
-    pub fn load(d: *const cuda.Driver) !QuantKernels {
-        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        var mod = try cuda.Module.load(d, cuda.kernels.ideogram46_nvfp4);
+    pub fn load(ctx: *const cuda.Context) !QuantKernels {
+        const d = ctx.d;
+        try diff.images.requireBlackwell(d, ctx.device);
+        var mod = try cuda.Module.load(d, diff.images.ideogram46_nvfp4);
         errdefer mod.unload();
         const pkv = try mod.function("tf_id46_pack_kv_mxfp8_d256");
         const qkpk = try mod.function("tf_id46_qk_mrope_pack_mxfp8_d256");
@@ -224,7 +226,7 @@ pub const Fp4Gemms = struct {
     lt: *const cuda.cublaslt.Library,
     workspace: cuda.DeviceBuffer,
     zero_dev: cuda.DeviceBuffer,
-    plans: std.AutoHashMapUnmanaged([3]u64, cuda.cublaslt.Fp4Linear) = .empty,
+    plans: std.AutoHashMapUnmanaged([3]u64, diff.fp4_linear.Fp4Linear) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, lt: *const cuda.cublaslt.Library) !Fp4Gemms {
         const z = try cuda.DeviceBuffer.alloc(d, 4);
@@ -256,7 +258,7 @@ pub const Fp4Gemms = struct {
                     st.synchronize() catch {};
                 }
             };
-            const tune: cuda.cublaslt.Fp4Linear.TuneBufs = .{
+            const tune: diff.fp4_linear.Fp4Linear.TuneBufs = .{
                 .x = x_q,
                 .sx = x_s,
                 .w = w.q,
@@ -268,7 +270,7 @@ pub const Fp4Gemms = struct {
                 .sync_fn = Sync.wait,
                 .sync_ctx = @ptrCast(@constCast(&s)),
             };
-            got.value_ptr.* = cuda.cublaslt.Fp4Linear.initTuned(g.lt, m_pad, w.n, w.k, .bf16, g.workspace.ptr, workspace_bytes, tune) catch |e| {
+            got.value_ptr.* = diff.fp4_linear.Fp4Linear.initTuned(g.lt, m_pad, w.n, w.k, .bf16, g.workspace.ptr, workspace_bytes, tune) catch |e| {
                 g.plans.removeByPtr(got.key_ptr);
                 return e;
             };

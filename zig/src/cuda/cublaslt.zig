@@ -20,7 +20,7 @@ pub const Heuristic = extern struct {
     reserved: [4]c_int,
 };
 
-pub const DataType = enum(c_int) { f32 = 0, f16 = 2, bf16 = 14, e4m3 = 28, e2m1 = 33 };
+pub const DataType = enum(c_int) { f32 = 0, f16 = 2, bf16 = 14 };
 pub const compute_32f: c_int = 68;
 pub const Op = enum(c_int) { n = 0, t = 1 };
 pub const Order = enum(c_int) { col = 0, row = 1 };
@@ -28,14 +28,7 @@ pub const Order = enum(c_int) { col = 0, row = 1 };
 pub const desc_transa: c_int = 3;
 pub const desc_transb: c_int = 4;
 pub const desc_epilogue: c_int = 7;
-pub const desc_pointer_mode: c_int = 2;
-pub const pointer_mode_device: c_int = 1;
 pub const desc_bias_pointer: c_int = 8;
-pub const desc_a_scale_pointer: c_int = 17;
-pub const desc_b_scale_pointer: c_int = 18;
-pub const desc_a_scale_mode: c_int = 31;
-pub const desc_b_scale_mode: c_int = 32;
-pub const scale_mode_vec16_ue4m3: c_int = 1;
 pub const layout_order: c_int = 1;
 pub const layout_batch_count: c_int = 5;
 pub const layout_batch_stride: c_int = 6;
@@ -326,155 +319,6 @@ pub fn createHandle(lt: *const Library) Error!Handle {
     try lt.check(lt.api.cublasLtCreate(&h), "cublasLtCreate");
     return h;
 }
-
-/// Native Blackwell NVFP4 Linear (VEC16_UE4M3, SWIZZLE_32_4_4) with device-side FP32 alpha/beta pointers.
-pub const Fp4Linear = struct {
-    lt: *const Library,
-    handle: Handle,
-    desc: MatmulDesc,
-    a: Layout,
-    b: Layout,
-    c: Layout,
-    algo: Algo,
-    workspace_need: usize,
-
-    pub fn init(lt: *const Library, m_pad: u64, n: u64, k: u64, out: DataType, workspace_ptr: abi.DevicePtr, workspace_limit: usize) Error!Fp4Linear {
-        return initTuned(lt, m_pad, n, k, out, workspace_ptr, workspace_limit, null);
-    }
-
-    pub const TuneBufs = struct {
-        x: abi.DevicePtr,
-        sx: abi.DevicePtr,
-        w: abi.DevicePtr,
-        sw: abi.DevicePtr,
-        alpha: abi.DevicePtr,
-        zero: abi.DevicePtr,
-        y: abi.DevicePtr,
-        stream: abi.Stream,
-        sync_fn: *const fn (*anyopaque) void,
-        sync_ctx: *anyopaque,
-    };
-
-    pub fn initTuned(lt: *const Library, m_pad: u64, n: u64, k: u64, out: DataType, workspace_ptr: abi.DevicePtr, workspace_limit: usize, tune: ?TuneBufs) Error!Fp4Linear {
-        if (m_pad % 128 != 0 or n % 128 != 0 or k % 64 != 0) return error.Invalid;
-        var self: Fp4Linear = undefined;
-        self.lt = lt;
-        try lt.check(lt.api.cublasLtCreate(&self.handle), "cublasLtCreate");
-        errdefer _ = lt.api.cublasLtDestroy(self.handle);
-        try lt.check(lt.api.cublasLtMatmulDescCreate(&self.desc, compute_32f, .f32), "cublasLtMatmulDescCreate");
-        errdefer _ = lt.api.cublasLtMatmulDescDestroy(self.desc);
-
-        const ta: c_int = @backingInt(Op.t);
-        const tb: c_int = @backingInt(Op.n);
-        const pmode: c_int = pointer_mode_device;
-        const smode: c_int = scale_mode_vec16_ue4m3;
-        try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_transa, &ta, @sizeOf(c_int)), "fp4 transa");
-        try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_transb, &tb, @sizeOf(c_int)), "fp4 transb");
-        try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_pointer_mode, &pmode, @sizeOf(c_int)), "fp4 pointer_mode");
-        try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_a_scale_mode, &smode, @sizeOf(c_int)), "fp4 a_scale_mode");
-        try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_b_scale_mode, &smode, @sizeOf(c_int)), "fp4 b_scale_mode");
-
-        const dummy_ptr: abi.DevicePtr = workspace_ptr;
-        try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_a_scale_pointer, @ptrCast(&dummy_ptr), @sizeOf(abi.DevicePtr)), "fp4 init a_scale_ptr");
-        try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_b_scale_pointer, @ptrCast(&dummy_ptr), @sizeOf(abi.DevicePtr)), "fp4 init b_scale_ptr");
-
-        try lt.check(lt.api.cublasLtMatrixLayoutCreate(&self.a, .e2m1, k, n, @intCast(k)), "fp4 layout W");
-        errdefer _ = lt.api.cublasLtMatrixLayoutDestroy(self.a);
-        try lt.check(lt.api.cublasLtMatrixLayoutCreate(&self.b, .e2m1, k, m_pad, @intCast(k)), "fp4 layout X");
-        errdefer _ = lt.api.cublasLtMatrixLayoutDestroy(self.b);
-        try lt.check(lt.api.cublasLtMatrixLayoutCreate(&self.c, out, n, m_pad, @intCast(n)), "fp4 layout Y");
-        errdefer _ = lt.api.cublasLtMatrixLayoutDestroy(self.c);
-
-        var pref: Preference = null;
-        try lt.check(lt.api.cublasLtMatmulPreferenceCreate(&pref), "fp4 prefCreate");
-        defer _ = lt.api.cublasLtMatmulPreferenceDestroy(pref);
-        const limit: u64 = workspace_limit;
-        try lt.check(lt.api.cublasLtMatmulPreferenceSetAttribute(pref, pref_max_workspace_bytes, &limit, @sizeOf(u64)), "fp4 set workspace");
-
-        var found: [32]Heuristic = undefined;
-        var count: c_int = 0;
-        try lt.check(lt.api.cublasLtMatmulAlgoGetHeuristic(self.handle, self.desc, self.a, self.b, self.c, self.c, pref, 32, &found, &count), "fp4 heuristic");
-        if (count < 1 or found[0].state != 0) return error.NoAlgorithm;
-        self.algo = found[0].algo;
-        self.workspace_need = found[0].workspace_size;
-
-        if (tune) |tb_ctx| {
-            const c_usize: usize = @intCast(count);
-            try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_a_scale_pointer, @ptrCast(&tb_ctx.sw), @sizeOf(abi.DevicePtr)), "tune sw");
-            try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_b_scale_pointer, @ptrCast(&tb_ctx.sx), @sizeOf(abi.DevicePtr)), "tune sx");
-            var best_ns: i128 = std.math.maxInt(i128);
-            var best_idx: usize = 0;
-            for (0..c_usize) |idx| {
-                if (found[idx].state != 0 or found[idx].workspace_size > workspace_limit) continue;
-                const st = lt.api.cublasLtMatmul(self.handle, self.desc, @ptrFromInt(tb_ctx.alpha), tb_ctx.w, self.a, tb_ctx.x, self.b, @ptrFromInt(tb_ctx.zero), tb_ctx.y, self.c, tb_ctx.y, self.c, &found[idx].algo, workspace_ptr, workspace_limit, tb_ctx.stream);
-                if (st != 0) continue;
-                tb_ctx.sync_fn(tb_ctx.sync_ctx);
-                var ts0: platform.c.timespec = undefined;
-                var ts1: platform.c.timespec = undefined;
-                _ = platform.c.clock_gettime(platform.c.CLOCK.MONOTONIC, &ts0);
-                for (0..3) |_| {
-                    _ = lt.api.cublasLtMatmul(self.handle, self.desc, @ptrFromInt(tb_ctx.alpha), tb_ctx.w, self.a, tb_ctx.x, self.b, @ptrFromInt(tb_ctx.zero), tb_ctx.y, self.c, tb_ctx.y, self.c, &found[idx].algo, workspace_ptr, workspace_limit, tb_ctx.stream);
-                }
-                tb_ctx.sync_fn(tb_ctx.sync_ctx);
-                _ = platform.c.clock_gettime(platform.c.CLOCK.MONOTONIC, &ts1);
-                const ns: i128 = (@as(i128, ts1.sec) - @as(i128, ts0.sec)) * 1_000_000_000 + (@as(i128, ts1.nsec) - @as(i128, ts0.nsec));
-                if (ns < best_ns) {
-                    best_ns = ns;
-                    best_idx = idx;
-                }
-            }
-            self.algo = found[best_idx].algo;
-            self.workspace_need = found[best_idx].workspace_size;
-            std.log.info("fp4 autotune ({d}x{d}x{d}): picked algo {d}/{d} ({d:.2}ms)", .{ m_pad, n, k, best_idx, c_usize, @as(f64, @floatFromInt(best_ns)) / 3_000_000.0 });
-        }
-        return self;
-    }
-
-    pub fn deinit(self: *Fp4Linear) void {
-        _ = self.lt.api.cublasLtMatrixLayoutDestroy(self.c);
-        _ = self.lt.api.cublasLtMatrixLayoutDestroy(self.b);
-        _ = self.lt.api.cublasLtMatrixLayoutDestroy(self.a);
-        _ = self.lt.api.cublasLtMatmulDescDestroy(self.desc);
-        _ = self.lt.api.cublasLtDestroy(self.handle);
-        self.* = undefined;
-    }
-
-    pub fn run(
-        self: *const Fp4Linear,
-        x: abi.DevicePtr,
-        sx: abi.DevicePtr,
-        w: abi.DevicePtr,
-        sw: abi.DevicePtr,
-        alpha_dev: abi.DevicePtr,
-        zero_dev: abi.DevicePtr,
-        y: abi.DevicePtr,
-        workspace: abi.DevicePtr,
-        workspace_len: usize,
-        stream: abi.Stream,
-    ) Error!void {
-        if (workspace_len < self.workspace_need) return error.Invalid;
-        try self.lt.check(self.lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_a_scale_pointer, @ptrCast(&sw), @sizeOf(abi.DevicePtr)), "fp4 a_scale_ptr");
-        try self.lt.check(self.lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_b_scale_pointer, @ptrCast(&sx), @sizeOf(abi.DevicePtr)), "fp4 b_scale_ptr");
-        try self.lt.check(self.lt.api.cublasLtMatmul(
-            self.handle,
-            self.desc,
-            @ptrFromInt(alpha_dev),
-            w,
-            self.a,
-            x,
-            self.b,
-            @ptrFromInt(zero_dev),
-            y,
-            self.c,
-            y,
-            self.c,
-            &self.algo,
-            workspace,
-            workspace_len,
-            stream,
-        ), "cublasLtMatmul fp4");
-    }
-};
 
 comptime {
     std.debug.assert(@sizeOf(Algo) == 64 and @sizeOf(Heuristic) == 96);

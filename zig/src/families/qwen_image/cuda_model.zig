@@ -1,6 +1,7 @@
-//! Qwen-Image-2.1 DiT forward pass on CUDA (sm_121): BF16 + Blackwell NVFP4 W4A4 + prefix KV cache + B=2 CFG.
+//! Qwen-Image-2.1 DiT forward pass on CUDA: BF16 + optional Blackwell NVFP4/MXFP8 + prefix KV cache + B=2 CFG.
 const std = @import("std");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 const cfg = @import("config.zig");
 const wts = @import("cuda_weights.zig");
 const ks = @import("cuda_kernels.zig");
@@ -18,24 +19,61 @@ const makeTimestepEmb = helpers.makeTimestepEmb;
 const fillRopeTable = helpers.fillRopeTable;
 pub const simpleFluxSigmas = helpers.simpleFluxSigmas;
 
+pub const PrefixLengths = struct {
+    cond: usize,
+    uncond: usize,
+};
+
+const QuantState = struct {
+    qk: fp4.QuantKernels,
+    fp4_gemms: fp4.Fp4Gemms,
+    delayed_amax_buf: cuda.DeviceBuffer,
+    amax_u32_buf: cuda.DeviceBuffer,
+    t_act_buf: cuda.DeviceBuffer,
+    alpha_buf: cuda.DeviceBuffer,
+
+    fn init(gpa: std.mem.Allocator, ctx: *const cuda.Context, lt: *const cuda.cublaslt.Library) !QuantState {
+        const d = ctx.d;
+        var qk = try fp4.QuantKernels.load(ctx);
+        errdefer qk.unload();
+        var fg = try fp4.Fp4Gemms.init(gpa, d, lt);
+        errdefer fg.deinit();
+        var delayed = try cuda.DeviceBuffer.alloc(d, 2 * cfg.layers * 3 * 4);
+        errdefer diff.scratch.freeAndReset(&delayed);
+        var amax = try cuda.DeviceBuffer.alloc(d, 4);
+        errdefer diff.scratch.freeAndReset(&amax);
+        var t_act = try cuda.DeviceBuffer.alloc(d, 4);
+        errdefer diff.scratch.freeAndReset(&t_act);
+        const alpha = try cuda.DeviceBuffer.alloc(d, 4);
+        return .{ .qk = qk, .fp4_gemms = fg, .delayed_amax_buf = delayed, .amax_u32_buf = amax, .t_act_buf = t_act, .alpha_buf = alpha };
+    }
+
+    fn deinit(q: *QuantState) void {
+        diff.scratch.freeAndReset(&q.alpha_buf);
+        diff.scratch.freeAndReset(&q.t_act_buf);
+        diff.scratch.freeAndReset(&q.amax_u32_buf);
+        diff.scratch.freeAndReset(&q.delayed_amax_buf);
+        q.fp4_gemms.deinit();
+        q.qk.unload();
+    }
+};
+
 pub const Model = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     stream: cuda.Stream,
     k: ks.Kernels,
-    qk: fp4.QuantKernels,
     gemms: cuda.vit.Gemms,
-    fp4_gemms: fp4.Fp4Gemms,
-    att: cuda.vit.Attention,
+    quant: ?QuantState = null,
     w: *wts.Weights,
     owns_gemms: bool = true,
 
     max_img_tok: usize = 0,
     max_txt_tok: usize = 0,
     max_kv_seq: usize = 0,
+    max_work_rows: usize = 0,
     step_has_delayed_amax: bool = false,
     amax_ping: usize = 0,
-    delayed_amax_buf: cuda.DeviceBuffer,
 
     t_in_buf: cuda.DeviceBuffer,
     temb_buf: cuda.DeviceBuffer,
@@ -43,13 +81,8 @@ pub const Model = struct {
     norm_out_scale: cuda.DeviceBuffer,
     silu_tmp: cuda.DeviceBuffer,
 
-    // FP4 scratch
-    amax_u32_buf: cuda.DeviceBuffer,
-    t_act_buf: cuda.DeviceBuffer,
-    alpha_buf: cuda.DeviceBuffer,
-    fp4_q_buf: cuda.DeviceBuffer, // [pad128(rows), F/2] uint8
-    fp4_s_buf: cuda.DeviceBuffer, // scaleBytes(pad128(rows), F) uint8
-
+    fp4_q_buf: cuda.DeviceBuffer,
+    fp4_s_buf: cuda.DeviceBuffer,
     h_buf: cuda.DeviceBuffer,
     xn_buf: cuda.DeviceBuffer,
     qkv_buf: cuda.DeviceBuffer,
@@ -79,15 +112,16 @@ pub const Model = struct {
         errdefer stream.deinit();
         var k = try ks.Kernels.load(d);
         errdefer k.unload();
-        var qk = try fp4.QuantKernels.load(d);
-        errdefer qk.unload();
         var gemms = try cuda.vit.Gemms.init(gpa, d);
         errdefer gemms.deinit();
-        var fp4_gemms = try fp4.Fp4Gemms.init(gpa, d, &gemms.lt);
-        errdefer fp4_gemms.deinit();
-        var att = try cuda.vit.Attention.load(d);
-        errdefer att.unload();
+        var quant: ?QuantState = if (precision != .bf16) try QuantState.init(gpa, ctx, &gemms.lt) else null;
+        errdefer if (quant) |*q| q.deinit();
 
+        const qk_ptr: ?*const fp4.QuantKernels = if (quant) |*q| &q.qk else null;
+        const weights = try wts.load(gpa, io, d, stream, &k, qk_ptr, &gemms, dit_dir, precision, lora_path, lora_scale);
+        errdefer weights.deinit();
+
+        const empty = diff.scratch.empty(d);
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
         m.* = .{
@@ -95,169 +129,154 @@ pub const Model = struct {
             .d = d,
             .stream = stream,
             .k = k,
-            .qk = qk,
             .gemms = gemms,
-            .fp4_gemms = fp4_gemms,
-            .att = att,
-            .w = undefined,
-            .t_in_buf = try cuda.DeviceBuffer.alloc(d, 2 * cfg.time_dim * 2),
-            .temb_buf = try cuda.DeviceBuffer.alloc(d, 2 * H * 2),
-            .mod_buf = try cuda.DeviceBuffer.alloc(d, 2 * 4 * H * 2),
-            .norm_out_scale = try cuda.DeviceBuffer.alloc(d, 2 * H * 2),
-            .silu_tmp = try cuda.DeviceBuffer.alloc(d, 2 * H * 2),
-            .delayed_amax_buf = try cuda.DeviceBuffer.alloc(d, 2 * cfg.layers * 3 * 4),
-            .amax_u32_buf = try cuda.DeviceBuffer.alloc(d, 4),
-            .t_act_buf = try cuda.DeviceBuffer.alloc(d, 4),
-            .alpha_buf = try cuda.DeviceBuffer.alloc(d, 4),
-            .fp4_q_buf = .{ .d = d, .ptr = 0, .len = 0 },
-            .fp4_s_buf = .{ .d = d, .ptr = 0, .len = 0 },
-            .h_buf = .{ .d = d, .ptr = 0, .len = 0 },
-            .xn_buf = .{ .d = d, .ptr = 0, .len = 0 },
-            .qkv_buf = .{ .d = d, .ptr = 0, .len = 0 },
-            .q_buf = .{ .d = d, .ptr = 0, .len = 0 },
-            .attn_out = .{ .d = d, .ptr = 0, .len = 0 },
-            .proj_buf = .{ .d = d, .ptr = 0, .len = 0 },
-            .gu_buf = .{ .d = d, .ptr = 0, .len = 0 },
-            .act_buf = .{ .d = d, .ptr = 0, .len = 0 },
-            .lat_work = .{ .d = d, .ptr = 0, .len = 0 },
-            .v_step_out = .{ .d = d, .ptr = 0, .len = 0 },
-            .rope_tgt = .{ .d = d, .ptr = 0, .len = 0 },
-            .txt_in_dev = .{ .d = d, .ptr = 0, .len = 0 },
-            .rope_pref = .{ .d = d, .ptr = 0, .len = 0 },
-            .k_cache_c = .{ .d = d, .ptr = 0, .len = 0 },
-            .v_cache_c = .{ .d = d, .ptr = 0, .len = 0 },
-            .k_cache_u = .{ .d = d, .ptr = 0, .len = 0 },
-            .v_cache_u = .{ .d = d, .ptr = 0, .len = 0 },
-            .fa2_k_fp8 = .{ .d = d, .ptr = 0, .len = 0 },
-            .fa2_v_fp8 = .{ .d = d, .ptr = 0, .len = 0 },
-            .fa2_k_sc = .{ .d = d, .ptr = 0, .len = 0 },
-            .fa2_v_sc = .{ .d = d, .ptr = 0, .len = 0 },
+            .quant = quant,
+            .w = weights,
+            .t_in_buf = empty,
+            .temb_buf = empty,
+            .mod_buf = empty,
+            .norm_out_scale = empty,
+            .silu_tmp = empty,
+            .fp4_q_buf = empty,
+            .fp4_s_buf = empty,
+            .h_buf = empty,
+            .xn_buf = empty,
+            .qkv_buf = empty,
+            .q_buf = empty,
+            .attn_out = empty,
+            .proj_buf = empty,
+            .gu_buf = empty,
+            .act_buf = empty,
+            .lat_work = empty,
+            .v_step_out = empty,
+            .rope_tgt = empty,
+            .txt_in_dev = empty,
+            .rope_pref = empty,
+            .k_cache_c = empty,
+            .v_cache_c = empty,
+            .k_cache_u = empty,
+            .v_cache_u = empty,
+            .fa2_k_fp8 = empty,
+            .fa2_v_fp8 = empty,
+            .fa2_k_sc = empty,
+            .fa2_v_sc = empty,
         };
-        m.fp4_gemms.lt = &m.gemms.lt;
-        m.w = try wts.load(gpa, io, d, m.stream, &m.k, &m.qk, &m.gemms, dit_dir, precision, lora_path, lora_scale);
-        errdefer m.w.deinit();
+        if (m.quant) |*q| q.fp4_gemms.lt = &m.gemms.lt;
+        errdefer {
+            m.freeScratch();
+            m.freeFixedBuffers();
+        }
+
+        m.t_in_buf = try cuda.DeviceBuffer.alloc(d, 2 * cfg.time_dim * 2);
+        m.temb_buf = try cuda.DeviceBuffer.alloc(d, 2 * H * 2);
+        m.mod_buf = try cuda.DeviceBuffer.alloc(d, 2 * 4 * H * 2);
+        m.norm_out_scale = try cuda.DeviceBuffer.alloc(d, 2 * H * 2);
+        m.silu_tmp = try cuda.DeviceBuffer.alloc(d, 2 * H * 2);
         try m.ensureScratch(4608, 512);
         return m;
     }
 
+    fn freeFixedBuffers(m: *Model) void {
+        for ([_]*cuda.DeviceBuffer{ &m.t_in_buf, &m.temb_buf, &m.mod_buf, &m.norm_out_scale, &m.silu_tmp }) |b| diff.scratch.freeAndReset(b);
+    }
+
+    fn freeScratch(m: *Model) void {
+        for ([_]*cuda.DeviceBuffer{
+            &m.fa2_v_sc,  &m.fa2_k_sc,   &m.fa2_v_fp8, &m.fa2_k_fp8,
+            &m.v_cache_u, &m.k_cache_u,  &m.v_cache_c, &m.k_cache_c,
+            &m.rope_pref, &m.txt_in_dev, &m.rope_tgt,  &m.v_step_out,
+            &m.lat_work,  &m.act_buf,    &m.gu_buf,    &m.proj_buf,
+            &m.attn_out,  &m.q_buf,      &m.qkv_buf,   &m.xn_buf,
+            &m.h_buf,     &m.fp4_s_buf,  &m.fp4_q_buf,
+        }) |b| diff.scratch.freeAndReset(b);
+        m.max_img_tok = 0;
+        m.max_txt_tok = 0;
+        m.max_kv_seq = 0;
+        m.max_work_rows = 0;
+        m.step_has_delayed_amax = false;
+        m.amax_ping = 0;
+    }
+
     pub fn deinit(m: *Model) void {
-        m.fa2_k_fp8.free();
-        m.fa2_v_fp8.free();
-        m.fa2_k_sc.free();
-        m.fa2_v_sc.free();
-        m.k_cache_c.free();
-        m.v_cache_c.free();
-        m.k_cache_u.free();
-        m.v_cache_u.free();
-        m.txt_in_dev.free();
-        m.rope_pref.free();
-        m.rope_tgt.free();
-        m.v_step_out.free();
-        m.lat_work.free();
-        m.act_buf.free();
-        m.gu_buf.free();
-        m.proj_buf.free();
-        m.attn_out.free();
-        m.q_buf.free();
-        m.qkv_buf.free();
-        m.xn_buf.free();
-        m.h_buf.free();
-        m.fp4_s_buf.free();
-        m.fp4_q_buf.free();
-        m.alpha_buf.free();
-        m.t_act_buf.free();
-        m.delayed_amax_buf.free();
-        m.amax_u32_buf.free();
-        m.silu_tmp.free();
-        m.norm_out_scale.free();
-        m.mod_buf.free();
-        m.temb_buf.free();
-        m.t_in_buf.free();
+        m.freeScratch();
+        m.freeFixedBuffers();
         m.w.deinit();
-        m.att.unload();
-        m.fp4_gemms.deinit();
+        if (m.quant) |*q| q.deinit();
         if (m.owns_gemms) m.gemms.deinit();
-        m.qk.unload();
         m.k.unload();
         m.stream.deinit();
         m.gpa.destroy(m);
     }
 
     pub fn ensureScratch(m: *Model, img_tok: usize, txt_tok: usize) !void {
-        const kv_seq = img_tok + txt_tok;
-        if (img_tok > m.max_img_tok) {
-            const rows2_pad = fp4.pad128(2 * img_tok);
-            m.fp4_q_buf.free();
-            m.fp4_s_buf.free();
-            m.h_buf.free();
-            m.xn_buf.free();
-            m.qkv_buf.free();
-            m.q_buf.free();
-            m.attn_out.free();
-            m.proj_buf.free();
-            m.gu_buf.free();
-            m.act_buf.free();
-            m.lat_work.free();
-            m.v_step_out.free();
-            m.rope_tgt.free();
+        if (img_tok == 0 or txt_tok == 0) return error.InvalidShape;
+        const need_kv = try diff.scratch.checkedAdd(img_tok, txt_tok);
+        const need_work = fp4.pad128(@max(try diff.scratch.checkedMul(2, img_tok), txt_tok));
+        if (img_tok <= m.max_img_tok and txt_tok <= m.max_txt_tok and need_kv <= m.max_kv_seq and need_work <= m.max_work_rows) return;
 
-            m.fp4_q_buf = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * F / 2);
-            m.fp4_s_buf = try cuda.DeviceBuffer.alloc(m.d, fp4.scaleBytes(rows2_pad, F));
-            m.h_buf = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * H * 2);
-            m.xn_buf = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * H * 2);
-            m.qkv_buf = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * 3 * H * 2);
-            m.q_buf = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * H * 2);
-            m.attn_out = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * H * 2);
-            m.proj_buf = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * H * 2);
-            m.gu_buf = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * 2 * F * 2);
-            m.act_buf = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * F * 2);
-            m.lat_work = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * cfg.channels * 2);
-            m.v_step_out = try cuda.DeviceBuffer.alloc(m.d, rows2_pad * cfg.channels * 2);
-            m.rope_tgt = try cuda.DeviceBuffer.alloc(m.d, 4 * img_tok * half * 4);
-            m.max_img_tok = img_tok;
+        const new_img = @max(img_tok, m.max_img_tok);
+        const new_txt = @max(txt_tok, m.max_txt_tok);
+        const new_kv = @max(need_kv, m.max_kv_seq);
+        const new_work = @max(need_work, m.max_work_rows);
+        const d = m.d;
+
+        var tx: diff.scratch.Tx(cuda.DeviceBuffer, 24) = .{};
+        errdefer tx.rollback(diff.scratch.freeAndReset);
+
+        if (m.w.precision != .bf16) {
+            try diff.scratch.stageGrow(24, &tx, d, &m.fp4_q_buf, try diff.scratch.checkedMul(new_work, F / 2));
+            try diff.scratch.stageGrow(24, &tx, d, &m.fp4_s_buf, fp4.scaleBytes(new_work, F));
+            const max_kv_tiles = (new_kv + 63) / 64;
+            const fp8_bytes = try diff.scratch.checkedMul(heads * max_kv_tiles, 8192);
+            const sc_bytes = try diff.scratch.checkedMul(heads * max_kv_tiles, 256);
+            try diff.scratch.stageGrow(24, &tx, d, &m.fa2_k_fp8, fp8_bytes);
+            try diff.scratch.stageGrow(24, &tx, d, &m.fa2_v_fp8, fp8_bytes);
+            try diff.scratch.stageGrow(24, &tx, d, &m.fa2_k_sc, sc_bytes);
+            try diff.scratch.stageGrow(24, &tx, d, &m.fa2_v_sc, sc_bytes);
         }
-        if (txt_tok > m.max_txt_tok) {
-            m.txt_in_dev.free();
-            m.rope_pref.free();
-            m.txt_in_dev = try cuda.DeviceBuffer.alloc(m.d, txt_tok * H * 2);
-            m.rope_pref = try cuda.DeviceBuffer.alloc(m.d, 2 * txt_tok * half * 4);
-            m.max_txt_tok = txt_tok;
-        }
-        if (kv_seq > m.max_kv_seq) {
-            m.k_cache_c.free();
-            m.v_cache_c.free();
-            m.k_cache_u.free();
-            m.v_cache_u.free();
-            const kv_bytes = cfg.layers * kv_seq * H * 2;
-            m.k_cache_c = try cuda.DeviceBuffer.alloc(m.d, kv_bytes);
-            m.v_cache_c = try cuda.DeviceBuffer.alloc(m.d, kv_bytes);
-            m.k_cache_u = try cuda.DeviceBuffer.alloc(m.d, kv_bytes);
-            m.v_cache_u = try cuda.DeviceBuffer.alloc(m.d, kv_bytes);
-            const max_kv_tiles = (kv_seq + 63) / 64;
-            m.fa2_k_fp8.free();
-            m.fa2_v_fp8.free();
-            m.fa2_k_sc.free();
-            m.fa2_v_sc.free();
-            m.fa2_k_fp8 = try cuda.DeviceBuffer.alloc(m.d, heads * max_kv_tiles * 8192);
-            m.fa2_v_fp8 = try cuda.DeviceBuffer.alloc(m.d, heads * max_kv_tiles * 8192);
-            m.fa2_k_sc = try cuda.DeviceBuffer.alloc(m.d, heads * max_kv_tiles * 256);
-            m.fa2_v_sc = try cuda.DeviceBuffer.alloc(m.d, heads * max_kv_tiles * 256);
-            m.max_kv_seq = kv_seq;
-        }
+
+        try diff.scratch.stageGrow(24, &tx, d, &m.h_buf, try diff.scratch.checkedMul(new_work, H * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.xn_buf, try diff.scratch.checkedMul(new_work, H * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.qkv_buf, try diff.scratch.checkedMul(new_work, 3 * H * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.q_buf, try diff.scratch.checkedMul(new_work, H * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.attn_out, try diff.scratch.checkedMul(new_work, H * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.proj_buf, try diff.scratch.checkedMul(new_work, H * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.gu_buf, try diff.scratch.checkedMul(new_work, 2 * F * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.act_buf, try diff.scratch.checkedMul(new_work, F * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.lat_work, try diff.scratch.checkedMul(new_work, cfg.channels * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.v_step_out, try diff.scratch.checkedMul(new_work, cfg.channels * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.rope_tgt, try diff.scratch.checkedMul(new_img, 4 * half * 4));
+
+        try diff.scratch.stageGrow(24, &tx, d, &m.txt_in_dev, try diff.scratch.checkedMul(new_txt, H * 2));
+        try diff.scratch.stageGrow(24, &tx, d, &m.rope_pref, try diff.scratch.checkedMul(new_txt, 2 * half * 4));
+
+        const kv_bytes = try diff.scratch.checkedMul(cfg.layers * new_kv, H * 2);
+        try diff.scratch.stageGrow(24, &tx, d, &m.k_cache_c, kv_bytes);
+        try diff.scratch.stageGrow(24, &tx, d, &m.v_cache_c, kv_bytes);
+        try diff.scratch.stageGrow(24, &tx, d, &m.k_cache_u, kv_bytes);
+        try diff.scratch.stageGrow(24, &tx, d, &m.v_cache_u, kv_bytes);
+
+        if (tx.count > 0) try m.stream.synchronize();
+        tx.commit(diff.scratch.freeAndReset);
+        m.max_img_tok = new_img;
+        m.max_txt_tok = new_txt;
+        m.max_kv_seq = new_kv;
+        m.max_work_rows = new_work;
     }
 
-    inline fn delayedAmaxPtr(m: *const Model, ping: usize, layer: usize, op: usize) u64 {
-        return m.delayed_amax_buf.ptr + ((ping * cfg.layers + layer) * 3 + op) * 4;
+    inline fn delayedAmaxPtr(q: *const QuantState, ping: usize, layer: usize, op: usize) u64 {
+        return q.delayed_amax_buf.ptr + ((ping * cfg.layers + layer) * 3 + op) * 4;
     }
 
-    fn fp4MatmulQuantized(m: *Model, x_bf16: u64, fw: fp4.Fp4Weight, y_bf16: u64, rows: usize, need_absmax: bool, amax_ptr: u64) !void {
-        if (need_absmax) try m.qk.runAbsmax(m.d, m.stream, x_bf16, amax_ptr, rows * fw.k);
+    pub fn fp4MatmulQuantized(m: *Model, x_bf16: u64, fw: fp4.Fp4Weight, y_bf16: u64, rows: usize, need_absmax: bool, amax_ptr: u64) !void {
+        const q = &(m.quant.?);
+        if (need_absmax) try q.qk.runAbsmax(m.d, m.stream, x_bf16, amax_ptr, rows * fw.k);
         const m_pad = fp4.pad128(rows);
-        try m.qk.runQuant(m.stream, x_bf16, amax_ptr, fw.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, m.t_act_buf.ptr, m.alpha_buf.ptr, 0, rows, fw.k, m_pad);
-        try m.fp4_gemms.run(m.stream, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, fw, m.alpha_buf.ptr, y_bf16, m_pad);
+        try q.qk.runQuant(m.stream, x_bf16, amax_ptr, fw.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, q.t_act_buf.ptr, q.alpha_buf.ptr, 0, rows, fw.k, m_pad);
+        try q.fp4_gemms.run(m.stream, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, fw, q.alpha_buf.ptr, y_bf16, m_pad);
     }
 
-    fn computeModulation(m: *Model, ts: []const f32) !void {
+    pub fn computeModulation(m: *Model, ts: []const f32) !void {
         const b = ts.len;
         var host_t: [2 * cfg.time_dim]u16 = undefined;
         for (ts, 0..) |t, bi| makeTimestepEmb(t, host_t[bi * cfg.time_dim ..][0..cfg.time_dim]);
@@ -272,8 +291,9 @@ pub const Model = struct {
         try ks.modTanh(&m.k, m.stream, m.mod_buf.ptr, H, b);
     }
 
-    fn runBlock(m: *Model, layer: usize, rows: usize, batch_rows: usize, mod_stride: usize, cos_ptr: u64, sin_ptr: u64, kc0: u64, vc0: u64, kc1: u64, vc1: u64, p0_0: usize, p0_1: usize, is_causal_prefix: bool, use_delayed: bool, record_step0: bool, prev_ping: usize, cur_ping: usize) !void {
+    pub fn runBlock(m: *Model, layer: usize, rows: usize, batch_rows: usize, mod_stride: usize, cos_ptr: u64, sin_ptr: u64, kc0: u64, vc0: u64, kc1: u64, vc1: u64, p0_0: usize, p0_1: usize, is_causal_prefix: bool, use_delayed: bool, record_step0: bool, prev_ping: usize, cur_ping: usize) !void {
         const b = m.w.blocks[layer];
+        const qs: ?*QuantState = if (m.quant) |*q| q else null;
         const mod_s1 = m.mod_buf.ptr;
         const mod_g1 = m.mod_buf.ptr + H * 2;
         const mod_s2 = m.mod_buf.ptr + 2 * H * 2;
@@ -282,10 +302,11 @@ pub const Model = struct {
         const m_pad = fp4.pad128(rows);
 
         if (b.qkv_fp4) |qkv_w| {
+            const q = qs.?;
             if (use_delayed) {
-                try m.fp4_gemms.run(m.stream, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, qkv_w, m.alpha_buf.ptr, m.qkv_buf.ptr, m_pad);
+                try q.fp4_gemms.run(m.stream, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, qkv_w, q.alpha_buf.ptr, m.qkv_buf.ptr, m_pad);
             } else {
-                const ax = if (record_step0) m.delayedAmaxPtr(0, layer, 0) else m.amax_u32_buf.ptr;
+                const ax = if (record_step0) delayedAmaxPtr(q, 0, layer, 0) else q.amax_u32_buf.ptr;
                 try m.fp4MatmulQuantized(m.xn_buf.ptr, qkv_w, m.qkv_buf.ptr, rows, false, ax);
             }
         } else {
@@ -296,37 +317,41 @@ pub const Model = struct {
 
         const need_out_amax = (!is_causal_prefix) and (b.to_out_fp4 != null);
         if (is_causal_prefix) {
-            try m.att.pattnCausal(m.stream, m.q_buf.ptr, kc0, vc0, m.attn_out.ptr, 0, rows, heads, heads, scale);
+            try ks.runPattnCausal(&m.k, m.stream, m.q_buf.ptr, kc0, vc0, m.attn_out.ptr, 0, rows, heads, scale);
         } else {
-            if (need_out_amax) try m.d.check(m.d.api.cuMemsetD32Async(m.amax_u32_buf.ptr, 0, 1, m.stream.handle), "zero amax");
-            const amax_ptr: u64 = if (need_out_amax) m.amax_u32_buf.ptr else 0;
+            const amax_ptr: u64 = if (need_out_amax) blk: {
+                const q = qs.?;
+                try m.d.check(m.d.api.cuMemsetD32Async(q.amax_u32_buf.ptr, 0, 1, m.stream.handle), "zero amax");
+                break :blk q.amax_u32_buf.ptr;
+            } else 0;
             const n = if (batch_rows > 0) batch_rows else rows;
-            if (m.w.precision == .bf16) {
-                try m.qk.runFa2Rect(m.stream, m.q_buf.ptr, kc0, vc0, m.attn_out.ptr, amax_ptr, p0_0, n, heads, scale, true);
+            if (qs) |q| {
+                try q.qk.runFa2Mxfp8(m.stream, m.q_buf.ptr, kc0, vc0, m.fa2_k_fp8.ptr, m.fa2_k_sc.ptr, m.fa2_v_fp8.ptr, m.fa2_v_sc.ptr, m.attn_out.ptr, amax_ptr, p0_0, n, heads, scale);
                 if (batch_rows > 0 and rows == 2 * batch_rows) {
-                    try m.qk.runFa2Rect(m.stream, m.q_buf.ptr + n * H * 2, kc1, vc1, m.attn_out.ptr + n * H * 2, amax_ptr, p0_1, n, heads, scale, true);
+                    try q.qk.runFa2Mxfp8(m.stream, m.q_buf.ptr + n * H * 2, kc1, vc1, m.fa2_k_fp8.ptr, m.fa2_k_sc.ptr, m.fa2_v_fp8.ptr, m.fa2_v_sc.ptr, m.attn_out.ptr + n * H * 2, amax_ptr, p0_1, n, heads, scale);
                 }
             } else {
-                try m.qk.runFa2Mxfp8(m.stream, m.q_buf.ptr, kc0, vc0, m.fa2_k_fp8.ptr, m.fa2_k_sc.ptr, m.fa2_v_fp8.ptr, m.fa2_v_sc.ptr, m.attn_out.ptr, amax_ptr, p0_0, n, heads, scale);
+                try ks.runFa2Rect(&m.k, m.stream, m.q_buf.ptr, kc0, vc0, m.attn_out.ptr, amax_ptr, p0_0, n, heads, scale, true);
                 if (batch_rows > 0 and rows == 2 * batch_rows) {
-                    try m.qk.runFa2Mxfp8(m.stream, m.q_buf.ptr + n * H * 2, kc1, vc1, m.fa2_k_fp8.ptr, m.fa2_k_sc.ptr, m.fa2_v_fp8.ptr, m.fa2_v_sc.ptr, m.attn_out.ptr + n * H * 2, amax_ptr, p0_1, n, heads, scale);
+                    try ks.runFa2Rect(&m.k, m.stream, m.q_buf.ptr + n * H * 2, kc1, vc1, m.attn_out.ptr + n * H * 2, amax_ptr, p0_1, n, heads, scale, true);
                 }
             }
         }
 
         if (b.to_out_fp4) |out_w| {
-            try m.fp4MatmulQuantized(m.attn_out.ptr, out_w, m.proj_buf.ptr, rows, !need_out_amax, m.amax_u32_buf.ptr);
+            try m.fp4MatmulQuantized(m.attn_out.ptr, out_w, m.proj_buf.ptr, rows, !need_out_amax, qs.?.amax_u32_buf.ptr);
         } else {
             try m.gemms.run(m.stream, m.attn_out.ptr, b.to_out, m.proj_buf.ptr, rows, H, H, .bf16);
         }
 
         if (b.gate_up_fp4) |gu_w| {
+            const q = qs.?;
             if (use_delayed) {
-                try m.qk.runGateAddModNormNvfp4(m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g1, mod_s2, m.delayedAmaxPtr(prev_ping, layer, 1), gu_w.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, m.alpha_buf.ptr, m.delayedAmaxPtr(cur_ping, layer, 1), rows, m_pad, H, batch_rows, mod_stride, cfg.eps);
-                try m.fp4_gemms.run(m.stream, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, gu_w, m.alpha_buf.ptr, m.gu_buf.ptr, m_pad);
+                try q.qk.runGateAddModNormNvfp4(m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g1, mod_s2, delayedAmaxPtr(q, prev_ping, layer, 1), gu_w.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, q.alpha_buf.ptr, delayedAmaxPtr(q, cur_ping, layer, 1), rows, m_pad, H, batch_rows, mod_stride, cfg.eps);
+                try q.fp4_gemms.run(m.stream, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, gu_w, q.alpha_buf.ptr, m.gu_buf.ptr, m_pad);
             } else {
-                const ax = if (record_step0) m.delayedAmaxPtr(0, layer, 1) else m.amax_u32_buf.ptr;
-                try m.qk.runGateAddModNormAbsmax(m.d, m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g1, mod_s2, m.xn_buf.ptr, ax, rows, H, batch_rows, mod_stride, cfg.eps);
+                const ax = if (record_step0) delayedAmaxPtr(q, 0, layer, 1) else q.amax_u32_buf.ptr;
+                try q.qk.runGateAddModNormAbsmax(m.d, m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g1, mod_s2, m.xn_buf.ptr, ax, rows, H, batch_rows, mod_stride, cfg.eps);
                 try m.fp4MatmulQuantized(m.xn_buf.ptr, gu_w, m.gu_buf.ptr, rows, false, ax);
             }
         } else {
@@ -335,12 +360,13 @@ pub const Model = struct {
         }
 
         if (b.mlp_out_fp4) |mo_w| {
+            const q = qs.?;
             if (use_delayed) {
-                try m.qk.runSwigluNvfp4(m.stream, m.gu_buf.ptr, m.delayedAmaxPtr(prev_ping, layer, 2), mo_w.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, m.alpha_buf.ptr, m.delayedAmaxPtr(cur_ping, layer, 2), rows, m_pad, F);
-                try m.fp4_gemms.run(m.stream, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, mo_w, m.alpha_buf.ptr, m.proj_buf.ptr, m_pad);
+                try q.qk.runSwigluNvfp4(m.stream, m.gu_buf.ptr, delayedAmaxPtr(q, prev_ping, layer, 2), mo_w.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, q.alpha_buf.ptr, delayedAmaxPtr(q, cur_ping, layer, 2), rows, m_pad, F);
+                try q.fp4_gemms.run(m.stream, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, mo_w, q.alpha_buf.ptr, m.proj_buf.ptr, m_pad);
             } else {
-                const ax = if (record_step0) m.delayedAmaxPtr(0, layer, 2) else m.amax_u32_buf.ptr;
-                try m.qk.runSwigluAbsmax(m.d, m.stream, m.gu_buf.ptr, m.act_buf.ptr, ax, rows, F);
+                const ax = if (record_step0) delayedAmaxPtr(q, 0, layer, 2) else q.amax_u32_buf.ptr;
+                try q.qk.runSwigluAbsmax(m.d, m.stream, m.gu_buf.ptr, m.act_buf.ptr, ax, rows, F);
                 try m.fp4MatmulQuantized(m.act_buf.ptr, mo_w, m.proj_buf.ptr, rows, false, ax);
             }
         } else {
@@ -350,11 +376,12 @@ pub const Model = struct {
 
         if (layer + 1 < cfg.layers) {
             if (m.w.blocks[layer + 1].qkv_fp4) |next_qkv_w| {
+                const q = qs.?;
                 if (use_delayed) {
-                    try m.qk.runGateAddModNormNvfp4(m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g2, mod_s1, m.delayedAmaxPtr(prev_ping, layer + 1, 0), next_qkv_w.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, m.alpha_buf.ptr, m.delayedAmaxPtr(cur_ping, layer + 1, 0), rows, m_pad, H, batch_rows, mod_stride, cfg.eps);
+                    try q.qk.runGateAddModNormNvfp4(m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g2, mod_s1, delayedAmaxPtr(q, prev_ping, layer + 1, 0), next_qkv_w.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, q.alpha_buf.ptr, delayedAmaxPtr(q, cur_ping, layer + 1, 0), rows, m_pad, H, batch_rows, mod_stride, cfg.eps);
                 } else {
-                    const ax = if (record_step0) m.delayedAmaxPtr(0, layer + 1, 0) else m.amax_u32_buf.ptr;
-                    try m.qk.runGateAddModNormAbsmax(m.d, m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g2, mod_s1, m.xn_buf.ptr, ax, rows, H, batch_rows, mod_stride, cfg.eps);
+                    const ax = if (record_step0) delayedAmaxPtr(q, 0, layer + 1, 0) else q.amax_u32_buf.ptr;
+                    try q.qk.runGateAddModNormAbsmax(m.d, m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g2, mod_s1, m.xn_buf.ptr, ax, rows, H, batch_rows, mod_stride, cfg.eps);
                 }
             } else {
                 try ks.gateAddModNorm(&m.k, m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g2, mod_s1, m.xn_buf.ptr, rows, H, batch_rows, mod_stride, cfg.eps);
@@ -364,9 +391,33 @@ pub const Model = struct {
         }
     }
 
+    /// Reserve all scratch for both CFG prefixes once, compute prefix KV caches, and upload target RoPE.
+    pub fn preparePrefixes(m: *Model, emb_c: []align(1) const u16, emb_u: ?[]align(1) const u16, img_lh: usize, img_lw: usize) !PrefixLengths {
+        if (img_lh == 0 or img_lw == 0 or emb_c.len == 0 or emb_c.len % H != 0) return error.InvalidShape;
+        const len_c = emb_c.len / H;
+        var len_u: usize = 0;
+        if (emb_u) |u| {
+            if (u.len == 0 or u.len % H != 0) return error.InvalidShape;
+            len_u = u.len / H;
+        }
+        const n = try diff.scratch.checkedMul(img_lh, img_lw);
+        try m.ensureScratch(n, @max(len_c, len_u));
+        m.step_has_delayed_amax = false;
+        m.amax_ping = 0;
+
+        _ = try m.computePrefixKv(emb_c, true, img_lh, img_lw);
+        if (emb_u) |u| _ = try m.computePrefixKv(u, false, img_lh, img_lw);
+        try m.prepareTargetRope(img_lh, img_lw, len_c, if (len_u > 0) len_u else null);
+        return .{ .cond = len_c, .uncond = len_u };
+    }
+
     pub fn computePrefixKv(m: *Model, emb_bf16: []align(1) const u16, is_cond: bool, img_lh: usize, img_lw: usize) !usize {
+        if (emb_bf16.len == 0 or emb_bf16.len % H != 0) return error.InvalidShape;
         const l = emb_bf16.len / H;
-        try m.ensureScratch(img_lh * img_lw, l);
+        const n = try diff.scratch.checkedMul(img_lh, img_lw);
+        if (l > m.max_txt_tok or n > m.max_img_tok or try diff.scratch.checkedAdd(n, l) > m.max_kv_seq or fp4.pad128(l) > m.max_work_rows) {
+            return error.ScratchTooSmall;
+        }
 
         const p = try m.gpa.alloc(f32, l);
         defer m.gpa.free(p);
@@ -390,7 +441,8 @@ pub const Model = struct {
         const sin_ptr = m.rope_pref.ptr + l * half * 4;
 
         if (m.w.blocks[0].qkv_fp4 != null) {
-            try m.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, m.mod_buf.ptr, m.xn_buf.ptr, m.amax_u32_buf.ptr, l, H, 0, 0, cfg.eps);
+            const q = &(m.quant.?);
+            try q.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, m.mod_buf.ptr, m.xn_buf.ptr, q.amax_u32_buf.ptr, l, H, 0, 0, cfg.eps);
         } else {
             try ks.modNorm(&m.k, m.stream, m.h_buf.ptr, m.mod_buf.ptr, m.xn_buf.ptr, l, H, 0, 0, cfg.eps);
         }
@@ -403,12 +455,10 @@ pub const Model = struct {
     }
 
     pub fn prepareTargetRope(m: *Model, img_lh: usize, img_lw: usize, pos_c: usize, pos_u: ?usize) !void {
-        const n = img_lh * img_lw;
+        const n = try diff.scratch.checkedMul(img_lh, img_lw);
+        if (n == 0 or n > m.max_img_tok) return error.ScratchTooSmall;
         const batches: usize = if (pos_u != null) 2 else 1;
         const total_rows = batches * n;
-        try m.ensureScratch(n, @max(m.max_txt_tok, @max(pos_c, pos_u orelse 0)));
-        m.step_has_delayed_amax = false;
-        m.amax_ping = 0;
         const pt = try m.gpa.alloc(f32, total_rows);
         defer m.gpa.free(pt);
         const ph = try m.gpa.alloc(f32, total_rows);
@@ -416,12 +466,12 @@ pub const Model = struct {
         const pw = try m.gpa.alloc(f32, total_rows);
         defer m.gpa.free(pw);
 
-        const h_off: f32 = @floatFromInt(img_lh - img_lh / 2);
-        const w_off: f32 = @floatFromInt(img_lw - img_lw / 2);
+        const h_off: f32 = @as(f32, @floatFromInt(img_lh)) * 0.5;
+        const w_off: f32 = @as(f32, @floatFromInt(img_lw)) * 0.5;
         const positions = [2]f32{ @floatFromInt(pos_c), @floatFromInt(pos_u orelse pos_c) };
         for (0..batches) |bi| {
             for (0..img_lh) |yi| {
-                const yval: f32 = @as(f32, @floatFromInt(yi)) - h_off;
+                const yval = @as(f32, @floatFromInt(yi)) - h_off;
                 for (0..img_lw) |xi| {
                     const idx = bi * n + yi * img_lw + xi;
                     pt[idx] = positions[bi];
@@ -437,10 +487,12 @@ pub const Model = struct {
     }
 
     pub fn forwardStep(m: *Model, x_lat_dev: u64, t_val: f32, img_lh: usize, img_lw: usize, len_c: usize, len_u: usize) !void {
-        const n = img_lh * img_lw;
+        const n = try diff.scratch.checkedMul(img_lh, img_lw);
+        if (n == 0 or len_c == 0 or n > m.max_img_tok or n + @max(len_c, len_u) > m.max_kv_seq) return error.ScratchTooSmall;
         const do_cfg = len_u > 0;
         const batches: usize = if (do_cfg) 2 else 1;
         const rows = batches * n;
+        if (fp4.pad128(rows) > m.max_work_rows) return error.ScratchTooSmall;
 
         try ks.imgTranspose(&m.k, m.stream, x_lat_dev, m.lat_work.ptr, n, 1, 0);
         if (do_cfg) {
@@ -460,13 +512,15 @@ pub const Model = struct {
         const prev_ping = m.amax_ping;
         const cur_ping = if (use_delayed) (1 - prev_ping) else 0;
         if (use_delayed) {
-            try m.d.check(m.d.api.cuMemsetD32Async(m.delayedAmaxPtr(cur_ping, 0, 0), 0, cfg.layers * 3, m.stream.handle), "zero cur delayed amax");
+            const q = &(m.quant.?);
+            try m.d.check(m.d.api.cuMemsetD32Async(delayedAmaxPtr(q, cur_ping, 0, 0), 0, cfg.layers * 3, m.stream.handle), "zero cur delayed amax");
         }
         if (m.w.blocks[0].qkv_fp4) |qkv0| {
+            const q = &(m.quant.?);
             if (use_delayed) {
-                try m.qk.runModNormNvfp4(m.stream, m.h_buf.ptr, m.mod_buf.ptr, m.delayedAmaxPtr(prev_ping, 0, 0), qkv0.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, m.alpha_buf.ptr, m.delayedAmaxPtr(cur_ping, 0, 0), rows, fp4.pad128(rows), H, n, 0, cfg.eps);
+                try q.qk.runModNormNvfp4(m.stream, m.h_buf.ptr, m.mod_buf.ptr, delayedAmaxPtr(q, prev_ping, 0, 0), qkv0.t, m.fp4_q_buf.ptr, m.fp4_s_buf.ptr, q.alpha_buf.ptr, delayedAmaxPtr(q, cur_ping, 0, 0), rows, fp4.pad128(rows), H, n, 0, cfg.eps);
             } else {
-                try m.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, m.mod_buf.ptr, m.xn_buf.ptr, m.delayedAmaxPtr(0, 0, 0), rows, H, n, 0, cfg.eps);
+                try q.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, m.mod_buf.ptr, m.xn_buf.ptr, delayedAmaxPtr(q, 0, 0, 0), rows, H, n, 0, cfg.eps);
             }
         } else {
             try ks.modNorm(&m.k, m.stream, m.h_buf.ptr, m.mod_buf.ptr, m.xn_buf.ptr, rows, H, n, 0, cfg.eps);
