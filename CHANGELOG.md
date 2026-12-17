@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: add opt-in DSpark-16 proposal backend for GB10 (#7870, thanks @aakaash9)
+
 - metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9926, thanks @lxman)
 
 - qwen4(cuda): save GDN convolution frames in one launch per layer (#7818, thanks @aakaash9)
