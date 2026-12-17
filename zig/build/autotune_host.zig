@@ -6,7 +6,7 @@ const std = @import("std");
 pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
     const mode: std.builtin.OptimizeMode = if (b.user_input_options.contains("optimize")) optimize else .debug;
     const root = b.createModule(.{
-        .root_source_file = b.path("zig/src/core/autotune/autotune.zig"),
+        .root_source_file = b.path("zig/src/core/autotune/root.zig"),
         .target = b.graph.host,
         .optimize = mode,
     });
