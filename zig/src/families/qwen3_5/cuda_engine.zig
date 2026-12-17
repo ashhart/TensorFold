@@ -169,7 +169,7 @@ pub const Engine = struct {
     lever7: @import("cuda_lever7.zig").Options = .{},
     active_staged: ?cuda.copy_source.Buffer = null,
     land_graphs: @import("cuda_land.zig").Graphs = .empty,
-    taps: [8]u32 = undefined, // drafter's tapped layers (setTaps)
+    taps: [geometry.max_layers]u32 = undefined, // drafter and recorder tapped layers (setTaps)
     n_taps: usize = 0,
     mtp_prompt: MtpPromptModule.State = .{},
     features: u64 = 0, // image prompt feature rows (0: none)
@@ -416,8 +416,9 @@ pub const Engine = struct {
     pub fn setTaps(e: *Engine, taps: []const u32) !void {
         if (e.g.whole != 0 and taps.len > 0) return error.StageTaps; // v1 stages serve no drafter
         if (taps.len > e.taps.len) return error.TooManyTaps;
-        for (taps) |t| {
+        for (taps, 0..) |t, i| {
             if (t >= e.g.layers) return error.BadTap;
+            for (taps[0..i]) |prev| if (prev == t) return error.DuplicateTap;
             if (e.g.loop != null) try @import("loop_schedule.zig").validateTap(e.steps, t);
         }
         @memcpy(e.taps[0..taps.len], taps);

@@ -16,6 +16,7 @@ const loopFlags = @import("cuda_loop_refusal.zig").check;
 /// Flags refused whatever the family; null when `o` may open.
 pub fn backend(o: api.Open) ?[]const u8 {
     if (loopFlags(o)) |why| return why;
+    if (o.record_lens != null and o.record == null) return "--record-lens needs --record";
     if (o.hcCascadeRefusal()) |why| return why;
     if (std.mem.eql(u8, o.model_type, "sensenova_loop")) {
         if (o.loops) |count| if (count < 1 or count > 4) return "--loops: SenseNova Loop accepts a count from 1 to 4";

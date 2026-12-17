@@ -48,7 +48,7 @@ pub fn excludedFor(args: cli.Args, admits_drafter: bool) ?[]const u8 {
         .{ "--recall", args.recall },
         .{ "--drafter", args.drafter != null and !admits_drafter },
         .{ "--mtp-drafts", (args.mtp_drafts orelse 0) > 0 },
-        .{ "--record", args.record != null },
+        .{ "--record", args.record != null or args.record_lens != null },
         .{ "--glp", args.glp != null },
         .{ "--vision", args.vision },
         .{ "--speed-up", args.speed_up != null },

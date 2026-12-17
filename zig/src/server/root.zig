@@ -143,6 +143,7 @@ test {
     _ = @import("cli_config_test.zig");
     _ = @import("cli_backend_test.zig");
     _ = @import("cli_loop_cd_test.zig");
+    _ = @import("record_lens_cli_test.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("router/router_test.zig"); // spawns /bin/sh children
     _ = @import("unix_socket_cli_test.zig");
     _ = @import("listen_fd_test.zig");

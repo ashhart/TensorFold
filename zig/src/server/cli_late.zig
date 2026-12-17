@@ -15,4 +15,8 @@ pub fn check(a: std.mem.Allocator, out: cli.Args, repeated: *const cli.Repeated,
     }
     if (repeated.hosts.items.len > 64 or repeated.origins.items.len > 64) return cli.fail(u, a, "at most 64 --allowed-host and 64 --allowed-origin entries are allowed", .{});
     if (repeated.cors.items.len > 64) return cli.fail(u, a, "at most 64 --cors-origin entries are allowed", .{});
+    if (out.record_lens) |lens| {
+        if (lens.len == 0) return cli.fail(u, a, "argument --record-lens: path must not be empty", .{});
+        if (out.record == null) return cli.fail(u, a, "--record-lens needs --record", .{});
+    }
 }

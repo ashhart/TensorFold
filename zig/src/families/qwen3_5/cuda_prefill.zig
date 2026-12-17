@@ -414,10 +414,15 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
         restoration = null;
     }
     cache.untaught = stream.untaught;
+    const has_record = comptime @hasField(@TypeOf(self.*), "record");
+    const recording = if (has_record) self.record.active() else false;
+    // --record's prompt rows start before the media: nothing after the media can fail, so it is never leaked
+    if (has_record) if (recording) try self.record.beginPrompt(self.gpa, stream, at);
+    errdefer if (has_record) if (recording) self.record.release(self.gpa, stream);
     // the images a kept state holds skip the tower (their rows are never spliced); positions still come from all
     const media: ?vision_prompt.Media = if (stream.images.len > 0) try vision_prompt.Media.init(self.gpa, self.vision.?, ids, stream.images, at) else null;
     stream.fill_at.store(@intCast(at), .monotonic);
-    const mtp_prompt_taps = self.mtp != null;
+    const mtp_prompt_taps = self.mtp != null and !recording;
     // MTP reuses normalized rows only before the next target forward overwrites the shared buffer.
     const direct_mtp_norm = if (comptime @TypeOf(self.e) == *E.Engine)
         stepped and mtp_prompt_taps and stream.drafts and !self.e.g.bf16 and self.e.learning == null and
@@ -426,7 +431,7 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
             stream.reuse.hook == null and self.prefix == null
     else
         false;
-    const optimize_mtp_prefix = mtp_prompt_taps and at == 0 and media == null and
+    const optimize_mtp_prefix = !recording and mtp_prompt_taps and at == 0 and media == null and
         stream.chunks.len == 0 and stream.reuse.saved == null and stream.reuse.marks.len == 0 and stream.reuse.hook == null and self.prefix == null;
     const configured_mtp_rows = if (comptime @TypeOf(self.e) == *E.Engine) blk: {
         const configured = if (self.mtp) |mtp| mtp.initial_prompt_rows else tap_window;
@@ -515,6 +520,9 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
         defer if (traced) attribution.end(ticket);
         errdefer if (traced) attribution.failed(ticket);
         try forwardChunk(self, cache, forward_end - f.at, if (images) |*im| im else null, ids[f.at..forward_end], if (unread) .none else .last);
+    }
+    if (comptime @TypeOf(self.e) == *E.Engine and @hasField(@TypeOf(self.*), "record")) {
+        if (self.record.active()) try self.record.capturePromptChunk(self.gpa, self.e, stream, cache, f.at, forward_end - f.at);
     }
     if (comptime @TypeOf(self.e) == *E.Engine and @hasField(@TypeOf(self.*), "last_mtp_normed")) {
         if (f.direct_mtp_norm) {
