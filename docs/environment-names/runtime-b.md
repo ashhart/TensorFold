@@ -161,6 +161,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_TAP_DIAG` | release, tool, test | logs |
 | `TF_TEST_RECEIPTS` | test | logs |
 | `TF_TFQ5_SHAPE_SPLIT` | release, tool, test | other |
+| `TF_THOR_UNION` | tool, test | other |
 | `TF_TIMING` | release, tool, test | logs |
 | `TF_TP_ALLOW_HOST_ONLY` | tool | other |
 | `TF_TP_DEVICE` | release, tool, test | other |
