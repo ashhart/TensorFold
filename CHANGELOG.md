@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic heterogeneous multi-GPU and mixed-fabric TP/PP split planner with exactness-seal gating.
+
 - Core: add deterministic 3-state multi-model warm pool and sleep/wake VRAM residency planner.
 
 - Core: add zero-loss deterministic KV-pool physical page compactor and defragmenter with active-lease safety.
