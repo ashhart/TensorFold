@@ -218,6 +218,7 @@ def run(args):
                              "warm_prefix_crosses_4096_grid": args.phase == "cold" or crossed_grid,
                              "first_turn_starts_cold": first_cold,
                              "warm_pass_started": args.phase == "cold" or warm_started,
+                             "ready_observed_when_requested": args.phase != "ready" or ready,
                              "continuation_cache_requirement": cache_ok, "yield_observed_when_requested": yield_ok,
                              "first_turn_complete": first.get("complete") is True,
                              "continuation_complete": continuation.get("complete") is True,
