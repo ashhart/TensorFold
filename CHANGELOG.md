@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: wire in-flight prefix sharing, edited-prompt partial resume, adaptive draft cuts, and SPF admission (#9991)
+
 - test(server,metal): add regression tests for HTTP spill framing and Metal safety guards (#10052)
 
 - core: add checksummed KV transfer lease and epoch-fenced mesh contract (#10073)
