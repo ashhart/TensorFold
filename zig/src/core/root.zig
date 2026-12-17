@@ -8,6 +8,7 @@ pub const benchmark_group = @import("benchmark_group.zig");
 pub const ue8m0_codec = @import("ue8m0_codec/root.zig");
 pub const tier_hud = @import("tier_hud/root.zig");
 pub const prefill_sched = @import("prefill_sched/root.zig");
+pub const moe_expert_prefetch = @import("moe_expert_prefetch/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
@@ -149,6 +150,7 @@ test {
     _ = bos_sink_guard;
     _ = ue8m0_codec;
     _ = prefill_sched;
+    _ = moe_expert_prefetch;
     _ = rope_words;
     _ = nanbeige43;
     _ = sparse_index;
