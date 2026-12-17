@@ -307,7 +307,7 @@ pub fn main(init: std.process.Init) !u8 {
         const v = try mem.alloc(g.heads * S * hd * 2);
         const att = try mem.alloc(S * H * 2);
         const mid = try mem.alloc(S * g.ff * 2);
-        const qc = g.queryChunk(S);
+        const qc = try g.queryChunk(S);
         const scores = try mem.alloc(@as(usize, g.heads) * qc * S * 2);
         const p1 = try mem.alloc(tokens * g.proj_hidden * 2);
         const proj = try mem.alloc(tokens * g.text_hidden * 2);
