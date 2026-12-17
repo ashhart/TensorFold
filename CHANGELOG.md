@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(metal_vm): add macOS NSProcessInfo latency-critical guard and page-aligned tail VM eviction (#10011)
+
 - Fixed Qwen4 sampled DFlash2 chain selector Gumbel noise_weight (0.7 -> 1.0) to match target unit keyed Gumbel noise (Refs #7472).
 
 ## 1.4.5
