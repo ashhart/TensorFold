@@ -17,52 +17,19 @@ const recall_routes = @import("recall_routes.zig");
 const witness = @import("witness.zig");
 const Allocator = std.mem.Allocator;
 const posix = platform.posix;
-var stop_requested: std.atomic.Value(bool) = .init(false);
-/// The signal that asked for the stop (0: none yet), for the shutdown line
-var stop_signal: std.atomic.Value(i32) = .init(0);
-/// Stop signals so far: a second one cuts the drain short
-var stop_count: std.atomic.Value(u32) = .init(0);
-fn onStop(sig: posix.SIG) callconv(.c) void {
-    stop_signal.store(@intCast(@backingInt(sig)), .release);
-    _ = stop_count.fetchAdd(1, .acq_rel);
-    stop_requested.store(true, .release);
-}
-fn signalName(sig: i32) []const u8 {
-    if (sig == @backingInt(posix.SIG.TERM)) return "SIGTERM";
-    if (sig == @backingInt(posix.SIG.INT)) return "SIGINT";
-    return "a stop signal";
-}
-/// SIGTERM and SIGINT stop the server cleanly; SIGHUP rereads the key file; SIGPIPE is ignored, as Python ignores it.
-pub fn installSignals(keys: bool) void {
-    const stop: posix.Sigaction = .{ .handler = .{ .handler = onStop }, .mask = posix.sigemptyset(), .flags = 0 };
-    posix.sigaction(.TERM, &stop, null);
-    posix.sigaction(.INT, &stop, null);
-    const ignore: posix.Sigaction = .{ .handler = .{ .handler = posix.SIG.IGN }, .mask = posix.sigemptyset(), .flags = 0 };
-    posix.sigaction(.PIPE, &ignore, null);
-    if (keys) auth.installHangup();
-}
-
-/// SIGHUP stops the process as SIGTERM does: a router without keys, whose children must not outlive its terminal.
-pub fn stopOnHangup() void {
-    const stop: posix.Sigaction = .{ .handler = .{ .handler = onStop }, .mask = posix.sigemptyset(), .flags = 0 };
-    posix.sigaction(.HUP, &stop, null);
-}
-
-pub fn stopping() bool {
-    return stop_requested.load(.acquire);
-}
-
-/// The signal that asked for the stop, by name, for a shutdown line.
-pub fn stopName() []const u8 {
-    return signalName(stop_signal.load(.acquire));
-}
+const signals = @import("stop_signals.zig");
+pub const installSignals = signals.installSignals;
+pub const stopOnHangup = signals.stopOnHangup;
+pub const stopping = signals.stopping;
+pub const stopName = signals.stopName;
 
 /// What a server needs besides its flags.
 pub const Setup = struct {
+    early: ?*@import("early_health.zig").Early = null,
     engine: api.Engine,
     text: model_text.Text,
     served: []const u8,
-    /// The checkpoint's folder (structured output reads its tokenizer.json and config.json, /slide shows its shards).
+    /// Checkpoint folder: structured output reads tokenizer.json and config.json; /slide shows its shards.
     model_dir: []const u8 = "",
     release_tokenizer_json: ?[]const u8 = null,
     /// The checkpoint's model_type, as `engines.open` read at startup; the idle reload opens with it.
@@ -72,7 +39,7 @@ pub const Setup = struct {
     reopen: ?idle_unload.Reopen = null,
     /// Sampling defaults from generation_config.json and the flags, as a JSON object; null: greedy.
     sampling: ?json.Value = null,
-    /// --instruct-sampling's set for sampled chats with thinking off (family_sampling.resolveInstruct); null: none.
+    /// --instruct-sampling for sampled chats without thinking (family_sampling.resolveInstruct); null: none.
     instruct: ?json.Value = null,
     environ: ?*const std.process.Environ.Map = null,
     started: i96 = 0,
@@ -91,7 +58,7 @@ pub const Setup = struct {
     /// --execution-witness: the binary `main` opened and the text stamps it took before the load (null: unknown).
     witness_binary: ?@import("witness_parts.zig").Binary = null,
     witness_text: ?*const @import("witness_parts.zig").Text = null,
-    /// --listen-fd's socket as `main` took it before the load, with the parent it recorded then; null: `run` takes it.
+    /// --listen-fd socket taken before loading, with its recorded parent; null: `run` takes it.
     listener: ?listener_mod.Listener = null,
     /// A model switch the caller built (`--allow-switch` tests read its state); null: `run` builds one.
     switch_state: ?*@import("model_switch.zig").Switch = null,
@@ -111,7 +78,7 @@ pub const Setup = struct {
     idle_stub_make: ?@import("idle_unload.zig").StubMake = null,
     allow_open_network_fixture: bool = false,
 };
-/// `halt` (optional) ends the rounds at a boundary at the drain's deadline, so `close` never meets a running round.
+/// `halt` ends rounds at the drain deadline, so `close` never meets a running round; null: no halt hook.
 pub const EngineStop = struct {
     ctx: *anyopaque,
     halt: ?*const fn (ctx: *anyopaque, reason: []const u8) void = null,
@@ -134,7 +101,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    // every entry point refuses and hardens first: no settings check, key file or log line can show a value before it
+    // Every entry point refuses and hardens before a settings check, key file or log line can expose a value.
     if (@import("confidential.zig").enforce(a, args, s.environ) catch return 1) |why| {
         std.debug.print("tensorfold: {s}\n", .{why});
         return 2;
@@ -147,9 +114,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         else
             log.line("--confidential: prompt cache and checkpoint states are off", .{});
     }
-    stop_requested.store(false, .release);
-    stop_count.store(0, .release);
-    stop_signal.store(0, .release);
+    signals.prepare(s.early != null);
     var problem: []const u8 = "";
     if (@import("listen_fd.zig").keyRefusal(args, env(s, "TENSORFOLD_API_KEY") orelse "")) |why| {
         std.debug.print("tensorfold: {s}\n", .{why});
@@ -364,7 +329,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (auth_decision == .allow) {
         if (auth.loopback_policy.formatBannerLine(a, args.host, port, local_sock, auth_decision.allow)) |banner| log.line("{s}", .{banner}) else |_| {}
     }
-    log.line("{f}", .{@import("request_limits.zig").Limits.of(srv.info, srv.config.default_max_tokens)}); // /v1/models
+    // /v1/models
+    log.line("{f}", .{@import("request_limits.zig").Limits.of(srv.info, srv.config.default_max_tokens)});
     const reserved = args.thinking_reserve > 0 and srv.info.capability(.answer_limit);
     if (args.thinking_reserve > 0 and !srv.info.capability(.answer_limit)) log.line("--thinking-reserve is not applied: this engine cannot limit the answer apart from the reasoning", .{});
     if (args.thinking and srv.info.capability(.reasoning) and std.mem.indexOf(u8, s.text.templateSource(), "enable_thinking") != null)
@@ -386,11 +352,16 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (drawing) ticker.start();
     // the listener stays open through the drain: new requests get 503 + Retry-After, /health "draining"
     var accept_stop: std.atomic.Value(bool) = .init(false);
-    const accept = std.Thread.spawn(.{}, server_mod.Server.serve, .{ srv, lis, &accept_stop }) catch return 1;
+    if (s.early) |e| {
+        @import("startup_stop.zig").serving.store(true, .release);
+        e.handoff();
+    }
+    const accept = std.Thread.spawn(.{}, server_mod.Server.serve, .{ srv, lis, &accept_stop }) catch return @import("early_health.zig").spawnFailed(s.early, lis);
+    if (s.early) |e| _ = e.state.transition(.ready);
     @import("startup_receipt.zig").ready(port);
     if (srv.witness) |w| w.start(srv); // hashing starts after ready, on its own thread, never on the startup path
     // --listen-fd: the parent's exit stops the server at once, ending the connections it had already taken
-    const ended = @import("peer_stop.zig").wait(srv, lis, io, &stop_requested);
+    const ended = @import("peer_stop.zig").wait(srv, lis, io, &signals.requested);
     const orphaned = ended.orphaned;
     if (ended.pair) |why| log.line("pair hold rank ended: {s}; stopping", .{why});
     if (orphaned) log.line("--listen-fd: the process that passed the socket exited; stopping without a drain", .{});
@@ -440,27 +411,28 @@ fn openUnix(a: std.mem.Allocator, path: []const u8) ?listener_mod.Listener {
         return null;
     };
 }
-/// Work in progress gets `drain_s` to finish (new work 503s) before the rest is halted; a second signal cuts it short.
+/// Give current work `drain_s` to finish while new work gets 503; a second signal cuts the drain short.
 fn drain(srv: *server_mod.Server, io: std.Io, stop: ?EngineStop, drain_s: f64) void {
-    srv.draining.store(true, .seq_cst); // a running switch sees this before any teardown and aborts with the model resident
+    // a running switch sees this before any teardown and aborts with the model resident
+    srv.draining.store(true, .seq_cst);
     // a switch owns the engine while it runs: let it finish before this shutdown halts or closes anything
     if (!@import("model_switch_install.zig").settle(srv, io)) {
         // the switch still owns the engine and its unload boundary: halting here would race that teardown
         log.line("shutting down: a model switch is still running; its engine is left to the switch and the process exit", .{});
         return;
     }
-    const signals = stop_count.load(.acquire);
-    log.line("shutting down ({s}): draining: new requests get 503; {d} request(s) in progress may finish within {d:.1} s", .{ signalName(stop_signal.load(.acquire)), srv.generating.load(.seq_cst), drain_s });
+    const signal_count = signals.count.load(.acquire);
+    log.line("shutting down ({s}): draining: new requests get 503; {d} request(s) in progress may finish within {d:.1} s", .{ signals.name(signals.signal.load(.acquire)), srv.generating.load(.seq_cst), drain_s });
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
     const deadline = t0 + @as(i96, @intFromFloat(drain_s * 1e9));
-    while (srv.generating.load(.seq_cst) > 0 and std.Io.Clock.awake.now(io).toNanoseconds() < deadline and stop_count.load(.acquire) == signals)
+    while (srv.generating.load(.seq_cst) > 0 and std.Io.Clock.awake.now(io).toNanoseconds() < deadline and signals.count.load(.acquire) == signal_count)
         std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
     const left = srv.generating.load(.seq_cst);
     if (left == 0) {
         log.line("shutting down: drained", .{});
         return;
     }
-    const cut = if (stop_count.load(.acquire) != signals) "a second stop signal" else "the drain deadline (TF_DRAIN_S)";
+    const cut = if (signals.count.load(.acquire) != signal_count) "a second stop signal" else "the drain deadline (TF_DRAIN_S)";
     log.line("shutting down: {s}: {d} request(s) still in progress end \"{s}\" at the next round boundary", .{ cut, left, routes.restarting });
     if (stop) |st| if (st.halt) |h| {
         // a halt goes only to a resident engine: the park closed the startup one, a reload's Closer owns the rest
