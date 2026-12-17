@@ -206,7 +206,8 @@ pub fn Experts(comptime M: type) type {
             const r1_cnt = try g.backend.upload(zeros);
             errdefer g.backend.release(r1_cnt);
 
-            const metal4 = if (has_m4) g.backend.metal4_kernels else false;
+            const int8_moe = if (comptime @hasField(@TypeOf(g.*), "int8_prefill")) g.int8_prefill.wantsMoe() else false;
+            const metal4 = if (has_m4) g.backend.metal4_kernels or int8_moe else false;
             var nax = NaxPipes.load(device, nax_source, metal4);
             errdefer if (nax) |*n| n.deinit();
             var out: Self = .{
@@ -360,10 +361,8 @@ pub fn Experts(comptime M: type) type {
         }
 
         fn usesInt8Moe(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
-            if (s.nax == null) return false;
             if (comptime !@hasField(@TypeOf(g.*), "int8_prefill")) return false;
-            if (g.int8_prefill.exl3) |*k| return k.canMoe(rows, g.c.hidden, g.c.intermediate, s.layers.items[layer].nax_cb);
-            return false;
+            return s.nax != null and if (g.int8_prefill.exl3) |*k| k.canMoe(rows, g.c.hidden, g.c.intermediate, s.layers.items[layer].nax_cb) else false;
         }
         pub fn canRouteBucket(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
             return s.nax != null and s.layers.items[layer].nax_cb != 0 and rows > 1 and rows <= 64 and g.c.experts <= 256 and g.c.top_k > 0 and g.c.top_k <= 8 and rows * g.c.top_k <= 512 and g.c.experts >= g.c.top_k;

@@ -6,6 +6,9 @@ const L = @import("tensorfold").lanes;
 const F = @import("qwen4").family;
 const G = F.metal_gpu.Gpu(M);
 const B = G.Storage;
+fn applyInt8(a: std.mem.Allocator, g: anytype, flags: F.metal_gpu_fast.Int8Flags) void {
+    if (flags.any()) g.enableInt8Prefill(a, flags.hc, flags.hc_cache, flags.dense, flags.moe);
+}
 const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
@@ -62,15 +65,12 @@ const P = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
             const env = @import("sys").environment;
             const want_q8 = try env.read(bool, "TF_QWEN4_Q8_BACKBONE", false);
-            const want_hc_i8 = try env.read(bool, "TF_QWEN4_HC_INT8", false);
-            const want_hc_cache = try env.read(bool, "TF_QWEN4_HC_CACHE", true);
-            const want_i8_dense = try env.read(bool, "TF_QWEN4_INT8_DENSE", false);
-            const want_i8_moe = try env.read(bool, "TF_QWEN4_INT8_MOE", false);
+            const int8 = try F.metal_gpu_fast.readInt8Flags(env);
             var g = try G.load(a, b, c, problem, .hf);
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
             if (want_q8) g.enableQ8(a);
-            if (want_hc_i8 or want_i8_dense or want_i8_moe) g.enableInt8Prefill(a, want_hc_i8, want_hc_cache, want_i8_dense, want_i8_moe);
+            applyInt8(a, &g, int8);
             const proj = try env.read(?u32, "TF_QWEN4_METAL_PROJECTION", null);
             g.projection_body = @import("tensorfold").weight_only_wide.resolveBody(proj, std.mem.span(b.device.name()));
             return g;
@@ -166,4 +166,45 @@ test "Qwen4 Metal vision startup declares Vision hooks and admits --vision on Me
     const with_vis: Api.Open = .{ .model_type = "qwen4_moe", .dir = "synthetic", .vision = .{ .image_tokens = 1024, .max_images = 4 } };
     try std.testing.expect(F.native_host.refusalFor(with_vis, .metal) == null);
     try std.testing.expect(F.native_host.refusalFor(with_vis, .cuda) != null);
+}
+
+test "Qwen4 Metal INT8 prefill startup: env switches default off and wire enableInt8Prefill with metal4_kernels off" {
+    const env = @import("sys").environment;
+    const default_storage: B = .{ .device = undefined, .queue = undefined };
+    try std.testing.expect(!default_storage.metal4_kernels);
+    const Env = struct {
+        hc: ?[]const u8 = null,
+        hc_cache: ?[]const u8 = null,
+        dense: ?[]const u8 = null,
+        moe: ?[]const u8 = null,
+        pub fn read(s: @This(), comptime T: type, name: [:0]const u8, default: T) env.Error!T {
+            const raw = if (std.mem.eql(u8, name, "TF_QWEN4_HC_INT8")) s.hc else if (std.mem.eql(u8, name, "TF_QWEN4_HC_CACHE")) s.hc_cache else if (std.mem.eql(u8, name, "TF_QWEN4_INT8_DENSE")) s.dense else if (std.mem.eql(u8, name, "TF_QWEN4_INT8_MOE")) s.moe else null;
+            return env.value(T, name, raw, default);
+        }
+    };
+    const Spy = struct {
+        calls: usize = 0,
+        hc: bool = false,
+        hc_cache: bool = false,
+        dense: bool = false,
+        moe: bool = false,
+        pub fn enableInt8Prefill(s: *@This(), _: std.mem.Allocator, hc: bool, hc_cache: bool, dense: bool, moe: bool) void {
+            s.calls += 1;
+            s.hc = hc;
+            s.hc_cache = hc_cache;
+            s.dense = dense;
+            s.moe = moe;
+        }
+    };
+    var spy: Spy = .{};
+    const off = try F.metal_gpu_fast.readInt8Flags(Env{});
+    try std.testing.expect(!off.any() and off.hc_cache);
+    applyInt8(std.testing.allocator, &spy, off);
+    try std.testing.expectEqual(@as(usize, 0), spy.calls);
+    const on = try F.metal_gpu_fast.readInt8Flags(Env{ .hc = "1", .hc_cache = "0", .dense = "1", .moe = "1" });
+    applyInt8(std.testing.allocator, &spy, on);
+    try std.testing.expectEqual(@as(usize, 1), spy.calls);
+    try std.testing.expect(spy.hc and !spy.hc_cache and spy.dense and spy.moe);
+    try std.testing.expectError(error.InvalidEnvironment, F.metal_gpu_fast.readInt8Flags(Env{ .hc = "2" }));
+    try std.testing.expectError(error.InvalidEnvironment, F.metal_gpu_fast.readInt8Flags(Env{ .dense = "" }));
 }
