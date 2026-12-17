@@ -3,6 +3,11 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const core = @import("core");
 pub fn Gpu(comptime C: type) type {
+    return WithMtpProbe(C, void);
+}
+
+/// Only the contract runner inspects a routed row before scratch reuse.
+pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
     const B = @import("cuda_storage.zig").Backend(C);
     const Model = @import("model.zig").Model(B);
     const Scratch = @import("arena.zig").Arena(B);
@@ -24,6 +29,7 @@ pub fn Gpu(comptime C: type) type {
     return struct {
         const Self = @This();
         pub const Storage = B;
+        pub const MtpLayer = if (SafetensorsMoe != void) SafetensorsMoe.LayerBuffers else void;
         pub const kind: @import("native_admission.zig").Backend = .cuda;
         pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
         /// The ANE prompt share exists only on the Metal backend.
@@ -37,6 +43,7 @@ pub fn Gpu(comptime C: type) type {
         exl3: ?Exl3 = null,
         fitq: ?Fitq = null,
         safetensors_moe: ?SafetensorsMoe = null,
+        mtp_probe: if (Probe == void) void else ?*Probe = if (Probe == void) {} else null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -85,9 +92,7 @@ pub fn Gpu(comptime C: type) type {
             errdefer out.drop();
             try @import("cuda_fast_projection.zig").loadKernels(C, Projection, b, &out, images.projection);
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
-            if (out.activation.?.module.function("tf_qwen4_gdn_save_conv") catch null) |f| {
-                if ((f.attribute(.max_threads_per_block) catch 0) >= 1024) out.gdn_save = f;
-            }
+            if (out.activation.?.module.function("tf_qwen4_gdn_save_conv") catch null) |f| out.gdn_save = if ((f.attribute(.max_threads_per_block) catch 0) >= 1024) f else null;
             if (c.hidden == 2048 and c.streams == 4 and c.lowrank == 256) {
                 out.hcn_k256 = out.projection.?.module.function("tf_qwen4_hcn_upmix_k256") catch null;
                 out.hcn_downact = out.activation.?.module.function("tf_qwen4_hcn_downact_k256") catch null;
@@ -171,6 +176,16 @@ pub fn Gpu(comptime C: type) type {
         pub fn loadTfp6(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, budget: usize, p: *cfg.Problem) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             g.tfp6 = try Tfp6.load(a, io, dir, g, rows, budget, p);
+        }
+        pub fn loadMtpLayer(g: *Self, a: std.mem.Allocator, r: *@import("reader.zig").Reader, p: *cfg.Problem) !MtpLayer {
+            const moe = if (g.safetensors_moe) |*v| v else return error.Qwen4RoutedLayer;
+            try g.backend.enter();
+            return moe.loadMtpFp8(a, g.backend.driver, r, g.c, p);
+        }
+        pub fn mtpForward(g: *Self, head: *const MtpLayer, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            const moe = if (g.safetensors_moe) |*v| v else return error.Qwen4RoutedLayer;
+            try moe.forwardMtp(g, head, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Probe != void) if (g.mtp_probe) |probe| try probe.inspect(g.backend, x, logits, shared_gate, shared, picks, weights, y);
         }
         pub fn sharedExpertForward(g: *Self, layer: usize, x: Tensor, acts: Tensor, out: Tensor) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
@@ -303,10 +318,7 @@ pub fn Gpu(comptime C: type) type {
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
             if (Fitq != void and w.isFitq()) return (if (g.fitq) |*v| v else return error.MissingFitq).project(g.backend.stream, w, x, y);
-            if (Exl3 != void and w.exl3_halves != 0) {
-                const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
-                return exl3.project(g.backend.stream, w, x, y);
-            }
+            if (Exl3 != void and w.exl3_halves != 0) return (if (g.exl3) |*v| v else return error.Qwen4RoutedLayer).project(g.backend.stream, w, x, y);
             if (x.rows > projection_rows) return error.Qwen4ProjectionShape;
             const input = try view(Projection.View, &x);
             const weight = raw(Projection.View, &w.weight);
@@ -315,9 +327,7 @@ pub fn Gpu(comptime C: type) type {
             const out = try view(Projection.View, &y);
             const proj = &g.projection.?;
             if (g.wide_x) |*scratch| {
-                if (g.split_sums) |*sums| {
-                    if (try proj.encodeSplit(g.backend.stream, p, input, weight, scales, biases, out, raw(Projection.View, scratch), raw(Projection.View, sums))) return;
-                }
+                if (g.split_sums) |*sums| if (try proj.encodeSplit(g.backend.stream, p, input, weight, scales, biases, out, raw(Projection.View, scratch), raw(Projection.View, sums))) return;
                 const copy = try g.regroupedFor(&w, p);
                 if (try proj.encodeWide(g.backend.stream, p, input, weight, scales, biases, out, raw(Projection.View, scratch), if (copy) |v| raw(Projection.View, v) else null)) return;
             }
@@ -508,11 +518,7 @@ pub fn Gpu(comptime C: type) type {
                 try g.range(w.alog, 0, w.alog.len),                      try g.range(w.dt, 0, w.dt.len),               try g.range(w.norm.buffer, 0, w.norm.buffer.len), try g.range(y.buffer, y.offset, try y.bytes()),
                 try g.range(sums.buffer, sums.offset, try sums.bytes()), try g.range(out.buffer, out.offset, out.len),
             }, last_only);
-            if (last_only) {
-                try @import("cuda_gdn.zig").saveConvMode(g.backend, p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs, last_only);
-            } else {
-                try g.saveConv(p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
-            }
+            if (last_only) try @import("cuda_gdn.zig").saveConvMode(g.backend, p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs, last_only) else try g.saveConv(p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
             if (g.trace != null) for (0..x.rows) |r| {
                 const conv = try state.row(r, l.conv);
                 const recurrent = try state.row(r, l.recurrent);

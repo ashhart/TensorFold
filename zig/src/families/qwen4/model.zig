@@ -75,7 +75,7 @@ pub fn Model(comptime B: type) type {
             hidden_norm: Norm,
             hidden_norm_host: []const f32, // host fallback multipliers for full-width pre_fc_norm_hidden
             layer: Layer,
-            experts: []const Expert,
+            experts: []const Expert, // Empty when the packed FP8 layer owns the routed experts.
             readout: Hc,
             pub fn deinit(m: *Mtp) void {
                 m.storage.deinit();
@@ -88,7 +88,7 @@ pub fn Model(comptime B: type) type {
             var l: Loader = .{ .a = arena.allocator(), .w = w, .p = p };
             const c = w.c;
             const stem = "mtp.layers.0";
-            const experts = try l.a.alloc(Expert, c.experts);
+            const experts = try l.a.alloc(Expert, if (w.mtp_fp8) 0 else c.experts);
             const split = @import("weights.zig").mtpSplit(c, w.reader.header);
             for (experts, 0..) |*e, i| e.* = if (split) .{
                 .gate = try l.matrix(try l.name(stem ++ ".mlp.experts.{d}.gate_proj", .{i}), "", c.intermediate, c.hidden),
