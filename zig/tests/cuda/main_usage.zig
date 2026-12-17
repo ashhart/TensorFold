@@ -6,6 +6,7 @@ pub const usage =
     \\  qwen4                     synthetic native Qwen4: binary64 logits/tokens, state seams, lanes and copied drafts
     \\  qwen4-fast-verify         Compare scalar, auto verify and explicit fast BF16 bytes for M=2..16, including full logits
     \\  qwen4-exl3-contract       Verify the FP16 projection, FP32 expert combine and their CUDA launch records
+    \\  qwen4-mtp-fp8 MODEL       Check Qwen4 35B block-FP8 MTP device bytes, top-8 and proposal logits
     \\  qwen4-exl3-logits MODEL DIR   Capture CUDA logits on fixed reference prefixes for the EXL3 fidelity comparison
     \\  inkling2-serving MODEL IDS_FILE  Mini CUDA host-reference, resume, admission and copy-rollback serving equivalence
     \\  inkling2-dflash2-absorb DRAFTER  Mini DFlash2 absorb: one call a round == one call a stream, K/V bytes and planted control
