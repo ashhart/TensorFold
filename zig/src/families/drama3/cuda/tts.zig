@@ -22,12 +22,8 @@ const Binding = struct {
     }
 
     pub fn decodeToSink(b: Binding, at: usize, n: usize, sink: Sink) !void {
-        const t = b.t;
-        try t.c.decode(t.cs, t.e.frames_out + at * W * 4, n, t.audio_dev.ptr);
-        const out = t.audio_host[0 .. n * codec_.samples_per_frame];
-        try t.audio_dev.downloadAsync(0, std.mem.sliceAsBytes(out), t.cs.handle);
-        try t.cs.synchronize();
-        try sink.audio(sink.ctx, out);
+        try b.t.decodeStart(at, n);
+        try b.t.decodeFinish(n, sink);
     }
 
     pub fn prepare(b: Binding, rows: []const [W]i32) !void {
@@ -168,6 +164,20 @@ pub const Tts = struct {
             try t.cs.synchronize();
             done += n;
         }
+    }
+
+    /// Start decoding frames_out rows [from, from + n) asynchronously on the codec stream and queue host copy.
+    pub fn decodeStart(t: *Tts, from: usize, n: usize) !void {
+        std.debug.assert(n > 0 and n <= t.max_chunk);
+        try t.c.decode(t.cs, t.e.frames_out + from * W * 4, n, t.audio_dev.ptr);
+        const out = t.audio_host[0 .. n * codec_.samples_per_frame];
+        try t.audio_dev.downloadAsync(0, std.mem.sliceAsBytes(out), t.cs.handle);
+    }
+
+    /// Wait for the in-flight codec stream started by `decodeStart` and hand the decoded samples to `sink`.
+    pub fn decodeFinish(t: *Tts, n: usize, sink: Sink) !void {
+        try t.cs.synchronize();
+        try sink.audio(sink.ctx, t.audio_host[0 .. n * codec_.samples_per_frame]);
     }
 
     /// Decode frames_out rows [from, to) of the current request on the codec stream and hand the samples to the sink.

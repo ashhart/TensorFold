@@ -14,6 +14,8 @@ const Limit = if (is_cuda) @import("drama_limit.zig").Limit else struct {
 };
 const Warm = if (is_cuda) struct {} else d3.residency.Warm;
 const Voice = @import("drama_host_voice.zig").For(Host);
+const CodecHost = @import("drama_host_codec.zig");
+const Codec = CodecHost.For(Host, Job, is_cuda);
 const Session = struct {
     e: *d3.Engine,
     t: *d3.tts.Tts,
@@ -32,6 +34,8 @@ const Job = struct {
     request: *const api.SpeechRequest,
     sink: api.Sink,
     state: d3.kv_state.State = .{},
+    decoded: usize = 0,
+    next_chunk: usize = 0,
     samples: usize = 0,
     guard: api.speech_guard.Guard = .{},
     frame_length: usize = 0,
@@ -50,6 +54,7 @@ pub const Options = struct {
     reference_entries: u32 = @import("drama_reference.zig").default_entries, // CUDA, TF_DRAMA_REFERENCE_CACHE; 0: off
     cfg_enabled: bool = false,
     cfg_batched: bool = false,
+    codec_chunk: u32 = 1, // bit-exact single-frame default; >1 (up to 16) opts into batched codec decoding
 };
 
 const Host = struct {
@@ -69,6 +74,7 @@ const Host = struct {
     failed: completion.State = .{},
     refs: Refs = .{},
     voices: @import("drama_host_voice.zig").Queue = .{},
+    codec_pending: CodecHost.State(is_cuda) = if (is_cuda) null else {},
     const vtable: api.Engine.VTable = .{
         .info = info,
         .submit = submitText,
@@ -83,10 +89,10 @@ const Host = struct {
     fn self(p: *anyopaque) *Host {
         return @ptrCast(@alignCast(p));
     }
-    fn lock(h: *Host) void {
+    pub fn lock(h: *Host) void {
         h.mutex.lockUncancelable(h.io);
     }
-    fn unlock(h: *Host) void {
+    pub fn unlock(h: *Host) void {
         h.mutex.unlock(h.io);
     }
     fn info(p: *anyopaque) api.Info {
@@ -179,6 +185,7 @@ const Host = struct {
         };
         while (true) {
             h.lock();
+            if (Codec.drainBeforeVoice(h)) continue;
             if (Voice.step(h)) continue;
             const work = h.queue.next() orelse {
                 if (h.closing or h.failed.closed) {
@@ -198,8 +205,13 @@ const Host = struct {
             h.advance(work) catch |err| {
                 h.lock();
                 h.failed.closed = true;
+                const active = h.jobs[work.lane] != null;
                 h.unlock();
-                h.finish(work.lane, .failed, @errorName(err));
+                if (active) h.finish(
+                    work.lane,
+                    .failed,
+                    if (err == error.CodecPendingFailed) "speech engine closed after execution failure" else @errorName(err),
+                );
             };
         }
     }
@@ -211,6 +223,7 @@ const Host = struct {
         const j = &h.jobs[i].?;
         const r = j.request;
         if (work.stage == .prompt) {
+            try Codec.finishPending(h);
             const conditional: Conditional = .{ .h = h, .lane = i };
             if (try d3.guidance.promptRound(if (lane.guide) |*g| g else null, r.unconditioned, r.cfg_gamma, !j.state.started, conditional)) {
                 try s.e.finishPrompt(r.frames);
@@ -228,8 +241,10 @@ const Host = struct {
         try s.e.download(s.e.frames_out + j.state.frames * 11 * 4, std.mem.asBytes(&frame));
         try h.produced(i, s.t, frame[0] == s.e.c.ids.eos);
     }
-    /// After a frame step: decodes its frame, or at end of speech the rest, and finishes the job if it ended.
-    fn produced(h: *Host, i: usize, t: anytype, eos: bool) !void {
+    pub fn produced(h: *Host, i: usize, t: anytype, eos: bool) !void {
+        return Codec.produced(h, i, t, eos);
+    }
+    pub fn producedSync(h: *Host, i: usize, t: anytype, eos: bool) !void {
         const j = &h.jobs[i].?;
         const r = j.request;
         if (eos) {
@@ -244,7 +259,8 @@ const Host = struct {
         if (j.guard.tripped) return h.finish(i, .silence, "");
         if (j.state.frames == r.max_frames) h.finish(i, .length, "");
     }
-    fn copyAudio(p: *anyopaque, samples: []const f32) !void {
+
+    pub fn copyAudio(p: *anyopaque, samples: []const f32) !void {
         const j: *Job = @ptrCast(@alignCast(p));
         if (samples.len > j.request.pcm.len - j.samples) return error.AudioOverflow;
         for (samples) |x| if (!std.math.isFinite(x)) return error.NonFiniteAudio;
@@ -252,9 +268,10 @@ const Host = struct {
         @memcpy(j.request.pcm[j.samples..][0..kept], samples[0..kept]);
         j.samples += kept;
     }
-    fn finish(h: *Host, lane: usize, reason: api.Reason, message: []const u8) void {
+    pub fn finish(h: *Host, lane: usize, reason: api.Reason, message: []const u8) void {
         var state: completion.State = .{};
         const completed = state.settle(&.{.{ .ctx = &h.sessions[lane], .call = waitSession }});
+        Codec.clearForLane(h, lane);
         const final_reason: api.Reason = if (completed) reason else .failed;
         const final_message = if (completed) message else "speech drain failed: engine closed; storage retained";
         if (h.sessions[lane].guide) |*guide| guide.clear();
@@ -316,6 +333,7 @@ const Host = struct {
 pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, _: []const u8, o: Options) !api.Opened {
     if (o.context < 1025 or o.context > 8192) return error.BadDramaContext;
     if (o.cfg_batched and !o.cfg_enabled) return error.BadDramaGuidance;
+    if (is_cuda and (o.codec_chunk == 0 or o.codec_chunk > 16)) return error.BadDramaCodecChunk;
     const budget = try @import("drama_budget.zig").budget(o.context, o.max_frames);
     try (d3.Options{ .max_rows = @intCast(o.prefill_rows), .attn_chunk = @intCast(o.prefill_rows) }).validatePrefill();
     if (!is_cuda) try d3.load_limit.admitStates(gpa, io, dir, o.context, o.lanes * (1 + @as(u32, @intFromBool(o.cfg_enabled))));
@@ -347,7 +365,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, _: []const u8, 
             .device = o.device,
         }) else try h.sessions[0].e.fork();
         errdefer e.destroy();
-        const t = if (made == 0) try d3.tts.Tts.create(gpa, io, e, codec, 1) else try h.sessions[0].t.fork(e);
+        const t = if (made == 0) try d3.tts.Tts.create(gpa, io, e, codec, if (is_cuda) @intCast(o.codec_chunk) else 1) else try h.sessions[0].t.fork(e);
         h.sessions[made] = .{ .e = e, .t = t };
         if (o.cfg_enabled) h.sessions[made].guide = Guide.create(e, o.cfg_batched) catch |err| {
             t.destroy();
