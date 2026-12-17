@@ -11,7 +11,7 @@ pub fn geometry(t: config.Text) error{Inkling2Geometry}!X.Geometry {
     return g;
 }
 
-test "a config's experts: Mini's, the tiny Mini's and the tiny checkpoint's all fit; a width off 128 is refused" {
+test "a config's experts fit Mini, the tiny Mini and the tiny checkpoint; a width off 128 or a topk past 16 is refused" {
     const fixtures = @import("config_test.zig");
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -24,6 +24,8 @@ test "a config's experts: Mini's, the tiny Mini's and the tiny checkpoint's all 
     }
     const bad: X.Geometry = .{ .hidden = 256, .inter = 120, .experts = 16, .topk = 8 };
     try std.testing.expectError(error.Inkling2Geometry, bad.check());
-    const wide: X.Geometry = .{ .hidden = 256, .inter = 128, .experts = 128, .topk = 65 };
+    const wide: X.Geometry = .{ .hidden = 256, .inter = 128, .experts = 128, .topk = X.max_topk + 1 };
     try std.testing.expectError(error.Inkling2Geometry, wide.check());
+    const most: X.Geometry = .{ .hidden = 256, .inter = 128, .experts = 128, .topk = X.max_topk };
+    try most.check();
 }
