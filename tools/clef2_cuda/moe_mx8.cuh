@@ -454,7 +454,7 @@ inline void moe_mx8(Ctx& c, const Weights& w, const mx8::Experts& ex8, const B* 
         if (start[256] != pairs) {
             // Every rank refuses the record here, before its first row gather; plan has flagged it too.
             CUDA_TRY(cudaMemset(error, 0, sizeof(int)));
-            throw std::runtime_error("Non-finite Clef-2 expert logits");
+            throw Refused("Non-finite Clef-2 expert logits");
         }
         const int world = c.split.world, me = c.split.rank;
         int owner[256], first[Split::max_world + 1] = {}, at[Split::max_world][Split::pieces + 1] = {};
