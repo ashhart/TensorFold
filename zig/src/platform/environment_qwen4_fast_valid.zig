@@ -30,5 +30,9 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_X_DECODE_FEEDBACK", .raw = "1", .n = 1 },
         .{ .name = "TF_Q4_ROWPAR_QKN", .raw = "0", .n = 0 },
         .{ .name = "TF_Q4_ROWPAR_QKN", .raw = "1", .n = 1 },
+        .{ .name = "TF_QWEN4_MTP_GPU_CHAIN", .raw = "0", .n = 0 },
+        .{ .name = "TF_QWEN4_MTP_GPU_CHAIN", .raw = "1", .n = 1 },
+        .{ .name = "TF_QWEN4_QSA_SPLITK_ADAPT", .raw = "0", .n = 0 },
+        .{ .name = "TF_QWEN4_QSA_SPLITK_ADAPT", .raw = "1", .n = 1 },
     };
 }

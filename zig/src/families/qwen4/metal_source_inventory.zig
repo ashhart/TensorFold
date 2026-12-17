@@ -107,6 +107,8 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try add(a, &list, "qsa-flash-nax", @import("metal_attention.zig").flash_nax_source);
     try add(a, &list, "moe-exl3", @import("metal_exl3_nax.zig").source);
     try add(a, &list, "moe-exl3-nax", @import("metal_exl3_nax.zig").nax_source);
+    try add(a, &list, "mtp-gpu-chain", @import("metal_mtp_chain.zig").source);
+    try add(a, &list, "qsa-splitk-adapt", @import("metal_qsa_splitk.zig").source);
     return list.toOwnedSlice(a);
 }
 
