@@ -114,8 +114,7 @@ static __global__ void select_groups(const B* scores, uint8_t* selected, int gro
         if (indices[i] < complete) selected[r * groups + indices[i]] = t * 8 + i < 512;
 }
 
-// `one_gemm` (fast tier): every position's four query rows score against the same pooled keys, so the n small
-// batched products are one (4n x 128) by (128 x groups) GEMM; the sums keep FP32 but may add in another order.
+// `one_gemm` (fast tier): all n positions' 4 query rows in one (4n x 128) x (128 x groups) GEMM; FP32, another order.
 inline uint8_t* selection(Ctx& c, const Weights& w, const B* x, const B* cs, int n, bool one_gemm = false) {
     if (n < 2052) return nullptr;
     const int groups = (n + 3) / 4;
