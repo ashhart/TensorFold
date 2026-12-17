@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(engram_io): add draft-time fork prefetch scheduler and NVMe APST keepalive governor (#9989)
+
 - metal(core): add WSP readout shader, source-registry wiring, and host contract (Refs #7698) (#9982)
 
 - metal(tfq): share common decoders and prefill tile helpers between GLM and FlashNext (#9930). Thanks to @lxman.
