@@ -10,6 +10,7 @@ const attention = @import("xpu_attention.zig");
 const glue = @import("xpu_glue.zig");
 const config = @import("config.zig");
 const experts_run = @import("xpu_experts_run.zig");
+const xcfg = @import("xpu_experts_config.zig");
 pub const dev = @import("xpu_dev.zig");
 
 pub const F = forward.Forward(dev);
@@ -96,12 +97,13 @@ pub const Opened = struct {
         o.made = 6;
         o.exr = try ER.init(gpa, &o.ctx, o.stream, &images.experts, t, o.loaded, &o.bump);
         o.made = 7;
+        const prompt_image = xcfg.promptImage(try xcfg.geometry(t)) orelse return error.NoPromptImage;
         var names: [6][]const u8 = undefined;
         var made: usize = 0;
         defer for (names[0..made]) |nm| gpa.free(nm);
         var blobs: [6][]const u8 = undefined;
         for (&names, &blobs, [_][]const u8{ "gu_p", "dn_p", "gu_s", "dn_s", "gu_m", "dn_m" }) |*nm, *b, kind| {
-            nm.* = try std.fmt.allocPrint(gpa, "inkling2_exp_p_{s}_{s}", .{ if (t.hidden == 2304) "mini" else "ckpt", kind });
+            nm.* = try std.fmt.allocPrint(gpa, "inkling2_exp_p_{s}_{s}", .{ prompt_image, kind });
             made += 1;
             b.* = for (images.ngen_names, images.ngen_blobs) |n, blob| {
                 if (std.mem.eql(u8, n, nm.*)) break blob;
