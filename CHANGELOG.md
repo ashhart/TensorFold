@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): fuse wide-prefill PLE history and preserve PLE on fused greedy forwards (Refs #6558, #8040) (#9979)
+
 - tools,ci: verify perf receipts from trusted git objects and bind docs example to loopback (#10032)
 
 - core(autotune): add SHA-256 exactness-sealed self-tuning kernel engine core and idle governor (#10000)
