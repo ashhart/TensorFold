@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools,ci: verify perf receipts from trusted git objects and bind docs example to loopback (#10032)
+
 - web,hive: enforce owner auth on settings changes and harden worker signing objects (#10040)
 
 - families: enforce strict JSON types and integer bounds in model config loaders (#10049)
