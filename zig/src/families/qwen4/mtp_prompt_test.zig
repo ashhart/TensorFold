@@ -443,3 +443,45 @@ test "Qwen4 MTP prompt: cache cuts keep their absorb boundaries after the first 
         try t.expectEqualDeep(baseline, try run(&pack, early, false));
     }
 }
+
+test "Qwen4 MTP prompt: a warm pass saves the target without writing the draft ring" {
+    var pack = try Pack.open();
+    defer pack.close();
+    var p: cfg.Problem = .{};
+    var b: B = .{};
+    const e = try E.open(a, t.io, pack.path, &b, .{ .capacity = 64, .window = 8, .streams = 1, .budget = std.math.maxInt(u64) }, &p, Loader{});
+    defer e.close() catch unreachable;
+    var d: D = .{};
+    var adapter = try A.init(a, e, &d);
+    defer adapter.deinitDrained();
+    const head = try M.load(a, e, &adapter, 1, 8, std.math.maxInt(u64), &p);
+    defer head.deinitDrained();
+    var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
+    defer wrap.deinit();
+    const be = wrap.backend();
+    var hooks: @import("lane_snapshots.zig").Hooks(A, @import("core").api.prompt_cache) = .{ .adapter = &adapter };
+    defer hooks.reclaimDrained();
+    const cache = hooks.snapshots();
+    var buf: [16]u32 = undefined;
+    const ids = promptOf(&buf, 16, 0);
+    const slot = &e.slots[0];
+    @memset(slot.rows.?, 0xa5);
+    var warm = try L.Stream.init(a, .{ .id = "warm", .prompt = ids[0..12], .max_new = 0, .drafts = true });
+    defer warm.deinit(a);
+    const saved = blk: {
+        try be.prefill(&warm);
+        defer be.release(&warm);
+        try t.expectEqual(0, slot.rows_end);
+        for (slot.rows.?) |byte| try t.expectEqual(0xa5, byte);
+        try t.expect(slot.has_logits);
+        break :blk try cache.vtable.save(cache.ptr, &warm, 12);
+    };
+    defer cache.vtable.drop(cache.ptr, saved);
+    var next = try L.Stream.init(a, .{ .id = "next", .prompt = ids, .max_new = 4, .drafts = true, .reuse = .{ .saved = saved, .at = 12 } });
+    defer next.deinit(a);
+    try be.prefill(&next);
+    defer be.release(&next);
+    try t.expectEqual(12, next.cached);
+    try t.expectEqual(ids.len, slot.rows_end);
+    try t.expect(head.prompt_passes > 0);
+}
