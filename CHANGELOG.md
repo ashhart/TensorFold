@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext(cuda): verify FP8 switch parity contract (Refs #6884) (#9968)
+
 - fix(tools): harden replay_request journal skipping, output parsing, and origin validation (#9641).
 
 - fix(tools): guard ek_cells request validation, barrier aborts, timings, and failed resumes (#9639).
