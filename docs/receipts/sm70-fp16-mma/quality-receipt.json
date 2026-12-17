@@ -1,0 +1,664 @@
+{
+ "schema": "tensorfold.quality-receipt/1",
+ "created_utc": "2026-12-14T06:12:35Z",
+ "pack": {
+  "sha256": "323a0f91d063443a5dff477f2c6895b529aae3867c243a548a186f1d15b5b3f7",
+  "texts_sha256": "bd6d11d19be98fa57727af0eb0e8044df8f089e936c39fa58c84a38074f656cd",
+  "items": 23
+ },
+ "arms": {
+  "reference": {
+   "provenance": {
+    "head": "28a96fb87460d2305315333069229bf4668931db",
+    "device": "4x-tesla-v100-sxm2-32gb",
+    "switch": "TF_CUDA_VOLTA_FP16=0,tp4,context-36864,no-drafts,shard-head,chunk-3072",
+    "checkpoint": "Qwen/Qwen3.8-Flash-Next-NVFP4@660414e83007",
+    "binary_sha256": "a694ebf7c4b173dd3d71cbc59efc2e6d7bf22170e9de234f0206ca683e5161b0"
+   },
+   "served_model_sha256": "4eb5c1395536d69117894efe87027d499ae10d1f83747a7f0cdeb14bc302f291",
+   "top_k": 20,
+   "request": {
+    "draft": false
+   }
+  },
+  "optin": {
+   "provenance": {
+    "head": "28a96fb87460d2305315333069229bf4668931db",
+    "device": "4x-tesla-v100-sxm2-32gb",
+    "switch": "TF_CUDA_VOLTA_FP16=1,tp4,context-36864,no-drafts,shard-head,chunk-3072",
+    "checkpoint": "Qwen/Qwen3.8-Flash-Next-NVFP4@660414e83007",
+    "binary_sha256": "a694ebf7c4b173dd3d71cbc59efc2e6d7bf22170e9de234f0206ca683e5161b0"
+   },
+   "served_model_sha256": "4eb5c1395536d69117894efe87027d499ae10d1f83747a7f0cdeb14bc302f291",
+   "top_k": 20,
+   "request": {
+    "draft": false
+   }
+  }
+ },
+ "paths": [
+  "prompt",
+  "decode"
+ ],
+ "approximations": [
+  "KL(reference || opt-in) in nats per position, over the union of the tokens either arm lists (each its own bucket, with each arm's own value) and one bucket for the rest: a lower bound on the full-vocabulary KL (log-sum inequality). Each arm scores the tokens only the other lists with a prompt pass over the same context (a fill). A rest within 1e-6 of zero is zero (float32 rounding); reference rest against none on the opt-in arm is infinite. A position whose union is not scored on both arms is unresolved: counted for top-1, not for KL.",
+  "prompt path: both arms score the reference arm's greedy continuation in one prompt pass (prompt_logprobs), keyed by token id. A fill is its own prompt pass ending at that position, so an engine whose rows depend on prompt length may round it differently in the last bits. nll_delta_mean: the mean logprob the opt-in arm lost on the forced tokens.",
+  "decode path: the opt-in arm generates greedily and, where it parts from the reference continuation, restarts one forced token on. A restart's first row is its prompt pass, never counted as decoded (skipped as a restart, against coverage). Decode replies list only their own top-k, keyed by decoded text (tokens that decode alike keep only the first), and no request returns a decode value for another token: where the arms list different tokens the position is unresolved for KL. Top-1 agreement compares token ids.",
+  "Replies run greedy with ignore_eos to a fixed length, so late positions may follow an end-of-text token."
+ ],
+ "domains": {
+  "prompt": {
+   "code": {
+    "kl_positions": 192,
+    "kl_mean": Infinity,
+    "kl_p99": Infinity,
+    "kl_max": Infinity,
+    "top1_positions": 192,
+    "top1_agreement": 0.9895833333333334,
+    "nll_delta_mean": 0.0005187656112098556,
+    "eligible": 192,
+    "restart": 0,
+    "unresolved": 0
+   },
+   "prose": {
+    "kl_positions": 192,
+    "kl_mean": 0.002538468332302573,
+    "kl_p99": 0.023923002408814113,
+    "kl_max": 0.024122349023944764,
+    "top1_positions": 192,
+    "top1_agreement": 0.9635416666666666,
+    "nll_delta_mean": 0.004235568245074243,
+    "eligible": 192,
+    "restart": 0,
+    "unresolved": 0
+   },
+   "json": {
+    "kl_positions": 192,
+    "kl_mean": Infinity,
+    "kl_p99": Infinity,
+    "kl_max": Infinity,
+    "top1_positions": 192,
+    "top1_agreement": 0.9947916666666666,
+    "nll_delta_mean": 0.002787894060416981,
+    "eligible": 192,
+    "restart": 0,
+    "unresolved": 0
+   },
+   "math": {
+    "kl_positions": 192,
+    "kl_mean": Infinity,
+    "kl_p99": Infinity,
+    "kl_max": Infinity,
+    "top1_positions": 192,
+    "top1_agreement": 0.9947916666666666,
+    "nll_delta_mean": 0.00044317366594803786,
+    "eligible": 192,
+    "restart": 0,
+    "unresolved": 0
+   },
+   "multilingual": {
+    "kl_positions": 256,
+    "kl_mean": Infinity,
+    "kl_p99": 0.09154695626758926,
+    "kl_max": Infinity,
+    "top1_positions": 256,
+    "top1_agreement": 0.984375,
+    "nll_delta_mean": 0.0025624298767999154,
+    "eligible": 256,
+    "restart": 0,
+    "unresolved": 0
+   }
+  },
+  "decode": {
+   "code": {
+    "kl_positions": 87,
+    "kl_mean": 0.00042691883589758073,
+    "kl_p99": 0.011326796121026618,
+    "kl_max": 0.011326796121026618,
+    "top1_positions": 187,
+    "top1_agreement": 0.9893048128342246,
+    "nll_delta_mean": null,
+    "eligible": 189,
+    "restart": 2,
+    "unresolved": 100
+   },
+   "prose": {
+    "kl_positions": 110,
+    "kl_mean": 0.002393226419509679,
+    "kl_p99": 0.014753654350316794,
+    "kl_max": 0.023923002408814113,
+    "top1_positions": 182,
+    "top1_agreement": 0.967032967032967,
+    "nll_delta_mean": null,
+    "eligible": 189,
+    "restart": 7,
+    "unresolved": 72
+   },
+   "json": {
+    "kl_positions": 51,
+    "kl_mean": Infinity,
+    "kl_p99": Infinity,
+    "kl_max": Infinity,
+    "top1_positions": 188,
+    "top1_agreement": 0.9946808510638298,
+    "nll_delta_mean": null,
+    "eligible": 189,
+    "restart": 1,
+    "unresolved": 137
+   },
+   "math": {
+    "kl_positions": 101,
+    "kl_mean": Infinity,
+    "kl_p99": 0.0041781635667877655,
+    "kl_max": Infinity,
+    "top1_positions": 188,
+    "top1_agreement": 0.9946808510638298,
+    "nll_delta_mean": null,
+    "eligible": 189,
+    "restart": 1,
+    "unresolved": 87
+   },
+   "multilingual": {
+    "kl_positions": 131,
+    "kl_mean": Infinity,
+    "kl_p99": 0.01625000112956771,
+    "kl_max": Infinity,
+    "top1_positions": 248,
+    "top1_agreement": 0.9838709677419355,
+    "nll_delta_mean": null,
+    "eligible": 252,
+    "restart": 4,
+    "unresolved": 117
+   }
+  }
+ },
+ "items": [
+  {
+   "name": "code-1",
+   "kind": "domain",
+   "first_divergence": 41,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 1,
+    "unresolved": 30,
+    "kl_positions": 32,
+    "top1_positions": 62
+   }
+  },
+  {
+   "name": "code-2",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 0,
+    "unresolved": 38,
+    "kl_positions": 25,
+    "top1_positions": 63
+   }
+  },
+  {
+   "name": "code-3",
+   "kind": "domain",
+   "first_divergence": 60,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 1,
+    "unresolved": 32,
+    "kl_positions": 30,
+    "top1_positions": 62
+   }
+  },
+  {
+   "name": "prose-1",
+   "kind": "domain",
+   "first_divergence": 1,
+   "restarts": 5,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 5,
+    "unresolved": 28,
+    "kl_positions": 30,
+    "top1_positions": 58
+   }
+  },
+  {
+   "name": "prose-2",
+   "kind": "domain",
+   "first_divergence": 32,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 1,
+    "unresolved": 20,
+    "kl_positions": 42,
+    "top1_positions": 62
+   }
+  },
+  {
+   "name": "prose-3",
+   "kind": "domain",
+   "first_divergence": 5,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 1,
+    "unresolved": 24,
+    "kl_positions": 38,
+    "top1_positions": 62
+   }
+  },
+  {
+   "name": "json-1",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 0,
+    "unresolved": 38,
+    "kl_positions": 25,
+    "top1_positions": 63
+   }
+  },
+  {
+   "name": "json-2",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 0,
+    "unresolved": 48,
+    "kl_positions": 15,
+    "top1_positions": 63
+   }
+  },
+  {
+   "name": "json-3",
+   "kind": "domain",
+   "first_divergence": 56,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 1,
+    "unresolved": 51,
+    "kl_positions": 11,
+    "top1_positions": 62
+   }
+  },
+  {
+   "name": "math-1",
+   "kind": "domain",
+   "first_divergence": 35,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 1,
+    "unresolved": 23,
+    "kl_positions": 39,
+    "top1_positions": 62
+   }
+  },
+  {
+   "name": "math-2",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 0,
+    "unresolved": 35,
+    "kl_positions": 28,
+    "top1_positions": 63
+   }
+  },
+  {
+   "name": "math-3",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 0,
+    "unresolved": 29,
+    "kl_positions": 34,
+    "top1_positions": 63
+   }
+  },
+  {
+   "name": "multilingual-1",
+   "kind": "domain",
+   "first_divergence": 52,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 1,
+    "unresolved": 32,
+    "kl_positions": 30,
+    "top1_positions": 62
+   }
+  },
+  {
+   "name": "multilingual-2",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 0,
+    "unresolved": 33,
+    "kl_positions": 30,
+    "top1_positions": 63
+   }
+  },
+  {
+   "name": "multilingual-3",
+   "kind": "domain",
+   "first_divergence": 23,
+   "restarts": 3,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 3,
+    "unresolved": 25,
+    "kl_positions": 35,
+    "top1_positions": 60
+   }
+  },
+  {
+   "name": "multilingual-4",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   },
+   "decode": {
+    "eligible": 63,
+    "restart": 0,
+    "unresolved": 27,
+    "kl_positions": 36,
+    "top1_positions": 63
+   }
+  },
+  {
+   "name": "tool-billing",
+   "kind": "tool",
+   "first_divergence": 0,
+   "restarts": 3
+  },
+  {
+   "name": "tool-forecast",
+   "kind": "tool",
+   "first_divergence": 48,
+   "restarts": 2
+  },
+  {
+   "name": "tool-currency",
+   "kind": "tool",
+   "first_divergence": 59,
+   "restarts": 1
+  },
+  {
+   "name": "tool-timer",
+   "kind": "tool",
+   "first_divergence": 30,
+   "restarts": 3
+  },
+  {
+   "name": "needle-4096",
+   "kind": "needle",
+   "first_divergence": null,
+   "restarts": null
+  },
+  {
+   "name": "needle-16384",
+   "kind": "needle",
+   "first_divergence": 15,
+   "restarts": null
+  },
+  {
+   "name": "needle-32768",
+   "kind": "needle",
+   "first_divergence": null,
+   "restarts": null
+  }
+ ],
+ "tool_margins": [
+  {
+   "name": "tool-billing",
+   "path": "prompt",
+   "expect": "search_invoices",
+   "position": 24,
+   "token": "_in",
+   "flipped": false,
+   "reference_margin": 13.999999979072754,
+   "optin_margin": 12.749999739558234,
+   "status": "unbounded"
+  },
+  {
+   "name": "tool-billing",
+   "path": "decode",
+   "expect": "search_invoices",
+   "position": 24,
+   "token": "_in",
+   "flipped": false,
+   "reference_margin": 13.999999979072754,
+   "optin_margin": 12.24999968040538,
+   "status": "unbounded"
+  },
+  {
+   "name": "tool-forecast",
+   "path": "prompt",
+   "expect": "get_forecast",
+   "position": 5,
+   "token": "_fore",
+   "flipped": false,
+   "reference_margin": 7.500000167579856,
+   "optin_margin": 9.37499983568705,
+   "status": "unbounded"
+  },
+  {
+   "name": "tool-forecast",
+   "path": "decode",
+   "expect": "get_forecast",
+   "position": 5,
+   "token": "_fore",
+   "flipped": false,
+   "reference_margin": 7.500000167579856,
+   "optin_margin": 9.125000059539161,
+   "status": "unbounded"
+  },
+  {
+   "name": "tool-currency",
+   "path": "prompt",
+   "expect": "CHF",
+   "position": 29,
+   "token": "CHF",
+   "flipped": false,
+   "reference_margin": 10.499999851261236,
+   "optin_margin": 10.125000147134415,
+   "status": "unbounded"
+  },
+  {
+   "name": "tool-currency",
+   "path": "decode",
+   "expect": "CHF",
+   "position": 29,
+   "token": "CHF",
+   "flipped": false,
+   "reference_margin": 10.499999851261236,
+   "optin_margin": 10.250000180054485,
+   "status": "unbounded"
+  },
+  {
+   "name": "tool-timer",
+   "path": "prompt",
+   "expect": "set_timer",
+   "position": 4,
+   "token": "=set",
+   "flipped": false,
+   "reference_margin": 2.3750001192092896,
+   "optin_margin": 3.9999999441206455,
+   "status": "unbounded"
+  },
+  {
+   "name": "tool-timer",
+   "path": "decode",
+   "expect": "set_timer",
+   "position": 4,
+   "token": "=set",
+   "flipped": false,
+   "reference_margin": 2.3750001192092896,
+   "optin_margin": 3.750000014901161,
+   "status": "unbounded"
+  }
+ ],
+ "recall": [
+  {
+   "name": "needle-4096",
+   "length": 4096,
+   "answer": "velvet-thimble-2756",
+   "reference": true,
+   "optin": true
+  },
+  {
+   "name": "needle-16384",
+   "length": 16384,
+   "answer": "cobalt-quarry-3965",
+   "reference": true,
+   "optin": true
+  },
+  {
+   "name": "needle-32768",
+   "length": 32768,
+   "answer": "northern-anchor-9250",
+   "reference": true,
+   "optin": true
+  }
+ ],
+ "thresholds": {
+  "min_coverage": 1.0
+ },
+ "ungated": [
+  "max_kl_mean",
+  "max_kl_p99",
+  "max_recall_losses",
+  "max_tool_flips",
+  "min_top1"
+ ],
+ "checks": [],
+ "verdict": "ungated"
+}

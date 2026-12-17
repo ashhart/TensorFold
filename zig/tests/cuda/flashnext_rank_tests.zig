@@ -45,7 +45,7 @@ pub fn run(gpu: check.Gpu, rank: usize, port: u16, mode_arg: []const u8) !void {
         try check.sameBytes("fragmented control frame payload", &payload, "payload");
         try link.sendHeader(.{ .kind = .ack, .sequence = 1 }, until);
     }
-    var collective = try flash.collective.Collective.init(link, rank, 30_000);
+    var collective = try flash.collective.Collective.init(link, rank, 2, 30_000);
     defer collective.deinit();
     // the peer's silence bounds the collective, not NCCL's initialization, which can take longer than this
     if (std.mem.eql(u8, mode, "timeout")) collective.timeout_ms = 200;
@@ -154,7 +154,7 @@ fn sleepSixTenths() void {
 /// Rank 1 loads past the first collective's bound (`late`) or fails its load and leaves (`gone`) while rank 0 waits.
 fn startWait(gpu: check.Gpu, rank: usize, port: u16, mode: []const u8) !void {
     const late = std.mem.eql(u8, mode, "late");
-    const s = try flash.rank_engine.Session.init(gpu.gpa, gpu.io, "127.0.0.1", port, rank, std.mem.zeroes(flash.rank_engine.Identity), 30_000);
+    const s = try flash.rank_engine.Session.init(gpu.gpa, gpu.io, "127.0.0.1", port, rank, 2, std.mem.zeroes(flash.rank_engine.Identity), 30_000);
     var stream = try cuda.Stream.init(gpu.d, true);
     defer stream.deinit();
     const delay_ms = if (late) s.collective.timeout_ms + 5_000 else 1_000;

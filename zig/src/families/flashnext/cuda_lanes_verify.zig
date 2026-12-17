@@ -24,6 +24,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const dflash2 = @import("cuda_dflash2.zig").NS(S);
         const be = lanes.backend;
         const pens = @import("cuda_penalties.zig").NS(S);
+        const lp = @import("cuda_logprobs.zig").NS(S);
 
         /// Windows a shared pass takes at most (a round's streams).
         const round_streams = 32;
@@ -57,7 +58,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         if (!shared) {
                             for (seqs[0..n], ds[0..n], dls[0..n], idss[0..n]) |q, d, dl, ids| try df.verify(@TypeOf(tri), tri, self.engine, self.stream, q, d, dl, ids);
                         } else try df.verifyMany(@TypeOf(tri), tri, self.engine, self.stream, seqs[0..n], ds[0..n], dls[0..n], idss[0..n], self.logits.ptr);
-                        if (pens.anyActive(wins, drafted[at..][0..n])) try self.penalize(wins, drafted[at..][0..n], ds[0..n], shared);
+                        const has_lp = comptime @hasField(@TypeOf(self.*), "lp");
+                        const want_lp = if (has_lp) lp.anyLogprobs(wins, out, drafted[at..][0..n]) else false;
+                        const pen_on = pens.anyActive(wins, drafted[at..][0..n]);
+                        const raw_saved: ?[]u8 = if (has_lp) (if (want_lp and pen_on) try lp.saveRawDrafted(self, wins, out, drafted[at..][0..n], ds[0..n], shared) else null) else null;
+                        defer if (has_lp) if (raw_saved) |b| self.gpa.free(b);
+                        if (pen_on) try self.penalize(wins, drafted[at..][0..n], ds[0..n], shared);
                         if (shared) {
                             var sms: [round_streams]?mtp.Sampling = undefined;
                             var masks: [round_streams][]const u32 = undefined;
@@ -69,6 +75,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             }
                             try df.drawsMany(self.stream, self.logits.ptr, ds[0..n], sms[0..n], masks[0..n], outputs[0..n]);
                         } else for (drafted[at..][0..n], ds[0..n]) |wi, d| try df.draws(self.stream, d, wins[wi].stream.sampling, wins[wi].masks, out[wi].sampled[0..wins[wi].rows()]);
+                        if (has_lp) if (want_lp) try lp.finishDrafted(self, wins, out, drafted[at..][0..n], ds[0..n], shared, raw_saved);
                         at += n;
                         continue;
                     }
@@ -83,7 +90,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 // rank 0's scores hold every window's rows as its own logits copy them (cuda_batch_head.zig)
                 const shared_draws = n > 1 and cap > 1 and (self.ranks == null or tpSharedDraws());
                 // penalized windows' rows lowered before any draw reads them (none: nothing runs)
-                if (pens.anyActive(wins, drafted[at..][0..n])) try self.penalize(wins, drafted[at..][0..n], ds[0..n], shared_draws);
+                const has_lp = comptime @hasField(@TypeOf(self.*), "lp");
+                const want_lp = if (has_lp) lp.anyLogprobs(wins, out, drafted[at..][0..n]) else false;
+                const pen_on = pens.anyActive(wins, drafted[at..][0..n]);
+                const raw_saved: ?[]u8 = if (has_lp) (if (want_lp and pen_on) try lp.saveRawDrafted(self, wins, out, drafted[at..][0..n], ds[0..n], shared_draws) else null) else null;
+                defer if (has_lp) if (raw_saved) |b| self.gpa.free(b);
+                if (pen_on) try self.penalize(wins, drafted[at..][0..n], ds[0..n], shared_draws);
                 if (shared_draws) {
                     var sms: [round_streams]?mtp.Sampling = undefined;
                     var masks: [round_streams][]const u32 = undefined;
@@ -95,6 +107,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     }
                     try self.ops().drawsMany(self.logits.ptr, ds[0..n], sms[0..n], masks[0..n], outputs[0..n]);
                 } else for (drafted[at..][0..n], ds[0..n]) |wi, d| try self.ops().draws(d, wins[wi].stream.sampling, wins[wi].masks, out[wi].sampled[0..wins[wi].rows()]);
+                if (has_lp) if (want_lp) try lp.finishDrafted(self, wins, out, drafted[at..][0..n], ds[0..n], shared_draws, raw_saved);
                 at += n;
             }
         }

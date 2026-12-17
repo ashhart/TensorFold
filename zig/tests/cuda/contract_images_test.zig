@@ -68,3 +68,8 @@ test "contract image: EXLR8 projection and dense launches select distinct matchi
     for ([_][]const u8{ "exlr8_dens", "EXLR8", "exlr8_controls" }) |name|
         try std.testing.expectError(error.UnknownContractImage, resolve(name));
 }
+
+test "contract image: all five Volta VTC images and Qwen4 HCN select distinct matching bytes" {
+    for ([_][]const u8{ "qmmf_vtc", "nvfp4_experts_vtc", "flashnext_attn_vtc", "flashnext_hcn_vtc", "flashnext_hcn_qwen4_vtc", "flashnext_hcn_qwen4", "p2p_collective" }) |name|
+        try std.testing.expectEqualStrings(name, try resolve(name));
+}

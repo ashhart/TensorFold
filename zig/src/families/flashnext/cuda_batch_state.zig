@@ -157,8 +157,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             marks: [max_marks]Mark = .{ .{}, .{} },
             /// TF_FLASHNEXT_GRAPH_TAIL: a lone verify's copies and row best in its graph.
             tail: ?*const @import("cuda_graph_tail.zig").NS(S).Tail = null,
+            prompt_rows: ?@import("cuda_logprobs.zig").PromptRows = null,
         };
-
         /// Rows a layer's pending-row log holds, and the pending count past which a chain stores its state in place.
         pub const late_rows: usize = 48;
         pub const late_store: usize = 12;
