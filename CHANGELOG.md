@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic heterogeneous multi-GPU and mixed-fabric TP/PP split planner with exactness-seal gating.
+
 - Core: add deterministic 2Q/TinyLFU prefix-cache hot-tier pinning and exactness-sealed session affinity routing.
 
 - server,core: support selective single-prefix prompt cache forget (#10095, fixes #3197)
