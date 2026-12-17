@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add concurrency-aware adaptive spec horizon controller and prefix checkpoint planner (#10096)
+
 - Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
 
 - core: add split TTFT telemetry and 3-tier residency HUD formatter (#10107)
