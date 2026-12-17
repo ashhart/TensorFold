@@ -55,6 +55,8 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             fast_enabled: bool = false,
             argmax_pipes: [argmax_names.len]mtl.Pipeline = undefined,
             argmax_count: usize = 0,
+            argmax_override: ?*const fn (*const Kernels, mtl.ComputeEncoder, wo.Params, View, View, View, View) anyerror!void = null,
+            argmax_extra: ?[2]mtl.Pipeline = null,
             pub fn load(device: mtl.Device, text: []const u8, controls: bool) !Kernels {
                 return loadWithOptions(device, text, controls, .{
                     .fast = try wo.fastProjEnabled(),
@@ -93,6 +95,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             }
             /// The owner must drain its command buffers before releasing these pipelines.
             pub fn deinit(k: *Kernels) void {
+                if (k.argmax_extra) |pipes| for (pipes) |pipe| pipe.deinit();
                 for (k.argmax_pipes[0..k.argmax_count]) |pipe| pipe.deinit();
                 for (k.fast_pipes[0..k.fast_count]) |pipe| pipe.deinit();
                 for (k.pipes[0..k.count]) |pipe| pipe.deinit();
@@ -146,6 +149,10 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 enc.barrier();
             }
             pub fn encodeArgmax(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, parts: View, out: View) !void {
+                if (k.argmax_override) |encode_override| return encode_override(k, enc, p, x, w, parts, out);
+                return k.encodeArgmaxRaw(enc, p, x, w, parts, out);
+            }
+            pub fn encodeArgmaxRaw(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, parts: View, out: View) !void {
                 if (k.argmax_count != argmax_names.len) return error.WeightOnlyArgmaxUnavailable;
                 if (enc.deviceId() != k.device.id) return error.WeightOnlyContext;
                 const rx = try x.range(k.device);
