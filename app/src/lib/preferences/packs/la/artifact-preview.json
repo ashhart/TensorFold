@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "Praevisio tabulae",
+  "Copy HTML": "Exscribe HTML",
+  "Copy failed.": "Exscriptio defecit.",
+  "HTML Preview": "Praevisio HTML",
+  "HTML copied to clipboard.": "HTML in tabulam exscriptum est.",
+  "HTML saved.": "HTML servatum est.",
+  "Isolated sandbox (scripts only, no app or network access)": "Capsa segregata (scripta sola, sine aditu ad programma vel rete)",
+  "Live preview": "Praevisio viva",
+  "Preview HTML/SVG artifact": "Praevisere operis HTML/SVG",
+  "Reload": "Iterum onera",
+  "SVG Preview": "Praevisio SVG",
+  "Sandboxed preview": "Praevisio segregata",
+  "Save HTML…": "Serva HTML…",
+  "Save failed.": "Servatio defecit."
+}

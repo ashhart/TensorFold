@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "ตัวอย่างแคนวาส",
+  "Copy HTML": "คัดลอก HTML",
+  "Copy failed.": "คัดลอกไม่สำเร็จ",
+  "HTML Preview": "ตัวอย่าง HTML",
+  "HTML copied to clipboard.": "คัดลอก HTML ไปยังคลิปบอร์ดแล้ว",
+  "HTML saved.": "บันทึก HTML แล้ว",
+  "Isolated sandbox (scripts only, no app or network access)": "แซนด์บ็อกซ์แบบแยกส่วน (อนุญาตเฉพาะสคริปต์ ไม่มีสิทธิ์เข้าถึงแอปหรือเครือข่าย)",
+  "Live preview": "แสดงตัวอย่างสด",
+  "Preview HTML/SVG artifact": "แสดงตัวอย่างอาร์ติแฟกต์ HTML/SVG",
+  "Reload": "โหลดใหม่",
+  "SVG Preview": "ตัวอย่าง SVG",
+  "Sandboxed preview": "แสดงตัวอย่างในแซนด์บ็อกซ์",
+  "Save HTML…": "บันทึก HTML…",
+  "Save failed.": "บันทึกไม่สำเร็จ"
+}

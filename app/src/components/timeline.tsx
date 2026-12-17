@@ -18,7 +18,9 @@ import { speakText, speechSupported, stopSpeaking } from '../lib/voice'
 import { pairWordDiffs, type WordSpan } from '../lib/diff-words'
 import { VisualizationCard, splitVisualizationMarkdown } from './visualization'
 import { isEstimatedThroughputMeta, shortToolMeta } from '../lib/turn-blocks'
-import type { Attachment, DiffLine, TimelineItem, ToolArtifactSummary, ToolState } from '../lib/types'
+import { telemetryFromStats } from '../lib/artifact-preview'
+import { ArtifactTelemetryContext } from './reading/artifact-telemetry'
+import type { AssistantTurnStats, Attachment, DiffLine, TimelineItem, ToolArtifactSummary, ToolState } from '../lib/types'
 import { AttachmentChips } from './AttachmentChips'
 import { runRecovery } from '../lib/run-recovery'
 
@@ -112,11 +114,12 @@ export function CueBubble({ text, state }: { text: string; state?: ToolState }) 
   )
 }
 
-export const AssistantMessage = memo(function AssistantMessage({ text, active, meta, footer, onQuote }: { text: string; active?: boolean; meta?: string; footer?: React.ReactNode; onQuote?(selection?: string): void }) {
+export const AssistantMessage = memo(function AssistantMessage({ text, active, meta, stats, footer, onQuote }: { text: string; active?: boolean; meta?: string; stats?: AssistantTurnStats; footer?: React.ReactNode; onQuote?(selection?: string): void }) {
   const tx = useAuthoredText()
   const contentRef = useRef<HTMLDivElement>(null)
   const voice = useStore((s) => s.settings?.voice)
   const [speaking, setSpeaking] = useState(false)
+  const telemetry = useMemo(() => telemetryFromStats(stats), [stats])
   const segments = splitVisualizationMarkdown(text || '')
   const simple = segments.length === 1 && segments[0].type === 'markdown'
   const canSpeak = !!voice?.enabled && !!voice.ttsEnabled && speechSupported() && text.trim().length > 0
@@ -132,11 +135,11 @@ export const AssistantMessage = memo(function AssistantMessage({ text, active, m
   const stop = () => { stopSpeaking(); setSpeaking(false) }
   return (
     <div className={clsx('group relative fade-in max-w-none', simple ? 'prose-tf' : 'space-y-4')}>
-      <div ref={contentRef}><RenderErrorBoundary resetKey={text} fallbackText={text}>{segments.map((segment, i) => (
+      <div ref={contentRef}><ArtifactTelemetryContext.Provider value={telemetry}><RenderErrorBoundary resetKey={text} fallbackText={text}>{segments.map((segment, i) => (
         segment.type === 'markdown'
           ? <div key={i} className={simple ? undefined : 'prose-tf'}><ReactMarkdown remarkPlugins={[remarkGfm, remarkCitationAutolinks, remarkBoundedMath]} components={mdComponents}>{segment.text}</ReactMarkdown></div>
           : <VisualizationCard key={i} spec={segment.spec} />
-      ))}</RenderErrorBoundary></div>
+      ))}</RenderErrorBoundary></ArtifactTelemetryContext.Provider></div>
       {!active && meta && !isEstimatedThroughputMeta(meta) && <div className="mt-1.5 text-[13px] leading-4 text-ink-4">{meta}</div>}
       {!active && footer && text.trim().length === 0 && <div className="mt-2">{footer}</div>}
       {!active && text.trim().length > 0 && (

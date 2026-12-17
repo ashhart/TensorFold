@@ -7,6 +7,25 @@ type TrustedPolicyFactory = {
   getPolicyNames?(): string[]
 }
 
+export type VontraHtmlPolicy = { createHTML(value: string): unknown }
+
+const vontraPolicyByFactory = new WeakMap<object, VontraHtmlPolicy | null>()
+
+// Lazily create and cache the allow-listed vontra HTML policy per TrustedTypes factory.
+export function getVontraHtmlPolicy(scope: any = globalThis): VontraHtmlPolicy | null | undefined {
+  const factory = scope?.trustedTypes as TrustedPolicyFactory | undefined
+  if (!factory?.createPolicy) return undefined
+  if (vontraPolicyByFactory.has(factory)) return vontraPolicyByFactory.get(factory) ?? null
+  try {
+    const policy = factory.createPolicy('vontra', { createHTML: (html) => html }) as VontraHtmlPolicy
+    vontraPolicyByFactory.set(factory, policy)
+    return policy
+  } catch {
+    vontraPolicyByFactory.set(factory, null)
+    return null
+  }
+}
+
 // Fail closed at the Trusted Types boundary. The CSP enforces TT for script sinks
 // and nothing in the app assigns HTML through them, so the default policy must not
 // "sanitize": a regex blocklist is bypassable (e.g. `java\tscript:` slips past URL
