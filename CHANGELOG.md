@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
+
 - core: add split TTFT telemetry and 3-tier residency HUD formatter (#10107)
 
 - dsv41(metal): enable native DSpark speculative decode on EXL3 packs (#10081, thanks @EugeneClaw)
