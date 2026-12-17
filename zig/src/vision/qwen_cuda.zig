@@ -198,7 +198,6 @@ const Fns = struct {
     embed: cuda.Function,
     layernorm: cuda.Function,
     qkv_rope: cuda.Function,
-    attention: cuda.Function,
     bias_gelu: cuda.Function,
     bias_residual: cuda.Function,
     bias_cast: cuda.Function,
@@ -212,6 +211,7 @@ pub const Tower = struct {
     c: Config,
     mod: cuda.Module,
     f: Fns,
+    attention: @import("qwen_cuda_attention.zig").Launch,
     lib: lt.Library,
     arena: DeviceBuffer,
     at: usize = 0,
@@ -232,13 +232,13 @@ pub const Tower = struct {
     pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, dir: []const u8, c: Config) !*Tower {
         const t = try gpa.create(Tower);
         errdefer gpa.destroy(t);
-        t.* = .{ .gpa = gpa, .d = d, .s = s, .c = c, .mod = undefined, .f = undefined, .lib = undefined, .arena = undefined };
+        t.* = .{ .gpa = gpa, .d = d, .s = s, .c = c, .mod = undefined, .f = undefined, .attention = undefined, .lib = undefined, .arena = undefined };
         t.lib = try lt.Library.open();
         errdefer t.lib.close();
         t.mod = try cuda.Module.load(d, cuda.kernels.qwen_vision);
         errdefer t.mod.unload();
-        inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(t.f, name) = try t.mod.function(if (comptime std.mem.eql(u8, name, "attention")) "tf_qv_attention72" else "tf_qv_" ++ name);
-        if (c.headDim() == 64) t.f.attention = try t.mod.function("tf_qv_attention64");
+        inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(t.f, name) = try t.mod.function("tf_qv_" ++ name);
+        t.attention = try @import("qwen_cuda_attention.zig").resolve(d, t.mod, c.headDim());
         t.arena = try DeviceBuffer.alloc(d, weightBytes(c) + scratchBytes(c, max_patches));
         errdefer t.arena.free();
         try t.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly
@@ -403,7 +403,7 @@ pub const Tower = struct {
             var s0: usize = 0;
             for (grids) |g| {
                 const len = @as(usize, g.h) * g.w;
-                try t.go(t.f.attention, (len + 63) / 64, heads, 64, .{ q, k, v, att, int(n), int(heads), int(s0), int(len), scale });
+                try t.go(t.attention.function, (len + 63) / 64, heads, t.attention.threads, .{ q, k, v, att, int(n), int(heads), int(s0), int(len), scale });
                 s0 += len;
             }
             try mm.run(n, hidden, hidden, att, b.proj_w, acc, ws, ws_len, t.s);
@@ -595,5 +595,6 @@ pub const completion = @import("qwen_completion.zig");
 test {
     _ = media;
     _ = @import("qwen_cuda_test.zig");
+    _ = @import("qwen_cuda_attention.zig");
     _ = @import("qwen_video_settings_test.zig");
 }
