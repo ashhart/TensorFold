@@ -185,11 +185,39 @@ test "Qwen4 DFlash2 Metal startup binding opens the full schema and drops borrow
     try file.writeStreamingAll(t.io, header.written());
     try file.setLength(t.io, 8 + header.written().len + sink.at);
     try drafter(draft_dir, mem, null, "\"target_layer_ids\":[19,23,27,31,35]");
-    var bound = dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p) catch |err| {
+    var bound = dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, .{ .runs = true }, &p) catch |err| {
         std.debug.print("DFlash2 startup: {s}: {s}\n", .{ @errorName(err), p.name() });
         return err;
     };
     defer bound.deinit(t.io);
     try t.expectEqual(@as(usize, 81), bound.file.names.count());
     try t.expectEqual(@as(usize, 0), bound.graph.embed.dense.bytes.len);
+}
+
+test "Qwen4 DFlash2 startup: priced block admission precedes both weight mappings" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try path(a, tmp);
+    defer a.free(dir);
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &p);
+    defer c.deinit();
+    c.layers = target.layers;
+    c.hidden = target.hidden;
+    c.vocab = target.vocab;
+    const block = "\"block_size\":8";
+    const text = try std.mem.replaceOwned(u8, a, fixture, block, "\"block_size\" : 16");
+    defer a.free(text);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, dir, dir, &c, .safetensors, .{ .runs = true, .priced = true }, &p));
+    try t.expect(std.mem.startsWith(u8, p.name(), "TF_QWEN4_DFLASH_PRICES_MS"));
+    try t.expectError(error.UnsupportedQwen4, dflash2.open(a, t.io, dir, target, .{ .dense = dw.absent }, &p));
+    try t.expectEqualStrings("DFlash2 config.json (UnsupportedQwen4Draft)", p.name());
+
+    const spaced = try std.mem.replaceOwned(u8, a, fixture, block, "\"block_size\" : 8");
+    defer a.free(spaced);
+    for ([_][]const u8{ fixture, spaced }) |valid| {
+        const dc = try dcfg.parseQwen4(a, valid, .{ .layers = 40, .required_block = 8 });
+        try t.expectEqual(8, dc.block);
+    }
 }

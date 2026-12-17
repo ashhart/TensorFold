@@ -71,3 +71,17 @@ pub fn listed(kind: anytype, text: []const u8) Error!u64 {
     }
     return n;
 }
+
+/// Eight verifier widths followed by one complete DFlash2 block, all in milliseconds.
+pub fn dflashPrices(text: []const u8) Error![9]f64 {
+    var fields = std.mem.splitScalar(u8, text, ',');
+    var values: [9]f64 = undefined;
+    for (&values) |*value| {
+        const field = fields.next() orelse return error.InvalidEnvironment;
+        value.* = std.fmt.parseFloat(f64, field) catch return error.InvalidEnvironment;
+        if (!(value.* > 0) or !std.math.isFinite(value.*)) return error.InvalidEnvironment;
+    }
+    if (fields.next() != null or values[8] / 7 == 0) return error.InvalidEnvironment;
+    for (values[0..8]) |ms| if (!std.math.isFinite(ms + values[8])) return error.InvalidEnvironment;
+    return values;
+}
