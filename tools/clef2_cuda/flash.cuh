@@ -1,5 +1,6 @@
 #pragma once
 #include "common.cuh"
+#include "shares.h"
 
 // Fast-tier flash prefill: a block is a tile of P positions x 8 heads of one KV group (BM = 8 * P rows, one K/V).
 namespace clef {
@@ -293,16 +294,6 @@ inline void launch(const B* q, const B* k, const B* v, const B* qg, const uint8_
     CUDA_TRY(cudaGetLastError());
 }
 
-// Four ranks' halves of a KV group's queries, about equal in cost (a tile: its QSA-bounded keys + 64); 16-aligned.
-inline int cut(int n) {
-    const int tiles = (n + 15) / 16;
-    long total = 0;
-    for (int t = 0; t < tiles; ++t) total += std::min((t + 1) * 16, 2048) + 64;
-    long tail = 0;
-    int t = tiles;
-    while (t > 0 && 2 * (tail + std::min(t * 16, 2048) + 64) <= total) tail += std::min(t-- * 16, 2048) + 64;
-    return t * 16;
-}
 } // namespace flash_impl
 
 // Same signature and meaning as sdpa; with `group` only its heads, over query positions [lo, hi) (lo a multiple of 16).

@@ -6,6 +6,8 @@ const c = ct.spec;
 const g = ct.gates;
 const gpu_check = @import("check.zig");
 const common = @import("contract_clef_common.zig");
+/// The library's own rank shares (tools/clef2_cuda/shares.c, linked into the runner).
+extern fn clef_query_share(n: c_int, rank: c_int, world: c_int, lo: *c_int, hi: *c_int) void;
 const bf = common.bf;
 
 const heads = 16;
@@ -20,7 +22,7 @@ const u = c.unit(.bf16);
 const u32_ = c.unit(.f32);
 
 const served = blk: {
-    const rows = [_]usize{ 8, 1, 15, 16, 17, 31, 32, 33, 2051, 2052, 4111 };
+    const rows = [_]usize{ 8, 1, 15, 16, 17, 20, 31, 32, 33, 2051, 2052, 4111 };
     var items: [rows.len]c.Shape = undefined;
     for (&items, rows) |*item, n| item.* = .{ .rows = n, .n = heads * dim, .k = dim };
     break :blk items;
@@ -43,7 +45,7 @@ const Row = struct {
 };
 
 pub const Case = struct {
-    /// `split`: four rank shares (one KV group, tiles below and from a cut) into one output, the whole launch's bytes.
+    /// `split`: the library's two- and four-rank query shares (`clef_query_share`), the whole launch's bytes.
     pub const Which = enum { flash, split };
 
     rig: common.Rig,
@@ -60,8 +62,9 @@ pub const Case = struct {
     qg: []u16 = &.{},
     mask: []u8 = &.{},
     ptr: [6]u64 = @splat(0),
-    /// `split`: the whole launch's output, to compare bytes with.
+    /// `split`: the whole launch's output, to compare bytes with, and the two-rank shares' output.
     whole: u64 = 0,
+    pair: u64 = 0,
     worst: f64 = 0,
 
     const group = "clef_cuda full_attn.flash";
@@ -210,6 +213,7 @@ pub const Case = struct {
         // Positions up to the last block's end, so the rows past n must stay poisoned.
         p[5] = try self.rig.output(self.padded() * heads * dim * 2);
         self.whole = if (self.split) try self.rig.scratch(self.padded() * heads * dim * 2) else 0;
+        self.pair = if (self.split) try self.rig.scratch(self.padded() * heads * dim * 2) else 0;
         return true;
     }
 
@@ -225,12 +229,17 @@ pub const Case = struct {
     pub fn run(self: *Case) !void {
         const tiles = (self.n + block - 1) / block;
         if (self.split) {
-            // Four ranks' shares: each KV group alone, query tiles below a cut and from it.
-            const cut = tiles / 2;
-            for (0..2) |kv| {
-                try self.launchTiles(self.ptr[5], cut, tiles, kv, 1);
-                try self.launchTiles(self.ptr[5], 0, cut, kv, 1);
-            }
+            // Each rank's share as the library cuts it (empty shares launch nothing): four ranks into the output.
+            const n: c_int = @intCast(self.n);
+            for ([_]c_int{ 4, 2 }) |world| for (0..@intCast(world)) |r| {
+                var lo: c_int = -1;
+                var hi: c_int = -1;
+                clef_query_share(n, @intCast(r), world, &lo, &hi);
+                if (lo < 0 or lo > hi or hi > n or @mod(lo, block) != 0) return error.ClefQueryShareOutsideRecord;
+                const first: usize = @intCast(@divFloor(lo, block));
+                const end: usize = @intCast(@divFloor(hi + block - 1, block));
+                try self.launchTiles(if (world == 4) self.ptr[5] else self.pair, first, end, r % 2, 1);
+            };
             try self.launchTiles(self.whole, 0, tiles, 0, 2);
         } else try self.launchTiles(self.ptr[5], 0, tiles, 0, 2);
         try self.rig.s.synchronize();
@@ -356,6 +365,8 @@ pub const Case = struct {
             defer self.rig.gpu.gpa.free(whole);
             const parts = try self.rig.bytes(self.ptr[5], len);
             if (!std.mem.eql(u8, whole, parts[0..whole.len])) return "the rank shares' bytes differ from the whole launch's";
+            const pair = try self.rig.bytes(self.pair, whole.len);
+            if (!std.mem.eql(u8, whole, pair)) return "the two-rank shares' bytes differ from the whole launch's";
         }
         const bytes = try self.rig.outputBytes();
         for (bytes[self.n * heads * dim * 2 ..]) |b| if (b != 0xff) return "a row past n was written";
