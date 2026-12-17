@@ -139,7 +139,7 @@ pub fn Forward(comptime Dev: type) type {
             if (head.images.len > 0) {
                 if (chains.len != 1) return error.Inkling2ImageRows;
                 for (head.images) |im| {
-                    if (im.rows == 0 or im.row + im.rows > rows) return error.Inkling2ImageRows;
+                    if (!imageFits(im.row, im.rows, rows)) return error.Inkling2ImageRows;
                     try Dev.copy(s, @ptrFromInt(@intFromPtr(x.partial[0]) + @as(usize, im.row) * h * 2), im.ptr, @as(usize, im.rows) * h * 2);
                 }
             }
@@ -412,4 +412,9 @@ pub fn Forward(comptime Dev: type) type {
 
         pub const Images = struct { glue: []const u8, loop: []const u8, attention: [2][]const u8, proj_p: []const u8 };
     };
+}
+
+/// A picture's `n` rows from `row` lie within a chunk of `rows`, compared without the sum (which may wrap in u32).
+pub fn imageFits(row: u32, n: u32, rows: u32) bool {
+    return n != 0 and row <= rows and n <= rows - row;
 }
