@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: admit switchless ring of one-GPU nodes via TF_CUDA_PEER_RING (#9775, thanks @cswenor)
+
 - server: add byte-split-proof incremental streaming tool-call and thinking parser (#10068)
 
 - Metal: share residency inventory helper across Flint, Llama, Step5, and MiniMax-M3 adapters. Thanks @Haki0x!
