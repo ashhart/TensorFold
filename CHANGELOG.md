@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add 3-tier adaptive residency, Engram SSD, auto-HW probe, and hetero cluster planner (Slice 01) (#10028)
+
 - contract: skip host sum of sparse pool blocks with no active rows (#8988, thanks @ajensenwaud)
 
 - TP (RoCE): support `TF_TP_ROCE_CPU=auto` for hybrid P-core proxy CPU selection without colliding with PlanLink. Thanks @npushkarev!
