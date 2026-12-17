@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- loop: keep phase summaries off a surrogate pair (#9690).
+
 - audit: write the next record on its own line after a torn tail (#9653).
 
 - tools/shared_prefix_load: refuse --concurrency below 1 and negative --first (#9623).
