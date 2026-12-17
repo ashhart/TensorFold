@@ -113,6 +113,7 @@ pub fn build(b: *std.Build) void {
     const build_options_module = build_options.createModule();
     const optimize = selected_optimize orelse .fast;
     @import("zig/build/engram_io_host.zig").steps(b, b.graph.host, selected_optimize orelse .debug);
+    @import("zig/build/csa2_prune_host.zig").steps(b, selected_optimize orelse .debug);
     // Nemotron's draft vocabulary (zig/src/families/nemotron/draft_ids.txt), for every backend
     const ids_files = b.addWriteFiles();
     _ = ids_files.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
