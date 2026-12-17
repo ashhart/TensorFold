@@ -1,33 +1,41 @@
 //! DeepSeek-V4.1's Metal backend package (families/deepseek_v41/metal) and its device tests, on macOS.
 const std = @import("std");
 
+pub const Package = struct { pkg: *std.Build.Module, host: *std.Build.Module };
+
 /// The package over the family's neutral host module; `metal` and `sources` are the engine's own modules.
-pub fn package(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) struct { pkg: *std.Build.Module, host: *std.Build.Module } {
-    const host = @import("dsv41_shared.zig").moduleAt(b, b.graph.host, optimize, "neutral.zig");
+pub fn package(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) Package {
+    return packageOn(b, b.graph.host, metal, sources, optimize);
+}
+
+/// Target-parameterized DeepSeek-V4.1 Metal package for host or cross-targeted macOS release builds.
+pub fn packageOn(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) Package {
+    const host = @import("dsv41_shared.zig").moduleAt(b, target, optimize, "neutral.zig");
     host.addImport("fabric", b.createModule(.{
         .root_source_file = b.path("zig/src/fabric/fabric.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "verbs", .module = @import("tp.zig").verbsModule(b, b.graph.host, optimize) }},
+        .imports = &.{.{ .name = "verbs", .module = @import("tp.zig").verbsModule(b, target, optimize) }},
     }));
     // the lanes, the engine API and the served engine (serve_lanes) the backend's target and pass plug into
-    @import("dsv41_draft.zig").addImportsAt(b, host, b.graph.host, optimize);
+    @import("dsv41_draft.zig").addImportsAt(b, host, target, optimize);
     const pkg = b.createModule(.{
         .root_source_file = b.path("zig/src/families/deepseek_v41/dsv41_metal.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = optimize,
         .link_libc = true,
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "dsv41", .module = host } },
     });
     const core = host.import_table.get("core").?;
     pkg.addImport("core", core); // the picture decoder image input reads
-    const fsr_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/fsr/fsr.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
-    if (b.graph.host.result.os.tag == .macos) fsr_mod.addCSourceFile(.{ .file = b.path("zig/src/core/fsr/aio_abi.c") });
+    const fsr_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/fsr/fsr.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    if (target.result.os.tag == .macos and b.graph.host.result.os.tag == .macos and target.query.isNative())
+        fsr_mod.addCSourceFile(.{ .file = b.path("zig/src/core/fsr/aio_abi.c") });
     pkg.addImport("fsr", fsr_mod);
     const exl3_proj = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exl3_metal_exports.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = optimize,
         .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } },
     });
@@ -44,16 +52,56 @@ fn publishedFixtures(b: *std.Build, pkg: *std.Build.Module) void {
 
 /// The native server's engine over the package: metal/entry.zig, the family's own serving modules beside it.
 pub fn engine(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    const p = package(b, metal, sources, optimize);
+    return engineOn(b, b.graph.host, metal, sources, optimize);
+}
+
+/// Target-parameterized DeepSeek-V4.1 Metal server engine over `packageOn`.
+pub fn engineOn(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const p = packageOn(b, target, metal, sources, optimize);
     const m = b.createModule(.{
         .root_source_file = b.path("zig/src/families/deepseek_v41/metal/entry.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = optimize,
         .link_libc = true,
         .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "dsv41", .module = p.host }, .{ .name = "metal", .module = metal } },
     });
     for ([_][]const u8{ "engine_api", "core", "tokenizer", "dsv41_serve", "lanes", "json" }) |name| m.addImport(name, p.host.import_table.get(name).?);
     return m;
+}
+
+/// Release root module for macOS tensorfold-dsv41; `sdk == null` omits Apple link inputs for object-only checks.
+pub fn distModule(b: *std.Build, target: std.Build.ResolvedTarget, build_options: *std.Build.Step.Options, sdk: ?[]const u8) *std.Build.Module {
+    return distModuleAt(b, target, .ReleaseSafe, .ReleaseFast, build_options, sdk);
+}
+
+/// Target-parameterized tensorfold-dsv41 root module at explicit optimize modes for release or fast compile gates.
+pub fn distModuleAt(b: *std.Build, target: std.Build.ResolvedTarget, server_opt: std.builtin.OptimizeMode, engine_opt: std.builtin.OptimizeMode, build_options: *std.Build.Step.Options, sdk: ?[]const u8) *std.Build.Module {
+    const metal = b.createModule(.{
+        .root_source_file = b.path("zig/src/metal/metal.zig"),
+        .target = target,
+        .optimize = engine_opt,
+        .link_libc = true,
+    });
+    if (sdk) |sdk_dir| if (target.result.os.tag == .macos) {
+        metal.linkFramework("Metal", .{});
+        metal.linkFramework("Foundation", .{});
+        metal.linkFramework("IOSurface", .{});
+        metal.linkFramework("Accelerate", .{});
+        metal.linkSystemLibrary("objc", .{});
+        metal.addSystemFrameworkPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk_dir, "System/Library/Frameworks" })));
+        metal.addLibraryPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk_dir, "usr/lib" })));
+        metal.addSystemIncludePath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk_dir, "usr/include" })));
+    };
+    const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
+    sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-dist-empty.zig", "pub const bytes = \"\";\n") });
+    return @import("dsv41_draft.zig").serverModule(b, target, server_opt, engineOn(b, target, metal, sources, engine_opt), build_options, true);
+}
+
+/// Stripped release tensorfold-dsv41 executable for macOS dist archives over `sdk`.
+pub fn distServer(b: *std.Build, target: std.Build.ResolvedTarget, build_options: *std.Build.Step.Options, sdk: []const u8) *std.Build.Step.Compile {
+    const exe = b.addExecutable(.{ .name = "tensorfold-dsv41", .root_module = distModule(b, target, build_options, sdk) });
+    _ = exe.getEmittedBin();
+    return exe;
 }
 
 /// The two deterministic profiler checks over host Metal stubs; no device step or Metal framework is run on Linux.

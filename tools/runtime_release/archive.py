@@ -91,7 +91,7 @@ def unpack(archive, root, prefix=""):
                         writer.write(block)
                 if copied != member.size:
                     raise ValueError("Truncated runtime entry")
-                executable = name == "bin/tensorfold-native"
+                executable = name in {"bin/tensorfold-native", "bin/tensorfold-dsv41"}
                 os.chmod(target, 0o755 if executable else 0o644)
                 records.append({"path": name, "size": copied, "sha256": digest(target), "executable": executable})
     except (EOFError, zlib.error) as exc:
@@ -112,7 +112,10 @@ def package(version, archive, output):
     version_path = root / "VERSION"
     if version_path.stat().st_size != len(version) + 1 or version_path.read_bytes() != (version + "\n").encode():
         raise ValueError("Native archive version mismatch")
-    for path in ["bin/tensorfold-native", "lib/libtfgrammar.dylib"]:
+    macho_paths = ["bin/tensorfold-native", "lib/libtfgrammar.dylib"]
+    if (root / "bin/tensorfold-dsv41").exists():
+        macho_paths.append("bin/tensorfold-dsv41")
+    for path in macho_paths:
         with (root / path).open("rb") as source:
             header = source.read(8)
         if header != b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01":
