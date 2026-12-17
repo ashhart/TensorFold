@@ -144,6 +144,7 @@ pub const nanbeige43 = @import("nanbeige43.zig");
 pub const draft_metadata = @import("draft_metadata.zig");
 pub const rope_words = @import("rope_words.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
+pub const prefix_index = @import("prefix_index/root.zig");
 pub const state_walk = @import("state_walk.zig");
 pub const resource_limits = @import("resource_limits");
 pub const scale_pairs = @import("scale_pairs.zig");
@@ -258,6 +259,7 @@ test {
     _ = kv_pool;
     _ = kv_defrag;
     _ = kv_prompts;
+    _ = prefix_index;
     _ = state_walk;
     _ = vision_embed_cache;
     _ = kv_brain;
