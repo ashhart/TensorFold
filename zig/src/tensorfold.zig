@@ -38,6 +38,7 @@ pub const fit_domains = @import("core/fit_domains.zig");
 pub const fit_receipt = @import("core/fit_receipt.zig");
 pub const fit_contract = @import("core/fit_contract.zig");
 pub const fit_checkpoint = @import("core/fit_checkpoint.zig");
+pub const tier_residency = @import("core/tier_residency/root.zig");
 pub const checkpoint_metal = checkpoint;
 pub const qwen27 = @import("families/qwen27/qwen27.zig");
 pub const fabric = @import("fabric"); // #1594 step 2b: the hand-off for native families
