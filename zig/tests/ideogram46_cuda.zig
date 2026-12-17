@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const id46 = @import("ideogram46");
+const metrics = @import("diffusion_metrics.zig");
 
 fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
@@ -38,7 +39,7 @@ fn benchAttn(gpa: std.mem.Allocator, ctx: *const cuda.Context) !void {
     defer stream.deinit();
     var k = try id46.kernels.Kernels.load(d);
     defer k.unload();
-    var qk = try id46.nvfp4.QuantKernels.load(d);
+    var qk = try id46.nvfp4.QuantKernels.load(ctx);
     defer qk.unload();
     var gemms = try cuda.vit.Gemms.init(gpa, d);
     defer gemms.deinit();
@@ -143,8 +144,8 @@ fn benchAttn(gpa: std.mem.Allocator, ctx: *const cuda.Context) !void {
             idx += 1;
         }
     }
-    const cos_bf16 = cosineSimF32(bf16_f32, ref_f32);
-    const cos_mxfp8 = cosineSimF32(mxfp8_f32, ref_f32);
+    const cos_bf16 = try metrics.requireCosine(bf16_f32, ref_f32, 0.999);
+    const cos_mxfp8 = try metrics.requireCosine(mxfp8_f32, ref_f32, 0.99);
     std.debug.print("ATTN D=256 (L={d}, H={d}) Accuracy vs FP32: bf16_fa2 cos={d:.6} | mxfp8_fa2 cos={d:.6}\n", .{ L, H, cos_bf16, cos_mxfp8 });
 
     // Timing BF16 FA2 vs Pre-Packed MXFP8 FA2
@@ -264,12 +265,10 @@ fn gateTe(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, ckpt_dir
     defer gpa.free(got_f);
     for (ref_u16, ref_f) |u, *f| f.* = bf16ToF32(u);
     for (out_u16, got_f) |u, *f| f.* = bf16ToF32(u);
-    const cos = cosineSimF32(got_f, ref_f);
-
+    const cos = try metrics.requireCosine(got_f, ref_f, 0.999);
     std.debug.print("GATE 1 TE (Qwen3-VL DeepStack L={d}, 13 taps): load={d:.3}s ({d:.2} GiB) | run={d:.3}s | cos={d:.6} (PyTorch Released TE=1.84-2.13s)\n", .{
         cond_len, load_s, @as(f64, @floatFromInt(enc.bytes)) / @as(f64, 1 << 30), te_s, cos,
     });
-    if (cos < 0.999) return error.GateFailed;
 }
 
 fn gateDit(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, ckpt_dir: []const u8, parity_dir: []const u8, precision: id46.Precision, steps_override: ?usize) !void {
@@ -338,7 +337,7 @@ fn gateDit(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, ckpt_di
     defer gpa.free(cb_ref_f);
     for (cb_got_u16, cb_got_f) |u, *f| f.* = bf16ToF32(u);
     for (cb_ref_u16, cb_ref_f) |u, *f| f.* = bf16ToF32(u);
-    const cb_cos = cosineSimF32(cb_got_f, cb_ref_f);
+    const cb_cos = try metrics.requireCosine(cb_got_f, cb_ref_f, 0.999);
 
     const l0_got = try gpa.alloc(f32, l_total * id46.config.hidden);
     defer gpa.free(l0_got);
@@ -348,25 +347,33 @@ fn gateDit(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, ckpt_di
     defer gpa.free(zf_got);
 
     const use_steps = steps_override orelse t_pairs.len;
-    // Run 1 (includes cublasLt autotuning on step 0 & 1)
+    if (use_steps == 0 or use_steps > t_pairs.len) return error.InvalidSteps;
     const t_r1 = id46.seconds();
     try m.runDiffusion(z0_h, t_pairs[0..use_steps], cond_len, l_total, v0_got, zf_got, l0_got);
     const r1_s = id46.seconds() - t_r1;
 
-    const l0_cos = cosineSimF32(l0_got, hl0_ref);
-    const v0_cos = cosineSimF32(v0_got, v0_ref);
-    const zf_cos = if (use_steps == t_pairs.len) cosineSimF32(zf_got, zf_ref) else 0.0;
+    const v0_min: f64 = if (precision == .bf16) 0.9995 else 0.99;
+    const zf_min: f64 = if (precision == .bf16) 0.9995 else 0.98;
+    const l0_cos = try metrics.requireCosine(l0_got, hl0_ref, 0.999);
+    const v0_cos = try metrics.requireCosine(v0_got, v0_ref, v0_min);
+    const zf_cos = if (use_steps == t_pairs.len) try metrics.requireCosine(zf_got, zf_ref, zf_min) else blk: {
+        try metrics.requireAllFinite(zf_got);
+        break :blk 0.0;
+    };
 
-    // Warm Run 2 (post-autotune, delayed amax already active!)
     const t_r2 = id46.seconds();
     try m.runDiffusion(z0_h, t_pairs[0..use_steps], cond_len, l_total, null, zf_got, null);
     const r2_s = id46.seconds() - t_r2;
+    const zf_warm_cos = if (use_steps == t_pairs.len) try metrics.requireCosine(zf_got, zf_ref, zf_min) else blk: {
+        try metrics.requireAllFinite(zf_got);
+        break :blk 0.0;
+    };
 
     std.debug.print("GATE 2 DiT ({s}): load={d:.3}s ({d:.2} GiB) | hoist={d:.4}s (cond_cos={d:.6})\n", .{
         @tagName(precision), load_s, @as(f64, @floatFromInt(m.w.bytes)) / @as(f64, 1 << 30), hoist_s, cb_cos,
     });
-    std.debug.print("  Parity: layer0_cos={d:.6} | v0_cos={d:.6} | z_final({d} steps)_cos={d:.6}\n", .{
-        l0_cos, v0_cos, use_steps, zf_cos,
+    std.debug.print("  Parity: layer0_cos={d:.6} | v0_cos={d:.6} | z_final({d} steps)_cos={d:.6} (warm={d:.6})\n", .{
+        l0_cos, v0_cos, use_steps, zf_cos, zf_warm_cos,
     });
     std.debug.print("  Speed : run1(tune)={d:.3}s | warm({d} steps)={d:.3}s ({d:.1} ms/step) [Released PT: BF16=14.27s | FP8=9.30s | NVFP4=7.43s]\n", .{
         r1_s, use_steps, r2_s, r2_s * 1000.0 / @as(f64, @floatFromInt(use_steps)),
@@ -411,7 +418,7 @@ fn gateVae(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, ckpt_di
 
     const t1 = id46.seconds();
     const rgb1 = try vae.decodeRgb(gpa, zf_f32, 64, 64);
-    gpa.free(rgb1);
+    defer gpa.free(rgb1);
     const dec1_s = id46.seconds() - t1;
 
     const t2 = id46.seconds();
@@ -419,30 +426,25 @@ fn gateVae(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, ckpt_di
     defer gpa.free(rgb2);
     const dec2_s = id46.seconds() - t2;
 
-    const psnr = psnrRgbVsPngSamples(rgb2, ref_samples.data, ref_samples.channels, 1024, 1024);
+    _ = try metrics.requirePsnrRgb(rgb1, ref_samples.data, ref_samples.channels, 1024, 1024, 45.0);
+    const psnr = try metrics.requirePsnrRgb(rgb2, ref_samples.data, ref_samples.channels, 1024, 1024, 45.0);
     const png_bytes = try id46.png.encode(gpa, rgb2, 1024, 1024);
     defer gpa.free(png_bytes);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = "id46_vae_gate.png", .data = png_bytes });
 
-    // Also test encoder speed & finiteness on id46_vae_gate.png
     const te1 = id46.seconds();
     const ref_lat = try vae.encodeReference(gpa, rgb2, 1024, 1024, 3);
-    gpa.free(ref_lat);
+    defer gpa.free(ref_lat);
     const enc1_s = id46.seconds() - te1;
+    try metrics.requireAllFinite(ref_lat);
     const te2 = id46.seconds();
     const ref_lat2 = try vae.encodeReference(gpa, rgb2, 1024, 1024, 3);
     defer gpa.free(ref_lat2);
     const enc2_s = id46.seconds() - te2;
-    var finite_ok = true;
-    for (ref_lat2) |val| {
-        if (!std.math.isFinite(val)) {
-            finite_ok = false;
-            break;
-        }
-    }
+    try metrics.requireAllFinite(ref_lat2);
 
-    std.debug.print("GATE 3 VAE: load={d:.3}s ({d:.2} GiB) | dec_warm={d:.3}s (r1={d:.3}s) | enc_warm={d:.3}s (r1={d:.3}s) | dec_PSNR={d:.2} dB | enc_finite={any}\n", .{
-        load_s, @as(f64, @floatFromInt(vae.bytes)) / @as(f64, 1 << 30), dec2_s, dec1_s, enc2_s, enc1_s, psnr, finite_ok,
+    std.debug.print("GATE 3 VAE: load={d:.3}s ({d:.2} GiB) | dec_warm={d:.3}s (r1={d:.3}s) | enc_warm={d:.3}s (r1={d:.3}s) | dec_PSNR={d:.2} dB | enc_finite=true\n", .{
+        load_s, @as(f64, @floatFromInt(vae.bytes)) / @as(f64, 1 << 30), dec2_s, dec1_s, enc2_s, enc1_s, psnr,
     });
 }
 

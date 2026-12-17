@@ -3,6 +3,10 @@
 #include <math.h>
 #include <stdint.h>
 #include "common/reduce.cuh"
+#include "common/qmm_frag.cuh"
+#include "common/cp_async.cuh"
+#include "qwen_image_prefill.cuh"
+#include "qwen_image_fa2.cuh"
 
 namespace tf_qi {
 

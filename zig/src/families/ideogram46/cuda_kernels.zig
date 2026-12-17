@@ -1,6 +1,7 @@
 //! CUDA kernel launchers for Ideogram 4.6 dev (ideogram46.fatbin).
 const std = @import("std");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 
 pub const fa2_bf16_smem: u32 = 80 * 1024;
 pub const fa2_bf16_w8_smem: u32 = 96 * 1024;
@@ -32,8 +33,8 @@ pub const Kernels = struct {
     f32_to_bf16: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
-        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        var mod = try cuda.Module.load(d, cuda.kernels.ideogram46);
+        if (!diff.images.available) return error.BuiltWithoutKernels;
+        var mod = try cuda.Module.load(d, diff.images.ideogram46);
         errdefer mod.unload();
         const fa2 = try mod.function("tf_id46_fa2_bf16_d256_w4");
         try fa2.allowDynamicShared(fa2_bf16_smem);

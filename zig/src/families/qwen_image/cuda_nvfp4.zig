@@ -1,6 +1,7 @@
 //! Blackwell sm_121a NVFP4 runtime quantization, SWIZZLE_32_4_4 scales, and cached cublasLt Fp4Linear runner.
 const std = @import("std");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 
 pub const Precision = enum { bf16, nvfp4_sel, nvfp4_hybrid, nvfp4 };
 
@@ -20,7 +21,6 @@ pub const Fp4Weight = struct {
     k: usize,
 };
 
-pub const fa2_shared_bytes: u32 = 48 * 1024;
 pub const pack_kv_shared_bytes: u32 = 16 * 1024;
 pub const fa2_mxfp8_shared_bytes: u32 = 26 * 1024;
 
@@ -34,21 +34,16 @@ pub const QuantKernels = struct {
     mod_norm_nvfp4: cuda.Function,
     gate_add_mod_norm_nvfp4: cuda.Function,
     swiglu_nvfp4: cuda.Function,
-    fa2_rect_w4: cuda.Function,
-    fa2_rect_w8: cuda.Function,
     pack_kv_mxfp8: cuda.Function,
     fa2_mxfp8_prepacked_w8: cuda.Function,
 
-    pub fn load(d: *const cuda.Driver) !QuantKernels {
-        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        var mod = try cuda.Module.load(d, cuda.kernels.qwen_image_nvfp4);
+    pub fn load(ctx: *const cuda.Context) !QuantKernels {
+        const d = ctx.d;
+        try diff.images.requireBlackwell(d, ctx.device);
+        var mod = try cuda.Module.load(d, diff.images.qwen_image_nvfp4);
         errdefer mod.unload();
-        const w4 = try mod.function("tf_qi_fa2_rect_w4");
-        const w8 = try mod.function("tf_qi_fa2_rect_w8");
         const pkv = try mod.function("tf_qi_pack_kv_mxfp8");
         const fp8_w8 = try mod.function("tf_qi_fa2_mxfp8_prepacked_w8");
-        try w4.allowDynamicShared(fa2_shared_bytes);
-        try w8.allowDynamicShared(fa2_shared_bytes);
         try pkv.allowDynamicShared(pack_kv_shared_bytes);
         try fp8_w8.allowDynamicShared(fa2_mxfp8_shared_bytes);
         return .{
@@ -61,8 +56,6 @@ pub const QuantKernels = struct {
             .mod_norm_nvfp4 = try mod.function("tf_qi_mod_norm_nvfp4"),
             .gate_add_mod_norm_nvfp4 = try mod.function("tf_qi_gate_add_mod_norm_nvfp4"),
             .swiglu_nvfp4 = try mod.function("tf_qi_swiglu_nvfp4"),
-            .fa2_rect_w4 = w4,
-            .fa2_rect_w8 = w8,
             .pack_kv_mxfp8 = pkv,
             .fa2_mxfp8_prepacked_w8 = fp8_w8,
         };
@@ -207,38 +200,6 @@ pub const QuantKernels = struct {
         try cuda.launch.launch(k.swiglu_nvfp4, .{ .grid = .{ .x = @intCast(m_pad), .y = gy }, .block = .{ .x = 128 } }, s, &a);
     }
 
-    pub fn runFa2Rect(
-        k: *const QuantKernels,
-        s: cuda.Stream,
-        q: u64,
-        kc: u64,
-        vc: u64,
-        out: u64,
-        amax_u32: u64,
-        p0: usize,
-        w_tok: usize,
-        h_heads: usize,
-        scale: f32,
-        use_w8: bool,
-    ) !void {
-        var a: cuda.Args = .{};
-        for ([_]u64{ q, kc, vc, out, amax_u32 }) |p| a.add(p);
-        a.add(@as(c_int, @intCast(p0)));
-        a.add(@as(c_int, @intCast(w_tok)));
-        a.add(@as(c_int, @intCast(h_heads)));
-        a.add(scale);
-        const br: usize = if (use_w8) 128 else 64;
-        const threads: u32 = if (use_w8) 256 else 128;
-        const gx: u32 = @intCast((w_tok + br - 1) / br);
-        const gy: u32 = @intCast(h_heads);
-        try cuda.launch.launch(
-            if (use_w8) k.fa2_rect_w8 else k.fa2_rect_w4,
-            .{ .grid = .{ .x = gx, .y = gy }, .block = .{ .x = threads }, .shared = fa2_shared_bytes },
-            s,
-            &a,
-        );
-    }
-
     pub fn runFa2Mxfp8(
         k: *const QuantKernels,
         s: cuda.Stream,
@@ -294,7 +255,7 @@ pub const Fp4Gemms = struct {
     lt: *const cuda.cublaslt.Library,
     workspace: cuda.DeviceBuffer,
     zero_dev: cuda.DeviceBuffer, // single f32 0.0 on GPU for pointer_mode = device
-    plans: std.AutoHashMapUnmanaged([3]u64, cuda.cublaslt.Fp4Linear) = .empty,
+    plans: std.AutoHashMapUnmanaged([3]u64, diff.fp4_linear.Fp4Linear) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, lt: *const cuda.cublaslt.Library) !Fp4Gemms {
         const z = try cuda.DeviceBuffer.alloc(d, 4);
@@ -326,7 +287,7 @@ pub const Fp4Gemms = struct {
                     st.synchronize() catch {};
                 }
             };
-            const tune: cuda.cublaslt.Fp4Linear.TuneBufs = .{
+            const tune: diff.fp4_linear.Fp4Linear.TuneBufs = .{
                 .x = x_q,
                 .sx = x_s,
                 .w = w.q,
@@ -338,7 +299,7 @@ pub const Fp4Gemms = struct {
                 .sync_fn = Sync.wait,
                 .sync_ctx = @ptrCast(@constCast(&s)),
             };
-            got.value_ptr.* = cuda.cublaslt.Fp4Linear.initTuned(g.lt, m_pad, w.n, w.k, .bf16, g.workspace.ptr, workspace_bytes, tune) catch |e| {
+            got.value_ptr.* = diff.fp4_linear.Fp4Linear.initTuned(g.lt, m_pad, w.n, w.k, .bf16, g.workspace.ptr, workspace_bytes, tune) catch |e| {
                 g.plans.removeByPtr(got.key_ptr);
                 return e;
             };

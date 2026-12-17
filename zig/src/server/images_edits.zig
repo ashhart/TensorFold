@@ -77,41 +77,57 @@ fn parseMultipartEdit(srv: *Server, cx: *Cx, cap: api.ImageInfo, ct: []const u8,
     };
 
     var prompt_raw: ?[]const u8 = null;
-    var negative_raw: []const u8 = "";
+    var negative_opt: ?[]const u8 = null;
     var model_raw: ?[]const u8 = null;
     var size_raw: ?[]const u8 = null;
+    var seen_rf = false;
+    var seen_n = false;
     var count: i64 = 1;
     var seed_opt: ?u64 = null;
+    var seen_steps = false;
     var steps: u32 = cap.default_steps;
     const steps_most = @min(images.max_steps, cap.max_steps);
+    var seen_guidance = false;
     var guidance: f32 = cap.default_guidance;
     var refs: std.ArrayList([]const u8) = .empty;
 
     for (parts) |part| {
         if (std.mem.eql(u8, part.name, "prompt")) {
+            if (prompt_raw != null) return cx.refuse("duplicate prompt field");
             prompt_raw = part.body;
         } else if (std.mem.eql(u8, part.name, "negative_prompt")) {
-            negative_raw = part.body;
+            if (negative_opt != null) return cx.refuse("duplicate negative_prompt field");
+            negative_opt = part.body;
         } else if (std.mem.eql(u8, part.name, "model")) {
+            if (model_raw != null) return cx.refuse("duplicate model field");
             model_raw = reply_text.pyStrip(part.body);
         } else if (std.mem.eql(u8, part.name, "size")) {
+            if (size_raw != null) return cx.refuse("duplicate size field");
             size_raw = reply_text.pyStrip(part.body);
         } else if (std.mem.eql(u8, part.name, "response_format")) {
+            if (seen_rf) return cx.refuse("duplicate response_format field");
+            seen_rf = true;
             const rf = reply_text.pyStrip(part.body);
             if (!std.ascii.eqlIgnoreCase(rf, "b64_json")) return cx.refuse("response_format must be one of: b64_json");
         } else if (std.mem.eql(u8, part.name, "n")) {
+            if (seen_n) return cx.refuse("duplicate n field");
+            seen_n = true;
             count = std.fmt.parseInt(i64, reply_text.pyStrip(part.body), 10) catch return cx.refuse("n must be from 1 to 4");
             if (count < 1 or count > 4) return cx.refuse("n must be from 1 to 4");
         } else if (std.mem.eql(u8, part.name, "seed")) {
+            if (seed_opt != null) return cx.refuse("duplicate seed field");
             seed_opt = std.fmt.parseInt(u64, reply_text.pyStrip(part.body), 10) catch return cx.refuse("seed must be an integer from 0 through 18446744073709551615");
         } else if (std.mem.eql(u8, part.name, "steps")) {
+            if (seen_steps) return cx.refuse("duplicate steps field");
+            seen_steps = true;
             const s_val = std.fmt.parseInt(i64, reply_text.pyStrip(part.body), 10) catch return cx.refuse("steps must be an integer");
             if (s_val < 1 or s_val > steps_most) return cx.fail(.request, "steps must be from 1 to {d}", .{steps_most});
             steps = @intCast(s_val);
         } else if (std.mem.eql(u8, part.name, "guidance")) {
+            if (seen_guidance) return cx.refuse("duplicate guidance field");
+            seen_guidance = true;
             const g_val = std.fmt.parseFloat(f64, reply_text.pyStrip(part.body)) catch return cx.refuse("guidance must be a number");
-            if (!std.math.isFinite(g_val) or g_val < 1 or g_val > std.math.floatMax(f32)) return cx.refuse("guidance must be a finite number from 1");
-            guidance = @floatCast(g_val);
+            guidance = try images.parseGuidance(cx, cap, g_val);
         } else if (std.mem.eql(u8, part.name, "image") or std.mem.eql(u8, part.name, "image[]") or std.mem.eql(u8, part.name, "images")) {
             if (part.body.len == 0) return cx.refuse("image must not be empty");
             if (refs.items.len >= max_refs) return cx.fail(.request, "at most {d} reference images are supported", .{max_refs});
@@ -134,9 +150,13 @@ fn parseMultipartEdit(srv: *Server, cx: *Cx, cap: api.ImageInfo, ct: []const u8,
     const prompt_ids = try images.encode(cx, srv, prompt);
     if (prompt_ids.len > cap.max_prompt_tokens) return cx.fail(.request, "a prompt of {d} tokens exceeds the maximum allowed length of {d} tokens", .{ prompt_ids.len, cap.max_prompt_tokens });
 
+    const negative_raw = negative_opt orelse "";
     if (!std.unicode.utf8ValidateSlice(negative_raw)) return cx.refuse("negative_prompt must be valid UTF-8 text");
     const excluded = reply_text.pyStrip(negative_raw);
+    try images.checkNegative(cx, cap, excluded);
+    if (excluded.len > images.max_prompt_bytes) return cx.fail(.request, "prompt must be at most {d} bytes", .{images.max_prompt_bytes});
     const negative_ids = if (excluded.len == 0) &[_]u32{} else try images.encode(cx, srv, excluded);
+    if (negative_ids.len > cap.max_prompt_tokens) return cx.fail(.request, "a prompt of {d} tokens exceeds the maximum allowed length of {d} tokens", .{ negative_ids.len, cap.max_prompt_tokens });
 
     const dims = if (size_raw) |sz| try parseSize(cx, cap, sz) else defaultSizeFromRef(cap, refs.items[0]);
     var seeds: [4]u64 = @splat(0);
@@ -219,8 +239,7 @@ fn parseJsonEdit(srv: *Server, cx: *Cx, cap: api.ImageInfo, body: []const u8) er
     var guidance: f32 = cap.default_guidance;
     if (raw.get("guidance")) |v| {
         const given = v.float64() orelse return cx.refuse("guidance must be a number");
-        if (!std.math.isFinite(given) or given < 1 or given > std.math.floatMax(f32)) return cx.refuse("guidance must be a finite number from 1");
-        guidance = @floatCast(given);
+        guidance = try images.parseGuidance(cx, cap, given);
     }
 
     const asked = raw.strField("prompt") orelse return cx.refuse("prompt must be a non-empty string");
@@ -234,7 +253,10 @@ fn parseJsonEdit(srv: *Server, cx: *Cx, cap: api.ImageInfo, body: []const u8) er
     const negative = if (raw.get("negative_prompt")) |v| v.str() orelse return cx.refuse("negative_prompt must be a string") else "";
     if (!std.unicode.utf8ValidateSlice(negative)) return cx.refuse("negative_prompt must be valid UTF-8 text");
     const excluded = reply_text.pyStrip(negative);
+    try images.checkNegative(cx, cap, excluded);
+    if (excluded.len > images.max_prompt_bytes) return cx.fail(.request, "prompt must be at most {d} bytes", .{images.max_prompt_bytes});
     const negative_ids = if (excluded.len == 0) &[_]u32{} else try images.encode(cx, srv, excluded);
+    if (negative_ids.len > cap.max_prompt_tokens) return cx.fail(.request, "a prompt of {d} tokens exceeds the maximum allowed length of {d} tokens", .{ negative_ids.len, cap.max_prompt_tokens });
 
     var seeds: [4]u64 = @splat(0);
     for (seeds[0..@intCast(count)], 0..) |*value, index| value.* = (seed_opt orelse images.default_seed) + @as(u64, @intCast(index));
