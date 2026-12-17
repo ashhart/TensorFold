@@ -1,4 +1,4 @@
-//! A lane host's status counts: running and waiting requests, the 2 s decode and prompt rates, each stream's tokens.
+//! A lane host's status counts: running and waiting requests, 2 s decode and prompt rates, each stream's tokens.
 const std = @import("std");
 const api = @import("engine_api.zig");
 const snap = @import("prompt_cache_status.zig");
@@ -8,7 +8,7 @@ const LaneHost = @import("lane_host.zig").LaneHost;
 pub const Mark = struct { at: i96, tokens: u64 };
 const window_ns: i96 = 2 * std.time.ns_per_s;
 
-/// Engine.status: the counts, copied from the engine thread's published snapshot without the host's lock (issue 3200).
+/// Engine.status: the counts, copied from engine thread's published snapshot without the host's lock (issue 3200).
 pub fn read(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
     const h: *LaneHost = @ptrCast(@alignCast(ctx));
     var s: Snapshot = undefined;
@@ -185,7 +185,7 @@ fn fillTotals(h: *LaneHost, out: *api.Status) void {
         if (!reported) continue; // no counter for it: its prompt stays out of the totals rather than guessed
         const prompt = job.request.prompt.len;
         total += prompt;
-        left += prompt -| job.stream.fill_at.load(.monotonic);
+        left += prompt -| @import("lane_host_mem_governor.zig").progress(h, job);
     }
     if (!filling) return;
     if (reported) {

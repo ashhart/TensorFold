@@ -125,6 +125,7 @@ pub fn build(b: *std.Build) void {
     const manifest = @import("build.zig.zon");
     build_options.addOption([]const u8, "version", release_version orelse manifest.version);
     build_options.addOption(bool, "is_release", release_version != null);
+    build_options.addOption(u64, "mem_governor_budget", @import("zig/build/mem_governor_host.zig").configuredBudget(b));
     const slide_test_hooks = b.option(bool, "slide-test-hooks", "Living Weights test hooks, such as TF_SLIDE_FORGET_FAIL (never in a release)") orelse false;
     if (slide_test_hooks and release_version != null) @panic("-Dslide-test-hooks is for test builds: a -Dversion release never carries it");
     build_options.addOption(bool, "slide_test_hooks", slide_test_hooks);
@@ -443,6 +444,8 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/solospec_host.zig").tests(b, test_step);
     @import("zig/build/vision_cache_host.zig").tests(b, test_step);
     @import("zig/build/kv_brain_host.zig").tests(b, test_step);
+    @import("zig/build/mem_governor_host.zig").tests(b, selected_optimize, test_step);
+    @import("zig/build/mem_governor_host.zig").servingTests(b, selected_optimize);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b); // declared on every target (#1165), used only with -Dhip=true
     hip_build.loaderTests(b, test_step);
@@ -507,6 +510,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/template_prefix.zig").add(b, test_step);
     @import("zig/build/cpu.zig").steps(b, target, optimize, build_options, cuda_options.strip, test_step);
     @import("zig/build/peer_fabric.zig").steps(b);
+    @import("zig/build/mem_governor_host.zig").wire(b);
     sys_build.wire(b);
     @import("zig/build/checkpoint_config.zig").tests(b);
     @import("zig/build/checkpoint_config.zig").wire(b);

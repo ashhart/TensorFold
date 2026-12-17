@@ -136,6 +136,10 @@ fn parkedServer(a: Allocator, manager: *idle.Manager) !*Server {
 
 /// One POST through the real route, returning the bytes it answered with.
 fn post(a: Allocator, srv: *Server, path: []const u8) ![]const u8 {
+    return postBody(a, srv, path, "{}");
+}
+
+fn postBody(a: Allocator, srv: *Server, path: []const u8, body: []const u8) ![]const u8 {
     var conn = try http.Conn.init(a, -1, "fixture");
     defer conn.deinit();
     var wire: Wire = .{ .a = a };
@@ -145,10 +149,11 @@ fn post(a: Allocator, srv: *Server, path: []const u8) ![]const u8 {
     conn.version = "HTTP/1.1";
     conn.close = false;
     conn.quiet_log = true;
-    var headers = [_]http.Header{.{ .name = "Content-Length", .value = "2" }};
+    var length: [32]u8 = undefined;
+    var headers = [_]http.Header{.{ .name = "Content-Length", .value = try std.fmt.bufPrint(&length, "{d}", .{body.len}) }};
     conn.headers = &headers;
-    @memcpy(conn.buf[0..2], "{}");
-    conn.end = 2;
+    @memcpy(conn.buf[0..body.len], body);
+    conn.end = body.len;
     srv.dispatch(&conn, a);
     return a.dupe(u8, wire.bytes.items);
 }
@@ -209,5 +214,46 @@ test "wait reasons HTTP: a failed reload answers 503 engine_reload_failed and le
         try t.expectEqual(@as(u32, 0), manager.active);
         try t.expectEqual(idle.State.unloaded, manager.state);
         try t.expectEqual(round + 1, broken.attempts);
+    }
+}
+
+test "wait reasons HTTP: memory governor returns retryable 503 for whole and streamed requests" {
+    const Governed = struct {
+        fn info(_: *anyopaque) api.Info {
+            return .{ .mem_governor_budget = 10_000, .context_window = 32768, .admit = .{ .ctx = undefined, .fits = fits } };
+        }
+        fn fits(_: *anyopaque, _: u32, _: u32) bool {
+            return true;
+        }
+        fn memory(_: *anyopaque, _: bool) ?api.Memory {
+            return .{ .active = 9500 };
+        }
+        fn refused(_: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
+            return error.InvalidRequest;
+        }
+        fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
+            const inner: api.Engine = .{ .ctx = ctx, .vtable = &.{ .info = info, .submit = refused, .cancel = Parked.cancel, .status = Parked.status, .memory = memory } };
+            return inner.submitWithBudget(10_000, id, request, sink);
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var context: u8 = 0;
+    const engine: api.Engine = .{ .ctx = &context, .vtable = &.{ .info = Governed.info, .submit = Governed.submit, .cancel = Parked.cancel, .status = Parked.status, .memory = Governed.memory } };
+    const srv = try Server.init(a, t.io, engine, ByteText.model(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+    }, null);
+    defer srv.deinit();
+    for ([_]bool{ false, true }) |stream| {
+        const body = try std.fmt.allocPrint(a, "{{\"model\":\"m\",\"prompt\":\"hello\",\"max_tokens\":8,\"stream\":{s}}}", .{if (stream) "true" else "false"});
+        const answer = try postBody(a, srv, "/v1/completions", body);
+        try t.expect(std.mem.startsWith(u8, answer, "HTTP/1.1 503"));
+        try t.expect(std.mem.indexOf(u8, answer, "Retry-After: 1") != null);
+        try t.expect(std.mem.indexOf(u8, answer, "memory_pressure") != null);
+        try t.expect(std.mem.indexOf(u8, answer, "text/event-stream") == null);
     }
 }

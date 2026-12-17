@@ -1,11 +1,12 @@
-//! A lane host's lone driver: the backend's own loop runs a lone stream until a foreground request or a cancel waits.
+//! A lane host's lone driver: backend's own loop runs a lone stream until a foreground request or a cancel waits.
 const LaneHost = @import("lane_host.zig").LaneHost;
 const status = @import("lane_host_status.zig");
 const backlog = @import("lane_host_backlog.zig");
 const Job = LaneHost.Job;
 
-/// An idle driver takes a lone drafted request; plain, sampled, with logprobs, a budget or a grammar when supported.
+/// An idle driver takes a lone request: drafted, plain, sampled, with logprobs, budget or grammar if supported.
 pub fn fits(h: *LaneHost, job: *Job) bool {
+    if (@import("lane_host_mem_governor.zig").state(h) != null) return false;
     if (!takes(h, job)) return false;
     h.lock();
     defer h.unlock();
