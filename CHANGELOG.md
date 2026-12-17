@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Web UI: validate `get_weather` tool arguments (`city` string) in OpenAI and Anthropic Connect checks. Thanks @garvrao80!
+
 - Bench: require observed warm-turn readiness before qualifying `--phase ready` runs. Thanks @garvrao80!
 
 - Web UI: treat `--myelin-*` serve flags as managed in `extra_args` validation and launch sanitization. Thanks @Coinupbtc!
