@@ -161,7 +161,9 @@ __device__ __forceinline__ void affine_wmma12_tile(const Affine& a, const Sides&
 #pragma unroll
         for (int nt = 0; nt < NT; ++nt) {
             if constexpr (PK) {
-                const int tile = (n0 + nt * kTileStep) >> 4;
+                const int col0 = n0 + nt * kTileStep;
+                const int last_tile = (n - 1) >> 4;
+                const int tile = col0 < n ? (col0 >> 4) : last_tile;
                 wcol[nt] = wside[nt] + (static_cast<long long>(tile) * groups * 32 + lane) * 4;
                 tcol[nt] = static_cast<long long>(tile) * groups * 16 + cl;
             } else {

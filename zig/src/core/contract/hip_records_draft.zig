@@ -12,7 +12,7 @@ fn drafter(comptime name: []const u8, threads: u32, u: [limits.rdna.len][3]u32) 
     return .{ .launch = .{ .name = "drafter " ++ symbol, .symbol = symbol, .image = "draft", .threads = threads }, .usage = usage };
 }
 
-/// A gfx1201-only WMMA kernel in `image` (unserved on RDNA2/RDNA3; 0 spills on gfx1201).
+/// A gfx1201-only WMMA kernel record in `image` (unserved on RDNA2/RDNA3; wave32).
 fn wmma12(comptime image: []const u8, comptime prefix: []const u8, comptime name: []const u8, threads: u32, vgprs: u32, sgprs: u32, lds: u32) Record {
     const unserved: U = .{ .vgprs = 0, .served = false };
     const symbol = prefix ++ name;
@@ -47,28 +47,28 @@ pub const wmma12_records = [_]Record{
     wmma12("draft", "tf_draft_", "attn_wmma12_bf16", 256, 130, 55, 33284),
     wmma12("draft", "tf_draft_", "attn_wmma12_rope_bf16", 256, 134, 59, 33284),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n1_g32", 256, 55, 31, 4096),
-    wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n1_g64", 256, 84, 36, 4096),
+    wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n1_g64", 256, 84, 33, 4096),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n1_g128", 256, 85, 31, 4096),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n2_g32", 256, 80, 34, 8192),
-    wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n2_g64", 256, 102, 41, 8192),
+    wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n2_g64", 256, 102, 39, 8192),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n2_g128", 256, 120, 34, 8192),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n4_g32", 256, 132, 30, 16384),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n4_g64", 256, 157, 37, 16384),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m1_n4_g128", 256, 179, 36, 16384),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n1_g32", 256, 89, 33, 8192),
-    wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n1_g64", 256, 110, 37, 8192),
+    wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n1_g64", 256, 110, 34, 8192),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n1_g128", 256, 140, 30, 8192),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n2_g32", 256, 132, 31, 16384),
-    wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n2_g64", 256, 159, 39, 16384),
+    wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n2_g64", 256, 159, 37, 16384),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n2_g128", 256, 187, 34, 16384),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n4_g32", 256, 210, 31, 32768),
-    wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n4_g64", 256, 253, 38, 32768),
+    wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n4_g64", 256, 253, 37, 32768),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m2_n4_g128", 256, 234, 34, 32768),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m3_n1_g32", 256, 124, 33, 12288),
-    wmma12("affine_tiles", "tf_affine_wmma12_", "m3_n1_g64", 256, 155, 39, 12288),
+    wmma12("affine_tiles", "tf_affine_wmma12_", "m3_n1_g64", 256, 155, 37, 12288),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m3_n1_g128", 256, 190, 33, 12288),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m4_n1_g32", 256, 158, 32, 16384),
-    wmma12("affine_tiles", "tf_affine_wmma12_", "m4_n1_g64", 256, 195, 39, 16384),
+    wmma12("affine_tiles", "tf_affine_wmma12_", "m4_n1_g64", 256, 195, 37, 16384),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m4_n1_g128", 256, 248, 32, 16384),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m1_pair_g32", 256, 77, 40, 8192),
     wmma12("affine_tiles", "tf_affine_wmma12_", "m1_pair_g64", 256, 105, 41, 8192),

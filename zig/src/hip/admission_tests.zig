@@ -14,6 +14,7 @@ test {
     _ = @import("graph.zig");
     _ = @import("arena.zig");
     _ = @import("launches.zig");
+    _ = @import("launches/affine_wmma12.zig");
     _ = @import("launches/planes.zig");
     _ = @import("launches/planes_test.zig");
     _ = @import("launches/tfq6.zig");

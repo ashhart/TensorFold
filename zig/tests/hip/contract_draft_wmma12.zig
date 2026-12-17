@@ -126,9 +126,10 @@ pub fn spec(r: Reg) c.Spec {
         .absorb_kv_pass => .{ .name = label(r), .accum = .none, .depth = none, .out = .raw, .replaces = "tf_draft_absorb_kv", .nan = .{ .stated = exact_rule }, .served = &kv_shapes },
         .qk_rope => .{ .name = label(r), .accum = .none, .depth = none, .out = .raw, .replaces = "tf_qk_rope", .nan = .{ .stated = exact_rule }, .served = &qk_shapes },
         .dyn_conv_rms => .{ .name = label(r), .accum = .none, .depth = none, .out = .raw, .replaces = "tf_draft_dyn_conv", .nan = .{ .stated = exact_rule }, .served = &conv_shapes },
-        .attn_wmma12 => .{ .name = label(r), .accum = .f32, .depth = attnDepth, .ops = 4, .out = .raw, .replaces = "tf_draft_attn_partial", .nan = .{ .stated = wmma_attn_why }, .served = &attn_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = wmma_attn_why, .exact = false } },
+        // Approximate tolerance check vs scalar baseline; contract_draft.zig tests fp32 sums separately.
+        .attn_wmma12 => .{ .name = label(r), .accum = .none, .depth = attnDepth, .ops = 4, .out = .raw, .nan = .{ .stated = wmma_attn_why }, .served = &attn_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = wmma_attn_why, .exact = false } },
         .attn_wmma12_rope => .{ .name = label(r), .accum = .none, .depth = none, .out = .raw, .replaces = "tf_draft_attn_wmma12_bf16", .nan = .{ .stated = exact_rule }, .served = &attn_shapes },
-        .affine_wmma12 => .{ .name = label(r), .accum = .f32, .depth = affineDepth, .out = .f32, .replaces = "affine_dot2_stream", .served = &tile_shapes, .tiles = .{ .{ .size = 16, .min = 1 }, .{ .size = 16, .step = 16, .min = 16 }, .{ .size = 1024, .step = 64, .min = 512 } } },
+        .affine_wmma12 => .{ .name = label(r), .accum = .f32, .depth = affineDepth, .out = .f32, .served = &tile_shapes, .tiles = .{ .{ .size = 16, .min = 1 }, .{ .size = 16, .step = 16, .min = 16 }, .{ .size = 1024, .step = 64, .min = 512 } } },
         .affine_wmma12_pair => .{ .name = label(r), .accum = .none, .depth = none, .out = .raw, .replaces = "tf_silu_mul", .nan = .{ .stated = exact_rule }, .served = &pair_shapes },
         .affine_wmma12_dynconv => .{ .name = label(r), .accum = .none, .depth = none, .out = .raw, .replaces = "tf_draft_dyn_conv", .nan = .{ .stated = exact_rule }, .served = &dyn_shapes },
         .affine_wmma12_rms_dynconv => .{ .name = label(r), .accum = .none, .depth = none, .out = .raw, .replaces = "tf_draft_dyn_conv_rms", .nan = .{ .stated = exact_rule }, .served = &dyn_shapes },
@@ -168,13 +169,24 @@ pub const Case = struct {
     }
 
     pub fn kernel(self: *Case) g.Kernel {
-        const vt = if (self.reg.kind == .affine_wmma12) &vt_affine else &vt_replace;
+        const vt = switch (self.reg.kind) {
+            .affine_wmma12 => &vt_affine,
+            .attn_wmma12 => &vt_attn,
+            else => &vt_replace,
+        };
         return .{ .spec = spec(self.reg), .ctx = self, .vt = vt, .control = if (self.reg.control) .shapes else null };
     }
 
     const vt_affine = blk: {
         var v = g.hooks(Case);
         v.check = null;
+        v.replaced = null;
+        break :blk v;
+    };
+    const vt_attn = blk: {
+        var v = g.hooks(Case);
+        v.simulate = null;
+        v.replaced = null;
         break :blk v;
     };
     const vt_replace = blk: {
@@ -555,19 +567,26 @@ pub const Case = struct {
         if (self.reg.kind == .affine_wmma12) return self.f.?.simulate(acc, order, out);
     }
 
+    pub fn replaced(self: *Case) ![]const u8 {
+        if (self.ref_out == 0) return error.Invalid;
+        return self.rig.bytes(self.ref_out, self.out_bytes);
+    }
+
     pub fn check(self: *Case, _: g.Gate) !?[]const u8 {
         const ref = try self.arena.allocator().dupe(u8, try self.rig.bytes(self.ref_out, self.out_bytes));
         const got = try self.rig.bytes(self.got_out, self.out_bytes);
         if (self.reg.kind == .attn_wmma12) {
             var worst: f32 = 0;
             for (0..self.out_bytes / 2) |i| {
-                const a: f32 = @floatCast(kit.get(self.k, ref, i));
-                const b: f32 = @floatCast(kit.get(self.k, got, i));
-                if (std.math.isNan(a) and std.math.isNan(b)) continue;
-                if (std.math.isNan(a) != std.math.isNan(b)) return try std.fmt.bufPrint(&self.msg, "non-finite mismatch at {d}", .{i});
-                worst = @max(worst, @abs(a - b));
+                const a = kit.get(self.k, ref, i);
+                const b = kit.get(self.k, got, i);
+                const ca = c.classOf(a);
+                const cb = c.classOf(b);
+                if (ca != cb) return try std.fmt.bufPrint(&self.msg, "class mismatch at {d}: got {t}, ref {t}", .{ i, cb, ca });
+                if (ca != .finite) continue;
+                worst = @max(worst, @as(f32, @floatCast(@abs(a - b))));
             }
-            if (worst > wmma_attn_max_abs) return try std.fmt.bufPrint(&self.msg, "max abs diff {e} exceeds {e}", .{ worst, wmma_attn_max_abs });
+            if (!(worst <= wmma_attn_max_abs)) return try std.fmt.bufPrint(&self.msg, "max abs diff {e} exceeds {e}", .{ worst, wmma_attn_max_abs });
             return null;
         }
         if (std.mem.eql(u8, ref, got)) return null;
@@ -576,21 +595,6 @@ pub const Case = struct {
     }
 };
 
-test "draft wmma12 contract registrations pair every operator with a replacement target and negative control" {
-    const t = std.testing;
-    try t.expectEqual(@as(usize, 12), registrations.len);
-    try t.expectEqual(@as(usize, 14), gfx12_registrations.len);
-    for (registrations ++ gfx12_registrations) |r| {
-        const s = spec(r);
-        try t.expect(s.replaces != null);
-        try t.expect(s.served.len > 0);
-        if (r.control) {
-            try t.expect(std.mem.startsWith(u8, s.name, "control: "));
-        } else {
-            try t.expect(std.mem.startsWith(u8, s.name, "hip "));
-        }
-    }
-    const attn_s = spec(.{ .kind = .attn_wmma12 });
-    try t.expect(!attn_s.sums.exact);
-    try t.expect(std.mem.indexOf(u8, attn_s.sums.why, "TF_HIP_DRAFT_WMMA=1") != null);
+test {
+    _ = @import("contract_draft_wmma12_test.zig");
 }

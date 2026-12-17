@@ -73,9 +73,9 @@ __device__ __forceinline__ void affine_wmma12_dynconv32_tile(const Affine& a, co
             }
         }
         if (q_blk == 0) {
-            aw12_lds_barrier();
+            __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+            __syncthreads();
             if (tid == 0) {
-                __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
                 __scoped_atomic_store_n(&flags[4 + g_blk], 1u, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
             }
         }
@@ -94,7 +94,7 @@ __device__ __forceinline__ void affine_wmma12_dynconv32_tile(const Affine& a, co
         while (__scoped_atomic_load_n(&flags[4 + g_blk], __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE) == 0u) __builtin_amdgcn_s_sleep(1);
         __scoped_atomic_store_n(&flags[4 + g_blk], 0u, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
     }
-    aw12_lds_barrier();
+    __syncthreads();
     __scoped_atomic_thread_fence(__ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
     if (wave == 0) {
         const uint16_t* du = reinterpret_cast<const uint16_t*>(a.out16);
@@ -216,9 +216,9 @@ __device__ __forceinline__ void affine_wmma12_rms_dynconv_tile(const Affine& a, 
     const unsigned int nt = static_cast<unsigned int>(n_tail > 0 ? n_tail : static_cast<int>(gridDim.x));
     if (bx < a.m) {
         aw12_rms_row(p, const_cast<void*>(a.x), bx, a.k, conv_group, block_rows, 0);
-        aw12_lds_barrier();
+        __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+        __syncthreads();
         if (tid == 0) {
-            __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
             __scoped_atomic_fetch_add(&p.flags[0], 1u, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
         }
     }
@@ -230,7 +230,7 @@ __device__ __forceinline__ void affine_wmma12_rms_dynconv_tile(const Affine& a, 
             __scoped_atomic_store_n(&p.flags[1], 0u, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
         }
     }
-    aw12_lds_barrier();
+    __syncthreads();
     __scoped_atomic_thread_fence(__ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
     affine_wmma12_dynconv32_tile<G>(a, base, xin, conv_group, block_rows, p.flags);
 }
@@ -242,9 +242,9 @@ __device__ __forceinline__ void affine_wmma12_n1_rms_dynconv_tile(const Affine& 
                                                                   void* __restrict__ xin, int conv_group, int block_rows) {
     StreamSides no_sides{};
     affine_wmma12_tile<1, 1, G, StreamSides, false>(proj, no_sides);
-    aw12_lds_barrier();
+    __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+    __syncthreads();
     if (threadIdx.x == 0) {
-        __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
         __scoped_atomic_fetch_add(&p.flags[2], 1u, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
     }
     const bool has_conv_proj = (conv.words != nullptr);
@@ -259,7 +259,7 @@ __device__ __forceinline__ void affine_wmma12_n1_rms_dynconv_tile(const Affine& 
             __scoped_atomic_store_n(&p.flags[3], 0u, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
         }
     }
-    aw12_lds_barrier();
+    __syncthreads();
     __scoped_atomic_thread_fence(__ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
     if (has_conv_proj) {
         affine_wmma12_rms_dynconv_tile<G>(conv, p, base, xin, conv_group, block_rows, tail_wgs);
