@@ -7,6 +7,8 @@ pub const CUcontext = *anyopaque;
 pub const CUmodule = *anyopaque;
 pub const CUfunction = *anyopaque;
 pub const CUstream = ?*anyopaque;
+pub const CUgraph = *anyopaque;
+pub const CUgraphExec = *anyopaque;
 pub const CUdeviceptr = u64;
 
 pub const Cuda = struct {
@@ -25,6 +27,17 @@ pub const Cuda = struct {
     cuMemsetD8_v2: *const fn (CUdeviceptr, u8, usize) callconv(.c) CUresult,
     cuMemcpyHtoD_v2: *const fn (CUdeviceptr, *const anyopaque, usize) callconv(.c) CUresult,
     cuMemcpyDtoH_v2: *const fn (*anyopaque, CUdeviceptr, usize) callconv(.c) CUresult,
+    cuMemcpyHtoDAsync_v2: *const fn (CUdeviceptr, *const anyopaque, usize, CUstream) callconv(.c) CUresult,
+    cuMemcpyDtoHAsync_v2: *const fn (*anyopaque, CUdeviceptr, usize, CUstream) callconv(.c) CUresult,
+    cuStreamCreate: *const fn (*CUstream, c_uint) callconv(.c) CUresult,
+    cuStreamDestroy_v2: *const fn (CUstream) callconv(.c) CUresult,
+    cuStreamSynchronize: *const fn (CUstream) callconv(.c) CUresult,
+    cuStreamBeginCapture_v2: *const fn (CUstream, c_int) callconv(.c) CUresult,
+    cuStreamEndCapture: *const fn (CUstream, *CUgraph) callconv(.c) CUresult,
+    cuGraphInstantiateWithFlags: *const fn (*CUgraphExec, CUgraph, u64) callconv(.c) CUresult,
+    cuGraphLaunch: *const fn (CUgraphExec, CUstream) callconv(.c) CUresult,
+    cuGraphExecDestroy: *const fn (CUgraphExec) callconv(.c) CUresult,
+    cuGraphDestroy: *const fn (CUgraph) callconv(.c) CUresult,
     cuLaunchKernel: *const fn (
         CUfunction,
         c_uint,
@@ -59,6 +72,17 @@ pub const Cuda = struct {
             .cuMemsetD8_v2 = lib.lookup(@TypeOf(@as(Cuda, undefined).cuMemsetD8_v2), "cuMemsetD8_v2") orelse return error.MissingCudaSymbol,
             .cuMemcpyHtoD_v2 = lib.lookup(@TypeOf(@as(Cuda, undefined).cuMemcpyHtoD_v2), "cuMemcpyHtoD_v2") orelse return error.MissingCudaSymbol,
             .cuMemcpyDtoH_v2 = lib.lookup(@TypeOf(@as(Cuda, undefined).cuMemcpyDtoH_v2), "cuMemcpyDtoH_v2") orelse return error.MissingCudaSymbol,
+            .cuMemcpyHtoDAsync_v2 = lib.lookup(@TypeOf(@as(Cuda, undefined).cuMemcpyHtoDAsync_v2), "cuMemcpyHtoDAsync_v2") orelse return error.MissingCudaSymbol,
+            .cuMemcpyDtoHAsync_v2 = lib.lookup(@TypeOf(@as(Cuda, undefined).cuMemcpyDtoHAsync_v2), "cuMemcpyDtoHAsync_v2") orelse return error.MissingCudaSymbol,
+            .cuStreamCreate = lib.lookup(@TypeOf(@as(Cuda, undefined).cuStreamCreate), "cuStreamCreate") orelse return error.MissingCudaSymbol,
+            .cuStreamDestroy_v2 = lib.lookup(@TypeOf(@as(Cuda, undefined).cuStreamDestroy_v2), "cuStreamDestroy_v2") orelse return error.MissingCudaSymbol,
+            .cuStreamSynchronize = lib.lookup(@TypeOf(@as(Cuda, undefined).cuStreamSynchronize), "cuStreamSynchronize") orelse return error.MissingCudaSymbol,
+            .cuStreamBeginCapture_v2 = lib.lookup(@TypeOf(@as(Cuda, undefined).cuStreamBeginCapture_v2), "cuStreamBeginCapture_v2") orelse return error.MissingCudaSymbol,
+            .cuStreamEndCapture = lib.lookup(@TypeOf(@as(Cuda, undefined).cuStreamEndCapture), "cuStreamEndCapture") orelse return error.MissingCudaSymbol,
+            .cuGraphInstantiateWithFlags = lib.lookup(@TypeOf(@as(Cuda, undefined).cuGraphInstantiateWithFlags), "cuGraphInstantiateWithFlags") orelse return error.MissingCudaSymbol,
+            .cuGraphLaunch = lib.lookup(@TypeOf(@as(Cuda, undefined).cuGraphLaunch), "cuGraphLaunch") orelse return error.MissingCudaSymbol,
+            .cuGraphExecDestroy = lib.lookup(@TypeOf(@as(Cuda, undefined).cuGraphExecDestroy), "cuGraphExecDestroy") orelse return error.MissingCudaSymbol,
+            .cuGraphDestroy = lib.lookup(@TypeOf(@as(Cuda, undefined).cuGraphDestroy), "cuGraphDestroy") orelse return error.MissingCudaSymbol,
             .cuLaunchKernel = lib.lookup(@TypeOf(@as(Cuda, undefined).cuLaunchKernel), "cuLaunchKernel") orelse return error.MissingCudaSymbol,
         };
 
@@ -113,8 +137,27 @@ pub const Cuda = struct {
         return f;
     }
 
-    pub fn launch(
+    pub fn createStream(self: *const Cuda) !CUstream {
+        var s: CUstream = null;
+        try check(self.cuStreamCreate(&s, 1)); // CU_STREAM_NON_BLOCKING
+        return s;
+    }
+
+    pub fn syncStream(self: *const Cuda, s: CUstream) !void {
+        try check(self.cuStreamSynchronize(s));
+    }
+
+    pub fn htodAsync(self: *const Cuda, dst: CUdeviceptr, src: []const u8, s: CUstream) !void {
+        try check(self.cuMemcpyHtoDAsync_v2(dst, src.ptr, src.len, s));
+    }
+
+    pub fn dtohAsync(self: *const Cuda, dst: []u8, src: CUdeviceptr, s: CUstream) !void {
+        try check(self.cuMemcpyDtoHAsync_v2(dst.ptr, src, dst.len, s));
+    }
+
+    pub fn launchOn(
         self: *const Cuda,
+        s: CUstream,
         f: CUfunction,
         grid: [3]u32,
         block: [3]u32,
@@ -130,10 +173,21 @@ pub const Cuda = struct {
             block[1],
             block[2],
             smem,
-            null,
+            s,
             params.ptr,
             null,
         ));
+    }
+
+    pub fn launch(
+        self: *const Cuda,
+        f: CUfunction,
+        grid: [3]u32,
+        block: [3]u32,
+        smem: u32,
+        params: []?*anyopaque,
+    ) !void {
+        return self.launchOn(null, f, grid, block, smem, params);
     }
 };
 

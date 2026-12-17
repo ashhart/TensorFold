@@ -10,6 +10,7 @@
 //   - Elementwise BF16 add and GPU argmax
 
 #include <cuda_bf16.h>
+#include <cuda_fp8.h>
 #include <math.h>
 #include <stdint.h>
 
@@ -50,6 +51,21 @@ __device__ __forceinline__ float e8m0_to_f32(uint8_t s) {
 }  // namespace
 
 extern "C" {
+
+// 0b. Indirect embed_init reading token_id from d_meta[0] (CUDA Graph friendly)
+__global__ void tf_ml5_embed_init_indirect(
+    const __nv_bfloat16* __restrict__ tok_emb,
+    float* __restrict__ streams,
+    const int32_t* __restrict__ d_meta,
+    int num_res, int dim) {
+  const int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= dim) return;
+  const int token_id = d_meta[0];
+  const float v = __bfloat162float(tok_emb[(int64_t)token_id * dim + c]);
+  for (int r = 0; r < num_res; ++r) {
+    streams[(int64_t)r * dim + c] = v;
+  }
+}
 
 // 0. Embed token_id into num_res FP32 wide residual streams:
 //    tok_emb: [vocab, dim] (bf16), streams: [num_res, dim] (f32)
@@ -398,6 +414,87 @@ __global__ void tf_ml5_gdp_gated_rms_norm(
   }
 }
 
+// 10b. Quantize BF16 weight matrix [N, K] to row-wise FP8 E4M3 [N, K] + FP32 scale [N]:
+//      One block per row (blockDim.x = 256), gridDim.x = N.
+__global__ void tf_ml5_quantize_bf16_to_fp8(
+    const __nv_bfloat16* __restrict__ src,
+    uint8_t* __restrict__ dst,
+    float* __restrict__ row_scales,
+    int N, int K) {
+  const int row = blockIdx.x;
+  if (row >= N) return;
+  __shared__ float smax[256];
+  const __nv_bfloat16* srow = src + (int64_t)row * K;
+  uint8_t* drow = dst + (int64_t)row * K;
+
+  float amax = 0.0f;
+  for (int k = threadIdx.x; k < K; k += blockDim.x) {
+    amax = fmaxf(amax, fabsf(__bfloat162float(srow[k])));
+  }
+  smax[threadIdx.x] = amax;
+  __syncthreads();
+  for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
+    if (threadIdx.x < s) smax[threadIdx.x] = fmaxf(smax[threadIdx.x], smax[threadIdx.x + s]);
+    __syncthreads();
+  }
+  const float scale = (smax[0] > 0.0f) ? (smax[0] / 448.0f) : 1.0f;
+  const float inv_scale = 1.0f / scale;
+  if (threadIdx.x == 0) row_scales[row] = scale;
+
+  for (int k = threadIdx.x; k < K; k += blockDim.x) {
+    float v = __bfloat162float(srow[k]) * inv_scale;
+    v = fminf(fmaxf(v, -448.0f), 448.0f);
+    __nv_fp8_e4m3 q(v);
+    drow[k] = q.__x;
+  }
+}
+
+// 10c. Vectorized warp-per-row FP8 E4M3 GEMV: y[N] = (W_fp8[N, K] * row_scale[N]) @ x[K]
+//      Launch with blockDim.x = 128 (4 warps), gridDim.x = (N + 3) / 4.
+//      Requires K % 16 == 0.
+__global__ void tf_ml5_fp8_gemv(
+    const uint8_t* __restrict__ W,
+    const float* __restrict__ row_scales,
+    const __nv_bfloat16* __restrict__ x,
+    __nv_bfloat16* __restrict__ y,
+    int N, int K) {
+  const int warp_id = threadIdx.x >> 5;
+  const int lane = threadIdx.x & 31;
+  const int row = blockIdx.x * 4 + warp_id;
+  if (row >= N) return;
+
+  const uint4* w_row = reinterpret_cast<const uint4*>(W + (int64_t)row * K);
+  const uint4* x_vec = reinterpret_cast<const uint4*>(x);
+  const int k16 = K >> 4;
+  float acc = 0.0f;
+  for (int i = lane; i < k16; i += 32) {
+    const uint4 wv = __ldg(w_row + i);
+    const uint4 xv0 = __ldg(x_vec + (i << 1));
+    const uint4 xv1 = __ldg(x_vec + (i << 1) + 1);
+    const uint8_t* wb = reinterpret_cast<const uint8_t*>(&wv);
+    const __nv_bfloat162* xp0 = reinterpret_cast<const __nv_bfloat162*>(&xv0);
+    const __nv_bfloat162* xp1 = reinterpret_cast<const __nv_bfloat162*>(&xv1);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      float2 xf = __bfloat1622float2(xp0[j]);
+      __nv_fp8_e4m3 q0; q0.__x = wb[2 * j];
+      __nv_fp8_e4m3 q1; q1.__x = wb[2 * j + 1];
+      acc = fmaf((float)q0, xf.x, acc);
+      acc = fmaf((float)q1, xf.y, acc);
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      float2 xf = __bfloat1622float2(xp1[j]);
+      __nv_fp8_e4m3 q0; q0.__x = wb[8 + 2 * j];
+      __nv_fp8_e4m3 q1; q1.__x = wb[8 + 2 * j + 1];
+      acc = fmaf((float)q0, xf.x, acc);
+      acc = fmaf((float)q1, xf.y, acc);
+    }
+  }
+  acc = warp_reduce_sum(acc);
+  if (lane == 0) y[row] = __float2bfloat16(acc * __ldg(row_scales + row));
+}
+
 // 10. Fast warp-per-row BF16 GEMV: y[N] = W[N, K] @ x[K]
 //     Launch with blockDim.x = 128 (4 warps per block), gridDim.x = (N + 3) / 4.
 //     Requires K % 8 == 0.
@@ -509,11 +606,7 @@ __global__ void tf_ml5_router_topk(
 }
 
 // 13. Packed MXFP4 (OCP E2M1 + E8M0) non-gated MoE W1 + fused Clamped ReLU^2:
-//     For each active slot s in [0, topk), computes:
-//       inter[s, n] = clamped_relu2( W1[top_ids[s], n, :] @ x[:] )
-//     w1_codes:  [E, N, K/2] (u8)
-//     w1_scales: [E, N, K/32] (u8 E8M0)
-//     Launch with blockDim.x = 128 (4 warps), gridDim.x = (N + 3) / 4, gridDim.y = topk.
+//     32 lanes process 2 blocks (64 elements) per iteration with distinct 1-byte loads + bf162 x loads.
 __global__ void tf_ml5_mxfp4_moe_w1_relu2(
     const __nv_bfloat16* __restrict__ x,
     const uint8_t* __restrict__ w1_codes,
@@ -529,22 +622,21 @@ __global__ void tf_ml5_mxfp4_moe_w1_relu2(
   const int row = blockIdx.x * 4 + warp_id;
   if (row >= N) return;
 
-  const int n_blocks = K >> 5;  // K / 32 (24 for K=768)
+  const int n_blocks = K >> 5;  // K / 32 (24 for K=768, always even)
   const int64_t row_idx = (int64_t)e * N + row;
   const uint8_t* codes = w1_codes + row_idx * (K >> 1);
   const uint8_t* scales = w1_scales + row_idx * n_blocks;
+  const __nv_bfloat162* x2 = reinterpret_cast<const __nv_bfloat162*>(x);
 
-  // Each lane handles 1 element per 32-element MXFP4 block -> zero divergence!
-  const int byte_in_blk = lane >> 1;
-  const int hi_nib = lane & 1;
+  const int sub_blk = lane >> 4;       // 0 or 1
+  const int byte_in_blk = lane & 15;   // 0..15 (each byte = 2 elements)
   float acc = 0.0f;
-  for (int b = 0; b < n_blocks; ++b) {
+  for (int b = sub_blk; b < n_blocks; b += 2) {
     const float sc = e8m0_to_f32(__ldg(scales + b));
     const uint8_t packed = __ldg(codes + b * 16 + byte_in_blk);
-    const uint32_t nib = hi_nib ? (packed >> 4) : (packed & 0xFu);
-    const float wv = fp4_e2m1(nib) * sc;
-    const float xv = __bfloat162float(__ldg(x + b * 32 + lane));
-    acc = fmaf(wv, xv, acc);
+    const float2 xv = __bfloat1622float2(__ldg(x2 + b * 16 + byte_in_blk));
+    acc = fmaf(fp4_e2m1(packed & 0xFu) * sc, xv.x, acc);
+    acc = fmaf(fp4_e2m1(packed >> 4) * sc, xv.y, acc);
   }
   acc = warp_reduce_sum(acc);
   if (lane == 0) {
@@ -555,10 +647,7 @@ __global__ void tf_ml5_mxfp4_moe_w1_relu2(
 }
 
 // 14. Packed MXFP4 MoE W2 + weighted sum across topk active experts:
-//     out[n] = sum_{s=0..topk-1} top_weights[s] * (W2[top_ids[s], n, :] @ inter[s, :])
-//     w2_codes:  [E, N, K/2] (u8)      (N=768, K=4096)
-//     w2_scales: [E, N, K/32] (u8 E8M0)
-//     Launch with blockDim.x = 128 (4 warps), gridDim.x = (N + 3) / 4.
+//     32 lanes process 2 blocks (64 elements) per iteration with distinct 1-byte loads + bf162 x loads.
 __global__ void tf_ml5_mxfp4_moe_w2_accum(
     const __nv_bfloat16* __restrict__ inter,
     const uint8_t* __restrict__ w2_codes,
@@ -572,9 +661,9 @@ __global__ void tf_ml5_mxfp4_moe_w2_accum(
   const int row = blockIdx.x * 4 + warp_id;
   if (row >= N) return;
 
-  const int n_blocks = K >> 5;  // K / 32 (128 for K=4096)
-  const int byte_in_blk = lane >> 1;
-  const int hi_nib = lane & 1;
+  const int n_blocks = K >> 5;  // K / 32 (128 for K=4096, even)
+  const int sub_blk = lane >> 4;
+  const int byte_in_blk = lane & 15;
 
   float total = 0.0f;
   for (int slot = 0; slot < topk; ++slot) {
@@ -584,20 +673,40 @@ __global__ void tf_ml5_mxfp4_moe_w2_accum(
     const int64_t row_idx = (int64_t)e * N + row;
     const uint8_t* codes = w2_codes + row_idx * (K >> 1);
     const uint8_t* scales = w2_scales + row_idx * n_blocks;
-    const __nv_bfloat16* xs = inter + (int64_t)slot * K;
+    const __nv_bfloat162* xs2 = reinterpret_cast<const __nv_bfloat162*>(inter + (int64_t)slot * K);
     float acc = 0.0f;
-    for (int b = 0; b < n_blocks; ++b) {
+    for (int b = sub_blk; b < n_blocks; b += 2) {
       const float sc = e8m0_to_f32(__ldg(scales + b));
       const uint8_t packed = __ldg(codes + b * 16 + byte_in_blk);
-      const uint32_t nib = hi_nib ? (packed >> 4) : (packed & 0xFu);
-      const float wv = fp4_e2m1(nib) * sc;
-      const float xv = __bfloat162float(__ldg(xs + b * 32 + lane));
-      acc = fmaf(wv, xv, acc);
+      const float2 xv = __bfloat1622float2(__ldg(xs2 + b * 16 + byte_in_blk));
+      acc = fmaf(fp4_e2m1(packed & 0xFu) * sc, xv.x, acc);
+      acc = fmaf(fp4_e2m1(packed >> 4) * sc, xv.y, acc);
     }
     acc = warp_reduce_sum(acc);
     if (lane == 0) total = fmaf(wt, acc, total);
   }
   if (lane == 0) out[row] = __float2bfloat16(total);
+}
+
+// 15b. Indirect kv_write reading pos from d_meta[1] (CUDA Graph friendly)
+__global__ void tf_ml5_kv_write_indirect(
+    const __nv_bfloat16* __restrict__ k,
+    const __nv_bfloat16* __restrict__ v,
+    const __nv_bfloat16* __restrict__ k_idx,
+    __nv_bfloat16* __restrict__ k_cache,
+    __nv_bfloat16* __restrict__ v_cache,
+    __nv_bfloat16* __restrict__ k_idx_cache,
+    const int32_t* __restrict__ d_meta,
+    int head_dim, int idx_dim) {
+  const int pos = d_meta[1];
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < head_dim) {
+    k_cache[(int64_t)pos * head_dim + i] = k[i];
+    v_cache[(int64_t)pos * head_dim + i] = v[i];
+  }
+  if (i < idx_dim) {
+    k_idx_cache[(int64_t)pos * idx_dim + i] = k_idx[i];
+  }
 }
 
 // 15. Write single token K, V into BF16 MQA KV cache + indexer K cache:
@@ -645,6 +754,54 @@ __global__ void tf_ml5_dsa_scores(
     }
   }
   if (lane == 0) scores[t] = total;
+}
+
+// 17b. Indirect sparse_mqa_decode reading num_active = d_meta[1] + 1 (CUDA Graph friendly)
+__global__ void tf_ml5_sparse_mqa_decode_indirect(
+    const __nv_bfloat16* __restrict__ q,
+    const __nv_bfloat16* __restrict__ k_cache,
+    const __nv_bfloat16* __restrict__ v_cache,
+    __nv_bfloat16* __restrict__ out,
+    const int32_t* __restrict__ d_meta,
+    int n_heads, int head_dim, float scale) {
+  const int h = blockIdx.x;
+  if (h >= n_heads) return;
+  const int d = threadIdx.x;
+  extern __shared__ float smem[];
+  float* red = smem;
+
+  const int num_active = d_meta[1] + 1;
+  const float qd = (d < head_dim) ? __bfloat162float(q[(int64_t)h * head_dim + d]) : 0.0f;
+
+  float m = -1e30f;
+  float l = 0.0f;
+  float acc = 0.0f;
+
+  for (int pos = 0; pos < num_active; ++pos) {
+    const __nv_bfloat16* kp = k_cache + (int64_t)pos * head_dim;
+    const __nv_bfloat16* vp = v_cache + (int64_t)pos * head_dim;
+
+    float prod = (d < head_dim) ? qd * __bfloat162float(kp[d]) : 0.0f;
+    red[d] = prod;
+    __syncthreads();
+    for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
+      if (d < s) red[d] += red[d + s];
+      __syncthreads();
+    }
+    const float score = red[0] * scale;
+    const float m_new = fmaxf(m, score);
+    const float alpha = expf(m - m_new);
+    const float p = expf(score - m_new);
+    const float vd = (d < head_dim) ? __bfloat162float(vp[d]) : 0.0f;
+    acc = acc * alpha + p * vd;
+    l = l * alpha + p;
+    m = m_new;
+    __syncthreads();
+  }
+
+  if (d < head_dim) {
+    out[(int64_t)h * head_dim + d] = __float2bfloat16(l > 0.0f ? (acc / l) : 0.0f);
+  }
 }
 
 // 17. NoPE Sparse MQA single-token decode (n_heads=16, n_kv_heads=1, head_dim=256):
