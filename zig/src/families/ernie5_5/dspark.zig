@@ -283,10 +283,7 @@ pub const Draft = struct {
         for (x.chance, 0..) |*p, i| {
             const prev: usize = if (i == 0) pending else drafts[i - 1];
             try (DeviceBuffer{ .d = x.m.d, .ptr = x.w.w1 + prev * rank * 2, .len = rank * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.w1row));
-            var z: f64 = 0;
-            for (x.conf[0..hidden], x.head[i * hidden ..][0..hidden]) |a, h| z += a * core.bf16_round.value(h);
-            for (x.conf[hidden..], x.w1row) |a, h| z += a * core.bf16_round.value(h);
-            p.* = 1 / (1 + @exp(-z));
+            p.* = try chance(x.conf, x.head[i * hidden ..][0..hidden], x.w1row);
         }
     }
 
@@ -338,6 +335,22 @@ pub const Draft = struct {
         }
     }
 };
+
+/// A block row's chance from the confidence head: each BF16 product exact in f64; a non-finite input is refused.
+fn chance(conf: []const f32, head: []const u16, w1row: []const u16) error{NonFiniteConfidence}!f64 {
+    var z: f64 = 0;
+    for (conf[0..head.len], head) |a, h| z += @as(f64, a) * @as(f64, core.bf16_round.value(h));
+    for (conf[head.len..], w1row) |a, h| z += @as(f64, a) * @as(f64, core.bf16_round.value(h));
+    if (!std.math.isFinite(z)) return error.NonFiniteConfidence;
+    return 1 / (1 + @exp(-z));
+}
+
+test "a row's chance: BF16 products past f32's range cancel exactly, and a non-finite input is refused" {
+    const conf = [_]f32{ 0x1p100, 0x1p100, 0x1p100 };
+    try std.testing.expectEqual(@as(f64, 0.5), try chance(&conf, &.{ 0x7180, 0xf180 }, &.{0})); // 2^200 - 2^200
+    try std.testing.expectError(error.NonFiniteConfidence, chance(&conf, &.{ 0x7f80, 0 }, &.{0})); // +inf
+    try std.testing.expectError(error.NonFiniteConfidence, chance(&conf, &.{ 0, 0 }, &.{0x7fc0})); // NaN
+}
 
 test "a draft context: rows in order, a gap past its end starts it over, only the last window is held" {
     var c: Context = .{ .buf = undefined };
