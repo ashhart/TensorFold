@@ -26,6 +26,7 @@ const Lane = struct {
     owed_n: u32 = 0,
     owed_follow: [dr.owed_max]u32 = undefined, // the token after each owed row, as its round gave it
     prompt_from: ?u64 = null, // first prompt row still waiting in the target for absorb
+    prompt_split: u64 = 0, // original boundary when two prefix steps wait for token one
     warmed_last: bool = false, // true when prefill take() already absorbed prompt_len - 1
 };
 
@@ -46,8 +47,8 @@ pub const Drafted = struct {
     /// The target reads held drafts from the drafter itself (Window.held), so windows without fillers pass as they are.
     held_on_target: bool = false,
     first_rows: bool = false,
-    /// The target retains the last prefix step plus the final row through token one for the first draft.
-    defer_prompt_tail: bool = false,
+    /// Keep the last prefix step through token one. Within this many retained rows keep its predecessor too.
+    defer_prompt_rows: usize = 0,
 
     /// The wrapper, with the target told the drafter's taps before any forward.
     pub fn init(gpa: Allocator, target: be.Backend, drafter: dr.Drafter) !Drafted {
@@ -70,7 +71,7 @@ pub const Drafted = struct {
     const legacy_vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .held = held, .probabilities = probabilities, .tree = tree, .release = release };
     pub fn backend(x: *Drafted) be.Backend {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
-        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy or x.defer_prompt_tail, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null) };
+        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy or x.defer_prompt_rows != 0, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null) };
     }
 
     /// One target shape's vtable; first_masked only where the target has one (null stays null: no false grammar offer).
@@ -210,7 +211,7 @@ pub const Drafted = struct {
         const ids = s.prompt();
         const from: usize = passFrom(s);
         if (ids.len < from + 2 or !drafting(s) or x.restored(s)) return;
-        if (x.defer_prompt_tail) {
+        if (x.defer_prompt_rows != 0) {
             x.lanes.getPtr(s).?.prompt_from = from;
             return;
         }
@@ -247,9 +248,21 @@ pub const Drafted = struct {
         const to: u64 = if (done) s.prompt().len else if (s.fed > 0) s.fed else s.fill_at.load(.monotonic);
         lane.stepped = if (done) null else to;
         if (!drafting(s) or x.restored(s)) return done;
-        // A step ending just before the last row also finishes the prefix. Only that row can follow it.
-        const tail = x.defer_prompt_tail and to >= s.prompt_len -| 1;
-        if (to > from and (tail or (!done and x.waits(s, from)))) {
+        if (x.defer_prompt_rows != 0 and to > from) {
+            const last = s.prompt_len -| 1;
+            if (from >= last) return done; // token one supplies the follow for this row
+            if (to >= last) {
+                if (lane.prompt_from == null) lane.prompt_from = from else lane.prompt_split = from;
+                return done;
+            }
+            if (s.prompt_len - from <= x.defer_prompt_rows) {
+                // A further cut arrived. Consume the oldest span and retain just this new predecessor.
+                if (lane.prompt_from) |kept| try x.absorbPrompt(s, kept, from);
+                lane.prompt_from = from;
+                return done;
+            }
+        }
+        if (to > from and !done and x.waits(s, from)) {
             if (lane.prompt_from == null) lane.prompt_from = from;
         } else if (to > from) {
             const kept = lane.prompt_from orelse from;
@@ -441,10 +454,13 @@ pub const Drafted = struct {
                 lane.rows = true;
             } else {
                 if (lane.owed_n > 0) try x.payDebt(r.stream, lane, true);
-                if (x.defer_prompt_tail) if (lane.prompt_from) |from| {
+                if (x.defer_prompt_rows != 0) if (lane.prompt_from) |from| {
                     // Commit may have moved the prompt. Read it again, preserving the original pass boundaries.
-                    try x.absorbPrompt(r.stream, from, r.stream.prompt_len - 1);
+                    const split = lane.prompt_split;
+                    if (split != 0) try x.absorbPrompt(r.stream, from, split);
+                    try x.absorbPrompt(r.stream, if (split != 0) split else from, r.stream.prompt_len - 1);
                     lane.prompt_from = null;
+                    lane.prompt_split = 0;
                 };
                 tok.* = try x.firstToken(r);
                 pending = tok.*;
