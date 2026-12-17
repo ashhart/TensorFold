@@ -8,6 +8,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const mtp = @import("cuda_mtp.zig").NS(S);
         const mtp_bytes = @import("cuda_mtp_bytes.zig").NS(S);
         const draw_batch = @import("cuda_draw_batch.zig").NS(S);
+        const window_graph = @import("cuda_window_graph.zig").NS(S);
         const cfg = @import("cuda_dflash2_config.zig");
         const ops = @import("cuda_dflash2_ops.zig");
         const weights_mod = @import("cuda_dflash2_weights.zig");
@@ -230,8 +231,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
+        pub const absorb_max_graphs: usize = 64;
         pub const AbsorbKey = struct { rows: u32, batch: bool = false, moving: u64 = 0 };
-        pub const AbsorbGraphs = cuda.keyed_graph.Cache(AbsorbKey, 64);
+        pub const AbsorbGraphs = window_graph.CacheBounded(AbsorbKey, absorb_max_graphs);
 
         /// Hash the moving pointers and start offset for a single-lane absorb graph key.
         pub fn absorbMoving(taps_ptr: u64, lane: *const Lane, start: u64) u64 {
