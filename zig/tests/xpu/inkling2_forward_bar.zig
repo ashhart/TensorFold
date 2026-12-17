@@ -99,8 +99,10 @@ fn pass(rg: anytype, F: type, a: []const u32, b: ?[]const u32, sizes: []const u3
         try rg.stream.synchronize();
         var top: [64]i32 = undefined;
         var val: [64]f32 = undefined;
+        if (n * streams > top.len) return error.WindowTooWide;
         try rg.stream.copy(&top, rg.x.top_id, 4 * n * streams);
         try rg.stream.copy(&val, rg.x.top_v, 4 * n * streams);
+        try rg.stream.synchronize(); // the copies are queued: the ids and values are on the host only now
         for (0..streams) |s| {
             const o = outs[s];
             try rg.stream.copy(o.hidden[(off) * h * 2 ..].ptr, @ptrFromInt(@intFromPtr(rg.x.hidden) + s * n * h * 2), n * h * 2);
