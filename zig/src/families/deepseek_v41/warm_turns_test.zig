@@ -498,7 +498,6 @@ test "dsv41 warm_turns: LaneHost quiet window yields to foreground and idle warm
     var rig: Rig = undefined;
     try rig.init(testing.allocator);
     defer rig.deinit(testing.allocator);
-
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var cfg = try lanes.Config.init(testing.allocator, try rig.x.model(arena.allocator(), 64), 16, 15);
@@ -507,22 +506,25 @@ test "dsv41 warm_turns: LaneHost quiet window yields to foreground and idle warm
     var core = lanes.Engine.init(testing.allocator, &cfg, rig.x.backend(), clock.clock());
     defer core.deinit();
     rig.x.attach(&core);
-
     const info = serve_engine.hostInfo(.{ .lanes = 2, .context_window = 4096, .prefill_step = 256, .sessions = true, .own_prefill = true, .prompt_tail_verify = true });
     var host = api.LaneHost.init(testing.allocator, testing.io, &core, info);
     host.warm_quiet = 30 * std.time.ns_per_s;
     try host.start();
     defer host.stop();
-
     var sink_state: SinkState = .{};
     const sink: api.Sink = .{ .ctx = &sink_state, .event = SinkState.onEvent };
     const prompt = try makeTokens(testing.allocator, 465, 3000);
     defer testing.allocator.free(prompt);
 
-    // Foreground arrival during warm_quiet cancels warm before any backend GPU work.
+    // Wait until the engine thread takes warm into quiet() before submitting foreground.
     const warm_req: api.Request = .{ .prompt = prompt[0..449], .max_tokens = 0, .background = true };
     const fg_req1: api.Request = .{ .prompt = prompt[0..129], .max_tokens = 2 };
     try host.engine().submit(1, &warm_req, sink);
+    while (blk: {
+        host.lock();
+        defer host.unlock();
+        break :blk host.queued.items.len != 0;
+    }) std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
     try host.engine().submit(2, &fg_req1, sink);
     sink_state.waitFor(2);
     try testing.expect(sink_state.reasons[0] == .cancelled and sink_state.reasons[1] == .length);

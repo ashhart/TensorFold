@@ -92,6 +92,22 @@ pub const Kernels = struct {
     ops: ops.Functions,
     sms: usize,
     rel: ?Release = null,
+    tfq6_moe: ?*Tfq6Moe = null,
+
+    pub const Tfq6Moe = struct {
+        gpa: std.mem.Allocator,
+        kernels: cuda.tfq6.Kernels,
+        owned: []cuda.tfq6.OwnedMoeLayer,
+        layers: []cuda.tfq6.MoeLayer,
+
+        pub fn deinit(t: *Tfq6Moe) void {
+            for (t.owned) |*l| l.deinit();
+            t.gpa.free(t.owned);
+            t.gpa.free(t.layers);
+            t.kernels.unload();
+            t.gpa.destroy(t);
+        }
+    };
 
     /// Loads every module and resolves every instance the launches can use.
     pub fn load(ctx: *const cuda.Context) !Kernels {
@@ -100,6 +116,7 @@ pub const Kernels = struct {
         const d = ctx.d;
         var k: Kernels = undefined;
         k.rel = null;
+        k.tfq6_moe = null;
         const list = [_][]const u8{ images.exl3_experts, images.x3ld, images.x3pf, images.x3gm, images.linear, images.x3seg, images.dense3, images.attn, images.topk, images.mhc, images.mhc_pf, images.router_gemv, images.pfdense_k8, images.pfdense_k10, images.pfdense_k12, images.pfdense_k16, images.engram_gate, images.l2pace, images.l2pf, images.x3gm_plan, images.topk_keys, images.pointwise, images.kvsplit, images.glue, images.x3gm3, images.pfglue, images.router_glue, images.kv_glue, images.x3ld_epi, images.topk_b };
         comptime std.debug.assert(list.len == @typeInfo(@FieldType(Kernels, "mods")).array.len);
         var loaded: usize = 0;
@@ -167,7 +184,61 @@ pub const Kernels = struct {
         return .{ .f = &k.rel.?.f, .s = s };
     }
 
+    pub fn loadTfq6Moe(k: *Kernels, gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, pack_dir: []const u8, num_layers: u32, experts_count: u32, dims: u32, inter: u32, topk: u32) !void {
+        if (k.tfq6_moe != null) return;
+        const t = try gpa.create(Tfq6Moe);
+        errdefer gpa.destroy(t);
+        t.gpa = gpa;
+        t.kernels = try cuda.tfq6.Kernels.load(d);
+        errdefer t.kernels.unload();
+        try t.kernels.reserveMoe(4096 * @as(usize, topk) * (@as(usize, inter) + @as(usize, dims) / 2 + 256));
+        try t.kernels.reserveMoeBatch(4096 * @as(usize, topk));
+        t.owned = try gpa.alloc(cuda.tfq6.OwnedMoeLayer, num_layers);
+        errdefer gpa.free(t.owned);
+        t.layers = try gpa.alloc(cuda.tfq6.MoeLayer, num_layers);
+        errdefer gpa.free(t.layers);
+        var loaded: usize = 0;
+        errdefer for (t.owned[0..loaded]) |*l| l.deinit();
+
+        var pin = try cuda.HostBuffer.alloc(d, 64 << 20);
+        defer pin.free();
+        var slots: [4]ShardSlot = .{ .{}, .{}, .{}, .{} };
+        defer for (&slots) |*sl| sl.deinit(gpa, io);
+
+        var total_bytes: u64 = 0;
+        const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+        var base_li: usize = 0;
+        while (base_li < num_layers) : (base_li += 4) {
+            const batch = @min(@as(usize, 4), num_layers - base_li);
+            var batch_paths: [4][]const u8 = undefined;
+            for (0..batch) |bi| {
+                if (slots[bi].path.len > 0) {
+                    gpa.free(slots[bi].path);
+                    slots[bi].path = &.{};
+                }
+                slots[bi].path = (try cuda.tfq6.findMoeShard(gpa, io, pack_dir, base_li + bi)) orelse return error.MissingTfq6MoeShard;
+                batch_paths[bi] = slots[bi].path;
+            }
+            try readShardBatch(gpa, io, &slots, batch_paths[0..batch]);
+            for (0..batch) |bi| {
+                const li = base_li + bi;
+                t.owned[li] = try cuda.tfq6.uploadMoeBytesFullFast(gpa, d, pin.bytes, slots[bi].path, slots[bi].buf[0..slots[bi].len], experts_count, dims, inter);
+                t.layers[li] = t.owned[li].layer;
+                total_bytes += t.owned[li].bytes;
+                loaded += 1;
+            }
+            if ((loaded % 8) == 0 or loaded == num_layers) {
+                const ems = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - t0)) / 1e6;
+                std.log.scoped(.dsv41).info("tfq moe: {d}/{d} layers ({d:.2} GiB) in {d:.0} ms", .{ loaded, num_layers, @as(f64, @floatFromInt(total_bytes)) / (1 << 30), ems });
+            }
+        }
+        const ms = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - t0)) / 1e6;
+        std.log.scoped(.dsv41).info("tfq moe: {d} layers uploaded ({d:.2} GiB, a8={any}) in {d:.0} ms", .{ num_layers, @as(f64, @floatFromInt(total_bytes)) / (1 << 30), if (num_layers > 0) t.layers[0].prefers_a8 else false, ms });
+        k.tfq6_moe = t;
+    }
+
     pub fn deinit(k: *Kernels) void {
+        if (k.tfq6_moe) |t| t.deinit();
         if (k.rel) |*r| r.unload();
         if (k.dense.lin2) |*l| l.module.unload();
         for (&k.mods) |*m| m.unload();
@@ -192,6 +263,101 @@ pub const Kernels = struct {
         return .{ .f = &k.dense, .s = s };
     }
 };
+
+pub const ShardSlot = struct {
+    path: []u8 = &.{},
+    buf: []u8 = &.{},
+    len: usize = 0,
+    file: ?std.Io.File = null,
+    err: ?anyerror = null,
+
+    pub fn deinit(self: *ShardSlot, gpa: std.mem.Allocator, io: std.Io) void {
+        if (self.file) |f| {
+            f.close(io);
+            self.file = null;
+        }
+        if (self.buf.len > 0) {
+            gpa.free(self.buf);
+            self.buf = &.{};
+        }
+        if (self.path.len > 0) {
+            gpa.free(self.path);
+            self.path = &.{};
+        }
+        self.len = 0;
+        self.err = null;
+    }
+
+    fn readOne(slot: *ShardSlot, f_in: std.Io.File, io_: std.Io) void {
+        slot.err = null;
+        var f = f_in;
+        defer {
+            if (comptime @import("builtin").os.tag == .linux) _ = std.os.linux.fadvise(f.handle, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
+            f.close(io_);
+        }
+        const got = f.readPositionalAll(io_, slot.buf[0..slot.len], 0) catch |e| {
+            slot.err = e;
+            return;
+        };
+        if (got != slot.len) {
+            slot.err = error.ShortRead;
+            return;
+        }
+    }
+};
+
+/// Opens and sizes all batch slots before spawning readers; joins every started thread on exit.
+pub fn readShardBatch(gpa: std.mem.Allocator, io: std.Io, slots: []ShardSlot, paths: []const []const u8) !void {
+    std.debug.assert(paths.len <= slots.len and paths.len <= 4);
+    var threads: [4]?std.Thread = .{ null, null, null, null };
+    defer {
+        for (&threads) |*th| {
+            if (th.*) |t| {
+                t.join();
+                th.* = null;
+            }
+        }
+        for (slots[0..paths.len]) |*sl| {
+            if (sl.file) |f| {
+                f.close(io);
+                sl.file = null;
+            }
+        }
+    }
+    for (paths, 0..) |p, bi| {
+        if (slots[bi].file) |prev| {
+            prev.close(io);
+            slots[bi].file = null;
+        }
+        slots[bi].err = null;
+        slots[bi].len = 0;
+        var f = try std.Io.Dir.cwd().openFile(io, p, .{});
+        errdefer f.close(io);
+        const need = std.math.cast(usize, try f.length(io)) orelse return error.InvalidTfq6Shard;
+        if (need > slots[bi].buf.len) {
+            const next = try gpa.alloc(u8, need);
+            if (slots[bi].buf.len > 0) gpa.free(slots[bi].buf);
+            slots[bi].buf = next;
+        }
+        slots[bi].len = need;
+        slots[bi].file = f;
+    }
+    for (0..paths.len) |bi| {
+        const f = slots[bi].file.?;
+        slots[bi].file = null;
+        threads[bi] = std.Thread.spawn(.{}, ShardSlot.readOne, .{ &slots[bi], f, io }) catch null;
+        if (threads[bi] == null) ShardSlot.readOne(&slots[bi], f, io);
+    }
+    for (0..paths.len) |bi| {
+        if (threads[bi]) |th| {
+            th.join();
+            threads[bi] = null;
+        }
+    }
+    for (0..paths.len) |bi| {
+        if (slots[bi].err) |e| return e;
+    }
+}
 
 test {
     std.testing.refAllDecls(kv_glue);

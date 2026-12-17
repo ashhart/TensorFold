@@ -292,7 +292,8 @@ pub fn attention(e: *Emitter, L: u32) !void {
     const q = try e.buf("L.q", .{}, .bf16, &.{ n, H * hd });
     try e.fusedNorm("q", &.{.{ .w = try e.fmt("L{d}.attn.wq_b", .{L}), .x = if (e.o.r1) qa else qn, .y = q, .k = e.cfg.q_lora, .n = @intCast(H * hd) }}, qnorm);
     try e.prefetchO(L);
-    if (!e.o.r1) try e.rope(q, H, hd, hd - 64); // `r1` (ATTN_ROPE): the attention kernel rotates q as it loads it
+    const rel_attn_fast = !e.o.r1 and e.o.format == .release_fp8;
+    if (!e.o.r1 and !rel_attn_fast) try e.rope(q, H, hd, hd - 64);
     if (indexer) try e.swaStore(L, kv, kvn);
     e.join(); // the attention core reads both streams' values
     // attention over the SWA ring and (a compressed layer) the source's pool at the source's selection
@@ -332,7 +333,7 @@ pub fn attention(e: *Emitter, L: u32) !void {
         try e.buf("s.attn.po", .{}, .f32, &.{rows_scr * 512}),               try e.buf("s.attn.pm", .{}, .f32, &.{rows_scr}), try e.buf("s.attn.pl", .{}, .f32, &.{rows_scr}), o,                 try e.buf("s.attn.ticket", .{}, .i32, &.{e.ticketLen()}), .{ .i = 2 * @as(i64, e.cfg.window) },              .{ .i = apg.psh },
         .{ .i = 0 },                                                         .{ .i = 4 },
     });
-    if (e.o.r1) {
+    if (e.o.r1 or rel_attn_fast) {
         // ATTN_SPLIT 4 (a cluster of 4 a chunk up to ATTN_SPLIT_ROWS = 2 rows, 1 above) and ATTN_ROPE
         const last = &e.out.items[e.out.items.len - 1];
         const more = try e.a.alloc(calls.Named, last.args.len + 2);
@@ -355,5 +356,9 @@ pub fn attention(e: *Emitter, L: u32) !void {
         .n = e.cfg.o_lora,
     };
     try e.fused("o", po[0..g]);
-    try e.fused("wo_b", &.{.{ .w = try e.fmt("L{d}.attn.wo_b", .{L}), .x = oa, .y = try e.buf("L.part", .{}, .bf16, &.{ n, D }), .k = g * e.cfg.o_lora, .n = @intCast(D) }});
+    const part_out = if (e.o.world == 1 and e.o.format == .release_fp8) blk_p: {
+        _ = try e.buf("w.recv.attn", .{}, .bf16, &.{ 1, n, D });
+        break :blk_p try e.view(.{ .buf = "w.recv.attn" }, .bf16, &.{ n, D }, &.{ D, 1 }, 0);
+    } else try e.buf("L.part", .{}, .bf16, &.{ n, D });
+    try e.fused("wo_b", &.{.{ .w = try e.fmt("L{d}.attn.wo_b", .{L}), .x = oa, .y = part_out, .k = g * e.cfg.o_lora, .n = @intCast(D) }});
 }

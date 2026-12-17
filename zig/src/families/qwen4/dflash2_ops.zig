@@ -383,7 +383,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             try o.k.rope(in, r.positions, r.heads, r.dim, r.theta, y);
             return o.view(y);
         }
-        /// Each row sees its window's kept rows (Metal's mask), then block rows (causal: its own and earlier).
+        /// Each row sees its window's kept rows, then the full draft block bidirectionally (matching Flash Next).
         fn attention(p: *anyopaque, _: u64, s: op.Attention) !op.View {
             const o = of(p);
             const c = o.c;
@@ -395,7 +395,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (x.end != s.context.end or begin_ < x.begin) return error.BadDraftContext;
             const q = try o.get(s.query);
             const y = try o.take(q.rows, c.qWidth());
-            try o.k.attend(.{ .q = q, .k = try o.get(s.keys), .v = try o.get(s.values), .keys = x.keys[s.layer], .values = x.values[s.layer], .cap = o.cap, .begin = begin_, .end = s.context.end, .heads = c.heads, .kv_heads = c.kv_heads, .dim = c.head_dim, .window = window - 1, .causal = c.causal, .scale = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim))) }, &o.scratch, y);
+            try o.k.attend(.{ .q = q, .k = try o.get(s.keys), .v = try o.get(s.values), .keys = x.keys[s.layer], .values = x.values[s.layer], .cap = o.cap, .begin = begin_, .end = s.context.end, .heads = c.heads, .kv_heads = c.kv_heads, .dim = c.head_dim, .window = window - 1, .causal = false, .scale = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim))) }, &o.scratch, y);
             return o.view(y);
         }
         fn swiglu(p: *anyopaque, _: u64, gate: op.View, up: op.View) !op.View {

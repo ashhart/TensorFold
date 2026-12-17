@@ -69,3 +69,9 @@ pub const vision = @embedFile("vision.metal");
 /// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569), named over core/pocket.metal.
 pub const pocket = "#define TF_POCKET_IN tf_dsv41_pocket_in\n#define TF_POCKET_OUT tf_dsv41_pocket_out\n" ++
     @embedFile("../core/pocket.metal");
+/// DeepSeek V4.1 native Metal 4 TFQ routed MoE kernels (decode and NAX grouped prefill).
+pub const tfq6 = @embedFile("tfq6_common.metal") ++ "\n" ++
+    @embedFile("tfq6_dec_1sg.metal") ++ "\n" ++
+    @embedFile("tfq6_dec_merged.metal") ++ "\n" ++
+    @embedFile("tfq6_dec_split.metal") ++ "\n" ++
+    @embedFile("tfq6_pf_nax.metal");
