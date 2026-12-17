@@ -37,8 +37,8 @@ pub const LoadOptions = struct {
     prefill_tensorops: bool = false,
     /// TF_DSV41_EXL3_REGLEAN: the register-lean exact slot kernels on Apple10+ GPUs (default off).
     reglean: bool = false,
-    /// TF_EXL3_FAST_DECODE: 1-8-row compensated TwoSum mul1 SWAR dense and shared decode; 0 keeps the exact path.
-    fast_decode: bool = false,
+    /// TF_EXL3_FAST_DECODE: compensated-TwoSum mul1 SWAR 1-8-row decode; default on; =0 exact.
+    fast_decode: bool = true,
 };
 
 pub const Pipes = struct {
@@ -90,7 +90,16 @@ pub const Pipes = struct {
             null;
         errdefer if (tom) |*tp| tp.deinit();
         if (fail_after_fast) return error.InjectedLoadFailure;
-        var fd: ?x3_fd.Pipelines = if (opts.fast_decode) try x3_fd.Pipelines.load(device) else null;
+        var fd: ?x3_fd.Pipelines = null;
+        if (opts.fast_decode) {
+            fd = x3_fd.Pipelines.load(device) catch |err| switch (err) {
+                error.UnsupportedExl3Simd => blk: {
+                    std.log.warn("dsv41 metal: fast decode kernels unavailable; using the exact EXL3 lane", .{});
+                    break :blk null;
+                },
+                else => return err,
+            };
+        }
         errdefer if (fd) |*q| q.deinit();
         return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .fast_decode = fd };
     }
@@ -496,7 +505,7 @@ test "an EXL3 config's scratch holds its widest launch and the release's takes n
 test "EXL3 scratch caps the vocab head and exact experts at 16 rows" {
     const c: Config = .{};
     try std.testing.expectEqual(false, (LoadOptions{}).prefill_tensorops);
-    try std.testing.expectEqual(false, (LoadOptions{}).fast_decode);
+    try std.testing.expectEqual(true, (LoadOptions{}).fast_decode);
     const bytes = try scratchBytes(&c);
     try std.testing.expectEqual(@as(usize, 34_209_792), bytes);
     try std.testing.expect(bytes < 40 * 1024 * 1024);
@@ -507,4 +516,9 @@ test "EXL3 scratch caps the vocab head and exact experts at 16 rows" {
     try std.testing.expectEqual(@as(u32, 1), try chunkRows(c.hidden, c.vocab, 1, one_row));
     try std.testing.expectEqual(head_max_rows, try chunkRows(c.hidden, c.vocab, 32, try x3.scratchBytes(c.hidden, c.vocab, 16)));
     try std.testing.expectError(error.ScratchTooSmall, chunkRows(c.hidden, c.vocab, max_rows, 0));
+}
+
+test "EXL3 fast decode default is on and 0 opts out" {
+    try std.testing.expect((LoadOptions{}).fast_decode);
+    try std.testing.expect(!(LoadOptions{ .fast_decode = false }).fast_decode);
 }
