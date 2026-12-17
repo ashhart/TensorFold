@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: add byte-split-proof incremental streaming tool-call and thinking parser (#10068)
+
 - Metal: share residency inventory helper across Flint, Llama, Step5, and MiniMax-M3 adapters. Thanks @Haki0x!
 
 - DeepSeek-V4.1 TP (RoCE): synchronize ranks before boot collectives and propagate sticky RoCE transport failures. Thanks @npushkarev!
