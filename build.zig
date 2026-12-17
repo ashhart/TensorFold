@@ -84,6 +84,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/tier_hud_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cold_start_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/spec_horizon_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/swarm_router_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/lane_halt_host.zig").steps(b);
     @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
