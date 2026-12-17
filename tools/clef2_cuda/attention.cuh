@@ -294,11 +294,11 @@ inline void attention(Ctx& c, const Weights& w, const B* x, B* out, int n, const
     c.rewind(mark);
     B* y = c.alloc<B>(n * 4096);
     if (c.split.on() && fused) {
-        // Fast tier: rank r attends with KV group r % 2; four ranks halve each group's queries by cost (`cut`).
-        const int world = c.split.world, cut = world == 4 ? full_attn::flash_impl::cut(n) : 0;
+        // Fast tier: rank r attends with KV group r % 2 over its query share (maybe empty); tiles run as on one rank.
         Block blocks[Split::max_world] = {};
-        for (int r = 0; r < world; ++r) {
-            const int lo = r < 2 ? cut : 0, hi = r < 2 ? n : cut;
+        for (int r = 0; r < c.split.world; ++r) {
+            int lo = 0, hi = 0;
+            clef_query_share(n, r, c.split.world, &lo, &hi);
             blocks[r] = {lo, hi - lo, size_t(r % 2) * 4096, 4096};
         }
         const Block& mine = blocks[c.split.rank];
