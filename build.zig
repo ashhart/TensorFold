@@ -137,6 +137,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/metal_idle_residency_hold_host.zig").steps(b, test_step);
     @import("zig/build/fitq.zig").steps(b, test_step);
     @import("zig/build/multi_stream_spec_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/solospec_forge_host.zig").steps(b, optimize, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
     @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
     const sioq_host = b.step(
