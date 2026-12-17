@@ -97,9 +97,7 @@ struct Model {
     std::vector<void*> owned;
     size_t bound_bytes=0;
     bool busy=false;
-    // Opt-in fast tier (clef_configure): bit 0 runs the routed experts in MXFP8 from the library's own copies,
-    // bit 1 the fused flash attention, bit 2 the one-launch gated delta-net recurrence, bit 3 the mixes as two
-    // fused passes over the streams (mix_fast); bit 4 (with bit 0) stores the routed experts as MXFP4.
+    // Fast tier (clef_configure): bit 0 MXFP8 experts (own copies), 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
     uint32_t fast=0;
     std::vector<mx8::Experts> mx8=std::vector<mx8::Experts>(40);
     int* error=nullptr;
@@ -255,8 +253,7 @@ extern "C" Model* clef_create() noexcept{
 }
 extern "C" void clef_drop(Model* m) noexcept{delete m;}
 extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}
-// Choose the opt-in fast tier before binding; 0 keeps the exact path. Bit 0: MXFP8 routed experts; bit 1: flash attention;
-// bit 2: fused gated delta-net; bit 3: mixes in two fused passes (mix_fast); bit 4: MXFP4 experts.
+// Fast tier, set before binding (0: exact): bit 0 MXFP8 experts, 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
 extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
     return protect([&]{
         if(!m || !m->table.empty() || (fast&~31u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");

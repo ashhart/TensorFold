@@ -1,15 +1,10 @@
 #pragma once
 #include "common.cuh"
 
-// Fast tier: the gated delta-net chunk recurrence of delta() in one launch per layer.
-// One CTA per value head (32 CTAs x 256 threads) walks the 64-token chunks in order. The FP32 recurrent
-// state stays in registers in mma C-fragment layout (warp w owns value columns 16w..16w+15 of S^T), so
-// the state products need no shared-memory copy of it. Per chunk the CTA runs the decay scan, causal
-// conv + SiLU + L2 norms, the pairwise products (mma.sync m16n8k16 BF16), the FP32 unit-lower solve,
-// the state products and the gated RMS norm, rounding to BF16 at the same points as the chunk loop.
+// Fast tier: delta()'s gated delta-net chunk recurrence in one launch a layer, rounding to BF16 where its loop does.
 namespace clef {
 namespace fused_delta_detail {
-constexpr int heads = 32, rows = 64, dim = 128, threads = 256;
+constexpr int heads = 32, rows = 64, dim = 128, threads = 256;  // one CTA per value head: 32 CTAs x 256 threads
 // Shared memory regions (bytes). Later stages reuse regions whose contents are dead.
 constexpr int off_q = 0;          // Q bf16 [64][128]; then local bf16 [64][64]
 constexpr int off_local = 0;
@@ -66,9 +61,8 @@ __device__ __forceinline__ void mma(float (&d)[4], const uint32_t (&a)[4], uint3
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
-// One CTA per value head; 8 warps; loops over all chunks of 64 tokens. (Pre, unused: `packed` would hold
-// conv + SiLU outputs computed beforehand; a separate pass measured slower on GB10.)
-template <bool Pre>
+// One CTA per value head; 8 warps; walks all 64-token chunks in order.
+template <bool Pre>  // Pre (unused): `packed` holds conv + SiLU outputs made beforehand; that pass was slower on GB10
 static __global__ void __launch_bounds__(threads, 1)
 chunks(const B* __restrict__ packed, const B* __restrict__ kernel, const B* __restrict__ bq,
        const B* __restrict__ aq, const B* __restrict__ bias, const B* __restrict__ log_rate,
@@ -84,6 +78,7 @@ chunks(const B* __restrict__ packed, const B* __restrict__ kernel, const B* __re
     float* rights = cum + 4 * rows;
     const bool wide = n <= rows;
 
+    // FP32 recurrent state in registers, mma C layout (warp w: S^T value cols 16w..16w+15): no shared-memory copy.
     float st[16][4];  // S^T[16 warp*16 + (g, g+8)][dk 8nt + 2t4 + (0,1)]
     #pragma unroll
     for (int i = 0; i < 16; ++i) st[i][0] = st[i][1] = st[i][2] = st[i][3] = 0.f;
@@ -96,7 +91,8 @@ chunks(const B* __restrict__ packed, const B* __restrict__ kernel, const B* __re
         if (lane < n) pa0 = src[lane * heads + h];
         if (lane + 32 < n) pa1 = src[(lane + 32) * heads + h];
     }
-    for (int start = 0; start < n; start += rows) {
+    // Per chunk: decay scan, conv + SiLU + L2 norms, mma.sync m16n8k16 BF16 pair products, FP32 unit-lower solve,
+    for (int start = 0; start < n; start += rows) {  // then the state products and the gated RMS norm
         __syncthreads();
         // Pull the next chunk's rows towards L2 while this chunk computes.
         if (start + rows < n) {
@@ -473,10 +469,9 @@ inline const B* aligned_conv(Ctx& c, const Weights& w) {
 }
 } // namespace fused_delta_detail
 
-// Replaces the chunk loop of delta(): takes the four projection outputs and gates z in place exactly
-// where finish() writes it. One launch per layer, no scratch, no host sync.
+// Replaces delta()'s chunk loop: from the four projections, gates z in place exactly where finish() writes it.
 static inline void fused_delta(Ctx& c, const Weights& w, const B* packed, B* z, const B* b, const B* a, int n) {
-    using namespace fused_delta_detail;
+    using namespace fused_delta_detail;  // one launch per layer, no scratch, no host sync
     static bool configured = false;
     if (!configured) {
         CUDA_TRY(cudaFuncSetAttribute(chunks<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_bytes));

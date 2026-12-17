@@ -3,16 +3,9 @@
 #include <type_traits>
 #include <cooperative_groups.h>
 
-// Fast tier (TF_CLEF_FAST_MIX): a hyper-connection mix in two passes over the n x 8192 FP32 streams.
-//  - down: injects the pending block output into h (the same values as expert_detail::inject_normalize), and
-//    multiplies BF16(h (1 + scale)) by the down and inject weights on tensor cores, one stream a block. The stream's
-//    inverse RMS scales its FP32 dots afterwards, so the normalized projections never reach memory. A cluster holds a
-//    row tile's four streams: their scaled dots are added in stream order on chip, rounded to BF16 and activated as
-//    expert_detail::activate does.
-//  - up_combine: the up projection and the combine, so the n x 8192 `high` rows never reach memory.
-// Every row's arithmetic is the same wherever it sits in a launch and however many rows the launch has.
+// Fast tier (TF_CLEF_FAST_MIX): a hyper-connection mix in two passes (down, up_combine) over the n x 8192 FP32 streams.
 namespace clef {
-namespace mix_fast {
+namespace mix_fast {  // a row's arithmetic is the same wherever it sits in a launch and however many rows it has
 __device__ __forceinline__ float f(B x) { return __bfloat162float(x); }
 __device__ __forceinline__ float round_bf(float x) { return f(__float2bfloat16_rn(x)); }
 __device__ __forceinline__ float sigmoid(float x) { return round_bf(1.0f / (1.0f + expf(-x))); }
@@ -66,20 +59,17 @@ __device__ __forceinline__ uint32_t pack(float a, float b) {
     return *reinterpret_cast<const uint32_t*>(&v);
 }
 
-// Tiles are 32 BF16 (64 bytes, four 16-byte chunks) a row; chunk c of row r sits at c ^ ((r / 2) % 4), so the eight
-// rows an ldmatrix reads hit distinct banks.
-constexpr int KS = 32, ROW = KS * 2;
+// Tile rows: chunk c of row r sits at c ^ ((r / 2) % 4), so the eight rows an ldmatrix reads hit distinct banks.
+constexpr int KS = 32, ROW = KS * 2;  // 32 BF16 a tile row: 64 bytes, four 16-byte chunks
 __device__ __forceinline__ unsigned swz(int row, int chunk) { return row * ROW + ((chunk ^ ((row >> 1) & 3)) << 4); }
 
 namespace down {
-// BM rows of one stream a block, eight threads a row; outputs 0-255 are the down projection, 256-259 the inject
-// coefficients, 260-263 zero. A row's threads each load the same four columns of every 32-wide step, keeping DEPTH
-// steps in flight; the weights stream through STAGES stages. Warps make 16 MI rows x 8 NJ outputs. A row's arithmetic
-// is the same for every BM, so the launch may pick BM by its row count.
-constexpr int N = 264, STEPS = 2048 / KS, DEPTH = 4, STAGES = 4, W = N * ROW;
+// BM rows of one stream a block, eight threads a row; outputs 0-255 the down projection, 256-259 inject coefficients.
+constexpr int N = 264, STEPS = 2048 / KS, DEPTH = 4, STAGES = 4, W = N * ROW;  // 260-263 zero; weights in STAGES
 static_assert(STEPS % DEPTH == 0 && DEPTH % 2 == 0, "whole prefetch rounds, even A stages");
-template<int BM> struct Shape {
-    static constexpr int THREADS = 8 * BM, MI = BM >= 32 ? 2 : 1, WARPS_M = BM / (16 * MI);
+// A row's threads each load the same four columns of every 32-wide step, keeping DEPTH steps in flight.
+template<int BM> struct Shape {  // a row's arithmetic is the same for every BM, so the launch picks BM by row count
+    static constexpr int THREADS = 8 * BM, MI = BM >= 32 ? 2 : 1, WARPS_M = BM / (16 * MI);  // 16 MI x 8 NJ a warp
     static constexpr int WARPS_N = THREADS / 32 / WARPS_M, NJ = 256 / 8 / WARPS_N;
     static constexpr int A = BM * ROW, SMEM = 2 * A + STAGES * W;
     static_assert(BM * N * 4 <= SMEM && NJ % 2 == 0, "the scaled dots fit in the operand stages; pairs of n8 tiles");
@@ -87,7 +77,7 @@ template<int BM> struct Shape {
 }
 
 // low (n x 256) and, with inject weights, inject (n x 4): the activated BF16 sums of the four streams' scaled dots.
-template<class T, int BM>
+template<class T, int BM>  // one stream a block on tensor cores; a 4-block cluster holds a row tile's four streams
 __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(down::Shape<BM>::THREADS, 1)
 mix_down(float* __restrict__ h, const T* __restrict__ x, const B* __restrict__ coeff, bool first_inject,
          const B* __restrict__ scale, const B* __restrict__ wdown, const B* __restrict__ winj,
@@ -149,6 +139,7 @@ mix_down(float* __restrict__ h, const T* __restrict__ x, const B* __restrict__ c
             {
                 const B* scb = reinterpret_cast<const B*>(&sv[p]);
                 float* e = &hv[p].x;
+                // Inject the pending block output into h: the same values as expert_detail::inject_normalize.
                 if (x) {
                     float xs[4];
                     if constexpr (std::is_same_v<T, B>) {
@@ -169,6 +160,7 @@ mix_down(float* __restrict__ h, const T* __restrict__ x, const B* __restrict__ c
                 }
                 #pragma unroll
                 for (int q = 0; q < 4; ++q) ss[q] += __fmul_rn(e[q], e[q]);
+                // BF16(h (1 + scale)); the inverse RMS scales the FP32 dots later: no normalized row reaches memory.
                 uint2 u;
                 u.x = pack(e[0] * (1.0f + f(scb[0])), e[1] * (1.0f + f(scb[1])));
                 u.y = pack(e[2] * (1.0f + f(scb[2])), e[3] * (1.0f + f(scb[3])));
@@ -248,8 +240,8 @@ mix_down(float* __restrict__ h, const T* __restrict__ x, const B* __restrict__ c
         const int rr = s * (BM / 4) + i / 260, o = i % 260, r = r0 + rr;
         if (r >= n || (o >= 256 && !inject)) continue;
         const int at = rr * N + o;
-        const float v = round_bf(((parts[0][at] + parts[1][at]) + parts[2][at]) + parts[3][at]);
-        if (o < 256) low[r * 256 + o] = __float2bfloat16_rn(silu(v * 0.25f));
+        const float v = round_bf(((parts[0][at] + parts[1][at]) + parts[2][at]) + parts[3][at]);  // stream order
+        if (o < 256) low[r * 256 + o] = __float2bfloat16_rn(silu(v * 0.25f));  // as expert_detail::activate
         else inject[r * 4 + o - 256] = __float2bfloat16_rn(2 * sigmoid(v * 0.25f));
     }
     // No block leaves while another may still read its dots.
@@ -257,15 +249,13 @@ mix_down(float* __restrict__ h, const T* __restrict__ x, const B* __restrict__ c
 }
 
 namespace up {
-// 64 rows x 64 columns a block (256 projection columns: the same 64 in each stream), 512 threads: 16 warps of
-// 32 rows x 32 projection columns. K = 256 streams through STAGES stages of 32; each thread requests the h values it
-// combines before the projection starts.
-constexpr int M = 64, C = 64, Q = 4 * C, THREADS = 512, STEPS = 256 / KS, STAGES = 4;
+// 64 rows x 64 columns a block (256 projection columns: those 64 in each stream); 16 warps of 32 rows x 32 columns.
+constexpr int M = 64, C = 64, Q = 4 * C, THREADS = 512, STEPS = 256 / KS, STAGES = 4;  // K = 256 in stages of 32
 constexpr int A = M * ROW, W = Q * ROW, SMEM = STAGES * (A + W), P = Q + 8;
 static_assert(M * P * 2 <= SMEM, "the sigmoids fit in the operand stages");
 }
 
-// expert_detail::combine_fused of sigmoid(BF16(low . up)): `high` is made here and never stored.
+// up_combine: expert_detail::combine_fused of sigmoid(BF16(low . up)); the n x 8192 `high` is made here, never stored.
 template<class Out>
 __global__ void __launch_bounds__(up::THREADS, 1)
 mix_up_combine(const B* __restrict__ low, const B* __restrict__ wup, const float* __restrict__ h,
@@ -297,7 +287,7 @@ mix_up_combine(const B* __restrict__ low, const B* __restrict__ wup, const float
     for (int i = 0; i < STAGES - 1; ++i) load(i);
     // Combine: thread t makes columns 4 (t % 16) .. + 3 of rows t / 16 and t / 16 + 32.
     const int cc = (t % 16) * 4;
-    float4 hv[2][4], iv[2];
+    float4 hv[2][4], iv[2];  // each thread requests the h values it combines before the projection starts
     #pragma unroll
     for (int i = 0; i < 2; ++i) {
         const int r = r0 + t / 16 + 32 * i;
@@ -401,12 +391,12 @@ inline void run(float* h, Out* out, B* inject, int n, bool first, const P* pendi
         raise(mix_up_combine<Out>, up::SMEM);
         ready = true;
     }
-    // A launch is fastest when its tiles' four streams fill the 48 SMs once (12 tiles): 32-row tiles to 384 rows,
-    // 64-row tiles to 768; beyond that, waves of the smaller tile. A row's bytes do not depend on its tile.
+    // One wave of tiles (12, four streams each) fills the 48 SMs: 32-row tiles up to 384 rows, 64-row tiles up to 768.
     auto launch_down = [&](auto kernel, int bm, int threads, int bytes) {
         kernel<<<(n + bm - 1) / bm * 4, threads, bytes>>>(h, pending, pending_coeff, pending_first, scale, wdown,
                                                           inject ? winj : nullptr, inv, low, inject, n);
     };
+    // Past 768 rows, waves of the smaller tile; a row's bytes never depend on its tile.
     if (n > 384 && n <= 768) launch_down(mix_down<P, 64>, 64, down::Shape<64>::THREADS, down::Shape<64>::SMEM);
     else launch_down(mix_down<P, 32>, 32, down::Shape<32>::THREADS, down::Shape<32>::SMEM);
     mix_up_combine<Out><<<(n + up::M - 1) / up::M * (2048 / up::C), up::THREADS, up::SMEM>>>(low, wup, h, inv, scale,
