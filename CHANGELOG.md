@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
+
 - core: wire in-flight prefix sharing, edited-prompt partial resume, adaptive draft cuts, and SPF admission (#9991)
 
 - core(autotune): add idle-only micro-bench governor and tune plan contract (#10075)
