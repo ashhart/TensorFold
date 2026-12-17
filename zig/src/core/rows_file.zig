@@ -81,6 +81,7 @@ pub const IO = struct {
     last_write_ms: i64 = 0, // wall-clock ms since epoch of the last write (0: none)
     write: *const fn (?*anyopaque, c_int, []const u8) anyerror!usize = writeDefault,
     sync: *const fn (?*anyopaque, c_int) anyerror!void = syncDefault,
+    unlink: *const fn (?*anyopaque, [:0]const u8) anyerror!void = unlinkDefault,
 
     fn writeDefault(_: ?*anyopaque, fd: c_int, bytes: []const u8) !usize {
         while (true) {
@@ -93,6 +94,21 @@ pub const IO = struct {
 
     fn syncDefault(_: ?*anyopaque, fd: c_int) !void {
         if (platform.c.fsync(fd) != 0) return error.RowsWrite;
+    }
+
+    pub fn unlinkDefault(_: ?*anyopaque, p: [:0]const u8) !void {
+        const rc = platform.c.unlink(p);
+        if (rc != 0 and platform.c.errno(rc) != .NOENT) return error.RowsUnlink;
+    }
+
+    /// Delete through the store's hook; only a successful unlink or a missing file completes deletion.
+    pub fn unlinkName(io: IO, dir: []const u8, name: anytype, ext: []const u8) !void {
+        var buf: [1200]u8 = undefined;
+        const p = try path(&buf, dir, &@import("rows_chain.zig").hex(name), ext, false);
+        io.unlink(io.ctx, p) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
     }
 };
 

@@ -547,3 +547,35 @@ test "a store refuses rules it cannot keep: no page, or a planned grid that is n
     var s = try newStore(&f, .{ .page = 4, .planned = true, .grid = 8 });
     s.deinit();
 }
+
+test "forget one: radix prefixes release only their holds, preserving a sibling and an adopted stream" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fake = .{ .gpa = std.testing.allocator };
+    var s = try newStore(&f, rules);
+    defer s.deinit();
+    s.limit(.{ .pages = 40, .snaps = 8 });
+    var mine: std.ArrayList(u32) = .empty;
+    const p = seq(24, 0);
+    const q = seq(24, 100);
+    _ = try pass(&f, &s, a, &p, 20, &.{}, &mine);
+    f.leave(mine.items);
+    _ = try pass(&f, &s, a, &q, 20, &.{}, &mine);
+    f.leave(mine.items);
+    mine.clearRetainingCapacity();
+    const active = try s.begin(a, .of(&p), 20, &.{}, null, &mine);
+    try std.testing.expectEqual(@as(u32, 20), active.from);
+    const gone = try s.forgetPrefix(p[0..3], null);
+    try std.testing.expectEqual(@as(usize, 1), gone.states);
+    try std.testing.expect(gone.bytes > 0);
+    for (mine.items) |id| try std.testing.expectEqual(@as(u32, 1), f.refs[id]);
+    f.leave(mine.items);
+    mine.clearRetainingCapacity();
+    try std.testing.expect(s.find(.of(&p)) == null);
+    try std.testing.expectEqual(@as(u32, 20), s.find(.of(&q)).?.at());
+    const unknown = try s.forgetPrefix(&.{999}, null);
+    try std.testing.expectEqual(@as(usize, 0), unknown.states);
+    try std.testing.expectEqual(@as(u64, 0), unknown.bytes);
+    try std.testing.expectError(error.EmptyPrefix, s.forgetPrefix(&.{}, null));
+}
