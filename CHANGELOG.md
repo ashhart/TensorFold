@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal: add FP32-metadata GGUF row projection for group sizes 16 and 32 (#9950). Thanks to @Haki0x.
+
 - dsv41/metal: add direct safetensors Engram fallback when engram-manifest.json is absent (#10091)
 
 - core(kv_brain): add cross-restart content-addressed NVMe KV brain with exact edit-prefix preservation (#9996)
