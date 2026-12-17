@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- exl3(metal): stage3a v2 TensorOps prefill tiling and h5 2.5 bpw MoE support (#9933; carries #9920). Thanks to @EugeneClaw.
+
 - app: neutralize terminal OSC links and restrict remote workspace actions (#10025)
 
 - app: tighten agent sandbox network isolation and credential-read approval gates (#10024)
