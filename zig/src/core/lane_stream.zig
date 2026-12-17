@@ -175,6 +175,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     if (!h.core.preempt.active_meta.stamped) h.core.preempt.active_meta = engine_meta;
     if (h.core.preempt.resume_validator == null) h.core.preempt.resume_validator = wiring.PartialResumeAdapter.validator();
     job.started = true;
+    @import("lane_host_mem_governor.zig").opened(h, job);
     @import("lane_host_load.zig").began(h, job); // the fill shows here
     job.began = std.Io.Clock.awake.now(h.io).toNanoseconds();
     return true;
