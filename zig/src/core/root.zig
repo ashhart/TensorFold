@@ -298,6 +298,7 @@ test {
     _ = kv_compress_lossless;
     _ = kv_offload_tier;
     _ = turn_branch_ledger;
+    _ = session_affinity;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");
@@ -326,3 +327,4 @@ pub const cow_prefix = @import("cow_prefix/root.zig");
 pub const solospec = @import("solospec/root.zig");
 pub const gumbel_verify = @import("gumbel_verify/root.zig");
 pub const swarm_router = @import("swarm_router/root.zig");
+pub const session_affinity = @import("session_affinity/root.zig");
