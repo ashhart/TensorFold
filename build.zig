@@ -462,6 +462,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cpu_contract.zig").steps(b, test_step);
     @import("zig/build/seal_kv_tcq_host.zig").wire(b, test_step);
     @import("zig/build/bf16_round.zig").wire(b, test_step);
+    @import("zig/build/proxy_lm_head_host.zig").steps(b, test_step, optimize);
     @import("zig/build/tfq3_format.zig").wire(b, test_step);
     @import("zig/build/chunked_write.zig").wire(b, test_step);
     @import("zig/build/qwen35_layers.zig").wire(b, test_step);
