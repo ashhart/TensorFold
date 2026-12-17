@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: add bit-exact tree and ranked speculative grammar verification (#10045)
+
 - tools,ci: verify perf receipts from trusted git objects and bind docs example to loopback (#10032)
 
 - server: add bit-exact tree and ranked speculative grammar verification (#10045)
