@@ -5,6 +5,15 @@ const Config = @import("config.zig").Config;
 const State = @import("native_state.zig");
 const A = std.mem.Allocator;
 
+pub const DraftKvSnap = struct {
+    buf: mtl.Buffer,
+    data_len: usize,
+    from: u64,
+    end: u64,
+    layers: u32,
+    kvw: u32,
+};
+
 pub const Snap = struct {
     owner: *anyopaque,
     position: State.Stream,
@@ -12,8 +21,10 @@ pub const Snap = struct {
     data_len: usize,
     tokens: []u32,
     logits: []u16,
+    draft_kv: ?DraftKvSnap = null,
 
     pub fn deinit(s: *Snap, a: A) void {
+        if (s.draft_kv) |dk| dk.buf.deinit();
         s.buf.deinit();
         a.free(s.tokens);
         a.free(s.logits);
@@ -21,7 +32,8 @@ pub const Snap = struct {
     }
 
     pub fn charge(s: *const Snap) u64 {
-        return @sizeOf(Snap) + s.data_len + s.tokens.len * 4 + s.logits.len * 2;
+        const extra: u64 = if (s.draft_kv) |dk| dk.data_len else 0;
+        return @sizeOf(Snap) + s.data_len + s.tokens.len * 4 + s.logits.len * 2 + extra;
     }
 };
 
@@ -113,7 +125,8 @@ pub fn save(m: anytype, slot: u32, tokens: []const u32) !*Snap {
     const logits = try a.dupe(u16, m.logits(slot));
     errdefer a.free(logits);
     if (size > 0) try blitCopy(m.queue, spans, buf, true);
-    s.* = .{ .owner = m, .position = position, .buf = buf, .data_len = size, .tokens = ids, .logits = logits };
+    const draft_kv: ?DraftKvSnap = if (m.draft_snap) |ds| try ds.save(ds.ptr, slot, position.pos) else null;
+    s.* = .{ .owner = m, .position = position, .buf = buf, .data_len = size, .tokens = ids, .logits = logits, .draft_kv = draft_kv };
     return s;
 }
 
@@ -135,4 +148,9 @@ pub fn restore(m: anytype, slot: u32, s: *const Snap, prompt: []const u32, at: u
     if (size > 0) try blitCopy(m.queue, spans, s.buf, false);
     @memcpy(m.logits(slot), s.logits);
     m.state.streams[slot] = s.position;
+    m.slots[slot].taps_start = s.position.pos;
+    m.slots[slot].taps_end = s.position.pos;
+    if (s.draft_kv) |dk| if (m.draft_snap) |ds| if (m.slots[slot].stream) |st| {
+        try ds.restore(ds.ptr, slot, st, dk);
+    };
 }

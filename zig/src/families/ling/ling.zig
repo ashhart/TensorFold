@@ -4,6 +4,7 @@ pub const names = @import("names.zig");
 pub const route = @import("route.zig");
 pub const kda = @import("kda.zig");
 pub const mla = @import("mla.zig");
+pub const sources = @import("ling_sources");
 pub const kernels = @import("native_kernels.zig");
 pub const state = @import("native_state.zig");
 pub const snapshot = @import("native_snapshot.zig");
