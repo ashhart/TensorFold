@@ -34,6 +34,8 @@ pub const trim = @import("trim.zig");
 pub const config = @import("config.zig");
 pub const pocket_usage = @import("pocket_usage.zig");
 pub const stream = @import("stream.zig");
+pub const adaptive_effort = @import("adaptive_effort.zig");
+pub const landing = @import("landing.zig");
 pub const policy_clock = @import("policy_clock.zig");
 pub const backend = @import("backend.zig");
 pub const why = @import("why.zig");
@@ -99,6 +101,7 @@ test {
     _ = @import("long_loop.zig");
     _ = @import("long_loop_test.zig");
     _ = @import("adaptive_effort_test.zig");
+    _ = @import("landing_test.zig");
     _ = @import("loop_stop_test.zig");
     _ = @import("handover_test.zig");
     _ = @import("forced_drain_test.zig");
