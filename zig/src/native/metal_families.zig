@@ -32,6 +32,7 @@ pub const Route = enum {
     kimi,
     nemochonk,
     muse_glimmer,
+    ling,
     // Qwen4 family (paired with dynamic checkpoint matchers)
     qwen4,
     // Post-Qwen4 pre-refusal engines
@@ -110,6 +111,8 @@ pub const entries = [_]Entry{
     .{ .model_type = "nemochonk", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6" } },
     .{ .model_type = "muse_glimmer", .route = .muse_glimmer, .formats = &.{ "bf16", "exl3" }, .vision = true, .drafter = true },
     .{ .model_type = "muse_glimmer_text", .route = .muse_glimmer, .formats = &.{ "bf16", "exl3" }, .vision = true, .drafter = true },
+    .{ .model_type = "bailing_hybrid", .route = .ling, .formats = &.{ "bf16", "fp8-block128", "exl3" }, .drafter = true, .vision = true },
+    .{ .model_type = "bailing_moe_v3_vl", .route = .ling, .formats = &.{ "bf16", "fp8-block128", "exl3" }, .drafter = true, .vision = true },
     .{ .model_type = "qwen4", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
     .{ .model_type = "qwen4_text", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
     .{ .model_type = "qwen4_moe", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
@@ -197,7 +200,7 @@ pub fn isGemma4(model_type: []const u8) bool {
 /// Whether `model_type` exits before the Qwen4 gate and therefore refuses `--hc-cascade*` early.
 pub fn refusesEarlyHcCascade(model_type: []const u8) bool {
     return switch (routeOf(model_type) orelse return false) {
-        .drama, .zonos, .kimi, .nemochonk, .muse_glimmer => true,
+        .drama, .zonos, .kimi, .nemochonk, .muse_glimmer, .ling => true,
         else => false,
     };
 }

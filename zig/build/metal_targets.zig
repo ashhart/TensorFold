@@ -151,6 +151,19 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         nc_test_step.dependOn(&nc_run.step);
         test_step.dependOn(&nc_run.step);
     }
+    const ling = attached.ling;
+    {
+        const eval_mod = b.createModule(.{
+            .root_source_file = b.path("zig/tests/ling/eval.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "ling", .module = ling } },
+        });
+        const eval_exe = b.addExecutable(.{ .name = "tf-ling-eval", .root_module = eval_mod });
+        b.installArtifact(eval_exe);
+        b.step("tf-ling-eval", "Ling-3.1/3.2 Metal evaluator (logits + greedy decode)").dependOn(&b.addInstallArtifact(eval_exe, .{}).step);
+    }
     const kimi_programs = [_]struct { name: []const u8, path: []const u8, about: []const u8 }{
         .{ .name = "tf-k3-check", .path = "zig/tests/kimi_k3/check.zig", .about = "Kimi K3 kernels and layers on synthetic weights at real shapes" },
         .{ .name = "tf-k3-serve-check", .path = "zig/tests/kimi_k3/serve.zig", .about = "Kimi native lane adapter on a cut-down synthetic Metal graph" },
@@ -467,7 +480,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
 }
 
 const MetalEngineModules = struct { metal: *std.Build.Module, lanes: *std.Build.Module, fabric: *std.Build.Module, sources: *std.Build.Module, engine: *std.Build.Module, living: *std.Build.Module, qwen27: qwen27_build.Shared };
-const AttachedNativeEngines = struct { api: *std.Build.Module, engines: *std.Build.Module, kimi: *std.Build.Module, kimi_bytes: *std.Build.Module, nc_mod: *std.Build.Module, nc_bytes: *std.Build.Module };
+const AttachedNativeEngines = struct { api: *std.Build.Module, engines: *std.Build.Module, kimi: *std.Build.Module, kimi_bytes: *std.Build.Module, nc_mod: *std.Build.Module, nc_bytes: *std.Build.Module, ling: *std.Build.Module };
 const inkling2_engine_imports = [_][]const u8{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_metal_ref", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_tree_plan", "inkling2_small_ops_plan" };
 
 fn attachNativeEngines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, mods: MetalEngineModules, metal_std: []const u8, flags: []const []const u8, shaders: bool, no_shaders: std.Build.LazyPath, test_step: ?*std.Build.Step, no_compiler: ?*std.Build.Step) AttachedNativeEngines {
@@ -495,7 +508,9 @@ fn attachNativeEngines(b: *std.Build, target: std.Build.ResolvedTarget, optimize
     engines.addImport("nemochonk", nc_mod);
     engines.addImport("nemochonk_metallib", nc_bytes);
     if (test_step) |ts| @import("metal_muse_glimmer.zig").addTargets(b, target, optimize, mods.metal, mods.engine, mods.lanes, engines, ts, flags, shaders, no_shaders, no_compiler) else @import("metal_muse_glimmer.zig").addDist(b, target, mods.metal, mods.engine, mods.lanes, engines, flags);
-    return .{ .api = api, .engines = engines, .kimi = kimi, .kimi_bytes = kimi_bytes, .nc_mod = nc_mod, .nc_bytes = nc_bytes };
+    const ling = lingModule(b, target, optimize, mods.metal, mods.engine, mods.lanes);
+    engines.addImport("ling", ling);
+    return .{ .api = api, .engines = engines, .kimi = kimi, .kimi_bytes = kimi_bytes, .nc_mod = nc_mod, .nc_bytes = nc_bytes, .ling = ling };
 }
 
 pub fn metalEngineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, draft_ids: *std.Build.Module) MetalEngineModules {
@@ -569,3 +584,4 @@ pub fn distMetalServer(b: *std.Build, target: std.Build.ResolvedTarget, draft_id
 }
 
 pub const kimiModule = @import("metal_kimi.zig").module;
+pub const lingModule = @import("metal_ling.zig").module;

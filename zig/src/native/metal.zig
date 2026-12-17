@@ -112,7 +112,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
         return null;
     }
-    if (o.prompt_int8 or (o.rope_yarn != null and !q27_eng.isSenseNova(o.model_type))) {
+    const route = metal_families.routeOf(o.model_type);
+    if (o.prompt_int8 or (o.rope_yarn != null and !q27_eng.isSenseNova(o.model_type) and route != .ling)) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;
     }
@@ -120,7 +121,6 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
-    const route = metal_families.routeOf(o.model_type);
     if (route) |r| switch (r) {
         .drama => return @import("drama_open.zig").openMetal(a, gpa, io, o, problem),
         .zonos => return @import("zonos_open.zig").openMetal(a, gpa, io, o, problem),
@@ -139,6 +139,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .kimi => return openOrDay0(a, gpa, io, o, problem, try @import("kimi_metal.zig").open(a, gpa, io, o, problem)),
         .nemochonk => return openOrDay0(a, gpa, io, o, problem, try @import("nemochonk_metal.zig").open(a, gpa, io, o, problem)),
         .muse_glimmer => return openOrDay0(a, gpa, io, o, problem, try @import("muse_glimmer_metal.zig").open(a, gpa, io, o, problem)),
+        .ling => return openOrDay0(a, gpa, io, o, problem, try @import("ling_metal.zig").open(a, gpa, io, o, problem)),
         else => {},
     };
     const qwen4 = @import("qwen4").family;
