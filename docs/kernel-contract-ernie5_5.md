@@ -1,4 +1,4 @@
-# CUDA kernel contract: ERNIE 5.5's paged key lists and DSpark kernels
+# CUDA kernel contract: ERNIE 5.5's paged key lists, DSpark kernels and TFQ v6 A8 experts
 
 ERNIE 5.5's DSA key lists (`ernie5_5/index.cu`, on [the main page](kernel-contract.md)) also take a stream's page
 table: the same lists then name each position as its row on the pool's pages (`window.onPages`: its page's id times
@@ -36,3 +36,15 @@ fault and logit must be the host's to the byte, over the release's 201,216 logit
 fixture's 2,048, with the greatest tied at two indices of each row but the last, whose logits are all below 0 but -0
 and then +0 (`ernie5_5-draw`; two controls: ties taken to the higher index, and each row's first logit written for its
 pick's). It has no sums, so gate 4 has nothing to replay.
+
+CUDA also checks TFQ v6's A8 MoE prepasses and the batched kernels that read them (`tfq6_moe_dedup.cuh`,
+`tfq6_moe_staged.cuh`, `tfq6.cu`), as ERNIE 5.5's A8 experts serve them. Each pair's X is quantized once a projection
+ahead of its kernel: `tf_tfq6_moe_prep_x_a8_pf` takes gate's and up's X from the pair's token row, `tf_tfq6_moe_a8_xq`
+down's act from its act row, each with the projection's su, the FWHT-128, then a block's int8 codes and fp32 scale. In
+bf16 and fp32, at 1 to 1,024 rows at top 10 and 1 to 16 blocks, the codes and scales must be the host's to the byte, in
+`tfq6_common.cuh`'s order (the lanes' butterflies, then each lane's four; the maximum by `fmaxf`, which drops a NaN),
+so a block holding a NaN gives codes 0 and scale 0 and one holding an infinity codes 0 and an infinite scale.
+`tf_tfq6_moe_gu_swiglu_a8_batched` and `tf_tfq6_moe_down_a8_batched` given those regions must give the bytes of the
+same kernels quantizing X in their loop (`contract_tfq6_a8.zig`; four controls: up's X quantized with gate's su, down's
+act without its su, and each kernel reading its regions left unwritten). None has sums to replay. `tfq6-a8-staged`,
+which holds the staged loop to the former one byte for byte, runs among the suites after a full run's gates.
