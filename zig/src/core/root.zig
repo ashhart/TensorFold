@@ -18,6 +18,7 @@ pub const exl3_ngram = @import("exl3_ngram.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
+pub const inflight_prefix = @import("inflight_prefix/root.zig");
 /// Opt-in host-RAM LRU of merged vision embeddings, content-keyed: see vision_embed_cache.zig.
 pub const vision_embed_cache = @import("vision_embed_cache.zig");
 pub const kv_brain = @import("kv_brain/kv_brain.zig");
