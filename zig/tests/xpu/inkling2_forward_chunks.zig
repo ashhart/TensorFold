@@ -78,14 +78,23 @@ fn show(name: []const u8, a: [32]u8, b: [32]u8, size: u32) bool {
     return std.mem.eql(u8, &a, &b);
 }
 
-/// The prompt at 64 rows against each of `sizes`: rings, kept pieces, conv states, log, last logits row, top pick.
-pub fn run(rg: anytype, vocab: u32, ids: []const i32, sizes: []const u32) !void {
+/// The prompt at 64 rows against each width in (0, capacity]: rings, kept pieces, states, log, logits, top pick.
+pub fn run(rg: anytype, vocab: u32, ids: []const i32, sizes: []const u32, capacity: u32) !void {
     const a = try rg.gpa.alloc(u32, ids.len);
     defer rg.gpa.free(a);
     for (a, ids) |*x, v| x.* = @intCast(v);
     const base = try prefill(rg, vocab, a, 64);
     var ok = true;
+    var ran: [8]u32 = undefined;
+    var n_ran: usize = 0;
     for (sizes) |size| {
+        if (size == 0 or size > capacity) {
+            std.debug.print("CHUNKS {d} rows not run: the open fitted {d}\n", .{ size, capacity });
+            continue;
+        }
+        if (n_ran == ran.len) return error.TooManyChunkSizes;
+        ran[n_ran] = size;
+        n_ran += 1;
         const got = try prefill(rg, vocab, a, size);
         ok = show("rings", base.rings, got.rings, size) and ok;
         ok = show("kept kv", base.kept, got.kept, size) and ok;
@@ -94,6 +103,7 @@ pub fn run(rg: anytype, vocab: u32, ids: []const i32, sizes: []const u32) !void 
         ok = show("last logits row", base.logits, got.logits, size) and ok;
         ok = show("top id and value", base.top, got.top, size) and ok;
     }
-    std.debug.print("CHUNKS {d} tokens: {s}\n", .{ ids.len, if (ok) "ALL EQUAL" else "DIFFER" });
+    if (n_ran == 0) return error.NoChunkWidthRun;
+    std.debug.print("CHUNKS {d} tokens at {any} rows against 64: {s}\n", .{ ids.len, ran[0..n_ran], if (ok) "ALL EQUAL" else "DIFFER" });
     if (!ok) return error.ChunksDiffer;
 }
