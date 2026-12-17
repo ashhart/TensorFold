@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add zero-loss deterministic KV-pool physical page compactor and defragmenter with active-lease safety.
+
 - core: add hybrid CPU/GPU MoE cold-expert planner and exact-order FP32 merge (#10106)
 
 - core: add SPF prefill scheduler, runtime concurrency cap, and committed-work preemption (#10097)
