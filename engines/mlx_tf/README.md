@@ -41,6 +41,7 @@
   - `--format tfq`: Data-free Metal GPU TFQ quantizer (`--profile 3b|3.5b|4b|5b`, `--bits 3|4|5`, `--head-bits`, `--keep-head-bf16`).
   - `--format affine`: Parallel GCD BF16/FP16/F32 → MLX `2..8`-bit affine `g32/64/128` safetensors converter (`100%` cross-compatible with `mlx_lm`).
 - **Production OpenAI HTTP/SSE Server (`mlx_tf serve`):** `/health`, `/v1/models`, `/v1/chat/completions` (including multimodal `content: [{"type":"text",...}, {"type":"image_url",...}]`), `/v1/completions`, and `/v1/stream-parallel` with `stop` sequence streaming buffering, penalties, and `stream_options.include_usage`.
+- **Browser access to the server:** The server refuses a request that a web page on another origin makes (403), and on a loopback address it also refuses a request whose `Host` does not name this machine, so a page the user visits can neither drive the model nor read its replies. Replies carry no `Access-Control-Allow-Origin` header unless `MLX_TF_CORS_ORIGIN` names one origin to allow, exactly as a browser sends it, for example `MLX_TF_CORS_ORIGIN=http://localhost:3000`. Clients that are not browsers, such as curl and the OpenAI SDKs, send no `Origin` and are served as before.
 
 ---
 
@@ -57,6 +58,8 @@ python3 -m pip install -e ./python --no-build-isolation --no-deps
 # 3. Run the 7-part zero-MLX production test suite (~4s)
 python3 tests/test_suite.py
 ```
+
+Non-editable Python SDK installs do not search the current working directory for `libmlxtf.dylib`; set `MLX_TF_LIB=/path/to/libmlxtf.dylib` when loading a library outside the package tree.
 
 ---
 

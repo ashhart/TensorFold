@@ -413,7 +413,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (std.mem.startsWith(u8, d.name, "metal vision heads ")) {
         if (!assemble) return undefined;
         const vision = @import("metal_vision_heads.zig");
-        text = if (std.mem.eql(u8, fun, "g4v_heads")) vision.gemma_text else vision.step_text;
+        text = if (std.mem.eql(u8, fun, "g4v_heads")) vision.gemma_text else if (std.mem.eql(u8, fun, "s5v_heads")) vision.step_text else if (std.mem.eql(u8, fun, "glmv_heads")) sources.glm_vision else return error.UnknownLaunch;
         frags = true;
     } else if (std.mem.startsWith(u8, d.name, "qwen vision ")) {
         if (!assemble) return undefined;

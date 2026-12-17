@@ -6,7 +6,41 @@ const key = auth.key;
 const c = std.c;
 const posix = std.posix;
 const Secret = auth.Secret;
+const host_key = auth.host_key;
 const skip = builtin.os.tag == .windows;
+
+const Env = struct {
+    extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+    extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+};
+
+/// A new, empty folder standing in for an account's home; `leave` removes it and the key made under it.
+const Home = struct {
+    buf: [96]u8 = undefined,
+    len: usize = 0,
+
+    fn make(h: *Home, tag: []const u8) ![:0]const u8 {
+        h.len = (try std.fmt.bufPrintSentinel(&h.buf, "/tmp/tf-rank-home-{d}-{s}", .{ c.getpid(), tag }, 0)).len;
+        h.leave();
+        try std.testing.expectEqual(@as(c_int, 0), c.mkdir(h.path(), 0o700));
+        return h.path();
+    }
+
+    fn path(h: *Home) [:0]const u8 {
+        return h.buf[0..h.len :0];
+    }
+
+    fn keyPath(h: *Home, buf: *[160]u8) [:0]const u8 {
+        return std.fmt.bufPrintSentinel(buf, "{s}/" ++ host_key.folder ++ "/" ++ host_key.file, .{h.path()}, 0) catch unreachable;
+    }
+
+    fn leave(h: *Home) void {
+        var buf: [160]u8 = undefined;
+        _ = c.unlink(h.keyPath(&buf));
+        _ = c.rmdir(std.fmt.bufPrintSentinel(&buf, "{s}/" ++ host_key.folder, .{h.path()}, 0) catch unreachable);
+        _ = c.rmdir(h.path());
+    }
+};
 
 /// A connected TCP pair on loopback: the connector's end, then the acceptor's.
 pub fn pair() ![2]c.fd_t {
@@ -113,6 +147,55 @@ test "rank auth: ranks with no key meet on one host" {
     const m = try meet(Secret.none, Secret.none, &.{.liveness}, .liveness, 1, 2);
     _ = try m.accepted;
     try std.testing.expectEqual(@as(?anyerror, null), m.connector.err);
+}
+
+test "rank auth: ranks with no key file prove their account's own key, and another account's rank is refused" {
+    if (skip) return error.SkipZigTest;
+    var ours: Home = .{};
+    var theirs: Home = .{};
+    const mine: Secret = .{ .key = try host_key.under(try ours.make("ours"), auth.least_bytes), .keyed = false };
+    defer ours.leave();
+    const again: Secret = .{ .key = try host_key.under(ours.path(), auth.least_bytes), .keyed = false };
+    const m = try meet(mine, again, &.{.liveness}, .liveness, 1, 2);
+    _ = try m.accepted;
+    try std.testing.expectEqual(@as(?anyerror, null), m.connector.err);
+    // a rank of another account, and one that proves the key every build knows, cannot join and cannot lead
+    const other: Secret = .{ .key = try host_key.under(try theirs.make("theirs"), auth.least_bytes), .keyed = false };
+    defer theirs.leave();
+    for ([_]Secret{ other, Secret.none }) |stranger| {
+        const joins = try meet(mine, stranger, &.{.liveness}, .liveness, 1, 2);
+        try std.testing.expectEqual(@as(?anyerror, error.RankAuthWrongKey), joins.connector.err);
+        try std.testing.expectError(error.RankAuthClosed, joins.accepted);
+        const leads = try meet(stranger, mine, &.{.liveness}, .liveness, 1, 2);
+        try std.testing.expectEqual(@as(?anyerror, error.RankAuthWrongKey), leads.connector.err);
+    }
+}
+
+test "rank auth: the account's key is made once by ranks that start together, and one others can read is refused" {
+    if (skip) return error.SkipZigTest;
+    var h: Home = .{};
+    const dir = try h.make("race");
+    defer h.leave();
+    const Racer = struct {
+        fn run(at: [:0]const u8, out: *?key.Key) void {
+            out.* = host_key.under(at, auth.least_bytes) catch null;
+        }
+    };
+    var got: [8]?key.Key = @splat(null);
+    var threads: [8]std.Thread = undefined;
+    for (&threads, &got) |*t, *g| t.* = try std.Thread.spawn(.{}, Racer.run, .{ dir, g });
+    for (threads) |t| t.join();
+    for (got) |g| try std.testing.expect(g != null and std.mem.eql(u8, &g.?, &got[0].?));
+    try std.testing.expect(!std.mem.eql(u8, &got[0].?, &Secret.none.key));
+    // reading it back proved it owner-only; opened to the group it is refused, not trusted and not replaced
+    var buf: [160]u8 = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), c.chmod(h.keyPath(&buf), 0o640));
+    try std.testing.expectError(error.RankAuthNoHostKey, host_key.under(dir, auth.least_bytes));
+    try std.testing.expectEqual(@as(c_int, 0), c.chmod(h.keyPath(&buf), 0o600));
+    try std.testing.expectEqual(got[0].?, try host_key.under(dir, auth.least_bytes));
+    // with nowhere to keep one the rank is refused, and told how to name a key file
+    try std.testing.expectError(error.RankAuthNoHostKey, host_key.under("/nonexistent/tf-rank-home", auth.least_bytes));
+    try std.testing.expect(std.mem.indexOf(u8, auth.explain(error.RankAuthNoHostKey).?, "--rank-secret") != null);
 }
 
 test "rank auth: a rank with another key is refused, and so is a key at one end only" {
@@ -273,17 +356,24 @@ test "rank auth: a proof binds the key, the end, the link, the rank, the world a
     try std.testing.expect(!key.same(&p, &auth.proof(&k, .connector, .flashnext, 1, 2, &a, &a)));
 }
 
-test "rank auth: the key comes from the file the setting names, and no setting means no key" {
+test "rank auth: the key comes from the file the setting names, and no setting means the account's own key" {
     if (skip) return error.SkipZigTest;
-    const Env = struct {
-        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-    };
+    var h: Home = .{};
+    var kept: [std.fs.max_path_bytes]u8 = undefined;
+    const before = if (c.getenv("HOME")) |v| try std.fmt.bufPrintSentinel(&kept, "{s}", .{std.mem.span(v)}, 0) else null;
+    _ = Env.setenv("HOME", try h.make("env"), 1);
+    defer {
+        if (before) |v| _ = Env.setenv("HOME", v, 1) else _ = Env.unsetenv("HOME");
+        h.leave();
+    }
     _ = Env.unsetenv(auth.env_name);
-    try std.testing.expect(!(try Secret.fromEnv()).keyed);
+    const own = try Secret.fromEnv();
+    try std.testing.expect(!own.keyed and !std.mem.eql(u8, &own.key, &Secret.none.key));
+    try std.testing.expectEqual(own.key, try host_key.under(h.path(), auth.least_bytes));
     for ([_][*:0]const u8{ "", " \t" }) |blank| {
         _ = Env.setenv(auth.env_name, blank, 1);
-        try std.testing.expect(!(try Secret.fromEnv()).keyed);
+        const got = try Secret.fromEnv();
+        try std.testing.expect(!got.keyed and std.mem.eql(u8, &got.key, &own.key));
     }
     // a control character: refused before any file is opened
     _ = Env.setenv(auth.env_name, "/nonexistent/rank\nsecret", 1);
@@ -306,6 +396,23 @@ test "rank auth: a silent connection is dropped after the hello's budget, and an
     const took = nowMs() - t0;
     try std.testing.expect(took + 50 >= auth.first_ms and took < auth.first_ms + 1000);
     // the serial acceptor's next connection, an honest rank, meets as before
+    const m = try meet(k, k, &.{.flashnext}, .flashnext, 1, 2);
+    try std.testing.expectEqual(@as(u32, 1), (try m.accepted).rank);
+    try std.testing.expectEqual(@as(?anyerror, null), m.connector.err);
+}
+
+test "rank auth: a connection that stalls after the hello is dropped in first_ms, not the whole budget" {
+    if (skip) return error.SkipZigTest;
+    const k = try Secret.fromBytes("a shared rank secret for the tests");
+    const stalled = try pair();
+    defer close(stalled);
+    const mine: auth.key.Nonce = @splat(0x42);
+    const h = auth.hello(@backingInt(auth.Purpose.flashnext), 1, 2, true, &mine);
+    try std.testing.expectEqual(@as(isize, h.len), c.send(stalled[0], &h, h.len, 0));
+    const t0 = nowMs();
+    try std.testing.expectError(error.RankAuthTimeout, auth.accept(stalled[1], &k, &.{.flashnext}, auth.budget_ms));
+    const took = nowMs() - t0;
+    try std.testing.expect(took + 50 >= auth.first_ms and took < auth.first_ms + 1000);
     const m = try meet(k, k, &.{.flashnext}, .flashnext, 1, 2);
     try std.testing.expectEqual(@as(u32, 1), (try m.accepted).rank);
     try std.testing.expectEqual(@as(?anyerror, null), m.connector.err);

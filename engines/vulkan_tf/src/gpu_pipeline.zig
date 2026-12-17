@@ -39,11 +39,18 @@ pub fn computeStageSubgroupConfig(
     };
 }
 
+const cache_io = @import("pack_cache_io.zig");
+
 pub const Methods = struct {
     pub fn loadPipelineCacheFile(self: *Context, path: []const u8) void {
         if (self.pipeline_cache_path) |old| self.a.free(old);
         self.pipeline_cache_path = self.a.dupe(u8, path) catch null;
         self.capture_isa = false;
+
+        if (std.mem.lastIndexOfAny(u8, path, "/\\")) |sep| {
+            if (sep > 0 and !os.isOwnedDir(self.a, path[0..sep])) return;
+        }
+        if (!os.isOwnedFile(self.a, path)) return;
 
         const data = os.readFileAlloc(self.a, path) catch return;
         defer self.a.free(data);
@@ -74,9 +81,23 @@ pub const Methods = struct {
             return;
         }
         if (std.mem.lastIndexOfAny(u8, path, "/\\")) |sep| {
-            if (sep > 0) os.ensureDir(self.a, path[0..sep]);
+            if (sep > 0) {
+                os.makeDirs(self.a, path[0..sep]) catch return;
+                if (!os.isOwnedDir(self.a, path[0..sep])) return;
+            }
         }
-        os.writeFile(self.a, path, buf[0..size]) catch {};
+        const tmp_path = std.fmt.allocPrint(self.a, "{s}.tmp.{d}", .{ path, cache_io.currentPid() }) catch return;
+        defer self.a.free(tmp_path);
+        var sf = cache_io.StreamFile.create(self.a, tmp_path) catch return;
+        var renamed = false;
+        defer if (!renamed) {
+            sf.close();
+            cache_io.removeFile(self.a, tmp_path);
+        };
+        sf.writeAll(buf[0..size]) catch return;
+        sf.close();
+        cache_io.atomicRename(self.a, tmp_path, path) catch return;
+        renamed = true;
     }
 
     pub fn createPipeline(self: *Context, spv_words: []const u32, name: []const u8, require_wave32: bool) Error!Pipeline {

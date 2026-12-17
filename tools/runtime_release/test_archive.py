@@ -131,6 +131,23 @@ class Archives(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify_inventory(root)
 
+    def test_dsv41_companion_binary_is_preserved_executable_and_checked_as_macho(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = self.archive(root, lambda entries: entries.update(
+                {"bin/tensorfold-dsv41": b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01dsv41"}))
+            doc = package("1.2.4", source, root)
+            self.assertEqual(verify("1.2.4", root), doc)
+            dsv41 = next(record for record in doc["files"] if record["path"] == "bin/tensorfold-dsv41")
+            self.assertTrue(dsv41["executable"])
+            with tarfile.open(root / f"{doc['id']}.tar.gz", "r:gz") as tar:
+                self.assertEqual(tar.getmember("bin/tensorfold-dsv41").mode, 0o755)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bad = self.archive(root, lambda entries: entries.update({"bin/tensorfold-dsv41": b"script"}))
+            with self.assertRaises(ValueError):
+                package("1.2.4", bad, root)
+
 
 if __name__ == "__main__":
     unittest.main()

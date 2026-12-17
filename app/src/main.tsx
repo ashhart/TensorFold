@@ -27,9 +27,12 @@ async function boot() {
   }
   if (mode === 'demo') await prepareBrowserDemo()
   const { default: App } = await import('./App')
+  const { RenderErrorBoundary } = await import('./components/RenderErrorBoundary')
   root.render(
     <React.StrictMode>
-      <App />
+      <RenderErrorBoundary fullPage>
+        <App />
+      </RenderErrorBoundary>
     </React.StrictMode>,
   )
 }

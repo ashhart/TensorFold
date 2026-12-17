@@ -33,6 +33,56 @@ pub const VisionConfig = struct {
         return self.hidden_size / self.num_heads;
     }
 
+    /// Checks grid bounds, family divisibility, patch budget and u32/byte-size limits before GPU upload.
+    pub fn validatePatchShape(self: VisionConfig, patches_len: usize, grid_h: u32, grid_w: u32) error{InvalidPatchShape}!usize {
+        if (self.kind == .none or grid_h == 0 or grid_w == 0) return error.InvalidPatchShape;
+        if (self.patch_size == 0 or self.hidden_size == 0 or self.intermediate_size == 0 or self.out_hidden_size == 0) {
+            return error.InvalidPatchShape;
+        }
+        if (self.num_heads == 0 or self.headDim() == 0) return error.InvalidPatchShape;
+        const n_patches = std.math.mul(usize, @as(usize, grid_h), @as(usize, grid_w)) catch return error.InvalidPatchShape;
+        const p2 = std.math.mul(usize, self.patch_size, self.patch_size) catch return error.InvalidPatchShape;
+        const patch_k = std.math.mul(usize, 3, p2) catch return error.InvalidPatchShape;
+        const expected = std.math.mul(usize, n_patches, patch_k) catch return error.InvalidPatchShape;
+        if (patches_len != expected) return error.InvalidPatchShape;
+        if (std.math.cast(u32, n_patches) == null or std.math.cast(u32, patch_k) == null) return error.InvalidPatchShape;
+        if (std.math.cast(u32, self.intermediate_size) == null or std.math.cast(u32, self.out_hidden_size) == null) {
+            return error.InvalidPatchShape;
+        }
+        const total_x = std.math.mul(usize, n_patches, self.hidden_size) catch return error.InvalidPatchShape;
+        if (std.math.cast(u32, total_x) == null) return error.InvalidPatchShape;
+        _ = std.math.mul(usize, total_x, 12) catch return error.InvalidPatchShape;
+        const total_mlp = std.math.mul(usize, n_patches, self.intermediate_size) catch return error.InvalidPatchShape;
+        _ = std.math.mul(usize, total_mlp, 4) catch return error.InvalidPatchShape;
+        _ = std.math.mul(usize, expected, 4) catch return error.InvalidPatchShape;
+        switch (self.kind) {
+            .qwen35_vl => {
+                if (self.spatial_merge_size == 0) return error.InvalidPatchShape;
+                if (@as(usize, grid_h) % self.spatial_merge_size != 0 or @as(usize, grid_w) % self.spatial_merge_size != 0) {
+                    return error.InvalidPatchShape;
+                }
+                if (self.max_pixels > 0 and n_patches > self.max_pixels / p2) return error.InvalidPatchShape;
+                const merge_sq = std.math.mul(usize, self.spatial_merge_size, self.spatial_merge_size) catch return error.InvalidPatchShape;
+                const out_tokens = n_patches / merge_sq;
+                if (out_tokens == 0 or std.math.cast(u32, out_tokens) == null) return error.InvalidPatchShape;
+                const merged_dim = std.math.mul(usize, self.hidden_size, merge_sq) catch return error.InvalidPatchShape;
+                _ = std.math.mul(usize, out_tokens, merged_dim) catch return error.InvalidPatchShape;
+                _ = std.math.mul(usize, out_tokens, self.out_hidden_size) catch return error.InvalidPatchShape;
+            },
+            .gemma3_siglip => {
+                if (self.image_size == 0 or self.image_size % self.patch_size != 0) return error.InvalidPatchShape;
+                const side = self.image_size / self.patch_size;
+                if (@as(usize, grid_h) != side or @as(usize, grid_w) != side) return error.InvalidPatchShape;
+                if (self.mm_tokens_per_image == 0 or std.math.cast(u32, self.mm_tokens_per_image) == null) {
+                    return error.InvalidPatchShape;
+                }
+                _ = std.math.mul(usize, self.mm_tokens_per_image, self.out_hidden_size) catch return error.InvalidPatchShape;
+            },
+            .none => return error.InvalidPatchShape,
+        }
+        return n_patches;
+    }
+
     /// Refuses zero denominators, non-square grids, misaligned pooling, and u32/patch-size overflows.
     pub fn hasValidGeometry(self: VisionConfig) bool {
         if (self.kind == .none) return false;
@@ -362,4 +412,8 @@ test "Qwen vision config refuses a head_dim the 2D RoPE tables cannot fill" {
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = body });
         try std.testing.expectEqual(ok, (try VisionConfig.load(a, dir)) != null);
     }
+}
+
+test {
+    _ = @import("vision_config_shape_test.zig");
 }

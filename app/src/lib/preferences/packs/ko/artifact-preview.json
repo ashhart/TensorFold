@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "캔버스 미리보기",
+  "Copy HTML": "HTML 복사",
+  "Copy failed.": "복사에 실패했습니다.",
+  "HTML Preview": "HTML 미리보기",
+  "HTML copied to clipboard.": "HTML을 클립보드에 복사했습니다.",
+  "HTML saved.": "HTML을 저장했습니다.",
+  "Isolated sandbox (scripts only, no app or network access)": "격리된 샌드박스(스크립트만 허용, 앱 및 네트워크 접근 차단)",
+  "Live preview": "실시간 미리보기",
+  "Preview HTML/SVG artifact": "HTML/SVG 아티팩트 미리보기",
+  "Reload": "새로고침",
+  "SVG Preview": "SVG 미리보기",
+  "Sandboxed preview": "샌드박스 미리보기",
+  "Save HTML…": "HTML 저장…",
+  "Save failed.": "저장에 실패했습니다."
+}

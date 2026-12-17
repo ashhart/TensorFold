@@ -132,3 +132,33 @@ test "request read: a 256 KiB head arriving 16 bytes at a time frames within a l
     try std.testing.expect(nowNs() - t0 < 1000 * std.time.ns_per_ms);
     try std.testing.expectEqual(wire.len, framed.header_end);
 }
+
+test "request read: a trickling client past the overall receive deadline fails with RequestTimeout" {
+    const a = std.testing.allocator;
+    const FakeClock = struct {
+        ms: f64 = 0.0,
+        step: f64,
+        fn now(self: *@This()) f64 {
+            const cur = self.ms;
+            self.ms += self.step;
+            return cur;
+        }
+    };
+    const wire = "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8\r\n\r\n12345678";
+
+    var slow_buf: std.ArrayList(u8) = .empty;
+    defer slow_buf.deinit(a);
+    var slow_reader = ChunkReader.init(wire, 0, 1);
+    var slow_clock: FakeClock = .{ .step = 100.0 };
+    try std.testing.expectError(
+        error.RequestTimeout,
+        frame.readRequestWithDeadline(a, &slow_reader, &slow_buf, frame.max_request_bytes, 250.0, &slow_clock, FakeClock.now),
+    );
+
+    var fast_buf: std.ArrayList(u8) = .empty;
+    defer fast_buf.deinit(a);
+    var fast_reader = ChunkReader.init(wire, 0, 16);
+    var fast_clock: FakeClock = .{ .step = 10.0 };
+    const framed = (try frame.readRequestWithDeadline(a, &fast_reader, &fast_buf, frame.max_request_bytes, 5000.0, &fast_clock, FakeClock.now)) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("12345678", framed.body(fast_buf.items));
+}

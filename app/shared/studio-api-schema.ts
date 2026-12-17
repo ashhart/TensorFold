@@ -16,6 +16,7 @@ export const STUDIO_API_SCHEMA = {
   conversationSearch: 'method', conversationSearchSetActiveThread: 'method',
   documentLibraryList: 'method', documentLibrarySearch: 'method', documentLibraryReadEvidence: 'method', documentLibraryPurge: 'method',
   readableExportPreview: 'method', readableExportSave: 'method',
+  createArtifactPreview: 'method', releaseArtifactPreview: 'method',
   workspaceBackupList: 'method', workspaceBackupPreviewExport: 'method', workspaceBackupExport: 'method', workspaceBackupPreviewRestore: 'method', workspaceBackupApplyRestore: 'method', workspaceBackupCancel: 'method',
   verifyTelegram: 'method', configureTelegramRemote: 'method', listTelegramRemoteTargets: 'method',
   getComposerDraft: 'method',

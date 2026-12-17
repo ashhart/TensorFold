@@ -299,3 +299,30 @@ pub fn recommendMemoryTier(usable_gib: u64, backend: BackendKind) []const u8 {
     if (usable_gib >= 8) return "Small model tier (Qwen3.5-2B 4-bit)";
     return "Minimal memory (< 8 GiB usable)";
 }
+
+pub const MemoryEnvOverrides = struct {
+    cap_bytes: ?u64 = null,
+    reserve_bytes: ?u64 = null,
+};
+
+/// Extracts validated memory cap and reserve overrides for `backend` from the audited env pairs.
+pub fn memoryOverridesFromPairs(
+    pairs: []const [2][]const u8,
+    os: OsKind,
+    backend: BackendKind,
+    unified: bool,
+    pool_total: ?u64,
+) MemoryEnvOverrides {
+    var out: MemoryEnvOverrides = .{};
+    for (pairs) |pair| {
+        for (env_rules) |rule| {
+            if (!std.mem.eql(u8, pair[0], rule.name) or !ruleMatchesScope(rule.scope, os, backend)) continue;
+            if (rule.kind == .positive_gib_bytes and out.cap_bytes == null) {
+                out.cap_bytes = parsePositiveGibBytes(pair[1], rule.trim);
+            } else if (rule.kind == .reserve_gib_bytes and out.reserve_bytes == null) {
+                out.reserve_bytes = parseReserveGibBytes(pair[1], unified, pool_total);
+            }
+        }
+    }
+    return out;
+}

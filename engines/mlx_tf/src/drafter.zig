@@ -1,10 +1,4 @@
 //! Clean-room DFlash2 block-diffusion speculative drafter + hybrid Copy-Grafted Tree Decoder.
-//!
-//! - Quantizes z-lab/Qwen3.8-27B-DFlash2 BF16 weights to 4-bit qk tiles in parallel at load time (~560 MiB).
-//! - Shares target embed_tokens and trimmed lm_head spans ([0..98304) + [248032..248320) = 98,592 tokens).
-//! - Fuses dynamic 2-tap convs + residual adds + RMSNorm + group sums into ~70 dispatches/frame.
-//! - Combines DFlash2 bilinear tree selection (tau=1.2, edge=0.7) with SuffixIndex copy fast-path
-//!   and trunk grafting for 3x-20x lossless speedups over Apple mlx_lm on Qwen3.8-27B.
 pub const std = @import("std");
 pub const shaders = @import("shaders");
 pub const mtl = @import("metal4.zig");
@@ -40,7 +34,7 @@ pub const conv_group: u32 = 16;
 pub const selector_rank: u32 = 256;
 pub const topk_k: u32 = 16;
 pub const trained_block: u32 = 8;
-pub const block_size: u32 = 16;
+pub const block_size: u32 = @import("drafter_bounds.zig").block_rows;
 pub const tap_width: u32 = hidden * 5; // 25600
 pub const dyn_width: u32 = 4 * (hidden / conv_group); // 1280
 pub const q_width: u32 = num_heads * head_dim; // 4096
@@ -219,8 +213,7 @@ pub const Drafter = struct {
     pub const buildTree = @import("drafter_propose.zig").Methods.buildTree;
 };
 
-/// Hybrid lossless speculative decoder combining DFlash2 trees + Adaptive Copy Lookahead fast-path.
-/// Guarantees 100% bit-exact greedy parity with plain c=1 decoding on Qwen3.8-27B.
+/// Hybrid DFlash2 tree and copy decoder with bit-exact greedy parity to plain Qwen3.8-27B decoding.
 pub const HybridDFlashDecoder = struct {
     drafter: *Drafter,
     suffix: spec_mod.SuffixIndex,

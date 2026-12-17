@@ -7,6 +7,7 @@ pub const tokenizer = struct {
     pub const eos = @import("checkpoint_eos");
 };
 pub const benchmark_group = @import("core/benchmark_group.zig");
+pub const ue8m0_codec = @import("core/ue8m0_codec/root.zig");
 pub const chunked_write = @import("core/chunked_write.zig");
 pub const safetensors = @import("core/safetensors.zig");
 pub const joint_schema = @import("core/joint_schema/joint_schema.zig");

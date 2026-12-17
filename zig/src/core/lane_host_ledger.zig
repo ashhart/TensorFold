@@ -86,6 +86,7 @@ pub fn grow(h: *LaneHost, job: *Job, prompt_len: usize) bool {
 
 /// `job`'s bytes go back (nothing without a ledger or a lease); the caller holds the lock.
 pub fn release(h: *LaneHost, job: *Job) void {
+    @import("lane_host_prefix.zig").retireJob(h, job);
     if (h.kv) |*l| l.finish(&job.lease);
 }
 

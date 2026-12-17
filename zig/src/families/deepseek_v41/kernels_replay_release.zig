@@ -68,6 +68,167 @@ pub fn call(o: kr.Ops, ex: kr.ex.Ops, tfq6_moe: ?*const dk.Kernels.Tfq6Moe, func
         });
         return true;
     }
+    if (is(func, "fp8_grp")) {
+        if (args.len < 8) return error.WrongArgument;
+        const a = switch (args[0]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const sa = switch (args[1]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const g_cnt: usize = @intCast(switch (args[2]) {
+            .int => |v| v,
+            else => return error.WrongArgument,
+        });
+        const share_a: bool = (switch (args[3]) {
+            .int => |v| v,
+            else => return error.WrongArgument,
+        }) != 0;
+        if (g_cnt < 1 or g_cnt > 8 or args.len != 4 + g_cnt * 4) return error.WrongArgument;
+        const w0 = switch (args[4]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const y0 = switch (args[6]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const k_one: i64 = try cols(w0);
+        const n_one: i64 = try rows(w0);
+        var pg: kr.ProjGrp = .{
+            .a = a.ptr,
+            .a_ld = a.stride[0],
+            .sa = sa.ptr,
+            .sa_ld = sa.stride[0],
+            .y_ld = y0.stride[0],
+            .m = try rows(a),
+            .n = @intCast(n_one),
+            .k = @intCast(k_one),
+            .g = @intCast(g_cnt),
+            .f32 = try f32Of(y0),
+        };
+        for (0..g_cnt) |gi| {
+            const wi = switch (args[4 + gi * 4 + 0]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const wsi = switch (args[4 + gi * 4 + 1]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const yi = switch (args[4 + gi * 4 + 2]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const coli = switch (args[4 + gi * 4 + 3]) {
+                .int => |v| v,
+                else => return error.WrongArgument,
+            };
+            pg.a_off[gi] = if (share_a) 0 else @as(i64, @intCast(gi)) * k_one;
+            pg.sa_off[gi] = if (share_a) 0 else @as(i64, @intCast(gi)) * @divExact(k_one, 32);
+            pg.w[gi] = wi.ptr;
+            pg.ws[gi] = wsi.ptr;
+            pg.y[gi] = yi.ptr;
+            pg.y_col[gi] = coli;
+        }
+        try o.fp8Grp(pg);
+        return true;
+    }
+    if (is(func, "mxfp4")) {
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "a", "sa", "w", "ws", "y", "col", "part" } };
+        const a = try c.tensor(0);
+        const sa = try c.tensor(1);
+        const w = try c.tensor(2);
+        const y = try c.tensor(4);
+        if (a.dtype != .u8 or w.dtype != .u8) return error.WrongArgument;
+        try o.mxfp4(.{
+            .a = a.ptr,
+            .a_ld = a.stride[0],
+            .sa = sa.ptr,
+            .sa_ld = sa.stride[0],
+            .w = w.ptr,
+            .ws = try c.ptr(3),
+            .y = y.ptr,
+            .y_ld = y.stride[0],
+            .y_col = try c.int(5),
+            .part = try c.ptrOrNull(6),
+            .m = try rows(a),
+            .n = try rows(w),
+            .k = (try cols(w)) * 2,
+            .f32 = try f32Of(y),
+        });
+        return true;
+    }
+    if (is(func, "mxfp4_grp")) {
+        if (args.len < 8) return error.WrongArgument;
+        const a = switch (args[0]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const sa = switch (args[1]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const g_cnt: usize = @intCast(switch (args[2]) {
+            .int => |v| v,
+            else => return error.WrongArgument,
+        });
+        const share_a: bool = (switch (args[3]) {
+            .int => |v| v,
+            else => return error.WrongArgument,
+        }) != 0;
+        if (g_cnt < 1 or g_cnt > 8 or args.len != 4 + g_cnt * 4) return error.WrongArgument;
+        const w0 = switch (args[4]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const y0 = switch (args[6]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const k_one: i64 = (try cols(w0)) * 2;
+        const n_one: i64 = try rows(w0);
+        var pg: kr.ProjGrp = .{
+            .a = a.ptr,
+            .a_ld = a.stride[0],
+            .sa = sa.ptr,
+            .sa_ld = sa.stride[0],
+            .y_ld = y0.stride[0],
+            .m = try rows(a),
+            .n = @intCast(n_one),
+            .k = @intCast(k_one),
+            .g = @intCast(g_cnt),
+            .f32 = try f32Of(y0),
+        };
+        for (0..g_cnt) |gi| {
+            const wi = switch (args[4 + gi * 4 + 0]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const wsi = switch (args[4 + gi * 4 + 1]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const yi = switch (args[4 + gi * 4 + 2]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const coli = switch (args[4 + gi * 4 + 3]) {
+                .int => |v| v,
+                else => return error.WrongArgument,
+            };
+            pg.a_off[gi] = if (share_a) 0 else @as(i64, @intCast(gi)) * k_one;
+            pg.sa_off[gi] = if (share_a) 0 else @as(i64, @intCast(gi)) * @divExact(k_one, 32);
+            pg.w[gi] = wi.ptr;
+            pg.ws[gi] = wsi.ptr;
+            pg.y[gi] = yi.ptr;
+            pg.y_col[gi] = coli;
+        }
+        try o.mxfp4Grp(pg);
+        return true;
+    }
     if (is(func, "bf16")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "w", "y", "col", "part" } };
         const x = try c.tensor(0);

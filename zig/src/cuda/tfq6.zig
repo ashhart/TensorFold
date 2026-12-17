@@ -203,6 +203,7 @@ pub const Kernels = struct {
     moe_gu_a8_32: Function,
     moe_gu_a8_32_pre: Function,
     moe_down_a8_32: Function,
+    moe_down_a8_64: Function,
     x_i8: ?DeviceBuffer = null,
     x_i8_elems: usize = 0,
     x_sc: ?DeviceBuffer = null,
@@ -261,6 +262,7 @@ pub const Kernels = struct {
             .moe_gu_a8_32 = try mod.function("tf_tfq6_moe_gu_a8_32"),
             .moe_gu_a8_32_pre = try mod.function("tf_tfq6_moe_gu_a8_32_pre"),
             .moe_down_a8_32 = try mod.function("tf_tfq6_moe_down_a8_32"),
+            .moe_down_a8_64 = try mod.function("tf_tfq6_moe_down_a8_64"),
         };
     }
 

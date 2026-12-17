@@ -287,6 +287,7 @@ pub const VisionEncoder = struct {
             const orig = try img.probeImageSize(raw_bytes);
             const factor: u32 = @intCast(c.patch_size * c.spatial_merge_size);
             const hw = img.smartResizeQwen(orig[1], orig[0], factor, c.min_pixels, c.max_pixels);
+            if (hw[0] == 0 or hw[1] == 0) return error.InvalidImage;
             const rgb = try img.decodeAndResize(a, raw_bytes, hw[1], hw[0]);
             defer rgb.deinit(a);
             const patches = try img.packQwenPatchesF32(a, rgb, @intCast(c.patch_size), @intCast(c.spatial_merge_size));
@@ -304,6 +305,7 @@ pub const VisionEncoder = struct {
     }
 
     pub fn encodePatchesBf16(self: *VisionEncoder, a: std.mem.Allocator, patches_bf16: []const u16, grid_h: u32, grid_w: u32) !EncodedImage {
+        _ = try self.c.validatePatchShape(patches_bf16.len, grid_h, grid_w);
         const patches_f32 = try a.alloc(f32, patches_bf16.len);
         defer a.free(patches_f32);
         for (patches_bf16, 0..) |v, i| patches_f32[i] = bf16ToF32(v);
@@ -313,7 +315,7 @@ pub const VisionEncoder = struct {
     // Run the Vulkan ViT pipeline on pre-packed F32 patches [grid_h * grid_w, 3 * P * P].
     pub fn encodePatches(self: *VisionEncoder, a: std.mem.Allocator, patches_f32: []const f32, grid_h: u32, grid_w: u32) !EncodedImage {
         const c = self.c;
-        const n_patches: usize = @as(usize, grid_h) * grid_w;
+        const n_patches = try c.validatePatchShape(patches_f32.len, grid_h, grid_w);
         const vh = c.hidden_size;
         const vi = c.intermediate_size;
         const hd = c.headDim();

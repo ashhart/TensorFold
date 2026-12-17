@@ -12,12 +12,56 @@ pub const Policy = struct {
     cooldown_rounds: u64 = 2,
 };
 
+/// Immutable checkpoint provenance captured at evict time from committed KV extent and swap digest.
+pub const CheckpointProvenance = struct {
+    checkpoint_id: u64,
+    committed_kv_len: u32,
+    weight_revision_hash: [32]u8,
+    kv_layout_tag: u64,
+    tenant_salt_hash: u64 = 0,
+    reasoning_boundary_tag: u64,
+    recurrent_only: bool,
+    swap_digest: [32]u8,
+    stamped: bool,
+};
+
+/// Result of checking saved checkpoint provenance against an incoming readmission or edited prompt.
+pub const ResumeDecision = struct {
+    reuse_tokens: u32,
+    recompute_tokens: u32,
+    checkpoint_slot: ?u64,
+    invalidated_tail: bool,
+    can_restore_swap: bool,
+};
+
+/// Zero-import validator hook letting core/agent_loop/partial_resume gate real swap restores.
+pub const ResumeValidator = struct {
+    ctx: *anyopaque,
+    validate: *const fn (
+        ctx: *anyopaque,
+        gpa: Allocator,
+        provenance: CheckpointProvenance,
+        prev_tokens: []const u32,
+        new_tokens: []const u32,
+        requested: @import("stream.zig").CheckpointMeta,
+        utf8_boundaries: []const u32,
+    ) anyerror!ResumeDecision,
+};
+
+/// Outcome of attempting partial-resume restoration for a paused stream against edited prompt tokens.
+pub const EditedResumeOutcome = union(enum) {
+    not_paused,
+    restored: ResumeDecision,
+    rebuilt: ResumeDecision,
+};
+
 /// One paused stream whose committed KV and recurrent state live behind a verified swap handle.
 pub const Entry = struct {
     stream: *Stream,
     swap: be.SwapHandle,
     pages_needed: u32,
     evicted_at_round: u64,
+    provenance: CheckpointProvenance,
 };
 
 /// Engine-owned preemption queue and counters.
@@ -28,8 +72,12 @@ pub const State = struct {
     readmissions: u64 = 0,
     drops: u64 = 0,
     restore_errors: u64 = 0,
+    provenance_rejections: u64 = 0,
     committed_rounds: u64 = 0,
     step_committed: usize = 0,
+    next_checkpoint_id: u64 = 0,
+    active_meta: @import("stream.zig").CheckpointMeta = .{},
+    resume_validator: ?ResumeValidator = null,
 
     pub fn deinit(st: *State, gpa: Allocator, b: be.Backend) void {
         const drop = b.vtable.drop_swap;
@@ -107,11 +155,25 @@ pub fn evict(e: *Engine, s: *Stream) !bool {
     const swap = try e.backend.vtable.evict_lane.?(e.backend.ptr, s);
     const needed = if (swap.pages > 0) swap.pages else held_pages;
     s.paused = true;
+    e.preempt.next_checkpoint_id +%= 1;
+    if (e.preempt.next_checkpoint_id == 0) e.preempt.next_checkpoint_id = 1;
+    const meta = if (s.checkpoint_meta.stamped) s.checkpoint_meta else e.preempt.active_meta;
     e.preempt.paused.appendAssumeCapacity(.{
         .stream = s,
         .swap = swap,
         .pages_needed = needed,
         .evicted_at_round = e.preempt.committed_rounds,
+        .provenance = .{
+            .checkpoint_id = e.preempt.next_checkpoint_id,
+            .committed_kv_len = @intCast(@min(s.cache_len, std.math.maxInt(u32))),
+            .weight_revision_hash = meta.weight_revision_hash,
+            .kv_layout_tag = meta.kv_layout_tag,
+            .tenant_salt_hash = s.checkpoint_meta.tenant_salt_hash,
+            .reasoning_boundary_tag = meta.reasoning_boundary_tag,
+            .recurrent_only = meta.recurrent_only,
+            .swap_digest = swap.digest,
+            .stamped = meta.stamped,
+        },
     });
     e.preempt.evictions += 1;
     return true;
@@ -258,6 +320,30 @@ pub fn readmit(e: *Engine) !void {
             }
         }
         const entry = e.preempt.paused.orderedRemove(pick);
+        if (e.preempt.resume_validator) |val| {
+            if (entry.provenance.stamped or e.preempt.active_meta.stamped) {
+                var req_meta = if (e.preempt.active_meta.stamped) e.preempt.active_meta else entry.stream.checkpoint_meta;
+                req_meta.tenant_salt_hash = entry.stream.checkpoint_meta.tenant_salt_hash;
+                const committed_n: usize = @min(entry.provenance.committed_kv_len, entry.stream.context.items.len);
+                const tok = entry.stream.context.items[0..committed_n];
+                const dec = val.validate(val.ctx, e.gpa, entry.provenance, tok, tok, req_meta, &.{}) catch {
+                    drop_swap(e.backend.ptr, entry.swap);
+                    e.preempt.drops += 1;
+                    e.preempt.restore_errors += 1;
+                    e.preempt.provenance_rejections += 1;
+                    failPaused(e, entry.stream, "preempted lane provenance validation failed", .@"error");
+                    continue;
+                };
+                if (!dec.can_restore_swap) {
+                    drop_swap(e.backend.ptr, entry.swap);
+                    e.preempt.drops += 1;
+                    e.preempt.restore_errors += 1;
+                    e.preempt.provenance_rejections += 1;
+                    failPaused(e, entry.stream, "preempted lane checkpoint provenance mismatch", .@"error");
+                    continue;
+                }
+            }
+        }
         restore_lane(e.backend.ptr, entry.stream, entry.swap) catch |err| {
             drop_swap(e.backend.ptr, entry.swap);
             e.preempt.drops += 1;
@@ -268,4 +354,102 @@ pub fn readmit(e: *Engine) !void {
         entry.stream.paused = false;
         e.preempt.readmissions += 1;
     }
+}
+
+/// Transactionally resumes a paused stream for edited tokens via exact swap restore or fresh prefill rebuild.
+pub fn resumeEdited(
+    e: *Engine,
+    s: *Stream,
+    new_tokens: []const u32,
+    requested: @import("stream.zig").CheckpointMeta,
+    utf8_boundaries: []const u32,
+) !EditedResumeOutcome {
+    const val = e.preempt.resume_validator orelse return error.NoResumeValidator;
+    const restore_lane = e.backend.vtable.restore_lane orelse return error.PreemptionUnsupported;
+    const drop_swap = e.backend.vtable.drop_swap orelse return error.PreemptionUnsupported;
+    const idx = for (e.preempt.paused.items, 0..) |entry, i| {
+        if (entry.stream == s) break i;
+    } else return .not_paused;
+    const entry = e.preempt.paused.items[idx];
+    const committed_n: usize = @min(entry.provenance.committed_kv_len, s.context.items.len);
+    const dec = try val.validate(val.ctx, e.gpa, entry.provenance, s.context.items[0..committed_n], new_tokens, requested, utf8_boundaries);
+    if (dec.can_restore_swap and dec.recompute_tokens == 0 and dec.reuse_tokens == new_tokens.len and new_tokens.len == committed_n) {
+        restore_lane(e.backend.ptr, s, entry.swap) catch |err| {
+            if (err == error.LaneMemory) return err;
+            _ = e.preempt.paused.orderedRemove(idx);
+            drop_swap(e.backend.ptr, entry.swap);
+            e.preempt.drops += 1;
+            e.preempt.restore_errors += 1;
+            failPaused(e, s, "edited resume swap restore failed", .@"error");
+            return err;
+        };
+        _ = e.preempt.paused.orderedRemove(idx);
+        s.paused = false;
+        e.preempt.readmissions += 1;
+        return .{ .restored = dec };
+    }
+    if (new_tokens.len == 0 or s.grammar != null or s.proposer != null or s.draft_hint != null or s.logprobs != null or s.images.len > 0 or s.audios.len > 0 or s.reuse.hook != null or s.promptOnly()) {
+        return error.CannotRebuildEditedStream;
+    }
+    if (e.preempt.active_meta.stamped and (!std.mem.eql(u8, &requested.weight_revision_hash, &e.preempt.active_meta.weight_revision_hash) or requested.kv_layout_tag != e.preempt.active_meta.kv_layout_tag)) {
+        return error.EngineMetadataMismatch;
+    }
+    try s.context.ensureTotalCapacity(e.gpa, new_tokens.len);
+    _ = e.preempt.paused.orderedRemove(idx);
+    drop_swap(e.backend.ptr, entry.swap);
+    e.preempt.drops += 1;
+    if (dec.invalidated_tail) e.preempt.provenance_rejections += 1;
+    for (e.live.items, 0..) |x, live_i| {
+        if (x == s) {
+            _ = e.live.orderedRemove(live_i);
+            break;
+        }
+    }
+    s.long_loop.deinit(e.gpa);
+    s.long_loop = .{};
+    s.answer_long_loop.deinit(e.gpa);
+    s.answer_long_loop = .{};
+    s.think_open = s.initial_think_open;
+    s.answer_from = null;
+    s.think_seen = false;
+    s.loop_period = null;
+    s.answer_loop_period = null;
+    s.rounds = 0;
+    s.drafted = 0;
+    s.accepted = 0;
+    s.branch_rows = 0;
+    s.branch_accepted = 0;
+    s.min_rows = 0;
+    s.shared_round = false;
+    s.settle_step = false;
+    s.root_copy_miss = false;
+    s.reuse = .{};
+    s.cached = 0;
+    s.rebuilt = null;
+    s.cache_why = null;
+    s.reuse_failed = false;
+    s.reuse_error = null;
+    s.fill_at.store(0, .release);
+    s.fed = 0;
+    s.force.clearRetainingCapacity();
+    s.rows.clearRetainingCapacity();
+    s.prompt_rows.clearRetainingCapacity();
+    s.prefill_widths.clearRetainingCapacity();
+    s.prefill_widths_failed = false;
+    s.dropRoundState(e.gpa);
+    s.context.clearRetainingCapacity();
+    s.context.appendSliceAssumeCapacity(new_tokens);
+    s.prompt_len = new_tokens.len;
+    s.cache_len = 0;
+    s.pending = null;
+    s.finished = false;
+    s.reason = .none;
+    s.problem = "";
+    s.checkpoint_meta = requested;
+    s.paused = false;
+    @import("open.zig").add(e, s) catch |err| {
+        failPaused(e, s, "edited prompt prefill rebuild failed", .@"error");
+        return err;
+    };
+    return .{ .rebuilt = dec };
 }

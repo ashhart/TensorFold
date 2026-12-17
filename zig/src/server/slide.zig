@@ -36,6 +36,11 @@ const scripts = [_]struct { []const u8, []const u8 }{
     .{ "layout.js", @embedFile("slide_layout.js") },
 };
 
+const three = "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.min.js";
+/// The page loads its own scripts and the one module its import map pins, and reaches this server only.
+const policy = "default-src 'none'; script-src 'self' 'unsafe-inline' " ++ three ++ "; style-src 'unsafe-inline'; " ++
+    "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 pub fn view(_: *Server, conn: *Conn, _: Allocator) void {
     send(conn, "text/html; charset=utf-8", page);
 }
@@ -49,6 +54,9 @@ pub fn script(_: *Server, conn: *Conn, a: Allocator, name: []const u8) void {
 fn send(conn: *Conn, kind: []const u8, body: []const u8) void {
     conn.startResponse(200, null) catch return;
     conn.addHeader("Content-Type", kind) catch return;
+    if (body.ptr == page.ptr) {
+        @import("page_headers.zig").add(conn, policy) catch return;
+    } else conn.addHeader("X-Content-Type-Options", "nosniff") catch return;
     var len: [24]u8 = undefined;
     conn.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{body.len}) catch return) catch return;
     conn.finish(body) catch {};
@@ -129,6 +137,11 @@ pub fn learn(srv: *Server, conn: *Conn, a: Allocator) void {
     const ids = a.alloc(u32, facts.len) catch return;
     for (facts, ids) |fact, *id| {
         id.* = srv.slide.add(fact, source, now(srv));
+        if (id.* == 0) {
+            out.event("failed", .{ .message = "no fact id is left in this graph: nothing was learned" });
+            out.done();
+            return;
+        }
         out.event("fact", .{ .id = id.*, .text = fact });
     }
     defer finishLearning(srv, a, &out);

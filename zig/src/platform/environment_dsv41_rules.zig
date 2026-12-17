@@ -29,6 +29,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_PREFILL_PIECES", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_GREEDY_GPU", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_DRAFT_TIMED", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_DSV41_DRAFT_AUTOSKIP", .scope = .dsv41, .kind = .word, .blank_default = false, .words = &.{ "0", "false", "off", "1", "true", "on", "auto", "2", "always", "plain" }, .word_values = &.{ 0, 0, 0, 1, 1, 1, 1, 2, 2, 2 }, .forms = "0, false, off, 1, true, on, auto, 2, always or plain (opt-in draft auto-skip; default off)" },
     .{ .name = "TF_DSV41_LANE_ALLOC", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_SYNC_EACH", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_ENGRAM_POLL", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
@@ -113,4 +114,6 @@ pub const rules = [_]Rule{
     .{ .name = "TF_EXL3_FAST_MOE128", .scope = .metal, .kind = .flag, .forms = "0 or 1 (explicitly forces 128-col coalesced MoE on or 16-col W=8 off; unset auto-dispatches by Apple Silicon GPU generation and Ultra die topology)" },
     .{ .name = "TF_EXL3_PREFILL_TENSOROPS", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1 runs the eligible dense and routed-MoE EXL3 prefill on Metal 4 tensor units over the stored trellis; default 0)" },
     .{ .name = "TF_DSV41_EXL3_REGLEAN", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1 loads the register-lean exact EXL3 slot kernels on Apple10+ GPUs; default 0)" },
+    .{ .name = "TF_DSV41_DENSE_MXFP4", .scope = .dsv41, .kind = .word, .blank_default = false, .words = &.{ "0", "false", "off", "shared", "attn", "1", "true", "on", "all", "ultra" }, .word_values = &.{ 0, 0, 0, 1, 2, 3, 3, 3, 3, 4 }, .forms = "0, false, off, shared, attn, 1, true, on, all or ultra (opt-in release dense MXFP4 and grouped decode; default off)" },
+    .{ .name = "TF_DSV41_HEAD_FP8", .scope = .dsv41, .kind = .word, .blank_default = false, .words = &.{ "0", "false", "off", "bf16", "1", "true", "on", "fp8", "mxfp4", "fp4", "4" }, .word_values = &.{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2 }, .forms = "0, false, off, bf16, 1, true, on, fp8, mxfp4, fp4 or 4 (opt-in release head quantization; default bf16)" },
 };

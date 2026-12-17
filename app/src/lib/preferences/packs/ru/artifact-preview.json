@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "Предпросмотр холста",
+  "Copy HTML": "Копировать HTML",
+  "Copy failed.": "Не удалось скопировать.",
+  "HTML Preview": "Предпросмотр HTML",
+  "HTML copied to clipboard.": "HTML скопирован в буфер обмена.",
+  "HTML saved.": "HTML сохранён.",
+  "Isolated sandbox (scripts only, no app or network access)": "Изолированная песочница (только скрипты, без доступа к приложению и сети)",
+  "Live preview": "Живой предпросмотр",
+  "Preview HTML/SVG artifact": "Предпросмотр артефакта HTML/SVG",
+  "Reload": "Перезагрузить",
+  "SVG Preview": "Предпросмотр SVG",
+  "Sandboxed preview": "Предпросмотр в песочнице",
+  "Save HTML…": "Сохранить HTML…",
+  "Save failed.": "Не удалось сохранить."
+}

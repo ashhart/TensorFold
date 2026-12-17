@@ -33,6 +33,11 @@ pub fn server(b: *std.Build, target: std.Build.ResolvedTarget, ids: *std.Build.M
     return if (target.result.os.tag == .macos) root.distMetalServer(b, target, ids, options, sdk) else cuda.distServer(b, target, ids, options, fatbins);
 }
 
+/// DeepSeek-V4.1 Metal server shipped beside tensorfold-native in macOS release archives; null on other OSes.
+pub fn dsv41Server(b: *std.Build, target: std.Build.ResolvedTarget, options: *std.Build.Step.Options, sdk: []const u8) ?*std.Build.Step.Compile {
+    return if (target.result.os.tag == .macos) @import("dsv41_metal.zig").distServer(b, target, options, sdk) else null;
+}
+
 pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.Options, version: ?[]const u8, xgrammar: ?[]const u8) void {
     const privacy = @import("cuda_release_paths.zig").checker(b);
     const package_tests = b.addSystemCommand(&.{"python3"});
@@ -93,6 +98,7 @@ pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.O
         const archives = pack.addOutputDirectoryArg("archives");
         pack.addPrefixedFileArg("--path-checker=", privacy.getEmittedBin());
         pack.addArg(b.fmt("--build-root={s}", .{@import("cuda_release_paths.zig").absoluteRoot(b)}));
+        if (dsv41Server(b, target, options, sdk)) |dsv41| pack.addPrefixedFileArg("--dsv41-binary=", dsv41.getEmittedBin());
         if (aot != null and p.query.os_tag == .linux and !host_only) pack.addDirectoryArg(b.graph.cwdRelativePath(aot.?));
         if (qwen4_tokenizer) |dir| pack.addPrefixedDirectoryArg("--qwen4-tokenizer=", b.graph.cwdRelativePath(dir));
         if (xgrammar) |dir| pack.addPrefixedDirectoryArg("--overlay=", grammar.overlay(b, target, dir) orelse {

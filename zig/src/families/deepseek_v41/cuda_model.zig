@@ -328,7 +328,7 @@ pub const Model = struct {
         // the rope tables cover the limit + a prefill segment (the assets' rope.bin)
         if (try contextEnv()) |c| {
             m.f.opts.limit = c;
-            m.f.opts.rope_rows = c + 2048;
+            m.f.opts.rope_rows = c + 4096;
         }
         try @import("serve_knobs_apply.zig").apply(&m.f, a, io, m.tcfg.rank);
         try @import("cuda_format.zig").checkKnobs(&m.cfg, m.f.opts, (try l2pf_mod.settings(m.f.opts)).mode != .off, try ex_stacks.enabled(), try forms_inplace.enabled());

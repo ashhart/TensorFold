@@ -7,6 +7,8 @@ import math
 import re
 from dataclasses import asdict, dataclass
 
+from .tier_residency import parse_tier_residency
+
 COUNTERS = ("completion_tokens_total", "decode_seconds_total", "prompt_tokens_total", "prefill_seconds_total",
             "drafted_total", "accepted_total", "prompt_tokens_cached_total")
 
@@ -44,6 +46,7 @@ class Health:
     totals: dict | None = None                 # tokens and requests since the engine started, for the usage history
     source: str = "health"                     # "health", or "metrics" when /health is bare behind an API key
     load: dict | None = None                   # TensorFold's GET /v1/load: model, parked, lanes and the queue
+    tier_residency: dict | None = None         # live VRAM/RAM/SSD expert residency and fit card when reported
     parked: bool = False                       # the idle unload has closed the engine; the next request reloads it
     raw: dict | None = None
     error: str | None = None
@@ -93,6 +96,7 @@ def parse_health(body: dict) -> Health:
                   memory=body.get("memory") or None, context_length=int(ctx) if ctx else None,
                   counters=counters, kv_fill=kv_fill(body), streams=streams_of(body),
                   kept_prompts=int(body["kept_prompts"]) if isinstance(body.get("kept_prompts"), int) else None,
+                  tier_residency=parse_tier_residency(body.get("tier_residency")),
                   raw=body)
 
 

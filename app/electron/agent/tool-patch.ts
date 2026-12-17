@@ -10,6 +10,7 @@ import { canonicalWorkspacePath } from './workspace-path-policy'
 export const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'dist-electron', '.next', 'build', '.cache', 'vendor', '.venv'])
 export const MAX_GLOB_RESULTS = 500
 export const DEFAULT_GLOB_RESULTS = 100
+export const MAX_GLOB_PATTERN_LENGTH = 512
 const MAX_PATCH_BYTES = 256_000
 const MAX_PATCH_FILES = 20
 const MAX_REPLACEMENTS = 40
@@ -32,21 +33,60 @@ export function replaceLiteral(haystack: string, needle: string, replacement: st
   return haystack.replace(needle, () => replacement)
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[|\\{}()[\]^$+?.]/g, '\\$&')
-}
-
 export function validateRelativePattern(pattern: string): string {
   const normalized = normalizeSlash(pattern.trim())
   if (!normalized) throw new Error('Glob pattern is required.')
+  if (normalized.length > MAX_GLOB_PATTERN_LENGTH) {
+    throw new Error(`Glob pattern exceeds maximum length of ${MAX_GLOB_PATTERN_LENGTH} characters.`)
+  }
   if (path.isAbsolute(normalized) || normalized.split('/').includes('..')) {
     throw new Error(`Glob pattern "${pattern}" escapes the workspace.`)
   }
   return normalized
 }
 
-function globToRegExp(pattern: string): RegExp {
-  let out = '^'
+type GlobToken =
+  | { kind: 'globstar_slash' }
+  | { kind: 'globstar' }
+  | { kind: 'star' }
+  | { kind: 'any' }
+  | { kind: 'class'; negated: boolean; ranges: Array<[number, number]> }
+  | { kind: 'lit'; ch: string }
+
+type CompiledGlob = { tokens: GlobToken[]; hasSlash: boolean }
+
+function parseCharClass(body: string): { negated: boolean; ranges: Array<[number, number]> } {
+  let idx = 0
+  let negated = false
+  if (body[0] === '^' || body[0] === '!') {
+    negated = true
+    idx = 1
+  }
+  const ranges: Array<[number, number]> = []
+  while (idx < body.length) {
+    const start = body.charCodeAt(idx)
+    if (idx + 2 < body.length && body[idx + 1] === '-') {
+      const end = body.charCodeAt(idx + 2)
+      ranges.push(start <= end ? [start, end] : [end, start])
+      idx += 3
+    } else {
+      ranges.push([start, start])
+      idx += 1
+    }
+  }
+  return { negated, ranges }
+}
+
+function classMatches(tok: Extract<GlobToken, { kind: 'class' }>, code: number): boolean {
+  let hit = false
+  for (const [lo, hi] of tok.ranges) {
+    if (code >= lo && code <= hi) { hit = true; break }
+  }
+  return tok.negated ? !hit : hit
+}
+
+function compileGlob(pattern: string): CompiledGlob {
+  const tokens: GlobToken[] = []
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]
     if (ch === '*') {
@@ -54,39 +94,85 @@ function globToRegExp(pattern: string): RegExp {
         i++
         if (pattern[i + 1] === '/') {
           i++
-          out += '(?:[^/]+/)*'
-        } else {
-          out += '.*'
+          if (tokens[tokens.length - 1]?.kind !== 'globstar_slash') tokens.push({ kind: 'globstar_slash' })
+        } else if (tokens[tokens.length - 1]?.kind !== 'globstar') {
+          tokens.push({ kind: 'globstar' })
         }
-      } else {
-        out += '[^/]*'
+      } else if (tokens[tokens.length - 1]?.kind !== 'star') {
+        tokens.push({ kind: 'star' })
       }
       continue
     }
     if (ch === '?') {
-      out += '[^/]'
+      tokens.push({ kind: 'any' })
       continue
     }
     if (ch === '[') {
       const end = pattern.indexOf(']', i + 1)
       if (end > i + 1) {
-        const body = pattern.slice(i + 1, end).replace(/\\/g, '\\\\')
-        out += `[${body}]`
+        const parsed = parseCharClass(pattern.slice(i + 1, end))
+        tokens.push({ kind: 'class', negated: parsed.negated, ranges: parsed.ranges })
         i = end
         continue
       }
     }
-    out += escapeRegExp(ch)
+    tokens.push({ kind: 'lit', ch })
   }
-  out += '$'
-  return new RegExp(out)
+  return { tokens, hasSlash: pattern.includes('/') }
 }
 
-function globMatches(pattern: string, fileRel: string): boolean {
+// Thompson-style NFA DP: O(tokens * path) worst case with zero backtracking.
+function matchGlobTokens(tokens: GlobToken[], target: string): boolean {
+  const n = target.length
+  let dp = new Uint8Array(n + 1)
+  dp[0] = 1
+  for (const tok of tokens) {
+    const next = new Uint8Array(n + 1)
+    if (tok.kind === 'lit') {
+      for (let j = 0; j < n; j++) if (dp[j] && target[j] === tok.ch) next[j + 1] = 1
+    } else if (tok.kind === 'any') {
+      for (let j = 0; j < n; j++) if (dp[j] && target[j] !== '/') next[j + 1] = 1
+    } else if (tok.kind === 'class') {
+      for (let j = 0; j < n; j++) if (dp[j] && classMatches(tok, target.charCodeAt(j))) next[j + 1] = 1
+    } else if (tok.kind === 'star') {
+      let active = false
+      for (let j = 0; j <= n; j++) {
+        if (dp[j]) active = true
+        if (active) next[j] = 1
+        if (j < n && target[j] === '/') active = false
+      }
+    } else if (tok.kind === 'globstar') {
+      let active = false
+      for (let j = 0; j <= n; j++) {
+        if (dp[j]) active = true
+        if (active) next[j] = 1
+      }
+    } else {
+      let hasSegment = false
+      for (let j = 0; j <= n; j++) {
+        if (dp[j]) next[j] = 1
+        if (j === n) break
+        if (target[j] === '/') {
+          if (hasSegment) next[j + 1] = 1
+          hasSegment = false
+        } else if (next[j]) {
+          hasSegment = true
+        }
+      }
+    }
+    dp = next
+  }
+  return dp[n] === 1
+}
+
+function compiledGlobMatches(compiled: CompiledGlob, fileRel: string): boolean {
   const normalized = normalizeSlash(fileRel)
-  const re = globToRegExp(pattern)
-  if (re.test(normalized)) return true
-  return !pattern.includes('/') && re.test(path.posix.basename(normalized))
+  if (matchGlobTokens(compiled.tokens, normalized)) return true
+  return !compiled.hasSlash && matchGlobTokens(compiled.tokens, path.posix.basename(normalized))
+}
+
+export function globMatches(pattern: string, fileRel: string): boolean {
+  return compiledGlobMatches(compileGlob(pattern), fileRel)
 }
 
 function wantsHidden(pattern: string): boolean {
@@ -96,6 +182,7 @@ function wantsHidden(pattern: string): boolean {
 export async function collectFiles(cwd: string, base: string, pattern: string, max: number): Promise<string[]> {
   const hits: string[] = []
   const includeHidden = wantsHidden(pattern)
+  const compiled = compileGlob(pattern)
   const walk = async (dir: string, depth: number) => {
     if (depth > 24 || hits.length >= max) return
     let entries: any[] = []
@@ -111,7 +198,7 @@ export async function collectFiles(cwd: string, base: string, pattern: string, m
       }
       const relativeToBase = normalizeSlash(path.relative(base, full))
       const relativeToRoot = normalizeSlash(rel(cwd, full))
-      if (globMatches(pattern, relativeToBase) || globMatches(pattern, relativeToRoot)) hits.push(relativeToRoot)
+      if (compiledGlobMatches(compiled, relativeToBase) || compiledGlobMatches(compiled, relativeToRoot)) hits.push(relativeToRoot)
     }
   }
   await walk(base, 0)

@@ -9,6 +9,7 @@ const getJsonF32 = @import("server_request.zig").getJsonF32;
 const getJsonU32 = @import("server_request.zig").getJsonU32;
 const getJsonUsize = @import("server_request.zig").getJsonUsize;
 const net = @import("server_net.zig").net;
+const origin = @import("server_origin.zig");
 const os = @import("os.zig");
 const runInkling2Generate = @import("server_inkling.zig").runInkling2Generate;
 const sendError = @import("server_http.zig").sendError;
@@ -204,7 +205,8 @@ pub const Methods = struct {
         const runner = try self.ensureWaveRunner(n_streams);
         if (stream) {
             self.stream_started = true;
-            _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            var stream_head: [origin.head_max]u8 = undefined;
+            _ = net.sendAll(sock, origin.eventStreamHead(&stream_head));
         }
 
         var wstats: batch_mod.WaveStats = .{};
