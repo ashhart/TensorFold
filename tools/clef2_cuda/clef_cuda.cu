@@ -50,7 +50,7 @@ struct Model {
     size_t bound_bytes=0;
     bool busy=false;
     // Fast tier (clef_configure): bit 0 MXFP8 experts (own copies), 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
-    uint32_t fast=0;  // bit 5: a rank split stays byte-identical to one rank (the exact split), not the token split
+    uint32_t fast=0;  // bit 5 (with 0): a rank split runs the opt-in token split, not the exact gather-based split
     // The rank share the fast experts are prepared for (clef_share): rank `share` of `shares` keeps only its experts.
     int share=0, shares=1;
     std::vector<mx8::Experts> mx8=std::vector<mx8::Experts>(40);
@@ -81,8 +81,8 @@ struct Model {
         if(!ids || n<=0 || n>8192)throw Refused("Invalid Clef-2 record");
         c.reserve((64ull<<20)+size_t(n)*(192ull<<10));
         busy=true;
-        // Token split (fast experts, no TF_CLEF_FAST_EXACT_SPLIT): from layer 1, per-token work on own rows only.
-        const Tokens shards=c.split.on() && (fast&1) && !(fast&32) && !trace ? Tokens::of(n,c.split.rank,c.split.world) : Tokens{};
+        // Token split (opt-in TF_CLEF_FAST_TOKEN_SPLIT, fast experts): from layer 1, per-token work on own rows only.
+        const Tokens shards=c.split.on() && (fast&1) && (fast&32) && !trace ? Tokens::of(n,c.split.rank,c.split.world) : Tokens{};
         // Mixes, output projections, shared expert, injects; layer 0 and PLE run as the exact split, so h is whole.
         const int padded=shards.on?shards.padded:n;  // records too short for four rows a rank stay exact
         auto* result=c.alloc<B>(padded*2048);
@@ -295,7 +295,7 @@ extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}
 extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
     return protect([&]{
         if(!m || !m->table.empty() || (fast&~63u) || ((fast&16) && !(fast&1)))throw std::runtime_error("Invalid Clef-2 configuration");
-        m->fast=fast;  // bit 5: a rank split stays byte-identical to one rank
+        m->fast=fast;  // bit 5: a rank split runs the opt-in token split (approximate), not the exact split
         if(fast&1){
             CUDA_TRY(cudaMalloc(&m->error,sizeof(int)));
             CUDA_TRY(cudaMemset(m->error,0,sizeof(int)));
