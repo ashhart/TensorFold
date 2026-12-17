@@ -1,4 +1,4 @@
-//! The grouped TFQ3 experts under the contract on CUDA: the per-pair kernels' bytes, each with a dropped-item control.
+//! Grouped TFQ3 experts under the CUDA contract: per-pair kernel bytes, each with a dropped-item control.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
