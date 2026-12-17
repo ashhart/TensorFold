@@ -34,8 +34,9 @@ pub fn serve(f: *front.Front, conn: *Conn, a: Allocator, route: front.ModelRoute
     };
     const resolved = f.pool.resolveModel(field.string, capability) orelse return replies.send(conn, a, shape, replies.unknownModel(a, field.string));
     const i = resolved.slot;
-    // the child's own key has every scope: a restricted key's Responses request must be stateless, as on a server
+    // the child's own key has every scope: enforce body-level scope checks before leasing or relaying to a child
     if (route.responses) if (@import("../auth_scope.zig").responseDenial(conn.key_scopes, false, value)) |why| return @import("../auth_scope_reply.zig").deny(conn, false, why);
+    if (route.completions) if (@import("../auth_scope.zig").witnessDenial(conn.key_scopes, value)) |why| return @import("../auth_scope_reply.zig").deny(conn, false, why);
     if (f.draining.load(.acquire)) return replies.send(conn, a, shape, refusal(a, f, i, .stopping));
     const lease = switch (f.pool.acquire(a, i)) {
         .lease => |l| l,
