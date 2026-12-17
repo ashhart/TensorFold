@@ -5,6 +5,7 @@ pub const graph_tp = @import("graph_tp/root.zig");
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
 pub const ue8m0_codec = @import("ue8m0_codec/root.zig");
+pub const warm_pool = @import("warm_pool/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
@@ -138,6 +139,7 @@ pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
 pub const cuda_vmm_sleep_cuda = @import("cuda_vmm_sleep_cuda.zig");
 
 test {
+    _ = warm_pool;
     _ = ue8m0_codec;
     _ = rope_words;
     _ = nanbeige43;
