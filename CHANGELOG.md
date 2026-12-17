@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(autotune): add idle-only micro-bench governor and tune plan contract (#10075)
+
 - core: add full-step compiled decode graph replay contract (#10063)
 
 - test(server,metal): add regression tests for HTTP spill framing and Metal safety guards (#10052)
