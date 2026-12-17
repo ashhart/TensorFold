@@ -8,6 +8,13 @@ const Config = @import("config.zig").Config;
 
 const max_workers = 8;
 
+/// Every rank's shapes in one list: one kit serves them all, and at three ranks the 16-head rank's differ.
+pub fn everyRank(gpa: std.mem.Allocator, n: *aot_needs.Needs, cfg: *const Config, tables: []const block.Widths, sv: aot_needs.Served, log: *std.Io.Writer) !void {
+    var sr = sv;
+    sr.o.rank = 0;
+    while (sr.o.rank < sv.o.world) : (sr.o.rank += 1) for (tables) |*t| try aot_needs.enumerate(gpa, n, cfg, t, sr, log);
+}
+
 /// Runs `emitReplay(..., .decoder)` for short row counts `1..<max_rows`.
 pub fn sweepReplayShort(
     gpa: std.mem.Allocator,
