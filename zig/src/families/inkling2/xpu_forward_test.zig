@@ -339,3 +339,13 @@ test "inkling2 xpu forward: the state's view gives each visit its rings and conv
     try t.expectEqual(@as(u32, 2), o.state.slots);
     try t.expect(o.state.log != null);
 }
+
+test "inkling2 xpu forward: a picture's rows fit the chunk, an overflowing row and count do not wrap past the check" {
+    try std.testing.expect(fwd.imageFits(0, 64, 64));
+    try std.testing.expect(fwd.imageFits(58, 6, 64));
+    try std.testing.expect(!fwd.imageFits(59, 6, 64));
+    try std.testing.expect(!fwd.imageFits(3, 0, 64));
+    // 0xFFFF_FFF0 + 0x20 wraps to 0x10 in u32: the sum would pass, the difference refuses
+    try std.testing.expect(!fwd.imageFits(0xFFFF_FFF0, 0x20, 64));
+    try std.testing.expect(!fwd.imageFits(8, std.math.maxInt(u32), 64));
+}
