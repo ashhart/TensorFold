@@ -48,7 +48,6 @@ pub const Out = struct {
         progress: ?*const fn (ctx: *anyopaque, p: @import("engine_api").Progress) error{Closed}!void = null,
     };
 };
-
 /// POST /v1/chat/completions or /v1/completions, read from the client and answered to it.
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, is_chat: bool) void {
     const startup_at = @import("core").startup_receipt.offset();
@@ -74,6 +73,7 @@ pub fn errorBody(a: Allocator, cx: *const Cx, param: ?[]const u8) Allocator.Erro
     if (cx.kind == .context_length) try o.put(a, "param", if (param) |p| .{ .string = p } else .null);
     const code: ?[]const u8 = cx.code orelse if (cx.kind == .context_length) "context_length_exceeded" else null;
     if (code) |c| try o.put(a, "code", .{ .string = c });
+    if (cx.retry_after_s) |seconds| try o.put(a, "retry_after", try json.intValue(a, seconds));
     return .{ .object = o };
 }
 
