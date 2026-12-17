@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: add opt-in prepared-only serving without raw checkpoint directory (#9925; closes #8510)
+
 - core: add epoch-stamped workspace suffix drafter cache and verify-outcome backoff (#10077)
 
 - dsv41/metal: support TFQ A8 Hadamard activations and 0.5/1.0 bpw low rates (#10080)
