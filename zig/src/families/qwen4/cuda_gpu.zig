@@ -58,7 +58,7 @@ pub fn Gpu(comptime C: type) type {
         rope: ?C.DeviceBuffer = null,
         pack_columns: ?C.Function = null,
         wide_x: ?C.DeviceBuffer = null, // Reusable input scratch.
-        split_sums: ?C.DeviceBuffer = null, // the split projection tiles' group sums, one row slice at a time, in the same custody
+        split_sums: ?C.DeviceBuffer = null, // Split tile group sums, one row slice at a time.
         /// Cache regrouped weights by device address.
         regrouped: std.AutoHashMapUnmanaged(usize, C.DeviceBuffer) = .empty,
         regrouped_a: ?std.mem.Allocator = null,
