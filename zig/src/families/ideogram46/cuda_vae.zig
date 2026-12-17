@@ -1,6 +1,7 @@
 //! Native CUDA AutoencoderKLFlux2 2D VAE Decoder & Encoder for Ideogram 4.6 dev (NHWC BF16 + tiled Mid-Attn).
 const std = @import("std");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 const core = @import("core");
 
 const vtypes = @import("cuda_vae_types.zig");
@@ -198,7 +199,7 @@ pub const Vae = struct {
 
         const v = try gpa.create(Vae);
         errdefer gpa.destroy(v);
-        const empty = cuda.DeviceBuffer{ .d = d, .ptr = 0, .len = 0 };
+        const empty = diff.scratch.empty(d);
         v.* = .{
             .gpa = gpa,
             .d = d,
@@ -206,8 +207,8 @@ pub const Vae = struct {
             .k = k,
             .gemms = gemms,
             .ck = .{ .gpa = gpa, .io = io },
-            .col_buf = try cuda.DeviceBuffer.alloc(d, col_buf_bytes),
-            .stats_buf = try cuda.DeviceBuffer.alloc(d, 64 * 8),
+            .col_buf = empty,
+            .stats_buf = empty,
             .buf_a = empty,
             .buf_b = empty,
             .buf_norm = empty,
@@ -216,18 +217,13 @@ pub const Vae = struct {
             .lat_f32_dev = empty,
         };
         errdefer {
-            v.lat_f32_dev.free();
-            v.io_u8_dev.free();
-            v.buf_res.free();
-            v.buf_norm.free();
-            v.buf_b.free();
-            v.buf_a.free();
-            v.stats_buf.free();
-            v.col_buf.free();
+            for ([_]*cuda.DeviceBuffer{ &v.lat_f32_dev, &v.io_u8_dev, &v.buf_res, &v.buf_norm, &v.buf_b, &v.buf_a, &v.stats_buf, &v.col_buf }) |b| diff.scratch.freeAndReset(b);
             for (v.buffers.items) |*b| b.free();
             v.buffers.deinit(gpa);
             v.ck.close();
         }
+        v.col_buf = try cuda.DeviceBuffer.alloc(d, col_buf_bytes);
+        v.stats_buf = try cuda.DeviceBuffer.alloc(d, 64 * 8);
 
         const dir = std.fs.path.dirname(vae_path) orelse ".";
         const base = std.fs.path.basename(vae_path);
@@ -309,14 +305,7 @@ pub const Vae = struct {
     }
 
     pub fn deinit(v: *Vae) void {
-        v.lat_f32_dev.free();
-        v.io_u8_dev.free();
-        v.buf_res.free();
-        v.buf_norm.free();
-        v.buf_b.free();
-        v.buf_a.free();
-        v.stats_buf.free();
-        v.col_buf.free();
+        for ([_]*cuda.DeviceBuffer{ &v.lat_f32_dev, &v.io_u8_dev, &v.buf_res, &v.buf_norm, &v.buf_b, &v.buf_a, &v.stats_buf, &v.col_buf }) |b| diff.scratch.freeAndReset(b);
         for (v.buffers.items) |*b| b.free();
         v.buffers.deinit(v.gpa);
         v.ck.close();
@@ -327,27 +316,27 @@ pub const Vae = struct {
     }
 
     pub fn ensureScratch(v: *Vae, out_h: usize, out_w: usize) !void {
-        const out_pix = out_h * out_w;
-        const work_bytes = out_pix * 256 * 2;
-        const res_bytes = out_pix * 128 * 2;
+        const out_pix = try diff.scratch.checkedMul(out_h, out_w);
+        const work_bytes = try diff.scratch.checkedMul(out_pix, 256 * 2);
+        const res_bytes = try diff.scratch.checkedMul(out_pix, 128 * 2);
+        const io_bytes = try diff.scratch.checkedMul(out_pix, 4);
+        const lat_bytes = try diff.scratch.checkedMul(@max(out_pix / 256, 1), 512 * 4);
+        var tx: diff.scratch.Tx(cuda.DeviceBuffer, 6) = .{};
+        errdefer tx.rollback(diff.scratch.freeAndReset);
         if (work_bytes > v.max_work_bytes) {
-            v.buf_res.free();
-            v.buf_norm.free();
-            v.buf_b.free();
-            v.buf_a.free();
-            v.buf_a = try cuda.DeviceBuffer.alloc(v.d, work_bytes);
-            v.buf_b = try cuda.DeviceBuffer.alloc(v.d, work_bytes);
-            v.buf_norm = try cuda.DeviceBuffer.alloc(v.d, work_bytes);
-            v.buf_res = try cuda.DeviceBuffer.alloc(v.d, res_bytes);
-            v.max_work_bytes = work_bytes;
+            try diff.scratch.stageGrow(6, &tx, v.d, &v.buf_a, work_bytes);
+            try diff.scratch.stageGrow(6, &tx, v.d, &v.buf_b, work_bytes);
+            try diff.scratch.stageGrow(6, &tx, v.d, &v.buf_norm, work_bytes);
+            try diff.scratch.stageGrow(6, &tx, v.d, &v.buf_res, res_bytes);
         }
         if (out_pix > v.max_pix_cap) {
-            v.io_u8_dev.free();
-            v.lat_f32_dev.free();
-            v.io_u8_dev = try cuda.DeviceBuffer.alloc(v.d, out_pix * 4); // supports RGB or RGBA input
-            v.lat_f32_dev = try cuda.DeviceBuffer.alloc(v.d, (out_pix / 256) * 512 * 4);
-            v.max_pix_cap = out_pix;
+            try diff.scratch.stageGrow(6, &tx, v.d, &v.io_u8_dev, io_bytes);
+            try diff.scratch.stageGrow(6, &tx, v.d, &v.lat_f32_dev, lat_bytes);
         }
+        if (tx.count > 0) try v.stream.synchronize();
+        tx.commit(diff.scratch.freeAndReset);
+        if (work_bytes > v.max_work_bytes) v.max_work_bytes = work_bytes;
+        if (out_pix > v.max_pix_cap) v.max_pix_cap = out_pix;
     }
 
     pub fn groupNorm(v: *Vae, x: u64, nw: NormWeight, y: u64, n_pix: usize, c: usize, do_swish: bool) !void {

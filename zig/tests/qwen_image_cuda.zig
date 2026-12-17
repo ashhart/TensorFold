@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const qi = @import("qwen_image");
+const metrics = @import("diffusion_metrics.zig");
 
 fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
@@ -109,9 +110,9 @@ fn generateOne(
     const n_tok = lh * lw;
     const n_elem = 64 * n_tok;
 
-    const len_c = try m.computePrefixKv(emb_c, true, lh, lw);
-    const len_u = if (emb_u) |eu| try m.computePrefixKv(eu, false, lh, lw) else 0;
-    try m.prepareTargetRope(lh, lw, len_c, if (len_u > 0) len_u else null);
+    const pref = try m.preparePrefixes(emb_c, emb_u, lh, lw);
+    const len_c = pref.cond;
+    const len_u = pref.uncond;
 
     var x_dev = if (x0_path) |xp| blk: {
         const raw = try readAllocExact(io, gpa, xp);
@@ -162,7 +163,6 @@ pub fn main(init: std.process.Init) !u8 {
     var verify_te_dir: ?[]const u8 = null;
     var verify_vae_dir: ?[]const u8 = null;
     var bench_dit: bool = false;
-    var verify_fp4: bool = false;
     var do_generate: bool = false;
     var corpus_path: ?[]const u8 = null;
     var out_dir: []const u8 = "qwen_image_runs";
@@ -199,7 +199,8 @@ pub fn main(init: std.process.Init) !u8 {
         } else if (std.mem.eql(u8, args[i], "--bench-dit")) {
             bench_dit = true;
         } else if (std.mem.eql(u8, args[i], "--verify-fp4")) {
-            verify_fp4 = true;
+            std.debug.print("--verify-fp4 is removed; run --verify-dit DIR --precision nvfp4\n", .{});
+            return 2;
         } else if (std.mem.eql(u8, args[i], "--generate")) {
             do_generate = true;
         } else if (std.mem.eql(u8, args[i], "--bench-corpus") and i + 1 < args.len) {
@@ -312,10 +313,9 @@ pub fn main(init: std.process.Init) !u8 {
             uf[idx] = bf16ToF32(a);
             ur[idx] = bf16ToF32(b);
         }
-        const cos_c = cosineSimF32(cf, cr);
-        const cos_u = cosineSimF32(uf, ur);
+        const cos_c = metrics.requireCosine(cf, cr, 0.9995) catch return 4;
+        const cos_u = metrics.requireCosine(uf, ur, 0.9995) catch return 4;
         std.debug.print("[PARITY GATE 3 (TE)] cond cos={d:.6}, uncond cos={d:.6}\n", .{ cos_c, cos_u });
-        if (cos_c < 0.9995 or cos_u < 0.9995) return 4;
         std.debug.print("PARITY GATE 3 PASSED!\n", .{});
         if (verify_vae_dir == null and oracle_dir == null and !bench_dit and !do_generate and corpus_path == null) return 0;
     }
@@ -335,15 +335,8 @@ pub fn main(init: std.process.Init) !u8 {
         const got_rgb = try vae.decodeRgb(gpa, lat_dev.ptr, height / 16, width / 16);
         defer gpa.free(got_rgb);
         const dec_s = qi.seconds() - t_dec0;
-        var sum_sq: f64 = 0.0;
-        for (got_rgb, ref_rgb) |a, b| {
-            const diff = @as(f64, @floatFromInt(a)) - @as(f64, @floatFromInt(b));
-            sum_sq += diff * diff;
-        }
-        const mse = sum_sq / @as(f64, @floatFromInt(got_rgb.len));
-        const psnr = if (mse > 0.0) 10.0 * @log10(255.0 * 255.0 / mse) else 99.0;
+        const psnr = metrics.requirePsnrRgb(got_rgb, ref_rgb, 3, width, height, 45.0) catch return 5;
         std.debug.print("[PARITY GATE 4 (VAE)] decode_s={d:.3}s | PSNR={d:.2} dB\n", .{ dec_s, psnr });
-        if (psnr < 45.0) return 5;
         std.debug.print("PARITY GATE 4 PASSED!\n", .{});
         if (oracle_dir == null and !bench_dit and !do_generate and corpus_path == null) return 0;
     }
@@ -475,9 +468,9 @@ pub fn main(init: std.process.Init) !u8 {
         const lh = height / 16;
         const lw = width / 16;
         const n_elem = 64 * lh * lw;
-        const len_c = try m.computePrefixKv(cond_emb, true, lh, lw);
-        const len_u = try m.computePrefixKv(uncond_emb, false, lh, lw);
-        try m.prepareTargetRope(lh, lw, len_c, len_u);
+        const pref = try m.preparePrefixes(cond_emb, uncond_emb, lh, lw);
+        const len_c = pref.cond;
+        const len_u = pref.uncond;
         var x_dev = try cuda.DeviceBuffer.fromHost(&driver, x0_raw);
         defer x_dev.free();
         try m.forwardStep(x_dev.ptr, t_sched[0], lh, lw, len_c, len_u);
@@ -491,10 +484,9 @@ pub fn main(init: std.process.Init) !u8 {
         const vcfg_f32 = try gpa.alloc(f32, n_elem);
         defer gpa.free(vcfg_f32);
         for (0..n_elem) |idx| vcfg_f32[idx] = bf16ToF32(vu_u16[idx]) + 5.0 * (bf16ToF32(vc_u16[idx]) - bf16ToF32(vu_u16[idx]));
-        const cos_cfg = cosineSimF32(vcfg_f32, v0cfg_ref);
-        std.debug.print("[PARITY GATE ({s})] v0_cfg cos={d:.6}\n", .{ @tagName(precision), cos_cfg });
         const thresh: f64 = if (precision == .bf16) 0.9995 else 0.99;
-        if (cos_cfg < thresh) return 2;
+        const cos_cfg = metrics.requireCosine(vcfg_f32, v0cfg_ref, thresh) catch return 2;
+        std.debug.print("[PARITY GATE ({s})] v0_cfg cos={d:.6}\n", .{ @tagName(precision), cos_cfg });
         std.debug.print("PARITY GATE PASSED!\n", .{});
     }
     return 0;

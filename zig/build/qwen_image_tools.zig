@@ -3,6 +3,7 @@ const std = @import("std");
 
 pub fn install(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: ?bool, cuda: *std.Build.Module, core: *std.Build.Module) void {
     const tokenizer = core.import_table.get("tokenizer").?;
+    const diff_mod = @import("diffusion_cuda.zig").module(b, target, optimize, cuda);
     const qi = b.createModule(.{
         .root_source_file = b.path("zig/src/families/qwen_image/cuda.zig"),
         .target = target,
@@ -12,6 +13,7 @@ pub fn install(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "cuda", .module = cuda },
             .{ .name = "core", .module = core },
             .{ .name = "tokenizer", .module = tokenizer },
+            .{ .name = "diffusion_cuda", .module = diff_mod },
         },
     });
     const exe_mod = b.createModule(.{
@@ -25,6 +27,7 @@ pub fn install(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "core", .module = core },
             .{ .name = "tokenizer", .module = tokenizer },
             .{ .name = "qwen_image", .module = qi },
+            .{ .name = "diffusion_cuda", .module = diff_mod },
         },
     });
     const exe = b.addExecutable(.{ .name = "tf-qwen-image", .root_module = exe_mod });

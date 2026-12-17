@@ -36,6 +36,10 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     // the contract's attention reference (tests/cuda/contract_attn.zig): its allocations under failure
     const attn_ref = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_attn.zig"), .target = host, .optimize = .debug, .imports = &.{.{ .name = "core", .module = mods.core }} });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = attn_ref })).step);
+    const diff_scratch = b.createModule(.{ .root_source_file = b.path("zig/tests/diffusion_scratch.zig"), .target = host, .optimize = .debug, .imports = &.{.{ .name = "diffusion_cuda", .module = @import("diffusion_cuda.zig").module(b, host, .debug, cuda) }} });
+    const diff_scratch_run = b.addRunArtifact(b.addTest(.{ .root_module = diff_scratch }));
+    step.dependOn(&diff_scratch_run.step);
+    b.step("test-diffusion-scratch-host", "Diffusion transactional scratch, capacity, Blackwell guard, and checked numerical gates").dependOn(&diff_scratch_run.step);
     const glm = glmCuda(b, host, .debug, cuda, mods.core, mods.lanes, mods.heat, mods.api);
     b.step("test-glm-grants-host", "GLM CUDA head-cost policy without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"shared head costs:"} })).step);
     skip_drafts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"zero grant:"} })).step);

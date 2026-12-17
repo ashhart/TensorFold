@@ -113,11 +113,11 @@ pub const Weights = struct {
         try qk.runAbsmax(d, s, bf16_ptr, amax_u32, n * kin);
         try qk.runQuant(s, bf16_ptr, amax_u32, 0, q_buf.ptr, s_buf.ptr, t_buf.ptr, 0, 0, n, kin, n);
         try s.synchronize();
-        for (w.buffers.items, 0..) |*buf, idx| {
+        for (w.buffers.items, 0..) |buf, idx| {
             if (buf.ptr == bf16_ptr) {
                 w.bytes -= buf.len;
-                buf.free();
-                _ = w.buffers.swapRemove(idx);
+                var old = w.buffers.swapRemove(idx);
+                old.free();
                 break;
             }
         }
@@ -205,11 +205,15 @@ pub fn load(
         if (precision != .bf16) {
             const qkp = qk orelse return error.MissingQuantKernels;
             b.qkv_fp4 = try w.quantizeOwnedBf16(d, s, qkp, amax_tmp.ptr, b.qkv, 3 * H, H);
+            b.qkv = 0;
             b.to_out_fp4 = try w.quantizeOwnedBf16(d, s, qkp, amax_tmp.ptr, b.to_out, H, H);
+            b.to_out = 0;
             b.w13_fp4 = try w.quantizeOwnedBf16(d, s, qkp, amax_tmp.ptr, b.w13, 2 * F, H);
+            b.w13 = 0;
             const keep_w2_bf16 = (precision == .nvfp4_sel) or (precision == .nvfp4_hybrid and (i < 2 or i >= cfg.layers - 2));
             if (!keep_w2_bf16) {
                 b.w2_fp4 = try w.quantizeOwnedBf16(d, s, qkp, amax_tmp.ptr, b.w2, H, F);
+                b.w2 = 0;
             }
         }
     }
