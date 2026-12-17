@@ -209,3 +209,10 @@ pub fn launch(e: anytype, shape: Shape) !void {
     try gop.value_ptr.launchOn(e.stream);
     if (gop.found_existing) explain.reportLaunch(.graph_replay, shape.total, shape.nseg, shape.slots, flags);
 }
+
+/// Drop captured verify graphs so a new tap layout re-captures with the updated tap launches.
+pub fn clear(e: anytype) void {
+    var it = e.graphs.valueIterator();
+    while (it.next()) |x| x.deinit();
+    e.graphs.clearRetainingCapacity();
+}

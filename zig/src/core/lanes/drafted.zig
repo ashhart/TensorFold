@@ -46,6 +46,7 @@ pub const Drafted = struct {
     /// The target reads held drafts from the drafter itself (Window.held), so windows without fillers pass as they are.
     held_on_target: bool = false,
     first_rows: bool = false,
+    table: be.Backend.VTable = undefined,
 
     /// The wrapper, with the target told the drafter's taps before any forward.
     pub fn init(gpa: Allocator, target: be.Backend, drafter: dr.Drafter) !Drafted {
@@ -65,44 +66,47 @@ pub const Drafted = struct {
         x.firsts.deinit(x.gpa);
     }
 
-    const legacy_vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .held = held, .probabilities = probabilities, .tree = tree, .release = release };
     pub fn backend(x: *Drafted) be.Backend {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
-        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null) };
-    }
-
-    /// One target shape's vtable; first_masked only where the target has one (null stays null: no false grammar offer).
-    fn table(comptime planned: bool, comptime steps: bool, comptime cancels: bool, comptime rows: bool, comptime masks: bool) be.Backend.VTable {
-        var v = legacy_vtable;
-        if (planned) {
-            v.proposal_draft = draft;
-            v.clear_proposals = clearProposals;
-        }
-        if (steps) {
-            v.prefill_step = prefillStep;
-            v.reports_fill = true;
-        }
-        if (cancels) v.cancel_prefill = cancelPrefill;
-        if (rows) v.first_row = firstRow;
-        if (!masks) v.first_masked = null;
-        return v;
-    }
-
-    const tables: [32]be.Backend.VTable = blk: {
-        var out: [32]be.Backend.VTable = undefined;
-        for (&out, 0..) |*v, i| v.* = table(i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0, i & 16 != 0);
-        break :blk out;
-    };
-
-    fn vtableFor(planned: bool, steps: bool, cancels: bool, rows: bool, masks: bool) *const be.Backend.VTable {
-        const i = @as(usize, @intFromBool(planned)) | @as(usize, @intFromBool(steps)) << 1 | @as(usize, @intFromBool(cancels)) << 2 |
-            @as(usize, @intFromBool(rows)) << 3 | @as(usize, @intFromBool(masks)) << 4;
-        return &tables[i];
+        const tv = x.target.vtable;
+        const steps = tv.prefill_step != null and tv.reports_fill and tv.features != null;
+        x.table = .{
+            .prefill = prefill,
+            .prefill_step = if (steps) prefillStep else null,
+            .cancel_prefill = if (tv.cancel_prefill != null) cancelPrefill else null,
+            .first = first,
+            .first_masked = if (tv.first_masked != null) firstMasked else null,
+            .first_row = if (x.first_rows) firstRow else null,
+            .queue = queue,
+            .read = read,
+            .verify = verify,
+            .keep = keep,
+            .draft = draft,
+            .proposal_draft = if (planned) draft else null,
+            .clear_proposals = if (planned) clearProposals else null,
+            .held = held,
+            .probabilities = probabilities,
+            .tree = tree,
+            .prepare_features = if (tv.prepare_features != null) prepareFeatures else null,
+            .features = if (tv.features != null) features else null,
+            .reports_fill = steps,
+            .release = release,
+        };
+        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = &x.table };
     }
 
     fn cancelPrefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const target = self(ptr).target;
         try target.vtable.cancel_prefill.?(target.ptr, s);
+    }
+
+    fn prepareFeatures(ptr: *anyopaque, taps: []const u32) anyerror!void {
+        const target = self(ptr).target;
+        return target.vtable.prepare_features.?(target.ptr, taps);
+    }
+
+    fn features(ptr: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+        return self(ptr).target.features(s, taps, start, count);
     }
 
     /// The target's facts with the drafter's depth, step cost, prior, guard, batching and copy match; chains late.

@@ -29,6 +29,7 @@ const kv_pool = @import("core").kv_pool;
 const be = lanes.backend;
 const plan = @import("cuda_native_plan.zig");
 const ring_mod = @import("cuda_ring.zig");
+const record_readback = @import("cuda_record_readback.zig");
 pub const round_timing = @import("cuda_round_timing.zig");
 pub const vision = @import("cuda_vision.zig");
 pub const slide = @import("cuda_slide.zig");
@@ -116,6 +117,11 @@ pub const Loaded = struct {
     device_snaps: bool = false,
     /// A Clef checkpoint's readouts (the engine then answers only those); null for every other checkpoint.
     readouts: ?lanes.readout.Info = null,
+    /// Recording taps (default: final layer), lens shape, host readback hook, and per-stream extra bytes.
+    taps: []const u32 = &.{},
+    record_shape: ?struct { width: usize, layer_count: u32 } = null,
+    readback: ?*const fn (*anyopaque, *lanes.Stream, []const u32, u64, u32) anyerror!be.Features = null,
+    record_extra_bytes: ?*const fn (*anyopaque) usize = null,
 };
 
 pub const cacheBytes = plan.cacheBytes;
@@ -160,6 +166,8 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     loaded.backend = l.useReadout(j.readout()); // the lanes own the head from here
     loaded.stream_bytes += joint.streamBytes(j.head.cfg, o.context);
     loaded.readouts = j.readout().info;
+    loaded.taps = &.{};
+    loaded.record_shape = null;
     return loaded;
 }
 /// `open` without the decision-only refusals: the runners open a BF16 backbone with a test readout through it.
@@ -209,7 +217,7 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     const timing = try round_timing.configure(gpa, e.g, attribution);
     errdefer if (timing.trace) |x| gpa.destroy(x);
     const l = try gpa.create(Lanes);
-    l.* = .{ .gpa = gpa, .io = io, .e = e, .capacity = o.context, .mtp_drafts = o.mtp_drafts, .page_tokens = page_tokens, .engine_paged = engine_paged, .page_test = page_test, .share_snaps = share_snaps, .cost_context = ctx, .room = o.room, .startup = e.startup, .vision = v, .target = undefined, .timing_on = timing.on, .trace = timing.trace, .ring = ring_start.ring };
+    l.* = .{ .gpa = gpa, .io = io, .e = e, .capacity = o.context, .mtp_drafts = o.mtp_drafts, .page_tokens = page_tokens, .engine_paged = engine_paged, .page_test = page_test, .share_snaps = share_snaps, .cost_context = ctx, .room = o.room, .startup = e.startup, .vision = v, .target = undefined, .timing_on = timing.on, .trace = timing.trace, .ring = ring_start.ring, .default_tap = .{@intCast(e.g.layers - 1)} };
     try @import("cuda_lane_startup.zig").open(l, ctx);
     errdefer gpa.destroy(l);
     return .{
@@ -231,6 +239,10 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
         .own_prompt_cache = share_snaps > 0,
         .all_on_pages = page_tokens > 0 and share_snaps > 0 and !engine_paged, // the engine's window idle
         .engine_paged = engine_paged,
+        .taps = if (l.ring == null) &l.default_tap else &.{},
+        .record_shape = if (l.ring == null) .{ .width = e.g.hidden, .layer_count = @intCast(e.g.layers) } else null,
+        .readback = record_readback.readbackFn(Lanes),
+        .record_extra_bytes = record_readback.extraBytesFn(Lanes),
     };
 }
 
@@ -311,8 +323,11 @@ pub const Lanes = struct {
     /// The readout readout streams fill (none: they are refused) and each one's state, from its first piece to release.
     readout: readout.Side = .{},
     ring: ?*ring_mod.Ring = null, // TF_STAGE_*: rank 0 of a stage ring, every forward through its Lead
+    default_tap: [1]u32 = .{0},
+    record: record_readback.State = .{},
 
     fn deinit(self: *Lanes) void {
+        self.record.deinit(self.gpa);
         self.readout.deinit(self.gpa, self.e); // drained and closed before any cache a pending piece writes goes
         var it = self.caches.valueIterator();
         while (it.next()) |cache| self.give(cache.*); // a pool lane's pages back, a window to the reserve
@@ -489,6 +504,7 @@ pub const Lanes = struct {
             if (w.masks.len != 0 and w.masks.len != rows * draws.mask_words) return error.InvalidQwenMasks;
             if (o.sampled.len != rows or o.drafts.len != w.tokens.len) return error.InvalidQwenOutputs;
             const cache = try self.cacheOf(w.stream);
+            if (self.record.active()) self.record.beforeVerify(self.gpa, w.stream);
             var depth: [E.most_window]u64 = undefined;
             for (w.positions, 0..) |p, r| {
                 const parent: i32 = if (w.parents) |ps| ps[r] else if (r == 0) -1 else @intCast(r - 1);
@@ -553,29 +569,15 @@ pub const Lanes = struct {
     fn draftFn(_: *anyopaque, requests: []const be.DraftRequest) !void {
         for (requests) |r| if (r.depth != 0) return error.QwenCheckpointHasNoDraftHead;
     }
-    /// A drafter's tapped layers, before any stream's caches exist: each forward fills their rings after.
     fn prepareFeaturesFn(ptr: *anyopaque, taps: []const u32) !void {
-        const self = cast(ptr);
-        if (self.caches.count() != 0 or self.pool.items.len != 0) return error.TapsAfterStreams;
-        try self.e.setTaps(taps);
+        return record_readback.prepareFeatures(cast(ptr), taps);
     }
-    /// Rows [start, start + count) of a stream's tap ring (slot position % tapRows()), the newest tapRows() rows kept.
     fn featuresFn(ptr: *anyopaque, stream: *lanes.Stream, taps: []const u32, start: u64, count: u32) !be.Features {
-        const self = cast(ptr);
-        if (taps.len != self.e.n_taps) return error.TapsMismatch;
-        const cache = try self.cacheOf(stream);
-        const ring = cache.tap orelse return error.NoTaps;
-        const row_bytes: usize = self.e.g.hidden * 2;
-        if (self.fills.get(stream)) |fill| if (prefill.onlySkippedMtpPrefix(start, count, fill.mtp_tap_from))
-            return .{ .buffer = ring.ptr, .offset = start, .rows = 0, .row_bytes = @intCast(self.e.n_taps * row_bytes), .space = .device, .dtype = .bf16 };
-        // a long prompt asks for more rows than the ring keeps; the drafter reads only its window of the newest
-        const held_from = cache.written -| self.e.tapRows();
-        if (start + count > cache.written or start + count <= held_from) return error.RowsNotHeld;
-        const normalized = try mtp_state.normalizedFeaturesOrExpired(self.last_mtp_direct_expected, self.last_mtp_normed, self.mtp != null, stream, self.e.mtp_prompt.epoch, cache.written, start, count, self.e.x, row_bytes);
-        return .{ .buffer = ring.ptr, .offset = start, .rows = count, .row_bytes = @intCast(self.e.n_taps * self.e.g.hidden * 2), .space = .device, .dtype = .bf16, .normalized = normalized };
+        return record_readback.features(cast(ptr), stream, taps, start, count);
     }
     fn releaseFn(ptr: *anyopaque, stream: *lanes.Stream) void {
         const self = cast(ptr);
+        self.record.release(self.gpa, stream);
         mtp_state.release(&self.last_mtp_normed, &self.last_mtp_direct_expected, stream);
         readout.release(self, stream);
         if (self.caches.fetchRemove(stream)) |entry| self.give(entry.value);

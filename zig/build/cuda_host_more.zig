@@ -144,6 +144,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     cli_step.dependOn(&loop_cli.step);
     step.dependOn(&cli_run.step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"plan"} })).step); // plan's verdict tests in the plain `zig build test` gate
+    @import("jacobian_lens_record_host.zig").steps(b, host, cuda, mods, native, server_tests, test_optimize);
 }
 
 /// Explicit model diagnostics; these tools do not qualify a checkpoint merely by compiling.
