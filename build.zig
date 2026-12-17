@@ -506,6 +506,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/template_prefix.zig").add(b, test_step);
     @import("zig/build/cpu.zig").steps(b, target, optimize, build_options, cuda_options.strip, test_step);
     @import("zig/build/peer_fabric.zig").steps(b);
+    @import("zig/build/boot_progress.zig").steps(b);
     sys_build.wire(b);
     @import("zig/build/checkpoint_config.zig").tests(b);
     @import("zig/build/checkpoint_config.zig").wire(b);

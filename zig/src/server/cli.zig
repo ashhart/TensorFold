@@ -25,6 +25,7 @@ const cuda_build = builtin.os.tag == .linux;
 
 /// Python serve flags plus this binary's native-only flags; supported flags are marked native.
 pub const flags = [_]Flag{
+    .{ .name = "--early-health", .kind = .store_true, .native = true },
     .{ .name = "--host", .native = true },
     .{ .name = "--allowed-host", .kind = .append, .native = true },
     .{ .name = "--allowed-origin", .kind = .append, .native = true },
@@ -158,11 +159,15 @@ pub const flags = [_]Flag{
     // the CUDA CLI's own: the GPU ordinal, and whole prompt chunks a call runs as staggered segments
     .{ .name = "--device", .native = cuda_build },
     .{ .name = "--segments", .native = cuda_build },
-    .{ .name = "--loops", .native = cuda_build or builtin.os.tag == .macos }, // a looped model's recurrent passes (1 to 4)
-    .{ .name = "--loop-adapter", .path = true, .native = cuda_build }, // a Looped overlay (ckpt .safetensors): Flash Next's, or Qwen3.8-27B's with --loops
+    // a looped model's recurrent passes (1 to 4)
+    .{ .name = "--loops", .native = cuda_build or builtin.os.tag == .macos },
+    // a Looped overlay (ckpt .safetensors): Flash Next's, or Qwen3.8-27B's with --loops
+    .{ .name = "--loop-adapter", .path = true, .native = cuda_build },
     .{ .name = "--loop-passes", .native = cuda_build }, // its passes over the core (default 2; 1: the stock model)
-    .{ .name = "--loop-cd-ref", .native = cuda_build }, // its LoopCD reference: prev (m_{T-2}, default) or first (m_0)
-    .{ .name = "--loop-cd-omega", .native = cuda_build }, // its LoopCD-Hidden weight after the last pass (default: the sidecar's)
+    // its LoopCD reference: prev (m_{T-2}, default) or first (m_0)
+    .{ .name = "--loop-cd-ref", .native = cuda_build },
+    // its LoopCD-Hidden weight after the last pass (default: the sidecar's)
+    .{ .name = "--loop-cd-omega", .native = cuda_build },
     // the native server's own: shared prompt states (a harness) kept on disk for later sessions and servers
     .{ .name = "--learn", .kind = .store_true, .native = true },
     .{ .name = "--learn-dir", .path = true, .native = true },
@@ -180,7 +185,8 @@ pub const flags = [_]Flag{
     .{ .name = "--recall-read-only", .kind = .store_true, .native = true },
     // the native server's own: Cortheon's reasoning program and server-run web research for every chat request
     .{ .name = "--cortheon", .kind = .store_true, .native = true },
-    .{ .name = "--execution-witness", .kind = .store_true, .native = true }, // GET /v1/execution/witness (witness.zig)
+    // GET /v1/execution/witness (witness.zig)
+    .{ .name = "--execution-witness", .kind = .store_true, .native = true },
     // keeps and exposes no request content (confidential.zig)
     .{ .name = "--confidential", .kind = .store_true, .native = true },
     // per-request memory-only prompt keeps, bounded by seconds and wiped on every drop (#6460)
@@ -328,8 +334,12 @@ pub fn gib(u: *Usage, a: Allocator, name: []const u8, v: []const u8) error{ Usag
     return g;
 }
 
+fn bounded(u: *Usage, a: Allocator, name: []const u8, v: []const u8, lo: i64, hi: i64, comptime unit: []const u8) error{ Usage, OutOfMemory }!u32 {
+    const n = try int(u, a, name, v);
+    if (n < lo or n > hi) return fail(u, a, "argument {s}: expected {d} to {d} {s}: '{s}'", .{ name, lo, hi, unit, v });
+    return @intCast(n);
+}
 pub const Repeated = struct { alias: std.ArrayList([]const u8) = .empty, priorities: std.ArrayList([]const u8) = .empty, keys: std.ArrayList([]const u8) = .empty, hosts: std.ArrayList([]const u8) = .empty, origins: std.ArrayList([]const u8) = .empty, cors: std.ArrayList([]const u8) = .empty, switches: std.ArrayList([]const u8) = .empty };
-
 fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usage, repeated: *Repeated) error{ Usage, OutOfMemory }!void {
     const v = value orelse "";
     const is = struct {
@@ -337,30 +347,6 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
             return std.mem.eql(u8, x, y);
         }
     }.f;
-    if (is(name, "--video-store-mib")) {
-        const n = try int(u, a, name, v);
-        if (n < 1 or n > (1 << 20)) return fail(u, a, "argument --video-store-mib: expected 1 to 1048576 MiB: '{s}'", .{v});
-        out.video_store_mib = @intCast(n);
-        return;
-    }
-    if (is(name, "--video-ttl-seconds")) {
-        const n = try int(u, a, name, v);
-        if (n < 1 or n > 365 * 24 * 60 * 60) return fail(u, a, "argument --video-ttl-seconds: expected 1 to 31536000 seconds: '{s}'", .{v});
-        out.video_ttl_seconds = @intCast(n);
-        return;
-    }
-    if (is(name, "--video-max-jobs")) {
-        const n = try int(u, a, name, v);
-        if (n < 1 or n > 4096) return fail(u, a, "argument --video-max-jobs: expected 1 to 4096 jobs: '{s}'", .{v});
-        out.video_max_jobs = @intCast(n);
-        return;
-    }
-    if (is(name, "--video-queue-depth")) {
-        const n = try int(u, a, name, v);
-        if (n < 1 or n > 256) return fail(u, a, "argument --video-queue-depth: expected 1 to 256 jobs: '{s}'", .{v});
-        out.video_queue_depth = @intCast(n);
-        return;
-    }
     if (is(name, "--silence-floor-dbfs") or is(name, "--silence-seconds")) {
         const level = try float(u, a, name, v);
         if (is(name, "--silence-floor-dbfs")) out.silence.floor_dbfs = level else out.silence.seconds = level;
@@ -416,7 +402,7 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         if (is(name, "--workspace")) out.workspace = v else out.workspace_state = v;
         return;
     }
-    if (is(name, "--silence-onset-s")) out.silence.onset_seconds = try float(u, a, name, v) else if (is(name, "--silence-onset-voiced-s")) out.silence.onset_voiced_seconds = try float(u, a, name, v) else if (is(name, "--host")) out.host = v else if (is(name, "--port")) {
+    if (is(name, "--early-health")) out.early_health = true else if (is(name, "--silence-onset-s")) out.silence.onset_seconds = try float(u, a, name, v) else if (is(name, "--silence-onset-voiced-s")) out.silence.onset_voiced_seconds = try float(u, a, name, v) else if (is(name, "--host")) out.host = v else if (is(name, "--port")) {
         const p = try int(u, a, name, v);
         if (p < 0 or p > 65535) return fail(u, a, "argument --port: invalid port: '{s}'", .{v});
         out.port = @intCast(p);
@@ -452,7 +438,8 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         if (target.len == 0) return fail(u, a, "argument --allow-switch: expected a model name or checkpoint folder, not a blank value", .{});
         try repeated.switches.append(a, target);
     } else if (is(name, "--compact-at")) {
-        out.compact_auto = std.mem.eql(u8, v, "auto"); // each occurrence replaces both fields, so the last one wins
+        // each occurrence replaces both fields, so the last one wins
+        out.compact_auto = std.mem.eql(u8, v, "auto");
         out.compact_fraction = null;
         if (!out.compact_auto) {
             const f = try float(u, a, name, v);
@@ -463,15 +450,7 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         const n = try int(u, a, name, v);
         if (n < 0) return fail(u, a, "argument --compact-keep: expected a token count from 0: '{s}'", .{v});
         out.compact_keep = @intCast(n);
-    } else if (is(name, "--compact-memory")) out.compact_memory = v else if (is(name, "--media-jobs-dir")) out.media_jobs_dir = v else if (is(name, "--slide-forget")) out.slide_forget = true else if (is(name, "--slide")) out.slide = true else if (is(name, "--slide-drift-gate")) out.slide_drift_gate = true else if (is(name, "--slide-graph")) out.slide_graph = v else if (is(name, "--parallel")) out.parallel, out.parallel_named = .{ if (parallel(v) != null) v else return fail(u, a, "argument --parallel: expected auto, unlimited, 0 or a whole number of streams from 1: '{s}'", .{v}), true } else if (is(name, "--backend")) out.backend = v else if (is(name, "--cortheon")) out.cortheon = true else if (is(name, "--myelin")) out.myelin = true else if (is(name, "--myelin-cache-dir")) out.myelin_cache_dir = v else if (is(name, "--myelin-no-cache")) out.myelin_no_cache = true else if (is(name, "--myelin-day0")) out.myelin_day0 = true else if (is(name, "--vision")) out.vision = true else if (is(name, "--vision-urls")) out.vision_urls = true else if (is(name, "--vision-pdf")) out.vision_pdf = true else if (is(name, "--vision-image-share")) out.vision_image_share = if (std.mem.eql(u8, v, "fixed")) .fixed else .request else if (is(name, "--vision-max-images")) {
-        const n = try int(u, a, name, v);
-        if (n < 1 or n > 64) return fail(u, a, "argument --vision-max-images: expected 1 to 64 images: '{s}'", .{v});
-        out.vision_max_images = @intCast(n);
-    } else if (is(name, "--vision-max-videos")) {
-        const n = try int(u, a, name, v);
-        if (n < 1 or n > 16) return fail(u, a, "argument --vision-max-videos: expected 1 to 16 videos: '{s}'", .{v});
-        out.vision_max_videos = @intCast(n);
-    } else if (is(name, "--vision-image-cache-mib")) {
+    } else if (is(name, "--compact-memory")) out.compact_memory = v else if (is(name, "--media-jobs-dir")) out.media_jobs_dir = v else if (is(name, "--slide-forget")) out.slide_forget = true else if (is(name, "--slide")) out.slide = true else if (is(name, "--slide-drift-gate")) out.slide_drift_gate = true else if (is(name, "--slide-graph")) out.slide_graph = v else if (is(name, "--parallel")) out.parallel, out.parallel_named = .{ if (parallel(v) != null) v else return fail(u, a, "argument --parallel: expected auto, unlimited, 0 or a whole number of streams from 1: '{s}'", .{v}), true } else if (is(name, "--backend")) out.backend = v else if (is(name, "--cortheon")) out.cortheon = true else if (is(name, "--myelin")) out.myelin = true else if (is(name, "--myelin-cache-dir")) out.myelin_cache_dir = v else if (is(name, "--myelin-no-cache")) out.myelin_no_cache = true else if (is(name, "--myelin-day0")) out.myelin_day0 = true else if (is(name, "--vision")) out.vision = true else if (is(name, "--vision-urls")) out.vision_urls = true else if (is(name, "--vision-pdf")) out.vision_pdf = true else if (is(name, "--vision-image-share")) out.vision_image_share = if (std.mem.eql(u8, v, "fixed")) .fixed else .request else if (is(name, "--video-store-mib")) out.video_store_mib = try bounded(u, a, name, v, 1, 1 << 20, "MiB") else if (is(name, "--video-ttl-seconds")) out.video_ttl_seconds = try bounded(u, a, name, v, 1, 365 * 24 * 60 * 60, "seconds") else if (is(name, "--video-max-jobs")) out.video_max_jobs = try bounded(u, a, name, v, 1, 4096, "jobs") else if (is(name, "--video-queue-depth")) out.video_queue_depth = try bounded(u, a, name, v, 1, 256, "jobs") else if (is(name, "--vision-max-images")) out.vision_max_images = try bounded(u, a, name, v, 1, 64, "images") else if (is(name, "--vision-max-videos")) out.vision_max_videos = try bounded(u, a, name, v, 1, 16, "videos") else if (is(name, "--vision-image-cache-mib")) {
         const n = try int(u, a, name, v);
         if (n < 0 or n > (1 << 20)) return fail(u, a, "argument --vision-image-cache-mib: expected 0 (off) to 1048576 MiB: '{s}'", .{v});
         out.vision_image_cache_mib = @intCast(n);
@@ -493,10 +472,8 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.redraw.controls = @import("drama_allow.zig").parse(v) catch return fail(u, a, "argument --silence-redraw-controls: expected comma-separated UTF-8 names without square brackets, or an empty list: '{s}'", .{v});
     } else if (is(name, "--register-redraw-st")) out.redraw.register.st = try float(u, a, name, v) else if (is(name, "--register-redraw-high")) out.redraw.register.high = try float(u, a, name, v) else if (is(name, "--register-high-hz")) out.redraw.register.high_hz = try float(u, a, name, v) else if (is(name, "--glp")) out.glp = glp_startup.withPath(out.glp, v) else if (is(name, "--glp-alpha")) out.glp = glp_startup.withAlpha(out.glp, glp_startup.strength(v) orelse return fail(u, a, "argument --glp-alpha: expected a finite strength above 0: '{s}'", .{v}));
 }
-
 pub const parallel = @import("cli_parallel.zig").parallel;
 pub const parallelFixed = @import("cli_parallel.zig").parallelFixed;
-
 /// What a server asks of its engine, from its flags.
 pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args) !api.Open {
     const reclaim = try @import("sys").environment.read(bool, "TENSORFOLD_LEARN_RECLAIM_OTHERS", false);
@@ -542,7 +519,8 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .device = args.device,
         .segments = args.segments,
         .loops = args.loops,
-        .loop_adapter = args.loop_adapter orelse try @import("sys").environment.path("TF_LOOP_ADAPTER", @import("sys").environment.rawText("TF_LOOP_ADAPTER")), // nothing in a model folder names it
+        // nothing in a model folder names it
+        .loop_adapter = args.loop_adapter orelse try @import("sys").environment.path("TF_LOOP_ADAPTER", @import("sys").environment.rawText("TF_LOOP_ADAPTER")),
         .loop_passes = args.loop_passes,
         .loop_cd_omega = args.loop_cd_omega,
         .loop_cd_ref_first = args.loop_cd_ref_first,
@@ -568,8 +546,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
 }
 /// --vision-video-tokens' floor: the fewest visual tokens a request's videos may share.
 pub const video_floor: u32 = 64;
-
-/// The video tokens a serve takes: the flag when given or a video library loads, else the floor (no rows for videos).
+/// Video tokens for a serve: the flag when given or a video library loads; otherwise the floor (no video rows).
 pub fn videoTokens(args: Args, library: bool) u32 {
     return if (args.vision_video_tokens_set or library) args.vision_video_tokens else video_floor;
 }
@@ -592,7 +569,6 @@ pub const Test = if (builtin.is_test) struct {
     pub const ranks = cli.ranks;
     pub const spillWith = cli.spillWith;
 } else struct {};
-
 fn stallTimeoutNs(v: []const u8) !u64 {
     const seconds = std.fmt.parseInt(u64, v, 10) catch return error.BadStallTimeout;
     return std.math.mul(u64, seconds, std.time.ns_per_s) catch error.BadStallTimeout;
