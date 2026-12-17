@@ -192,6 +192,7 @@ pub const Store = struct {
 
     /// Flushes (prompt_radix_flush.zig): `clear` drops every state, `flush` keeps the newest, `canFlush` asks first.
     pub const clear = flush_mod.clear;
+    pub const forgetPrefix = @import("prompt_radix_forget.zig").forget;
     pub const canFlush = flush_mod.canFlush;
     pub const flush = flush_mod.flush;
 

@@ -1,6 +1,7 @@
 //! Host-only prompt snapshot eviction measurement; it neither imports a device backend nor changes the engine.
 const std = @import("std");
 pub fn steps(b: *std.Build) void {
+    @import("imprint_forget_host.zig").steps(b);
     const target = b.graph.host;
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
     const cache = b.createModule(.{ .root_source_file = b.path("zig/src/core/prompt_cache.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
