@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/shared_prefix_load: refuse --concurrency below 1 and negative --first (#9623).
+
 - tools/leaderboard_verify: list each signed receipt once (#9622).
 
 - tools/exl3_quant: refuse half-bit widths for the mcg codebook in convert_qwen35_27b (#9621).
