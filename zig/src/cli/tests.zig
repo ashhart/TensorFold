@@ -35,5 +35,7 @@ test {
     _ = @import("setup_agents.zig");
     _ = @import("verify.zig");
     _ = @import("verify_test.zig");
+    _ = @import("dsv41_handoff.zig");
+    _ = @import("refusal_hints.zig");
     _ = @import("cli.zig");
 }
