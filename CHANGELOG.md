@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(tfq): share common decoders and prefill tile helpers between GLM and FlashNext (#9930). Thanks to @lxman.
+
 - flashnext(cuda): verify FP8 switch parity contract (Refs #6884) (#9968)
 
 - flashnext(cuda): harden long-context multi-stream draft bounds and graph upload ownership (#9924; refs #8067)
