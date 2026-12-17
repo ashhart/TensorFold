@@ -1,4 +1,4 @@
-//! TF_WO_* on a Metal device: unset equals main, FAST/TILED arms equal it bit for bit, SG arms print their distance.
+//! TF_WO_* on Metal: unset equals main, FAST/TILED arms equal it bit for bit, SG arms print their distance.
 const std = @import("std");
 const mtl = @import("metal");
 const wo = @import("../../src/core/weight_only.zig");

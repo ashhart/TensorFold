@@ -1,5 +1,5 @@
 
-// The 8-bit GEMV kernels again for mlx4 codes (two a byte, low nibble first): the same arithmetic in the same order.
+// The 8-bit GEMV kernels again for mlx4 codes (two a byte, low nibble first): same arithmetic in same order.
 #define TF_MLX4_CODE(W, K) float(((W)[(K) >> 1] >> (((K) & 1) * 4)) & 15)
 // Fast 4-bit affine (mlx4, group 64, BF16 scale and bias) GEMV, any row count (one row per grid y), K%64==0.
 [[max_total_threads_per_threadgroup(128)]] [[kernel]] void tf_wo_mlx4_gemv_wide(
@@ -82,7 +82,7 @@
     }
 }
 
-// Bit-exact fast 4-bit affine (mlx4, group 64, BF16 scale/bias) GEMV for narrow-N / deep-K (e.g. hc_down [256, 8192]).
+// Bit-exact fast 4-bit affine (mlx4, group 64, BF16 scale/bias) GEMV for narrow-N/deep-K (hc_down [256, 8192]).
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void tf_wo_mlx4_gemv_deepk(
     device const ushort* x [[buffer(0)]], device const uchar* w [[buffer(1)]],
     device const uchar* s [[buffer(2)]], device const uchar* b [[buffer(3)]],
