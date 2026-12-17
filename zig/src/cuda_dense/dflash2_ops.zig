@@ -175,7 +175,7 @@ pub const Ops = struct {
         x.* = .{};
     }
 
-    /// Device bytes one slot's caches take on first use: keys and values, every layer, span - 1 + 128 rows of bf16.
+    /// Device bytes one slot's caches take on first use: K and V, every layer, span - 1 + 128 bf16 rows.
     pub fn slotBytes(c: dcfg.Config) usize {
         return 2 * @as(usize, c.layers) * (@as(usize, c.span()) - 1 + absorb_rows) * c.kvWidth() * 2;
     }
@@ -537,7 +537,7 @@ pub const Ops = struct {
         x.pending = false;
     }
 
-    /// An open transaction's rows are past `end`: dropping it keeps the old range, as does a stage never read back.
+    /// An open tx's rows sit past `end`: dropping it keeps the old range, as does an unread stage.
     fn contextAbort(p: *anyopaque, t: u64) void {
         const x = of(p).cacheOf(t) catch return;
         x.pending = false;

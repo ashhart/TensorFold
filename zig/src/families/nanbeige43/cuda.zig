@@ -121,7 +121,7 @@ pub fn layer(p: P, slot: usize) !void {
     const x = p.m.s;
     const visit = order.at(slot);
     const w = p.w.layers[visit.layer];
-    // step slot - 1's post-block residual is h once a norm has added its r: tapped before the pass norm replaces it
+    // step slot - 1's post-block residual is h after norm adds r: tapped before the pass norm replaces it
     if (visit.repeat_start) {
         try p.norm(x.r, p.w.norm);
         try p.tapLayer(slot - 1, x.h);

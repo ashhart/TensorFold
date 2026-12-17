@@ -1,4 +1,4 @@
-//! Nanbeige4.3-3B DFlash2 acceptance by tap map: published vs planted wrong-pass and block-input maps, one greedy run.
+//! Nanbeige4.3-3B DFlash2 acceptance by tap map: published vs planted wrong-pass and block-input maps.
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
@@ -140,7 +140,7 @@ fn greedy(gpu: check.Gpu, b: lanes.backend.Backend, d: anytype, ids: []const u32
     }
 }
 
-/// Drafts a block at each decoded row after the prompt: context rows [0, t], anchor tokens[t + 1], scored on t + 2..
+/// Drafts a block at each decoded row after prompt: context [0, t], anchor tokens[t + 1], scored t + 2..
 fn score(a: std.mem.Allocator, gpu: check.Gpu, x: anytype, rows: []const u16, n_steps: usize, hidden: usize, layers: [5]u32, tokens: []const u32, prefix: usize, out: *Sum) !void {
     const g = &x.graph;
     const c = g.config;
