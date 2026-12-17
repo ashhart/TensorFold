@@ -258,6 +258,16 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&codebook.step);
     test_step.dependOn(&prefill_layout_safety.step);
     test_step.dependOn(&dynamic.step);
+    const drafter_bounds_step = b.step("test-drafter-bounds-host", "Check drafter bounds and backlog parity without Metal");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("src/drafter_bounds_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+        }) }));
+        drafter_bounds_step.dependOn(&run.step);
+    }
+    test_step.dependOn(drafter_bounds_step);
     const backlog_step = b.step("test-drafter-backlog-host", "Batched drafter context backlog against the per-chunk loop, without Metal");
     backlog_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/drafter_backlog_test.zig"),
