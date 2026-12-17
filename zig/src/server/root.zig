@@ -48,6 +48,7 @@ test {
     _ = @import("auth_scope_test.zig");
     _ = @import("family_sampling.zig");
     _ = @import("auth_scope_http_test.zig");
+    _ = @import("page_headers_test.zig");
     _ = @import("request_id.zig");
     _ = @import("request_id_test.zig");
     _ = @import("responses_count_test.zig");
@@ -533,4 +534,5 @@ test {
     _ = @import("responses_strict_compat_test.zig");
     _ = @import("responses_strict_test.zig");
     _ = @import("clamp_max_tokens_test.zig");
+    _ = @import("sleep_wake_wiring_test.zig");
 }

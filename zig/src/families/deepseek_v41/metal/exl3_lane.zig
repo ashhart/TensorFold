@@ -307,7 +307,7 @@ pub fn canTensorOpsMoE(p: *const Pipes, t: xe.Tables, hidden: u32, expert_width:
     if (!x3_to_moe.descriptorsSupported(.{ .buffer = t.gate.buf, .offset = t.gate.off }, t.count)) return false;
     if (!x3_to_moe.descriptorsSupported(.{ .buffer = t.up.buf, .offset = t.up.off }, t.count)) return false;
     if (!x3_to_moe.descriptorsSupported(.{ .buffer = t.down.buf, .offset = t.down.off }, t.count)) return false;
-    return x3_to_moe.supports(.{ .rows = rows, .experts = t.count, .picks = topk, .hidden = hidden, .width = expert_width, .limit = 10.0 });
+    return x3_to_moe.supports(.{ .scratch = .{ .act_bytes = 0, .eout_bytes = 0 }, .rows = rows, .experts = t.count, .picks = topk, .hidden = hidden, .width = expert_width, .limit = 10.0 });
 }
 
 /// Count a loaded MoE lane's call that stayed on the exact kernels.
@@ -315,7 +315,9 @@ pub fn noteMoeFallback() void {
     x3_to_moe.noteFallback();
 }
 
-/// Routed MoE through the plan and five TensorOps buckets, then the fused act_quant and combine.
+pub const MoeScratch = x3_to_moe.Scratch;
+
+/// Routed MoE through the plan and six TensorOps buckets, then the fused act_quant and combine.
 pub fn expertsTensorOps(
     p: *const Pipes,
     e: mtl.ComputeEncoder,
@@ -327,6 +329,7 @@ pub fn expertsTensorOps(
     out: Ref,
     act: Ref,
     eout: Ref,
+    scratch: MoeScratch,
     rows: u32,
     hidden: u32,
     expert_width: u32,
@@ -342,6 +345,7 @@ pub fn expertsTensorOps(
     const up_desc = x3.View{ .buffer = t.up.buf, .offset = t.up.off };
     const down_desc = x3.View{ .buffer = t.down.buf, .offset = t.down.off };
     return x3_to_moe.encodeMoE(moe, e, gate_desc, up_desc, down_desc, view(picks), view(wts), view(shared_down), view(in), view(act), view(eout), view(out), .{
+        .scratch = scratch,
         .rows = rows,
         .experts = t.count,
         .picks = topk,

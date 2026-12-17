@@ -107,7 +107,7 @@ function menuReference(path: string[]): string {
   return parent
 }
 
-function normalizeModifiers(value: unknown): ControllerModifier[] {
+export function normalizeModifiers(value: unknown): ControllerModifier[] {
   const raw = Array.isArray(value)
     ? value
     : typeof value === 'string'

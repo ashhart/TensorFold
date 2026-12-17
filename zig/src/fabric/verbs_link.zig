@@ -3,6 +3,7 @@ const std = @import("std");
 const abi = @import("verbs").abi;
 const vqp = @import("verbs_qp.zig");
 const sr = @import("sendrecv.zig");
+const lr = @import("link_recovery.zig");
 
 pub const page = std.heap.page_size_min;
 /// Thunderbolt RDMA cuts a SEND into packets of one MTU, each landing in the next posted receive of at most this size.
@@ -129,6 +130,26 @@ pub const Fabric = struct {
 
     pub fn link(f: *Fabric) sr.Link {
         return .{ .ptr = f, .vtable = &vtable };
+    }
+
+    /// Wraps this Thunderbolt RDMA verbs link with boundary-safe flap recovery and 4096-byte MTU enforcement.
+    pub fn recoveringLink(
+        f: *Fabric,
+        iface: []const u8,
+        peer_id: u64,
+        subnet_hash: u64,
+        policy: lr.BackoffPolicy,
+        hooks: lr.ReconnectHooks,
+        mode: lr.RecoveryMode,
+    ) lr.RecoveringLink {
+        return lr.RecoveringLink.initMode(f.link(), .{
+            .iface = iface,
+            .transport = .thunderbolt_rdma,
+            .peer_id = peer_id,
+            .subnet_hash = subnet_hash,
+            .local_mtu = packet,
+            .peer_mtu = packet,
+        }, policy, hooks, mode);
     }
 
     const vtable: sr.Link.VTable = .{ .rank = rank, .size = size, .send = send, .next = next, .release = release, .flush = flush };

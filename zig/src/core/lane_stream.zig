@@ -138,6 +138,19 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         if (reply_grammar) |g| g.deinit(h.gpa);
         return !h.drop(job, "out of memory");
     };
+    const wiring = @import("agent_loop/runtime_wiring.zig");
+    const engine_meta: lanes.stream.CheckpointMeta = .{
+        .weight_revision_hash = wiring.modelRevisionHash(h.info_),
+        .kv_layout_tag = wiring.engineKvLayoutTag(h.info_),
+        .reasoning_boundary_tag = @intFromBool(h.info_.reasoning),
+        .recurrent_only = false,
+        .stamped = true,
+    };
+    var stream_meta = engine_meta;
+    stream_meta.tenant_salt_hash = wiring.tenantSaltHash(r.cacheSalt());
+    job.stream.checkpoint_meta = stream_meta;
+    if (!h.core.preempt.active_meta.stamped) h.core.preempt.active_meta = engine_meta;
+    if (h.core.preempt.resume_validator == null) h.core.preempt.resume_validator = wiring.PartialResumeAdapter.validator();
     job.started = true;
     @import("lane_host_load.zig").began(h, job); // the fill shows here
     job.began = std.Io.Clock.awake.now(h.io).toNanoseconds();

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import katex from 'katex'
 import { diagramSvg, DIAGRAM_LIMITS, layoutDiagram, parseDiagram } from './diagram'
-import { renderBoundedMath, MATH_LIMITS } from './safe-math'
+import { renderBoundedMath, renderSafeMathHtml, MATH_LIMITS } from './safe-math'
+import { installDefaultTrustedTypesPolicy } from '../../lib/trusted-types'
 import { remarkBoundedMath } from './math-markdown'
 
 const flow = parseDiagram('flowchart LR\nA[Question] -->|read| B[Answer]\nB --> C[Saved]')
@@ -51,4 +52,54 @@ assert.equal(tree.children[3].children[0].value, '$$unfinished$')
 const many: any = { type: 'root', children: [{ type: 'paragraph', children: [{ type: 'text', value: '$x$ '.repeat(100) }] }] }
 remarkBoundedMath()(many, { toString: () => '' })
 assert.equal(many.children[0].children.filter((node: any) => node.type === 'tfMath').length, 80)
-console.log('Bounded real KaTeX trust/expansion/output checks, Markdown citation/code preservation and strict original flow/sequence syntax pass malformed, oversize and markup attacks.')
+
+// Wrap validated KaTeX with the cached allow-listed vontra policy to avoid the throwing default policy.
+{
+  const createdNames: string[] = []
+  let defaultHtmlCalls = 0
+  let vontraHtmlCalls = 0
+  const policies = new Map<string, any>()
+  const scope: any = {
+    location: { href: 'file:///Applications/TensorFold/dist/index.html' },
+    trustedTypes: {
+      getPolicyNames: () => [...policies.keys()],
+      createPolicy(name: string, rules: any) {
+        if (policies.has(name)) throw new TypeError(`Duplicate Trusted Types policy: ${name}`)
+        createdNames.push(name)
+        const wrapped = {
+          createHTML(value: string) {
+            if (name === 'default') defaultHtmlCalls++
+            if (name === 'vontra') vontraHtmlCalls++
+            return { __trustedHtml: true, policy: name, value: rules.createHTML(value) }
+          },
+          createScript: rules.createScript,
+          createScriptURL: rules.createScriptURL,
+        }
+        policies.set(name, wrapped)
+        return wrapped
+      },
+    },
+  }
+  assert.equal(installDefaultTrustedTypesPolicy(scope), true)
+  const first = renderSafeMathHtml('x^2', false, katex, scope)
+  const second = renderSafeMathHtml('a + b = c', true, katex, scope)
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+  if (!first.ok || !second.ok) throw new Error('expected trusted math HTML')
+  assert.equal((first.html as any).__trustedHtml, true)
+  assert.equal((first.html as any).policy, 'vontra')
+  assert.equal((second.html as any).policy, 'vontra')
+  assert.deepEqual(createdNames, ['default', 'vontra'], 'vontra policy is created once and cached')
+  assert.equal(defaultHtmlCalls, 0, 'default throwing HTML policy is never invoked for math')
+  assert.equal(vontraHtmlCalls, 2)
+  assert.throws(() => policies.get('default').createHTML('<span>raw</span>'), /Blocked HTML sink/)
+
+  // If policy creation fails (e.g. restrictive host), fall back to source view without throwing.
+  const deniedScope = {
+    trustedTypes: { createPolicy() { throw new TypeError('policy denied') } },
+  }
+  const denied = renderSafeMathHtml('x^2', false, katex, deniedScope)
+  assert.equal(denied.ok, false)
+}
+
+console.log('Bounded real KaTeX trust/expansion/output checks, Trusted Types math policy, Markdown citation/code preservation and strict original flow/sequence syntax pass malformed, oversize and markup attacks.')

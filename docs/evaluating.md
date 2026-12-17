@@ -64,20 +64,26 @@ docker run --rm tensorfold capabilities --json
 ```
 
 `--build-arg TENSORFOLD_VERSION=1.3.5` picks the release; Docker picks the `linux-x86_64` or `linux-aarch64`
-archive from the build platform. The CUDA base is pinned by its multi-platform digest; cuBLAS and NCCL are pinned
-by package version for both architectures. NCCL is 2.30.7, the tested minimum for tensor-parallel ranks; NVIDIA
-ships it for CUDA 13 only as a CUDA 13.3 build, which the R580 driver runs under CUDA minor-version compatibility.
+archive from the build platform. Both the fetch and final CUDA/Ubuntu 24.04 stages are pinned by the same multi-platform
+digest; cuBLAS and NCCL are pinned by package version for both architectures. NCCL is 2.30.7, the tested minimum for
+tensor-parallel ranks; NVIDIA ships it for CUDA 13 only as a CUDA 13.3 build, which the R580 driver runs under CUDA
+minor-version compatibility.
 To serve, the host still needs NVIDIA driver R580 or newer and the NVIDIA Container Toolkit, which supplies
 `libcuda.so.1` to the container. Do not install the host driver in the image. Listen on all addresses inside the
-container:
+container, publish on host loopback, and mount a `0600` (non-symlink) API key file owned by the container user:
 
 ```sh
-docker run --rm --gpus all -p 8080:8080 \
+docker run --rm --gpus all -p 127.0.0.1:8080:8080 \
   -v "$HOME/.cache/huggingface:/huggingface" \
-  tensorfold serve mlx-community/Qwen3.5-2B-MLX-4bit --host 0.0.0.0 --name local-model --context 8192
+  -v "$PWD/api.key:/run/secrets/api.key:ro" \
+  tensorfold serve mlx-community/Qwen3.5-2B-MLX-4bit \
+  --host 0.0.0.0 --api-key-file /run/secrets/api.key --name local-model --context 8192
 ```
 
-Add `--user "$(id -u):$(id -g)"` when your user ID is not 1000, so the server can write to the mounted cache.
+For remote access, drop the `127.0.0.1:` prefix while keeping `--api-key-file`; publishing on loopback without a key
+remains open to a DNS-rebinding page because the server inside the container binds `0.0.0.0`.
+Add `--user "$(id -u):$(id -g)"` when your user ID is not 1000, so the server can write to the mounted cache and read
+the mounted key file.
 cuBLAS/cuBLASLt and NCCL are included for CUDA projections, vision towers and tensor-parallel ranks. Image/video/PDF
 decoders and RDMA providers remain separate [optional shared libraries](../packaging/RUNTIME.md#optional-shared-libraries).
 Their absence is reported by `capabilities --json`; a discoverable library is not proof of GPU or model qualification.

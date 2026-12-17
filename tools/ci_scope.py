@@ -35,11 +35,14 @@ NON_ZIG_TOOLS = {
     "tools/perf_receipt.py",
     "tools/pr_check.py",
     "tools/receipt_prompts.json",
+    "tools/test_ci_container_docs.py",
     "tools/test_ci_local.py",
+    "tools/test_ci_perf_golden.py",
     "tools/test_ci_scope.py",
     "tools/test_ci_workflow_conditions.py",
     "tools/test_perf_receipt.py",
     "tools/test_pr_check.py",
+    "tools/verify_perf_golden.py",
 }
 NON_ZIG_GITHUB = {".github/FUNDING.yml", ".github/pull_request_template.md",
                   ".github/atc.json", ".github/atc-exchange.json", ".github/atc-presence.json"}

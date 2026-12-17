@@ -206,6 +206,86 @@ pub fn fileStat(io: std.Io, path: []const u8) !u64 {
     return st.size;
 }
 
+/// Full case-folding expansion for code points APFS folds into ASCII letters, or empty for HFS+ ignorables.
+fn foldAscii(cp: u21) ?[]const u8 {
+    return switch (cp) {
+        0x017f => "s",
+        0x212a => "k",
+        0x00df, 0x1e9e => "ss",
+        0xfb00 => "ff",
+        0xfb01 => "fi",
+        0xfb02 => "fl",
+        0xfb03 => "ffi",
+        0xfb04 => "ffl",
+        0xfb05, 0xfb06 => "st",
+        0x200c...0x200f, 0x202a...0x202e, 0x206a...0x206f, 0xfeff => "",
+        else => null,
+    };
+}
+
+/// Whether `c` folds to an empty, trailing-dot/space or TensorFold-reserved component on APFS/HFS+.
+fn reservedComponent(c: []const u8) bool {
+    const view = std.unicode.Utf8View.init(c) catch return true;
+    const pref_want = ".tensorfold";
+    const suff_want = ".tensorfold-rollback";
+    var pref: [pref_want.len]u8 = undefined;
+    var pref_len: usize = 0;
+    var suff: [suff_want.len]u8 = undefined;
+    var total: usize = 0;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| {
+        var single_buf: [1]u8 = undefined;
+        const chunk: []const u8 = if (cp < 0x80) blk: {
+            single_buf[0] = std.ascii.toLower(@intCast(cp));
+            break :blk &single_buf;
+        } else if (foldAscii(cp)) |exp| exp else blk: {
+            single_buf[0] = 0xff;
+            break :blk &single_buf;
+        };
+        for (chunk) |b| {
+            if (pref_len < pref.len) {
+                pref[pref_len] = b;
+                pref_len += 1;
+            }
+            suff[total % suff.len] = b;
+            total += 1;
+        }
+    }
+    if (total == 0) return true;
+    const last = suff[(total - 1) % suff.len];
+    if (last == '.' or last == ' ') return true;
+    if (pref_len == pref_want.len and std.mem.eql(u8, &pref, pref_want)) return true;
+    if (total >= suff_want.len) {
+        var matched = true;
+        for (0..suff_want.len) |j| if (suff[(total - suff_want.len + j) % suff.len] != suff_want[j]) {
+            matched = false;
+            break;
+        };
+        if (matched) return true;
+    }
+    return false;
+}
+
+/// Case-folded form of `path` matching APFS ASCII-target expansions and HFS+ ignorables.
+pub fn foldedPath(a: Allocator, path: []const u8) ![]u8 {
+    const view = std.unicode.Utf8View.init(path) catch return error.InvalidUtf8;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| {
+        if (cp < 0x80) {
+            try out.append(a, std.ascii.toLower(@intCast(cp)));
+        } else if (foldAscii(cp)) |exp| {
+            try out.appendSlice(a, exp);
+        } else {
+            var enc: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cp, &enc) catch return error.InvalidUtf8;
+            try out.appendSlice(a, enc[0..n]);
+        }
+    }
+    return out.toOwnedSlice(a);
+}
+
 /// A snapshot's path a hub tree names: relative, and no traversal segments.
 pub fn snapshotPathOk(path: []const u8) bool {
     if (path.len == 0 or path[0] == '/') return false;
@@ -215,7 +295,7 @@ pub fn snapshotPathOk(path: []const u8) bool {
         if (c.len == 0 or c[c.len - 1] == '.' or c[c.len - 1] == ' ') return false;
         if (std.mem.eql(u8, c, ".") or std.mem.eql(u8, c, "..")) return false;
         // TensorFold's own names in a model folder (snapshot, save marker, put-back copies) never come from a hub
-        if (std.ascii.startsWithIgnoreCase(c, ".tensorfold") or std.ascii.endsWithIgnoreCase(c, ".tensorfold-rollback")) return false;
+        if (reservedComponent(c)) return false;
     }
     return true;
 }
@@ -285,12 +365,19 @@ test "security: remote snapshot paths are portable and cannot escape on Windows"
 
 test "security: a hub repository cannot plant TensorFold's own snapshot, marker or put-back files" {
     const planted = [_][]const u8{
-        ".tensorfold-original/SHA256SUMS", ".tensorfold-original/graphs",     ".tensorfold-original.partial/config.json",
-        ".tensorfold-save-pending",        "config.json.tensorfold-rollback", "nested/.TensorFold-Original/graphs",
-        ".tensorfold-benchmark/run.json",  ".TENSORFOLD-SAVE-PENDING",
+        ".tensorfold-original/SHA256SUMS",          ".tensorfold-original/graphs",
+        ".tensorfold-original.partial/config.json", ".tensorfold-save-pending",
+        "config.json.tensorfold-rollback",          "nested/.TensorFold-Original/graphs",
+        ".tensorfold-benchmark/run.json",           ".TENSORFOLD-SAVE-PENDING",
+        ".ten\u{17f}orfold-save-pending",           ".ten\u{17f}orfold-original/SHA256SUMS",
+        "config.json.ten\u{17f}orfold-rollback",    "config.json.tensorfold-rollbac\u{212a}",
+        ".tensorfold\u{200c}-save-pending",
     };
     for (planted) |path| try std.testing.expect(!snapshotPathOk(path));
-    for ([_][]const u8{ ".gitattributes", "tensorfold/config.json", "model.tensorfold.safetensors", "a.tensorfold-rollback.txt" }) |path| {
+    for ([_][]const u8{
+        ".gitattributes",            "tensorfold/config.json", "model.tensorfold.safetensors",
+        "a.tensorfold-rollback.txt", "r\u{e9}sum\u{e9}.txt",   "notes/\u{17f}ample.txt",
+    }) |path| {
         try std.testing.expect(snapshotPathOk(path));
     }
 }

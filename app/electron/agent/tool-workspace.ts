@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { runSandboxedCommand, sandboxProfileForCommand } from './sandbox'
+import { isStandalonePackageInstallCommand } from './command-policy'
 import { LocalBackend, type LocalExecImpl, type WorkspaceBackend } from './workspace-backend'
 import { rel, safeResolve } from './tool-paths'
 
@@ -16,7 +17,7 @@ const localExecImpl: LocalExecImpl = async (command, options) => {
   const result = await runSandboxedCommand(command, {
     cwd: options.cwd ?? process.cwd(),
     profile,
-    allowNetwork: profile === 'package-install' ? true : undefined,
+    allowNetwork: profile === 'package-install' ? isStandalonePackageInstallCommand(command) : undefined,
     timeoutMs: options.timeoutMs ?? 120_000,
     maxBuffer: 8 * 1024 * 1024,
     signal: options.signal,

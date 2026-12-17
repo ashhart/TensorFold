@@ -12,6 +12,7 @@ const Allocator = std.mem.Allocator;
 // The page in five files under the 600-line cap: markup, the guide, its hover help, then the script in two parts.
 const page = @embedFile("myelin.html") ++ @embedFile("myelin_guide.html") ++ @embedFile("myelin_help.html") ++
     @embedFile("myelin_script.html") ++ @embedFile("myelin_actions.html");
+const page_headers = @import("page_headers.zig");
 const disabled_json = "{\"enabled\":false,\"mode\":\"baseline\",\"message\":\"Start tensorfold serve with --myelin to enable the live TensorFold Myelin runtime.\"}";
 
 /// GET /myelin: serves the zero-dependency live Myelin telemetry & Open-Kernel sandbox dashboard.
@@ -19,6 +20,7 @@ pub fn view(_: *Server, conn: *Conn, _: Allocator) void {
     conn.startResponse(200, null) catch return;
     conn.addHeader("Content-Type", "text/html; charset=utf-8") catch return;
     conn.addHeader("Cache-Control", "no-store") catch return;
+    page_headers.add(conn, page_headers.no_frame) catch return;
     var len: [24]u8 = undefined;
     conn.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{page.len}) catch return) catch return;
     conn.finish(page) catch {};

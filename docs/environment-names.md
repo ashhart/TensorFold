@@ -391,6 +391,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_DEPTH_HOST_MS` | tool, test | other |
 | `TF_DSV41_DEPTH_JOINT` | tool, test | other |
 | `TF_DSV41_DRAFTS` | tool, test | other |
+| `TF_DSV41_DRAFT_AUTOSKIP` | tool, test | other |
 | `TF_DSV41_DRAFT_BATCH_PROJ` | tool, test | other |
 | `TF_DSV41_DRAFT_CAPTURE` | tool, test | other |
 | `TF_DSV41_DRAFT_CHAIN` | tool, test | other |

@@ -166,7 +166,7 @@ fn redactPreview(a: Allocator, kind: TargetKind, body: []const u8) ![]const u8 {
 fn reportFsError(e: anyerror, path: []const u8, err: *std.Io.Writer) !u8 {
     switch (e) {
         error.PathTraversal => try err.print("tensorfold setup: refused unsafe path (path traversal): {s}\n", .{path}),
-        error.SymlinkEscape => try err.print("tensorfold setup: refused unsafe symlink target: {s}\n", .{path}),
+        error.SymlinkEscape, error.SymLinkLoop => try err.print("tensorfold setup: refused unsafe symlink target: {s}\n", .{path}),
         error.NotAFile => try err.print("tensorfold setup: refused non-file target: {s}\n", .{path}),
         error.ReservedStatePath => try err.print("tensorfold setup: refused target that aliases ownership state file: {s}\n", .{path}),
         error.MalformedJson => try err.print("tensorfold setup: refused to modify malformed JSON: {s}\n", .{path}),

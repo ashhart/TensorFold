@@ -79,10 +79,10 @@ void tf_exl3_to_rot_in(const device ushort* x [[buffer(0)]], const device ushort
 }
 
 // One lane's ring of a 16x16 tile: sub-lane `lane & 7` holds B word pairs, ws[0] the previous lane's last word.
-template <uint B>
-inline void tf_exl3_to_words(const device uchar* tile, uint lane, uint aligned4, thread uint (&ws)[B + 1u]) {
+template <uint B, bool Aligned4>
+inline void tf_exl3_to_words(const device uchar* tile, uint lane, thread uint (&ws)[B + 1u]) {
   const uint s = (lane & 7u) * B;
-  if (aligned4 != 0u) {
+  if (Aligned4) {
     const device uint* q = reinterpret_cast<const device uint*>(tile);
     for (uint j = 0u; j < B; ++j) ws[1u + j] = q[s + j];
   } else {
@@ -109,12 +109,14 @@ inline void tf_exl3_to_put4(threadgroup half* p, half a, half b, half c, half d)
 }
 
 // A lane's 32 positions into its n-tile's 64-column half, each at wt[c * 16 + r] as exl3_format's placement has it.
-template <uint B>
+template <uint B, bool Fast>
 inline void tf_exl3_to_unpack(const device uchar* tile, uint lane, uint aligned4, uint codebook,
                               threadgroup half* r0, threadgroup half* r8) {
   uint ws[B + 1u];
-  tf_exl3_to_words<B>(tile, lane, aligned4, ws);
-#define TF_EXL3_TO_W(M) tf_exl3_to_value(tf_exl3_to_state<B, M>(ws), codebook)
+  if (Fast) tf_exl3_to_words<B, true>(tile, lane, ws);
+  else if (aligned4 != 0u) tf_exl3_to_words<B, true>(tile, lane, ws);
+  else tf_exl3_to_words<B, false>(tile, lane, ws);
+#define TF_EXL3_TO_W(M) (Fast ? tf_exl3_to_mul1(tf_exl3_to_state<B, M>(ws)) : tf_exl3_to_value(tf_exl3_to_state<B, M>(ws), codebook))
 #define TF_EXL3_TO_PUT(P, M0, M1, M2, M3) tf_exl3_to_put4(P, TF_EXL3_TO_W(M0), TF_EXL3_TO_W(M1), TF_EXL3_TO_W(M2), TF_EXL3_TO_W(M3))
   TF_EXL3_TO_PUT(r0 + 0u, 0u, 1u, 8u, 9u);
   TF_EXL3_TO_PUT(r0 + 8u, 2u, 3u, 10u, 11u);
@@ -176,6 +178,56 @@ inline void tf_exl3_to_epilogue(thread CoopTensor& cT, threadgroup float* red, c
   }
 }
 
+// wt is dead once the last op.run returns, so the epilogue's red shares the same threadgroup bytes.
+template <int BM>
+union TfExl3ToDenseSmem {
+  half wt[4096];
+  float red[2 * BM * 64];
+};
+
+// A concrete 16xBM slice per tile height: the lint resolves slice only with literal extents.
+template <int BM>
+struct TfExl3ToDenseSlice;
+
+template <>
+struct TfExl3ToDenseSlice<16> {
+  static inline auto run(tensor<device half, dextents<int32_t, 2>, tensor_inline> tA, int k_off, int m0) {
+    return tA.slice<16, 16>(k_off, m0);
+  }
+};
+
+template <>
+struct TfExl3ToDenseSlice<32> {
+  static inline auto run(tensor<device half, dextents<int32_t, 2>, tensor_inline> tA, int k_off, int m0) {
+    return tA.slice<16, 32>(k_off, m0);
+  }
+};
+
+// The K-loop alone is duplicated for Fast and the general decode; the tensor setup and epilogue compile once.
+template <uint B, int BM, bool Fast, typename Op, typename CT>
+inline void tf_exl3_to_dense_kloop(const device uchar* trellis, constant TfExl3ToDenseArgs& a,
+                                   threadgroup half* r0, threadgroup half* r8,
+                                   uint bn, uint n_half, uint k_half, int m0, uint lane,
+                                   tensor<device half, dextents<int32_t, 2>, tensor_inline> tA,
+                                   tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB,
+                                   thread Op& op, thread CT& cT) {
+  const uint tile_n = bn * 8u + n_half * 4u + (lane >> 3);
+  const device uchar* tile = trellis + ulong(k_half * 4u) * a.tile_k_stride + ulong(tile_n) * a.tile_n_stride;
+  int k_off = int(k_half * 64u);
+  for (uint bk = 0u; bk < a.k / 128u; ++bk) {
+    for (uint kt = 0u; kt < 4u; ++kt) {
+      tf_exl3_to_unpack<B, Fast>(tile, lane, a.aligned4, a.codebook, r0, r8);
+      simdgroup_barrier(mem_flags::mem_threadgroup);
+      auto sA = TfExl3ToDenseSlice<BM>::run(tA, k_off, m0);
+      op.run(sA, tB, cT);
+      tile += a.tile_k_stride;
+      k_off += 16;
+    }
+    tile += 4ul * a.tile_k_stride;
+    k_off += 64;
+  }
+}
+
 // Four simdgroups a 128-column block: each decodes its 16x64 fp16 weight tile per 16 K and runs BM x 64 x 16 products.
 template <uint H, int BM>
 inline void tf_exl3_to_dense_impl(const device uchar* trellis, device half* x_rot, const device ushort* sv,
@@ -195,16 +247,10 @@ inline void tf_exl3_to_dense_impl(const device uchar* trellis, device half* x_ro
   auto cT = op.template get_destination_cooperative_tensor<decltype(sA0), decltype(tB), float>();
   // Each lane holds BM * 64 / 32 elements of the BM x 64 tile: every one is set before the first product.
   for (ushort e = 0; e < 2u * uint(BM); ++e) cT[e] = 0.0f;
-  for (uint bk = 0u; bk < a.k / 128u; ++bk) {
-    for (uint kt = 0u; kt < 4u; ++kt) {
-      const uint tile_n = bn * 8u + n_half * 4u + (lane >> 3);
-      const device uchar* tile = trellis + ulong(bk * 8u + k_half * 4u + kt) * a.tile_k_stride + ulong(tile_n) * a.tile_n_stride;
-      tf_exl3_to_unpack<B>(tile, lane, a.aligned4, a.codebook, r0, r8);
-      simdgroup_barrier(mem_flags::mem_threadgroup);
-      auto sA = tA.slice<16, BM>(int(bk * 128u + k_half * 64u + kt * 16u), int(m0));
-      op.run(sA, tB, cT);
-    }
-  }
+  if (a.aligned4 != 0u && a.codebook == 2u)
+    tf_exl3_to_dense_kloop<B, BM, true>(trellis, a, r0, r8, bn, n_half, k_half, int(m0), lane, tA, tB, op, cT);
+  else
+    tf_exl3_to_dense_kloop<B, BM, false>(trellis, a, r0, r8, bn, n_half, k_half, int(m0), lane, tA, tB, op, cT);
   tf_exl3_to_epilogue<BM>(cT, red, sv, a.sv_signs, bias, a.has_bias, y, a.y_stride, bn * 128u, m0, a.rows, a.output_f32, sg, lane);
 }
 
@@ -215,9 +261,8 @@ inline void tf_exl3_to_dense_impl(const device uchar* trellis, device half* x_ro
       device void* y [[buffer(4)]], constant TfExl3ToDenseArgs& a [[buffer(5)]],                                  \
       uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],                        \
       uint2 tg [[threadgroup_position_in_grid]]) {                                                                 \
-    threadgroup half wt[4096];                                                                                     \
-    threadgroup float red[2 * (BM) * 64];                                                                          \
-    tf_exl3_to_dense_impl<H, BM>(trellis, x_rot, sv, bias, y, a, wt, red, sg, lane, tg);                          \
+    threadgroup TfExl3ToDenseSmem<BM> smem;                                                                        \
+    tf_exl3_to_dense_impl<H, BM>(trellis, x_rot, sv, bias, y, a, smem.wt, smem.red, sg, lane, tg);                \
   }
 
 TF_EXL3_TO_DENSE(tf_exl3_to_dense_h4_bm16, 4u, 16)

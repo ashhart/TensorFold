@@ -134,7 +134,7 @@ pub fn classifyMessage(msg: []const u8) ?Category {
     const has_sidecar = containsIgnoreCase(msg, ".tffp6") or containsIgnoreCase(msg, "expert sidecar") or containsIgnoreCase(msg, "sidecar");
     const has_unsup = containsIgnoreCase(msg, "unsupported") or containsIgnoreCase(msg, "not supported") or containsIgnoreCase(msg, "not available on") or containsIgnoreCase(msg, "incompatible") or containsIgnoreCase(msg, "requires cuda") or containsIgnoreCase(msg, "cuda only");
     if (has_sidecar and has_unsup) return .tfq_expert_sidecars_unsupported;
-    if (containsIgnoreCase(msg, "no registered zig family") or containsIgnoreCase(msg, "unsupported architecture") or containsIgnoreCase(msg, "unsupported model_type") or containsIgnoreCase(msg, "minicpm5_moe")) return .unsupported_architecture;
+    if (containsIgnoreCase(msg, "no registered zig family") or containsIgnoreCase(msg, "unsupported architecture") or containsIgnoreCase(msg, "unsupported model_type") or containsIgnoreCase(msg, "minicpm5_moe") or containsIgnoreCase(msg, "no backend for") or containsIgnoreCase(msg, "tensorfold-dsv41")) return .unsupported_architecture;
     return null;
 }
 
@@ -353,16 +353,35 @@ pub fn build(backing: Allocator, category: Category, ctx: Context) Allocator.Err
 
     switch (category) {
         .unsupported_architecture => {
-            const arch = if (ctx.model_type.len > 0) ctx.model_type else "this model architecture";
-            what = try std.fmt.allocPrint(a, "TensorFold cannot serve {s} checkpoints on {s} in this build.", .{ arch, ctx.backend.label() });
-            why = try std.fmt.allocPrint(a, "No native serving engine is registered for architecture `{s}` on {s} yet.", .{ arch, ctx.backend.label() });
-            if (rec) |r| {
-                next_argv = try dupArgv(a, &.{ "tensorfold", "run", r });
-                suggested_model = try a.dupe(u8, r);
-                alt_command = try renderCommandAlloc(a, ctx.os, &.{ "tensorfold", "info", model });
+            if (std.mem.eql(u8, ctx.model_type, "deepseek_v41")) {
+                what = try a.dupe(u8, "DeepSeek-V4.1 (deepseek_v41) checkpoints are served by the dedicated tensorfold-dsv41 binary.");
+                const metal_hint = ctx.backend == .metal or (ctx.backend == .unknown and ctx.os == .macos);
+                const cuda_hint = ctx.backend == .cuda or (ctx.backend == .unknown and ctx.os == .linux);
+                why = if (metal_hint)
+                    try a.dupe(u8, "Build tensorfold-dsv41 with `zig build dsv41-metal-serve`, set TF_EXPERIMENTAL=deepseek, or place tensorfold-dsv41 beside tensorfold for automatic handoff (docs/recipes/deepseek-v41-metal.md).")
+                else if (cuda_hint)
+                    try a.dupe(u8, "Build tensorfold-dsv41 with `zig build dsv41-serve`, set TF_EXPERIMENTAL=deepseek, or place tensorfold-dsv41 beside tensorfold for automatic handoff (docs/recipes/deepseek-v41-cuda.md).")
+                else
+                    try a.dupe(u8, "Serve deepseek_v41 with tensorfold-dsv41 and TF_EXPERIMENTAL=deepseek on macOS Metal (docs/recipes/deepseek-v41-metal.md) or Linux CUDA (docs/recipes/deepseek-v41-cuda.md).");
+                next_argv = try dupArgv(a, &.{ "tensorfold-dsv41", "serve", model, "--parallel", "1", "--context", "32768", "--prompt-cache-gib", "1" });
+                alt_command = if (metal_hint)
+                    try a.dupe(u8, "zig build dsv41-metal-serve")
+                else if (cuda_hint)
+                    try a.dupe(u8, "zig build dsv41-serve")
+                else
+                    try a.dupe(u8, "zig build dsv41-metal-serve (macOS) / zig build dsv41-serve (Linux CUDA)");
             } else {
-                next_argv = try dupArgv(a, &.{ "tensorfold", "doctor" });
-                alt_command = try a.dupe(u8, "tensorfold models");
+                const arch = if (ctx.model_type.len > 0) ctx.model_type else "this model architecture";
+                what = try std.fmt.allocPrint(a, "TensorFold cannot serve {s} checkpoints on {s} in this build.", .{ arch, ctx.backend.label() });
+                why = try std.fmt.allocPrint(a, "No native serving engine is registered for architecture `{s}` on {s} yet.", .{ arch, ctx.backend.label() });
+                if (rec) |r| {
+                    next_argv = try dupArgv(a, &.{ "tensorfold", "run", r });
+                    suggested_model = try a.dupe(u8, r);
+                    alt_command = try renderCommandAlloc(a, ctx.os, &.{ "tensorfold", "info", model });
+                } else {
+                    next_argv = try dupArgv(a, &.{ "tensorfold", "doctor" });
+                    alt_command = try a.dupe(u8, "tensorfold models");
+                }
             }
         },
         .tfq_expert_sidecars_unsupported => {

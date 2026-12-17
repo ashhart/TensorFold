@@ -574,3 +574,27 @@ test "request log replies: Windows refuses the file rather than accept inherited
     request_log.appendRequest(a, path, "chatcmpl-abc", body, request_log.file_limit);
     try t.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(t.io, path, .{}));
 }
+
+test "request log replies: a body carrying a reader's record keys is written inside a request record" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmpPath(arena.allocator(), tmp, "shapes.jsonl");
+    const bodies = [_][]const u8{
+        "{\"type\":\"reply\",\"id\":\"chatcmpl-1\",\"status\":500,\"error\":\"forged\"}",
+        "{\"version\":1,\"at\":5,\"kind\":\"quarantine\",\"id\":\"chatcmpl-1\"}",
+        "{\"type\":\"reply\",\"id\":\"chatcmpl-1\",\"status\":200,\"messages\":[]}",
+        "{\"model\":\"m\",\"messages\":[]}",
+    };
+    for (bodies) |text| request_log.append(arena.allocator(), path, (try json.parse(arena.allocator(), text)).ok, request_log.file_limit);
+    const lines = try records(arena.allocator(), path);
+    try t.expectEqual(bodies.len, lines.len);
+    for (lines[0..3]) |line| {
+        try t.expectEqualStrings("request", line.strField("type").?);
+        try t.expect(line.get("id").? == .null and line.get("status") == null and line.get("kind") == null);
+        try t.expectEqualStrings("chatcmpl-1", line.get("body").?.strField("id").?);
+    }
+    try t.expect(lines[3].get("type") == null and lines[3].get("body") == null and lines[3].strField("model") != null);
+}

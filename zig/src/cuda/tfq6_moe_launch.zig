@@ -198,6 +198,11 @@ pub fn launchMoe(
                 try launch_.launch(k.moe_gu_a8_32, .{ .grid = .{ .x = mt, .y = l.inter >> 7 }, .block = .{ .x = 256 } }, stream, &a);
             }
             {
+                const down_mt = if (dp.down_tile_bm == 64) blk_d: {
+                    const mt64 = try maxTiles(@intCast(take), top_k, l.experts, 64);
+                    try launchBucketTokens(k, stream, p_off, batch_buf.ptr, batch_buf.ptr + tiles_off, @intCast(take), top_k, pick_stride, l.experts, 64, mt64);
+                    break :blk_d mt64;
+                } else mt;
                 var a: launch_.Args = .{};
                 a.add(l.words);
                 a.add(l.scales);
@@ -214,7 +219,8 @@ pub fn launchMoe(
                 a.add(top_k);
                 a.add(out_slot_stride);
                 a.add(@as(u32, @intFromBool(out_f32)));
-                try launch_.launch(k.moe_down_a8_32, .{ .grid = .{ .x = l.dims >> 7, .y = mt }, .block = .{ .x = 256 } }, stream, &a);
+                const down_fn = if (dp.down_tile_bm == 64) k.moe_down_a8_64 else k.moe_down_a8_32;
+                try launch_.launch(down_fn, .{ .grid = .{ .x = l.dims >> 7, .y = down_mt }, .block = .{ .x = 256 } }, stream, &a);
             }
         } else if (dp.kind == .smem_dedup or dp.kind == .smem_solo) {
             const slots: u32 = @intCast(slots_u);

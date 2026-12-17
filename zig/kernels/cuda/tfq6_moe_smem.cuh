@@ -131,6 +131,18 @@ __device__ __noinline__ void tfq6m_dot_hi_rate(
     }
 }
 
+__device__ __forceinline__ void tfq6m_cp_stage(
+    uint32_t* dst_s, const uint32_t* rw, uint32_t bc0, uint32_t nbc,
+    uint32_t bpc, uint32_t tw, uint32_t step_w, uint32_t tid
+) {
+    uint32_t cnt = min(bpc, nbc - bc0);
+    uint32_t n4 = cnt * (tw << 4);
+    if (tid < n4) {
+        tf_common::cp16(reinterpret_cast<uint4*>(dst_s) + tid,
+                        reinterpret_cast<const uint4*>(rw + static_cast<uint64_t>(bc0) * step_w) + tid);
+    }
+}
+
 __device__ __forceinline__ void tfq6m_dot_smem_f0(
     const uint32_t* __restrict__ rw, const uint16_t* __restrict__ rsc,
     const uint32_t* __restrict__ xp, const float* __restrict__ xsp,
@@ -144,21 +156,20 @@ __device__ __forceinline__ void tfq6m_dot_smem_f0(
         uint32_t m0 = tfq6_m0_ph(t), m1 = tfq6_m1_ph(t);
         uint32_t bpc = (rate_x2 == 1u) ? 4u : ((rate_x2 == 2u) ? 2u : 1u);
         uint32_t n_stages = (nbc + bpc - 1u) / bpc;
-        uint32_t cnt0 = min(bpc, nbc);
-        if (tid < cnt0 * (tw << 4))
-            reinterpret_cast<uint4*>(s_w[0])[tid] = __ldg(reinterpret_cast<const uint4*>(rw) + tid);
-        __syncthreads();
+        tfq6m_cp_stage(s_w[0], rw, 0u, nbc, bpc, tw, step_w, tid);
+        tf_common::cp_commit();
         acc_lo = 0.0f; acc_hi = 0.0f;
         for (uint32_t st = 0u; st < n_stages; ++st) {
             uint32_t cur = st & 1u, nxt = cur ^ 1u;
             uint32_t bc0 = st * bpc, cnt = min(bpc, nbc - bc0);
-            uint4 pref; bool act_nxt = false;
             if (st + 1u < n_stages) {
-                uint32_t nc = min(bpc, nbc - (bc0 + bpc));
-                act_nxt = (tid < nc * (tw << 4));
-                if (act_nxt)
-                    pref = __ldg(reinterpret_cast<const uint4*>(rw + static_cast<uint64_t>(bc0 + bpc) * step_w) + tid);
+                tfq6m_cp_stage(s_w[nxt], rw, bc0 + bpc, nbc, bpc, tw, step_w, tid);
+                tf_common::cp_commit();
+                tf_common::cp_wait<1>();
+            } else {
+                tf_common::cp_wait<0>();
             }
+            __syncthreads();
             for (uint32_t bi = 0u; bi < cnt; ++bi) {
                 uint32_t bc = bc0 + bi;
                 const uint32_t* sw_bc = s_w[cur] + bi * step_w;
@@ -184,10 +195,7 @@ __device__ __forceinline__ void tfq6m_dot_smem_f0(
                 acc_lo = fmaf(static_cast<float>(dlo), fsc, acc_lo);
                 acc_hi = fmaf(static_cast<float>(dhi), fsc, acc_hi);
             }
-            if (st + 1u < n_stages) {
-                if (act_nxt) reinterpret_cast<uint4*>(s_w[nxt])[tid] = pref;
-                __syncthreads();
-            }
+            if (st + 1u < n_stages) __syncthreads();
         }
     } else {
         tfq6m_dot_hi_rate(rw, rsc, xp, xsp, nbc, rate_x2, warp, lane, acc_lo, acc_hi);

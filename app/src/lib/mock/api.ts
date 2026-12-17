@@ -450,6 +450,8 @@ export function createMockApi(): TensorFoldStudioApi {
     ...engineApi,
     ...createMockModelBenchmarkApi(),
     ...createMockReadableExportApi(),
+    createArtifactPreview: async () => null,
+    releaseArtifactPreview: async () => {},
     ...createMockWorkspaceBackupApi(),
     ...createMockClusterApi(),
     ...createMockModelQualificationApi(),

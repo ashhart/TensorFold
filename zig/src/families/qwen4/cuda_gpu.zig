@@ -29,6 +29,7 @@ pub fn Gpu(comptime C: type) type {
         pub const has_ane = false;
         pub const Images = struct { projection: []const u8, hc_scalar: []const u8, hc: []const u8, gdn: []const u8, attention: []const u8, batch: []const u8, ple: []const u8 };
         verifier_plan: @import("verifier_plan.zig").Plan = .{},
+        ple_history: @import("ple_prefill.zig").History = .{},
         experts: ?Routed = null,
         tfp6: ?Tfp6 = null,
         exlr8: ?Exlr8 = null,
@@ -49,7 +50,7 @@ pub fn Gpu(comptime C: type) type {
         gdn: ?Gdn = null,
         attention: ?Attention = null,
         lexical: ?Ple = null,
-        /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
+        /// TF_PLE_READAHEAD: advise PLE row pages before reading them (0 turns it off; default on).
         ple_readahead: bool = true,
         /// TF_QWEN4_PLE_HOST_MIB: the cap on mapped PLE table pages row reads keep resident (null: unbounded).
         ple_bound: ?*@import("ple_bound.zig").Bound = null,
@@ -402,17 +403,18 @@ pub fn Gpu(comptime C: type) type {
         pub fn indexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
             var problem: cfg.Problem = .{};
             const geometry = try @import("cuda_attention.zig").Geometry.of(g.c, &problem);
-            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = state.base_pos, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false };
+            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = state.base_pos, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false, .phase_scratch = true, .retain_scratch = g.trace != null };
             const z = try @import("cuda_attention.zig").sizes(geometry, p);
             const l = state.layout.layers[layer];
             const mark = scratch.used;
             defer scratch.rewind(mark) catch unreachable;
             var buffers: [23]C.DeviceBuffer = undefined;
             var views: [23]Attention.View = undefined;
-            for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| {
-                const span = try scratch.take(1, (z.bytes[i] + 3) / 4, .f32);
-                buffers[i] = span.buffer;
-                views[i] = .{ .buffer = &buffers[i], .offset = span.offset, .len = try span.bytes() };
+            const layout = try @import("cuda_scratch.zig").layout(z, p);
+            const workspace = try scratch.take(1, (try std.math.add(usize, layout.stats.peak, 3)) / 4, .f32);
+            for (@import("cuda_scratch.zig").transient, layout.offsets, layout.requests) |i, offset, request| {
+                buffers[i] = workspace.buffer;
+                views[i] = .{ .buffer = &buffers[i], .offset = workspace.offset + offset, .len = request.bytes };
             }
             buffers[0] = x.buffer;
             views[0] = try view(Attention.View, &x);
@@ -466,6 +468,9 @@ pub fn Gpu(comptime C: type) type {
                 const ys = try y.subRows(from, chunk);
                 try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(chunk), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ try view(Pointwise.View, &ao), try view(Pointwise.View, &xs), raw(Pointwise.View, &w.qn.buffer), try view(Pointwise.View, &ys) });
             }
+        }
+        pub fn stagePle(g: *Self, a: std.mem.Allocator, weights: anytype, w: Model.Ple, tokens: []const u32, embedding: Tensor, offset: usize, problem: *cfg.Problem) !void {
+            return @import("cuda_ple_rows.zig").stage(C, g, a, weights, w, tokens, embedding, offset, problem);
         }
         pub fn ple(g: *Self, scratch: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {
             const l = state.layout.layers[layer];

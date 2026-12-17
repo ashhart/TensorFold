@@ -97,14 +97,11 @@ inline void tfq6_pf_quant128_i8_su(
     const device bfloat* rp = row_ptr + c0;
     float4 vx = float4(float(rp[lane]), float(rp[lane + 32u]), float(rp[lane + 64u]), float(rp[lane + 96u])) * su4;
     tfq6_fwht128_simd4(vx, lane, TFQ6_FWHT_SCALE);
-    const float amax = simd_max(max(max(fabs(vx.x), fabs(vx.y)), max(fabs(vx.z), fabs(vx.w))));
-    const float sc = (amax > 0.0f) ? (amax / 127.0f) : 0.0f;
-    const float inv_sc = (amax > 0.0f) ? (1.0f / sc) : 0.0f;
-    dst[lane]       = int8_t(clamp(rint(vx.x * inv_sc), -127.0f, 127.0f));
-    dst[lane + 32u] = int8_t(clamp(rint(vx.y * inv_sc), -127.0f, 127.0f));
-    dst[lane + 64u] = int8_t(clamp(rint(vx.z * inv_sc), -127.0f, 127.0f));
-    dst[lane + 96u] = int8_t(clamp(rint(vx.w * inv_sc), -127.0f, 127.0f));
-    sc_out = sc;
+    const char4 q = tfq6_quant_a8_simd4(vx, sc_out);
+    dst[lane]       = int8_t(q.x);
+    dst[lane + 32u] = int8_t(q.y);
+    dst[lane + 64u] = int8_t(q.z);
+    dst[lane + 96u] = int8_t(q.w);
 }
 
 // Fused Gate + Up + SwiGLU + Down-prep (MT=64: 2x matmul2d(32,128,128) per weight decode!). TGSM: sm_a (8 KB) + u
@@ -137,6 +134,7 @@ inline void tfq6_pf_quant128_i8_su(
     const uint nb = tl.z;
     const bool has_hi = (nb > 32u);
     const Tfq6ExpertDesc d = descs[e];
+    if ((d.flags & 2u) == 0u || (d.flags & 4u) == 0u || (d.flags & 8u) == 0u) return;
     const uint n_bc = a.K >> 7u;
 
     threadgroup int8_t sm_a[64u * 128u];
@@ -323,15 +321,14 @@ inline void tfq6_pf_quant128_i8_su(
         act = float4(float(bfloat(act.x)), float(bfloat(act.y)), float(bfloat(act.z)), float(bfloat(act.w)));
         act *= d_su4;
         tfq6_fwht128_simd4(act, lane, TFQ6_FWHT_SCALE);
-        const float amax = simd_max(max(max(fabs(act.x), fabs(act.y)), max(fabs(act.z), fabs(act.w))));
-        const float asc = (amax > 0.0f) ? (amax / 127.0f) : 0.0f;
-        const float inv_asc = (amax > 0.0f) ? (1.0f / asc) : 0.0f;
+        float asc;
+        const char4 q = tfq6_quant_a8_simd4(act, asc);
         const ulong pos = ulong(tile_start + m);
         device int8_t* qdst = act_q + pos * ulong(a.N) + r0;
-        qdst[lane]       = int8_t(clamp(rint(act.x * inv_asc), -127.0f, 127.0f));
-        qdst[lane + 32u] = int8_t(clamp(rint(act.y * inv_asc), -127.0f, 127.0f));
-        qdst[lane + 64u] = int8_t(clamp(rint(act.z * inv_asc), -127.0f, 127.0f));
-        qdst[lane + 96u] = int8_t(clamp(rint(act.w * inv_asc), -127.0f, 127.0f));
+        qdst[lane]       = int8_t(q.x);
+        qdst[lane + 32u] = int8_t(q.y);
+        qdst[lane + 64u] = int8_t(q.z);
+        qdst[lane + 96u] = int8_t(q.w);
         if (lane == 0u) act_sc[pos * ulong(n_rb) + rb] = asc;
     }
 }
@@ -364,6 +361,7 @@ inline void tfq6_pf_quant128_i8_su(
     const uint nb = tl.z;
     const bool has_hi = (nb > 32u);
     const Tfq6ExpertDesc d = descs[e];
+    if ((d.flags & 8u) == 0u) return;
     const uint n_bc = a.N >> 7u;
 
     threadgroup int8_t sm_a[64u * 128u];

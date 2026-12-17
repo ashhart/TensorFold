@@ -17,7 +17,14 @@ pub const Role = enum(u8) { connector = 'C', acceptor = 'A' };
 
 /// The key for the secret in a regular owner-only file of 16 B to 4 KiB, links followed as for a rank key.
 pub fn fromFile(path: [:0]const u8) Error!Key {
-    return key.fromFile(path, least_bytes);
+    return key.fromFile(path, rank_auth.least_bytes) catch |err| switch (err) {
+        error.SecretTooShort => {
+            const k = try key.fromFile(path, least_bytes);
+            if (!@import("builtin").is_test) std.log.warn("stage key {s} has fewer than {d} bytes; make one with: {s}", .{ path, rank_auth.least_bytes, rank_auth.make_key });
+            return k;
+        },
+        else => return err,
+    };
 }
 
 /// The key for secret bytes (trailing whitespace dropped), at least 16 of them.

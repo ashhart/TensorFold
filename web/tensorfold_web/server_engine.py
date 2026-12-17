@@ -186,6 +186,7 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
             raise HTTPException(502, str(exc)) from exc
 
     @app.get("/api/pull/{owner}/{name}")
+    @probes
     def pull_status(owner: str, name: str):
         try:
             return dl.get(repo_id(f"{owner}/{name}")).to_dict()

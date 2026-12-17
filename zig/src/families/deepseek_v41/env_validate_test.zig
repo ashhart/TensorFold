@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 95, 51, 34, 53 }, counts);
+    try t.expectEqual([4]usize{ 95, 51, 34, 54 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
@@ -147,6 +147,8 @@ test "DeepSeek strict env: every numeric refusal is named, not defaulted or clam
     try check("TF_DSV41_DRAFT_TEMP_ADAPT", "1", true);
     try check("TF_DSV41_DRAFT_TEMP_ADAPT", "0", true);
     try check("TF_DSV41_DRAFT_TEMP_ADAPT", "2", false);
+    for ([_][]const u8{ "0", "false", "off", "1", "true", "on", "auto", "2", "always", "plain" }) |raw| try check("TF_DSV41_DRAFT_AUTOSKIP", raw, true);
+    for ([_][]const u8{ "", "3", "yes", "auto " }) |raw| try check("TF_DSV41_DRAFT_AUTOSKIP", raw, false);
     try check("TF_DSV41_FORESPARK", "1", true);
     try check("TF_DSV41_FORESPARK", "0", true);
     try check("TF_DSV41_FORESPARK", "2", false);

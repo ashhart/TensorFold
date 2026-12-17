@@ -34,6 +34,8 @@ function loadToolCard(stateRef: { current: any }): (props: any) => any {
     '../lib/diff-words': { pairWordDiffs: () => new Map() },
     './visualization': { VisualizationCard: () => null, splitVisualizationMarkdown: () => [] },
     '../lib/turn-blocks': { isEstimatedThroughputMeta: () => false, shortToolMeta: (m?: string) => m || '' },
+    '../lib/artifact-preview': { telemetryFromStats: () => null },
+    './reading/artifact-telemetry': { ArtifactTelemetryContext: { Provider: ({ children }: { children?: unknown }) => children } },
     './AttachmentChips': { AttachmentChips: () => null },
     '../lib/run-recovery': { runRecovery: () => null },
   }

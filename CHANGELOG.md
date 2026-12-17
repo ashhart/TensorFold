@@ -4,6 +4,96 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41/metal: support TFQ A8 Hadamard activations and 0.5/1.0 bpw low rates (#10080)
+
+- cli: wire run, setup, doctor, estimate, and cluster join wizard into live subcommand dispatch (#9935)
+
+
+
+- MLX engine: validate speculative verification-tree node bounds, root invariants, and acyclicity before staging tree steps.
+
+- Hardened mlx_tf drafter context, backlog, and proposal bounds checks against underflow and narrowing overflow.
+
+- web: add live 3-tier residency HUD, plain-English fit cards, and heterogeneous multi-GPU monitor (#9992)
+
+- app: add sandboxed live HTML/Canvas/SVG artifact preview and live tok/s pill (#10108)
+
+- core: wire in-flight prefix sharing, edited-prompt partial resume, adaptive draft cuts, and SPF admission (#9991)
+
+- core(autotune): add idle-only micro-bench governor and tune plan contract (#10075)
+
+- core: add full-step compiled decode graph replay contract (#10063)
+
+- test(server,metal): add regression tests for HTTP spill framing and Metal safety guards (#10052)
+
+- core: add checksummed KV transfer lease and epoch-fenced mesh contract (#10073)
+
+- core: add exact multi-stream speculative decoding roofline and batch-verify contract (#10071)
+
+- cli(pull): harden APFS case-folding snapshot paths and EXLR8 unit run bounds (#10046)
+
+- server: add bit-exact tree and ranked speculative grammar verification (#10045)
+
+- tools,ci: verify perf receipts from trusted git objects and bind docs example to loopback (#10032)
+
+- web,hive: enforce owner auth on settings changes and harden worker signing objects (#10040)
+
+- families: enforce strict JSON types and integer bounds in model config loaders (#10049)
+
+- server: enforce Cortheon tool-URL allowlist and shared shard-index hardening (#10035)
+
+
+
+- qwen4(cuda): fuse wide-prefill PLE history and preserve PLE on fused greedy forwards (Refs #6558, #8040) (#9979)
+
+- core(ue8m0_codec): add lossless hybrid 1-bit/2-bit UE8M0 expert scale packing codec (#9995)
+
+- core(lanes): add exact drafter shortlist selection and target-row rescoring contract (Refs #3627) (#9980)
+
+
+
+- core(autotune): add SHA-256 exactness-sealed self-tuning kernel engine core and idle governor (#10000)
+
+- qwen4(cuda): partition wide-prefill scratch by phase lifetime unlocking 2x wider prompt chunks (Refs #6568, #8040) (#9981)
+
+- server,core,cuda: add opt-in peer-GPU live post-think shadow prefill for zero-slowdown Turn-2 TTFT (#9994)
+
+- web: sync desktop theme receipt, satisfy ruff TRY004, and restore web pytest CI (#10047)
+
+- fabric: enforce rank peer account proof and stage-ring connector authentication (#10043)
+
+- draft(deepseek_v41): add opt-in adaptive speculative draft autoskip controller (#10041)
+
+- flashnext(cuda): harden long-context multi-stream draft bounds and graph upload ownership (#9924; refs #8067)
+
+- cli,server,docs: transparently hand off deepseek_v41 serve to tensorfold-dsv41 and document 96 GB Metal recipe (#10015)
+
+- core(engram_io): add draft-time fork prefetch scheduler and NVMe APST keepalive governor (#9989)
+
+
+
+- dist: bundle tensorfold-dsv41 in macOS arm64 release archives (#10027)
+
+- core(csa2_prune): add Higham-certified 0-ULP sub-page pruning core for long-context sparse indexing (#9993)
+
+- engines(tests): give mlx and vulkan sdk lookup pytest modules unique basenames (#10038)
+
+- server,cli: wire multi-model auto-router, GPU sleep/wake LRU eviction, and cluster link recovery (#10013)
+
+- metal(glm): share GLM vision attention head packing (carries #9627) (#9962). Thanks to @Haki0x.
+
+- exl3(metal): stage3a v2 TensorOps prefill tiling and h5 2.5 bpw MoE support (#9933; carries #9920). Thanks to @EugeneClaw.
+
+- app: neutralize terminal OSC links and restrict remote workspace actions (#10025)
+
+- app: tighten agent sandbox network isolation and credential-read approval gates (#10024)
+
+- app: scope computer-use actions to per-app user grants (#10023)
+
+- engines: enforce cross-origin Host/CORS refusal, socket timeouts, and parser bounds (#10022)
+
+- deepseek_v41(cuda): add opt-in TFQ MoE cp.async, down_a8_64, and expert top-p dispatch (#10004)
+
 - metal(core): add WSP readout shader, source-registry wiring, and host contract (Refs #7698) (#9982)
 
 - metal(tfq): share common decoders and prefill tile helpers between GLM and FlashNext (#9930). Thanks to @lxman.

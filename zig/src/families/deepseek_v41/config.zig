@@ -343,7 +343,7 @@ pub const Config = struct {
     }
 };
 
-const numberText = @import("config_number.zig").numberText;
+pub const numberText = @import("config_number.zig").numberText;
 pub const unsigned = @import("config_number.zig").unsigned;
 
 fn intAs(comptime T: type, v: std.json.Value) !T {

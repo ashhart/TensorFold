@@ -155,9 +155,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return true;
         }
 
+        /// Drains `stream` before clearing a held decode graph; skips draining when none is held.
+        fn clearRoundGraph(e: *prompt.Engine, stream: cuda.Stream) !void {
+            if (e.round_graph.exec == null) return;
+            const d = cuda.keyed_graph.drain(stream);
+            if (d.drained) e.round_graph.clear();
+            if (d.err) |err| return err;
+        }
+
         /// Lone target verify pass over `ids` capturing rollback state + target taps.
         pub fn verify(comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seq: *prompt.Seq, d: *mtp.Draft, taps: batch.Taps, ids: []const u32) !void {
-            e.round_graph.clear();
+            try clearRoundGraph(e, stream);
             const n = ids.len;
             if (!mtp.rowsOk(n)) return error.WindowTooWide;
             if (seq.fed + n > seq.cap) return error.PromptTooLong;
@@ -188,7 +196,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (seq.fed + ids.len > seq.cap) return error.PromptTooLong;
                 if (!d.layout.heads.eql(seq.heads)) return error.DraftHeads;
             }
-            e.round_graph.clear();
+            try clearRoundGraph(e, stream);
             const wins = try e.gpa.alloc(prompt.Engine.Window, seqs.len);
             defer e.gpa.free(wins);
             for (seqs, ds, taps_ptrs, idss, wins) |seq, d, taps_ptr, ids, *w| {
@@ -214,7 +222,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Rollback GDN/QSA/PLE state to the first `keep` rows of the last verify window (idempotent).
         pub fn rollback(e: *prompt.Engine, st: cuda.Stream, seq: *prompt.Seq, d: *mtp.Draft, keep: usize) !void {
-            e.round_graph.clear();
+            try clearRoundGraph(e, st);
             if (keep == 0 or keep > d.rows) return error.CannotRewind;
             if (keep == d.rows) return d.settle(seq);
             if (!d.open) return error.CannotRewind;
