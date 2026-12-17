@@ -5,6 +5,10 @@ pub const knobs = @import("knobs.zig");
 pub const verify_gate = @import("verify_gate.zig");
 pub const profile = @import("profile.zig");
 pub const governor = @import("governor.zig");
+pub const dispatch = @import("dispatch.zig");
+pub const banner = @import("banner.zig");
+pub const resolveKnobs = dispatch.resolveKnobs;
+pub const BlacklistEntry = dispatch.BlacklistEntry;
 pub const tune_plan = @import("tune_plan.zig");
 
 pub const HardwareFingerprint = fingerprint.HardwareFingerprint;
@@ -19,6 +23,8 @@ pub const TrialRunner = governor.TrialRunner;
 
 test {
     _ = @import("autotune_test.zig");
+    _ = @import("knobs_test.zig");
+    _ = @import("banner_test.zig");
     _ = @import("governor_test.zig");
     _ = @import("regression_test.zig");
     _ = @import("preemption_test.zig");
