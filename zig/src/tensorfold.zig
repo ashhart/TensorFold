@@ -231,6 +231,7 @@ pub const shared_kv = @import("core/shared_kv.zig");
 
 pub const kv_pool = @import("core/kv_pool.zig");
 pub const kv_prompts = @import("core/kv_prompts.zig");
+pub const cow_prefix_tree = @import("core/cow_prefix_tree/root.zig");
 
 pub const rope_freq = @import("rope_freq");
 

@@ -178,6 +178,7 @@ const linux_host = [_][]const u8{
     "test-checkpoint-io-fast",
     "test-checkpoint-io-host",
     "test-cli-memory-host",
+    "test-cow-prefix-tree-host",
     "test-cuda-copy-source",
     "test-dense-constructors-host",
     "test-dist-package",
@@ -386,6 +387,7 @@ const macos_deepseek = [_][]const u8{
 
 const macos_fast = [_][]const u8{
     "test-cow-prefix-host",
+    "test-cow-prefix-tree-host",
     "test-bos-sink-guard-host",
     "test-inflight-prefix-host",
     "test-hetero-tp-plan-host",
