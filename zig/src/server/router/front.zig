@@ -19,8 +19,8 @@ const Allocator = std.mem.Allocator;
 /// The most a kept-alive connection's arena keeps between requests, as the server keeps it.
 const arena_limit: usize = 1 << 20;
 
-/// A POST route that names its model: its error shape, and whether it is Responses (whose storage keys are checked).
-pub const ModelRoute = struct { shape: replies.Shape, responses: bool = false };
+/// A POST route that names its model: its error shape, and whether its body carries Responses or witness scopes.
+pub const ModelRoute = struct { shape: replies.Shape, responses: bool = false, completions: bool = false };
 
 pub const Front = struct {
     gpa: Allocator,
@@ -127,7 +127,7 @@ pub fn modelRoute(method: []const u8, raw_path: []const u8) ?ModelRoute {
     const route = auth.routePath(raw_path);
     if (std.mem.eql(u8, method, "PUT") and auth_scope.putRoute(route)) return .{ .shape = .openai };
     if (!std.mem.eql(u8, method, "POST")) return null;
-    if (std.mem.endsWith(u8, route, "/completions")) return .{ .shape = .openai };
+    if (std.mem.endsWith(u8, route, "/completions")) return .{ .shape = .openai, .completions = true };
     if (@import("../responses.zig").route(route)) |rid| return if (rid.len == 0) .{ .shape = .openai, .responses = true } else null;
     if (@import("../anthropic.zig").route(raw_path)) return .{ .shape = .anthropic };
     for ([_][]const u8{ "/v1/embeddings", "/v1/rerank", "/rerank" } ++ @import("../tokens.zig").paths) |p| if (std.mem.eql(u8, route, p)) return .{ .shape = .openai };
