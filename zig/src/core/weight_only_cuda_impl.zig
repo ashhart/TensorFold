@@ -71,14 +71,14 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             pub fn optionalFunction(self: *const Kernels, name: [:0]const u8) !?cuda.Function {
                 return self.module.optionalFunction(name);
             }
-            /// Only absence opts into device selection. Preserve the old scalar default for blanks.
+            /// Only absence opts into device selection; explicit values use the strict registry parser.
             pub fn fastOverride(raw: ?[]const u8) !?bool {
                 if (raw == null) return null;
                 return try @import("sys").environment.value(bool, "TF_QWEN4_FAST_PROJ", raw, false);
             }
             pub fn load(d: *const cuda.Driver, image: []const u8, controls: bool) !Kernels {
                 return loadWithOptions(d, image, controls, .{
-                    .fast = try fastOverride(@import("sys").getenv("TF_QWEN4_FAST_PROJ")),
+                    .fast = try fastOverride(@import("sys").environment.rawText("TF_QWEN4_FAST_PROJ")),
                     .fused_argmax = try wo.fusedArgmaxEnabled(),
                 });
             }
@@ -190,6 +190,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             }
             /// Use the lowest occupancy across the available tile kernels.
             fn wideDevice(d: *const cuda.Driver, tiles: []const cuda.Function) !wo.WideDevice {
+                if (!@hasDecl(cuda, "abi")) return .{};
                 var device: cuda.abi.Device = 0;
                 try d.check(d.api.cuCtxGetDevice(&device), "cuCtxGetDevice");
                 var sms: c_int = 0;
