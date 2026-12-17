@@ -71,8 +71,8 @@ pub fn buildExpertDesc(exp: layout.Expert, c: *const Config) !ExpertDesc {
     if (exp.gate.r != c.expert_width or exp.gate.c != c.hidden) return error.InvalidTfq6Geometry;
     if (exp.up.r != c.expert_width or exp.up.c != c.hidden) return error.InvalidTfq6Geometry;
     if (exp.down.r != c.hidden or exp.down.c != c.expert_width) return error.InvalidTfq6Geometry;
-    // Metal decode kernels implement A16 Hadamard arithmetic only; fail closed on A8 or mixed-mode layers.
-    if (exp.gate.hasA8() or exp.up.hasA8() or exp.down.hasA8()) return error.UnsupportedTfq6Activation;
+    if (!tfq6.validRateX2(exp.gate.rate_x2) or !tfq6.validRateX2(exp.up.rate_x2) or
+        !tfq6.validRateX2(exp.down.rate_x2)) return error.InvalidTfq6Rate;
     const g_su = if (exp.gate.hasSu()) exp.gate.su_off else tfq6.no_vec;
     const u_su = if (exp.up.hasSu()) exp.up.su_off else tfq6.no_vec;
     const d_su = if (exp.down.hasSu()) exp.down.su_off else tfq6.no_vec;
@@ -181,7 +181,7 @@ fn makeTestMeta(r: u32, col: u32, flags: u32, su_off: u32) tfq6.Tfp6TensorMeta {
     return m;
 }
 
-test "dsv41 tfq weights: ExpertDesc ABI, independent A8 flags, unshared up scale, and A8 refusal" {
+test "dsv41 tfq weights: ExpertDesc ABI, independent A8 acceptance, and unshared up scale" {
     try std.testing.expectEqual(@as(usize, 64), @sizeOf(ExpertDesc));
     const c: Config = .{};
     var mg = makeTestMeta(c.expert_width, c.hidden, tfq6.flag_has_su, 128);
@@ -193,7 +193,7 @@ test "dsv41 tfq weights: ExpertDesc ABI, independent A8 flags, unshared up scale
     try std.testing.expectEqual(@as(u32, 128), d.g_su_off);
     try std.testing.expectEqual(tfq6.no_vec, d.u_su_off);
 
-    // Independent A8 flags are preserved in bits 1..3 and rejected until Metal A8 decode lands.
+    // Each projection selects its own activation precision; prep sharing also requires matching precision.
     var mg_a8 = makeTestMeta(c.expert_width, c.hidden, tfq6.flag_a8_hadamard, 0);
     var mu_a8 = makeTestMeta(c.expert_width, c.hidden, tfq6.flag_a8_hadamard, 0);
     var md_a8 = makeTestMeta(c.hidden, c.expert_width, tfq6.flag_a8_hadamard, 0);
@@ -201,10 +201,48 @@ test "dsv41 tfq weights: ExpertDesc ABI, independent A8 flags, unshared up scale
     try std.testing.expectEqual(@as(u8, 4), descFlags(.{ .gate = &mg, .up = &mu_a8, .down = &md }));
     try std.testing.expectEqual(@as(u8, 8), descFlags(.{ .gate = &mg, .up = &mu, .down = &md_a8 }));
     try std.testing.expectEqual(@as(u8, 15), descFlags(.{ .gate = &mg_a8, .up = &mu_a8, .down = &md_a8 }));
-    try std.testing.expectError(error.UnsupportedTfq6Activation, buildExpertDesc(.{ .gate = &mg_a8, .up = &mu, .down = &md }, &c));
-    try std.testing.expectError(error.UnsupportedTfq6Activation, buildExpertDesc(.{ .gate = &mg, .up = &mu_a8, .down = &md }, &c));
-    try std.testing.expectError(error.UnsupportedTfq6Activation, buildExpertDesc(.{ .gate = &mg, .up = &mu, .down = &md_a8 }, &c));
-    try std.testing.expectError(error.UnsupportedTfq6Activation, buildExpertDesc(.{ .gate = &mg_a8, .up = &mu_a8, .down = &md_a8 }, &c));
+    for (0..8) |bits| {
+        const fl: u32 = tfq6.flag_a8_hadamard;
+        mg_a8.flags = if (bits & 1 != 0) fl else 0;
+        mu_a8.flags = if (bits & 2 != 0) fl else 0;
+        md_a8.flags = if (bits & 4 != 0) fl else 0;
+        const desc = try buildExpertDesc(.{ .gate = &mg_a8, .up = &mu_a8, .down = &md_a8 }, &c);
+        const shared: u8 = if ((bits & 1 != 0) == (bits & 2 != 0)) 1 else 0;
+        try std.testing.expectEqual(@as(u8, @intCast(bits << 1)) | shared, desc.flags);
+    }
+}
+
+test "dsv41 tfq weights: all rates accepted and malformed rates, geometry, and mixed rowblocks refused" {
+    const c: Config = .{};
+    var metas = [_]tfq6.Tfp6TensorMeta{
+        makeTestMeta(c.expert_width, c.hidden, 0, 0),
+        makeTestMeta(c.expert_width, c.hidden, 0, 0),
+        makeTestMeta(c.hidden, c.expert_width, 0, 0),
+    };
+    const exp: layout.Expert = .{ .gate = &metas[0], .up = &metas[1], .down = &metas[2] };
+    for (&metas) |*m| {
+        for (1..13) |r2| {
+            m.rate_x2 = @intCast(r2);
+            const desc = try buildExpertDesc(exp, &c);
+            try std.testing.expectEqual(@as(u8, @intCast(metas[0].rate_x2)), desc.g_r2);
+            try std.testing.expectEqual(@as(u8, @intCast(metas[1].rate_x2)), desc.u_r2);
+            try std.testing.expectEqual(@as(u8, @intCast(metas[2].rate_x2)), desc.d_r2);
+        }
+        for ([_]u32{ 0, 13, 256 }) |r2| {
+            m.rate_x2 = r2;
+            try std.testing.expectError(error.InvalidTfq6Rate, buildExpertDesc(exp, &c));
+        }
+        m.rate_x2 = 8;
+        m.flags = tfq6.flag_per_rowblk_rate;
+        try std.testing.expectError(error.UnsupportedMixedRowblk, buildExpertDesc(exp, &c));
+        m.flags = 0;
+        m.r += 1;
+        try std.testing.expectError(error.InvalidTfq6Geometry, buildExpertDesc(exp, &c));
+        m.r -= 1;
+        m.c += 1;
+        try std.testing.expectError(error.InvalidTfq6Geometry, buildExpertDesc(exp, &c));
+        m.c -= 1;
+    }
 }
 
 test "dsv41 tfq weights: unified detection rejects partial sidecars, bound mode, and non-FP8 checkpoints" {
