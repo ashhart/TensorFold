@@ -115,6 +115,7 @@ const linux_fast = [_][]const u8{
     "test-originals-host",
     "test-model-helpers-host",
     "test-qwen4-metal-sf-plan-host",
+    "test-metal-vm-host",
     "test-tokenizer-host",
     "test-workspace-draft-host",
 };
@@ -396,6 +397,7 @@ const macos_fast = [_][]const u8{
     "test-template-limits-host",
     "test-model-helpers-host",
     "test-qwen4-metal-sf-plan-host",
+    "test-metal-vm-host",
     "test-tokenizer-host",
 };
 
