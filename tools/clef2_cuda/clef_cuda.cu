@@ -8,6 +8,7 @@
 #include "attention.cuh"
 #include <cstdio>
 #include <cstdlib>
+#include <dlfcn.h>
 #include <type_traits>
 #include <initializer_list>
 
@@ -254,6 +255,39 @@ extern "C" Model* clef_create() noexcept{
     return p;
 }
 extern "C" void clef_drop(Model* m) noexcept{delete m;}
+// What decides this rank's arithmetic besides the code and weights; split ranks refuse to meet unless theirs agree.
+struct Environment {int runtime, driver, cublas, cublaslt, major, minor, sms, l2; char device[64];};
+// cublasLt comes in with cuBLAS (same release); its version is read from the loaded library, 0 when it is absent.
+static int cublaslt_version(){
+    int major=0;
+    if(cublasGetProperty(MAJOR_VERSION,&major)!=CUBLAS_STATUS_SUCCESS)return 0;
+    void* lib=dlopen(("libcublasLt.so."+std::to_string(major)).c_str(),RTLD_NOW|RTLD_NOLOAD);
+    if(!lib)return 0;
+    auto get=reinterpret_cast<size_t(*)()>(dlsym(lib,"cublasLtGetVersion"));
+    const int version=get?int(get()):0;
+    dlclose(lib);
+    return version;
+}
+// The CUDA runtime, driver, cuBLAS and cublasLt versions and the GPU (name, compute capability, SMs, L2 bytes).
+extern "C" int clef_environment(Model* m,Environment* e) noexcept{
+    return protect([&]{
+        if(!m||!e)throw std::runtime_error("Invalid environment query");
+        *e={};
+        CUDA_TRY(cudaRuntimeGetVersion(&e->runtime));
+        CUDA_TRY(cudaDriverGetVersion(&e->driver));
+        BLAS_TRY(cublasGetVersion(m->c.blas,&e->cublas));
+        e->cublaslt=cublaslt_version();
+        int device=0;
+        CUDA_TRY(cudaGetDevice(&device));
+        cudaDeviceProp p{};
+        CUDA_TRY(cudaGetDeviceProperties(&p,device));
+        e->major=p.major;
+        e->minor=p.minor;
+        e->sms=p.multiProcessorCount;
+        e->l2=p.l2CacheSize;
+        std::snprintf(e->device,sizeof(e->device),"%s",p.name);
+    });
+}
 extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}
 // Fast tier, set before binding (0: exact): bit 0 MXFP8 experts, 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
 extern "C" int clef_configure(Model* m,uint32_t fast) noexcept{
