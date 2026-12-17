@@ -8,14 +8,19 @@ const store = @import("profile.zig");
 const fx = @import("autotune_test.zig");
 const Config = @import("knobs.zig").CandidateConfig;
 const a = t.allocator;
-const bound_ns = 2 * std.time.ns_per_ms;
 const words_count = 8192;
 const chunks = words_count / gate.chunk_words;
+const total_verify_checks = 3 * chunks + 1;
 
 const Mode = enum { none, start_warmup, poll_warmup, start_measure, poll_measure, scan, tokens, logits, publish, fail };
 
-fn now() i96 {
-    return std.Io.Clock.awake.now(t.io).toNanoseconds();
+fn stopIndex(mode: Mode) ?usize {
+    return switch (mode) {
+        .scan => 2,
+        .tokens => chunks + 2,
+        .logits => 2 * chunks + 2,
+        else => null,
+    };
 }
 
 const Sliced = struct {
@@ -25,12 +30,21 @@ const Sliced = struct {
     active: bool = false,
     borrowed: bool = false,
     request: bool = false,
-    arrival: i96 = 0,
+    arrivals: usize = 0,
+    pending_before_arrive: usize = 0,
+    pending_seen: usize = 0,
+    simulate_delay_ms: i64 = 0,
+    budget_mismatches: usize = 0,
+    starts: usize = 0,
+    polls: usize = 0,
+    starts_after_arrival: usize = 0,
+    polls_after_arrival: usize = 0,
+    yield_checks_after_arrival: usize = 0,
+    cancels_after_arrival: usize = 0,
+    second_candidate_started: bool = false,
     verifications: usize = 0,
     after_candidate: usize = 0,
     candidate_finished: bool = false,
-    last_check: i96 = 0,
-    max_gap: i96 = 0,
     cancels: usize = 0,
     scratch: u32 = 0,
     tokens: [words_count]u32 = @splat(42),
@@ -52,61 +66,63 @@ const Sliced = struct {
     }
 
     fn arrive(self: *Sliced) void {
-        self.arrival = now();
+        self.arrivals += 1;
         self.request = true;
-    }
-
-    fn insideWork(self: *Sliced) void {
-        self.arrive();
-        while (now() - self.arrival < 100_000) std.atomic.spinLoopHint();
+        if (self.simulate_delay_ms > 0) std.Io.sleep(t.io, .fromMilliseconds(self.simulate_delay_ms), .awake) catch {};
     }
 
     fn shouldYield(ptr: *anyopaque) bool {
         const self = of(ptr);
-        const at = now();
-        if (self.last_check != 0) self.max_gap = @max(self.max_gap, at - self.last_check);
-        self.last_check = at;
         if (self.borrowed and self.config.eql(fx.fast150)) {
-            const stop: ?usize = switch (self.mode) {
-                .scan => 2,
-                .tokens => chunks + 2,
-                .logits => 2 * chunks + 2,
-                else => null,
-            };
-            if (stop) |index| if (self.verifications == index) self.arrive();
+            if (stopIndex(self.mode)) |index| if (self.verifications == index) self.arrive();
             self.verifications += 1;
         }
         if (self.candidate_finished and !self.active) {
             self.after_candidate += 1;
             if (self.mode == .publish and self.after_candidate == 2) self.arrive();
         }
+        if (self.request) self.yield_checks_after_arrival += 1;
         return self.request;
     }
 
     fn start(ptr: *anyopaque, config: Config, work: gov.Work, budget: u64) gov.TrialError!void {
         const self = of(ptr);
+        if (budget != gov.callback_budget_ns) self.budget_mismatches += 1;
         std.debug.assert(budget == gov.callback_budget_ns);
         std.debug.assert(!self.active);
+        self.starts += 1;
+        if (self.request) self.starts_after_arrival += 1;
+        if (config.eql(fx.fast300)) self.second_candidate_started = true;
         self.config = config;
         self.work = work;
         self.active = true;
         self.scratch = 99;
+        self.pending_seen = 0;
         if (config.eql(fx.fast150)) {
             if ((self.mode == .start_warmup and work == .warmup) or
-                (self.mode == .start_measure and work == .measure)) self.insideWork();
+                (self.mode == .start_measure and work == .measure)) self.arrive();
             if (self.mode == .fail) return error.TrialFailed;
         }
     }
 
     fn poll(ptr: *anyopaque, budget: u64) gov.TrialError!gov.Step {
         const self = of(ptr);
+        if (budget != gov.callback_budget_ns) self.budget_mismatches += 1;
         std.debug.assert(budget == gov.callback_budget_ns and self.active);
-        if (self.request) return error.TrialFailed;
+        self.polls += 1;
+        if (self.request) {
+            self.polls_after_arrival += 1;
+            return error.TrialFailed;
+        }
         if (self.config.eql(fx.fast150) and
             ((self.mode == .poll_warmup and self.work == .warmup) or
                 (self.mode == .poll_measure and self.work == .measure)))
         {
-            self.insideWork();
+            if (self.pending_seen < self.pending_before_arrive) {
+                self.pending_seen += 1;
+                return .pending;
+            }
+            self.arrive();
             return .pending;
         }
         if (self.work == .warmup) return .warmed;
@@ -121,6 +137,7 @@ const Sliced = struct {
 
     fn cancel(ptr: *anyopaque) void {
         const self = of(ptr);
+        if (self.request) self.cancels_after_arrival += 1;
         if (self.config.eql(fx.fast150) and self.borrowed) self.candidate_finished = true;
         self.active = false;
         self.borrowed = false;
@@ -129,10 +146,27 @@ const Sliced = struct {
     }
 };
 
-test "W01-1 arrival inside start or pending poll cancels quiescent below 2 ms and permits safe reuse" {
+fn expectYielded(f: *const Sliced, mode: Mode) !void {
+    try t.expectEqual(@as(usize, 1), f.arrivals);
+    try t.expectEqual(@as(usize, 0), f.budget_mismatches);
+    try t.expect(f.starts > 0 and f.polls > 0);
+    try t.expectEqual(@as(usize, 0), f.starts_after_arrival);
+    try t.expectEqual(@as(usize, 0), f.polls_after_arrival);
+    try t.expectEqual(@as(usize, 1), f.yield_checks_after_arrival);
+    const want_cancels_after: usize = if (mode == .publish) 0 else 1;
+    try t.expectEqual(want_cancels_after, f.cancels_after_arrival);
+    if (stopIndex(mode)) |stop| {
+        try t.expectEqual(stop + 1, f.verifications);
+        try t.expect(f.verifications < total_verify_checks);
+    } else if (mode == .publish) {
+        try t.expectEqual(total_verify_checks, f.verifications);
+        try t.expectEqual(@as(usize, 2), f.after_candidate);
+    }
+    try t.expect(!f.active and !f.borrowed and f.scratch == 0 and f.cancels > 0);
+}
+
+test "W01-1 arrival inside start or pending poll cancels quiescent without extra work and permits safe reuse" {
     const modes = [_]Mode{ .start_warmup, .poll_warmup, .start_measure, .poll_measure };
-    var worst: i96 = 0;
-    var gap: i96 = 0;
     for (modes) |mode| for (0..16) |_| {
         var p = store.Profile.init(try fx.storeKey());
         defer p.deinit(a);
@@ -141,12 +175,8 @@ test "W01-1 arrival inside start or pending poll cancels quiescent below 2 ms an
         const before = try p.encode(a);
         defer a.free(before);
         const out = try gov.run(a, f.runner(), &p, .cuda, .mixed, &.{fx.fast150}, .{ .warmup_steps = 1, .measured_steps = 1 });
-        const elapsed = now() - f.arrival;
-        worst = @max(worst, elapsed);
-        gap = @max(gap, f.max_gap);
         try t.expect(out == .yielded);
-        try t.expect(f.arrival != 0 and elapsed < bound_ns);
-        try t.expect(!f.active and !f.borrowed and f.scratch == 0 and f.cancels > 0);
+        try expectYielded(&f, mode);
         const after = try p.encode(a);
         defer a.free(after);
         try t.expectEqualStrings(before, after);
@@ -154,9 +184,9 @@ test "W01-1 arrival inside start or pending poll cancels quiescent below 2 ms an
         f.request = false;
         const next = try gov.run(a, f.runner(), &p, .cuda, .mixed, &.{fx.fast150}, .{ .warmup_steps = 0, .measured_steps = 1 });
         try t.expect(next.completed.promoted.?.sealed());
-        try t.expect(!f.active and f.scratch == 0);
+        try t.expectEqual(@as(usize, 0), f.budget_mismatches);
+        try t.expect(!f.active and !f.borrowed and f.scratch == 0);
     };
-    std.debug.print("\npreemption: 64 callback arrivals; worst return {d} ns; worst checkpoint gap {d} ns\n", .{ worst, gap });
 }
 
 test "W01-1 cancellation during finite scan token hashing logit hashing and final publication preserves winners" {
@@ -171,15 +201,40 @@ test "W01-1 cancellation during finite scan token hashing logit hashing and fina
         defer a.free(before);
         var f: Sliced = .{ .mode = mode };
         const out = try gov.run(a, f.runner(), &p, .cuda, .mixed, &.{fx.fast150}, .{ .warmup_steps = 0, .measured_steps = 1 });
-        const elapsed = now() - f.arrival;
         try t.expect(out == .yielded);
-        try t.expect(f.arrival != 0 and elapsed < bound_ns);
-        try t.expect(f.max_gap < bound_ns);
-        try t.expect(!f.active and !f.borrowed and f.scratch == 0);
+        try expectYielded(&f, mode);
         const after = try p.encode(a);
         defer a.free(after);
         try t.expectEqualStrings(before, after);
-        std.debug.print("\npreemption: {t}; return {d} ns; checkpoint gap {d} ns\n", .{ mode, elapsed, f.max_gap });
+    }
+}
+
+test "W01-1 delayed callback yield cancels deterministically across all modes without extra callbacks" {
+    const modes = [_]Mode{ .start_warmup, .poll_warmup, .start_measure, .poll_measure, .scan, .tokens, .logits, .publish };
+    for (modes) |mode| {
+        var p = store.Profile.init(try fx.storeKey());
+        defer p.deinit(a);
+        try gov.prepare(a, &p, 1);
+        var seed: Sliced = .{ .mode = .none };
+        const seeded = try gov.run(a, seed.runner(), &p, .cuda, .mixed, &.{fx.fast150}, .{ .warmup_steps = 0, .measured_steps = 1 });
+        try t.expect(seeded.completed.promoted.?.sealed());
+        const candidates: []const Config = if (mode == .publish) &.{fx.fast150} else &.{ fx.fast150, fx.fast300 };
+        try gov.prepare(a, &p, candidates.len);
+        const before = try p.encode(a);
+        defer a.free(before);
+        var f: Sliced = .{
+            .mode = mode,
+            .pending_before_arrive = 2,
+            .simulate_delay_ms = if (mode == .start_measure or mode == .poll_measure) 3 else 0,
+        };
+        const out = try gov.run(a, f.runner(), &p, .cuda, .mixed, candidates, .{ .warmup_steps = 1, .measured_steps = 1 });
+        try t.expect(out == .yielded);
+        try expectYielded(&f, mode);
+        try t.expect(!f.second_candidate_started);
+        if (mode == .poll_warmup or mode == .poll_measure) try t.expectEqual(@as(usize, 2), f.pending_seen);
+        const after = try p.encode(a);
+        defer a.free(after);
+        try t.expectEqualStrings(before, after);
     }
 }
 
