@@ -64,21 +64,19 @@ __device__ __noinline__ void tfq6m_dot_smem_f0_nb24(
         uint32_t m0 = tfq6_m0_ph(t), m1 = tfq6_m1_ph(t);
         uint32_t bpc = (rate_x2 == 1u) ? 4u : ((rate_x2 == 2u) ? 2u : 1u);
         uint32_t n_stages = (nbc + bpc - 1u) / bpc;
-        auto load_st = [&](uint32_t st, uint4& reg, bool& active) {
-            uint32_t bc0 = st * bpc, cnt = min(bpc, nbc - bc0);
-            uint32_t n4 = cnt * (tw << 4);
-            active = (tid < n4);
-            if (active) reg = __ldg(reinterpret_cast<const uint4*>(rw + static_cast<uint64_t>(bc0) * step_words) + tid);
-        };
-        uint4 pref; bool act0;
-        load_st(0u, pref, act0);
-        if (act0) reinterpret_cast<uint4*>(s_w[0])[tid] = pref;
-        __syncthreads();
+        tfq6m_cp_stage(s_w[0], rw, 0u, nbc, bpc, tw, step_words, tid);
+        tf_common::cp_commit();
         for (uint32_t st = 0u; st < n_stages; ++st) {
             uint32_t cur = st & 1u, nxt = cur ^ 1u;
-            bool act_nxt = false;
-            if (st + 1u < n_stages) load_st(st + 1u, pref, act_nxt);
             uint32_t bc0 = st * bpc, cnt = min(bpc, nbc - bc0);
+            if (st + 1u < n_stages) {
+                tfq6m_cp_stage(s_w[nxt], rw, bc0 + bpc, nbc, bpc, tw, step_words, tid);
+                tf_common::cp_commit();
+                tf_common::cp_wait<1>();
+            } else {
+                tf_common::cp_wait<0>();
+            }
+            __syncthreads();
             for (uint32_t bi = 0u; bi < cnt; ++bi) {
                 uint32_t bc = bc0 + bi;
                 const uint32_t* sw_bc = s_w[cur] + bi * step_words;
@@ -88,7 +86,7 @@ __device__ __noinline__ void tfq6m_dot_smem_f0_nb24(
                 const uint32_t* xp1 = x_i8 + static_cast<uint64_t>(sl1) * dims_u32 + bc * 32u + t;
                 const uint32_t* xp2 = x_i8 + static_cast<uint64_t>(sl2) * dims_u32 + bc * 32u + t;
                 const uint32_t* xp3 = x_i8 + static_cast<uint64_t>(sl3) * dims_u32 + bc * 32u + t;
-                #pragma unroll 1
+                #pragma unroll 4
                 for (uint32_t tc8 = 0u; tc8 < 8u; ++tc8) {
                     uint32_t pkl, pkh;
                     tfq6_decode_f0_smem(sw_bc + (8u * tc8 + warp) * tw, tw, widx_lo, widx_hi, off, m0, m1, pkl, pkh);
@@ -124,10 +122,7 @@ __device__ __noinline__ void tfq6m_dot_smem_f0_nb24(
                     a3 = fmaf(static_cast<float>(l3), f3, a3); b3 = fmaf(static_cast<float>(h3), f3, b3);
                 }
             }
-            if (st + 1u < n_stages) {
-                if (act_nxt) reinterpret_cast<uint4*>(s_w[nxt])[tid] = pref;
-                __syncthreads();
-            }
+            if (st + 1u < n_stages) __syncthreads();
         }
     } else {
         for (uint32_t bc = 0u; bc < nbc; ++bc) {
