@@ -32,11 +32,11 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     var effective_prompt: []const u32 = r.prompt;
     var effective_max_new: u32 = r.max_tokens;
     var memory_active = false;
-    // one version for the whole request: memory ops run on this thread, so none lands between this read and the route
+    // one version for whole request: memory ops run on this thread, so none lands between this read and the route
     if (h.folded_memory) |fm| if (h.info_.folded_memory) if (fm.version) |v| {
         job.memory_version = v(fm.ctx);
     };
-    // the latest user turn's memory gate, where the engine serves learning (Info.folded_memory, --slide); never scoped
+    // the latest user turn's memory gate, where engine serves learning (Info.folded_memory, --slide); never scoped
     if (h.folded_memory) |fm| if (h.info_.folded_memory and !job.memory_refused and r.scope == 0 and fm.hasUnits(fm.ctx) and !r.untaught and r.memory_query.len > 0 and r.images.len == 0 and !r.promptOnly() and r.prompt_logprobs == null) {
         if (fm.routeAndCompose(fm.ctx, r.memory_query)) |maybe_snap| {
             if (maybe_snap) |handle| {
@@ -152,6 +152,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     if (!h.core.preempt.active_meta.stamped) h.core.preempt.active_meta = engine_meta;
     if (h.core.preempt.resume_validator == null) h.core.preempt.resume_validator = wiring.PartialResumeAdapter.validator();
     job.started = true;
+    @import("lane_host_mem_governor.zig").opened(h, job);
     @import("lane_host_load.zig").began(h, job); // the fill shows here
     job.began = std.Io.Clock.awake.now(h.io).toNanoseconds();
     return true;

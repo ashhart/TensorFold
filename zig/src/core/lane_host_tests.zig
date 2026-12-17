@@ -30,6 +30,7 @@ test {
 test {
     _ = @import("memory_pressure_test.zig");
     _ = @import("lane_host_pressure_test.zig");
+    _ = @import("lane_host_mem_governor_test.zig");
 }
 
 test {

@@ -14,6 +14,7 @@ pub const parseGpu = product_gpu.parse;
 /// Every option the product reads, declared before any refusal so that `zig build --help` with any option works.
 const Options = struct {
     sm: bool,
+    mem_governor_budget: u64,
     hip: bool,
     hip_options: @import("hip.zig").Options,
     target: std.Build.ResolvedTarget,
@@ -27,6 +28,7 @@ const Options = struct {
 
     fn declare(b: *std.Build) Options {
         var o: Options = .{
+            .mem_governor_budget = @import("mem_governor_host.zig").configuredBudget(b),
             .sm = b.option([]const u8, "sm", "Refused with -Dgpu") != null,
             .hip = b.option(bool, "hip", "Refused with -Dgpu") != null,
             .hip_options = @import("hip.zig").options(b), // the only declaration of the HIP options, so they parse once
@@ -86,7 +88,7 @@ fn refusal(b: *std.Build, name: []const u8, gpu: ?Gpu, o: Options) ?[]const u8 {
     return null;
 }
 
-/// Every refusal waits for the install step (a fail step it depends on), so `--help`, `-l` and `uninstall` always work.
+/// Every refusal waits for install step (fail step it depends on), so `--help`, `-l` and `uninstall` always work.
 pub fn build(b: *std.Build, name: []const u8) void {
     const gpu = parseGpu(name);
     const o = Options.declare(b);
@@ -95,6 +97,7 @@ pub fn build(b: *std.Build, name: []const u8) void {
     build_options.addOption([]const u8, "version", o.version orelse @import("../../build.zig.zon").version);
     build_options.addOption(bool, "is_release", o.version != null);
     build_options.addOption(bool, "slide_test_hooks", false);
+    build_options.addOption(u64, "mem_governor_budget", o.mem_governor_budget);
     const exe = switch (gpu.?) {
         .cuda => |sm| cudaServer(b, o, build_options, sm),
         .hip => |arch| hipServer(b, o, build_options, arch),
@@ -105,6 +108,7 @@ pub fn build(b: *std.Build, name: []const u8) void {
         .hip => "native-hip/bin",
     };
     b.getInstallStep().dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = dir } } }).step);
+    @import("mem_governor_host.zig").wire(b);
     @import("sys.zig").wire(b);
     @import("checkpoint_config.zig").wire(b);
     @import("save_guard.zig").wire(b);
@@ -159,13 +163,14 @@ fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     return exe;
 }
 
-/// `compile-native-cuda-windows`: the Windows CUDA product checked by the compiler from any host, emitting nothing.
+/// `compile-native-cuda-windows`: Windows CUDA product checked by the compiler from any host, emitting nothing.
 pub fn windowsCompile(b: *std.Build) *std.Build.Step {
     const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu, .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v4 } });
     const options = b.addOptions();
     options.addOption([]const u8, "version", @import("../../build.zig.zon").version);
     options.addOption(bool, "is_release", false);
     options.addOption(bool, "slide_test_hooks", false);
+    options.addOption(u64, "mem_governor_budget", @import("mem_governor_host.zig").configuredBudget(b));
     const exe = cudaProduct(b, target, .ReleaseSafe, null, null, options, "120");
     const step = b.step("compile-native-cuda-windows", "Type-check the sm_120 Windows CUDA product (x86_64-windows-gnu), with empty kernel images");
     step.dependOn(&exe.step); // nothing asks for the binary, so the compiler checks without emitting or linking
