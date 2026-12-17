@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(autotune): add SHA-256 exactness-sealed self-tuning kernel engine core and idle governor (#10000)
+
 - metal(tfq): share common decoders and prefill tile helpers between GLM and FlashNext (#9930). Thanks to @lxman.
 
 - deepseek_v41(cuda): add opt-in MXFP4 dense/grouped and lm_head kernels (#9985)
