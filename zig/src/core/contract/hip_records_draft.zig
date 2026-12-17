@@ -12,7 +12,7 @@ fn drafter(comptime name: []const u8, threads: u32, u: [limits.rdna.len][3]u32) 
     return .{ .launch = .{ .name = "drafter " ++ symbol, .symbol = symbol, .image = "draft", .threads = threads }, .usage = usage };
 }
 
-/// A gfx1201-only WMMA kernel in `image` (unserved on RDNA2/RDNA3; 0 spills on gfx1201).
+/// A gfx1201-only WMMA kernel record in `image` (unserved on RDNA2/RDNA3; wave32).
 fn wmma12(comptime image: []const u8, comptime prefix: []const u8, comptime name: []const u8, threads: u32, vgprs: u32, sgprs: u32, lds: u32) Record {
     const unserved: U = .{ .vgprs = 0, .served = false };
     const symbol = prefix ++ name;

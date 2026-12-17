@@ -464,17 +464,48 @@ test "fused WMMA conv/rms/dynconv launches match unfused project + dynConv + rms
     try expectSameSlice(t, tail_ref.ptr, tail_got.ptr, (block - 1) * d);
 }
 
+fn uploadPackedPair(t: *Rig, rng: *rig.Rng, n: usize, k: usize, bufs: *[6]DeviceBuffer) ![2]Projection {
+    const groups = k / 64;
+    const words = try gpa.alloc(u32, n * k / 8);
+    defer gpa.free(words);
+    for (words) |*w| w.* = @truncate(rng.next());
+    const scales = try rand16(rng, n * groups, 0.02);
+    defer gpa.free(scales);
+    const biases = try rand16(rng, n * groups, 0.1);
+    defer gpa.free(biases);
+    const pw = try gpa.alloc(u32, words.len);
+    defer gpa.free(pw);
+    const ps = try gpa.alloc(u16, scales.len);
+    defer gpa.free(ps);
+    const pb = try gpa.alloc(u16, biases.len);
+    defer gpa.free(pb);
+    for (0..n / 16) |nt| for (0..groups) |g| {
+        for (0..2) |rh| for (0..16) |cl| {
+            const dst = ((nt * groups + g) * 32 + rh * 16 + cl) * 4;
+            @memcpy(pw[dst..][0..4], words[(nt * 16 + cl) * (k / 8) + g * 8 + rh * 4 ..][0..4]);
+        };
+        for (0..16) |cl| {
+            ps[(nt * groups + g) * 16 + cl] = scales[(nt * 16 + cl) * groups + g];
+            pb[(nt * groups + g) * 16 + cl] = biases[(nt * 16 + cl) * groups + g];
+        }
+    };
+    bufs.* = .{ try t.upload(words), try t.upload(scales), try t.upload(biases), try t.upload(pw), try t.upload(ps), try t.upload(pb) };
+    return .{
+        .{ .n = @intCast(n), .k = @intCast(k), .handle = .{ .mlx = .{ .words = at(bufs[0]), .scale = at(bufs[1]), .bias = at(bufs[2]), .tables = .bf16, .bits = 4, .group = 64 } } },
+        .{ .n = @intCast(n), .k = @intCast(k), .handle = .{ .mlx = .{ .words = at(bufs[3]), .scale = at(bufs[4]), .bias = at(bufs[5]), .tables = .bf16, .bits = 4, .group = 64, .packed_w12 = true } } },
+    };
+}
+
 test "packed_w12 layout matches unpacked affine_wmma12 byte for byte across project, group, and pairSilu" {
     const t = try Rig.open(1 << 26);
     defer t.close();
+    if (t.on.affine.wmma12 == null) return error.SkipZigTest;
     var o = t.ops(&t.on);
     o.draft = true;
     var rng: rig.Rng = .{ .state = 0xD7A6 };
+    const m = 12;
     const n = 256;
     const k = 1024;
-    const groups = k / 64;
-    const nt_n = n / 16;
-    const m = 12;
     const hx = try rand16(&rng, m * k, 1.0);
     defer gpa.free(hx);
     var dx = try t.upload(hx);
@@ -483,43 +514,7 @@ test "packed_w12 layout matches unpacked affine_wmma12 byte for byte across proj
     var packed_p: [2]Projection = undefined;
     var bufs: [12]DeviceBuffer = undefined;
     defer for (&bufs) |*b| b.free();
-    for (0..2) |i| {
-        const words = try gpa.alloc(u32, n * k / 8);
-        defer gpa.free(words);
-        for (words) |*w| w.* = @truncate(rng.next());
-        const scales = try rand16(&rng, n * groups, 0.02);
-        defer gpa.free(scales);
-        const biases = try rand16(&rng, n * groups, 0.1);
-        defer gpa.free(biases);
-        const pw = try gpa.alloc(u32, words.len);
-        defer gpa.free(pw);
-        const ps = try gpa.alloc(u16, scales.len);
-        defer gpa.free(ps);
-        const pb = try gpa.alloc(u16, biases.len);
-        defer gpa.free(pb);
-        for (0..nt_n) |nt| for (0..groups) |g| {
-            for (0..2) |rh| for (0..16) |cl| {
-                const lane = rh * 16 + cl;
-                const src = (nt * 16 + cl) * (k / 8) + g * 8 + rh * 4;
-                const dst = ((nt * groups + g) * 32 + lane) * 4;
-                @memcpy(pw[dst..][0..4], words[src..][0..4]);
-            };
-            for (0..16) |cl| {
-                const src = (nt * 16 + cl) * groups + g;
-                const dst = (nt * groups + g) * 16 + cl;
-                ps[dst] = scales[src];
-                pb[dst] = biases[src];
-            }
-        };
-        bufs[6 * i] = try t.upload(words);
-        bufs[6 * i + 1] = try t.upload(scales);
-        bufs[6 * i + 2] = try t.upload(biases);
-        bufs[6 * i + 3] = try t.upload(pw);
-        bufs[6 * i + 4] = try t.upload(ps);
-        bufs[6 * i + 5] = try t.upload(pb);
-        plain[i] = .{ .n = n, .k = k, .handle = .{ .mlx = .{ .words = at(bufs[6 * i]), .scale = at(bufs[6 * i + 1]), .bias = at(bufs[6 * i + 2]), .tables = .bf16, .bits = 4, .group = 64 } } };
-        packed_p[i] = .{ .n = n, .k = k, .handle = .{ .mlx = .{ .words = at(bufs[6 * i + 3]), .scale = at(bufs[6 * i + 4]), .bias = at(bufs[6 * i + 5]), .tables = .bf16, .bits = 4, .group = 64, .packed_w12 = true } } };
-    }
+    for (0..2) |i| plain[i], packed_p[i] = try uploadPackedPair(t, &rng, n, k, bufs[6 * i ..][0..6]);
     const x: Tensor = .{ .ptr = at(dx), .kind = .bf16 };
     t.arena.reset();
     const s_ref = try o.project(x, plain[0], m, false);
@@ -535,4 +530,39 @@ test "packed_w12 layout matches unpacked affine_wmma12 byte for byte across proj
     try expectSameSlice(t, g_ref[0].ptr, g_got[0].ptr, m * n);
     try expectSameSlice(t, g_ref[1].ptr, g_got[1].ptr, m * n);
     try expectSameSlice(t, p_ref.ptr, p_got.ptr, m * n);
+}
+
+test "packed_w12 partial-column tile (M=21, N=48, K=4096) matches unpacked via go and direct NT=2 launch" {
+    const t = try Rig.open(1 << 26);
+    defer t.close();
+    const fs = if (t.on.affine.wmma12) |*f| f else return error.SkipZigTest;
+    var o = t.ops(&t.on);
+    o.draft = true;
+    var rng: rig.Rng = .{ .state = 0xD7A7 };
+    const m = 21;
+    const n = 48;
+    const k = 4096;
+    const hx = try rand16(&rng, m * k, 1.0);
+    defer gpa.free(hx);
+    var dx = try t.upload(hx);
+    defer dx.free();
+    var bufs: [6]DeviceBuffer = undefined;
+    defer for (&bufs) |*b| b.free();
+    const plain, const pk = try uploadPackedPair(t, &rng, n, k, &bufs);
+    const x: Tensor = .{ .ptr = at(dx), .kind = .bf16 };
+    t.arena.reset();
+    const ref = try o.project(x, plain, m, false);
+    const got = try o.project(x, pk, m, false);
+    var direct = try t.alloc(m * n * 2);
+    defer direct.free();
+    const affine_l = @import("../launches/affine.zig");
+    const hl = @import("../launch.zig");
+    const arg: affine_l.Arg = .{ .x = at(dx), .words = at(bufs[3]), .scale = .{ .p = at(bufs[4]), .kind = 3 }, .bias = .{ .p = at(bufs[5]), .kind = 3 }, .out = 0, .out16 = at(direct), .m = m, .n = n, .k = k, .bits = 4, .group = 64, .fp16 = 0 };
+    var args: hl.Args = .{};
+    try args.add(arg);
+    try args.add(affine_l.StreamSides{});
+    try hl.launch(fs.f[1][1][1].?, .{ .grid = .{ .x = 2 }, .block = .{ .x = 256 } }, t.stream, &args);
+    try t.stream.synchronize();
+    try expectSameSlice(t, ref.ptr, got.ptr, m * n);
+    try expectSameSlice(t, ref.ptr, at(direct), m * n);
 }

@@ -80,7 +80,17 @@ pub const Functions = struct {
     pub fn go(fs: *const Functions, r: *const runtime.Runtime, a: affine.Arg, sides_in: affine.StreamSides, s: abi.Stream) Error!void {
         const m: usize = @intCast(a.m);
         const mt = (m + 15) / 16;
-        const nt = colTiles(m, @intCast(a.n), @intCast(a.k));
+        var nt = colTiles(m, @intCast(a.n), @intCast(a.k));
+        if (a.group == 64 and a.scale.kind == 3) {
+            if (sides_in.count == 0) {
+                if (a.n <= 0 or @mod(a.n, 16) != 0) return error.Invalid;
+                while (nt > 1 and @mod(a.n, @as(c_int, @intCast(16 * nt))) != 0) nt /= 2;
+            } else for (0..@intCast(sides_in.count)) |i| {
+                const sn = sides_in.n[i];
+                if (sn <= 0 or @mod(sn, 16) != 0) return error.Invalid;
+                while (nt > 1 and @mod(sn, @as(c_int, @intCast(16 * nt))) != 0) nt /= 2;
+            }
+        }
         const ni = std.mem.indexOfScalar(usize, &col_tiles, nt).?;
         const gi = std.mem.indexOfScalar(u16, &groups, @intCast(a.group)) orelse return error.Invalid;
         const f = fs.f[mt - 1][ni][gi] orelse return error.Invalid;
@@ -290,4 +300,48 @@ test "cooperative grid guard enforces producer co-residency, cooperative launch 
     try std.testing.expect(Mock.coop_called);
     fs.coop_rms_dynconv = @splat(15);
     try std.testing.expectError(error.Invalid, fs.goRmsDynConv(&r, a, p, 16, 16, 16, 8, @ptrFromInt(32)));
+}
+
+test "packed go steps column tiles down on partial tails (N % 32 == 16) and rejects unaligned N" {
+    const Mock = struct {
+        var last_fn: ?abi.Function = null;
+        var last_gx: c_uint = 0;
+        fn launch(f: abi.Function, gx: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            last_fn = f;
+            last_gx = gx;
+            return 0;
+        }
+    };
+    var r: runtime.Runtime = undefined;
+    r.api.hipModuleLaunchKernel = Mock.launch;
+    const h1: abi.Function = @ptrFromInt(0x100);
+    const h2: abi.Function = @ptrFromInt(0x200);
+    const h4: abi.Function = @ptrFromInt(0x400);
+    var fs: Functions = .{ .f = @splat(@splat(@splat(null))), .pair = undefined, .dynconv = undefined, .rms_dynconv = undefined, .n1_rms_dynconv = undefined };
+    fs.f[1][0][1] = .{ .r = &r, .handle = h1 };
+    fs.f[1][1][1] = .{ .r = &r, .handle = h2 };
+    fs.f[1][2][1] = .{ .r = &r, .handle = h4 };
+    const st: abi.Stream = @ptrFromInt(32);
+    var a: affine.Arg = .{ .x = 16, .words = 16, .scale = .{ .p = 16, .kind = 3 }, .bias = .{ .p = 16, .kind = 3 }, .out = 0, .out16 = 16, .m = 21, .n = 48, .k = 4096, .bits = 4, .group = 64, .fp16 = 0 };
+    try fs.go(&r, a, .{}, st);
+    try std.testing.expectEqual(@as(?abi.Function, h1), Mock.last_fn);
+    try std.testing.expectEqual(@as(c_uint, 3), Mock.last_gx);
+    a.scale.kind = 1;
+    try fs.go(&r, a, .{}, st);
+    try std.testing.expectEqual(@as(?abi.Function, h2), Mock.last_fn);
+    try std.testing.expectEqual(@as(c_uint, 2), Mock.last_gx);
+    a.scale.kind = 3;
+    a.n = 8224;
+    try fs.go(&r, a, .{}, st);
+    try std.testing.expectEqual(@as(?abi.Function, h2), Mock.last_fn);
+    try std.testing.expectEqual(@as(c_uint, 257), Mock.last_gx);
+    a.n = 4096;
+    const sides: affine.StreamSides = .{ .count = 2, .n = .{ 4096, 48, 0, 0 } };
+    try fs.go(&r, a, sides, st);
+    try std.testing.expectEqual(@as(?abi.Function, h1), Mock.last_fn);
+    try std.testing.expectEqual(@as(c_uint, 259), Mock.last_gx);
+    a.n = 40;
+    try std.testing.expectError(error.Invalid, fs.go(&r, a, .{}, st));
+    const bad_sides: affine.StreamSides = .{ .count = 2, .n = .{ 64, 40, 0, 0 } };
+    try std.testing.expectError(error.Invalid, fs.go(&r, a, bad_sides, st));
 }
