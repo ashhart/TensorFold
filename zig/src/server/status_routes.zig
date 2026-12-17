@@ -108,6 +108,7 @@ pub fn openHealth(srv: *Server, a: Allocator, reset_peak: bool) !Value {
     try o.put(a, "live", try live.snapshot(a, status));
     // --allow-switch: the compact switch object is additive to this detailed body; keyed health stays {"status": "ok"}
     if (srv.switch_state) |sw| try o.put(a, "switch", try @import("model_switch.zig").object(a, sw));
+    if (srv.tier_residency_status) |tr| try @import("tier_residency_health.zig").attach(a, o, tr);
     const ident = srv.config.identity;
     for ([_][2][]const u8{
         .{ "version", ident.version },
