@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal): add opt-in fused MoE router and pipelined LM head kernels (#10055)
+
 - core(graph_tp): add CUDA-graph-safe fixed-order TP AllReduce protocol and C1 pipeline planner (#10001)
 
 - cli(pull): harden APFS case-folding snapshot paths and EXLR8 unit run bounds (#10046)
