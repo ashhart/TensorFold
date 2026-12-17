@@ -1,4 +1,4 @@
-//! window_vonly.cu's launches on CUDA (TF_GEMMA4_V_ONLY, Gemma 4 31B's V-only pages), read by kernel-contract-limits.
+//! window_vonly.cu launches on CUDA (TF_GEMMA4_V_ONLY, Gemma 4 31B V-only pages), read by contract limits.
 const registry = @import("registry.zig");
 
 /// nvcc 13.0's usage (nvcc -cubin -O3 a SM, cuobjdump -res-usage; static without sm_120/121's 1 KiB reserve).

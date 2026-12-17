@@ -3,7 +3,7 @@
 
 namespace tf_wrows {
 
-// qk_round writes V = bf16(x * rstd) and K = rope(bf16(w_k * V)) from one k_proj row: w bf16 [D], inv fp32 [D / 2].
+// qk_round writes V = bf16(x * rstd) and K = rope(bf16(w_k * V)) from k_proj: w bf16 [D], inv fp32 [D/2].
 struct Vk {
     const __nv_bfloat16* w;
     const float* inv;
@@ -14,7 +14,7 @@ template <bool ROUND> __device__ __forceinline__ float vk_round(float x) {
     return ROUND ? __bfloat162float(__float2bfloat16_rn(x)) : x;
 }
 
-// Key dims d (e0), d + D / 2 (e1) at position p over their values in qk_round's op order; cosf(+0) = 1, sinf(+0) = +0.
+// Key dims d (e0), d + D/2 (e1) at pos p from values in qk_round's op order; cosf(+0) = 1, sinf(+0) = +0.
 template <int D, bool ROUND = true>
 __device__ __forceinline__ void vk_pair(__nv_bfloat16* e0, __nv_bfloat16* e1, int d, int p, const Vk& vk) {
     const float y0 = vk_round<ROUND>(__fmul_rn(__bfloat162float(vk.w[d]), __bfloat162float(*e0)));

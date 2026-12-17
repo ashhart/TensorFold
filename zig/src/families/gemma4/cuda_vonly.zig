@@ -27,15 +27,15 @@ pub fn refusal(
     disk: bool,
 ) ?anyerror {
     if (drafter) return error.GemmaVOnlyDrafter;
-    if (disk) return error.GemmaVOnlyKeptDisk; // the disk image's key has no page layout (cuda_disk.facts): K+V only
+    if (disk) return error.GemmaVOnlyKeptDisk; // disk image keys omit page layout (cuda_disk.facts): K+V only
     if (kv_share) return error.GemmaVOnlyKvShare;
     if (!paged) return error.GemmaVOnlyUnpaged;
     if (!keys_are_values) return error.GemmaVOnlyKeysNotValues;
-    if (key_heads < 2) return error.GemmaVOnlyOneKeyHead; // the 12B: a block a key head is a quarter of the 31B's grid
+    if (key_heads < 2) return error.GemmaVOnlyOneKeyHead; // 12B: one block per key head is 1/4 of 31B's grid
     return null;
 }
 
-/// The switch, then its refusals from the checkpoint's config alone: called before a kernel, weight or stream exists.
+/// Check switch and config-only refusals before any kernel, weight or stream exists.
 pub fn gate(
     gpa: std.mem.Allocator,
     io: std.Io,

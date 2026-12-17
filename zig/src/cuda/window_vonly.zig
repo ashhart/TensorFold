@@ -1,4 +1,4 @@
-//! window_vonly.cu: Gemma 4 31B's global layers over V-only pages (TF_GEMMA4_V_ONLY), each key made from its value.
+//! window_vonly.cu: Gemma 4 31B global layers over V-only pages (TF_GEMMA4_V_ONLY), keys built from values.
 const std = @import("std");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");

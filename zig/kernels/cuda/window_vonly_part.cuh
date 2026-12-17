@@ -1,4 +1,4 @@
-// TF_GEMMA4_V_ONLY decode partials over pages: part_staged's arithmetic, a block a key head; each key tile made once.
+// TF_GEMMA4_V_ONLY decode partials over pages: part_staged math, one block per key head; key tile built once.
 #pragma once
 
 #include "window_rows512.cuh"
@@ -6,7 +6,7 @@
 
 namespace tf_wrows {
 
-// part_staged<D, NONE>'s bits head for head, keys from values (vk_tile) once a tile for all of key head kh's groups.
+// part_staged<D, NONE> bits per head; keys from values (vk_tile) built once per tile for key head kh's groups.
 template <int D>
 __device__ __forceinline__ void part_vo(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ vc,
                                         const int* __restrict__ pos, const int* __restrict__ slot,
@@ -63,7 +63,7 @@ __device__ __forceinline__ void part_vo(const __nv_bfloat16* __restrict__ q, con
     for (int t = 0; t < nt; ++t) { // scores: each tile's keys made once, then every head group over them
         if (t + NSG - 1 < nt) stage(t + NSG - 1);
         else commit();
-        asm volatile("cp.async.wait_group %0;\n" ::"n"(NSG - 1));
+        tf_common::cp_wait<NSG - 1>();
         __syncthreads();
         vk_tile<D>(min(TK, nk - t * TK), k0 + t * TK, vk,
                    [&](int u, int d) { return smem_bf(tiles + (t % NSG) * TK * C) + u * D + d; });
@@ -135,7 +135,7 @@ __device__ __forceinline__ void part_vo(const __nv_bfloat16* __restrict__ q, con
         for (int t = 0; t < nt; ++t) {
             if (t + NSG - 1 < nt) stage(t + NSG - 1);
             else commit();
-            asm volatile("cp.async.wait_group %0;\n" ::"n"(NSG - 1));
+            tf_common::cp_wait<NSG - 1>();
             __syncthreads();
             for (int u = kg; u < TK && t * TK + u < nk; u += WG) {
                 float vf[DPL];
