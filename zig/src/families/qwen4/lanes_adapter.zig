@@ -406,7 +406,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             // A lone fully accepted window needs no keep callback; settle it before reusing its saved row frames.
             for (segments[0..windows.len]) |seg| if (seg.state.phase == .verified) try l.e.keep((try l.e.slotOf(seg.state)), seg.state.rows);
             var problem: cfg.Problem = .{};
-            // Target verify only (fused greedy too); a multirow prefill or drafter pass can share these dimensions.
+            // Target verify only (fused greedy too); prefill or drafter passes can share these shapes.
             const scoped = E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "setVerifyProjection");
             if (scoped) l.e.gpu.setVerifyProjection(count >= 2 and count <= 16);
             defer if (scoped) l.e.gpu.setVerifyProjection(false);

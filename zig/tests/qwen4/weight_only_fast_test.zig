@@ -361,6 +361,7 @@ const Mock = struct {
         }
         pub fn optionalFunction(m: Module, name: [:0]const u8) !?Function {
             if (m.d.broken) return error.DriverFailure;
+            if (!std.mem.startsWith(u8, name, "tf_qwen4_fast_bf16_")) return null;
             var f = m.function(name) catch return null;
             f.threads = @min(f.threads, m.d.threads);
             return f;
@@ -423,12 +424,7 @@ test "weight-only fast CUDA override distinguishes 0, unset and strict 1 on elig
     var strict = try Mock.open(&d, "1");
     try t.expect(!try strict.prepareBf16Decode());
     try Mock.check(&strict, p, 0, api.fast_bases[2]);
-    for ([_][]const u8{ "", " " }) |blank| {
-        var k = try Mock.open(&d, blank);
-        try t.expect(!try k.prepareBf16Decode());
-        try Mock.check(&k, p, 0, api.names[0]);
-    }
-    for ([_][]const u8{ "auto", "00", "01", "true", " 0", "1 ", "2", "-1" }) |bad| try t.expectError(error.InvalidEnvironment, Mock.open(&d, bad));
+    for ([_][]const u8{ "", " ", "auto", "00", "01", "true", " 0", "1 ", "2", "-1" }) |bad| try t.expectError(error.InvalidEnvironment, Mock.open(&d, bad));
 }
 
 test "weight-only fast CUDA partial image falls back atomically, driver failure propagates" {
