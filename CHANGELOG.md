@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(tools): guard ek_cells request validation, barrier aborts, timings, and failed resumes (#9639).
+
 - fix(tools): guard bulk_store bounds, append validation, and resume integrity (#9638).
 
 - subagents: keep mailbox text and summaries off a surrogate pair (#9693).
