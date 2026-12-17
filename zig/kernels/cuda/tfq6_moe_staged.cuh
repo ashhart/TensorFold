@@ -1,4 +1,4 @@
-// TFQ v6 A8 MoE projection, staged: X quantized once for every block of 128, the next block's words read ahead.
+// TFQ v6 A8 MoE projection, staged: X quantized once a block of 128 (or xq's codes copied), the next words read ahead.
 #pragma once
 #include "tfq6_moe.cuh"
 
@@ -66,19 +66,40 @@ __device__ __forceinline__ void tfq6m_a8_words(const uint32_t* __restrict__ blk,
     }
 }
 
-template <bool IS_INPUT_ROW, bool HIGH_RATE>
+// A pair's X for one projection, quantized as the staged loop does it: x's codes at col and their warp's scale.
+__device__ __forceinline__ void tfq6m_a8_quant(
+    const void* __restrict__ x_in, uint64_t row_off, uint32_t col, uint32_t dims_c, uint32_t in_f32,
+    const uint16_t* __restrict__ su_sv, uint32_t su_off, bool has_su, uint32_t lane, uint32_t& pk, float& sc
+) {
+    float4 vx = tfq6_load4_x(x_in, row_off, col, dims_c, in_f32);
+    vx = tfq6_mul_su(vx, su_sv, su_off, col, has_su);
+    tfq6_fwht128_simd4(vx, lane);
+    tfq6_quant_a8_warp(vx, pk, sc);
+}
+
+template <bool IS_INPUT_ROW, bool HIGH_RATE, bool XQ>
 __device__ __forceinline__ void tfq6m_proj_a8_staged_r(
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc,
     const uint16_t* __restrict__ su_sv, uint32_t su_off, bool has_su,
     const void* __restrict__ x_in, uint32_t x_stride, uint32_t dims_c, uint32_t in_f32,
     const uint32_t* __restrict__ s_slots, uint32_t top_k, uint32_t nbc, uint32_t rate_x2, uint32_t nb,
-    Tfq6MoeA8StageSm& sm, float (&acc)[8], uint32_t warp, uint32_t lane
+    Tfq6MoeA8StageSm& sm, float (&acc)[8], uint32_t warp, uint32_t lane,
+    const uint8_t* __restrict__ xq, const float* __restrict__ xs
 ) {
     Tfq6LaneDesc d = tfq6_make_lane_desc(rate_x2, lane);
     uint32_t g = lane >> 2, t = lane & 3u, tw_n = d.tw();
     uint32_t w0[8], w1[8];
     tfq6m_a8_words<HIGH_RATE>(row_w, tw_n, warp, lane, w0, w1);
-    for (uint32_t bc = 0u; bc < nbc; ++bc) {
+    if constexpr (XQ) {
+        // each row's codes as xq holds them (16 bytes a lane at a time) and its scales; rows past nb 0 as above
+        for (uint32_t rl = warp; rl < 16u; rl += 8u) {
+            uint4* dst = reinterpret_cast<uint4*>(sm.a8 + rl * TFQ6_MOE_A8_STAGE_ROW);
+            uint64_t sl = rl < nb ? s_slots[rl] : 0u;
+            const uint4* src = reinterpret_cast<const uint4*>(xq + sl * (nbc * 128u));
+            for (uint32_t i = lane; i < nbc * 8u; i += 32u) dst[i] = rl < nb ? __ldg(src + i) : make_uint4(0u, 0u, 0u, 0u);
+            if (lane < nbc) sm.xsc[rl * TFQ6_MOE_A8_STAGE_NBC + lane] = rl < nb ? __ldg(xs + sl * nbc + lane) : 0.0f;
+        }
+    } else for (uint32_t bc = 0u; bc < nbc; ++bc) {
         for (uint32_t rl = warp; rl < 16u; rl += 8u) {
             uint32_t pk = 0u;
             float sc = 0.0f;
@@ -86,10 +107,7 @@ __device__ __forceinline__ void tfq6m_proj_a8_staged_r(
                 uint32_t sl = s_slots[rl];
                 uint32_t src_row = IS_INPUT_ROW ? (sl / top_k) : sl;
                 uint32_t col = bc * 128u + lane * 4u;
-                float4 vx = tfq6_load4_x(x_in, static_cast<uint64_t>(src_row) * x_stride, col, dims_c, in_f32);
-                vx = tfq6_mul_su(vx, su_sv, su_off, col, has_su);
-                tfq6_fwht128_simd4(vx, lane);
-                tfq6_quant_a8_warp(vx, pk, sc);
+                tfq6m_a8_quant(x_in, static_cast<uint64_t>(src_row) * x_stride, col, dims_c, in_f32, su_sv, su_off, has_su, lane, pk, sc);
             }
             *reinterpret_cast<uint32_t*>(sm.a8 + rl * TFQ6_MOE_A8_STAGE_ROW + bc * 128u + lane * 4u) = pk;
             if (lane == 0u) sm.xsc[rl * TFQ6_MOE_A8_STAGE_NBC + bc] = sc;
@@ -129,15 +147,46 @@ __device__ __forceinline__ void tfq6m_proj_a8_staged_r(
     }
 }
 
+// xq null: X quantized here; else its codes and scales (xs) quantized ahead, the same bytes.
 template <bool IS_INPUT_ROW>
 __device__ __forceinline__ void tfq6m_proj_a8_staged(
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc,
     const uint16_t* __restrict__ su_sv, uint32_t su_off, bool has_su,
     const void* __restrict__ x_in, uint32_t x_stride, uint32_t dims_c, uint32_t in_f32,
     const uint32_t* __restrict__ s_slots, uint32_t top_k, uint32_t nbc, uint32_t rate_x2, uint32_t nb,
-    Tfq6MoeA8StageSm& sm, float (&acc)[8], uint32_t warp, uint32_t lane
+    Tfq6MoeA8StageSm& sm, float (&acc)[8], uint32_t warp, uint32_t lane,
+    const uint8_t* __restrict__ xq, const float* __restrict__ xs
 ) {
     if (rate_x2 < 1u || rate_x2 > 12u) return;
-    if (rate_x2 <= 8u) tfq6m_proj_a8_staged_r<IS_INPUT_ROW, false>(row_w, row_sc, su_sv, su_off, has_su, x_in, x_stride, dims_c, in_f32, s_slots, top_k, nbc, rate_x2, nb, sm, acc, warp, lane);
-    else tfq6m_proj_a8_staged_r<IS_INPUT_ROW, true>(row_w, row_sc, su_sv, su_off, has_su, x_in, x_stride, dims_c, in_f32, s_slots, top_k, nbc, rate_x2, nb, sm, acc, warp, lane);
+    bool hr = rate_x2 > 8u;
+    if (xq != nullptr) {
+        if (!hr) tfq6m_proj_a8_staged_r<IS_INPUT_ROW, false, true>(row_w, row_sc, su_sv, su_off, has_su, x_in, x_stride, dims_c, in_f32, s_slots, top_k, nbc, rate_x2, nb, sm, acc, warp, lane, xq, xs);
+        else tfq6m_proj_a8_staged_r<IS_INPUT_ROW, true, true>(row_w, row_sc, su_sv, su_off, has_su, x_in, x_stride, dims_c, in_f32, s_slots, top_k, nbc, rate_x2, nb, sm, acc, warp, lane, xq, xs);
+    } else if (!hr) {
+        tfq6m_proj_a8_staged_r<IS_INPUT_ROW, false, false>(row_w, row_sc, su_sv, su_off, has_su, x_in, x_stride, dims_c, in_f32, s_slots, top_k, nbc, rate_x2, nb, sm, acc, warp, lane, xq, xs);
+    } else {
+        tfq6m_proj_a8_staged_r<IS_INPUT_ROW, true, false>(row_w, row_sc, su_sv, su_off, has_su, x_in, x_stride, dims_c, in_f32, s_slots, top_k, nbc, rate_x2, nb, sm, acc, warp, lane, xq, xs);
+    }
+}
+
+// A warp a (pair, block of 128): down's act row as its staged loop makes it; q [pairs][inter], qs [pairs][inter/128].
+extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_a8_xq(
+    const void* __restrict__ act, uint32_t inter, uint32_t in_f32,
+    const int32_t* __restrict__ picks, uint32_t top_k, uint32_t pick_stride,
+    const Tfq6ExpertMeta* __restrict__ metas, uint32_t experts, const uint16_t* __restrict__ su_sv,
+    uint8_t* __restrict__ q, float* __restrict__ qs, uint32_t pairs
+) {
+    uint32_t warp = threadIdx.x >> 5, lane = threadIdx.x & 31u, nbc = inter >> 7;
+    uint64_t item = static_cast<uint64_t>(blockIdx.x) * 8u + warp;
+    if (nbc == 0u || item >= static_cast<uint64_t>(pairs) * nbc) return;
+    uint32_t p = static_cast<uint32_t>(item / nbc), bc = static_cast<uint32_t>(item % nbc);
+    uint32_t row = p / top_k, slot = p - row * top_k;
+    int32_t e = picks[static_cast<uint64_t>(row) * pick_stride + slot];
+    if (e < 0 || static_cast<uint32_t>(e) >= experts) return;
+    Tfq6ExpertMeta em = metas[e];
+    uint32_t col = bc * 128u + lane * 4u, pk;
+    float sc;
+    tfq6m_a8_quant(act, static_cast<uint64_t>(p) * inter, col, inter, in_f32, su_sv, em.down_su_off, (em.flags & 16u) != 0u, lane, pk, sc);
+    *reinterpret_cast<uint32_t*>(q + static_cast<uint64_t>(p) * inter + col) = pk;
+    if (lane == 0u) qs[static_cast<uint64_t>(p) * nbc + bc] = sc;
 }
