@@ -20,6 +20,12 @@ const fast300 = fx.fast300;
 
 const policy: gov.Policy = .{ .warmup_steps = 2, .measured_steps = 3 };
 
+test {
+    _ = @import("idle_scheduler_test.zig");
+    _ = @import("scheduler_regression_test.zig");
+    _ = @import("tune_plan_test.zig");
+}
+
 const Drift = enum { none, ulp, token, zero_sign, nan, inf };
 
 const Plan = struct { cfg: Config, ns: u64, drift: Drift = .none, from_trial: usize = 0 };

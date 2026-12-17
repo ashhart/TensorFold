@@ -5,6 +5,7 @@ pub const knobs = @import("knobs.zig");
 pub const verify_gate = @import("verify_gate.zig");
 pub const profile = @import("profile.zig");
 pub const governor = @import("governor.zig");
+pub const tune_plan = @import("tune_plan.zig");
 
 pub const HardwareFingerprint = fingerprint.HardwareFingerprint;
 pub const ProfileKey = fingerprint.ProfileKey;

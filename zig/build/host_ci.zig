@@ -144,6 +144,7 @@ const linux_hip = [_][]const u8{
 };
 
 const linux_host = [_][]const u8{
+    "test-autotune-governor-host",
     "test-bolt-load-host",
     "test-cache-fit-host",
     "test-checkpoint-io-fast",
