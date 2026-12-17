@@ -322,6 +322,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub fn Cache(comptime K: type) type {
+            return CacheBounded(K, max_graphs);
+        }
+
+        pub fn CacheBounded(comptime K: type, comptime limit: usize) type {
             return struct {
                 const Self = @This();
                 /// A held graph and the whole key it was last recorded for; the map holds it under its slot (slotOf).
@@ -393,7 +397,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         c.updates += 1;
                         return h.exec.launchOn(stream);
                     }
-                    if (c.map.count() >= max_graphs or c.seen.count() >= 4 * max_graphs) try c.clearOn(gpa, stream);
+                    if (c.map.count() >= limit or c.seen.count() >= 4 * limit) try c.clearOn(gpa, stream);
                     if (!c.seen.contains(slot)) {
                         try c.seen.put(gpa, slot, {});
                         return pass.run();
