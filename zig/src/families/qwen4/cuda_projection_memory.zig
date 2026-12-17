@@ -26,6 +26,34 @@ pub const Plan = struct {
     }
 };
 
+pub fn regroupedFor(comptime C: type, comptime View: type, g: anytype, weight: *const C.DeviceBuffer, p: wo.Params) !?*const C.DeviceBuffer {
+    const k = &g.projection.?;
+    if (@as(usize, @intCast(p.rows)) <= @import("native_admission.zig").serving_window or !k.hasWide4()) return null;
+    const key: usize = @intCast(weight.ptr);
+    if (g.regrouped.getPtr(key)) |copy| return copy;
+    const a = g.regrouped_a orelse return null;
+    const raw_w: View = .{ .buffer = weight, .len = weight.len };
+    if (g.regrouped_full or !k.takesWide(p, raw_w)) return null;
+    const bytes = wo.regroupedBytes(p) orelse return null;
+    if (bytes > g.projection_memory.cache - g.regrouped_bytes) return null;
+    g.regrouped.ensureUnusedCapacity(a, 1) catch {
+        g.regrouped_full = true;
+        return null;
+    };
+    const copy = C.DeviceBuffer.alloc(g.backend.driver, bytes) catch {
+        g.regrouped_full = true;
+        return null;
+    };
+    errdefer g.backend.release(copy);
+    if (!try k.encodeRegroup(g.backend.stream, p, raw_w, .{ .buffer = &copy, .len = copy.len })) {
+        g.backend.release(copy);
+        return null;
+    }
+    g.regrouped.putAssumeCapacity(key, copy);
+    g.regrouped_bytes += bytes;
+    return g.regrouped.getPtr(key);
+}
+
 test "Qwen4 projection memory: off is zero and optional scratch and copies cannot exceed admission" {
     const t = std.testing;
     var c: cfg.Config = undefined;
