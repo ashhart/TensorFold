@@ -12,6 +12,7 @@ pub const ue8m0_codec = @import("ue8m0_codec/root.zig");
 pub const tier_hud = @import("tier_hud/root.zig");
 pub const prefill_sched = @import("prefill_sched/root.zig");
 pub const roofline_banner = @import("roofline_banner/root.zig");
+pub const warm_pool = @import("warm_pool/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
@@ -158,6 +159,7 @@ test {
     _ = bos_sink_guard;
     _ = metal_vm;
     _ = roofline_banner;
+    _ = warm_pool;
     _ = ue8m0_codec;
     _ = prefill_sched;
     _ = rope_words;
