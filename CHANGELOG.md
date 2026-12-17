@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add SHA-256 cross-backend exactness seal and live speed HUD contract (#10078)
+
 - core(autotune): add idle-only micro-bench governor and tune plan contract (#10075)
 
 - core: add full-step compiled decode graph replay contract (#10063)
