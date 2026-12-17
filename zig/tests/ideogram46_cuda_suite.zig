@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const id46 = @import("ideogram46");
+const metrics = @import("diffusion_metrics.zig");
 
 fn readAllocExact(io: std.Io, gpa: std.mem.Allocator, path: []const u8) ![]u8 {
     return try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(256 << 20));
@@ -198,10 +199,12 @@ pub fn runSuite(
 
     const ids = [_][]const u8{ "t2i-typo-de", "t2i-typo-en", "t2i-scene", "edit-step1" };
     var fixtures: [4]PromptFixture = undefined;
+    var loaded_fx: usize = 0;
+    defer for (fixtures[0..loaded_fx]) |*fx| freeFixture(gpa, fx);
     for (ids, 0..) |pid, idx| {
         fixtures[idx] = try loadFixture(gpa, io, fix_dir, pid);
+        loaded_fx += 1;
     }
-    defer for (&fixtures) |*fx| freeFixture(gpa, fx);
 
     // Edit Parity Gate before timed suite: verify VAE encode & Edit cond_bias match PyTorch!
     {
@@ -223,7 +226,7 @@ pub fn runSuite(
         defer gpa.free(samples.data);
         const rl_got = try vae.encodeReference(gpa, samples.data, samples.width, samples.height, samples.channels);
         defer gpa.free(rl_got);
-        const enc_cos = cosineSimF32(rl_got, std.mem.bytesAsSlice(f32, rl_ref_b));
+        const enc_cos = try metrics.requireCosine(rl_got, std.mem.bytesAsSlice(f32, rl_ref_b), 0.999);
 
         const te_ptr = try enc.encodeIdsDevice(gpa, ef.text_ids);
         try m.prepareStatic(te_ptr, null, ef.meta.text_len, rl_got, ef.meta.ref_start, ef.ind, ef.pos, ef.meta.cond_len, ef.meta.L);
@@ -237,7 +240,7 @@ pub fn runSuite(
         defer gpa.free(cb_ref_f);
         for (cb_got_u16, cb_got_f) |u, *f| f.* = bf16ToF32(u);
         for (cb_ref_u16, cb_ref_f) |u, *f| f.* = bf16ToF32(u);
-        const edit_cb_cos = cosineSimF32(cb_got_f, cb_ref_f);
+        const edit_cb_cos = try metrics.requireCosine(cb_got_f, cb_ref_f, 0.999);
         std.debug.print("EDIT PARITY GATE: vae_enc_cos={d:.6} | edit_cond_bias_cos={d:.6}\n", .{ enc_cos, edit_cb_cos });
     }
 
@@ -257,7 +260,8 @@ pub fn runSuite(
     });
 
     var items_list: [4]RunItem = undefined;
-    defer for (&items_list) |*it| gpa.free(it.out_png);
+    var ran_items: usize = 0;
+    defer for (items_list[0..ran_items]) |*it| gpa.free(it.out_png);
     for (&fixtures, 0..) |*fx, idx| {
         const fname = if (std.mem.eql(u8, fx.meta.kind, "edit"))
             try std.fmt.allocPrint(gpa, "{s}_raw.png", .{fx.meta.id})
@@ -267,6 +271,7 @@ pub fn runSuite(
         const out_p = try std.fs.path.join(gpa, &.{ out_dir, fname });
         defer gpa.free(out_p);
         items_list[idx] = try runOnePrompt(gpa, io, enc, m, vae, fx, out_p, true);
+        ran_items += 1;
         const it = items_list[idx];
         std.debug.print("[tf-{s}] {s:<12} | e2e={d:.3}s | dit={d:.3}s ({d:.1} ms/step) | txt={d:.3}s | vae_enc={d:.3}s | hoist={d:.3}s | vae_dec={d:.3}s\n", .{
             @tagName(precision), it.id, it.e2e_s, it.dit_total_s, it.dit_ms_step, it.text_encode_s, it.vae_encode_s, it.hoist_prep_s, it.vae_decode_s,

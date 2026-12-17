@@ -1,6 +1,7 @@
 //! Native CUDA Qwen3-VL-8B Text Encoder for Qwen-Image-2.1 (36 layers, GQA 32/8, pre-final-norm output).
 const std = @import("std");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 const core = @import("core");
 const tokenizer = @import("tokenizer");
 const ks = @import("cuda_kernels.zig");
@@ -44,7 +45,7 @@ pub const Encoder = struct {
     stream: cuda.Stream,
     k: ks.Kernels,
     gemms: cuda.vit.Gemms,
-    att: cuda.vit.Attention,
+    att: diff.attention.CausalGqa4,
     tok: tokenizer.Tokenizer,
     ck: core.Checkpoint,
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
@@ -123,7 +124,7 @@ pub const Encoder = struct {
         errdefer k.unload();
         var gemms = try cuda.vit.Gemms.init(gpa, d);
         errdefer gemms.deinit();
-        var att = try cuda.vit.Attention.load(d);
+        var att = try diff.attention.CausalGqa4.load(d);
         errdefer att.unload();
 
         const tok_path = try std.fs.path.join(gpa, &.{ te_dir, "tokenizer.json" });
@@ -204,18 +205,10 @@ pub const Encoder = struct {
             e.gpa.free(entry.emb);
         }
         e.cache.deinit(e.gpa);
-        e.rope_buf.free();
-        e.act_buf.free();
-        e.gu_buf.free();
-        e.proj_buf.free();
-        e.attn_out.free();
-        e.v_buf.free();
-        e.k_buf.free();
-        e.q_buf.free();
-        e.qkv_buf.free();
-        e.xn_buf.free();
-        e.h_buf.free();
-        e.ids_buf.free();
+        for ([_]*cuda.DeviceBuffer{
+            &e.rope_buf, &e.act_buf, &e.gu_buf,  &e.proj_buf, &e.attn_out, &e.v_buf,
+            &e.k_buf,    &e.q_buf,   &e.qkv_buf, &e.xn_buf,   &e.h_buf,    &e.ids_buf,
+        }) |b| diff.scratch.freeAndReset(b);
         for (e.buffers.items) |*b| b.free();
         e.buffers.deinit(e.gpa);
         e.ck.close();
@@ -229,31 +222,22 @@ pub const Encoder = struct {
 
     fn ensureScratch(e: *Encoder, seq: usize) !void {
         if (seq <= e.max_seq) return;
-        e.ids_buf.free();
-        e.h_buf.free();
-        e.xn_buf.free();
-        e.qkv_buf.free();
-        e.q_buf.free();
-        e.k_buf.free();
-        e.v_buf.free();
-        e.attn_out.free();
-        e.proj_buf.free();
-        e.gu_buf.free();
-        e.act_buf.free();
-        e.rope_buf.free();
-
-        e.ids_buf = try cuda.DeviceBuffer.alloc(e.d, seq * 4);
-        e.h_buf = try cuda.DeviceBuffer.alloc(e.d, seq * hidden * 2);
-        e.xn_buf = try cuda.DeviceBuffer.alloc(e.d, seq * hidden * 2);
-        e.qkv_buf = try cuda.DeviceBuffer.alloc(e.d, seq * (h_q + 2 * h_kv) * head_dim * 2);
-        e.q_buf = try cuda.DeviceBuffer.alloc(e.d, seq * h_q * head_dim * 2);
-        e.k_buf = try cuda.DeviceBuffer.alloc(e.d, seq * h_kv * head_dim * 2);
-        e.v_buf = try cuda.DeviceBuffer.alloc(e.d, seq * h_kv * head_dim * 2);
-        e.attn_out = try cuda.DeviceBuffer.alloc(e.d, seq * hidden * 2);
-        e.proj_buf = try cuda.DeviceBuffer.alloc(e.d, seq * hidden * 2);
-        e.gu_buf = try cuda.DeviceBuffer.alloc(e.d, seq * 2 * intermediate * 2);
-        e.act_buf = try cuda.DeviceBuffer.alloc(e.d, seq * intermediate * 2);
-        e.rope_buf = try cuda.DeviceBuffer.alloc(e.d, 2 * seq * half * 4);
+        var tx: diff.scratch.Tx(cuda.DeviceBuffer, 12) = .{};
+        errdefer tx.rollback(diff.scratch.freeAndReset);
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.ids_buf, try diff.scratch.checkedMul(seq, 4));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.h_buf, try diff.scratch.checkedMul(seq, hidden * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.xn_buf, try diff.scratch.checkedMul(seq, hidden * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.qkv_buf, try diff.scratch.checkedMul(seq, (h_q + 2 * h_kv) * head_dim * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.q_buf, try diff.scratch.checkedMul(seq, h_q * head_dim * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.k_buf, try diff.scratch.checkedMul(seq, h_kv * head_dim * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.v_buf, try diff.scratch.checkedMul(seq, h_kv * head_dim * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.attn_out, try diff.scratch.checkedMul(seq, hidden * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.proj_buf, try diff.scratch.checkedMul(seq, hidden * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.gu_buf, try diff.scratch.checkedMul(seq, 2 * intermediate * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.act_buf, try diff.scratch.checkedMul(seq, intermediate * 2));
+        try diff.scratch.stageGrow(12, &tx, e.d, &e.rope_buf, try diff.scratch.checkedMul(seq, 2 * half * 4));
+        if (tx.count > 0) try e.stream.synchronize();
+        tx.commit(diff.scratch.freeAndReset);
         e.max_seq = seq;
     }
 
@@ -315,7 +299,7 @@ pub const Encoder = struct {
             try ks.rmsnorm(&e.k, e.stream, e.h_buf.ptr, b.in_norm, e.xn_buf.ptr, l, hidden, eps);
             try e.gemms.run(e.stream, e.xn_buf.ptr, b.qkv, e.qkv_buf.ptr, l, (h_q + 2 * h_kv) * head_dim, hidden, .bf16);
             try ks.qwen3QkRope(&e.k, e.stream, e.qkv_buf.ptr, b.q_norm, b.k_norm, cos_ptr, sin_ptr, e.q_buf.ptr, e.k_buf.ptr, e.v_buf.ptr, l, h_q, h_kv, eps);
-            try e.att.pattnCausal(e.stream, e.q_buf.ptr, e.k_buf.ptr, e.v_buf.ptr, e.attn_out.ptr, 0, l, h_q, h_kv, scale);
+            try e.att.run(e.stream, e.q_buf.ptr, e.k_buf.ptr, e.v_buf.ptr, e.attn_out.ptr, 0, l, h_q, h_kv, scale);
             try e.gemms.run(e.stream, e.attn_out.ptr, b.o_proj, e.proj_buf.ptr, l, hidden, hidden, .bf16);
             try ks.residualAdd(&e.k, e.stream, e.h_buf.ptr, e.proj_buf.ptr, l * hidden);
 
@@ -345,6 +329,11 @@ pub const Encoder = struct {
         defer a.free(ids);
         const emb = try e.encodeIds(e.gpa, ids);
         errdefer e.gpa.free(emb);
+        const prompt_copy = try e.gpa.dupe(u8, prompt);
+        errdefer e.gpa.free(prompt_copy);
+        const ret_copy = try a.dupe(u16, emb);
+        errdefer a.free(ret_copy);
+        try e.cache.ensureUnusedCapacity(e.gpa, 1);
 
         if (e.cache.items.len >= e.max_cache) {
             var evict: usize = 0;
@@ -355,12 +344,12 @@ pub const Encoder = struct {
             e.gpa.free(old.prompt);
             e.gpa.free(old.emb);
         }
-        try e.cache.append(e.gpa, .{
-            .prompt = try e.gpa.dupe(u8, prompt),
+        e.cache.appendAssumeCapacity(.{
+            .prompt = prompt_copy,
             .keep_len = emb.len / hidden,
             .emb = emb,
             .last_used = e.clock,
         });
-        return try a.dupe(u16, emb);
+        return ret_copy;
     }
 };

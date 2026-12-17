@@ -3,6 +3,7 @@ const std = @import("std");
 const api = @import("engine_api");
 const core = @import("core");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 const id46 = @import("ideogram46");
 const tok_mod = @import("tokenizer");
 const Queue = @import("moss_image_host.zig").Queue;
@@ -193,7 +194,8 @@ pub const Host = struct {
         if (r.width > cap.max_side or r.height > cap.max_side) return false;
         if (@as(u32, r.width) * @as(u32, r.height) > cap.max_pixels) return false;
         if (r.steps < 1 or r.steps > cap.max_steps) return false;
-        if (!std.math.isFinite(r.guidance) or r.guidance < 1) return false;
+        if (!std.math.isFinite(r.guidance) or r.guidance != 1.0) return false;
+        if (r.negative.len != 0) return false;
         if (r.prompt.len == 0 or r.prompt.len > cap.max_prompt_tokens) return false;
         if (r.png.items.len != 0) return false;
         return true;
@@ -500,6 +502,7 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8, precision: id46.P
     try @import("cuda_schedule.zig").apply(&h.driver, 0);
     h.ctx = try cuda.Context.init(&h.driver, 0);
     errdefer h.ctx.deinit();
+    if (precision != .bf16) try diff.images.requireBlackwell(&h.driver, h.ctx.device);
 
     h.encoder = try id46.Encoder.load(gpa, io, &h.ctx, te_dir, tok_dir);
     errdefer h.encoder.deinit();
@@ -534,6 +537,7 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8, precision: id46.P
             .max_prompt_tokens = max_prompt_tokens,
             .default_steps = 12,
             .default_guidance = 1.0,
+            .supports_cfg = false,
             .edits = true,
         },
         .startup = h.startup,

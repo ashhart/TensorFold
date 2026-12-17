@@ -113,7 +113,7 @@ pub fn profileStep(m: anytype, img_lh: usize, img_lw: usize, precision: fp4.Prec
 
     // Warmup 1 pass
     if (b.qkv_fp4 != null) {
-        try m.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, mod_s1, m.xn_buf.ptr, m.amax_u32_buf.ptr, rows, H, n, 0, cfg.eps);
+        try m.quant.?.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, mod_s1, m.xn_buf.ptr, m.quant.?.amax_u32_buf.ptr, rows, H, n, 0, cfg.eps);
     } else {
         try ks.modNorm(&m.k, m.stream, m.h_buf.ptr, mod_s1, m.xn_buf.ptr, rows, H, n, 0, cfg.eps);
     }
@@ -124,8 +124,8 @@ pub fn profileStep(m: anytype, img_lh: usize, img_lw: usize, precision: fp4.Prec
     var t0 = seconds();
     for (0..iters) |_| {
         if (b.qkv_fp4) |w| {
-            try m.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, mod_s1, m.xn_buf.ptr, m.amax_u32_buf.ptr, rows, H, n, 0, cfg.eps);
-            try m.fp4MatmulQuantized(m.xn_buf.ptr, w, m.qkv_buf.ptr, rows, false, m.amax_u32_buf.ptr);
+            try m.quant.?.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, mod_s1, m.xn_buf.ptr, m.quant.?.amax_u32_buf.ptr, rows, H, n, 0, cfg.eps);
+            try m.fp4MatmulQuantized(m.xn_buf.ptr, w, m.qkv_buf.ptr, rows, false, m.quant.?.amax_u32_buf.ptr);
         } else {
             try ks.modNorm(&m.k, m.stream, m.h_buf.ptr, mod_s1, m.xn_buf.ptr, rows, H, n, 0, cfg.eps);
             try m.gemms.run(m.stream, m.xn_buf.ptr, b.qkv, m.qkv_buf.ptr, rows, 3 * H, H, .bf16);
@@ -141,15 +141,15 @@ pub fn profileStep(m: anytype, img_lh: usize, img_lw: usize, precision: fp4.Prec
 
     t0 = seconds();
     for (0..iters) |_| {
-        try m.qk.runFa2Rect(m.stream, m.q_buf.ptr, kc_c, vc_c, m.attn_out.ptr, 0, 76, n, heads, scale, true);
-        try m.qk.runFa2Rect(m.stream, m.q_buf.ptr + n * H * 2, kc_u, vc_u, m.attn_out.ptr + n * H * 2, 0, 23, n, heads, scale, true);
+        try ks.runFa2Rect(&m.k, m.stream, m.q_buf.ptr, kc_c, vc_c, m.attn_out.ptr, 0, 76, n, heads, scale, true);
+        try ks.runFa2Rect(&m.k, m.stream, m.q_buf.ptr + n * H * 2, kc_u, vc_u, m.attn_out.ptr + n * H * 2, 0, 23, n, heads, scale, true);
     }
     try m.stream.synchronize();
     const t_attn = (seconds() - t0) * 1000.0;
 
     t0 = seconds();
     for (0..iters) |_| {
-        if (b.to_out_fp4) |w| try m.fp4MatmulQuantized(m.attn_out.ptr, w, m.proj_buf.ptr, rows, true, m.amax_u32_buf.ptr) else try m.gemms.run(m.stream, m.attn_out.ptr, b.to_out, m.proj_buf.ptr, rows, H, H, .bf16);
+        if (b.to_out_fp4) |w| try m.fp4MatmulQuantized(m.attn_out.ptr, w, m.proj_buf.ptr, rows, true, m.quant.?.amax_u32_buf.ptr) else try m.gemms.run(m.stream, m.attn_out.ptr, b.to_out, m.proj_buf.ptr, rows, H, H, .bf16);
         try ks.gateAdd(&m.k, m.stream, m.h_buf.ptr, m.proj_buf.ptr, mod_g1, rows, H, n, 0);
     }
     try m.stream.synchronize();
@@ -158,8 +158,8 @@ pub fn profileStep(m: anytype, img_lh: usize, img_lw: usize, precision: fp4.Prec
     t0 = seconds();
     for (0..iters) |_| {
         if (b.gate_up_fp4) |w| {
-            try m.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, mod_s1, m.xn_buf.ptr, m.amax_u32_buf.ptr, rows, H, n, 0, cfg.eps);
-            try m.fp4MatmulQuantized(m.xn_buf.ptr, w, m.gu_buf.ptr, rows, false, m.amax_u32_buf.ptr);
+            try m.quant.?.qk.runModNormAbsmax(m.d, m.stream, m.h_buf.ptr, mod_s1, m.xn_buf.ptr, m.quant.?.amax_u32_buf.ptr, rows, H, n, 0, cfg.eps);
+            try m.fp4MatmulQuantized(m.xn_buf.ptr, w, m.gu_buf.ptr, rows, false, m.quant.?.amax_u32_buf.ptr);
         } else {
             try ks.modNorm(&m.k, m.stream, m.h_buf.ptr, mod_s1, m.xn_buf.ptr, rows, H, n, 0, cfg.eps);
             try m.gemms.run(m.stream, m.xn_buf.ptr, b.gate_up, m.gu_buf.ptr, rows, 2 * F, H, .bf16);
@@ -171,8 +171,8 @@ pub fn profileStep(m: anytype, img_lh: usize, img_lw: usize, precision: fp4.Prec
     t0 = seconds();
     for (0..iters) |_| {
         if (b.mlp_out_fp4) |w| {
-            try m.qk.runSwigluAbsmax(m.d, m.stream, m.gu_buf.ptr, m.act_buf.ptr, m.amax_u32_buf.ptr, rows, F);
-            try m.fp4MatmulQuantized(m.act_buf.ptr, w, m.proj_buf.ptr, rows, false, m.amax_u32_buf.ptr);
+            try m.quant.?.qk.runSwigluAbsmax(m.d, m.stream, m.gu_buf.ptr, m.act_buf.ptr, m.quant.?.amax_u32_buf.ptr, rows, F);
+            try m.fp4MatmulQuantized(m.act_buf.ptr, w, m.proj_buf.ptr, rows, false, m.quant.?.amax_u32_buf.ptr);
         } else {
             try ks.swiglu(&m.k, m.stream, m.gu_buf.ptr, m.act_buf.ptr, rows, F);
             try m.gemms.run(m.stream, m.act_buf.ptr, b.mlp_out, m.proj_buf.ptr, rows, H, F, .bf16);

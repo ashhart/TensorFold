@@ -227,8 +227,7 @@ pub fn prepare(srv: *Server, cx: *Cx, cap: api.ImageInfo, raw: Value) errors.Ref
     var guidance: f32 = cap.default_guidance;
     if (raw.get("guidance")) |v| {
         const given = v.float64() orelse return cx.refuse("guidance must be a number");
-        if (!std.math.isFinite(given) or given < 1 or given > std.math.floatMax(f32)) return cx.refuse("guidance must be a finite number from 1");
-        guidance = @floatCast(given);
+        guidance = try parseGuidance(cx, cap, given);
     }
     const asked = raw.strField("prompt") orelse return cx.refuse("prompt must be a non-empty string");
     if (!std.unicode.utf8ValidateSlice(asked)) return cx.refuse("prompt must be valid UTF-8 text");
@@ -240,6 +239,7 @@ pub fn prepare(srv: *Server, cx: *Cx, cap: api.ImageInfo, raw: Value) errors.Ref
         return cx.fail(.request, "a prompt of {d} tokens exceeds the maximum allowed length of {d} tokens", .{ prompt_ids.len, cap.max_prompt_tokens });
     // the negative prompt is a second prompt, so it gets the prompt's limits and the prompt's sentences
     const excluded = reply_text.pyStrip(negative);
+    try checkNegative(cx, cap, excluded);
     if (excluded.len > max_prompt_bytes) return cx.fail(.request, "prompt must be at most {d} bytes", .{max_prompt_bytes});
     const negative_ids = if (excluded.len == 0) &[_]u32{} else try encode(cx, srv, excluded);
     if (negative_ids.len > cap.max_prompt_tokens)
@@ -330,4 +330,16 @@ fn send(c: *Conn, a: Allocator, cx: *Cx, id: []const u8) void {
     const wrapped = openai.wrapError(a, err) catch return;
     if (cx.kind == .capacity) return routes.sendDraining(c, json.stringify(a, wrapped, .{}) catch return);
     routes.sendValue(c, a, cx.status(), wrapped);
+}
+
+/// Validate guidance in f64 before narrowing to f32, enforcing engine CFG support.
+pub fn parseGuidance(cx: *Cx, cap: api.ImageInfo, given: f64) errors.Refused!f32 {
+    if (!std.math.isFinite(given) or given < 1 or given > std.math.floatMax(f32)) return cx.refuse("guidance must be a finite number from 1");
+    if (!cap.supports_cfg and given != 1.0) return cx.refuse("guidance other than 1 is not supported by this image engine");
+    return @floatCast(given);
+}
+
+/// Reject non-empty negative_prompt when the image engine does not support classifier-free guidance.
+pub fn checkNegative(cx: *Cx, cap: api.ImageInfo, excluded: []const u8) errors.Refused!void {
+    if (!cap.supports_cfg and excluded.len > 0) return cx.refuse("negative_prompt is not supported by this image engine");
 }
