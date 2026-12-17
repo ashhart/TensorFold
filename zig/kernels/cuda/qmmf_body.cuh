@@ -133,6 +133,124 @@
         for (int j = 0; j < T::NT; ++j)
 #pragma unroll
             for (int e = 0; e < 4; ++e) acc[i][j][e] = 0.0f;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    bool did_row1 = false;
+    if constexpr (BM == 16 && !CLUSTER && BN <= 64) {
+        if (M - m0 == 1) {
+            did_row1 = true;
+            const int g = lane >> 2, t = lane & 3;
+            constexpr int TILE_BYTES = MODE == FP4 ? 64 * GS / 2 : MODE == BF16 ? 64 * GS * 2 : 64 * GS;
+            constexpr int SCALE_TILE = (MODE == FP4 || MODE == FP8G) ? 64 * 4 : 64 * 2;
+            const int sub_w = BN == 32 ? ((n0 % 64) / 32) * (TILE_BYTES / 2)
+                                       : BN == 16 ? ((n0 % 64) / 16) * (TILE_BYTES / 4) : 0;
+            const int sub_s = BN == 32 ? ((n0 % 64) / 32) * (SCALE_TILE / 2) : 0;
+            float racc[T::NT];
+            float rtot[FUSE ? T::NT : 1];
+#pragma unroll
+            for (int j = 0; j < T::NT; ++j) racc[j] = 0.0f;
+            for (int it = 0; it < per; ++it) {
+                if constexpr (FUSE) {
+                    if (it > 0 && it % slice_groups == 0) {
+#pragma unroll
+                        for (int j = 0; j < T::NT; ++j) {
+                            rtot[j] = it == slice_groups ? racc[j] : __fadd_rn(rtot[j], racc[j]);
+                            racc[j] = 0.0f;
+                        }
+                    }
+                }
+                const int grp = g0 + it;
+                const size_t tile_idx = static_cast<size_t>(n0 / 64) * KG + grp;
+                const unsigned char* pw = w + tile_idx * TILE_BYTES + sub_w;
+                const uint8_t* ps = bs + tile_idx * SCALE_TILE + sub_s;
+                const uint32_t* xr = reinterpret_cast<const uint32_t*>(x + static_cast<size_t>(m0) * ldx + grp * GS);
+                uint4 wq[T::NT];
+                uint32_t sq_g[T::NT];
+                float pd[T::NT];
+#pragma unroll
+                for (int j = 0; j < T::NT; ++j) {
+                    const int jj = wn * T::NT + j;
+                    const int col_g = wn * (BN / WN) + j * 8 + g;
+                    if constexpr (MODE == FP4 || MODE == FP8G) {
+                        sq_g[j] = __ldg(reinterpret_cast<const uint32_t*>(ps + col_g * 4));
+                    } else if constexpr (MODE == MXFP8) {
+                        sq_g[j] = __ldg(reinterpret_cast<const uint16_t*>(ps + col_g * 2));
+                    }
+                    if constexpr (MODE == FP4) {
+                        const uint2 u = __ldg(reinterpret_cast<const uint2*>(pw) + jj * 32 + lane);
+                        wq[j] = make_uint4(u.x, u.y, 0u, 0u);
+                    } else if constexpr (MODE != BF16) {
+                        wq[j] = __ldg(reinterpret_cast<const uint4*>(pw) + jj * 32 + lane);
+                    }
+                    pd[j] = 0.0f;
+                }
+#pragma unroll
+#if defined(TF_QMMF_REVERSE_K16)
+                for (int reverse = 0; reverse < GS / 16; ++reverse) {
+                    const int kt = GS / 16 - 1 - reverse;
+#else
+                for (int kt = 0; kt < GS / 16; ++kt) {
+#endif
+                    const uint32_t ra0 = __ldg(xr + kt * 8 + t);
+                    const uint32_t ra2 = __ldg(xr + kt * 8 + 4 + t);
+                    const float fa0l = __uint_as_float(ra0 << 16), fa0h = __uint_as_float(ra0 & 0xFFFF0000u);
+                    const float fa2l = __uint_as_float(ra2 << 16), fa2h = __uint_as_float(ra2 & 0xFFFF0000u);
+#pragma unroll
+                    for (int j = 0; j < T::NT; ++j) {
+                        uint32_t b0, b1;
+                        if constexpr (MODE == FP4) {
+                            const uint32_t word = kt < 2 ? wq[j].x : wq[j].y;
+                            b0 = fp4pair(word, (kt & 1) * 8);
+                            b1 = fp4pair(word, (kt & 1) * 8 + 4);
+                        } else if constexpr (MODE == BF16) {
+                            const uint2 v = __ldg(reinterpret_cast<const uint2*>(pw) + ((wn * T::NT + j) * 4 + kt) * 32 + lane);
+                            b0 = v.x;
+                            b1 = v.y;
+                        } else {
+                            const uint32_t word = comp(wq[j], kt);
+                            b0 = fp8pair(word & 0xFFFFu);
+                            b1 = fp8pair(word >> 16);
+                        }
+                        float p = fmaf(fa0l, __uint_as_float(b0 << 16),
+                                  fmaf(fa0h, __uint_as_float(b0 & 0xFFFF0000u),
+                                  fmaf(fa2l, __uint_as_float(b1 << 16),
+                                       __fmul_rn(fa2h, __uint_as_float(b1 & 0xFFFF0000u)))));
+                        p = __fadd_rn(p, __shfl_xor_sync(0xffffffffu, p, 1));
+                        p = __fadd_rn(p, __shfl_xor_sync(0xffffffffu, p, 2));
+                        if constexpr (MODE == FP8 || MODE == BF16) {
+                            racc[j] = __fadd_rn(racc[j], p);
+                        } else if constexpr (MODE == FP4) {
+                            const float s = e4m3f(static_cast<uint8_t>(sq_g[j] >> (8 * kt)));
+                            racc[j] = __fmaf_rn(p, s, racc[j]);
+                        } else {
+                            pd[j] = ((MODE == MXFP8 && (kt & 1) == 0) || (MODE == FP8G && kt == 0)) ? p : __fadd_rn(pd[j], p);
+                            if ((MODE == MXFP8 && (kt & 1)) || (MODE == FP8G && kt == GS / 16 - 1)) {
+                                const float s = MODE == FP8G ? __uint_as_float(sq_g[j])
+                                                             : e8m0f(static_cast<uint8_t>(sq_g[j] >> (8 * (kt / 2))));
+                                racc[j] = __fmaf_rn(pd[j], s, racc[j]);
+                            }
+                        }
+                    }
+                }
+            }
+            if constexpr (FUSE) {
+                if (SK > 1) {
+#pragma unroll
+                    for (int j = 0; j < T::NT; ++j) racc[j] = __fadd_rn(rtot[j], racc[j]);
+                }
+            }
+#pragma unroll
+            for (int j = 0; j < T::NT; ++j) {
+                const float c0 = __shfl_sync(0xffffffffu, racc[j], t << 3);
+                const float c1 = __shfl_sync(0xffffffffu, racc[j], (t << 3) | 4);
+                if (g == 0) {
+                    acc[0][j][0] = c0;
+                    acc[0][j][1] = c1;
+                }
+            }
+        }
+    }
+    if (!did_row1) {
+#endif
 #ifdef TF_QMMF_WFIRST
     // weights stream in while the kernel before ends; its outputs (the input rows) only after the wait
 #pragma unroll
@@ -288,6 +406,9 @@
                     for (int e = 0; e < 4; ++e) acc[i][j][e] = tot[i][j][e] + acc[i][j][e];
         }
     }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    }
+#endif
     if constexpr (CLUSTER) {
 #if __CUDA_ARCH__ < 900
         __trap();
