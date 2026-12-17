@@ -5,6 +5,7 @@ pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
 pub const ue8m0_codec = @import("ue8m0_codec/root.zig");
 pub const moe_expert_prefetch = @import("moe_expert_prefetch/root.zig");
+pub const kv_compress_lossless = @import("kv_compress_lossless/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");

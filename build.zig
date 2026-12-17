@@ -78,6 +78,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/tokenizer_host.zig").steps(b);
     @import("zig/build/cluster_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/kv_transfer_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/kv_compress_lossless_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/workspace_draft_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cow_prefix_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/turn_branch_ledger_host.zig").steps(b, selected_optimize orelse .debug);
