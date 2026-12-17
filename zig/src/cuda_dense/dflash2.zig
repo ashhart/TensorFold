@@ -1,4 +1,4 @@
-//! --drafter on the dense engine: a published DFlash2 over a recipe's taps, the shared graph and drafter on its ops.
+//! --drafter on the dense engine: published DFlash2 over a recipe's taps, using the shared graph and drafter.
 const std = @import("std");
 const lanes = @import("lanes");
 const st = @import("core").safetensors;
@@ -181,7 +181,9 @@ test "lanes admission counts a slot's draft caches: keys and values, 5 layers, 8
     const c = try readConfig(a, io, dir, 3072, 166144, 44, 8192);
     const slot: usize = 2 * 5 * (8200 - 1 + 128) * 1024 * 2;
     try std.testing.expectEqual(slot, draft_ops.Ops.slotBytes(c));
-    var bare: df.drafter.Drafter(lanes) = .{ .gpa = a, .ops = undefined, .graph = undefined, .source = undefined, .depth = 7, .step_ms = step_ms, .entries = &.{} };
+    var g: dw.Graph = undefined;
+    g.config = c;
+    var bare: df.drafter.Drafter(lanes) = .{ .gpa = a, .ops = undefined, .graph = &g, .source = undefined, .depth = 7, .step_ms = step_ms, .entries = &.{} };
     var inner = priced(bare, c);
     const plain: lanes.drafted.Drafted = .{ .gpa = a, .target = undefined, .drafter = bare.drafter() };
     const wrapped: lanes.drafted.Drafted = .{ .gpa = a, .target = undefined, .drafter = inner.drafter() };

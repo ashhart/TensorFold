@@ -19,6 +19,24 @@ pub fn Source(comptime L: type) type {
     };
 }
 
+fn mix64(v: u64) u64 {
+    var x = v;
+    x ^= x >> 30;
+    x *%= 0xBF58476D1CE4E5B9;
+    x ^= x >> 27;
+    x *%= 0x94D049BB133111EB;
+    return x ^ (x >> 31);
+}
+
+fn uniform24(seed: u64, stream_id: u64, abs_pos: u32, vocab_id: u32) f32 {
+    @setFloatMode(.strict);
+    var h = mix64(seed +% 0x9E3779B97F4A7C15);
+    if (stream_id != 0) h = mix64(h ^ (stream_id *% 0x9E3779B97F4A7C15 +% 0x2545F4914F6CDD1D));
+    const x = mix64(mix64(h ^ (@as(u64, abs_pos) *% 0xD1B54A32D192ED03)) ^ @as(u64, vocab_id));
+    const u: f32 = (@as(f32, @floatFromInt(@as(u32, @intCast(x >> 40)))) + 0.5) * (1.0 / 16777216.0);
+    return @min(u, @as(f32, @bitCast(@as(u32, 0x3F7F_FFFF))));
+}
+
 /// Rows one append takes (the device absorb pass's limit); longer spans go in pieces.
 pub const chunk = 128;
 /// Streams batched into one stacked DFlash2 absorb+block frame.
@@ -45,7 +63,7 @@ pub fn Drafter(comptime L: type) type {
         pair_block: u32 = 0,
         pair_rounds: u64 = 0, // rounds drafted in one shared pass of 2 x `pair_block` rows
         coupled_verify: bool = false,
-        stream_bytes: usize = 0, // device bytes a slot's draft caches hold once opened (Facts.stream_bytes, admission)
+        stream_bytes: usize = 0, // per-slot draft cache device bytes once opened (Facts.stream_bytes)
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
 
@@ -97,7 +115,7 @@ pub fn Drafter(comptime L: type) type {
                 const end = item.start + item.features.rows;
                 if (end <= e.context.end) continue;
                 const span: u64 = d.graph.config.span();
-                // nothing kept yet (a new or resumed stream): start at its first row, or the last window's if later
+                // nothing kept yet (new or resumed stream): start at its first row or last window's if later
                 const first = @max(item.start, end -| (span - 1));
                 if (e.context.begin == e.context.end and first > e.context.end) e.context = .{ .cache = e.context.cache, .begin = first, .end = first };
                 if (item.start > e.context.end) return error.DFlash2ContextGap;
@@ -120,7 +138,7 @@ pub fn Drafter(comptime L: type) type {
                 fn draw(ptr: *anyopaque, pos: u64, tok: u32) anyerror!f64 {
                     const self: *const @This() = @ptrCast(@alignCast(ptr));
                     const u: f64 = if (self.coupled)
-                        @as(f64, @import("metal_coupled_verify.zig").uniform24(self.seed, 0, @intCast(pos), tok))
+                        @as(f64, uniform24(self.seed, 0, @intCast(pos), tok))
                     else
                         @as(f64, L.gpu_full.raceUniform(self.seed, @intCast(pos), tok));
                     return -@log(-@log(u));
@@ -142,7 +160,7 @@ pub fn Drafter(comptime L: type) type {
                 e.count += 1;
             }
         }
-        /// Single-stream or batched multi-stream decode round: absorb committed rows and run draft blocks in one frame.
+        /// Single-stream or batched decode round: absorb committed rows and run draft blocks in one frame.
         fn draftRound(p: *anyopaque, absorbs: []const dr.Absorb, holds: []const dr.Hold) !void {
             const d = of(p);
             if (absorbs.len == 1 and holds.len == 1 and absorbs[0].stream == holds[0].stream and absorbs[0].rows == null and holds[0].depth > 0 and holds[0].lanes == null) {
