@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add silicon-ceiling roofline calculator, multi-GPU aggregate bandwidth model, cold-start storage warnings, and exactness-sealed HUD banner.
+
 - core(csa2_prune): add Higham-certified 0-ULP sub-page pruning core for long-context sparse indexing (#9993)
 
 - Qwen4 Metal: add exact safetensors routed-MoE dispatch tile planner and FP64 verification oracle (Refs #7695).
