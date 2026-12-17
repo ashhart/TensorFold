@@ -1,6 +1,7 @@
 //! Native CUDA Qwen3-VL-8B DeepStack Text Encoder for Ideogram 4.6 dev (36 layers, 13 interleaved taps -> [L, 53248]).
 const std = @import("std");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 const core = @import("core");
 const tokenizer = @import("tokenizer");
 const ks = @import("cuda_kernels.zig");
@@ -35,7 +36,7 @@ pub const Encoder = struct {
     stream: cuda.Stream,
     k: ks.Kernels,
     gemms: cuda.vit.Gemms,
-    att: cuda.vit.Attention,
+    att: diff.attention.CausalGqa4,
     tok: tokenizer.Tokenizer,
     ck: core.Checkpoint,
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
@@ -111,7 +112,7 @@ pub const Encoder = struct {
         errdefer k.unload();
         var gemms = try cuda.vit.Gemms.init(gpa, d);
         errdefer gemms.deinit();
-        var att = try cuda.vit.Attention.load(d);
+        var att = try diff.attention.CausalGqa4.load(d);
         errdefer att.unload();
 
         const tok_path = try std.fs.path.join(gpa, &.{ tok_dir, "tokenizer.json" });
@@ -197,26 +198,30 @@ pub const Encoder = struct {
         for ([_]*cuda.DeviceBuffer{
             &e.ids_buf,  &e.h_buf,    &e.xn_buf, &e.qkv_buf, &e.q_buf,    &e.k_buf,           &e.v_buf,
             &e.attn_out, &e.proj_buf, &e.gu_buf, &e.act_buf, &e.rope_buf, &e.stacked_out_buf,
-        }) |b| b.free();
+        }) |b| diff.scratch.freeAndReset(b);
+        e.max_seq = 0;
     }
 
     fn ensureScratch(e: *Encoder, l: usize) !void {
         if (l <= e.max_seq) return;
-        e.freeScratch();
         const d = e.d;
-        e.ids_buf = try cuda.DeviceBuffer.alloc(d, l * 4);
-        e.h_buf = try cuda.DeviceBuffer.alloc(d, l * hidden * 2);
-        e.xn_buf = try cuda.DeviceBuffer.alloc(d, l * hidden * 2);
-        e.qkv_buf = try cuda.DeviceBuffer.alloc(d, l * (h_q + 2 * h_kv) * head_dim * 2);
-        e.q_buf = try cuda.DeviceBuffer.alloc(d, l * h_q * head_dim * 2);
-        e.k_buf = try cuda.DeviceBuffer.alloc(d, l * h_kv * head_dim * 2);
-        e.v_buf = try cuda.DeviceBuffer.alloc(d, l * h_kv * head_dim * 2);
-        e.attn_out = try cuda.DeviceBuffer.alloc(d, l * hidden * 2);
-        e.proj_buf = try cuda.DeviceBuffer.alloc(d, l * hidden * 2);
-        e.gu_buf = try cuda.DeviceBuffer.alloc(d, l * 2 * intermediate * 2);
-        e.act_buf = try cuda.DeviceBuffer.alloc(d, l * intermediate * 2);
-        e.rope_buf = try cuda.DeviceBuffer.alloc(d, l * half * 4 * 2);
-        e.stacked_out_buf = try cuda.DeviceBuffer.alloc(d, l * hidden * num_taps * 2);
+        var tx: diff.scratch.Tx(cuda.DeviceBuffer, 13) = .{};
+        errdefer tx.rollback(diff.scratch.freeAndReset);
+        try diff.scratch.stageGrow(13, &tx, d, &e.ids_buf, try diff.scratch.checkedMul(l, 4));
+        try diff.scratch.stageGrow(13, &tx, d, &e.h_buf, try diff.scratch.checkedMul(l, hidden * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.xn_buf, try diff.scratch.checkedMul(l, hidden * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.qkv_buf, try diff.scratch.checkedMul(l, (h_q + 2 * h_kv) * head_dim * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.q_buf, try diff.scratch.checkedMul(l, h_q * head_dim * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.k_buf, try diff.scratch.checkedMul(l, h_kv * head_dim * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.v_buf, try diff.scratch.checkedMul(l, h_kv * head_dim * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.attn_out, try diff.scratch.checkedMul(l, hidden * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.proj_buf, try diff.scratch.checkedMul(l, hidden * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.gu_buf, try diff.scratch.checkedMul(l, 2 * intermediate * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.act_buf, try diff.scratch.checkedMul(l, intermediate * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.rope_buf, try diff.scratch.checkedMul(l, half * 4 * 2));
+        try diff.scratch.stageGrow(13, &tx, d, &e.stacked_out_buf, try diff.scratch.checkedMul(l, hidden * num_taps * 2));
+        if (tx.count > 0) try e.stream.synchronize();
+        tx.commit(diff.scratch.freeAndReset);
         e.max_seq = l;
     }
 
@@ -265,7 +270,7 @@ pub const Encoder = struct {
             try ks.rmsnorm(&e.k, e.stream, e.h_buf.ptr, b.in_norm, e.xn_buf.ptr, l, hidden, eps);
             try e.gemms.run(e.stream, e.xn_buf.ptr, b.qkv, e.qkv_buf.ptr, l, (h_q + 2 * h_kv) * head_dim, hidden, .bf16);
             try ks.qwen3QkRope(&e.k, e.stream, e.qkv_buf.ptr, b.q_norm, b.k_norm, cos_ptr, sin_ptr, e.q_buf.ptr, e.k_buf.ptr, e.v_buf.ptr, l, h_q, h_kv, eps);
-            try e.att.pattnCausal(e.stream, e.q_buf.ptr, e.k_buf.ptr, e.v_buf.ptr, e.attn_out.ptr, 0, l, h_q, h_kv, scale);
+            try e.att.run(e.stream, e.q_buf.ptr, e.k_buf.ptr, e.v_buf.ptr, e.attn_out.ptr, 0, l, h_q, h_kv, scale);
             try e.gemms.run(e.stream, e.attn_out.ptr, b.o_proj, e.proj_buf.ptr, l, hidden, hidden, .bf16);
             try ks.residualAdd(&e.k, e.stream, e.h_buf.ptr, e.proj_buf.ptr, l * hidden);
 

@@ -903,3 +903,10 @@ the `simdgroup_matrix` multiply, with FP32 accumulators. Half narrows the range:
 infinite, and values below 2^-14 lose precision or flush to zero below 2^-24. Dequantized affine weights are rounded to
 half's 10-bit mantissa. The additions also run in another order. The SG settings have no quality receipt yet and are
 not qualified for serving.
+
+## Diffusion image serving (CUDA)
+
+- `TF_IDEOGRAM46_PRECISION`: Ideogram 4.6 dev DiT precision (`bf16` default, or Blackwell `sm_120+` quantized modes `nvfp4-sel`, `nvfp4-hybrid`, `nvfp4`).
+- `TF_QWEN_IMAGE_PRECISION`: Qwen-Image-2.1 DiT precision (`bf16` default, or Blackwell `sm_120+` quantized modes `nvfp4-sel`, `nvfp4-hybrid`, `nvfp4`).
+- `TF_QWEN_IMAGE_LORA`: Optional safetensors LoRA file path merged into Qwen-Image-2.1 DiT weights at startup.
+- `TF_QWEN_IMAGE_LORA_SCALE`: Finite signed LoRA merge scale for `TF_QWEN_IMAGE_LORA` (default `1.0`).

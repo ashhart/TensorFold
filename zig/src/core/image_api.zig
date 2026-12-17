@@ -15,6 +15,7 @@ pub const ImageInfo = struct {
     loras: bool = false, // the engine runs a request's `loras` as runtime overlays, so the field is served
     default_steps: u32 = 50,
     default_guidance: f32 = 3,
+    supports_cfg: bool = true, // the engine supports guidance > 1 and negative_prompt
     edits: bool = false, // the engine serves POST /v1/images/edits with reference_images
 };
 

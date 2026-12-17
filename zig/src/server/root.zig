@@ -558,4 +558,5 @@ test {
     _ = @import("responses_translate.zig");
     _ = @import("tool_schema.zig");
     _ = @import("mode_sampling_developer_test.zig");
+    _ = @import("images_edits_test.zig");
 }
