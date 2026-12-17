@@ -162,6 +162,7 @@ pub const resource_limits = @import("resource_limits");
 pub const scale_pairs = @import("scale_pairs.zig");
 pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
 pub const cuda_vmm_sleep_cuda = @import("cuda_vmm_sleep_cuda.zig");
+pub const turn_branch_ledger = @import("turn_branch_ledger/root.zig");
 
 test {
     _ = bos_sink_guard;
@@ -279,6 +280,7 @@ test {
     _ = cow_prefix_tree;
     _ = vision_embed_cache;
     _ = kv_brain;
+    _ = turn_branch_ledger;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");
