@@ -384,12 +384,14 @@ pub const Server = struct {
             request.structure = st;
         }
         try budgetStructure(cx, f, request);
+        if (has_tools and request.structure == null and request.drafts) request.draft_hint = try tool_grammar.draftHint(srv, cx, tools, srv.grammarCompiler());
     }
 
     /// Give back a request's preparing count, and its grammar once the engine is done with it (or it was never sent).
     pub fn release(srv: *Server, preparing: bool, request: ?api.Request) void {
         if (preparing) _ = srv.preparing.fetchSub(1, .acq_rel);
         if (request) |r| if (r.structure) |st| st.free();
+        if (request) |r| if (r.draft_hint) |hint| hint.free();
     }
 
     /// A request's grammar, compiled once here and handed to the engine (a 400 with xgrammar's reason if it cannot be).
