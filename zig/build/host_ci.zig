@@ -105,6 +105,7 @@ const linux_fast = [_][]const u8{
     "test-originals-host",
     "test-model-helpers-host",
     "test-tokenizer-host",
+    "test-workspace-draft-host",
 };
 
 const linux_hip = [_][]const u8{
