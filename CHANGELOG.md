@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5(cuda): allocate rank-local attention and dense scratch for split half-weight runs (#7967, thanks @Bizuayeu)
+
 - contract: skip host sum of sparse pool blocks with no active rows (#8988, thanks @ajensenwaud)
 
 - TP (RoCE): support `TF_TP_ROCE_CPU=auto` for hybrid P-core proxy CPU selection without colliding with PlanLink. Thanks @npushkarev!
