@@ -233,6 +233,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const d3_exe = b.addExecutable(.{ .name = "drama3-generate", .root_module = d3_tool });
     b.step("drama3-generate", "Drama generation and replay controls on CUDA").dependOn(&b.addInstallArtifact(d3_exe, .{}).step);
     @import("zonos3.zig").install(b, target, optimize, cuda, mods.core, mods.lanes);
+    @import("mistral5_tools.zig").install(b, target, optimize, strip, cuda, mods.core, mods.tokenizer);
 }
 /// The Kolibri-1 CUDA family over the runtime, the core and the lane core.
 const kolibri1Module = @import("kolibri.zig").module;
