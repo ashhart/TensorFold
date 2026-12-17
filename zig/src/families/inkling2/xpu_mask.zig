@@ -1,10 +1,6 @@
-//! Inkling 2 on the Intel GPU: a row's draw under a structured-output mask, host side, from the card's bf16 logits row.
+//! Inkling 2 on the Intel GPU: a row's draw under a structured-output mask, host side, from the capped logits row.
 const std = @import("std");
 const lanes = @import("lanes");
-
-fn wide(w: u16) f32 {
-    return @bitCast(@as(u32, w) << 16);
-}
 
 /// The top_k largest logits among the allowed ids (all if 0, ties to the lower id), a keyed draw among them.
 pub fn drawHost(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, position: u64, mask: []const u32) !u32 {
@@ -58,21 +54,25 @@ fn drawAll(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, posit
 }
 
 /// The row's token under `mask` (empty: none): greedy takes the largest allowed logit, the lower id on a tie.
-pub fn pick(gpa: std.mem.Allocator, raw: []const u16, sampling: ?lanes.Sampling, position: u64, mask: []const u32) !u32 {
+pub fn pick(gpa: std.mem.Allocator, logits: []const f32, sampling: ?lanes.Sampling, position: u64, mask: []const u32) !u32 {
     const t = if (sampling) |s| (if (s.temperature > 0) s else null) else null;
     if (t == null) {
         var best: ?usize = null;
-        for (raw, 0..) |w, id| {
+        for (logits, 0..) |x, id| {
             if (mask.len != 0 and !lanes.grammar.allows(mask, id)) continue;
-            if (!std.math.isFinite(wide(w))) return error.NonfiniteLogits;
-            if (best == null or wide(w) > wide(raw[best.?])) best = id;
+            if (!std.math.isFinite(x)) return error.NonfiniteLogits;
+            if (best == null or x > logits[best.?]) best = id;
         }
         return @intCast(best orelse return error.EmptyTokenMask);
     }
-    const logits = try gpa.alloc(f32, raw.len);
-    defer gpa.free(logits);
-    for (logits, raw) |*o, w| o.* = wide(w);
     return drawHost(gpa, logits, t.?, position, mask);
+}
+
+/// bf16 words as f32 values, for the tests' rows.
+fn widen(comptime n: usize, raw: [n]u16) [n]f32 {
+    var out: [n]f32 = undefined;
+    for (&out, raw) |*o, w| o.* = @bitCast(@as(u32, w) << 16);
+    return out;
 }
 
 test "xpu mask: greedy takes the largest allowed logit and the lower id on a tie, and an empty mask is refused" {
@@ -82,15 +82,15 @@ test "xpu mask: greedy takes the largest allowed logit and the lower id on a tie
     for ([_]usize{ 2, 5, 9 }) |i| raw[i] = 0x4040;
     raw[7] = 0x4080;
     var mask: [1]u32 = .{(1 << 5) | (1 << 9) | (1 << 3)};
-    try std.testing.expectEqual(@as(u32, 5), try pick(gpa, &raw, null, 0, &mask));
+    try std.testing.expectEqual(@as(u32, 5), try pick(gpa, &widen(raw.len, raw), null, 0, &mask));
     mask[0] = (1 << 9) | (1 << 7);
-    try std.testing.expectEqual(@as(u32, 7), try pick(gpa, &raw, null, 0, &mask));
+    try std.testing.expectEqual(@as(u32, 7), try pick(gpa, &widen(raw.len, raw), null, 0, &mask));
     mask[0] = 1 << 9;
-    try std.testing.expectEqual(@as(u32, 9), try pick(gpa, &raw, null, 0, &mask));
+    try std.testing.expectEqual(@as(u32, 9), try pick(gpa, &widen(raw.len, raw), null, 0, &mask));
     mask[0] = 0;
-    try std.testing.expectError(error.EmptyTokenMask, pick(gpa, &raw, null, 0, &mask));
-    try std.testing.expectEqual(@as(u32, 7), try pick(gpa, &raw, null, 0, &.{}));
-    try std.testing.expectEqual(@as(u32, 2), try pick(gpa, raw[0..7], .{ .seed = 1, .temperature = 0 }, 0, &.{}));
+    try std.testing.expectError(error.EmptyTokenMask, pick(gpa, &widen(raw.len, raw), null, 0, &mask));
+    try std.testing.expectEqual(@as(u32, 7), try pick(gpa, &widen(raw.len, raw), null, 0, &.{}));
+    try std.testing.expectEqual(@as(u32, 2), try pick(gpa, &widen(7, raw[0..7].*), .{ .seed = 1, .temperature = 0 }, 0, &.{}));
 }
 
 test "xpu mask: greedy refuses a non-finite allowed logit as a draw does, and ignores one the mask forbids" {
@@ -98,12 +98,12 @@ test "xpu mask: greedy refuses a non-finite allowed logit as a draw does, and ig
     var raw: [12]u16 = @splat(0x3f80);
     raw[4] = 0x7fc0; // NaN
     var mask: [1]u32 = .{(1 << 4) | (1 << 6)};
-    try std.testing.expectError(error.NonfiniteLogits, pick(gpa, &raw, null, 0, &mask));
+    try std.testing.expectError(error.NonfiniteLogits, pick(gpa, &widen(raw.len, raw), null, 0, &mask));
     raw[4] = 0x7f80; // +inf
-    try std.testing.expectError(error.NonfiniteLogits, pick(gpa, &raw, null, 0, &mask));
-    try std.testing.expectError(error.NonfiniteLogits, pick(gpa, &raw, null, 0, &.{}));
+    try std.testing.expectError(error.NonfiniteLogits, pick(gpa, &widen(raw.len, raw), null, 0, &mask));
+    try std.testing.expectError(error.NonfiniteLogits, pick(gpa, &widen(raw.len, raw), null, 0, &.{}));
     mask[0] = 1 << 6;
-    try std.testing.expectEqual(@as(u32, 6), try pick(gpa, &raw, null, 0, &mask));
+    try std.testing.expectEqual(@as(u32, 6), try pick(gpa, &widen(raw.len, raw), null, 0, &mask));
 }
 
 test "xpu mask: a keyed draw stays among the allowed ids and is the same each time" {
@@ -116,9 +116,9 @@ test "xpu mask: a keyed draw stays among the allowed ids and is the same each ti
     };
     const s: lanes.Sampling = .{ .seed = 37, .temperature = 0.8, .top_k = 8, .top_p = 0.95 };
     for (0..40) |pos| {
-        const a = try pick(gpa, &raw, s, pos, &mask);
+        const a = try pick(gpa, &widen(raw.len, raw), s, pos, &mask);
         try std.testing.expect(lanes.grammar.allows(&mask, a));
-        try std.testing.expectEqual(a, try pick(gpa, &raw, s, pos, &mask));
+        try std.testing.expectEqual(a, try pick(gpa, &widen(raw.len, raw), s, pos, &mask));
     }
 }
 
