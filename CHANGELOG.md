@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI: wire interactive first-run model picker, actionable refusal hints, and hardware fit recommendations.
+
 - core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
 
 - core(kv_brain): add cross-restart content-addressed NVMe KV brain with exact edit-prefix preservation (#9996)
