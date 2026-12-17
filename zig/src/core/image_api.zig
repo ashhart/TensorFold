@@ -13,6 +13,9 @@ pub const ImageInfo = struct {
     progress: bool = false, // the engine calls `reportStep` after each step, so `stream` is served
     previews: bool = false, // the engine also passes a preview when `wantsPreview`, so `preview_interval` is served
     loras: bool = false, // the engine runs a request's `loras` as runtime overlays, so the field is served
+    default_steps: u32 = 50,
+    default_guidance: f32 = 3,
+    edits: bool = false, // the engine serves POST /v1/images/edits with reference_images
 };
 
 /// One runtime LoRA a request names: an adapter in the engine's LoRA folder and the strength it runs at.
@@ -52,6 +55,8 @@ pub const ImageRequest = struct {
     observer: ?ImageObserver = null,
     /// Runtime LoRAs, in order; empty runs the checkpoint's weights alone.
     loras: []const LoraPick = &.{},
+    /// Reference image file bytes (PNG/JPEG/WebP) for image-to-image editing.
+    reference_images: []const []const u8 = &.{},
 
     /// Whether `reportStep` for this step must carry a preview; false without an observer, so no preview is made.
     pub fn wantsPreview(r: *const ImageRequest, step: u32) bool {

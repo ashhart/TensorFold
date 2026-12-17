@@ -169,6 +169,7 @@ test {
     _ = @import("zonos_short.zig");
     _ = @import("zonos_tokens.zig");
     _ = @import("images_generations.zig");
+    _ = @import("images_edits.zig");
     _ = @import("video_jobs.zig");
     _ = @import("videos_generations.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("videos_generations_test.zig"); // over a Unix socket pair

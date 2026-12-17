@@ -181,8 +181,13 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     if (@import("save_admission.zig").refused(io, o.dir, problem)) return null;
     // a model_index.json decides before any family's flags: MOSS-Image serves, registered video classes refuse
     const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms, .with_kernels = cuda.kernels.available };
-    const moss_image = (try @import("cuda_pipeline.zig").admit(a, io, o, targets, cuda_device.selectedCapability, problem)) orelse return null;
-    if (moss_image) return @import("moss_image_host.zig").open(a, gpa, io, o, problem);
+    const image_host = (try @import("cuda_pipeline.zig").admit(a, io, o, targets, cuda_device.selectedCapability, problem)) orelse return null;
+    switch (image_host) {
+        .moss_image => return @import("moss_image_host.zig").open(a, gpa, io, o, problem),
+        .ideogram46 => return @import("ideogram46_host.zig").open(a, gpa, io, o, problem),
+        .qwen_image21 => return @import("qwen_image_host.zig").open(a, gpa, io, o, problem),
+        .none => {},
+    }
     if (refusals.backend(o)) |why| {
         problem.* = why;
         return null;
