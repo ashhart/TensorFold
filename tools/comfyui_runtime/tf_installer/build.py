@@ -1,3 +1,4 @@
+import math
 import os
 import platform
 import shutil
@@ -10,6 +11,8 @@ from pathlib import Path
 from .archive import extract_archive, verify_hash
 from .network import download
 from .pins import InstallError, MAX_SOURCE_BYTES, MAX_SOURCE_EXTRACTED_BYTES, SOURCE_REVISION, SOURCE_PATCH_SHA256, SOURCE_ROOT, SOURCE_SHA256, SOURCE_URL, ZIG_VERSION
+
+MAX_LOG_BYTES = 64 * 1024 * 1024
 
 
 def host_platform(backend):
@@ -24,10 +27,25 @@ def executable(value, name):
     selected = value or shutil.which(name)
     if not selected:
         raise InstallError(f"{name} was not found; supply its executable path.")
-    path = Path(selected).expanduser().resolve(strict=True)
+    try:
+        path = Path(selected).expanduser().resolve(strict=True)
+    except (OSError, TypeError, ValueError) as error:
+        raise InstallError(f"{name} executable path could not be resolved.") from error
     if not path.is_file() or not os.access(path, os.X_OK):
         raise InstallError(f"{name} is not an executable file.")
     return str(path)
+
+
+def _positive_timeout(timeout):
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise InstallError("Command timeout must be a positive finite number.")
+    try:
+        value = float(timeout)
+    except OverflowError as error:
+        raise InstallError("Command timeout must be a positive finite number.") from error
+    if not math.isfinite(value) or value <= 0:
+        raise InstallError("Command timeout must be a positive finite number.")
+    return value
 
 
 def stop_process_group(process):
@@ -42,17 +60,27 @@ def stop_process_group(process):
 
 
 def run_command(arguments, cwd, log, timeout=3600, expected=0, environment=None):
+    if not isinstance(arguments, (list, tuple)) or not arguments or any(not isinstance(arg, str) or not arg for arg in arguments):
+        raise InstallError("Command arguments must be a non-empty sequence of strings.")
+    timeout = _positive_timeout(timeout)
+    if type(expected) is not int:
+        raise InstallError("Expected exit code must be an integer.")
     log = Path(log)
     environment = None if environment is None else {**os.environ, **environment}
     with log.open("wb") as output:
-        process = subprocess.Popen(arguments, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            process = subprocess.Popen(arguments, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as error:
+            raise InstallError(f"Could not start {Path(arguments[0]).name}: {error}") from error
         deadline = time.monotonic() + timeout
         failed = False
         try:
             while process.poll() is None:
-                if time.monotonic() >= deadline or log.stat().st_size > 64 * 1024 * 1024:
+                if time.monotonic() >= deadline or log.stat().st_size > MAX_LOG_BYTES:
                     raise InstallError(f"{Path(arguments[0]).name} exceeded its time or log-size limit.")
                 time.sleep(0.1)
+            if log.stat().st_size > MAX_LOG_BYTES:
+                raise InstallError(f"{Path(arguments[0]).name} exceeded its time or log-size limit.")
             if process.returncode != expected:
                 with log.open("rb") as source:
                     source.seek(max(0, log.stat().st_size - 8192))
@@ -87,7 +115,12 @@ def prepare_source(work, checkout=None, archive=None, fetch=download, run=run_co
     if checkout and archive:
         raise InstallError("Select only one of --source-checkout and --source-archive.")
     if checkout:
-        path = Path(checkout).expanduser().resolve(strict=True)
+        try:
+            path = Path(checkout).expanduser().resolve(strict=True)
+        except (OSError, TypeError, ValueError) as error:
+            raise InstallError("Source checkout path could not be resolved.") from error
+        if not path.is_dir():
+            raise InstallError("Source checkout must be an existing directory.")
         git = executable(None, "git")
         prefix = [git, "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", str(path)]
         revision = run(prefix + ["rev-parse", "HEAD"], work, work / "source-head.log", timeout=15)
@@ -97,18 +130,34 @@ def prepare_source(work, checkout=None, archive=None, fetch=download, run=run_co
         source_archive = work / "source.tar"
         run(prefix + ["archive", "--format=tar", f"--prefix={SOURCE_ROOT}/", f"--output={source_archive}", SOURCE_REVISION], work, work / "source-archive.log", timeout=120)
     else:
-        source_archive = Path(archive).expanduser().resolve(strict=True) if archive else fetch(SOURCE_URL, work / "source.tar.gz", MAX_SOURCE_BYTES)
+        if archive:
+            try:
+                source_archive = Path(archive).expanduser().resolve(strict=True)
+            except (OSError, TypeError, ValueError) as error:
+                raise InstallError("Pinned source archive path could not be resolved.") from error
+        else:
+            source_archive = fetch(SOURCE_URL, work / "source.tar.gz", MAX_SOURCE_BYTES)
         if not source_archive.is_file() or source_archive.stat().st_size > MAX_SOURCE_BYTES:
             raise InstallError("Pinned source archive is missing or too large.")
         verify_hash(source_archive, SOURCE_SHA256)
     source, _ = extract_archive(source_archive, work / "source-unpacked", SOURCE_ROOT, MAX_SOURCE_EXTRACTED_BYTES)
-    if (source / ".zig-version").read_text(encoding="ascii").strip() != ZIG_VERSION:
+    zig_file = source / ".zig-version"
+    if zig_file.is_symlink() or not zig_file.is_file():
+        raise InstallError("Source .zig-version is missing or unsafe.")
+    try:
+        zig_text = zig_file.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError) as error:
+        raise InstallError("Source .zig-version could not be read as ASCII.") from error
+    if zig_text != ZIG_VERSION:
         raise InstallError("Source .zig-version differs from the reviewed toolchain pin.")
     return source
 
 
 def apply_media_patch(source, work, run=run_command):
-    source_patch = Path(__file__).with_name("moss-comfy.patch").resolve(strict=True)
+    try:
+        source_patch = Path(__file__).with_name("moss-comfy.patch").resolve(strict=True)
+    except OSError as error:
+        raise InstallError("Bundled media source patch is missing.") from error
     verify_hash(source_patch, SOURCE_PATCH_SHA256)
     git = executable(None, "git")
     environment = {"GIT_CEILING_DIRECTORIES": str(source.parent.resolve())}

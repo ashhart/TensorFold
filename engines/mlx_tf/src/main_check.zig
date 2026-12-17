@@ -31,14 +31,22 @@ pub fn cmdVerify(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8,
     defer st.unmapFile(ref_bytes);
     const parsed = try std.json.parseFromSlice(std.json.Value, a, ref_bytes, .{});
     defer parsed.deinit();
-    const entry = parsed.value.object.get(key).?.object;
+    const entry = switch (parsed.value) {
+        .object => |root| switch (root.get(key) orelse return error.InvalidReference) {
+            .object => |o| o,
+            else => return error.InvalidReference,
+        },
+        else => return error.InvalidReference,
+    };
+    const vocab: usize = m.c.vocab_size;
 
     // 1. Check native BPE tokenizer parity against HuggingFace/mlx_lm prompt_ids
-    const rendered = entry.get("rendered_prompt").?.string;
-    const ref_prompt_arr = entry.get("prompt_ids").?.array.items;
-    var prompt_ids = try a.alloc(u32, ref_prompt_arr.len);
+    const rendered = switch (entry.get("rendered_prompt") orelse return error.InvalidReference) {
+        .string => |text| text,
+        else => return error.InvalidReference,
+    };
+    const prompt_ids = try referenceIds(a, entry.get("prompt_ids"), vocab);
     defer a.free(prompt_ids);
-    for (ref_prompt_arr, 0..) |v, i| prompt_ids[i] = @intCast(v.integer);
 
     const enc_ids = try tok.encode(a, rendered);
     defer a.free(enc_ids);
@@ -60,10 +68,12 @@ pub fn cmdVerify(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8,
         std.debug.print("  got : {any}\n  want: {any}\n", .{ enc_ids, prompt_ids });
     }
 
-    const ref_out_arr = entry.get("out_ids").?.array.items;
-    var ref_out = try a.alloc(u32, ref_out_arr.len);
+    const ref_out = try referenceIds(a, entry.get("out_ids"), vocab);
     defer a.free(ref_out);
-    for (ref_out_arr, 0..) |v, i| ref_out[i] = @intCast(v.integer);
+    const n_gen = decodeSteps(ref_out.len, ref_out.len) orelse {
+        std.debug.print("Error: reference out_ids is empty.\n", .{});
+        return 2;
+    };
 
     // Warmup run (16 tokens)
     _ = try m.prefill(prompt_ids, 128);
@@ -77,11 +87,15 @@ pub fn cmdVerify(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8,
     const pp_ms = nowMs() - tp0;
 
     // Print top-3 first-step logits vs mlx_lm reference
-    const ref_top_idx = entry.get("first_step_top8_idx").?.array.items;
-    const ref_top_val = entry.get("first_step_top8_val").?.array.items;
+    const ref_top_idx = try referenceIds(a, entry.get("first_step_top8_idx"), vocab);
+    defer a.free(ref_top_idx);
+    const ref_top_val = switch (entry.get("first_step_top8_val") orelse return error.InvalidReference) {
+        .array => |arr| arr.items,
+        else => return error.InvalidReference,
+    };
     std.debug.print("First-step logits vs mlx_lm: ", .{});
-    for (0..@min(3, ref_top_idx.len)) |k| {
-        const id: usize = @intCast(ref_top_idx[k].integer);
+    for (0..@min(3, ref_top_idx.len, ref_top_val.len)) |k| {
+        const id: usize = ref_top_idx[k];
         const ref_v: f64 = switch (ref_top_val[k]) {
             .float => |f| f,
             .integer => |iv| @floatFromInt(iv),
@@ -95,7 +109,6 @@ pub fn cmdVerify(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8,
     var first_diff: ?usize = null;
     var got_first_diff: u32 = 0;
     var want_first_diff: u32 = 0;
-    const n_gen = ref_out.len;
     const td0 = nowMs();
     var step_ms_sum: f64 = 0;
     var encode_ms_sum: f64 = 0;
@@ -156,7 +169,10 @@ pub fn cmdGolden(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8,
     defer a.free(prompt);
     const expected = try readU32Json(a, expected_path);
     defer a.free(expected);
-    const n_check = @min(limit, expected.len);
+    const n_check = decodeSteps(limit, expected.len) orelse {
+        std.debug.print("Error: golden needs --limit >= 1 and a non-empty expected list.\n", .{});
+        return 2;
+    };
 
     const t0 = nowMs();
     var m = try Model.init(a, ctx, model_dir, .{ .max_context = @intCast(prompt.len + n_check + 256) });
@@ -319,4 +335,51 @@ pub fn cmdSpecCheck(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const 
     });
 
     return if (tree_ok == cursor and exact_match) 0 else 1;
+}
+
+/// Steps a reference check decodes: null when none, since the rate lines subtract 1 from it in usize.
+fn decodeSteps(limit: usize, reference_len: usize) ?usize {
+    const n = @min(limit, reference_len);
+    return if (n == 0) null else n;
+}
+
+/// Token ids of a reference JSON array; refused unless every entry is an integer below `vocab`.
+fn referenceIds(a: std.mem.Allocator, value: ?std.json.Value, vocab: usize) ![]u32 {
+    const items = switch (value orelse return error.InvalidReference) {
+        .array => |arr| arr.items,
+        else => return error.InvalidReference,
+    };
+    const ids = try a.alloc(u32, items.len);
+    errdefer a.free(ids);
+    for (items, ids) |v, *id| {
+        const n = switch (v) {
+            .integer => |iv| std.math.cast(u32, iv) orelse return error.InvalidReference,
+            else => return error.InvalidReference,
+        };
+        if (n >= vocab) return error.InvalidReference;
+        id.* = n;
+    }
+    return ids;
+}
+
+test "main_check: reference ids refuse negative, wide, non-integer and out-of-vocab entries" {
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(std.json.Value, a,
+        \\{"ok":[0,7,9],"neg":[1,-1],"wide":[4294967296],"float":[1.5],"str":["3"],"vocab":[10],"obj":{}}
+    , .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    const ok = try referenceIds(a, root.get("ok"), 10);
+    defer a.free(ok);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 7, 9 }, ok);
+    for ([_][]const u8{ "neg", "wide", "float", "str", "vocab", "obj", "absent" }) |k| {
+        try std.testing.expectError(error.InvalidReference, referenceIds(a, root.get(k), 10));
+    }
+}
+
+test "main_check: golden and verify refuse zero decode steps before any model work" {
+    try std.testing.expectEqual(@as(?usize, null), decodeSteps(0, 5));
+    try std.testing.expectEqual(@as(?usize, null), decodeSteps(1024, 0));
+    try std.testing.expectEqual(@as(?usize, 1), decodeSteps(1, 5));
+    try std.testing.expectEqual(@as(?usize, 5), decodeSteps(1024, 5));
 }

@@ -6,6 +6,7 @@ const api = @import("engine_api");
 const lanes = @import("lanes");
 const model = @import("cuda_model.zig");
 const ln = @import("draft/lanes.zig");
+const warm_turns = @import("draft/warm_turns.zig");
 const drive = @import("draft/drive.zig");
 const costs_mod = @import("draft/costs.zig");
 const tree = @import("draft/tree.zig");
@@ -149,7 +150,7 @@ pub const Served = struct {
         const dsettings = try calib_env.bootDepthSettings(&calib_env.env, forward_rows, @min(forward_rows, gs.rows_max), gs.on, trees.siblings);
         // Only rank 0 allocates; its explicit row plans keep every TP follower on the same windows.
         const lane_alloc = try @import("sys").environment.read(bool, "TF_DSV41_LANE_ALLOC", false);
-        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dsettings, .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
+        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .step_rows = m.gt.prefill_rows, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dsettings, .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
         s.arena = std.heap.ArenaAllocator.init(gpa);
         const slot_cap: u32 = if (s.x.policy.depth.set.hybrid.enabled) @intCast(s.x.policy.depth.set.hybrid.max_rows) else 16;
         s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), slot_cap, slot_cap - 1);
@@ -163,7 +164,11 @@ pub const Served = struct {
         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
         s.x.attach(&s.core);
         const window: u32 = @intCast(@min(context orelse m.f.opts.limit, m.f.opts.limit));
-        s.host = api.LaneHost.init(gpa, io, &s.core, hostInfo(.{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null, .sessions = m.sessions != null }));
+        const pieces_req = try model.Model.piecesEnv();
+        const prompt_tail_verify = m.gt.prompt_tail == .verify;
+        const pieces_rounds = pieces_req and m.gt.own_prefill and prompt_tail_verify;
+        s.host = api.LaneHost.init(gpa, io, &s.core, hostInfo(.{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null, .sessions = m.sessions != null, .own_prefill = m.gt.own_prefill, .prompt_tail_verify = prompt_tail_verify, .pieces_rounds = pieces_rounds }));
+        s.host.warm_quiet = warm_turns.quietFor(s.host.info_.warm_turns);
         s.host.info_.draft_sources = draftSources(m.pass != null, s.cfg.max_copy > 0);
         // the lanes run on LaneHost's thread: the model's CUDA context must be current there
         s.host.on_thread = .{ .ctx = m, .run = bindContext };
@@ -173,8 +178,8 @@ pub const Served = struct {
         @import("model_health.zig").attach(m, &s.host);
         // TF_DSV41_PREFILL_PIECES=1: the batcher plans the rounds; served shape only, same setting on every rank
         s.sched = null;
-        if ((try model.Model.piecesEnv())) {
-            if (!(m.gt.own_prefill and m.gt.prompt_tail == .verify)) {
+        if (pieces_req) {
+            if (!pieces_rounds) {
                 if (!quiet) std.log.warn("TF_DSV41_PREFILL_PIECES=1 needs TF_DSV41_OWN_PREFILL=1 and TF_DSV41_PROMPT_TAIL=verify (the served shape); prompts run whole", .{});
             } else {
                 const sh = try gpa.create(sched_host.SchedHost);
@@ -406,7 +411,7 @@ pub const Recorder = struct {
     }
 };
 
-const HostInfo = struct {
+pub const HostInfo = struct {
     benchmark_ranks: u32 = 1,
     benchmark_group: ?[]const u8 = null,
     draft_kv: ?api.DraftKv = null,
@@ -415,9 +420,12 @@ const HostInfo = struct {
     prefill_step: u32 = 0,
     structures: bool = false,
     sessions: bool = false,
+    own_prefill: bool = false,
+    prompt_tail_verify: bool = false,
+    pieces_rounds: bool = false,
 };
 
-fn hostInfo(o: HostInfo) api.Info {
+pub fn hostInfo(o: HostInfo) api.Info {
     return .{
         .benchmark_ranks = o.benchmark_ranks,
         .benchmark_group = o.benchmark_group,
@@ -428,6 +436,7 @@ fn hostInfo(o: HostInfo) api.Info {
         .prefill_step = o.prefill_step,
         .structures = o.structures,
         .prompt_cache = o.sessions,
+        .warm_turns = o.sessions and o.own_prefill and o.prompt_tail_verify and !o.pieces_rounds,
     };
 }
 
@@ -435,15 +444,21 @@ fn draftSources(dspark: bool, copies: bool) api.DraftSources {
     return .{ .copies = copies, .drafter = if (dspark) .{ .kind = "DSpark" } else null };
 }
 
-test "host info: DeepSeek CUDA advertises prompt_cache iff sessions are open without enabling warm_turns" {
+test "host info: DeepSeek CUDA advertises warm_turns iff sessions and interruptible pieces are active" {
     const t = std.testing;
-    const open_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .prefill_step = 4096, .structures = true, .sessions = true }).ofLanes();
+    const open_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .prefill_step = 4096, .structures = true, .sessions = true, .own_prefill = true, .prompt_tail_verify = true }).ofLanes();
     try t.expect(open_info.prompt_cache and open_info.capability(.prompt_cache));
-    try t.expect(!open_info.warm_turns and !open_info.capability(.warm_turns));
+    try t.expect(open_info.warm_turns and open_info.capability(.warm_turns));
     try t.expect(!open_info.cache_salt and !open_info.capability(.cache_salt));
     try t.expect(open_info.structures and open_info.lanes == 4 and open_info.context_window == 65536);
 
-    const closed_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .sessions = false }).ofLanes();
+    const no_own = hostInfo(.{ .lanes = 4, .context_window = 65536, .sessions = true, .own_prefill = false, .prompt_tail_verify = true }).ofLanes();
+    try t.expect(no_own.prompt_cache and !no_own.warm_turns);
+
+    const pieces_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .sessions = true, .own_prefill = true, .prompt_tail_verify = true, .pieces_rounds = true }).ofLanes();
+    try t.expect(pieces_info.prompt_cache and !pieces_info.warm_turns);
+
+    const closed_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .sessions = false, .own_prefill = true, .prompt_tail_verify = true }).ofLanes();
     try t.expect(!closed_info.prompt_cache and !closed_info.capability(.prompt_cache));
     try t.expect(!closed_info.warm_turns and !closed_info.capability(.warm_turns));
 }

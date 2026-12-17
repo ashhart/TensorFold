@@ -117,6 +117,18 @@ test "capability audit: environment declares every variable serve reads" {
     for (direct) |name| try std.testing.expect(declaredEnv(name));
 }
 
+test "capability audit: environment names the strict input limits switch, and every entry is a variable name" {
+    try std.testing.expect(declaredEnv(@import("resource_limits").switch_name));
+    for (cli.env) |name| {
+        try std.testing.expect(name.len > 0);
+        for (name) |c| try std.testing.expect(std.ascii.isUpper(c) or std.ascii.isDigit(c) or c == '_');
+    }
+}
+
+test "capability audit: environment lists each variable once" {
+    for (cli.env, 0..) |name, i| for (cli.env[i + 1 ..]) |other| try std.testing.expect(!std.mem.eql(u8, name, other));
+}
+
 test "capability audit: decision-only formats are listed apart from the formats a family chats in" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();

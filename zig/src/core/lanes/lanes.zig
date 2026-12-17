@@ -9,6 +9,7 @@ pub const window_price = @import("window_price.zig");
 pub const lone_costs = @import("lone_costs.zig");
 pub const accept = @import("accept.zig");
 pub const proposer = @import("proposer.zig");
+pub const copy_index = @import("copy_index.zig"); // dormant indexed verbatim-suffix copy drafter
 pub const json_copy = @import("json_copy.zig");
 pub const recall = @import("recall.zig");
 pub const recall_store = @import("recall_store.zig");
@@ -96,6 +97,7 @@ test {
     _ = @import("late_draft_test.zig");
     _ = @import("long_loop.zig");
     _ = @import("long_loop_test.zig");
+    _ = @import("adaptive_effort_test.zig");
     _ = @import("loop_stop_test.zig");
     _ = @import("handover_test.zig");
     _ = @import("forced_drain_test.zig");
@@ -113,6 +115,8 @@ test {
     _ = @import("drafted_chances_test.zig");
     _ = @import("drafted_copy_test.zig");
     _ = @import("root_copy_test.zig");
+    _ = @import("suffix_index_test.zig");
+    _ = @import("indexed_copy_test.zig");
     _ = @import("suffix_vote_test.zig");
     _ = @import("adaptive_depth_test.zig");
     _ = @import("json_copy_test.zig");
@@ -157,11 +161,13 @@ test {
     _ = @import("lone_copy_price_test.zig");
     _ = @import("lone_copy_sampled_test.zig");
     _ = @import("copy_price_test.zig");
+    _ = @import("unbounded_streams_test.zig");
     _ = @import("copy_edges_test.zig");
     _ = @import("copy_scope_test.zig");
     _ = @import("sampling_row.zig");
     _ = @import("sampling_row_test.zig");
     _ = @import("penalty_rows.zig");
+    _ = @import("copy_index_test.zig");
 }
 
 test {

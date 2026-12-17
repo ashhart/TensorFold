@@ -178,12 +178,15 @@ export function cancelMission(mission: Mission, message = 'Mission cancelled.', 
 export function recordMissionHeartbeat(mission: Mission, message = 'Heartbeat recorded.', now = Date.now()): Mission {
   if (TERMINAL_MISSION_STATUSES.has(mission.status)) return mission
   const heartbeat = nextHeartbeat(mission.heartbeat, now)
+  // A stalled mission that still has pending approvals goes back to waiting for them, not to running.
+  const resumed: MissionStatus = mission.pendingApprovals.length ? 'waiting_approval' : 'running'
+  const status = mission.status === 'stalled' ? resumed : mission.status
   return appendJournal({
     ...mission,
-    status: mission.status === 'stalled' ? 'running' : mission.status,
+    status,
     heartbeat,
     updatedAt: now,
-  }, { kind: 'heartbeat', actor: 'agent', message, status: mission.status === 'stalled' ? 'running' : mission.status }, now)
+  }, { kind: 'heartbeat', actor: 'agent', message, status }, now)
 }
 
 export function evaluateMissionHeartbeat(mission: Mission, now = Date.now()): Mission {
@@ -273,7 +276,9 @@ export function resolveMissionApproval(mission: Mission, approvalId: string, dec
   // A mission can be flipped to 'stalled' by the heartbeat check while it waits for approval; once
   // the approval resolves it must resume, not stay stalled forever (lost resumption).
   const resumable = mission.status === 'waiting_approval' || mission.status === 'stalled'
-  const nextStatus: MissionStatus = pendingApprovals.length ? 'waiting_approval' : resumable ? 'running' : mission.status
+  // A paused or terminal mission keeps its status while approvals remain; it never jumps to waiting_approval.
+  const stillWaiting = isLegalMissionTransition(mission.status, 'waiting_approval') ? 'waiting_approval' : mission.status
+  const nextStatus: MissionStatus = pendingApprovals.length ? stillWaiting : resumable ? 'running' : mission.status
   const heartbeat = nextStatus === 'running' && mission.status === 'stalled'
     ? nextHeartbeat(mission.heartbeat, now) // clear the missed-heartbeat state so it isn't immediately re-stalled
     : mission.heartbeat

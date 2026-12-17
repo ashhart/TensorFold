@@ -64,9 +64,11 @@ def test_synth_and_relay_kernel_changes_are_owner_only(home, monkeypatch) -> Non
     assert guest.get("/engine/v1/myelin/status").status_code == 200       # reading stays as before
     local = TestClient(app, **LOCAL)
     assert local.post("/engine/v1/myelin/install", json={"source": "x", "shape_id": 1}).status_code == 200
+    # the engine's key is no proof of ownership: /api/connect hands it to anyone who holds Web's token
     keyed = guest.post("/engine/v1/myelin/install", json={}, headers={"Authorization": "Bearer " + "k" * 32})
-    assert keyed.status_code == 200
-    assert forwarded == ["v1/myelin/status", "v1/myelin/install", "v1/myelin/install"]
+    assert keyed.status_code == 403
+    assert guest.put("/api/settings", json={"myelin": True}).status_code == 403
+    assert forwarded == ["v1/myelin/status", "v1/myelin/install"]
 
 
 def test_synth_external_endpoint_requires_owner_settings_opt_in(home) -> None:
@@ -91,7 +93,7 @@ def test_synth_external_endpoint_requires_owner_settings_opt_in(home) -> None:
     assert local.post("/api/myelin/synth/config", json={"endpoint_url": "https://api.example.com"}).status_code == 200
 
 
-def test_relay_myelin_key_requires_active_install_scope_and_blocks_share_token(home, tmp_path, monkeypatch) -> None:
+def test_relay_myelin_change_refuses_every_engine_key_from_another_machine(home, tmp_path, monkeypatch) -> None:
     forwarded: list[str] = []
 
     async def handle(self, request, path):
@@ -120,7 +122,7 @@ def test_relay_myelin_key_requires_active_install_scope_and_blocks_share_token(h
         headers={"Authorization": "Bearer infer-secret"},
     ).status_code == 403
 
-    # Admin-scoped key passes unless caller rides a Web share token; percent-encoded path still checked.
+    # An admin-scoped key is refused as well, with or without Web's share token; percent-encoded paths are checked.
     app_adm = create_app(
         settings=Settings(
             engine_url="http://127.0.0.1:18080",
@@ -140,11 +142,17 @@ def test_relay_myelin_key_requires_active_install_scope_and_blocks_share_token(h
         json={},
         headers={"Authorization": "Bearer admin-secret", "X-Studio-Token": "share-tok"},
     ).status_code == 403
-    assert guest_adm.post(
+    res_adm = guest_adm.post(
         "/engine/v1/myelin/install",
         json={},
         headers={"Authorization": "Bearer admin-secret"},
-    ).status_code == 200
+    )
+    assert res_adm.status_code == 403
+    assert "this machine only" in res_adm.json()["detail"]
+    assert "may call them" not in res_adm.json()["detail"]
+    assert forwarded == []
+    local_adm = TestClient(app_adm, **LOCAL)
+    assert local_adm.post("/engine/v1/myelin/install", json={}, headers={"X-Studio-Token": "share-tok"}).status_code == 200
     assert forwarded == ["v1/myelin/install"]
 
 

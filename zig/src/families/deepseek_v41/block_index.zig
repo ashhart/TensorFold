@@ -29,9 +29,9 @@ pub fn selection(e: *Emitter, src: u32) ![2]Arg {
     };
 }
 
-/// attn_cuda's ticket words: a (row, head tile)'s ranks, 4 with the split kernel (`r1` or `r1_sig`)
+/// attn_cuda's ticket words: a (row, head tile)'s ranks, 4 with the split kernel (`r1`, `r1_sig`, or release_fp8)
 pub fn ticketLen(e: *const Emitter) i64 {
-    return if (e.o.r1 or e.o.r1_sig) 1024 else 256;
+    return if (e.o.r1 or e.o.r1_sig or e.o.format == .release_fp8) 1024 else 256;
 }
 
 /// attn_cuda.split: CTAs a chunk with `r1` (ATTN_SPLIT 4 up to ATTN_SPLIT_ROWS = 2 rows, 1 above)

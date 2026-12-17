@@ -4,7 +4,9 @@ import base64
 import copy
 import hashlib
 import json
+import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -14,10 +16,45 @@ from pathlib import Path
 
 FILES = 4  # the current file and three rotated ones, as request_journal.zig keeps them
 QUARANTINE_S = 24 * 60 * 60  # a quarantine lapses a day after its crash
+HEX64 = re.compile(r'[0-9a-fA-F]{64}')
 
 
 class ReplayError(ValueError):
     pass
+
+
+def _invalid_constant(_):
+    raise ValueError('nonfinite JSON number')
+
+
+def _finite_number(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _loads_strict(raw):
+    try:
+        return json.loads(raw, parse_constant=_invalid_constant)
+    except RecursionError as exc:
+        raise ValueError('JSON nesting limit') from exc
+
+
+def _validate_origin(base):
+    if not isinstance(base, str) or not base or any(ord(c) <= 32 or ord(c) >= 127 for c in base) or '\\' in base:
+        raise ReplayError('--base must be an http(s) origin with no credentials, path or query')
+    parsed = urllib.parse.urlsplit(base)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ReplayError('--base has an invalid port') from exc
+    if (parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.query or parsed.fragment or parsed.path not in ('', '/')
+            or port == 0):
+        raise ReplayError('--base must be an http(s) origin with no credentials, path or query')
 
 
 def journal_files(path):
@@ -30,29 +67,53 @@ def journal_files(path):
 def read_journal(path, now=None):
     """Each request's records by id, read as the server reads them; unreadable lines are passed over."""
     entries, pending, crashes, skipped = {}, set(), {}, 0
-    now = time.time() if now is None else now
+    if now is None:
+        now = time.time()
+    elif not _finite_number(now):
+        raise ReplayError('now must be a finite number')
     for file in journal_files(path):
         for line in file.read_bytes().split(b'\n')[:-1]:  # the last piece is empty or a torn line
             try:
-                record = json.loads(line)
-            except ValueError:
+                record = _loads_strict(line)
+            except (ValueError, UnicodeError):
                 record = None
-            if not isinstance(record, dict) or record.get('version') != 1:
+            if not isinstance(record, dict) or type(record.get('version')) is not int or record.get('version') != 1:
                 skipped += 1
                 continue
             kind, request_id = record.get('kind'), record.get('id')
+            fingerprint = record.get('fingerprint')
             if kind == 'stop':
                 pending.clear()
             elif kind == 'clear' and record.get('all'):
                 crashes.clear()
             elif kind == 'clear':
-                crashes.pop(record.get('fingerprint'), None)
+                if fingerprint is not None and not isinstance(fingerprint, str):
+                    skipped += 1
+                    continue
+                crashes.pop(fingerprint, None)
             elif kind == 'start':
+                if not isinstance(request_id, str) or not request_id:
+                    skipped += 1
+                    continue
+                if fingerprint is not None and not isinstance(fingerprint, str):
+                    skipped += 1
+                    continue
                 entries[request_id] = {'start': record, 'prepared': None, 'finish': None, 'quarantine': []}
                 pending.add(request_id)
-            elif kind == 'quarantine' and record.get('at', 0) + QUARANTINE_S > now:
-                crashes[record.get('fingerprint')] = crashes.get(record.get('fingerprint'), 0) + 1
-            if request_id not in entries or kind not in ('prepared', 'finish', 'quarantine'):
+            elif kind == 'quarantine':
+                at = record.get('at', 0)
+                if not _finite_number(at) or (fingerprint is not None and not isinstance(fingerprint, str)):
+                    skipped += 1
+                    continue
+                if request_id is not None and not isinstance(request_id, str):
+                    skipped += 1
+                    continue
+                if at + QUARANTINE_S > now:
+                    crashes[fingerprint] = crashes.get(fingerprint, 0) + 1
+            elif kind in ('prepared', 'finish') and not isinstance(request_id, str):
+                skipped += 1
+                continue
+            if not isinstance(request_id, str) or request_id not in entries or kind not in ('prepared', 'finish', 'quarantine'):
                 continue
             entry = entries[request_id]
             if kind == 'prepared':
@@ -64,7 +125,8 @@ def read_journal(path, now=None):
                 entry['quarantine'].append(record)
             pending.discard(request_id)
     for entry in entries.values():
-        entry['refused'] = crashes.get(entry['start'].get('fingerprint'), 0) >= 2  # in flight at two crashes
+        fp = entry['start'].get('fingerprint')
+        entry['refused'] = isinstance(fp, str) and crashes.get(fp, 0) >= 2  # in flight at two crashes
         entry['in_flight'] = entry['start']['id'] in pending
     return entries, skipped
 
@@ -75,9 +137,14 @@ def output_of(raw, stream):
         for key, value in delta.items():
             if key in ('id', 'role'):
                 continue
-            if key == 'tool_calls':
-                calls = into.setdefault('tool_calls', {})
+            if key == 'tool_calls' and isinstance(value, list):
+                calls = into.get('tool_calls')
+                if not isinstance(calls, dict):
+                    calls = {}
+                    into['tool_calls'] = calls
                 for call in value:
+                    if not isinstance(call, dict):
+                        raise ValueError('tool_calls entry must be an object')
                     merge(calls.setdefault(str(call.get('index', len(calls))), {}), call)
             elif isinstance(value, str) and isinstance(into.get(key), str):
                 into[key] += value
@@ -89,9 +156,11 @@ def output_of(raw, stream):
                 into[key] = copy.deepcopy(value)
 
     def tail(payload, out):
-        usage = payload.get('usage') or {}
+        usage = payload.get('usage')
+        if usage is not None and not isinstance(usage, dict):
+            raise ValueError('usage must be an object')
         for key in ('prompt_tokens', 'completion_tokens'):
-            if key in usage:
+            if usage and key in usage:
                 out[key] = usage[key]
         for key in ('stop_sequence', 'error'):
             if key in payload:
@@ -101,15 +170,37 @@ def output_of(raw, stream):
             out['token_sha256'] = runtime['token_sha256']
 
     out, choices = {}, {}
-    payloads = [json.loads(line[6:]) for line in raw.split(b'\n') if line.startswith(b'data: ') and line != b'data: [DONE]'] if stream else [json.loads(raw)]
+    if stream:
+        payloads = []
+        for raw_line in raw.split(b'\n'):
+            line = raw_line.rstrip(b'\r')
+            if not line.startswith(b'data:'):
+                continue
+            data = line[5:].strip()
+            if data and data != b'[DONE]':
+                payloads.append(_loads_strict(data))
+    else:
+        payloads = [_loads_strict(raw)]
     for payload in payloads:
-        for choice in payload.get('choices') or []:
+        if not isinstance(payload, dict):
+            raise ValueError('reply payload must be a JSON object')
+        raw_choices = payload.get('choices')
+        if raw_choices is not None and not isinstance(raw_choices, list):
+            raise ValueError('choices must be a list')
+        for choice in raw_choices or []:
+            if not isinstance(choice, dict):
+                raise ValueError('choice must be an object')
             body = {k: v for k, v in choice.items() if k not in ('delta', 'message', 'index')}
-            body.update(choice.get('delta') or choice.get('message') or {})
+            inner = choice.get('delta')
+            if inner is None:
+                inner = choice.get('message')
+            if inner is not None and not isinstance(inner, dict):
+                raise ValueError('choice delta/message must be an object')
+            body.update(inner or {})
             merge(choices.setdefault(str(choice.get('index', 0)), {}), body)
         tail(payload, out)
     out['choices'] = choices
-    return json.dumps(out, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+    return json.dumps(out, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':')).encode()
 
 
 def redacted(value):
@@ -142,14 +233,21 @@ def reference(entry):
     if finish is None:
         return None
     raw = finish.get('reply_base64')
-    return base64.b64decode(raw, validate=True) if raw is not None else None
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ReplayError('journaled reply_base64 must be a base64 string')
+    try:
+        return base64.b64decode(raw, validate=True)
+    except ValueError as exc:
+        raise ReplayError('journaled reply_base64 is not valid base64') from exc
 
 
 def http_send(url, body, key=None):
     headers = {'Content-Type': 'application/json'}
     if key:
         headers['Authorization'] = 'Bearer ' + key
-    request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method='POST')
+    request = urllib.request.Request(url, data=json.dumps(body, allow_nan=False).encode(), headers=headers, method='POST')
     try:
         with urllib.request.urlopen(request, timeout=900) as response:
             return response.status, response.read()
@@ -165,9 +263,7 @@ def replay(entry, base, send, *, replacement=None, whole_body=False, allow_quara
     path = entry['start'].get('path')
     if path not in ('/v1/chat/completions', '/v1/completions'):
         raise ReplayError('the journal names a route replay does not send')
-    parsed = urllib.parse.urlsplit(base)
-    if parsed.scheme not in ('http', 'https') or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ('', '/'):
-        raise ReplayError('--base must be an http(s) origin with no credentials, path or query')
+    _validate_origin(base)
     body = request_body(entry, replacement)
     status, actual = send(base.rstrip('/') + path, body)
     finish, expected = entry['finish'], reference(entry)
@@ -227,9 +323,10 @@ def clear(path, target, entries):
         record['all'] = True
     else:
         entry = entries.get(target)
-        record['fingerprint'] = entry['start']['fingerprint'] if entry else target
-        if len(record['fingerprint']) != 64:
+        fp = entry['start'].get('fingerprint') if entry else target
+        if not isinstance(fp, str) or HEX64.fullmatch(fp) is None:
             raise ReplayError('name a journaled request id, a 64-character fingerprint, or all')
+        record['fingerprint'] = fp
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0))
     try:
         os.write(fd, (json.dumps(record, separators=(',', ':')) + '\n').encode())

@@ -7,7 +7,8 @@ const id = '[A-Za-z][A-Za-z0-9_]{0,31}'
 const endpoint = `(${id})(?:\\[("[^"\\]\\n]*"|[^\\]\\n]*)\\])?`
 const declaration = new RegExp(`^${endpoint}$`)
 const flowEdge = new RegExp(`^${endpoint}\\s*-->\\s*(?:\\|([^|]*)\\|\\s*)?${endpoint}$`)
-const sequenceEdge = new RegExp(`^(${id})(-->>|->>)(${id})\\s*:\\s*(.+)$`)
+// Spaces around a sequence arrow are allowed, as they already are around a flowchart arrow.
+const sequenceEdge = new RegExp(`^(${id})\\s*(-->>|->>)\\s*(${id})\\s*:\\s*(.+)$`)
 const participant = new RegExp(`^participant\\s+(${id})(?:\\s+as\\s+(.+))?$`)
 const label = (value: string) => value.replace(/^"|"$/g, '').trim()
 

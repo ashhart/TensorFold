@@ -15,13 +15,20 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             release: *const fn (ctx: *anyopaque, slot_idx: usize) void,
         };
         pub const Lane = struct { stream: ?*L.Stream = null, slot: ?*E.Slot = null, filled: usize = 0, handle: u64 = 0, value: ?u32 = null };
+        /// The MTP head's rows in prompt states: a bound at `at`, a keep beside a saved state, a restore at acquire.
+        pub const MtpHooks = struct {
+            ptr: *anyopaque,
+            bytes: *const fn (ptr: *anyopaque, at: u32) u64,
+            capture: *const fn (ptr: *anyopaque, s: *L.Stream, slot: *E.Slot, snap: *Snap) anyerror!void,
+            acquired: *const fn (ptr: *anyopaque, s: *L.Stream, slot: *E.Slot, snap: ?*Snap) void,
+        };
         a: std.mem.Allocator,
         e: *E,
         d: *D,
         lanes: []Lane,
         next_handle: u64 = 1,
         key: [32]u8,
-        mtp_attached: bool = false,
+        mtp: ?MtpHooks = null,
         tap_reach: usize = 0,
         vision: ?VisionHook = null,
         pens: L.penalty_rows.Entries = .{},
@@ -100,16 +107,20 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     };
                 }
                 lane.* = .{ .stream = s, .slot = slot };
+                var restored: ?*Snap = null;
                 if (s.images.len == 0) if (s.reuse.saved) |ptr| {
                     const snap: *Snap = @ptrCast(@alignCast(ptr));
+                    restored = snap;
                     l.restore(lane, snap) catch |err| {
                         if (!l.e.healthy()) return err;
+                        restored = null;
                         s.reuse_failed = true;
                         s.reuse_error = err;
                         try slot.state.reset();
                         slot.has_logits = false;
                     };
                 };
+                if (l.mtp) |m| m.acquired(m.ptr, s, slot, restored);
                 lane.filled = slot.state.pos;
                 if (@hasField(E, "hc_cascade")) if (l.e.hc_cascade) |*rt| {
                     slot.phase.initFromPrefix(s.prompt()[0..lane.filled], rt.think, l.e.c.eos[0..l.e.c.eos_count]);
@@ -141,17 +152,23 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         /// One prompt-pass chunk of the engine's own window. `_: u32` keeps that window's grid.
         fn step(p: *anyopaque, s: *L.Stream, _: u32) !bool {
             const l = self(p);
-            const lane = l.find(s) catch try l.acquire(s);
-            if (s.isCancelled()) {
-                s.keepInterruptedPrefill(@intCast(lane.filled));
-                return error.Cancelled;
-            }
-            if (s.yields()) {
-                s.keepInterruptedPrefill(@intCast(lane.filled));
-                return error.Yielded;
-            }
+            const lane = if (l.find(s)) |existing| blk: {
+                if (s.isCancelled()) {
+                    s.keepInterruptedPrefill(@intCast(existing.filled));
+                    return error.Cancelled;
+                }
+                if (s.yields()) {
+                    s.keepInterruptedPrefill(@intCast(existing.filled));
+                    return error.Yielded;
+                }
+                break :blk existing;
+            } else |_| blk: {
+                if (s.isCancelled()) return error.Cancelled;
+                if (s.yields()) return error.Yielded;
+                break :blk try l.acquire(s);
+            };
             if (lane.filled == s.prompt_len) return true;
-            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("native_admission.zig").prefillWindow(l.e.o)) else @import("native_admission.zig").prefillWindow(l.e.o);
+            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("prompt_rows.zig").rows(l.e)) else @import("prompt_rows.zig").rows(l.e);
             var end = @min(s.prompt_len, lane.filled + step_win);
             for (s.chunks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);

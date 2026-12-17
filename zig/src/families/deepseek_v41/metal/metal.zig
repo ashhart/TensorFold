@@ -9,6 +9,7 @@ pub const mv_mma = @import("mv_mma.zig");
 pub const gate_fast = @import("gate_fast.zig");
 pub const weights = @import("weights.zig");
 pub const fsr = @import("fsr.zig");
+pub const ssd_macro = @import("ssd_macro.zig");
 pub const mapped = @import("mapped.zig");
 pub const model_weights = @import("model_weights.zig");
 pub const kv = @import("kv.zig");
@@ -56,13 +57,18 @@ pub const exl3_lane = @import("exl3_lane.zig");
 pub const experts_exl3 = @import("experts_exl3.zig");
 pub const weights_exl3 = @import("weights_exl3.zig");
 pub const moe_exl3 = @import("moe_exl3.zig");
+pub const weights_tfq6 = @import("weights_tfq6.zig");
+pub const moe_tfq6 = @import("moe_tfq6.zig");
 pub const exl3_fixture = @import("exl3_fixture.zig");
 pub const tail_input = @import("tail_input.zig");
 pub const tail_target = @import("tail_target.zig");
+pub const shared_nax_funnel = @import("shared_nax_funnel.zig");
 
 test {
     _ = fsr;
+    _ = @import("ssd_macro_test.zig");
     _ = @import("published_admission_test.zig");
+    _ = @import("shared_nax_funnel_test.zig");
     _ = tail_input;
     std.testing.refAllDecls(@This());
     _ = ctx;
@@ -80,6 +86,8 @@ test {
     _ = @import("round_prof.zig");
     _ = pool;
     _ = pool_bufs;
+    _ = model_weights;
+    _ = serve;
 }
 
 test {

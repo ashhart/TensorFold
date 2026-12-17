@@ -409,6 +409,7 @@ pub fn validateModule(words: []const u32) !void {
                 if (!need_label) return error.UnterminatedBlock;
                 in_func = false;
             } else if (op == Op.label) {
+                if (wc != 2) return error.TruncatedInstruction;
                 if (!need_label) return error.MissingTerminatorBeforeLabel;
                 if (inst[1] == 0 or inst[1] >= bound) return error.IdOutOfBound;
                 need_label = false;
@@ -428,4 +429,86 @@ pub fn validateModule(words: []const u32) !void {
         pos += wc;
     }
     if (in_func or !has_entry or !has_mem_model) return error.IncompleteModule;
+}
+
+test "validateModule rejects malformed OpLabel word counts without OOB panic" {
+    const opWord = struct {
+        fn make(wc: u32, op: u16) u32 {
+            return (wc << 16) | @as(u32, op);
+        }
+    }.make;
+
+    const truncated_label = [_]u32{
+        MAGIC,
+        VERSION_1_5,
+        0,
+        16,
+        0,
+        opWord(3, Op.memory_model),
+        0,
+        1,
+        opWord(4, Op.entry_point),
+        5,
+        1,
+        0,
+        opWord(5, Op.function),
+        2,
+        1,
+        0,
+        3,
+        opWord(1, Op.label),
+        opWord(1, Op.function_end),
+    };
+    try std.testing.expectError(error.TruncatedInstruction, validateModule(&truncated_label));
+
+    const oversized_label = [_]u32{
+        MAGIC,
+        VERSION_1_5,
+        0,
+        16,
+        0,
+        opWord(3, Op.memory_model),
+        0,
+        1,
+        opWord(4, Op.entry_point),
+        5,
+        1,
+        0,
+        opWord(5, Op.function),
+        2,
+        1,
+        0,
+        3,
+        opWord(3, Op.label),
+        4,
+        5,
+        opWord(1, Op.ret),
+        opWord(1, Op.function_end),
+    };
+    try std.testing.expectError(error.TruncatedInstruction, validateModule(&oversized_label));
+
+    const valid_module = [_]u32{
+        MAGIC,
+        VERSION_1_5,
+        0,
+        16,
+        0,
+        opWord(3, Op.memory_model),
+        0,
+        1,
+        opWord(4, Op.entry_point),
+        5,
+        1,
+        0,
+        opWord(5, Op.function),
+        2,
+        1,
+        0,
+        3,
+        opWord(2, Op.label),
+        4,
+        opWord(1, Op.ret),
+        opWord(1, Op.function_end),
+    };
+    try validateModule(&valid_module);
 }

@@ -26,6 +26,8 @@ export function computeDiff(oldText: string, newText: string, context = 3): Diff
   // with `\n` makes the tokenizer see consistent complete-line tokens.
   const a = oldText.length && !oldText.endsWith('\n') ? oldText + '\n' : oldText
   const b = newText.length && !newText.endsWith('\n') ? newText + '\n' : newText
+  // Identical inputs have no hunk; checking first also keeps them out of the coarse path, which needs a change.
+  if (a === b) return []
   const parts = diffLines(a, b)
   if (parts.length === 0) return []
 

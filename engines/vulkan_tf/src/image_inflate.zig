@@ -67,6 +67,11 @@ pub const HuffTable = struct {
             total += t.counts[bits];
         }
         if (total > t.symbols.len) return error.InvalidDeflate;
+        var left: i32 = 1;
+        for (1..max_bits + 1) |bits| {
+            left = left * 2 - @as(i32, t.counts[bits]);
+            if (left < 0) return error.InvalidDeflate;
+        }
         for (lengths, 0..) |l, sym| {
             if (l != 0) {
                 t.symbols[offs[l]] = @intCast(sym);
@@ -233,4 +238,19 @@ pub inline fn paethPredictor(a_b: u8, b_b: u8, c_b: u8) u8 {
     if (pa <= pb and pa <= pc) return a_b;
     if (pb <= pc) return b_b;
     return c_b;
+}
+
+test "Huffman tables refuse oversubscription before decoding" {
+    const t = std.testing;
+    try t.expectError(error.InvalidDeflate, HuffTable.build(&.{ 1, 1, 1 }));
+    try t.expectError(error.InvalidDeflate, HuffTable.build(&.{ 1, 2, 2, 2 }));
+    const complete = try HuffTable.build(&.{ 1, 1 });
+    var br = BitReader{ .data = &.{0x02} };
+    try t.expectEqual(@as(u16, 0), try complete.decode(&br));
+    try t.expectEqual(@as(u16, 1), try complete.decode(&br));
+    _ = try HuffTable.build(&.{ 1, 2, 2 });
+    _ = try HuffTable.build(&.{ 2, 2, 2, 2 });
+    const single = try HuffTable.build(&.{1});
+    var one = BitReader{ .data = &.{0x00} };
+    try t.expectEqual(@as(u16, 0), try single.decode(&one));
 }

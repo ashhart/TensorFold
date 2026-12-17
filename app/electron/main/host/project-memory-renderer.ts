@@ -18,13 +18,13 @@ export function projectMemorySourceSnapshots(project: Project, entries: ProjectM
     if (!ref || entry.sourceType !== 'file' || sources[ref]) continue
     // File refs belong to the remote host. A local lookalike must not make stale remote
     // memory appear freshly verified.
-    if (project.workspace?.kind === 'ssh') {
+    if (project.workspace?.kind === 'ssh' || !project.cwd?.trim()) {
       sources[ref] = { sourceRef: ref, exists: false, updatedAt: null }
       continue
     }
     const resolved = path.resolve(project.cwd, ref)
     const relative = path.relative(project.cwd, resolved)
-    if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       sources[ref] = { sourceRef: ref, exists: false, updatedAt: null }
       continue
     }

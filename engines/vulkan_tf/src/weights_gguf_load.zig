@@ -28,6 +28,7 @@ pub fn loadFromGguf(
     gguf_path: []const u8,
     opts: LoadOptions,
 ) !ModelWeights {
+    try requireGgufNormLens(gf, c);
     const allow_pack = !opts.no_pack and !pcache.isDisabled();
     var cache_opt: ?pcache.PackCache = if (allow_pack)
         try pcache.PackCache.tryLoadGguf(a, ctx, gguf_path, gf.fileSize(), c, opts.force_zero_copy)
@@ -184,5 +185,40 @@ pub fn loadFromGguf(
         .qk4_packed_tensors = pctx.packed_count,
         .qk4_cache_hits = pctx.cache_hits,
         .tfq3_tensors = 0,
+    };
+}
+
+/// The RMSNorm kernels read hidden_size weights from every norm: a shorter one would read past its upload.
+fn requireGgufNormLens(gf: *const gguf.GgufFile, c: ModelConfig) !void {
+    const per_layer: []const []const u8 = if (c.has_post_norms)
+        &.{ "attn_norm", "post_attention_norm", "ffn_norm", "post_ffw_norm" }
+    else
+        &.{ "attn_norm", "ffn_norm" };
+    var nb: [160]u8 = undefined;
+    if (gf.getTensor("output_norm.weight")) |t| if ((t.elemCountChecked() orelse 0) != c.hidden_size) return error.ShapeMismatch;
+    for (0..c.num_layers) |li| for (per_layer) |n| {
+        const name = std.fmt.bufPrint(&nb, "blk.{d}.{s}.weight", .{ li, n }) catch return error.NameTooLong;
+        const t = gf.getTensor(name) orelse continue;
+        if ((t.elemCountChecked() orelse 0) != c.hidden_size) return error.ShapeMismatch;
+    };
+}
+
+test "loadFromGguf refuses a norm whose length is not hidden_size before touching the device" {
+    const a = std.testing.allocator;
+    var c: ModelConfig = .{ .hidden_size = 8, .intermediate_size = 16, .num_layers = 1, .vocab_size = 4, .num_heads = 1, .num_kv_heads = 1, .head_dim = 8, .rms_eps = 1e-6, .rope_dims = 8, .rope_theta = 1e4 };
+    c.layer_kinds[0] = .full;
+    var ctx: gpu.Context = undefined;
+    ctx.caps = .{};
+    const names = [_][]const u8{ "output_norm.weight", "blk.0.attn_norm.weight", "blk.0.ffn_norm.weight" };
+    // There is no token_embd: a refused norm gives ShapeMismatch, a load that reaches the embedding MissingTensor.
+    for (0..names.len + 1) |bad| for ([_]u64{ 7, 9, 16 }) |bad_len| {
+        var gf = gguf.GgufFile{ .a = a, .file = .{} };
+        defer gf.tensors.deinit(a);
+        for (names, 0..) |n, i| {
+            const len: u64 = if (i == bad) bad_len else c.hidden_size;
+            try gf.tensors.put(a, n, .{ .name = n, .n_dims = 1, .dims = .{ len, 1, 1, 1 }, .ggml_type = .f32, .data_offset = 0, .byte_len = len * 4 });
+        }
+        const want: anyerror = if (bad < names.len) error.ShapeMismatch else error.MissingTensor;
+        try std.testing.expectError(want, loadFromGguf(a, &ctx, c, &gf, "m.gguf", .{ .no_pack = true }));
     };
 }

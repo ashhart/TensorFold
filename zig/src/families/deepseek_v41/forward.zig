@@ -142,6 +142,7 @@ pub const Forward = struct {
     pub fn init(gpa: std.mem.Allocator, cfg: *const Config, widths: *const block.Widths, opts: block.Options, runner: *run.Runner, comm: tp.collective.Collective) Forward {
         var o = opts;
         o.format = cfg.format; // the projection bodies follow the checkpoint's storage (EXL3 or the release's)
+        o.tfq6_moe = cfg.tfq6_moe;
         return .{ .gpa = gpa, .cfg = cfg, .widths = widths, .opts = o, .runner = runner, .comm = comm, .arena = std.heap.ArenaAllocator.init(gpa) };
     }
 

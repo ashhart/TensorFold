@@ -36,25 +36,50 @@ def one(base: str, model: str, item: dict, max_tokens: int, temperature: float, 
     try:
         with urllib.request.urlopen(req, timeout=3600) as resp:
             for raw in resp:
-                line = raw.decode().strip()
-                if line == "data: [DONE]":
-                    complete = True
-                    break
+                line = raw.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
                     continue
-                chunk = json.loads(line[5:])
-                if chunk.get("error"):
-                    out["error"] = str(chunk["error"])[:300]
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    complete = True
+                    break
+                chunk = json.loads(payload)
+                if not isinstance(chunk, dict):
+                    raise ValueError("SSE chunk must be a JSON object")
+                if chunk.get("error") is not None and out["error"] is None:
+                    out["error"] = str(chunk["error"])[:300] or "stream_error"
                 usage = chunk.get("usage")
-                if usage:
-                    out["tokens"] = int(usage.get("completion_tokens", 0))
-                    out["prompt_tokens"] = usage.get("prompt_tokens")
+                if usage is not None:
+                    if not isinstance(usage, dict):
+                        raise ValueError("usage must be a JSON object")
+                    ct = usage.get("completion_tokens")
+                    if ct is not None:
+                        if type(ct) is not int or ct < 0:
+                            raise ValueError("completion_tokens must be a nonnegative int")
+                        out["tokens"] = ct
+                    pt = usage.get("prompt_tokens")
+                    if pt is not None:
+                        if type(pt) is not int or pt < 0:
+                            raise ValueError("prompt_tokens must be a nonnegative int")
+                        out["prompt_tokens"] = pt
                 stats = chunk.get("tensorfold")
-                if stats:
+                if isinstance(stats, dict) and stats:
                     out["token_sha"] = stats.get("token_sha")
                     out["stats"] = stats
-                for choice in chunk.get("choices", []):
-                    piece = (choice.get("delta") or {}).get("content") or ""
+                choices = chunk.get("choices")
+                if choices is None:
+                    choices = []
+                elif not isinstance(choices, list):
+                    raise ValueError("choices must be a list")
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise ValueError("choice must be a JSON object")
+                    delta = choice.get("delta")
+                    if delta is not None and not isinstance(delta, dict):
+                        raise ValueError("delta must be a JSON object")
+                    piece = (delta or {}).get("content")
+                    if piece is not None and not isinstance(piece, str):
+                        raise ValueError("delta content must be a string")
                     if piece:
                         now = time.perf_counter()
                         out["first"] = out["first"] or now
@@ -80,9 +105,10 @@ class Memory(threading.Thread):
     @staticmethod
     def host_used() -> float:
         info = {}
-        for row in open("/proc/meminfo"):
-            key, value = row.split(":")
-            info[key] = int(value.split()[0])
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            for row in handle:
+                key, value = row.split(":")
+                info[key] = int(value.split()[0])
         return (info["MemTotal"] - info["MemAvailable"]) / 2**20
 
     def gpu(self) -> float:
@@ -123,7 +149,10 @@ def main() -> None:
     p.add_argument("--label", default="")
     p.add_argument("--output")
     args = p.parse_args()
-    items = json.load(open(args.prompts))["items"]
+    if args.concurrency < 1 or args.first < 0:
+        p.error("--concurrency must be at least 1 and --first at least 0 (0: every item)")
+    with open(args.prompts, encoding="utf-8") as handle:
+        items = json.load(handle)["items"]
     items = items[:args.first] if args.first else items
     memory = Memory(tuple(s for s in args.ignore.split(",") if s)) if args.mem else None
     idle = memory.snapshot() if memory else None
@@ -177,8 +206,9 @@ def main() -> None:
     print(json.dumps(summary), flush=True)
     if args.output:
         results.sort(key=lambda r: r["id"])
-        json.dump({"summary": summary, "results": results,
-                   "memory": [list(s) for s in memory.samples] if memory else []}, open(args.output, "w"), indent=1)
+        with open(args.output, "w", encoding="utf-8") as handle:
+            json.dump({"summary": summary, "results": results,
+                       "memory": [list(s) for s in memory.samples] if memory else []}, handle, indent=1)
 
 
 if __name__ == "__main__":

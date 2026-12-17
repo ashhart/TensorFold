@@ -19,6 +19,7 @@ test {
     _ = @import("gdn_chunk_test.zig");
     _ = @import("gpu.zig");
     _ = @import("gpu_dma_lifetime_test.zig");
+    _ = @import("device_memory_test.zig");
     _ = @import("pipeline_owner_test.zig");
     _ = @import("image.zig");
     _ = @import("image_safety_test.zig");
@@ -39,8 +40,10 @@ test {
     _ = @import("pack_cache.zig");
     _ = @import("paged_kv.zig");
     _ = @import("prefix_cache.zig");
+    _ = @import("prefix_index.zig");
     _ = @import("safetensors.zig");
     _ = @import("server.zig");
+    _ = @import("server_completion.zig");
     _ = @import("server_emit_test.zig");
     _ = @import("server_http_test.zig");
     _ = @import("server_slots.zig");
@@ -49,6 +52,7 @@ test {
     _ = @import("tfq3.zig");
     _ = @import("tfq3_convert.zig");
     _ = @import("tfq5.zig");
+    _ = @import("tfq5_load_cleanup_test.zig");
     _ = @import("tfq5_barrier_spv_test.zig");
     _ = @import("tokenizer.zig");
     _ = @import("tokenizer_safety_test.zig");

@@ -66,3 +66,24 @@ test "Inkling memory: client tool call arguments with a float too long for a fix
     defer a.free(expected);
     try std.testing.expect(std.mem.indexOf(u8, rendered, expected) != null);
 }
+
+test "Inkling memory: a tool result without a name takes the tool of the nearest earlier call with its id" {
+    const a = std.testing.allocator;
+    const body =
+        \\{"messages":[{"role":"user","content":"Read a"},
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"read","arguments":"{}"}}]},
+        \\{"role":"tool","tool_call_id":"call_0","content":"A"},{"role":"user","content":"Write b"},
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"write","arguments":"{}"}}]},
+        \\{"role":"tool","tool_call_id":"call_0","content":"ok"},
+        \\{"role":"tool","tool_call_id":"call_9","content":"none"},
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"call_9","type":"function","function":{"name":"late","arguments":"{}"}}]}]}
+    ;
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, body, .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    const rendered = try server.formatInkling2ChatRequest(a, obj, obj.get("messages").?.array.items);
+    defer a.free(rendered);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "<|message_tool|>read<|content_text|>A<|end_message|>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "<|message_tool|>write<|content_text|>ok<|end_message|>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "<|message_tool|><|content_text|>none<|end_message|>") != null);
+}

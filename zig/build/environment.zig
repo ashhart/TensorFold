@@ -15,6 +15,14 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     scan.setCwd(b.path("."));
     environment_step.dependOn(&scan.step);
     b.step("test-vulkan-scan-optin-host", "Actual finite-scan bundle policy and receipt/native wiring without SDK or driver").dependOn(&scan.step);
+    // TF_VULKAN_GDN_SPLIT_SG's parse and fold-image choice: the same policy shape as the finite scan.
+    const split_policy = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/gdn.zig"), .target = b.graph.host, .link_libc = true });
+    split_policy.addImport("stage1_params", b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/params.zig"), .target = b.graph.host }));
+    const split = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/vulkan/split_policy_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "split_policy", .module = split_policy }} }), .filters = &.{"gdn split fold policy:"} }));
+    split.has_side_effects = true;
+    split.setCwd(b.path("."));
+    environment_step.dependOn(&split.step);
+    b.step("test-vulkan-split-optin-host", "Actual gdn_split fold bundle policy and native/forced-path wiring without SDK or driver").dependOn(&split.step);
     // TF_VULKAN_PLE_SHUFFLE's parse, admission and gate-image choice, with qwen4_ple.comp for its source checks.
     const ple_comp = b.addWriteFiles();
     _ = ple_comp.addCopyFile(b.path("zig/kernels/vulkan/qwen4_ple.comp"), "qwen4_ple.comp");
@@ -31,6 +39,17 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     const argreduce_run = b.addRunArtifact(argreduce_sg);
     environment_step.dependOn(&argreduce_run.step);
     b.step("test-vulkan-argreduce-sg-host", "Vulkan argreduce subgroup fold contract, tie/NaN parity and source checks without a driver").dependOn(&argreduce_run.step);
+    const fl_comp = b.addWriteFiles();
+    _ = fl_comp.addCopyFile(b.path("zig/kernels/vulkan/finite_logits.comp"), "finite_logits.comp");
+    _ = fl_comp.addCopyFile(b.path("zig/kernels/vulkan/contract_controls_greedy.comp"), "contract_controls_greedy.comp");
+    const fl_sources = b.createModule(.{ .root_source_file = fl_comp.add("comp_sources.zig", "pub const finite_logits = @embedFile(\"finite_logits.comp\");\npub const contract_controls_greedy = @embedFile(\"contract_controls_greedy.comp\");\n") });
+    const fl_sg = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/finite_control_sg.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "vulkan_comp_sources", .module = fl_sources }} }) });
+    const fl_run = b.addRunArtifact(fl_sg);
+    environment_step.dependOn(&fl_run.step);
+    b.step("test-vulkan-finite-logits-sg-host", "Vulkan finite_logits and greedy control subgroup fold parity and source checks without a driver").dependOn(&fl_run.step);
+    // TF_VULKAN_NORM_SUBGROUP's parse and the image at all six norm sites, also without Vulkan headers.
+    const norm_select = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/norm_select_test.zig"), .target = b.graph.host, .link_libc = true }) });
+    environment_step.dependOn(&b.addRunArtifact(norm_select).step);
     const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });
     const matvec_step = b.step("test-bf16-matvec-host", "BF16 one-row multi-output count parsing and launch grids");
     matvec_step.dependOn(&b.addRunArtifact(matvec).step);

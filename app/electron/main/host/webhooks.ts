@@ -16,11 +16,13 @@ export function compactWebhookData(kind: WebhookEventKind, data: unknown): Recor
     status: obj.status,
     item: obj.item ? { kind: obj.item.kind, title: obj.item.title, path: obj.item.path, state: obj.item.state, meta: obj.item.meta } : undefined,
   }
+  // A status event carries its `state`; a room event keeps its seat and tick under `item`.
   if (kind === 'room') return {
     roomId: obj.roomId,
     type: obj.type,
-    seat: obj.seat,
-    tick: obj.tick,
+    state: obj.state,
+    seat: obj.seat ?? obj.item?.seat,
+    tick: obj.tick ?? obj.item?.tick,
     text: auditPreview(obj.text, 1000),
   }
   if (kind === 'ticket') return {
@@ -73,6 +75,8 @@ export function recordWebhookDelivery(endpointId: string, record: WebhookDeliver
   persistWebhooks()
 }
 
+const deliveryTarget = (w: WebhookEndpoint) => JSON.stringify([w.enabled, w.url, w.secretRef, w.approvalRequired, w.approvedAt])
+
 export async function deliverOutboundWebhook(endpoint: WebhookEndpoint, kind: WebhookEventKind, data: unknown): Promise<WebhookDeliveryRecord> {
   const now = Date.now()
   const idempotencyKey = `whdel_${randomUUID()}`
@@ -120,8 +124,14 @@ export async function deliverOutboundWebhook(endpoint: WebhookEndpoint, kind: We
   } catch (e: any) {
     return { ...baseRecord, status: 'failed', error: String(e?.message || e || 'Outbound webhook URL is invalid.'), finishedAt: Date.now() }
   }
+  const target = deliveryTarget(endpoint)
   let last: WebhookDeliveryRecord = baseRecord
   for (let attempt = 1; attempt <= 3; attempt++) {
+    if (attempt > 1) {
+      const current = store.webhooks.find((w) => w.id === endpoint.id)
+      // A delete, disable, new URL, revoked approval or new secret since the first attempt stops the retries.
+      if (!current || deliveryTarget(current) !== target) return { ...last, error: 'Webhook endpoint was removed or changed; remaining retries were not sent.', finishedAt: Date.now() }
+    }
     const timestamp = String(Math.floor(Date.now() / 1000))
     try {
       const res = await pinnedFetch(pinnedTarget, {
@@ -155,6 +165,8 @@ function webhookAllowsEvent(endpoint: WebhookEndpoint, kind: WebhookEventKind): 
 }
 
 export function emitOutboundWebhooks(kind: WebhookEventKind, data: unknown): void {
+  // A room seat streams its reply as per-token deltas; each would be a checked POST, a save and an audit entry.
+  if (kind === 'room' && (data as { type?: unknown } | null)?.type === 'delta') return
   const endpoints = store.webhooks.filter((w) => w.direction === 'outbound' && w.enabled && webhookAllowsEvent(w, kind))
   for (const endpoint of endpoints) {
     void deliverOutboundWebhook(endpoint, kind, data).then((record) => {

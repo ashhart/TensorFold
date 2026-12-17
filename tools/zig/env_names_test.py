@@ -368,6 +368,26 @@ class Rows(unittest.TestCase):
             env_names.main(["--write"], Path(d), GRAPH)
             self.assertNotIn("TF_LISTED_A", (Path(d) / env_names.DOC).read_text(encoding="utf-8"))
 
+    def test_supplement_rows_are_validated_and_keep_their_document_on_write(self):
+        header = "# Names\n\n## Variables\n\n| Name | Scope | Tags |\n| --- | --- | --- |\n"
+        row = "| `TF_EXTRA` | release | other |\n"
+        part = "docs/environment-names/extra.md"
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(d)
+            tree(root, {env_names.DOC: header, part: header + row})
+            with mock.patch.object(env_names, "collect", return_value=({"TF_EXTRA": {"release"}}, {}, [])):
+                self.assertEqual(env_names.main([], root, GRAPH), 0)
+                self.assertEqual(env_names.main(["--write"], root, GRAPH), 0)
+                self.assertEqual((root / part).read_text(), header + row)
+                self.assertEqual((root / env_names.DOC).read_text(), header)
+                tree(root, {env_names.DOC: header + row})
+                self.assertEqual(env_names.main(["--write"], root, GRAPH), 1)
+                self.assertEqual((root / env_names.DOC).read_text(), header + row)
+                tree(root, {env_names.DOC: header, part: header + row.replace("other", "untagged")})
+                self.assertEqual(env_names.main([], root, GRAPH), 1)
+                tree(root, {part: header + row.replace("TF_EXTRA", "TF_GONE")})
+                self.assertEqual(env_names.main([], root, GRAPH), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

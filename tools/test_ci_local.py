@@ -1,5 +1,7 @@
 """Unit tests for tools/ci_local.py step planning, redaction, and Zig gating."""
+import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 import ci_local
@@ -48,6 +50,25 @@ class CiLocalTests(unittest.TestCase):
             results = ci_local.run_plan(root, [step], None, "0.17.0", dry_run=True)
         mock_run.assert_not_called()
         self.assertEqual(results[0].status, "PLAN")
+
+    @unittest.skipUnless(os.name == "posix", "the stand-in zig is a shell script")
+    def test_relative_zig_path_still_runs_steps_from_the_repo_root(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d, "bin", "zig")
+            fake.parent.mkdir()
+            fake.write_text("#!/bin/sh\necho 0.17.0\n")
+            fake.chmod(0o755)
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                zig_bin = ci_local.find_zig("bin/zig")
+                step = ci_local.Step("zig-version", (zig_bin, "version"), needs_zig=True)
+                results = ci_local.run_plan(root, [step], zig_bin, "0.17.0")
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(zig_bin, str(fake.resolve()))
+        self.assertEqual(results[0].status, "PASS")
 
 
 if __name__ == "__main__":

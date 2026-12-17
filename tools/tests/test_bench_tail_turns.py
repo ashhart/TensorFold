@@ -1,7 +1,12 @@
 """bench_tail_turns' fixture and verdict, without a model."""
+import contextlib
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bench_tail_turns
 
@@ -46,6 +51,49 @@ class TailTurns(unittest.TestCase):
         self.assertFalse(bench_tail_turns.qualify(rows, [row("cold"), row(tool="f" * 64)]))
         self.assertFalse(bench_tail_turns.qualify(rows, [row("cold"), row()]))
         self.assertFalse(bench_tail_turns.qualify([row("cold"), row()], [row("cold"), row(tool="e" * 64)]))
+
+    def test_qualify_and_same_turn_reject_strict_type_and_shape_errors(self):
+        self.assertFalse(bench_tail_turns.qualify([row("cold", complete=1), row()]))
+        self.assertFalse(bench_tail_turns.qualify([row("cold"), dict(row(), tokens=True)]))
+        self.assertFalse(bench_tail_turns.qualify([row("cold"), dict(row(), tokens=-1)]))
+        missing_state = row()
+        del missing_state["cache_state"]
+        self.assertFalse(bench_tail_turns.qualify([row("cold"), missing_state]))
+        self.assertFalse(bench_tail_turns.qualify([row("cold"), row()], "ab"))
+        self.assertFalse(bench_tail_turns.qualify([row("cold"), row()], [row("cold"), None]))
+        self.assertFalse(bench_tail_turns.same_turn({"token_sha256": "a" * 64}, {"token_sha256": "a" * 64}))
+        self.assertFalse(bench_tail_turns.same_turn(row(), None))
+
+    def test_main_validates_compare_file_before_streaming_and_filters_nonfinite_ttft(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / "bad.json"
+            bad.write_text("[]", encoding="utf-8")
+            with mock.patch.object(bench_tail_turns.bench, "stream") as stream_mock, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    bench_tail_turns.main([
+                        "http://127.0.0.1:8080", "demo", "--messages", "1", "--user-words", "2",
+                        "--tail-words", "2", "--turns", "1", "--tokens", "4", "--compare-file", str(bad),
+                    ])
+            self.assertEqual(caught.exception.code, 2)
+            stream_mock.assert_not_called()
+
+        fake_runs = [
+            {**row("cold"), "ttft_s": 0.1},
+            {**row("reused"), "ttft_s": float("nan")},
+            {**row("reused"), "ttft_s": True},
+        ]
+        stdout = io.StringIO()
+        with mock.patch.object(bench_tail_turns.bench, "stream", side_effect=fake_runs), \
+             mock.patch.object(bench_tail_turns, "receipt", side_effect=lambda r, _role: r), \
+             contextlib.redirect_stdout(stdout):
+            code = bench_tail_turns.main([
+                "http://127.0.0.1:8080", "demo", "--messages", "1", "--user-words", "2",
+                "--tail-words", "2", "--turns", "2", "--tokens", "4",
+            ])
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(code, 0)
+        self.assertIsNone(report["tail_ttft_median_s"])
 
 
 if __name__ == "__main__":

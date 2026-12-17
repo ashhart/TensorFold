@@ -33,7 +33,6 @@ const Allocator = std.mem.Allocator;
 pub const Out = struct {
     ctx: *anyopaque,
     vt: *const VTable,
-
     pub const VTable = struct {
         /// 200 with text/event-stream: the stream's head, with the prepared prompt's token count (0: none).
         open: *const fn (ctx: *anyopaque, prompt_len: usize) error{Closed}!void,
@@ -102,6 +101,7 @@ pub const Plan = struct {
     named: []const u8,
     prompts: []const []const u8 = &.{}, // a raw completion's list of prompts, each its own choice (prompt_list.zig)
     choices: u32 = 1, // ``n``: engine requests on the one prompt (choices.zig)
+    context_http: bool = false, // the OpenAI route itself: a stream's context refusal before its head is HTTP 400
 };
 
 /// The body's sampling and grammar fields: the first fields the chat route renders and samples with.
@@ -201,11 +201,11 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
 
 /// The chat or completion reply to ``raw`` (already decoded), written to ``out``.
 pub fn run(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool, raw: Value) void {
-    runNamed(srv, a, out, gone, is_chat, raw, null, true, false);
+    runNamed(srv, a, out, gone, is_chat, raw, null, true, false, true);
 }
 
 /// ``run`` for a route whose client named the grammar field (Responses' text.format, Messages' output_config.format).
-pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool, raw: Value, format: ?[]const u8, client_thinking: bool, skip_request_log: bool) void {
+pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool, raw: Value, format: ?[]const u8, client_thinking: bool, skip_request_log: bool, openai_route: bool) void {
     const field: []const u8 = if (is_chat) "messages" else "prompt";
     const id = ids.make(a, if (is_chat) "chatcmpl-" else "cmpl-", 32) catch return;
     gone.conn.id = id;
@@ -229,6 +229,7 @@ pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool,
     defer usage.deinit();
     if (srv.config.slide_forget and srv.info.pocket_usage) p.input.usage = &usage;
     p.input.id = id;
+    p.context_http = openai_route;
     if (srv.info.folded_memory) p.input.learns = @import("auth_scope.zig").learnsFrom(gone.conn.key_scopes); // --slide
     // held until the reply is written: POST /v1/requests/{id}/cancel finds the request by each id its client gets
     var asked: cancel_ids.Entry = .{ .owner = gone.conn.key_digest };
@@ -353,9 +354,9 @@ pub const Run = struct {
         }
     }
 
-    /// A context-window refusal before headers: HTTP 400 on TF_CONTEXT_LENGTH_HTTP, else the streamed form.
+    /// A context refusal before headers: HTTP 400 on OpenAI routes, else streamed (TF_CONTEXT_LENGTH_HTTP overrides).
     fn contextRefusal(r: *Run, cx: *Cx, tools: bool, field: []const u8) void {
-        if (@import("sys").environment.read(bool, "TF_CONTEXT_LENGTH_HTTP", false) catch false) return r.unsent(cx, error.Refused, field);
+        if (!errors.contextStreamed(r.plan.context_http and r.turn == null)) return r.unsent(cx, error.Refused, field);
         const a = r.a;
         // a context-window refusal: the head opens with no prompt behind it, so it carries no count
         r.out.vt.open(r.out.ctx, 0) catch return;
@@ -386,7 +387,7 @@ pub const Run = struct {
         message.put(r.a, "content", if (calls != null and reply.content.len == 0) .null else .{ .string = reply.content }) catch return;
         if (calls) |c| message.put(r.a, "tool_calls", .{ .array = c }) catch return;
         if (r.turn) |t| t.remember(r.a, r.plan.input, .{ .object = message });
-        warm.reply(r.srv, r.plan.input, .{ .object = message }, reply.reasoning, reply.thinking, reply.effort, reply.prompt_tokens, reply.structured);
+        warm.replyWith(r.srv, r.plan.input, .{ .object = message }, reply.reasoning, reply.thinking, reply.effort, reply.prompt_tokens, reply.structured, reply.warm_prefix);
     }
 
     fn wholeBody(r: *Run, o: *json.Object, reply: *const chat.Reply, calls: ?[]Value) Allocator.Error!void {
@@ -513,7 +514,7 @@ pub const Run = struct {
         const a = r.a;
         const tools = r.plan.input.tools.len > 0;
         var cx: Cx = .{ .a = a };
-        // Context-window refusals stay streamed unless TF_CONTEXT_LENGTH_HTTP asks for 400; others keep their status.
+        // a refusal before the headers keeps its status; a context-window one follows contextRefusal
         var compaction: ?compact.Stamp = null;
         const prepared = if (r.srv.config.compact_at == null) chat.prepare(r.srv, &cx, r.plan.input, gone) catch |e| {
             if (e == error.Refused and cx.kind == .context_length) return r.contextRefusal(&cx, tools, field);

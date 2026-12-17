@@ -76,8 +76,8 @@ function modelsCommand() {
   return 0
 }
 
-function infoCommand(repo) {
-  record({ kind: 'info', argument: repo })
+function infoCommand([repo, ...args]) {
+  record({ kind: 'info', argument: repo, args })
   const dir = existsSync(path.join(repo, 'config.json')) ? repo : snapshot(repo)
   if (!dir) { console.log(`${repo} is not in the Hugging Face cache; run: tensorfold pull ${repo}`); return 1 }
   const config = JSON.parse(readFileSync(path.join(dir, 'config.json'), 'utf8'))
@@ -91,7 +91,13 @@ function infoCommand(repo) {
   if (config.max_position_embeddings) console.log(`context: ${config.max_position_embeddings}`)
   console.log(`weights: ${(weights / gib).toFixed(2)} GiB (${weights} bytes)`)
   // FAKE_INFO_BUDGET prints engine 1.3.0's startup budget instead of the memory floor.
-  if (env.FAKE_INFO_BUDGET) {
+  if (env.FAKE_QWEN27_BUDGET && repo === 'TensorFold/Qwen3.8-27B-MLX-4bit') {
+    const single = flag(args, '--parallel') === '1'
+    const context = Number(flag(args, '--context') ?? 32768)
+    console.log(`startup budget: ${single ? '20.00' : '47.60'} GiB at --context ${context}: weights, ${single ? '1 stream' : '8 streams'} of KV and state, 512-row prompt scratch (no drafter or images)`)
+    if (single && env.FAKE_QWEN27_SINGLE_REFUSED) console.log('this Mac: not one stream fits its 18.0 GiB Metal working set with a 2.3 GiB margin; serve refuses: lower --context')
+    else console.log(single ? 'this Mac: fits beside its 55.0 GiB Metal working set and a 6.9 GiB margin' : 'this Mac: 8 of 64 streams fit its 55.0 GiB Metal working set with a 6.9 GiB margin; serve starts 8')
+  } else if (env.FAKE_INFO_BUDGET) {
     console.log(`startup budget: ${((weights + 2 * gib) / gib).toFixed(2)} GiB at --context ${config.max_position_embeddings ?? 32768}: weights, 2 streams of KV and state, 512-row prompt scratch (no drafter or images)`)
   } else {
     console.log(`memory floor: ${((weights + 2 * gib) / gib).toFixed(2)} GiB (weights plus a 2.00 GiB runtime margin)`)
@@ -270,7 +276,7 @@ const [command, ...rest] = argv
 if (command === '--version') console.log(`tensorfold-native ${env.FAKE_ENGINE_VERSION ?? '1.0.7'}`)
 else if (command === 'capabilities' && rest[0] === '--json') console.log(JSON.stringify({ schema: 1, engine: 'zig', version: '1.0.7', chip: 'Apple M5 Max', backends: ['mlx'], families: { qwen3_5: ['mlx-q4g64'], nemotron_h: ['mlx-q4g64'], ...Object.fromEntries(EXTRA_FAMILIES.map(([type]) => [type, ['mlx-q4g64']])) }, serve: { flags: { ...(env.FAKE_ENGINE_CORTHEON ? { '--cortheon': {} } : {}), ...(env.FAKE_ENGINE_LEARNING ? { '--slide': {}, '--slide-graph': {} } : {}), ...(env.FAKE_ENGINE_GLP ? { '--glp': {}, '--glp-alpha': {} } : {}), '--host': {}, '--port': {}, '--drafter': {} } }, env: ['TENSORFOLD_API_KEY', 'TENSORFOLD_NO_LIVE', 'TENSORFOLD_SEED_SALT', 'TENSORFOLD_REQUEST_LOG', 'TENSORFOLD_NO_UPDATE_CHECK', 'HF_HOME', 'HF_HUB_CACHE', 'HF_HUB_OFFLINE', 'BRAVE_SEARCH_API_KEY'] }))
 else if (command === 'models') process.exitCode = modelsCommand()
-else if (command === 'info') process.exitCode = infoCommand(rest[0])
+else if (command === 'info') process.exitCode = infoCommand(rest)
 else if (command === 'pull') process.exitCode = await pullCommand(rest[0])
 else if (command === 'serve') await serveCommand(rest)
 else { console.error('usage: tensorfold-native --version | capabilities --json | models | info MODEL | pull REPO[@REVISION] | serve MODEL [flags]'); process.exitCode = 2 }

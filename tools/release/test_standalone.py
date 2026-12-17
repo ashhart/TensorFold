@@ -220,6 +220,25 @@ class ArchiveTests(unittest.TestCase):
         with mock.patch.dict(release.PINS, self.pins, clear=True), self.assertRaises(subprocess.CalledProcessError):
             release.package(args)
 
+    def test_unpack_windows_zip_with_zero_external_attr_preserves_readable_modes(self):
+        import os, stat
+        platform = "windows-x86_64-vulkan"
+        archive = self.pack(platform)
+        with zipfile.ZipFile(archive) as source:
+            members = [(item.filename, source.read(item)) for item in source.infolist()]
+        with zipfile.ZipFile(archive, "w") as output:
+            for name, data in members:
+                info = zipfile.ZipInfo(name)
+                info.external_attr = 0x20
+                output.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+        archive.with_name(archive.name + ".sha256").write_text(
+            release.digest(archive.read_bytes()) + "  " + archive.name + "\n"
+        )
+        root, _, binary = self.unpack(archive, platform, "dos-zero-mode")
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE((root / "VERSION").stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE((root / binary).stat().st_mode), 0o755)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0], *remaining])

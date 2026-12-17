@@ -1,7 +1,7 @@
 import { OriginalDiagnostic } from '../OriginalDiagnostic'
 import { useAuthoredText } from '../../lib/preferences/useAuthoredText'
 import clsx from 'clsx'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/ipc'
 import { Icon } from '../../lib/icons'
 import type { Artifact, ArtifactPreview, Thread } from '../../lib/types'
@@ -15,22 +15,29 @@ export function ArtifactsSection({ thread }: { thread: Thread }) {
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [openPreview, setOpenPreview] = useState<{ id: string; preview: ArtifactPreview } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Only the latest preview request may publish; close, redaction, thread change and unmount invalidate it.
+  const previewRequest = useRef(0)
 
   const reload = () => { api.listArtifacts(thread.id).then(setArtifacts).catch(() => setArtifacts([])) }
   useEffect(reload, [thread.id, thread.updatedAt])
+  useEffect(() => () => { previewRequest.current++ }, [thread.id])
 
   if (artifacts.length === 0) return null
 
   const togglePreview = async (artifact: Artifact) => {
+    const request = ++previewRequest.current
     if (openPreview?.id === artifact.id) { setOpenPreview(null); return }
+    setOpenPreview(null)
     try {
-      setOpenPreview({ id: artifact.id, preview: await api.previewArtifact(artifact.id) })
-    } catch (e) { setError(e instanceof Error ? e.message : tx("Preview failed.")) }
+      const preview = await api.previewArtifact(artifact.id)
+      if (request === previewRequest.current) setOpenPreview({ id: artifact.id, preview })
+    } catch (e) { if (request === previewRequest.current) setError(e instanceof Error ? e.message : tx("Preview failed.")) }
   }
   const redact = async (artifact: Artifact) => {
     setError(null)
     try {
       await api.redactArtifact(artifact.id)
+      previewRequest.current++
       setOpenPreview(null)
       reload()
     } catch (e) { setError(e instanceof Error ? e.message : tx("Redaction failed.")) }

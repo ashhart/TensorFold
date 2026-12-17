@@ -83,8 +83,9 @@ export function parseAgentSkillDocument(text: string, folderName = 'skill'): Par
   const description = firstMarkdownParagraph(body)
 
   return {
-    name: compactPlainText(fields.name ?? title ?? humanizeFolderName(folderName), 120) || 'Untitled Skill',
-    description: compactPlainText(fields.description ?? description ?? '', 600),
+    // An empty front-matter value (`name:` with nothing after it) falls back like a missing one.
+    name: compactPlainText(fields.name || title || humanizeFolderName(folderName), 120) || 'Untitled Skill',
+    description: compactPlainText(fields.description || description || '', 600),
   }
 }
 
@@ -192,8 +193,9 @@ function parseYamlishFields(text: string): Partial<Record<'name' | 'description'
     if (key !== 'name' && key !== 'description') continue
 
     let value = match[2].trim()
-    if (value === '|' || value === '>') {
-      const folded = value === '>'
+    // A block scalar header may add chomping (+/-) and indentation (1-9) indicators, as in "description: >-".
+    if (/^[|>](?:[1-9][+-]?|[+-][1-9]?)?$/.test(value)) {
+      const folded = value.startsWith('>')
       const block: string[] = []
       for (let j = i + 1; j < lines.length; j++) {
         if (/^[A-Za-z][A-Za-z0-9_-]*\s*:/.test(lines[j])) break

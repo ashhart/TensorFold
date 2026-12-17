@@ -1,7 +1,7 @@
 import { updateJob } from '../../agent/jobs'
 import type { JobPatch } from '../../agent/jobs'
 import type { Job } from '../../agent/types'
-import { abortMissionsForArchive } from './mission-runtime'
+import { abortMissionsForArchive, missionIdsForArchive } from './mission-runtime'
 import { store } from '../state'
 
 interface JobMissionCoreDeps {
@@ -26,7 +26,10 @@ export function createJobMissionCore(deps: JobMissionCoreDeps) {
   const missionApprovalResolvers = new Map<string, (d: 'allow' | 'allow_always' | 'deny') => void>()
 
   async function abortAndWaitMissionsForArchive(target: { projectId?: string | null; threadId?: string | null }): Promise<void> {
-    const ids = abortMissionsForArchive({ missions: store.missions, threads: store.threads }, missionAborters, target)
+    const owned = { missions: store.missions, threads: store.threads }
+    abortMissionsForArchive(owned, missionAborters, target)
+    // A mission Pause or Stop aborted earlier can still be unwinding, so wait for every owned run.
+    const ids = missionIdsForArchive(owned, target)
     if (!ids.some((id) => runningMissions.has(id))) return
     const deadline = Date.now() + 15_000
     while (ids.some((id) => runningMissions.has(id))) {

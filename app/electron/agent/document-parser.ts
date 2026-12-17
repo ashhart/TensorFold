@@ -3,6 +3,7 @@ import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { inflateRawSync, inflateSync } from 'node:zlib'
 import type { DocumentReadResult, TableItem, TableReadResult } from './types'
+import { PDF_SHOW_OPERATOR, firstSheetRelationshipId, pdfStreamHeads, pdfStringTokens, pdfTextArrays, pdfTextObjects, xmlElements, xmlOpenTags, xmlSpans } from './document-scan'
 
 const MAX_ARCHIVE_ENTRIES = 256
 const MAX_EXPANDED_DOCUMENT_BYTES = 8_000_000
@@ -305,14 +306,11 @@ function firstXlsxSheetPath(entries: Map<string, Buffer>): string | null {
   const workbook = entries.get('xl/workbook.xml')?.toString('utf8')
   const rels = entries.get('xl/_rels/workbook.xml.rels')?.toString('utf8')
   if (!workbook || !rels) return null
-  const sheet = /<sheet\b[^>]*\br:id="([^"]+)"/.exec(workbook)
-  const rid = sheet?.[1]
+  const rid = firstSheetRelationshipId(workbook)
   if (!rid) return null
-  const relRe = /<Relationship\b([^>]*)\/?>/g
-  let match: RegExpExecArray | null
-  while ((match = relRe.exec(rels))) {
-    if (xmlAttr(match[1], 'Id') !== rid) continue
-    const target = xmlAttr(match[1], 'Target')
+  for (const attrs of xmlOpenTags(rels, 'Relationship')) {
+    if (xmlAttr(attrs, 'Id') !== rid) continue
+    const target = xmlAttr(attrs, 'Target')
     if (!target) return null
     return target.startsWith('xl/') ? target : `xl/${target.replace(/^\/+/, '')}`
   }
@@ -321,13 +319,9 @@ function firstXlsxSheetPath(entries: Map<string, Buffer>): string | null {
 
 export function parseXlsxSharedStrings(xml: string): string[] {
   const strings: string[] = []
-  const siRe = /<si\b[\s\S]*?<\/si>/g
-  let si: RegExpExecArray | null
-  while ((si = siRe.exec(xml))) {
+  for (const si of xmlSpans(xml, 'si')) {
     const parts: string[] = []
-    const textRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g
-    let text: RegExpExecArray | null
-    while ((text = textRe.exec(si[0]))) parts.push(xmlDecode(text[1]))
+    for (const [, text] of xmlElements(si, 't')) parts.push(xmlDecode(text))
     strings.push(parts.join(''))
   }
   return strings
@@ -335,15 +329,9 @@ export function parseXlsxSharedStrings(xml: string): string[] {
 
 function parseXlsxSheetRows(xml: string, sharedStrings: string[]): string[][] {
   const rows: string[][] = []
-  const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g
-  let rowMatch: RegExpExecArray | null
-  while ((rowMatch = rowRe.exec(xml))) {
+  for (const [, rowBody] of sheetElements(xml, 'row')) {
     const row: string[] = []
-    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/g
-    let cellMatch: RegExpExecArray | null
-    while ((cellMatch = cellRe.exec(rowMatch[1]))) {
-      const attrs = cellMatch[1]
-      const body = cellMatch[2]
+    for (const [attrs, body] of sheetElements(rowBody, 'c')) {
       const ref = xmlAttr(attrs, 'r')
       const col = ref ? xlsxColumnIndex(ref) : row.length
       row[col] = xlsxCellValue(attrs, body, sharedStrings)
@@ -353,14 +341,37 @@ function parseXlsxSheetRows(xml: string, sharedStrings: string[]): string[][] {
   return rows
 }
 
+// Like xmlElements, but a self-closing `<c r="B1" s="2"/>` or `<row r="2"/>` is empty, not the next one's start
+function* sheetElements(xml: string, tag: string): Generator<[attrs: string, body: string]> {
+  const open = `<${tag}`
+  const close = `</${tag}>`
+  for (let at = 0; ; ) {
+    let start = xml.indexOf(open, at)
+    while (start >= 0 && /\w/.test(xml[start + open.length] ?? '')) start = xml.indexOf(open, start + 1)
+    if (start < 0) return
+    const gt = xml.indexOf('>', start + open.length)
+    if (gt < 0) return
+    if (xml[gt - 1] === '/') {
+      yield [xml.slice(start + open.length, gt - 1), '']
+      at = gt + 1
+      continue
+    }
+    const end = xml.indexOf(close, gt + 1)
+    if (end < 0) return
+    yield [xml.slice(start + open.length, gt), xml.slice(gt + 1, end)]
+    at = end + close.length
+  }
+}
+
 export function xlsxCellValue(attrs: string, body: string, sharedStrings: string[]): string {
   const type = xmlAttr(attrs, 't')
   if (type === 'inlineStr') {
-    return [...body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((match) => xmlDecode(match[1])).join('')
+    return [...xmlElements(body, 't')].map(([, text]) => xmlDecode(text)).join('')
   }
-  const raw = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? ''
+  const raw = xmlElements(body, 'v').next().value?.[1] ?? ''
   const value = xmlDecode(raw)
-  if (type === 's') return sharedStrings[Number(value)] ?? ''
+  // A missing or empty <v> is an empty cell; Number('') would read it as shared string 0.
+  if (type === 's') return value.trim() ? sharedStrings[Number(value)] ?? '' : ''
   if (type === 'b') return value === '1' ? 'TRUE' : value === '0' ? 'FALSE' : value
   return value
 }
@@ -410,16 +421,15 @@ function extractPdfText(buffer: Buffer, maxExpandedBytes: number): string | null
 function extractPdfStreams(buffer: Buffer, binary: string, maxExpandedBytes: number): string[] {
   const streams: string[] = []
   let expandedBytes = 0
-  const streamRe = /<<(?:[\s\S]{0,4000}?)>>\s*stream\r?\n/g
-  let match: RegExpExecArray | null
-  while ((match = streamRe.exec(binary))) {
-    const dict = match[0]
-    const start = streamRe.lastIndex
+  const nextHead = pdfStreamHeads(binary)
+  for (let head = nextHead(0); head; ) {
+    const dict = head.dict
+    const start = head.end
     const end = binary.indexOf('endstream', start)
     if (end < 0) break
     let bytes = buffer.subarray(start, end)
     while (bytes.length && (bytes[bytes.length - 1] === 0x0a || bytes[bytes.length - 1] === 0x0d)) bytes = bytes.subarray(0, bytes.length - 1)
-    if (/\/Filter\s*(?:\[?\s*)\/FlateDecode\b/.test(dict)) {
+    if (/\/Filter\s*(?:\[\s*)?\/FlateDecode\b/.test(dict)) {
       try {
         const remaining = maxExpandedBytes - expandedBytes
         if (remaining < 1) throw new ArchiveExpansionLimitError(maxExpandedBytes)
@@ -435,26 +445,21 @@ function extractPdfStreams(buffer: Buffer, binary: string, maxExpandedBytes: num
       expandedBytes += bytes.byteLength
       streams.push(bytes.toString('latin1'))
     }
-    streamRe.lastIndex = end + 'endstream'.length
+    head = nextHead(end + 'endstream'.length)
   }
   return streams
 }
 
 function extractPdfContentText(content: string): string {
-  const blocks = content.match(/\bBT\b[\s\S]*?\bET\b/g) ?? [content]
+  const blocks = pdfTextObjects(content) ?? [content]
   const parts: string[] = []
   for (const block of blocks) {
-    let arrayMatch: RegExpExecArray | null
-    const arrayRe = /\[((?:\s|.|\r|\n)*?)\]\s*TJ\b/g
-    while ((arrayMatch = arrayRe.exec(block))) {
-      const value = extractPdfStrings(arrayMatch[1]).join('')
+    for (const array of pdfTextArrays(block)) {
+      const value = extractPdfStrings(array).join('')
       if (value) parts.push(value)
     }
-
-    let stringMatch: RegExpExecArray | null
-    const stringRe = /(\((?:\\.|[^\\)])*\)|<[\da-fA-F\s]+>)\s*(?:Tj|'|")\b/g
-    while ((stringMatch = stringRe.exec(block))) {
-      const value = decodePdfStringToken(stringMatch[1])
+    for (const token of pdfStringTokens(block, PDF_SHOW_OPERATOR)) {
+      const value = decodePdfStringToken(token)
       if (value) parts.push(value)
     }
   }
@@ -463,10 +468,8 @@ function extractPdfContentText(content: string): string {
 
 function extractPdfStrings(value: string): string[] {
   const strings: string[] = []
-  let match: RegExpExecArray | null
-  const tokenRe = /\((?:\\.|[^\\)])*\)|<[\da-fA-F\s]+>/g
-  while ((match = tokenRe.exec(value))) {
-    const decoded = decodePdfStringToken(match[0])
+  for (const token of pdfStringTokens(value, null)) {
+    const decoded = decodePdfStringToken(token)
     if (decoded) strings.push(decoded)
   }
   return strings

@@ -110,7 +110,11 @@ pub const Target = struct {
         t.* = .{ .a = a, .env = env, .opt = opt, .b = undefined, .pr = null, .front = null, .slots = &.{}, .cache = .{ .a = a, .cap = opt.cache_bytes } };
         t.b = try forward.Bufs.init(env.device, c);
         errdefer t.b.deinit();
-        if (opt.front) |client| t.front = try tail_target.FrontState.init(a, client, opt.front_timing) else t.pr = try prompt.Prompt.init(env.device, c, opt.prompt, opt.limit);
+        if (opt.front) |client| {
+            t.front = try tail_target.FrontState.init(a, client, opt.front_timing);
+        } else {
+            t.pr = try prompt.Prompt.initWith(env.device, c, opt.prompt, opt.limit, env.p.tfq6 != null);
+        }
         errdefer if (t.pr) |*p| p.deinit();
         errdefer if (t.front) |fs| fs.deinit();
         t.pick_vals = try a.alloc(f64, picks.rows * @as(usize, c.vocab));

@@ -63,6 +63,8 @@ test {
     _ = @import("embedding_service_test.zig");
     _ = @import("readout_service_test.zig");
     _ = @import("http_limits_test.zig");
+    _ = @import("http_deadline_test.zig");
+    _ = @import("speech_metadata_test.zig");
     _ = @import("env_defaults_test.zig");
     _ = @import("done_times_test.zig");
     _ = @import("unread_test.zig");
@@ -87,6 +89,7 @@ test {
     _ = @import("responses_ws_events.zig");
     _ = @import("responses_ws_turn.zig");
     _ = @import("responses_ws_test.zig");
+    _ = @import("realtime_voice_test.zig");
     @import("std").testing.refAllDecls(@This());
     _ = @import("json");
     _ = @import("std_options.zig");
@@ -226,6 +229,7 @@ test {
     _ = @import("videos.zig");
     _ = @import("stream_preflight_test.zig");
     _ = @import("parallel_tool_order_test.zig");
+    _ = @import("stream_context_http_test.zig");
     _ = @import("ids.zig");
     _ = @import("tool_call_ids_test.zig");
     _ = @import("tool_id_key.zig");
@@ -258,6 +262,7 @@ test {
     _ = @import("stream_scan_bench.zig");
     _ = @import("stream_memory_wire_test.zig");
     _ = @import("warm_reasoning_test.zig");
+    _ = @import("warm_prefix_test.zig");
     _ = @import("warm_hidden_tools_test.zig");
     _ = @import("warm_structured_test.zig");
     _ = @import("warm_tool_turn_test.zig");
@@ -466,6 +471,7 @@ test {
     _ = @import("prompt_memo_test.zig");
     _ = @import("glm_warm_cuts_test.zig");
     _ = @import("thinking_request_test.zig");
+    _ = @import("reasoning_effort_auto_test.zig");
     _ = @import("multipart_test.zig");
     _ = @import("query_test.zig");
     _ = @import("voice_cli.zig");

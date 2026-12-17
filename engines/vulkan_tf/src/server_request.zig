@@ -34,7 +34,9 @@ pub const StopMatcher = struct {
 
     pub fn findEarliest(self: StopMatcher, text: []const u8) ?usize {
         var best: ?usize = null;
-        for (self.stops[0..self.count]) |s| {
+        const n = @min(self.count, self.stops.len);
+        for (self.stops[0..n]) |s| {
+            if (s.len == 0) continue;
             if (std.mem.indexOf(u8, text, s)) |pos| {
                 if (best == null or pos < best.?) best = pos;
             }
@@ -43,8 +45,43 @@ pub const StopMatcher = struct {
     }
 };
 
+const Utf8Span = struct { len: usize, ok: bool };
+
+// Bytes of the sequence led by `s[0]` (>= 0x80), or of its maximal ill-formed subpart if it is not well formed.
+fn utf8Span(s: []const u8) Utf8Span {
+    const Lead = struct { need: usize, lo: u8, hi: u8 };
+    const lead: Lead = switch (s[0]) {
+        0xC2...0xDF => .{ .need = 1, .lo = 0x80, .hi = 0xBF },
+        0xE0 => .{ .need = 2, .lo = 0xA0, .hi = 0xBF },
+        0xE1...0xEC, 0xEE, 0xEF => .{ .need = 2, .lo = 0x80, .hi = 0xBF },
+        0xED => .{ .need = 2, .lo = 0x80, .hi = 0x9F },
+        0xF0 => .{ .need = 3, .lo = 0x90, .hi = 0xBF },
+        0xF1...0xF3 => .{ .need = 3, .lo = 0x80, .hi = 0xBF },
+        0xF4 => .{ .need = 3, .lo = 0x80, .hi = 0x8F },
+        else => return .{ .len = 1, .ok = false },
+    };
+    var lo = lead.lo;
+    var hi = lead.hi;
+    var n: usize = 1;
+    while (n <= lead.need) : (n += 1) {
+        if (n >= s.len or s[n] < lo or s[n] > hi) return .{ .len = n, .ok = false };
+        lo = 0x80;
+        hi = 0xBF;
+    }
+    return .{ .len = n, .ok = true };
+}
+
 pub fn appendJsonEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
-    for (s) |ch| {
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const ch = s[i];
+        if (ch >= 0x80) {
+            // Model text can stop inside a character; JSON must be UTF-8, so ill-formed bytes become U+FFFD.
+            const span = utf8Span(s[i..]);
+            try out.appendSlice(a, if (span.ok) s[i..][0..span.len] else &std.unicode.replacement_character_utf8);
+            i += span.len - 1;
+            continue;
+        }
         switch (ch) {
             '"' => try out.appendSlice(a, "\\\""),
             '\\' => try out.appendSlice(a, "\\\\"),
@@ -75,11 +112,12 @@ pub fn getJsonU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) u32 {
 
 pub fn getJsonF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) f32 {
     const v = obj.get(key) orelse return fallback;
-    return switch (v) {
+    const out: f32 = switch (v) {
         .float => |f| @floatCast(f),
         .integer => |i| @floatFromInt(i),
-        else => fallback,
+        else => return fallback,
     };
+    return if (std.math.isFinite(out)) out else fallback;
 }
 
 pub fn getJsonBool(obj: std.json.ObjectMap, key: []const u8, fallback: bool) bool {
@@ -169,8 +207,12 @@ fn appendCompactJsonDepth(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.
     }
 }
 
-fn lookupToolNameById(msgs: []const std.json.Value, tool_call_id: []const u8) ?[]const u8 {
-    for (msgs) |item| {
+/// Server tool-call ids restart at call_0 in every reply, so the nearest earlier assistant call with the id wins.
+fn lookupToolNameById(earlier: []const std.json.Value, tool_call_id: []const u8) ?[]const u8 {
+    var i = earlier.len;
+    while (i > 0) {
+        i -= 1;
+        const item = earlier[i];
         if (item != .object) continue;
         const mo = item.object;
         const rv = mo.get("role") orelse continue;
@@ -230,7 +272,7 @@ pub fn formatInkling2ChatRequest(a: std.mem.Allocator, obj: std.json.ObjectMap, 
     const effort = @import("inkling2_effort.zig").resolve(obj, &eff_buf);
     var effort_emitted = false;
 
-    for (msgs) |item| {
+    for (msgs, 0..) |item, mi| {
         if (item != .object) continue;
         const mo = item.object;
         const rv = mo.get("role") orelse continue;
@@ -264,7 +306,7 @@ pub fn formatInkling2ChatRequest(a: std.mem.Allocator, obj: std.json.ObjectMap, 
             if (header_name.len == 0) {
                 if (mo.get("tool_call_id")) |idv| {
                     if (idv == .string and idv.string.len > 0) {
-                        header_name = lookupToolNameById(msgs, idv.string) orelse "";
+                        header_name = lookupToolNameById(msgs[0..mi], idv.string) orelse "";
                     }
                 }
             }
@@ -470,4 +512,52 @@ test "request JSON numbers wider than u32 clamp instead of panicking" {
         }
     }
     try std.testing.expectEqual(@as(usize, 2), kept);
+}
+
+test "getJsonF32 falls back on non-finite floats and StopMatcher guards count and empty stops" {
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(
+        std.json.Value,
+        a,
+        "{\"temperature\":1e300,\"presence_penalty\":-1e300,\"top_p\":0.9,\"min_p\":1}",
+        .{},
+    );
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try std.testing.expectEqual(@as(f32, 0.7), getJsonF32(obj, "temperature", 0.7));
+    try std.testing.expectEqual(@as(f32, 0.0), getJsonF32(obj, "presence_penalty", 0.0));
+    try std.testing.expectEqual(@as(f32, 0.9), getJsonF32(obj, "top_p", 1.0));
+    try std.testing.expectEqual(@as(f32, 1.0), getJsonF32(obj, "min_p", 0.0));
+
+    var empty_stop: StopMatcher = .{ .count = 1, .max_len = 1 };
+    empty_stop.stops[0] = "";
+    try std.testing.expectEqual(@as(?usize, null), empty_stop.findEarliest("hello"));
+
+    var wide_count: StopMatcher = .{ .count = 12, .max_len = 3 };
+    for (&wide_count.stops) |*slot| slot.* = "";
+    wide_count.stops[0] = "END";
+    try std.testing.expectEqual(@as(?usize, 3), wide_count.findEarliest("abcEND"));
+}
+
+test "appendJsonEscaped replaces ill-formed UTF-8 so a reply cut inside a character stays valid JSON" {
+    const a = std.testing.allocator;
+    const fffd = "\xEF\xBF\xBD";
+    const cases = [_]struct { in: []const u8, want: []const u8 }{
+        .{ .in = "ok\xF0\x9F", .want = "ok" ++ fffd },
+        .{ .in = "a\xC3(b", .want = "a" ++ fffd ++ "(b" },
+        .{ .in = "\x80\xFF", .want = fffd ++ fffd },
+        .{ .in = "\xED\xA0\x80", .want = fffd ++ fffd ++ fffd },
+        .{ .in = "\xC0\xAF\xF4\x90\x80\x80", .want = fffd ++ fffd ++ fffd ++ fffd ++ fffd ++ fffd },
+        .{ .in = "\xE2\x82\xAC \xF0\x9F\x98\x80 \xC3\xA9\x7F\"\n", .want = "\xE2\x82\xAC \xF0\x9F\x98\x80 \xC3\xA9\x7F\\\"\\n" },
+    };
+    for (cases) |c| {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(a);
+        try out.append(a, '"');
+        try appendJsonEscaped(a, &out, c.in);
+        try out.append(a, '"');
+        try std.testing.expectEqualStrings(c.want, out.items[1 .. out.items.len - 1]);
+        const parsed = try std.json.parseFromSlice([]const u8, a, out.items, .{});
+        defer parsed.deinit();
+    }
 }

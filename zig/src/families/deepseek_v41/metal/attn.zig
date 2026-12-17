@@ -45,30 +45,54 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
     const tab: ?Ref = if (segs_.many(x)) try segs_.table(x, l) else null;
     // every reader of hq and hn: wq_a, wkv, the compressor's linears, the index weights
     if (w.x3) |*m| {
-        // Launch ix_wp first so it overlaps with x3Wave's Wave 1 (x3Wave ends with a barrier).
-        if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
-        var wave: [4]pipelines.exl3.WaveItem = undefined;
-        var wn: usize = 0;
-        wave[wn] = .{ .m = m.m.wq_a, .in = s.hq, .out = s.qa };
-        wn += 1;
-        wave[wn] = .{ .m = m.m.wkv, .in = s.hq, .out = s.kv };
-        wn += 1;
-        if (kv_src) {
-            const cw = m.m.comp_wkv orelse return error.MissingProjection;
-            if (ratio == 1) {
-                wave[wn] = .{ .m = cw, .in = s.hn, .out = s.lat };
-                wn += 1;
-            } else {
-                wave[wn] = .{ .m = cw, .in = s.hn, .out = s.cf, .f32_out = true };
-                wn += 1;
-                wave[wn] = .{ .m = m.m.comp_wgate orelse return error.MissingProjection, .in = s.hn, .out = s.cg, .f32_out = true };
-                wn += 1;
+        if (batchable(x) and (!kv_src or (m.m.comp_wkv != null and (ratio == 1 or m.m.comp_wgate != null)))) {
+            var wave: [4]ctx_.Ctx.Wave = undefined;
+            var wn: usize = 0;
+            wave[wn] = .{ .m = m.m.wq_a, .in = s.hq, .out = s.qa };
+            wn += 1;
+            wave[wn] = .{ .m = m.m.wkv, .in = s.hq, .out = s.kv };
+            wn += 1;
+            if (kv_src) {
+                const cw = m.m.comp_wkv.?;
+                if (ratio == 1) {
+                    wave[wn] = .{ .m = cw, .in = s.hn, .out = s.lat };
+                    wn += 1;
+                } else {
+                    wave[wn] = .{ .m = cw, .in = s.hn, .out = s.cf, .f32_out = true };
+                    wn += 1;
+                    wave[wn] = .{ .m = m.m.comp_wgate.?, .in = s.hn, .out = s.cg, .f32_out = true };
+                    wn += 1;
+                }
             }
+            try x.x3ProjWaveBatch(e, wave[0..wn], false);
+            if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
+            e.barrier();
+        } else {
+            // Launch ix_wp first so it overlaps with x3Wave's Wave 1 (x3Wave ends with a barrier).
+            if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
+            var wave: [4]pipelines.exl3.WaveItem = undefined;
+            var wn: usize = 0;
+            wave[wn] = .{ .m = m.m.wq_a, .in = s.hq, .out = s.qa };
+            wn += 1;
+            wave[wn] = .{ .m = m.m.wkv, .in = s.hq, .out = s.kv };
+            wn += 1;
+            if (kv_src) {
+                const cw = m.m.comp_wkv orelse return error.MissingProjection;
+                if (ratio == 1) {
+                    wave[wn] = .{ .m = cw, .in = s.hn, .out = s.lat };
+                    wn += 1;
+                } else {
+                    wave[wn] = .{ .m = cw, .in = s.hn, .out = s.cf, .f32_out = true };
+                    wn += 1;
+                    wave[wn] = .{ .m = m.m.comp_wgate orelse return error.MissingProjection, .in = s.hn, .out = s.cg, .f32_out = true };
+                    wn += 1;
+                }
+            }
+            try x.x3Wave(e, wave[0..wn]);
         }
-        try x.x3Wave(e, wave[0..wn]);
     } else {
-        try x.lin(e, s.hq, w, .wq_a, s.qa);
-        try x.lin(e, s.hq, w, .wkv, s.kv);
+        try x.linWave(e, s.hq, w, .wq_a, s.qa);
+        try x.linWave(e, s.hq, w, .wkv, s.kv);
         if (kv_src) try compressIn(x, e, w, ratio);
         if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
         e.barrier();
@@ -77,7 +101,7 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
     var normq_plan: ?pipelines.exl3.NormqPlan = null;
     if (w.x3) |*m| {
         if (x.p.x3) |*xp| {
-            if (xp.fast != null and xp.nax != null) {
+            if (xp.fast_decode == null and xp.fast != null and xp.nax != null) {
                 const ix_m = if (ix_src) (m.m.ix_wq_b orelse return error.MissingProjection) else null;
                 normq_plan = try pipelines.exl3.tryNormqRotInNoBarrier(&xp.fast.?, &xp.nax_map, e, s.qa, w.q_norm, s.qr, s.qrq, m.m.wq_b, ix_m, R, c.eps, s.x3);
             }
@@ -120,7 +144,7 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
             .positions = @intCast(x.tables.positions),
         };
         rope_done = try pipelines.exl3.finishNormqWqbNax(&xp.fast.?, &xp.nax.?, e, np, s.q, s.qrope, if (ix_src) s.ixq else null, if (ix_src) s.ixqr else null, ro, R, s.x3);
-    } else if (w.x3 != null and ix_src) {
+    } else if (w.x3 != null and ix_src and !batchable(x)) {
         // Overlap compressed latent norm + mixFinish with wq_b Wave 1 (x3Wave ends with a barrier).
         if (mix_a) |ma| f.mixFinish(&x.p.fused, e, ma, R);
         if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
@@ -130,14 +154,14 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
             .{ .m = m.m.ix_wq_b orelse return error.MissingProjection, .in = s.qrq, .out = s.ixq },
         };
         try x.x3Wave(e, &wave);
-    } else if (w.x3 != null) {
+    } else if (w.x3 != null and !batchable(x)) {
         if (mix_a) |ma| f.mixFinish(&x.p.fused, e, ma, R);
         if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
         try x.lin(e, s.qrq, w, .wq_b, s.q);
     } else {
         if (mix_a) |ma| f.mixFinish(&x.p.fused, e, ma, R);
-        try x.lin(e, s.qrq, w, .wq_b, s.q);
-        if (ix_src) try x.lin(e, s.qrq, w, .ix_wq_b, s.ixq);
+        try x.linWave(e, s.qrq, w, .wq_b, s.q);
+        if (ix_src) try x.linWave(e, s.qrq, w, .ix_wq_b, s.ixq);
         if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
         e.barrier();
     }
@@ -149,7 +173,7 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
     const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
     if (kv_src) {
         try g.rope(gp, e, s.latn, s.latr, cpos, table, R, 1, D, @intCast(x.tables.positions));
-        if (w.x3) |*m| {
+        if (w.x3) |*m| if (m.m.ix_wk) |ix_wk_m| {
             // Overlap ix_wk (3-stage EXL3 proj) with fp4pack(ixqr) and fp4rt(latr) once RoPE finishes.
             e.barrier();
             if (ix_src) {
@@ -159,8 +183,28 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
             if (tab) |t| each.roundTrip(x, e, ratio, t) else for (segs) |*px| {
                 cp.fp4rt(&x.p.compress, e, px.row(s.latr, D * 2), kv.poolRef(&px.slot.regions[l]), px.byRatio(Meta.dest, ratio), px.rows, D);
             }
-            try x.x3Proj(e, m.m.ix_wk orelse return error.MissingProjection, s.latn, s.ik, false);
+            try x.x3Proj(e, ix_wk_m, s.latn, s.ik, false);
             g.rmsnorm(gp, e, s.ik, w.ix_k_norm.?, s.ikn, R, c.index_dim, c.eps);
+            e.barrier();
+            try g.rope(gp, e, s.ikn, s.ikr, cpos, table, R, 1, c.index_dim, @intCast(x.tables.positions));
+            e.barrier();
+            if (tab) |t| each.pack(x, e, ratio, t) else for (segs) |*px| {
+                const keys = kv.keysRef(&px.slot.regions[l]);
+                const p: cp.Pack = .{ .blocks = c.index_dim / 32, .in_stride = c.index_dim, .code_row = 68, .scale_row = 68, .scale_off = c.index_dim / 2, .dest = px.byRatio(Meta.dest, ratio) };
+                cp.fp4pack(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, keys, px.rows, p);
+            }
+            e.barrier();
+        } else {
+            try g.mv(gp, e, s.latn, w.ix_wk orelse return error.MissingProjection, s.ik, R, D, c.index_dim, false);
+            e.barrier();
+            if (ix_src) {
+                const qdim = c.index_heads * c.index_dim;
+                cp.fp4pack(&x.p.compress, e, s.ixqr, s.ixqc, s.ixqs, R, .{ .blocks = qdim / 32, .in_stride = qdim, .code_row = qdim / 2, .scale_row = qdim / 32 });
+            }
+            g.rmsnorm(gp, e, s.ik, w.ix_k_norm.?, s.ikn, R, c.index_dim, c.eps);
+            if (tab) |t| each.roundTrip(x, e, ratio, t) else for (segs) |*px| {
+                cp.fp4rt(&x.p.compress, e, px.row(s.latr, D * 2), kv.poolRef(&px.slot.regions[l]), px.byRatio(Meta.dest, ratio), px.rows, D);
+            }
             e.barrier();
             try g.rope(gp, e, s.ikn, s.ikr, cpos, table, R, 1, c.index_dim, @intCast(x.tables.positions));
             e.barrier();
@@ -229,20 +273,26 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
     return outputWithPost(x, e, w, post);
 }
 
+/// Whether the opt-in fast decode is loaded: only then may a wave be batched, else every item keeps its barrier.
+fn batchable(x: *const Ctx) bool {
+    return if (x.p.x3) |*q| q.fast_decode != null else false;
+}
+
+/// One optional dense projection: its EXL3 group when present, else its dense bf16/f16 fallback.
+fn halfProj(x: *const Ctx, e: mtl.ComputeEncoder, x3: ?weights.X3Matrix, w: ?Ref, in: Ref, out: Ref, k: u32, n: u32, f32_out: bool) !void {
+    if (x3) |v| return x.x3ProjWave(e, v, in, out, f32_out);
+    return g.mv(&x.p.glue, e, in, w orelse return error.MissingProjection, out, x.rows, k, n, f32_out);
+}
+
 /// The KV source's compressor linears on hn (bf16 in the release): a bf16 latent at ratio 1, fp32 kv and gate above.
 fn compressIn(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: u32) !void {
     const c = x.c;
     const s = x.s;
-    const gp = &x.p.glue;
-    if (w.x3) |*m| {
-        const wkv = m.m.comp_wkv orelse return error.MissingProjection;
-        if (ratio == 1) return x.x3Proj(e, wkv, s.hn, s.lat, false);
-        try x.x3Proj(e, wkv, s.hn, s.cf, true);
-        return x.x3Proj(e, m.m.comp_wgate orelse return error.MissingProjection, s.hn, s.cg, true);
-    }
-    if (ratio == 1) return g.mv(gp, e, s.hn, w.comp_wkv.?, s.lat, x.rows, c.hidden, c.head_dim, false);
-    try g.mv(gp, e, s.hn, w.comp_wkv.?, s.cf, x.rows, c.hidden, c.head_dim, true);
-    try g.mv(gp, e, s.hn, w.comp_wgate.?, s.cg, x.rows, c.hidden, c.head_dim, true);
+    const x3kv: ?weights.X3Matrix = if (w.x3) |*m| m.m.comp_wkv else null;
+    const x3gate: ?weights.X3Matrix = if (w.x3) |*m| m.m.comp_wgate else null;
+    if (ratio == 1) return halfProj(x, e, x3kv, w.comp_wkv, s.hn, s.lat, c.hidden, c.head_dim, false);
+    try halfProj(x, e, x3kv, w.comp_wkv, s.hn, s.cf, c.hidden, c.head_dim, true);
+    return halfProj(x, e, x3gate, w.comp_wgate, s.hn, s.cg, c.hidden, c.head_dim, true);
 }
 
 /// The ratio-2 pool of each slot's rows over its carry into the latent, and the inputs kept to undo a draft row.
@@ -278,7 +328,7 @@ pub fn outputWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
     const ol = c.o_lora;
     if (w.x3) |*m| {
         if (x.p.x3) |*xp| {
-            if (xp.fast != null and xp.nax != null) {
+            if (xp.fast_decode == null and xp.fast != null and xp.nax != null) {
                 pipelines.experts.use(e, w.backing());
                 const res = try pipelines.exl3.tryFusedOutputNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, s.o, m.m.wo_a[0..G], m.m.wo_b, s.aout, post, R, s.x3);
                 if (res.ran) return res.post_done;
@@ -288,12 +338,19 @@ pub fn outputWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
     try f.actq(&x.p.fused, e, cv(f.Ref, s.o), cv(f.Ref, s.oq), g.Strides{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
     e.barrier();
     if (w.x3) |*m| {
-        // Batch all wo_a groups concurrently in 3 waves instead of 8 sequential launches (ends with barrier).
-        var wave: [pipelines.exl3.max_groups]pipelines.exl3.WaveItem = undefined;
-        for (m.m.wo_a[0..G], 0..) |o, gi| {
-            wave[gi] = .{ .m = o orelse return error.MissingProjection, .in = plus(s.oq, gi * R * kg * 2), .out = plus(s.oa, gi * R * ol * 2) };
+        if (batchable(x) and G <= 8) {
+            var wave: [8]ctx_.Ctx.Wave = undefined;
+            for (m.m.wo_a[0..G], 0..) |o, gi| wave[gi] = .{ .m = o orelse return error.MissingProjection, .in = plus(s.oq, gi * R * kg * 2), .out = plus(s.oa, gi * R * ol * 2) };
+            try x.x3ProjWaveBatch(e, wave[0..G], false);
+            e.barrier();
+        } else {
+            // Batch all wo_a groups concurrently in 3 waves instead of 8 sequential launches (ends with barrier).
+            var wave: [pipelines.exl3.max_groups]pipelines.exl3.WaveItem = undefined;
+            for (m.m.wo_a[0..G], 0..) |o, gi| {
+                wave[gi] = .{ .m = o orelse return error.MissingProjection, .in = plus(s.oq, gi * R * kg * 2), .out = plus(s.oa, gi * R * ol * 2) };
+            }
+            try x.x3Wave(e, wave[0..G]);
         }
-        try x.x3Wave(e, wave[0..G]);
     } else {
         // wo_a's groups in one dispatch: group gi's input, weight rows, scales and output a fixed stride on
         const wg: weights.Fp8 = .{ .w = w.wo_a.w, .s = w.wo_a.s, .k = kg, .n = ol };

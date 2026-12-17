@@ -1,8 +1,9 @@
 const std = @import("std");
 
+/// Queries one pass reads together (`Read.queries` is their bit set); a lane count has no such ceiling.
 pub const cap = 16;
 pub const Selection = struct {
-    lane: u8,
+    lane: u32,
     slots: []const u32,
 };
 pub const Traffic = struct {
@@ -17,7 +18,7 @@ pub const Cursor = struct {
     offsets: [cap]usize = @splat(0),
 
     pub fn init(entries: []const Selection, lanes: usize, prompt: usize, keys: usize, valid: ?[]const u8) !Cursor {
-        if (entries.len == 0 or entries.len > cap or lanes == 0 or lanes > cap or prompt > keys) return error.InvalidLayout;
+        if (entries.len == 0 or entries.len > cap or lanes == 0 or prompt > keys) return error.InvalidLayout;
         if (valid) |v| if (v.len < keys) return error.InvalidLayout;
         for (entries) |entry| {
             if (entry.lane >= lanes or entry.slots.len == 0) return error.InvalidSelection;
@@ -47,7 +48,7 @@ pub const Cursor = struct {
 };
 
 pub const Trace = struct {
-    lanes: u8,
+    lanes: u32,
     prompt: u32,
     keys: u32,
     row_bytes: u32,

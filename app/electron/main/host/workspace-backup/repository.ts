@@ -36,6 +36,26 @@ export interface BackupHostStage {
 const HASH = /^[a-f0-9]{64}$/u
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
+function mergedManaged(stored: ManagedAttachmentSnapshot, plan: WorkspaceRestorePlan, replace: boolean): ManagedAttachmentSnapshot {
+  const attachments = new Map(stored.attachments.map((item) => [item.id, item]))
+  for (const item of plan.data.attachments) if (replace || !attachments.has(item.id)) attachments.set(item.id, item)
+  return { attachments: [...attachments.values()], blobs: new Map([...stored.blobs, ...plan.blobs]) }
+}
+
+// managed() refuses a store past these limits, so a restore that would write one is refused before staging.
+function assertManagedLimits(value: ManagedAttachmentSnapshot): void {
+  const counted = new Set<string>()
+  let total = 0
+  for (const attachment of value.attachments) for (const id of [attachment.originalBlobId, attachment.parsedBlobId]) {
+    if (!id || counted.has(id)) continue
+    counted.add(id)
+    total += value.blobs.get(id)?.byteLength ?? 0
+  }
+  if (value.attachments.length > 10_000 || total > MAX_TOTAL_BLOB_BYTES) {
+    throw new Error('Restoring these attachments would exceed the managed attachment storage limit; restore without attachments or with fewer conversations.')
+  }
+}
+
 /** Profile-contained, no-follow directories only; filenames below are fixed or hash/UUID allowlists. */
 export async function backupDirectory(root: string, parts: string[], create = false): Promise<string | null> {
   let current = path.resolve(root)
@@ -147,8 +167,10 @@ export function createWorkspaceBackupRepository(deps: BackupHostRepositoryDepend
         validateComposerDraftSnapshot(draft.snapshot)
       }
       if ((await capture()).revision !== plan.expectedRevision) throw new Error('Workspace or drafts changed before staging.')
+      const stored = await managed(root)
+      assertManagedLimits(mergedManaged(stored, plan, plan.mode === 'replace'))
       const directory = (await backupDirectory(root, ['state', 'workspace-restore-staging', randomUUID()], true))!
-      const before = clone(deps.getState()), savedDrafts = await drafts(root), stored = await managed(root)
+      const before = clone(deps.getState()), savedDrafts = await drafts(root)
       const durableBefore = { ...before, threads: before.threads.filter((thread) => !thread.incognito) }
       const managedDirectory = await backupDirectory(root, ['state', 'workspace-managed-attachments'])
       const existingBlobFiles = managedDirectory ? (await fs.readdir(managedDirectory)).filter((file) => /^[a-f0-9]{64}\.json$/u.test(file)).map((file) => file.slice(0, -5)) : []
@@ -191,7 +213,7 @@ export function createWorkspaceBackupRepository(deps: BackupHostRepositoryDepend
       })
       const restoredProjects = incoming.projects.map((record) => ({ memory: '', team: '', mode: 'solo', ...record, ...(current.projects.find(project => project.id === record.id)?.localOnly ? { localOnly: true } : {}), id: String(record.id), cwd: '', createdAt: typeof record.createdAt === 'number' ? record.createdAt : Date.now(), updatedAt: Date.now() })) as Project[]
       const settings = { ...current.settings, ...incoming.settings, ...(confidentialTerms !== undefined ? { confidentialTerms } : {}), agentPresets: merge(current.settings.agentPresets ?? [], incoming.bots as unknown as Settings['agentPresets']) } as Settings
-      const restoredManaged = { attachments: merge(stage.managed.attachments, incoming.attachments), blobs: new Map([...stage.managed.blobs, ...stage.plan.blobs]) }
+      const restoredManaged = mergedManaged(stage.managed, { ...stage.plan, data: incoming }, replace)
       hydrateManagedAttachments(restoredThreads, restoredManaged)
       const next: BackupHostState = { settings, threads: merge(current.threads, restoredThreads), projects: merge(current.projects, restoredProjects) }
       const existingDrafts = new Map(stage.drafts.map((item) => [String(item.id), item]))

@@ -52,11 +52,15 @@ def main(argv: list[str] | None = None) -> int:
                    "(checks every 6 hours; never downloads anything)")
     p.add_argument("--version", action="version", version=f"tensorfold-web {__version__}")
     args = p.parse_args(argv)
+    if not 1 <= args.port <= 65535:
+        p.error("--port must be from 1 to 65535")
+    if not 0 <= args.mock_port <= 65535:
+        p.error("--mock-port must be from 0 to 65535")
 
     if args.token_file:
         try:
             args.token = Path(args.token_file).read_text().strip() or None
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             p.error(f"cannot read --token-file: {exc}")
     loopback = args.host in ("127.0.0.1", "localhost", "::1")
     if not loopback and not args.token:

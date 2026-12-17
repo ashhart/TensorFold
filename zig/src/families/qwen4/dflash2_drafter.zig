@@ -126,7 +126,7 @@ pub fn Drafter(comptime L: type) type {
                 }
             };
             var noise_ctx: KeyedNoise = .{ .seed = 0, .coupled = d.coupled_verify };
-            var opts: selector.Options = .{ .nodes = n, .children = 1 };
+            var opts: selector.Options = .{ .nodes = n, .children = 1, .edge = 1 };
             if (sampling) |s| if (std.math.isFinite(s.temperature) and s.temperature > 0) {
                 noise_ctx.seed = s.seed;
                 opts.temperature = @max(s.temperature, 1e-6);

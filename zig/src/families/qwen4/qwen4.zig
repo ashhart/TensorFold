@@ -49,12 +49,14 @@ pub const metal_dflash2_nax = @import("metal_dflash2_nax.zig");
 pub const cuda_dflash2_kernels = @import("cuda_dflash2_kernels.zig");
 pub const dflash2_serve = @import("dflash2_serve.zig");
 pub const reader = @import("reader.zig");
+pub const ple_bound = @import("ple_bound.zig");
 pub const node_gate = @import("node_gate.zig");
 pub const device_gate = @import("device_gate.zig");
 pub const device_fixture = @import("device_fixture.zig");
 pub const device_weights = @import("device_weights.zig");
 pub const cuda_storage = @import("cuda_storage.zig");
 pub const metal_storage = @import("metal_storage.zig");
+pub const metal4_kernels = @import("metal4_kernels.zig");
 pub const state_layout = @import("state_layout.zig");
 pub const state = @import("state.zig");
 pub const snapshot = @import("snapshot.zig");
@@ -132,6 +134,8 @@ test {
     _ = @import("dflash2_lanes_test.zig");
     _ = @import("dflash2_fixes_test.zig");
     _ = @import("dflash2_shared2_test.zig");
+    _ = @import("metal_gpu_nobarrier_test.zig");
+    _ = @import("metal_inframe_mtp_test.zig");
     _ = @import("dflash2_taps_test.zig");
     _ = @import("dflash2_host_kernels_test.zig");
     _ = @import("dflash2_cuda_host_test.zig");
@@ -145,6 +149,7 @@ test {
     _ = @import("device_weights_test.zig");
     _ = @import("lazy_maps_test.zig");
     _ = @import("ple_rows_test.zig");
+    _ = @import("ple_bound_test.zig");
     _ = @import("state_layout_test.zig");
     _ = @import("kv_pages_test.zig");
     _ = @import("kv_runs_test.zig");
@@ -157,6 +162,9 @@ test {
     _ = @import("drafted_lanes_test.zig");
     _ = @import("mtp_host.zig");
     _ = @import("mtp_drafter_test.zig");
+    _ = @import("cuda_acceptance_batch_test.zig");
+    _ = @import("cuda_acceptance_regression_test.zig");
+    _ = @import("mtp_resume_test.zig");
     _ = @import("mtp_prompt_test.zig");
     _ = @import("numeric_engine_test.zig");
     _ = @import("numeric_lanes_test.zig");
@@ -164,6 +172,9 @@ test {
     _ = @import("lanes_adapter_test.zig");
     _ = @import("lane_snapshots_test.zig");
     _ = @import("native_host_test.zig");
+    _ = @import("metal4_kernels.zig");
+    _ = @import("mtp_budget_test.zig");
+    _ = @import("tfq_admission_test.zig");
     _ = @import("draw_inputs.zig");
     _ = @import("draw_recording_test.zig");
     _ = @import("metal_coupled_verify_test.zig");
@@ -171,6 +182,7 @@ test {
     _ = @import("arena_test.zig");
     _ = @import("snapshot_test.zig");
     _ = @import("source_test.zig");
+    _ = @import("metal_ple_rounding_test.zig");
     _ = @import("rounding_bound.zig");
     _ = attention_plan;
     _ = native_admission;
@@ -212,7 +224,9 @@ test {
     _ = @import("exl3_checkpoint_test.zig");
     _ = @import("metal_hc_slice_test.zig");
     _ = @import("safetensors_moe_test.zig");
+    _ = @import("cuda_wide_prefill_test.zig");
     _ = @import("metal_q8_test.zig");
+    _ = @import("metal_nax_q8_test.zig");
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");

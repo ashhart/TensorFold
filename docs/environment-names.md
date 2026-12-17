@@ -1,11 +1,9 @@
 # Environment variable names
 
 Every environment variable the engine's Zig source reads, where it is read, and what setting it can do.
-[Environment validation](environment.md) documents each validated setting's accepted values; this page lists every name,
-validated or not, and is what to read when auditing what a build can be told to do from its environment.
+[Environment validation](environment.md) documents each validated setting's accepted values; this page lists every name, validated or not, and is what to read when auditing what a build can be told to do from its environment.
 
-`TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank,
-padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
+`TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank, padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
 
 ## How the list stays complete
 
@@ -304,6 +302,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CONTEXT_LENGTH_HTTP` | release, tool, test | other |
 | `TF_COOP_SPLIT` | release, tool, test | other |
 | `TF_COST_KEY_TRACE` | release, tool, test | logs |
+| `TF_CPU_AARCH64_SME2` | tool, test | other |
 | `TF_CUDA_CARVEOUT` | release, tool, test | other |
 | `TF_CUDA_CARVEOUT_KEY` | release, tool, test | other |
 | `TF_CUDA_CARVEOUT_KEY_FILE` | release, tool, test | loads |
@@ -327,6 +326,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CUDA_SEGMENTS` | release, tool, test | other |
 | `TF_CUDA_TEST_ATTN_MT2` | release, tool, test | other |
 | `TF_CUDA_TEST_MLP128` | release, tool, test | other |
+| `TF_CUDA_VMM_SLEEP_WAKE` | release, tool, test | other |
 | `TF_CUDA_VOLTA_FP16` | release, tool, test | other |
 | `TF_DENSE_DECODE_GRAPH` | release, tool, test | other |
 | `TF_DENSE_PROMPT_BF16` | release, tool, test | other |
@@ -379,11 +379,13 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_CONTEXT` | tool, test | other |
 | `TF_DSV41_COPY_DRAFTER` | tool, test | other |
 | `TF_DSV41_COPY_LOGISTIC` | tool, test | other |
+| `TF_DSV41_CSA2_NAX` | release, tool, test | other |
 | `TF_DSV41_CSA2_SGMM` | release, tool, test | other |
 | `TF_DSV41_DECODE_TP_LANES` | tool | other |
 | `TF_DSV41_DECODE_TP_PREFILL` | tool | other |
 | `TF_DSV41_DECODE_TP_PROF_ROWS` | tool, test | other |
 | `TF_DSV41_DECODE_TP_TOPP` | tool | other |
+| `TF_DSV41_DENSE_MXFP4` | tool, test | other |
 | `TF_DSV41_DEPTH` | tool, test | other |
 | `TF_DSV41_DEPTH_FAIR` | tool, test | other |
 | `TF_DSV41_DEPTH_HOST_MS` | tool, test | other |
@@ -417,6 +419,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ENGRAM_VERIFY` | tool, test | other |
 | `TF_DSV41_ENGRAM_WAIT_S` | tool, test | other |
 | `TF_DSV41_ENGRAM_WARM` | tool, test | other |
+| `TF_DSV41_EXL3_REGLEAN` | tool, test | other |
 | `TF_DSV41_EXPERT_TOPP` | tool, test | other |
 | `TF_DSV41_EX_STACKS` | tool, test | other |
 | `TF_DSV41_FLOAT_LINEAR` | tool, test | other |
@@ -448,6 +451,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_GRAPH_LOG` | tool, test | logs |
 | `TF_DSV41_GRAPH_ROWS_MAX` | tool, test | other |
 | `TF_DSV41_GREEDY_GPU` | tool, test | other |
+| `TF_DSV41_HEAD_FP8` | tool, test | other |
 | `TF_DSV41_HYBRID_CONTAINS` | tool, test | other |
 | `TF_DSV41_HYBRID_MAX_ROWS` | tool, test | other |
 | `TF_DSV41_HYBRID_SPARK` | tool, test | other |
@@ -594,6 +598,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_ERNIE55_PDL` | release, tool, test | other |
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |
+| `TF_EXL3_FAST_DECODE` | tool, test | other |
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
 | `TF_EXL3_METAL_SMALL_M` | release, tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
@@ -627,6 +632,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_GREEDY_WIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_GROUPED_ROWS` | release, tool, test | other |
 | `TF_FLASHNEXT_HC_FUSE` | release, tool, test | other |
+| `TF_FLASHNEXT_HEAD_MXFP8` | release, tool, test | other |
 | `TF_FLASHNEXT_HIP_EXL3` | tool, test | other |
 | `TF_FLASHNEXT_HIP_TAIL_GRAPH` | tool, test | other |
 | `TF_FLASHNEXT_KEEP_INPASS` | release, tool, test | other |
@@ -670,6 +676,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_TOP_P` | release, tool, test | other |
 | `TF_FLASHNEXT_TP` | release, tool, test | loads |
 | `TF_FLASHNEXT_TP_HOST_NAP` | release, tool, test | other |
+| `TF_FLASHNEXT_TP_SHARED_DRAWS` | release, tool, test | other |
 | `TF_FLASHNEXT_VERIFY_HOST_LOGITS` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_AHEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_ASYNC` | release, tool, test | other |
@@ -848,7 +855,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_LORA_DIR` | release, tool, test | loads |
 | `TF_LORA_ZERO_SKIP` | release, tool, test | other |
 | `TF_METAL4` | release, tool, test | other |
+| `TF_METAL4_SPIN_US` | release, tool, test | other |
 | `TF_METAL4_TIMELINE` | release, tool, test | logs |
+| `TF_METAL_IDLE_RESIDENCY_HOLD` | release, tool, test | other |
 | `TF_MINIMAX_COPIES` | release, tool, test | other |
 | `TF_MINIMAX_GRAPHS` | release, tool, test | other |
 | `TF_MINIMAX_Q8_GROUPED` | release, tool, test | other |
@@ -939,6 +948,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN35_CUDA_INLINE` | release, tool, test | other |
 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | release, tool, test | other |
 | `TF_QWEN35_CUDA_TAIL` | release, tool, test | other |
+| `TF_QWEN35_CUDA_THOR_W4A16` | release, tool, test | other |
 | `TF_QWEN35_FORK_PREFILL` | release, tool, test | other |
 | `TF_QWEN35_GPU_ACCEPT` | release, tool, test | other |
 | `TF_QWEN35_HEAD_PAIR` | release, tool, test | other |
@@ -954,13 +964,17 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_FAST_PROJ` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
+| `TF_QWEN4_PLE_HOST_MIB` | release, tool, test | other |
 | `TF_Q4_ROWPAR_QKN` | release, tool, test | other |
 | `TF_QWEN4_METAL_GPU_SAMPLE_VERIFY` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
+| `TF_QWEN4_NAX_HC_PAIR` | tool, test | other |
+| `TF_QWEN4_NAX_OPROJ_HC` | tool, test | other |
 | `TF_QWEN4_Q8_BACKBONE` | release, tool, test | other |
 | `TF_QWEN4_SSD_SPARSE_STATE` | release, tool, test | other |
+| `TF_QWEN4_TFP6_PREFILL_ROWS` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
@@ -1085,7 +1099,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_VULKAN_BF16_ADD_FIX` | tool, test | other |
 | `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_VULKAN_FINITE_LOGITS_SG` | tool, test | other |
-| `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
+| `TF_VULKAN_GDN_SPLIT_SG` | tool, test | other |
+| `TF_VULKAN_NORM_SUBGROUP` | tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |

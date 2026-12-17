@@ -7,3 +7,4 @@ pub const exl3_tensorops = @import("exl3_tensorops.zig");
 pub const exl3_tensorops_moe = @import("exl3_tensorops_moe.zig");
 pub const exl3_nax = @import("exl3_nax.zig");
 pub const exl3_nax_moe = @import("exl3_nax_moe.zig");
+pub const exl3_fast_decode = @import("exl3_fast_decode.zig");

@@ -112,10 +112,10 @@ test "preempt: victim selects most pages with newest-admitted tie-break and read
     try t.expect(try preempt.evict(&r.e, &s1));
     try t.expectEqual(@as(?*Stream, null), preempt.selectVictim(&r.e));
     r.e.preempt.policy = .{ .hysteresis_margin = 2, .cooldown_rounds = 3 };
-    r.e.steps = 2;
+    r.e.preempt.committed_rounds = 2;
     try preempt.readmit(&r.e);
     try t.expectEqual(@as(usize, 0), r.target.restore_order.items.len);
-    r.e.steps = 3;
+    r.e.preempt.committed_rounds = 3;
     try preempt.readmit(&r.e);
     try t.expectEqual(@as(usize, 2), r.target.restore_order.items.len);
     try t.expectEqualStrings("big8b", r.target.restore_order.items[0]);
@@ -217,4 +217,106 @@ test "preempt: lone active stream never deadlocks and cancelled or shutdown paus
     try t.expect(c.finished and c.reason == .cancelled and r.target.live_swaps == 0);
     try t.expect(try preempt.evict(&r.e, &a));
     try t.expectEqual(@as(usize, 1), r.target.live_swaps);
+}
+
+test "preempt: full-memory pinned pages never livelock and readmit smaller fitting paused streams" {
+    const p12 = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    const p4 = [_]u32{ 2, 4, 6, 8 };
+    const solo_small = try runSolo(.{ .id = "small", .prompt = &p4, .max_new = 4, .drafts = false }, null);
+    defer gpa.free(solo_small.tokens);
+
+    const r = try pf.Rig.create(gpa, 0, 4, 8);
+    defer r.destroy();
+    r.e.preempt.policy = .{ .hysteresis_margin = 0, .cooldown_rounds = 1 };
+
+    var big = try Stream.init(gpa, .{ .id = "big", .prompt = &p12, .max_new = 6, .drafts = false });
+    defer big.deinit(gpa);
+    var small = try Stream.init(gpa, .{ .id = "small", .prompt = &p4, .max_new = 4, .drafts = false });
+    defer small.deinit(gpa);
+    try r.e.addStream(&big);
+    try r.e.addStream(&small);
+    try t.expect(try preempt.evict(&r.e, &big));
+    try t.expect(try preempt.evict(&r.e, &small));
+
+    // Pin 6 of 8 pages (2 free): big needs 3 pages (<= total 8, > free 2), small needs 1 page (fits!).
+    r.target.used_pages += 6;
+    defer r.target.used_pages -= 6;
+
+    var guard: usize = 0;
+    while (r.e.activeCount() > 0) : (guard += 1) {
+        try t.expect(guard < 64);
+        try r.e.step();
+    }
+    try t.expectEqual(sm.Reason.length, small.reason);
+    try t.expectEqualSlices(u32, solo_small.tokens, small.emitted());
+    try t.expect(big.finished and big.reason == .length);
+    try t.expectEqual(@as(usize, 0), r.target.live_swaps);
+}
+
+test "preempt: non-committing rounds do not count as cooldown progress and full-pool soak finishes cleanly" {
+    const p8 = [_]u32{ 1, 3, 5, 7, 9, 11, 13, 15 };
+    const p4 = [_]u32{ 2, 4, 6, 8 };
+    const solo_b = try runSolo(.{ .id = "b", .prompt = &p4, .max_new = 8, .drafts = false }, null);
+    defer gpa.free(solo_b.tokens);
+
+    const r = try pf.Rig.create(gpa, 0, 4, 6);
+    defer r.destroy();
+    r.e.preempt.policy = .{ .hysteresis_margin = 0, .cooldown_rounds = 2 };
+
+    var a = try Stream.init(gpa, .{ .id = "a", .prompt = &p8, .max_new = 6, .drafts = false });
+    defer a.deinit(gpa);
+    var b = try Stream.init(gpa, .{ .id = "b", .prompt = &p4, .max_new = 8, .drafts = false });
+    defer b.deinit(gpa);
+    try r.e.addStream(&a);
+    try r.e.addStream(&b);
+    try t.expect(try preempt.evict(&r.e, &b));
+
+    // Simulate a non-committing step: steps advances, but committed_rounds stays 0 so b stays in cooldown.
+    r.e.steps += 5;
+    try preempt.readmit(&r.e);
+    try t.expect(b.paused);
+    try t.expectEqual(@as(u64, 0), r.e.preempt.committed_rounds);
+
+    // One real committing step advances committed_rounds to 1 (still < cooldown 2), second to 2 (readmits b).
+    try r.e.step();
+    try t.expectEqual(@as(u64, 1), r.e.preempt.committed_rounds);
+    try t.expect(b.paused);
+    try r.e.step();
+    try t.expectEqual(@as(u64, 2), r.e.preempt.committed_rounds);
+    try r.e.step();
+    try t.expect(!b.paused);
+
+    var guard: usize = 0;
+    while (r.e.activeCount() > 0) : (guard += 1) {
+        try t.expect(guard < 128);
+        try r.e.step();
+    }
+    try t.expectEqualSlices(u32, solo_b.tokens, b.emitted());
+    try t.expectEqual(@as(usize, 0), r.target.live_swaps);
+
+    // Full-memory host-KV soak: 12 concurrent streams on a tiny 5-page pool with 2 pages permanently pinned.
+    const soak = try pf.Rig.create(gpa, 0, 4, 5);
+    defer soak.destroy();
+    soak.e.preempt.policy = .{ .hysteresis_margin = 0, .cooldown_rounds = 1 };
+    soak.target.used_pages += 2;
+    defer soak.target.used_pages -= 2;
+    var prompts: [12][4]u32 = undefined;
+    var list: [12]Stream = undefined;
+    var made: usize = 0;
+    defer for (list[0..made]) |*s| s.deinit(gpa);
+    for (0..12) |i| {
+        prompts[i] = .{ @intCast((i * 3 + 1) % pf.vocab), @intCast((i * 5 + 2) % pf.vocab), @intCast((i * 7 + 3) % pf.vocab), @intCast((i + 9) % pf.vocab) };
+        list[i] = try Stream.init(gpa, .{ .id = "soak", .prompt = &prompts[i], .max_new = 6, .drafts = false });
+        made += 1;
+        soak.e.addStream(&list[i]) catch {
+            list[i].finished = true;
+            list[i].reason = .length;
+        };
+    }
+    var soak_steps: usize = 0;
+    while (soak.e.activeCount() > 0) : (soak_steps += 1) {
+        try t.expect(soak_steps < 256);
+        try soak.e.step();
+    }
+    try t.expectEqual(@as(usize, 0), soak.target.live_swaps);
 }

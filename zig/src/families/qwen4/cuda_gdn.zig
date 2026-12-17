@@ -36,23 +36,64 @@ pub fn extent(p: Params, bytes: usize) !usize {
 }
 /// Save raw convolution inputs for every accepted prefix on the same inference queue.
 pub fn saveConv(backend: anytype, p: Params, dest: anytype, projection: anytype, prior: anytype) !void {
+    return saveConvMode(backend, p, dest, projection, prior, false);
+}
+/// Save every row's convolution tail, or only the final row's tail when `last_only` is set.
+pub fn saveConvMode(backend: anytype, p: Params, dest: anytype, projection: anytype, prior: anytype, last_only: bool) !void {
     const z = try sizes(p);
     const width = z.conv_state / 3;
     const input_stride = z.projection / p.rows;
     const stride = if (p.row_stride == 0) z.conv_state else p.row_stride;
+    if (last_only) {
+        if (dest.len < z.conv_state or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
+        const r = p.rows - 1;
+        for (0..3) |tap| {
+            const at = r + tap + 1;
+            if (at < 3) try backend.copy(dest.buffer, dest.offset + tap * width, prior.buffer, prior.offset + at * width, width) else try backend.copy(dest.buffer, dest.offset + tap * width, projection.buffer, projection.offset + (at - 3) * input_stride, width);
+        }
+        return;
+    }
     if (dest.len < try extent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
     for (0..p.rows) |r| for (0..3) |tap| {
         const at = r + tap + 1;
         if (at < 3) try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, prior.buffer, prior.offset + at * width, width) else try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, projection.buffer, projection.offset + (at - 3) * input_stride, width);
     };
 }
+/// Multi-row conv tail save via fn_copy_cols; rows <= 2 keep saveConv.
+pub fn saveConvCols(comptime C: type, copy_cols: ?C.Function, backend: anytype, p: Params, dest: anytype, projection: anytype, prior: anytype) !void {
+    const f = copy_cols orelse return saveConv(backend, p, dest, projection, prior);
+    if (p.rows <= 2) return saveConv(backend, p, dest, projection, prior);
+    const z = try sizes(p);
+    const width = z.conv_state / 3;
+    const input_stride = z.projection / p.rows;
+    const stride = if (p.row_stride == 0) z.conv_state else p.row_stride;
+    if (dest.len < try extent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
+    for (0..3) |tap| {
+        const prior_rows = 2 - tap;
+        for (0..prior_rows) |r| {
+            const at = r + tap + 1;
+            try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, prior.buffer, prior.offset + at * width, width);
+        }
+        const count = p.rows - prior_rows;
+        var a: C.Args = .{};
+        a.add(try projection.buffer.at(projection.offset));
+        a.add(@as(c_longlong, @intCast(input_stride / 2)));
+        a.add(try dest.buffer.at(dest.offset + prior_rows * stride + tap * width));
+        a.add(@as(c_longlong, @intCast(stride / 2)));
+        a.add(@as(c_int, @intCast(width / 2)));
+        try C.launch.launch(f, .{ .grid = .{ .x = @as(u32, @intCast((width / 2 + 255) / 256)), .y = @as(u32, @intCast(count)) }, .block = .{ .x = @as(u32, 256) } }, backend.stream, &a);
+    }
+}
 fn overlaps(a: wo.Range, b: wo.Range) bool {
     if (a.len == 0 or b.len == 0) return false;
     return if (a.address <= b.address) b.address - a.address < a.len else a.address - b.address < b.len;
 }
 pub fn validate(p: Params, ranges: [10]wo.Range) !void {
+    return validateMode(p, ranges, false);
+}
+pub fn validateMode(p: Params, ranges: [10]wo.Range, last_only: bool) !void {
     const s = try sizes(p);
-    const bytes = [_]usize{ s.projection, s.conv_state, s.conv_weight, s.state, s.scalar, s.scalar, s.norm, s.output, s.sums, s.snapshots };
+    const bytes = [_]usize{ s.projection, s.conv_state, s.conv_weight, s.state, s.scalar, s.scalar, s.norm, s.output, s.sums, if (last_only) s.state else s.snapshots };
     for (ranges, bytes, 0..) |range, need, i| {
         if (range.address == 0 or range.len < need) return error.Qwen4GdnBuffer;
         _ = std.math.add(usize, range.address, range.len) catch return error.Qwen4GdnBuffer;
@@ -97,13 +138,19 @@ pub fn Kernels(comptime cuda: type) type {
             self.* = undefined;
         }
         pub fn encode(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range) !void {
-            return self.testEncode(stream, p, ranges, .production, 0);
+            return self.testEncodeMode(stream, p, ranges, .production, 0, false);
+        }
+        pub fn encodeLastOnly(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, last_only: bool) !void {
+            return self.testEncodeMode(stream, p, ranges, .production, 0, last_only);
         }
         pub fn testEncode(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, control: Control, repeat: u32) !void {
+            return self.testEncodeMode(stream, p, ranges, control, repeat, false);
+        }
+        fn testEncodeMode(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, control: Control, repeat: u32, last_only: bool) !void {
             if (stream.d != self.module.d) return error.Qwen4GdnContext;
             if (repeat > std.math.maxInt(c_int)) return error.Qwen4GdnShape;
             const function = if (control == .production) self.function else (self.controls orelse return error.Qwen4GdnControls)[@backingInt(control) - 1];
-            try validate(p, ranges);
+            try validateMode(p, ranges, last_only);
             var args: cuda.Args = .{};
             for (ranges[0..7]) |range| args.add(@as(u64, @intCast(range.address)));
             args.add(p.eps);
@@ -113,7 +160,8 @@ pub fn Kernels(comptime cuda: type) type {
             args.add(@as(c_int, @intCast(p.values)));
             args.add(@as(c_int, @backingInt(p.gate)));
             args.add(@as(c_int, p.weight_flags));
-            args.add(@as(u64, @intCast((if (p.row_stride == 0) (try sizes(p)).state else p.row_stride) / 4)));
+            const stride_f32: u64 = if (last_only) 0 else @intCast((if (p.row_stride == 0) (try sizes(p)).state else p.row_stride) / 4);
+            args.add(stride_f32);
             if (control != .production) args.add(@as(c_int, @intCast(repeat)));
             try cuda.launch.launch(function, .{ .grid = .{ .x = @intCast(p.values) }, .block = .{ .x = 1024 } }, stream, &args);
         }

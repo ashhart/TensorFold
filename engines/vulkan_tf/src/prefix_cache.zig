@@ -53,45 +53,15 @@ pub const PrefillResult = struct {
     prefill_ms: f64 = 0.0,
 };
 
-pub const CacheStats = struct {
-    hits: u64 = 0,
-    misses: u64 = 0,
-    saves: u64 = 0,
-    evictions: u64 = 0,
-    saved_tokens_total: u64 = 0,
-};
-
-pub const HashPair = struct {
-    fnv: u64,
-    wy: u64,
-
-    pub fn eql(a: HashPair, b: HashPair) bool {
-        return a.fnv == b.fnv and a.wy == b.wy;
-    }
-};
-
-pub fn fnv1aTokens(tokens: []const u32) u64 {
-    var h: u64 = 0xcbf29ce484222325;
-    for (tokens) |tok| {
-        const bytes = std.mem.asBytes(&tok);
-        for (bytes) |b| {
-            h ^= @as(u64, b);
-            h *%= 0x100000001b3;
-        }
-    }
-    return h;
-}
-
-pub fn wyhashTokens(tokens: []const u32) u64 {
-    return std.hash.Wyhash.hash(0x9E3779B97F4A7C15, std.mem.sliceAsBytes(tokens));
-}
-
-pub fn hashTokenPrefix(tokens: []const u32) HashPair {
-    return .{
-        .fnv = fnv1aTokens(tokens),
-        .wy = wyhashTokens(tokens),
-    };
-}
+const index_mod = @import("prefix_index.zig");
+pub const CacheStats = index_mod.CacheStats;
+pub const HashPair = index_mod.HashPair;
+pub const fnv1aTokens = index_mod.fnv1aTokens;
+pub const wyhashTokens = index_mod.wyhashTokens;
+pub const hashTokenPrefix = index_mod.hashTokenPrefix;
+pub const IndexMatch = index_mod.IndexMatch;
+pub const PrefixSlotMeta = index_mod.PrefixSlotMeta;
+pub const PrefixIndex = index_mod.PrefixIndex;
 
 fn isLiveBuf(b: Buffer) bool {
     return b.len > 0 and b.handle != vk.VK_NULL_HANDLE;
@@ -100,146 +70,6 @@ fn isLiveBuf(b: Buffer) bool {
 fn align256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);
 }
-
-pub const IndexMatch = struct {
-    slot_idx: usize,
-    matched_len: u32,
-    exact_slot: bool,
-};
-
-pub const PrefixSlotMeta = struct {
-    valid: bool = false,
-    has_recurrent: bool = false,
-    last_used_tick: u64 = 0,
-    hash: HashPair = .{ .fnv = 0, .wy = 0 },
-    kv_len: u32 = 0,
-    next_tok: u32 = 0,
-    has_next_tok: bool = false,
-    tokens: std.ArrayList(u32) = .empty,
-
-    pub fn deinit(self: *PrefixSlotMeta, a: std.mem.Allocator) void {
-        self.tokens.deinit(a);
-    }
-
-    pub fn clear(self: *PrefixSlotMeta) void {
-        self.valid = false;
-        self.has_recurrent = false;
-        self.kv_len = 0;
-        self.next_tok = 0;
-        self.has_next_tok = false;
-        self.tokens.clearRetainingCapacity();
-    }
-};
-
-// Pure metadata LRU index so matching and eviction logic is testable without a GPU.
-pub const PrefixIndex = struct {
-    a: std.mem.Allocator,
-    slots: []PrefixSlotMeta,
-    clock: u64 = 0,
-    stats: CacheStats = .{},
-
-    pub fn init(a: std.mem.Allocator, max_slots: usize) !PrefixIndex {
-        const cap = @max(@as(usize, 1), max_slots);
-        const slots = try a.alloc(PrefixSlotMeta, cap);
-        for (slots) |*s| s.* = .{};
-        return .{ .a = a, .slots = slots };
-    }
-
-    pub fn deinit(self: *PrefixIndex) void {
-        for (self.slots) |*s| s.deinit(self.a);
-        self.a.free(self.slots);
-    }
-
-    pub fn clear(self: *PrefixIndex) void {
-        for (self.slots) |*s| s.clear();
-    }
-
-    pub fn selectSlotForSave(self: *PrefixIndex, tokens: []const u32, hash: HashPair) usize {
-        for (self.slots, 0..) |*s, i| {
-            if (s.valid and s.kv_len == tokens.len and s.hash.eql(hash) and std.mem.eql(u32, s.tokens.items, tokens)) {
-                return i;
-            }
-        }
-        for (self.slots, 0..) |*s, i| {
-            if (!s.valid) return i;
-        }
-        var victim: usize = 0;
-        var oldest: u64 = self.slots[0].last_used_tick;
-        for (self.slots[1..], 1..) |*s, i| {
-            if (s.last_used_tick < oldest) {
-                oldest = s.last_used_tick;
-                victim = i;
-            }
-        }
-        self.stats.evictions += 1;
-        return victim;
-    }
-
-    pub fn commitMeta(
-        self: *PrefixIndex,
-        slot_idx: usize,
-        tokens: []const u32,
-        hash: HashPair,
-        has_recurrent: bool,
-        next_tok: ?u32,
-    ) !void {
-        const s = &self.slots[slot_idx];
-        s.tokens.clearRetainingCapacity();
-        try s.tokens.appendSlice(self.a, tokens);
-        self.clock += 1;
-        s.valid = true;
-        s.has_recurrent = has_recurrent;
-        s.last_used_tick = self.clock;
-        s.hash = hash;
-        s.kv_len = @intCast(tokens.len);
-        if (next_tok) |nt| {
-            s.next_tok = nt;
-            s.has_next_tok = true;
-        } else {
-            s.next_tok = 0;
-            s.has_next_tok = false;
-        }
-        self.stats.saves += 1;
-    }
-
-    pub fn findLongest(self: *PrefixIndex, tokens: []const u32, allow_exact: bool, allow_partial_kv: bool) ?IndexMatch {
-        if (tokens.len == 0) return null;
-        const max_usable: usize = if (!allow_exact) tokens.len - 1 else tokens.len;
-        if (max_usable == 0) return null;
-
-        var best: ?IndexMatch = null;
-        for (self.slots, 0..) |*s, i| {
-            if (!s.valid or s.kv_len == 0) continue;
-            const slen: usize = s.kv_len;
-            if (slen <= max_usable) {
-                const sub = tokens[0..slen];
-                if (fnv1aTokens(sub) == s.hash.fnv and wyhashTokens(sub) == s.hash.wy and std.mem.eql(u32, sub, s.tokens.items[0..slen])) {
-                    if (best == null or s.kv_len > best.?.matched_len) {
-                        best = .{ .slot_idx = i, .matched_len = s.kv_len, .exact_slot = true };
-                    }
-                    continue;
-                }
-            }
-            if (allow_partial_kv and !s.has_recurrent) {
-                var lcp: usize = 0;
-                const lim = @min(max_usable, slen);
-                while (lcp < lim and tokens[lcp] == s.tokens.items[lcp]) : (lcp += 1) {}
-                if (lcp > 0 and (best == null or lcp > best.?.matched_len)) {
-                    best = .{ .slot_idx = i, .matched_len = @intCast(lcp), .exact_slot = (lcp == slen) };
-                }
-            }
-        }
-        if (best) |m| {
-            self.clock += 1;
-            self.slots[m.slot_idx].last_used_tick = self.clock;
-            self.stats.hits += 1;
-            self.stats.saved_tokens_total += m.matched_len;
-        } else {
-            self.stats.misses += 1;
-        }
-        return best;
-    }
-};
 
 const GpuSlot = struct {
     k_buf: Buffer = .{},
@@ -268,7 +98,7 @@ const GpuSlot = struct {
     }
 };
 
-fn ensureDevBuf(ctx: *gpu.Context, buf: *Buffer, need_bytes: usize) !void {
+fn ensureDevBuf(ctx: anytype, buf: *Buffer, need_bytes: usize) !void {
     if (need_bytes == 0) return;
     if (isLiveBuf(buf.*) and buf.len >= need_bytes) return;
     if (isLiveBuf(buf.*)) {
@@ -341,7 +171,7 @@ pub const PrefixCache = struct {
     // Save KV, GDN, and optional Mamba-2 state with optional greedy next token.
     pub fn saveFull(
         self: *PrefixCache,
-        ctx: *gpu.Context,
+        ctx: anytype,
         tokens: []const u32,
         state: StateBuffers,
         kv_len: u32,
@@ -353,6 +183,7 @@ pub const PrefixCache = struct {
         const key_tokens = tokens[0..eff_len];
         const hash = hashTokenPrefix(key_tokens);
         const slot_idx = self.index.selectSlotForSave(key_tokens, hash);
+        self.index.invalidate(slot_idx); // its buffers may be freed or half-copied below if a step fails
         const gs = &self.gpu_slots[slot_idx];
 
         const layout = if (state.kv_layout.isConfigured()) state.kv_layout else self.kv_layout;
@@ -439,7 +270,7 @@ pub const PrefixCache = struct {
     // Restore longest prefix across KV, GDN, and optional Mamba-2 state with timing and next_tok.
     pub fn restoreLongestFull(
         self: *PrefixCache,
-        ctx: *gpu.Context,
+        ctx: anytype,
         tokens: []const u32,
         state: StateBuffers,
         allow_exact: bool,
@@ -540,7 +371,16 @@ pub const HybridPrefixCache = struct {
         };
     }
 
-    pub fn commitGenerated(self: *HybridPrefixCache, gen_tokens: []const u32, last_next_tok: u32) !void {
+    pub fn commitGenerated(self: *HybridPrefixCache, gen_tokens: []const u32, last_next_tok: ?u32) !void {
+        return commitGeneratedOn(self, gen_tokens, last_next_tok);
+    }
+
+    pub fn prefillCached(self: *HybridPrefixCache, prompt: []const u32, need_logits_buf: bool) !PrefillResult {
+        return prefillCachedOn(self, prompt, need_logits_buf);
+    }
+
+    /// The bodies of commitGenerated and prefillCached, generic so a host test can drive them with a fake model.
+    pub fn commitGeneratedOn(self: anytype, gen_tokens: []const u32, last_next_tok: ?u32) !void {
         if (gen_tokens.len == 0) return;
         try self.live_tokens.appendSlice(self.a, gen_tokens);
         if (self.m.pos == self.live_tokens.items.len) {
@@ -548,7 +388,7 @@ pub const HybridPrefixCache = struct {
         }
     }
 
-    pub fn prefillCached(self: *HybridPrefixCache, prompt: []const u32, need_logits_buf: bool) !PrefillResult {
+    pub fn prefillCachedOn(self: anytype, prompt: []const u32, need_logits_buf: bool) !PrefillResult {
         if (prompt.len == 0) return error.EmptyPrompt;
         const m = self.m;
 
@@ -612,45 +452,13 @@ pub const HybridPrefixCache = struct {
     }
 };
 
-test "prefix index fnv1a wyhash lru eviction and longest match" {
-    const a = std.testing.allocator;
-    var idx = try PrefixIndex.init(a, 4);
-    defer idx.deinit();
+/// Greedy next token after the fed ones (first unfed, else the EOS that stopped); null when sampled or unknown.
+pub fn nextAfterFed(eos_ids: []const u32, gen: []const u32, fed: usize, greedy: bool) ?u32 {
+    if (!greedy) return null;
+    if (fed < gen.len) return gen[fed];
+    return if (eos_ids.len > 0) eos_ids[0] else null;
+}
 
-    const p1 = [_]u32{ 1, 2, 3, 4 };
-    const p2 = [_]u32{ 1, 2, 3, 4, 5, 6, 7 };
-    const p3 = [_]u32{ 10, 20, 30 };
-    const p4 = [_]u32{ 40, 50, 60 };
-    const p5 = [_]u32{ 70, 80, 90 };
-
-    const s1 = idx.selectSlotForSave(&p1, hashTokenPrefix(&p1));
-    try idx.commitMeta(s1, &p1, hashTokenPrefix(&p1), true, 99);
-    const s2 = idx.selectSlotForSave(&p2, hashTokenPrefix(&p2));
-    try idx.commitMeta(s2, &p2, hashTokenPrefix(&p2), true, 100);
-    const s3 = idx.selectSlotForSave(&p3, hashTokenPrefix(&p3));
-    try idx.commitMeta(s3, &p3, hashTokenPrefix(&p3), false, 101);
-    const s4 = idx.selectSlotForSave(&p4, hashTokenPrefix(&p4));
-    try idx.commitMeta(s4, &p4, hashTokenPrefix(&p4), false, 102);
-
-    // Query matching both p1 and p2 must select longest prefix p2.
-    const q = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9 };
-    const hit = idx.findLongest(&q, false, false).?;
-    try std.testing.expectEqual(@as(u32, 7), hit.matched_len);
-    try std.testing.expectEqual(s2, hit.slot_idx);
-
-    // Touch p1 so p3 becomes LRU victim.
-    const hit1 = idx.findLongest(&p1, true, false).?;
-    try std.testing.expectEqual(@as(u32, 4), hit1.matched_len);
-
-    // Inserting p5 must evict p3 (oldest unused).
-    const s5 = idx.selectSlotForSave(&p5, hashTokenPrefix(&p5));
-    try std.testing.expectEqual(s3, s5);
-    try idx.commitMeta(s5, &p5, hashTokenPrefix(&p5), false, 103);
-    try std.testing.expectEqual(@as(u64, 1), idx.stats.evictions);
-
-    // Pure attention slot p4 allows partial LCP reuse.
-    const q_part = [_]u32{ 40, 50, 999 };
-    const hit_part = idx.findLongest(&q_part, false, true).?;
-    try std.testing.expectEqual(@as(u32, 2), hit_part.matched_len);
-    try std.testing.expect(!hit_part.exact_slot);
+test {
+    _ = @import("prefix_cache_test.zig");
 }

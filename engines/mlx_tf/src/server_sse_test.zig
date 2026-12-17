@@ -99,3 +99,57 @@ test "sse writer: held-back text that cannot grow stops the stream instead of dr
     s.push("lost");
     try std.testing.expect(s.hit_stop);
 }
+
+test "sse writer: push latches stop and write failures instead of emitting trailing chunks" {
+    defer sent.clearAndFree(std.testing.allocator);
+    var stops: StopMatcher = .{ .count = 1, .max_len = 3 };
+    stops.stops[0] = "END";
+    var stopped = writer(std.testing.allocator, false, stops);
+    defer stopped.deinit();
+    for ([_][]const u8{ "ab", "cEND", "AFTER", "MORE" }) |piece| stopped.push(piece);
+    try std.testing.expect(stopped.hit_stop);
+    try std.testing.expectEqual(@as(usize, 0), stopped.pending.items.len);
+    const out = takeSent();
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"text\":\"abc\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "END") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "AFTER") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "MORE") == null);
+
+    var broken = writer(std.testing.allocator, true, .{});
+    defer broken.deinit();
+    broken.fd = -1;
+    broken.push("first");
+    try std.testing.expect(broken.hit_stop);
+    broken.fd = 0;
+    broken.push("second");
+    try std.testing.expectEqual(@as(usize, 0), sent.items.len);
+
+    var held_fail = writer(std.testing.allocator, false, stops);
+    defer held_fail.deinit();
+    held_fail.fd = -1;
+    held_fail.push("abcdef");
+    try std.testing.expect(held_fail.hit_stop);
+    try std.testing.expectEqual(@as(usize, 0), held_fail.pending.items.len);
+    held_fail.fd = 0;
+    held_fail.push("ghij");
+    try std.testing.expectEqual(@as(usize, 0), sent.items.len);
+}
+
+test "sse writer: zero max_len stop matcher and null emit context do not panic" {
+    defer sent.clearAndFree(std.testing.allocator);
+    const FakeTok = struct {
+        pub fn decodeToken(_: *@This(), _: u32) []const u8 {
+            return "tok";
+        }
+    };
+    const EmitSse = @import("server_sse.zig").SseCtx(FakeTok, sink);
+    EmitSse.emit(null, 0);
+    var stops: StopMatcher = .{ .count = 1, .max_len = 0 };
+    stops.stops[0] = "END";
+    var s = writer(std.testing.allocator, false, stops);
+    defer s.deinit();
+    s.push("hello");
+    try std.testing.expect(!s.hit_stop);
+    try std.testing.expectEqual(@as(usize, 0), s.pending.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, takeSent(), "\"text\":\"hello\"") != null);
+}

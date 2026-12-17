@@ -19,6 +19,38 @@ from . import living
 CHUNK = 8 * 1024 * 1024
 
 
+_MAX_JSON_DEPTH = 128
+
+
+def _saved_document(raw: object) -> dict | None:
+    try:
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode(json.detect_encoding(raw), "surrogatepass")
+        if not isinstance(raw, str):
+            return None
+        depth, quoted, escaped = 0, False, False
+        for char in raw:
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "[{":
+                depth += 1
+                if depth > _MAX_JSON_DEPTH:
+                    return None
+            elif char in "]}":
+                depth -= 1
+        doc = json.loads(raw)
+        return doc if isinstance(doc, dict) else None
+    except (ValueError, RecursionError):
+        return None
+
+
 def _dir(name: str) -> Path:
     return living.meta_dir(name) / "versions"
 
@@ -106,15 +138,12 @@ def save(name: str, label: str) -> dict:
         raise KeyError(name)
     base = _base_dir(name)
     base_hashes = _base_hashes(name, base)
-    previous = (manifests(name) or [None])[-1]
-    seen = (previous or {}).get("stat", {})
     blobs = _dir(name) / "blobs"
     blobs.mkdir(parents=True, exist_ok=True)
     files, stat, new_bytes, to_store = {}, {}, 0, []
     for rel, p in _files(folder).items():
         st = p.stat()
-        known = seen.get(rel)
-        sha = known[2] if known and known[0] == st.st_size and known[1] == st.st_mtime_ns else _sha(p)
+        sha = _sha(p)
         stat[rel] = [st.st_size, st.st_mtime_ns, sha]
         if base_hashes.get(rel) == sha:
             files[rel] = "base"
@@ -324,16 +353,17 @@ def current(name: str) -> dict:
         raise KeyError(name)
     cache_path = _dir(name) / "current.json"
     try:
-        seen = json.loads(cache_path.read_text()) if cache_path.is_file() else {}
-        if not isinstance(seen, dict):
-            seen = {}
-    except (ValueError, OSError):
+        seen = _saved_document(cache_path.read_text()) or {}
+    except (OSError, UnicodeError):
         seen = {}
     files = {}
     for rel, p in _files(folder).items():
         st = p.stat()
         k = seen.get(rel)
-        sha = k[2] if k and k[0] == st.st_size and k[1] == st.st_mtime_ns else _sha(p)
+        valid = (isinstance(k, list) and len(k) == 3 and type(k[0]) is int and type(k[1]) is int
+                 and k[:2] == [st.st_size, st.st_mtime_ns] and isinstance(k[2], str)
+                 and re.fullmatch(r"[0-9a-f]{64}", k[2]) is not None)
+        sha = k[2] if valid else _sha(p)
         seen[rel] = [st.st_size, st.st_mtime_ns, sha]
         files[rel] = {"sha": sha, "size": st.st_size}
     _private(cache_path, json.dumps({k: v for k, v in seen.items() if k in files}))

@@ -36,13 +36,41 @@ const deinit = owner_mod.Drafter.deinit;
 const max_ctx_batch = owner_mod.Drafter.max_ctx_batch;
 const sums_stride = owner_mod.Drafter.sums_stride;
 
+// A checkpoint tensor the fixed DFlash2 geometry reads by raw pointer: bf16 with exactly rows x cols elements.
+pub fn checkBf16(t: st.Tensor, rows: usize, cols: usize) error{InvalidDFlashTensor}![]align(1) const u16 {
+    const n = t.checkedElemCount() catch return error.InvalidDFlashTensor;
+    if (t.dtype != .bf16 or n != rows * cols or t.bytes.len != n * 2) return error.InvalidDFlashTensor;
+    if (rows > 1 and (t.rank != 2 or t.shape[0] != rows or t.shape[1] != cols)) return error.InvalidDFlashTensor;
+    return t.asSlice(u16);
+}
+
+// edgeScore reads a selector_rank row for every target token, so a codebook needs one row per head row.
+pub fn checkCodebook(t: st.Tensor, head_rows: usize) error{InvalidDFlashTensor}![]align(1) const u16 {
+    const n = t.checkedElemCount() catch return error.InvalidDFlashTensor;
+    if (n % selector_rank != 0 or n / selector_rank < head_rows) return error.InvalidDFlashTensor;
+    return checkBf16(t, 1, n);
+}
+
+fn copyLayerBf16(buf: mtl.Buffer, off: *usize, ckpt: *const st.Checkpoint, nb: *[128]u8, li: usize, suffix: []const u8, elems: usize) !owner_mod.BufferRef {
+    const src = try checkBf16(try getL(ckpt, nb, li, suffix), 1, elems);
+    return copyBytes(buf, off, std.mem.sliceAsBytes(src));
+}
+
+/// The drafter taps a `hidden`-wide target and copies its packed qk4 head rows up to `span1_end` by raw pointer.
+pub fn checkTargetGeometry(hidden_size: usize, head_n: usize, head_k: usize) error{UnsupportedDFlashTarget}!void {
+    if (hidden_size != hidden or head_k != hidden or head_n < span1_end) return error.UnsupportedDFlashTarget;
+}
+
 pub const Methods = struct {
     pub fn init(a: std.mem.Allocator, ctx: *mtl.Context, target: *Model, drafter_dir: []const u8) !Drafter {
+        if (target.w.lm_head != .qk4) return error.UnsupportedDFlashLmHead;
+        try checkTargetGeometry(target.c.hidden_size, target.w.lm_head.qk4.n, target.w.lm_head.qk4.k);
         var ckpt = try st.Checkpoint.openDir(a, drafter_dir);
         defer ckpt.close();
 
         const lib = try ctx.compileSource(shaders.dflash, .fast);
-        errdefer lib.deinit();
+        var lib_owned_by_d = false;
+        errdefer if (!lib_owned_by_d) lib.deinit();
 
         var d = Drafter{
             .a = a,
@@ -63,8 +91,8 @@ pub const Methods = struct {
             .head_trimmed = undefined,
             .sel_hidden_proj = undefined,
             .layers = undefined,
-            .pred_codebook = undefined,
-            .succ_codebook = undefined,
+            .pred_codebook = &.{},
+            .succ_codebook = &.{},
             .ring_buf = undefined,
             .tokens_buf = undefined,
             .h_buf = undefined,
@@ -88,14 +116,16 @@ pub const Methods = struct {
             .topk_partials_buf = undefined,
             .topk_out_buf = undefined,
         };
+        lib_owned_by_d = true;
         errdefer d.deinit();
 
         // 1. Copy selector codebooks to host RAM (fast CPU tree search)
         const pred_t = try ckpt.get("candidate_selector.predecessor_codebook");
         const succ_t = try ckpt.get("candidate_selector.successor_codebook");
-        d.pred_codebook = try a.alloc(u16, pred_t.elemCount());
+        const head_rows = target.w.lm_head.qk4.n;
+        d.pred_codebook = try a.alloc(u16, (try checkCodebook(pred_t, head_rows)).len);
         @memcpy(std.mem.sliceAsBytes(d.pred_codebook), pred_t.bytes);
-        d.succ_codebook = try a.alloc(u16, succ_t.elemCount());
+        d.succ_codebook = try a.alloc(u16, (try checkCodebook(succ_t, head_rows)).len);
         @memcpy(std.mem.sliceAsBytes(d.succ_codebook), succ_t.bytes);
 
         // 2. Small weights buffer (norms, base_kernels, selector hidden_projection)
@@ -103,6 +133,9 @@ pub const Methods = struct {
             const hn = try ckpt.get("hidden_norm.weight");
             const fn_w = try ckpt.get("norm.weight");
             const hp = try ckpt.get("candidate_selector.hidden_projection.weight");
+            _ = try checkBf16(hn, 1, hidden);
+            _ = try checkBf16(fn_w, 1, hidden);
+            _ = try checkBf16(hp, selector_rank, hidden);
             var small_len: usize = align64(hn.bytes.len) + align64(fn_w.bytes.len) + align64(hp.bytes.len);
             small_len += num_layers * (2 * align64(hidden * 2) + 2 * align64(head_dim * 2) + 2 * align64(4 * hidden * 2));
             const sbuf = try d.allocBuf(small_len);
@@ -113,12 +146,12 @@ pub const Methods = struct {
 
             var nb: [128]u8 = undefined;
             for (0..num_layers) |li| {
-                d.layers[li].input_norm = copyBytes(sbuf, &off, (try getL(&ckpt, &nb, li, "input_layernorm.weight")).bytes);
-                d.layers[li].post_norm = copyBytes(sbuf, &off, (try getL(&ckpt, &nb, li, "post_attention_layernorm.weight")).bytes);
-                d.layers[li].q_norm = copyBytes(sbuf, &off, (try getL(&ckpt, &nb, li, "self_attn.q_norm.weight")).bytes);
-                d.layers[li].k_norm = copyBytes(sbuf, &off, (try getL(&ckpt, &nb, li, "self_attn.k_norm.weight")).bytes);
-                d.layers[li].attn_conv_base = copyBytes(sbuf, &off, (try getL(&ckpt, &nb, li, "attention_conv.base_kernel")).bytes);
-                d.layers[li].mlp_conv_base = copyBytes(sbuf, &off, (try getL(&ckpt, &nb, li, "mlp_conv.base_kernel")).bytes);
+                d.layers[li].input_norm = try copyLayerBf16(sbuf, &off, &ckpt, &nb, li, "input_layernorm.weight", hidden);
+                d.layers[li].post_norm = try copyLayerBf16(sbuf, &off, &ckpt, &nb, li, "post_attention_layernorm.weight", hidden);
+                d.layers[li].q_norm = try copyLayerBf16(sbuf, &off, &ckpt, &nb, li, "self_attn.q_norm.weight", head_dim);
+                d.layers[li].k_norm = try copyLayerBf16(sbuf, &off, &ckpt, &nb, li, "self_attn.k_norm.weight", head_dim);
+                d.layers[li].attn_conv_base = try copyLayerBf16(sbuf, &off, &ckpt, &nb, li, "attention_conv.base_kernel", 4 * hidden);
+                d.layers[li].mlp_conv_base = try copyLayerBf16(sbuf, &off, &ckpt, &nb, li, "mlp_conv.base_kernel", 4 * hidden);
             }
         }
 
@@ -127,7 +160,7 @@ pub const Methods = struct {
             const fc_t = try ckpt.get("fc.weight");
             const fc_bytes = QkMatrix.byteSize(hidden, tap_width);
             const fc_buf = try d.allocBuf(fc_bytes);
-            packBf16ConcatToQk(fc_buf.ptr, &.{.{ .src = fc_t.asSlice(u16), .n = hidden }}, hidden, tap_width);
+            packBf16ConcatToQk(fc_buf.ptr, &.{.{ .src = try checkBf16(fc_t, hidden, tap_width), .n = hidden }}, hidden, tap_width);
             d.fc = .{ .ref = fc_buf.view(0), .n = hidden, .k = tap_width };
         }
 
@@ -144,36 +177,36 @@ pub const Methods = struct {
             var off: usize = 0;
 
             const ac_t = try getL(&ckpt, &nb, li, "attention_conv.kernel_projection.weight");
-            d.layers[li].attn_conv_proj = packBf16Into(lbuf, &off, &.{.{ .src = ac_t.asSlice(u16), .n = dyn_width }}, dyn_width, hidden);
+            d.layers[li].attn_conv_proj = packBf16Into(lbuf, &off, &.{.{ .src = try checkBf16(ac_t, dyn_width, hidden), .n = dyn_width }}, dyn_width, hidden);
 
             const mc_t = try getL(&ckpt, &nb, li, "mlp_conv.kernel_projection.weight");
-            d.layers[li].mlp_conv_proj = packBf16Into(lbuf, &off, &.{.{ .src = mc_t.asSlice(u16), .n = dyn_width }}, dyn_width, hidden);
+            d.layers[li].mlp_conv_proj = packBf16Into(lbuf, &off, &.{.{ .src = try checkBf16(mc_t, dyn_width, hidden), .n = dyn_width }}, dyn_width, hidden);
 
             const q_t = try getL(&ckpt, &nb, li, "self_attn.q_proj.weight");
             const k_t = try getL(&ckpt, &nb, li, "self_attn.k_proj.weight");
             const v_t = try getL(&ckpt, &nb, li, "self_attn.v_proj.weight");
             const qkv_start = off;
             d.layers[li].qkv_proj = packBf16Into(lbuf, &off, &.{
-                .{ .src = q_t.asSlice(u16), .n = q_width },
-                .{ .src = k_t.asSlice(u16), .n = kv_width },
-                .{ .src = v_t.asSlice(u16), .n = kv_width },
+                .{ .src = try checkBf16(q_t, q_width, hidden), .n = q_width },
+                .{ .src = try checkBf16(k_t, kv_width, hidden), .n = kv_width },
+                .{ .src = try checkBf16(v_t, kv_width, hidden), .n = kv_width },
             }, q_width + 2 * kv_width, hidden);
             // kv_proj sits right after Q's tiles inside qkv_proj! Zero duplicate memory!
             const q_tile_bytes = (q_width / w_mod.qk_nt) * (hidden / w_mod.qk_gs) * w_mod.qk_block_bytes;
             d.layers[li].kv_proj = .{ .ref = lbuf.view(qkv_start + q_tile_bytes), .n = 2 * kv_width, .k = hidden };
 
             const o_t = try getL(&ckpt, &nb, li, "self_attn.o_proj.weight");
-            d.layers[li].o_proj = packBf16Into(lbuf, &off, &.{.{ .src = o_t.asSlice(u16), .n = hidden }}, hidden, q_width);
+            d.layers[li].o_proj = packBf16Into(lbuf, &off, &.{.{ .src = try checkBf16(o_t, hidden, q_width), .n = hidden }}, hidden, q_width);
 
             const g_t = try getL(&ckpt, &nb, li, "mlp.gate_proj.weight");
             const u_t = try getL(&ckpt, &nb, li, "mlp.up_proj.weight");
             d.layers[li].gate_up = packBf16Into(lbuf, &off, &.{
-                .{ .src = g_t.asSlice(u16), .n = intermediate },
-                .{ .src = u_t.asSlice(u16), .n = intermediate },
+                .{ .src = try checkBf16(g_t, intermediate, hidden), .n = intermediate },
+                .{ .src = try checkBf16(u_t, intermediate, hidden), .n = intermediate },
             }, 2 * intermediate, hidden);
 
             const dn_t = try getL(&ckpt, &nb, li, "mlp.down_proj.weight");
-            d.layers[li].down_proj = packBf16Into(lbuf, &off, &.{.{ .src = dn_t.asSlice(u16), .n = hidden }}, hidden, intermediate);
+            d.layers[li].down_proj = packBf16Into(lbuf, &off, &.{.{ .src = try checkBf16(dn_t, hidden, intermediate), .n = hidden }}, hidden, intermediate);
 
             // Sliding-window KV caches [2048, 8, 128] bf16 (~4 MiB each)
             d.layers[li].k_ctx = try d.allocBuf(@as(usize, window_size) * kv_width * 2);
@@ -188,7 +221,6 @@ pub const Methods = struct {
             const t1_count = (span1_end - span1_start) / w_mod.qk_nt;
             const t1_src_tile = span1_start / w_mod.qk_nt;
             const hbuf = try d.allocBuf(QkMatrix.byteSize(head_width, hidden));
-            if (target.w.lm_head != .qk4) return error.UnsupportedDFlashLmHead;
             const src_ptr = target.w.lm_head.qk4.ref.ptr;
             @memcpy(hbuf.ptr[0 .. t0_count * tile_bytes], src_ptr[0 .. t0_count * tile_bytes]);
             @memcpy(hbuf.ptr[t0_count * tile_bytes ..][0 .. t1_count * tile_bytes], src_ptr[t1_src_tile * tile_bytes ..][0 .. t1_count * tile_bytes]);
@@ -230,3 +262,41 @@ pub const Methods = struct {
         return d;
     }
 };
+
+test "DFlash drafter refuses a target whose width or packed head the trimmed head copy would overrun" {
+    try checkTargetGeometry(5120, 248320, 5120);
+    try checkTargetGeometry(5120, span1_end, 5120);
+    const bad = [_][3]usize{
+        .{ 4096, 248320, 4096 },         .{ 4096, 248320, 5120 }, .{ 5120, 248320, 4096 },
+        .{ 5120, span1_end - 32, 5120 }, .{ 5120, 151936, 5120 }, .{ 0, 0, 0 },
+    };
+    for (bad) |g| try std.testing.expectError(error.UnsupportedDFlashTarget, checkTargetGeometry(g[0], g[1], g[2]));
+}
+
+test "DFlash drafter refuses checkpoint tensors whose dtype, shape or size the fixed geometry would overrun" {
+    const T = st.Tensor;
+    var bytes: [64]u8 = @splat(0);
+    const vec: T = .{ .bytes = bytes[0..16], .dtype = .bf16, .shape = .{ 8, 0, 0, 0, 0, 0 }, .rank = 1 };
+    try std.testing.expectEqual(@as(usize, 8), (try checkBf16(vec, 1, 8)).len);
+    const mat: T = .{ .bytes = bytes[0..24], .dtype = .bf16, .shape = .{ 3, 4, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectEqual(@as(usize, 12), (try checkBf16(mat, 3, 4)).len);
+    const bad = [_]T{
+        .{ .bytes = bytes[0..32], .dtype = .bf16, .shape = .{ 16, 0, 0, 0, 0, 0 }, .rank = 1 },
+        .{ .bytes = bytes[0..8], .dtype = .bf16, .shape = .{ 4, 0, 0, 0, 0, 0 }, .rank = 1 },
+        .{ .bytes = bytes[0..16], .dtype = .f16, .shape = .{ 8, 0, 0, 0, 0, 0 }, .rank = 1 },
+        .{ .bytes = bytes[0..8], .dtype = .bf16, .shape = .{ 8, 0, 0, 0, 0, 0 }, .rank = 1 },
+    };
+    for (bad) |t| try std.testing.expectError(error.InvalidDFlashTensor, checkBf16(t, 1, 8));
+    const flipped: T = .{ .bytes = bytes[0..24], .dtype = .bf16, .shape = .{ 4, 3, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.InvalidDFlashTensor, checkBf16(flipped, 3, 4));
+    try std.testing.expectError(error.InvalidDFlashTensor, checkBf16(mat, 2, 4));
+    const book_bytes = try std.testing.allocator.alloc(u8, 4 * selector_rank * 2);
+    defer std.testing.allocator.free(book_bytes);
+    const book: T = .{ .bytes = book_bytes, .dtype = .bf16, .shape = .{ 4, selector_rank, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectEqual(@as(usize, 4 * selector_rank), (try checkCodebook(book, 4)).len);
+    try std.testing.expectError(error.InvalidDFlashTensor, checkCodebook(book, 5));
+    const ragged: T = .{ .bytes = book_bytes[0 .. book_bytes.len - 2], .dtype = .bf16, .shape = .{ 4 * selector_rank - 1, 0, 0, 0, 0, 0 }, .rank = 1 };
+    try std.testing.expectError(error.InvalidDFlashTensor, checkCodebook(ragged, 3));
+    const short: T = .{ .bytes = book_bytes[0..8], .dtype = .bf16, .shape = .{ 4, selector_rank, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.InvalidDFlashTensor, checkCodebook(short, 4));
+}

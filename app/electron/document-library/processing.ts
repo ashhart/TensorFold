@@ -102,7 +102,12 @@ export class DocumentProcessingQueue {
     for (const source of sources) if (!this.options.getSettings().sources.some(current => matches(current, source))) throw new Error('A document collection changed while its inventory was being prepared.')
     data.jobs = jobs; data.paused = false; data.updatedAt = now; data.truncated = truncated
     await this.save()
-    for (const job of jobs.filter(job => terminal.has(job.state))) await this.commit(job)
+    let refused = false
+    for (const job of jobs.filter(job => terminal.has(job.state))) {
+      // A refused commit fails only its own job, as at a file checkpoint, so the saved scan still runs.
+      try { await this.commit(job) } catch (failure) { job.state = 'failed'; job.error = errorMessage(failure); job.updatedAt = Date.now(); refused = true }
+    }
+    if (refused) await this.save()
   }
   private pump(): void {
     if (this.work || !this.accepting || !this.data || this.data.paused || !this.data.jobs.some(job => job.state === 'queued')) return

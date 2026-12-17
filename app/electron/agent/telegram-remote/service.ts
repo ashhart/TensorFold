@@ -14,6 +14,9 @@ export interface TelegramRemoteServiceDeps {
   timeoutMs?: number
 }
 
+// First 3,800 UTF-16 units of a long reply, one fewer when the cut would split a surrogate pair.
+const replyHead = (text: string) => text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(3799)) ? 3799 : 3800)
+
 export function createTelegramRemoteService(deps: TelegramRemoteServiceDeps) {
   const pending = new Map<string, AbortController>()
   const ingressOwners = new Set<string>()
@@ -111,7 +114,7 @@ export function createTelegramRemoteService(deps: TelegramRemoteServiceDeps) {
         && currentSession?.authorizationRevision === revision && JSON.stringify(currentSession.target) === targetKey
         && telegramScopeRevision(currentScope) === scopeRevision && (!requireTarget || targetInTelegramScope(target, currentScope))
     }
-    const result = (text: string): TelegramRemoteIngestResult => ({ consumed: true, reply: text.length > 3900 ? `${text.slice(0, 3800)}\n\nReply shortened. Open TensorFold for the full result.` : text, chatId: owner.chatId, authorizationRevision: revision, scopeRevision, target })
+    const result = (text: string): TelegramRemoteIngestResult => ({ consumed: true, reply: text.length > 3900 ? `${replyHead(text)}\n\nReply shortened. Open TensorFold for the full result.` : text, chatId: owner.chatId, authorizationRevision: revision, scopeRevision, target })
     const interrupted = (): TelegramRemoteIngestResult => {
       const current = deps.settings()
       const currentSession = remoteSettings(current).sessions.find((item) => item.ownerKey === owner.ownerKey)

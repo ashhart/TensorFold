@@ -8,6 +8,23 @@ const Reader = @import("reader.zig").Reader;
 const st = @import("core").safetensors;
 
 pub const tile: usize = 16;
+pub const prompt_tile: usize = 64;
+pub const fact_min_rows: usize = 128;
+
+/// Wide last-only NVFP4 prompt passes stage 64-pair FACT gate-up tiles (bit-exact to decode).
+pub fn useFactUp(is_nvfp4: bool, last_only: bool, rows: usize) bool {
+    return is_nvfp4 and last_only and rows >= fact_min_rows;
+}
+
+pub const prompt_rows: usize = 64;
+
+pub fn selectTile(rows: usize, format: anytype, prompt_kernel_tile: usize) usize {
+    // Only FP8 and BF16 prompt kernels preserve the decode accumulation and rounding sequence.
+    return switch (format) {
+        .fp8g, .bf16 => if (rows >= prompt_rows) prompt_kernel_tile else tile,
+        else => tile,
+    };
+}
 
 pub const PlanLayout = struct {
     members: usize,
@@ -536,13 +553,32 @@ pub fn Experts(comptime C: type) type {
             const out = try routing.bind(y, rows, width, .bf16);
             const stream = g.backend.stream;
             const view = self.layers[layer].view;
-            const items = C.grouped.maxItems(pairs, self.experts, tile);
+            const last_only = (@hasField(@TypeOf(g.*), "last_state_only")) and g.last_state_only;
+            const fact_up = (comptime @hasDecl(C.experts.Nvfp4Experts, "runFact")) and useFactUp(self.kernels == .nvfp4, last_only, rows);
+            const active_tile = selectTile(rows, view.format, C.experts.promptTile(view.format));
+            const use_prompt = active_tile != tile;
+            const route_tile: usize = if (fact_up) prompt_tile else active_tile;
+            const items = C.grouped.maxItems(pairs, self.experts, route_tile);
             const up_in: C.experts.Rows = .{ .x = in.addr, .stride = width, .slots = top };
             const dn_in: C.experts.Rows = .{ .x = scratch.addr, .stride = self.intermediate, .slots = 0 };
             try routing.dispatchRoute(C, self.route_fn, stream, scores, ids, w, rows);
-            try self.router.route(stream, ids.addr, pairs, self.experts, tile, self.plan);
-            try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, tile, -1);
-            try self.grouped().decode(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, tile, -1);
+            try self.router.route(stream, ids.addr, pairs, self.experts, route_tile, self.plan);
+            if (use_prompt) {
+                try self.grouped().prompt(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, route_tile, -1);
+            } else if (comptime @hasDecl(C.experts.Nvfp4Experts, "runFact")) {
+                if (fact_up) {
+                    try self.kernels.nvfp4.runFact(stream, .up, up_in, view, self.plan, scratch.addr, items, -1);
+                } else {
+                    try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, route_tile, -1);
+                }
+            } else {
+                try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, route_tile, -1);
+            }
+            if (use_prompt) {
+                try self.grouped().prompt(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, route_tile, -1);
+            } else {
+                try self.grouped().decode(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, route_tile, -1);
+            }
             try routing.dispatchMix(C, self.mix_fn, stream, out_experts, w, residual, gate, out, rows, width);
         }
     };

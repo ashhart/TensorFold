@@ -68,10 +68,12 @@ def main(argv=None):
             raise ValueError("concurrency must be 1..64; repair-tail requires resume")
         base = origin(args.base_url)
         plan = Plan(args.input, args.output.resolve().parent)
+        if plan.count and not args.resume:
+            client = Client(base, key, timeout=args.timeout, max_bytes=args.max_response_bytes)
         ledger = Ledger(args.output, plan, base, key, args.max_response_bytes, args.resume, args.repair_tail)
         resumed = ledger.count
         if resumed < plan.count:
-            client = Client(base, key, timeout=args.timeout, max_bytes=args.max_response_bytes)
+            client = client or Client(base, key, timeout=args.timeout, max_bytes=args.max_response_bytes)
             run(plan, ledger, client, args.concurrency)
         print(f"committed={ledger.count} resumed={resumed} failed={ledger.failed}")
         return int(ledger.failed > 0)

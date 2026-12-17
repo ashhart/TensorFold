@@ -167,6 +167,48 @@ class ExactRestartTests(unittest.TestCase):
         expected = "sha256:" + hashlib.sha256(FAILING_BINARY).hexdigest()
         self.assertEqual(report["builds"], {"reference": expected})
 
+    def test_compare_flags_missing_prompts_and_handles_empty_runs(self):
+        self.assertEqual(er.compare(["p"], {}), {"rows": [], "flips": 0, "total": 0})
+        missing_base = er.compare(["p"], {"a": {}, "b": {"p": BASE_IDS}})
+        self.assertEqual(missing_base["flips"], 1)
+        self.assertEqual(missing_base["rows"][0]["first_diff"], 0)
+        null_candidate = er.compare(["p"], {"a": {"p": BASE_IDS}, "b": {"p": None}})
+        self.assertEqual(null_candidate["flips"], 1)
+        self.assertEqual(null_candidate["rows"][0]["first_diff"], 0)
+
+    def test_request_ids_and_main_reject_null_nested_objects(self):
+        class NullTensorfoldStub(Stub):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"tensorfold": null}')
+
+        httpd = HTTPServer(("127.0.0.1", 0), NullTensorfoldStub)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "tensorfold.token_ids"):
+                er.request_ids(f"http://127.0.0.1:{httpd.server_port}", PROMPT, 4)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_prompt = dict(RECEIPT_PROMPT, near_tie=None)
+            prompts, output = Path(tmp) / "prompts.json", Path(tmp) / "report.json"
+            prompts.write_text(json.dumps([bad_prompt]))
+            argv = ["exact_restarts.py", "--base", "http://127.0.0.1:1", "--build-id", "b1",
+                    "--prompts", str(prompts), "--output", str(output),
+                    "--checkpoint-id", "c1", "--checkpoint-sha256", "b" * 64,
+                    "--family", "f1", "--quant", "q1"]
+            with patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    er.main()
+            self.assertEqual(raised.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

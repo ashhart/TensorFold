@@ -383,7 +383,7 @@ fn arith(c: *Ctx, op: ast.BinOp, l: Value, r: Value) Error!Value {
             .sub => std.math.sub(i64, a, b),
             .mul => std.math.mul(i64, a, b),
             .floordiv => if (a == std.math.minInt(i64) and b == -1) error.Overflow else @divFloor(a, b),
-            .mod => @mod(a, b),
+            .mod => if (b == -1) 0 else @mod(a, b),
             .pow => std.math.powi(i64, a, b),
             .div => unreachable,
         } catch return rt.fail("integer overflow", .{});

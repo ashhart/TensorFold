@@ -30,16 +30,20 @@ inline void tf_gate_fast_body(const device ushort* x, const device ushort* w, de
   for (uint r = 0u; r < R; ++r) xr[r] = x + ulong(row0 + min(r, nr - 1u)) * d.x_stride;
   float4 acc[R];
   for (uint r = 0u; r < R; ++r) acc[r] = float4(0.0f);
-  const uint k_vec_full = d.k & ~127u;
-  const uint k_vec = (TF_GATE_CTL == 1 && k_vec_full >= 128u) ? (k_vec_full - 128u) : k_vec_full;
+  const uint k_vec_full = d.k & ~255u;
+  const uint k_vec = (TF_GATE_CTL == 1 && k_vec_full >= 256u) ? (k_vec_full - 256u) : k_vec_full;
   const uint use_bf16 = TF_GATE_CTL == 3 ? (d.bf16_w ^ 1u) : d.bf16_w;
   if (use_bf16) {
-    for (uint k = lane * 4u; k < k_vec; k += 128u) {
-      const ushort4 wu = *(const device ushort4*)(wr + k);
-      const float4 wv = float4(tf_gf_bf(wu.x), tf_gf_bf(wu.y), tf_gf_bf(wu.z), tf_gf_bf(wu.w));
+    for (uint k = lane * 8u; k < k_vec; k += 256u) {
+      const uint4 wq = *(const device uint4*)(wr + k);
+      const float4 wv0 = float4(tf_gf_bf(wq.x & 0xFFFFu), tf_gf_bf(wq.x >> 16u), tf_gf_bf(wq.y & 0xFFFFu), tf_gf_bf(wq.y >> 16u));
+      const float4 wv1 = float4(tf_gf_bf(wq.z & 0xFFFFu), tf_gf_bf(wq.z >> 16u), tf_gf_bf(wq.w & 0xFFFFu), tf_gf_bf(wq.w >> 16u));
       for (uint r = 0u; r < R; ++r) {
-        const ushort4 xu = *(const device ushort4*)(xr[r] + k);
-        acc[r] = tf_gf_fma(float4(tf_gf_bf(xu.x), tf_gf_bf(xu.y), tf_gf_bf(xu.z), tf_gf_bf(xu.w)), wv, acc[r]);
+        const uint4 xq = *(const device uint4*)(xr[r] + k);
+        const float4 xv0 = float4(tf_gf_bf(xq.x & 0xFFFFu), tf_gf_bf(xq.x >> 16u), tf_gf_bf(xq.y & 0xFFFFu), tf_gf_bf(xq.y >> 16u));
+        const float4 xv1 = float4(tf_gf_bf(xq.z & 0xFFFFu), tf_gf_bf(xq.z >> 16u), tf_gf_bf(xq.w & 0xFFFFu), tf_gf_bf(xq.w >> 16u));
+        acc[r] = tf_gf_fma(xv0, wv0, acc[r]);
+        acc[r] = tf_gf_fma(xv1, wv1, acc[r]);
       }
     }
     if (TF_GATE_CTL != 1) {
@@ -49,11 +53,16 @@ inline void tf_gate_fast_body(const device ushort* x, const device ushort* w, de
       }
     }
   } else {
-    for (uint k = lane * 4u; k < k_vec; k += 128u) {
-      const float4 wv = float4(*(const device half4*)(wr + k));
+    for (uint k = lane * 8u; k < k_vec; k += 256u) {
+      const uint4 wq = *(const device uint4*)(wr + k);
+      const float4 wv0 = float4(as_type<half4>(wq.xy));
+      const float4 wv1 = float4(as_type<half4>(wq.zw));
       for (uint r = 0u; r < R; ++r) {
-        const ushort4 xu = *(const device ushort4*)(xr[r] + k);
-        acc[r] = tf_gf_fma(float4(tf_gf_bf(xu.x), tf_gf_bf(xu.y), tf_gf_bf(xu.z), tf_gf_bf(xu.w)), wv, acc[r]);
+        const uint4 xq = *(const device uint4*)(xr[r] + k);
+        const float4 xv0 = float4(tf_gf_bf(xq.x & 0xFFFFu), tf_gf_bf(xq.x >> 16u), tf_gf_bf(xq.y & 0xFFFFu), tf_gf_bf(xq.y >> 16u));
+        const float4 xv1 = float4(tf_gf_bf(xq.z & 0xFFFFu), tf_gf_bf(xq.z >> 16u), tf_gf_bf(xq.w & 0xFFFFu), tf_gf_bf(xq.w >> 16u));
+        acc[r] = tf_gf_fma(xv0, wv0, acc[r]);
+        acc[r] = tf_gf_fma(xv1, wv1, acc[r]);
       }
     }
     if (TF_GATE_CTL != 1) {

@@ -1,7 +1,7 @@
 import { currentUiLanguage, localDateText } from './preferences/current-locale'
 import { authoredText } from './preferences/language-packs'
 import { basename } from './format'
-import type { Job, Project, Thread } from './types'
+import type { Job, Project, Thread, TimelineItem } from './types'
 
 // Pure helpers for the sidebar thread rows: run state, diff stats, place label, day groups, age.
 
@@ -28,6 +28,32 @@ export function threadRowState({ thread, run, approvals = 0, jobs = [] }: Thread
 
 export interface DiffStats { files: number; additions: number; deletions: number }
 
+// A section title is a changed path, or `old -> new` for a move; either path may itself contain ` -> `.
+function sectionPath(title: string, changed: Set<string>): string | null {
+  let path: string | null = changed.has(title) ? title : null
+  for (let at = title.indexOf(' -> '); at >= 0; at = title.indexOf(' -> ', at + 1)) {
+    if (!changed.has(title.slice(0, at)) || !changed.has(title.slice(at + 4))) continue
+    if (path !== null) return null
+    path = title.slice(at + 4)
+  }
+  return path
+}
+
+// The final paths named by a combined patch diff's `*** title` hunks; none if a title is unresolved or repeated.
+function patchFiles(item: TimelineItem): string[] {
+  const changed = new Set(item.changedPaths ?? [])
+  const files: string[] = []
+  if (!changed.size) return files
+  for (const line of item.diff ?? []) {
+    const title = line.type === 'hunk' ? /^\*\*\* (.+)$/.exec(line.text)?.[1] : undefined
+    if (title === undefined) continue
+    const path = sectionPath(title, changed)
+    if (path === null || files.includes(path)) return []
+    files.push(path)
+  }
+  return files
+}
+
 // What this thread's own edits added and removed, from the diffs on its tool items.
 export function threadDiffStats(thread: Pick<Thread, 'timeline'>): DiffStats | null {
   const files = new Set<string>()
@@ -36,7 +62,9 @@ export function threadDiffStats(thread: Pick<Thread, 'timeline'>): DiffStats | n
   for (const item of thread.timeline) {
     if (item.kind !== 'tool' || !item.path || !item.diff?.length) continue
     if (item.state && item.state !== 'ok') continue
-    files.add(item.path)
+    // A multi-file patch has a label path (`workspace`); count each file its diff names instead.
+    const named = patchFiles(item)
+    for (const path of named.length ? named : [item.path]) files.add(path)
     for (const line of item.diff) {
       if (line.type === 'add') additions++
       else if (line.type === 'del') deletions++

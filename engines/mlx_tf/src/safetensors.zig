@@ -18,7 +18,8 @@ pub const Error = error{
     MissingTensor,
 };
 
-pub fn mapFile(a: std.mem.Allocator, path: []const u8) ![]const u8 {
+pub fn mapFile(a: std.mem.Allocator, path: []const u8) (Error || std.mem.Allocator.Error)![]const u8 {
+    if (comptime @import("builtin").os.tag == .windows) return error.MapFailed;
     const zpath = try a.dupeSentinel(u8, path, 0);
     defer a.free(zpath);
     const fd = open(zpath.ptr, 0);
@@ -32,7 +33,7 @@ pub fn mapFile(a: std.mem.Allocator, path: []const u8) ![]const u8 {
 }
 
 pub fn unmapFile(bytes: []const u8) void {
-    _ = munmap(@ptrCast(@constCast(bytes.ptr)), bytes.len);
+    if (comptime @import("builtin").os.tag != .windows) _ = munmap(@ptrCast(@constCast(bytes.ptr)), bytes.len);
 }
 
 pub const DType = enum {
@@ -587,6 +588,11 @@ test "safetensors: duplicate keys, OOM, bad index, and extra offsets refuse clea
     const pbad = try tmp.dir.realPathFileAlloc(io, "bad.safetensors", a);
     defer a.free(pbad);
     try std.testing.expectError(error.InvalidCheckpoint, Checkpoint.openFile(a, pbad));
+}
+
+test "mapFile refuses a missing path, and maps nothing on Windows" {
+    const want: anyerror = if (@import("builtin").os.tag == .windows) error.MapFailed else error.FileNotFound;
+    try std.testing.expectError(want, mapFile(std.testing.allocator, "tf-no-such-dir/model.safetensors"));
 }
 
 test {

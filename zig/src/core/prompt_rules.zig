@@ -21,6 +21,8 @@ pub const Rules = struct {
     warm: enum { off, on, waits } = .off,
     /// A warm pass keeps its end only where `usable` resumes it; its marks still keep (false: any end, as before).
     warm_usable: bool = false,
+    /// Planned stores may resume arbitrary kept endpoints only when device-qualified.
+    any_endpoint: bool = false,
     /// A paged store (prompt_radix.zig): the tokens a page holds, where its marks and resumes sit (0: not paged).
     page: u32 = 0,
     /// Keep the prompt's last page for a later turn whose history it did not name (unpaged: last chunk, none named).

@@ -147,10 +147,8 @@ test "plan: Compact-sized 24 GiB refusal names the largest fitting cache and con
     try t.expectEqualStrings("", try plan.hint(&buf, &c, impossible, refused, available));
 }
 
-test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 or non-EXL3" {
-    var p: cfg.Problem = .{};
-    var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
-    defer c.deinit();
+/// A Qwen4-35B-A3B-shaped config: 256 experts, top 8, the 27B-style linear and indexed layers.
+fn moeShape(c: *cfg.Config) void {
     c.context = 32768;
     c.layers = 40;
     c.hidden = 2048;
@@ -170,6 +168,13 @@ test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 o
     c.experts = 256;
     c.top_k = 8;
     for (0..c.layers) |layer| c.kinds[layer] = if (layer % 4 == 3) .indexed_attention else .linear_attention;
+}
+
+test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 or non-EXL3" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    moeShape(&c);
     const available: u64 = @as(u64, 128) << 30;
     const base: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 };
     var m4 = base;
@@ -186,4 +191,117 @@ test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 o
     // EXL3 with Metal 4 on selects wide prefill_window when memory permits.
     const exl3_m4_fit = try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, m4, available, &p);
     try t.expectEqual(@as(usize, 8192), exl3_m4_fit.plan.rows);
+}
+
+test {
+    _ = @import("tfp6_prefill_rows.zig");
+}
+
+test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes, on Metal 4 alone; 0 keeps 16 rows" {
+    const a = t.allocator;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    moeShape(&c);
+    const available: u64 = @as(u64, 128) << 30;
+    const tfp6: plan.Inventory = .{ .weights = 20 << 30, .tfp6 = true };
+    for ([_]bool{ false, true }) |metal4| {
+        var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .metal4 = metal4 };
+        try t.expectEqual(@as(usize, 16), (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
+        for ([_]usize{ 32, 64, 128, 256 }) |rows| {
+            o.tfp6_prefill_rows = rows;
+            try t.expectEqual(if (metal4) rows else 16, (try plan.fit(&c, tfp6, o, available, &p)).plan.rows); // 975-M1
+            // EXL3 and the other formats keep their own windows
+            try t.expectEqual(@as(usize, if (metal4) 8192 else 16), (try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, o, available, &p)).plan.rows);
+            try t.expectEqual(@as(usize, 16), (try plan.fit(&c, .{ .weights = 20 << 30 }, o, available, &p)).plan.rows);
+        }
+    }
+}
+
+test "plan: TFQ prefill rows: every accepted value is a pass Experts.load takes; 0 and past 256 are not" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    moeShape(&c);
+    const rows_env = @import("tfp6_prefill_rows.zig");
+    const tfp6 = @import("metal_tfq6.zig");
+    for ([_][]const u8{ "32", "64", "128", "256" }) |raw| try t.expect(tfp6.launchable(try rows_env.setting(raw), c.hidden, c.intermediate));
+    for ([_]usize{ 1, 16, 17, 255 }) |rows| try t.expect(tfp6.launchable(rows, c.hidden, c.intermediate));
+    try t.expect(!tfp6.launchable(0, c.hidden, c.intermediate));
+    try t.expect(!tfp6.launchable(tfp6.max_rows + 1, c.hidden, c.intermediate));
+    try t.expect(!tfp6.launchable(256, c.hidden + 64, c.intermediate));
+    // verify batches (16 rows a stream, capped at 128) stay inside the same limit at every --parallel
+    for ([_]usize{ 1, 8, 128 }, [_]usize{ 16, 128, 128 }) |streams, verify| {
+        try t.expectEqual(verify, try @import("native_admission.zig").verifyRows(.{ .capacity = 32768, .streams = streams, .budget = 0 }));
+        try t.expect(verify < tfp6.max_rows);
+    }
+}
+
+test "plan: a wider TFQ pass charges its scratch, and a budget short of 256 rows falls back to 16, never 128" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    moeShape(&c);
+    const tfp6: plan.Inventory = .{ .weights = 20 << 30, .tfp6 = true };
+    var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .metal4 = true };
+    var need: [5]u64 = undefined;
+    for ([_]usize{ 0, 32, 64, 128, 256 }, 0..) |rows, i| {
+        o.tfp6_prefill_rows = rows;
+        const f = try plan.fit(&c, tfp6, o, @as(u64, 128) << 30, &p);
+        try t.expectEqual(@max(rows, 16), f.plan.rows);
+        need[i] = f.plan.device + f.draw;
+        if (i > 0) try t.expect(need[i] > need[i - 1]);
+    }
+    o.tfp6_prefill_rows = 256;
+    try t.expectEqual(@as(usize, 256), (try plan.fit(&c, tfp6, o, need[4], &p)).plan.rows);
+    const short = try plan.fit(&c, tfp6, o, need[4] - 1, &p);
+    try t.expectEqual(@as(usize, 16), short.plan.rows);
+    try t.expectEqual(need[0], short.plan.device + short.draw);
+    try t.expectError(error.Qwen4PathDoesNotFit, plan.fit(&c, tfp6, o, need[0] - 1, &p));
+}
+
+fn RowsEngine(comptime backend: @import("native_admission.zig").Backend) type {
+    return struct {
+        const Gpu = struct {
+            pub const kind = backend;
+            last_only: bool,
+            pub fn supportsLastStateOnly(g: *const Gpu) bool {
+                return g.last_only;
+            }
+        };
+        o: @import("native_admission.zig").Options,
+        gpu: Gpu,
+        trace: ?u8 = null,
+        loop4hc: ?u8 = null,
+        hc_cascade: ?struct { phase_gated: bool } = null,
+    };
+}
+
+test "plan: prompt rows: only last-only Metal and CUDA passes take wide windows; every other pass keeps 16 rows" {
+    const rows = @import("prompt_rows.zig").rows;
+    for ([_]usize{ 0, 16, 32, 64, 128, 256 }) |pw| {
+        const wide = @max(pw, 16);
+        const o: @import("native_admission.zig").Options = .{ .capacity = 32768, .prefill_window = pw, .budget = 0 };
+        var e: RowsEngine(.metal) = .{ .o = o, .gpu = .{ .last_only = true } };
+        try t.expectEqual(wide, rows(e));
+        e.hc_cascade = .{ .phase_gated = true };
+        try t.expectEqual(wide, rows(e));
+        e.hc_cascade = .{ .phase_gated = false };
+        try t.expectEqual(@as(usize, 16), rows(e));
+        e.hc_cascade = null;
+        e.trace = 0;
+        try t.expectEqual(@as(usize, 16), rows(e));
+        e.trace = null;
+        e.loop4hc = 0;
+        try t.expectEqual(@as(usize, 16), rows(e));
+        e.loop4hc = null;
+        e.gpu.last_only = false;
+        try t.expectEqual(@as(usize, 16), rows(e));
+        try t.expectEqual(wide, rows(RowsEngine(.cuda){ .o = o, .gpu = .{ .last_only = true } }));
+        try t.expectEqual(@as(usize, 16), rows(RowsEngine(.cuda){ .o = o, .gpu = .{ .last_only = false } }));
+        try t.expectEqual(@as(usize, 16), rows(RowsEngine(.vulkan){ .o = o, .gpu = .{ .last_only = true } }));
+    }
+    // a short context caps the pass at the context, never past it
+    const short: RowsEngine(.metal) = .{ .o = .{ .capacity = 100, .prefill_window = 256, .budget = 0 }, .gpu = .{ .last_only = true } };
+    try t.expectEqual(@as(usize, 100), rows(short));
 }

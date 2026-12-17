@@ -360,7 +360,7 @@ pub fn Ops(comptime G: type) type {
             var col: usize = 0;
             for (matrices) |m| {
                 const y = try o.project(m, x);
-                for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
+                if (comptime @hasDecl(G, "copyCols")) try o.gpu.copyCols(out, col, y) else for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
                 col += y.width;
                 try o.scratch.rewind(mark);
             }
@@ -491,7 +491,7 @@ pub fn Ops(comptime G: type) type {
             const segment = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, c.ple_dim));
             defer o.host.free(segment);
             const sink: Staged = .{ .segment = segment, .dim = c.ple_dim, .width = width };
-            try @import("ple_rows.zig").stage(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, sink, if (ahead) .{} else null);
+            try @import("ple_bound.zig").stage(o.host, o.gpu, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, sink, if (ahead) .{} else null);
             try o.scratch.backend.write(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, std.mem.sliceAsBytes(segment));
         }
         const Staged = struct {

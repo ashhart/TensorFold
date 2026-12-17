@@ -133,6 +133,8 @@ export async function collectCandidates(source: DocumentSourceConfig, now: numbe
         if (EXCLUDED_FOLDERS.has(entry.name) || (entry.name.startsWith('.') && entry.name !== '.github')) { add(full, 'skipped', 'Private or generated folder excluded; subtree was not examined.'); continue }
         await walk(full, depth + 1)
       } else if (entry.isFile()) {
+        // assertDocumentPath refuses every dot-named part, so collecting one would only report it as a failed read
+        if (entry.name.startsWith('.')) { add(full, 'skipped', 'Private dot-files are excluded from document ingestion.'); continue }
         const real = await fs.realpath(full).catch(() => null)
         if (!real || !isInside(rootReal, real)) add(full, 'skipped', 'File is unavailable or outside its configured source.')
         else accept(full)

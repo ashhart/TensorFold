@@ -145,7 +145,8 @@ export function CommandPalette() {
   if (!open) return null
   const run = (c?: Cmd) => { if (!c) return; flushSync(() => setOpen(false)); c.run() }
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent?.isComposing || e.metaKey || e.ctrlKey || e.altKey) return
+    // WebKit can report an IME-settling Enter, arrow or Escape as keyCode 229 after isComposing clears.
+    if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return
     if (e.key === 'ArrowDown') { e.preventDefault(); setIdx((i) => (i + 1) % Math.max(1, results.length)) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setIdx((i) => (i - 1 + results.length) % Math.max(1, results.length)) }
     else if (e.key === 'Enter') { e.preventDefault(); run(results[idx]) }

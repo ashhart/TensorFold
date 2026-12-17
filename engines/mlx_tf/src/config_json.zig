@@ -134,6 +134,8 @@ pub const Methods = struct {
             if (tc.get("rope_theta")) |t| rope_theta = asF64(t);
             if (tc.get("partial_rotary_factor")) |p| partial_rotary = asF64(p);
         }
+        // past 0..1 falls back to full rotation, as rope_dims does; model_init casts gdim * this / 2 to a pair count
+        if (!(global_partial_rotary >= 0 and global_partial_rotary <= 1)) global_partial_rotary = 1.0;
         if (tc.get("rope_scaling")) |rs| {
             if (rs == .object) {
                 parseRopeScaling(rs.object, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
@@ -337,7 +339,7 @@ pub const Methods = struct {
             .rms_eps = rms_eps,
             .rope_dims = if (is_mla) qk_rope_head_dim else blk: {
                 const rd = @as(f64, @floatFromInt(head_dim)) * partial_rotary;
-                break :blk if (rd >= 0.0 and rd < 1.8446744073709552e19) @intFromFloat(@round(rd)) else head_dim;
+                break :blk if (rd >= 0.0 and rd <= @as(f64, @floatFromInt(head_dim))) @intFromFloat(@round(rd)) else head_dim;
             },
             .rope_theta = rope_theta,
             .use_rope = !is_nemotron,
@@ -412,6 +414,8 @@ pub const Methods = struct {
                 cfg.layer_is_sliding[li] = true;
             }
         }
+        // Attention narrows a sliding layer's window to u32 (model_layer_attn, model_ergo_forward): refuse wider.
+        if (sw_val > std.math.maxInt(u32) and std.mem.indexOfScalar(bool, cfg.layer_is_sliding[0..num_layers], true) != null) return error.InvalidConfig;
 
         if (moe_style == .swiglu_softmax) {
             const first_k_dense = getUsizeOr(tc, "first_k_dense_replace", getUsizeOr(tc, "num_dense_layers", 0));
@@ -562,7 +566,7 @@ pub const Methods = struct {
             if (cfg.eos_count == 0) addEos(&cfg, 2);
         } else if (is_gemma) {
             if (cfg.eos_count == 0) addEos(&cfg, 1);
-            if (cfg.vocab_size > 106) addEos(&cfg, 106); // Gemma <end_of_turn>
+            if (cfg.vocab_size > 107 or !is_gemma2 and cfg.vocab_size > 106) addEos(&cfg, if (is_gemma2) 107 else 106);
         } else if (is_deepseek_v2 or is_deepseek_v3) {
             if (cfg.eos_count == 0) addEos(&cfg, 1);
         } else if (is_glm) {
@@ -582,4 +586,15 @@ fn ergoCount(o: std.json.ObjectMap, comptime key: []const u8, fallback: ?usize) 
     if (v == .null) return fallback orelse fault;
     if (v != .integer or v.integer <= 0) return fault;
     return std.math.cast(usize, v.integer) orelse fault;
+}
+
+test "sliding windows past u32 refuse when a layer slides and load unchanged otherwise" {
+    const a = std.testing.allocator;
+    const head = "{\"num_hidden_layers\":4,\"hidden_size\":256,\"num_attention_heads\":2,\"vocab_size\":32,";
+    inline for (.{ "\"model_type\":\"mistral\",\"sliding_window\":", "\"model_type\":\"ergo\",\"local_attention_window\":" }) |kind| {
+        try std.testing.expectError(error.InvalidConfig, Methods.parseJson(a, head ++ kind ++ "4294967296}"));
+        try std.testing.expectEqual(4294967295, (try Methods.parseJson(a, head ++ kind ++ "4294967295}")).sliding_window);
+    }
+    const full = "\"model_type\":\"gemma3_text\",\"sliding_window\":4294967296,\"layer_types\":[\"full_attention\"]}";
+    try std.testing.expectEqual(4294967296, (try Methods.parseJson(a, head ++ full)).sliding_window);
 }

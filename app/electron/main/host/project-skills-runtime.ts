@@ -118,11 +118,10 @@ export function createProjectSkillsRuntime(deps: ProjectSkillsRuntimeDeps) {
       cache.delete(project.id)
       throw new Error('Repo-authored skills are unavailable for SSH projects until remote skill scanning is supported.')
     }
-    const reg = await trustRegistry()
     const prefix = `ps_${project.id}_`
     const bareId = skillId.startsWith(prefix) ? skillId.slice(prefix.length) : skillId
     if (!trusted) {
-      registry = revokeProjectSkillTrust(reg, project.id, bareId)
+      registry = revokeProjectSkillTrust(await trustRegistry(), project.id, bareId)
       persist()
       return scanProjectSkills(project)
     }
@@ -130,7 +129,8 @@ export function createProjectSkillsRuntime(deps: ProjectSkillsRuntimeDeps) {
     const views = await scanProjectSkills(project)
     const target = views.find((view) => view.skill.id === `${prefix}${bareId}`)
     if (!target) throw new Error('project skill not found')
-    registry = trustProjectSkill(reg, { projectId: project.id, skillId: bareId, contentHash: target.contentHash })
+    // Read the registry after the rescan: a trust change made meanwhile must not be overwritten by an older copy
+    registry = trustProjectSkill(await trustRegistry(), { projectId: project.id, skillId: bareId, contentHash: target.contentHash })
     persist()
     return scanProjectSkills(project)
   }

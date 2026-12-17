@@ -61,7 +61,7 @@ pub fn shared(e: *Engine, live: []*Stream, k: u32, comptime ask: anytype) !void 
     for (live) |s| if (!st.flying(s)) try idle.append(e.arena.allocator(), s);
     var left = idle.items.len;
     if (left > 0 and st.count < k) {
-        const chosen = try e.turns(idle.items, @min(e.cfg.batch_streams, (live.len + k - 1) / k));
+        const chosen = try e.turns(idle.items, @min(e.cfg.streamsAtOnce(e.admitted), (live.len + k - 1) / k));
         left -= chosen.len;
         try issue(e, chosen, ask);
     }

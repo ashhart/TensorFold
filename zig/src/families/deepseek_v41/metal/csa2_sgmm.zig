@@ -34,7 +34,7 @@ pub const NaxPipes = struct {
     part_segs: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !NaxPipes {
-        const lib = try mtl.Library.fromSource(device, sources.dsv41.csa2_nax, mtl.CompileOptions.mlx());
+        const lib = try mtl.Library.fromSource(device, sources.dsv41.csa2_sgmm_nax, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var n: NaxPipes = undefined;
         for (nax_single_names, 0..) |name, i| n.single[i] = try mtl.Pipeline.init(device, lib, name, false);

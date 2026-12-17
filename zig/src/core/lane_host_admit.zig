@@ -8,6 +8,7 @@ const prefix = @import("lane_host_prefix.zig");
 const fetch = @import("lane_host_fetch.zig");
 const pressure = @import("lane_host_pressure.zig");
 const ledger = @import("lane_host_ledger.zig");
+const warm = @import("lane_host_warm.zig");
 const Wait = @import("wait_reason.zig").Wait;
 
 /// Strict input limits cap waiting jobs before the queue's insertion allocation.
@@ -27,6 +28,7 @@ pub const Pick = union(enum) {
 
 /// The job to admit, the one that can never fit, or null to hold (each held stores why); the caller holds the lock.
 pub fn pick(h: *LaneHost) ?Pick {
+    h.core.admitted = h.info_.lanes; // a backend that names no shared-forward count shares among these (streamsAtOnce)
     if (pressure.holds(h)) return hold(h, .memory_pressure); // under memory pressure nothing starts or is read ahead
     if (h.disk.holding()) return null; // a flush waits for the requests in flight: nothing starts or is read ahead
     // a stale device takes no reply: `learn.refuse` ends the queued ones instead
@@ -84,6 +86,7 @@ fn passedFor(h: *LaneHost, job: *const Job) ?Wait {
     if (prefix.waiting(job)) return .prefix_cut;
     if (fetch.held(h, job)) return .state_read;
     if (@import("lane_remote.zig").held(job)) return .remote_fill;
+    if (warm.held(h, job)) return .engine_busy;
     return null;
 }
 
@@ -159,13 +162,14 @@ pub fn batches(h: *LaneHost) bool {
     return h.queued.items.len >= 2 and lanes_now -| h.admitted.items.len >= 2;
 }
 
-/// Every queued request a lane is free for, prompts in one pass (lone and warm ones as before); false: none taken.
+/// Every queued request a lane is free for, prompts in passes the engine sizes (lone and warm ones as before).
 pub fn many(h: *LaneHost) bool {
-    var jobs: [lanes.Engine.max_together]*Job = undefined;
-    var began: [lanes.Engine.max_together]i96 = undefined;
-    var n: usize = 0;
+    var jobs: std.ArrayList(*Job) = .empty;
+    defer jobs.deinit(h.gpa);
+    var began: std.ArrayList(i96) = .empty;
+    defer began.deinit(h.gpa);
     var took = false;
-    while (n < jobs.len) {
+    while (true) {
         const job = switch (h.takeJob()) {
             .none => break,
             .failed => {
@@ -181,20 +185,40 @@ pub fn many(h: *LaneHost) bool {
             _ = h.launch(job, at);
             continue;
         }
-        jobs[n] = job;
-        began[n] = at;
-        n += 1;
+        batched(h, &jobs, &began, job, at) catch {
+            _ = h.launch(job, at); // no room to batch it: it starts alone, as a long prompt does
+        };
     }
-    if (n == 1) return h.launch(jobs[0], began[0]);
-    var streams: [lanes.Engine.max_together]*lanes.Stream = undefined;
-    for (jobs[0..n], 0..) |job, i| streams[i] = &job.stream;
-    var errs: [lanes.Engine.max_together]?anyerror = undefined;
-    var done: [lanes.Engine.max_together]bool = undefined;
+    const n = jobs.items.len;
+    if (n == 1) return h.launch(jobs.items[0], began.items[0]);
+    if (n == 0) return took;
+    passes(h, jobs.items, began.items) catch for (jobs.items, began.items) |job, at| {
+        _ = h.launch(job, at);
+    };
+    return took;
+}
+
+fn batched(h: *LaneHost, jobs: *std.ArrayList(*Job), began: *std.ArrayList(i96), job: *Job, at: i96) error{OutOfMemory}!void {
+    try jobs.ensureUnusedCapacity(h.gpa, 1);
+    try began.ensureUnusedCapacity(h.gpa, 1);
+    jobs.appendAssumeCapacity(job);
+    began.appendAssumeCapacity(at);
+}
+
+/// The jobs' prompts through `addStreams`; an allocation failure returns before any prompt runs.
+fn passes(h: *LaneHost, jobs: []const *Job, began: []const i96) error{OutOfMemory}!void {
+    const streams = try h.gpa.alloc(*lanes.Stream, jobs.len);
+    defer h.gpa.free(streams);
+    const errs = try h.gpa.alloc(?anyerror, jobs.len);
+    defer h.gpa.free(errs);
+    const done = try h.gpa.alloc(bool, jobs.len);
+    defer h.gpa.free(done);
+    for (jobs, streams) |job, *s| s.* = &job.stream;
     const load = @import("lane_host_load.zig");
     const t0 = load.clock(h);
-    h.core.addStreams(streams[0..n], errs[0..n], done[0..n]);
-    load.creditBatch(h, jobs[0..n], done[0..n], t0); // one return, one credit: before any job reports alone
-    for (jobs[0..n], began[0..n], errs[0..n]) |job, at, err| {
+    h.core.addStreams(streams, errs, done);
+    load.creditBatch(h, jobs, done, t0); // one return, one credit: before any job reports alone
+    for (jobs, began, errs) |job, at, err| {
         if (err) |e| {
             _ = h.failedPass(job, e);
             continue;
@@ -202,7 +226,6 @@ pub fn many(h: *LaneHost) bool {
         h.prefilled(job, at);
         _ = h.deliver(job);
     }
-    return took;
 }
 
 fn testEvent(_: *anyopaque, _: @import("engine_api.zig").Id, _: *const @import("engine_api.zig").Event) void {}

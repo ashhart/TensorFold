@@ -38,11 +38,12 @@ pub const SpecStats = struct {
     }
 
     pub fn recordRound(self: *SpecStats, proposed: usize, accepted: usize, emitted: usize, is_spec: bool) void {
+        const clamped = @min(accepted, proposed);
         self.rounds += 1;
         if (is_spec) self.spec_rounds += 1;
         self.drafts_proposed += proposed;
-        self.drafts_accepted += accepted;
-        if (emitted > accepted) self.bonus_tokens += 1;
+        self.drafts_accepted += clamped;
+        if (emitted > clamped) self.bonus_tokens += 1;
         self.tokens_generated += emitted;
     }
 };
@@ -107,13 +108,14 @@ pub const SpecVerifier = struct {
 
     pub fn updateLookahead(self: *SpecVerifier, proposed: usize, accepted: usize) void {
         if (proposed == 0) return;
-        const rate = @as(f64, @floatFromInt(accepted)) / @as(f64, @floatFromInt(proposed));
+        const clamped = @min(accepted, proposed);
+        const rate = @as(f64, @floatFromInt(clamped)) / @as(f64, @floatFromInt(proposed));
         self.ema_accept_rate = 0.75 * self.ema_accept_rate + 0.25 * rate;
 
-        if (accepted == proposed or rate >= 0.75) {
+        if (clamped == proposed or rate >= 0.75) {
             self.consecutive_high += 1;
             self.consecutive_low = 0;
-            if (accepted == proposed or self.consecutive_high >= 2) {
+            if (clamped == proposed or self.consecutive_high >= 2) {
                 const next_k = @min(self.max_lookahead, self.lookahead + @max(@as(usize, 1), self.lookahead / 2));
                 self.lookahead = next_k;
                 self.consecutive_high = 0;
@@ -121,7 +123,7 @@ pub const SpecVerifier = struct {
         } else if (rate < 0.35) {
             self.consecutive_low += 1;
             self.consecutive_high = 0;
-            if (self.consecutive_low >= 2 or accepted == 0) {
+            if (self.consecutive_low >= 2 or clamped == 0) {
                 const step = @max(@as(usize, 1), self.lookahead / 3);
                 self.lookahead = if (self.lookahead > self.min_lookahead + step) self.lookahead - step else self.min_lookahead;
                 self.consecutive_low = 0;
@@ -134,8 +136,8 @@ pub const SpecVerifier = struct {
 
     // Verify K drafted tokens against target_argmax[0..K+1] with 100% bit-exact greedy parity.
     pub fn verifyGreedyChain(self: *SpecVerifier, draft_tokens: []const u32, target_argmax: []const u32) VerifyResult {
-        const k = @min(draft_tokens.len, max_draft_len);
-        std.debug.assert(target_argmax.len >= k + 1);
+        if (target_argmax.len == 0) return .{};
+        const k = @min(@min(draft_tokens.len, max_draft_len), target_argmax.len - 1);
 
         var res = VerifyResult{};
         res.kept_rows[0] = 0;
@@ -179,13 +181,15 @@ pub const SpecVerifier = struct {
         row_parents: []const i32,
         target_argmax: []const u32,
     ) VerifyResult {
-        const n_rows = @min(row_tokens.len, max_draft_len + 1);
-        std.debug.assert(n_rows >= 1 and row_parents.len >= n_rows and target_argmax.len >= n_rows);
+        const n_rows = @min(@min(row_tokens.len, row_parents.len), @min(target_argmax.len, max_draft_len + 1));
+        if (n_rows == 0) return .{};
 
         var res = VerifyResult{};
         res.kept_rows[0] = 0;
         res.kept_count = 1;
 
+        var visited: [max_draft_len + 1]bool = @splat(false);
+        visited[0] = true;
         var cur_row: usize = 0;
         var accepted: usize = 0;
         while (res.emitted_count < max_draft_len + 1) {
@@ -196,12 +200,15 @@ pub const SpecVerifier = struct {
 
             var matched_child: ?usize = null;
             for (1..n_rows) |r| {
+                if (visited[r]) continue;
                 if (row_parents[r] == @as(i32, @intCast(cur_row)) and row_tokens[r] == pick) {
                     matched_child = r;
                     break;
                 }
             }
             if (matched_child) |child_row| {
+                if (res.kept_count >= res.kept_rows.len) break;
+                visited[child_row] = true;
                 res.kept_rows[res.kept_count] = @intCast(child_row);
                 res.kept_count += 1;
                 accepted += 1;
@@ -242,8 +249,8 @@ pub const SpecVerifier = struct {
         target_dists: []const samp_mod.SparseDist,
         rng: *samp_mod.Rng,
     ) VerifyResult {
-        const k = @min(draft_tokens.len, max_draft_len);
-        std.debug.assert(draft_dists.len >= k and target_dists.len >= k + 1);
+        if (target_dists.len == 0) return .{};
+        const k = @min(@min(draft_tokens.len, max_draft_len), @min(draft_dists.len, target_dists.len - 1));
 
         var res = VerifyResult{};
         res.kept_rows[0] = 0;
@@ -290,8 +297,8 @@ pub const SpecVerifier = struct {
         params: samp_mod.SamplingParams,
         rng: *samp_mod.Rng,
     ) !VerifyResult {
-        const k = @min(draft_tokens.len, max_draft_len);
-        std.debug.assert(draft_logits.len >= k and target_logits.len >= k + 1);
+        if (target_logits.len == 0) return .{};
+        const k = @min(@min(draft_tokens.len, max_draft_len), @min(draft_logits.len, target_logits.len - 1));
 
         if (params.temperature <= 1e-6) {
             var argmaxes: [max_draft_len + 1]u32 = undefined;
@@ -333,8 +340,8 @@ pub const SpecVerifier = struct {
         params: samp_mod.SamplingParams,
         rng: *samp_mod.Rng,
     ) !VerifyResult {
-        const k = @min(draft_tokens.len, max_draft_len);
-        std.debug.assert(draft_dists.len >= k and target_logits.len >= k + 1);
+        if (target_logits.len == 0) return .{};
+        const k = @min(@min(draft_tokens.len, max_draft_len), @min(draft_dists.len, target_logits.len - 1));
 
         if (params.temperature <= 1e-6) {
             var argmaxes: [max_draft_len + 1]u32 = undefined;

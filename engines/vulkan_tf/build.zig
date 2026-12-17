@@ -34,6 +34,13 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     }), .filters = &.{"image safety:"} }));
     b.step("test-image-safety-host", "Verify image pixel caps and bounded zlib inflate against oversized headers and bombs").dependOn(&image_safety_test.step);
+    const gguf_count_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/gguf_count_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    }), .filters = &.{"GGUF count:"} }));
+    b.step("test-gguf-count-host", "Verify GGUF tensor counts the file cannot hold refuse before the table is allocated").dependOn(&gguf_count_test.step);
 
     const tokenizer_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/tokenizer_safety_test.zig"),
@@ -174,6 +181,13 @@ pub fn build(b: *std.Build) void {
     }), .filters = &.{"vision geometry:"} }));
     b.step("test-vision-shape-host", "Refuse unsafe Qwen vision divisors and position grids before loading weights").dependOn(&vision_shape.step);
     test_step.dependOn(&vision_shape.step);
+    const sampler_topk = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/sampler_topk_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+    }) }));
+    b.step("test-sampler-topk-host", "Compare bounded top-k with receiving-base probability bits and RNG state").dependOn(&sampler_topk.step);
+    test_step.dependOn(&sampler_topk.step);
     const drafter_shape = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/drafter_quant_shape_test.zig"),
         .target = b.graph.host,
@@ -198,6 +212,14 @@ pub fn build(b: *std.Build) void {
     }) }));
     b.step("test-config-json-safety-host", "Verify config.json head, GQA, MLA, float finiteness, and family geometry guards without a GPU").dependOn(&config_json_safety.step);
     test_step.dependOn(&config_json_safety.step);
+    const speculate_safety = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/speculate_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"speculate safety:"} }));
+    b.step("test-speculate-safety-host", "Verify speculative chain/tree slice bounds and lookahead clamping without a GPU").dependOn(&speculate_safety.step);
+    test_step.dependOn(&speculate_safety.step);
     test_step.dependOn(&dynamic.step);
     test_step.dependOn(&sampler_safety_test.step);
     test_step.dependOn(&weights_moe_safety_run.step);

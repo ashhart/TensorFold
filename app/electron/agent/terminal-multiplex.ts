@@ -98,7 +98,7 @@ export class TerminalOutputBuffer {
 // ---- 2. ANSI-aware scrollback capping ----
 
 // eslint-disable-next-line no-control-regex
-const ANSI_ESCAPE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g
+const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g
 
 // Trim `text` from the FRONT to at most maxBytes, but never cut inside an ANSI escape
 // sequence — a half-escape corrupts every subsequent line's rendering. If the naive cut point

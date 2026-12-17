@@ -104,7 +104,7 @@ export function RunClassesPanel(props: RunClassesPanelProps) {
         {(snapshot?.budgets ?? []).slice(0, 6).map((budget) => (
           <div key={budget.executionClass} className="bg-card px-2.5 py-2">
             <div className="truncate text-[13px] font-semibold text-ink">{budget.label}</div>
-            <div className="mt-0.5 text-[12px] text-ink-3">{formatDuration(budget.maxWallSeconds * 1000)}</div>
+            <div className="mt-0.5 text-[12px] text-ink-3">{budget.maxWallSeconds > 0 ? formatDuration(budget.maxWallSeconds * 1000) : tx("No time limit")}</div>
             <div className="mt-0.5 text-[12px] text-ink-4">{budget.requiresHeartbeat ? tx("{value0}s heartbeat", { value0: budget.heartbeatIntervalSeconds }) : tx("no heartbeat")}</div>
           </div>
         ))}

@@ -85,6 +85,7 @@
     "TF_KV_SHARE",
     "TF_LOAD_DIRECT",
     "TF_METAL4",
+    "TF_METAL_IDLE_RESIDENCY_HOLD",
     "TF_MINIMAX_RANK",
     "TF_MINIMAX_WORLD",
     "TF_MTP_BATCH",
@@ -154,6 +155,7 @@
     "TF_QWEN35_CUDA_INLINE",
     "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
     "TF_QWEN35_CUDA_TAIL",
+    "TF_QWEN35_CUDA_THOR_W4A16",
     "TF_QWEN35_FORK_PREFILL",
     "TF_QWEN35_GPU_ACCEPT",
     "TF_QWEN35_HEAD_PAIR",
@@ -2546,6 +2548,30 @@
       "family": "qwen35"
     },
     {
+      "name": "TF_QWEN35_CUDA_THOR_W4A16",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host strict flag and shape admission; Thor device contract compares Plan.projectPair and the MLP activation",
+      "selector": "zig/src/cuda/nvfp4_thor.zig:requested/projectPair",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail"
+      },
+      "family": "qwen35"
+    },
+    {
       "name": "TF_QWEN35_FORK_PREFILL",
       "kind": "environment",
       "backends": [
@@ -3426,6 +3452,12 @@
       "name": "TF_LOAD_DIRECT",
       "kind": "lenient",
       "reason": "Shared checkpoint I/O prefetch policy/performance setting, not a Qwen execution selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_METAL_IDLE_RESIDENCY_HOLD",
+      "kind": "environment",
+      "reason": "Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse a nonzero hold window by name until live Metal serving is wired; residency never changes weight bytes or tokens.",
       "family": "qwen35"
     },
     {

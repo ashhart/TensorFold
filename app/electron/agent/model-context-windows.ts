@@ -62,7 +62,10 @@ export function getModelContextWindow(modelId: string | null | undefined): numbe
   const id = (modelId ?? '').trim()
   if (!id) return null
   for (const rule of MODEL_WINDOWS) {
-    if (rule.match.test(id)) return rule.window
+    if (!rule.match.test(id)) continue
+    // A smaller "Nk" in a known family's name (phi-3-mini-4k) caps the family window; such names mean N * 1024.
+    const hinted = inferContextFromModelName(id)
+    return hinted != null ? Math.min(rule.window, (hinted / 1_000) * 1_024) : rule.window
   }
   return inferContextFromModelName(id)
 }

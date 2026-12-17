@@ -1,8 +1,11 @@
 """Host checks for bounded checkpoint metadata inspection."""
 
+import contextlib
+import http.client
 import io
 import json
 import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -136,6 +139,39 @@ class InspectorTests(unittest.TestCase):
             }))
             with self.assertRaisesRegex(inspector.InspectionError, 'disagree'):
                 inspector.inspect(inspector.Local(root))
+
+    def test_non_object_json_metadata_and_http_errors_raise_inspection_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'config.json').write_text('{}')
+            (root / 'model.safetensors').write_bytes(struct.pack('<Q', 2) + b'[]')
+            with self.assertRaises(inspector.InspectionError):
+                inspector.inspect(inspector.Local(root))
+
+            (root / 'config.json').write_text('[]')
+            (root / 'model.safetensors').write_bytes(struct.pack('<Q', 2) + b'{}')
+            with self.assertRaises(inspector.InspectionError):
+                inspector.inspect(inspector.Local(root))
+
+            (root / 'config.json').write_text('{}')
+            (root / 'model.safetensors.index.json').write_text('{"weight_map": null}')
+            with self.assertRaises(inspector.InspectionError):
+                inspector.inspect(inspector.Local(root))
+
+        with patch.object(inspector.urllib.request, 'urlopen',
+                          side_effect=http.client.IncompleteRead(b'part', 10)):
+            with self.assertRaises(inspector.InspectionError):
+                inspector.Remote.fetch('https://example.org/config', 8)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'config.json').write_text('{"quantization": null, "quantization_config": {"bits": 4}}')
+            (root / 'model.safetensors').write_bytes(struct.pack('<Q', 2) + b'{}')
+            out = io.StringIO()
+            with patch.object(sys, 'argv', ['inspect_checkpoint.py', '--local-dir', str(root)]), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(inspector.main(), 0)
+            self.assertEqual(json.loads(out.getvalue())['quantization'], {'bits': 4})
 
 
 if __name__ == '__main__':

@@ -8,6 +8,7 @@ import ts from 'typescript'
 import clsx from 'clsx'
 import { flowEnglish, flowSpanish, flowTextFor, flowTranslate } from './flow-catalogue'
 import * as firstModel from '../../components/onboarding/first-answer/model'
+import * as quickStartModel from '../../components/onboarding/quickStartModel'
 import * as onboarding from '../../components/onboarding-model'
 import * as modelFit from '../../../shared/model-fit'
 import type { RunRecoverySnapshot } from '../../../shared/run-recovery'
@@ -39,12 +40,13 @@ const approval = load('src/components/ApprovalCard.tsx', { '../lib/preferences/u
 const recovery = load('src/components/run-recovery/RunRecoveryCard.tsx', { '../../lib/preferences/useFlowText': hook, '../ui': { Button } }).RunRecoveryCard
 const engine = load('src/components/models/EngineChoice.tsx', { '../../lib/preferences/useFlowText': hook, '../../lib/icons': { Icon: () => null }, '../../lib/engine': { useEngine: () => ({ snapshot: { status: { available: true, state: 'stopped', memoryLimitBytes: 100 }, installed: [] }, error: 'HTTP 503 original provider diagnostic' }), formatBytes: () => '100 B' }, '../ui': { Button }, './EngineStatus': { engineDotTone: () => '' }, '../BrandMark': { BrandMark: () => null } }).EngineChoice
 const Field = load('src/components/onboarding/Field.tsx').Field
+const QuickStartCard = load('src/components/onboarding/QuickStartCard.tsx', { '../../lib/preferences/useFlowText': hook, '../../lib/icons': { Icon: () => null }, '../ui': { Button }, './quickStartModel': quickStartModel }).QuickStartCard
 const settings = { desktopMode: 'full', providers: [], uiPreferences: { locale: 'en' } }
 const useStore = Object.assign((selector: any) => selector({ settings, saveSettings() {}, setView() {} }), { getState: () => ({ threads: [], settings }), setState() {} })
 const onboardingComponents = load('src/components/Onboarding.tsx', {
   '../lib/preferences/useFlowText': hook, '../lib/store': { useStore, requestSettingsSection() {} }, '../lib/ipc': { api: {} }, '../lib/icons': { Icon: () => null }, '../lib/brand': { BrandIcon: () => null, providerBrand: () => 'fixture' }, './ui': { Button, Input: (props: any) => React.createElement('input', props) },
   './settings/shared': { CLOUD_PROVIDER_PRESETS: [], LOCAL_RUNTIME_PRESETS: [], newProviderId: () => 'synthetic', providerPresetNeedsApiKey: () => true }, './onboarding-model': onboarding,
-  './models/EngineChoice': { EngineChoice: engine }, './onboarding/Field': { Field }, './BrandMark': { BrandMark: () => null }, '../lib/engine': { ENGINE_PROVIDER_ID: 'tensorfold', formatBytes: () => '100 B', useEngine: () => ({ snapshot: null }) },
+  './models/EngineChoice': { EngineChoice: engine }, './onboarding/Field': { Field }, './onboarding/QuickStartCard': { QuickStartCard }, './onboarding/AgentConnectCard': { AgentConnectCard: () => null }, '../lib/engine-workspace': { engineBaseUrl: () => null }, './BrandMark': { BrandMark: () => null }, '../lib/engine': { ENGINE_PROVIDER_ID: 'tensorfold', formatBytes: () => '100 B', useEngine: () => ({ snapshot: null }) },
   '../lib/full-workspace-layout': { savedFullWorkspaceLayout: () => 'chat', fullLayoutPreferenceReadable: () => true }, '../lib/onboarding-landing': { finishOnboardingLanding() {} },
   './onboarding/first-answer/FirstAnswerStep': { FirstAnswerStep: first }, './onboarding/first-answer/MinimalSetupGuide': { MinimalSetupGuide: () => null }, './onboarding/first-answer/model': firstModel,
   './onboarding/first-answer/transition': { openFirstAnswerDraft() {} }, '../lib/conversation-drafts': { conversationDraftsFor() {} }, '../lib/desktop-drafts': { desktopDraftPort: null },
@@ -66,6 +68,17 @@ for (const language of ['en', 'es']) {
   assert.match(connectHtml, language === 'es' ? /Conectar modelo/ : /Connect model/)
   assert.match(connectHtml, language === 'es' ? /La configuración del modelo necesita atención/ : /Model setup needs attention/)
   assert.match(connectHtml, /HTTP 401 Original provider diagnostic/)
+  const qsEngine = { status: { available: true, state: 'stopped', totalMemoryBytes: 36 * 1024 ** 3, memoryBudgetBytes: 36 * 1024 ** 3, memoryLimitBytes: Math.floor(36 * 1024 ** 3 * 0.7), hardware: { platform: 'darwin', architecture: 'arm64', chip: 'Apple M4 Pro' } }, installed: [], pulls: [{ repo: 'TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit', state: 'failed', receivedBytes: 0, totalBytes: null, message: 'HTTP 503 original quickstart diagnostic' }], suggestions: [] }
+  const qsHtml = renderToStaticMarkup(React.createElement(QuickStartCard, { engine: qsEngine, offline: false, busy: false, modelReady: false, onDownload: async () => {}, onCancelDownload: async () => {}, onStartModel: async () => {}, onBrowseModels: () => {} }))
+  assert.match(qsHtml, language === 'es' ? /#1 recomendado para tu equipo/ : /#1 Recommended for your hardware/)
+  assert.match(qsHtml, language === 'es' ? /Cabe con holgura/ : /Fits easily/)
+  assert.match(qsHtml, language === 'es' ? /Reintentar descarga/ : /Retry Download/)
+  assert.match(qsHtml, language === 'es' ? /Ver todos los modelos/ : /Browse all models/)
+  assert.match(qsHtml, language === 'es' ? /Conectar agentes de código en 1 clic/ : /1-Click Connect Coding Agents/)
+  assert.match(qsHtml, language === 'es' ? /Diagnóstico, texto original: HTTP 503 original quickstart diagnostic/ : /Diagnostic, original text: HTTP 503 original quickstart diagnostic/)
+  assert.match(qsHtml, /Nemotron 3\.5 Lightning 30B-A3B/)
+  assert.match(qsHtml, /tensorfold setup claude-code/)
+  if (language === 'es') assert.doesNotMatch(qsHtml, /Browse all models|Estimated memory|1-Click Connect Coding Agents/)
   collect(connectTree, node => node.type === Button && node.props.icon === 'check')[0].props.onClick()
   const qualificationTree = qualification({ route: { providerId: qualificationReport.providerId, accountId: qualificationReport.accountId, model: qualificationReport.model }, disabled: true, unavailableReason: 'Load this model explicitly before checking its capabilities; a check never starts a model automatically.' })
   const qualificationHtml = renderToStaticMarkup(qualificationTree)

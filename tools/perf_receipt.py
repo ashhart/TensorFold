@@ -22,6 +22,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 import bench_evidence  # noqa: E402
+import perf_receipt_server  # noqa: E402
 
 SCHEMA = 1
 DEFAULT_PACK = TOOLS_DIR / "receipt_prompts.json"
@@ -147,35 +148,12 @@ def _stream_chat(base_url, model, prompt, draft, seed_override=None, api_key="",
 
 def _start_server(binary, model, port, extra_args):
     """Launch tensorfold-native on loopback with prompt cache disabled and wait for /health."""
-    cmd = [str(binary), "serve", str(model), "--host", "127.0.0.1", "--port", str(port), "--prompt-cache-gib", "0"]
-    cmd.extend(extra_args)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 300
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            out = (proc.stdout.read() if proc.stdout else "")[-600:]
-            raise RuntimeError(f"server exited early ({proc.returncode}): {out}")
-        try:
-            with urllib.request.urlopen(url + "/health", timeout=2) as r:
-                if r.status == 200:
-                    return proc, url
-        except (urllib.error.URLError, OSError):
-            time.sleep(0.5)
-    proc.terminate()
-    raise RuntimeError("server did not become healthy within 300s")
+    return perf_receipt_server.start_server(binary, model, port, extra_args)
 
 
 def _stop_server(proc):
     """Gracefully terminate a child server process started by this script."""
-    if proc is None:
-        return
-    proc.terminate()
-    try:
-        proc.wait(timeout=15)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5)
+    perf_receipt_server.stop_server(proc)
 
 
 def _free_port():
@@ -384,7 +362,7 @@ def receipt_only_after(measured_sha, pr_head, repo="."):
         if subprocess.run(git + ["merge-base", "--is-ancestor", measured_sha, pr_head],
                           capture_output=True).returncode != 0:
             return False
-        out = subprocess.run(git + ["diff", "--name-only", measured_sha, pr_head],
+        out = subprocess.run(git + ["diff", "--name-only", "--no-renames", measured_sha, pr_head],
                              capture_output=True, text=True, check=True).stdout.split()
     except (OSError, subprocess.CalledProcessError):
         return False

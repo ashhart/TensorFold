@@ -23,14 +23,16 @@ function candidate(label: string, host: string, port: number, now: number, via?:
   return { id: createHash('sha256').update(JSON.stringify([label, host, port])).digest('hex'), label, host, port, protocol: 1, expiresAt: now + TTL, trusted: false, ...(via ? { via } : {}) }
 }
 export function parseAvahiCandidates(output: string, now: number): ClusterDiscoveryCandidate[] {
-  const results: ClusterDiscoveryCandidate[] = []
+  const results: ClusterDiscoveryCandidate[] = [], seen = new Set<string>()
   for (const line of output.slice(0, 65_536).split(/\r?\n/)) {
     const fields = line.split(';')
     if (fields[0] !== '=' || fields[4] !== CLUSTER_BONJOUR_SERVICE || fields[5] !== 'local' || !/(?:^|[\s";])protocol=1(?:$|[\s";])/.test(fields.slice(9).join(';'))) continue
     // Escaped discovery names are deliberately omitted rather than interpreted as commands.
     if (fields[3].includes('\\')) continue
     const value = candidate(fields[3], fields[6], Number(fields[8]), now, /(?:^|[\s";])transport=ssh(?:$|[\s";])/.test(fields.slice(9).join(';')) ? 'ssh' : undefined)
-    if (value) results.push(value)
+    // Avahi prints one resolved line per interface and IP protocol; the cap counts machines, not lines.
+    if (!value || seen.has(value.id)) continue
+    seen.add(value.id); results.push(value)
     if (results.length === LIMIT) break
   }
   return results
@@ -54,8 +56,12 @@ export function createClusterDiscovery(deps: ClusterDiscoveryDeps = {}) {
         if (controller.signal.aborted) return []
         const platform = deps.platform ?? process.platform
         let found: ClusterDiscoveryCandidate[] = []
-        if (platform === 'linux') found = parseAvahiCandidates((await run('/usr/bin/avahi-browse', ['--resolve', '--parsable', '--terminate', CLUSTER_BONJOUR_SERVICE], { signal: controller.signal, timeoutMs: 6000, maxBytes: 65_536 })).stdout, now())
-        else if (platform === 'darwin') {
+        if (platform === 'linux') {
+          const browse = await run('/usr/bin/avahi-browse', ['--resolve', '--parsable', '--terminate', CLUSTER_BONJOUR_SERVICE], { signal: controller.signal, timeoutMs: 6000, maxBytes: 65_536 })
+          // A non-zero exit means avahi-browse never browsed (no daemon), which is not an empty network.
+          if (typeof browse.code === 'number' && browse.code !== 0 && !controller.signal.aborted) throw new Error('Bonjour discovery failed; start the Avahi daemon or add an explicit host instead.')
+          found = parseAvahiCandidates(browse.stdout, now())
+        } else if (platform === 'darwin') {
           const browse = await run('/usr/bin/dns-sd', ['-B', CLUSTER_BONJOUR_SERVICE, 'local.'], { signal: controller.signal, timeoutMs: 3000, maxBytes: 32_768 })
           const names = [...new Set(browse.stdout.split(/\r?\n/).flatMap(line => { const match = /\bAdd\s+\S+\s+\S+\s+local\.\s+_tensorfold-cluster\._tcp\.\s+(.+)$/.exec(line); return match && clean(match[1]) ? [match[1].trim()] : [] }))].slice(0, 16)
           // Two bounded resolver workers prevent an advertisement flood from spawning processes.

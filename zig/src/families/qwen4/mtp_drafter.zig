@@ -18,7 +18,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
     return struct {
         const Self = @This();
         /// The head's cache of one indexed layer, its last row's output (the next draft's input), rows it skipped.
-        const Lane = struct { state: State, last: B.Buffer, absorbed: bool = false, held: [max_depth]u32 = undefined, count: u32 = 0, shift: u64 = 0, pend: Pending = .{} };
+        const Lane = struct { state: State, last: B.Buffer, absorbed: bool = false, held: [max_depth]u32 = undefined, count: u32 = 0, shift: u64 = 0, pend: Pending = .{}, keep: Keep = .{} };
+        /// From the slot's acquire: its stream, whether open keeps the lane, and prompt rows a save absorbed early.
+        const Keep = struct { owner: ?*L.Stream = null, prepared: ?*L.Stream = null, caught: u64 = 0 };
         /// Prompt rows from `at` not yet passed through the head, with the tokens that follow them.
         const Pending = struct { at: u64 = 0, rows: usize = 0, follow: []u32 = &.{} };
         pub const max_depth = 15;
@@ -47,7 +49,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         problem: cfg.Problem = .{},
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
         pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget: u64, why: *cfg.Problem) !*Self {
-            if (@import("mtp_config.zig").refusal(&e.c)) |reason| return why.reject(reason);
+            try @import("mtp_config.zig").check(&e.c, why);
             if (depth == 0 or depth > max_depth) return why.reject("MTP draft depth");
             try @import("weights.zig").admitMtp(a, &e.c, e.reader.header, why);
             const d = try a.create(Self);
@@ -82,6 +84,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             for (lanes) |*l| {
                 var state = try State.open(a, e.backend, &d.c, e.o.capacity, rows, state_budget);
                 errdefer state.deinitDrained();
+                const lane_bytes = try std.math.add(u64, try B.allocationBytes(state.bytes), try B.allocationBytes(e.c.wide() * 2));
+                if (lane_bytes > state_budget) return error.Qwen4StateBudget; // every lane's state and last row, summed
+                state_budget -= lane_bytes;
                 const follow = try a.alloc(u32, if (rows > e.o.window) rows else 0);
                 errdefer a.free(follow);
                 l.* = .{ .state = state, .last = try e.backend.allocate(e.c.wide() * 2), .pend = .{ .follow = follow } };
@@ -89,7 +94,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             }
             d.lanes = lanes;
             e.absorb_rows = rows;
-            adapter.mtp_attached = true;
+            adapter.mtp = .{ .ptr = d, .bytes = resume_.bytes, .capture = resume_.capture, .acquired = resume_.acquired };
             return d;
         }
         fn dropLane(d: *Self, l: *Lane) void {
@@ -111,7 +116,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         }
         /// The owner drains the engine's device work before this frees the head's buffers.
         pub fn deinitDrained(d: *Self) void {
-            d.adapter.mtp_attached = false;
+            d.adapter.mtp = null;
             if (d.scratch) |x| d.e.backend.release(x.buffer);
             for (d.lanes) |*l| d.dropLane(l);
             d.a.free(d.lanes);
@@ -141,19 +146,36 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         fn open(p: *anyopaque, s: *L.Stream) !void {
             const d = self(p);
             const x = try d.laneOf(s);
+            // The slot's acquire reset the lane for this stream, or restored the head rows its prompt state kept.
+            if (x.lane.keep.prepared == s) {
+                x.lane.keep.prepared = null;
+                return;
+            }
             try x.lane.state.reset();
             x.lane.absorbed = false;
             x.lane.count = 0;
             x.lane.shift = 0;
             x.lane.pend.rows = 0;
+            x.lane.keep = .{ .owner = s };
         }
-        fn release(_: *anyopaque, _: *L.Stream) void {}
+        fn release(p: *anyopaque, s: *L.Stream) void {
+            const x = self(p).laneOf(s) catch return;
+            x.lane.keep = .{};
+        }
+        const resume_ = @import("mtp_resume.zig").Hooks(Self, A, L, E);
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
             const d = self(p);
-            for (items) |item| {
-                if (!item.stream.drafts) continue;
-                if (item.rows != null) return error.Qwen4TreeUnsupported;
-                const x = try d.laneOf(item.stream);
+            for (items) |given| {
+                if (!given.stream.drafts) continue;
+                if (given.rows != null) return error.Qwen4TreeUnsupported;
+                const x = try d.laneOf(given.stream);
+                // Prompt rows a save already absorbed (to keep the head's rows at its mark) are not passed again.
+                const skip: usize = if (given.prompt) @min(given.features.rows, x.lane.keep.caught -| given.start) else 0;
+                if (skip > 0 and skip == given.features.rows) continue;
+                var item = given;
+                item.start += skip;
+                item.features.rows -= @intCast(skip);
+                if (skip > 0) item.follow = item.follow[@min(skip, item.follow.len)..];
                 const n: usize = item.features.rows;
                 if (n == 0 or item.follow.len < n) return error.Qwen4FeatureRows;
                 // A resumed stream opens an empty head cache past row 0: anchor shift to its first absorbed row.
@@ -192,7 +214,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             }
         }
         /// A pass ending before row prompt_len - 1 is never read: the first draft absorbs that row in a later pass.
-        fn finishes(d: *const Self, end: u64, prompt_len: u64) bool {
+        pub fn finishes(d: *const Self, end: u64, prompt_len: u64) bool {
             return d.prompt_readout or end >= prompt_len;
         }
         /// The lane's pending prompt rows in one head pass (the ring holds them and at most one step after).
@@ -218,7 +240,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 }
                 const depth = @min(item.depth, max_depth);
                 for (0..depth) |j| {
-                    x.lane.held[j] = try d.readout(x.lane);
+                    x.lane.held[j] = try d.readout(x.lane, item.position + j, item.sampling);
                     if (j + 1 < depth) try d.pass(x.lane, .last, x.lane.held[j .. j + 1], x.lane.state.pos, true);
                 }
                 x.lane.count = depth;
@@ -239,9 +261,10 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         fn read(d: *Self, t: T, out: []u16) !void {
             try d.e.backend.read(t.buffer, t.offset, std.mem.sliceAsBytes(out));
         }
-        /// The greedy draft after the lane's last row: the head's readout mixer and the target's lm_head.
-        fn readout(d: *Self, lane: *Lane) !u32 {
+        /// The draft after the lane's last row: readout mixer, target lm_head, and greedy or keyed draw.
+        fn readout(d: *Self, lane: *Lane, position: u64, sampling: ?L.Sampling) !u32 {
             const c = &d.c;
+            const sampled = if (sampling) |s| std.math.isFinite(s.temperature) and s.temperature > 0 else false;
             try d.e.gpu.begin();
             errdefer d.e.gpu.discard();
             try d.arena().rewind(0);
@@ -251,17 +274,26 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const normed = try o.hcNorm(0, .readout, h, c.hidden, c.eps);
             const low = try o.hcActivate(try o.hcProject(0, .readout, hybrid.Projection.down, normed), c.streams);
             const mixed = try o.hcMix(try o.hcProject(0, .readout, hybrid.Projection.up, low), normed, c.streams);
-            if (comptime @hasDecl(G, "projectArgmax")) {
-                if (d.e.canFusedArgmax()) {
-                    const out = try d.arena().take(1, 1, .i32);
-                    try d.e.gpu.projectArgmax(d.arena(), d.view.head, mixed, out.buffer, out.offset);
-                    try d.e.gpu.submit();
-                    var token: [1]u32 = undefined;
-                    try d.e.backend.read(out.buffer, out.offset, std.mem.sliceAsBytes(&token));
-                    return token[0];
+            if (!sampled) {
+                if (comptime @hasDecl(G, "projectArgmax")) {
+                    if (d.e.canFusedArgmax()) {
+                        const out = try d.arena().take(1, 1, .i32);
+                        try d.e.gpu.projectArgmax(d.arena(), d.view.head, mixed, out.buffer, out.offset);
+                        try d.e.gpu.submit();
+                        var token: [1]u32 = undefined;
+                        try d.e.backend.read(out.buffer, out.offset, std.mem.sliceAsBytes(&token));
+                        return token[0];
+                    }
                 }
             }
             const logits = try o.project(d.view.head, mixed);
+            if (sampled) {
+                try d.adapter.d.draw(logits, 0, &.{position}, sampling, &.{});
+                try d.e.gpu.submit();
+                var token: [1]u32 = undefined;
+                try d.adapter.d.read(0, &token);
+                return token[0];
+            }
             try d.e.gpu.submit();
             const row = try d.a.alloc(u16, c.vocab);
             defer d.a.free(row);
@@ -269,7 +301,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             return host.argmax(row);
         }
         /// The head's layer over `tokens` at cache rows [start, start + n); `finish`: its last row goes to `lane.last`.
-        fn pass(d: *Self, lane: *Lane, src: Source, tokens: []const u32, start: usize, finish: bool) !void {
+        pub fn pass(d: *Self, lane: *Lane, src: Source, tokens: []const u32, start: usize, finish: bool) !void {
             const c = &d.c;
             const n = tokens.len;
             if (start > lane.state.pos) return error.Qwen4DraftRowGap;
@@ -285,8 +317,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             var o = d.ops();
             const sc = d.arena();
             // The embedding input: the target's row for each token, normed on the host, then fc_embedding.
-            const rows = try d.a.alloc(u16, n * c.hidden);
-            defer d.a.free(rows);
+            const work = try d.a.alloc(u16, if (comptime @hasDecl(G, "rmsNorm")) n * c.hidden else @max(n * c.hidden, n * c.wide()));
+            defer d.a.free(work);
+            const rows = work[0 .. n * c.hidden];
             const raw = try d.a.alloc(u16, c.hidden);
             defer d.a.free(raw);
             for (tokens, 0..) |token, r| {
@@ -315,9 +348,20 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                     if (n > first) try d.e.backend.copy(hidden.buffer, hidden.offset + first * width, r.slot.rows.?, 0, (n - first) * width);
                 },
             }
-            const sums = try sc.take(n, c.wide() / 256, .f32);
             const normed = try sc.take(n, c.wide(), .bf16);
-            try d.e.gpu.hcNorm(d.head.hidden_norm, hidden, sums, normed, c.eps);
+            if (comptime @hasDecl(G, "rmsNorm")) {
+                try d.e.gpu.rmsNorm(d.head.hidden_norm, hidden, normed, c.eps);
+            } else {
+                try d.e.gpu.submit();
+                const raw_h = work[0 .. n * c.wide()];
+                try d.read(hidden, raw_h);
+                for (0..n) |r| {
+                    const row = raw_h[r * c.wide() ..][0..c.wide()];
+                    host.norm(row, d.head.hidden_norm_host, c.eps, row);
+                }
+                try d.e.gpu.begin();
+                try d.e.backend.write(normed.buffer, normed.offset, std.mem.sliceAsBytes(raw_h));
+            }
             const streams = try o.project(d.head.fc_hidden, .{ .buffer = normed.buffer, .offset = normed.offset, .rows = n * c.streams, .width = c.hidden, .kind = .bf16 });
             const input: T = .{ .buffer = streams.buffer, .offset = streams.offset, .rows = n, .width = c.wide(), .kind = .bf16 };
             const ones = try sc.take(n, c.streams, .bf16);

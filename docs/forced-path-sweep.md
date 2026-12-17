@@ -126,6 +126,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_QWEN35_CUDA_INLINE` | `0` | cuda | host cuda_inline_anchor cut and workspace bounds plus cuda_spares_test borrowed checkpoint view | `1` (equal) | `zig/src/families/qwen3_5/cuda_inline_anchor.zig:7` |
 | qwen35 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | `0` | cuda | test-nvfp4-prefill-host: strict flag, optional loader and recording-driver ABI; device replacement and FP64 gates remain pending | `1` (equal) | `zig/src/cuda/nvfp4_prefill.zig:matmul/swiglu` |
 | qwen35 | `TF_QWEN35_CUDA_TAIL` | `0` | cuda | host prompt_cache_tail_test natural-cut marks; cuda_host_store keeps it to one device without slide, drafters or confidential keep | `1` (equal) | `zig/src/native/cuda_host_store.zig:20` |
+| qwen35 | `TF_QWEN35_CUDA_THOR_W4A16` | unset | cuda | host strict flag and shape admission; Thor device contract compares Plan.projectPair and the MLP activation | `0` (equal); `1` (equal) | `zig/src/cuda/nvfp4_thor.zig:requested/projectPair` |
 | qwen35 | `TF_QWEN35_FORK_PREFILL` | `0` | metal | host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device | `1` (equal) | `zig/src/native/qwen35.zig:197` |
 | qwen35 | `TF_QWEN35_GPU_ACCEPT` | `0` | cuda | device-only: accepts Qwen drafted verify windows on the CUDA GPU tree round | `1` (equal) | `zig/src/families/qwen3_5/cuda_gpu_accept.zig:4` |
 | qwen35 | `TF_QWEN35_HEAD_PAIR` | `0` | metal | host strict flag plus recorded production forward: paired dispatch only for long contiguous prompt passes; Metal kernel bytes on device | `1` (equal) | `zig/src/families/qwen3_5/model.zig:52` |
@@ -231,6 +232,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_GLM_RANK` | GLM distributed-rank configuration, not a Qwen path. |
 | qwen35 | `TF_GLM_WORLD` | GLM distributed-world configuration, not a Qwen path. |
 | qwen35 | `TF_LOAD_DIRECT` | Shared checkpoint I/O prefetch policy/performance setting, not a Qwen execution selector. |
+| qwen35 | `TF_METAL_IDLE_RESIDENCY_HOLD` | Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse a nonzero hold window by name until live Metal serving is wired; residency never changes weight bytes or tokens. |
 | qwen35 | `TF_MINIMAX_RANK` | MiniMax distributed-rank configuration, not a Qwen path. |
 | qwen35 | `TF_MINIMAX_WORLD` | MiniMax distributed-world configuration, not a Qwen path. |
 | qwen35 | `TF_NEMOTRON_WORLD` | Nemotron distributed-world configuration, not a Qwen path. |

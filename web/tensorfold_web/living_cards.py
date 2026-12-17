@@ -9,6 +9,29 @@ import httpx
 
 from . import living
 
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the supported depth")
+        elif char in "]}":
+            depth -= 1
+
 
 def _read_events(r: httpx.Response, it: living.Item) -> bool:
 
@@ -23,8 +46,11 @@ def _read_events(r: httpx.Response, it: living.Item) -> bool:
         if data == "[DONE]":
             continue
         try:
+            _check_json_depth(data)
             payload = json.loads(data)
         except ValueError:
+            continue
+        if not isinstance(payload, dict):
             continue
         if kind == "learning" and payload.get("id") is not None and \
                 all(f["id"] != payload.get("id") for f in it.found):
@@ -132,14 +158,16 @@ def card(name: str, *, graph: dict, versions: list[dict], runs: list[dict], engi
               "share this folder if a fact is personal or confidential."), "",
              f"## Facts ({sum(1 for f in facts if f['state'] == 'learned')} kept of {len(facts)} tried)", "",
              "| Fact | State | Source | Neurons |", "|---|---|---|---|"]
-    lines += [f"| {f['text']} | {f['state']} | {f.get('source') or '—'} | {f['neurons']} |" for f in facts]
+    # one table cell: a "|" would start another column and a line break would end the row
+    cell = lambda s: " ".join(str(s or "—").split()).replace("|", "/")
+    lines += [f"| {cell(f['text'])} | {f['state']} | {cell(f.get('source'))} | {f['neurons']} |" for f in facts]
     lines += ["", f"## Lessons sent by TensorFold Web ({len(record)})", "", "| When | Fact | Outcome | Answer before | After |",
               "|---|---|---|---|---|"]
-    clip = lambda s: " ".join(str(s or "—").split())[:80].replace("|", "/")
+    clip = lambda s: cell(s)[:80]
     lines += [f"| {when(x.get('at'))} | {clip(x['fact'])} | {x.get('outcome')} | {clip(x.get('before'))} | "
               f"{clip(x.get('after'))} |" for x in record]
     lines += ["", f"## Versions ({len(versions)})", "", "| When | Version | Facts kept |", "|---|---|---|"]
-    lines += [f"| {when(v['at'])} | {v['label']} | {v.get('kept', '—')} |" for v in versions]
+    lines += [f"| {when(v['at'])} | {cell(v['label'])} | {v.get('kept', '—')} |" for v in versions]
     if runs:
         lines += ["", "## Measured (Bench)", "", "| When | Run | Facts kept | Speed | Same tokens drafts off | KL |",
                   "|---|---|---|---|---|---|"]

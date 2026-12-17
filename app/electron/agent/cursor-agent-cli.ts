@@ -226,13 +226,13 @@ export async function* streamCursorAgent(params: CursorCliParams): AsyncGenerato
   }
 
   const exitCode: number = await new Promise((resolve) => {
-    if (proc.exitCode != null) resolve(proc.exitCode)
-    else proc.once('close', (code) => resolve(code ?? 0))
+    if (proc.exitCode != null || proc.signalCode != null) resolve(proc.exitCode ?? 1)
+    else proc.once('close', (code) => resolve(code ?? 1))
   })
   if (params.signal?.aborted) return
   if (spawnErrorMessage) throw new Error(`Cursor Agent not found at ${bin}: ${spawnErrorMessage}`)
   if (watchdogKilled) throw new Error(watchdogKilled)
-  const failure = cursorFailureMessage({ resultError, exitCode, stderr })
+  const failure = cursorFailureMessage({ resultError, exitCode, stderr: stderr || (proc.signalCode ? `terminated by ${proc.signalCode}` : '') })
   if (failure) throw new Error(failure)
   if (!emitted) throw new Error('Cursor Agent finished without a final message.')
   if (sessionId) yield { type: 'resume_cursor', cursor: { sessionId } }

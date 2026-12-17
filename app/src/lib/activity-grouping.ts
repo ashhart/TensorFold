@@ -85,6 +85,8 @@ export function activityGroupLabel(items: TimelineItem[]): string {
     case 'read_file': return `Read files · ${plural(count, 'file')}`
     case 'write_file': return `Create files · ${plural(count, 'change')}`
     case 'edit_file': return `Edit files · ${plural(count, 'change')}`
+    // A patch item's title is its file (or "Patch"), so the first title would name one file for the whole run.
+    case 'apply_patch': return `Patch files · ${plural(count, 'patch', 'patches')}`
     case 'list_dir': return `List directories · ${plural(count, 'listing')}`
     case 'run_command': return `Run commands · ${plural(count, 'command')}`
     default: {

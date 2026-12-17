@@ -14,7 +14,7 @@ using namespace metal;
 #define CBS 8u
 #define QROW 2048u
 #define QSROW 128u
-#define IX_NAX_KPAD 136u
+#define IX_NAX_KPAD 144u
 #define UNR _Pragma("clang loop unroll(full)")
 
 struct TfDsv41IxNaxArgs {
@@ -34,17 +34,19 @@ static inline short2 tf_ixn_home(ushort l) {
   return short2(short((l & 8u) + ((l & 1u) << 2u)), short(((l & 16u) >> 2u) | ((l >> 1u) & 3u)));
 }
 
-constant constexpr half tf_ixn_lut[16] = {
-  0.0h, 0.5h, 1.0h, 1.5h, 2.0h, 3.0h, 4.0h, 6.0h,
-  -0.0h, -0.5h, -1.0h, -1.5h, -2.0h, -3.0h, -4.0h, -6.0h,
+#define IX_L2R(h) {0.0h,h},{0.5h,h},{1.0h,h},{1.5h,h},{2.0h,h},{3.0h,h},{4.0h,h},{6.0h,h},{-0.0h,h},{-0.5h,h},{-1.0h,h},{-1.5h,h},{-2.0h,h},{-3.0h,h},{-4.0h,h},{-6.0h,h}
+constant constexpr half2 tf_ixn_lut2[256] = {
+  IX_L2R(0.0h), IX_L2R(0.5h), IX_L2R(1.0h), IX_L2R(1.5h), IX_L2R(2.0h), IX_L2R(3.0h), IX_L2R(4.0h), IX_L2R(6.0h),
+  IX_L2R(-0.0h), IX_L2R(-0.5h), IX_L2R(-1.0h), IX_L2R(-1.5h), IX_L2R(-2.0h), IX_L2R(-3.0h), IX_L2R(-4.0h), IX_L2R(-6.0h),
 };
+#undef IX_L2R
 
 // Scores 64 query rows (4 simdgroups x 16 rows) against 32 keys per tile via 16x32x16 NAX half->f32 MMA.
 template <bool MASKED>
 static inline void tf_ix_nax_run(
     const device uchar* Q, const device uchar* QS, const device bfloat* W, const device uchar* IK,
     device float* S, const device uchar* CM, constant TfDsv41IxNaxArgs& a, uint2 tg, uint tid, uint sg,
-    uint lane, threadgroup half (&tg_k)[32][IX_NAX_KPAD], threadgroup float (&tg_sk)[32][4],
+    uint lane, threadgroup half (&tg_k)[32][IX_NAX_KPAD], threadgroup float (&tg_sk)[4][32],
     threadgroup uint (&tg_sg_live)[4]) {
   using namespace mpp::tensor_ops;
   const uint tg_r0 = tg.y * 64u;
@@ -154,35 +156,44 @@ static inline void tf_ix_nax_run(
     UNR for (uint w = 0u; w < 8u; ++w) {
       const uchar b0 = ik[b_off + 2u * w];
       const uchar b1 = ik[b_off + 2u * w + 1u];
-      dst[w] = half4(tf_ixn_lut[b0 & 0xFu], tf_ixn_lut[b0 >> 4], tf_ixn_lut[b1 & 0xFu], tf_ixn_lut[b1 >> 4]);
+      dst[w] = half4(tf_ixn_lut2[b0], tf_ixn_lut2[b1]);
     }
-    tg_sk[ki][qi] = tf_ixn_e8m0(ik[ID / 2u + qi]);
+    tg_sk[qi][ki] = tf_ixn_e8m0(ik[ID / 2u + qi]);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     float sacc[16];
     UNR for (uint e = 0u; e < 16u; ++e) sacc[e] = 0.0f;
 
     if (sg_live) {
+      const uint hx_half = hx >> 1u;
       for (uint h = 0u; h < IH; ++h) {
         const float wv_a = float(W[size_t(row_a) * a.w_stride + h]) * a.w_scale;
         const float wv_b = float(W[size_t(row_b) * a.w_stride + h]) * a.w_scale;
+        const uchar4 qsa4 = *(const device uchar4*)(QS + size_t(row_a) * QSROW + h * 4u);
+        const uchar4 qsb4 = *(const device uchar4*)(QS + size_t(row_b) * QSROW + h * 4u);
+        const device uchar* qa_h = qa_ptr + h * (ID / 2u) + hx_half;
+        const device uchar* qb_h = qb_ptr + h * (ID / 2u) + hx_half;
+        ushort qa_v[8], qb_v[8];
+        UNR for (uint u = 0u; u < 8u; ++u) {
+          qa_v[u] = *(const device ushort*)(qa_h + u * 8u);
+          qb_v[u] = *(const device ushort*)(qb_h + u * 8u);
+        }
         float s01[16], s23[16];
 
         UNR for (uint g = 0u; g < 4u; ++g) {
-          const float qsa = tf_ixn_e8m0(QS[size_t(row_a) * QSROW + h * 4u + g]);
-          const float qsb = tf_ixn_e8m0(QS[size_t(row_b) * QSROW + h * 4u + g]);
+          const float qsa = tf_ixn_e8m0(qsa4[g]);
+          const float qsb = tf_ixn_e8m0(qsb4[g]);
           auto acc = op_mul.template get_destination_cooperative_tensor<
               metal::remove_addrspace_t<decltype(la)>, metal::remove_addrspace_t<decltype(rb_t)>, float>();
 
           UNR for (uint kk = 0u; kk < 2u; ++kk) {
             const uint d0 = g * 32u + kk * 16u + hx;
-            const uint qoff = h * (ID / 2u) + (d0 >> 1u);
-            const ushort qa16 = *(const device ushort*)(qa_ptr + qoff);
-            const ushort qb16 = *(const device ushort*)(qb_ptr + qoff);
-            la[0] = tf_ixn_lut[qa16 & 0xFu]; la[1] = tf_ixn_lut[(qa16 >> 4u) & 0xFu];
-            la[2] = tf_ixn_lut[(qa16 >> 8u) & 0xFu]; la[3] = tf_ixn_lut[qa16 >> 12u];
-            la[4] = tf_ixn_lut[qb16 & 0xFu]; la[5] = tf_ixn_lut[(qb16 >> 4u) & 0xFu];
-            la[6] = tf_ixn_lut[(qb16 >> 8u) & 0xFu]; la[7] = tf_ixn_lut[qb16 >> 12u];
+            const ushort qa16 = qa_v[g * 2u + kk];
+            const ushort qb16 = qb_v[g * 2u + kk];
+            const half2 qa_lo = tf_ixn_lut2[qa16 & 0xFFu], qa_hi = tf_ixn_lut2[qa16 >> 8u];
+            const half2 qb_lo = tf_ixn_lut2[qb16 & 0xFFu], qb_hi = tf_ixn_lut2[qb16 >> 8u];
+            la[0] = qa_lo.x; la[1] = qa_lo.y; la[2] = qa_hi.x; la[3] = qa_hi.y;
+            la[4] = qb_lo.x; la[5] = qb_lo.y; la[6] = qb_hi.x; la[7] = qb_hi.y;
 
             const half4 k0 = *(const threadgroup half4*)(&tg_k[hy][d0]);
             const half4 k1 = *(const threadgroup half4*)(&tg_k[hy + 8u][d0]);
@@ -197,9 +208,11 @@ static inline void tf_ix_nax_run(
             else op_mac.run(la, rb_t, acc);
           }
 
+          const float4 skl4 = *(const threadgroup float4*)(&tg_sk[g][hx]);
+          const float4 skh4 = *(const threadgroup float4*)(&tg_sk[g][16u + hx]);
           UNR for (uint c = 0u; c < 4u; ++c) {
-            const float skl = tg_sk[hx + c][g];
-            const float skh = tg_sk[16u + hx + c][g];
+            const float skl = skl4[c];
+            const float skh = skh4[c];
             const float v0 = (acc[c] * qsa) * skl;
             const float v1 = (acc[4u + c] * qsb) * skl;
             const float v2 = (acc[8u + c] * qsa) * skh;
@@ -260,7 +273,7 @@ static inline void tf_ix_nax_run(
     uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   threadgroup half tg_k[32][IX_NAX_KPAD];
-  threadgroup float tg_sk[32][4];
+  threadgroup float tg_sk[4][32];
   threadgroup uint tg_sg_live[4];
   if (a.mask_stride == 0u) tf_ix_nax_run<false>(Q, QS, W, IK, S, CM, a, tg, tid, sg, lane, tg_k, tg_sk, tg_sg_live);
   else tf_ix_nax_run<true>(Q, QS, W, IK, S, CM, a, tg, tid, sg, lane, tg_k, tg_sk, tg_sg_live);

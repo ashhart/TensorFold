@@ -8,7 +8,31 @@ import { engineContextWindow } from '../../agent/engine/context'
 import { DEFAULT_HOSTED_CLOUD_LIMIT, DEFAULT_HOSTED_LOCAL_LIMIT, explicitContextCaps, hostedContextIdentity, hostedContextWindow, hostedTrigger } from '../../agent/hosted-context'
 
 export function parseJsonLoose(s: string): any {
-  try { const m = s.match(/\{[\s\S]*\}/); return JSON.parse(m ? m[0] : s) } catch { return null }
+  try { return JSON.parse(s) } catch {}
+  // One span from the first { to the last } breaks on any brace in the prose; the reply's object comes last.
+  let found: any = null
+  for (let start = s.indexOf('{'); start >= 0;) {
+    const end = jsonObjectEnd(s, start)
+    if (end < 0) { start = s.indexOf('{', start + 1); continue }
+    try { found = JSON.parse(s.slice(start, end + 1)) } catch {}
+    start = s.indexOf('{', end + 1)
+  }
+  return found
+}
+
+function jsonObjectEnd(text: string, start: number): number {
+  let depth = 0
+  let inString = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === '\\') i++
+      else if (ch === '"') inString = false
+    } else if (ch === '"') inString = true
+    else if (ch === '{') depth++
+    else if (ch === '}' && --depth === 0) return i
+  }
+  return -1
 }
 
 function isLocalProvider(provider: Provider): boolean {
@@ -16,14 +40,15 @@ function isLocalProvider(provider: Provider): boolean {
   return /(^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$))/.test(provider.baseUrl)
 }
 
-function inferredLocalContextTrigger(model: string | null): number {
+// A size in the model's name caps the trigger; with none, the local limit setting is the safety net.
+function inferredLocalContextTrigger(model: string | null): number | null {
   const m = (model ?? '').toLowerCase()
   if (/\b(4k|4096)\b/.test(m)) return 3_000
   if (/\b(8k|8192)\b/.test(m)) return 6_000
   if (/\b(16k|16384)\b/.test(m)) return 12_000
   if (/\b(32k|32768)\b/.test(m)) return 24_000
   if (/\b(64k|65536)\b/.test(m)) return 48_000
-  return 24_000
+  return null
 }
 
 export interface ContextLimitInputs {
@@ -76,7 +101,9 @@ export function computeContextLimit(provider: Provider, model: string | null, in
   }
 
   const localLimit = inputs.localLimit || DEFAULT_HOSTED_LOCAL_LIMIT
-  const candidates = [cloudLimit, localLimit, inferredLocalContextTrigger(model)]
+  const candidates = [cloudLimit, localLimit]
+  const nameTrigger = inferredLocalContextTrigger(model)
+  if (nameTrigger != null) candidates.push(nameTrigger)
   if (modelTrigger != null) candidates.push(modelTrigger)
   return Math.min(...candidates)
 }

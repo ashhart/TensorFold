@@ -245,7 +245,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
         .link_libc = true,
         .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
-    }), .filters = &.{"TFQ codebook training"} }));
+    }), .filters = &.{ "TFQ codebook training", "TFQ convert bits:" } }));
     b.step("test-tfq3-codebook-host", "Check codebook training allocation ownership without Metal").dependOn(&codebook.step);
     test_step.dependOn(&codebook.step);
     test_step.dependOn(&prefill_layout_safety.step);
@@ -370,6 +370,17 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     }) }));
     test_step.dependOn(&st_ref.step);
+    const shard_admission = b.step("test-tfq5-shard-admission-host", "TFP5 per-rowblock metas are validated before R sizes their tables");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("src/tfq5_shard_admission_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+        }), .filters = &.{"TFP5 shard admission:"} }));
+        shard_admission.dependOn(&run.step);
+    }
+    test_step.dependOn(shard_admission);
     b.step("test-safetensors-host", "Safetensors header and packed-embedding checks, without Metal").dependOn(&st_ref.step);
     const st_dtype = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/safetensors_dtype_test.zig"),
@@ -441,6 +452,14 @@ pub fn build(b: *std.Build) void {
     const affine_exact_run = b.addRunArtifact(affine_exact);
     test_step.dependOn(&affine_exact_run.step);
     b.step("test-affine-fast-host", "Check coalesced affine GEMV arithmetic without Metal").dependOn(&affine_exact_run.step);
+    const tok_ws_chat = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tokenizer_ws_chat_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"tokenizer ws/chat:"} }));
+    test_step.dependOn(&tok_ws_chat.step);
+    b.step("test-tokenizer-ws-chat-host", "Check WsRuns bounds, fast exit and legacy parity, and single-alloc chat formatting without Metal").dependOn(&tok_ws_chat.step);
     const pipes_ledger = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/model_pipelines_ledger_test.zig"),
         .target = b.graph.host,

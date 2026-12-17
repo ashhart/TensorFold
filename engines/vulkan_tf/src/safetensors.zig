@@ -41,7 +41,6 @@ pub const Tensor = struct {
     }
 
     pub fn elemCount(self: Tensor) usize {
-        if (self.rank == 0) return 0;
         var n: usize = 1;
         for (self.shape[0..self.rank]) |d| n *= d;
         return n;
@@ -49,7 +48,6 @@ pub const Tensor = struct {
 
     pub fn checkedElemCount(self: Tensor) Error!usize {
         if (self.rank > self.shape.len) return error.InvalidCheckpoint;
-        if (self.rank == 0) return 0;
         var n: usize = 1;
         for (self.shape[0..self.rank]) |d| n = std.math.mul(usize, n, d) catch return error.InvalidCheckpoint;
         return n;
@@ -150,6 +148,9 @@ pub const Checkpoint = struct {
                 var need: usize = dt.byteSize();
                 for (t.shape[0..t.rank]) |d| need = std.math.mul(usize, need, d) catch return error.InvalidCheckpoint;
                 if (t.bytes.len != need) return error.InvalidCheckpoint;
+            } else {
+                // an unknown dtype has no width to check, but its element count must still fit usize for elemCount()
+                _ = try t.checkedElemCount();
             }
 
             if (self.tensors.getPtr(entry.key_ptr.*)) |existing| {
@@ -385,4 +386,90 @@ test "safetensors: duplicate keys avoid UAF/double-free/leaks, OOM and bad index
     const bad_rank = Tensor{ .bytes = &.{}, .dtype = .u32, .shape = .{ 2, 0, 0, 0, 0, 0 }, .rank = 7 };
     try std.testing.expectError(error.InvalidCheckpoint, bad_rank.checkedElemCount());
     try std.testing.expectEqual(@as(usize, 2), try got.checkedElemCount());
+}
+
+test "safetensors: unknown dtypes refuse shapes whose element count overflows" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const write = struct {
+        fn shard(al: std.mem.Allocator, w_io: std.Io, dir: std.Io.Dir, header: []const u8, data: []const u8) !void {
+            const bytes = try al.alloc(u8, 8 + header.len + data.len);
+            defer al.free(bytes);
+            std.mem.writeInt(u64, bytes[0..8], header.len, .little);
+            @memcpy(bytes[8..][0..header.len], header);
+            @memcpy(bytes[8 + header.len ..], data);
+            try dir.writeFile(w_io, .{ .sub_path = "shard.safetensors", .data = bytes });
+        }
+    }.shard;
+    const data: [16]u8 = @splat(0);
+    const good = "{\"f\":{\"dtype\":\"F64\",\"shape\":[2],\"data_offsets\":[0,16]}," ++
+        "\"q\":{\"dtype\":\"F4\",\"shape\":[2,8],\"data_offsets\":[0,8]}}";
+    try write(a, io, tmp.dir, good, &data);
+    const path = try tmp.dir.realPathFileAlloc(io, "shard.safetensors", a);
+    defer a.free(path);
+    var ck = Checkpoint{ .a = a };
+    defer ck.close();
+    try ck.addShard(path);
+    try std.testing.expectEqual(DType.other, (try ck.get("f")).dtype);
+    try std.testing.expectEqual(@as(usize, 2), (try ck.get("f")).elemCount());
+    try std.testing.expectEqual(@as(usize, 16), (try ck.get("q")).elemCount());
+    try std.testing.expectEqual(@as(usize, 8), (try ck.get("q")).bytes.len);
+
+    const bad = [_][]const u8{
+        "{\"w\":{\"dtype\":\"F64\",\"shape\":[4294967296,4294967297],\"data_offsets\":[0,0]}}",
+        "{\"w\":{\"dtype\":\"I64\",\"shape\":[4,9223372036854775807],\"data_offsets\":[0,16]}}",
+        "{\"w\":{\"dtype\":\"BOOL\",\"shape\":[65536,65536,65536,65536,2],\"data_offsets\":[0,1]}}",
+    };
+    for (bad) |hdr| {
+        try write(a, io, tmp.dir, hdr, &data);
+        var refused = Checkpoint{ .a = a };
+        defer refused.close();
+        try std.testing.expectError(error.InvalidCheckpoint, refused.addShard(path));
+        try std.testing.expect(refused.getOptional("w") == null);
+    }
+}
+
+test "safetensors: scalar count is one" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var payload: [4]u8 = undefined;
+    std.mem.writeInt(u32, &payload, 0x3f800000, .little);
+
+    const direct: Tensor = .{ .dtype = .f32, .shape = @splat(0), .rank = 0, .bytes = &payload };
+    try std.testing.expectEqual(@as(usize, 1), direct.elemCount());
+    try std.testing.expectEqual(@as(usize, 1), try direct.checkedElemCount());
+
+    const zero_dim: Tensor = .{ .dtype = .f32, .shape = .{ 0, 0, 0, 0, 0, 0 }, .rank = 1, .bytes = &.{} };
+    try std.testing.expectEqual(@as(usize, 0), zero_dim.elemCount());
+    try std.testing.expectEqual(@as(usize, 0), try zero_dim.checkedElemCount());
+
+    const one_dim: Tensor = .{ .dtype = .f32, .shape = .{ 1, 0, 0, 0, 0, 0 }, .rank = 1, .bytes = &payload };
+    try std.testing.expectEqual(@as(usize, 1), one_dim.elemCount());
+    try std.testing.expectEqual(@as(usize, 1), try one_dim.checkedElemCount());
+
+    const two_by_three: Tensor = .{ .dtype = .f32, .shape = .{ 2, 3, 0, 0, 0, 0 }, .rank = 2, .bytes = &.{} };
+    try std.testing.expectEqual(@as(usize, 6), two_by_three.elemCount());
+    try std.testing.expectEqual(@as(usize, 6), try two_by_three.checkedElemCount());
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const hdr = "{\"scalar\":{\"dtype\":\"F32\",\"shape\":[],\"data_offsets\":[0,4]}}";
+    const bytes = try a.alloc(u8, 8 + hdr.len + payload.len);
+    defer a.free(bytes);
+    std.mem.writeInt(u64, bytes[0..8], hdr.len, .little);
+    @memcpy(bytes[8..][0..hdr.len], hdr);
+    @memcpy(bytes[8 + hdr.len ..], &payload);
+    try tmp.dir.writeFile(io, .{ .sub_path = "scalar.safetensors", .data = bytes });
+    const path = try tmp.dir.realPathFileAlloc(io, "scalar.safetensors", a);
+    defer a.free(path);
+
+    var ck = try Checkpoint.openFile(a, path);
+    defer ck.close();
+    const got = try ck.get("scalar");
+    try std.testing.expectEqual(@as(usize, 0), got.rank);
+    try std.testing.expectEqualSlices(u8, &payload, got.bytes);
+    try std.testing.expectEqual(@as(usize, 1), got.elemCount());
+    try std.testing.expectEqual(@as(usize, 1), try got.checkedElemCount());
 }

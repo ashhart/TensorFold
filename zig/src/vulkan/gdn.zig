@@ -8,6 +8,8 @@ const tensor = @import("tensor.zig");
 const c = @import("vk");
 const Device = @import("device.zig").Device;
 const subgroup = @import("subgroup.zig");
+const norm_sg_optin = @import("norm_subgroup_optin.zig");
+const norm_select = @import("norm_select.zig");
 const Commands = @import("commands.zig").Commands;
 const Buffer = memory.Buffer;
 const Error = dispatch.Error;
@@ -42,18 +44,25 @@ pub const Shaders = struct {
     gdn_conv_decode_bf16: []align(4) const u8,
     /// gdn_split.comp -DUSE_BF16
     gdn_split_bf16: []align(4) const u8,
+    /// gdn_split.comp -DUSE_BF16 -DSUBGROUP_FOLD; picked when the workgroup is one subgroup.
+    gdn_split_bf16_sg: ?[]align(4) const u8 = null,
     // Both prefill passes share this image; a push-constant flag selects the pass.
     prefill_recur_bf16: []align(4) const u8,
     /// gated_delta_decode.comp -DUSE_BF16 (raw gates ride flags bit3|bit9)
     gated_delta_decode_bf16: []align(4) const u8,
     /// fast_norm_gated.comp -DUSE_BF16 (default build, mode 0 at runtime)
     fast_norm_gated_bf16: []align(4) const u8,
+    /// The -DSUBGROUP_FOLD gated-norm variants; null keeps the shared-memory tree.
+    fast_norm_gated_bf16_sg: ?[]align(4) const u8 = null,
+    fast_norm_gated_f32_sg: ?[]align(4) const u8 = null,
     /// copy_general.comp -DUSE_U16
     copy_u16: []align(4) const u8,
     /// conv_dw1d.comp -DUSE_BF16 -DACT_F32: f32 activations over the bf16 taps for the wide layers
     conv_dw1d_f32: []align(4) const u8,
     /// gdn_split.comp -DACT_F32
     gdn_split_f32: []align(4) const u8,
+    /// gdn_split.comp -DACT_F32 -DSUBGROUP_FOLD; picked when the workgroup is one subgroup.
+    gdn_split_f32_sg: ?[]align(4) const u8 = null,
     /// gated_delta_prefill_oracle.comp -DACT_F32
     prefill_recur_f32: []align(4) const u8,
     /// fast_norm_gated.comp -DACT_F32
@@ -139,6 +148,9 @@ fn refuseOverlap(writes: []const View, reads: []const View) Error!void {
     };
 }
 
+/// The -DSUBGROUP_FOLD variant's opt-in and capability policy (see gdn_split_fold.zig).
+pub const fold = @import("gdn_split_fold.zig");
+
 pub const Gdn = struct {
     dev: *const Device,
     copy_u16: dispatch.Pipeline,
@@ -167,6 +179,8 @@ pub const Gdn = struct {
         if (dev.v11.subgroupSize == 0 or dev.v11.subgroupSize % 4 != 0) return error.MissingFeature;
         // The decode kernel's octet shuffles need a guaranteed 32-lane span.
         if (!subgroup.lanes32(dev.features, dev.v11, dev.v13, .{ 256, 1, 1 })) return error.MissingFeature;
+        // A malformed TF_VULKAN_NORM_SUBGROUP is logged by name and refused before any device allocation.
+        const sg_opt = norm_sg_optin.fromProcess() catch return error.Invalid;
         var g: Gdn = .{
             .dev = dev,
             .copy_u16 = undefined,
@@ -190,20 +204,23 @@ pub const Gdn = struct {
         errdefer g.conv_bf16.deinit();
         g.conv_decode_bf16 = try dispatch.Pipeline.init(dev, shaders.gdn_conv_decode_bf16, .{ .bindings = 5, .push_bytes = conv_decode_push_bytes, .writes = (1 << 3) | (1 << 4) });
         errdefer g.conv_decode_bf16.deinit();
-        g.split_bf16 = try dispatch.Pipeline.init(dev, shaders.gdn_split_bf16, .{ .bindings = 8, .push_bytes = full_push_bytes, .writes = 0b1110_0000 });
+        // The fold image pairs the same lanes as the tree only when the 32-lane workgroup is one subgroup.
+        const fold_split = fold.splitFolds(dev.features, dev.v11, dev.v13);
+        g.split_bf16 = try dispatch.Pipeline.init(dev, if (fold_split) shaders.gdn_split_bf16_sg orelse shaders.gdn_split_bf16 else shaders.gdn_split_bf16, .{ .bindings = 8, .push_bytes = full_push_bytes, .writes = 0b1110_0000 });
         errdefer g.split_bf16.deinit();
         // 10 bindings each: refused with TooManyBindings while dispatch.max_bindings is 8. See the module doc block.
         g.prefill_bf16 = try dispatch.Pipeline.init(dev, shaders.prefill_recur_bf16, .{ .bindings = 10, .push_bytes = prefill_push_bytes, .writes = (1 << 6) | (1 << 7) | (1 << 9) });
         errdefer g.prefill_bf16.deinit();
         g.decode_bf16 = try dispatch.Pipeline.init(dev, shaders.gated_delta_decode_bf16, .{ .bindings = 10, .push_bytes = full_push_bytes, .writes = (1 << 6) | (1 << 7) });
         errdefer g.decode_bf16.deinit();
-        g.norm_bf16 = try dispatch.Pipeline.init(dev, shaders.fast_norm_gated_bf16, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
+        const sg = sg_opt and subgroup.shuffle32(dev.features, dev.v11, dev.v13);
+        g.norm_bf16 = try dispatch.Pipeline.init(dev, norm_select.pick(shaders, "fast_norm_gated_bf16", sg), .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer g.norm_bf16.deinit();
-        g.split_f32 = try dispatch.Pipeline.init(dev, shaders.gdn_split_f32, .{ .bindings = 8, .push_bytes = full_push_bytes, .writes = 0b1110_0000 });
+        g.split_f32 = try dispatch.Pipeline.init(dev, if (fold_split) shaders.gdn_split_f32_sg orelse shaders.gdn_split_f32 else shaders.gdn_split_f32, .{ .bindings = 8, .push_bytes = full_push_bytes, .writes = 0b1110_0000 });
         errdefer g.split_f32.deinit();
         g.prefill_f32 = try dispatch.Pipeline.init(dev, shaders.prefill_recur_f32, .{ .bindings = 10, .push_bytes = prefill_push_bytes, .writes = (1 << 6) | (1 << 7) | (1 << 9) });
         errdefer g.prefill_f32.deinit();
-        g.norm_f32 = try dispatch.Pipeline.init(dev, shaders.fast_norm_gated_f32, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
+        g.norm_f32 = try dispatch.Pipeline.init(dev, norm_select.pick(shaders, "fast_norm_gated_f32", sg), .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer g.norm_f32.deinit();
         g.conv_f32 = try dispatch.Pipeline.init(dev, shaders.conv_dw1d_f32, .{ .bindings = 3, .push_bytes = conv_push_bytes, .writes = 1 << 2 });
         errdefer g.conv_f32.deinit();

@@ -18,6 +18,7 @@ pub const Snap = struct {
     stale: bool = false, // resident, and its slot has since written a row below `at`
     held: ?[2]u32 = null, // resident in a shared pool after its slot left: the blocks (start, count) holding its prefix
     used: u64 = 0, // the slots' use clock at its last keep or restore (kept.pick)
+    activation: cfg.Activation = .bf16,
 };
 
 fn stBytes(c: *const cfg.Config) usize {
@@ -25,7 +26,7 @@ fn stBytes(c: *const cfg.Config) usize {
 }
 
 fn csBytes(c: *const cfg.Config) usize {
-    return @as(usize, c.conv - 1) * 3 * c.kdaWidth() * 2;
+    return @as(usize, c.conv - 1) * 3 * c.kdaWidth() * c.actBytes();
 }
 
 fn mlaCount(c: *const cfg.Config) usize {
@@ -34,7 +35,8 @@ fn mlaCount(c: *const cfg.Config) usize {
 
 /// A whole state's layout for the disk: KDA states, then each MLA layer's key, indexer key, gate and pooled index rows.
 pub fn diskShape(c: *const cfg.Config) struct { kda: usize, mla: usize, key_row: u32, i_row: u32, kpool: u32 } {
-    return .{ .kda = c.countKind(.kda) * (stBytes(c) + csBytes(c)), .mla = mlaCount(c), .key_row = c.kv_lora * 2, .i_row = c.i_dim * 2, .kpool = c.kpool };
+    const A: u32 = @intCast(c.actBytes());
+    return .{ .kda = c.countKind(.kda) * (stBytes(c) + csBytes(c)), .mla = mlaCount(c), .key_row = c.kv_lora * A, .i_row = c.i_dim * A, .kpool = c.kpool };
 }
 
 /// The pooled index blocks `at` tokens hold (a partial last block is copied, never read until whole).
@@ -44,7 +46,8 @@ fn blocks(c: *const cfg.Config, at: u32) usize {
 
 /// The bytes a state at `at` tokens takes (resident: the KDA states alone).
 pub fn bytes(c: *const cfg.Config, at: u32, resident: bool) usize {
-    const mla = @as(usize, at) * (c.kv_lora + 2 * c.i_dim) * 2 + blocks(c, at) * c.i_dim * 2;
+    const A = c.actBytes();
+    const mla = @as(usize, at) * (c.kv_lora + 2 * c.i_dim) * A + blocks(c, at) * c.i_dim * A;
     return c.countKind(.kda) * (stBytes(c) + csBytes(c)) + if (resident) 0 else mlaCount(c) * mla;
 }
 
@@ -72,11 +75,12 @@ const Words = struct {
 /// An MLA layer's prefix at `at`: its keys, indexer keys, gates and pooled index rows.
 fn mlaParts(c: *const cfg.Config, C: *const st.Mla, at: u32, out: []walk.Part) usize {
     const rows: usize = at;
+    const A = c.actBytes();
     out[0..4].* = .{
-        .{ .live = C.keys, .len = rows * c.kv_lora * 2 },
-        .{ .live = C.ik, .len = rows * c.i_dim * 2 },
-        .{ .live = C.ig, .len = rows * c.i_dim * 2 },
-        .{ .live = C.pool, .len = blocks(c, at) * c.i_dim * 2 },
+        .{ .live = C.keys, .len = rows * c.kv_lora * A },
+        .{ .live = C.ik, .len = rows * c.i_dim * A },
+        .{ .live = C.ig, .len = rows * c.i_dim * A },
+        .{ .live = C.pool, .len = blocks(c, at) * c.i_dim * A },
     };
     return 4;
 }
@@ -134,10 +138,10 @@ pub fn path(buf: []u8, dir: []const u8, key: u64, rank: u32) ![:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, "{s}/{x:0>16}.r{d}.bin", .{ dir, key, rank }, 0);
 }
 pub fn writeFile(snap: *const Snap, file: [:0]const u8) !void {
-    try @import("snapshot_file.zig").write(file, snap.at, snap.buf.contents()[0..snap.bytes]);
+    try @import("snapshot_file.zig").writeTyped(file, snap.at, snap.activation, snap.buf.contents()[0..snap.bytes]);
 }
 pub fn readFile(snap: *Snap, file: [:0]const u8) !void {
-    try @import("snapshot_file.zig").read(file, snap.at, snap.buf.contents()[0..snap.bytes]);
+    try @import("snapshot_file.zig").readTyped(file, snap.at, snap.activation, snap.buf.contents()[0..snap.bytes]);
 }
 test {
     _ = @import("snapshot_file.zig");

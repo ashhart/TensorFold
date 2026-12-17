@@ -73,6 +73,12 @@ pub const Tokenizer = struct {
         const vocab_obj = jsonObj(model.get("vocab")) orelse return error.InvalidTokenizer;
 
         var max_id: usize = vocab_obj.count();
+        for (vocab_obj.values()) |value| {
+            const id = jsonUint(value, u32) orelse return error.InvalidTokenizer;
+            const next = std.math.add(usize, id, 1) catch return error.InvalidTokenizer;
+            if (next > max_vocab_size) return error.InvalidTokenizer;
+            if (next > max_id) max_id = next;
+        }
         if (root.get("added_tokens")) |at| {
             if (at == .array) {
                 for (at.array.items) |item| {
@@ -207,7 +213,9 @@ pub const Tokenizer = struct {
                     const lid = tok.piece_to_id.get(left_s) orelse continue;
                     const rid = tok.piece_to_id.get(right_s) orelse continue;
                     const key = packPair(lid, rid);
-                    try tok.merges.put(a, key, @intCast(rank));
+                    if (!tok.merges.contains(key)) {
+                        try tok.merges.put(a, key, @intCast(rank));
+                    }
                 }
             }
         }
@@ -237,6 +245,11 @@ pub const Tokenizer = struct {
         self.added_index = .{};
         self.added_index = try added.AddedIndex.build(self.a, self.specials.items);
     }
+    /// The id of a model.vocab piece, else of an added-token literal; piece_to_id stays the BPE vocabulary alone.
+    pub fn tokenId(self: *const Tokenizer, piece: []const u8) ?u32 {
+        return self.piece_to_id.get(piece) orelse self.added_index.by_content.get(piece);
+    }
+
     pub fn deinit(self: *Tokenizer) void {
         var it = self.piece_to_id.keyIterator();
         while (it.next()) |k| self.a.free(k.*);
@@ -283,7 +296,11 @@ pub const Tokenizer = struct {
                 i += 1;
                 continue;
             };
-            if (i + seq_len > piece.len) break;
+            if (i + seq_len > piece.len) {
+                try out.append(self.a, piece[i]);
+                i += 1;
+                continue;
+            }
             const cp = std.unicode.utf8Decode(piece[i .. i + seq_len]) catch {
                 try out.append(self.a, piece[i]);
                 i += 1;
@@ -383,4 +400,79 @@ pub fn jsonUint(v: ?std.json.Value, comptime T: type) ?T {
 
 test {
     _ = @import("tokenizer_test.zig");
+}
+
+test "sparse vocabulary IDs keep their decoding entries" {
+    const a = std.testing.allocator;
+    var tok = try Tokenizer.loadFromSlice(a, "{\"model\":{\"vocab\":{\"a\":0,\"b\":7},\"merges\":[]}}");
+    defer tok.deinit();
+    try std.testing.expectEqual(@as(u32, 7), tok.piece_to_id.get("b").?);
+    try std.testing.expectEqual(@as(usize, 8), tok.vocab_size);
+    try std.testing.expectEqualStrings("a", tok.decodeToken(0));
+    try std.testing.expectEqualStrings("b", tok.decodeToken(7));
+    const text = try tok.decode(a, &.{ 0, 7 });
+    defer a.free(text);
+    try std.testing.expectEqualStrings("ab", text);
+    const too_wide = "{\"model\":{\"vocab\":{\"a\":16777216},\"merges\":[]}}";
+    try std.testing.expectError(error.InvalidTokenizer, Tokenizer.loadFromSlice(a, too_wide));
+}
+
+test "duplicate BPE merges keep earliest rank and decodeByteLevel preserves truncated UTF-8 tails" {
+    const a = std.testing.allocator;
+    const json =
+        \\{"model":{"vocab":{"a":0,"b":1,"c":2,"ab":3,"bc":4},
+        \\"merges":["a b","b c","a b"]}}
+    ;
+    var tok = try Tokenizer.loadFromSlice(a, json);
+    defer tok.deinit();
+
+    // Earliest rank (0) must win for "a b" so "abc" merges "ab"+"c" instead of "a"+"bc".
+    try std.testing.expectEqual(@as(u32, 0), tok.merges.get(packPair(0, 1)).?);
+    const ids = try tok.encode(a, "abc");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ 3, 2 }, ids);
+
+    // Truncated trailing UTF-8 sequence bytes must be preserved raw instead of dropped.
+    const trunc = try tok.decodeByteLevel("a\xE2\x96");
+    defer a.free(trunc);
+    try std.testing.expectEqualSlices(u8, "a\xE2\x96", trunc);
+
+    const valid = try tok.decodeByteLevel("\xC4\xA0ab");
+    defer a.free(valid);
+    try std.testing.expectEqualStrings(" ab", valid);
+}
+
+fn loadAddedOnlyTokens(a: std.mem.Allocator, raw: []const u8) !void {
+    var tok = try Tokenizer.loadFromSlice(a, raw);
+    defer tok.deinit();
+    try std.testing.expectEqual(@as(u32, 5), tok.piece_to_id.count());
+    try std.testing.expectEqual(@as(?u32, null), tok.piece_to_id.get("\xC4\xA0ab"));
+    try std.testing.expectEqual(@as(?u32, 6), tok.tokenId(tok.turnEndToken()));
+    try std.testing.expectEqual(@as(?u32, 5), tok.tokenId("\xC4\xA0ab"));
+    try std.testing.expectEqual(@as(?u32, 3), tok.tokenId("ab"));
+    try std.testing.expectEqual(@as(?u32, null), tok.tokenId("abc"));
+    const cases = [_]struct { text: []const u8, want: []const u32 }{
+        .{ .text = " ab", .want = &.{ 0, 3 } },
+        .{ .text = " abc", .want = &.{ 0, 3, 4 } },
+        .{ .text = "\xC4\xA0ab", .want = &.{5} },
+        .{ .text = "ab<|im_end|> ab", .want = &.{ 3, 6, 0, 3 } },
+    };
+    for (cases) |c| {
+        const ids = try tok.encode(a, c.text);
+        defer a.free(ids);
+        try std.testing.expectEqualSlices(u32, c.want, ids);
+        const text = try tok.decode(a, ids);
+        defer a.free(text);
+        try std.testing.expectEqualStrings(c.text, text);
+    }
+}
+
+test "added tokens outside model.vocab resolve by tokenId and never enter the BPE vocabulary" {
+    // The added "Ġab" is the ByteLevel spelling of " ab", so as a vocab entry it would replace the ids of " ab".
+    const raw = "{\"model\":{\"type\":\"BPE\",\"vocab\":{\"\xC4\xA0\":0,\"a\":1,\"b\":2,\"ab\":3,\"c\":4}," ++
+        "\"merges\":[\"a b\",\"\xC4\xA0 ab\"]},\"pre_tokenizer\":{\"type\":\"ByteLevel\"}," ++
+        "\"added_tokens\":[{\"id\":5,\"content\":\"\xC4\xA0ab\",\"special\":true}," ++
+        "{\"id\":6,\"content\":\"<|im_end|>\",\"special\":true}]}";
+    try loadAddedOnlyTokens(std.testing.allocator, raw);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, loadAddedOnlyTokens, .{raw});
 }

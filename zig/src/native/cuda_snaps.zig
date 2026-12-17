@@ -31,10 +31,22 @@ pub fn passRules(comptime F: type, prompt_rows: u32) api.prompt_cache.Rules {
     return rules;
 }
 
+/// The wait a server at `tp` ranks gets: on one rank, a family whose request-start opt-in is off warms on `warm_quiet`.
+pub fn warmQuietAt(comptime F: type, tp: u32) u64 {
+    const shared = warmQuiet(F);
+    if (tp != 1 or shared > 0 or !@hasDecl(F, "warm_quiet")) return shared;
+    return F.warm_quiet;
+}
+
 /// Final native-store rules: only a family's opt-in cross-rank request-start implementation warms across TP.
 pub fn storeRules(comptime F: type, tp: u32, prompt_rows: u32) api.prompt_cache.Rules {
     var rules = passRules(F, prompt_rows);
     if (tp != 1 and !@hasDecl(F, "request_starts_warm_quiet")) rules.warm = .off;
+    if (tp != 1) rules.any_endpoint = false;
+    if (warmQuietAt(F, tp) != warmQuiet(F)) { // one rank's own warm pass, on the family's grid
+        rules.warm = .waits;
+        if (@hasDecl(F, "warm_usable")) rules.warm_usable = F.warm_usable;
+    }
     return rules;
 }
 

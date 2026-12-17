@@ -6,6 +6,18 @@ pub const flash_layers = 46; // GLM-5.3-Flash's configs (parse) and the Metal fa
 
 pub const Kind = enum { kda, mla };
 
+/// Activation element dtype for GLM-5.3-Flash: default bf16, or Metal-only opt-in float32.
+pub const Activation = enum(u8) {
+    bf16 = 0,
+    f32 = 1,
+    pub fn bytes(a: Activation) usize {
+        return if (a == .f32) 4 else 2;
+    }
+    pub fn words(a: Activation, n: usize) u32 {
+        return @intCast(n * a.bytes() / 4);
+    }
+};
+
 /// List entries a decode attention block takes: the same at every window width, so every row's sums keep one order.
 pub const attn_span = 128;
 
@@ -59,6 +71,19 @@ pub const Config = struct {
     mla: std.StaticBitSet(max_layers) = defaultMla(),
     /// Layer i reuses the top-k of the last indexed layer before it (indexer_types "shared"); none on GLM-5.3-Flash.
     shared: std.StaticBitSet(max_layers) = .empty,
+    activation: Activation = .bf16,
+
+    pub fn isF32(c: *const Config) bool {
+        return c.activation == .f32;
+    }
+
+    pub fn actBytes(c: *const Config) usize {
+        return c.activation.bytes();
+    }
+
+    pub fn actWords(c: *const Config, n: usize) u32 {
+        return c.activation.words(n);
+    }
 
     pub fn kind(c: *const Config, i: u32) Kind {
         return if (c.mla.isSet(i)) .mla else .kda;
@@ -165,23 +190,44 @@ fn float(o: std.json.ObjectMap, key: []const u8) !f64 {
     };
 }
 
-/// The activation dtype the native engine serves; `tensorfold_activation_dtype` is refused by name otherwise.
+/// The activation dtypes recognized in `tensorfold_activation_dtype` (exact strings only).
 const served_activation = "bfloat16";
+const optin_activation = "float32";
 
 /// A refused dtype's value for the log line: its string, or its JSON type.
 fn dtypeName(v: std.json.Value) []const u8 {
     return if (v == .string) v.string else @tagName(v);
 }
 
+/// Validates `tensorfold_activation_dtype` in text_config and root: matching duplicates pass, conflicts refuse.
+fn readActivation(root: std.json.ObjectMap, t: std.json.ObjectMap, allow_f32: bool) !Activation {
+    var resolved: ?Activation = null;
+    for ([_]?std.json.Value{ t.get("tensorfold_activation_dtype"), root.get("tensorfold_activation_dtype") }) |maybe| {
+        const v = maybe orelse continue;
+        const parsed: Activation = if (v == .string and std.mem.eql(u8, v.string, served_activation))
+            .bf16
+        else if (allow_f32 and v == .string and std.mem.eql(u8, v.string, optin_activation))
+            .f32
+        else {
+            if (!@import("builtin").is_test) {
+                const allowed = if (allow_f32) "bfloat16 or float32" else "bfloat16";
+                std.debug.print("config.json: tensorfold_activation_dtype = {s}: this engine serves {s} activations only\n", .{ dtypeName(v), allowed });
+            }
+            return error.UnsupportedActivationDtype;
+        };
+        if (resolved) |prev| if (prev != parsed) {
+            if (!@import("builtin").is_test)
+                std.debug.print("config.json: conflicting tensorfold_activation_dtype between text_config and root\n", .{});
+            return error.ConflictingActivationDtype;
+        };
+        resolved = parsed;
+    }
+    return resolved orelse .bf16;
+}
+
 /// `tensorfold_activation_dtype` in text_config or at the top level: absent or bfloat16, else refused by name.
 pub fn activation(root: std.json.ObjectMap, t: std.json.ObjectMap) !void {
-    for ([_]?std.json.Value{ t.get("tensorfold_activation_dtype"), root.get("tensorfold_activation_dtype") }) |maybe| if (maybe) |v| {
-        if (v != .string or !std.mem.eql(u8, v.string, served_activation)) {
-            if (!@import("builtin").is_test) // the tests check the error; the line is for whoever starts the server
-                std.debug.print("config.json: tensorfold_activation_dtype = {s}: the native engine serves bfloat16 activations only\n", .{dtypeName(v)});
-            return error.UnsupportedActivationDtype;
-        }
-    };
+    _ = try readActivation(root, t, false);
 }
 
 /// quantization_config at the top level, else text_config's: where and in what order cuda_exl3.zig's `block` reads it.
@@ -191,14 +237,23 @@ pub fn quantBlock(root: std.json.ObjectMap) ?std.json.ObjectMap {
     return null;
 }
 
-/// text_config with GLM-5.3-Flash's widths; smaller counts pass (synthetic), experts >= top-k, vocab a multiple of 128.
+/// text_config with GLM-5.3-Flash's widths (strict bfloat16 activations for CUDA/DSA and generic callers).
 pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
+    return parseWithPolicy(gpa, json, false);
+}
+
+/// text_config with GLM-5.3-Flash's widths for Metal Flash, opting into float32 activations when configured.
+pub fn parseMetal(gpa: std.mem.Allocator, json: []const u8) !Config {
+    return parseWithPolicy(gpa, json, true);
+}
+
+fn parseWithPolicy(gpa: std.mem.Allocator, json: []const u8, allow_f32: bool) !Config {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
     defer parsed.deinit();
     const root = parsed.value.object;
     const t = (root.get("text_config") orelse parsed.value).object;
-    try activation(root, t);
-    var c = Config{};
+    const act = try readActivation(root, t, allow_f32);
+    var c = Config{ .activation = act };
     const want = c;
     c.hidden = @intCast(try int(t, "hidden_size"));
     c.layers = @intCast(try int(t, "num_hidden_layers"));
@@ -399,20 +454,39 @@ test "quantization_config: EXL3 at the top level or inside text_config parses as
     try std.testing.expect(!(try parse(gpa, fp8)).exl3); // another method at the top level: text_config's is not read
 }
 
-test "tensorfold_activation_dtype: absent and bfloat16 parse; float32 and float16 refuse by name" {
+test "tensorfold_activation_dtype: parse stays strict, parseMetal opts in float32 and rejects conflicts/bad values" {
     const gpa = std.testing.allocator;
     const real = try textConfig(gpa, 45, 3, &.{ 3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43 }, 288, 154880, 4096);
     defer gpa.free(real);
-    _ = try parse(gpa, real);
+    try std.testing.expectEqual(Activation.bf16, (try parse(gpa, real)).activation);
+    try std.testing.expectEqual(Activation.bf16, (try parseMetal(gpa, real)).activation);
     const bf16 = try withDtype(gpa, real, "bfloat16");
     defer gpa.free(bf16);
-    try std.testing.expectEqual(@as(u32, 45), (try parse(gpa, bf16)).layers);
+    try std.testing.expectEqual(Activation.bf16, (try parse(gpa, bf16)).activation);
+    try std.testing.expectEqual(Activation.bf16, (try parseMetal(gpa, bf16)).activation);
     const act32 = try withDtype(gpa, real, "float32");
     defer gpa.free(act32);
     try std.testing.expectError(error.UnsupportedActivationDtype, parse(gpa, act32));
-    const act16 = try withDtype(gpa, real, "float16");
-    defer gpa.free(act16);
-    try std.testing.expectError(error.UnsupportedActivationDtype, parse(gpa, act16));
+    const m32 = try parseMetal(gpa, act32);
+    try std.testing.expect(m32.isF32() and m32.actBytes() == 4 and m32.actWords(4096) == 4096);
+    const top32 = try std.mem.replaceOwned(u8, gpa, real, "{\"model_type\"", "{\"tensorfold_activation_dtype\": \"float32\", \"model_type\"");
+    defer gpa.free(top32);
+    try std.testing.expectError(error.UnsupportedActivationDtype, parse(gpa, top32));
+    try std.testing.expectEqual(Activation.f32, (try parseMetal(gpa, top32)).activation);
+    const dup32 = try std.mem.replaceOwned(u8, gpa, act32, "{\"model_type\"", "{\"tensorfold_activation_dtype\": \"float32\", \"model_type\"");
+    defer gpa.free(dup32);
+    try std.testing.expectEqual(Activation.f32, (try parseMetal(gpa, dup32)).activation);
+    const conflict = try std.mem.replaceOwned(u8, gpa, act32, "{\"model_type\"", "{\"tensorfold_activation_dtype\": \"bfloat16\", \"model_type\"");
+    defer gpa.free(conflict);
+    try std.testing.expectError(error.ConflictingActivationDtype, parseMetal(gpa, conflict));
+    for ([_][]const u8{ "\"float16\"", "\"fp32\"", "\"f32\"", "\"Float32\"", "\"BF16\"", "\"\"", "null", "32", "true", "false" }) |raw| {
+        const to = try std.fmt.allocPrint(gpa, "\"text_config\": {{\"tensorfold_activation_dtype\": {s}, ", .{raw});
+        defer gpa.free(to);
+        const bad = try std.mem.replaceOwned(u8, gpa, real, "\"text_config\": {", to);
+        defer gpa.free(bad);
+        try std.testing.expectError(error.UnsupportedActivationDtype, parse(gpa, bad));
+        try std.testing.expectError(error.UnsupportedActivationDtype, parseMetal(gpa, bad));
+    }
 }
 
 test "a layer subset keeps the MTP layer's place and refuses an empty or oversized count" {

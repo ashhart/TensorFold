@@ -194,6 +194,7 @@ pub fn validateMappedCache(
         hdr.config_hash != expected_hash or
         hdr.arch != expected_arch or
         hdr.num_layers != expected_layers or
+        hdr.num_layers == 0 or
         hdr.num_buffers == 0)
     {
         return error.InvalidCache;
@@ -394,4 +395,59 @@ test "pack_cache_validate accepts valid descriptors and refuses OOB/corrupt fiel
     try std.testing.expect(legacyAccepts(c1, base_hdr.config_hash, 0, 4));
     try std.testing.expect(legacyAccepts(c2, base_hdr.config_hash, 0, 4));
     try std.testing.expect(legacyAccepts(c5, base_hdr.config_hash, 0, 4));
+}
+
+test "FX121 mapped cache refuses zero layers like the save layout" {
+    const a = std.testing.allocator;
+    const hdr: FileHeader = .{
+        .num_buffers = 1,
+        .num_layers = 0,
+        .config_hash = 0x123456789abcdef0,
+        .total_bytes = page_size,
+        .lm_head = .{ .ref = .{ .off = 512 }, .n = 32, .k = 64 },
+    };
+    const bufs = [_]BufDesc{.{ .file_off = page_size, .byte_len = page_size }};
+    const bytes = try buildTestCache(a, hdr, &bufs, &.{}, 2 * page_size);
+    defer a.free(bytes);
+    try std.testing.expectError(error.InvalidCache, computeSaveLayout(&.{page_size}, 0));
+    for ([_]bool{ false, true }) |is_nemotron| {
+        try std.testing.expectError(error.InvalidCache, validateMappedCache(bytes, hdr.config_hash, 0, 0, is_nemotron));
+    }
+}
+
+test "FX121 mapped cache retains valid save geometry and exact descriptors" {
+    const a = std.testing.allocator;
+    const qk: QkDesc = .{ .ref = .{ .off = 512 }, .n = 32, .k = 64 };
+    const layer: LayerDesc = .{
+        .kind = @backingInt(CacheLayerKind.full),
+        .gate_up = qk,
+        .down_proj = qk,
+        .full_qkv = qk,
+        .full_o = qk,
+    };
+    const layers: [40]LayerDesc = @splat(layer);
+    for ([_]usize{ 1, layers.len }) |num_layers| {
+        const layout = try computeSaveLayout(&.{page_size}, num_layers);
+        const hdr: FileHeader = .{
+            .num_buffers = 1,
+            .num_layers = @intCast(num_layers),
+            .config_hash = 0x123456789abcdef0,
+            .total_bytes = layout.total_bytes,
+            .lm_head = qk,
+        };
+        const bufs = [_]BufDesc{.{ .file_off = layout.hdr_aligned, .byte_len = page_size }};
+        const bytes = try buildTestCache(a, hdr, &bufs, layers[0..num_layers], layout.hdr_aligned + layout.total_bytes);
+        defer a.free(bytes);
+        const original = try a.dupe(u8, bytes);
+        defer a.free(original);
+        for ([_]bool{ false, true }) |is_nemotron| {
+            const validated = try validateMappedCache(bytes, hdr.config_hash, 0, num_layers, is_nemotron);
+            try std.testing.expectEqualDeep(hdr, validated.hdr);
+            try std.testing.expectEqual(@as(usize, 1), validated.buf_descs.len);
+            try std.testing.expectEqualDeep(bufs[0], validated.buf_descs[0]);
+            try std.testing.expectEqual(num_layers, validated.layer_descs.len);
+            for (validated.layer_descs) |desc| try std.testing.expectEqualDeep(layer, desc);
+            try std.testing.expectEqualSlices(u8, original, bytes);
+        }
+    }
 }

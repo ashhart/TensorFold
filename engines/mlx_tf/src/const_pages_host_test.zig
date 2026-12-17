@@ -142,3 +142,48 @@ test "EncoderCache invalidates constant entries across ConstPages recycle so rec
     try std.testing.expect(!fresh_a.hit);
     try std.testing.expectEqual(@as(usize, 192), pages.bump);
 }
+
+test "ConstPages deinit resets page/bump and bumps generation so reused pages never hit freed buffers" {
+    var owner: FakeOwner = .{};
+    var pages = try pagesOf(&owner, 256);
+    defer pages.deinit();
+    var enc = EncoderCache{};
+
+    const payload = [_]u8{ 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4 };
+    const first = try enc.stageConstant(&pages, &owner, &payload);
+    try std.testing.expect(!first.hit);
+    try std.testing.expectEqual(@as(usize, 64), pages.bump);
+
+    const gen_before = pages.generation;
+    pages.deinit();
+    try std.testing.expectEqual(@as(usize, 0), pages.page);
+    try std.testing.expectEqual(@as(usize, 0), pages.bump);
+    try std.testing.expect(pages.generation != gen_before);
+
+    // Re-attaching a fresh page 0 in place must miss and stage into the new buffer, never returning freed addr.
+    pages.pages[0] = try owner.allocBuffer(256);
+    const second = try enc.stageConstant(&pages, &owner, &payload);
+    try std.testing.expect(!second.hit);
+    try std.testing.expect(second.addr != first.addr);
+    try std.testing.expectEqual(@as(usize, 64), pages.bump);
+    try std.testing.expectEqualSlices(u8, &payload, readAt(&pages, second.addr, payload.len));
+}
+
+test "ConstPages reserve guards bump<=len on non-64B pages, rejects near-maxInt len, and bounds page index" {
+    var owner: FakeOwner = .{};
+    var pages = try pagesOf(&owner, 100);
+    defer pages.deinit();
+
+    // Non-64B-multiple page: 80 bytes fit in 100B, and bump must clamp to page len instead of exceeding it.
+    const s0 = pages.reserve(80, &owner) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(pages.pages[0].?.gpu_addr, s0.addr);
+    try std.testing.expect(pages.bump <= pages.pages[0].?.len);
+
+    // Near-maxInt len must return null without integer overflow.
+    try std.testing.expect(pages.reserve(std.math.maxInt(usize) - 10, &owner) == null);
+
+    // Out-of-range page index returns null cleanly.
+    pages.page = cache_mod.max_const_pages;
+    try std.testing.expect(pages.reserve(16, &owner) == null);
+    pages.page = 0;
+}

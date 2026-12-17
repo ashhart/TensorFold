@@ -77,7 +77,7 @@ fn threshold(window: i64, f: f64) i64 {
 
 /// Whether a prompt and the reply it asks for pass the --compact-at threshold, so its run compacts first.
 pub fn over(prompt: usize, max_out: i64, window: i64, at: CompactAt) bool {
-    const sum = @as(i64, @intCast(prompt)) + @max(0, max_out);
+    const sum = @as(i64, @intCast(prompt)) +| @max(0, max_out);
     return switch (at) {
         .auto => sum > window - reserveInWindow(window, at),
         .fraction => |f| sum > threshold(window, f),
@@ -99,6 +99,7 @@ fn chunkRoom(window: i64, at: CompactAt) usize {
 pub fn run(srv: *Server, cx: *Cx, input: chat.Input, sink: ?chat.Sink, gone: anytype) chat.Failure!chat.Reply {
     const ready = try prepare(srv, cx, input, gone);
     var reply = try chat.generate(srv, cx, ready.prepared, sink, gone);
+    if (ready.stamp.compacted) reply.warm_prefix = .{};
     try stamp(cx, &reply, ready.stamp);
     return reply;
 }

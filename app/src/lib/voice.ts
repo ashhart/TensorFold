@@ -15,6 +15,7 @@ let currentAudio: HTMLAudioElement | null = null
 let currentAudioUrl = ''
 let speechGeneration = 0
 let currentKokoroRequest = ''
+let currentOnEnd: (() => void) | null = null
 
 const FALLBACK_VOICE: VoiceSettings = {
   enabled: true,
@@ -69,7 +70,32 @@ export function availableVoices(): SpeechSynthesisVoice[] {
   return window.speechSynthesis.getVoices()
 }
 
+type SpeechCallbacks = { onEnd?: () => void; onError?: (message: string) => void }
+
+// Each read settles once: its end, its error, or the Stop or newer read that replaces it.
+function settleOnce(opts: SpeechCallbacks): Required<SpeechCallbacks> {
+  let settled = false
+  const settle = (): boolean => {
+    if (settled) return false
+    settled = true
+    if (currentOnEnd === request.onEnd) currentOnEnd = null
+    return true
+  }
+  const request: Required<SpeechCallbacks> = {
+    onEnd: () => { if (settle()) opts.onEnd?.() },
+    onError: (message) => { if (settle()) opts.onError?.(message) },
+  }
+  return request
+}
+
 export function stopSpeaking(): void {
+  const replaced = currentOnEnd
+  currentOnEnd = null
+  haltSpeech()
+  replaced?.()
+}
+
+function haltSpeech(): void {
   speechGeneration += 1
   if (currentKokoroRequest) {
     void api.cancelKokoroVoice(currentKokoroRequest).catch(() => {})
@@ -97,6 +123,8 @@ export function stripSpeechText(input: string): string {
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^[>\-*+]\s+/gm, '')
     .replace(/\|/g, ' ')
+    // An underscore inside a word is never emphasis: load_user is two spoken words, not "loaduser".
+    .replace(/(?<=[\p{L}\p{N}])_+(?=[\p{L}\p{N}])/gu, ' ')
     .replace(/[_*~#]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -154,9 +182,9 @@ function playAudioBlob(blob: Blob, cfg: VoiceSettings, opts: { onEnd?: () => voi
   audio.volume = clamp(cfg.volume, 0, 1)
   // Cloud/local engines already render at the requested pace; keep playbackRate at 1 so we
   // don't double-apply speed in the renderer.
-  audio.onended = () => { if (currentAudio !== audio) return; stopSpeaking(); opts.onEnd?.() }
-  audio.onerror = () => { if (currentAudio !== audio) return; stopSpeaking(); opts.onError?.('Speech playback failed.') }
-  void audio.play().catch((e: any) => { if (currentAudio !== audio) return; stopSpeaking(); opts.onError?.(e?.message ?? 'Speech playback failed.') })
+  audio.onended = () => { if (currentAudio !== audio) return; haltSpeech(); opts.onEnd?.() }
+  audio.onerror = () => { if (currentAudio !== audio) return; haltSpeech(); opts.onError?.('Speech playback failed.') }
+  void audio.play().catch((e: any) => { if (currentAudio !== audio) return; haltSpeech(); opts.onError?.(e?.message ?? 'Speech playback failed.') })
 }
 
 // Web Speech (browser) readback. Also serves as the graceful fallback when the local engine
@@ -182,10 +210,12 @@ export function speakText(input: string, settings?: VoiceSettings, opts: { summa
   if (!speechSupported(cfg)) { opts.onError?.('Text-to-speech is not available in this runtime.'); return false }
   const body = speechText(input, cfg, !!opts.summarize)
   if (!body) return false
+  stopSpeaking()
+  const request = settleOnce(opts)
+  currentOnEnd = request.onEnd
   // Provider synthesis runs in the main process (keys never leave it; endpoint guards run
   // beside fetch). Audio comes back base64; local errors fall back to Web Speech.
   if (MAIN_SYNTH_PROVIDERS.has(cfg.ttsProvider)) {
-    stopSpeaking()
     const generation = speechGeneration
     const requestId = cfg.ttsProvider === 'kokoro' ? crypto.randomUUID() : ''
     if (requestId) currentKokoroRequest = requestId
@@ -197,23 +227,23 @@ export function speakText(input: string, settings?: VoiceSettings, opts: { summa
         if (generation !== speechGeneration) return
         currentKokoroRequest = ''
         if (result.ok && result.audioBase64) {
-          playAudioBlob(base64ToBlob(result.audioBase64, result.mimeType || 'audio/mpeg'), cfg, opts)
+          playAudioBlob(base64ToBlob(result.audioBase64, result.mimeType || 'audio/mpeg'), cfg, request)
           return
         }
-        if (result.fallback && speakWebSpeech(body, cfg, opts)) return
-        opts.onError?.(result.error ?? 'Speech synthesis failed.')
+        if (result.fallback && speakWebSpeech(body, cfg, request)) return
+        request.onError(result.error ?? 'Speech synthesis failed.')
       } catch (e: any) {
         if (generation !== speechGeneration) return
         currentKokoroRequest = ''
         // A hard IPC failure on the local engine should still fall back to Web Speech.
-        if (cfg.ttsProvider === 'local' && speakWebSpeech(body, cfg, opts)) return
-        opts.onError?.(e?.message ?? 'Speech synthesis failed.')
+        if (cfg.ttsProvider === 'local' && speakWebSpeech(body, cfg, request)) return
+        request.onError(e?.message ?? 'Speech synthesis failed.')
       }
     }
     void run()
     return true
   }
-  return speakWebSpeech(body, cfg, opts)
+  return speakWebSpeech(body, cfg, request)
 }
 
 export function startDictation(settings: VoiceSettings | undefined, callbacks: DictationCallbacks): () => void {

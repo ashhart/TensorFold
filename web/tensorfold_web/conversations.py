@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 MAX_MESSAGES = 2000
+MAX_DEPTH = 64
 MAX_BYTES = 8 * 1024 * 1024        # one conversation, as JSON
 FOLDER_CHARS = 60
 
@@ -39,20 +40,25 @@ def validate_preset(body: object) -> dict:
         raise ValueError(f"a preset's name is 1 to {FOLDER_CHARS} characters, without a slash")
     if name.strip() in BUILT_IN_PRESETS:
         raise ValueError("that name is one of the built-in presets")
-    system = body.get("system") or ""
+    system = body.get("system", "")
+    if system is None:
+        system = ""
     if not isinstance(system, str) or len(system) > 20000:
         raise ValueError("system must be text of at most 20,000 characters")
     out: dict = {"name": name.strip(), "system": system}
     for field, (kind, low, high) in PRESET_FIELDS.items():
         v = body.get(field)
         if v is not None:
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or (kind is int and v != int(v)) \
-                    or not low <= v <= high:
+            # the range first: int() of an infinite or NaN number raises before any message
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not low <= v <= high \
+                    or (kind is int and v != int(v)):
                 raise ValueError(f"{field} must be {'a whole number' if kind is int else 'a number'} from {low} "
                                  f"to {high}, or null for the model's own")
             v = kind(v)
         out[field] = v
-    stop = body.get("stop") or []
+    stop = body.get("stop", [])
+    if stop is None:
+        stop = []
     if not isinstance(stop, list) or len(stop) > 4 or not all(isinstance(x, str) and 0 < len(x) <= 64 for x in stop):
         raise ValueError("stop is up to four texts of 1 to 64 characters")
     out["stop"] = stop
@@ -84,8 +90,9 @@ def validate(body: object) -> dict:
         if not isinstance(msgs, list) or len(msgs) > MAX_MESSAGES:
             raise ValueError(f"messages must be a list of at most {MAX_MESSAGES}")
         for i, m in enumerate(msgs):
+            # export and replay read every message's text: one without it would fail them later, not here
             if not isinstance(m, dict) or m.get("role") not in ("user", "assistant", "system", "tool") or \
-                    not isinstance(m.get("content", ""), str):
+                    not isinstance(m.get("content"), str):
                 raise ValueError(f"message {i + 1} needs a role (user, assistant, system, tool) and text content")
         out["messages"] = msgs
     if "title" in body:
@@ -106,7 +113,19 @@ def validate(body: object) -> dict:
         if f is not None and (not _name_ok(f)):
             raise ValueError(f"folder must be a name of 1 to {FOLDER_CHARS} characters without a slash, or null for none")
         out["folder"] = f.strip() if isinstance(f, str) else None
-    if len(json.dumps(out)) > MAX_BYTES:
+    pending = [(out, 0)]
+    while pending:
+        value, depth = pending.pop()
+        if isinstance(value, (dict, list)):
+            if depth > MAX_DEPTH:
+                raise ValueError(f"conversation metadata exceeds maximum depth of {MAX_DEPTH}")
+            children = value.values() if isinstance(value, dict) else value
+            pending.extend((child, depth + 1) for child in children)
+    try:
+        size = len(json.dumps(out, allow_nan=False))
+    except ValueError:                        # kept as Infinity or NaN, no page could open the conversation again
+        raise ValueError("numbers in a conversation must be finite") from None
+    if size > MAX_BYTES:
         raise ValueError("this conversation is too large to keep (8 MB)")
     return out
 
@@ -311,11 +330,11 @@ def markdown(doc: dict) -> str:
              f"Exported from TensorFold Web on {time.strftime('%d %B %Y, %H:%M')}; started {started}.", ""]
     for m in doc.get("messages", []):
         if m["role"] == "user":
-            lines += ["## You", "", m["content"], ""]
+            lines += ["## You", "", m.get("content") or "", ""]
         elif m["role"] == "system":
-            lines += ["## System", "", m["content"], ""]
+            lines += ["## System", "", m.get("content") or "", ""]
         elif m["role"] == "tool":
-            lines += [f"## Tool result: {m.get('name') or 'a tool'}", "", "```json", m["content"], "```", ""]
+            lines += [f"## Tool result: {m.get('name') or 'a tool'}", "", "```json", m.get("content") or "", "```", ""]
         else:
             st = m.get("stats") or {}
             facts = [m.get("model") or "the model"]

@@ -136,8 +136,17 @@ pub fn postOnly(e: *E, out: ?calls.Arg) !void {
 pub fn moe(e: *E, L: u32) !void {
     const n = e.n;
     const D: i64 = e.cfg.hidden;
-    if (e.o.format == .release_fp8) // the release's MXFP4 / FP8 experts; L.moe in fp32 for exchange_f32 (no r1)
-        return @import("release_moe.zig").body(e, L, n, try e.buf("w.out", .{}, .bf16, &.{ n, D }), "bias", try e.buf("L.moe", .{}, .f32, &.{ n, D }));
+    if (e.o.format == .release_fp8) {
+        const is_bb = e.cfg.isBackbone(L);
+        const moe_out = if (is_bb and e.o.world == 1) blk_m: {
+            _ = try e.buf("w.recv.moe", .{}, .bf16, &.{ 1, n, D });
+            break :blk_m try e.view(.{ .buf = "w.recv.moe" }, .bf16, &.{ n, D }, &.{ D, 1 }, 0);
+        } else if (is_bb)
+            try e.buf("L.moe", .{}, .bf16, &.{ n, D })
+        else
+            try e.buf("L.moe", .{}, .f32, &.{ n, D });
+        return @import("release_moe.zig").body(e, L, n, try e.buf("w.out", .{}, .bf16, &.{ n, D }), "bias", moe_out);
+    }
     const backbone = e.cfg.isBackbone(L);
     // the router folds kit rounding + grouping into its tail when no prune follows; with `r1` it folds the prune too
     const fold = !backbone or e.o.expert_topp == null or e.o.r1;
