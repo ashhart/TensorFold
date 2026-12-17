@@ -828,3 +828,10 @@ Only an idle eligible host sheds a snapshot with complete matching backing and n
 reservation or confidential/keep-other guard. It drops that snapshot before returning its credits. Exit releases locks.
 The budget covers accounted prompt snapshots only, excluding weights, live KV, scratch, staging, disk and total RSS.
 Vision, drafter and assistant restrictions of the text restart adapter remain. This adds no permission to admit media.
+
+## Diffusion image serving (CUDA)
+
+- `TF_IDEOGRAM46_PRECISION`: Ideogram 4.6 dev DiT precision (`bf16` default, or Blackwell `sm_120+` quantized modes `nvfp4-sel`, `nvfp4-hybrid`, `nvfp4`).
+- `TF_QWEN_IMAGE_PRECISION`: Qwen-Image-2.1 DiT precision (`bf16` default, or Blackwell `sm_120+` quantized modes `nvfp4-sel`, `nvfp4-hybrid`, `nvfp4`).
+- `TF_QWEN_IMAGE_LORA`: Optional safetensors LoRA file path merged into Qwen-Image-2.1 DiT weights at startup.
+- `TF_QWEN_IMAGE_LORA_SCALE`: Finite signed LoRA merge scale for `TF_QWEN_IMAGE_LORA` (default `1.0`).

@@ -1,6 +1,7 @@
 //! CUDA kernel wrappers for Qwen-Image-2.1 DiT (qwen_image.cu).
 const std = @import("std");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 
 fn int(x: usize) c_int {
     return @intCast(x);
@@ -29,11 +30,23 @@ pub const Kernels = struct {
     rmsnorm: cuda.Function,
     qwen3_qk_rope: cuda.Function,
     residual_add: cuda.Function,
+    fa2_rect_w4: cuda.Function,
+    fa2_rect_w8: cuda.Function,
+    pattn_causal_128: cuda.Function,
+
+    pub const fa2_shared_bytes: u32 = 48 * 1024;
+    pub const pattn_shared_bytes: u32 = 8 * 32 * 16 * 16;
 
     pub fn load(d: *const cuda.Driver) !Kernels {
-        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        var mod = try cuda.Module.load(d, cuda.kernels.qwen_image);
+        if (!diff.images.available) return error.BuiltWithoutKernels;
+        var mod = try cuda.Module.load(d, diff.images.qwen_image);
         errdefer mod.unload();
+        const w4 = try mod.function("tf_qi_fa2_rect_w4");
+        const w8 = try mod.function("tf_qi_fa2_rect_w8");
+        const pc = try mod.function("tf_qi_pattn_causal_128");
+        try w4.allowDynamicShared(fa2_shared_bytes);
+        try w8.allowDynamicShared(fa2_shared_bytes);
+        try pc.allowDynamicShared(pattn_shared_bytes);
         return .{
             .mod = mod,
             .text_norm = try mod.function("tf_qi_text_norm"),
@@ -53,6 +66,9 @@ pub const Kernels = struct {
             .rmsnorm = try mod.function("tf_qi_rmsnorm"),
             .qwen3_qk_rope = try mod.function("tf_qi_qwen3_qk_rope"),
             .residual_add = try mod.function("tf_qi_residual_add"),
+            .fa2_rect_w4 = w4,
+            .fa2_rect_w8 = w8,
+            .pattn_causal_128 = pc,
         };
     }
 
@@ -221,4 +237,38 @@ pub fn residualAdd(k: *const Kernels, s: cuda.Stream, x: u64, y: u64, count: usi
     a.add(y);
     a.add(@as(i64, @intCast(count)));
     try go(k.residual_add, s, .{ .x = ceil(count, 256) }, 256, &a);
+}
+
+pub fn runFa2Rect(k: *const Kernels, s: cuda.Stream, q: u64, kc: u64, vc: u64, out: u64, amax_u32: u64, p0: usize, w_tok: usize, h_heads: usize, scale: f32, use_w8: bool) !void {
+    if (w_tok == 0) return;
+    var a: cuda.Args = .{};
+    for ([_]u64{ q, kc, vc, out, amax_u32 }) |ptr| a.add(ptr);
+    a.add(int(p0));
+    a.add(int(w_tok));
+    a.add(int(h_heads));
+    a.add(scale);
+    const br: usize = if (use_w8) 128 else 64;
+    const threads: u32 = if (use_w8) 256 else 128;
+    try cuda.launch.launch(
+        if (use_w8) k.fa2_rect_w8 else k.fa2_rect_w4,
+        .{ .grid = .{ .x = ceil(w_tok, br), .y = @intCast(h_heads) }, .block = .{ .x = threads }, .shared = Kernels.fa2_shared_bytes },
+        s,
+        &a,
+    );
+}
+
+pub fn runPattnCausal(k: *const Kernels, s: cuda.Stream, q: u64, kc: u64, vc: u64, out: u64, p0: usize, w_tok: usize, h_heads: usize, scale: f32) !void {
+    if (w_tok == 0) return;
+    var a: cuda.Args = .{};
+    for ([_]u64{ q, kc, vc, out }) |ptr| a.add(ptr);
+    for ([_]usize{ p0, w_tok, h_heads, h_heads, 1 }) |n| a.add(int(n));
+    a.add(scale);
+    a.add(@as(u64, 0));
+    a.add(@as(i64, 0));
+    try cuda.launch.launch(
+        k.pattn_causal_128,
+        .{ .grid = .{ .x = ceil(w_tok, 128), .y = @intCast(h_heads) }, .block = .{ .x = 256 }, .shared = Kernels.pattn_shared_bytes },
+        s,
+        &a,
+    );
 }

@@ -137,19 +137,6 @@ tf_id46_residual_add(bf16* __restrict__ X, const bf16* __restrict__ Y, int64_t c
     X[i] = __float2bfloat16_rn(ld(X + i) + ld(Y + i));
 }
 
-// Gather Qwen3-VL hidden layers into interleaved [L, hidden * num_taps] BF16; grid (rows, 16).
-extern "C" __global__ void __launch_bounds__(256)
-tf_id46_stack_te_taps(const bf16* const* __restrict__ taps, bf16* __restrict__ out, int rows, int hidden, int num_taps) {
-    const int r = blockIdx.x;
-    const int d = blockIdx.y * 256 + threadIdx.x;
-    if (r >= rows || d >= hidden) return;
-    bf16* dst = out + ((size_t)r * hidden + d) * num_taps;
-    const size_t src_idx = (size_t)r * hidden + d;
-    for (int t = 0; t < num_taps; ++t) {
-        dst[t] = taps[t][src_idx];
-    }
-}
-
 // Mask indicator and combine H = cond_bias + (r >= cond_len ? Xproj : 0) for width=4608.
 extern "C" __global__ void __launch_bounds__(288)
 tf_id46_combine_step_input(const bf16* __restrict__ Xproj, const bf16* __restrict__ CondBias,

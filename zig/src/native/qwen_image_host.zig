@@ -2,6 +2,7 @@
 const std = @import("std");
 const api = @import("engine_api");
 const cuda = @import("cuda");
+const diff = @import("diffusion_cuda");
 const qi = @import("qwen_image");
 const tok_mod = @import("tokenizer");
 const Queue = @import("moss_image_host.zig").Queue;
@@ -151,6 +152,7 @@ pub const Host = struct {
         if (!std.math.isFinite(r.guidance) or r.guidance < 1) return false;
         if (r.prompt.len == 0 or r.prompt.len > cap.max_prompt_tokens) return false;
         if (r.negative.len > cap.max_prompt_tokens) return false;
+        if (r.reference_images.len != 0) return false;
         if (r.png.items.len != 0) return false;
         return true;
     }
@@ -252,6 +254,9 @@ pub const Host = struct {
         }
         const emb = try h.encodeBracketedRaw(h.gpa, prompt_ids);
         errdefer h.gpa.free(emb);
+        const ids_copy = try h.gpa.dupe(u32, prompt_ids);
+        errdefer h.gpa.free(ids_copy);
+        try h.cache.ensureUnusedCapacity(h.gpa, 1);
         if (h.cache.items.len >= h.max_cache) {
             var evict: usize = 0;
             for (h.cache.items, 0..) |it, idx| {
@@ -261,8 +266,8 @@ pub const Host = struct {
             h.gpa.free(old.ids);
             h.gpa.free(old.emb);
         }
-        try h.cache.append(h.gpa, .{
-            .ids = try h.gpa.dupe(u32, prompt_ids),
+        h.cache.appendAssumeCapacity(.{
+            .ids = ids_copy,
             .emb = emb,
             .last_used = h.clock,
         });
@@ -285,9 +290,9 @@ pub const Host = struct {
         const n_tok: usize = lh * lw;
         const n_elem: usize = qi.config.channels * n_tok;
 
-        const len_c = try h.model.computePrefixKv(emb_c, true, lh, lw);
-        const len_u = if (emb_u) |eu| try h.model.computePrefixKv(eu, false, lh, lw) else 0;
-        try h.model.prepareTargetRope(lh, lw, len_c, if (len_u > 0) len_u else null);
+        const pref = try h.model.preparePrefixes(emb_c, emb_u, lh, lw);
+        const len_c = pref.cond;
+        const len_u = pref.uncond;
 
         const host_x = try a.alloc(u16, n_elem);
         fillNormalBf16(r.seed, host_x);
@@ -378,6 +383,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     return openCheckpoint(gpa, io, o.dir, precision, lora_path, lora_scale) catch |e| {
         problem.* = switch (e) {
             error.FileNotFound => try std.fmt.allocPrint(a, "Qwen-Image-2.1 needs transformer/ (or dit/), text_encoder/, vae/ and scheduler/ under {s}", .{o.dir}),
+            error.BlackwellRequired => "Qwen-Image-2.1 quantized precision requires a Blackwell (sm_120+) GPU and fatbin",
             else => try std.fmt.allocPrint(a, "cannot load Qwen-Image-2.1 checkpoint ({s})", .{@errorName(e)}),
         };
         return null;
@@ -420,6 +426,7 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8, precision: qi.Pre
     try @import("cuda_schedule.zig").apply(&h.driver, 0);
     h.ctx = try cuda.Context.init(&h.driver, 0);
     errdefer h.ctx.deinit();
+    if (precision != .bf16) try diff.images.requireBlackwell(&h.driver, h.ctx.device);
 
     h.encoder = try qi.Encoder.load(gpa, io, &h.ctx, te_dir);
     errdefer h.encoder.deinit();

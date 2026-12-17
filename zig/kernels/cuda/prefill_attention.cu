@@ -20,24 +20,6 @@ pattn_kernel(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restric
 #include "prefill_attention_rows.cuh"
 }
 
-// Non-causal rectangular prefill/prefix attention: W query rows attend over p0 + W key/value rows (no mask).
-template <int D, int WARPS, int HPC, int NS>
-__global__ void __launch_bounds__(32 * WARPS, 1)
-pattn_rect_kernel(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc,
-                  const __nv_bfloat16* __restrict__ vc, __nv_bfloat16* __restrict__ out, int p0, int W, int H, int HK,
-                  int G, float scale, const int* __restrict__ PT, long long PS) {
-    constexpr bool causal = false;
-    constexpr int skip = 0;
-    constexpr bool P256 = false, HPAGED = false, F8 = false, HM = false;
-    constexpr bool IDS = false;
-    constexpr int PN = 0;
-    constexpr int CAP = 0, PTOK = 1;
-    const float *ks = nullptr, *vs = nullptr;
-    const int HO = H;
-    auto first_row = [] { return blockIdx.x * 16 * (WARPS / HPC); };
-#include "prefill_attention_rows.cuh"
-}
-
 // One segment's rows from row `first` on, keys from p0 on `skip` rows further on: the body for tree_kernel.
 template <int D, int WARPS, int HPC, int NS>
 __device__ __forceinline__ void
@@ -341,14 +323,6 @@ template __global__ void tf_prefill_attention::pattn_kernel<64, 8, 4, 8>(const _
     const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
     int, int, float, const int* __restrict__, long long);
 // Head dim 128, eight warps, two query heads a block, eight staging slots (dense OCR decoders: 2 or 6 heads a KV head).
-
-// Head dim 128, eight warps, one query head a block, eight staging slots (Qwen-Image-2.1 prefix & target attention).
-template __global__ void tf_prefill_attention::pattn_kernel<128, 8, 1, 8>(const __nv_bfloat16* __restrict__,
-    const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
-    int, int, float, const int* __restrict__, long long);
-template __global__ void tf_prefill_attention::pattn_rect_kernel<128, 8, 1, 4>(const __nv_bfloat16* __restrict__,
-    const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
-    int, int, float, const int* __restrict__, long long);
 template __global__ void tf_prefill_attention::pattn_kernel<128, 8, 2, 8>(const __nv_bfloat16* __restrict__,
     const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
     int, int, float, const int* __restrict__, long long);

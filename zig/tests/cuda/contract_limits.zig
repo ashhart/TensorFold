@@ -10,6 +10,7 @@ const contract = core.contract;
 const limits = contract.limits;
 const registry = contract.registry;
 const kk = cuda.kernels;
+const diff_images = @import("diffusion_cuda").images;
 
 const controls = struct {
     pub const bytes align(16) = @embedFile("fatbin_contract_controls").*;
@@ -83,6 +84,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "ricursive_dflash2")) return kk.ricursive_dflash2;
     if (std.mem.eql(u8, name, "flashnext_loop")) return kk.flashnext_loop;
     if (std.mem.eql(u8, name, "flashnext_dflash2")) return kk.flashnext_dflash2;
+    inline for (.{ "qwen_image", "qwen_image_vae", "qwen_image_nvfp4", "ideogram46", "ideogram46_vae", "ideogram46_nvfp4" }) |n| if (std.mem.eql(u8, name, n)) return @field(diff_images, n);
     inline for (.{"uocr"}) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "contract_controls")) return if (options.controls) &controls.bytes else &.{};
     if (std.mem.eql(u8, name, "contract_volta_controls")) return if (@hasDecl(options, "volta_controls") and options.volta_controls) &volta_controls.bytes else &.{};
