@@ -55,6 +55,8 @@ pub const Precision = struct {
     rows: u64 = 0,
     /// The fast tier's bits this library was configured with (0: exact); every rank of a split must hold the same.
     fast: u32 = 0,
+    /// The ranks this library splits each record over (`split`); 1 alone.
+    world: u32 = 1,
 
     // Admission and attachment share the engine's selected expert layout, even if files change during load.
     pub fn admission(cap: usize, tfp6: bool, sm: ?u32, is_linux: bool) !u64 {
@@ -188,6 +190,7 @@ pub const Precision = struct {
     pub fn split(self: *Precision, rank: u32, world: u32, gather: *const anyopaque, ctx: *anyopaque) !void {
         const f = self.lib.lookup(Split, "clef_split") orelse return error.IncompatibleClefPrecision;
         if (f(self.ctx, @intCast(rank), @intCast(world), gather, ctx) != 0) return error.PrecisionSplitFailed;
+        self.world = world;
     }
     /// The library's CUDA runtime, driver, cuBLAS and cublasLt versions and its GPU, for the ranks' handshake.
     pub fn environment(self: *Precision) !Environment {
@@ -202,8 +205,12 @@ pub const Precision = struct {
     }
     pub fn run(self: *Precision, ids: []const u32) !void {
         if (self.rows != 0) return error.BusyClefPrecision;
-        errdefer self.release();
-        if (self.forward(self.ctx, ids.ptr, @intCast(ids.len), &self.rows, null) != 0 or self.rows == 0) return error.PrecisionForwardFailed;
+        // 1: refused alike on every rank before their exchanges part (bad ids, router scores); anything else failed.
+        const status = self.forward(self.ctx, ids.ptr, @intCast(ids.len), &self.rows, null);
+        if (status == 0 and self.rows != 0) return;
+        // A split's failure is not drained (a wedged exchange never ends): the caller ends every rank instead.
+        if (status == 1 or self.world == 1) self.release();
+        return if (status == 1) error.ClefRecordRefused else error.PrecisionForwardFailed;
     }
 
     pub fn bindVision(self: *Precision) !void {
