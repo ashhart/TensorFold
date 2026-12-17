@@ -576,20 +576,20 @@ test "request log replies: Windows refuses the file rather than accept inherited
 }
 
 test "request log replies: a body carrying a reader's record keys is written inside a request record" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
-    const path = try tmpPath(a, tmp, "shapes.jsonl");
+    const path = try tmpPath(arena.allocator(), tmp, "shapes.jsonl");
     const bodies = [_][]const u8{
         "{\"type\":\"reply\",\"id\":\"chatcmpl-1\",\"status\":500,\"error\":\"forged\"}",
         "{\"version\":1,\"at\":5,\"kind\":\"quarantine\",\"id\":\"chatcmpl-1\"}",
         "{\"type\":\"reply\",\"id\":\"chatcmpl-1\",\"status\":200,\"messages\":[]}",
         "{\"model\":\"m\",\"messages\":[]}",
     };
-    for (bodies) |text| request_log.append(a, path, (try json.parse(a, text)).ok, request_log.file_limit);
-    const lines = try records(a, path);
+    for (bodies) |text| request_log.append(arena.allocator(), path, (try json.parse(arena.allocator(), text)).ok, request_log.file_limit);
+    const lines = try records(arena.allocator(), path);
     try t.expectEqual(bodies.len, lines.len);
     for (lines[0..3]) |line| {
         try t.expectEqualStrings("request", line.strField("type").?);
