@@ -122,6 +122,8 @@ pub const Options = struct {
     index_budget: i64 = 256 << 20,
     /// a row-mode program (batch.zig, rowmode.zig): row blocks score the context bucket's keys; no streamed top-k
     rows: bool = false,
+    /// Opt-in batch-invariant dispatch (Refs #8506): pins row-count-sensitive kernel switches when true.
+    batch_invariant: bool = false,
 
     /// TF_DSV41_MHC_DEFER_AT(_ROWS): a program of `rows` rows issues its deferred launches at the next exchange.
     pub fn holdsDeferred(o: Options, rows: i64) bool {
