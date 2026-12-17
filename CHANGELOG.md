@@ -4,11 +4,23 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add PCIe TP preflight doctor, occupied VRAM cap planner, and bounded autotune scratch arena (#10101)
+
+- core: add SPF prefill scheduler, runtime concurrency cap, and committed-work preemption (#10097)
+
+- core: add concurrency-aware adaptive spec horizon controller and prefix checkpoint planner (#10096)
+
+- core(inflight_prefix): add non-identical in-flight prefix prefill coalescing and audit bypass (#10093)
+
+- core(bos_sink_guard): add opt-in digest-keyed BOS-sink MoE router guard (#10092)
+
 - core(cow_prefix): add zero-copy CoW agent prefix KV tree and pin-safe page pool (#10089)
 
 - core: add tool-call boilerplate prewarm planner and bounded loop guard (#10056)
 
 - metal: add FP32-metadata GGUF row projection for group sizes 16 and 32 (#9950). Thanks to @Haki0x.
+
+
 
 - dsv41/metal: add direct safetensors Engram fallback when engram-manifest.json is absent (#10091)
 
