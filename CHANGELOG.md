@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- engines: enforce cross-origin Host/CORS refusal, socket timeouts, and parser bounds (#10022)
+
 - deepseek_v41(cuda): add opt-in TFQ MoE cp.async, down_a8_64, and expert top-p dispatch (#10004)
 
 - metal(core): add WSP readout shader, source-registry wiring, and host contract (Refs #7698) (#9982)
