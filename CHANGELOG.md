@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(hip): tile exact Flash Next scores and stripe selection on gfx1151 (#8057, thanks @AbrahamCete)
+
 - qwen,cuda: wire Jacobian lens recording with safe ring and media ownership (#10098, refs #3788)
 
 - qwen3.5(metal): publish pass delta states on GPU with stage-accurate Metal 4 blit fence (#6327, thanks @karthikodes)
