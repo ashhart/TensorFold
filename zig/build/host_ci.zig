@@ -97,6 +97,7 @@ const linux_fast = [_][]const u8{
     "test-tool-loop-guard-host",
     "test-spec-horizon-host",
     "test-proxy-lm-head-host",
+    "test-spec-horizon-host",
     "compile-checkpoint-identity",
     "compile-cluster-header-host",
     "compile-digest-cache",
