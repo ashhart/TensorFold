@@ -5,6 +5,7 @@ const wait_ms = @import("command.zig").wait_ms;
 const objc = @import("objc.zig");
 const types = @import("types.zig");
 const Timeline = @import("metal4_timeline.zig").Timeline;
+const Table = @import("metal4_table.zig").Table;
 
 const Id = objc.Id;
 const heap = std.heap.c_allocator;
@@ -232,6 +233,11 @@ pub const Slot = struct {
         return true;
     }
 
+    /// Whether use `use`'s commit feedback has arrived, without waiting; true for a later or uncommitted use.
+    pub fn feedbackReady(s: *const Slot, use: u32) bool {
+        return use != s.use or s.value == 0 or s.seen.load(.acquire) >= s.commits;
+    }
+
     pub fn status(s: *Slot, use: u32) types.CommandBufferStatus {
         if (use != s.use) return .completed;
         if (s.value == 0) return if (s.open) .not_enqueued else .completed;
@@ -251,54 +257,6 @@ pub const Slot = struct {
         s.bad[i] = err != null;
         if (err) |e| s.q.fail(e);
         s.seen.store(n + 1, .release);
-    }
-};
-
-/// Buffers bound so far and their GPU addresses: open addressing, read without the lock and written under it.
-const Table = struct {
-    keys: []std.atomic.Value(usize),
-    addrs: []u64,
-    used: usize = 0,
-
-    const tomb: usize = 1;
-
-    fn init(n: usize) *Table {
-        const t = heap.create(Table) catch @panic("metal 4: out of memory");
-        t.* = .{ .keys = heap.alloc(std.atomic.Value(usize), n) catch @panic("metal 4: out of memory"), .addrs = heap.alloc(u64, n) catch @panic("metal 4: out of memory") };
-        for (t.keys) |*k| k.* = .init(0);
-        return t;
-    }
-
-    fn deinit(t: *Table) void {
-        heap.free(t.keys);
-        heap.free(t.addrs);
-        heap.destroy(t);
-    }
-
-    fn home(t: *const Table, k: usize) usize {
-        return @as(usize, @truncate(((k >> 4) *% 0x9E3779B97F4A7C15) >> 24)) & (t.keys.len - 1);
-    }
-
-    fn find(t: *const Table, k: usize) ?usize {
-        var i = t.home(k);
-        while (true) : (i = (i + 1) & (t.keys.len - 1)) {
-            const key = t.keys[i].load(.acquire);
-            if (key == k) return i;
-            if (key == 0) return null;
-        }
-    }
-
-    /// Under the lock, a key that is not there: its address first, so a reader that sees the key sees the address.
-    fn put(t: *Table, k: usize, addr: u64) void {
-        var i = t.home(k);
-        while (true) : (i = (i + 1) & (t.keys.len - 1)) {
-            const key = t.keys[i].load(.monotonic);
-            if (key != 0 and key != tomb) continue;
-            if (key == 0) t.used += 1;
-            t.addrs[i] = addr;
-            t.keys[i].store(k, .release);
-            return;
-        }
     }
 };
 
@@ -566,6 +524,16 @@ pub const State = struct {
         return false;
     }
 
+    /// Whether a command buffer failed since the last report, without consuming it as Slot.failure does.
+    pub fn hasFailure(q: *const State) bool {
+        return q.failures.load(.acquire) != q.reported;
+    }
+
+    /// Whether TF_METAL4_TIMELINE stamps this queue's rounds.
+    pub fn hasTimeline(q: *const State) bool {
+        return q.timeline != null;
+    }
+
     /// A round of named work: under TF_METAL4_TIMELINE some rounds of each name get a timestamp at every stage.
     pub fn roundBegin(q: *State, name: []const u8) void {
         if (q.timeline) |t| t.begin(name);
@@ -585,16 +553,32 @@ pub fn updateFence(e: Id, fence: Id) void {
     objc.msg(void, e, "updateFence:afterEncoderStages:", .{ fence, stage_dispatch });
 }
 
-test "the follow table: lookups, a dropped key, growth keeps every live address" {
-    const t = Table.init(8);
-    defer t.deinit();
-    for (1..4) |i| t.put(i * 64, i * 1000);
-    try std.testing.expectEqual(@as(?usize, null), t.find(5 * 64));
-    try std.testing.expectEqual(@as(u64, 2000), t.addrs[t.find(2 * 64).?]);
-    t.keys[t.find(2 * 64).?].store(Table.tomb, .release);
-    try std.testing.expectEqual(@as(?usize, null), t.find(2 * 64));
-    try std.testing.expectEqual(@as(u64, 3000), t.addrs[t.find(3 * 64).?]);
-    t.put(2 * 64, 2222);
-    try std.testing.expectEqual(@as(u64, 2222), t.addrs[t.find(2 * 64).?]);
-    try std.testing.expectEqual(@as(usize, 3), t.used);
+test {
+    _ = @import("metal4_table.zig");
+}
+
+test "metal 4 queries: feedback and failures are read without waiting or consuming" {
+    var s: Slot = undefined;
+    s.use = 3;
+    s.commits = 2;
+    s.value = 9;
+    s.seen = .init(1);
+    try std.testing.expect(!s.feedbackReady(3));
+    try std.testing.expect(s.feedbackReady(2));
+    s.seen.store(2, .release);
+    try std.testing.expect(s.feedbackReady(3));
+    s.seen.store(0, .release);
+    s.value = 0;
+    try std.testing.expect(s.feedbackReady(3));
+    var q: State = undefined;
+    q.failures = .init(1);
+    q.reported = 0;
+    q.timeline = null;
+    try std.testing.expect(q.hasFailure());
+    try std.testing.expect(q.hasFailure());
+    q.reported = 1;
+    try std.testing.expect(!q.hasFailure());
+    try std.testing.expect(!q.hasTimeline());
+    q.timeline = @ptrFromInt(@alignOf(Timeline) * 64);
+    try std.testing.expect(q.hasTimeline());
 }
