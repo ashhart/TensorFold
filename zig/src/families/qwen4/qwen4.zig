@@ -237,6 +237,7 @@ test {
     _ = @import("metal_hc_slice_test.zig");
     _ = @import("safetensors_moe_test.zig");
     _ = @import("cuda_wide_prefill_test.zig");
+    _ = @import("cuda_prefill_plan_test.zig");
     _ = @import("metal_q8_test.zig");
     _ = @import("metal_nax_q8_test.zig");
     _ = @import("metal_nax_q8_dense_test.zig");
