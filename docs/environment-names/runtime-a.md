@@ -104,6 +104,8 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_LOGITS` | release, tool, test | writes-content |
 | `TF_FLASHNEXT_LOOP_GRAPHS` | release, tool, test | other |
 | `TF_FLASHNEXT_LOOP_LATE` | release, tool, test | other |
+| `TF_FLASHNEXT_MESSAGE_STARTS` | release, tool, test | other |
+| `TF_PROMPT_MESSAGE_STARTS_HEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_MTP_WEIGHTS` | release, tool, test | other |
 | `TF_FLASHNEXT_OWNED` | release, tool, test | other |
 | `TF_FLASHNEXT_PDL` | release, tool, test | other |

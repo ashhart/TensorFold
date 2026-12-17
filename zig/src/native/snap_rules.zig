@@ -14,6 +14,8 @@ pub fn cacheRules(comptime F: type) api.prompt_cache.Rules {
     if (@hasDecl(F, "snap_tail")) rules.tail = if (@import("core").profile.lookup(F.snap_tail)) |v| std.mem.eql(u8, v, "1") else false;
     // A family whose pass keeps a state at any row keeps the request's proven message starts by default.
     if (@hasDecl(F, "snap_message_starts")) rules.message_starts = F.snap_message_starts;
+    if (@hasDecl(F, "snap_message_starts") and @hasDecl(F, "model_type") and std.mem.eql(u8, F.model_type, "qwen4_exp"))
+        rules.message_starts = @import("sys").environment.read(u8, "TF_FLASHNEXT_MESSAGE_STARTS", rules.message_starts) catch rules.message_starts;
     if (@hasDecl(F, "snap_intermediate")) { // a chunk-invariant family's opt-in ladder of intermediate checkpoints
         rules.intermediate = F.snap_intermediate.tokens;
         rules.intermediate_most = F.snap_intermediate.most;

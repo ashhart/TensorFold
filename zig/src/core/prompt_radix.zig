@@ -131,7 +131,7 @@ pub const Store = struct {
             return error.SnapshotTailGroups;
         return .{
             .tree = try Tree.init(gpa, family, pages, rules.page, rules.lookahead, groups.prefixCount()),
-            .rules = rules,
+            .rules = @import("prompt_message_starts.zig").configured(rules),
             .decl = .{ .specs = groups.parts, .hooks = hooks },
             .legacy = groups.legacy,
             .page_only = groups.none(),
