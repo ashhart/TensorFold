@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(csa2_prune): add Higham-certified 0-ULP sub-page pruning core for long-context sparse indexing (#9993)
+
+- Lanes: strip consecutive tool line-number prefixes in the lazy JSON copy shadow index while keeping full target verification. Thanks @npushkarev!
+
 - Prompt cache: retain and reuse an earlier affordable message-start state when recent candidates exceed budget. Thanks @Haki0x!
 
 - core: add SiOQ v0.9 indexed L0 container reader (#8404). Thanks to @Haki0x.
