@@ -71,12 +71,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             fn grow(a: *Next, gpa: std.mem.Allocator, n: usize) !void {
                 if (a.emb.len >= n * dims) return;
+                const emb = try gpa.alloc(u16, n * dims);
+                errdefer gpa.free(emb);
+                const xs = try gpa.alloc(f32, n * (dims / 32));
                 gpa.free(a.emb);
                 gpa.free(a.xs);
-                a.emb = &.{};
-                a.xs = &.{};
-                a.emb = try gpa.alloc(u16, n * dims);
-                a.xs = try gpa.alloc(f32, n * (dims / 32));
+                a.emb = emb;
+                a.xs = xs;
             }
 
             fn run(a: *Next, ngram: *const ple.Ngram) void {
@@ -90,6 +91,25 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         const t = std.testing;
         const lanes_test = @import("cuda_ple_gather_lanes.zig").NS(S);
+
+        test "gather ahead: failed xs allocation leaves the previous pair intact for a retry" {
+            for ([_]usize{ 0, 1 }) |initial| {
+                var failing = t.FailingAllocator.init(t.allocator, .{});
+                const gpa = failing.allocator();
+                var a: Next = .{};
+                defer a.deinit(gpa);
+                try a.grow(gpa, initial);
+                failing.fail_index = failing.alloc_index + 1;
+                try t.expectError(error.OutOfMemory, a.grow(gpa, 2));
+                try t.expectEqual(initial * dims, a.emb.len);
+                try t.expectEqual(initial * (dims / 32), a.xs.len);
+
+                failing.fail_index = std.math.maxInt(usize);
+                try a.grow(gpa, 2);
+                try t.expectEqual(2 * dims, a.emb.len);
+                try t.expectEqual(2 * (dims / 32), a.xs.len);
+            }
+        }
 
         test "gather ahead: a covered prefix takes the rows and history the pass's own gather writes, on both formats" {
             const ids = [_]u32{ 7, 12, 3, 5, 40, 1, 9, 2, 7, 12 };
