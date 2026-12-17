@@ -60,6 +60,8 @@ pub const Request = struct {
     /// Set only when ``Info`` says the engine enforces it.
     call: ?CallGate = null,
     structure: ?Structure = null,
+    /// Proposals only, never a binding mask; ignored with a structure or when drafts are disabled.
+    draft_hint: ?@import("engine_request_controls.zig").DraftHint = null,
     /// Stop a short exact cycle while the think block is open.
     loop_guard: bool = false,
     /// With ``loop_guard``: the reply ends where the guard fires, with no forced close and no answer after it.
