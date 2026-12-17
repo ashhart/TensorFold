@@ -256,7 +256,7 @@ pub const Draft = struct {
         for (out, x.picks_host[0..n]) |*o, p| o.* = @intCast(p);
     }
 
-    /// Whether this block halves its head and picks: rank 0 sends the other rank its pending token (agreeing once).
+    /// Whether this block halves head and picks: rank 0 sends peer its pending token (agreeing once).
     fn ask(x: *Draft, pending: u32) !bool {
         if (x.chain == null or !(x.halved orelse true)) return false;
         const l = x.link orelse return true;

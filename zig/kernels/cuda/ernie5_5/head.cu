@@ -85,7 +85,7 @@ __device__ __forceinline__ void pick(const float* __restrict__ logits, const flo
     for (int d = threadIdx.x; d < rank; d += blockDim.x) ev[d] = w1[static_cast<long long>(won) * rank + d];
 }
 
-// One block over a half: MultiMax(logits + bias)'s greatest bits, its lowest index, the fault (non-finite: 0, 0, 1).
+// One block over a half: MultiMax(logits + bias) max bits, lowest index, fault (non-finite: 0, 0, 1).
 template <Pick P>
 __device__ __forceinline__ void pick_half(const float* __restrict__ logits, const float* __restrict__ bias,
                                           long long vocab, float r0, float r1, float r2, float r3, float t0, float t1,
@@ -134,7 +134,7 @@ __device__ __forceinline__ void pick_half(const float* __restrict__ logits, cons
     }
 }
 
-// The halves' slots joined: the upper's pick only when greater (ties stay low; UPPER: high), either fault 0; w1's row.
+// Join halves: upper pick only if greater (ties stay low; UPPER: high), either fault 0; w1's row.
 template <bool UPPER>
 __device__ __forceinline__ void join(const int* __restrict__ slots, int half, const unsigned short* __restrict__ w1,
                                      int rank, unsigned short* __restrict__ ev, int* __restrict__ out,

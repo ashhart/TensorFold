@@ -31,7 +31,7 @@ pub const Chain = struct {
         return b.ptr;
     }
 
-    /// The chain for `rows`-row blocks on m's halves of the head; error.NoHalves when the vocabulary does not halve.
+    /// Chain for `rows`-row blocks on m's head halves; error.NoHalves when the vocab does not halve.
     pub fn init(gpa: std.mem.Allocator, m: *const model.Model, w1: u64, w2: Weight, rows: usize) !Chain {
         const c = &m.w.config;
         const heads = m.halves orelse return error.NoHalves;
