@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5(cuda): skip zero-fill of unowned rank slots in MoE combine while preserving exact FMA order (#7860, thanks @Bizuayeu)
+
 - Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
 
 - core: add split TTFT telemetry and 3-tier residency HUD formatter (#10107)
