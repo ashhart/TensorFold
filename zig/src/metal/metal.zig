@@ -28,6 +28,7 @@ pub const ResidencySet = @import("residency.zig").ResidencySet;
 pub const resident = @import("resident.zig");
 pub const residency_policy = @import("residency_policy.zig");
 pub const keepalive = @import("keepalive.zig");
+pub const latency_guard = @import("latency_guard.zig");
 pub const clock = @import("clock.zig");
 pub const phase_trace = @import("phase_trace.zig");
 pub const pass_metrics = @import("pass_metrics.zig");
