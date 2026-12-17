@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(tools): guard bulk_store bounds, append validation, and resume integrity (#9638).
+
 - deepseek_v41(metal): load 1214 EXL3 dense f16/bf16 siblings, markov aliases, and ENGRAM_DIR token map (#9932; carries #9911). Thanks to @EugeneClaw.
 
 - fix(tools): guard ek_cells request validation, barrier aborts, timings, and failed resumes (#9639).
