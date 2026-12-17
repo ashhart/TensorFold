@@ -2,29 +2,15 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
-## Unreleased
+## 1.4.5
 
 - core: add 0-ULP certified proxy lm_head screener with outward-rounded Cauchy-Schwarz bounds (#10102)
 
 - core: add PCIe TP preflight doctor, occupied VRAM cap planner, and bounded autotune scratch arena (#10101)
 
-- core: add SPF prefill scheduler, runtime concurrency cap, and committed-work preemption (#10097)
-
-- core: add concurrency-aware adaptive spec horizon controller and prefix checkpoint planner (#10096)
-
-- core(inflight_prefix): add non-identical in-flight prefix prefill coalescing and audit bypass (#10093)
-
-- core(bos_sink_guard): add opt-in digest-keyed BOS-sink MoE router guard (#10092)
-
 - core(cow_prefix): add zero-copy CoW agent prefix KV tree and pin-safe page pool (#10089)
 
-- core: add tool-call boilerplate prewarm planner and bounded loop guard (#10056)
-
 - metal: add FP32-metadata GGUF row projection for group sizes 16 and 32 (#9950). Thanks to @Haki0x.
-
-
-
-
 
 - dsv41/metal: add direct safetensors Engram fallback when engram-manifest.json is absent (#10091)
 
@@ -43,8 +29,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - dsv41/metal: support TFQ A8 Hadamard activations and 0.5/1.0 bpw low rates (#10080)
 
 - cli: wire run, setup, doctor, estimate, and cluster join wizard into live subcommand dispatch (#9935)
-
-
 
 - MLX engine: validate speculative verification-tree node bounds, root invariants, and acyclicity before staging tree steps.
 
@@ -78,21 +62,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - server: enforce Cortheon tool-URL allowlist and shared shard-index hardening (#10035)
 
-
-
 - qwen4(cuda): fuse wide-prefill PLE history and preserve PLE on fused greedy forwards (Refs #6558, #8040) (#9979)
 
 - core(ue8m0_codec): add lossless hybrid 1-bit/2-bit UE8M0 expert scale packing codec (#9995)
 
 - core(lanes): add exact drafter shortlist selection and target-row rescoring contract (Refs #3627) (#9980)
 
-
-
 - core(autotune): add SHA-256 exactness-sealed self-tuning kernel engine core and idle governor (#10000)
 
 - qwen4(cuda): partition wide-prefill scratch by phase lifetime unlocking 2x wider prompt chunks (Refs #6568, #8040) (#9981)
-
-- server,core,cuda: add opt-in peer-GPU live post-think shadow prefill for zero-slowdown Turn-2 TTFT (#9994)
 
 - web: sync desktop theme receipt, satisfy ruff TRY004, and restore web pytest CI (#10047)
 
@@ -104,13 +82,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - cli,server,docs: transparently hand off deepseek_v41 serve to tensorfold-dsv41 and document 96 GB Metal recipe (#10015)
 
-- core(engram_io): add draft-time fork prefetch scheduler and NVMe APST keepalive governor (#9989)
-
-
-
 - dist: bundle tensorfold-dsv41 in macOS arm64 release archives (#10027)
-
-- core(csa2_prune): add Higham-certified 0-ULP sub-page pruning core for long-context sparse indexing (#9993)
 
 - engines(tests): give mlx and vulkan sdk lookup pytest modules unique basenames (#10038)
 
@@ -137,8 +109,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - deepseek_v41(cuda): add opt-in MXFP4 dense/grouped and lm_head kernels (#9985)
 
 - deepseek_v41(cuda): add world=1 zero-copy wo_b/MoE, ATTN_SPLIT=4 ticket sizing, and 3840-row replay prefill (#9984)
-
-
 
 - qwen4(cuda): fix FP8 MTP/DFlash2 acceptance and preserve NVFP4 batch arithmetic (Refs #7472) (#9948)
 
@@ -225,8 +195,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - **Unbounded core stream concurrency (`--parallel 0|auto|unlimited`):** Replaces hardcoded small-stream ceilings in core CLI, auto-fit, KV pool ownership, and lane admission with dynamic memory-bounded stream scaling.
 
 - **Qwen4 Metal4 exact kernel selection & cumulative MTP budget accounting:** Keeps `TF_METAL4=1` on exact Metal 3 Qwen4 kernels by default (fixing greedy `token_sha` drift) and accounts for cumulative per-lane MTP state budgets during memory admission.
-
-
 
 - app: wire AgentConnectCard live into Models API panel and first-run onboarding (#9900)
 
@@ -461,8 +429,6 @@ Qwen4 Metal: allow 256-row opt-in TFQ prefill via TF_QWEN4_TFP6_PREFILL_ROWS (re
 - tools/boxq: harden ek_stream JSON depth, speculative, and row guards (#9738).
 
 Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
-
-- tools/boxq: harden ek_stream JSON depth, speculative, and row guards (#9738).
 
 Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
 
@@ -2316,7 +2282,7 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 
 - fix(mlx_tf): defer target tap schedule update until Ergo drafter init succeeds.
 
-- fix(mlx_tf): reserve list capacity before duplicating TFQ5 filenames.
+- fix(mlx_tf): reserve list capacity before duplicating TFQ filenames.
 
 - Restricted web relay Myelin kernel changes to owner-only access (rejecting admin engine keys with 403).
 
@@ -2426,7 +2392,7 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 
 - **SealKV bounded budget controller:** Add progressive bounded-memory SealKV middle-block budget controller with host verification tests.
 
-- **Metal TFQ3 shared routed `moe_mv` helpers (carries #8229):** Consolidates routed TFQ3 MoE matrix-vector helpers cleanly while preserving exact default serving outputs.
+- **Metal TFQ shared routed `moe_mv` helpers (carries #8229):** Consolidates routed TFQ MoE matrix-vector helpers cleanly while preserving exact default serving outputs.
 
 - **Vulkan Engine completion OOM ownership:** Fix chat content text leak on hand-off failure in `engines/vulkan_tf`.
 
@@ -2436,7 +2402,7 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 
 - **MLX Engine Ergo-dspark bounds:** Refuse out-of-range `u32` Ergo-dspark fields in `engines/mlx_tf` with host regression coverage.
 
-- **mlx_tf TFQ store hardening:** mlx_tf: guard TFQ5 store section spans, rowblock resize, open.
+- **mlx_tf TFQ store hardening:** mlx_tf: guard TFQ store section spans, rowblock resize, open.
 
 - **mlx_tf hardening:** mlx_tf: refuse commitKeep rows the last verify cannot hold.
 
